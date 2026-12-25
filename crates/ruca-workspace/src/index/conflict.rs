@@ -3,7 +3,7 @@ use super::{activity, checkout, git, local_files};
 use crate::{Store, invalid};
 use cap_fs_ext::{FollowSymlinks, MetadataExt, OpenOptionsFollowExt};
 use cap_std::fs::Dir;
-use std::{ffi::OsStr, fs::File, io, path::Path};
+use std::{collections::BTreeMap, ffi::OsStr, fs::File, io, path::Path};
 use tempfile::TempPath;
 
 #[derive(Clone, Copy, PartialEq)]
@@ -33,6 +33,50 @@ impl Resolution {
             _ => false,
         }
     }
+}
+
+/// What Git has of a path it could not merge.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Unmerged {
+    /// The two letters `git status` gives it, such as `UU` or `UD`.
+    pub code: &'static str,
+    /// A side of it is a submodule's commit.
+    pub submodule: bool,
+}
+
+/// The paths of a worktree that are still unmerged. They come from the index alone, so this
+/// is quick in a large checkout and complete however much else changed.
+pub fn unmerged(worktree: &Path) -> io::Result<BTreeMap<String, Unmerged>> {
+    // By which of the base (1), our side (2) and their side (4) the index holds.
+    const CODES: [&str; 8] = ["", "DD", "AU", "UD", "UA", "DU", "AA", "UU"];
+    let listed = git::checked(
+        checkout(worktree)?
+            .args(["ls-files", "--unmerged", "-z"])
+            .output()?,
+    )?;
+    let mut sides: BTreeMap<String, (usize, bool)> = BTreeMap::new();
+    // Each record is `<mode> <object> <stage>\t<path>`.
+    for record in listed.split(|byte| *byte == 0) {
+        let Some(tab) = record.iter().position(|byte| *byte == b'\t') else {
+            continue;
+        };
+        let (entry, path) = (&record[..tab], &record[tab + 1..]);
+        let side = match entry.last() {
+            Some(b'1') => 1,
+            Some(b'2') => 2,
+            Some(b'3') => 4,
+            _ => continue,
+        };
+        let path = String::from_utf8_lossy(path).into_owned();
+        let found = sides.entry(path).or_default();
+        found.0 |= side;
+        found.1 |= entry.starts_with(b"160000 ");
+    }
+    let unmerged = |(sides, submodule): (usize, bool)| Unmerged {
+        code: CODES[sides],
+        submodule,
+    };
+    Ok(sides.into_iter().map(|(p, s)| (p, unmerged(s))).collect())
 }
 
 fn stale() -> io::Error {
@@ -123,7 +167,12 @@ pub fn resolve(
     // Hold Git's actual index lock while checking the live conflict. Git prepares its new index
     // using index.lock as an alternate index in the same directory (including split indexes).
     let lock_name = index.with_file_name("index.lock");
-    let mut writer = File::create_new(&lock_name)?;
+    let mut writer = File::create_new(&lock_name).map_err(|e| match e.kind() {
+        io::ErrorKind::AlreadyExists => invalid(
+            "Another Git command is changing this worktree's index. Try again when it ends.",
+        ),
+        _ => e,
+    })?;
     let lock = TempPath::try_from_path(lock_name)?;
     let admin = Dir::open_ambient_dir(
         index.parent().ok_or_else(stale)?,

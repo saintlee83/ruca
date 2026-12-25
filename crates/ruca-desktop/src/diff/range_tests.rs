@@ -480,3 +480,19 @@ fn a_file_with_conflicts_has_its_own_section_and_takes_notes() {
     let note = &h.state().saved[0];
     assert_eq!((note.path.as_str(), note.line), ("both.rs", 3));
 }
+
+#[test]
+fn a_deleted_line_after_a_file_with_conflicts_takes_a_note() {
+    let conflict = "diff --cc both.rs\nindex 1,2..0\n--- a/both.rs\n+++ b/both.rs\n@@@ -1,2 -1,2 +1,4 @@@\n  kept\n++<<<<<<< HEAD\n +ours\n+ theirs\n* Unmerged path gone.rs\n";
+    let after = "diff --git a/next b/next\n--- a/next\n+++ b/next\n@@ -7,2 +7 @@\n kept\n-old\n";
+    let mut h = window(&format!("{conflict}{after}"), false);
+    let row = h.get_by_label("Add note on next:7").rect();
+    let below = pos2(row.right() + 40., row.center().y + row.height());
+    pointer(&mut h, below, true, PointerButton::Secondary);
+    pointer(&mut h, below, false, PointerButton::Secondary);
+    text(&mut h, "keep this");
+    h.key_press(Key::Enter);
+    h.run_steps(3);
+    let note = &h.state().saved[0];
+    assert_eq!((note.path.as_str(), note.line), ("next", 8));
+}

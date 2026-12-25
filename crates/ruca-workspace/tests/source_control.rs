@@ -1,6 +1,7 @@
 //! What Source Control's actions do to a real repository, and leave alone in it.
 use ruca_workspace::{
-    BranchAction, Store, canonical_path, change_branch, index::local_files::discard,
+    BranchAction, Store, canonical_path, change_branch,
+    index::{conflict::unmerged, local_files::discard},
 };
 use std::{
     fs, io,
@@ -139,5 +140,52 @@ fn staging_everything_leaves_the_project_s_shared_links_out() -> io::Result<()> 
         git(&side, &["diff", "--cached", "--name-only"]),
         "file\nnew\n"
     );
+    Ok(())
+}
+
+#[test]
+fn unmerged_paths_have_the_letters_git_status_gives_them() -> io::Result<()> {
+    let (_dir, repo, _store) = repository()?;
+    let names = ["both", "ours gone", "theirs-gone", "moved"];
+    for name in names {
+        fs::write(repo.join(name), format!("{name} one\ntwo\n{name} three\n"))?;
+    }
+    git(&repo, &["add", "."]);
+    git(&repo, &["commit", "-qm", "more"]);
+    for (branch, gone) in [("side", "theirs-gone"), ("main", "ours gone")] {
+        if branch == "side" {
+            git(&repo, &["switch", "-qc", "side"]);
+        } else {
+            git(&repo, &["switch", "-q", "main"]);
+        }
+        git(&repo, &["rm", "-q", gone]);
+        git(&repo, &["mv", "moved", &format!("moved-{branch}")]);
+        for name in ["both", "ours gone", "theirs-gone", "\u{d55c}\u{ae00} added"] {
+            if name != gone {
+                fs::write(
+                    repo.join(name),
+                    format!("{name} one\n{branch}\n{name} three\n"),
+                )?;
+            }
+        }
+        git(&repo, &["add", "."]);
+        git(&repo, &["commit", "-qm", branch]);
+    }
+    assert!(unmerged(&repo)?.is_empty());
+    let merge = Command::new("git")
+        .current_dir(&repo)
+        .args(["merge", "-q", "side"])
+        .output()?;
+    assert!(!merge.status.success());
+    let status = git(&repo, &["status", "--porcelain", "--no-renames", "-z"]);
+    let mut wanted: Vec<_> = (status.split_terminator('\0'))
+        .map(|row| (row[3..].to_owned(), row[..2].to_owned()))
+        .collect();
+    wanted.sort();
+    let found: Vec<_> = (unmerged(&repo)?.into_iter())
+        .map(|(path, conflict)| (path, conflict.code.to_owned()))
+        .collect();
+    assert_eq!(found, wanted);
+    assert_eq!(found.len(), 7);
     Ok(())
 }

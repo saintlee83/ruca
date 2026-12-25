@@ -1,5 +1,5 @@
 use super::*;
-use crate::conflicts::ConflictReview;
+use crate::conflicts::tests::{page, repository, wait};
 use egui_kittest::{Harness, kittest::Queryable};
 use std::{fs, io, path::Path};
 
@@ -65,39 +65,21 @@ fn source_reveals_only_the_marker_even_after_unicode_and_repeated_single_hits() 
     assert!(h.query_by_label("Previous conflict").is_none());
 }
 
-fn review(root: &Path, names: &[&str]) -> ConflictReview {
-    ConflictReview {
-        worktree: root.to_owned(),
-        files: names
-            .iter()
-            .map(|name| (name.to_string(), "UU".into()))
-            .collect(),
-        now: names.iter().map(|name| name.to_string()).collect(),
-        selected: Some(names[0].to_owned()),
-        read_at: String::new(),
-        error: None,
-    }
-}
-
 #[test]
 fn review_reveals_distant_cards_in_both_directions_and_keeps_a_separate_place_per_file()
 -> io::Result<()> {
     let root = tempfile::tempdir()?;
     let original = example(12);
-    fs::write(root.path().join("first"), &original)?;
-    fs::write(root.path().join("second"), example(2))?;
-    let mut h = Harness::builder()
-        .with_size(egui::vec2(830., 420.))
-        .build_state(
-            |ctx, review: &mut ConflictReview| {
-                egui::CentralPanel::default().show(ctx, |ui| {
-                    review.show(ui);
-                });
-            },
-            review(root.path(), &["first", "second"]),
-        );
-    crate::configure_style(&h.ctx);
-    h.run_steps(4);
+    let second = example(2);
+    let repo = repository(
+        root.path(),
+        &[
+            ("first", b"123", Some(original.as_bytes())),
+            ("second", b"123", Some(second.as_bytes())),
+        ],
+    );
+    let mut h = page(root.path(), &repo);
+    wait(&mut h, "1 / 12");
     for (button, number) in [
         ("Previous conflict", 12),
         ("Next conflict", 1),
@@ -112,19 +94,18 @@ fn review_reveals_distant_cards_in_both_directions_and_keeps_a_separate_place_pe
             "card {number}: {rect:?}"
         );
     }
-    h.state_mut().selected = Some("second".into());
-    h.run_steps(3);
-    h.get_by_label("1 / 2");
+    h.get_by_label("second  ·  Both modified").click();
+    h.run_steps(1);
+    wait(&mut h, "1 / 2");
     h.get_by_label("Previous conflict").click();
     h.run_steps(4);
     h.get_by_label("2 / 2");
-    h.state_mut().selected = Some("first".into());
-    h.run_steps(4);
-    h.get_by_label("2 / 12");
-    assert_eq!(fs::read_to_string(root.path().join("first"))?, original);
-    fs::write(root.path().join("first"), "<<<<<<< incomplete\n")?;
-    h.run_steps(3);
-    h.get_by_label_contains("Incomplete conflict markers");
+    h.get_by_label("first  ·  Both modified").click();
+    wait(&mut h, "2 / 12");
+    assert_eq!(fs::read_to_string(repo.join("first"))?, original);
+    fs::write(repo.join("first"), "<<<<<<< incomplete\n")?;
+    h.state_mut().state += 1;
+    wait(&mut h, "Incomplete conflict markers");
     assert!(h.query_by_label("Next conflict").is_none());
     assert!(h.query_by_label("Mark resolved").is_none());
     Ok(())

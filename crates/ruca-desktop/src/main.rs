@@ -7241,14 +7241,12 @@ mod tests {
             .entry(workspace)
             .or_default()
             .reveal(Tab::Conflicts);
-        harness.run_steps(3);
-        harness.get_by_label("1 unresolved conflicts");
+        conflicts::tests::wait(&mut harness, "1 unresolved conflicts");
         harness.get_by_label("Accept Incoming").click();
-        harness.run_steps(3);
+        conflicts::tests::wait(&mut harness, "Mark resolved");
         assert_eq!(std::fs::read_to_string(repo.join("file"))?, "feature\n");
         harness.get_by_label("Mark resolved").click();
-        harness.run_steps(3);
-        harness.get_by_label("All conflicts resolved");
+        conflicts::tests::wait(&mut harness, "All conflicts resolved");
         assert_eq!(git(&repo, &["diff", "--name-only", "--diff-filter=U"])?, "");
         Ok(())
     }
@@ -7297,10 +7295,9 @@ mod tests {
             .entry(workspace)
             .or_default()
             .reveal(Tab::Conflicts);
-        harness.run_steps(3);
+        conflicts::tests::wait(&mut harness, "not UTF-8");
         // Nothing offers to rewrite it: its bytes would not survive.
         assert!(harness.query_by_label("Accept Incoming").is_none());
-        harness.get_by_label_contains("not UTF-8");
         assert_eq!(std::fs::read(repo.join("file"))?, before);
         Ok(())
     }
@@ -7354,7 +7351,7 @@ mod tests {
             .entry(workspace)
             .or_default()
             .reveal(Tab::Conflicts);
-        harness.run_steps(3);
+        conflicts::tests::wait(&mut harness, "This is a link");
         assert!(harness.query_by_label("Accept Incoming").is_none());
         assert_eq!(std::fs::read_to_string(&outside)?, markers);
         Ok(())
