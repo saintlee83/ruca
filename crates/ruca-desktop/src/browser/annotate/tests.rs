@@ -619,6 +619,13 @@ fn a_drawing_is_copied_with_its_marks_and_can_be_had_back_once_discarded() -> io
     h.key_press_modifiers(Modifiers::COMMAND, Key::Z);
     h.run_steps(2);
     assert_eq!(marks(&mut h), Some(3));
+    // So does the application menu, one step at a time.
+    use crate::app_menu::{Action, choose_for_test};
+    for (action, left) in [(Action::Redo, 2), (Action::Undo, 3)] {
+        choose_for_test(h.state_mut(), action);
+        h.run_steps(2);
+        assert_eq!(marks(&mut h), Some(left));
+    }
 
     // The page going on, or another tab in front, leaves the drawing.
     tx.send(Told::Started("https://example.org/b".into()))

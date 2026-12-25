@@ -663,17 +663,34 @@ impl Desktop {
         }
     }
 
+    /// Whether the tree takes the keys: a row was clicked, and nothing else has the keyboard.
+    fn tree_takes_keys(&self, ctx: &egui::Context) -> bool {
+        self.tree_keys
+            && (ctx.memory(|m| m.focused().is_none()) || self.search.tree_focused(ctx))
+            && self.renaming_entry.is_none()
+            && self.prompt.is_none()
+            && !self.terminal_has_keyboard()
+    }
+
+    /// The same for the application menu, which is there while the tree is not.
+    pub(crate) fn tree_has_keys(&self, ctx: &egui::Context) -> bool {
+        self.tree_shown() && self.tree_takes_keys(ctx)
+    }
+
+    /// Whether Command-Z has a change of this workspace's explorer to undo.
+    pub(crate) fn tree_can_undo(&self) -> bool {
+        self.tree_undo
+            .as_ref()
+            .is_some_and(|(made, _)| Some(made) == self.workspace.as_ref())
+    }
+
     /// Orca's keys in the tree once a row was clicked, while nothing else has the keyboard:
     /// arrows move and, with Shift, extend; Right and Left open and close a folder; Enter
     /// renames; Space opens; Delete moves the selection to the trash; Command-Z undoes the
     /// last rename, move or deletion; Escape lets go of the selection.
     fn tree_keys(&mut self, ui: &mut Ui, order: &[(PathBuf, bool, bool)]) {
         self.file_keys(ui.ctx(), order);
-        let busy = (ui.memory(|m| m.focused().is_some()) && !self.search.tree_focused(ui.ctx()))
-            || self.renaming_entry.is_some()
-            || self.prompt.is_some()
-            || self.terminal_has_keyboard();
-        if !self.tree_keys || busy {
+        if !self.tree_takes_keys(ui.ctx()) {
             return;
         }
         use egui::{Key, Modifiers};

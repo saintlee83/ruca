@@ -3651,6 +3651,7 @@ impl Desktop {
     /// Runs the keyboard command pressed this frame.
     fn shortcuts(&mut self, ctx: &egui::Context) {
         let queued = self.queued_tab_switch.take();
+        let undoing = std::mem::take(&mut self.app_menu.typed);
         // Keys are waited for only while the shortcuts page is in front: leaving it by any
         // way gives up the change, so the app's keys never stay off.
         if self.page != Page::Settings || self.settings_pane != crate::settings::Pane::Shortcuts {
@@ -3679,6 +3680,9 @@ impl Desktop {
         if let Some(switch) = queued
             && switch.resume(self, ctx)
         {
+            return;
+        }
+        if undoing {
             return;
         }
         #[cfg(target_os = "macos")]

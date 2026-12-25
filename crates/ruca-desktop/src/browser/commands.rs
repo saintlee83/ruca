@@ -324,6 +324,23 @@ impl Desktop {
         }
     }
 
+    /// Whether the keys can undo, and redo, a mark of the drawing over the page in front.
+    pub(crate) fn drawing_steps(&self, ctx: &Context) -> (bool, bool) {
+        let front = self
+            .workspace
+            .as_ref()
+            .filter(|_| self.page == crate::Page::Workbench)
+            .and_then(|w| self.benches.get(w))
+            .and_then(|tabs| match tabs.front()? {
+                Tab::Browser => Some(&self.browser),
+                Tab::BrowserPage(id) => tabs.browser_pages.get(*id),
+                _ => None,
+            });
+        front
+            .filter(|_| ctx.memory(|m| m.focused().is_none()))
+            .map_or((false, false), |browser| browser.annotate.steps())
+    }
+
     pub(crate) fn find_in_browser(&mut self, ctx: &Context) -> bool {
         if self.tab_ime_owner.is_some()
             || ctx.input(|i| i.events.iter().any(|e| matches!(e, Event::Ime(_))))

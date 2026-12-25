@@ -309,3 +309,38 @@ fn a_file_trashed_through_a_link_put_in_the_folder_s_place_never_comes_in() -> i
     }
     Ok(())
 }
+
+#[test]
+fn the_menu_undoes_the_explorer_s_last_change_once_and_only_its_own() -> io::Result<()> {
+    use crate::app_menu::{Action, State, choose_for_test};
+    let root = tempfile::tempdir()?;
+    let (mut h, dir, _) = window(root.path())?;
+    let ctx = h.ctx.clone();
+    let allowed = |h: &Window, action| State::read(h.state(), &ctx).allowed(action);
+    let rename = |from: &str, name: &str| Prompt::Rename {
+        path: from.into(),
+        name: name.into(),
+    };
+    assert!(!allowed(&h, Action::Undo));
+    h.state_mut().change_entry(rename("notes", "second"))?;
+    h.state_mut().change_entry(rename("second", "third"))?;
+    h.state_mut().tree_keys = true;
+    h.run_steps(2);
+    assert!(allowed(&h, Action::Undo) && !allowed(&h, Action::Redo));
+    // Out of sight the explorer does not take the key.
+    h.state_mut().right_sidebar_open = false;
+    assert!(!allowed(&h, Action::Undo));
+    h.state_mut().right_sidebar_open = true;
+    let made = h.state().tree_undo.clone().unwrap();
+    h.state_mut().tree_undo = Some(("/elsewhere".into(), made.1.clone()));
+    assert!(!allowed(&h, Action::Undo));
+    h.state_mut().tree_undo = Some(made);
+    for _ in 0..2 {
+        choose_for_test(h.state_mut(), Action::Undo);
+        h.run_steps(3);
+        assert_eq!(h.state().error, None);
+        assert!(dir.join("second").exists() && !dir.join("third").exists());
+        assert!(!allowed(&h, Action::Undo));
+    }
+    Ok(())
+}
