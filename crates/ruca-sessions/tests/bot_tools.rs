@@ -247,15 +247,10 @@ fn claude_loads_the_skills_as_a_plugin_it_may_read() -> io::Result<()> {
     let (_, turn, ran) = world.run()?;
     assert_eq!(turn.state, "completed", "{turn:?}");
     let args: Vec<_> = ran["args"].as_array().unwrap().iter().collect();
-    let at = args
-        .iter()
-        .position(|arg| *arg == "--allowedTools")
-        .unwrap();
+    // Beside the one for the files of the chat.
     let rule = format!("Read(/{plugin}/**)");
-    assert_eq!(
-        args[at..at + 4],
-        ["--allowedTools", &rule, "--plugin-dir", &plugin]
-    );
+    let wanted = ["--allowedTools", &rule, "--plugin-dir", &plugin];
+    assert!(args.windows(4).any(|args| args == wanted), "{args:?}");
     let about = fs::read_to_string(Path::new(&plugin).join(".claude-plugin/plugin.json"))?;
     assert_eq!(serde_json::from_str::<Value>(&about)?["name"], "ruca-bot");
 
@@ -263,7 +258,7 @@ fn claude_loads_the_skills_as_a_plugin_it_may_read() -> io::Result<()> {
     let (_, _, ran) = world.run()?;
     let args = ran["args"].to_string();
     assert!(
-        !args.contains("--plugin-dir") && !args.contains("--allowedTools"),
+        !args.contains("--plugin-dir") && !args.contains("bot-skills"),
         "{args}"
     );
     Ok(())
