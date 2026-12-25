@@ -309,15 +309,6 @@ const UNBOUND: &[Command] = &[
     Command::OpenPlugins,
 ];
 
-/// Orca's `implicitDefaultYields`: usual keys that came after users had chosen theirs. Each
-/// gives way to the same keys on another command in the user's file.
-const YIELDS: &[Command] = &[
-    Command::SwitchChat,
-    Command::DeleteWorkspace,
-    Command::ToggleDotfiles,
-    Command::OpenPlugins,
-];
-
 /// The ID and the title of each agent's [`Command::NewAgentTab`].
 static AGENT_TABS: LazyLock<BTreeMap<&'static str, (String, String)>> = LazyLock::new(|| {
     ruca_terminal::agents::ids()
@@ -352,6 +343,13 @@ pub(crate) fn conditional() -> impl Iterator<Item = Command> {
     ]
     .into_iter()
     .chain(agents)
+}
+
+/// The commands that came after users had chosen their keys. As Orca's `implicitDefaultYields`,
+/// their usual keys give way to the same ones on another command in the user's file. So do keys
+/// the file has for them: until they came, nothing in it was read for them.
+fn later(command: Command) -> bool {
+    command == Command::OpenPlugins || conditional().any(|c| c == command)
 }
 
 impl Command {
@@ -664,9 +662,7 @@ fn bindings(chords: &Chords) -> Vec<(Command, Modifiers, Option<Key>)> {
         bindings.extend(chosen.into_iter().map(|(m, k)| (command, m, k)));
     }
     bindings.retain(|(command, modifiers, key)| {
-        !YIELDS.contains(command)
-            || changed.contains(command)
-            || !given.contains(&(held(*modifiers), *key))
+        !given.contains(&(held(*modifiers), *key)) || changed.contains(command) || !later(*command)
     });
     bindings.sort_by_key(|(_, modifiers, _)| {
         std::cmp::Reverse(held(*modifiers).iter().filter(|on| **on).count())
@@ -844,8 +840,7 @@ fn runs_once(command: Command) -> bool {
             | Command::CloseAllTabs
             | Command::ReopenClosedTab
             | Command::ToggleChangesView
-            | Command::OpenPlugins
-    ) || conditional().any(|c| c == command)
+    ) || later(command)
 }
 
 /// Keep the position of the first matching press. The caller uses it to
@@ -858,13 +853,17 @@ fn consume_press(
 ) -> Option<Option<(Command, usize)>> {
     // Shift reverses the recent tabs, and Orca's Create worktree also has it.
     let shifts = matches!(command, Command::RecentTab | Command::NewWorkspace);
-    let matches_key = |actual: Key, m: Modifiers| {
+    let matches_key = |actual: Key, physical: Option<Key>, m: Modifiers| {
+        // With Shift the period key types a colon on a German keyboard and many others.
+        let period = (actual, physical) == (Key::Colon, Some(Key::Period)) && key == Key::Period;
+        let actual = if period { key } else { actual };
         is_press(actual, m, modifiers, key)
             || shifts && is_press(actual, m, modifiers | Modifiers::SHIFT, key)
     };
-    let at = events.iter().position(
-        |e| matches!(e, Event::Key{key:k,pressed:true,modifiers:m,..} if matches_key(*k,*m)),
-    )?;
+    let at = events.iter().position(|e| {
+        matches!(e, Event::Key { key: k, physical_key: p, pressed: true, modifiers: m, .. }
+            if matches_key(*k, *p, *m))
+    })?;
     let mut first = !runs_once(command);
     let mut paired = false;
     events.retain(|event| {
@@ -874,12 +873,12 @@ fn consume_press(
         paired = false;
         if let Event::Key {
             key: k,
+            physical_key: p,
             pressed: true,
             repeat,
             modifiers: m,
-            ..
         } = event
-            && matches_key(*k, *m)
+            && matches_key(*k, *p, *m)
         {
             paired = matches!(command, Command::SelectTab(_))
                 && m.alt
@@ -1065,6 +1064,22 @@ mod tests {
                 ..Chord::of_binding(both, Some(bracket))
             };
             assert_eq!(saved.keys(), Some((both, Some(bracket))));
+        }
+    }
+
+    #[test]
+    fn a_period_that_shift_makes_a_colon_is_still_that_key() {
+        let both = Modifiers::COMMAND | Modifiers::SHIFT;
+        // A colon is on the period key of a German keyboard, and beside L on an American one.
+        for (at, ran) in [
+            (Key::Period, Some(Command::ToggleDotfiles)),
+            (Key::Semicolon, None),
+        ] {
+            let mut input = frame(both, Some(Key::Colon));
+            if let Event::Key { physical_key, .. } = &mut input.events[0] {
+                *physical_key = Some(at);
+            }
+            assert_eq!(press(&Chords::new(), input, false, None), ran);
         }
     }
 

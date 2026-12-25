@@ -498,7 +498,7 @@ Buttons and menu entries of tabs, terminal panes and the sidebars can have keys 
 
 | Command | What it acts on |
 | :- | :- |
-| `terminal.clear` | The pane with the keyboard. Output and scrollback go, except for the line of the cursor. A full-screen program keeps its screen. The saved output of the session stays: the pane shows it again after Ruca restarts. |
+| `terminal.clear` | The pane with the keyboard. Output and scrollback go, except for the line of the cursor. A full-screen program keeps its screen. The saved output of the session stays: it can return when the pane gets a new size, and does after Ruca restarts. |
 | `terminal.equalizePaneSizes` | The panes of the tab in front, unless one of them fills the tab. |
 | `terminal.setTitle`, `terminal.clearPaneTitle`, `terminal.copySessionId` | The pane with the keyboard. |
 | `tab.openQuickCommandsMenu` | The tab strip of the active group. The same keys close the menu. |
@@ -517,7 +517,7 @@ These have usual keys:
 | Toggle dotfiles | Command+Shift+Period | Ctrl+Shift+Period | While the file tree has the keyboard |
 | Open plugins | None | Ctrl+Shift+Y | Anywhere but in a text field other than the chat’s message |
 
-If your `keybindings.json` already uses one of these keys for another command, that command keeps it. Names this version of Ruca does not know, such as those of a newer one, get a warning and stay in the file.
+If your `keybindings.json` already uses one of these keys for another command, that command keeps it. If the file gives a command of these two tables keys that another command has, such as `terminal.clear` the palette’s Mod+K, the other command keeps them, too, and **Settings → Shortcuts** shows a warning. Names this version of Ruca does not know, such as those of a newer one, get a warning and stay in the file.
 
 On macOS, **Shortcuts → Conflicts** flags shortcuts captured by Mission Control’s desktop switches. This check uses the current layout’s unmodified digit keys. Remap the shortcut in Ruca or change the corresponding entry in System Settings.
 

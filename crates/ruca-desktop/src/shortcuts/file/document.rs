@@ -1,7 +1,7 @@
 //! Version 1 of keybindings.json. A common section is overlaid by the current
 //! platform. Keep the original object so editing one binding preserves the rest.
 use super::super::{
-    Bound, Chord, Chords, Command, Key, bindings, defaults, fixed, held, name, unbound,
+    Bound, Chord, Chords, Command, Key, bindings, defaults, fixed, held, later, name, unbound,
 };
 use super::chord::{bindings_for, format_binding};
 use serde::{Deserialize, Deserializer, de};
@@ -103,7 +103,14 @@ fn parse_section(
             }
             continue;
         };
-        let chords = bindings_for(command, value).map_err(|e| format!("{id} — {e}"))?;
+        let chords = match bindings_for(command, value) {
+            Ok(chords) => chords,
+            Err(e) if later(command) => {
+                warnings.push(format!("{id} — {e} It is ignored."));
+                continue;
+            }
+            Err(e) => return Err(format!("{id} — {e}")),
+        };
         let mut insert = |cmd, chords| {
             if overrides.insert(name(cmd), Bound::Many(chords)).is_some() {
                 return Err(format!("{id} is assigned twice in this section."));
@@ -147,6 +154,31 @@ fn parse_section(
         }
     }
     Ok(overrides)
+}
+
+/// Takes from the commands that came later the keys another one has. The file with both was
+/// valid when nothing knew their names, as one with Orca's keys, and all of it must stay so.
+fn give_way(chords: &mut Chords, warnings: &mut Vec<String>) -> Result<(), String> {
+    let (late, mut kept): (Vec<_>, Vec<_>) =
+        bindings(chords).into_iter().partition(|(c, ..)| later(*c));
+    for (command, modifiers, key) in late {
+        let same = |m, k| k == key && held(m) == held(modifiers);
+        let other = kept
+            .iter()
+            .find(|(c, m, k)| *c != command && same(*m, *k))
+            .map(|(other, ..)| other.action());
+        let (Some(other), Some(Bound::Many(keys))) = (other, chords.get_mut(&name(command))) else {
+            kept.push((command, modifiers, key));
+            continue;
+        };
+        keys.retain(|chord| !chord.keys().is_some_and(|(m, k)| same(m, k)));
+        let chord = format_binding(&Chord::of_binding(modifiers, key))?;
+        warnings.push(format!(
+            "{chord} is assigned to {other}, so {} does not get it. Choose other keys.",
+            command.action()
+        ));
+    }
+    Ok(())
 }
 
 fn validate(chords: &Chords) -> Result<(), String> {
@@ -216,6 +248,7 @@ impl Document {
                 }
             }
         }
+        give_way(&mut chords, &mut warnings)?;
         validate(&chords)?;
         for (command, modifiers, key, title) in fixed::overlaps(&chords) {
             let chord = format_binding(&Chord::of_binding(modifiers, Some(key)))?;

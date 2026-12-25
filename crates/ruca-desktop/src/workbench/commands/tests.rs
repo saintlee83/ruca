@@ -142,13 +142,16 @@ fn clear_keeps_the_line_of_the_cursor_and_types_only_where_that_redraws_it() -> 
     front(&mut h).focused_mut().seed_find_rows("ED");
     assert_eq!(text(&mut h, 1), "$ typED");
 
-    // A line editor redraws its prompt on Control+L, and runs nothing.
-    let line = "\r\nold\r\n$ ";
-    front(&mut h)
-        .focused_mut()
-        .seed_find_rows(&format!("\x1b[?2004h{line}"));
-    press(&mut h, Key::F9);
-    assert_eq!(text(&mut h, 1), "$");
+    // Claude Code draws its screen again on Control+L. Droid changes what its agent may do, and
+    // what runs in a shell that cannot be looked into may do anything.
+    for (program, typed) in [("droid", 0), ("Shell", 0), ("claude", 1)] {
+        let pane = front(&mut h).focused_mut();
+        pane.title = program.into();
+        pane.seed_find_rows("\x1b[?2004h\r\nold\r\n$ ");
+        press(&mut h, Key::F9);
+        assert_eq!(text(&mut h, 1), "$", "{program}");
+        assert_eq!(shell.typed().len(), typed, "{program}");
+    }
     assert_eq!(shell.typed(), b"\x0c");
     assert!(other.typed().is_empty());
 
@@ -160,6 +163,51 @@ fn clear_keeps_the_line_of_the_cursor_and_types_only_where_that_redraws_it() -> 
     press(&mut h, Key::F9);
     assert_eq!(text(&mut h, 1), "program");
     assert_eq!(shell.typed(), b"\x0c\x1b[20~");
+    Ok(())
+}
+
+#[cfg(unix)]
+#[test]
+fn clear_has_a_shell_draw_its_prompt_again_only_while_it_runs_nothing() -> io::Result<()> {
+    use std::process::{Command as Process, Stdio};
+    let root = tempfile::tempdir()?;
+    let (mut h, [_, shell]) = panes(root.path())?;
+    shell
+        .db
+        .execute_batch("CREATE TABLE resource_root(worker INTEGER,worker_born INTEGER,pid INTEGER,born INTEGER)")
+        .unwrap();
+    let born = |pid| ruca_sessions::resources::birth(pid).unwrap();
+    let worker = std::process::id();
+    // Each ends with its input, one with a program of its own.
+    for (script, busy) in [("cat; :", true), ("exec cat", false)] {
+        let mut process = Process::new("/bin/sh")
+            .args(["-c", script])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .spawn()?;
+        shell.db.execute("DELETE FROM resource_root", []).unwrap();
+        shell
+            .db
+            .execute(
+                "INSERT INTO resource_root VALUES(?,?,?,?)",
+                (worker, born(worker), process.id(), born(process.id())),
+            )
+            .unwrap();
+        let pane = front(&mut h).focused_mut();
+        pane.title = "Shell".into();
+        let late = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while busy && !pane.runs_command() {
+            assert!(std::time::Instant::now() < late);
+            std::thread::yield_now();
+        }
+        pane.seed_find_rows("\x1b[?2004h\r\nold\r\n$ ");
+        pane.clear();
+        assert_eq!(text(&mut h, 1), "$");
+        assert_eq!(shell.typed().is_empty(), busy);
+        drop(process.stdin.take());
+        process.wait()?;
+    }
+    assert_eq!(shell.typed(), b"\x0c");
     Ok(())
 }
 
@@ -203,6 +251,24 @@ fn a_pane_s_title_is_set_and_cleared_by_keys_and_no_letter_reaches_a_shell() -> 
     assert_eq!(shells[1].typed(), b"\x1b[19~");
     assert!(shells[0].typed().is_empty());
 
+    // Typed and entered at once, it all stays with the field.
+    press(&mut h, Key::F9);
+    h.input_mut().events.push(Event::Text("!".into()));
+    press(&mut h, Key::Enter);
+    let name = names(&mut h)[1].clone().unwrap();
+    assert!(name.ends_with('!'));
+    assert_eq!(shells[1].typed(), b"\x1b[19~");
+    // So does the key that picks a row of the title's menu.
+    h.get_by_label(&format!("Rename pane {name}"))
+        .click_secondary();
+    h.run_steps(3);
+    h.get_by_label("Clear Pane Title").focus();
+    h.run_steps(2);
+    press(&mut h, Key::Enter);
+    assert_eq!(names(&mut h), [None, None]);
+    assert_eq!(h.ctx.memory(|m| m.focused()), Some(input));
+    assert_eq!(shells[1].typed(), b"\x1b[19~");
+
     // From the palette the field gets the keyboard, too.
     h.state_mut().palette = Some("set title".into());
     h.run_steps(4);
@@ -244,6 +310,8 @@ fn a_text_field_elsewhere_keeps_the_keys_of_a_pane_s_commands() -> io::Result<()
     assert!(TextEdit::load_state(&h.ctx, field).is_some());
     press(&mut h, Key::F9);
     assert!(front(&mut h).focused().naming.is_none());
+    let plugins = |h: &Window| !h.state().away(&h.ctx).contains(&Command::OpenPlugins);
+    assert!(!plugins(&h));
     // The search of the pane itself is a part of it.
     front(&mut h).focused_mut().open_find();
     h.ctx.memory_mut(|m| m.surrender_focus(field));
@@ -257,6 +325,12 @@ fn a_text_field_elsewhere_keeps_the_keys_of_a_pane_s_commands() -> io::Result<()
     pane.open_find();
     h.run_steps(4);
     assert!(shells.iter().all(|shell| shell.typed().is_empty()));
+    // In the message of a pane's chat, Open plugins runs as in any chat.
+    let message = front(&mut h).focused().input_id();
+    TextEdit::store_state(&h.ctx, message, Default::default());
+    assert!(!plugins(&h));
+    h.ctx.memory_mut(|m| m.request_focus(message));
+    assert!(plugins(&h));
     press(&mut h, Key::F9);
     assert!(front(&mut h).focused().naming.is_some());
     Ok(())
@@ -437,6 +511,20 @@ fn the_other_commands_act_where_they_have_meaning() -> io::Result<()> {
     };
     assert!(!delete(&mut h));
     let card = h.state().card_order[0].clone();
+    // Out of sight, the list has no keyboard.
+    let hidden: [fn(&mut Desktop, bool); 2] = [
+        |app, on| app.sidebar_open = !on,
+        |app, on| app.activity_view = on,
+    ];
+    for hide in hidden {
+        h.state_mut().list_cursor = Some(card.clone());
+        h.run_steps(1);
+        assert!(h.state().acts(Command::DeleteWorkspace));
+        hide(h.state_mut(), true);
+        assert!(!delete(&mut h));
+        hide(h.state_mut(), false);
+        h.run_steps(2);
+    }
     h.state_mut().list_cursor = Some(card.clone());
     h.run_steps(1);
     assert!(h.state().list_cursor == Some(card.clone()));
@@ -481,5 +569,25 @@ fn an_agent_s_command_is_listed_for_an_installed_one_and_starts_no_other() -> io
     assert!(h.state().acts(Command::NewAgentTab("codex")));
     press(&mut h, Key::F9);
     assert!(h.state().session_starts.is_empty());
+    Ok(())
+}
+
+#[test]
+fn the_key_that_picks_a_tab_is_not_for_its_terminal() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let (mut h, shells) = panes(root.path())?;
+    let input = front(&mut h).focused().input_id();
+    for key in [Key::Enter, Key::Space] {
+        h.get_by_role_and_label(egui::accesskit::Role::Button, "project")
+            .focus();
+        h.run_steps(2);
+        assert_ne!(h.ctx.memory(|m| m.focused()), Some(input));
+        if key == Key::Space {
+            h.input_mut().events.push(Event::Text(" ".into()));
+        }
+        press(&mut h, key);
+        assert_eq!(h.ctx.memory(|m| m.focused()), Some(input));
+    }
+    assert!(shells.iter().all(|shell| shell.typed().is_empty()));
     Ok(())
 }

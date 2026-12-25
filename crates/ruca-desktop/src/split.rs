@@ -9,7 +9,7 @@ use crate::shortcuts::{self, Command};
 use crate::state::QuickCommand;
 use crate::terminal::{Link, LinkClick, LinkWorkspace, Terminal};
 use crate::theme;
-use eframe::egui::{self, Align, Frame, Label, Layout, RichText, Ui};
+use eframe::egui::{self, Align, Event, Frame, Key, Label, Layout, RichText, Ui};
 use ruca_sessions::Uuid;
 
 #[derive(Clone, PartialEq, serde::Serialize, serde::Deserialize)]
@@ -536,11 +536,15 @@ fn pane_body(
     // others are chromeless, their controls over the terminal's top while the pointer is there.
     let titled = terminal.name.is_some() || terminal.naming.is_some();
     let headed = (split && !terminal.expanded) || titled || terminal.chat_visible();
+    let grabbed = terminal.grabs_focus();
     if headed {
         header(ui, terminal, commands, split, workspace, &mut action);
     }
     if !terminal.chat_visible() && terminal.find.is_some() {
         find_bar(ui, terminal);
+    }
+    if terminal.grabs_focus() && !grabbed {
+        ui.input_mut(|i| drop_ending_key(&mut i.events));
     }
     // The window's padding around the text, and Orca's dimming of a pane out of focus.
     let prefs = theme::terminal_prefs(ui.ctx());
@@ -713,6 +717,35 @@ fn pane_body(
     action.map(|action| (terminal.id(), action))
 }
 
+/// A field, a menu, a tab or a button above a terminal gives it the keyboard in the frame of the
+/// key that ends it. That key and what was typed before it are not for the program: Enter would
+/// run what stands at its prompt, and an agent would stop its work on Escape.
+pub(crate) fn drop_ending_key(events: &mut Vec<Event>) {
+    let press = |wanted: &[Key]| {
+        events.iter().position(
+            |e| matches!(e, Event::Key { key, pressed: true, .. } if wanted.contains(key)),
+        )
+    };
+    let Some(end) = press(&[Key::Enter, Key::Escape]).or_else(|| press(&[Key::Space])) else {
+        return;
+    };
+    // Space on a button types one, too.
+    let space = matches!(events.get(end + 1), Some(Event::Text(text)) if text == " ");
+    let mut at = 0..;
+    events.retain(|event| {
+        at.next() > Some(end + usize::from(space))
+            || !matches!(
+                event,
+                Event::Key { .. }
+                    | Event::Text(_)
+                    | Event::Ime(_)
+                    | Event::Paste(_)
+                    | Event::Copy
+                    | Event::Cut
+            )
+    });
+}
+
 /// Where the window says whether Terminal attention is on.
 pub(crate) const ATTENTION: &str = "ruca-terminal-attention";
 
@@ -869,15 +902,9 @@ fn header(
                     .desired_width(200.0),
             );
             if field.lost_focus() {
-                // The terminal below gets the keyboard back in this frame, but not the key that
-                // ended the edit: Enter would run what stands at its prompt.
-                let [_, escape] = ui.input_mut(|i| {
-                    [egui::Key::Enter, egui::Key::Escape]
-                        .map(|key| i.consume_key(egui::Modifiers::NONE, key))
-                });
                 // Escape leaves the name as it was; an empty one drops the title.
                 let name = terminal.naming.take().unwrap_or_default();
-                if !escape {
+                if !ui.input(|i| i.key_pressed(egui::Key::Escape)) {
                     let name = name.trim();
                     terminal.name = (!name.is_empty()).then(|| name.to_owned());
                 }
@@ -1079,9 +1106,7 @@ fn find_bar(ui: &mut Ui, terminal: &mut Terminal) {
             if ui.input(|i| i.key_pressed(egui::Key::Enter)) {
                 step = Some(ui.input(|i| i.modifiers.shift));
                 field.request_focus();
-            } else if ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
-                // Not for the terminal, which gets the keyboard back in this frame: an agent
-                // would stop its work on it.
+            } else if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
                 close = true;
             }
         }
@@ -1126,6 +1151,36 @@ fn find_bar(ui: &mut Ui, terminal: &mut Terminal) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_terminal_gets_only_what_was_typed_after_the_key_that_gave_it_the_keyboard() {
+        let press = |key| Event::Key {
+            key,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        };
+        let typed = |text: &str| Event::Text(text.into());
+        let composed = Event::Ime(egui::ImeEvent::Commit("한".into()));
+        let (space, enter) = (press(Key::Space), press(Key::Enter));
+        for (mut events, left) in [
+            (vec![composed, enter.clone(), typed("l")], vec![typed("l")]),
+            // A space belongs to the title, unless it is what pressed a button.
+            (vec![space.clone(), typed(" "), enter], vec![]),
+            (vec![space, typed(" "), typed("l")], vec![typed("l")]),
+            (vec![typed("a"), press(Key::Escape)], vec![]),
+            // A click ends nothing that was typed.
+            (vec![typed("l")], vec![typed("l")]),
+            (
+                vec![Event::PointerGone, press(Key::Enter)],
+                vec![Event::PointerGone],
+            ),
+        ] {
+            drop_ending_key(&mut events);
+            assert_eq!(events, left);
+        }
+    }
 
     fn shape(split: &Split<u8>) -> String {
         match split {

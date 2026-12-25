@@ -3913,6 +3913,9 @@ impl Desktop {
         }
         if self.project_sidebar_visible() {
             self.sidebar(ctx);
+        } else {
+            // Out of sight the list keeps no keyboard: Delete workspace would act on its card.
+            self.list_cursor = None;
         }
         if self.page == Page::Workbench {
             self.board_drawer(ctx);

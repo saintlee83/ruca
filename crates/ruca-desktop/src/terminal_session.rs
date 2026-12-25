@@ -381,10 +381,10 @@ impl Attachment {
         Ok(())
     }
     /// Drops the output kept here. As in Orca, the line of the cursor moves to the top: a shell
-    /// does not print its prompt again. With `redraw` the program does, on Control+L.
+    /// does not print its prompt again.
     // shortcut: only the program clears the screen that the session's owner keeps. Without its
     // redraw a new size of the pane brings the last screen back, until the owner can clear, too.
-    pub(super) fn clear(&mut self, redraw: bool) -> io::Result<()> {
+    pub(super) fn clear(&mut self) {
         let screen = self.parser.screen_mut();
         screen.set_scrollback(0);
         let (row, column) = screen.cursor_position();
@@ -397,7 +397,6 @@ impl Attachment {
             screen.attributes_formatted()
         );
         self.parser.process_snapshot(bytes.as_bytes());
-        if redraw { self.send(b"\x0c") } else { Ok(()) }
     }
     pub(super) fn send(&mut self, bytes: &[u8]) -> io::Result<()> {
         self.active_at = Instant::now();

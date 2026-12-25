@@ -1719,6 +1719,10 @@ impl Desktop {
         if let Some(index) = dragged {
             self.tab_dragging = Some((index, dropped));
         }
+        if menu_action.is_some() || select.is_some() || close.is_some() {
+            // The terminal of the tab in front then gets the keyboard, but not the key.
+            ui.input_mut(|i| crate::split::drop_ending_key(&mut i.events));
+        }
         if let Some((index, action)) = menu_action {
             self.apply_tab_menu(ui.ctx(), &workspace, strip, index, action);
             return;

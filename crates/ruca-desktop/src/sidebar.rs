@@ -2286,6 +2286,9 @@ impl Desktop {
             // As in Orca, revealing a workspace brings their list back.
             self.activity_view = false;
         }
+        if self.activity_view {
+            self.list_cursor = None;
+        }
         let rail = self.settings.app_rail;
         if rail && self.activity_view {
             // Opened from the rail, Activity has the sidebar and its title to itself.

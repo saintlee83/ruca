@@ -50,7 +50,7 @@ impl Desktop {
                 self.workspace.is_some() && (self.is_git() || self.has_folder_tools())
             }
             Command::ToggleChildren => self.child_fold().is_some(),
-            Command::DeleteWorkspace => self.list_cursor.is_some(),
+            Command::DeleteWorkspace => self.list_position().is_some(),
             Command::ToggleDotfiles => self.tree_shown(),
             Command::BotItemBack => self.bot_item_shown(),
             Command::NewAgentTab(_) => self.workspace.is_some() && self.startable(command),
@@ -82,8 +82,10 @@ impl Desktop {
                 !has_keyboard || !self.acts(*command)
             })
             .collect();
-        // As in Orca, a text field other than the chat's message keeps these keys.
-        if field.is_some() && !self.composer_has_keyboard(ctx) {
+        // As in Orca, a text field other than the message of a chat keeps these keys.
+        let message = field.is_some_and(|id| pane.is_some_and(|pane| pane.input_id() == id))
+            || self.composer_has_keyboard(ctx);
+        if field.is_some() && !message {
             away.push(Command::OpenPlugins);
         }
         away
