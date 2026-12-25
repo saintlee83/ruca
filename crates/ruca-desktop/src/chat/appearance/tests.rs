@@ -279,10 +279,13 @@ fn conversation(root: &Path) -> io::Result<(Window, Uuid)> {
 fn chat_settings_and_shortcuts_share_text_size_and_width_changes_both_lanes() -> io::Result<()> {
     let root = tempfile::tempdir()?;
     let (mut h, id) = conversation(root.path())?;
+    let has = |value: Option<String>, text| value.is_some_and(|v| v.contains(text));
     let measure = |h: &Window| {
         let field = h.state().conversations[&id].composer_input.unwrap();
         let composer = h.ctx.read_response(field).unwrap().rect;
-        let answer = h.get_by_label_contains("Regular needle").rect();
+        let answer = h
+            .get_by(|n| n.role() == Role::Label && has(n.value(), "Regular needle"))
+            .rect();
         (composer.width(), answer.left())
     };
     let normal = measure(&h);

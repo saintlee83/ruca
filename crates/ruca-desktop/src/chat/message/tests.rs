@@ -58,10 +58,15 @@ fn two_code_blocks_wrap_independently_and_copy_the_original_text() -> io::Result
         format!("Before\n\n````rust\n{long}\n````\n\n> ```text\n> second snippet\n> ```\n\nAfter");
     let (mut h, _, id) = window(temp.path(), &markdown)?;
     assert_eq!(h.get_all_by_label("Wrap lines").count(), 2);
-    let before = h.get_by_label_contains("let first").rect().height();
+    let code = |h: &Window| {
+        let text = |value: Option<String>| value.is_some_and(|v| v.contains("let first"));
+        let code = h.get_by(|n| n.role() == Role::Label && text(n.value()));
+        code.rect().height()
+    };
+    let before = code(&h);
     h.get_all_by_label("Wrap lines").next().unwrap().click();
     h.run_steps(4);
-    assert!(h.get_by_label_contains("let first").rect().height() > before);
+    assert!(code(&h) > before);
     assert_eq!(h.get_all_by_label("Wrap lines").count(), 1);
     h.get_by_label("Disable line wrap");
     h.get_all_by_label("Copy code").next().unwrap().click();
@@ -96,7 +101,7 @@ fn two_code_blocks_wrap_independently_and_copy_the_original_text() -> io::Result
     h.get_by_label("Disable line wrap").click();
     h.run_steps(3);
     assert_eq!(h.get_all_by_label("Wrap lines").count(), 2);
-    assert_eq!(h.get_by_label_contains("let first").rect().height(), before);
+    assert_eq!(code(&h), before);
     Ok(())
 }
 

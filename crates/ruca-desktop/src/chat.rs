@@ -2147,12 +2147,13 @@ impl Chat {
                     ui.ctx().request_repaint();
                 }
                 let mut latest = false;
+                let follows = self.walk.follows(self.transcript.follows());
                 let salt = ("conversation-history", self.current, self.before);
                 let mut area = egui::ScrollArea::vertical()
                     .id_salt(salt)
                     .auto_shrink([false, false])
-                    .animated(!finding)
-                    .stick_to_bottom(!finding && self.transcript.follows());
+                    .animated(!finding && !self.walk.scrolls())
+                    .stick_to_bottom(!finding && follows);
                 if jump {
                     area = area.vertical_scroll_offset(f32::MAX);
                 } else if let Some(y) = self
@@ -2278,7 +2279,7 @@ impl Chat {
                                                 );
                                                 self.walk.message(
                                                     ui,
-                                                    (t.number, 0),
+                                                    walk::name(t.number, 0),
                                                     "You",
                                                     Some(t.created_ms),
                                                     find::Body::Prompt(body),
@@ -2429,7 +2430,7 @@ impl Chat {
                                         );
                                         self.walk.message(
                                             ui,
-                                            (t.number, steers::answer_part(index)),
+                                            walk::name(t.number, steers::answer_part(index)),
                                             &format!("{agent:?}"),
                                             None,
                                             find::Body::Reply(piece.answer, &message),
@@ -2457,6 +2458,7 @@ impl Chat {
                                     };
                                     let images = step.steer.as_ref().map_or(&[][..], |s| &s.images);
                                     open_find |= steers::Bubble {
+                                        id: step.id.as_deref(),
                                         turn: t,
                                         sessions,
                                         assets,
@@ -2502,7 +2504,7 @@ impl Chat {
                                     );
                                     self.walk.message(
                                         ui,
-                                        (t.number, answer_part),
+                                        walk::name(t.number, answer_part),
                                         &format!("{agent:?}"),
                                         t.finished_ms,
                                         find::Body::Reply(rest, &message),
@@ -2585,6 +2587,7 @@ impl Chat {
                                             continue;
                                         }
                                         open_find |= steers::Bubble {
+                                            id: id.as_deref(),
                                             turn: t,
                                             sessions,
                                             assets,
@@ -2700,6 +2703,7 @@ impl Chat {
                 ) || latest
                 {
                     self.go_latest();
+                    self.walk.latest(ui);
                     ui.ctx().request_repaint();
                 }
                 // A turn is scrolled to once.

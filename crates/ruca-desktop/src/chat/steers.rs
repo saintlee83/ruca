@@ -68,6 +68,8 @@ pub(super) enum Fate {
 }
 
 pub(super) struct Bubble<'a> {
+    /// The message's own ID, which it keeps once it is read.
+    pub id: Option<&'a str>,
     pub turn: &'a Turn,
     pub sessions: &'a Store,
     pub assets: Option<pictures::Scope<'a>>,
@@ -123,7 +125,11 @@ impl Bubble<'_> {
                 Fate::Waiting | Fate::Unknown => None,
             };
             let said = find::Body::Prompt(body);
-            self.walk.message(ui, key, "You", read, said, &message);
+            let name = match self.id {
+                Some(id) => egui::Id::new(("steer", id)),
+                None => walk::name(key.0, part),
+            };
+            self.walk.message(ui, name, "You", read, said, &message);
             let authored = super::documents::authored(&shown);
             self.pictures
                 .references(ui, self.assets, self.turn.session, false, authored);

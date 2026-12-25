@@ -1,5 +1,5 @@
-use crate::chat::{Chat, Provider, Store, Turn, Uuid, steps::Step};
-use eframe::egui::{self, Event, Key, Modifiers, vec2};
+use crate::chat::{Chat, Provider, Queued, Store, Turn, Uuid, edit_cards, steps::Step};
+use eframe::egui::{self, Event, ImeEvent, Key, Modifiers, Rect, vec2};
 use egui_kittest::{
     Harness,
     kittest::{NodeT, Queryable},
@@ -67,6 +67,46 @@ fn focused(h: &Window) -> String {
         .unwrap_or_default()
 }
 
+/// Where a text is painted, if any of it can be seen.
+pub(in crate::chat) fn painted<S>(h: &Harness<'_, S>, text: &str) -> Option<Rect> {
+    h.output().shapes.iter().find_map(|s| match &s.shape {
+        egui::Shape::Text(shape) if shape.galley.text().contains(text) => {
+            let rect = shape.galley.rect.translate(shape.pos.to_vec2());
+            rect.intersect(s.clip_rect).is_positive().then_some(rect)
+        }
+        _ => None,
+    })
+}
+
+/// The top of a text that can be seen.
+#[track_caller]
+fn top(h: &Window, text: &str) -> f32 {
+    painted(h, text)
+        .unwrap_or_else(|| panic!("{text:?} is out of view"))
+        .top()
+}
+
+fn ringed(h: &Window) -> bool {
+    let rect = h.get_by_label(&focused(h)).rect();
+    h.output().shapes.iter().any(|shape| {
+        matches!(&shape.shape, egui::Shape::Rect(ring)
+            if ring.stroke.width == 2. && ring.rect.center().distance(rect.center()) < 1.)
+    })
+}
+
+/// Some lines below each answer, so that the chat is longer than its view.
+fn lengthen(h: &mut Window, lines: usize) {
+    for turn in &mut h.state_mut().turns {
+        turn.answer += &"\n\nMore of it".repeat(lines);
+    }
+    h.run_steps(4);
+}
+
+fn send(h: &mut Window, events: impl IntoIterator<Item = Event>) {
+    h.input_mut().events.extend(events);
+    h.step();
+}
+
 #[track_caller]
 fn at(h: &Window, text: &str) {
     let label = focused(h);
@@ -117,17 +157,14 @@ fn the_messages_are_one_stop_of_tab_and_the_actions_follow_the_marked_one() -> i
 fn arrows_move_the_mark_into_view_and_page_keys_leave_it() -> io::Result<()> {
     let root = tempfile::tempdir()?;
     let (_, mut h) = window(root.path())?;
-    for turn in &mut h.state_mut().turns {
-        turn.answer += &"\n\nMore of it".repeat(12);
-    }
-    h.run_steps(4);
+    lengthen(&mut h, 12);
     assert_eq!(h.query_all_by_label("Copy message").count(), 1);
     back(&mut h);
     let seen = |h: &Window, text: &str| {
         let label = focused(h);
         assert!(label.contains(text), "{label:?}, {text:?}");
-        let rect = h.get_by_label(&label).rect();
-        assert!(rect.top() > 30. && rect.top() < 500., "{label}: {rect}");
+        let top = top(h, text);
+        assert!(top > 0. && top < 520., "{label}: {top}");
     };
     seen(&h, "Third answer");
     press(&mut h, Modifiers::NONE, Key::ArrowUp);
@@ -140,17 +177,18 @@ fn arrows_move_the_mark_into_view_and_page_keys_leave_it() -> io::Result<()> {
     seen(&h, "First question");
     press(&mut h, Modifiers::NONE, Key::ArrowUp);
     seen(&h, "First question");
-    h.get_by_label("Reply to your message");
+    assert_eq!(h.query_all_by_label("Reply to your message").count(), 2);
     press(&mut h, Modifiers::ALT, Key::ArrowDown);
     seen(&h, "First question");
-    let top = |h: &Window| h.get_by_label("First question").rect().top();
-    let before = top(&h);
+    let before = top(&h, "First question");
     press(&mut h, Modifiers::NONE, Key::PageDown);
     assert!(focused(&h).contains("First question"));
-    assert!(top(&h) < before - 200.);
-    press(&mut h, Modifiers::NONE, Key::PageUp);
+    assert!(painted(&h, "First question").is_none());
+    // At once: an animation would go on to where it began when older turns arrive.
+    h.key_press(Key::PageUp);
+    h.run_steps(2);
     seen(&h, "First question");
-    assert!((top(&h) - before).abs() < 1.);
+    assert!((top(&h, "First question") - before).abs() < 1.);
     press(&mut h, Modifiers::NONE, Key::ArrowDown);
     seen(&h, "First answer");
     press(&mut h, Modifiers::NONE, Key::End);
@@ -178,12 +216,19 @@ fn the_context_menu_and_the_actions_work_without_the_pointer() -> io::Result<()>
         press(&mut h, Modifiers::NONE, Key::ArrowUp);
     }
     at(&h, "Second question");
-    let rect = h.get_by_label(&focused(&h)).rect();
-    let ringed = h.output().shapes.iter().any(|shape| {
-        matches!(&shape.shape, egui::Shape::Rect(ring)
-            if ring.stroke.width == 2. && ring.rect.center().distance(rect.center()) < 1.)
-    });
-    assert!(ringed, "the marked message has the ring of the focus");
+    // The wheel hides the ring until the next key.
+    let wheel = Event::MouseWheel {
+        unit: egui::MouseWheelUnit::Point,
+        delta: vec2(0., 5.),
+        modifiers: Modifiers::NONE,
+    };
+    send(&mut h, [wheel]);
+    h.run_steps(3);
+    assert!(!ringed(&h));
+    press(&mut h, Modifiers::NONE, Key::ArrowUp);
+    press(&mut h, Modifiers::NONE, Key::ArrowDown);
+    at(&h, "Second question");
+    assert!(ringed(&h), "the marked message has the ring of the focus");
     press(&mut h, Modifiers::SHIFT, Key::F10);
     let mut items = vec![focused(&h)];
     for _ in 0..3 {
@@ -195,13 +240,13 @@ fn the_context_menu_and_the_actions_work_without_the_pointer() -> io::Result<()>
     press(&mut h, Modifiers::NONE, Key::Escape);
     assert!(h.query_by_label("Rewind to here").is_none());
     at(&h, "Second question");
-    // From one of its controls as well.
-    press(&mut h, Modifiers::NONE, Key::Tab);
     press(&mut h, Modifiers::SHIFT, Key::F10);
     press(&mut h, Modifiers::NONE, Key::Enter);
     h.get_by_label("Replying to your message");
     assert!(writing(&h));
+    h.state_mut().prompt = "Because".into();
     assert!(h.state().outgoing().0.contains("Second question"));
+    h.state_mut().prompt.clear();
 
     back(&mut h);
     // Cancel reply and Show the original message stand before the field.
@@ -276,6 +321,7 @@ fn the_mark_stays_on_its_message_and_moves_on_when_that_is_gone() -> io::Result<
     at(&h, "First question");
     // Older turns can be let go as well.
     h.state_mut().turns.push(turn(8, "Fifth"));
+    h.run_steps(4);
     h.state_mut().turns.drain(..2);
     h.run_steps(5);
     at(&h, "Fifth question");
@@ -341,5 +387,243 @@ fn a_message_says_who_wrote_it_when_and_the_start_of_its_text() -> io::Result<()
         label.starts_with("You, ") && !label.ends_with(' '),
         "{label:?}"
     );
+    Ok(())
+}
+
+#[test]
+fn a_file_of_an_answer_keeps_its_own_menu() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let (_, mut h) = window(root.path())?;
+    let edited = ruca_sessions::chat::edits::Kind::Edited;
+    let step = edit_cards::tests::edit("a.rs", edited, edit_cards::tests::PATCH);
+    h.state_mut().turns[2].steps = vec![step];
+    h.run_steps(4);
+    back(&mut h);
+    for _ in 0..12 {
+        press(&mut h, Modifiers::NONE, Key::Tab);
+        if focused(&h) == "a.rs" {
+            break;
+        }
+    }
+    assert_eq!(focused(&h), "a.rs");
+    press(&mut h, Modifiers::SHIFT, Key::F10);
+    h.get_by_label("Copy Path");
+    press(&mut h, Modifiers::NONE, Key::Escape);
+    assert_eq!(focused(&h), "a.rs");
+    Ok(())
+}
+
+#[test]
+fn a_scroll_bar_within_a_message_is_no_stop() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let (_, mut h) = window(root.path())?;
+    let wide = "let wide = 1; ".repeat(40);
+    h.state_mut().turns[2].answer = format!("Code\n\n```\n{wide}\n```");
+    h.run_steps(6);
+    back(&mut h);
+    let mut round = vec![];
+    while !writing(&h) {
+        press(&mut h, Modifiers::NONE, Key::Tab);
+        round.push(focused(&h));
+        assert!(round.len() < 15, "{round:?}");
+    }
+    round.pop();
+    assert!(round.iter().all(|label| !label.is_empty()), "{round:?}");
+    Ok(())
+}
+
+#[test]
+fn an_input_method_composes_from_the_first_letter_on() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let (_, mut h) = window(root.path())?;
+    let preedit = |text: &str| Event::Ime(ImeEvent::Preedit(text.into()));
+    let commit = |text: &str| Event::Ime(ImeEvent::Commit(text.into()));
+    let (on, off) = (
+        Event::Ime(ImeEvent::Enabled),
+        Event::Ime(ImeEvent::Disabled),
+    );
+    let ends = |text: &str| [off.clone(), commit(text), off.clone()];
+    // The input method can come on in a frame of its own.
+    for apart in [false, true] {
+        back(&mut h);
+        at(&h, "Third answer");
+        assert!(ringed(&h));
+        assert!(h.output().platform_output.ime.is_some());
+        send(&mut h, [on.clone()]);
+        at(&h, "Third answer");
+        if apart {
+            h.run_steps(2);
+        }
+        send(&mut h, [preedit("ㅎ")]);
+        assert!(h.output().platform_output.ime.is_some());
+        h.step();
+        assert!(writing(&h));
+        assert_eq!(h.state().composer(), "ㅎ");
+        send(&mut h, [preedit("하")]);
+        send(&mut h, [preedit("한")]);
+        assert_eq!(h.state().composer(), "한");
+        send(&mut h, ends("한"));
+        send(&mut h, [on.clone(), preedit("글")]);
+        send(&mut h, ends("글"));
+        h.run_steps(2);
+        assert_eq!(h.state().composer(), "한글");
+        h.state_mut().prompt.clear();
+        h.run_steps(2);
+    }
+    // All in one frame, after a letter that came as text.
+    back(&mut h);
+    let mut events = vec![Event::Text("g".into()), on, preedit("한")];
+    events.extend(ends("한"));
+    events.push(Event::Text("!".into()));
+    send(&mut h, events);
+    h.run_steps(3);
+    assert!(writing(&h));
+    assert_eq!(h.state().composer(), "g한!");
+    Ok(())
+}
+
+#[test]
+fn without_a_message_box_keys_stay_with_the_message() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let (_, mut h) = window(root.path())?;
+    h.state_mut().before = Some(7);
+    h.run_steps(4);
+    assert!(!writing(&h) && h.state().composer_input.is_none());
+    for _ in 0..40 {
+        back(&mut h);
+        if focused(&h).ends_with(": Third answer") {
+            break;
+        }
+    }
+    press(&mut h, Modifiers::NONE, Key::ArrowUp);
+    press(&mut h, Modifiers::NONE, Key::ArrowUp);
+    at(&h, "Second answer");
+    let held = h.ctx.memory(|m| m.focused());
+    for typed in ["h", " "] {
+        send(&mut h, [Event::Text(typed.into())]);
+        h.run_steps(5);
+        press(&mut h, Modifiers::NONE, Key::Space);
+        assert_eq!(h.ctx.memory(|m| m.focused()), held);
+    }
+    press(&mut h, Modifiers::NONE, Key::Tab);
+    assert_ne!(h.ctx.memory(|m| m.focused()), held);
+    press(&mut h, Modifiers::NONE, Key::Escape);
+    assert_eq!(h.ctx.memory(|m| m.focused()), held);
+    press(&mut h, Modifiers::NONE, Key::Escape);
+    assert_eq!(h.ctx.memory(|m| m.focused()), None);
+    // Nor is a control nearby given the keys when all messages go.
+    let before = held.unwrap();
+    h.ctx.memory_mut(|m| m.request_focus(before));
+    h.run_steps(3);
+    at(&h, "Second answer");
+    h.state_mut().turns.clear();
+    h.run_steps(6);
+    assert_eq!(focused(&h), "");
+    Ok(())
+}
+
+#[test]
+fn a_message_that_goes_away_leaves_the_view_where_it_is() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let (_, mut h) = window(root.path())?;
+    lengthen(&mut h, 12);
+    h.state_mut().turns[2].answer = "Third answer".into();
+    h.run_steps(4);
+    back(&mut h);
+    press(&mut h, Modifiers::NONE, Key::Home);
+    for _ in 0..8 {
+        press(&mut h, Modifiers::NONE, Key::PageDown);
+    }
+    assert!(focused(&h).contains("First question"));
+    let before = top(&h, "Third question");
+    h.state_mut().turns.remove(0);
+    h.run_steps(6);
+    at(&h, "Second question");
+    assert!((top(&h, "Third question") - before).abs() < 1.);
+    // On the way back to the newest message the mark comes along.
+    press(&mut h, Modifiers::NONE, Key::Home);
+    assert!(painted(&h, "Third question").is_none());
+    h.get_by_label("Jump to latest").click();
+    h.run_steps(6);
+    assert!(focused(&h).contains("Third answer"));
+    assert!((top(&h, "Third question") - before).abs() < 1.);
+    Ok(())
+}
+
+#[test]
+fn new_output_is_followed_but_not_past_a_marked_message() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let (_, mut h) = window(root.path())?;
+    lengthen(&mut h, 12);
+    let grow = |h: &mut Window| {
+        h.state_mut().turns[2].answer += &"\n\nNew output".repeat(20);
+        h.run_steps(5);
+    };
+    let end = |h: &Window| h.state().transcript.follows();
+    back(&mut h);
+    grow(&mut h);
+    assert!(end(&h), "the last message is marked");
+    h.state_mut().turns[2].answer = "Third answer".into();
+    h.run_steps(5);
+    press(&mut h, Modifiers::NONE, Key::ArrowUp);
+    let before = top(&h, "Third question");
+    grow(&mut h);
+    assert!((top(&h, "Third question") - before).abs() < 1.);
+    press(&mut h, Modifiers::NONE, Key::Escape);
+    assert!(writing(&h) && end(&h));
+    grow(&mut h);
+    assert!(end(&h));
+    // Who has scrolled away stays there.
+    back(&mut h);
+    press(&mut h, Modifiers::NONE, Key::Home);
+    press(&mut h, Modifiers::NONE, Key::Escape);
+    assert!(writing(&h) && !end(&h));
+    top(&h, "First question");
+    // End goes below what stands under the last message.
+    h.state_mut().turns[2].state = "failed".into();
+    h.state_mut().turns[2].error = Some("No luck\n".repeat(20));
+    h.run_steps(4);
+    back(&mut h);
+    press(&mut h, Modifiers::NONE, Key::End);
+    assert!(focused(&h).contains("Third answer") && end(&h));
+    grow(&mut h);
+    assert!(end(&h));
+    Ok(())
+}
+
+#[test]
+fn a_waiting_message_keeps_the_mark_when_it_is_read() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let (_, mut h) = window(root.path())?;
+    let first = Uuid::new_v4();
+    let waiting = [(first, "Do this"), (Uuid::new_v4(), "Do that")].map(|(id, prompt)| Queued {
+        id,
+        revision: 1,
+        prompt: prompt.into(),
+        image_attachments: vec![],
+        plan: false,
+    });
+    let last = h.state_mut().turns.last_mut().unwrap();
+    (last.state, last.finished_ms) = ("running".into(), None);
+    last.answer.clear();
+    h.state_mut().queue_state.steers = waiting.into();
+    h.run_steps(4);
+    back(&mut h);
+    assert_eq!(focused(&h), "You: Do that");
+    press(&mut h, Modifiers::NONE, Key::ArrowUp);
+    assert_eq!(focused(&h), "You: Do this");
+    h.state_mut().queue_state.steers.remove(0);
+    h.state_mut().turns[2].steps = vec![Step {
+        action: crate::chat::steps::STEERED.into(),
+        target: "Do this".into(),
+        id: Some(first.to_string()),
+        steer: Some(Steer {
+            images: vec![],
+            after: 0,
+        }),
+        ..Step::default()
+    }];
+    h.run_steps(5);
+    assert_eq!(focused(&h), "You: Do this");
     Ok(())
 }

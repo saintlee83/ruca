@@ -669,5 +669,29 @@ fn a_room_s_messages_are_walked_with_the_keyboard() -> io::Result<()> {
     press(&mut f, Modifiers::NONE, Key::Enter);
     assert_eq!(f.h.state().room.draft(), "@Sage a");
     assert_eq!(f.h.ctx.memory(|m| m.focused()), f.h.state().room.input);
+
+    // From the end of a long one the view goes along, and comes back to follow new answers.
+    let long = "More\n\n".repeat(60);
+    f.post(
+        "Long",
+        &[(sage, "completed", &format!("{long}The end"), None)],
+    )?;
+    f.refresh();
+    f.h.run_steps(4);
+    let seen = |f: &Fixture, text| crate::chat::walk::tests::painted(&f.h, text).is_some();
+    assert!(seen(&f, "The end") && !seen(&f, "Looks good"));
+    // Cancel reply stands before the field.
+    while !press(&mut f, Modifiers::SHIFT, Key::Tab).starts_with("Sage: ") {}
+    let first = press(&mut f, Modifiers::NONE, Key::Home);
+    assert!(first.ends_with(": First"), "{first}");
+    assert!(seen(&f, "Looks good") && !seen(&f, "The end"));
+    press(&mut f, Modifiers::NONE, Key::End);
+    f.post(
+        "Third",
+        &[(sage, "completed", &format!("{long}Over"), None)],
+    )?;
+    f.refresh();
+    f.h.run_steps(4);
+    assert!(f.h.state().room.at_end);
     Ok(())
 }
