@@ -1466,6 +1466,24 @@ async fn exclusive_creation_requires_its_own_active_grant_and_preserves_existing
     Ok(())
 }
 
+#[test]
+fn a_closed_standard_output_ends_a_command_without_a_message() -> Result<()> {
+    let tmp = tempdir()?;
+    let (reader, writer) = std::io::pipe()?;
+    drop(reader);
+    let out = Command::new(env!("CARGO_BIN_EXE_ruca-host"))
+        .env("RUCA_HOME", tmp.path().join("profile"))
+        .arg("--identity-file")
+        .arg(tmp.path().join("host.db"))
+        .arg("relay-identity")
+        .stdout(writer)
+        .stderr(Stdio::piped())
+        .output()?;
+    assert_eq!(String::from_utf8_lossy(&out.stderr), "");
+    assert_eq!(out.status.code(), Some(141));
+    Ok(())
+}
+
 #[path = "paired/chat_image.rs"]
 mod chat_image;
 #[cfg(unix)]

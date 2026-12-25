@@ -3018,21 +3018,23 @@ impl Review {
                                 Edit::Cancel => {}
                                 Edit::Pending => ui.data_mut(|d| d.insert_temp(editing, draft)),
                             }
-                        } else if ui
-                            .add(
-                                egui::Label::new(egui::RichText::new(&note.text).size(12.5))
-                                    .truncate()
-                                    .sense(egui::Sense::click()),
-                            )
-                            .on_hover_text("Edit note")
-                            .clicked()
-                        {
-                            ui.data_mut(|d| {
-                                d.insert_temp(
-                                    editing,
-                                    crate::diff::NoteEditor::new(note.text.clone()),
+                        } else {
+                            let edit = ui
+                                .add(
+                                    egui::Label::new(egui::RichText::new(&note.text).size(12.5))
+                                        .truncate()
+                                        .sense(egui::Sense::click()),
                                 )
-                            });
+                                .on_hover_text("Edit note");
+                            controls::name_button(&edit, &note.text, "Edit note");
+                            if edit.clicked() {
+                                ui.data_mut(|d| {
+                                    d.insert_temp(
+                                        editing,
+                                        crate::diff::NoteEditor::new(note.text.clone()),
+                                    )
+                                });
+                            }
                         }
                         if note.sent {
                             ui.label(egui::RichText::new("Sent").size(11.0).weak());

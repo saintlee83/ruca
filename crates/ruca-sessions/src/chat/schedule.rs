@@ -443,8 +443,8 @@ impl Chats {
         Ok(match state {
             Some(s) => matches!(s.as_str(), "queued" | "running"),
             None => {
-                error.is_none()
-                    && at.saturating_sub(created) < self.start_wait(&id, own_worktree)?
+                // Either way, as the clock can have moved back.
+                error.is_none() && at.abs_diff(created) < self.start_wait(&id, own_worktree)?
             }
         })
     }

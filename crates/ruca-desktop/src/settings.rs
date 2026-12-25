@@ -1984,7 +1984,7 @@ impl Desktop {
                         let named = projects.iter().find(|(p, _)| p == path);
                         named.map_or("Project not in list".to_owned(), |(_, name)| name.clone())
                     });
-                egui::ComboBox::from_id_salt("quick-command-scope")
+                let chooser = egui::ComboBox::from_id_salt("quick-command-scope")
                     .selected_text(shown)
                     .show_ui(ui, |ui| {
                         ui.selectable_value(&mut command.project, None, "Global");
@@ -1992,6 +1992,7 @@ impl Desktop {
                             ui.selectable_value(&mut command.project, Some(path.clone()), name);
                         }
                     });
+                controls::name(&chooser.response, "Scope");
                 ui.checkbox(&mut command.append_enter, "Append Enter — run immediately");
                 ui.label(
                     RichText::new("Submit immediately instead of only inserting text.")

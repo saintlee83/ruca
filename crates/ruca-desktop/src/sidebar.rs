@@ -2450,7 +2450,8 @@ impl Desktop {
         let mut request = None;
         // Orca's keyboard in the list: arrows, Home and End move between cards, Enter opens
         // one and Command+Backspace deletes it. A click or another field ends it.
-        if self.list_cursor.is_some() {
+        // The keys belong to a dialog over the list, such as the one that deletes a card.
+        if self.list_cursor.is_some() && ui.memory(|m| m.top_modal_layer().is_none()) {
             let count = self.card_order.len();
             let ctx = ui.ctx().clone();
             let elsewhere =
@@ -2947,6 +2948,7 @@ impl Desktop {
                             .font(theme::sans(13.5))
                             .desired_width(at.width()),
                     );
+                    controls::name(&edit, "Workspace name");
                     if !edit.has_focus() && !edit.lost_focus() {
                         edit.request_focus();
                     }
@@ -4699,7 +4701,7 @@ impl Desktop {
         self.next.get_or_insert(Navigation::Refresh);
     }
 
-    fn let_go(&mut self, path: &Path) {
+    pub(crate) fn let_go(&mut self, path: &Path) {
         self.search.forget(path);
         self.forget_workspace(path);
         // Only after the checkout is gone: a refused removal leaves its sessions running.
