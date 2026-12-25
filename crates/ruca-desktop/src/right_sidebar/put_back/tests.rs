@@ -1,6 +1,9 @@
 use super::*;
 use crate::{Store, configure_style};
-use egui_kittest::{Harness, kittest::Queryable};
+use egui_kittest::{
+    Harness,
+    kittest::{NodeT, Queryable},
+};
 use std::fs;
 use std::time::{Duration, Instant};
 
@@ -64,8 +67,24 @@ fn undo(h: &mut Window) {
 fn throw(h: &mut Window, paths: &[&str]) -> io::Result<()> {
     let paths = paths.iter().map(PathBuf::from).collect();
     let workspace = h.state().workspace.clone().unwrap();
+    let ctx = h.ctx.clone();
+    h.state_mut().error = None;
     h.state_mut()
-        .change_entry(Prompt::TrashMany { workspace, paths })
+        .throw_away(&ctx, Prompt::TrashMany { workspace, paths })?;
+    thrown(h);
+    let error = h.state_mut().error.take();
+    error.map_or(Ok(()), |why| Err(io::Error::other(why)))
+}
+
+fn thrown(h: &mut Window) {
+    let deadline = Instant::now() + Duration::from_secs(90);
+    while h.state().trashing.is_some() {
+        assert!(Instant::now() < deadline, "the trash was never reached");
+        std::thread::sleep(Duration::from_millis(5));
+        h.run_steps(1);
+    }
+    // The dialog had the keyboard until now, and lets go of it a frame later.
+    h.run_steps(2);
 }
 
 #[test]
@@ -101,7 +120,14 @@ fn a_dialog_changes_nothing_in_a_workspace_opened_since() -> io::Result<()> {
             name,
         },
     ] {
-        let refused = h.state_mut().change_entry(prompt).unwrap_err().to_string();
+        let ctx = h.ctx.clone();
+        let refused = match prompt {
+            Prompt::Trash { .. } | Prompt::TrashMany { .. } => {
+                h.state_mut().throw_away(&ctx, prompt)
+            }
+            _ => h.state_mut().change_entry(prompt),
+        };
+        let refused = refused.unwrap_err().to_string();
         assert!(refused.contains("nothing was changed"), "{refused}");
         assert!(h.state().prompt.is_some());
     }
@@ -117,9 +143,11 @@ fn undo_puts_back_a_deleted_file_and_a_batch_with_a_folder() -> io::Result<()> {
     let (mut h, dir, trash) = window(root.path())?;
     let workspace = h.state().workspace.clone().unwrap();
     let path = "notes".into();
+    let ctx = h.ctx.clone();
     h.state_mut()
-        .change_entry(Prompt::Trash { workspace, path })?;
-    assert!(!dir.join("notes").exists());
+        .throw_away(&ctx, Prompt::Trash { workspace, path })?;
+    thrown(&mut h);
+    assert!(!dir.join("notes").exists() && h.state().prompt.is_none());
     undo(&mut h);
     assert_eq!(h.state().error, None);
     assert_eq!(fs::read_to_string(dir.join("notes"))?, "first");
@@ -154,7 +182,9 @@ fn undo_puts_back_a_deleted_file_and_a_batch_with_a_folder() -> io::Result<()> {
 fn a_batch_that_stops_part_way_can_be_undone() -> io::Result<()> {
     let root = tempfile::tempdir()?;
     let (mut h, dir, _) = window(root.path())?;
-    assert!(throw(&mut h, &["notes", "missing", "docs"]).is_err());
+    let error = throw(&mut h, &["notes", "missing", "docs"]).unwrap_err();
+    let error = error.to_string();
+    assert!(error.starts_with("Could not move missing to the trash: "));
     assert!(!dir.join("notes").exists());
     // The dialog stays for what is left.
     assert!(
@@ -163,6 +193,90 @@ fn a_batch_that_stops_part_way_can_be_undone() -> io::Result<()> {
     h.state_mut().prompt = None;
     undo(&mut h);
     assert_eq!(fs::read_to_string(dir.join("notes"))?, "first");
+    Ok(())
+}
+
+#[test]
+fn the_window_goes_on_while_items_are_on_their_way_to_the_trash() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let other = root.path().join("other");
+    fs::create_dir(&other)?;
+    fs::write(other.join("notes"), "other")?;
+    Store::new(root.path().join("profile")).add(&other)?;
+    let (mut h, _, trash) = window(root.path())?;
+    let paths = h.state().projects.iter().map(|p| p.path.clone());
+    let paths: Vec<_> = paths.collect();
+    let find = |name| paths.iter().find(|p| p.ends_with(name)).unwrap().clone();
+    let (dir, other) = (find("project"), find("other"));
+    visit(&mut h, &dir);
+    // Each item waits until the test lets it go.
+    let (go, wait) = std::sync::mpsc::channel::<()>();
+    let (wait, bin) = (std::sync::Mutex::new(wait), bin(trash));
+    h.state_mut().bin = Arc::new(move |folder, path| {
+        wait.lock().unwrap().recv().map_err(io::Error::other)?;
+        bin(folder, path)
+    });
+    let ask = |h: &mut Window, paths: &[&str]| {
+        let paths = paths.iter().map(PathBuf::from).collect();
+        let workspace = dir.clone();
+        h.state_mut().prompt = Some(Prompt::TrashMany { workspace, paths });
+        h.run_steps(3);
+        h.get_by_label("Move to trash").click();
+        h.run_steps(3);
+    };
+    let closing = |h: &mut Window| {
+        h.state_mut().next = Some(crate::Navigation::Close);
+        h.run_steps(2);
+        matches!(h.state_mut().next.take(), Some(crate::Navigation::Close))
+    };
+    ask(&mut h, &["notes", "docs"]);
+    // The dialog waits, whatever is pressed, and so does closing the window.
+    h.get_by_label(crate::sidebar::THROWING);
+    for button in ["Move to trash", "Cancel"] {
+        let node = h.get_by_label(button);
+        assert!(node.accesskit_node().is_disabled(), "{button}");
+    }
+    h.key_press(egui::Key::Escape);
+    h.run_steps(3);
+    assert!(h.state().prompt.is_some() && closing(&mut h));
+    // Something else, as the command line, opens another workspace before the end.
+    visit(&mut h, &other);
+    for _ in 0..2 {
+        go.send(()).unwrap();
+    }
+    thrown(&mut h);
+    assert!(h.state().prompt.is_none() && h.state().error.is_none());
+    assert!(!dir.join("notes").exists() && !dir.join("docs").exists());
+    assert!(!h.state().tree_can_undo());
+    undo(&mut h);
+    assert_eq!(fs::read_to_string(other.join("notes"))?, "other");
+    visit(&mut h, &dir);
+    undo(&mut h);
+    assert_eq!(h.state().error, None);
+    assert_eq!(fs::read_to_string(dir.join("notes"))?, "first");
+    assert!(dir.join("docs/guide.md").exists());
+
+    // Another folder is at the path by the end. What went is of the one that was asked about.
+    #[cfg(unix)]
+    {
+        let (here, away) = (dir.clone(), root.path().join("away"));
+        let (bin, moved) = (self::bin(root.path().join("trash")), away.clone());
+        h.state_mut().bin = Arc::new(move |folder, path| {
+            let back = bin(folder, path)?;
+            fs::rename(&here, &moved)?;
+            fs::create_dir(&here)?;
+            fs::write(here.join("notes"), "new")?;
+            Ok(back)
+        });
+        ask(&mut h, &["notes", "docs/guide.md"]);
+        thrown(&mut h);
+        let error = h.state().error.clone().unwrap();
+        assert!(error.starts_with("Could not move docs/guide.md"), "{error}");
+        h.state_mut().prompt = None;
+        undo(&mut h);
+        assert_eq!(fs::read_to_string(dir.join("notes"))?, "new");
+        assert_eq!(fs::read_to_string(away.join("notes"))?, "first");
+    }
     Ok(())
 }
 

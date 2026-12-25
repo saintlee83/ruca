@@ -93,7 +93,136 @@ pub(crate) struct Pending {
     job: Job<Failed>,
 }
 
+fn not_thrown(path: &Path, why: &io::Error) -> io::Error {
+    let path = path.display();
+    io::Error::other(format!("Could not move {path} to the trash: {why}"))
+}
+
+/// Items that a confirmed dialog has on the way to the trash. The dialog waits for the end.
+pub(crate) struct Trashing {
+    workspace: PathBuf,
+    /// The folder that was at the workspace's path.
+    root: copy::Identity,
+    job: Job<Thrown>,
+}
+
+struct Thrown {
+    trashed: Vec<Trashed>,
+    /// Why one did not go, and what is still there of all that was asked for.
+    stopped: Option<(String, Vec<PathBuf>)>,
+}
+
+impl Trashing {
+    /// Lets the moves end when no frame will come any more.
+    pub(crate) fn finish(&self) {
+        self.job.settle(crate::sidebar::END_LIMIT);
+    }
+}
+
 impl Desktop {
+    /// Moves what `prompt` names to the trash, each in turn; the first that cannot go stops the
+    /// rest. A refused prompt stays open, and so does one under way.
+    pub(crate) fn throw_away(&mut self, ctx: &egui::Context, prompt: Prompt) -> io::Result<()> {
+        let (workspace, paths) = match &prompt {
+            Prompt::TrashMany { workspace, paths } => (workspace.clone(), paths.clone()),
+            Prompt::Trash { workspace, path } => (workspace.clone(), vec![path.clone()]),
+            _ => return Ok(()),
+        };
+        self.prompt = Some(prompt);
+        // The same path can be another file there.
+        let here = self.workspace.as_ref() == Some(&workspace);
+        let Some(explorer) = self.explorer.as_mut().filter(|_| here) else {
+            return Err(elsewhere(&workspace));
+        };
+        if self.trashing.is_some() {
+            return Err(io::Error::other(
+                "Other items are still on their way to the trash. Try again when they are there.",
+            ));
+        }
+        for path in &paths {
+            let free = self.file_copy.allow_moving(&workspace, path);
+            free.and_then(|()| explorer.removable(path))
+                .map_err(|e| not_thrown(path, &e))?;
+        }
+        let (bin, root, id) = (self.bin.clone(), explorer.root.clone(), explorer.id);
+        let top = workspace.clone();
+        let job = Job::start(ctx, move || {
+            let picked: HashSet<&Path> = paths.iter().map(PathBuf::as_path).collect();
+            let mut trashed = vec![];
+            let mut stopped = None;
+            for path in &paths {
+                // What lies in a folder picked with it goes with the folder.
+                if path.ancestors().skip(1).any(|a| picked.contains(a)) {
+                    continue;
+                }
+                match Trashed::throw(&bin, &root, &top, path) {
+                    Ok(item) => trashed.push(item),
+                    Err(e) => {
+                        let why = not_thrown(path, &e).to_string();
+                        // What went would stop the next try again.
+                        let left = paths.iter().filter(|p| root.symlink_metadata(p).is_ok());
+                        stopped = Some((why, left.cloned().collect()));
+                        break;
+                    }
+                }
+            }
+            Ok(Thrown { trashed, stopped })
+        });
+        self.trashing = Some(Trashing {
+            workspace,
+            root: id,
+            job,
+        });
+        Ok(())
+    }
+
+    pub(crate) fn finish_trash(&mut self) {
+        let Some(result) = self.trashing.as_ref().and_then(|t| t.job.poll()) else {
+            return;
+        };
+        let Some(Trashing {
+            workspace, root, ..
+        }) = self.trashing.take()
+        else {
+            return;
+        };
+        let (trashed, stopped) = match result {
+            Ok(thrown) => (thrown.trashed, thrown.stopped),
+            Err(e) => (vec![], Some((e.to_string(), vec![]))),
+        };
+        let many = matches!(self.prompt, Some(Prompt::TrashMany { .. }));
+        if self.workspace.as_ref() == Some(&workspace) {
+            self.review.invalidate();
+            self.invalidate_explorer_search();
+            // Another folder can be at the same path by now.
+            if let Some(explorer) = self.explorer.as_mut().filter(|e| e.id == root) {
+                explorer.removed(trashed.iter().map(|item| item.path.as_path()));
+                // Command-Z works right after, also for an item deleted from its menu.
+                self.tree_keys |= !trashed.is_empty();
+                if many && stopped.is_none() {
+                    self.tree_selection.clear();
+                }
+            }
+        }
+        if !trashed.is_empty() {
+            let undo = Undo::Trashed(trashed);
+            self.tree_undo.insert(workspace, (root, undo));
+        }
+        // Something else can have closed the dialog or asked another question.
+        match (&mut self.prompt, stopped) {
+            (Some(Prompt::Trash { .. } | Prompt::TrashMany { .. }), None) => self.prompt = None,
+            (_, None) => {}
+            (prompt, Some((why, left))) => {
+                if let Some(Prompt::TrashMany { paths, .. }) = prompt
+                    && !left.is_empty()
+                {
+                    *paths = left;
+                }
+                self.error = Some(why);
+            }
+        }
+    }
+
     /// Gives an entry its old name or folder back. Another one that has its new name by now is
     /// asked about first, and an undo that fails can be tried again.
     pub(super) fn move_back(&mut self, workspace: PathBuf, made_in: copy::Identity, moved: Moved) {

@@ -1107,6 +1107,7 @@ struct Desktop {
     tree_undo: HashMap<PathBuf, (explorer::copy::Identity, right_sidebar::put_back::Undo)>,
     bin: right_sidebar::put_back::Bin,
     putting_back: Option<right_sidebar::put_back::Pending>,
+    trashing: Option<right_sidebar::put_back::Trashing>,
     /// A file the editor refused, and why: Orca's Retry, Open with default app and Open
     /// anyway ask what next.
     open_failed: Option<navigation::FailedOpen>,
@@ -1446,6 +1447,7 @@ impl Desktop {
             tree_undo: HashMap::new(),
             bin: right_sidebar::put_back::system(),
             putting_back: None,
+            trashing: None,
             deleting_group: None,
             nested: None,
             preset_edit: None,
@@ -4002,6 +4004,7 @@ impl Desktop {
         self.sync_dock_badge();
         self.file_copy.finish_frame(ctx);
         self.finish_put_back();
+        self.finish_trash();
         focus::finish(ctx, self.app_menu.is_open(ctx));
         // At most once a second: a sidebar drag changes the state on every frame. A window
         // about to close has no later frame to save in.

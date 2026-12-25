@@ -423,6 +423,7 @@ impl Desktop {
     /// Whether a deletion from the dialog goes on, which a closing window would leave half done.
     pub(crate) fn deleting_worktree(&self) -> bool {
         self.deletion.is_some()
+            || self.trashing.is_some()
             || matches!(&self.prompt, Some(Prompt::Delete(_, Some(force), _)) if force.deleting())
             || self.kept_branch.as_ref().is_some_and(KeptBranch::deleting)
     }
@@ -432,6 +433,9 @@ impl Desktop {
     pub(crate) fn finish_deletion(&mut self) {
         self.stop_archive_scripts();
         self.finish_kept_branch();
+        if let Some(trashing) = &self.trashing {
+            trashing.finish();
+        }
         let mut gone = Vec::from_iter(self.cleanup.finish());
         if let Some(deletion) = self.deletion.take()
             && let Some(Ok((paths, _))) = deletion.job.settle(std::time::Duration::MAX)
