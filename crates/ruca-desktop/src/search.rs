@@ -532,6 +532,13 @@ impl Search {
         {
             shell.request_focus();
         }
+        // Else egui takes the focus along with an arrow, to a button beside the rows.
+        let arrows = egui::EventFilter {
+            horizontal_arrows: true,
+            vertical_arrows: true,
+            ..Default::default()
+        };
+        ui.memory_mut(|m| m.set_focus_lock_filter(shell.id, arrows));
     }
 
     pub(super) fn tree_focused(&self, ctx: &egui::Context) -> bool {

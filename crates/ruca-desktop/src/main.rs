@@ -10095,6 +10095,13 @@ mod tests {
                 .collect::<Vec<_>>()
         };
         click(&mut harness, "alpha", egui::Modifiers::NONE);
+        // Each arrow stays with the tree, not only the first one.
+        for name in ["beta", "notes"] {
+            harness.key_press(egui::Key::ArrowDown);
+            harness.run_steps(2);
+            assert_eq!(picked(&harness), [name]);
+        }
+        click(&mut harness, "alpha", egui::Modifiers::NONE);
         click(&mut harness, "notes", egui::Modifiers::SHIFT);
         assert_eq!(picked(&harness), ["alpha", "beta", "notes"]);
         click(&mut harness, "beta", egui::Modifiers::COMMAND);
@@ -10108,7 +10115,7 @@ mod tests {
         );
         harness.state_mut().prompt = None;
         // The tree gets the keyboard back from the dialog.
-        harness.run_steps(6);
+        harness.run_steps(8);
         // The arrows move the pick, Escape lets it go.
         harness.state_mut().tree_selection = vec!["alpha".into()];
         harness.state_mut().tree_anchor = Some("alpha".into());
