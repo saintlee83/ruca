@@ -288,6 +288,7 @@ fn name_and_menu(
             .truncate(),
     );
     let name = name.on_hover_text(&row.schedule.name);
+    controls::name_button(&name, &row.schedule.name, "Show details");
     if name.clicked() {
         *selected = Some(row.schedule.id);
     }
@@ -599,6 +600,8 @@ impl Desktop {
                                             })
                                             .response
                                             .interact(egui::Sense::click());
+                                        let says = format!("Use template {name}");
+                                        controls::name_button(&card, &says, about);
                                         if card.on_hover_text("Create from this template").clicked()
                                         {
                                             new_from = Some(Some(index));
@@ -723,17 +726,17 @@ impl Desktop {
                                                 Some(sort) => {
                                                     let arrow =
                                                         if page.sort == sort { " ↓" } else { "" };
-                                                    let text =
-                                                        RichText::new(format!("{label}{arrow}"))
-                                                            .size(12.0)
-                                                            .color(p.muted_foreground);
-                                                    if ui
-                                                        .add(
-                                                            egui::Label::new(text)
-                                                                .sense(egui::Sense::click()),
+                                                    let label = format!("{label}{arrow}");
+                                                    let head = ui.add(
+                                                        egui::Label::new(
+                                                            RichText::new(&label)
+                                                                .size(12.0)
+                                                                .color(p.muted_foreground),
                                                         )
-                                                        .clicked()
-                                                    {
+                                                        .sense(egui::Sense::click()),
+                                                    );
+                                                    controls::name_button(&head, &label, "Sort");
+                                                    if head.clicked() {
                                                         page.sort = sort;
                                                     }
                                                 }

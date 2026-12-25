@@ -232,3 +232,52 @@ fn opening_an_embedded_port_from_an_app_page_returns_to_the_browser_tab() -> io:
     }
     Ok(())
 }
+
+#[test]
+fn the_keyboard_reaches_every_action_of_a_port() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let mut app = std::mem::replace(
+        fixture(root.path())?.state_mut(),
+        Desktop::new(Store::new(root.path().join("unused")))?,
+    );
+    app.right_sidebar_open = true;
+    app.activity = crate::right_sidebar::Activity::Ports;
+    let mut h = Harness::builder()
+        .with_size(egui::vec2(1200., 690.))
+        .build_state(|ctx, app: &mut Desktop| app.show(ctx), app);
+    crate::configure_style(&h.ctx);
+    h.run_steps(4);
+    // The menu's entry `down` rows below the first.
+    let choose = |h: &mut Window, down: usize| {
+        h.get_by_label("Port 3300").focus();
+        h.run_steps(3);
+        h.key_press_modifiers(egui::Modifiers::SHIFT, egui::Key::F10);
+        h.run_steps(5);
+        for _ in 0..down {
+            h.key_press(egui::Key::ArrowDown);
+            h.run_steps(3);
+        }
+        // Released a frame later, which would leave none of the press's commands.
+        h.input_mut().events.push(egui::Event::Key {
+            key: egui::Key::Enter,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: Default::default(),
+        });
+        h.run_steps(1);
+    };
+    choose(&mut h, 0);
+    let opened = |c: &egui::OutputCommand| matches!(c, egui::OutputCommand::OpenUrl(url) if url.url == "http://localhost:3300");
+    assert!(h.output().platform_output.commands.iter().any(opened));
+    h.run_steps(5);
+    choose(&mut h, 1);
+    let copied = egui::OutputCommand::CopyText("http://localhost:3300".into());
+    assert!(h.output().platform_output.commands.contains(&copied));
+    h.run_steps(5);
+    choose(&mut h, 4);
+    h.run_steps(5);
+    h.get_by_label("Stop Process?");
+    assert_eq!(h.state().ports.stopping.as_ref().unwrap().port, 3300);
+    Ok(())
+}

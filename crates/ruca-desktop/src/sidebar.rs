@@ -2716,6 +2716,7 @@ impl Desktop {
                 // arrow. They stay while the menu is open, with the pointer on it.
                 let menu_id = id.with("actions");
                 let hovering = egui::Popup::is_id_open(ui.ctx(), menu_id)
+                    || crate::focus::within(ui, rect)
                     || ui
                         .ctx()
                         .pointer_hover_pos()
@@ -4242,7 +4243,7 @@ impl Desktop {
                             "" => "No status".to_owned(),
                             id => crate::board::status_label(id),
                         };
-                        egui::ComboBox::from_id_salt("workspace-status")
+                        let combo = egui::ComboBox::from_id_salt("workspace-status")
                             .selected_text(shown)
                             .show_ui(ui, |ui| {
                                 let known = crate::board::statuses();
@@ -4257,8 +4258,8 @@ impl Desktop {
                                     ui.selectable_value(status, other.clone(), other);
                                 }
                             })
-                            .response
-                            .labelled_by(label.id);
+                            .response;
+                        controls::label_combo(&combo, label.id);
                         let label = ui.horizontal(|ui| {
                             let label = ui.add(
                                 Label::new(RichText::new("Notes").size(13.0)).selectable(false),

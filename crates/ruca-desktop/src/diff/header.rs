@@ -90,8 +90,9 @@ pub(super) fn draw(
             theme::mono(11.5),
             p.foreground,
         );
+        // For the pointer only: the arrow's button does the same for the keys.
         if ui
-            .interact(title, id.with("title"), Sense::click())
+            .interact(title, id.with("title"), Sense::CLICK)
             .on_hover_text(path)
             .clicked()
         {
