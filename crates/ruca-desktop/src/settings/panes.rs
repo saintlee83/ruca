@@ -591,10 +591,7 @@ impl Desktop {
             quiet(ui, "Native system notifications for background events.");
             #[cfg(target_os = "macos")]
             if self.settings.notifications && crate::notify::refused(ui.ctx()) {
-                ui.colored_label(
-                    ui.visuals().warn_fg_color,
-                    "macOS is not showing Ruca's notifications. Turn on Allow notifications for ruca in System Settings.",
-                );
+                ui.colored_label(ui.visuals().warn_fg_color, crate::notify::REFUSED);
             }
             controls::rule(ui);
             ui.add_enabled_ui(self.settings.notifications, |ui| {
@@ -632,17 +629,7 @@ impl Desktop {
                 }
             });
             controls::rule(ui);
-            if ui.button("Send test notification").clicked() {
-                let s = &self.settings;
-                crate::notify::send(
-                    ui.ctx(),
-                    "Ruca",
-                    "Notifications are on.",
-                    &s.notify_sound,
-                    s.notify_volume,
-                    None,
-                );
-            }
+            crate::notify::test_button(ui, &self.settings);
         });
         // Orca's Notification sound.
         group(ui, "Notification sound", |ui| {

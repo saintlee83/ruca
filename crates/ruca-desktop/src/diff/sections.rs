@@ -147,6 +147,18 @@ impl DiffView {
         self.comments.noting()
     }
 
+    #[cfg(test)]
+    pub(crate) fn noting_on(note: super::Note) -> Self {
+        let mut view = Self::new(String::new());
+        view.comments.begin(note);
+        view
+    }
+
+    /// The note being written, as far as it is.
+    pub(crate) fn unfinished(&self) -> Option<super::Note> {
+        self.comments.unfinished()
+    }
+
     /// Goes on with a note that has text, begun on another patch.
     pub(crate) fn carry_note(&mut self, old: &Self) {
         (self.comments).carry(&old.comments, &self.text, &self.lines, &self.files);
