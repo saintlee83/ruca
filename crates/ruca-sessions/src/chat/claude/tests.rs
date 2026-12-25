@@ -24,7 +24,7 @@ fn given(pick: Selection, plan: bool, version: &str) -> Vec<String> {
         ..Default::default()
     };
     let mut cmd = Command::new("claude");
-    apply(&mut cmd, &options, plan, &mut probe);
+    apply(&mut cmd, &options, plan, probe);
     let args: Vec<_> = cmd
         .get_args()
         .map(|arg| arg.to_str().unwrap().to_owned())
@@ -65,6 +65,17 @@ fn a_turn_is_given_only_what_its_claude_takes_and_one_settings_option() {
     );
     // Claude would take another model than its default to be fast.
     assert!(given(pick(None, None, true), false, NOW).is_empty());
+}
+
+#[test]
+fn a_turn_does_not_wait_for_a_claude_that_never_says_its_version() {
+    let late = |seconds: &str| {
+        let mut probe = Command::new("sh");
+        probe.args(["-c", "sleep \"$0\"; echo 2.1.358", seconds]);
+        probe
+    };
+    assert_eq!(version(late("0"), PATIENCE), Some((2, 1, 358)));
+    assert_eq!(version(late("5"), Duration::from_millis(50)), None);
 }
 
 #[test]
@@ -153,5 +164,8 @@ fn a_profile_of_an_earlier_ruca_gains_the_fast_mode_and_keeps_its_choices() -> i
     chats.pick_effort(id, &pick(Some("fable"), None, true))?;
     assert!(store.chats()?.stored_options(id)?.fast);
     assert!(chats.bots()?.is_empty());
+    // Nothing is left to add at the next start, so that one does not wait for who writes.
+    chats.db.execute_batch("BEGIN IMMEDIATE").unwrap();
+    store.chats()?;
     Ok(())
 }

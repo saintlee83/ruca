@@ -1,6 +1,7 @@
 use super::*;
 use crate::chat::{
-    completion::CompletionReader, files, options::Options, rewind::tests::Fixture, titles::Change,
+    codex::Selection, completion::CompletionReader, files, options::Options,
+    rewind::tests::Fixture, titles::Change,
 };
 use std::{fs, path::Path, process::Command};
 
@@ -40,6 +41,12 @@ fn a_fork_has_the_turns_up_to_the_reply_and_the_chat_stays() -> io::Result<()> {
     );
     let (model, goal) = (Some("claude-opus-5-5".to_owned()), Some("Ship".to_owned()));
     chats.options(chat, Some(model.clone()), Some(goal))?;
+    let pick = Selection {
+        model: model.clone(),
+        effort: Some("high".into()),
+        fast: true,
+    };
+    chats.pick_effort(chat, &pick)?;
     chats.set_permission(chat, Some("accept-edits"))?;
     crate::chat::plans::set(&chats.db, &chat.to_string(), true)?;
     let homes = "CREATE TABLE paired_agent_homes(chat TEXT PRIMARY KEY,identity BLOB NOT NULL)";
@@ -75,8 +82,10 @@ fn a_fork_has_the_turns_up_to_the_reply_and_the_chat_stays() -> io::Result<()> {
         chats.stored_options(fork)?
             == Options {
                 model,
+                reasoning_effort: Some("high".into()),
+                fast: true,
+                goal: None,
                 permission: Some("accept-edits".into()),
-                ..Default::default()
             }
     );
     assert_eq!(chats.plan_mode(fork)?, Some(true));

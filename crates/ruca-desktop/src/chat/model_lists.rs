@@ -41,6 +41,8 @@ type Lists = Arc<Mutex<Vec<List>>>;
 pub(crate) struct Offer {
     pub models: Arc<[Listed]>,
     pub asking: bool,
+    /// Whether the agent named these, and not the built-in list.
+    pub told: bool,
 }
 
 impl Offer {
@@ -82,6 +84,7 @@ impl Source {
             rows.iter().map(|(id, l)| (id.to_string(), l.to_string()))
         };
         Offer {
+            told: known.is_some(),
             models: known.unwrap_or_else(|| built_in().collect()),
             asking,
         }

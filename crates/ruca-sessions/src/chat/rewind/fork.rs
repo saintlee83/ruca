@@ -373,8 +373,8 @@ impl Chats {
             ),
             (
                 "chat_options",
-                "INSERT INTO chat_options(chat,model,permission)
-                 SELECT ?1,model,permission FROM chat_options WHERE chat=?2",
+                "INSERT INTO chat_options(chat,model,permission,fast)
+                 SELECT ?1,model,permission,fast FROM chat_options WHERE chat=?2",
             ),
             (
                 "chat_codex_effort",

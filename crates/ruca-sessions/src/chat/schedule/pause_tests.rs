@@ -567,6 +567,19 @@ fn a_claude_bot_gives_its_effort_and_fast_mode_only_with_its_own_model() -> io::
     job.options.extra_args = Some("--model opus".into());
     let run = chats.reserve_run(&job, now() + 1, true)?.0;
     assert_eq!(options(run)?, (None, None, false));
+    // The chats it has keep theirs. Only in a group, where nobody could turn it off, it ends too.
+    let profile = chats.bot(bot)?;
+    let member = chats.create(&profile.cwd, Provider::Claude)?;
+    let row = [&bot.to_string(), &member.to_string()];
+    let join = "INSERT INTO bot_group_chats VALUES('room','group',?,'1',?)";
+    chats.db.execute(join, row).unwrap();
+    chats.start_with_settings(member, &profile)?;
+    assert_eq!(options(member)?, given);
+    let slow = settings(Some("fable"), false);
+    chats.set_bot_settings(bot, &slow)?;
+    assert_eq!(options(member)?, (given.0.clone(), given.1.clone(), false));
+    assert_eq!(options(blank)?, given);
+    chats.set_bot_settings(bot, &fast)?;
     // An earlier Ruca saves another model and leaves the rest of the row as it is.
     for model in ["opus", "fable"] {
         chats

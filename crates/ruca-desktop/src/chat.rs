@@ -2052,8 +2052,9 @@ impl Chat {
                                                 node.set_value(shown);
                                             });
                                         }
-                                        // Last, so that the pickers stay where they were used.
-                                        if self.restarts {
+                                        // Last, so that the pickers stay where they were used, and
+                                        // only with room for more than its first letters.
+                                        if self.restarts && ui.available_width() > 40.0 {
                                             ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
                                                 let changed = RichText::new("Changed: restarts on next message")
                                                     .size(11.5)

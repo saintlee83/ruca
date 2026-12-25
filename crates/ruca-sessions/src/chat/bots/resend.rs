@@ -158,7 +158,7 @@ impl Chats {
                     -- What its bot's settings gave it when it was claimed changes nothing.
                     OR NOT EXISTS(SELECT 1 FROM bot_work w JOIN bot_settings s ON s.bot=w.bot
                         WHERE w.chat=?1 AND o.goal IS NULL AND (o.model IS NULL OR o.model=s.model)
-                          AND o.permission IS iif(s.permission='ask','ask',NULL)))
+                          AND o.permission IS iif(s.permission='ask','ask',NULL) AND o.fast<=s.fast))
                 UNION ALL SELECT 1 FROM chat_attachments WHERE chat=?1
                 UNION ALL SELECT 1 FROM bot_threads WHERE chat=?1
                 UNION ALL SELECT 1 FROM bot_handoffs WHERE child=?1

@@ -115,7 +115,7 @@ impl Chats {
         Ok(id)
     }
 
-    /// Chats the bot already has keep theirs.
+    /// Chats the bot already has keep theirs. Only the fast mode also ends in its groups with it.
     pub fn set_bot_settings(&self, id: Uuid, settings: &Settings) -> io::Result<()> {
         let tx = rusqlite::Transaction::new_unchecked(&self.db, TransactionBehavior::Immediate)
             .map_err(db_err)?;
@@ -139,6 +139,16 @@ impl Chats {
                 params![settings.fast, id.to_string()],
             )
             .map_err(db_err)?;
+        if !settings.fast {
+            // Nobody can set anything for a chat of a group, so there it would cost more for good.
+            self.db
+                .execute(
+                    "UPDATE chat_options SET fast=0
+                     WHERE chat IN (SELECT chat FROM bot_group_chats WHERE bot=?)",
+                    [id.to_string()],
+                )
+                .map_err(db_err)?;
+        }
         Ok(())
     }
 

@@ -135,6 +135,67 @@ fn fast_mode_is_offered_only_for_a_model_that_has_it_and_ends_with_it() -> io::R
 }
 
 #[test]
+fn nothing_in_the_composer_s_row_stands_on_the_pickers() -> io::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let sessions = Store::at(&dir.path().join("state"))?;
+    let chats = sessions.chats()?;
+    let id = chats.create(dir.path(), Provider::Claude)?;
+    let longest = Selection {
+        model: Some("fable".into()),
+        effort: Some("xhigh".into()),
+        fast: true,
+    };
+    chats.pick_codex(Some(id), &longest)?;
+    chats.set_permission(id, Some("accept-edits"))?;
+    let mut h = window(&sessions, dir.path(), Chat::of(id))?;
+    h.state_mut().restarts = true;
+    let mut noted = 0;
+    for width in (450..=900).step_by(30) {
+        h.set_size(egui::vec2(width as f32, 680.));
+        h.run_steps(4);
+        let picker = |name: &'static str| h.query_by_role_and_label(Role::ComboBox, name);
+        let note = h.query_by_label("Changed: restarts on next message");
+        noted += note.iter().count();
+        // From the left, and at some widths without the note or the effort.
+        let row = [
+            h.query_by_label("Plan"),
+            note,
+            picker("Chat model"),
+            picker("Reasoning effort"),
+            h.query_by_label("Send"),
+        ];
+        let row: Vec<_> = row.into_iter().flatten().map(|node| node.rect()).collect();
+        assert!(
+            row.windows(2).all(|two| two[0].right() <= two[1].left()),
+            "{width}: {row:?}"
+        );
+    }
+    assert!(noted > 3);
+    Ok(())
+}
+
+#[test]
+fn a_claude_that_does_not_answer_is_not_said_to_have_no_fast_mode() -> io::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let sessions = Store::at(&dir.path().join("state"))?;
+    let chats = sessions.chats()?;
+    let id = chats.create(dir.path(), Provider::Claude)?;
+    chats.options(id, Some(Some("fable".into())), None)?;
+    let mut h = window(&sessions, dir.path(), Chat::of(id))?;
+    let failing = agent(&dir.path().join("failing"), "exit 1")?;
+    h.ctx.data_mut(|d| d.insert_temp(stand_in(), failing));
+    open(&mut h, "Reasoning effort");
+    wait(&mut h, |h| {
+        h.query_by_label("Claude did not say whether this model has a fast mode.")
+            .is_some()
+    });
+    // It takes an effort all the same.
+    assert_eq!(fast(&h), (false, false));
+    h.get_by_label("Extra high");
+    Ok(())
+}
+
+#[test]
 fn a_chat_keeps_both_and_a_fast_mode_no_longer_offered_can_be_turned_off() -> io::Result<()> {
     let dir = tempfile::tempdir()?;
     let sessions = Store::at(&dir.path().join("state"))?;

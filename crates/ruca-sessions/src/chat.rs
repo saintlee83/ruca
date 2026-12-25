@@ -1226,7 +1226,7 @@ impl Chats {
         let mut mcp = mcp_servers::Tracker::new(&self.db, info.id, sid);
         let plan = plans::on(&self.db, &sid.to_string())?;
         if provider == Provider::Claude {
-            claude::apply(&mut cmd, &options, plan, &mut agent.command());
+            claude::apply(&mut cmd, &options, plan, agent.command());
         }
         if self.turn_questions_enabled(sid)? {
             return self.claude_question_turn(&info, sid, previous.as_deref(), prompt, cmd);

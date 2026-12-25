@@ -5,6 +5,7 @@ use super::{
     options::Options,
 };
 use serde_json::{Value, json};
+use std::{sync::mpsc, thread, time::Duration};
 
 /// Claude Code's levels. Its own list of models says which of them a model has.
 pub const EFFORTS: &[(&str, &str)] = &[
@@ -22,6 +23,9 @@ pub const FAST: &str = "fast";
 /// does not know, so every turn would fail.
 const KNOWS_EFFORT: Version = (2, 1, 38);
 
+/// How long it gets to say its version. A turn does not wait for good for one that never does.
+const PATIENCE: Duration = Duration::from_secs(30);
+
 /// Claude takes it over `--effort`.
 const EFFORT_ENV: &str = "CLAUDE_CODE_EFFORT_LEVEL";
 
@@ -29,13 +33,19 @@ pub(super) fn has(effort: &str) -> bool {
     EFFORTS.iter().any(|(level, _)| *level == effort)
 }
 
+/// None for one that does not say it in time. What still runs then ends with the turn's session.
+fn version(mut probe: Command, patience: Duration) -> Option<Version> {
+    let (say, said) = mpsc::channel();
+    thread::spawn(move || say.send(ask_version(&mut probe)));
+    said.recv_timeout(patience).ok()?.ok()?
+}
+
 /// Gives a turn's command the options of its conversation. `probe`, the same program, is asked
 /// for its version before the turn gets an effort. `plan` is whether the turn plans: that is a
 /// setting too, and Claude reads only the last `--settings`.
-pub(super) fn apply(cmd: &mut Command, options: &Options, plan: bool, probe: &mut Command) {
+pub(super) fn apply(cmd: &mut Command, options: &Options, plan: bool, probe: Command) {
     if let Some(effort) = &options.reasoning_effort
-        && let Ok(Some(version)) = ask_version(probe)
-        && version >= KNOWS_EFFORT
+        && version(probe, PATIENCE) >= Some(KNOWS_EFFORT)
     {
         cmd.env_remove(EFFORT_ENV).args(["--effort", effort]);
     }

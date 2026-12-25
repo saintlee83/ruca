@@ -22,8 +22,9 @@ pub(crate) fn picker(
         bound,
         effort_of: Some(now.model.clone().unwrap_or_else(|| CLAUDE_DEFAULT.into())),
     };
-    let listed = source.offer(ui.ctx()).models;
+    let listed = source.offer(ui.ctx());
     let (fasts, efforts): (Vec<_>, Vec<_>) = listed
+        .models
         .iter()
         .map(|(id, label)| (id.as_str(), label.as_str()))
         .partition(|(id, _)| *id == FAST);
@@ -53,8 +54,10 @@ pub(crate) fn picker(
                 say("Choose a model to use fast mode.", ui);
             } else if !offered && source.offer(ui.ctx()).asking {
                 say("Asking Claude whether this model has a fast mode…", ui);
-            } else if !offered {
+            } else if !offered && listed.told {
                 say("Claude names no fast mode for this model.", ui);
+            } else if !offered {
+                say("Claude did not say whether this model has a fast mode.", ui);
             }
             if offered || now.fast {
                 say(COST, ui);
