@@ -594,6 +594,16 @@ struct Status {
     tracking: String,
     staged: Vec<Entry>,
     unstaged: Vec<Entry>,
+    /// Untracked repositories, which Git names without the files in them.
+    nested: Vec<String>,
+}
+
+/// What a discard is asked about.
+#[derive(Default)]
+struct Discard {
+    paths: Vec<PathBuf>,
+    /// Other repositories among the files, which stay as they are.
+    kept: std::collections::BTreeSet<String>,
 }
 
 /// Lines added and deleted, by path and whether staged.
@@ -876,6 +886,11 @@ fn parse_status(text: &str) -> Status {
         } else {
             None
         };
+        if index == '?'
+            && let Some(folder) = path.strip_suffix('/')
+        {
+            status.nested.push(folder.to_owned());
+        }
         if !comparison::file::valid_path(path) {
             continue;
         }
@@ -1004,8 +1019,8 @@ pub struct Review {
     abort_armed: Option<std::time::Instant>,
     /// Orca's Filter files.
     filter: String,
-    /// Paths waiting for the user to confirm a discard.
-    discarding: Option<Vec<PathBuf>>,
+    /// A discard waiting for the user to confirm it.
+    discarding: Option<Discard>,
     /// The local branches, read when the branch menu opens.
     branches: Option<Job<Vec<Branch>>>,
     branch_list: Result<Vec<Branch>, String>,
@@ -1334,7 +1349,7 @@ impl Review {
 
     /// Asks before changes are thrown away.
     fn discard_dialog(&mut self, ctx: &egui::Context, target: PanelTarget<'_>, store: &Store) {
-        let Some(paths) = &self.discarding else {
+        let Some(Discard { paths, kept }) = &self.discarding else {
             return;
         };
         let p = theme::palette(ctx);
@@ -1362,6 +1377,17 @@ impl Review {
                     .size(13.0)
                     .color(p.muted_foreground),
                 );
+                if !kept.is_empty() {
+                    let mut names: Vec<_> = kept.iter().take(8).map(String::as_str).collect();
+                    let more = format!("{} more", kept.len() - names.len());
+                    if kept.len() > names.len() {
+                        names.push(&more);
+                    }
+                    ui.label(format!(
+                        "Left as they are, because they are Git repositories of their own: {}.",
+                        names.join(", ")
+                    ));
+                }
                 ui.add_space(8.0);
                 ui.allocate_ui_with_layout(
                     vec2(ui.available_width(), 28.0),
@@ -1374,7 +1400,7 @@ impl Review {
                     },
                 );
             });
-        if confirmed && let Some(paths) = self.discarding.take() {
+        if confirmed && let Some(Discard { paths, .. }) = self.discarding.take() {
             self.start(ctx, target, store, Op::Discard(paths));
         } else if modal.should_close() {
             self.discarding = None;
@@ -2229,12 +2255,14 @@ impl Review {
                                     });
                                 }
                                 // Orca's Discard all, asked first.
-                                let paths = self.submodules.discardable(entries.iter());
-                                if !paths.is_empty()
+                                if entries.iter().any(|e| self.submodules.discardable(e))
                                     && controls::small_icon_button(&mut actions, Icon::Undo, "Discard all")
                                         .clicked()
                                 {
-                                    self.discarding = Some(paths);
+                                    let mut discard = self.submodules.discard(entries.iter());
+                                    let named = |name: &&String| name.to_lowercase().contains(&wanted);
+                                    discard.kept.extend(status.nested.iter().filter(named).cloned());
+                                    self.discarding = Some(discard);
                                 }
                             }
                             if folded {
@@ -2267,11 +2295,13 @@ impl Review {
                                             if controls::small_icon_button(&mut actions, Icon::Plus, "Stage folder").clicked() {
                                                 request = Some(Op::Stage(inside));
                                             }
-                                            let paths = self.submodules.discardable(rows());
-                                            if !paths.is_empty()
+                                            if rows().any(|e| self.submodules.discardable(e))
                                                 && controls::small_icon_button(&mut actions, Icon::Undo, "Discard folder").clicked()
                                             {
-                                                self.discarding = Some(paths);
+                                                let mut discard = self.submodules.discard(rows());
+                                                let within = |name: &&String| name.starts_with(&within);
+                                                discard.kept.extend(status.nested.iter().filter(within).cloned());
+                                                self.discarding = Some(discard);
                                             }
                                         }
                                     }
@@ -2408,7 +2438,10 @@ impl Review {
                                         )
                                         .clicked()
                                         {
-                                            self.discarding = Some(vec![target]);
+                                            self.discarding = Some(Discard {
+                                                paths: vec![target],
+                                                ..Default::default()
+                                            });
                                         }
                                     }
                                 }

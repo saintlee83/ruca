@@ -1,12 +1,12 @@
 //! The parent status identifies gitlinks. Only expanded rows read a child,
 //! and a child row can never join the parent's bulk operations.
 use super::{
-    Activation, ChangeView, Entry, Icon, Job, MAX_ROWS, Path, PathBuf, Rect, RowFill, Status, Ui,
+    Activation, ChangeView, Discard, Entry, Icon, Job, MAX_ROWS, Path, Rect, RowFill, Status, Ui,
     controls, egui, file, icons, pos2, theme, vec2,
 };
-use ruca_workspace::index::submodule;
+use ruca_workspace::index::{local_files::nested_repositories, submodule};
 use std::{
-    collections::{BTreeMap, HashSet},
+    collections::{BTreeMap, BTreeSet, HashSet},
     io,
 };
 
@@ -37,11 +37,17 @@ struct Children {
     result: Option<io::Result<submodule::Status>>,
 }
 
+/// The submodules among the changed paths, and the other repositories that hold some.
+type Found = (HashSet<String>, BTreeSet<String>);
+
 #[derive(Default)]
 pub(super) struct Modules {
     identified: Option<u64>,
     roots: HashSet<String>,
-    identifying: Option<(u64, Job<HashSet<String>>)>,
+    /// Folders with listed files that are repositories of their own, kept while they are read
+    /// again: a file in one that is offered for a discard would refuse them all.
+    nested: BTreeSet<String>,
+    identifying: Option<(u64, Job<Found>)>,
     expanded: BTreeMap<Key, Children>,
     pending: Option<(Key, u64, Job<submodule::Status>)>,
     serial: u64,
@@ -64,7 +70,7 @@ impl Modules {
         {
             if *at == generation {
                 self.identified = Some(generation);
-                self.roots = result.unwrap_or_default();
+                (self.roots, self.nested) = result.unwrap_or_default();
                 self.expanded.retain(|key, value| {
                     // A listed file may keep its name through an index change.
                     // An old result must not be installed after this refresh.
@@ -90,15 +96,21 @@ impl Modules {
                 .filter(|e| candidate(e))
                 .map(|e| e.path.clone())
                 .collect();
+            let rows = status.unstaged.iter().filter(|e| e.conflict.is_none());
+            let files: Vec<_> = rows.map(|e| e.path.clone()).collect();
             self.roots.clear();
-            if names.is_empty() {
+            if names.is_empty() && files.is_empty() {
                 self.identified = Some(generation);
+                self.nested.clear();
                 self.expanded.clear();
             } else {
                 let dir = path.to_owned();
                 self.identifying = Some((
                     generation,
-                    Job::start(ctx, move || submodule::tracked(&dir, names)),
+                    Job::start(ctx, move || {
+                        let nested = nested_repositories(&dir, &files);
+                        Ok((submodule::tracked(&dir, names).unwrap_or_default(), nested))
+                    }),
                 ));
             }
         }
@@ -135,12 +147,31 @@ impl Modules {
             .then(|| Key::new(&entry.path, view == ChangeView::Staged))
     }
 
-    /// The paths of unstaged rows that a discard can take. A submodule's changes are its own
-    /// to discard, and one among the paths would refuse them all.
-    pub(super) fn discardable<'a>(&self, rows: impl Iterator<Item = &'a Entry>) -> Vec<PathBuf> {
-        rows.filter(|e| self.key(e, ChangeView::Unstaged).is_none())
-            .flat_map(Entry::paths)
-            .collect()
+    /// The repository of its own that holds this file, if one does.
+    fn nested_in(&self, entry: &Entry) -> Option<&String> {
+        self.nested.iter().find(|folder| {
+            let rest = entry.path.strip_prefix(folder.as_str());
+            rest.is_some_and(|rest| rest.starts_with('/'))
+        })
+    }
+
+    /// Whether a discard of several unstaged rows can take this one. The changes of a submodule
+    /// or a nested repository are its own to discard, and one among the paths would refuse them
+    /// all.
+    pub(super) fn discardable(&self, entry: &Entry) -> bool {
+        self.key(entry, ChangeView::Unstaged).is_none() && self.nested_in(entry).is_none()
+    }
+
+    /// The discard of the rows that one can take, and the nested repositories it leaves alone.
+    pub(super) fn discard<'a>(&self, rows: impl Iterator<Item = &'a Entry>) -> Discard {
+        let mut discard = Discard::default();
+        for row in rows {
+            if self.discardable(row) {
+                discard.paths.extend(row.paths());
+            }
+            discard.kept.extend(self.nested_in(row).cloned());
+        }
+        discard
     }
 
     pub(super) fn disclosure(&mut self, ui: &mut Ui, key: &Key, row: Rect, x: f32) {

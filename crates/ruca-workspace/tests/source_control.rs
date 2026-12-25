@@ -1,7 +1,10 @@
 //! What Source Control's actions do to a real repository, and leave alone in it.
 use ruca_workspace::{
     BranchAction, Store, canonical_path, change_branch,
-    index::{conflict::unmerged, local_files::discard},
+    index::{
+        conflict::unmerged,
+        local_files::{discard, nested_repositories},
+    },
 };
 use std::{
     fs, io,
@@ -169,6 +172,34 @@ fn a_refused_switch_leaves_no_new_branch_and_no_branch_is_taken_over() -> io::Re
     let refused = create("main").unwrap_err().to_string();
     assert!(refused.contains("already exists"), "{refused}");
     assert_eq!(git(&repo, &["rev-parse", "main"]), main);
+    Ok(())
+}
+
+#[test]
+fn repositories_among_the_files_are_found_where_a_discard_refuses_them() -> io::Result<()> {
+    let (_dir, repo, store) = repository()?;
+    // What `git worktree remove` or a deleted clone can leave: Git lists the files in it.
+    fs::create_dir_all(repo.join("lib/stale/src"))?;
+    fs::write(repo.join("lib/stale/.git"), "gitdir: missing\n")?;
+    fs::write(repo.join("lib/stale/src/work"), "only copy\n")?;
+    git(&repo, &["init", "-q", "--bare", "bare.git"]);
+    fs::write(repo.join("lib/scratch"), "text\n")?;
+    let listed = git(&repo, &["ls-files", "--others", "-z"]);
+    let files: Vec<String> = listed.split_terminator('\0').map(str::to_owned).collect();
+    assert!(
+        files.contains(&"lib/stale/src/work".into()) && files.contains(&"bare.git/HEAD".into())
+    );
+    let found = nested_repositories(&repo, &files);
+    assert_eq!(
+        found.into_iter().collect::<Vec<_>>(),
+        ["bare.git", "lib/stale"]
+    );
+    for name in ["lib/stale/src/work", "bare.git/HEAD"] {
+        assert!(discard(&store, &repo, &paths(&["lib/scratch", name])).is_err());
+    }
+    assert!(repo.join("lib/scratch").exists());
+    discard(&store, &repo, &paths(&["lib/scratch"]))?;
+    assert!(repo.join("lib/stale/src/work").exists());
     Ok(())
 }
 

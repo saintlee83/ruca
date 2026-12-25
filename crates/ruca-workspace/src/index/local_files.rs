@@ -7,6 +7,7 @@ use cap_fs_ext::{DirExt, FollowSymlinks, OpenOptionsFollowExt};
 use cap_std::fs::{Dir, OpenOptions};
 use serde::Serialize;
 use std::{
+    collections::BTreeSet,
     io::{self, Read},
     path::{Path, PathBuf},
     time::{Duration, Instant},
@@ -201,6 +202,26 @@ pub(super) fn conflict_parent(
     let root = Dir::open_ambient_dir(worktree, cap_std::ambient_authority())?;
     let protected = Protected::load(&root, store)?;
     checked_parent(root, &local_components(path)?, &protected)
+}
+
+/// The folders above `paths` that are Git repositories of their own though Git lists the files
+/// in them, as a bare one or one whose worktree was removed. A discard refuses those files.
+pub fn nested_repositories(worktree: &Path, paths: &[String]) -> BTreeSet<String> {
+    let Ok(root) = Dir::open_ambient_dir(worktree, cap_std::ambient_authority()) else {
+        return BTreeSet::new();
+    };
+    let folders: BTreeSet<&str> = paths
+        .iter()
+        .flat_map(|path| path.match_indices('/').map(|(at, _)| &path[..at]))
+        .collect();
+    folders
+        .into_iter()
+        .filter(|folder| {
+            let opened = root.open_dir(folder);
+            opened.and_then(|dir| child_root(&dir)).unwrap_or(false)
+        })
+        .map(str::to_owned)
+        .collect()
 }
 
 /// Whether `dir` holds a file that is neither one of `discarded` nor inside one.
