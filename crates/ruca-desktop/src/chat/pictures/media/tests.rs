@@ -168,8 +168,8 @@ fn gallery_steps_across_ready_messages_in_order_and_restores_the_opener() -> io:
     h.get_by_label("Image 1 of 3");
     h.get_by_label("Next image").click();
     h.run_steps(3);
+    wait(&mut h, |h| h.query_by_label("Image 2 of 3").is_some());
     wait(&mut h, |h| h.query_by_label("Add copy to draft").is_some());
-    h.get_by_label("Image 2 of 3");
     h.get_by_label_contains("한 글.png   ·");
     h.key_press(Key::ArrowRight);
     wait(&mut h, |h| h.query_by_label("Image 3 of 3").is_some());

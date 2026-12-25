@@ -1,6 +1,8 @@
 use crate::alerts::AlertBundle;
 use egui::{RichText, TextBuffer, TextStyle, Ui, text::LayoutJob};
 use std::collections::HashMap;
+#[cfg(feature = "better_syntax_highlighting")]
+use std::{borrow::Cow, sync::LazyLock};
 
 use crate::pulldown::ScrollableCache;
 
@@ -16,6 +18,12 @@ use syntect::{
 const DEFAULT_THEME_LIGHT: &str = "base16-ocean.light";
 #[cfg(feature = "better_syntax_highlighting")]
 const DEFAULT_THEME_DARK: &str = "base16-ocean.dark";
+
+/// Slow to load, and the syntaxes are large: every cache borrows those until it changes them.
+#[cfg(feature = "better_syntax_highlighting")]
+static SYNTAXES: LazyLock<SyntaxSet> = LazyLock::new(SyntaxSet::load_defaults_newlines);
+#[cfg(feature = "better_syntax_highlighting")]
+static THEMES: LazyLock<ThemeSet> = LazyLock::new(ThemeSet::load_defaults);
 
 pub struct CommonMarkOptions<'f> {
     pub indentation_spaces: usize,
@@ -423,7 +431,7 @@ pub struct CommonMarkCache {
     // Everything stored in `CommonMarkCache` must take into account that
     // the cache is for multiple `CommonMarkviewer`s with different source_ids.
     #[cfg(feature = "better_syntax_highlighting")]
-    ps: SyntaxSet,
+    ps: Cow<'static, SyntaxSet>,
 
     #[cfg(feature = "better_syntax_highlighting")]
     ts: ThemeSet,
@@ -444,9 +452,11 @@ impl Default for CommonMarkCache {
     fn default() -> Self {
         Self {
             #[cfg(feature = "better_syntax_highlighting")]
-            ps: SyntaxSet::load_defaults_newlines(),
+            ps: Cow::Borrowed(&*SYNTAXES),
             #[cfg(feature = "better_syntax_highlighting")]
-            ts: ThemeSet::load_defaults(),
+            ts: ThemeSet {
+                themes: THEMES.themes.clone(),
+            },
             render_link: None,
             render_code_block: None,
             link_hooks: HashMap::new(),
@@ -459,16 +469,16 @@ impl Default for CommonMarkCache {
 impl CommonMarkCache {
     #[cfg(feature = "better_syntax_highlighting")]
     pub fn add_syntax_from_folder(&mut self, path: &str) {
-        let mut builder = self.ps.clone().into_builder();
+        let mut builder = self.ps.clone().into_owned().into_builder();
         let _ = builder.add_from_folder(path, true);
-        self.ps = builder.build();
+        self.ps = Cow::Owned(builder.build());
     }
 
     #[cfg(feature = "better_syntax_highlighting")]
     pub fn add_syntax_from_str(&mut self, s: &str, fallback_name: Option<&str>) {
-        let mut builder = self.ps.clone().into_builder();
+        let mut builder = self.ps.clone().into_owned().into_builder();
         let _ = SyntaxDefinition::load_from_str(s, true, fallback_name).map(|d| builder.add(d));
-        self.ps = builder.build();
+        self.ps = Cow::Owned(builder.build());
     }
 
     #[cfg(feature = "better_syntax_highlighting")]

@@ -2,7 +2,10 @@
 #![cfg(unix)]
 use ruca_sessions::chat::{
     Provider,
-    schedule::local::{Save, Target, Timing},
+    schedule::{
+        Options,
+        local::{Save, Target, Timing},
+    },
 };
 use std::{
     fs, io,
@@ -145,6 +148,32 @@ printf '{"type":"result","subtype":"success","is_error":false,"session_id":"2bf9
     assert!(chats.work(broken.bot, 1)?[0].run_id.is_none());
     assert_eq!(catalog.workspaces(&registered, false)?.len(), 3);
     assert_eq!(fs::read_to_string(&log)?.lines().count(), 2);
+    chats.set_schedule_enabled(broken.id, false)?;
+
+    // The hooks were turned off after it was saved, so its agent cannot start.
+    ruca_sessions::agent_report::set_script(&profile, true)?;
+    let silent = chats.save_schedule(
+        Save::Create { enabled: true },
+        Target::NewRun {
+            project: &project,
+            provider: Provider::Claude,
+            base: None,
+        },
+        "Silent",
+        "Audit",
+        Timing::Interval(3600),
+        Some(Options {
+            terminal: true,
+            ..Default::default()
+        }),
+    )?;
+    ruca_sessions::agent_report::set_script(&profile, false)?;
+    assert!(!dispatch(silent.id).status.success());
+    let run = chats.schedule_history(silent.id, 10)?.remove(0);
+    assert_eq!(run.state, "failed");
+    let error = run.error.unwrap();
+    assert!(error.contains("Agent status hooks"), "{error}");
+    assert_eq!(catalog.workspaces(&registered, false)?.len(), 3);
     assert_eq!(fs::read_dir(&project)?.count(), 1, "only .git");
     Ok(())
 }

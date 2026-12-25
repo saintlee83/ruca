@@ -52,12 +52,9 @@ pub(super) fn check_runs(
     shown: &[Uuid],
 ) -> io::Result<()> {
     let rows = sessions.list()?;
-    if let Some(s) = (rows.iter()).find(|s| s.unplaced() && !shown.contains(&s.id)) {
-        return Err(io::Error::other(format!(
-            "session {} may still run, and it cannot be told where. {}",
-            s.id,
-            s.error.as_deref().unwrap_or_default()
-        )));
+    let mut hidden = rows.iter().filter(|s| !shown.contains(&s.id));
+    if let Some(why) = hidden.find_map(ruca_sessions::Info::unplaced_reason) {
+        return Err(io::Error::other(why));
     }
     let busy = rows.iter().any(|s| {
         live(s)
@@ -85,6 +82,33 @@ pub(super) fn close(
     // elsewhere wait for this look only, not for the deletion.
     sessions.with_starts_paused(|| check_runs(sessions, path, shown))?;
     Ok(closed)
+}
+
+/// Windows keeps a folder that a program runs in. So there the terminals that go with a worktree
+/// stop before its files do, if it `goes`. Elsewhere they stop once it is gone.
+pub(super) fn stop_first(
+    sessions: &ruca_sessions::Store,
+    shown: &[Uuid],
+    goes: impl FnOnce() -> io::Result<bool>,
+) -> io::Result<()> {
+    if !cfg!(windows) || shown.is_empty() || !goes()? {
+        return Ok(());
+    }
+    let open = shown.iter().map(|id| sessions.open(*id));
+    let open = open.collect::<io::Result<Vec<_>>>()?;
+    for session in &open {
+        session.stop()?;
+    }
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(15);
+    for session in &open {
+        session.wait_stopped(until).map_err(|e| match e.kind() {
+            io::ErrorKind::TimedOut => {
+                io::Error::other("a terminal in it has not stopped yet. Try again in a moment")
+            }
+            _ => e,
+        })?;
+    }
+    Ok(())
 }
 
 fn names(files: &[String]) -> String {
@@ -276,9 +300,15 @@ impl ForceDelete {
         let (shown, approved) = (held.terminals.clone(), plan.clone());
         self.step = Step::Deleting(
             Job::start(ctx, move || {
-                let _closed = close(&store, &sessions, &path, &shown)
-                    .map_err(|e| io::Error::other(format!("Nothing was deleted: {e}.")))?;
-                store.force_remove_worktree(&project, &approved)
+                let untouched =
+                    |e: io::Error| io::Error::other(format!("Nothing was deleted: {e}."));
+                let _closed = close(&store, &sessions, &path, &shown).map_err(untouched)?;
+                store.force_remove_worktree(&project, &approved, || {
+                    stop_first(&sessions, &shown, || {
+                        Ok(store.preview_force_removal(&project, &path)? == *approved)
+                    })
+                    .map_err(|e| io::Error::other(format!("{e}.")))
+                })
             }),
             plan,
         );

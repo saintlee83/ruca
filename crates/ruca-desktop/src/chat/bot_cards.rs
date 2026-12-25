@@ -278,6 +278,14 @@ impl BotCards {
         true
     }
 
+    /// Whether a question to the owner is open, which runs out without a write.
+    pub fn waits(&self) -> bool {
+        self.record
+            .entries
+            .iter()
+            .any(|entry| matches!(&entry.what, What::Gate { status, .. } if status == "pending"))
+    }
+
     pub fn is_empty(&self) -> bool {
         self.rows.is_empty()
     }

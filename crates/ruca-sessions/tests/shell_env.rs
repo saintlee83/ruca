@@ -216,12 +216,15 @@ fn exercise() -> io::Result<()> {
             ..Default::default()
         }),
     )?;
-    rusqlite::Connection::open(state.join("sessions/chats.sqlite3"))
-        .and_then(|db| {
-            let due = "UPDATE bot_schedules SET next_ms=1000 WHERE id=?";
-            db.execute(due, [job.id.to_string()])
-        })
-        .map_err(io::Error::other)?;
+    let due = |id: ruca_sessions::Uuid| {
+        rusqlite::Connection::open(state.join("sessions/chats.sqlite3"))
+            .and_then(|db| {
+                let due = "UPDATE bot_schedules SET next_ms=1000 WHERE id=?";
+                db.execute(due, [id.to_string()])
+            })
+            .map_err(io::Error::other)
+    };
+    due(job.id)?;
     chats.dispatch_due(worker)?;
     let until = Instant::now() + Duration::from_secs(90);
     while !dir.join("check").exists() {
@@ -230,6 +233,35 @@ fn exercise() -> io::Result<()> {
     }
     let given = format!("{} ko_KR.UTF-8\n", path.trim_end());
     assert_eq!(fs::read_to_string(dir.join("check"))?, given);
+
+    // Its terminal has nothing between it and the agent, which gets what a turn's does.
+    ruca_sessions::agent_report::set_script(&state, true)?;
+    let script = "#!/bin/sh\necho \"token=$API_TOKEN other=$OTHER_TOKEN lang=$LANG sock=$SSH_AUTH_SOCK profile=$RUCA_HOME\" > open.tmp; /bin/mv open.tmp open\n";
+    fs::write(dir.join("shell-bin/claude"), script)?;
+    shell_env::choose(&["API_TOKEN".into(), "RUCA_HOME".into()]);
+    let job = chats.save_schedule(
+        Save::Create { enabled: true },
+        Target::Workspace {
+            cwd: &dir,
+            provider: Provider::Claude,
+        },
+        "Open",
+        "Open",
+        Timing::Interval(3600),
+        Some(Options {
+            terminal: true,
+            ..Default::default()
+        }),
+    )?;
+    due(job.id)?;
+    chats.dispatch_due(worker)?;
+    let until = Instant::now() + Duration::from_secs(90);
+    while !dir.join("open").exists() {
+        assert!(Instant::now() < until, "the terminal did not open");
+        thread::sleep(Duration::from_millis(20));
+    }
+    let named = named.trim_end_matches("0\n");
+    assert_eq!(fs::read_to_string(dir.join("open"))?, named);
     assert!(!stored(&state)?);
     Ok(())
 }

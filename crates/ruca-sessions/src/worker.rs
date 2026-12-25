@@ -64,6 +64,12 @@ fn host(session: &mut Session, boot: &Bootstrap) -> io::Result<()> {
         approval.check_catalog(Path::new(&boot.profile))?;
     }
     let linked = boot.interactive_workspace && session.enable_terminal_chat(&boot.argv)?;
+    let (watch, printed) = if boot.automation {
+        let (watch, printed) = agent_run::Watch::start(Path::new(&boot.profile), boot.id, agent)?;
+        (Some(watch), Some(printed))
+    } else {
+        (None, None)
+    };
     let mut pty = PtySession::open_recording_with_keyboard(
         Path::new("."),
         &boot.argv,
@@ -78,6 +84,10 @@ fn host(session: &mut Session, boot: &Bootstrap) -> io::Result<()> {
                 *gap = Some((bytes.len() as u64, e.to_string()));
             } else {
                 logged.fetch_add(bytes.len() as u64, Ordering::Release);
+            }
+            if let Some(printed) = &printed {
+                // Nobody listens any more once the run is over.
+                let _ = printed.send(bytes.to_vec());
             }
             Ok(())
         },
@@ -293,6 +303,9 @@ fn host(session: &mut Session, boot: &Bootstrap) -> io::Result<()> {
     match tree {
         Some(tree) if code == Some(0) => tree.leave(),
         tree => drop(tree),
+    }
+    if let Some(watch) = watch {
+        watch.finish();
     }
     let tx = db
         .transaction_with_behavior(TransactionBehavior::Immediate)

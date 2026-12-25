@@ -361,8 +361,8 @@ fn a_session_that_cannot_be_read_does_not_hide_the_others() -> io::Result<()> {
     }
     let rows = activity::workspaces(fixture.profile(), &[(&fixture.cwd, &fixture.handle)])?;
     assert_eq!(rows[0].last_output_at, Some(7));
-    // Four that are starting, and four nobody can tell about.
-    assert_eq!(rows[0].unverifiable_terminals, 8);
+    // Four that are starting. Nothing runs any more in the four that cannot be read.
+    assert_eq!(rows[0].unverifiable_terminals, 4);
     let mut cache = activity::Finished::default();
     assert_eq!(fixture.scanned(&mut cache)?.len(), 4);
     let report = measure(fixture.profile(), &[(&fixture.cwd, &fixture.handle)], false)?;
@@ -419,7 +419,8 @@ fn a_nested_session_that_cannot_be_read_is_not_counted_for_its_parent() -> io::R
             ))
             .map_err(db_err)?;
         let owner = fs::File::open(dir.join("owner.lock"))?;
-        owner.try_lock().map_err(io::Error::other)?;
+        // Not `try_lock`: a program another test starts right now holds a copy of the worker's for a moment.
+        owner.lock()?;
         let broken = fixture.session(Uuid::new_v4(), "running")?;
         fs::write(broken.join("session.sqlite3"), b"not a database")?;
         let report = measure(fixture.profile(), &[(&fixture.cwd, &fixture.handle)], false)?;

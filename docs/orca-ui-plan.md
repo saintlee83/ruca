@@ -409,7 +409,7 @@ Default-visible page; schedules, runs and calendar parsing exist in ruca_session
 - ✓ [M] Add the runs rail, Runs tab and run page, and show Last run — `automations.rs`, `automations/runs/detail.rs`. Each entry links to the original chat and its first turn.
 - ✓ [M] Add the runs dashboard across automations — `automations/runs.rs`. Filter by schedule, search text or outcome. Totals use the most recent 50 recorded runs per schedule.
 - ✓ [M] Show automation cards in chat — `chat/automation_runs.rs`, `chat/schedule/reuse.rs`. The row names the automation, says Scheduled or Run now and opens the automation. Runs from before this version have no row.
-- ◐ [M] Offer installed agents only, Open in Chat/Terminal and session reuse — `automations/editor.rs`, `chat/schedule/reuse.rs` — The picker lists installed agents. Reuse continues the last run's chat. Runs always open in Chat: Ruca cannot tell when an agent in a terminal has finished its run.
+- ◐ [M] Offer installed agents only, Open in Chat/Terminal and session reuse — `automations/editor.rs`, `chat/schedule/reuse.rs`, `chat/schedule/terminal.rs` — The picker lists installed agents. Runs open in Chat or, for Claude Code, Codex and OpenCode on macOS and Linux, in a terminal whose worker records when the agent is done or needs input. Reuse continues the last run's chat; terminal runs always start fresh, and a bot's automations stay in Chat.
 - ✓ [L] Run each automation in a fresh worktree (New run mode) — `chat/schedule/new_run.rs`, `automations/editor.rs`. Worktrees go to Ruca's default folder and stay until you remove them.
 - ✓ [M] Add missed-run grace, precheck and extra arguments — `automations/editor.rs`, `chat/schedule/options.rs`. Paired clients cannot see or set them.
 
