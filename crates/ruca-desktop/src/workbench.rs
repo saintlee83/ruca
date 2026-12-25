@@ -31,6 +31,7 @@ mod terminal_chat;
 mod terminal_launch;
 mod terminal_reopen;
 mod text_layout;
+mod typing;
 mod word_wrap;
 pub(crate) use tab_closing::{ClosingTabs, ReturnInput};
 pub(crate) use tab_input::QueuedSwitch;
@@ -3342,6 +3343,9 @@ impl Desktop {
                 // Keep the hit target registered in both groups so the very first
                 // press can place the caret. Only the front document can mutate, and not
                 // one opened anyway: its edits could never be saved.
+                let typed = focused
+                    && !doc.read_only
+                    && typing::keys(ui, id.with("source"), &doc.path, &mut doc.text);
                 let mut background;
                 let text: &mut dyn egui::TextBuffer = if focused && !doc.read_only {
                     &mut doc.text
@@ -3368,6 +3372,9 @@ impl Desktop {
                     .desired_rows(rows)
                     .layouter(&mut layouter)
                     .show(ui);
+                if typed {
+                    typing::follow(ui, &mut output);
+                }
                 let Some(laid) = &kept.layout else {
                     return None;
                 };

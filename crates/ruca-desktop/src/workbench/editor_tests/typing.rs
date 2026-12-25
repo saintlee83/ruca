@@ -1,0 +1,509 @@
+//! The keys of the source editor, pressed in the real window. In the texts `|` is the caret,
+//! and `^` is where a selection began.
+use super::{brackets::select, *};
+use egui::{ImeEvent, text::CCursorRange};
+
+const NONE: Modifiers = Modifiers::NONE;
+const SHIFT: Modifiers = Modifiers::SHIFT;
+const COMMAND: Modifiers = Modifiers::COMMAND;
+
+type Press = (Modifiers, Key);
+const ENTER: Press = (NONE, Key::Enter);
+const TAB: Press = (NONE, Key::Tab);
+const OUTDENT: Press = (SHIFT, Key::Tab);
+const COMMENT: Press = (COMMAND, Key::Slash);
+const UNDO: Press = (COMMAND, Key::Z);
+const REDO: Press = (COMMAND.plus(SHIFT), Key::Z);
+
+fn open(root: &Path, name: &str, text: &str) -> io::Result<Window> {
+    let mut h = split(root, [("left.txt", "idle"), (name, text)], false)?;
+    click_source(&mut h, name);
+    Ok(h)
+}
+
+/// Puts `marked` into the file, as another program could.
+fn set(h: &mut Window, name: &str, marked: &str) {
+    let text = marked.replace(['^', '|'], "");
+    let head = marked
+        .replace('^', "")
+        .split('|')
+        .next()
+        .unwrap()
+        .chars()
+        .count();
+    let anchor = marked.replace('|', "");
+    let anchor = anchor
+        .split_once('^')
+        .map(|(before, _)| before.chars().count());
+    h.state_mut().explorer.as_mut().unwrap().documents[1].text = text;
+    select(h, name, anchor.unwrap_or(head), head);
+}
+
+fn caret(h: &Window, name: &str) -> CCursorRange {
+    let field = egui::TextEdit::load_state(&h.ctx, source(h, name).id).unwrap();
+    field.cursor.char_range().unwrap()
+}
+
+fn shown(h: &Window, name: &str) -> String {
+    let range = caret(h, name);
+    let mut text: Vec<char> = texts(h)[1].chars().collect();
+    let [head, anchor] = [range.primary.index, range.secondary.index];
+    text.insert(head, '|');
+    if anchor != head {
+        text.insert(anchor + usize::from(anchor > head), '^');
+    }
+    text.into_iter().collect()
+}
+
+fn press(h: &mut Window, (modifiers, key): Press) {
+    h.key_press_modifiers(modifiers, key);
+    h.run_steps(2);
+}
+
+/// One frame with all of these. The keys go up in the next one.
+fn frame(h: &mut Window, events: &[Event]) {
+    h.input_mut().events.extend(events.iter().cloned());
+    h.step();
+    for event in events {
+        if let Event::Key { key, .. } = event {
+            h.key_up(*key);
+        }
+    }
+    h.run_steps(3);
+}
+
+fn down((modifiers, key): Press) -> Event {
+    Event::Key {
+        key,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers,
+    }
+}
+
+/// Does each of these to a file of that name, then undoes and repeats it in one step.
+#[track_caller]
+fn table(name: &str, cases: &[(Press, &str, &str)]) -> io::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let mut h = open(dir.path(), name, "")?;
+    for (keys, before, after) in cases {
+        set(&mut h, name, before);
+        let before = shown(&h, name);
+        press(&mut h, *keys);
+        assert_eq!(shown(&h, name), *after, "{keys:?} in {name}: {before:?}");
+        assert!(source(&h, name).has_focus());
+        if before.replace(['^', '|'], "") != after.replace(['^', '|'], "") {
+            for (keys, text) in [(UNDO, before.as_str()), (REDO, *after)] {
+                press(&mut h, keys);
+                assert_eq!(shown(&h, name), text, "{keys:?} in {name}: {before:?}");
+            }
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn enter_keeps_the_indentation_and_opens_a_block() -> io::Result<()> {
+    table(
+        "code.rs",
+        &[
+            (ENTER, "|", "\n|"),
+            (ENTER, "    a;|", "    a;\n    |"),
+            (ENTER, "    a|b", "    a\n    |b"),
+            (ENTER, "  |  a", "  \n  |  a"),
+            (ENTER, "|    a", "\n|    a"),
+            (ENTER, "fn a() {|", "fn a() {\n    |"),
+            (ENTER, "fn a() {|}\n", "fn a() {\n    |\n}\n"),
+            (
+                ENTER,
+                "    한(글, [|  ])",
+                "    한(글, [\n        |\n    ])",
+            ),
+            (ENTER, "(|]", "(\n    |]"),
+            // One line indented with a tab goes on with tabs.
+            (ENTER, "\ta(|)", "\ta(\n\t\t|\n\t)"),
+            (ENTER, "    a^bc|d", "    a\n    |d"),
+            (ENTER, "    a|b\n  c^d", "    a\n    |d"),
+            // The line break is the line's own.
+            (ENTER, "  a {|\r\nb\n", "  a {\r\n    |\r\nb\n"),
+            (ENTER, "a\r\n  b|", "a\r\n  b\r\n  |"),
+            (ENTER, "a\r\nb|\nc", "a\r\nb\n|\nc"),
+            ((SHIFT, Key::Enter), "  a|", "  a\n  |"),
+        ],
+    )?;
+    table(
+        "code.py",
+        &[
+            (ENTER, "def a():|", "def a():\n    |"),
+            (ENTER, "  if b:  |\n  c", "  if b:  \n    |\n  c"),
+            (ENTER, "a = {1:|", "a = {1:\n|"),
+            (ENTER, "classify:|", "classify:\n|"),
+            (ENTER, "a(|)", "a(\n    |\n)"),
+        ],
+    )?;
+    table("data.yaml", &[(ENTER, "a:|", "a:\n  |")])?;
+    table("main.go", &[(ENTER, "func a() {|}", "func a() {\n\t|\n}")])?;
+    table(
+        "Makefile",
+        &[
+            (ENTER, "all:|", "all:\n|"),
+            (ENTER, "\tcc|", "\tcc\n\t|"),
+            (TAB, "all:\n|cc", "all:\n\t|cc"),
+        ],
+    )?;
+    table("note.txt", &[(ENTER, "  one|", "  one\n  |")])
+}
+
+#[test]
+fn enter_leaves_no_indentation_of_its_own_on_an_empty_line() -> io::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let mut h = open(dir.path(), "code.rs", "")?;
+    set(&mut h, "code.rs", "  a|\n  b");
+    press(&mut h, ENTER);
+    press(&mut h, ENTER);
+    assert_eq!(shown(&h, "code.rs"), "  a\n\n  |\n  b");
+    press(&mut h, UNDO);
+    assert_eq!(shown(&h, "code.rs"), "  a\n  |\n  b");
+    // Indentation someone typed stays.
+    set(&mut h, "code.rs", "  a\n  |\n  b");
+    press(&mut h, ENTER);
+    assert_eq!(shown(&h, "code.rs"), "  a\n  \n  |\n  b");
+    type_text(&mut h, " ");
+    press(&mut h, (NONE, Key::Backspace));
+    press(&mut h, ENTER);
+    assert_eq!(shown(&h, "code.rs"), "  a\n  \n  \n  |\n  b");
+    Ok(())
+}
+
+#[test]
+fn tab_moves_the_selected_lines_and_never_takes_text_away() -> io::Result<()> {
+    table(
+        "code.rs",
+        &[
+            (TAB, "|", "    |"),
+            (TAB, "a|b", "a   |b"),
+            (TAB, "한글|", "한글  |"),
+            (TAB, "a^b|c", "    a^b|c"),
+            (TAB, "^a\nb|", "^    a\n    b|"),
+            (TAB, "|a\nb^", "|    a\n    b^"),
+            // Not the line at whose beginning the selection ends, and no empty line.
+            (TAB, "a\n^b\n\nc\n|d", "a\n^    b\n\n    c\n|d"),
+            (TAB, "^a\r\n\r\nb|", "^    a\r\n\r\n    b|"),
+            (TAB, "^\n\n|", "^\n\n|"),
+            // Lines in between two steps go to the next one, and a line with tabs gets a tab.
+            (TAB, "^    x\n   a\n\tb|", "^        x\n    a\n\t\tb|"),
+            (TAB, "  ^  a\tb|", "  ^      a\tb|"),
+            (OUTDENT, "    a|", "a|"),
+            (OUTDENT, "  |  a", "|a"),
+            (OUTDENT, "a|", "a|"),
+            (
+                OUTDENT,
+                "a\n    b\na\n    b\n^        a\n      b\n\tc\n  \td\n\ne|",
+                "a\n    b\na\n    b\n^    a\n    b\nc\nd\n\ne|",
+            ),
+            (OUTDENT, "      ^  a\n    b|", "  ^  a\nb|"),
+            (OUTDENT, "    ^a|b", "^a|b"),
+        ],
+    )?;
+    // The step is what the file has.
+    table(
+        "code.rs",
+        &[
+            (
+                TAB,
+                "a {\n  b {\n    c\n  }\n}\n|",
+                "a {\n  b {\n    c\n  }\n}\n  |",
+            ),
+            (TAB, "a {\n\tb\n}\n|", "a {\n\tb\n}\n\t|"),
+            (
+                TAB,
+                "a\n   b\n      c\na\n   b\n^c|",
+                "a\n   b\n      c\na\n   b\n   ^c|",
+            ),
+        ],
+    )?;
+    table(
+        "main.go",
+        &[
+            (TAB, "^a\n\tb|", "^\ta\n\t\tb|"),
+            (OUTDENT, "^a\n\t\tb|", "^a\n\tb|"),
+            (OUTDENT, "^        a|", "^    a|"),
+        ],
+    )?;
+    table("page.ts", &[(TAB, "|", "  |"), (TAB, "\t|a", "\t\t|a")])
+}
+
+#[test]
+fn the_comment_key_uses_what_the_language_has() -> io::Result<()> {
+    table(
+        "code.rs",
+        &[
+            (COMMENT, "a|", "// a|"),
+            (COMMENT, "  a|b", "  // a|b"),
+            (COMMENT, "  // a|b", "  a|b"),
+            (COMMENT, "//a|", "a|"),
+            (COMMENT, "/|/ a", "|a"),
+            (COMMENT, "  |a", "  // |a"),
+            (COMMENT, "|", "// |"),
+            (COMMENT, "// |", "|"),
+            (COMMENT, "^  a\n\n    b\n|c", "^  // a\n\n  //   b\n|c"),
+            (COMMENT, "^  // a\n\n  //   b\n|c", "^  a\n\n    b\n|c"),
+            // Lines of which one is a comment already become comments, that one twice.
+            (COMMENT, "^// a\r\nb|", "^// // a\r\n// b|"),
+        ],
+    )?;
+    table("code.py", &[(COMMENT, "\t값|", "\t# 값|")])?;
+    table("Dockerfile", &[(COMMENT, "RUN a|", "# RUN a|")])?;
+    table("query.sql", &[(COMMENT, "select 1|", "-- select 1|")])?;
+    table(
+        "run.bat",
+        &[
+            (COMMENT, "REM a|", "a|"),
+            (COMMENT, "REMOTE|", "REM REMOTE|"),
+        ],
+    )?;
+    table(
+        "page.html",
+        &[
+            (COMMENT, "  <a>|</a>", "  <!-- <a>|</a> -->"),
+            (COMMENT, "  <!-- <a>|</a> -->", "  <a>|</a>"),
+            (COMMENT, "|", "<!-- | -->"),
+            (COMMENT, "<!-- | -->", "|"),
+            (COMMENT, "<!---->|", "|"),
+            (COMMENT, "^<a>\n  <b>|", "<!-- ^<a>\n  <b>| -->"),
+            (
+                COMMENT,
+                "<!-- a --> b <!-- c -->|",
+                "<!-- <!-- a --> b <!-- c -->| -->",
+            ),
+            (
+                COMMENT,
+                "<!-- <!-- a --> b <!-- c --> -->|",
+                "<!-- a --> b <!-- c -->|",
+            ),
+        ],
+    )?;
+    table(
+        "style.css",
+        &[
+            (COMMENT, "a {}|", "/* a {}| */"),
+            (COMMENT, "/*a {}*/|", "a {}|"),
+        ],
+    )?;
+    table("note.txt", &[(COMMENT, "^a|", "^a|")])
+}
+
+#[test]
+fn composed_and_pasted_text_is_taken_as_it_is() -> io::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let mut h = open(dir.path(), "code.rs", "")?;
+    let preedit = |text: &str| Event::Ime(ImeEvent::Preedit(text.into()));
+    let commit = |text: &str| Event::Ime(ImeEvent::Commit(text.into()));
+    // Enter ends the composition, whether it comes with it or before it.
+    for end in [
+        vec![commit("한"), down(ENTER)],
+        vec![down(ENTER), commit("한")],
+    ] {
+        set(&mut h, "code.rs", "  {|}");
+        frame(&mut h, &[Event::Ime(ImeEvent::Enabled), preedit("하")]);
+        frame(&mut h, &[preedit("한")]);
+        assert_eq!(shown(&h, "code.rs"), "  {^한|}");
+        frame(&mut h, &end);
+        assert_eq!(texts(&h)[1], "  {한\n}");
+    }
+    // The next one is an ordinary key again.
+    set(&mut h, "code.rs", "  a|");
+    frame(&mut h, &[Event::Ime(ImeEvent::Enabled), preedit("ㅎ")]);
+    frame(&mut h, &[preedit(""), Event::Ime(ImeEvent::Disabled)]);
+    press(&mut h, ENTER);
+    assert_eq!(shown(&h, "code.rs"), "  a\n  |");
+
+    for text in ["(", "\"", "{\n\t(x\n"] {
+        let composed = vec![Event::Ime(ImeEvent::Enabled), commit(text)];
+        for events in [vec![Event::Paste(text.into())], composed] {
+            set(&mut h, "code.rs", "  a |");
+            frame(&mut h, &events);
+            assert_eq!(shown(&h, "code.rs"), format!("  a {text}|"));
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn keys_of_one_frame_keep_their_order() -> io::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let mut h = open(dir.path(), "code.rs", "")?;
+    let text = |text: &str| Event::Text(text.into());
+    set(&mut h, "code.rs", "  |\n");
+    frame(
+        &mut h,
+        &[
+            text("a"),
+            down(ENTER),
+            text("b"),
+            down((NONE, Key::ArrowLeft)),
+            down(TAB),
+            down(COMMENT),
+            text("c"),
+        ],
+    );
+    h.run_steps(4);
+    assert_eq!(shown(&h, "code.rs"), "  a\n    // c|b\n");
+    // What was still to come is not typed into another field.
+    set(&mut h, "code.rs", "|");
+    h.input_mut()
+        .events
+        .extend([text("a"), down(ENTER), text("b")]);
+    h.step();
+    let left = source(&h, "left.txt").id;
+    h.ctx.memory_mut(|m| m.request_focus(left));
+    h.run_steps(3);
+    assert_eq!(texts(&h), ["idle", "a"]);
+    Ok(())
+}
+
+#[test]
+fn only_an_editable_file_with_the_keyboard_takes_the_keys() -> io::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let mut h = open(dir.path(), "code.rs", "")?;
+    set(&mut h, "code.rs", "^a {|\nb");
+    let document = |h: &mut Window, read_only| {
+        let explorer = h.state_mut().explorer.as_mut().unwrap();
+        explorer.documents[1].read_only = read_only;
+    };
+    document(&mut h, true);
+    for keys in [ENTER, TAB, OUTDENT, COMMENT] {
+        press(&mut h, keys);
+        assert_eq!(texts(&h)[1], "a {\nb");
+    }
+    document(&mut h, false);
+    // Find has the keyboard.
+    command(&mut h, Key::F);
+    press(&mut h, COMMENT);
+    press(&mut h, ENTER);
+    assert_eq!(texts(&h)[1], "a {\nb");
+    h.key_press(Key::Escape);
+    h.run_steps(3);
+    // Escape lets go of the keyboard, and Tab then goes on to the next control.
+    click_source(&mut h, "code.rs");
+    h.key_press(Key::Escape);
+    h.run_steps(2);
+    assert!(!source(&h, "code.rs").has_focus());
+    press(&mut h, TAB);
+    assert_eq!(texts(&h)[1], "a {\nb");
+    assert!(h.ctx.memory(|m| m.focused()).is_some());
+
+    // Keys that belong to a command are the command's.
+    let toggle = Command::ToggleSidebar;
+    let chord = crate::shortcuts::Chord::of(toggle, COMMAND, Key::Slash).unwrap();
+    let chords = &mut h.state_mut().settings.shortcuts;
+    chords.insert(shortcuts::name(toggle), chord.into());
+    click_source(&mut h, "code.rs");
+    let open = h.state().sidebar_open;
+    press(&mut h, COMMENT);
+    assert_ne!(h.state().sidebar_open, open);
+    assert_eq!(texts(&h)[1], "a {\nb");
+    Ok(())
+}
+
+#[test]
+fn an_edit_of_many_lines_is_shown_saved_and_moves_the_folds() -> io::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let mut h = open(dir.path(), "code.rs", "")?;
+    for wrap in [true, false] {
+        h.state_mut().settings.word_wrap = wrap;
+        let body = "    x;\n".repeat(80);
+        let text = format!("|fn a() {{\n{body}}}\nfn b() {{\n    y;\n}}\n");
+        set(&mut h, "code.rs", &text);
+        h.run_steps(3);
+        // The caret stays in view, line after line.
+        for _ in 0..60 {
+            h.input_mut().events.push(down(ENTER));
+            h.step();
+        }
+        h.run_steps(20);
+        let view = source(&h, "code.rs");
+        let state = egui::TextEdit::load_state(&h.ctx, view.id).unwrap();
+        let row = state.cursor.char_range().unwrap().primary.index as f32;
+        assert_eq!(row, 60.);
+        let height = h.ctx.style().text_styles[&egui::TextStyle::Monospace].size;
+        let y = view.rect.top() + row * height;
+        assert!(view.interact_rect.y_range().contains(y), "{y} with {wrap}");
+    }
+    let path = h.state().workspace.clone().unwrap().join("code.rs");
+    set(&mut h, "code.rs", "|\nfn b() {\n    y;\n}\n");
+    h.run_steps(3);
+    h.get_by_role_and_label(Role::Button, "Fold line 2").click();
+    h.run_steps(4);
+    press(&mut h, ENTER);
+    h.get_by_role_and_label(Role::Button, "Unfold line 3");
+    command(&mut h, Key::S);
+    assert_eq!(fs::read_to_string(path)?, "\n\nfn b() {\n    y;\n}\n");
+    assert!(!h.state().has_edits());
+    Ok(())
+}
+
+/// Numbers that are the same in each run.
+struct Dice(u64);
+
+impl Dice {
+    fn below(&mut self, limit: usize) -> usize {
+        self.0 = self
+            .0
+            .wrapping_mul(6364136223846793005)
+            .wrapping_add(1442695040888963407);
+        (self.0 >> 33) as usize % limit
+    }
+}
+
+#[test]
+fn any_row_of_keys_is_undone_to_the_first_text() -> io::Result<()> {
+    let text = "fn 한() {\n\tif a {\n    b(\"c\", 'd');\n\n  }\n}\n\n// 👩‍👩‍👧 end";
+    // The second one keeps its mixed line breaks.
+    let mixed = text.replacen('\n', "\r\n", 3);
+    let mut dice = Dice(7);
+    for (name, text) in [
+        ("code.rs", text),
+        ("code.py", &mixed),
+        ("page.html", text),
+        ("main.go", text),
+    ] {
+        let dir = tempfile::tempdir()?;
+        let mut h = open(dir.path(), name, text)?;
+        assert_eq!(texts(&h)[1], text);
+        let ink = |h: &Window| {
+            let mut ink: Vec<char> = texts(h)[1].chars().collect();
+            ink.retain(|c| !c.is_whitespace());
+            ink.sort_unstable();
+            ink
+        };
+        // egui keeps a hundred steps.
+        for _ in 0..40 {
+            let length = texts(&h)[1].chars().count() + 1;
+            let [anchor, head] = [(); 2].map(|()| dice.below(length));
+            let selected = dice.below(2) == 0;
+            select(&mut h, name, if selected { anchor } else { head }, head);
+            let (before, at) = (ink(&h), shown(&h, name));
+            let keys = [ENTER, TAB, OUTDENT, COMMENT, TAB];
+            let Some(keys) = keys.get(dice.below(keys.len() + 1)) else {
+                type_text(&mut h, "글");
+                continue;
+            };
+            press(&mut h, *keys);
+            if *keys != COMMENT && !(*keys == ENTER && selected) {
+                assert_eq!(ink(&h), before, "{keys:?} in {name}: {at:?}");
+            }
+        }
+        let last = texts(&h)[1].to_owned();
+        assert_ne!(last, text);
+        for (keys, end) in [(UNDO, text), (REDO, &last)] {
+            for _ in 0..120 {
+                h.input_mut().events.push(down(keys));
+                h.step();
+            }
+            assert_eq!(texts(&h)[1], end, "{name}");
+        }
+    }
+    Ok(())
+}

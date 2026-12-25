@@ -29,6 +29,7 @@ pub(crate) const FIXED: &[(&str, Modifiers, Key)] = &[
     ("Copy", SHIFTED, Key::C),
     ("Paste", COMMAND, Key::V),
     ("Select all", COMMAND, Key::A),
+    ("Toggle comment in the editor", COMMAND, Key::Slash),
     ("Open the context menu", Modifiers::SHIFT, Key::F10),
 ];
 
