@@ -26,7 +26,7 @@ fn the_named_commands_read_from_a_turn_even_where_nothing_may_be_written() {
     fs::write(
         &claude,
         r#"#!/bin/sh
-sed -n 's/^\[Ruca .*`\(.*\)`, newest last.*/\1/p' | while read -r line; do
+sed -n 's/^\[Ruca .*`\(.*\)`, newest last.*/\1/p' | while read -r line || [ -n "$line" ]; do
     $WITHIN sh -c "$line" </dev/null >>"$HOME/read" 2>&1
     echo "exit $?" >>"$HOME/read"
 done
