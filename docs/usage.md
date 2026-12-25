@@ -164,7 +164,7 @@ Use **Copy** on selected files or folders in Explorer, then **Paste** in the des
 
 You can also drag files from Explorer or a Source Control row. Drop on an editor to open the current working file in that group. Drop on a terminal pane to type the quoted path without pressing Enter. Drop on the chat input to add a file for review. Dropping on the transcript leaves the draft unchanged.
 
-Open UTF-8 or byte-order-marked UTF-16 files in separate tabs. The editor preserves their encoding and supports files up to 4 MiB, with syntax coloring through 256 KiB. Put the caret next to a bracket and press Command+Shift+Backslash on macOS or Ctrl+Shift+Backslash elsewhere to jump to its partner. Matching uses language-specific rules for common comments and strings.
+Open UTF-8 or byte-order-marked UTF-16 files in separate tabs. The editor preserves their encoding and supports files up to 4 MiB, with syntax coloring through 256 KiB. Put the caret next to a bracket and press Command+Shift+Backslash on macOS or Ctrl+Shift+Backslash elsewhere to jump to its partner. Matching uses language-specific rules for common comments and strings. Press Ctrl+G, on macOS too, to go to a line, or to a column in it with `12:5`.
 
 When another tool changes an edited file, choose **Compare** to see the disk version beside your draft. **Reload from Disk** offers a short **Undo** window. **Keep My Edits** keeps the draft and allows the next save, including autosave, to replace the version you just reviewed. A process that ignores the operating system lock can still write between the final check and replacement.
 

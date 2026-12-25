@@ -229,6 +229,14 @@ fn edits_move_a_fold_with_its_block_and_open_the_one_they_reach() -> io::Result<
     assert_eq!(texts(&h)[1], CODE.replacen("{\n", "{ ", 1));
     assert!(!is_folded(&h, 2));
 
+    // The line after it can join the block. The fold did not hide that one.
+    let mut h = open(&dir.path().join("joined"), "a:\n  b\nc\n")?;
+    toggle(&mut h, "Fold line 1");
+    select(&mut h, "code.rs", 7, 7);
+    assert!(is_folded(&h, 1));
+    type_text(&mut h, " ");
+    assert!(!is_folded(&h, 1));
+
     for (key, part, offset) in [(Key::Enter, "{", 1), (Key::Backspace, "}\nlast", 0)] {
         let mut h = open(&dir.path().join(key.name()), CODE)?;
         toggle(&mut h, "Fold line 2");

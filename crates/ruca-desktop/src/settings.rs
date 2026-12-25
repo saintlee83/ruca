@@ -1322,6 +1322,8 @@ impl Desktop {
                     "Editor only",
                     "Runs in a text editor inside a Git workspace.",
                 )
+            } else if command == Command::GoToLine {
+                ("Editor only", "Runs in a text editor.")
             } else if command == Command::SwitchInputSource {
                 ("Terminal", "Runs from terminal panes.")
             } else if command.in_terminal() {

@@ -384,3 +384,23 @@ fn save_as_keeps_the_selection_scroll_and_undo_in_the_named_editor() -> io::Resu
     assert_ne!(source(h.state(), "untitled.md"), id);
     Ok(())
 }
+
+/// The undo steps of a large file go with its tab, but not with its old name.
+#[test]
+fn a_large_note_keeps_its_undo_when_it_gets_its_name() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let mut h = window(root.path())?;
+    create(&mut h);
+    send(&mut h, &"line of notes\n".repeat(20_000));
+    h.key_press_modifiers(Modifiers::COMMAND, Key::S);
+    h.run_steps(3);
+    send(&mut h, "meeting");
+    h.key_press(Key::Enter);
+    h.run_steps(4);
+    h.key_press_modifiers(Modifiers::COMMAND, Key::Z);
+    h.run_steps(3);
+    let note = &h.state().explorer.as_ref().unwrap().documents[0];
+    assert_eq!(note.path, Path::new("meeting.md"));
+    assert!(note.text.is_empty(), "there was nothing to undo");
+    Ok(())
+}

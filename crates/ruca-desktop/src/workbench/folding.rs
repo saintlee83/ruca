@@ -21,12 +21,10 @@ const GRAB: Sense = Sense::CLICK.union(Sense::DRAG);
 
 #[derive(Clone, Default)]
 pub(super) struct Folds {
-    /// The layout the blocks were read from. Unchanged on most frames.
+    /// The layout the folds were last checked with. Unchanged on most frames.
     job: Weak<LayoutJob>,
     /// Sorted by first line. Blocks nest and never cross.
-    blocks: Vec<Block>,
-    /// The first lines of the folded blocks, sorted.
-    folded: Vec<usize>,
+    folded: Vec<Block>,
     /// The text the folds belong to, kept only while there are any.
     text: String,
     /// Lines to show at the next layout.
@@ -34,41 +32,41 @@ pub(super) struct Folds {
     follow: bool,
 }
 
-/// Monaco's indentation ranges. Blank lines after a block stay visible, as it does
-/// for Python: they separate blocks, and the end of the file remains reachable.
-fn blocks(text: &str) -> Vec<Block> {
-    let mut number = text.bytes().filter(|b| *b == b'\n').count() + 1;
-    let mut blocks = vec![];
-    // Indentation, counted from one, and the line a block above it would end before.
-    let mut below = vec![(0, number + 1)];
-    for line in text.rsplit('\n') {
-        let start = line.trim_start();
-        let mut indent = 1;
-        for byte in line[..line.len() - start.len()].bytes() {
-            indent += match byte {
-                b'\t' => TAB_SIZE - (indent - 1) % TAB_SIZE,
-                _ => 1,
-            };
-        }
-        let last = below.len() - 1;
-        if start.is_empty() {
-            below[last].1 = number;
-        } else {
-            if below[last].0 > indent {
-                below.retain(|(deeper, _)| *deeper <= indent);
-                blocks.push([number, below[below.len() - 1].1 - 1]);
-            }
-            let last = below.len() - 1;
-            if below[last].0 == indent {
-                below[last].1 = number;
-            } else {
-                below.push((indent, number));
-            }
-        }
-        number -= 1;
+/// How far a line is indented, counted from one. A blank line is not.
+fn indent(line: &str) -> Option<usize> {
+    let start = line.trim_start();
+    let mut indent = 1;
+    for byte in line[..line.len() - start.len()].bytes() {
+        indent += match byte {
+            b'\t' => TAB_SIZE - (indent - 1) % TAB_SIZE,
+            _ => 1,
+        };
     }
-    blocks.reverse();
-    blocks
+    (!start.is_empty()).then_some(indent)
+}
+
+/// Monaco's indentation range of the line `text` begins with, whose number is `head`. Blank
+/// lines after a block stay visible, as it does for Python: they separate blocks, and the end
+/// of the file remains reachable.
+fn block(text: &str, head: usize) -> Option<Block> {
+    let mut lines = text.split('\n');
+    let own = lines.next().and_then(indent)?;
+    let mut end = head;
+    for (number, line) in (head + 1..).zip(lines) {
+        match indent(line) {
+            Some(deeper) if deeper > own => end = number,
+            Some(_) => break,
+            None => {}
+        }
+    }
+    (end > head).then_some([head, end])
+}
+
+/// Whether the line `text` begins with has such a range, wherever that ends.
+fn begins_block(text: &str) -> bool {
+    let mut lines = text.split('\n');
+    let own = lines.next().and_then(indent);
+    own.is_some_and(|own| lines.find_map(indent).is_some_and(|next| next > own))
 }
 
 fn newlines(text: &[u8]) -> usize {
@@ -78,13 +76,7 @@ fn newlines(text: &[u8]) -> usize {
 /// Where the blocks lie after an edit. One the edit reached into is not among them.
 fn moved(old: &str, new: &str, blocks: impl Iterator<Item = Block>) -> Vec<Block> {
     let (a, b) = (old.as_bytes(), new.as_bytes());
-    let same = a.iter().zip(b).take_while(|(a, b)| a == b).count();
-    let tail = a[same..]
-        .iter()
-        .rev()
-        .zip(b[same..].iter().rev())
-        .take_while(|(a, b)| a == b)
-        .count();
+    let (same, tail) = super::text_layout::common_ends(old, new);
     let first = newlines(&a[..same]) + 1;
     let last = first + newlines(&a[same..a.len() - tail]);
     let now = first + newlines(&b[same..b.len() - tail]);
@@ -100,51 +92,41 @@ fn moved(old: &str, new: &str, blocks: impl Iterator<Item = Block>) -> Vec<Block
 }
 
 impl Folds {
-    fn block(&self, head: usize) -> Option<Block> {
-        let at = self.blocks.binary_search_by_key(&head, |b| b[0]).ok()?;
-        Some(self.blocks[at])
-    }
-
     fn sync(&mut self, job: &Arc<LayoutJob>) {
-        if self.job.as_ptr() == Arc::as_ptr(job) {
+        if self.folded.is_empty() || self.job.as_ptr() == Arc::as_ptr(job) {
             return;
         }
         self.job = Arc::downgrade(job);
         // A new width or font lays out the same text again.
-        if !self.folded.is_empty() && self.text == job.text {
+        if self.text == job.text {
             return;
         }
-        let folded = self.folded.iter().filter_map(|head| self.block(*head));
-        let kept = moved(&self.text, &job.text, folded);
-        self.blocks = blocks(&job.text);
+        self.folded = moved(&self.text, &job.text, self.folded.iter().copied());
         // A block that now ends elsewhere would hide lines the user did not fold.
-        self.folded = kept
-            .into_iter()
-            .filter(|b| self.block(b[0]) == Some(*b))
-            .map(|b| b[0])
-            .collect();
-        self.text.clear();
-        if !self.folded.is_empty() {
-            self.text.push_str(&job.text);
-        }
+        let (mut line, mut rest) = (1, job.text.as_str());
+        self.folded.retain(|&[head, end]| {
+            for _ in line..head {
+                rest = rest.split_once('\n').map_or("", |(_, after)| after);
+            }
+            line = head;
+            block(rest, head) == Some([head, end])
+        });
+        self.text.clone_from(&job.text);
     }
 
     pub fn layout(&mut self, ui: &Ui, galley: Arc<Galley>) -> Arc<Galley> {
         self.sync(&galley.job);
         if let Some(lines) = self.reveal.take() {
-            let mut folded = std::mem::take(&mut self.folded);
-            folded.retain(|head| {
-                self.block(*head)
-                    .is_some_and(|[head, end]| *lines.end() <= head || end < *lines.start())
-            });
-            self.folded = folded;
+            self.folded
+                .retain(|[head, end]| lines.end() <= head || end < lines.start());
             self.follow = true;
         }
         if self.folded.is_empty() {
+            self.text = String::new();
             return galley;
         }
         let mut hidden: Vec<Block> = vec![];
-        for [head, end] in self.folded.iter().filter_map(|head| self.block(*head)) {
+        for &[head, end] in &self.folded {
             if hidden.last().is_none_or(|outer| outer[1] < head) {
                 hidden.push([head + 1, end]);
             }
@@ -171,8 +153,12 @@ impl Folds {
         std::mem::take(&mut self.follow)
     }
 
+    fn place(&self, line: usize) -> Result<usize, usize> {
+        self.folded.binary_search_by_key(&line, |block| block[0])
+    }
+
     pub fn is_folded(&self, line: usize) -> bool {
-        self.folded.binary_search(&line).is_ok()
+        self.place(line).is_ok()
     }
 
     /// Arrow keys and the pointer pass over a fold, as in Monaco.
@@ -236,9 +222,10 @@ impl Folds {
         }
     }
 
-    /// The gutter's chevron: under the pointer, and always while folded.
-    pub fn chevron(&self, ui: &Ui, line: usize, lane: Rect, hovered: bool) -> bool {
-        if self.block(line).is_none() {
+    /// The gutter's chevron: under the pointer, and always while folded. `text` begins with
+    /// the line.
+    pub fn chevron(&self, ui: &Ui, line: usize, text: &str, lane: Rect, hovered: bool) -> bool {
+        if !begins_block(text) {
             return false;
         }
         let folded = self.is_folded(line);
@@ -304,15 +291,16 @@ impl Folds {
     /// Folds or unfolds the block that starts at `line`. A caret inside goes to that
     /// line's end.
     pub fn toggle(&mut self, line: usize, galley: &Galley, state: &mut TextEditState) {
-        match self.folded.binary_search(&line) {
+        match self.place(line) {
             Ok(at) => {
                 self.folded.remove(at);
             }
             Err(at) => {
-                let Some([head, end]) = self.block(line) else {
+                let start = crate::find::line_start(galley.text(), line);
+                let Some([head, end]) = block(&galley.text()[start..], line) else {
                     return;
                 };
-                self.folded.insert(at, line);
+                self.folded.insert(at, [head, end]);
                 galley.text().clone_into(&mut self.text);
                 let mut lines = galley.text().split('\n').map(|l| l.chars().count() + 1);
                 let from = lines.by_ref().take(head).sum::<usize>() - 1;
