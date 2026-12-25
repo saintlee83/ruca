@@ -1,7 +1,7 @@
 //! Deleting a bot with everything it holds, as its owner on this computer.
 //! No agent is started or stopped, and no folder, file or agent session is touched.
 use super::{Bot, Chats, TransactionBehavior, Uuid, db_err, inbox, invalid, io, now, params};
-use crate::chat::{groups, idle_compaction, titles, vault_titles};
+use crate::chat::{attachments, groups, idle_compaction, titles, vault_titles};
 use rusqlite::{Connection, OptionalExtension, Transaction};
 
 #[cfg(test)]
@@ -216,7 +216,17 @@ pub(in crate::chat) fn release(
     if let Some(name) = name {
         titles::keep(tx, chat.parse().map_err(io::Error::other)?, name)?;
     }
+    let had = groups::ids(
+        tx,
+        "SELECT DISTINCT a.id FROM chat_attachments a JOIN chat_prompts q ON q.chat=a.chat
+             AND (instr(q.prompt,a.id) OR instr(q.image_ids,a.id)) WHERE a.chat=?",
+        chat,
+    )?;
     run("DELETE FROM chat_prompts WHERE chat=?")?;
+    let owner = chat.parse().map_err(io::Error::other)?;
+    for id in had {
+        attachments::forget(tx, owner, id.parse().map_err(io::Error::other)?, true)?;
+    }
     if inbox::has(tx, "chat_queue_batches")? {
         run("DELETE FROM chat_queue_batch_items WHERE request IN
              (SELECT request FROM chat_queue_batches WHERE chat=? AND recovery='pending')")?;
@@ -352,6 +362,7 @@ impl Chats {
         tx.execute("DELETE FROM bots WHERE id=?", [&key])
             .map_err(db_err)?;
         tx.commit().map_err(db_err)?;
+        self.tidy_files();
         Ok(gone)
     }
 }

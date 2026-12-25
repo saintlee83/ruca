@@ -37,6 +37,7 @@ pub(crate) mod details;
 pub(crate) mod documents;
 pub(crate) mod drafts;
 mod edit_cards;
+mod files;
 mod find;
 mod github_links;
 pub(crate) mod hidden;
@@ -866,7 +867,7 @@ impl Chat {
     }
 
     /// Takes the prompt at `index` out of the queue.
-    fn unqueue(&mut self, sessions: &Store, index: usize) -> io::Result<()> {
+    fn unqueue(&mut self, ctx: &egui::Context, sessions: &Store, index: usize) -> io::Result<()> {
         let chat = self
             .current
             .ok_or_else(|| io::Error::other("no conversation is open"))?;
@@ -879,8 +880,9 @@ impl Chat {
         self.updated = None;
         sessions
             .chats()?
-            .queue_edit(chat, queued.id, queued.revision, None)?;
-        self.queued.remove(index);
+            .queue_delete(chat, queued.id, queued.revision)?;
+        let queued = self.queued.remove(index);
+        queue::discard(ctx, sessions, chat, &[queued]);
         Ok(())
     }
 
@@ -1146,6 +1148,7 @@ impl Chat {
                     workspace,
                     chat: self.current,
                     identity: selected.map(documents::identity),
+                    copies: agent != Provider::Unsupported,
                     sessions,
                 });
         let reviewing = self.documents.begin(ui, documents);
@@ -1455,6 +1458,7 @@ impl Chat {
                                 ui, sessions, assets.map(|s| s.owner), &queued.image_attachments,
                                 &queued.prompt, None,
                             );
+                            files::chips(ui, &queued.prompt);
                         },
                     );
                     self.mcp.show(ui, agent, !self.turns.is_empty(), self.older_active.unwrap_or(active));
@@ -2108,8 +2112,8 @@ impl Chat {
                         .show(ui, |ui| {
                             for t in &self.turns {
                                 for (index, text) in steers::said(t).enumerate() {
-                                    let text = as_shown(text);
-                                    let (_, body) = Quote::split(&text);
+                                    let said = as_shown(text);
+                                    let body = files::words(text, Quote::split(&said).1);
                                     if index == 0 && self.automation_runs.sent(t.number)
                                         || !body.to_lowercase().contains(&wanted)
                                     {
@@ -2120,7 +2124,7 @@ impl Chat {
                                     let short: String = first.chars().take(60).collect();
                                     if ui
                                         .selectable_label(false, short)
-                                        .on_hover_text(body)
+                                        .on_hover_text(&body)
                                         .clicked()
                                     {
                                         self.scroll_target = Some(t.number);
@@ -2240,7 +2244,7 @@ impl Chat {
                                 // Orca folds a long prompt to its start.
                                 let searching = self.find.expand(t.number, 0);
                                 // Find can select words inside the saved quote itself.
-                                let prompt = as_shown(&t.prompt);
+                                let prompt = files::bubble(&t.prompt, searching);
                                 let (quote, body) = if searching {
                                     (None, &*prompt)
                                 } else {
@@ -2272,6 +2276,7 @@ impl Chat {
                                                     &t.prompt,
                                                     Some((t.session, None)),
                                                 );
+                                                files::chips(ui, &t.prompt);
                                                 if let Some(quote) = &quote {
                                                     reply::summary(ui, quote);
                                                 }
@@ -2304,10 +2309,18 @@ impl Chat {
                                                 let can_reply = replyable
                                                     && t.state != "queued"
                                                     && !body.trim().is_empty();
+                                                // One of only files or pictures has no words to
+                                                // open the menu on.
+                                                let message = if body.trim().is_empty() {
+                                                    message.with_new_rect(ui.min_rect())
+                                                } else {
+                                                    message
+                                                };
+                                                let words = files::words(&t.prompt, body);
                                                 let mut back = false;
                                                 let rewind = can_rewind.map(|on| (on, &mut back));
                                                 let (reply, find) = reply::menu(
-                                                    ui, &message, body, can_reply, None, None,
+                                                    ui, &message, &words, can_reply, None, None,
                                                     rewind,
                                                 );
                                                 if back {
@@ -2875,6 +2888,7 @@ impl Chat {
                 reply,
                 request: Job::start(ui.ctx(), move || {
                     let chats = sessions.chats()?.attended();
+                    let copies = approved.copies(&chats)?;
                     let prompt = approved.prepare(&chats, current, prompt)?;
                     let notes = chats.mention_notes(&cwd, &mentions)?;
                     if current.is_none()
@@ -2915,7 +2929,7 @@ impl Chat {
                             &chats,
                             id,
                             prompt,
-                            &notes,
+                            (&notes, copies),
                             images,
                             queues,
                             &std::env::current_exe()?,
@@ -3741,9 +3755,10 @@ mod tests {
         later.load(&sessions, root.path())?;
         assert_eq!(prompts(&later), ["first", "second"]);
 
+        let ctx = egui::Context::default();
         // One taken out elsewhere is reported here rather than removed twice.
-        later.unqueue(&sessions, 0)?;
-        assert!(chat.unqueue(&sessions, 0).is_err());
+        later.unqueue(&ctx, &sessions, 0)?;
+        assert!(chat.unqueue(&ctx, &sessions, 0).is_err());
         chat.load(&sessions, root.path())?;
         assert_eq!(prompts(&chat), ["second"]);
         Ok(())

@@ -5,6 +5,7 @@ use super::{Provider, Queued, Uuid, controls, icons, theme};
 use crate::icons::Icon;
 use eframe::egui::{self, Align, Layout, RichText, Ui};
 use ruca_sessions::chat::{
+    files,
     mentions::{Mention, notes},
     reply::Quote,
 };
@@ -266,6 +267,7 @@ pub(super) struct Edit {
     words: String,
     quote: Option<Quote>,
     mentions: Vec<Mention>,
+    files: Vec<files::Attached>,
     pub markdown: bool,
 }
 impl Edit {
@@ -279,6 +281,7 @@ impl Edit {
             words: text.to_owned(),
             quote,
             mentions,
+            files: files::split(&queued.prompt).1,
             markdown: true,
         }
     }
@@ -303,7 +306,7 @@ impl Edit {
         ui.horizontal(|ui| {
             let save = ui
                 .add_enabled(
-                    !self.words.trim().is_empty(),
+                    !self.words.trim().is_empty() || !self.files.is_empty(),
                     egui::Button::new("Save").small(),
                 )
                 .clicked();
@@ -319,7 +322,7 @@ impl Edit {
             Some(quote) => quote.wrap(&self.words),
             None => self.words.clone(),
         };
-        text + &notes(&mentions)
+        text + &notes(&mentions) + &files::notes(&self.files)
     }
 }
 

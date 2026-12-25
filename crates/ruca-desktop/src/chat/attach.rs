@@ -10,7 +10,8 @@ use crate::{icons::Icon, picker};
 use egui::{Context, Id, Ui};
 use std::{io, path::PathBuf};
 
-/// Pictures go beside the message, anything else becomes a file still to be reviewed.
+/// Pictures go beside the message, anything else becomes a file still to be reviewed. So does a
+/// picture too large for that, where the chat can keep a copy of it.
 pub(super) fn paths(
     ctx: &Context,
     to: Option<Destination<'_>>,
@@ -23,7 +24,10 @@ pub(super) fn paths(
             pictures::TYPES
                 .iter()
                 .any(|suffix| ext.eq_ignore_ascii_case(suffix))
-        })
+        }) && !(to.is_some_and(|to| to.copies)
+            && path
+                .metadata()
+                .is_ok_and(|file| file.len() > pictures::BYTES))
     });
     if let Some(to) = to {
         documents.pick(to, others);
@@ -62,7 +66,7 @@ pub(super) fn buttons(
     if let Some(picked) = picker::images(&attach, field, pictures::TYPES)
         && attachable
     {
-        chosen = Some(pictures.pick(ui.ctx(), picked));
+        chosen = Some(paths(ui.ctx(), to, picked, pictures, documents));
     }
     if let Some(to) = to {
         let button = ui

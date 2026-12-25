@@ -430,9 +430,7 @@ fn explicit_initial_and_resumed_image_turns_reach_four_offline_cli_adapters() {
                 assert!(Instant::now() < until);
                 std::thread::sleep(Duration::from_millis(20));
             }
-            assert!(
-                call(&["attachment", "remove", &chat, &first], false).contains("active image turn")
-            );
+            assert!(call(&["attachment", "remove", &chat, &first], false).contains("active turn"));
             let held: Value = serde_json::from_str(
                 fs::read_to_string(&records)
                     .unwrap()

@@ -350,3 +350,58 @@ fn the_command_s_path_is_quoted_where_a_shell_needs_it() {
     assert_eq!(quoted(Path::new(spaced)), Some(expected));
     assert_eq!(quoted(Path::new("/a $(b)/ruca-session")), None);
 }
+
+#[test]
+fn a_file_is_a_chip_whose_line_neither_find_nor_a_copy_has() -> io::Result<()> {
+    use ruca_sessions::chat::files::{Attached, notes};
+    let mut f = fixture(|_, _| vec![])?;
+    let id = Uuid::new_v4();
+    let line = notes(&[Attached {
+        name: "a.pdf".into(),
+        about: "PDF, 6 B".into(),
+        path: format!("/p/chat-files/{}/{id}/a.pdf", f.id),
+        id,
+    }]);
+    for prompt in [line.clone(), format!("Read it{line}")] {
+        f.db.execute(
+            "INSERT INTO turns(chat,session,prompt,answer,state,created,finished)
+             VALUES(?,?,?,'Done','completed',1,2)",
+            rusqlite::params![f.id.to_string(), Uuid::new_v4().to_string(), prompt],
+        )
+        .unwrap();
+    }
+    f.h.state_mut().updated = None;
+    f.h.run_steps(4);
+    // The chip has the name, so the bubble has no words, until Find marks one there.
+    assert_eq!(f.h.query_all_by_label("a.pdf · PDF, 6 B").count(), 2);
+    assert!(f.h.query_by_label("a.pdf").is_none());
+    find(&mut f.h, "own tools", "No results");
+    f.h.input_mut().events.push(egui::Event::Key {
+        key: egui::Key::A,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers: egui::Modifiers::COMMAND,
+    });
+    f.h.input_mut()
+        .events
+        .push(egui::Event::Text("a.pdf".into()));
+    wait(&mut f.h, |h| h.query_by_label("1/1").is_some());
+
+    f.h.state_mut().editing = Some(crate::chat::reply::Edit::new(
+        &ruca_sessions::chat::queued::Queued {
+            id,
+            revision: 1,
+            prompt: format!("Read it{line}"),
+            image_attachments: vec![],
+            plan: false,
+        },
+    ));
+    f.h.run_steps(2);
+    f.h.get_by_label("Copy edit").click();
+    f.h.step();
+    let copied = egui::OutputCommand::CopyText("Read it".into());
+    let commands = &f.h.output().platform_output.commands;
+    assert!(commands.contains(&copied), "{commands:?}");
+    Ok(())
+}

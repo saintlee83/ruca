@@ -3,7 +3,7 @@
 //! Nothing here writes: a message sent to a chat would start its next turn, and what is typed into
 //! a terminal can answer a permission question.
 
-use super::{Chats, Uuid, invalid, steps::Step};
+use super::{Chats, Uuid, files, invalid, steps::Step};
 use crate::State;
 use std::{borrow::Cow, io};
 
@@ -117,6 +117,8 @@ pub fn notes(mentions: &[Mention]) -> String {
 
 /// A message without the lines above, as its author sees it, and what they are about.
 pub fn split(text: &str) -> (&str, Vec<Mention>) {
+    // Those about its files stand after them.
+    let (text, _) = files::split(text);
     let found = text.rsplit_once("\n\n").and_then(|(body, last)| {
         let found: Vec<_> = last.lines().map(Mention::parse).collect::<Option<_>>()?;
         let named = |mention: &Mention| body.contains(&mention.token());
@@ -141,10 +143,13 @@ pub fn parts(text: &str) -> Vec<&str> {
     parts
 }
 
-/// A sent message as its author sees it.
+/// A sent message as its author sees it, in words: one of only files has their names.
 pub fn shown(text: &str) -> Cow<'_, str> {
     match parts(text)[..] {
-        [one] => split(one).0.into(),
+        [one] => match split(one).0 {
+            said if said.trim().is_empty() => files::names(one).into(),
+            said => said.into(),
+        },
         ref parts => parts.iter().map(|part| split(part).0).collect(),
     }
 }
@@ -165,33 +170,42 @@ pub(super) fn serialize_steps<S: serde::Serializer>(
     }))
 }
 
-/// `text`, written in place of the message `before`, with the lines on what it still mentions.
-/// Its author may have seen `before` without them.
+/// `text`, written in place of the message `before`, with the lines on what it still mentions and
+/// on its files. Its author may have seen `before` without them.
 pub(super) fn kept(before: &str, text: String) -> String {
-    if !split(&text).1.is_empty() {
+    if text == shown(before) {
+        return before.to_owned();
+    }
+    if !split(&text).1.is_empty() || !files::split(&text).1.is_empty() {
         return text;
     }
     let mut mentions = split(before).1;
     mentions.retain(|mention| text.contains(&mention.token()));
-    text + &notes(&mentions)
+    text + &notes(&mentions) + &files::notes(&files::split(before).1)
 }
 
-/// The same as `split` for the start of a message, which can end within those lines.
+/// The same as `split` for the start of a message, which can end within those lines. One that is
+/// nothing but its files goes by the name of the first.
 pub(super) fn authored(text: &str) -> &str {
     let named = |at: usize, rest: &str| {
         let name = rest.split('"').next().unwrap_or_default();
         text[..at].contains(&format!("@\"{name}"))
     };
-    let at = [CHAT, TERMINAL]
+    let at = [CHAT, TERMINAL, files::START]
         .into_iter()
         .filter_map(|kind| {
             let start = format!("\n\n{kind}");
             let mut found = text.match_indices(&start);
-            found.find(|(at, _)| named(*at, &text[at + start.len()..]))
+            // The message does not name its files.
+            found.find(|(at, _)| kind == files::START || named(*at, &text[at + start.len()..]))
         })
         .map(|(at, _)| at)
         .min();
-    at.map_or(text, |at| &text[..at])
+    let said = at.map_or(text, |at| &text[..at]);
+    if said.trim().is_empty() || said.starts_with(files::START) {
+        return files::first_name(text).unwrap_or(said);
+    }
+    said
 }
 
 impl Chats {

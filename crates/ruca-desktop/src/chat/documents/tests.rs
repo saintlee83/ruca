@@ -18,15 +18,15 @@ use std::{
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
-type Window = Harness<'static, Desktop>;
-struct Fixture {
-    path: PathBuf,
-    id: Uuid,
-    store: Store,
+pub(super) type Window = Harness<'static, Desktop>;
+pub(super) struct Fixture {
+    pub path: PathBuf,
+    pub id: Uuid,
+    pub store: Store,
 }
 
 impl Fixture {
-    fn new(root: &Path) -> io::Result<(Window, Self)> {
+    pub fn new(root: &Path) -> io::Result<(Window, Self)> {
         let mut h = crate::tests::window(root)?;
         let app = h.state_mut();
         app.sidebar_open = false;
@@ -62,13 +62,13 @@ impl Fixture {
         h.get_by_label("Queue");
         Ok((h, Self { path, id, store }))
     }
-    fn chat<'a>(&self, h: &'a Window) -> &'a Chat {
+    pub fn chat<'a>(&self, h: &'a Window) -> &'a Chat {
         &h.state().conversations[&self.id]
     }
     fn choices(&self, h: &Window) -> usize {
         self.chat(h).documents.active.items.len()
     }
-    fn picker(&self, h: &mut Window, files: Vec<PathBuf>) {
+    pub fn picker(&self, h: &mut Window, files: Vec<PathBuf>) {
         h.get_by_label("Attach files").click();
         h.run_steps(2);
         let ctx = h.ctx.clone();
@@ -87,17 +87,17 @@ impl Fixture {
             }));
         h.run_steps(4);
     }
-    fn queued(&self) -> io::Result<Vec<ruca_sessions::chat::queued::Queued>> {
+    pub fn queued(&self) -> io::Result<Vec<ruca_sessions::chat::queued::Queued>> {
         self.store.chats()?.queue_list(self.id)
     }
-    fn submit(&self, h: &mut Window) {
+    pub fn submit(&self, h: &mut Window) {
         h.get_by_label("Queue").click();
         wait(h, |h| self.chat(h).pending.is_none());
     }
 }
 
 #[track_caller]
-fn wait(h: &mut Window, done: impl Fn(&Window) -> bool) {
+pub(super) fn wait(h: &mut Window, done: impl Fn(&Window) -> bool) {
     let until = Instant::now() + Duration::from_secs(8);
     loop {
         h.run_steps(3);
@@ -452,6 +452,7 @@ fn destination_and_approval_are_rechecked_before_delivery_and_selection_stays_bo
         id: Id::new(id),
         chat: Some(id),
         identity: Some(identity(&chats.info(id)?)),
+        copies: true,
         sessions: &store,
         workspace: Workspace {
             changed_files: true,

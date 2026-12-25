@@ -1,6 +1,6 @@
 //! Messages that went into a turn while it ran, drawn in the place where the agent read them.
 use super::{
-    Quote, Store, Turn, appearance, controls, egui, find, folded, pictures, queue, reply,
+    Quote, Store, Turn, appearance, controls, egui, files, find, folded, pictures, queue, reply,
     transcript,
 };
 use egui::{Align, Frame, Layout, Margin, RichText, Ui};
@@ -91,7 +91,7 @@ impl Bubble<'_> {
         let p = appearance::palette(ui);
         let key = (self.turn.number, part);
         let searching = self.find.expand(key.0, part);
-        let said = super::as_shown(prompt);
+        let said = files::bubble(prompt, searching);
         let (quote, body) = if searching {
             (None, &*said)
         } else {
@@ -109,6 +109,7 @@ impl Bubble<'_> {
             let turn = (!matches!(fate, Fate::Waiting)).then_some((self.turn.session, None));
             self.pictures
                 .saved_row(ui, self.sessions, owner, images, prompt, turn);
+            files::chips(ui, prompt);
             if let Some(quote) = &quote {
                 reply::summary(ui, quote);
             }

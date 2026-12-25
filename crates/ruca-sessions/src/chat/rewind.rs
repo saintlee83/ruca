@@ -79,6 +79,16 @@ const PICTURES: &str = "(WITH used(number,id) AS (
         UNION SELECT t.number,i.value FROM turns t,json_each(t.steps) s,
             json_each(s.value,'$.steer.images') i WHERE t.chat=?1)
     SELECT id FROM used WHERE number>=?2 EXCEPT SELECT id FROM used WHERE number<?2)";
+/// The files of those turns that no earlier one has too, by the lines about them.
+const FILES: &str = "(WITH used(number,id) AS (
+        SELECT t.number,a.id FROM turns t JOIN chat_attachments a
+            ON a.chat=t.chat AND instr(t.prompt,a.id)
+        WHERE t.chat=?1 AND instr(t.prompt,'chat-files')
+        UNION SELECT t.number,a.id FROM turns t,json_each(t.steps) s JOIN chat_attachments a
+            ON a.chat=t.chat AND instr(json_extract(s.value,'$.target'),a.id)
+        WHERE t.chat=?1 AND instr(t.steps,'chat-files')
+            AND json_extract(s.value,'$.steer') IS NOT NULL)
+    SELECT id FROM used WHERE number>=?2 EXCEPT SELECT id FROM used WHERE number<?2)";
 /// The pictures the agent and its tools made in those turns, those of its subagents among them.
 const MADE: &str = "(SELECT s.atom FROM turns t,json_tree(t.steps) s
     WHERE t.chat=?1 AND t.number>=?2 AND s.type='text'
@@ -105,6 +115,8 @@ pub struct Rewind {
     pub later: u64,
     /// Pictures of those.
     pub pictures: u64,
+    /// Files of those.
+    pub files: u64,
     /// Where the agent goes on from. None when the next message starts a new session.
     from: Option<Point>,
     /// The chat's last turn, and how it ended.
@@ -379,6 +391,14 @@ impl Chats {
                 |r| r.get(0),
             )
             .map_err(db_err)?;
+        let files: u64 = self
+            .db
+            .query_row(
+                &format!("SELECT count(*) FROM {FILES} WHERE NOT instr(?3,id)"),
+                params![key, turn, prompt],
+                |r| r.get(0),
+            )
+            .map_err(db_err)?;
         Ok(Rewind {
             chat,
             agent: info.provider,
@@ -387,6 +407,7 @@ impl Chats {
             images,
             later,
             pictures,
+            files,
             from: self.before_turn(info.provider, &key, turn)?,
             last,
         })
@@ -435,12 +456,12 @@ impl Chats {
                 })
                 .map_err(db_err)
             };
-            for pictures in [PICTURES, MADE] {
+            for attached in [PICTURES, FILES, MADE] {
                 run(&format!(
-                    "DELETE FROM chat_attachment_chunks WHERE id IN {pictures}"
+                    "DELETE FROM chat_attachment_chunks WHERE id IN {attached}"
                 ))?;
                 run(&format!(
-                    "DELETE FROM chat_attachments WHERE chat=?1 AND id IN {pictures}"
+                    "DELETE FROM chat_attachments WHERE chat=?1 AND id IN {attached}"
                 ))?;
             }
             run("INSERT INTO chat_rewound_turns(session,chat,created)
@@ -483,7 +504,9 @@ impl Chats {
                 )
                 .map_err(db_err)?;
             }
-            tx.commit().map_err(db_err)
+            tx.commit().map_err(db_err)?;
+            self.tidy_files();
+            Ok(())
         })
     }
 }

@@ -4,6 +4,7 @@ use super::{
     Chat, Icon, Job, Pending, Queued, Quote, Store, Uuid, controls, egui, io, reply, steers,
 };
 use egui::{Align, Layout, RichText};
+use ruca_sessions::chat::files::split;
 pub(super) use ruca_sessions::chat::queued::Steerable;
 use ruca_sessions::chat::queued::{
     BatchItem, Delivery, EditAction, EditHold, QueueReview, Upcoming,
@@ -299,6 +300,22 @@ impl State {
     }
 }
 
+/// Lets go of what these deleted messages had with them.
+pub(super) fn discard(ctx: &egui::Context, sessions: &Store, chat: Uuid, rows: &[Queued]) {
+    let files = rows.iter().flat_map(|row| split(&row.prompt).1);
+    let mut ids: Vec<_> = files.map(|file| file.id).collect();
+    ids.extend(rows.iter().flat_map(|row| &row.image_attachments));
+    if ids.is_empty() {
+        return;
+    }
+    let sessions = sessions.clone();
+    // Nobody waits for it. A file that a quit leaves behind goes a day later.
+    drop(Job::start(ctx, move || {
+        sessions.chats()?.discard_unused_attachments(chat, ids);
+        Ok(())
+    }));
+}
+
 impl Chat {
     pub(super) fn queue_action(
         &mut self,
@@ -321,7 +338,7 @@ impl Chat {
                 self.editing = Some(edit);
             }
             Action::Cancel => self.editing = None,
-            Action::Delete(index) => return self.unqueue(sessions, index),
+            Action::Delete(index) => return self.unqueue(ctx, sessions, index),
             Action::Save => {
                 let edit = self.editing.as_mut().ok_or_else(changed)?;
                 let message = edit.message();
@@ -336,7 +353,7 @@ impl Chat {
                 sessions
                     .chats()?
                     .clear_reviewed_queue(chat, &delivery.ok_or_else(changed)?.version)?;
-                self.queued.clear();
+                discard(ctx, sessions, chat, &std::mem::take(&mut self.queued));
                 self.stalled = false;
             }
             Action::Pause(paused) => {

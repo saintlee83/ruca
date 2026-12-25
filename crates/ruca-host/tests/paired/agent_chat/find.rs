@@ -26,6 +26,12 @@ async fn a_message_is_read_without_the_lines_on_what_it_mentions() -> Result<()>
     let mention = Mention::new("Parser", Target::Chat(chat), "ruca-session").unwrap();
     let body = "Ask @\"Parser\"";
     let sent = format!("{body}{}", notes(&[mention]));
+    let file = chats.attachment_start(chat, "a.pdf", 1, None)?.id;
+    chats.attachment_append(chat, file, 0, b"a")?;
+    chats.attachment_commit(chat, file)?;
+    let file = ruca_sessions::chat::files::notes(&[chats.lay_file(chat, file)?]);
+    let sent = sent + &file;
+    turn(&db, chat, &file, "Done")?;
     let number = turn(&db, chat, &sent, "Done")?;
     chats.queue_add(chat, sent)?;
     let link = home.join("runtime");
@@ -33,7 +39,7 @@ async fn a_message_is_read_without_the_lines_on_what_it_mentions() -> Result<()>
     let share = [("--share-agent-chat", Path::new(&shared))];
     let _host = start(&home, "127.0.0.1:0", &link, None, false, &share)?;
     let mut peer = Peer::open(&link).await?;
-    let history = json!({"sessionId":chat,"limit":1});
+    let history = json!({"sessionId":chat,"limit":2});
     let history = result(&mut peer, "agentSession.history", history).await?;
     let item = json!({"sessionId":chat,"turn":number,"part":"prompt","offset":0});
     let item = result(&mut peer, "agentSession.item", item).await?;
@@ -41,7 +47,16 @@ async fn a_message_is_read_without_the_lines_on_what_it_mentions() -> Result<()>
     let queue = result(&mut peer, "ruca.agentSession.queue", queue).await?;
     let query = json!({"sessionId":chat,"query":"newest last"});
     let found = result(&mut peer, FIND, query).await?;
-    let first = &history["turns"][0];
+    let query = json!({"sessionId":chat,"query":"own tools"});
+    let told = result(&mut peer, FIND, query).await?;
+    let turns = history["turns"].as_array().unwrap();
+    let first = turns.iter().find(|turn| turn["turn"] == number).unwrap();
+    // One of only a file has its name.
+    let other = turns.iter().find(|turn| turn["turn"] != number).unwrap();
+    assert_eq!(
+        (&other["prompt"], &told["totalMatches"]),
+        (&json!("a.pdf"), &json!(0))
+    );
     assert_eq!(
         json!([
             first["prompt"],

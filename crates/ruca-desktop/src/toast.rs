@@ -114,6 +114,14 @@ pub fn card(
     );
 }
 
+#[cfg(test)]
+pub(crate) fn said(ctx: &egui::Context) -> Vec<String> {
+    ctx.data_mut(|d| {
+        let notices = d.get_temp_mut_or_default::<Vec<Notice>>(notices_id());
+        notices.iter().map(|n| n.text.clone()).collect()
+    })
+}
+
 /// Whether the toast under `key` is still up.
 pub fn showing(ctx: &egui::Context, key: &'static str) -> bool {
     ctx.data_mut(|d| {
