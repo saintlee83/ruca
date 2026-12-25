@@ -45,7 +45,13 @@ impl Callbacks for Said {
 
 impl Watch {
     /// The sender takes what the terminal prints.
-    pub(crate) fn start(profile: &Path, id: Uuid) -> io::Result<(Self, Sender<Vec<u8>>)> {
+    pub(crate) fn start(
+        profile: &Path,
+        id: Uuid,
+        agent: Option<&str>,
+    ) -> io::Result<(Self, Sender<Vec<u8>>)> {
+        // Codex says all to its terminal, so a report is of an agent it started itself.
+        let reports = agent != Some(agent_report::TERMINAL_AGENT);
         let store = Store::at(profile)?;
         let session = store.open(id)?;
         let ended = Arc::new(AtomicBool::new(false));
@@ -53,7 +59,7 @@ impl Watch {
         let stop = ended.clone();
         let thread = thread::Builder::new()
             .name("ruca-automation-run".into())
-            .spawn(move || follow(&store, &session, &printed, &stop))?;
+            .spawn(move || follow(&store, &session, &printed, &stop, reports))?;
         Ok((Self { ended, thread }, send))
     }
 
@@ -241,7 +247,13 @@ impl Heard {
     }
 }
 
-fn follow(store: &Store, session: &Session, printed: &Receiver<Vec<u8>>, ended: &AtomicBool) {
+fn follow(
+    store: &Store,
+    session: &Session,
+    printed: &Receiver<Vec<u8>>,
+    ended: &AtomicBool,
+    reported: bool,
+) {
     let mut reports = Reports::default();
     let (rows, cols) = (NonZeroU16::new(24).unwrap(), NonZeroU16::new(80).unwrap());
     let mut parser = Parser::new_with_callbacks(rows, cols, 0, Said::default());
@@ -264,7 +276,7 @@ fn follow(store: &Store, session: &Session, printed: &Receiver<Vec<u8>>, ended: 
         let said = std::mem::take(&mut parser.callbacks_mut().0);
         words.extend(said.into_iter().map(|state| Word { state, at: None }));
         let before = reports.current().is_some();
-        let fresh = reports.poll(session).is_some();
+        let fresh = reported && reports.poll(session).is_some();
         let current = reports.current();
         if fresh || before && current.is_none() {
             words.push(Word {

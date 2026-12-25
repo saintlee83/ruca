@@ -7,7 +7,7 @@ use ruca_sessions::{
         Chats, Provider,
         bots::Role,
         schedule::{
-            Options, Run, Schedule,
+            Options, Precheck, Run, Schedule,
             local::{BotTarget, Save, Target, Timing},
         },
     },
@@ -52,6 +52,9 @@ done
 
 const CODEX: &str = r#"#!/bin/sh
 printf '\033]7501;state=idle:app=codex\033\\\033]7501;state=working:app=codex\033\\'
+# Another agent it started, whose end is not its own.
+echo '{}' | /bin/sh "$RUCA_HOME/agent-hooks/status.sh" claude done "$$"
+sleep 2
 printf '\033]7501;state=error:app=codex\033\\\033]7501;state=done:app=codex\033\\'
 sleep 60
 "#;
@@ -660,7 +663,8 @@ fn another_agent_folder_or_a_shell_command_starts_fresh() -> io::Result<()> {
     let back = change(&other, Provider::Claude, PROMPT)?;
     assert_eq!(f.complete(&back), second);
     assert_eq!(f.typed(second), pasted());
-    let shell = change(&other, Provider::Claude, "!touch made")?;
+    // A paste would leave the first character out.
+    let shell = change(&other, Provider::Claude, "\u{1}!touch made")?;
     assert_ne!(f.complete(&shell), second);
     // The folder was replaced by another of its name.
     let last = change(&other, Provider::Claude, PROMPT)?;
@@ -669,6 +673,60 @@ fn another_agent_folder_or_a_shell_command_starts_fresh() -> io::Result<()> {
     fs::create_dir(&other)?;
     assert_ne!(f.complete(&last), before);
     assert_eq!(f.typed(first), "");
+    Ok(())
+}
+
+#[test]
+fn an_unreadable_terminal_does_not_stop_the_automation() -> io::Result<()> {
+    let f = fixture()?;
+    let job = f.save(Provider::Claude, reuse())?;
+    let older = f.complete(&job);
+    f.type_in(older, "x");
+    let bad = f.complete(&job);
+    f.type_in(older, "\r");
+    f.tell(older, "working", Some("working"));
+    f.tell(older, "done", Some("done"));
+    f.store.open(bad)?.stop()?;
+    wait("the terminal ends", || f.state(bad) == State::Stopped);
+    let file = f
+        .root
+        .join(format!("profile/sessions/{bad}/session.sqlite3"));
+    fs::write(
+        &file,
+        b"not a database, and long enough to say so".repeat(100),
+    )?;
+    // Its agent may still work, for all anybody knows.
+    let next = f.complete(&job);
+    assert!(next != bad && next != older);
+    assert_eq!(f.complete(&job), next);
+    Ok(())
+}
+
+#[test]
+fn runs_that_opened_no_terminal_do_not_close_the_last_one() -> io::Result<()> {
+    let f = fixture()?;
+    let mut job = f.save(Provider::Claude, reuse())?;
+    let session = f.complete(&job);
+    let precheck = Precheck {
+        command: "exit 1".into(),
+        timeout_seconds: 60,
+    };
+    let options = Options {
+        precheck: Some(precheck),
+        ..reuse()
+    };
+    job = f.chats.set_schedule_options(job.id, &options)?;
+    for runs in 2..=4 {
+        f.dispatch(&job);
+        assert_eq!(f.runs(&job).len(), runs);
+        assert_eq!(f.latest(&job).state, "skipped_precheck");
+    }
+    f.age("finished", 11 * 60 * 1000);
+    f.chats.dispatch_due(&f.root)?;
+    std::thread::sleep(Duration::from_secs(1));
+    assert_eq!(f.state(session), State::Running);
+    job = f.chats.set_schedule_options(job.id, &reuse())?;
+    assert_eq!(f.complete(&job), session);
     Ok(())
 }
 

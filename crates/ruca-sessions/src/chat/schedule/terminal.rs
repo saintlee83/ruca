@@ -130,6 +130,14 @@ fn ending(
     }
 }
 
+/// Whether the agent takes this for a command when it is pasted: ! runs one in a shell. Codex has
+/// commands with / of its own, but sends one it is started with to the model.
+fn is_command(provider: Provider, prompt: &str) -> bool {
+    // The paste leaves out control characters.
+    let start = prompt.trim_start_matches(|c: char| c.is_whitespace() || c.is_control());
+    start.starts_with('!') || provider == Provider::Codex && start.starts_with('/')
+}
+
 impl Chats {
     /// Called with the folder and the command of each terminal run, right before it starts.
     pub fn before_terminal_runs(&mut self, prepare: impl Fn(&Path, &[OsString]) + Send + 'static) {
@@ -289,14 +297,18 @@ impl Chats {
             if !seen.insert(id.clone()) || !usable {
                 continue;
             }
-            let session = match self.store.open(id.parse().map_err(io::Error::other)?) {
-                Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
-                session => session?,
-            };
-            if session.info()?.state == crate::State::Running
-                && session.launch_directory_matches(&folder)? == Some(true)
-            {
-                return Ok(Some(session));
+            let opened = self.store.open(id.parse().map_err(io::Error::other)?);
+            let live = opened.and_then(|session| {
+                let here = session.info()?.state == crate::State::Running
+                    && session.launch_directory_matches(&folder)? == Some(true);
+                Ok(here.then_some(session))
+            });
+            match live {
+                Ok(None) => {}
+                Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+                Ok(session) => return Ok(session),
+                // Its agent may be at work, so an older one does not take its place either.
+                Err(_) => return Ok(None),
             }
         }
         Ok(None)
@@ -305,8 +317,7 @@ impl Chats {
     /// Orca's Reuse: sends the run to the terminal of the last one, or tells that it needs a
     /// new one. An agent that is known to be busy there gets no second one beside it.
     fn continue_terminal(&self, job: &Schedule, run: Uuid, prompt: &str) -> io::Result<bool> {
-        // An agent runs a pasted line that starts with ! as a shell command.
-        if !job.options.reuse_session || prompt.trim_start().starts_with('!') {
+        if !job.options.reuse_session || is_command(self.info(run)?.provider, prompt) {
             return Ok(false);
         }
         let Some(mut session) = self.live_terminal(job, run)? else {
@@ -522,11 +533,10 @@ impl Chats {
                         row_number() OVER (PARTITION BY sw.schedule ORDER BY sw.slot DESC) AS place
                     FROM schedule_terminal_runs t JOIN scheduled_work sw ON sw.chat=t.run
                     -- A terminal belongs to its newest run.
-                    WHERE NOT EXISTS(SELECT 1 FROM schedule_terminal_runs n
+                    WHERE t.session IS NOT NULL AND NOT EXISTS(SELECT 1 FROM schedule_terminal_runs n
                         JOIN scheduled_work later ON later.chat=n.run
                         WHERE n.session=t.session AND later.slot>sw.slot))
-                 WHERE place>?1 AND NOT closed AND session IS NOT NULL
-                   AND state IN ('completed','failed') AND finished<?2",
+                 WHERE place>?1 AND NOT closed AND state IN ('completed','failed') AND finished<?2",
             )
             .map_err(db_err)?
             .query_map(params![KEPT, now().saturating_sub(CLOSE_AFTER)], |r| {
@@ -554,5 +564,23 @@ impl Chats {
                 .map_err(db_err)?;
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_prompt_the_agent_would_take_for_a_command_is_known() {
+        for (provider, prompt, command) in [
+            (Provider::Claude, "\n !ls", true),
+            (Provider::Claude, "\u{1}!ls", true),
+            (Provider::Claude, "Stop!", false),
+            (Provider::Claude, "/audit", false),
+            (Provider::Codex, "/review", true),
+        ] {
+            assert_eq!(is_command(provider, prompt), command, "{prompt:?}");
+        }
     }
 }

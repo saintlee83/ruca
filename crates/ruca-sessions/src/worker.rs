@@ -65,7 +65,7 @@ fn host(session: &mut Session, boot: &Bootstrap) -> io::Result<()> {
     }
     let linked = boot.interactive_workspace && session.enable_terminal_chat(&boot.argv)?;
     let (watch, printed) = if boot.automation {
-        let (watch, printed) = agent_run::Watch::start(Path::new(&boot.profile), boot.id)?;
+        let (watch, printed) = agent_run::Watch::start(Path::new(&boot.profile), boot.id, agent)?;
         (Some(watch), Some(printed))
     } else {
         (None, None)
