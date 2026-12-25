@@ -347,11 +347,25 @@ The bundled Symbols Nerd Font Mono supplies missing prompt icons, including Appl
 
 Open a fresh terminal after updating Ruca to pick up its color environment. The built-in terminal advertises xterm-256color and true color. If Claude or Codex still opens in monochrome, check whether your shell startup files or the tool’s own settings disable color. External terminal applications use their own profiles.
 
+**Color contrast** under **Rendering** makes text readable that is too close to its background, such as white on a light theme. **Automatic** aims for 4.5:1 on a light background and 3:1 on a dark one, and dim text needs half. **Off** keeps the colors a program chose, and **Custom** takes a target from 1.1 to 21. Backgrounds, the cursor, selected text, search matches and characters that draw lines, blocks or Powerline separators keep their colors. **Bold text in bright colors** draws bold text in the bright version of the eight base colors. If you used Ruca before it had these settings, both start off, and so does **Trim indentation on copy**. In a new profile they start on.
+
 **Settings → Terminal → Scrollback rows** applies immediately to all Ruca panes. Choose 5k, 10k, 25k, 50k or **Custom**. Commit a custom value from 1,000 to 50,000 with Enter or by moving focus. Lowering the limit discards older rows in the view. Raising it provides room for future output.
 
 Drag past the top or bottom edge of a terminal to scroll and go on selecting. The selection stays when you scroll with the wheel, and **Select All** includes the scrollback. A copy joins wrapped lines and leaves out blanks at the end of a line. When the pane's width changes, wrapped lines are laid out again; full-screen programs draw their own screen. A program can copy up to 768 KiB of text to the clipboard. If it tries to copy more, Ruca shows a notice and the clipboard stays as it was.
 
-Use the terminal’s **Paste** action, or Command+V on macOS, to insert a clipboard image. Ruca inserts a quoted path to a private PNG and displays a preview. Clipboard text takes priority when both formats are present. Removing the preview leaves the file available until the pane closes. On Windows and Linux, clipboard support depends on the available image format and desktop clipboard service. You can also drop an image file into the terminal.
+**Trim indentation on copy** removes the spaces that all selected lines start with, and keeps the indentation of the lines against each other. It applies to copies, not to **Add to chat**.
+
+Use the terminal’s **Paste** action, or Command+V on macOS, to insert a clipboard image. Ruca inserts a quoted path to a private PNG and displays a preview. Clipboard text takes priority when both formats are present. Removing the preview leaves the file available until the pane closes. On Windows and Linux, clipboard support depends on the available image format and desktop clipboard service. You can also drop an image file into the terminal. **Image previews in pane headers** in **Settings → Terminal** turns the previews off.
+
+### Terminal scrolling and pointer
+
+There are three speeds under **Settings → Terminal → Scroll speed**. **Normal scroll speed** is for the output a pane keeps, and for full-screen programs that do not use the mouse and get arrow keys instead. **Fast scroll speed** multiplies it while you hold Option on macOS or Alt elsewhere. **TUI scroll speed** is for programs that take the mouse themselves. Hold Shift to scroll the pane instead of such a program. A notch of a mouse wheel moves whole rows, and the small steps of a trackpad add up to rows. **Reset** brings back all three.
+
+**Scroll to bottom on input** is on by default. Typing, pasting, dropping a file or running a quick command in a pane you have scrolled up takes you back to the newest output. Copying does not, and neither does text that `ruca terminal send` types there. Turned off, the pane stays where you read.
+
+With **Focus follows mouse**, the keyboard goes to the terminal pane you move the pointer into, also in the other tab group. It moves only from one terminal to another: a text field, a list, a menu or a dialog keeps it, and so does a terminal with an unfinished Korean, Japanese or Chinese character. It stays where it is while you hold a mouse button, and when a pane appears under a pointer that does not move.
+
+**Hide mouse while typing** hides the pointer over the terminal you type in until you move it or click. Both are off by default.
 
 ### Terminal activity
 

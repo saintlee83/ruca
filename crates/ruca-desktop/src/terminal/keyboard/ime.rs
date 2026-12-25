@@ -261,6 +261,12 @@ pub(in crate::terminal) fn before_input(ctx: &Context, grid: Option<Id>) {
     stream.store(ctx);
 }
 
+/// Whether a composition may still bring its text: one that is cleared commits right after, or
+/// was given up.
+pub(in crate::terminal) fn unsettled(ctx: &Context) -> bool {
+    Stream::get(ctx).composition.mark != Mark::None
+}
+
 /// Only a grid that actually saw input and retained keyboard focus can
 /// carry its candidate forward. Return whether hidden panes need cleanup.
 pub(super) fn finish(ctx: &Context) -> bool {

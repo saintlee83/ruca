@@ -487,6 +487,7 @@ pub struct TerminalPrefs {
     pub line_height: f32,
     pub ligatures: bool,
     pub cursor_blink: bool,
+    pub(crate) feel: crate::terminal::Feel,
     /// The palette terminals draw with: the theme in use with its overrides, or the app's.
     pub palette: Option<crate::terminal_themes::Palette>,
 }

@@ -18,6 +18,7 @@ use crate::controls::{self, RowFill};
 use crate::icons::{self, Icon};
 use crate::job::Job;
 use crate::shortcuts::{self, Command};
+use crate::terminal::feel::settings as feel;
 use crate::theme;
 use eframe::egui::{self, Frame, Margin, Rect, RichText, Ui, pos2, vec2};
 pub(crate) use integrations::Integrations;
@@ -241,6 +242,7 @@ impl Pane {
                 "Cursor shape",
                 "Copy on select",
                 "Blinking cursor",
+                feel::OPACITY,
                 "Font family",
                 "Font ligatures",
                 "Line height",
@@ -253,7 +255,19 @@ impl Pane {
                 "Window",
                 "Horizontal padding",
                 "Vertical padding",
+                feel::HIDE,
+                "Rendering",
+                feel::CONTRAST,
+                feel::BOLD,
+                feel::PREVIEWS,
                 "Interaction",
+                feel::SPEED,
+                feel::NORMAL,
+                feel::FAST,
+                feel::TUI,
+                feel::TO_END,
+                feel::FOLLOW,
+                feel::TRIM,
                 "Allow TUI clipboard writes (OSC 52)",
                 "Right-click to paste",
                 "Word separators",
@@ -366,6 +380,9 @@ impl Pane {
             return true;
         }
         if self == Self::Chat && crate::chat::behavior::matches(setting, wanted) {
+            return true;
+        }
+        if self == Self::Terminal && feel::matches(setting, wanted) {
             return true;
         }
         if self == Self::Input {

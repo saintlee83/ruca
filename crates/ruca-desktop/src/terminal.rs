@@ -4,6 +4,8 @@ mod braille;
 mod cells;
 pub(crate) mod claude_panel;
 mod context;
+mod contrast;
+pub(crate) mod feel;
 mod fonts;
 pub(crate) mod image_paste;
 pub(crate) use image_paste::{finish_paste_frame, install_image_paste};
@@ -21,6 +23,7 @@ use crate::terminal_session::{Attachment, Copied};
 use crate::theme;
 pub(crate) use claude_panel::open_regular;
 use eframe::egui::{self, Color32, Event, FontId, Key, Modifiers, Pos2, Rect, Ui, Vec2};
+pub(crate) use feel::Feel;
 pub(crate) use session_title::{clean as clean_title, home_folder};
 
 pub(crate) use fonts::{Ligatures, font_preview, primary_family, read_font, register_fonts};
@@ -126,6 +129,7 @@ pub struct Terminal {
     dragged: Option<CellPos>,
     preedit: String,
     keyboard: keyboard::Keyboard,
+    feel: feel::State,
     error: Option<String>,
     /// What the error's row asked for: true runs the command again, false closes the pane.
     pub retry: Option<bool>,
@@ -329,6 +333,7 @@ impl Terminal {
             dragged: None,
             preedit: String::new(),
             keyboard: keyboard::Keyboard::default(),
+            feel: Default::default(),
             error: None,
             retry: None,
             note: None,
@@ -455,7 +460,15 @@ impl Terminal {
         }
     }
 
+    /// What the user sent, by a key, a paste, a drop or a command of the window: the pane goes
+    /// to its newest output, where the result appears.
     fn send_input(&mut self, bytes: &[u8]) -> io::Result<()> {
+        self.type_in(bytes)?;
+        self.feel.sent = true;
+        Ok(())
+    }
+
+    fn type_in(&mut self, bytes: &[u8]) -> io::Result<()> {
         self.reported.typed = Some(Instant::now());
         self.note_input(bytes);
         if let Some(images) = &mut self.pasted
@@ -487,7 +500,8 @@ impl Terminal {
         if interrupt {
             bytes.push(3);
         }
-        self.send_input(&bytes)
+        // Another program sent it: whoever reads further up here stays there.
+        self.type_in(&bytes)
     }
 
     /// The pane that requested a paste owns its image, including in a split.
@@ -507,10 +521,8 @@ impl Terminal {
 
     /// Types a command into the session and runs it.
     pub fn run(&mut self, command: &str) {
-        match self.send_input(format!("{command}\r").as_bytes()) {
-            // Back to the newest output, where the command's result appears.
-            Ok(()) => self.session.scroll(isize::MIN),
-            Err(err) => self.error = Some(err.to_string()),
+        if let Err(err) = self.send_input(format!("{command}\r").as_bytes()) {
+            self.error = Some(err.to_string());
         }
     }
     /// Types a quick command's text: pasted whole, so a prompt of several lines stays one, then
@@ -521,11 +533,8 @@ impl Terminal {
             return;
         }
         self.paste(text);
-        if enter {
-            match self.send_input(b"\r") {
-                Ok(()) => self.session.scroll(isize::MIN),
-                Err(err) => self.error = Some(err.to_string()),
-            }
+        if enter && let Err(err) = self.send_input(b"\r") {
+            self.error = Some(err.to_string());
         }
     }
 
@@ -832,7 +841,7 @@ impl Terminal {
         // Orca's copy on select: the selection goes to the clipboard as the drag ends.
         if response.drag_stopped()
             && theme::terminal_prefs(ui.ctx()).copy_on_select
-            && let Some(text) = self.selected_text()
+            && let Some(text) = self.copied_text(ui.ctx())
         {
             ui.ctx().copy_text(text);
         }
@@ -854,18 +863,20 @@ impl Terminal {
             )
         };
         let mut report = Vec::new();
+        let prefs = theme::terminal_prefs(ui.ctx());
         if response.hovered() {
-            let delta = ui.input(|i| i.raw_scroll_delta.y);
-            let lines = (delta.abs() / cell.y).ceil() as usize;
-            if delta == 0.0 {
-            } else if running && mouse && !shift {
+            let taken = running && mouse && !shift;
+            let speed = prefs.feel.wheel(taken, ui.input(|i| i.modifiers.alt));
+            let turned = self.feel.rows(ui, area.height(), cell.y, speed);
+            let lines = turned.unsigned_abs();
+            if taken {
                 let at = cell_at(response.hover_pos().unwrap_or(area.min));
-                let wheel = if delta > 0.0 { 64 } else { 65 };
+                let wheel = if turned > 0 { 64 } else { 65 };
                 for _ in 0..lines {
                     report.extend(mouse_report(sgr, wheel, at, true));
                 }
             } else if running && alternate && !shift {
-                let key = if delta > 0.0 {
+                let key = if turned > 0 {
                     Key::ArrowUp
                 } else {
                     Key::ArrowDown
@@ -874,8 +885,7 @@ impl Terminal {
                     report.extend(key_input(key, Modifiers::NONE, application_cursor));
                 }
             } else {
-                self.session
-                    .scroll(lines as isize * delta.signum() as isize);
+                self.session.scroll(turned);
             }
         }
         if running
@@ -889,7 +899,6 @@ impl Terminal {
             report.extend(mouse_report(sgr, 0, cell_at(pos), false));
         }
         // Orca's selection by click: a word on a double click, the whole line on a triple.
-        let prefs = theme::terminal_prefs(ui.ctx());
         if (!mouse || shift)
             && (response.double_clicked() || response.triple_clicked())
             && let Some(pos) = response.interact_pointer_pos()
@@ -907,7 +916,7 @@ impl Terminal {
             let row = self.view_top() + usize::from(row);
             self.selection = Some(((row, start), (row, end)));
             if prefs.copy_on_select
-                && let Some(text) = self.selected_text()
+                && let Some(text) = self.copied_text(ui.ctx())
             {
                 ui.ctx().copy_text(text);
             }
@@ -1020,7 +1029,7 @@ impl Terminal {
                         let source =
                             egui_winit::clipboard::take_copy_cut_key(ui.ctx(), response.id);
                         if event == Event::Copy
-                            && let Some(text) = self.selected_text()
+                            && let Some(text) = self.copied_text(ui.ctx())
                         {
                             ui.ctx().copy_text(text);
                             continue;
@@ -1042,6 +1051,7 @@ impl Terminal {
                     Event::Paste(s) => paste(&s, bracketed),
                     Event::Ime(egui::ImeEvent::Preedit(s)) => {
                         self.keyboard.clear();
+                        self.feel.typed |= !s.is_empty();
                         self.preedit = s;
                         continue;
                     }
@@ -1097,7 +1107,7 @@ impl Terminal {
                     match self.send_input(&bytes) {
                         Ok(()) => {
                             self.selection = None;
-                            self.session.scroll(isize::MIN);
+                            self.feel.typed = true;
                             self.error = None;
                         }
                         Err(err) => self.error = Some(err.to_string()),
@@ -1110,7 +1120,11 @@ impl Terminal {
                 image_paste::arm(ui.ctx(), self.input_id());
             }
         }
-        let prefs = theme::terminal_prefs(ui.ctx());
+        if std::mem::take(&mut self.feel.sent) && prefs.feel.scroll_on_input {
+            self.session.scroll(isize::MIN);
+        }
+        let on = prefs.feel.focus_follows_mouse;
+        self.feel.follow_pointer(ui, &response, on);
         let selection = self.visible_selection();
         self.session.with_screen(|s| {
             let marks = Marks {
@@ -1144,6 +1158,7 @@ impl Terminal {
                     } else {
                         colors.cursor
                     };
+                    let fill = fill.gamma_multiply(prefs.feel.cursor_opacity);
                     painter.rect_filled(shape, 0, fill);
                 }
                 if !self.preedit.is_empty() {
@@ -1162,7 +1177,6 @@ impl Terminal {
         // Orca's clicks: the command key opens it, with Shift elsewhere; a plain or a middle
         // click does what the settings say, for a URL.
         let mut opened = None;
-        let prefs = theme::terminal_prefs(ui.ctx());
         let (command, shift) = ui.input(|i| (i.modifiers.command, i.modifiers.shift));
         if let Some(pos) = response.hover_pos()
             && area.contains(pos)
@@ -1228,6 +1242,9 @@ impl Terminal {
                 }
             }
         }
+        // After the links, whose pointer would show again.
+        let on = prefs.feel.hide_mouse && focused && running;
+        self.feel.hide_pointer(ui, rect, on);
         // A middle click anywhere else pastes, as terminals do.
         if running && opened.is_none() && response.middle_clicked() {
             self.request_paste(ui.ctx());
@@ -1245,7 +1262,9 @@ impl Terminal {
         if let Some(exit) = exited {
             self.exited_card(ui, rect, &exit);
         }
-        self.image_chips(ui, rect);
+        if prefs.feel.image_previews {
+            self.image_chips(ui, rect);
+        }
         // The note fades after a few seconds.
         if let Some((note, at)) = self.note {
             let left = Duration::from_secs(4).saturating_sub(at.elapsed());
@@ -1586,14 +1605,20 @@ fn terminal_colors(ui: &Ui) -> Colors {
     // Default colors follow the app theme; colors a program sets explicitly are its own.
     let p = theme::palette(ui.ctx());
     // The theme in use, or the app's own colors before the settings are read.
-    let palette = theme::terminal_prefs(ui.ctx()).palette;
-    match palette {
+    let prefs = theme::terminal_prefs(ui.ctx());
+    let ratio = |back| {
+        let chosen = prefs.feel.contrast;
+        chosen.unwrap_or_else(|| contrast::automatic(back))
+    };
+    match prefs.palette {
         Some(palette) => Colors {
             background: rgb(palette.background),
             foreground: rgb(palette.foreground),
             selection: rgb(palette.selection),
             cursor: rgb(palette.cursor),
             ansi: palette.ansi,
+            contrast: ratio(rgb(palette.background)),
+            bold_bright: prefs.feel.bold_bright,
         },
         None => Colors {
             background: p.background,
@@ -1601,6 +1626,8 @@ fn terminal_colors(ui: &Ui) -> Colors {
             selection: ui.visuals().selection.bg_fill,
             cursor: p.foreground,
             ansi: crate::terminal_themes::BUILT_IN[0].ansi,
+            contrast: ratio(p.background),
+            bold_bright: prefs.feel.bold_bright,
         },
     }
 }
@@ -1613,6 +1640,10 @@ struct Colors {
     cursor: Color32,
     /// The sixteen colors programs name by number.
     ansi: [u32; 16],
+    /// The least contrast text has with its background; 1 leaves its color alone.
+    contrast: f32,
+    /// Bold text in one of the first eight of them takes its bright version.
+    bold_bright: bool,
 }
 
 /// `0xrrggbb` as a color.
@@ -1660,7 +1691,6 @@ fn windows_word(path: &str) -> Option<String> {
     (!path.contains(read)).then(|| format!("\"{path}\""))
 }
 
-// shortcut: the 16 named colors are tuned for a dark background, add a light set when a light theme needs readable "white".
 fn color(color: Color, default: Color32, ansi: &[u32; 16]) -> Color32 {
     match color {
         Color::Default => default,
@@ -1816,6 +1846,7 @@ fn paint_grid(
     let shaper = ligatures::Shaper::new(painter, font.size, row_height);
     let mut glyphs = Vec::with_capacity(usize::from(cols));
     let mut run = String::new();
+    let mut last = None;
     for r in 0..rows {
         glyphs.clear();
         let found = find
@@ -1834,11 +1865,19 @@ fn paint_grid(
             if cell.is_wide_continuation() {
                 continue;
             }
-            let mut fg = color(cell.fgcolor(), colors.foreground, &colors.ansi);
-            let mut bg = color(cell.bgcolor(), colors.background, &colors.ansi);
+            let mut text = (cell.fgcolor(), colors.foreground);
+            let mut back = (cell.bgcolor(), colors.background);
             if cell.inverse() {
-                std::mem::swap(&mut fg, &mut bg);
+                std::mem::swap(&mut text, &mut back);
             }
+            if colors.bold_bright
+                && cell.bold()
+                && let Color::Idx(index @ 0..=7) = text.0
+            {
+                text.0 = Color::Idx(index + 8);
+            }
+            let mut fg = color(text.0, text.1, &colors.ansi);
+            let mut bg = color(back.0, back.1, &colors.ansi);
             if cell.dim() {
                 fg = fg.gamma_multiply(0.65);
             }
@@ -1860,6 +1899,27 @@ fn paint_grid(
             if selected {
                 bg = colors.selection;
                 fg = colors.foreground;
+            } else if matched.is_none()
+                && colors.contrast > 1.0
+                && (cell.has_contents() || cell.underline())
+                && !contrast::joins(cell.contents())
+            {
+                // As it is seen. Dim text needs half, or it would not look dim any more.
+                let seen = bg.blend(fg);
+                let ratio = if cell.dim() {
+                    colors.contrast / 2.0
+                } else {
+                    colors.contrast
+                };
+                let pair = (seen, bg, ratio);
+                let readable = match last {
+                    Some((of, readable)) if of == pair => readable,
+                    _ => contrast::readable(painter.ctx(), seen, bg, ratio),
+                };
+                last = Some((pair, readable));
+                if readable != seen {
+                    fg = readable;
+                }
             }
             let pos = origin + egui::vec2(f32::from(c) * size.x, f32::from(r) * size.y);
             let rect = Rect::from_min_size(

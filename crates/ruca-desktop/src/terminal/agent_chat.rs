@@ -440,6 +440,7 @@ impl Terminal {
             let mut message = super::paste(&sent, true);
             message.push(b'\r');
             self.note_input(&message);
+            self.feel.sent = true;
         }
         self.focused = ui.memory(|m| m.has_focus(id));
         if self.focused {

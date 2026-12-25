@@ -96,7 +96,8 @@ pub(crate) fn readable(ink: Color32, on: Color32, foreground: Color32) -> Color3
         .unwrap_or(foreground)
 }
 
-fn contrast(a: Color32, b: Color32) -> f32 {
+/// How far two opaque colours stand apart, from 1 to 21, as WCAG counts it.
+pub(crate) fn contrast(a: Color32, b: Color32) -> f32 {
     let light = |color: Color32| {
         let [r, g, b, _] = eframe::egui::Rgba::from(color).to_array();
         0.2126 * r + 0.7152 * g + 0.0722 * b + 0.05
