@@ -3,7 +3,7 @@ use super::{
     Desktop, Icon, RichText, Ui, calendar_date, controls, diagnose, egui, end_row_before_combo,
     group, named, quiet, row, scrollback, shortcuts, theme, worked_for,
 };
-use crate::{job::Job, shortcuts::Command};
+use crate::{job::Job, review::custom_command, shortcuts::Command};
 
 impl Desktop {
     pub(super) fn git_settings(&mut self, ui: &mut Ui) {
@@ -79,6 +79,23 @@ impl Desktop {
                 self.settings.staged_first = staged;
             }
         });
+        // Orca's Hosted-review creation defaults.
+        group(ui, "Pull request creation defaults", |ui| {
+            controls::switch_row(ui, &mut self.settings.pull_as_draft, "Draft by default");
+            quiet(
+                ui,
+                "Create pull requests as drafts unless changed in the form.",
+            );
+            controls::switch_row(
+                ui,
+                &mut self.settings.open_created_pull,
+                "Open pull request after creation",
+            );
+            quiet(
+                ui,
+                "Open the created pull request in your browser after submit.",
+            );
+        });
         // Orca's Source Control AI: the agent that writes commit messages.
         group(ui, "Source Control AI defaults", |ui| {
             let able: Vec<&'static str> = self
@@ -90,13 +107,13 @@ impl Desktop {
             row(
                 ui,
                 "Source Control agent",
-                "Writes commit messages from the staged diff. Claude and Codex can.",
+                "Writes commit messages, pull request titles and descriptions, and chat names, and tidies bot memory. Claude and Codex can, or a command of your own.",
                 |ui| {
                     let chosen = &mut self.settings.source_control_agent;
-                    let shown = if chosen.is_empty() {
-                        "Use default agent".to_owned()
-                    } else {
-                        chosen.clone()
+                    let shown = match chosen.as_str() {
+                        "" => "Use default agent".to_owned(),
+                        custom_command::CHOICE => "Custom command".to_owned(),
+                        id => id.to_owned(),
                     };
                     egui::ComboBox::from_id_salt("source-control-agent")
                         .selected_text(shown)
@@ -105,6 +122,8 @@ impl Desktop {
                             for id in &able {
                                 ui.selectable_value(chosen, (*id).to_owned(), *id);
                             }
+                            let custom = custom_command::CHOICE.to_owned();
+                            ui.selectable_value(chosen, custom, "Custom command");
                         });
                     named(
                         ui.add(
@@ -113,6 +132,22 @@ impl Desktop {
                                 .desired_width(140.0),
                         ),
                         "Source Control model",
+                    );
+                },
+            );
+            row(
+                ui,
+                "Custom command",
+                "Runs when the Source Control agent is Custom command: in the workspace folder, without a shell, and only after something you do. The nightly memory upkeep never runs it. Use {prompt} to pass input as an argument or omit it to use stdin.",
+                |ui| {
+                    named(
+                        ui.add(
+                            egui::TextEdit::singleline(&mut self.settings.source_control_command)
+                                .hint_text("e.g. ollama run llama3.1 {prompt}")
+                                .font(egui::TextStyle::Monospace)
+                                .desired_width(320.0),
+                        ),
+                        "Custom command",
                     );
                 },
             );

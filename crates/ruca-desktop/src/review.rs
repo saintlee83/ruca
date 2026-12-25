@@ -1,5 +1,6 @@
 mod base_ref;
 mod create_pull;
+pub(crate) mod custom_command;
 pub(crate) mod file;
 mod pull_policy;
 mod recovery;
@@ -29,7 +30,10 @@ use std::{
     collections::HashMap,
     io,
     path::{Path, PathBuf},
-    sync::atomic::{AtomicBool, Ordering},
+    sync::{
+        Arc, Mutex, PoisonError,
+        atomic::{AtomicBool, Ordering},
+    },
 };
 
 /// Rows painted per section; a larger change set is summarized instead of laid out every frame.
@@ -146,6 +150,41 @@ pub struct CommitAgent {
     pub id: &'static str,
     pub program: PathBuf,
     pub model: Option<String>,
+    /// The custom command, which runs instead of a program Ruca knows.
+    pub command: Option<String>,
+    pub runs: Arc<Runs>,
+}
+
+/// The agents one window has at work, so that they end with it.
+#[derive(Default)]
+pub struct Runs {
+    closing: Mutex<bool>,
+    /// Each run holds another one.
+    live: Arc<()>,
+}
+
+impl Runs {
+    fn closing(&self) -> bool {
+        *self.closing.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn begin(&self) -> io::Result<Arc<()>> {
+        // Held until it counts, so that `finish` either waits for it or keeps it from starting.
+        let closing = self.closing.lock().unwrap_or_else(PoisonError::into_inner);
+        if *closing {
+            return Err(io::ErrorKind::Interrupted.into());
+        }
+        Ok(self.live.clone())
+    }
+
+    /// Ends them, as the app is about to exit. None starts after this.
+    pub(crate) fn finish(&self) {
+        *self.closing.lock().unwrap_or_else(PoisonError::into_inner) = true;
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+        while Arc::strong_count(&self.live) > 1 && std::time::Instant::now() < deadline {
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+    }
 }
 
 /// Orca's prompt for a commit message; the staged diff takes the place of `{{DIFF}}`.
@@ -216,7 +255,8 @@ fn write_message(worktree: &Path, agent: &CommitAgent) -> io::Result<String> {
         return Err(io::Error::other("Stage changes to write a message for."));
     }
     let prompt = COMMIT_PROMPT.replace("{{DIFF}}", &staged.text);
-    let message = cleaned(&run_headless(worktree, agent, &[], prompt, "a message")?);
+    let args = crate::chat::naming::run_args(agent.id);
+    let message = cleaned(&run_headless(worktree, agent, args, prompt, "a message")?);
     if message.is_empty() {
         return Err(io::Error::other(format!("{} wrote no message.", agent.id)));
     }
@@ -244,8 +284,11 @@ pub(crate) fn run_headless(
 
 /// Codex's read-only sandbox covers neither the owner's MCP servers nor apps and plugins, and
 /// what a one-off run reads can hold instructions for them. Nor does it cover hooks, whose
-/// scripts can come from the repository.
-const NOTHING_OUTSIDE: [&str; 6] = [
+/// scripts can come from the repository. In it a shell command can still read every file of the
+/// owner, whose text would then stand in what the run writes.
+const NOTHING_OUTSIDE: [&str; 8] = [
+    "-c",
+    "features.shell_tool=false",
     "-c",
     "features.apps=false",
     "-c",
@@ -279,6 +322,15 @@ pub(crate) fn run_headless_until(
     what: &str,
     stop: &AtomicBool,
 ) -> io::Result<String> {
+    if let Some(line) = &agent.command {
+        let (command, prompt) = custom_command::plan(line, prompt)?;
+        return run_agent(worktree, agent, command, prompt, what, stop);
+    }
+    let with = |args: &[String]| {
+        let mut command = program(&agent.program);
+        command.args(args);
+        command
+    };
     let mut args = headless_args(agent.id, agent.model.as_deref())
         .ok_or_else(|| io::Error::other(format!("{} cannot write {what}.", agent.id)))?;
     args.extend(extra.iter().map(|arg| (*arg).to_owned()));
@@ -286,103 +338,139 @@ pub(crate) fn run_headless_until(
         let list = [&NOTHING_OUTSIDE[..], &["mcp", "list", "--json"]].concat();
         let list: Vec<String> = list.into_iter().map(str::to_owned).collect();
         let what = "the list of its MCP servers";
-        let listed = run_agent(worktree, agent, &list, String::new(), what, stop)?;
+        let listed = run_agent(worktree, agent, with(&list), String::new(), what, stop)?;
         args.extend(NOTHING_OUTSIDE.map(str::to_owned));
         args.extend(["-c".to_owned(), servers_off(&listed)?]);
     }
-    run_agent(worktree, agent, &args, prompt, what, stop)
+    run_agent(worktree, agent, with(&args), prompt, what, stop)
+}
+
+/// `program` with the PATH of the login shell.
+fn program(program: &Path) -> std::process::Command {
+    let mut command = std::process::Command::new(program);
+    if let Some(path) = ruca_terminal::agents::search_path() {
+        command.env("PATH", path);
+    }
+    command
+}
+
+/// More than any text asked for here.
+const MOST_OUTPUT: usize = 4 << 20;
+
+/// Reads `pipe` on a thread of its own, as the agent may write while it still reads, and keeps
+/// at least the last `MOST_OUTPUT` bytes.
+fn gather(
+    mut pipe: impl io::Read + Send + 'static,
+) -> (Arc<Mutex<Vec<u8>>>, std::thread::JoinHandle<()>) {
+    let kept = Arc::new(Mutex::new(Vec::new()));
+    let to = kept.clone();
+    let reader = std::thread::spawn(move || {
+        let mut part = [0; 8192];
+        loop {
+            match pipe.read(&mut part) {
+                Ok(0) => break,
+                Ok(read) => {
+                    let mut to = to.lock().unwrap_or_else(PoisonError::into_inner);
+                    to.extend_from_slice(&part[..read]);
+                    if to.len() > 2 * MOST_OUTPUT {
+                        to.drain(..MOST_OUTPUT);
+                    }
+                }
+                Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
+                Err(_) => break,
+            }
+        }
+    });
+    (kept, reader)
 }
 
 fn run_agent(
     worktree: &Path,
     agent: &CommitAgent,
-    args: &[String],
+    mut command: std::process::Command,
     prompt: String,
     what: &str,
     stop: &AtomicBool,
 ) -> io::Result<String> {
-    use std::io::{Read, Write};
-    let mut command = std::process::Command::new(&agent.program);
+    use std::{
+        io::Write,
+        thread::sleep,
+        time::{Duration, Instant},
+    };
+    let _live = agent.runs.begin()?;
     command
-        .args(args)
         .current_dir(worktree)
         .stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped());
-    if let Some(path) = ruca_terminal::agents::search_path() {
-        command.env("PATH", path);
-    }
     // Codex's launcher runs the agent as a child of its own, which has to end with it.
     #[cfg(unix)]
     std::os::unix::process::CommandExt::process_group(&mut command, 0);
-    let mut child = command.spawn()?;
-    let end = |child: &mut std::process::Child| {
-        // SAFETY: the child is not reaped yet, so its group ID is still its own.
-        #[cfg(unix)]
-        unsafe {
-            libc::kill(-(child.id() as i32), libc::SIGKILL)
-        };
-        let _ = child.kill();
-        let _ = child.wait();
+    let mut child = command.spawn().map_err(custom_command::explain)?;
+    let mut stdin = child.stdin.take().unwrap();
+    std::thread::spawn(move || stdin.write_all(prompt.as_bytes()));
+    let out = gather(child.stdout.take().unwrap());
+    let err = gather(child.stderr.take().unwrap());
+    let written = || out.0.lock().unwrap_or_else(PoisonError::into_inner).len();
+    let too_much = || {
+        let said = format!(
+            "{} wrote far more than {what}, so it was stopped.",
+            agent.id
+        );
+        io::Error::other(said)
     };
-    // Each pipe has its own thread: the agent may write while it still reads.
-    let mut stdin = child.stdin.take();
-    let writer = std::thread::spawn(move || {
-        if let Some(stdin) = stdin.as_mut() {
-            let _ = stdin.write_all(prompt.as_bytes());
+    let deadline = Instant::now() + Duration::from_secs(180);
+    let stopped = loop {
+        match ruca_sessions::chat::schedule::child_ended(&mut child) {
+            Ok(true) => break None,
+            Ok(false) => {}
+            Err(error) => break Some(error),
         }
-    });
-    let read = |pipe: Option<Box<dyn Read + Send>>| {
-        std::thread::spawn(move || {
-            let mut bytes = Vec::new();
-            if let Some(mut pipe) = pipe {
-                let _ = pipe.read_to_end(&mut bytes);
-            }
-            bytes
-        })
+        if stop.load(Ordering::Relaxed) || agent.runs.closing() {
+            break Some(io::ErrorKind::Interrupted.into());
+        }
+        if written() > MOST_OUTPUT {
+            break Some(too_much());
+        }
+        if Instant::now() > deadline {
+            let said = format!("{} took too long to write {what}.", agent.id);
+            break Some(io::Error::other(said));
+        }
+        sleep(Duration::from_millis(100));
     };
-    let out = read(
-        child
-            .stdout
-            .take()
-            .map(|p| Box::new(p) as Box<dyn Read + Send>),
-    );
-    let err = read(
-        child
-            .stderr
-            .take()
-            .map(|p| Box::new(p) as Box<dyn Read + Send>),
-    );
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(180);
-    let status = loop {
-        if let Some(status) = child.try_wait()? {
-            break status;
-        }
-        if stop.load(Ordering::Relaxed) {
-            end(&mut child);
-            return Err(io::ErrorKind::Interrupted.into());
-        }
-        if std::time::Instant::now() > deadline {
-            end(&mut child);
-            return Err(io::Error::other(format!(
-                "{} took too long to write {what}.",
-                agent.id
-            )));
-        }
-        std::thread::sleep(std::time::Duration::from_millis(100));
+    // SAFETY: the child is not reaped yet, so its group ID is still its own.
+    #[cfg(unix)]
+    unsafe {
+        libc::kill(-(child.id() as i32), libc::SIGKILL)
     };
-    let _ = writer.join();
-    let (out, err) = (
-        out.join().unwrap_or_default(),
-        err.join().unwrap_or_default(),
-    );
+    let _ = child.kill();
+    let status = child.wait()?;
+    if let Some(error) = stopped {
+        return Err(error);
+    }
+    // A process that left the group can hold a pipe open. What came by then counts.
+    let deadline = Instant::now() + Duration::from_secs(2);
+    while !(out.1.is_finished() && err.1.is_finished()) && Instant::now() < deadline {
+        sleep(Duration::from_millis(5));
+    }
+    if written() > MOST_OUTPUT {
+        return Err(too_much());
+    }
+    let [out, err] = [out, err]
+        .map(|(kept, _)| std::mem::take(&mut *kept.lock().unwrap_or_else(PoisonError::into_inner)));
     if !status.success() {
-        let said = String::from_utf8_lossy(&err);
+        // Claude says on standard output that it is not signed in.
+        let said = if err.trim_ascii().is_empty() {
+            out
+        } else {
+            err
+        };
+        let said = String::from_utf8_lossy(&said);
         let last = said
             .lines()
             .rev()
             .find(|l| !l.trim().is_empty())
-            .unwrap_or_default();
+            .map_or_else(|| status.to_string(), str::to_owned);
         return Err(io::Error::other(format!(
             "{} could not write {what}: {last}",
             agent.id
@@ -3298,6 +3386,8 @@ esac
             id: "codex",
             program,
             model: None,
+            command: None,
+            runs: Default::default(),
         };
         let run = || super::run_headless(dir.path(), &agent, &[], "Diff".into(), "a message");
         let said = run()?;
@@ -3305,6 +3395,7 @@ esac
         assert_eq!(prompt, "Diff");
         assert!(args.starts_with("exec --ephemeral"), "{args}");
         for off in [
+            "features.shell_tool=false",
             "features.apps=false",
             "features.plugins=false",
             "features.hooks=false",

@@ -1,4 +1,5 @@
-//! Finds a GitLab, Linear or Jira item inside New workspace, with the readers and prefill of Tasks.
+//! Finds a GitLab, Linear or Jira item inside New workspace and Workspace details, with the readers
+//! and prefill of Tasks.
 use super::{Job, RowFill, Source, Start, board::Card, controls, gitlab, jira, linear, theme};
 use eframe::egui::{self, Ui, pos2};
 use std::{
@@ -99,6 +100,13 @@ impl Finder {
             reader,
             ..Default::default()
         }
+    }
+
+    /// Whether the search ended without an item.
+    pub(crate) fn failed(&self) -> bool {
+        self.found
+            .as_ref()
+            .is_some_and(|found| found.as_ref().map_or(true, Vec::is_empty))
     }
 
     /// Whether the search changed, which retires the item chosen before, and an item just chosen.

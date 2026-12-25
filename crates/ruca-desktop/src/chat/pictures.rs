@@ -19,6 +19,12 @@ use viewer::{Gallery, Origin, Viewer};
 
 pub(super) use data::{BYTES, deliver, prepare};
 pub(super) const MAX: usize = 4;
+
+/// A picture from the clipboard as a PNG or JPEG, with a name for it.
+pub(crate) fn pasted_picture(bytes: Vec<u8>) -> io::Result<(String, Vec<u8>)> {
+    let file = File::clipboard(bytes)?;
+    Ok((file.name, file.bytes.to_vec()))
+}
 #[cfg(target_os = "macos")]
 pub(super) const TYPES: &[&str] = &["png", "jpg", "jpeg", "tif", "tiff", "heic", "heif"];
 #[cfg(not(target_os = "macos"))]

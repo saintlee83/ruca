@@ -245,7 +245,8 @@ fn nothing_is_read_again_while_a_change_is_being_sent() {
     use ruca_workspace::github::people::{Change, Item, Kind};
     let mut ui = window(sample('a'));
     let ctx = ui.ctx.clone();
-    let item = Item::Pull(ui.state().pulls.detail.as_ref().unwrap().revision().clone());
+    let revision = ui.state().pulls.detail.as_ref().unwrap().revision().clone();
+    let item = Item::Pull(revision, None);
     let shared = editor(&ctx, &item);
     let (reply, replies) = mpsc::channel::<()>();
     let replies = Mutex::new(replies);

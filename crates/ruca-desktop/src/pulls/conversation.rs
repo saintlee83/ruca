@@ -1,6 +1,6 @@
 //! Render the PR description, ordinary comments, reviews and inline discussions.
 
-use super::{detail::Pages, marks, people, replies};
+use super::{detail::Pages, edit, marks, people, replies};
 use crate::{controls, theme};
 use eframe::egui::{self, RichText, Ui};
 use egui_commonmark::{CommonMarkCache, CommonMarkViewer};
@@ -141,8 +141,13 @@ impl Conversation {
     }
 
     /// Shows a comment posted here. A read that returns it too keeps this one.
-    pub(super) fn add_thread(&mut self, comment: Value) {
-        self.threads.add(comment);
+    pub(super) fn add(&mut self, comment: Value) {
+        // Only a comment on the pull request itself names it as an issue.
+        if comment["issue_url"].is_string() {
+            self.comments.add(comment);
+        } else {
+            self.threads.add(comment);
+        }
     }
 
     /// The same comments, until each of their pages has been read again.
@@ -197,12 +202,13 @@ impl Conversation {
                 controls::column(ui, 860.0, |ui| {
                     ui.add_space(10.0);
                     ui.spacing_mut().item_spacing.y = 8.0;
-                    ui.strong("Description");
-                    let body = &header.item["body"];
-                    if body.as_str().is_none_or(|s| s.trim().is_empty()) {
-                        ui.weak("No description.");
-                    } else {
-                        text(ui, &mut self.markdown, body);
+                    if !edit::description(ui, path, header, &mut self.markdown) {
+                        let body = &header.item["body"];
+                        if body.as_str().is_none_or(|s| s.trim().is_empty()) {
+                            ui.weak("No description.");
+                        } else {
+                            text(ui, &mut self.markdown, body);
+                        }
                     }
                     ui.separator();
                     people::show(ui, path, header, &self.reviews);
@@ -240,14 +246,16 @@ impl Conversation {
             page.poll(ctx, path, rev, kind);
         }
         for item in replies::drafts(ctx, path, rev).lock().unwrap().poll(ctx) {
-            self.add_thread(item);
+            self.add(item);
         }
         let mut nodes = [&self.comments, &self.reviews, &self.threads]
             .into_iter()
             .flat_map(|page| &page.rows)
             .filter_map(|item| item["node_id"].as_str())
             .peekable();
-        let fresh = !self.marked && nodes.peek().is_some();
+        // Whether the pull request may be edited is read too when nobody has commented.
+        let loaded = self.comments.loaded && self.reviews.loaded && self.threads.loaded;
+        let fresh = !self.marked && (loaded || nodes.peek().is_some());
         self.marked |= fresh;
         let marks = marks::marks(ctx, path, rev);
         marks.lock().unwrap().poll(ctx, path, rev, fresh, nodes);
@@ -274,8 +282,10 @@ impl Conversation {
             "Open file"
         };
         let mut place = None;
-        marks.notice(ui);
         let items = timeline(&self.comments.rows, &self.reviews.rows, &self.threads.rows);
+        if !items.is_empty() {
+            marks.notice(ui);
+        }
         if items.is_empty() && self.comments.loaded && self.reviews.loaded && self.threads.loaded {
             ui.weak("No reviews or comments yet.");
         }
@@ -373,7 +383,7 @@ impl Conversation {
                         let users = std::iter::once(item)
                             .chain(entry.replies)
                             .filter_map(|c| c["user"]["login"].as_str());
-                        drafts.show(ui, &mut self.markdown, path, rev, root, users);
+                        drafts.show(ui, &mut self.markdown, path, header, Some(root), users);
                     }
                 });
         }
@@ -389,7 +399,8 @@ impl Conversation {
                         ui.set_width(ui.available_width());
                         ui.strong(format!("Unsent reply to comment #{root}"));
                         ui.weak("This review thread is not loaded.");
-                        drafts.show(ui, &mut self.markdown, path, rev, root, std::iter::empty());
+                        let users = std::iter::empty();
+                        drafts.show(ui, &mut self.markdown, path, header, Some(root), users);
                     });
             }
         }
@@ -399,6 +410,14 @@ impl Conversation {
             (&mut self.threads, Collection::Threads),
         ] {
             pages.controls(ui, path, rev, kind);
+        }
+        let users = std::iter::once(&header.item["user"])
+            .chain(header.item["assignees"].as_array().into_iter().flatten())
+            .chain(self.comments.rows.iter().map(|comment| &comment["user"]))
+            .filter_map(|user| user["login"].as_str());
+        drafts.show(ui, &mut self.markdown, path, header, None, users);
+        if header.item["locked"] == true {
+            ui.weak("This conversation is locked. Only people with write access can comment.");
         }
         place
     }

@@ -54,6 +54,7 @@ pub(crate) mod model_lists;
 pub(crate) mod naming;
 mod notices;
 mod pictures;
+pub(crate) use pictures::pasted_picture;
 mod plan;
 mod queue;
 mod reply;
@@ -149,8 +150,9 @@ pub(super) struct Chat {
     pending: Option<Pending>,
     made: creation::Made,
     stopping: Option<(Uuid, Job<()>)>,
-    /// The conversation whose message was just sent, for the window to name.
-    sent: Option<Uuid>,
+    /// The conversation whose message was just sent, for the window to name, and whether it was
+    /// the user's from the composer rather than one that waited in the queue.
+    sent: Option<(Uuid, bool)>,
     creation_queue: Vec<String>,
     continuation: continuation::Continuation,
     limit: usage_limit::Limit,
@@ -908,7 +910,7 @@ impl Chat {
             self.updated = None;
             match result {
                 Ok(id) => {
-                    self.sent = Some(id);
+                    self.sent = Some((id, sent.typed.is_some()));
                     self.made = Default::default();
                     self.replies.sent(sent.reply);
                     if sent.typed.is_some() {

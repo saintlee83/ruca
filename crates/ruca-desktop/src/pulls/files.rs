@@ -311,7 +311,7 @@ impl Files {
                 url = Some(format!("{}/files", rev.url()));
             }
         });
-        line_comment::show(ui, path, rev);
+        line_comment::show(ui, path, header);
         self.data.controls(ui, path, rev, Collection::Files);
         if self.data.loaded && self.data.next.is_none() && total > self.data.rows.len() as u64 {
             ui.weak(format!(
