@@ -766,6 +766,16 @@ impl Checks {
                                                 ..link.clone()
                                             }));
                                         }
+                                        for (repo, number) in &link.also_hidden {
+                                            let again = format!("Link PR #{number}");
+                                            if controls::ghost_button(ui, true, &again).clicked() {
+                                                choice = Some(Choice::Store(PullLink {
+                                                    repo: repo.clone(),
+                                                    number: *number,
+                                                    ..Default::default()
+                                                }));
+                                            }
+                                        }
                                     }
                                     None => controls::empty_state(ui, "No pull request found for this branch."),
                                 }
@@ -939,6 +949,7 @@ fn pull_header(
                         repo: pull.repo.clone(),
                         number: pull.number,
                         hidden: true,
+                        ..Default::default()
                     }));
                 }
                 if let Some(pane) = pane {

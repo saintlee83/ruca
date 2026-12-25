@@ -985,6 +985,7 @@ fn a_linked_pull_request_decides_the_section_and_an_unlinked_one_does_not() -> i
             repo: "team/app".into(),
             number,
             hidden,
+            ..Default::default()
         };
         ReviewGroup::of(review.unwrap(), Some(&row), Some(&link))
     };

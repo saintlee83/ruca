@@ -112,10 +112,7 @@ impl Store {
                 linked.hidden = true;
             }
             if let Some(pull) = pull {
-                let shown = meta.pull.as_ref().and_then(|l| l.linked(Some(&pull.repo)));
-                if shown.is_none() {
-                    meta.pull = Some(pull);
-                }
+                meta.adopt_pull(pull);
             }
             Ok(())
         })
@@ -347,6 +344,7 @@ mod tests {
                 repo: "Team/App".into(),
                 number,
                 hidden,
+                ..Default::default()
             })
         };
         assert_eq!(f.pull(ws)?, shown(9, false));
@@ -358,6 +356,15 @@ mod tests {
         assert!(!f.links(ws)?.iter().any(|(url, _)| url == PULL));
         f.save(ws, none(), &adding(&[PULL]))?;
         assert_eq!(f.pull(ws)?, shown(9, false));
+        // Nor does one linked and unlinked later bring back one that was unlinked.
+        f.save(ws, none(), &removing(PULL))?;
+        f.save(
+            ws,
+            none(),
+            &adding(&["https://github.com/Team/App/pull/11"]),
+        )?;
+        f.save(ws, none(), &removing("https://github.com/Team/App/pull/11"))?;
+        assert!(f.pull(ws)?.unwrap().hides(Some("team/app"), 9));
         Ok(())
     }
 
