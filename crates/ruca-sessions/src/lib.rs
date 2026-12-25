@@ -2,6 +2,7 @@
 pub mod activity;
 pub mod agent_launch;
 pub mod agent_report;
+mod agent_run;
 pub mod capacity;
 pub mod chat;
 pub mod control;
@@ -155,6 +156,23 @@ impl Info {
             && matches!(self.state, State::Starting | State::Running | State::Lost)
     }
 
+    /// Whether this only stands in for a session whose record cannot be read.
+    pub fn unread(&self) -> bool {
+        self.created_ms == 0 && self.error.is_some()
+    }
+
+    /// Names one that is [`unplaced`](Self::unplaced), for who may delete nothing because of it,
+    /// and says what to do.
+    pub fn unplaced_reason(&self) -> Option<String> {
+        self.unplaced().then(|| {
+            format!(
+                "session {} may still run, and Ruca cannot tell in which folder. {}. Quit the program in it or restart the computer, then try again",
+                self.id,
+                self.error.as_deref().unwrap_or_default()
+            )
+        })
+    }
+
     /// Stands in for a session whose record cannot be read, so that it neither hides the
     /// others nor goes missing.
     fn unreadable(id: Uuid, directory: &Path, error: &io::Error) -> Self {
@@ -169,9 +187,14 @@ impl Info {
             Err(e) if e.kind() == io::ErrorKind::NotFound => State::Failed,
             _ => State::Lost,
         };
+        // The folder of one that may run can be there although the rest cannot be read.
+        let cwd = match state {
+            State::Failed => PathBuf::new(),
+            _ => activity::recorded_folder(directory).unwrap_or_default(),
+        };
         Self {
             id,
-            cwd: PathBuf::new(),
+            cwd,
             title: "Unreadable session".into(),
             state,
             exit_code: None,
@@ -229,6 +252,9 @@ enum Purpose<'a> {
     Turn(&'a str, &'a [(OsString, OsString)]),
     Continue(TerminalChat),
     Desktop(&'a Path),
+    /// A terminal run of an automation in this workspace, whose worker follows the agent, and the
+    /// shell variables it gets.
+    Automation(&'a Path, &'a [(OsString, OsString)]),
 }
 
 #[derive(Serialize, Deserialize)]
@@ -239,6 +265,8 @@ struct Bootstrap {
     argv: Vec<OsString>,
     #[serde(default)]
     interactive_workspace: bool,
+    #[serde(default)]
+    automation: bool,
     #[serde(default)]
     approval: Option<LaunchApproval>,
 }
@@ -358,13 +386,14 @@ impl Store {
     /// Every session, for who has to know all that run in a folder. It fails when one may run
     /// and cannot tell where.
     pub fn placed(&self) -> io::Result<Vec<Info>> {
-        let mut rows = self.list()?;
-        match rows.iter_mut().find(|row| row.unplaced()) {
-            Some(row) => Err(io::Error::other(row.error.take().unwrap_or_default())),
+        let rows = self.list()?;
+        match rows.iter().find_map(Info::unplaced_reason) {
+            Some(why) => Err(io::Error::other(why)),
             None => Ok(rows),
         }
     }
-    /// Every session, newest first. One whose record cannot be read is listed without a folder.
+    /// Every session, newest first. One whose record cannot be read is listed too,
+    /// with its folder only when it may run and that can still be told.
     pub fn list(&self) -> io::Result<Vec<Info>> {
         let rows = self.list_for_desktop(|_| true)?;
         Ok(rows.into_iter().map(|(info, _)| info).collect())
@@ -500,7 +529,28 @@ impl Store {
         )
     }
 
+    /// Where the terminal limit is reached, first ends what finished runs of automations left open.
+    /// Another start can take that room, so it goes on while there is more to make.
     fn start_as(
+        &self,
+        id: Uuid,
+        cwd: &Path,
+        argv: &[OsString],
+        worker_exe: &Path,
+        purpose: Option<Purpose<'_>>,
+        launch: Option<ApprovedLaunch<'_>>,
+    ) -> io::Result<Session> {
+        loop {
+            match self.start_once(id, cwd, argv, worker_exe, purpose, launch) {
+                Err(e)
+                    if e.get_ref().is_some_and(|e| e.is::<capacity::Full>())
+                        && self.make_room().unwrap_or(false) => {}
+                done => return done,
+            }
+        }
+    }
+
+    fn start_once(
         &self,
         id: Uuid,
         cwd: &Path,
@@ -520,7 +570,7 @@ impl Store {
                 source.verify(&self.chats()?, &cwd)?;
                 None
             }
-            Some(Purpose::Desktop(_)) | None => None,
+            Some(Purpose::Desktop(_) | Purpose::Automation(..)) | None => None,
         };
         let worker_exe = worker_exe.canonicalize()?;
         // Serialize reservation and publication so independent CLI processes see a starting worker.
@@ -555,7 +605,7 @@ impl Store {
                 } else {
                     io::ErrorKind::Other
                 },
-                "Configured terminal capacity has been reached",
+                capacity::Full,
             ));
         }
         // Nothing here is worth refusing a start.
@@ -594,7 +644,9 @@ impl Store {
                 CREATE TABLE input(id INTEGER PRIMARY KEY, data BLOB NOT NULL);
                 CREATE TABLE size(id INTEGER PRIMARY KEY CHECK(id=1), rows INTEGER NOT NULL, cols INTEGER NOT NULL);").map_err(db_err)?;
             let workspace = match purpose {
-                Some(Purpose::Desktop(root)) => Some(serde_json::to_vec(root.as_os_str())?),
+                Some(Purpose::Desktop(root) | Purpose::Automation(root, _)) => {
+                    Some(serde_json::to_vec(root.as_os_str())?)
+                }
                 _ => None,
             };
             db.execute(
@@ -630,6 +682,7 @@ impl Store {
             id,
             argv: argv.to_vec(),
             interactive_workspace,
+            automation: matches!(purpose, Some(Purpose::Automation(..))),
             approval: approval.cloned(),
         };
         let started = (|| {
@@ -651,7 +704,7 @@ impl Store {
             {
                 command.env("PATH", path);
             }
-            if let Some(Purpose::Turn(_, variables)) = purpose {
+            if let Some(Purpose::Turn(_, variables) | Purpose::Automation(_, variables)) = purpose {
                 command.envs(variables.iter().map(|(name, value)| (name, value)));
             }
             if interactive_workspace {
@@ -1029,7 +1082,14 @@ impl Session {
         Self::queue_input(&tx, bytes)?;
         tx.commit().map_err(db_err)
     }
+    /// Caller holds the transaction, and may ask for the number of the input after this.
     fn queue_input(db: &Connection, bytes: &[u8]) -> io::Result<()> {
+        // It is in use from now on, see `used`.
+        db.execute(
+            "INSERT OR IGNORE INTO size(id,rows,cols) SELECT 1,rows,cols FROM session",
+            [],
+        )
+        .map_err(db_err)?;
         let changed=db.execute("INSERT INTO input(data) SELECT ?1 WHERE EXISTS(SELECT 1 FROM session WHERE state='running' AND stop=0) AND (SELECT COUNT(*)<32 AND coalesce(sum(length(data)),0)+length(?1)<=2097152 FROM input)",[bytes]).map_err(db_err)?;
         if changed == 0 {
             return Err(io::Error::new(
@@ -1054,6 +1114,22 @@ impl Session {
             thread::sleep(Duration::from_millis(40));
         }
         Ok(())
+    }
+    /// Whether a window ever showed this terminal or anything was typed in it: both leave a size.
+    fn used(&self) -> io::Result<bool> {
+        self.db
+            .query_row("SELECT EXISTS(SELECT 1 FROM size)", [], |r| r.get(0))
+            .map_err(db_err)
+    }
+    /// Stops it if it runs and still nobody ever used it. Whether it did.
+    fn stop_unused(&self) -> io::Result<bool> {
+        self.db
+            .execute(
+                "UPDATE session SET stop=1 WHERE state='running' AND NOT EXISTS(SELECT 1 FROM size)",
+                [],
+            )
+            .map(|changed| changed == 1)
+            .map_err(db_err)
     }
     pub fn stop(&self) -> io::Result<()> {
         self.db

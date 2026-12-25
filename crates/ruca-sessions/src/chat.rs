@@ -28,6 +28,7 @@ mod idle_compaction;
 pub(crate) mod images;
 pub mod import;
 pub mod items;
+pub mod kept;
 pub mod limits;
 pub mod mailbox;
 pub mod marks;
@@ -148,6 +149,10 @@ impl Provider {
         Self::parse(value).unwrap_or(Self::Unsupported)
     }
     pub fn executable(self) -> io::Result<PathBuf> {
+        Ok(self.installed()?.executable)
+    }
+    /// The agent that works for this provider, with the arguments it always takes.
+    fn installed(self) -> io::Result<ruca_terminal::agents::Agent> {
         if self == Self::Unsupported {
             return Err(invalid(
                 "This version of Ruca cannot run this conversation's agent. Update Ruca to continue it",
@@ -160,7 +165,7 @@ impl Provider {
                 .then(|| named("opencode2"))
                 .flatten()
                 .or_else(|| named(self.name()))
-                .map(|a| a.executable.clone())
+                .cloned()
         };
         find()
             // It may be on the PATH that is just being read.
@@ -233,6 +238,7 @@ pub struct Chats {
     observe_pressure: bool,
     attended: bool,
     scheduler_run: std::cell::RefCell<Option<schedule::guard::Lease>>,
+    before_terminal: Option<schedule::Prepare>,
 }
 
 const DATABASE: &str = "chats.sqlite3";
@@ -253,6 +259,7 @@ impl Store {
             db,
             store: self.clone(),
             scheduler_run: Default::default(),
+            before_terminal: None,
             observe_pressure: false,
             attended: false,
         })
@@ -528,6 +535,16 @@ impl Chats {
         })
     }
     pub fn list(&self) -> io::Result<Vec<Conversation>> {
+        self.listed(None)
+    }
+    /// The conversations of one workspace, by its canonical path as they were created with it.
+    pub fn list_in(&self, cwd: &Path) -> io::Result<Vec<Conversation>> {
+        self.listed(Some(cwd))
+    }
+    fn listed(&self, cwd: Option<&Path>) -> io::Result<Vec<Conversation>> {
+        let cwd = cwd
+            .map(|cwd| serde_json::to_vec(cwd.as_os_str()))
+            .transpose()?;
         let sql = titles::select(
             &self.db,
             "SELECT id,cwd,c.provider,created,coalesce(:native_title,chat_imports.title,
@@ -538,11 +555,12 @@ impl Chats {
                 (SELECT substr(prompt,1,512) FROM turns WHERE chat=c.id ORDER BY number LIMIT 1)
              FROM chats c LEFT JOIN chat_imports ON chat_imports.chat=c.id
              LEFT JOIN chat_account_homes account ON account.chat=c.id
-             WHERE c.id NOT IN (SELECT chat FROM ended_unstarted_runs) ORDER BY created DESC,id",
+             WHERE (?1 IS NULL OR c.cwd=?1)
+               AND c.id NOT IN (SELECT chat FROM ended_unstarted_runs) ORDER BY created DESC,id",
         )?;
         let sql = sleep::awake_list(&self.db, sql)?;
         let mut q = self.db.prepare(&sql).map_err(db_err)?;
-        q.query_map([], |r| {
+        q.query_map([cwd], |r| {
             let mut row = Self::row(r)?;
             if row.title.is_none() {
                 row.title = r

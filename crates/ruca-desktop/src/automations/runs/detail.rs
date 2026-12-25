@@ -154,8 +154,14 @@ impl Detail {
         ui.horizontal_wrapped(|ui| {
             let state = Status::of(run);
             ui.colored_label(state.ink(&p), state.label());
-            if !state.skipped() && controls::primary_button(ui, true, "Open in Chat").clicked() {
-                action = Some(Ask::OpenRun(run.workspace.clone(), run.chat, run.bot));
+            let open = match (run.in_terminal, run.session) {
+                (true, Some(_)) => Some("Open Terminal"),
+                (false, _) if !state.skipped() => Some("Open in Chat"),
+                _ => None,
+            };
+            if open.is_some_and(|label| controls::primary_button(ui, true, label).clicked()) {
+                let place = run.workspace.clone();
+                action = Some(Ask::OpenRun(place, run.chat, run.bot, run.session));
             }
             if !self.from_automation && ui.button("Automation details").clicked() {
                 action = Some(Ask::Automation(row.schedule.id));
@@ -176,7 +182,8 @@ impl Detail {
                 ui.weak(format!("Run slot  {}", stamp(run.slot_ms)));
                 ui.weak(format!("Started  {}", stamp(run.created_ms)));
                 if let Some(error) = &run.error {
-                    if Status::of(run).skipped() {
+                    let state = Status::of(run);
+                    if state.skipped() || state == Status::Waiting {
                         ui.label(error);
                     } else {
                         ui.colored_label(p.destructive, error);
@@ -211,7 +218,11 @@ impl Detail {
                     if Status::of(run).skipped() {
                         return;
                     }
-                    ui.weak("No turn was recorded for this run.");
+                    ui.weak(match (run.in_terminal, run.session) {
+                        (true, Some(_)) => "Open its terminal to read what the agent wrote.",
+                        (true, None) => "No terminal was opened for this run.",
+                        _ => "No turn was recorded for this run.",
+                    });
                     return;
                 };
                 if let Some(finished) = turn.finished_ms {

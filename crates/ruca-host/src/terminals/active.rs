@@ -186,6 +186,12 @@ impl Grants {
             let Some(&(share, project, epoch)) = shares.get(&info.cwd) else {
                 continue;
             };
+            if info.unread() {
+                if p.require_unambiguous {
+                    return Err(UNAVAILABLE);
+                }
+                continue;
+            }
             let session = sessions.open(info.id).map_err(|_| UNAVAILABLE)?;
             match session
                 .active_terminal_matches(store, &share.path, share.directory(), epoch)

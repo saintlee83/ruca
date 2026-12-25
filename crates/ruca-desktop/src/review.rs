@@ -1230,6 +1230,25 @@ impl Review {
         }
     }
 
+    /// The notes being written on the changes, by worktree.
+    pub(crate) fn unfinished(&self) -> impl Iterator<Item = (&Path, Note)> {
+        let shown = self.worktree.as_ref().zip(self.patch.as_ref());
+        let shown = shown.map(|(worktree, patch)| (worktree, &patch.view));
+        (self.noted.iter().chain(shown))
+            .filter_map(|(worktree, view)| Some((&**worktree, view.unfinished()?)))
+    }
+
+    /// Drops what is kept of a worktree that is gone.
+    pub(crate) fn forget(&mut self, worktree: &Path) {
+        self.notes.remove(worktree);
+        self.noted.remove(worktree);
+        self.comparisons.remove(worktree);
+        // Leaving it would keep the note on it once more.
+        if self.worktree.as_deref() == Some(worktree) {
+            self.patch = None;
+        }
+    }
+
     /// Whether `worktree` has notes not sent yet, which the changes tab then shows with where
     /// to send them, in place of its pull requests or history.
     pub fn reveal_notes(&mut self, worktree: &Path) -> bool {
@@ -2623,8 +2642,8 @@ impl Review {
         self.discard_dialog(ui.ctx(), target, store);
         // Orca's Clear Notes, asked first.
         if self.clearing_notes {
-            let body = "Every review note of this worktree goes away.";
-            match controls::confirm(ui.ctx(), "clear-notes", "Clear Notes", body, "Clear Notes") {
+            let count = self.notes.get(worktree).map_or(0, Vec::len);
+            match ask_to_clear(ui.ctx(), count, None) {
                 Some(controls::Answer::Confirm { .. }) => {
                     self.clearing_notes = false;
                     self.notes.remove(worktree);
@@ -3107,8 +3126,19 @@ impl Review {
                     if controls::ghost_button(ui, true, "Send to new agent").clicked() {
                         sent = Some(Ask::ReviewAgent(batch()));
                     }
+                    let clearing = ui.id().with(("clearing-notes", worktree));
                     if controls::ghost_button(ui, true, "Clear Notes").clicked() {
-                        notes.retain(|note| !belongs(note));
+                        ui.data_mut(|d| d.insert_temp(clearing, true));
+                    }
+                    if ui.data(|d| d.get_temp::<bool>(clearing)).is_some() {
+                        let count = notes.iter().filter(|n| belongs(n)).count();
+                        let file = target.map(|target| &*target.path);
+                        if let Some(answer) = ask_to_clear(ui.ctx(), count, file) {
+                            ui.data_mut(|d| d.remove::<bool>(clearing));
+                            if answer != controls::Answer::Cancel {
+                                notes.retain(|note| !belongs(note));
+                            }
+                        }
                     }
                 });
             });
@@ -3117,6 +3147,16 @@ impl Review {
         }
         sent
     }
+}
+
+/// Orca's question before Clear Notes, asked every time: nothing brings the notes back.
+fn ask_to_clear(ctx: &egui::Context, count: usize, file: Option<&str>) -> Option<controls::Answer> {
+    let notes = if count == 1 { "note" } else { "notes" };
+    let place = file.map_or("this workspace", |path| {
+        path.rsplit('/').next().unwrap_or(path)
+    });
+    let body = format!("Clear {count} {notes} from {place}?");
+    controls::confirm_always(ctx, "clear-notes", "Clear Notes", &body, "Clear Notes")
 }
 
 /// A one-line note above a pane's content.
@@ -3448,6 +3488,7 @@ mod tests {
 
 #[cfg(test)]
 mod fold_tests;
-
+#[cfg(test)]
+mod note_tests;
 #[cfg(test)]
 mod picture_tests;

@@ -4434,12 +4434,8 @@ impl Desktop {
     }
 
     /// Brings the tab that shows the session to the front, or attaches it in a new tab.
-    fn attach_session(&mut self, workspace: PathBuf, id: Uuid, second: bool) {
-        if self
-            .benches
-            .get(&workspace)
-            .is_some_and(|tabs| tabs.list.iter().any(|tab| tab.has_session(id)))
-        {
+    pub(crate) fn attach_session(&mut self, workspace: PathBuf, id: Uuid, second: bool) {
+        if self.shows_terminal(&workspace, id) {
             self.focus_agent_pane(&workspace, id);
             return;
         }
