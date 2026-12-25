@@ -412,16 +412,19 @@ impl Store {
 
     /// Deletes the worktree and the work in it if all of it is still as `shown`. Its branch
     /// stays, and its children stay on their own. Returns why Ruca could not record it, for a
-    /// worktree that is gone all the same.
+    /// worktree that is gone all the same. `first` runs once no Git of Ruca works in it any more
+    /// and none can start, before it is compared with `shown`.
     pub fn force_remove_worktree(
         &self,
         p: &Project,
         shown: &ForcePlan,
+        first: impl FnOnce() -> io::Result<()>,
     ) -> io::Result<Option<String>> {
         let path = &shown.path;
         let untouched =
             |e: io::Error| io::Error::new(e.kind(), format!("Nothing was deleted: {e}"));
         let _git_mutation = activity::try_exclusive(self.profile_dir(), path).map_err(untouched)?;
+        first().map_err(untouched)?;
         // The catalog is free again while the files go, which can take a while: windows write to
         // it from their frames.
         let mut left = self
