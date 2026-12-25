@@ -1,7 +1,7 @@
 //! Dedicated Git Graph tab. The ordinary History list keeps its direct-open
 //! behavior. Here the list remains mounted while details load independently.
 mod details;
-mod rows;
+pub(super) mod rows;
 use super::{GraphAction, Job, LIMIT};
 use crate::{controls, icons::Icon, review::file, theme};
 use eframe::egui::{self, Align, Ui};
@@ -71,7 +71,7 @@ impl Graph {
             picker: None,
             filter: String::new(),
             before_search: None,
-            limit: usize::from(LIMIT),
+            limit: LIMIT,
             page: Page::default(),
             listing: None,
             error: None,
@@ -141,7 +141,7 @@ impl Graph {
             self.focus = true;
         } else if self.page.more && self.limit < 1000 {
             self.requested_parent = Some(id);
-            self.limit += usize::from(LIMIT);
+            self.limit += LIMIT;
             self.load(ctx);
         } else {
             self.notice = Some(Err("Parent commit is outside the available graph. Change the branch filter or refresh.".into()));
@@ -204,7 +204,7 @@ impl Graph {
         }
         self.scope = scope;
         self.page.rows.clear();
-        self.limit = usize::from(LIMIT);
+        self.limit = LIMIT;
         self.offset = egui::Vec2::ZERO;
         self.before_search = None;
         self.requested_parent = None;

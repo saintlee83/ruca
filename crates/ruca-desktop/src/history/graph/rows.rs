@@ -6,7 +6,7 @@ use crate::{
 use egui::{Key, Rect, pos2, vec2};
 use history::Row;
 
-pub(super) fn matches(row: &Row, filter: &str) -> bool {
+pub(crate) fn matches(row: &Row, filter: &str) -> bool {
     !row.id.is_empty()
         && (filter.is_empty()
             || row.id.starts_with(filter)
@@ -142,7 +142,7 @@ impl Graph {
                 );
             }
             if self.page.more && self.limit < 1000 && ui.button("Load more").clicked() {
-                self.limit += usize::from(LIMIT);
+                self.limit += LIMIT;
                 self.load(ui.ctx());
             }
             return None;
@@ -310,7 +310,7 @@ impl Graph {
             });
         self.offset = scroll.state.offset;
         if more {
-            self.limit += usize::from(LIMIT);
+            self.limit += LIMIT;
             self.load(ui.ctx());
         }
         request

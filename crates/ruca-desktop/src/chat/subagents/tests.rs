@@ -786,6 +786,40 @@ fn the_workers_of_a_chat_s_run_stand_first_and_lead_to_their_chats() -> io::Resu
 }
 
 #[test]
+fn the_other_rows_stay_in_place_when_one_leaves() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let mut h = window(root.path(), &[vec![]])?;
+    let db = profile(root.path());
+    let states = [("One", "queued"), ("Two", "queued")];
+    let (_, workers) = run_workers(&h, root.path(), &states)?;
+    // One that waits for its worker counts for a few seconds only.
+    let waits = || {
+        let sql = "UPDATE turns SET created=? WHERE state='queued'";
+        db.execute(sql, [timing::now_ms().cast_signed()]).unwrap();
+    };
+    reread(&mut h, |h| {
+        waits();
+        drawn(h, "2 workers running")
+    });
+    click(&mut h, "2 workers running");
+    steady(&mut h, 2);
+    let end = "UPDATE turns SET state='completed',finished=1 WHERE session=?";
+    db.execute(end, [workers[1].1.to_string()]).unwrap();
+    h.state_mut().chat.updated = None;
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(60);
+    while !drawn(&h, "1 worker running") {
+        assert!(std::time::Instant::now() < until, "the row never left");
+        waits();
+        h.run_steps(1);
+    }
+    let place = |h: &Harness<'static, Window>| h.get_by_label("Stop Builder · One").rect();
+    let first = place(&h);
+    steady(&mut h, 2);
+    assert_eq!(first, place(&h));
+    Ok(())
+}
+
+#[test]
 fn a_worker_is_stopped_from_its_row_and_the_others_are_not() -> io::Result<()> {
     let root = tempfile::tempdir()?;
     let mut h = window(root.path(), &[vec![]])?;
