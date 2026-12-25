@@ -41,6 +41,7 @@ fn a_click_in_the_editor_takes_the_undo_of_files_from_the_explorer() -> io::Resu
     app.right_sidebar_open = true;
     app.activity = crate::right_sidebar::Activity::Explorer;
     app.change_entry(crate::sidebar::Prompt::Rename {
+        workspace: project.clone(),
         path: "before".into(),
         name: "after".into(),
     })?;

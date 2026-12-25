@@ -98,6 +98,23 @@ impl Chats {
         tx.commit().map_err(db_err)
     }
 
+    /// Makes a bot together with its settings, or neither.
+    pub fn register_bot_with(
+        &self,
+        cwd: &Path,
+        provider: Provider,
+        role: Role,
+        settings: &Settings,
+    ) -> io::Result<Uuid> {
+        let tx = rusqlite::Transaction::new_unchecked(&self.db, TransactionBehavior::Immediate)
+            .map_err(db_err)?;
+        settings.validate(provider)?;
+        let id = self.register_bot(cwd, provider, role)?;
+        self.store_settings(id, settings)?;
+        tx.commit().map_err(db_err)?;
+        Ok(id)
+    }
+
     /// Chats the bot already has keep theirs.
     pub fn set_bot_settings(&self, id: Uuid, settings: &Settings) -> io::Result<()> {
         let tx = rusqlite::Transaction::new_unchecked(&self.db, TransactionBehavior::Immediate)

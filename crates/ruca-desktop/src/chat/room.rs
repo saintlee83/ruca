@@ -14,6 +14,7 @@ use super::{
     message::Message,
     pictures::{self, Pictures},
     round_button, take_mention, transcript,
+    walk::{self, Walk},
 };
 use crate::{controls, icons::Icon, job::Job, toast};
 use audience::Audience;
@@ -221,6 +222,9 @@ pub(crate) struct Room {
     pictures: Pictures,
     documents: Documents,
     find: Find,
+    walk: Walk,
+    /// Whether the end of the room was in view.
+    at_end: bool,
     /// Long posts shown whole.
     unfolded: HashSet<u64>,
     style: Option<appearance::Resolved>,
@@ -260,6 +264,8 @@ impl Room {
             pictures: Default::default(),
             documents: Default::default(),
             find: Default::default(),
+            walk: Default::default(),
+            at_end: true,
             unfolded: HashSet::new(),
             style: None,
             unseen: Vec::new(),
@@ -662,6 +668,8 @@ impl Room {
                 }
             });
         });
+        let writable = self.editable() && !viewing && self.current.is_some();
+        self.walk.begin(ui, self.field(), writable);
         let dock = egui::TopBottomPanel::bottom(ui.id().with(("room-dock", self.room)))
             .frame(Frame::new().inner_margin(Margin::symmetric(16, 10)))
             .show_separator_line(false);
@@ -688,12 +696,14 @@ impl Room {
         }
         // A jump to a match must win over following new answers.
         let finding = self.find.destination().is_some();
+        let follows = self.walk.follows(self.at_end);
         let output = egui::ScrollArea::vertical()
             .id_salt(("room", self.room))
             .auto_shrink(false)
-            .animated(!finding)
-            .stick_to_bottom(!self.find.open)
+            .animated(!finding && !self.walk.scrolls())
+            .stick_to_bottom(!self.find.open && follows)
             .show(ui, |ui| {
+                self.walk.scroll(ui);
                 Frame::new()
                     .inner_margin(Margin::symmetric(16, 12))
                     .show(ui, |ui| {
@@ -701,8 +711,10 @@ impl Room {
                             self.transcript(ui, sessions, workspace, &style)
                         })
                     });
+                self.walk.end(ui);
             });
         let height = output.content_size.y;
+        self.at_end = output.state.offset.y + output.inner_rect.height() > height - 4.;
         if std::mem::take(&mut self.grown) && !finding {
             let mut state = output.state;
             state.offset.y += height - self.height;
@@ -769,6 +781,7 @@ impl Room {
         // shortcut: every loaded post is laid out each frame; draw only those in view once rooms hold hundreds.
         for post in self.posts.values() {
             ui.push_id(post.sequence, |ui| {
+                self.walk.start(ui);
                 ui.with_layout(Layout::right_to_left(Align::Min), |ui| {
                     Frame::new()
                         .fill(p.wash(if p.dark { 0.07 } else { 0.04 }))
@@ -793,14 +806,23 @@ impl Room {
                                     Some(start) if !whole => start,
                                     _ => &post.text,
                                 };
-                                self.find
-                                    .message(ui, key, 0, find::Body::Prompt(text), |ui| {
-                                        ui.label(
-                                            RichText::new(text)
-                                                .color(style.prompt_ink)
-                                                .line_height(Some(style.leading)),
-                                        )
-                                    });
+                                let said =
+                                    self.find
+                                        .message(ui, key, 0, find::Body::Prompt(text), |ui| {
+                                            ui.label(
+                                                RichText::new(text)
+                                                    .color(style.prompt_ink)
+                                                    .line_height(Some(style.leading)),
+                                            )
+                                        });
+                                self.walk.message(
+                                    ui,
+                                    walk::name(key, 0),
+                                    "You",
+                                    Some(post.at_ms),
+                                    find::Body::Prompt(&post.text),
+                                    &said,
+                                );
                                 if fold.is_some() {
                                     let label = if whole { "Show less" } else { "Show more" };
                                     if ui.link(label).clicked()
@@ -819,6 +841,7 @@ impl Room {
                         bot.filter(|bot| current.members.iter().any(|(id, _)| *id == bot.id));
                     let name = bot.map_or("Unavailable bot", |bot| bot.role.name.as_str());
                     ui.add_space(6.);
+                    self.walk.start(ui);
                     ui.horizontal(|ui| {
                         let who = ui.strong(name);
                         if let Some(bot) = bot {
@@ -880,13 +903,13 @@ impl Room {
                             folder,
                             workspace.behavior.link_previews,
                         );
-                        self.find.message(
-                            ui,
-                            find::part(post.sequence, index + 1),
-                            1,
-                            find::Body::Reply(&reply.answer, &message),
-                            |ui| message.show(ui, &mut self.markdown, &reply.answer),
-                        );
+                        let key = find::part(post.sequence, index + 1);
+                        let body = find::Body::Reply(&reply.answer, &message);
+                        let said = self.find.message(ui, key, 1, body, |ui| {
+                            message.show(ui, &mut self.markdown, &reply.answer)
+                        });
+                        self.walk
+                            .message(ui, walk::name(key, 1), name, None, body, &said);
                         if let Some(action) = message.file() {
                             // A member's paths are its own folder's, not this workspace's.
                             let here = bot.is_some_and(|bot| {

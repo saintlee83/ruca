@@ -469,6 +469,9 @@ fn older_finished_terminals_nobody_used_are_closed() -> io::Result<()> {
     let job = f.save(Provider::Claude, terminal())?;
     let mut sessions: Vec<_> = (0..8).map(|_| f.finished(&job)).collect();
     sessions.reverse();
+    // The newest are those claimed last, also where a clock that ran ahead was set back.
+    let slots = "UPDATE scheduled_work SET slot=4000000000000-slot";
+    f.db.execute(slots, []).unwrap();
     let role = Role {
         name: "Review".into(),
         purpose: "Review".into(),
@@ -548,6 +551,7 @@ fn older_finished_terminals_nobody_used_are_closed() -> io::Result<()> {
     wait("it closes", || f.state(busy) == State::Stopped);
     // Nor does it hide what the same pass began.
     again();
+    f.db.execute(slots, []).unwrap();
     f.db.execute(
         "UPDATE bot_schedules SET enabled=1 WHERE id=?",
         [job.id.to_string()],

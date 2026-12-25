@@ -444,6 +444,352 @@ fn changing_chat_size_keeps_the_visible_history_turn_at_its_previous_position() 
     Ok(())
 }
 
+/// The chat in a window without a screen reader. The harness always stands in for one, and then
+/// every turn is drawn.
+struct Quiet<'a> {
+    ctx: egui::Context,
+    fixture: &'a Fixture,
+    root: &'a Path,
+    chat: Chat,
+    time: f64,
+    dialog: bool,
+}
+
+impl<'a> Quiet<'a> {
+    fn new(fixture: &'a Fixture, root: &'a Path) -> Self {
+        let mut chat = Chat::of(fixture.id);
+        chat.providers = Some(vec![Provider::Codex]);
+        let ctx = egui::Context::default();
+        crate::configure_style(&ctx);
+        Self {
+            ctx,
+            fixture,
+            root,
+            chat,
+            time: 0.,
+            dialog: false,
+        }
+    }
+
+    /// The texts painted and where, after some frames.
+    fn run(&mut self, frames: usize, mut events: Vec<Event>) -> Vec<(String, f32)> {
+        let mut texts = vec![];
+        for _ in 0..frames {
+            self.time += 0.25;
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(820., 650.),
+                )),
+                time: Some(self.time),
+                events: std::mem::take(&mut events),
+                ..Default::default()
+            };
+            let mut width = "comfortable".to_owned();
+            let output = self.ctx.run(input, |ctx| {
+                crate::focus::begin(ctx);
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    let sessions = &self.fixture.sessions;
+                    self.chat.show(ui, sessions, self.root, &mut width, None);
+                });
+                if self.dialog {
+                    egui::Modal::new("dialog".into())
+                        .show(ctx, |ui| ui.button("OK").request_focus());
+                }
+                crate::focus::finish(ctx, false);
+            });
+            texts = output
+                .shapes
+                .into_iter()
+                .filter_map(|s| match s.shape {
+                    egui::Shape::Text(t) => Some((t.galley.text().to_owned(), t.pos.y)),
+                    _ => None,
+                })
+                .collect();
+        }
+        texts
+    }
+
+    /// Leaves the end of the chat, as a reader does.
+    fn detach(&mut self) {
+        let up = Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point,
+            delta: egui::vec2(0., 170.),
+            modifiers: Modifiers::NONE,
+        };
+        self.run(20, vec![Event::PointerMoved(egui::pos2(350., 180.)), up]);
+    }
+
+    fn offset(&self, to: Option<f32>) -> f32 {
+        let (id, _) = self.chat.transcript.view.scroll.unwrap();
+        let mut state = egui::scroll_area::State::load(&self.ctx, id).unwrap();
+        if let Some(y) = to {
+            state.offset.y = y;
+            state.store(&self.ctx, id);
+        }
+        state.offset.y
+    }
+
+    /// egui forgets a text the frame after nobody asked for it.
+    fn laid_out(&self) -> usize {
+        self.ctx.fonts(|fonts| fonts.num_galleys_in_cache())
+    }
+}
+
+fn top_of(texts: &[(String, f32)], wanted: &str) -> f32 {
+    texts.iter().find(|(text, _)| text == wanted).unwrap().1
+}
+
+#[test]
+fn turns_out_of_sight_keep_their_room_without_being_laid_out() -> io::Result<()> {
+    let mut frames = vec![];
+    for turns in [5, 25] {
+        let root = tempfile::tempdir()?;
+        let fixture = Fixture::new(root.path(), turns)?;
+        let answer = "One paragraph of the answer.\n\n".repeat(40);
+        let sql = "UPDATE turns SET answer=answer||char(10)||char(10)||?";
+        fixture.db.execute(sql, [answer]).unwrap();
+        let mut h = Quiet::new(&fixture, root.path());
+        h.run(20, vec![]);
+        frames.push(h.laid_out());
+        assert_eq!(h.chat.turns.len() as u64, turns);
+        let end = h.offset(None);
+        h.detach();
+        h.offset(Some(0.));
+        let texts = h.run(20, vec![]);
+        frames.push(h.laid_out());
+        assert!((0. ..200.).contains(&top_of(&texts, "question 1")));
+        h.offset(Some(100_000.));
+        h.run(20, vec![]);
+        assert!((h.offset(None) - end).abs() < 2.);
+    }
+    // Five times as many turns, and no more than a few words of the others.
+    assert!(frames[2] < frames[0] + 10, "{frames:?}");
+    assert!(frames[3] < frames[1] + 10, "{frames:?}");
+    Ok(())
+}
+
+#[test]
+fn a_turn_that_grew_out_of_sight_does_not_move_what_is_read() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let fixture = Fixture::new(root.path(), 25)?;
+    let answer = "UPDATE turns SET answer=?1 WHERE (number<12)=?2";
+    let lines: String = (0..60).map(|n| format!("line {n}\n\n")).collect();
+    fixture.db.execute(answer, params![lines, false]).unwrap();
+    let short = "word  ".repeat(100);
+    fixture.db.execute(answer, params![short, true]).unwrap();
+    let mut h = Quiet::new(&fixture, root.path());
+    h.run(4, vec![]);
+    h.detach();
+    // Turn 12 fills the view, and turn 11 ends too far above it to be drawn.
+    let room = |h: &Quiet<'_>, turn: usize| h.chat.transcript.measured[turn - 1].size.y;
+    let above: f32 = (1..12).map(|turn| room(&h, turn) + 12.).sum();
+    h.offset(Some(16. + above + 260.));
+    let texts = h.run(4, vec![]);
+    let inside =
+        |(text, y): &&(String, f32)| text.starts_with("line ") && (200. ..300.).contains(y);
+    let (line, y) = texts.iter().find(inside).unwrap();
+    // As long as before, and many times as tall.
+    let tall = short.replace("  ", "\n\n");
+    fixture.db.execute(answer, params![tall, true]).unwrap();
+    h.chat.updated = None;
+    let before = room(&h, 11);
+    assert_eq!(top_of(&h.run(4, vec![]), line), *y);
+    assert_eq!(h.chat.turns[10].answer, tall);
+    assert_eq!(room(&h, 11), before);
+    h.offset(Some(h.offset(None) - 100.));
+    let now = top_of(&h.run(4, vec![]), line);
+    assert!(room(&h, 11) > before + 500.);
+    assert!((now - y - 100.).abs() < 2., "from {y} to {now}");
+    Ok(())
+}
+
+#[test]
+fn the_tab_key_reaches_the_turns_out_of_sight() -> io::Result<()> {
+    let mut stops = vec![];
+    for turns in [5, 25] {
+        let root = tempfile::tempdir()?;
+        let fixture = Fixture::new(root.path(), turns)?;
+        // Show more is in each of them.
+        let sql = "UPDATE turns SET prompt=prompt||?, answer=?";
+        let (prompt, answer) = ("\nline".repeat(20), "word\n\n".repeat(60));
+        fixture.db.execute(sql, params![prompt, answer]).unwrap();
+        let mut h = Quiet::new(&fixture, root.path());
+        h.run(4, vec![]);
+        let mut seen = vec![];
+        // Until it starts again.
+        for _ in 0..200 {
+            let tab = Event::Key {
+                key: Key::Tab,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: Modifiers::NONE,
+            };
+            h.run(3, vec![tab]);
+            let focus = h.ctx.memory(|m| m.focused());
+            if seen.contains(&focus) {
+                break;
+            }
+            seen.push(focus);
+        }
+        stops.push(seen.len());
+    }
+    assert_eq!(stops[1], stops[0] + 20);
+    Ok(())
+}
+
+#[test]
+fn a_marked_message_out_of_sight_keeps_the_mark_until_the_newest_is_asked_for() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let fixture = Fixture::new(root.path(), 25)?;
+    let answer = "word\n\n".repeat(60);
+    fixture
+        .db
+        .execute("UPDATE turns SET answer=?", [answer])
+        .unwrap();
+    let mut h = Quiet::new(&fixture, root.path());
+    h.chat.focus_composer = true;
+    h.run(8, vec![]);
+    let press = |h: &mut Quiet<'_>, modifiers, key| {
+        let key = Event::Key {
+            key,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers,
+        };
+        h.run(4, vec![key]);
+    };
+    press(&mut h, Modifiers::SHIFT, Key::Tab);
+    assert!(h.chat.walk.on(25, 1));
+    press(&mut h, Modifiers::NONE, Key::Home);
+    assert!(h.chat.walk.on(1, 0));
+    let focus = h.ctx.memory(|m| m.focused());
+    for _ in 0..15 {
+        press(&mut h, Modifiers::NONE, Key::PageDown);
+    }
+    for dialog in [true, false] {
+        h.dialog = dialog;
+        h.run(8, vec![]);
+        assert!(h.chat.walk.on(1, 0), "with the dialog: {dialog}");
+        assert_eq!(h.ctx.memory(|m| m.focused()) == focus, !dialog);
+    }
+    let over = |y: &f32| {
+        let layer = h.ctx.layer_id_at(egui::pos2(410., *y));
+        layer.is_some_and(|layer| layer.order == egui::Order::Foreground)
+    };
+    let y = (0..650).map(|y| y as f32).find(over).unwrap() + 12.;
+    let pos = egui::pos2(410., y);
+    for pressed in [true, false] {
+        let button = Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: Modifiers::NONE,
+        };
+        h.run(1, vec![Event::PointerMoved(pos), button]);
+    }
+    h.run(8, vec![]);
+    assert!(h.chat.transcript.follows());
+    assert!(h.chat.walk.on(25, 1));
+    Ok(())
+}
+
+#[test]
+fn a_press_beside_the_chat_keeps_the_focus_it_gives() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let fixture = Fixture::new(root.path(), 1)?;
+    let mut chat = Chat::of(fixture.id);
+    chat.providers = Some(vec![Provider::Codex]);
+    let (store, cwd) = (fixture.sessions.clone(), root.path().to_owned());
+    let mut width = "comfortable".to_owned();
+    let tree = egui::Id::new("tree");
+    let mut h = Harness::builder()
+        .with_size(egui::vec2(1000., 650.))
+        .build_ui(move |ui| {
+            // As in the explorer, a press on its empty part gives a widget in it the keyboard.
+            egui::SidePanel::left("explorer").show_inside(ui, |ui| {
+                let area = ui.available_rect_before_wrap();
+                let empty = ui.interact(area, ui.id().with("empty"), egui::Sense::click());
+                let row = egui::Rect::from_min_size(area.min, egui::vec2(20., 20.));
+                ui.interact(row, tree, egui::Sense::click());
+                if empty.is_pointer_button_down_on() {
+                    ui.memory_mut(|m| m.request_focus(tree));
+                }
+            });
+            chat.show(ui, &store, &cwd, &mut width, None);
+        });
+    h.run_steps(4);
+    let pos = egui::pos2(50., 400.);
+    h.input_mut().events.extend([
+        Event::PointerMoved(pos),
+        Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed: true,
+            modifiers: Modifiers::NONE,
+        },
+    ]);
+    h.step();
+    assert_eq!(h.ctx.memory(|m| m.focused()), Some(tree));
+    Ok(())
+}
+
+#[test]
+fn a_message_that_find_unfolded_gives_its_room_back() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let fixture = Fixture::new(root.path(), 25)?;
+    // Matches in the first message, which Find unfolds, and in the last one, which it shows.
+    let sql = "UPDATE turns SET prompt=prompt||? WHERE number IN (1,25)";
+    let prompt = "\nneedle".repeat(20);
+    fixture.db.execute(sql, [prompt]).unwrap();
+    let mut h = Quiet::new(&fixture, root.path());
+    h.run(4, vec![]);
+    let folded = h.chat.transcript.measured[0].size.y;
+    h.chat.open_find();
+    h.run(2, vec![]);
+    h.run(1, vec![Event::Text("needle".into())]);
+    let until = Instant::now() + Duration::from_secs(20);
+    while !h.chat.find.expand(1, 0) {
+        assert!(Instant::now() < until, "Find found nothing");
+        std::thread::sleep(Duration::from_millis(8));
+        h.run(1, vec![]);
+    }
+    // Back from the first match is the last one.
+    let back = Event::Key {
+        key: Key::Enter,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers: Modifiers::SHIFT,
+    };
+    h.run(3, vec![]);
+    if h.offset(None) < 600. {
+        h.run(3, vec![back]);
+    }
+    assert!(h.offset(None) > 600.);
+    h.chat.find.close();
+    h.run(3, vec![]);
+    assert_eq!(h.chat.transcript.measured[0].size.y, folded);
+    Ok(())
+}
+
+#[test]
+fn a_message_of_the_rail_is_shown_from_the_end_of_the_chat() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let fixture = Fixture::new(root.path(), 25)?;
+    let mut h = fixture.window(root.path());
+    h.state_mut().chat.rail = true;
+    h.run_steps(3);
+    h.get_by_role_and_label(Role::Button, "question 3").click();
+    h.run_steps(6);
+    let at = h.get_by_role_and_label(Role::Label, "question 3").rect();
+    assert!((0. ..200.).contains(&at.top()), "{at:?}");
+    h.get_by_label("Jump to latest");
+    Ok(())
+}
+
 #[test]
 fn a_closed_chat_gives_up_its_turns_unless_its_reader_scrolled_up() -> io::Result<()> {
     let root = tempfile::tempdir()?;

@@ -11,6 +11,7 @@ use super::{
     manage::{Bulk, Row},
     memory::Memory,
     needs::Selected,
+    skills::Skills,
     theme,
     tools::Tools,
 };
@@ -74,6 +75,7 @@ pub(super) struct Panel {
     /// Shown under each bot in Settings.
     pub(super) memories: HashMap<Uuid, Memory>,
     pub(super) tools: HashMap<Uuid, Tools>,
+    pub(super) skills: HashMap<Uuid, Skills>,
 }
 
 impl Panel {
@@ -101,6 +103,7 @@ impl Panel {
         self.homes.remove(&bot);
         self.chats.remove(&bot);
         self.tools.remove(&bot);
+        self.skills.remove(&bot);
         if let Some(mut memory) = self.memories.remove(&bot) {
             memory.leave();
         }

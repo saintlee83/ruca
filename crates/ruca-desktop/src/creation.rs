@@ -317,11 +317,7 @@ impl Desktop {
             Err(error) => {
                 // A hook can fail after Git has already created a checkout.
                 // Always refresh and let the user review.
-                if self.project.as_ref() == Some(&job.project)
-                    && let Ok(list) = self.store.workspaces(&job.project, false)
-                {
-                    self.workspaces = list;
-                }
+                self.rows_stale = true;
                 self.creation_error = Some(error.to_string());
                 return;
             }
@@ -330,11 +326,20 @@ impl Desktop {
             self.local_base
                 .report(ctx, job.project.path.clone(), report);
         }
-        if self.project.as_ref() == Some(&job.project) {
-            match self.store.workspaces(&job.project, false) {
-                Ok(list) => self.workspaces = list,
-                Err(e) => self.error = Some(e.to_string()),
-            }
+        let open = self.project.as_ref() == Some(&job.project);
+        let rows = if open {
+            Some(&mut self.workspaces)
+        } else {
+            let listing = self.listings.get_mut(&job.project.path);
+            listing.map(|listing| &mut listing.workspaces)
+        };
+        if let Some(rows) = rows {
+            rows.retain(|w| w.path != workspace.path);
+            rows.push(workspace.clone());
+        }
+        if open {
+            // A read that began before does not have it.
+            self.rows_stale = true;
             self.reload_metadata(&job.project);
         }
         if job.progress.cancelled() {

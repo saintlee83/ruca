@@ -87,6 +87,11 @@ pub fn line_start(text: &str, number: usize) -> usize {
         .unwrap_or(0)
 }
 
+#[cfg(test)]
+thread_local! {
+    pub(crate) static SEARCHES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 impl Find {
     /// The pattern the query stands for with the options on, or why it stands for none.
     fn pattern(&self) -> Result<regex::Regex, regex::Error> {
@@ -117,6 +122,8 @@ impl Find {
         let Ok(pattern) = self.pattern() else {
             return vec![];
         };
+        #[cfg(test)]
+        SEARCHES.set(SEARCHES.get() + 1);
         pattern
             .find_iter(text)
             .filter(|m| !m.is_empty())

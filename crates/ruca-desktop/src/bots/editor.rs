@@ -474,8 +474,7 @@ impl Desktop {
                 return Ok(None);
             }
             let (_, workspace) = self.bot_owner(&draft.folder)?;
-            let id = chats.register_bot(&workspace, draft.provider, role)?;
-            chats.set_bot_settings(id, &draft.settings)?;
+            let id = chats.register_bot_with(&workspace, draft.provider, role, &draft.settings)?;
             Ok(Some(Visit::created(id, chats.bot(id)?.cwd)))
         })();
         match result {

@@ -153,10 +153,8 @@ impl Desktop {
             return;
         }
         if self.workspace.as_ref() != Some(&workspace) {
-            let available = self
-                .store
-                .partition_workspaces(&owner)
-                .is_ok_and(|(active, _)| active.iter().any(|w| w.path == workspace));
+            let (listed, _) = self.listed(&owner);
+            let available = listed.iter().any(|w| w.path == workspace);
             if !available || !workspace.is_dir() {
                 self.error = Some("This workspace is no longer available.".to_owned());
                 return;

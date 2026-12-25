@@ -260,7 +260,7 @@ impl Chats {
         ] {
             self.db.execute(sql, values).map_err(db_err)?;
         }
-        Ok(())
+        self.forget_old_runs(&id)
     }
 
     /// Prechecks of this schedule stop, and runs waiting for one never start.

@@ -520,6 +520,7 @@ impl Desktop {
         match &tabs.list[index] {
             Tab::Image(path) => {
                 self.prompt = Some(crate::sidebar::Prompt::Rename {
+                    workspace: workspace.to_owned(),
                     path: path.clone(),
                     name: path
                         .file_name()

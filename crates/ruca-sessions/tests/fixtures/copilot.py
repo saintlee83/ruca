@@ -10,7 +10,8 @@ session = "7feaabc0-8b5d-46bd-9709-038b5b409d63"
 if sys.argv[1:] == ["--version"]:
     print("GitHub Copilot CLI 1.0.119.")
     sys.exit(0)
-assert sys.argv[1:] == ["--acp"]
+assert sys.argv[1] == "--acp"
+assert sys.argv[2:3] in ([], ["--plugin-dir"])
 assert "COPILOT_ALLOW_ALL" not in os.environ
 assert "COPILOT_ASSISTED_APPROVAL" not in os.environ
 
@@ -137,8 +138,8 @@ while True:
     elif method == "session/new":
         opened = "new"
         keep_session(params["cwd"])
-        if params["mcpServers"]:
-            Path("started").write_text(json.dumps(params) + "\n")
+        if params["mcpServers"] or sys.argv[2:]:
+            Path("started").write_text(json.dumps(params | {"args": sys.argv[1:]}) + "\n")
         result = {"sessionId": session, "configOptions": options()}
     elif method == "session/load":
         assert params["sessionId"] == session

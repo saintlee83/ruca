@@ -762,7 +762,8 @@ fn scan(project: &Project) -> io::Result<(Vec<Workspace>, Vec<PathBuf>)> {
 }
 
 fn listed(store: &Store, project: &Project, archived: bool) -> io::Result<Vec<Workspace>> {
-    let (rows, left_out) = store.checkouts(project, archived)?;
+    let (active, hidden, left_out) = store.checkouts(project)?;
+    let rows = if archived { hidden } else { active };
     for path in left_out {
         eprintln!("ruca: left out {}", unnamed(&path));
     }

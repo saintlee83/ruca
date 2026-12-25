@@ -957,7 +957,7 @@ impl Chats {
             AND (?5 IS NULL OR EXISTS(SELECT 1 FROM scheduled_work sw JOIN schedule_settings s ON s.id=sw.schedule
                  JOIN bot_work w ON w.chat=sw.chat
                  WHERE sw.chat=?9 AND s.id=?5 AND s.enabled=1 AND s.bot NOT IN (SELECT bot FROM paused_bots) AND s.bot=w.bot AND s.name=w.title AND s.prompt=?3
-                   AND sw.slot=(SELECT max(slot) FROM scheduled_work WHERE schedule=?5)))
+                   AND sw.rowid=(SELECT max(rowid) FROM scheduled_work WHERE schedule=?5)))
             AND (NOT ?6 OR (NOT EXISTS(SELECT 1 FROM scheduler_blocked) AND NOT EXISTS(SELECT 1 FROM turns WHERE chat=?1)
                  AND EXISTS(SELECT 1 FROM bot_event_queue e JOIN bot_event_triggers t ON e.trigger_id=t.id
                             JOIN bot_work w ON w.chat=e.chat WHERE e.chat=?1 AND t.enabled AND t.bot NOT IN (SELECT bot FROM paused_bots) AND w.error IS NULL)))",
@@ -1252,7 +1252,12 @@ impl Chats {
             self.grant_files(&mut cmd, provider, info.id);
         }
         match provider {
-            Provider::Copilot => copilot = Some(copilot::command(&agent, &mut cmd)?),
+            Provider::Copilot => {
+                copilot = Some(copilot::command(&agent, &mut cmd)?);
+                if let Some(skills) = &tools.skills {
+                    cmd.arg("--plugin-dir").arg(skills);
+                }
+            }
             // `executable` has refused it.
             Provider::Unsupported => {}
             Provider::OpenCode => {
@@ -1271,7 +1276,7 @@ impl Chats {
                         files.add_args(&mut cmd, "--file");
                     }
                 }
-                tools.open_code(&mut cmd, open_code_1)?;
+                tools.open_code(&agent, &mut cmd, open_code_1)?;
                 if open_code_1 && look.is_empty() {
                     self.grant_open_code(&mut cmd, info.id, || opencode::config(&agent));
                 }

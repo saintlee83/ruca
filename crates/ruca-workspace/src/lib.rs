@@ -555,18 +555,18 @@ impl Store {
     }
 
     pub fn workspaces(&self, project: &Project, archived: bool) -> io::Result<Vec<Workspace>> {
-        self.checkouts(project, archived).map(|(rows, _)| rows)
+        let (active, hidden, _) = self.checkouts(project)?;
+        Ok(if archived { hidden } else { active })
     }
 
-    /// The same, and apart from them the worktrees that [`checkouts`] cannot name.
+    /// The active workspaces, the archived ones, and the worktrees that [`checkouts`] cannot name.
     pub fn checkouts(
         &self,
         project: &Project,
-        archived: bool,
-    ) -> io::Result<(Vec<Workspace>, Vec<PathBuf>)> {
+    ) -> io::Result<(Vec<Workspace>, Vec<Workspace>, Vec<PathBuf>)> {
         let (rows, unnamed) = checkouts(project)?;
         let (active, hidden) = Self::partition_rows(&self.catalog()?, project, rows);
-        Ok((if archived { hidden } else { active }, unnamed))
+        Ok((active, hidden, unnamed))
     }
 
     pub fn partition_workspaces(

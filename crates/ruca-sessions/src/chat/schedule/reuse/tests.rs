@@ -392,3 +392,28 @@ fn a_run_without_a_precheck_waits_too_and_ends_with_its_automation() -> io::Resu
     assert!(work.iter().any(|t| t.state == "canceled"));
     Ok(())
 }
+
+#[test]
+fn the_run_claimed_last_is_the_latest_also_after_the_clock_went_back() -> io::Result<()> {
+    let f = Fixture::new()?;
+    let job = f.save(CREATE, "app", Provider::Claude, reuse())?;
+    let claimed = |job: &Schedule, slot| f.chats.reserve_run(job, slot, true).map(|run| run.0);
+    let ahead = now() + 48 * 3_600_000;
+    let first = claimed(&job, ahead)?;
+    let second = claimed(&job, now())?;
+    f.chats
+        .db
+        .execute("UPDATE chats SET thread=id", [])
+        .unwrap();
+    assert_eq!(f.chats.free_conversation(&job)?, Some(second));
+    let read = |before| f.chats.schedule_runs(job.id, before, 1);
+    let page = read(None)?;
+    assert_eq!(page["runs"][0]["id"], second.to_string());
+    let page = read(page["nextBefore"].as_u64())?;
+    assert_eq!(page["runs"][0]["id"], first.to_string());
+    assert!(page["nextBefore"].is_null());
+    // A time between two runs reads what is before it.
+    let page = read(Some(ahead + 1))?;
+    assert_eq!(page["runs"][0]["id"], second.to_string());
+    Ok(())
+}

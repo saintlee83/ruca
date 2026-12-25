@@ -1,6 +1,7 @@
 //! Over a real temporary repository. No terminal or agent is started.
 use super::super::force_delete::tests::{Window, press, record_run, says, until, window};
 use super::*;
+use std::fs;
 
 fn ask(h: &mut Window, path: &Path) -> io::Result<()> {
     let app = h.state_mut();
@@ -40,7 +41,7 @@ fn delete_all_says_how_many_go_and_checks_each_for_a_running_agent() -> io::Resu
         parent = made.path;
     }
     app.next = Some(Navigation::Refresh);
-    h.run_steps(4);
+    until(&mut h, |h| !h.state().busy());
     ask(&mut h, &topic.path)?;
     assert!(says(&h, "2 workspaces are nested under it."));
     assert!(says(
@@ -77,6 +78,42 @@ fn a_window_asked_to_close_waits_for_the_deletion_and_then_closes() -> io::Resul
     assert!(!topic.path.exists());
     // Nor does the last save keep its tabs.
     assert!(!app.saved.workspaces.contains_key(&key));
+    Ok(())
+}
+
+#[test]
+fn a_late_look_asks_only_in_its_own_project_and_the_last_worktree_chosen_wins() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let (mut h, topic) = window(root.path())?;
+    let ctx = h.ctx.clone();
+    let app = h.state_mut();
+    let project = app.project.clone().unwrap();
+    let plan = app.store.preview_removal(&project, &topic.path)?;
+    fs::create_dir(root.path().join("notes"))?;
+    let notes = app.store.add(&root.path().join("notes"))?;
+    let (answer, waits) = std::sync::mpsc::channel::<()>();
+    let look = Job::start(&ctx, move || {
+        let _ = waits.recv();
+        Ok(plan)
+    });
+    app.removal = Some((project.clone(), look));
+    // The window goes on meanwhile, also to another project.
+    app.select_project(Some(notes), None);
+    h.run_steps(3);
+    assert!(h.state().removal.is_some() && h.state().prompt.is_none());
+    answer.send(()).unwrap();
+    until(&mut h, |h| h.state().removal.is_none());
+    assert!(h.state().prompt.is_none());
+
+    let app = h.state_mut();
+    app.select_project(Some(project.clone()), None);
+    app.look_before_deleting(&ctx, topic.path);
+    app.look_before_deleting(&ctx, project.path.clone());
+    until(&mut h, |h| h.state().removal.is_none());
+    let Some(Prompt::Delete(plan, _)) = &h.state().prompt else {
+        panic!("{:?}", h.state().error)
+    };
+    assert_eq!(plan.workspace.path, project.path);
     Ok(())
 }
 

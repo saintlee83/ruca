@@ -95,6 +95,17 @@ pub(super) fn config(agent: &Agent) -> io::Result<Option<String>> {
     printed(agent, &["debug", "config"], 4 * 1024 * 1024)
 }
 
+/// The folders of skills that the settings of OpenCode 1 name, as they apply here.
+pub(super) fn skill_folders(agent: &Agent) -> io::Result<Vec<String>> {
+    let config = config(agent)?;
+    let config: Option<Value> = config.and_then(|config| serde_json::from_str(&config).ok());
+    let config = config.ok_or_else(|| {
+        invalid("OpenCode did not show its settings, so this bot's skills cannot be added to them. Check `opencode debug config`, then send the message again.")
+    })?;
+    let paths = config["skills"]["paths"].as_array().into_iter().flatten();
+    Ok(paths.filter_map(Value::as_str).map(str::to_owned).collect())
+}
+
 /// The model of a message in an exported session.
 fn wrote(exported: &str, message: &str) -> Option<String> {
     let session: Value = serde_json::from_str(exported).ok()?;
