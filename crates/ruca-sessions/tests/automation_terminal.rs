@@ -617,11 +617,13 @@ fn older_finished_terminals_nobody_used_are_closed() -> io::Result<()> {
     }
     let runs = f.runs(&job);
     assert!(runs.iter().all(|run| run.state == "completed"));
-    // Done again, it is closed as well.
+    // Done again, it is closed as well, once its worker heard that too.
     fs::write(f.word(busy), "done")?;
     f.heard(busy, "done");
-    close()?;
-    wait("it closes", || f.state(busy) == State::Stopped);
+    wait("it closes", || {
+        close().unwrap();
+        f.state(busy) == State::Stopped
+    });
     // Nor does it hide what the same pass began.
     again();
     f.db.execute(
