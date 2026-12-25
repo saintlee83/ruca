@@ -62,6 +62,9 @@ fn primary_and_linked_checkouts_are_checked_independently_of_the_new_workspace_l
     })
     .unwrap();
     assert_eq!(reading.at, path);
+    app.settings.workspace_directory = "~/w".into();
+    let home = std::env::home_dir().unwrap();
+    assert!(app.disk_roots().contains(&home.join("w")));
     Ok(())
 }
 

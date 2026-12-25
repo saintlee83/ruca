@@ -205,21 +205,77 @@ pub(crate) fn reveal(ctx: &egui::Context, path: &Path) {
     launch(ctx, command, path, cfg!(windows));
 }
 
-/// Runs `command` off the UI thread, reaps it and says when it could not open `path`.
-fn launch(ctx: &egui::Context, mut command: std::process::Command, path: &Path, spawned: bool) {
+/// A command that runs this long did open what it was given, however it ends.
+const OPENS: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// Runs `command` off the UI thread, reaps it and says why when it could not open `path`.
+pub(crate) fn launch(
+    ctx: &egui::Context,
+    mut command: std::process::Command,
+    path: &Path,
+    spawned: bool,
+) {
     let ctx = ctx.clone();
     let name = path.file_name().unwrap_or(path.as_os_str());
     let failed = format!("Could not open {}", name.to_string_lossy());
     std::thread::spawn(move || {
+        let mut drain = drain();
+        command.stderr(match drain.as_mut().and_then(|drain| drain.stdin.take()) {
+            Some(input) => input.into(),
+            None => std::process::Stdio::null(),
+        });
         let started = std::time::Instant::now();
-        let why = match command.status() {
-            // An app that ran for a while did open, however it ended.
-            Ok(status) if status.success() || spawned || started.elapsed().as_secs() >= 5 => return,
-            Ok(status) => format!("The command ended with {status}."),
-            Err(error) => error.to_string(),
+        let ended = command.status();
+        // With this end of the pipe open, the drain would not end.
+        drop(command);
+        let said = drain.as_mut().and_then(|drain| drain.stdout.take());
+        let why = match ended {
+            Ok(status) if status.success() || spawned || started.elapsed() >= OPENS => None,
+            Ok(status) => Some(
+                said.and_then(first_line)
+                    .unwrap_or_else(|| format!("The command ended with {status}.")),
+            ),
+            Err(error) => Some(error.to_string()),
         };
-        crate::toast::info(&ctx, format!("{failed}. {why}"));
+        if let Some(why) = why {
+            crate::toast::info(&ctx, format!("{failed}. {why}"));
+        }
+        if let Some(mut drain) = drain {
+            let _ = drain.wait();
+        }
     });
+}
+
+/// Takes what a command and the apps it starts write to standard error, and hands on its start.
+/// A process of its own: an app can outlive Ruca, and must then neither fill the disk nor end
+/// by a closed pipe. None on Windows, where the exit status is all that is shown.
+fn drain() -> Option<std::process::Child> {
+    use std::process::{Command, Stdio};
+    if cfg!(windows) {
+        return None;
+    }
+    Command::new("/bin/sh")
+        .args(["-c", "head -c 4096; exec cat >/dev/null"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .ok()
+}
+
+/// The first line of `said`, if there is one that can be read.
+fn first_line(mut said: std::process::ChildStdout) -> Option<String> {
+    let (send, bytes) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let mut bytes = vec![];
+        let _ = std::io::Read::read_to_end(&mut said, &mut bytes);
+        let _ = send.send(bytes);
+    });
+    // Something the failed command left behind can keep it open.
+    let bytes = bytes.recv_timeout(2 * OPENS).ok()?;
+    let text = crate::review::clean(&String::from_utf8_lossy(&bytes));
+    let line: String = text.lines().next()?.chars().take(200).collect();
+    (!line.contains(char::REPLACEMENT_CHARACTER)).then_some(line)
 }
 
 /// The editors a location can be opened in, each by the name of its command-line launcher.
@@ -339,6 +395,8 @@ pub(crate) struct Listing {
     pulls_job: Option<Job<ruca_workspace::github::sidebar::Reviews>>,
     /// Why the project's worktrees could not be read, when they could not.
     failed: Option<String>,
+    /// The worktrees the list leaves out, because their path is not UTF-8.
+    unnamed: Vec<PathBuf>,
 }
 
 /// The open pull request that offers `branch`. One from a fork's branch of the same name as
@@ -867,12 +925,40 @@ pub(crate) fn project_marks(projects: &[Project]) -> Vec<(String, Color32)> {
     marks
 }
 
+impl Listing {
+    /// How the scan ended when the list is not whole, then the title and the details of
+    /// [`scan_failure`]'s card.
+    fn trouble(&self) -> Option<(&'static str, &'static str, String)> {
+        if let Some(failed) = &self.failed {
+            return Some(("failed", "Couldn't scan worktrees", failed.clone()));
+        }
+        let lines: Vec<_> = self
+            .unnamed
+            .iter()
+            .map(|path| {
+                format!(
+                    "{}: its path is not valid UTF-8. Move it with `git worktree move` to use it in Ruca.",
+                    path.display()
+                )
+            })
+            .collect();
+        let title = "Some worktrees are not shown";
+        (!lines.is_empty()).then(|| ("incomplete", title, lines.join("\n")))
+    }
+}
+
 /// Orca's mark of a failed worktree scan at `at`, after the project's name: a click scans
 /// again, and a hover shows its card, whose Details hold Git's words and their copy button.
 /// Whether a scan was asked for.
-fn scan_failure(ui: &mut Ui, at: Rect, project: &Project, failed: &str, scanning: bool) -> bool {
+fn scan_failure(
+    ui: &mut Ui,
+    at: Rect,
+    project: &Project,
+    (end, title, failed): &(&str, &str, String),
+    scanning: bool,
+) -> bool {
     let p = theme::palette(ui.ctx());
-    let label = format!("Worktree scan failed for {}. Retry scan", project.name);
+    let label = format!("Worktree scan {end} for {}. Retry scan", project.name);
     let id = egui::Id::new(("scan-failed", &project.path));
     let mark = ui.interact(at, id, Sense::click());
     mark.widget_info(|| WidgetInfo::labeled(WidgetType::Button, true, &label));
@@ -893,7 +979,7 @@ fn scan_failure(ui: &mut Ui, at: Rect, project: &Project, failed: &str, scanning
     mark.on_hover_ui(|ui| {
         let mut open = ui.data(|d| d.get_temp(open_id)).unwrap_or(false);
         ui.set_width(232.0);
-        ui.label(RichText::new("Couldn't scan worktrees").size(13.0).strong());
+        ui.label(RichText::new(*title).size(13.0).strong());
         ui.horizontal(|ui| {
             let chevron = if open {
                 Icon::ChevronUp
@@ -2663,10 +2749,7 @@ impl Desktop {
                     request = Some(Request::Settings(project.clone()));
                 }
                 // A failed scan's mark follows the name, clear of the hover actions.
-                let failed = self
-                    .listings
-                    .get(&project.path)
-                    .and_then(|l| l.failed.clone());
+                let failed = self.listings.get(&project.path).and_then(Listing::trouble);
                 let used = controls::text(
                     ui,
                     pos2(rect.left() + 28.0, middle),

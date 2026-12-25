@@ -308,7 +308,7 @@ fn app_fonts(terminal: Option<Vec<u8>>, editor: Option<Vec<u8>>) -> egui::FontDe
 }
 
 /// Opens `path` in the system's default app for it.
-pub(crate) fn open_with_default_app(path: &Path) {
+pub(crate) fn open_with_default_app(ctx: &egui::Context, path: &Path) {
     let program = if cfg!(target_os = "macos") {
         "open"
     } else if cfg!(windows) {
@@ -317,14 +317,9 @@ pub(crate) fn open_with_default_app(path: &Path) {
         "xdg-open"
     };
     let mut command = std::process::Command::new(program);
-    command
-        .arg(path)
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null());
-    // Waited for off the UI thread, so the tool leaves no zombie behind.
-    if let Ok(mut child) = command.spawn() {
-        std::thread::spawn(move || drop(child.wait()));
-    }
+    command.arg(path).stdout(std::process::Stdio::null());
+    // Explorer reports a failure even when it opened the file.
+    sidebar::launch(ctx, command, path, cfg!(windows));
 }
 
 #[cfg(test)]
@@ -677,13 +672,13 @@ fn workspace_destination(
     project: &Project,
     branch: &str,
 ) -> Option<PathBuf> {
-    let root = settings.workspace_directory.trim();
-    if root.is_empty() {
+    let root = provision::expand_home(&settings.workspace_directory);
+    if root.as_os_str().is_empty() {
         return None;
     }
     // Orca's relative workspace directory is a folder inside each project.
-    let mut place = project.path.join(root);
-    if settings.folder_per_project && Path::new(root).has_root() {
+    let mut place = project.path.join(&root);
+    if settings.folder_per_project && root.has_root() {
         place.push(&project.name);
     }
     let name: String = branch
@@ -2020,7 +2015,7 @@ impl Desktop {
                 }
                 ctx.request_repaint();
             }
-            "Open with default app" => open_with_default_app(&workspace.join(&path)),
+            "Open with default app" => open_with_default_app(ctx, &workspace.join(&path)),
             _ => {}
         }
     }
@@ -6454,6 +6449,15 @@ mod tests {
             workspace_destination(&settings, &project, "fix"),
             Some(PathBuf::from("/src/app/.ruca/worktrees/fix"))
         );
+        // As a shell reads it: one shared folder in the home folder, not a folder named `~`.
+        let home = std::env::home_dir().unwrap();
+        for (typed, root) in [(" ~/w ", home.join("w")), ("~", home)] {
+            settings.workspace_directory = typed.into();
+            assert_eq!(
+                workspace_destination(&settings, &project, "fix"),
+                Some(root.join("app/fix"))
+            );
+        }
     }
 
     #[test]

@@ -269,7 +269,7 @@ In a Claude or Codex chat, `/mcp` shows how the MCP servers of the latest messag
 
 ### Project settings
 
-Save sparse checkout presets in the project settings to use them in **Create workspace**. Ruca also saves changed project settings when you leave the page. If something is refused, open the page again to correct it. The settings also show the setup and archive scripts from `orca.yaml`. Group projects manually or choose **Import repositories from folder…** to group the repositories under one folder. On macOS, use the coffee cup in the status bar to keep the computer awake continuously or while an agent works.
+Save sparse checkout presets in the project settings to use them in **Create workspace**. If Git cannot apply the preset, Ruca removes the new worktree again, and its new branch unless that changed or is in use by then, and says why. Ruca also saves changed project settings when you leave the page. If something is refused, open the page again to correct it. The settings also show the setup and archive scripts from `orca.yaml`. Group projects manually or choose **Import repositories from folder…** to group the repositories under one folder. On macOS, use the coffee cup in the status bar to keep the computer awake continuously or while an agent works.
 
 Choose **Project icon** in project settings to use initials, an emoji, a color or a PNG up to 4 MiB. Ruca saves a small thumbnail in the profile. Click the project mark in the sidebar for its path and workspace count.
 
