@@ -215,6 +215,23 @@ fn create_uses_the_linked_sources_commit_once_and_never_runs_or_sends_the_draft(
 }
 
 #[test]
+fn a_fork_goes_into_the_project_s_own_folder_as_the_preview_says() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let (mut h, path, agent) = setup(root.path(), false)?;
+    let store = h.state().store.clone();
+    store.set_worktree_folder(&path, Some(Path::new(".ruca/worktrees")))?;
+    preview(&mut h, &agent, false);
+    let target = path.join(".ruca").join("worktrees").join("main-fork");
+    h.get_by_label(&target.display().to_string());
+    click(&mut h, "Create fork");
+    wait(&mut h);
+    assert_eq!(h.state().workspace.as_ref(), Some(&target));
+    assert_eq!(git(&path, &["status", "--porcelain"])?, "");
+    assert!(agent.input().is_empty());
+    Ok(())
+}
+
+#[test]
 fn a_branch_change_while_reviewing_refuses_creation_and_preserves_context() -> io::Result<()> {
     let root = tempfile::tempdir()?;
     let (mut h, path, agent) = setup(root.path(), false)?;

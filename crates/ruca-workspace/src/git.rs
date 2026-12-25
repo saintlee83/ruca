@@ -131,6 +131,13 @@ pub(crate) fn primary_root(checkout: PathBuf) -> io::Result<PathBuf> {
     ))
 }
 
+pub(crate) fn inside_git_dir(path: &Path) -> io::Result<bool> {
+    let out = git(path)
+        .args(["rev-parse", "--is-inside-git-dir"])
+        .output()?;
+    Ok(out.status.success() && git_line(&out.stdout)? == "true")
+}
+
 fn verify_checkout(project: &Project) -> io::Result<()> {
     if project.kind != ProjectKind::Git || root(&project.path)?.as_ref() != Some(&project.path) {
         return Err(invalid(format!(
@@ -306,10 +313,7 @@ pub(super) fn add_worktree(
     {
         return Err(invalid("A worktree cannot be placed inside Git metadata"));
     }
-    let in_git_dir = git(&parent)
-        .args(["rev-parse", "--is-inside-git-dir"])
-        .output()?;
-    if in_git_dir.status.success() && git_line(&in_git_dir.stdout)? == "true" {
+    if inside_git_dir(&parent)? {
         return Err(invalid("A worktree cannot be placed inside Git metadata"));
     }
     let resolved = match start {

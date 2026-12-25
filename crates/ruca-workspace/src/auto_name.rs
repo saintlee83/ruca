@@ -99,7 +99,7 @@ impl Target {
     ) -> io::Result<Self> {
         if project.kind != ProjectKind::Git
             || path == project.path
-            || path.parent() != Some(store.retirement_root(project)?.as_path())
+            || !store.manages_worktree(project, path)?
             || !store.repo_settings_grant_active(project, registration)?
             || !store
                 .workspaces(project, false)?

@@ -1,6 +1,7 @@
 //! The settings tab.
 
 mod agent_docs;
+pub(crate) mod fork_sync;
 mod general;
 mod integrations;
 #[cfg(test)]
@@ -13,6 +14,7 @@ mod scrollback;
 pub(crate) mod setup;
 mod visit;
 pub(crate) mod worktree_base;
+pub(crate) mod worktree_location;
 use crate::Desktop;
 use crate::controls::{self, RowFill};
 use crate::icons::{self, Icon};
@@ -762,8 +764,19 @@ impl Desktop {
             if git {
                 page.base_picker
                     .show(ui, &self.store, &page.project, &mut page.base);
+                worktree_location::show(ui, &self.settings, &page.project, &mut page.location);
             }
         });
+        if git {
+            page.fork
+                .show(ui, &page.project, &mut self.running_fork_syncs);
+        }
+        page.check.poll(ui.ctx(), &mut page.formatter.changed);
+        // A Save pressed before that could be read does not mean the changed program.
+        let now = ui.input(|i| i.time);
+        let since = &mut page.check.told;
+        *since = since.or(Some(now)).filter(|_| page.formatter.changed);
+        let told = since.is_some_and(|since| now - since > 1.0);
         group(ui, "Formatter command", |ui| {
             let hint = "the full path of a program that formats what it reads";
             field(ui, "Command", &mut page.formatter.program, hint);
@@ -785,6 +798,11 @@ impl Desktop {
                 let changed =
                     "The program is not the one that was chosen. Saving chooses it as it is now.";
                 ui.colored_label(p.status_warning, changed);
+            } else if page.check.pending() {
+                quiet(
+                    ui,
+                    "Checking that the program is still the one that was chosen…",
+                );
             }
         });
         if let Some(script) = &page.setup.archive {
@@ -961,7 +979,7 @@ impl Desktop {
         }
         if save && let Some(mut page) = self.settings_project.take() {
             self.error = self
-                .save_project_page(ui.ctx(), &mut page, true)
+                .save_project_page(ui.ctx(), &mut page, told)
                 .err()
                 .map(|e| e.to_string());
             self.settings_project = Some(page);

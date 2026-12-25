@@ -524,6 +524,66 @@ async fn paired_create_uses_an_exact_local_grant_and_an_isolated_checkout() -> R
 
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 #[tokio::test]
+async fn paired_create_and_rm_know_the_project_s_own_folder() -> Result<()> {
+    let temp = tempdir()?;
+    let profile = temp.path().join("profile");
+    let repo = temp.path().join("repo");
+    fs::create_dir(&profile)?;
+    fs::create_dir(&repo)?;
+    git(&repo, &["init", "-b", "main"])?;
+    fs::write(repo.join("tracked"), b"fixture")?;
+    git(&repo, &["add", "tracked"])?;
+    git(&repo, &["commit", "-m", "fixture"])?;
+    let store = Store::new(profile.clone());
+    let p = store.add(&repo)?;
+    let trees = temp.path().join("trees");
+    store.set_worktree_folder(&p.path, Some(&trees))?;
+    let old = store.create_worktree(&p, "old", None)?;
+    let pin = ruca_workspace::lineage::Checkout::read(&p.path, &old.path)?;
+    let instance = store
+        .publish_caller_parent(&p, &old.path, &pin)?
+        .instance_id;
+    let sha = old.head.clone().unwrap();
+    let host = |name: &str| {
+        let mut host = Command::new(env!("CARGO_BIN_EXE_ruca-host"));
+        host.arg("--allow-create-worktree")
+            .arg(&p.path)
+            .args([name, &sha])
+            .arg("--allow-remove-worktree")
+            .arg(&old.path)
+            .args([&sha, &instance]);
+        host
+    };
+    let link = profile.join("runtime.link");
+    let running = start_command(host("chosen"), &profile, "127.0.0.1:0", &link, None, &[])?;
+    let mut peer = super::peer::Peer::open(&link).await?;
+    let create = serde_json::json!({"repo":format!("id:{}",p.runtime_id()),"name":"chosen","baseBranch":sha,"noParent":true});
+    // The owner changed the folder after granting it: neither place is what was granted.
+    store.set_worktree_folder(&p.path, None)?;
+    let refused = peer.call("worktree.create", create.clone()).await?;
+    assert_eq!(refused["error"]["code"], "worktree_folder_changed");
+    store.set_worktree_folder(&p.path, Some(&trees))?;
+    let created = peer.call("worktree.create", create).await?;
+    assert_eq!(created["ok"], true, "{created}");
+    let made = trees.canonicalize()?.join("repo/chosen");
+    assert_eq!(
+        created["result"]["worktree"]["path"].as_str(),
+        made.to_str()
+    );
+    assert_eq!(fs::read(made.join("tracked"))?, b"fixture");
+    // A worktree in a folder chosen before is still one of Ruca's.
+    store.set_worktree_folder(&p.path, None)?;
+    let remove =
+        serde_json::json!({"worktree":format!("id:{}::{}",p.runtime_id(),old.path.display())});
+    let removed = peer.call("worktree.rm", remove).await?;
+    assert_eq!(removed["ok"], true, "{removed}");
+    assert!(!old.path.exists());
+    drop(running);
+    Ok(())
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[tokio::test]
 async fn paired_rm_requires_a_clean_exact_managed_instance_and_retains_its_branch() -> Result<()> {
     let temp = tempdir()?;
     let profile = temp.path().join("profile");

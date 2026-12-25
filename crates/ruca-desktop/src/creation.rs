@@ -104,6 +104,7 @@ impl Desktop {
             && !self.settings.local_base_suggestion_dismissed
             && !existing;
         let store = self.store.clone();
+        let shared = crate::workspace_destination(&self.settings, &project, &branch);
         let target = project.clone();
         let notices = ctx.clone();
         let progress = Progress::default();
@@ -129,6 +130,12 @@ impl Desktop {
                     source.resolve(&store, &target, base.as_deref(), refresh, &notices)?
                 };
                 progress.begin(Phase::CheckingOut, &notices)?;
+                // The project's own folder, as it is chosen by now, comes before the workspace
+                // directory. The store places what goes there.
+                let path = match path {
+                    None if store.repo_settings(&target.path)?.worktree_folder.is_none() => shared,
+                    path => path,
+                };
                 // The workspace directory of the settings, or the project's folder in it, may
                 // not be there yet.
                 if let Some(parent) = path.as_deref().and_then(std::path::Path::parent) {

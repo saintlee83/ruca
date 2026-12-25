@@ -327,7 +327,36 @@ Forking has the same limits as **Rewind to here**: Claude must not have summariz
 
 ### Project settings
 
-Save sparse checkout presets in the project settings to use them in **Create workspace**. If Git cannot apply the preset, Ruca removes the new worktree again, and its new branch unless that changed or is in use by then, and says why. Ruca also saves changed project settings when you leave the page. If something is refused, open the page again to correct it. The settings also show the setup and archive scripts from `orca.yaml`. [Deleting a workspace](#deleting-a-workspace) says when the archive script runs. Group projects manually or choose **Import repositories from folder…** to group the repositories under one folder. On macOS, use the coffee cup in the status bar to keep the computer awake continuously or while an agent works.
+Save sparse checkout presets in the project settings to use them in **Create workspace**. If Git cannot apply the preset, Ruca removes the new worktree again, and its new branch unless that changed or is in use by then, and says why. Ruca also saves changed project settings when you leave the page. If something is refused, open the page again to correct it. The settings also show the setup and archive scripts from `orca.yaml`. [Deleting a workspace](#deleting-a-workspace) says when the archive script runs. If the page says that the formatter’s program is not the one that was chosen, **Save** chooses it as it is now. Until then Ruca does not run it. Group projects manually or choose **Import repositories from folder…** to group the repositories under one folder. On macOS, use the coffee cup in the status bar to keep the computer awake continuously or while an agent works.
+
+#### A folder of its own for new worktrees
+
+**Worktree location** in the project settings decides where new worktrees of this project go. Type a folder or choose **Browse**, check the line **New worktrees go to**, and save. Without one, they go to the workspace directory of the settings or to Ruca's data directory. **Use global** empties the field.
+
+- In a folder outside the project, Ruca makes one with the project's name, so several projects can share it. For the project `app`, `~/trees` gives `~/trees/app/<branch>`. **Folder per project** in the general settings does not change that.
+- A relative path starts at the project. In a folder inside the project, such as `.ruca/worktrees`, worktrees lie directly. If that folder is empty, Ruca puts a `.gitignore` into it, so that Git leaves the worktrees out of the project.
+- If a folder with the name of the branch is there already, the new one gets a number, as in `fix-2`. **Fork Agent Session** and paired clients say that the name is taken.
+- Existing worktrees stay where they are. Ruca lists them and deletes them as before.
+- Ruca refuses a folder it cannot write to and one that would put worktrees into its own data, into Git's, straight into a repository, or inside another project or worktree. If you keep repositories in `~/code`, choose `~/code/trees` rather than `~/code`, where `~/code/app` is the repository itself.
+- The page warns about temporary folders and those of a cloud service. Ruca knows the latter only by their name, not when a service keeps your Documents folder in step.
+- If the folder is on a disk that is not connected, no worktree is made and the message says so. The same goes for a folder you deleted, unless it is in the project or was given as a relative path. Ruca cannot tell for a mount point that stays behind as an empty folder.
+
+All ways to create a worktree use this folder: **New workspace**, **Fork Agent Session**, automations, the CLI and paired clients. A destination you type in the form comes first. A running host with a grant to create a worktree has to be restarted after a change. With the CLI, use `ruca repo settings --repo <project> worktree-folder [<folder>]`, or `--clear`. An earlier Ruca does not know this setting and drops it when it saves the project list.
+
+`ruca worktree archive-checkout` and removal by a paired client move the checkout into Ruca's data directory for a while. They need the folder to be on the same disk.
+
+#### Keep a fork up to date
+
+If the project has the remotes `origin` and `upstream`, and `upstream` is another repository on GitHub.com, the project settings show **Keep fork up to date**. **Sync now** asks first, then fetches the default branch of upstream and pushes its new commits to the same branch of origin. A notice says what came of it.
+
+- Only a fast-forward is pushed. If the fork's branch has commits that upstream does not have, nothing changes. If somebody pushes to it at the same moment, the push is refused and their commits stay.
+- Your local branches, files and uncommitted changes stay as they are, whatever is checked out. Pull to get the new commits.
+- If upstream has renamed its default branch and the fork has none of that name, nothing is pushed. Create or rename the branch of the fork first.
+- If GitHub refuses the push, for example for a protected branch, the notice says that it failed and the fork stays as it was. As with any push, a `pre-push` hook of the repository runs first.
+
+`ruca git fork-sync --expected-upstream <owner>/<repository>` does the same without asking.
+
+#### Icon, setup and agents
 
 Choose **Project icon** in project settings to use initials, an emoji, a color or a PNG up to 4 MiB. Ruca saves a small thumbnail in the profile. Click the project mark in the sidebar for its path and workspace count.
 

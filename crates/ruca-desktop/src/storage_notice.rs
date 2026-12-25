@@ -216,12 +216,20 @@ impl Desktop {
         if roots.is_empty() {
             return;
         }
-        let requested = roots.clone();
+        let mut requested = roots.clone();
+        let (store, projects) = (self.store.clone(), self.projects.clone());
         self.storage_notice.read = Some(now);
         self.storage_notice.check = Some(Check {
             started: now,
             roots,
             job: Job::start(ctx, move || {
+                // A project's own folder for new worktrees can be on a disk of its own.
+                requested.extend(projects.iter().filter_map(|p| {
+                    let folder = store.repo_settings(&p.path).ok()?.worktree_folder?;
+                    ruca_workspace::worktree_place(&p.path, &folder)
+                        .ok()
+                        .filter(|place| local(place))
+                }));
                 Ok(first_low(&requested, now, diagnostics::disk_space_at))
             }),
         });
