@@ -128,3 +128,56 @@ fn a_malformed_replacement_after_keep_blocks_autosave_and_overwrite() -> io::Res
     assert!(active(&h).stale && active(&h).dirty());
     Ok(())
 }
+
+#[test]
+fn a_file_opened_anyway_takes_no_edits_and_still_follows_the_disk() -> io::Result<()> {
+    let temp = tempfile::tempdir()?;
+    let (mut h, file) = open(temp.path(), b"head\0head")?;
+    h.state_mut().open_failed = None;
+    let explorer = h.state_mut().explorer.as_mut().unwrap();
+    explorer.open_in_slot("wide.txt".into(), None, true)?;
+    let workspace = h.state().workspace.clone().unwrap();
+    h.state_mut()
+        .benches
+        .get_mut(&workspace)
+        .unwrap()
+        .reveal(Tab::File("wide.txt".into()));
+    h.run_steps(4);
+    h.get_by_label("Read-only");
+    let before = active(&h).text.clone();
+    click_source(&mut h, "wide.txt");
+    type_text(&mut h, "typed");
+    assert_eq!(active(&h).text, before);
+    command(&mut h, Key::F);
+    type_text(&mut h, "head");
+    h.get_by_label("Replace all").click();
+    h.run_steps(3);
+    assert_eq!(active(&h).text, before);
+
+    fs::write(&file, b"tail\0")?;
+    refresh(&mut h)?;
+    assert!(active(&h).read_only && active(&h).text.starts_with("tail"));
+    fs::write(&file, b"next\0")?;
+    h.state_mut().explorer.as_mut().unwrap().reload()?;
+    assert!(active(&h).text.starts_with("next"));
+    // One that nobody wrote is not decoded again for a change elsewhere.
+    let explorer = h.state_mut().explorer.as_mut().unwrap();
+    assert!(explorer.documents.last().unwrap().untouched(&explorer.root));
+    // Once the editor can read it, it is a document like any other.
+    click_source(&mut h, "wide.txt");
+    h.run_steps(4);
+    fs::write(&file, "plain")?;
+    refresh(&mut h)?;
+    assert!(!active(&h).read_only);
+    // Undo does not bring back what was shown for the bytes that could not be read.
+    h.run_steps(90);
+    command(&mut h, Key::Z);
+    assert_eq!(active(&h).text, "plain");
+    assert!(source(&h, "wide.txt").has_focus());
+    // Asked for once more, the choice makes no readable file read-only.
+    let explorer = h.state_mut().explorer.as_mut().unwrap();
+    explorer.documents.pop();
+    explorer.open_in_slot("wide.txt".into(), None, true)?;
+    assert!(!active(&h).read_only);
+    Ok(())
+}

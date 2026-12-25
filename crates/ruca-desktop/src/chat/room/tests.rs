@@ -281,6 +281,19 @@ fn stop_ends_one_member_or_every_answer_under_way() -> io::Result<()> {
 }
 
 #[test]
+fn a_picked_bot_is_mentioned_by_its_whole_name() -> io::Result<()> {
+    let mut f = fixture(false)?;
+    f.chats.rename_bot(f.bots[1], "Ivy Bot")?;
+    f.refresh();
+    f.write("@iv");
+    f.h.get_by_label("@Ivy Bot").click();
+    f.h.run_steps(3);
+    assert_eq!(f.h.state().room.draft, "@Ivy Bot ");
+    f.h.get_by_label("Replies: Ivy Bot");
+    Ok(())
+}
+
+#[test]
 fn a_note_is_posted_once_names_its_thread_and_a_changed_group_refuses_it() -> io::Result<()> {
     let mut f = fixture(true)?;
     let room = f.h.state().room.room;

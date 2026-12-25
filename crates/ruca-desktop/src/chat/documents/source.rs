@@ -84,7 +84,7 @@ pub(super) fn cleaned(text: &str) -> (Cow<'_, str>, Option<hidden::Removal>) {
 }
 
 /// A path as a prompt names it, or none if it cannot be written there.
-fn mention(path: &Path) -> Option<String> {
+pub(in crate::chat) fn mention(path: &Path) -> Option<String> {
     let path = crate::slash_path(path);
     if path.len() > 2048 {
         return None;

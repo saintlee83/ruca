@@ -168,8 +168,8 @@ fn gallery_steps_across_ready_messages_in_order_and_restores_the_opener() -> io:
     h.get_by_label("Image 1 of 3");
     h.get_by_label("Next image").click();
     h.run_steps(3);
+    wait(&mut h, |h| h.query_by_label("Image 2 of 3").is_some());
     wait(&mut h, |h| h.query_by_label("Add copy to draft").is_some());
-    h.get_by_label("Image 2 of 3");
     h.get_by_label_contains("한 글.png   ·");
     h.key_press(Key::ArrowRight);
     wait(&mut h, |h| h.query_by_label("Image 3 of 3").is_some());
@@ -517,5 +517,117 @@ fn stored_image_previews_reject_stale_corrupt_oversized_and_unowned_bytes() -> i
     )
     .unwrap();
     assert!(db.verified_attachment(f.owner, id, data::BYTES).is_err());
+    Ok(())
+}
+
+#[test]
+fn pictures_the_agent_made_and_opened_stand_with_its_turn_and_in_the_gallery() -> io::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let (mut h, f) = Fixture::new(dir.path())?;
+    let sent = f.store(
+        f.owner,
+        "sent.png",
+        &raster(image::ImageFormat::Png, 16, 32),
+    )?;
+    let name = "Generated image.png";
+    let made = f.store(f.owner, name, &raster(image::ImageFormat::Png, 32, 16))?;
+    let shot = f.path.join("shot.png");
+    fs::write(&shot, raster(image::ImageFormat::Png, 20, 20))?;
+    let outside = dir.path().join("outside.png");
+    fs::write(&outside, raster(image::ImageFormat::Png, 20, 20))?;
+    let viewed = |path: &Path, failed: bool| {
+        serde_json::json!({"action":"Viewed image","ended_ms":1,"failed":failed,"viewed":path,
+            "target":path.file_name().unwrap().to_str()})
+    };
+    let steps = serde_json::json!([viewed(&shot, false), viewed(&shot, false),
+        viewed(&f.path.join("gone.png"), true), viewed(&outside, false),
+        {"action":"Generated image","target":"","image":made}]);
+    let turn = f.add("draw", "Here it is", &[sent]);
+    f.db.execute(
+        "UPDATE turns SET steps=?,finished=2 WHERE session=?",
+        [steps.to_string(), turn.to_string()],
+    )
+    .unwrap();
+    f.mount(&mut h, false);
+    // What was made shows while the steps are folded, what was opened with them.
+    wait(&mut h, |h| f.pictures(h).media.visible.len() == 2);
+    assert!(h.query_by_label("Open image shot.png").is_none());
+    h.get_by_label_contains("Worked for").click();
+    wait(&mut h, |h| f.pictures(h).media.visible.len() == 3);
+    assert_eq!(h.query_all_by_label("Open image shot.png").count(), 1);
+    assert_eq!(h.query_all_by_label_contains("outside.png").count(), 1);
+    h.get_by_label("Open generated image 1").click();
+    h.run_steps(4);
+    h.get_by_label("Image 3 of 3");
+    wait(&mut h, |h| {
+        h.query_by_label_contains("Generated image.png   ·")
+            .is_some()
+    });
+    h.get_by_label("Previous image").click();
+    wait(&mut h, |h| {
+        h.query_by_label_contains("shot.png   ·").is_some()
+    });
+    h.key_press(Key::Escape);
+    h.run_steps(3);
+    // One the agent opened is the file as it is now.
+    fs::remove_file(&shot)?;
+    h.get_by_label("Open image shot.png").click();
+    h.run_steps(5);
+    assert!(f.pictures(&h).viewer.is_none());
+    Ok(())
+}
+
+#[test]
+fn pictures_of_tools_and_subagents_stand_below_their_steps() -> io::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let (mut h, f) = Fixture::new(dir.path())?;
+    let png = |width| raster(image::ImageFormat::Png, width, 16);
+    let shot = f.store(f.owner, "Tool image.png", &png(32))?;
+    let inner = f.store(f.owner, "Tool image.png", &png(33))?;
+    let drawn = f.store(f.owner, "Generated image.png", &png(34))?;
+    fs::write(f.path.join("seen.png"), png(35))?;
+    let outside = dir.path().join("outside.png");
+    fs::write(&outside, png(36))?;
+    let viewed = |path: &Path| serde_json::json!({"action":"Viewed image","target":"seen","ended_ms":1,"viewed":path});
+    let steps = serde_json::json!([
+        {"action":"Called","target":"shot","returned":[shot]},
+        {"action":"Called","target":"late","withheld":"Image not shown: too many"},
+        {"action":"Started agent","target":"Look","agent":{"name":"Look","prompt":{"text":""},
+            "state":"completed","answer":{"text":"Done"},"calls":4,"steps":[
+                {"action":"Called","target":"shot","returned":[inner]},
+                {"action":"Generated image","target":"","image":drawn},
+                viewed(&f.path.join("seen.png")), viewed(&outside)]}}]);
+    let turn = f.add("look", "Here it is", &[]);
+    f.db.execute(
+        "UPDATE turns SET steps=?,finished=2 WHERE session=?",
+        [steps.to_string(), turn.to_string()],
+    )
+    .unwrap();
+    f.mount(&mut h, false);
+    wait(&mut h, |h| {
+        h.query_by_label_contains("Worked for").is_some()
+    });
+    assert!(f.pictures(&h).media.visible.is_empty());
+    h.get_by_label_contains("Worked for").click();
+    wait(&mut h, |h| f.pictures(h).media.visible.len() == 1);
+    h.get_by_label("Image not shown: too many");
+    // A subagent's stand in its row only.
+    h.get_by_label_contains("Look, ").click();
+    wait(&mut h, |h| f.pictures(h).media.visible.len() == 4);
+    assert_eq!(h.query_all_by_label("Open tool image 1").count(), 2);
+    assert_eq!(h.query_all_by_label_contains("Open image").count(), 1);
+    h.get_by_label("Open image seen.png").click();
+    h.run_steps(4);
+    h.get_by_label("Image 4 of 4");
+    wait(&mut h, |h| {
+        h.query_by_label_contains("seen.png   ·").is_some()
+    });
+    h.get_by_label("Previous image").click();
+    wait(&mut h, |h| {
+        h.query_by_label_contains("Generated image.png   ·")
+            .is_some()
+    });
+    h.get_by_label("Previous image").click();
+    wait(&mut h, |h| h.query_by_label_contains("33 × 16").is_some());
     Ok(())
 }

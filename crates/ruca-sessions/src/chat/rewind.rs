@@ -59,6 +59,7 @@ const GOES: &[(&str, &str, &str)] = &[
     ("chat_steers", "session", TURNS),
     ("chat_steer_turns", "session", TURNS),
     ("chat_subagent_stops", "session", TURNS),
+    ("chat_dock_cleared", "session", TURNS),
     ("chat_questions", "session", TURNS),
     ("chat_question_turns", "session", TURNS),
     ("chat_tool_approvals", "session", TURNS),
@@ -78,6 +79,10 @@ const PICTURES: &str = "(WITH used(number,id) AS (
         UNION SELECT t.number,i.value FROM turns t,json_each(t.steps) s,
             json_each(s.value,'$.steer.images') i WHERE t.chat=?1)
     SELECT id FROM used WHERE number>=?2 EXCEPT SELECT id FROM used WHERE number<?2)";
+/// The pictures the agent and its tools made in those turns, those of its subagents among them.
+const MADE: &str = "(SELECT s.atom FROM turns t,json_tree(t.steps) s
+    WHERE t.chat=?1 AND t.number>=?2 AND s.type='text'
+        AND (s.key='image' OR s.path LIKE '%.returned'))";
 
 /// A place in one of the agent's sessions.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -430,12 +435,14 @@ impl Chats {
                 })
                 .map_err(db_err)
             };
-            run(&format!(
-                "DELETE FROM chat_attachment_chunks WHERE id IN {PICTURES}"
-            ))?;
-            run(&format!(
-                "DELETE FROM chat_attachments WHERE chat=?1 AND id IN {PICTURES}"
-            ))?;
+            for pictures in [PICTURES, MADE] {
+                run(&format!(
+                    "DELETE FROM chat_attachment_chunks WHERE id IN {pictures}"
+                ))?;
+                run(&format!(
+                    "DELETE FROM chat_attachments WHERE chat=?1 AND id IN {pictures}"
+                ))?;
+            }
             run("INSERT INTO chat_rewound_turns(session,chat,created)
                  SELECT session,chat,created FROM turns WHERE chat=?1 AND number>=?2 AND state='completed'")?;
             if inbox::has(&tx, "chat_context_clears")? {

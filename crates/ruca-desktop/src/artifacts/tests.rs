@@ -291,3 +291,26 @@ fn narrow_drawers_recover_the_list_and_revisited_tabs_refuse_unpublished_content
     assert!(h.query_by_label("Copy source").is_none());
     Ok(())
 }
+
+#[test]
+fn a_failed_reading_of_the_list_is_told_until_the_next_one_works() -> io::Result<()> {
+    let temp = tempfile::tempdir()?;
+    let (mut h, store, _) = fixture(temp.path())?;
+    let folder = h.state().workspace.clone().unwrap();
+    std::fs::write(
+        temp.path().join("published-artifacts.sqlite3"),
+        "not a database",
+    )?;
+    let unreadable = Artifacts::at(temp.path(), &folder)?;
+    let ctx = h.ctx.clone();
+    let page = &mut h.state_mut().artifacts;
+    page.error = Some("Deleted 0 of 1.".into());
+    page.refresh(&ctx, &unreadable);
+    assert!(page.unlisted.is_some() && page.listed.is_empty());
+    page.refresh(&ctx, &store);
+    assert_eq!(page.listed.len(), 2);
+    assert_eq!(page.unlisted, None);
+    // What a deletion said is not the list's to take back.
+    assert!(page.error.is_some());
+    Ok(())
+}

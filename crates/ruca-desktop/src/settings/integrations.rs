@@ -172,8 +172,12 @@ impl Integrations {
         }
         if let Some(result) = self.saving.as_ref().and_then(Job::poll) {
             self.saving = None;
-            self.save_error = result.err();
-            self.load(ui.ctx(), store, workspace, project);
+            match (result, &mut self.snapshot) {
+                // Only the policy changed: the API limits read before stay.
+                (Ok(policy), Some(Ok(shown))) => shown.policy = policy,
+                (Ok(_), _) => self.load(ui.ctx(), store, workspace, project),
+                (Err(e), _) => self.save_error = Some(e),
+            }
         }
         if let Some(result) = self.loading.as_ref().and_then(Job::poll) {
             self.loading = None;
@@ -256,16 +260,13 @@ impl Integrations {
                     .selected_text(cadence_name(current))
                     .show_ui(ui, |ui| {
                         for item in [
-                            Cadence::Default,
-                            Cadence::Reduced,
-                            Cadence::Minimal,
-                            Cadence::Off,
+                            None,
+                            Some(Cadence::Default),
+                            Some(Cadence::Reduced),
+                            Some(Cadence::Minimal),
+                            Some(Cadence::Off),
                         ] {
-                            ui.selectable_value(
-                                &mut selected,
-                                Some(item),
-                                cadence_name(Some(item)),
-                            );
+                            ui.selectable_value(&mut selected, item, cadence_name(item));
                         }
                     })
                     .response
@@ -281,7 +282,7 @@ impl Integrations {
                 let store = store.clone();
                 self.save_error = None;
                 self.saving = Some(Job::start(ui.ctx(), move || {
-                    store.set_github_check_policy(selected, None)
+                    store.set_github_check_policy(Some(selected), None)
                 }));
             }
             if self.saving.is_some() {
@@ -357,19 +358,26 @@ mod tests {
             h.get_by_label(label);
         }
         assert!(h.state().github.reading.is_none() && h.state().gitlab.reading.is_none());
-        h.get_by_role(egui::accesskit::Role::ComboBox).click();
-        h.run_steps(3);
-        h.get_by_label("Reduced").click();
-        for _ in 0..60 {
-            h.run_steps(2);
-            if h.state().saving.is_none() && h.state().loading.is_none() {
-                break;
+        h.state_mut().github.result = Some(Ok("7 of 60 REST requests left".into()));
+        for (choice, cadence) in [
+            ("Reduced", Some(Cadence::Reduced)),
+            ("Use host setting", None),
+        ] {
+            h.get_by_role(egui::accesskit::Role::ComboBox).click();
+            h.run_steps(3);
+            h.get_by_label(choice).click();
+            for _ in 0..500 {
+                h.run_steps(2);
+                if h.state().saving.is_none() && h.state().loading.is_none() {
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(10));
             }
-            std::thread::sleep(std::time::Duration::from_millis(10));
+            let policy = store.github_check_policy()?;
+            assert!(policy.cadence == cadence, "{choice}");
+            assert_eq!(policy.reuse_seconds, 22);
+            h.get_by_label("7 of 60 REST requests left");
         }
-        let policy = store.github_check_policy()?;
-        assert_eq!(policy.cadence, Some(Cadence::Reduced));
-        assert_eq!(policy.reuse_seconds, 22);
         Ok(())
     }
 }

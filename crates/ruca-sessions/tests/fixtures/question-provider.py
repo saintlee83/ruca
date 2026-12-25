@@ -110,6 +110,8 @@ elif mode == "subagent":
     ask["request"]["agent_id"] = "subagent"
 emit(ask)
 if mode == "progress":
+    emit({"type": "assistant", "session_id": thread, "parent_tool_use_id": None,
+          "message": {"role": "assistant", "content": [{"type": "text", "text": "One question."}]}})
     # The sender begins its decision only after this stream is already busy.
     # With a fresh 25 ms timeout after each frame it never receives a reply.
     end = time.monotonic() + 10
@@ -125,6 +127,8 @@ if mode == "withdraw":
     while not Path("withdraw").exists() and time.time() < end:
         time.sleep(0.01)
     emit({"type": "control_cancel_request", "request_id": "card-1"})
+    emit({"type": "assistant", "session_id": thread, "parent_tool_use_id": None,
+          "message": {"role": "assistant", "content": [{"type": "text", "text": "withdrawn"}]}})
     finish("withdrawn")
     assert sys.stdin.read() == ""
     sys.exit(0)

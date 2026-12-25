@@ -457,7 +457,7 @@ impl History {
                         if ui.button("Attach").clicked() {
                             attach = Some(info.id);
                         }
-                        if ui.button("Stop").clicked() {
+                        if ui.button("End").clicked() {
                             stop = Some(info.id);
                         }
                     }
@@ -557,7 +557,8 @@ mod tests {
             rusqlite::Connection::open(folder.join("session.sqlite3")).map_err(io::Error::other)?;
         let change = |sql: &str| db.execute_batch(sql).map_err(io::Error::other);
         let owner = std::fs::File::open(folder.join("owner.lock"))?;
-        owner.try_lock().map_err(io::Error::other)?;
+        // Not `try_lock`: a program another test starts right now holds a copy of the worker's for a moment.
+        owner.lock()?;
         change("UPDATE session SET state='running',stop=0,error=NULL")?;
         let mut pane = crate::Terminal::attach(sessions.open(id)?)?;
         // As the worker does it: the screen goes on while the journal stays where it is.
