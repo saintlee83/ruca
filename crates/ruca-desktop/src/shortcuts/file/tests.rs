@@ -241,6 +241,33 @@ fn symlinks_and_oversized_inputs_are_never_replaced() -> io::Result<()> {
 }
 
 #[test]
+fn an_editor_save_the_system_never_told_of_is_found() -> io::Result<()> {
+    let temp = tempfile::tempdir()?;
+    let ctx = egui::Context::default();
+    let mut keys = Chords::new();
+    let mut config = Keybindings::open(temp.path(), &mut keys);
+    config.poll(&ctx, &mut keys);
+    // The watcher runs, but its notices no longer arrive.
+    config.changed = Default::default();
+    let until = Instant::now() + Duration::from_secs(60);
+    while config.next_read.is_some_and(|at| at <= Instant::now()) || config.reading.is_some() {
+        assert!(Instant::now() < until, "the first read never ended");
+        config.poll(&ctx, &mut keys);
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let mut tmp = tempfile::NamedTempFile::new_in(temp.path())?;
+    tmp.write_all(br#"{"view.tasks":"F6"}"#)?;
+    tmp.persist(temp.path().join(NAME))?;
+    while keys.is_empty() {
+        assert!(Instant::now() < until, "no reload");
+        config.poll(&ctx, &mut keys);
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert_eq!(current(&keys, Command::OpenTasks)[0].key, "F6");
+    Ok(())
+}
+
+#[test]
 fn watching_a_profile_detects_an_atomic_editor_save_and_deletion_between_visits() -> io::Result<()>
 {
     let temp = tempfile::tempdir()?;
