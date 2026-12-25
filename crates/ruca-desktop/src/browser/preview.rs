@@ -21,7 +21,7 @@ pub(super) struct Root {
 impl Root {
     pub fn open(path: &Path) -> io::Result<Self> {
         let path = path.canonicalize()?;
-        let dir = Dir::open_ambient_dir(&path, cap_std::ambient_authority())?;
+        let dir = crate::explorer::open_root(&path)?;
         Ok(Self {
             path,
             dir: Arc::new(dir),
@@ -223,6 +223,10 @@ mod tests {
         ] {
             assert!(root.read(&Url::parse(raw).unwrap()).is_none());
         }
+        // An open preview keeps nobody from deleting the workspace.
+        fs::remove_dir_all(&workspace)?;
+        assert!(!workspace.exists());
+        drop(root);
         Ok(())
     }
 

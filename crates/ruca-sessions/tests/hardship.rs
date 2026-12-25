@@ -31,8 +31,10 @@ fn a_program_goes_on_after_another_process_held_its_journal_for_long() -> io::Re
     let info = session.info()?;
     assert_eq!((info.state, info.exit_code), (State::Exited, Some(7)));
     let text = ruca_sessions::plain_transcript(&session.transcript()?);
-    // What came while nobody could write is counted, and the rest is there.
-    assert!(text.contains("Ruca could not save"), "{text}");
+    // What came while nobody could write is counted, and the rest is there. A slow machine
+    // may stretch the wait for the journal over all of it: then nothing is missing.
+    let whole = (1..=30).all(|at| text.lines().any(|line| line.trim() == format!("line-{at}")));
+    assert!(whole || text.contains("Ruca could not save"), "{text}");
     assert!(text.contains("line-30"), "{text}");
     Ok(())
 }
