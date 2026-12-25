@@ -251,3 +251,20 @@ fn a_merge_s_commit_diff_shows_what_it_brought_in() -> io::Result<()> {
     );
     Ok(())
 }
+
+#[test]
+fn recent_commits_keep_the_author_apart_and_an_unborn_branch_has_none() -> io::Result<()> {
+    let tmp = tempfile::tempdir()?;
+    git(tmp.path(), &["init", "-q", "-b", "main"]);
+    assert!(history::recent(tmp.path(), 30)?.is_empty());
+    let tmp = fixture()?;
+    let rows = history::recent(tmp.path(), 2)?;
+    assert_eq!(rows.len(), 2);
+    assert_eq!(rows[0].id, git(tmp.path(), &["rev-parse", "HEAD"]));
+    assert_eq!(rows[0].author, "Jay Lee");
+    assert_eq!(
+        rows[0].subject,
+        git(tmp.path(), &["log", "-1", "--format=%s"])
+    );
+    Ok(())
+}
