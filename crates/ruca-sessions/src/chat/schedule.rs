@@ -12,6 +12,7 @@ pub(super) mod new_run;
 pub mod options;
 pub(crate) mod precheck;
 mod reuse;
+pub mod setup;
 mod terminal;
 pub mod tidy_up;
 pub use management::{Run, SchedulePlan, preview_calendar};
@@ -24,6 +25,7 @@ pub use new_run::NewRun;
 pub use options::{Options, Precheck};
 pub use precheck::ended as child_ended;
 pub use reuse::ChatRun;
+pub use setup::{RunSetup, Setup};
 pub(super) use terminal::Prepare;
 pub use terminal::WaitingRun;
 
@@ -79,7 +81,7 @@ const ZONES_APART_MS: u64 = 26 * 60 * 60 * 1000;
 pub(super) fn added_schema(db: &Connection) -> io::Result<()> {
     let ready = db
         .query_row(
-            "SELECT count(*)=31 FROM sqlite_master WHERE name IN
+            "SELECT count(*)=32 FROM sqlite_master WHERE name IN
              ('ended_unstarted_runs','bot_item_close_guard','schedule_run_turns',
               'bot_group_answers_seen','chat_prompt_cache','bot_look_suggestions',
               'bot_memory_chats','bot_look_seen','bot_settings','bot_look_chats','chat_asks',
@@ -87,7 +89,7 @@ pub(super) fn added_schema(db: &Connection) -> io::Result<()> {
               'bot_tidy_ups','bot_tools','forget_chat_answers','chat_file_snapshots',
               'chat_dock_cleared','run_chats','schedule_terminal_runs','schedule_terminal_sessions',
               'turns_finished','schedule_local_zones','chat_forks','chat_options_fast',
-              'bot_settings_fast','chat_tool_outputs','chat_turn_retries')",
+              'bot_settings_fast','chat_tool_outputs','chat_turn_retries','schedule_run_setups')",
             [],
             |r| r.get(0),
         )
@@ -102,6 +104,7 @@ pub(super) fn added_schema(db: &Connection) -> io::Result<()> {
     options::schema(&tx)?;
     terminal::schema(&tx)?;
     reuse::schema(&tx)?;
+    setup::schema(&tx)?;
     local_zone::schema(&tx)?;
     super::items::guard::schema(&tx)?;
     super::groups::seen::schema(&tx)?;
@@ -305,7 +308,7 @@ impl Chats {
         let id = id.to_string();
         let time_job = tx
             .query_row(
-                "SELECT interval_ms,expression,timezone,enabled FROM schedule_settings WHERE id=?",
+                "SELECT interval_ms,expression,timezone,enabled FROM schedule_definitions WHERE id=?",
                 [&id],
                 |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get::<_, bool>(3)?)),
             )
@@ -381,8 +384,8 @@ impl Chats {
              LEFT JOIN schedule_run_turns t ON t.run=sw.chat WHERE sw.schedule=s.id AND w.bot=s.bot ORDER BY sw.rowid DESC LIMIT 1), expression,
             iif(EXISTS(SELECT 1 FROM schedule_local_zones z WHERE z.schedule=s.id),NULL,timezone), new_run, base, grace_minutes, precheck, precheck_seconds, extra_args,
             EXISTS(SELECT 1 FROM schedule_reuse r WHERE r.schedule=s.id) AND NOT new_run AND extra_args IS NULL,
-            EXISTS(SELECT 1 FROM schedule_terminals t WHERE t.schedule=s.id)
-            FROM schedule_settings s WHERE (?1 IS NULL OR bot=?1)
+            EXISTS(SELECT 1 FROM schedule_terminals t WHERE t.schedule=s.id), setup_project, setup_script
+            FROM schedule_definitions s WHERE (?1 IS NULL OR bot=?1)
             AND (id=?2 OR ?2 IS NULL AND NOT EXISTS(SELECT 1 FROM bot_look_arounds l WHERE l.schedule=s.id)) ORDER BY created DESC,id").map_err(db_err)?;
         let mut rows = q
             .query([bot.map(|id| id.to_string()), id.map(|i| i.to_string())])
@@ -431,6 +434,7 @@ impl Chats {
                     extra_args: r.get(15).map_err(db_err)?,
                     reuse_session: r.get(16).map_err(db_err)?,
                     terminal: r.get(17).map_err(db_err)?,
+                    setup: setup::stored(r.get(18).map_err(db_err)?, r.get(19).map_err(db_err)?)?,
                 },
             });
         }
@@ -496,7 +500,7 @@ impl Chats {
             .prepare(
                 "SELECT id,next_ms,interval_ms,expression,timezone,
                     next_ms IS (SELECT held FROM schedule_local_zones WHERE schedule=id)
-                 FROM schedule_settings WHERE enabled=1 AND next_ms>?1 AND next_ms<>?2",
+                 FROM schedule_definitions WHERE enabled=1 AND next_ms>?1 AND next_ms<>?2",
             )
             .map_err(db_err)?
             .query_map([at + CLOCK_SLACK_MS, look_around::NEVER_MS], |r| {
@@ -532,7 +536,7 @@ impl Chats {
         let due = tx
             .prepare(
                 "SELECT id,interval_ms,next_ms,expression,timezone
-             FROM schedule_settings WHERE enabled=1 AND next_ms<=? AND NOT EXISTS(SELECT 1 FROM scheduler_blocked)
+             FROM schedule_definitions WHERE enabled=1 AND next_ms<=? AND NOT EXISTS(SELECT 1 FROM scheduler_blocked)
                 AND bot NOT IN (SELECT bot FROM paused_bots)
              ORDER BY next_ms,id",
             )
@@ -613,7 +617,7 @@ impl Chats {
     }
 
     /// Dispatch up to eight time slots and eight pending event tasks. A missing chat means the previous task was still active
-    /// or the slot was past its missed-run grace. A run with a precheck appears twice: when that starts, and when the agent does.
+    /// or the slot was past its missed-run grace. A run with a precheck or a setup script appears again when the next of these or its agent starts.
     pub fn dispatch_due(&self, worker: &Path) -> io::Result<Vec<Dispatch>> {
         // First, for the room it makes. What goes wrong there holds nothing back and is told once.
         let closed = self.close_finished_terminals();
@@ -629,7 +633,7 @@ impl Chats {
         Ok(events)
     }
 
-    /// Start only runs whose precheck passed.
+    /// Start only what comes next in runs whose precheck or setup ended well.
     pub fn dispatch_checked(&self, worker: &Path) -> io::Result<Vec<Dispatch>> {
         self.dispatch_slots(worker, false)
     }

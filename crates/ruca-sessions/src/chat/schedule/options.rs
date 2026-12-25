@@ -15,7 +15,7 @@ pub const MAX_PRECHECK_SECONDS: u32 = 600;
 const MAX_PRECHECK_BYTES: usize = 16 * 1024;
 pub(super) const MISSED: &str =
     "This run was past its missed-run grace window when Ruca next checked.";
-const CHANGED: &str = "The automation changed before this run could launch.";
+pub(super) const CHANGED: &str = "The automation changed before this run could launch.";
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct Precheck {
@@ -41,6 +41,9 @@ pub struct Options {
     /// Orca's Open in Terminal: a run starts its agent in a terminal instead of in a chat.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub terminal: bool,
+    /// Orca's setup for each new workspace. Only this computer's owner allows one, in the editor.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub setup: Option<Setup>,
 }
 
 impl Default for Options {
@@ -51,6 +54,7 @@ impl Default for Options {
             extra_args: None,
             reuse_session: false,
             terminal: false,
+            setup: None,
         }
     }
 }
@@ -168,12 +172,17 @@ impl Chats {
                 "New run starts a fresh session every time. Choose a workspace to reuse one.",
             ));
         }
+        if let Some(setup) = &options.setup {
+            setup.check(&bot.cwd, new_run.is_some())?;
+        }
         let key = id.to_string();
         self.store_reuse(&key, options.reuse_session)?;
         self.store_terminal(&key, options.terminal)?;
-        self.db
-            .execute("DELETE FROM schedule_options WHERE schedule=?", [&key])
-            .map_err(db_err)?;
+        for table in ["schedule_options", "schedule_setups"] {
+            self.db
+                .execute(&format!("DELETE FROM {table} WHERE schedule=?"), [&key])
+                .map_err(db_err)?;
+        }
         self.store_new_run(id, new_run, enabled)?;
         let guarded = options.precheck.is_some() || options.extra_args.is_some();
         if guarded {
@@ -199,7 +208,7 @@ impl Chats {
                 ],
             )
             .map_err(db_err)?;
-        Ok(())
+        self.store_setup(&key, options.setup.as_ref(), enabled)
     }
 
     /// What a claimed run keeps, whatever happens to its automation later.
@@ -212,9 +221,10 @@ impl Chats {
     ) -> io::Result<()> {
         // Run now is a test of the automation or an exception to its condition.
         let precheck = job.options.precheck.as_ref().filter(|_| scheduled);
-        if precheck.is_none() && job.options.extra_args.is_none() {
+        if precheck.is_none() && job.options.extra_args.is_none() && job.options.setup.is_none() {
             return Ok(());
         }
+        self.reserve_setup(job, chat)?;
         self.db
             .execute(
                 "INSERT INTO schedule_run_options(chat,schedule,extra_args,branch,precheck,precheck_seconds,state)
@@ -258,9 +268,10 @@ impl Chats {
         self.forget_old_runs(&id)
     }
 
-    /// Prechecks of this schedule stop, and runs waiting for one never start.
+    /// Prechecks and setups of this schedule stop, and runs waiting for one never start.
     pub(super) fn cancel_prechecks(&self, schedule: &str) -> io::Result<()> {
         const PENDING: &str = "state IN ('waiting','running','passed','deferred')";
+        self.cancel_schedule_setups(schedule)?;
         self.db
             .execute(
                 &format!(
@@ -279,7 +290,8 @@ impl Chats {
         Ok(())
     }
 
-    /// Claims a run whose precheck passed. A run is claimed here once, also after a restart.
+    /// Claims a run whose precheck passed or whose setup ended well. A run is claimed here once
+    /// for each of these, also after a restart.
     pub(super) fn claim_checked(&self) -> io::Result<Option<Claim>> {
         let at = now();
         let tx = rusqlite::Transaction::new_unchecked(&self.db, TransactionBehavior::Immediate)
@@ -287,10 +299,13 @@ impl Chats {
         let checked = tx
             .prepare(
                 "SELECT r.chat,r.schedule,r.branch,sw.slot,
-                    r.state='deferred' AND r.precheck IS NOT NULL AND r.stdout IS NULL
+                    r.state IS 'deferred' AND r.precheck IS NOT NULL AND r.stdout IS NULL,
+                    u.state IS 'passed',COALESCE(u.since+?1<?2,0)
                  FROM schedule_run_options r JOIN scheduled_work sw ON sw.chat=r.chat
-                 JOIN bot_work w ON w.chat=r.chat JOIN schedule_settings s ON s.id=r.schedule
-                 WHERE (r.state='deferred' OR r.state='passed' AND w.created+r.precheck_seconds*1000+?1>?2)
+                 JOIN bot_work w ON w.chat=r.chat JOIN schedule_definitions s ON s.id=r.schedule
+                 LEFT JOIN schedule_run_setups u ON u.chat=r.chat
+                 WHERE (r.state='deferred' OR u.state='passed'
+                        OR r.state='passed' AND w.created+r.precheck_seconds*1000+?1>?2)
                    AND s.enabled=1 AND NOT EXISTS(SELECT 1 FROM scheduler_blocked)
                  ORDER BY sw.slot",
             )
@@ -302,15 +317,20 @@ impl Chats {
                     r.get::<_, Option<String>>(2)?,
                     r.get::<_, u64>(3)?,
                     r.get::<_, bool>(4)?,
+                    (r.get::<_, bool>(5)?, r.get::<_, bool>(6)?),
                 ))
             })
             .map_err(db_err)?
             .collect::<rusqlite::Result<Vec<_>>>()
             .map_err(db_err)?;
         let mut ready = None;
-        for (id, schedule, branch, slot, precheck) in checked {
+        for (id, schedule, branch, slot, precheck, (set_up, late)) in checked {
             let job = self.schedule_by_id(schedule.parse().map_err(io::Error::other)?)?;
-            if self.ready_to_continue(&job, &id, slot, at)? {
+            if set_up {
+                self.setup_done(&id)?;
+            }
+            // Its time does not count towards the grace, but what passed until now does.
+            if self.ready_to_continue(&job, &id, slot, at, set_up && late)? {
                 ready = Some((id, job, branch, slot, precheck));
                 break;
             }
@@ -364,8 +384,11 @@ impl Chats {
         }))
     }
 
-    /// Whether a precheck still runs or its run waits to start, so the next pass should be soon.
+    /// Whether a precheck or a setup still runs or its run waits to go on, so the next pass should be soon.
     pub fn precheck_pending(&self) -> io::Result<bool> {
+        if self.setup_pending()? {
+            return Ok(true);
+        }
         self.db
             .query_row(
                 "SELECT EXISTS(SELECT 1 FROM schedule_run_options r JOIN bot_work w ON w.chat=r.chat
@@ -379,7 +402,7 @@ impl Chats {
 
     /// How long a claimed run may take until its agent starts.
     pub(in crate::chat) fn start_wait(&self, chat: &str, own_worktree: bool) -> io::Result<u64> {
-        if self.deferred(chat)? {
+        if self.deferred(chat)? || self.setup_holds(chat)? {
             return Ok(u64::MAX);
         }
         let precheck: Option<u64> = self
@@ -409,24 +432,16 @@ impl Chats {
 
     /// The precheck's last output, errors first as in Orca. For this computer's owner only.
     pub fn precheck_output(&self, chat: Uuid) -> io::Result<Option<String>> {
-        let output: Option<(Option<String>, Option<String>)> = self
+        let output = self
             .db
             .query_row(
                 "SELECT stderr,stdout FROM schedule_run_options WHERE chat=?",
                 [chat.to_string()],
-                |r| Ok((r.get(0)?, r.get(1)?)),
+                |r| Ok([r.get(0)?, r.get(1)?]),
             )
             .optional()
             .map_err(db_err)?;
-        let text = output
-            .map(|(stderr, stdout)| [stderr, stdout].into_iter().flatten().collect::<Vec<_>>())
-            .unwrap_or_default();
-        let text: Vec<_> = text
-            .iter()
-            .map(|t| t.trim())
-            .filter(|t| !t.is_empty())
-            .collect();
-        Ok((!text.is_empty()).then(|| text.join("\n\n")))
+        Ok(output.and_then(precheck::shown))
     }
 
     /// The conversation goes on with the arguments its run started with.

@@ -42,6 +42,7 @@ const GOES: &[(&str, &str, &str)] = &[
     ("scheduled_work", "chat", CHATS),
     ("scheduled_work", "schedule", REMOVED_RUNS),
     ("schedule_run_options", "chat", CHATS),
+    ("schedule_run_setups", "chat", CHATS),
     ("schedule_run_turns", "run", CHATS),
     ("schedule_terminal_runs", "run", CHATS),
     ("manual_schedule_runs", "chat", CHATS),
@@ -140,6 +141,15 @@ pub(super) fn working(db: &Connection, key: &str, then: &str) -> io::Result<()> 
     {
         return Err(invalid(&format!(
             "An automation of this bot is being checked before it runs. Wait until that is done, then {then}."
+        )));
+    }
+    if inbox::has(db, "schedule_run_setups")?
+        && active(format!(
+            "SELECT count(*) FROM schedule_run_setups WHERE state IN ('waiting','running') AND chat IN {CHATS}"
+        ))?
+    {
+        return Err(invalid(&format!(
+            "The setup script of an automation of this bot is running. Stop that run or wait until it is done, then {then}."
         )));
     }
     Ok(())
@@ -251,8 +261,9 @@ pub(in crate::chat) fn release(
 }
 
 impl Chats {
-    /// Settles the turns whose worker is gone, so that only live ones count as running.
+    /// Settles the turns and setups whose worker is gone, so that only live ones count as running.
     pub(in crate::chat) fn settle(&self, chats: &str, key: &str) -> io::Result<()> {
+        self.settle_setups()?;
         for chat in groups::ids(
             &self.db,
             &format!(

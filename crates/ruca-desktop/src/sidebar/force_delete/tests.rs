@@ -251,6 +251,30 @@ fn a_run_outside_the_worktree_s_own_tabs_stops_a_forced_deletion() -> io::Result
 }
 
 #[test]
+fn the_setup_script_of_an_automation_stops_a_deletion() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let sessions = ruca_sessions::Store::at(&root.path().join("state"))?;
+    let path = root.path().join("topic");
+    fs::create_dir(&path)?;
+    let path = ruca_workspace::canonical_path(&path)?;
+    let chat = sessions
+        .chats()?
+        .create(&path, ruca_sessions::chat::Provider::Codex)?;
+    let db = rusqlite::Connection::open(root.path().join("state/sessions/chats.sqlite3")).unwrap();
+    db.execute(
+        "INSERT INTO schedule_run_setups(chat,schedule,project,script,state,since)
+         VALUES(?,'s','','npm ci','waiting',?)",
+        rusqlite::params![chat.to_string(), crate::sidebar::now_ms()],
+    )
+    .unwrap();
+    let error = check_runs(&sessions, &path, &[]).unwrap_err().to_string();
+    assert!(error.contains("setup script"), "{error}");
+    db.execute("UPDATE schedule_run_setups SET state='failed'", [])
+        .unwrap();
+    check_runs(&sessions, &path, &[])
+}
+
+#[test]
 fn a_session_that_runs_nobody_knows_where_keeps_every_worktree() -> io::Result<()> {
     let root = tempfile::tempdir()?;
     let path = root.path().canonicalize()?;
