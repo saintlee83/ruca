@@ -15,7 +15,7 @@ use ruca_sessions::{
     Uuid,
     chat::{
         Chats,
-        attachments::{CHUNK, MAX_BYTES, READ_CHUNK, STORAGE},
+        attachments::{CHUNK, MAX_BYTES, READ_CHUNK},
         files,
     },
 };
@@ -65,12 +65,11 @@ pub(super) enum Permission {
     },
 }
 
-/// Whether the chats' shared store takes `size` more bytes for files.
+/// Whether the disk takes `size` more bytes of files.
 pub(super) fn fits(size: u64, room: u64) -> io::Result<()> {
     if size > room {
         return Err(io::Error::other(format!(
-            "Ruca keeps up to {} of attachments for all chats, and {} is left. Remove some with `ruca-session chat attachment remove`, or attach a smaller file.",
-            files::size(STORAGE),
+            "The disk is nearly full: {} is left for attachments. Free up disk space, or attach a smaller file.",
             files::size(room)
         )));
     }

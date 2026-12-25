@@ -5,10 +5,7 @@ use super::{
 };
 use crate::chat::pictures::{self, File};
 use egui_kittest::kittest::{NodeT, Queryable};
-use ruca_sessions::chat::{
-    attachments::{MAX_BYTES, STORAGE},
-    files::split,
-};
+use ruca_sessions::chat::{attachments::MAX_BYTES, files::split};
 use std::{fs, io, path::Path};
 
 const BYTES: &[u8] = b"%PDF-1.7\0\xff\xfe";
@@ -155,7 +152,7 @@ fn only_a_regular_file_within_the_limits_is_copied() -> io::Result<()> {
         refused.expect("it is refused").to_string()
     };
     fs::File::create(&path)?.set_len(MAX_BYTES + 1)?;
-    assert!(refused(&path, STORAGE).contains("up to 50 MB"));
+    assert!(refused(&path, u64::MAX).contains("up to 50 MB"));
     fs::File::create(&path)?.set_len(9)?;
     assert!(refused(&path, 8).contains("8 B is left"));
     assert!(source(&path)?.copy(9).is_ok());

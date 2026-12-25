@@ -157,10 +157,11 @@ fn open_code(own: &str, folder: &str) -> Option<String> {
 }
 
 impl Chats {
-    /// The bytes that all chats together can still store, or why no file can have a copy.
+    /// The bytes of files that there is still room for, or why no file can have a copy.
     pub fn attachment_room(&self) -> io::Result<u64> {
         nameable(&self.store.root, Uuid::nil())?;
-        Ok(attachments::free(&self.db)?.0)
+        // The attachment and its copy.
+        Ok(attachments::free(&self.db)? / 2)
     }
 
     /// Lays the copy of a stored attachment for the chat's agent.
