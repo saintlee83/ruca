@@ -31,25 +31,28 @@ impl Context {
             Op::Switch(target) => Some(target.name().to_owned()),
             _ => None,
         };
-        let commit = matches!(op, Op::Commit | Op::CommitThen(_)).then(|| {
+        let commits = matches!(op, Op::Commit | Op::CommitThen(_) | Op::ForcePush(_, true));
+        let commit = commits.then(|| {
             Attempt::Commit(
                 message.to_owned(),
                 status.map(|s| files(&s.staged)).unwrap_or_default(),
             )
         });
-        let push = match op {
-            Op::Remote(then) | Op::CommitThen(then)
-                if then.iter().any(|op| matches!(op, Operation::Push { .. })) =>
-            {
-                Some(Attempt::Push(
-                    status.map(|s| s.branch.clone()).unwrap_or_default(),
-                    status
-                        .map(|s| [files(&s.staged), files(&s.unstaged)].concat())
-                        .unwrap_or_default(),
-                ))
+        let pushes = match op {
+            Op::Remote(then) | Op::CommitThen(then) => {
+                then.iter().any(|op| matches!(op, Operation::Push { .. }))
             }
-            _ => None,
+            Op::ForcePush(..) => true,
+            _ => false,
         };
+        let push = pushes.then(|| {
+            Attempt::Push(
+                status.map(|s| s.branch.clone()).unwrap_or_default(),
+                status
+                    .map(|s| [files(&s.staged), files(&s.unstaged)].concat())
+                    .unwrap_or_default(),
+            )
+        });
         Self {
             branch,
             commit,

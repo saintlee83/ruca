@@ -512,6 +512,7 @@ fn all_changes_applies_the_filter_and_tree_mode_to_both_sections() -> io::Result
 mod file_tabs;
 
 mod commit_scope;
+mod force_push;
 mod range_tests;
 mod totals;
 

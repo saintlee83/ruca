@@ -4,6 +4,7 @@ mod create_pull;
 pub(crate) mod custom_command;
 pub(crate) mod file;
 mod file_rows;
+mod force_push;
 mod pull_policy;
 mod recovery;
 pub(crate) mod sections;
@@ -530,6 +531,8 @@ enum Op {
     CommitThen(Vec<Operation>),
     /// Orca's one remote action, which may take two operations, as Sync does.
     Remote(Vec<Operation>),
+    /// A force push as it was shown and agreed to, and whether to commit first.
+    ForcePush(Box<ruca_workspace::index::remote::force::Plan>, bool),
     /// Orca's Rebase from Base: onto the base chosen for the workspace, or without one the
     /// remote's default branch.
     RebaseFromBase(Option<String>),
@@ -1102,6 +1105,7 @@ pub struct Review {
     submodules: submodules::Modules,
     commit_scope: commit_scope::CommitScope,
     totals: totals::Counting,
+    force_push: force_push::ForcePush,
     /// The commits all repositories of a folder workspace share, by the folder's ID.
     shared: HashMap<String, shared_commit::Shared>,
     /// Orca's multi-select: the changes picked, by path and section, and the last one picked.
@@ -1272,6 +1276,7 @@ impl Default for Review {
             submodules: Default::default(),
             commit_scope: Default::default(),
             totals: Default::default(),
+            force_push: Default::default(),
             shared: HashMap::new(),
             picked_anchor: None,
             commits_job: None,
@@ -1448,6 +1453,9 @@ impl Review {
                     return Ok(remote(&path, &then, Some(committed)));
                 }
                 Op::Remote(operations) => return Ok(remote(&path, &operations, None)),
+                Op::ForcePush(plan, commits) => {
+                    return force_push::run(&path, &plan, commits.then_some(&*message));
+                }
                 Op::RebaseFromBase(pinned) => {
                     let base = base_commit(&path, pinned)?;
                     change_branch(&path, BranchAction::Rebase { base: &base.1 })
@@ -1617,6 +1625,8 @@ impl Review {
         let switched = self.settle(ui.ctx(), worktree);
         let working =
             self.actions.busy() || self.submitting_pull(worktree) || self.shares_commit(worktree);
+        // A force push asks first; whether it commits before.
+        let mut force = None;
         let mut ask_pull = None;
         let mut request = None;
         let mut draft = false;
@@ -1804,6 +1814,20 @@ impl Review {
                                     ui.close();
                                 }
                             }
+                            // Orca's Commit & Force Push, where the remote has commits that
+                            // the branch dropped or rewrote.
+                            let generation = self.status.generation;
+                            if push
+                                && behind > 0
+                                && self.force_push.offered(ui.ctx(), worktree, generation)
+                            {
+                                let item = egui::Button::new("Commit & Force Push…")
+                                    .wrap_mode(egui::TextWrapMode::Extend);
+                                if ui.add_enabled(blocked.is_none(), item).clicked() {
+                                    force = Some(true);
+                                    ui.close();
+                                }
+                            }
                         });
                         // Orca's one remote action, picked by where the branch stands.
                         let (label, operation, why) = if detached {
@@ -1869,7 +1893,7 @@ impl Review {
                                     }],
                                 ),
                                 (
-                                    "Force Push",
+                                    "Force Push…",
                                     vec![Operation::Push {
                                         force_with_lease: true,
                                     }],
@@ -2814,8 +2838,21 @@ impl Review {
         if retry {
             self.outdate();
         }
+        if let Some(Op::Remote(operations)) = &request
+            && let [
+                Operation::Push {
+                    force_with_lease: true,
+                },
+            ] = operations[..]
+        {
+            request = None;
+            force = Some(false);
+        }
         if let Some(op) = request {
             self.start(ui.ctx(), target, store, op);
+        }
+        if let Some(commits) = force {
+            self.ask_force_push(ui.ctx(), target, store, commits);
         }
         if draft
             && !self.actions.busy()
@@ -2829,6 +2866,7 @@ impl Review {
             ));
         }
         self.discard_dialog(ui.ctx(), target, store);
+        self.force_push_dialog(ui.ctx(), target, store);
         // Orca's Clear Notes, asked first.
         if self.clearing_notes {
             let count = self.notes.get(worktree).map_or(0, Vec::len);
