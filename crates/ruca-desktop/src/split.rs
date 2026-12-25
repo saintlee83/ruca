@@ -638,7 +638,8 @@ fn pane_body(
             let copied = terminal.selected_text().filter(|s| !s.is_empty());
             let copy = menu_row(ui, Icon::Copy, "Copy").shortcut_text(clipboard_keys(egui::Key::C));
             if ui.add_enabled(copied.is_some(), copy).clicked() {
-                ui.ctx().copy_text(copied.clone().unwrap_or_default());
+                ui.ctx()
+                    .copy_text(terminal.copied_text(ui.ctx()).unwrap_or_default());
                 terminal.grab_focus();
                 ui.close();
             }

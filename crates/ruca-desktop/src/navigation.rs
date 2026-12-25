@@ -423,7 +423,8 @@ impl Desktop {
             }
             Navigation::Directory(path) => {
                 if let Some(e) = &mut self.explorer {
-                    self.error = e.toggle(path).err().map(|e| e.to_string());
+                    self.error = None;
+                    e.toggle(&path);
                 }
             }
             Navigation::File(path) => {

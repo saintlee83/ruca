@@ -366,6 +366,10 @@ pub struct Settings {
     pub terminal_ligatures: crate::terminal::Ligatures,
     pub terminal_line_height: f32,
     pub cursor_blink: bool,
+    /// How terminals scroll, show their colors and take the pointer. A profile saved before there
+    /// were these settings keeps its terminals' colors.
+    #[serde(default = "crate::terminal::Feel::before")]
+    pub(crate) terminal_feel: crate::terminal::Feel,
     /// Orca's Terminal themes: the palette for a dark and a light app, empty for the app's
     /// own colors; the themes imported; and the colors laid over whichever is in use.
     /// Orca's app theme of each mode: empty for the built-in one, `terminal` to match the
@@ -635,6 +639,7 @@ impl Default for Settings {
             terminal_ligatures: Default::default(),
             terminal_line_height: 1.0,
             cursor_blink: true,
+            terminal_feel: Default::default(),
             dark_theme: String::new(),
             light_theme: String::new(),
             terminal_dark_theme: String::new(),

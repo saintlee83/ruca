@@ -414,7 +414,7 @@ fn preview_find_honors_the_users_shortcut_and_refreshes_without_a_stale_scroll_t
     let root = h.state().workspace.clone().unwrap();
     let replacement = format!("{}A.B and a.b", "paragraph\n\n".repeat(60));
     fs::write(root.join("guide.md"), &replacement)?;
-    h.state_mut().explorer.as_mut().unwrap().refresh()?;
+    h.state_mut().explorer.as_mut().unwrap().refresh();
     h.run_steps(5);
     h.get_by_label("1/2");
     assert!(offset(&h, "guide.md") > 400.);

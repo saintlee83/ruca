@@ -613,7 +613,8 @@ fn a_drawing_is_copied_with_its_marks_and_can_be_had_back_once_discarded() -> io
     // A file moved in the explorer before stays where it is: the drawing was clicked since.
     let app = h.state_mut();
     let moved = Undo::Moved("moved".into(), "notes".into());
-    app.tree_undo = Some((path.clone(), moved));
+    let folder = app.explorer.as_ref().unwrap().id;
+    app.tree_undo.insert(path.clone(), (folder, moved));
     (app.tree_keys, app.right_sidebar_open) = (true, true);
     app.activity = Activity::Explorer;
     h.run_steps(3);
@@ -639,7 +640,7 @@ fn a_drawing_is_copied_with_its_marks_and_can_be_had_back_once_discarded() -> io
         h.run_steps(2);
         assert_eq!(marks(&mut h), Some(left));
     }
-    assert!(h.state().tree_undo.is_some());
+    assert!(h.state().tree_can_undo());
 
     // The page going on, or another tab in front, leaves the drawing.
     tx.send(Told::Started("https://example.org/b".into()))

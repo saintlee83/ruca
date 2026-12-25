@@ -520,7 +520,7 @@ fn explorer_and_chat_accept_non_text_paste_only_for_the_original_focus() -> io::
     let (mut h, path) = window(root.path(), false)?;
     h.state_mut().right_sidebar_open = true;
     h.state_mut().activity = crate::right_sidebar::Activity::Explorer;
-    h.run_steps(3);
+    crate::tests::tree_read(&mut h);
     h.get_by_label("Explorer background").click();
     h.run_steps(3);
     h.state_mut().tree_anchor = Some("notes.txt".into());

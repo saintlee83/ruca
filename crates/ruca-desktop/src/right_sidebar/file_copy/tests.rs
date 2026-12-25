@@ -30,6 +30,7 @@ fn window(root: &Path) -> io::Result<(Window, PathBuf)> {
         .build_state(|ctx, app: &mut Desktop| app.show(ctx), app);
     configure_style(&h.ctx);
     h.run_steps(4);
+    crate::tests::tree_read(&mut h);
     Ok((h, path))
 }
 
@@ -96,6 +97,8 @@ fn finish(h: &mut Window) {
         std::thread::yield_now();
     }
     h.run_steps(3);
+    h.state_mut().explorer.as_mut().unwrap().settle().unwrap();
+    h.run_steps(1);
 }
 
 #[test]
@@ -174,6 +177,31 @@ fn explorer_native_keyboard_copy_paste_uses_the_tree_and_preserves_text_input() 
     );
     assert!(!dir.join("alpha copy 2.rs").exists());
     assert!(!dir.join("note copy.md").exists());
+    Ok(())
+}
+
+#[test]
+fn a_paste_right_after_another_finds_the_folder_before_it_is_listed() -> io::Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let (mut h, dir) = window(tmp.path())?;
+    let ctx = h.ctx.clone();
+    select(&mut h, "alpha.rs");
+    h.state_mut().copy_entries(&ctx, &["alpha.rs".into()])?;
+    // As the first paste leaves it: picked in a folder that the tree does not show yet.
+    fs::write(dir.join("target/alpha.rs"), "alpha")?;
+    let app = h.state_mut();
+    app.tree_anchor = Some("target/alpha.rs".into());
+    app.explorer.as_mut().unwrap().reveal(Path::new("target/x"));
+    app.paste_from_tree_menu(&ctx);
+    assert!(h.state().file_copy.pasting());
+    finish(&mut h);
+    assert!(dir.join("target/alpha copy.rs").is_file());
+    // One that is not there is no reason to paste somewhere else.
+    let app = h.state_mut();
+    app.tree_anchor = Some("target/gone".into());
+    app.explorer.as_mut().unwrap().refresh();
+    app.paste_from_tree_menu(&ctx);
+    assert!(!h.state().file_copy.pasting());
     Ok(())
 }
 

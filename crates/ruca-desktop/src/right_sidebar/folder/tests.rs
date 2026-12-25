@@ -243,17 +243,18 @@ fn an_external_attachment_follows_working_files_index_and_commits_alongside_the_
     wait(&mut h, "Staged changes, 1 files");
     git(&checkout, &["commit", "-q", "-m", "Saved outside"])?;
     wait(&mut h, "No uncommitted changes.");
+    // Out of sight the tree is only told to read the folder again.
+    h.state_mut().explorer.as_mut().unwrap().settle()?;
     fs::write(folder.join("outer.txt"), "workspace\n")?;
-    let deadline = Instant::now() + Duration::from_secs(60);
-    while !h
-        .state()
-        .explorer
-        .as_ref()
-        .unwrap()
-        .rows()
-        .iter()
-        .any(|r| r.path == Path::new("outer.txt"))
-    {
+    let deadline = Instant::now() + Duration::from_secs(90);
+    loop {
+        let tree = h.state_mut().explorer.as_mut().unwrap();
+        if !tree.settled() {
+            tree.settle()?;
+            if tree.rows().iter().any(|r| r.path == Path::new("outer.txt")) {
+                break;
+            }
+        }
         h.run_steps(2);
         assert!(Instant::now() < deadline, "outer folder stopped refreshing");
         std::thread::sleep(Duration::from_millis(10));

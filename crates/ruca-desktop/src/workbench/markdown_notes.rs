@@ -2,7 +2,7 @@
 //! Only the editor takes its line numbers from literal selection endpoints.
 use super::{Icon, Path, Rect, Ui, egui, icons, theme};
 use crate::diff::{Note, NoteDraft};
-use egui::{Event, Id, Key, Modifiers, Pos2, Response, text::CCursorRange, vec2};
+use egui::{Event, Id, Key, Modifiers, Pos2, Response, vec2};
 
 pub(super) fn path(file: &Path, enabled: bool) -> Option<&str> {
     if !enabled
@@ -72,7 +72,9 @@ struct Draft {
 pub(super) struct Source<'a> {
     pub path: &'a Path,
     pub text: &'a str,
-    pub range: CCursorRange,
+    /// The bytes selected, and the lines the selection begins and ends in.
+    pub range: std::ops::Range<usize>,
+    pub lines: [usize; 2],
     pub at: Pos2,
     pub enabled: bool,
     pub shortcut: bool,
@@ -80,16 +82,10 @@ pub(super) struct Source<'a> {
 
 impl Source<'_> {
     pub fn show(self, ui: &mut Ui, response: &Response) -> (Option<String>, Option<Note>) {
-        let [start, end] = self.range.sorted_cursors();
-        let byte = |index| {
-            egui::text_selection::text_cursor_state::byte_index_from_char_index(self.text, index)
-        };
-        let start = byte(start.index);
-        let end = byte(end.index);
-        let raw = &self.text[start..end];
-        let first = self.text[..start].matches('\n').count() as u32 + 1;
+        let raw = &self.text[self.range.clone()];
+        let [first, last] = self.lines.map(|line| line as u32);
         // Column one excludes exactly the next line, not all selected blank lines.
-        let last = first + raw.strip_suffix('\n').unwrap_or(raw).matches('\n').count() as u32;
+        let last = last - u32::from(raw.ends_with('\n'));
         let path = path(self.path, self.enabled).filter(|_| !raw.trim().is_empty());
         let mut chat = None;
         let mut request = self.shortcut;
@@ -120,7 +116,7 @@ impl Source<'_> {
         let Some(path) = path else {
             return (chat, None);
         };
-        let owner = Id::new((path, self.text, start, end));
+        let owner = Id::new((path, self.text, &self.range));
         let key = response.id.with("source-note");
         let frame = ui.ctx().cumulative_frame_nr();
         let mut draft = ui

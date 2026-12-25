@@ -1,0 +1,164 @@
+//! The colors of a text by its syntax. Finding them again takes far longer than a frame may
+//! last, so a worker does it, and until it is done they move with the text around an edit.
+use super::{common_ends, egui};
+use crate::job::Job;
+use egui::{
+    Context, Style, Ui,
+    text::{LayoutJob, TextFormat},
+};
+use egui_extras::syntax_highlighting::{CodeTheme, highlight};
+use std::{
+    sync::{Arc, LazyLock, Mutex, PoisonError},
+    time::Duration,
+};
+
+/// Bytes where another format begins, and the formats they name. Before the first one the
+/// text has its own color.
+#[derive(Clone, Default)]
+pub(super) struct Tokens {
+    pub starts: Vec<(usize, usize)>,
+    pub formats: Arc<Vec<TextFormat>>,
+}
+
+/// A text a worker reads.
+#[derive(Clone)]
+struct Work {
+    text: Arc<LayoutJob>,
+    job: Arc<Mutex<Job<Tokens>>>,
+}
+
+#[derive(Clone, Default)]
+pub(crate) struct Colors {
+    tokens: Arc<Tokens>,
+    /// The text the tokens lie in, and whether they were read from just this one.
+    text: Option<Arc<LayoutJob>>,
+    fresh: bool,
+    language: String,
+    theme: Option<CodeTheme>,
+    work: Option<Work>,
+}
+
+impl Colors {
+    /// Brings the colors to the text about to be painted.
+    pub fn update(&mut self, ui: &Ui, text: &Arc<LayoutJob>, language: Option<&str>) {
+        let Some(language) = language else {
+            *self = Self::default();
+            return;
+        };
+        let theme = CodeTheme::from_style(ui.style());
+        if self.language != language || self.theme.as_ref() != Some(&theme) {
+            *self = Self {
+                language: language.to_owned(),
+                theme: Some(theme.clone()),
+                ..Self::default()
+            };
+        }
+        self.settle(Duration::ZERO);
+        self.follow(text);
+        if self.fresh || self.work.is_some() {
+            return;
+        }
+        let (code, style, language) = (text.clone(), ui.style().clone(), language.to_owned());
+        let job = Job::start(ui.ctx(), move || {
+            Ok(tokens(&style, &theme, &code.text, &language))
+        });
+        self.work = Some(Work {
+            text: text.clone(),
+            job: Arc::new(Mutex::new(job)),
+        });
+        // Most files are read by then. The others are shown plain at first.
+        if self.tokens.starts.is_empty() {
+            self.settle(Duration::from_millis(30));
+            self.follow(text);
+        }
+    }
+
+    /// Takes over what the worker has read, if it is done before `limit`.
+    fn settle(&mut self, limit: Duration) {
+        let Some(Work { text, job }) = &self.work else {
+            return;
+        };
+        let found = job
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .settle(limit);
+        let Some(found) = found else {
+            return;
+        };
+        // A worker that failed would fail again: the text keeps the colors it has.
+        if let Ok(tokens) = found {
+            self.tokens = Arc::new(tokens);
+            self.text = Some(text.clone());
+        }
+        self.fresh = true;
+        self.work = None;
+    }
+
+    /// Moves the tokens of the text before an edit to their places in `text`.
+    pub(super) fn follow(&mut self, text: &Arc<LayoutJob>) {
+        let Some(before) = self.text.replace(text.clone()) else {
+            return;
+        };
+        if Arc::ptr_eq(&before, text) || before.text == text.text {
+            return;
+        }
+        self.fresh = false;
+        let (head, tail) = common_ends(&before.text, &text.text);
+        let (cut, end) = (before.text.len() - tail, text.text.len() - tail);
+        let tokens = &mut Arc::make_mut(&mut self.tokens).starts;
+        let first = tokens.partition_point(|(at, _)| *at < head);
+        let next = tokens.partition_point(|(at, _)| *at < cut);
+        for (at, _) in &mut tokens[next..] {
+            *at = *at - cut + end;
+        }
+        // The last token the edit took the beginning of goes on behind it.
+        if first < next {
+            let (_, format) = tokens[next - 1];
+            tokens.splice(first..next, [(end, format)]);
+        }
+    }
+
+    #[cfg(test)]
+    pub fn is_fresh(&self) -> bool {
+        self.fresh
+    }
+
+    /// The formats from the byte `from` on, each with the byte it ends at.
+    pub(super) fn at(&self, from: usize) -> impl Iterator<Item = (usize, Option<&TextFormat>)> {
+        let Tokens { starts, formats } = &*self.tokens;
+        let next = starts.partition_point(|(start, _)| *start <= from);
+        (next..=starts.len()).map(move |next| {
+            let end = starts.get(next).map_or(usize::MAX, |(at, _)| *at);
+            let format = next.checked_sub(1).map(|at| &formats[starts[at].1]);
+            (end, format)
+        })
+    }
+}
+
+fn tokens(style: &Style, theme: &CodeTheme, code: &str, language: &str) -> Tokens {
+    // egui_extras keeps its syntaxes in a context, which it locks while it reads a text. The
+    // window's own would stop with it.
+    static CONTEXT: LazyLock<Mutex<Context>> = LazyLock::new(Mutex::default);
+    let ctx = CONTEXT.lock().unwrap_or_else(PoisonError::into_inner);
+    let job = highlight(&ctx, style, theme, code, language);
+    // It keeps its last results, too, until two frames have ended.
+    for _ in 0..2 {
+        ctx.memory_mut(|m| m.caches.update());
+    }
+    let mut formats: Vec<TextFormat> = vec![];
+    let mut starts: Vec<(usize, usize)> = vec![];
+    for section in job.sections {
+        let known = formats.iter().position(|format| *format == section.format);
+        let format = known.unwrap_or_else(|| {
+            formats.push(section.format);
+            formats.len() - 1
+        });
+        if starts.last().is_none_or(|(_, last)| *last != format) {
+            starts.push((section.byte_range.start, format));
+        }
+    }
+    Tokens {
+        starts,
+        formats: Arc::new(formats),
+    }
+}

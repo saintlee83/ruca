@@ -279,6 +279,8 @@ mod tests {
                 cursor: Color32::YELLOW,
                 selection: Color32::BLUE,
                 ansi: crate::terminal_themes::BUILT_IN[0].ansi,
+                contrast: 1.0,
+                bold_bright: false,
             };
             let found = terminal::Found::new(find, false, false);
             let marks = terminal::Marks {

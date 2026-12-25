@@ -3,7 +3,7 @@
 //! or the selection/undo model, including while an IME is composing.
 use crate::{egui, theme, workbench::disk_change::lines::Lines};
 use egui::{Galley, Id, Rect, Shape, Ui, pos2, vec2};
-use std::sync::Arc;
+use std::sync::{Arc, Weak};
 
 // Orca bounds the number of lines per side and the combined UTF-16 length.
 const MAX_LINES: usize = 120_000;
@@ -17,6 +17,8 @@ pub(crate) struct Display {
 }
 
 struct Plan {
+    /// The layout this was made for. It stays the same one while its text does.
+    source: Weak<Galley>,
     key: Id,
     lines: Lines,
     bands: Vec<Band>,
@@ -35,7 +37,7 @@ struct Band {
 }
 
 impl Plan {
-    fn new(ui: &Ui, key: Id, old: &str, galley: &Galley, split: bool, wrap: f32) -> Self {
+    fn new(ui: &Ui, key: Id, old: &str, galley: &Arc<Galley>, split: bool, wrap: f32) -> Self {
         let new = galley.text();
         let lines = Lines::comparing(old, new, crate::diff::show_whitespace(ui.ctx()));
         let font = egui::TextStyle::Monospace.resolve(ui.style());
@@ -112,6 +114,7 @@ impl Plan {
             }
         }
         Self {
+            source: Arc::downgrade(galley),
             key,
             lines,
             bands,
@@ -154,16 +157,14 @@ impl Display {
         wrap: f32,
     ) -> Arc<Galley> {
         let key = Id::new((
-            galley.text(),
-            galley.rows.len(),
-            galley.size().y.to_bits(),
             split,
             crate::diff::show_whitespace(ui.ctx()),
             wrap.to_bits(),
             egui::TextStyle::Monospace.resolve(ui.style()),
             ui.ctx().pixels_per_point().to_bits(),
         ));
-        if self.plan.as_ref().is_none_or(|p| p.key != key) {
+        let made = |plan: &Plan| plan.key == key && plan.source.as_ptr() == Arc::as_ptr(&galley);
+        if !self.plan.as_ref().is_some_and(made) {
             // A paste can cross the render limit *during* this frame.
             if self.limited(galley.text()) {
                 self.plan = None;

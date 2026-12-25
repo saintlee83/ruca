@@ -3,7 +3,9 @@ use super::{
     Desktop, Icon, RichText, Ui, calendar_date, controls, diagnose, egui, end_row_before_combo,
     group, named, quiet, row, scrollback, shortcuts, theme, worked_for,
 };
-use crate::{job::Job, review::custom_command, shortcuts::Command};
+use crate::{
+    job::Job, review::custom_command, shortcuts::Command, terminal::feel::settings as feel,
+};
 
 impl Desktop {
     pub(super) fn git_settings(&mut self, ui: &mut Ui) {
@@ -324,6 +326,7 @@ impl Desktop {
             );
             controls::switch_row(ui, &mut self.settings.cursor_blink, "Blinking cursor");
             quiet(ui, "Make the selected cursor shape blink.");
+            feel::cursor(ui, &mut self.settings.terminal_feel);
         });
         self.terminal_theme_settings(ui);
         // Orca's Window and Terminal panes.
@@ -347,6 +350,7 @@ impl Desktop {
                     );
                 });
             }
+            feel::hide(ui, &mut self.settings.terminal_feel);
         });
         group(ui, "Terminal panes", |ui| {
             row(ui, "Inactive pane opacity", "Dim unfocused panes.", |ui| {
@@ -359,9 +363,12 @@ impl Desktop {
                 );
             });
         });
+        group(ui, "Rendering", |ui| {
+            feel::rendering(ui, &mut self.settings.terminal_feel);
+        });
         // Orca's terminal interaction.
         group(ui, "Interaction", |ui| {
-            controls::switch_row(ui, &mut self.settings.copy_on_select, "Copy on select");
+            feel::scrolling(ui, &mut self.settings.terminal_feel);
             controls::switch_row(
                 ui,
                 &mut self.settings.right_click_paste,
@@ -371,6 +378,9 @@ impl Desktop {
                 ui,
                 "Right-click pastes the clipboard into the terminal. Use Ctrl+right-click to open the context menu.",
             );
+            feel::follow(ui, &mut self.settings.terminal_feel);
+            controls::switch_row(ui, &mut self.settings.copy_on_select, "Copy on select");
+            feel::trim(ui, &mut self.settings.terminal_feel);
             controls::switch_row(
                 ui,
                 &mut self.settings.osc52_clipboard,

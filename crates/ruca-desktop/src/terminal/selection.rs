@@ -1,5 +1,5 @@
 //! What is selected in a pane, which may reach past the rows on the screen.
-use super::{CellPos, Place, Terminal, cells};
+use super::{CellPos, Place, Terminal, cells, theme};
 use eframe::egui::{self, Pos2, Rect, Ui, Vec2};
 use std::time::Duration;
 
@@ -24,6 +24,14 @@ impl Terminal {
     /// The text of the selection, when there is one.
     pub fn selected_text(&self) -> Option<String> {
         self.text_since(0)
+    }
+
+    /// What a copy of the selection takes: with Orca's Trim indentation on copy, without the
+    /// margin that all its lines share.
+    pub(crate) fn copied_text(&self, ctx: &egui::Context) -> Option<String> {
+        let text = self.selected_text()?;
+        let trim = theme::terminal_prefs(ctx).feel.trim_copy;
+        Some(if trim { without_margin(&text) } else { text })
     }
 
     /// The text of the selection from the row `line` on.
@@ -104,5 +112,41 @@ impl Terminal {
             to.1 = if past < 0.0 { 0 } else { cols - 1 };
         }
         self.selection = Some(self.session.with_screen(|s| cells::drag(s, from, to)));
+    }
+}
+
+/// The lines without the spaces they all start with; a blank line counts for nothing.
+fn without_margin(text: &str) -> String {
+    let margin = text
+        .split('\n')
+        .map(|line| (line.len() - line.trim_start_matches(' ').len(), line.len()))
+        .filter(|(spaces, whole)| spaces < whole)
+        .map(|(spaces, _)| spaces)
+        .min()
+        .unwrap_or(0);
+    let lines = text.split('\n').map(|line| line.get(margin..));
+    lines
+        .map(Option::unwrap_or_default)
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_copy_loses_only_the_margin_all_its_lines_share() {
+        for (text, trimmed) in [
+            ("    if a {\n      b\n\n    }", "if a {\n  b\n\n}"),
+            ("  한글\n   \n    x", "한글\n \n  x"),
+            ("  one", "one"),
+            // From the middle of a line on, or with a line at the edge, there is no margin.
+            ("one\n  two", "one\n  two"),
+            ("  \n    ", "  \n    "),
+            ("", ""),
+        ] {
+            assert_eq!(without_margin(text), trimmed, "{text:?}");
+        }
     }
 }

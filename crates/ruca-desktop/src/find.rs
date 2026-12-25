@@ -3,8 +3,17 @@
 use crate::controls;
 use crate::icons::Icon;
 use crate::theme;
-use eframe::egui::{self, Ui};
+use eframe::egui::{self, Ui, text::LayoutJob};
 use std::ops::Range;
+use std::sync::{Arc, Weak};
+
+/// A search, by what it asked for and the layout of the text it was made in.
+#[derive(Clone)]
+struct Search {
+    asked: (String, [bool; 3]),
+    text: Weak<LayoutJob>,
+    found: Arc<Vec<Range<usize>>>,
+}
 
 #[derive(Clone, Default)]
 pub struct Find {
@@ -19,6 +28,7 @@ pub struct Find {
     pub word: bool,
     pub regex: bool,
     pub preserve_case: bool,
+    last: Option<Search>,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -129,6 +139,34 @@ impl Find {
             .filter(|m| !m.is_empty())
             .map(|m| m.range())
             .collect()
+    }
+
+    /// The same, kept while neither the question nor the text changes. `laid` is the
+    /// layout of `text`, if it has one yet.
+    pub fn found_in(
+        &mut self,
+        text: &str,
+        laid: Option<&Arc<LayoutJob>>,
+    ) -> Arc<Vec<Range<usize>>> {
+        let asked = (self.query.clone(), [self.case, self.word, self.regex]);
+        if let (Some(laid), Some(last)) = (laid, &self.last)
+            && last.asked == asked
+            && last.text.as_ptr() == Arc::as_ptr(laid)
+        {
+            return last.found.clone();
+        }
+        let found = Arc::new(self.found(text));
+        self.last = laid.map(|laid| Search {
+            asked,
+            text: Arc::downgrade(laid),
+            found: found.clone(),
+        });
+        found
+    }
+
+    /// Drops the last search's matches, for a file that is no longer in front.
+    pub fn forget(&mut self) {
+        self.last = None;
     }
 
     /// What a match is replaced with: a regular expression's groups filled in, and the

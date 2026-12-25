@@ -446,10 +446,8 @@ impl Desktop {
                 }
                 self.listings_stale = true;
                 self.rows_stale |= self.rows_job.is_some();
-                if let Some(explorer) = &mut self.explorer
-                    && let Err(e) = explorer.refresh()
-                {
-                    self.error = Some(e.to_string());
+                if let Some(explorer) = &mut self.explorer {
+                    explorer.refresh_by_hand();
                 }
             }
             None => {}
@@ -604,7 +602,8 @@ impl Desktop {
                     self.file_copy.allow_moving(workspace, path)?;
                     explorer.removable(path)?;
                     trashed.push(Trashed::throw(&self.bin, &explorer.root, workspace, path)?);
-                    explorer.removed(path)
+                    explorer.removed(path);
+                    Ok(())
                 })
             }
             _ => Ok(()),
@@ -627,18 +626,14 @@ impl Desktop {
                     *picked = now;
                 }
             }
-            self.tree_undo = self
-                .workspace
-                .clone()
-                .map(|here| (here, Undo::Moved(to, from)));
+            self.tree_undo
+                .insert(workspace.clone(), (explorer.id, Undo::Moved(to, from)));
         }
         if !trashed.is_empty() {
             // Command-Z works right after, also for an item deleted from its menu.
             self.tree_keys = true;
-            self.tree_undo = self
-                .workspace
-                .clone()
-                .map(|here| (here, Undo::Trashed(trashed)));
+            self.tree_undo
+                .insert(workspace.clone(), (explorer.id, Undo::Trashed(trashed)));
         }
         if matches!(prompt, Prompt::TrashMany { .. }) && result.is_ok() {
             self.tree_selection.clear();
@@ -697,11 +692,12 @@ impl Desktop {
         self.tree_shown() && self.tree_takes_keys(ctx)
     }
 
-    /// Whether Command-Z has a change of this workspace's explorer to undo.
+    /// Whether Command-Z has a change of this workspace's explorer to undo. One that was made in
+    /// another folder at the same path is none of it.
     pub(crate) fn tree_can_undo(&self) -> bool {
-        self.tree_undo
-            .as_ref()
-            .is_some_and(|(made, _)| Some(made) == self.workspace.as_ref())
+        let made = (self.workspace.as_ref()).and_then(|here| self.tree_undo.get(here));
+        let shown = self.explorer.as_ref().map(|tree| tree.id);
+        made.is_some_and(|(folder, _)| Some(*folder) == shown)
     }
 
     /// Orca's keys in the tree once a row was clicked, while nothing else has the keyboard:
@@ -731,7 +727,11 @@ impl Desktop {
         } else {
             None
         };
-        if let Some(step) = step.filter(|_| !order.is_empty()) {
+        // A row picked before it is listed, as a pasted one is, comes with the next list.
+        let coming = at.is_none()
+            && cursor.is_some()
+            && self.explorer.as_ref().is_some_and(|tree| !tree.settled());
+        if let Some(step) = step.filter(|_| !order.is_empty() && !coming) {
             let next = at.map_or(0, |at| {
                 (at as isize + step).clamp(0, order.len() as isize - 1) as usize
             });
@@ -753,30 +753,29 @@ impl Desktop {
             return;
         }
         if pressed(ui, Modifiers::COMMAND, Key::Z) {
-            // Only a change made in this workspace's explorer is undone here.
-            let here = self.workspace.clone();
-            let undo = self
-                .tree_undo
-                .take()
-                .filter(|(made, _)| Some(made) == here.as_ref());
-            if let Some((here, Undo::Trashed(items))) = undo {
-                self.put_back(ui.ctx(), here, items);
-            } else if let Some((here, Undo::Moved(now, was))) = undo {
+            // Only a change made in this workspace's explorer is undone here. The others wait
+            // for theirs.
+            let here = self.workspace.as_ref().filter(|_| self.tree_can_undo());
+            let undo = here.and_then(|here| self.tree_undo.remove_entry(here));
+            if let Some((here, (root, Undo::Trashed(items)))) = undo {
+                self.put_back(ui.ctx(), here, root, items);
+            } else if let Some((here, (_, Undo::Moved(now, was)))) = undo {
                 let undone = if now.parent() == was.parent() {
                     let name = was
                         .file_name()
                         .map(|n| n.to_string_lossy().into_owned())
                         .unwrap_or_default();
                     self.change_entry(Prompt::Rename {
-                        workspace: here,
+                        workspace: here.clone(),
                         path: now,
                         name,
                     })
                 } else {
-                    self.move_dragged(here, now, was.parent().unwrap_or(Path::new("")))
+                    let folder = was.parent().unwrap_or(Path::new(""));
+                    self.move_dragged(here.clone(), now, folder)
                 };
                 // The undo is not itself undone by the next Command-Z.
-                self.tree_undo = None;
+                self.tree_undo.remove(&here);
                 if let Err(e) = undone {
                     self.error = Some(e.to_string());
                 }
@@ -797,7 +796,7 @@ impl Desktop {
             && is_dir
         {
             if let Some(explorer) = &mut self.explorer {
-                let _ = explorer.toggle(path);
+                explorer.toggle(&path);
             }
         } else if pressed(ui, Modifiers::NONE, Key::Enter) {
             let name = path
@@ -880,14 +879,16 @@ impl Desktop {
         });
         if refresh {
             self.invalidate_explorer_search();
-            if let Some(explorer) = &mut self.explorer
-                && let Err(e) = explorer.refresh()
-            {
-                self.error = Some(e.to_string());
+            if let Some(explorer) = &mut self.explorer {
+                explorer.refresh_by_hand();
             }
         }
-        if let Some(explorer) = &mut self.explorer {
-            explorer.read_marks(ui.ctx());
+        // No read begins in a worktree that is being deleted: Windows would keep the folder.
+        if !(cfg!(windows) && self.deleting_worktree())
+            && let Some(explorer) = &mut self.explorer
+            && let Err(e) = explorer.poll(ui.ctx())
+        {
+            self.error = Some(e.to_string());
         }
         self.sparse_explorer_toolbar(ui);
         // Orca's one search field: while it holds a query, file names and text cover the tree.
@@ -907,6 +908,8 @@ impl Desktop {
         let mut renamed = None::<bool>;
         if collapse {
             explorer.collapse_all();
+            // The row it is in may be gone.
+            *renaming = None;
         }
         let current = match self.benches.get(&workspace).and_then(|tabs| tabs.front()) {
             Some(Tab::File(path)) => Some(path.as_path()),
@@ -917,11 +920,13 @@ impl Desktop {
         let arrived = current.filter(|path| self.shown_file.as_deref() != Some(*path));
         if let Some(path) = arrived {
             explorer.reveal(path);
+            self.tree_scroll = Some(path.to_owned());
         }
         if self.shown_file.as_deref() != current {
             self.shown_file = current.map(Path::to_owned);
         }
         let explorer = &*explorer;
+        let slow = explorer.slow(ui.ctx());
         let display_root = explorer.display_root();
         let fill = RowFill {
             hover: p.hover(p.sidebar),
@@ -949,25 +954,31 @@ impl Desktop {
                             .iter()
                             .filter(|(path, _)| path.starts_with(display_root));
                         if rows.is_empty() && failed.clone().next().is_none() {
-                            controls::empty_state(ui, "No files in this workspace");
+                            if explorer.listed() {
+                                controls::empty_state(ui, "No files in this workspace");
+                            } else if slow {
+                                controls::empty_state(ui, "Loading…");
+                            }
                         }
                         for row in &rows {
                             let entry = row.entry;
                             let name = entry.name.to_string_lossy();
                             order.push((row.path.clone(), entry.is_dir, row.expanded));
                             let picked = selection.contains(&row.path);
-                            let (rect, response) = ui
-                                .push_id((&workspace, &row.path), |ui| {
-                                    controls::row(
-                                        ui,
-                                        24.0,
-                                        current == Some(row.path.as_path()) || picked,
-                                        entry.can_open,
-                                        fill,
-                                        &name,
-                                    )
-                                })
-                                .inner;
+                            let size = vec2(ui.available_width(), 24.0);
+                            let (_, rect) = ui.allocate_space(size);
+                            // By its path: its menu stays open when a row comes in above.
+                            let response = controls::row_at(
+                                ui,
+                                ui.id().with((&workspace, &row.path)),
+                                rect,
+                                [
+                                    current == Some(row.path.as_path()) || picked,
+                                    entry.can_open,
+                                ],
+                                fill,
+                                &name,
+                            );
                             let response = if entry.can_open {
                                 file_drop::row(response, &workspace, &row.path, Some(selection))
                             } else {
@@ -988,9 +999,7 @@ impl Desktop {
                                     &row.path,
                                 );
                             }
-                            if arrived == Some(row.path.as_path())
-                                || scroll_to.as_deref() == Some(row.path.as_path())
-                            {
+                            if scroll_to.as_deref() == Some(row.path.as_path()) {
                                 response.scroll_to_me(Some(Align::Center));
                             }
                             let middle = rect.center().y;
@@ -1026,25 +1035,35 @@ impl Desktop {
                                     p.muted_foreground,
                                 );
                             }
-                            icons::paint(
-                                ui.painter(),
-                                Rect::from_center_size(pos2(left + 21.0, middle), vec2(14.0, 14.0)),
-                                if entry.is_dir {
-                                    Icon::Folder
-                                } else {
-                                    crate::file_icons::for_path(&name)
-                                },
-                                p.muted_foreground.gamma_multiply(fade),
-                            );
+                            let icon =
+                                Rect::from_center_size(pos2(left + 21.0, middle), vec2(14.0, 14.0));
+                            if row.opening && slow {
+                                egui::Spinner::new().paint_at(ui, icon);
+                            } else {
+                                icons::paint(
+                                    ui.painter(),
+                                    icon,
+                                    if entry.is_dir {
+                                        Icon::Folder
+                                    } else {
+                                        crate::file_icons::for_path(&name)
+                                    },
+                                    p.muted_foreground.gamma_multiply(fade),
+                                );
+                            }
                             let editing = renaming.as_mut().filter(|(path, _)| *path == row.path);
                             if let Some((_, typed)) = editing {
                                 let field_rect = Rect::from_min_max(
                                     pos2(left + 30.0, rect.top() + 2.0),
                                     pos2(rect.right() - 6.0, rect.bottom() - 2.0),
                                 );
+                                // Its own id: a row that comes in above must not make it another
+                                // field, without what is selected in it.
                                 let field = ui.put(
                                     field_rect,
-                                    egui::TextEdit::singleline(typed).font(theme::sans(13.0)),
+                                    egui::TextEdit::singleline(typed)
+                                        .id(ui.id().with(("rename", &row.path)))
+                                        .font(theme::sans(13.0)),
                                 );
                                 controls::name(&field, "File name");
                                 if !field.has_focus() && !field.lost_focus() {
@@ -1119,11 +1138,15 @@ impl Desktop {
                         // Orca's error state for a folder that could not be read.
                         for (folder, why) in failed {
                             ui.add_space(4.0);
+                            let name = if folder.as_os_str().is_empty() {
+                                location.clone()
+                            } else {
+                                folder.display().to_string()
+                            };
                             ui.colored_label(
                                 p.destructive,
                                 egui::RichText::new(format!(
-                                    "Could not load this folder: {}: {why}",
-                                    folder.display()
+                                    "Could not load this folder: {name}: {why}"
                                 ))
                                 .size(12.0),
                             );
@@ -1133,10 +1156,9 @@ impl Desktop {
                         }
                         // Orca's background menu, on the empty area below the rows.
                         let height = ui.available_height().max(48.0);
-                        let (_, empty) = ui.allocate_exact_size(
-                            vec2(ui.available_width(), height),
-                            Sense::click(),
-                        );
+                        let (_, area) = ui.allocate_space(vec2(ui.available_width(), height));
+                        // Its menu stays open when the rows change.
+                        let empty = ui.interact(area, ui.id().with("background"), Sense::click());
                         empty.widget_info(|| {
                             WidgetInfo::labeled(WidgetType::Other, true, "Explorer background")
                         });
@@ -1164,6 +1186,20 @@ impl Desktop {
                         });
                     });
             });
+        // A row to scroll to or to rename in can still come with the next list.
+        let listed = |path: &Path| order.iter().any(|(row, ..)| row == path);
+        if !explorer.settled() {
+            self.tree_scroll = scroll_to.filter(|path| !listed(path));
+        } else if let Some((path, name)) = renaming.take_if(|(path, _)| !listed(path))
+            && explorer.root.symlink_metadata(&path).is_ok()
+        {
+            // A hidden file or one past the tree's page cannot be edited inline.
+            self.prompt = Some(Prompt::Rename {
+                workspace: workspace.clone(),
+                path,
+                name,
+            });
+        }
         if empty_clicked {
             self.tree_selection.clear();
             self.tree_anchor = None;
@@ -1222,16 +1258,11 @@ impl Desktop {
             self.explorer_action(ui.ctx(), &workspace, ask);
         }
         if let Some(explorer) = &mut self.explorer {
-            if let Some(folder) = more
-                && let Err(e) = explorer.show_more(&folder)
-            {
-                self.error = Some(e.to_string());
+            if let Some(folder) = more {
+                explorer.show_more(&folder);
             }
             if let Some(folder) = retry {
-                explorer.failed.remove(&folder);
-                if let Err(e) = explorer.toggle(folder) {
-                    self.error = Some(e.to_string());
-                }
+                explorer.retry(&folder);
             }
         }
         if let Some(path) = directory {
@@ -1344,26 +1375,11 @@ impl Desktop {
             }
             RowAsk::Collapse(folder) => {
                 if let Some(explorer) = &mut self.explorer {
-                    let _ = explorer.toggle(folder);
+                    explorer.toggle(&folder);
                 }
             }
             RowAsk::FindIn(folder) => self.search.find_in(&folder),
-            RowAsk::Rename(path, name) => {
-                // A hidden file or one past the tree's page cannot be edited inline.
-                if self
-                    .explorer
-                    .as_ref()
-                    .is_some_and(|tree| tree.rows().iter().any(|r| r.path == path))
-                {
-                    self.renaming_entry = Some((path, name));
-                } else {
-                    self.prompt = Some(Prompt::Rename {
-                        workspace: workspace.to_owned(),
-                        path,
-                        name,
-                    });
-                }
-            }
+            RowAsk::Rename(path, name) => self.renaming_entry = Some((path, name)),
         }
     }
 }

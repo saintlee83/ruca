@@ -322,7 +322,7 @@ fn filename_blur_keeps_its_source_and_refuses_an_external_replacement() -> io::R
     assert_eq!(edit(&h).value, "changed.txt");
     fs::rename(path.join("notes.txt"), path.join("backup.txt"))?;
     fs::write(path.join("notes.txt"), "replacement")?;
-    h.state_mut().explorer.as_mut().unwrap().refresh()?;
+    h.state_mut().explorer.as_mut().unwrap().refresh();
     key(&mut h, Key::Enter);
     assert!(!path.join("changed.txt").exists());
     assert_eq!(fs::read_to_string(path.join("notes.txt"))?, "replacement");

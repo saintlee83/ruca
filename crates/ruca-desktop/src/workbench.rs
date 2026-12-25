@@ -14,6 +14,7 @@ mod editor_view;
 mod file_diff;
 pub(crate) mod file_drop;
 mod folding;
+pub(crate) mod go_to_line;
 mod markdown_notes;
 mod preview_find;
 mod quick;
@@ -29,6 +30,7 @@ pub(crate) mod terminal_app;
 mod terminal_chat;
 mod terminal_launch;
 mod terminal_reopen;
+mod text_layout;
 pub(crate) use tab_closing::{ClosingTabs, ReturnInput};
 pub(crate) use tab_input::QueuedSwitch;
 pub(crate) use tab_menu::reference as tab_reference;
@@ -969,6 +971,7 @@ impl Desktop {
             tabs.reveal(Tab::Browser);
         }
         self.settle_tabs();
+        self.forget_closed(ctx);
         self.restore_tab_input(ctx);
         if self.page != Page::Artifacts {
             self.artifacts.leave();
@@ -2674,6 +2677,7 @@ impl Desktop {
             ui.make_persistent_id("find-query"),
             ui.make_persistent_id("find-replacement"),
         ];
+        go_to_line::share_fields(ui.ctx(), id, fields);
         // `editor.markdownPreview`, read here so a terminal keeps the same keys for paste.
         let mut toggle = focused
             && markdown
@@ -3143,13 +3147,16 @@ impl Desktop {
         let Some(doc) = explorer.documents.get_mut(index) else {
             return;
         };
+        let mut kept = text_layout::Kept::load(ui.ctx(), id);
+        // What is known of the text, unless something but the text field changed it since.
+        let known = kept.layout.as_ref().filter(|l| l.text() == doc.text);
         // The find bar changes the text before it is laid out, and names what to show.
         let mut edited = false;
-        let mut found = vec![];
+        let mut found = Default::default();
         let mut reveal = None;
         let mut closed = false;
         if let Some(find) = &mut view.find {
-            let now = find.found(&doc.text);
+            let now = find.found_in(&doc.text, known.map(|l| &l.galley.job));
             let asked = |find: &find::Find| (find.query.clone(), find.case, find.word, find.regex);
             let before = asked(find);
             let step = find.bar(
@@ -3183,11 +3190,14 @@ impl Desktop {
             }
             // A search through a large file is slow: not twice for the same question.
             found = if edited || asked(find) != before {
-                find.found(&doc.text)
+                let laid = known.filter(|_| !edited);
+                find.found_in(&doc.text, laid.map(|l| &l.galley.job))
             } else {
                 now
             };
         }
+        // Replacing changed the text.
+        let known = known.filter(|_| !edited);
         let current = view.find.as_ref().and_then(|find| find.current.clone());
         if closed {
             view.find = None;
@@ -3195,7 +3205,9 @@ impl Desktop {
         // Closing the bar gives the editor the keyboard back.
         let mut focus = closed;
         // Explorer can open this file before either Git surface is mounted.
-        if let Some(marker) = crate::conflicts::editor_navigation(ui, id, &doc.text) {
+        let conflicts = known.is_none_or(|l| l.conflicts);
+        let conflicts = if conflicts { doc.text.as_str() } else { "" };
+        if let Some(marker) = crate::conflicts::editor_navigation(ui, id, conflicts) {
             reveal = Some(marker);
             focus = true;
         }
@@ -3240,11 +3252,11 @@ impl Desktop {
         let row_height = ui.text_style_height(&egui::TextStyle::Monospace);
         let rows = ((ui.available_height() - 20.0) / row_height).max(16.0) as usize;
         // The gutter is as wide as the last line's number.
-        let lines = doc.text.bytes().filter(|byte| *byte == b'\n').count() + 1;
+        let lines = known.map_or_else(|| doc.text.matches('\n').count() + 1, |l| l.end().line);
         let digits = lines.to_string().len().max(2) as f32;
         let gutter = digits * ui.fonts(|fonts| fonts.glyph_width(&font, '0')) + 16.0;
-        // Colors follow the file's extension. Every edit highlights the whole text again.
-        // shortcut: larger files stay plain to keep typing responsive, highlight incrementally to lift the limit.
+        // Colors follow the file's extension. After an edit the whole text is read again.
+        // shortcut: larger files stay plain, a worker would take seconds for each edit, read only what changed to lift the limit.
         let language = doc
             .path
             .extension()
@@ -3311,24 +3323,11 @@ impl Desktop {
                     ui.set_clip_rect(clip);
                 }
                 let comparison = parent.painter().add(egui::Shape::Noop);
+                let laid = &mut kept.layout;
                 let mut layouter = |ui: &Ui, text: &dyn egui::TextBuffer, wrap_width: f32| {
-                    let mut job = match &language {
-                        Some(language) => egui_extras::syntax_highlighting::highlight(
-                            ui.ctx(),
-                            ui.style(),
-                            &egui_extras::syntax_highlighting::CodeTheme::from_style(ui.style()),
-                            text.as_str(),
-                            language,
-                        ),
-                        None => egui::text::LayoutJob::simple(
-                            text.as_str().to_owned(),
-                            egui::TextStyle::Monospace.resolve(ui.style()),
-                            ui.visuals().text_color(),
-                            wrap_width,
-                        ),
-                    };
-                    job.wrap.max_width = wrap_width;
-                    let galley = ui.fonts(|fonts| fonts.layout_job(job));
+                    let text = text.as_str();
+                    let now = text_layout::Layout::of(ui, laid.as_ref(), text, wrap_width);
+                    let galley = laid.insert(now).galley.clone();
                     if let Some(view) = display.as_mut() {
                         view.layout(
                             ui,
@@ -3377,6 +3376,14 @@ impl Desktop {
                     .desired_rows(rows)
                     .layouter(&mut layouter)
                     .show(ui);
+                let Some(laid) = &kept.layout else {
+                    return None;
+                };
+                kept.colors
+                    .update(ui, &laid.galley.job, language.as_deref());
+                let clip = ui.clip_rect();
+                let shown = text_layout::rows_in_view(&output, clip);
+                kept.paint(ui, marks, &output, shown.clone());
                 crate::text_menu::drawn(&output, markdown);
                 if doc.read_only {
                     // Once the file can be edited, undo must not bring back what could not be read.
@@ -3403,9 +3410,9 @@ impl Desktop {
                 if focused && response.changed() {
                     edited = true;
                     // The matches were found in the text this edit replaced.
-                    found = match &view.find {
-                        Some(find) => find.found(&doc.text),
-                        None => vec![],
+                    found = match &mut view.find {
+                        Some(find) => find.found_in(&doc.text, Some(&laid.galley.job)),
+                        None => Default::default(),
                     };
                 }
                 if focus {
@@ -3413,7 +3420,6 @@ impl Desktop {
                 }
                 let text = doc.text.as_str();
                 let origin = output.galley_pos.to_vec2();
-                let clip = ui.clip_rect();
                 if folds.follow()
                     && let Some(range) = output.state.cursor.char_range()
                 {
@@ -3425,31 +3431,20 @@ impl Desktop {
                     clip.y_range(),
                 ));
                 let mut toggled = None;
-                // The galley counts characters, the matches bytes.
-                let (mut byte, mut chars) = (0, 0);
-                let ranges: Vec<_> = found
-                    .iter()
-                    .map(|m| {
-                        chars += text[byte..m.start].chars().count();
-                        byte = m.start;
-                        (
-                            chars..chars + text[m.clone()].chars().count(),
-                            current.as_ref() == Some(m),
-                        )
-                    })
-                    .collect();
                 let highlight = Color32::from_rgb(0xfa, 0xcc, 0x15);
                 let mut shapes = vec![];
-                let (mut start, mut line, mut numbered) = (0, 1, true);
-                for row in &output.galley.rows {
-                    let count = row.char_count_including_newline();
+                let rows = &output.galley.rows;
+                for index in shown {
+                    let row = &rows[index];
+                    let (start, end) = (laid.start(index), laid.start(index + 1).byte);
+                    let line = start.line;
+                    let numbered = index == 0 || rows[index - 1].ends_with_newline;
                     let rect = row.rect().translate(origin);
-                    let last = row.ends_with_newline
-                        || std::ptr::eq(row, output.galley.rows.last().unwrap_or(row));
+                    let last = row.ends_with_newline || index + 1 == rows.len();
                     let folded = folding && last && folds.is_folded(line);
                     // A row inside a fold has no height.
                     let shown = rect.height() > 0.0;
-                    if shown && rect.bottom() >= clip.top() && rect.top() <= clip.bottom() {
+                    if shown {
                         if numbered {
                             ui.painter().text(
                                 pos2(output.galley_pos.x - 12.0, rect.center().y),
@@ -3485,7 +3480,8 @@ impl Desktop {
                                 output.galley_pos.x - 12.0..=output.galley_pos.x,
                                 rect.y_range(),
                             );
-                            if folding && folds.chevron(ui, line, lane, over_gutter) {
+                            let rest = &text[start.byte..];
+                            if folding && folds.chevron(ui, line, rest, lane, over_gutter) {
                                 toggled = Some(line);
                             }
                         }
@@ -3497,7 +3493,7 @@ impl Desktop {
                         if let Some(pair) = pair {
                             for at in pair {
                                 if let Some(glyph) =
-                                    at.checked_sub(start).and_then(|i| row.glyphs.get(i))
+                                    at.checked_sub(start.char).and_then(|i| row.glyphs.get(i))
                                 {
                                     let bounds = glyph.logical_rect().translate(rect.min.to_vec2());
                                     shapes.push(egui::Shape::rect_filled(
@@ -3534,21 +3530,25 @@ impl Desktop {
                                 );
                             }
                         }
-                        let first = ranges.partition_point(|(m, _)| m.end <= start);
-                        for (m, current) in ranges[first..]
-                            .iter()
-                            .take_while(|(m, _)| m.start < start + count)
-                        {
-                            let left = rect.left() + row.x_offset(m.start.saturating_sub(start));
-                            let right = rect.left() + row.x_offset(m.end - start);
-                            let mark = Rect::from_x_y_ranges(left..=right, rect.y_range());
+                        // The galley counts characters, the matches bytes.
+                        let (mut byte, mut column) = (start.byte, 0);
+                        let mut edge = |at: usize| {
+                            let at = at.clamp(byte, end);
+                            column += text[byte..at].chars().count();
+                            byte = at;
+                            rect.left() + row.x_offset(column)
+                        };
+                        let first = found.partition_point(|m| m.end <= start.byte);
+                        for m in found[first..].iter().take_while(|m| m.start < end) {
+                            let mark =
+                                Rect::from_x_y_ranges(edge(m.start)..=edge(m.end), rect.y_range());
                             shapes.push(egui::Shape::rect_filled(
                                 mark,
                                 2.0,
                                 highlight.gamma_multiply(0.25),
                             ));
                             // The current match is outlined: a stronger fill would hide it.
-                            if *current {
+                            if current.as_ref() == Some(m) {
                                 shapes.push(egui::Shape::rect_stroke(
                                     mark,
                                     2.0,
@@ -3578,9 +3578,6 @@ impl Desktop {
                         ui.interact(shown, ui.id().with("inline-blame"), egui::Sense::hover())
                             .on_hover_ui(|ui| crate::blame::card(ui, blame));
                     }
-                    start += count;
-                    numbered = row.ends_with_newline;
-                    line += usize::from(numbered);
                 }
                 ui.painter().set(marks, egui::Shape::Vec(shapes));
                 if let Some(line) = toggled {
@@ -3608,7 +3605,7 @@ impl Desktop {
                 // is put back, for the menu to act on.
                 let right = response.hovered() && ui.input(|i| i.pointer.secondary_pressed());
                 let mut selected = output.state.cursor.char_range();
-                let chars = text.chars().count();
+                let chars = laid.end().char;
                 if right
                     && let Some(kept) = view.kept_selection.filter(|r| {
                         !r.is_empty() && r.primary.index.max(r.secondary.index) <= chars
@@ -3630,10 +3627,12 @@ impl Desktop {
                     let end = output
                         .galley
                         .pos_from_cursor(egui::text::CCursor::new(last));
+                    let [from, to] = range.sorted_cursors().map(|at| laid.place(at.index));
                     (added_to_chat, selection_note) = markdown_notes::Source {
                         path: &doc.path,
                         text,
-                        range,
+                        range: from.byte..to.byte,
+                        lines: [from.line, to.line],
                         at: pos2(
                             output.galley_pos.x - gutter_width,
                             output.galley_pos.y + end.top(),
@@ -3644,16 +3643,14 @@ impl Desktop {
                     .show(ui, &response);
                 }
                 // The next step starts from where the cursor is, focused or not.
-                output.state.cursor.char_range().map(|range| {
-                    text.char_indices()
-                        .nth(range.primary.index)
-                        .map_or(text.len(), |(byte, _)| byte)
-                })
+                let caret = output.state.cursor.char_range()?;
+                Some(laid.place(caret.primary.index))
             },
         );
+        kept.store(ui.ctx(), id);
         ui.data_mut(|d| d.insert_temp(folds_id, folds));
         if let (Some(find), Some(cursor)) = (&mut view.find, cursor) {
-            find.cursor = cursor;
+            find.cursor = cursor.byte;
         }
         if edited {
             self.edited_at = Some(std::time::Instant::now());
@@ -3662,13 +3659,9 @@ impl Desktop {
             return;
         }
         // Lines of a file with edits no longer match the ones Git would blame.
-        self.caret = cursor.filter(|_| !changes && !doc.dirty()).map(|byte| {
-            let line = doc.text.as_bytes()[..byte]
-                .iter()
-                .filter(|b| **b == b'\n')
-                .count();
-            (doc.path.clone(), line as u32 + 1)
-        });
+        self.caret = cursor
+            .filter(|_| !changes && !doc.dirty())
+            .map(|cursor| (doc.path.clone(), cursor.line as u32));
         save |= ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::S));
         if save {
             self.save_file(ui.ctx());
@@ -3810,14 +3803,21 @@ impl Desktop {
         let terminal_first =
             self.page == Page::Workbench && self.settings.terminal_first && terminal;
         let chords = &self.settings.shortcuts;
-        let changes_available = chords.contains_key(&shortcuts::name(Command::ToggleChangesView))
-            && self.changes_shortcut_available(ctx);
+        let mut away = vec![];
+        if !chords.contains_key(&shortcuts::name(Command::ToggleChangesView))
+            || !self.changes_shortcut_available(ctx)
+        {
+            away.push(Command::ToggleChangesView);
+        }
+        if !self.line_shortcut_available(ctx) {
+            away.push(Command::GoToLine);
+        }
         let Some((command, at)) = shortcuts::pressed_at(
             ctx,
             chords,
             terminal_first,
             self.taps.tapped,
-            changes_available,
+            &away,
             self.composer_has_keyboard(ctx),
         ) else {
             return;
@@ -4162,7 +4162,10 @@ impl Desktop {
         if command == Command::Find && self.find_in_browser(ctx) {
             return;
         }
-        if command == Command::QuickOpen {
+        if command == Command::GoToLine && !matches!(self.front_tab(), Some(Tab::File(_))) {
+            return;
+        }
+        if matches!(command, Command::QuickOpen | Command::GoToLine) {
             // The front file, the other open ones, then those closed lately.
             let mut recent: Vec<PathBuf> = vec![];
             if let Some(tabs) = self.benches.get(&workspace) {
@@ -4176,7 +4179,11 @@ impl Desktop {
                     }
                 }
             }
-            self.quick_open = Some(crate::search::QuickOpen::start(ctx, workspace, recent));
+            let mut palette = crate::search::QuickOpen::start(ctx, workspace, recent);
+            if command == Command::GoToLine {
+                palette.query.push(':');
+            }
+            self.quick_open = Some(palette);
             return;
         }
         let switch_from = matches!(
