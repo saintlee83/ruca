@@ -1,9 +1,10 @@
 use std::{
     ffi::OsStr,
     fs,
-    io::{self, ErrorKind},
+    io::{self, ErrorKind, Read, Seek},
     path::{Path, PathBuf},
     process::{Command, Output, Stdio},
+    time::Duration,
 };
 
 use crate::{Project, ProjectKind, Workspace, canonical_path, directory, invalid};
@@ -43,6 +44,35 @@ pub(super) fn git(path: &Path) -> Command {
         command.creation_flags(0x08000000); // CREATE_NO_WINDOW
     }
     command
+}
+
+/// What the Git of `command` says, unless it has not ended within `limit`: then it is stopped.
+pub fn output_within(command: &mut Command, limit: Duration) -> io::Result<Output> {
+    use crate::index::remote::{ended_within, stop};
+    // Files, not pipes: Git can then be waited for, and stopped, without reading along.
+    let (mut out, mut err) = (tempfile::tempfile()?, tempfile::tempfile()?);
+    command.stdout(out.try_clone()?).stderr(err.try_clone()?);
+    // Whatever it starts is stopped with it.
+    #[cfg(unix)]
+    std::os::unix::process::CommandExt::process_group(command, 0);
+    let mut child = command.spawn()?;
+    let Some(status) = ended_within(&mut child, limit)? else {
+        stop(&mut child);
+        return Err(io::Error::new(
+            ErrorKind::TimedOut,
+            format!("Git did not answer within {limit:?}."),
+        ));
+    };
+    let read = |file: &mut fs::File| -> io::Result<Vec<u8>> {
+        let mut bytes = vec![];
+        file.rewind()?;
+        file.read_to_end(&mut bytes).map(|_| bytes)
+    };
+    Ok(Output {
+        status,
+        stdout: read(&mut out)?,
+        stderr: read(&mut err)?,
+    })
 }
 
 pub(super) fn checked(output: Output) -> io::Result<Vec<u8>> {
@@ -149,12 +179,12 @@ fn verify_checkout(project: &Project) -> io::Result<()> {
 }
 
 #[cfg(unix)]
-fn git_path(bytes: &[u8]) -> PathBuf {
+pub(super) fn git_path(bytes: &[u8]) -> PathBuf {
     use std::os::unix::ffi::OsStrExt;
     OsStr::from_bytes(bytes).into()
 }
 #[cfg(not(unix))]
-fn git_path(bytes: &[u8]) -> PathBuf {
+pub(super) fn git_path(bytes: &[u8]) -> PathBuf {
     String::from_utf8_lossy(bytes).into_owned().into()
 }
 

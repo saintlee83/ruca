@@ -112,10 +112,7 @@ impl Store {
                 linked.hidden = true;
             }
             if let Some(pull) = pull {
-                let shown = meta.pull.as_ref().and_then(|l| l.linked(Some(&pull.repo)));
-                if shown.is_none() {
-                    meta.pull = Some(pull);
-                }
+                meta.adopt_pull(pull);
             }
             Ok(())
         })
@@ -347,6 +344,7 @@ mod tests {
                 repo: "Team/App".into(),
                 number,
                 hidden,
+                ..Default::default()
             })
         };
         assert_eq!(f.pull(ws)?, shown(9, false));
@@ -358,6 +356,36 @@ mod tests {
         assert!(!f.links(ws)?.iter().any(|(url, _)| url == PULL));
         f.save(ws, none(), &adding(&[PULL]))?;
         assert_eq!(f.pull(ws)?, shown(9, false));
+        // Nor does one linked and unlinked later bring back one that was unlinked.
+        f.save(ws, none(), &removing(PULL))?;
+        f.save(
+            ws,
+            none(),
+            &adding(&["https://github.com/Team/App/pull/11"]),
+        )?;
+        f.save(ws, none(), &removing("https://github.com/Team/App/pull/11"))?;
+        assert!(f.pull(ws)?.unwrap().hides(Some("team/app"), 9));
+        Ok(())
+    }
+
+    #[test]
+    fn a_workspace_made_for_a_pull_request_of_the_origin_shows_it() -> io::Result<()> {
+        let f = repo()?;
+        let made = |url: &str, adopt| -> io::Result<_> {
+            let ws =
+                f.store
+                    .create_worktree(&f.project, &uuid::Uuid::new_v4().to_string(), None)?;
+            let checkout = Checkout::read(&f.project.path, &ws.path)?;
+            f.store
+                .link_created_task(&f.project, &ws, url, &checkout, adopt)?;
+            assert_eq!(f.links(&ws)?, [(url.to_owned(), true)]);
+            Ok(f.pull(&ws)?.and_then(|pull| pull.linked(Some("team/app"))))
+        };
+        assert_eq!(made(PULL, true)?, Some(9));
+        // Its branch has one of its own, and the others are not one of the origin.
+        assert_eq!(made(PULL, false)?, None);
+        assert_eq!(made(ISSUE, true)?, None);
+        assert_eq!(made("https://github.com/fork/app/pull/9", true)?, None);
         Ok(())
     }
 

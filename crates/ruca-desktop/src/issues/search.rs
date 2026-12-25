@@ -345,6 +345,7 @@ mod tests {
             rows: vec![],
             pages: 28,
             total: Some(1071),
+            access: None,
         });
         ui.run_steps(2);
         ui.get_by_label("First 1,000 of 1071");

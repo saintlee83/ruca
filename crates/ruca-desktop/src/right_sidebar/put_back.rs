@@ -15,9 +15,17 @@ pub(crate) type Bin = Arc<dyn Fn(&Dir, &Path) -> io::Result<PutBack> + Send + Sy
 /// What Command-Z takes back in the explorer.
 #[derive(Clone)]
 pub(crate) enum Undo {
-    /// Where an entry is now and where it was.
-    Moved(PathBuf, PathBuf),
+    Moved(Moved),
     Trashed(Vec<Trashed>),
+}
+
+/// An entry that was renamed or moved.
+#[derive(Clone)]
+pub(crate) struct Moved {
+    pub now: PathBuf,
+    pub was: PathBuf,
+    /// What stood at its new path right after, unless that could not be read.
+    pub entry: Option<copy::Identity>,
 }
 
 #[derive(Clone)]
@@ -86,6 +94,60 @@ pub(crate) struct Pending {
 }
 
 impl Desktop {
+    /// Gives an entry its old name or folder back. Another one that has its new name by now is
+    /// asked about first, and an undo that fails can be tried again.
+    pub(super) fn move_back(&mut self, workspace: PathBuf, made_in: copy::Identity, moved: Moved) {
+        let Some(explorer) = &self.explorer else {
+            return;
+        };
+        let found = copy::entry(&explorer.root, &moved.now);
+        let (path, folder) = (moved.now.clone(), moved.was.parent());
+        let renamed = path.parent() == folder;
+        let folder = folder.unwrap_or(Path::new(""));
+        let rename = Prompt::Rename {
+            workspace: workspace.clone(),
+            path: path.clone(),
+            name: (moved.was.file_name())
+                .map(|name| name.to_string_lossy().into_owned())
+                .unwrap_or_default(),
+        };
+        let why = match found {
+            Ok(found) if Some(found) == moved.entry => {
+                let undone = if renamed {
+                    self.change_entry(rename)
+                } else {
+                    self.move_dragged(workspace.clone(), path, folder)
+                };
+                self.prompt = None;
+                match undone {
+                    Ok(()) => {
+                        // The undo is not itself undone by the next Command-Z.
+                        self.tree_undo.remove(&workspace);
+                        return;
+                    }
+                    Err(e) => format!("Could not undo: {e}"),
+                }
+            }
+            // Many programs save a file by putting a new one in its place.
+            Ok(_) if renamed => {
+                self.prompt = Some(rename);
+                "What has this name now is not what you renamed, or it was saved since. Look at it before you rename it back.".to_owned()
+            }
+            Ok(_) => {
+                self.prompt = Some(Prompt::Move {
+                    workspace: workspace.clone(),
+                    path,
+                    folder: folder.display().to_string(),
+                });
+                "What is here now is not what you moved, or it was saved since. Look at it before you move it back.".to_owned()
+            }
+            Err(e) => format!("Could not undo the change to {}: {e}", path.display()),
+        };
+        self.error = Some(why);
+        self.tree_undo
+            .insert(workspace, (made_in, Undo::Moved(moved)));
+    }
+
     pub(super) fn put_back(
         &mut self,
         ctx: &egui::Context,

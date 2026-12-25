@@ -722,7 +722,7 @@ fn a_known_open_pull_request_is_opened_instead() {
     f.window.state_mut().review.pull_link = Some(ruca_workspace::workspace_meta::PullLink {
         repo: "a/b".into(),
         number: 40,
-        hidden: false,
+        ..Default::default()
     });
     f.wait("Open PR #40");
 }

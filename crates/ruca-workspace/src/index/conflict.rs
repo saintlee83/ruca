@@ -1,5 +1,5 @@
 //! Resolve a single unmerged Git index entry from the current worktree or as a deletion.
-use super::{activity, checkout, git, local_files};
+use super::{activity, checkout, git, local_files, reader};
 use crate::{Store, invalid};
 use cap_fs_ext::{FollowSymlinks, MetadataExt, OpenOptionsFollowExt};
 use cap_std::fs::Dir;
@@ -78,7 +78,7 @@ impl Unmerged {
 /// longer.
 pub fn marker_size(worktree: &Path, path: &str) -> io::Result<usize> {
     let listed = git::checked(
-        checkout(worktree)?
+        reader(worktree)?
             .args(["check-attr", "-z", "conflict-marker-size", "--", path])
             .output()?,
     )?;
@@ -93,7 +93,7 @@ pub fn unmerged(worktree: &Path) -> io::Result<BTreeMap<String, Unmerged>> {
     // By which of the base (1), our side (2) and their side (4) the index holds.
     const CODES: [&str; 8] = ["", "DD", "AU", "UD", "UA", "DU", "AA", "UU"];
     let listed = git::checked(
-        checkout(worktree)?
+        reader(worktree)?
             .args(["ls-files", "--unmerged", "-z"])
             .output()?,
     )?;

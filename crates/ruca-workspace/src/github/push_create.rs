@@ -4,7 +4,7 @@ mod stack;
 pub use stack::{Parent, Parents, parents, stack_again};
 
 use super::{HttpFailure, PullAction, api_pulls, checks, invalid, read_json, request, sidebar};
-use crate::{git, index::remote};
+use crate::{comparison::files_command, git, index::remote};
 use reqwest::{Method, Url};
 use serde_json::Value;
 use std::{io, path::Path};
@@ -217,11 +217,14 @@ pub fn prepare(path: &Path, repository: &Repository) -> io::Result<Start> {
             true
         }
     };
+    let mut changes = files_command(path)?;
+    let changes = git::checked(changes.args(["status", "--porcelain"]).output()?)?;
+    let title = ["log", "-1", "--no-show-signature", "--format=%s", &commit];
     Ok(Start::Ready(Plan {
         repo: repository.name()?.to_owned(),
         push,
-        dirty: !line(path, &["status", "--porcelain"])?.is_empty(),
-        title: line(path, &["log", "-1", "--format=%s", &commit])?,
+        dirty: !changes.is_empty(),
+        title: line(path, &title)?,
         push_url,
         branch,
         commit,

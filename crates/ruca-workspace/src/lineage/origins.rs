@@ -273,6 +273,7 @@ mod tests {
             &branch,
             "https://github.com/acme/app/issues/123?token=redacted",
             &pin,
+            true,
         )?;
         assert_eq!(
             details()?.links[0].url,
@@ -289,14 +290,14 @@ mod tests {
         let url = "https://github.com/acme/app/issues/456";
         assert!(
             store
-                .link_created_task(&project, &branch, url, &pin)
+                .link_created_task(&project, &branch, url, &pin, true)
                 .is_err()
         );
         assert!(create(CreationSource::Cli).is_err());
         let next = Checkout::read(&project.path, &branch.path)?;
         store.record_workspace_creation(&project, &branch, &next, CreationSource::Paired)?;
         assert_eq!(details()?.creation.unwrap().source, CreationSource::Paired);
-        store.link_created_task(&project, &branch, url, &next)?;
+        store.link_created_task(&project, &branch, url, &next, true)?;
         let current = details()?;
         assert_eq!(current.links.len(), 1);
         assert_eq!(current.links[0].number, 456);

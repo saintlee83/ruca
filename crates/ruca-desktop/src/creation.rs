@@ -105,6 +105,9 @@ impl Desktop {
         let suggest = !self.settings.refresh_local_base
             && !self.settings.local_base_suggestion_dismissed
             && !existing;
+        // As in the workspace's details: a branch with a pull request of its own keeps showing it.
+        let reviews = self.listings.get(&project.path).map(|l| &*l.pulls);
+        let adopt_pull = crate::sidebar::workspace_pull(reviews, Some(&branch), None).is_none();
         let store = self.store.clone();
         let shared = crate::workspace_destination(&self.settings, &project, &branch);
         let target = project.clone();
@@ -192,8 +195,9 @@ impl Desktop {
                         format!("Created worktree. Folder attachment failed: {error}"),
                     );
                 }
+                let pin = progress.checkout();
                 if let Err(error) =
-                    source.link(&store, &target, &workspace, progress.checkout().as_ref())
+                    source.link(&store, &target, &workspace, pin.as_ref(), adopt_pull)
                 {
                     crate::toast::warning(
                         &notices,
