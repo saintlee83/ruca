@@ -91,8 +91,10 @@ pub(crate) fn chooser(ui: &mut egui::Ui, settings: &mut Settings) {
     if volume_control(sound, cfg!(windows)) {
         ui.horizontal_wrapped(|ui| {
             ui.label(egui::RichText::new("Notification sound volume").size(14.));
-            let slider =
-                ui.add(egui::Slider::new(&mut settings.notify_volume, 0..=100).suffix("%"));
+            let slider = crate::settings::named(
+                ui.add(egui::Slider::new(&mut settings.notify_volume, 0..=100).suffix("%")),
+                "Notification sound volume",
+            );
             preview |= slider.drag_stopped();
         });
     }
