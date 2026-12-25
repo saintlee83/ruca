@@ -179,11 +179,6 @@ pub(in crate::chat) fn end(tx: &Connection, chat: &str) -> io::Result<()> {
     let_go(tx, &away(tx, sql, [chat])?)
 }
 
-/// What is only kept for an undo goes before anything that a chat still shows.
-pub(in crate::chat) fn make_room(tx: &Connection) -> io::Result<()> {
-    let_go(tx, &away(tx, "SELECT away FROM chat_rewind_undos", [])?)
-}
-
 impl Chats {
     /// The rewind of this chat that can be undone, if there is one.
     pub fn rewind_undo(&self, chat: Uuid) -> io::Result<Option<Undo>> {
@@ -289,8 +284,9 @@ impl Chats {
         })
     }
 
-    /// Deletes what was kept for rewinds that can't be undone any more.
-    pub(in crate::chat) fn tidy_undos(&self) -> io::Result<()> {
+    /// Deletes what was kept for rewinds that can't be undone any more. It runs before each turn,
+    /// and now and then while the app does.
+    pub fn tidy_undos(&self) -> io::Result<()> {
         let over = |db: &Connection| {
             let sql = format!(
                 "SELECT away FROM chat_rewind_undos WHERE of_chat NOT IN (SELECT u.of_chat {OFFERED})"

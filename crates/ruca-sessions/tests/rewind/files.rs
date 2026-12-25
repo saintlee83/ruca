@@ -129,6 +129,24 @@ fn an_undo_brings_the_files_back_with_the_chat_or_neither() -> io::Result<()> {
             let found = files(chat, &two)?;
             let first = [of("c.new", true), of("b.new", false), of("work.txt", false)];
             assert_eq!(foreign(&found), first);
+            // The worker of the second one died, and a later one failed before it started: neither
+            // has an end, and neither was at work when the file was written.
+            let db = Connection::open(chat.profile().join("sessions/chats.sqlite3")).unwrap();
+            let end = "SELECT finished FROM turns WHERE number=?";
+            let end: u64 = db.query_row(end, [two.number], |r| r.get(0)).unwrap();
+            let set = "UPDATE turns SET state=?,finished=? WHERE number=?";
+            db.execute(set, params!["interrupted", None::<u64>, two.number])
+                .unwrap();
+            db.execute(
+                "INSERT INTO turns(chat,session,state,prompt,created) VALUES(?,'x','failed','',?)",
+                params![chat.id.to_string(), end],
+            )
+            .unwrap();
+            assert_eq!(foreign(&files(chat, &two)?), first);
+            db.execute("DELETE FROM turns WHERE session='x'", [])
+                .unwrap();
+            db.execute(set, params!["completed", end, two.number])
+                .unwrap();
             let back = || -> io::Result<_> {
                 let shown = (chat.review(&two)?, files(chat, &two)?);
                 chat.chats()?.rewind_with_files(&shown.0, &shown.1)?;
@@ -153,7 +171,6 @@ fn an_undo_brings_the_files_back_with_the_chat_or_neither() -> io::Result<()> {
             assert_eq!(chat.said()?, ["edit a.new"]);
 
             // The chat can't be changed once the files are back.
-            let db = Connection::open(chat.profile().join("sessions/chats.sqlite3")).unwrap();
             let fails = "CREATE TRIGGER fails BEFORE UPDATE OF chat ON turns
                 BEGIN SELECT RAISE(ABORT,'no'); END;";
             db.execute_batch(fails).unwrap();

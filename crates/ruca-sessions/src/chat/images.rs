@@ -1,6 +1,6 @@
 //! Only image IDs explicitly selected for a manual turn are delivered to its provider.
 use super::{
-    Provider, Uuid, attachments, db_err, invalid, rewind,
+    Provider, Uuid, attachments, db_err, invalid,
     steps::{self, Step},
 };
 use base64::{Engine, engine::general_purpose::STANDARD};
@@ -170,11 +170,7 @@ fn store(db: &Connection, turn: Uuid, made: &str, name: &str, of_tool: bool) -> 
         )
         .map_err(db_err)?;
     let chat = chat.parse().map_err(io::Error::other)?;
-    let full = || Ok::<_, io::Error>(attachments::stored(&tx)? + bytes.len() as u64 > TOOLS_LIMIT);
-    if of_tool && full()? {
-        rewind::make_room(&tx)?;
-    }
-    if of_tool && full()? {
+    if of_tool && attachments::stored(&tx)? + bytes.len() as u64 > TOOLS_LIMIT {
         return Err(invalid(
             "The files in your chats take 1 GB, so Ruca keeps no more images of tools.",
         ));

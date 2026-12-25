@@ -173,6 +173,7 @@ fn the_message_returns_to_the_composer_after_the_user_agreed() -> io::Result<()>
 
     ask(&mut h, "Second question");
     h.get_by_label("Discard this message and everything after it. The message returns to the composer so you can edit and resend it.");
+    h.get_by_label_contains("What went stays in Ruca's data until then");
     h.get_by_label("1 later message and the agent's work shown with them leave this chat.");
     h.get_by_label("File changes on disk are kept.");
     click(&mut h, "Cancel");

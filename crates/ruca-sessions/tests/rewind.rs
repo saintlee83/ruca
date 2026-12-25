@@ -5,7 +5,7 @@ use ruca_sessions::{
     Store, Uuid,
     chat::{Chats, Provider, Turn, rewind::Rewind},
 };
-use rusqlite::Connection;
+use rusqlite::{Connection, params};
 use std::{
     env, fs, io,
     os::unix::fs::PermissionsExt,

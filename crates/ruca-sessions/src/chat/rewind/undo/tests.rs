@@ -102,12 +102,15 @@ fn a_rewind_can_be_undone_until_the_chat_goes_on() -> io::Result<()> {
     f.sql(age, [60_000]);
     f.over(&undo);
 
-    // The chat is gone, as when it had no message left.
+    // The chat is deleted, as when it has no message left.
     let undo = f.back(chat, one)?;
     chats.discard_unsent(chat)?;
     assert_eq!(chats.rewind_undo(chat)?.as_ref(), Some(&undo));
-    f.sql("DELETE FROM chats WHERE id=?", [chat.to_string()]);
-    chats.tidy_undos()?;
+    assert!(crate::chat::bots::delete::release(
+        &chats.db,
+        &chat.to_string(),
+        None
+    )?);
     assert_eq!(f.away(), 0);
     Ok(())
 }
@@ -169,9 +172,8 @@ fn nothing_finds_the_turns_while_they_are_away() -> io::Result<()> {
     Ok(())
 }
 
-/// `large`: the picture that only the undo needs takes all the room there is for those of tools.
-/// Otherwise long outputs have none left.
-fn room(large: bool) -> io::Result<()> {
+#[test]
+fn an_undo_outlasts_a_full_store() -> io::Result<()> {
     let f = Fixture::new()?;
     let (chats, chat) = (&f.chats, f.chat);
     let kept = |turn: Uuid, bytes: u64| {
@@ -183,41 +185,31 @@ fn room(large: bool) -> io::Result<()> {
     let two = f.turn(chat, "two", &[f.picture()?])?;
     kept(two.1, 60_000_000);
     let undo = f.back(chat, two.0)?;
+
+    // An agent of another chat goes over both limits.
     let other = chats.create(f.root.path(), Provider::Claude)?;
     let turn = f.turn(other, "three", &[])?.1;
-    let mut step = Step::default();
-    if large {
-        f.sql("UPDATE chat_attachments SET size=1024*1024*1024", []);
-        let mut png = io::Cursor::new(vec![]);
-        let picture = image::RgbImage::new(4, 4);
-        picture.write_to(&mut png, image::ImageFormat::Png).unwrap();
-        step.gave = vec![STANDARD.encode(png.get_ref())];
-    } else {
-        step.output = Some("x".into());
-        step.all = Some(Output {
+    f.sql("UPDATE chat_attachments SET size=1024*1024*1024", []);
+    let mut png = io::Cursor::new(vec![]);
+    let picture = image::RgbImage::new(4, 4);
+    picture.write_to(&mut png, image::ImageFormat::Png).unwrap();
+    let mut steps = [Step {
+        gave: vec![STANDARD.encode(png.get_ref())],
+        output: Some("x".into()),
+        all: Some(Output {
             start: "x".repeat(10_000_000),
             ..Default::default()
-        });
-    }
-    let mut steps = [step];
+        }),
+        ..Default::default()
+    }];
     chats.store_steps(turn, &mut steps)?;
-    // What a chat still shows stays, and the new one has its place.
-    assert!(chats.tool_output(one.1, "a")?.is_some());
-    assert!(chats.tool_output(two.1, "a")?.is_none());
-    assert_eq!(
-        (steps[0].returned.len(), steps[0].whole),
-        (usize::from(large), !large)
-    );
-    assert_eq!(
-        f.count("SELECT count(*) FROM chat_attachments"),
-        u64::from(large)
-    );
-    f.over(&undo);
-    Ok(())
-}
+    assert!(steps[0].whole && steps[0].returned.is_empty());
 
-#[test]
-fn what_is_kept_for_an_undo_leaves_room_first() -> io::Result<()> {
-    room(true)?;
-    room(false)
+    // Long outputs go by age as in any chat, and nothing else does.
+    chats.undo_rewind(&undo, None)?;
+    assert_eq!(f.asked(chat)?, ["one", "two"]);
+    assert_eq!(f.count("SELECT count(*) FROM chat_attachments"), 1);
+    assert!(chats.tool_output(one.1, "a")?.is_none());
+    assert!(chats.tool_output(two.1, "a")?.is_some());
+    Ok(())
 }

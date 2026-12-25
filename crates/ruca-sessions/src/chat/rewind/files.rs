@@ -252,7 +252,14 @@ impl Chats {
         let mut files = self.look_at_files(chat, snapshot)?;
         let ran: Vec<(u64, Option<u64>)> = self
             .db
-            .prepare("SELECT created,finished FROM turns WHERE chat=? AND number>=?")
+            // One that failed or was canceled before it started has no end and did nothing. That of
+            // one whose worker died is not known, but it was over when the next one was sent.
+            .prepare(
+                "SELECT created,coalesce(finished,(SELECT min(n.created) FROM turns n
+                    WHERE n.chat=t.chat AND n.number>t.number))
+                 FROM turns t WHERE chat=? AND number>=?
+                 AND NOT (finished IS NULL AND state IN ('failed','canceled'))",
+            )
             .and_then(|mut query| {
                 let ran = |r: &rusqlite::Row| Ok((r.get(0)?, r.get(1)?));
                 query

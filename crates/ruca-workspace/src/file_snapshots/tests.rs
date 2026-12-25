@@ -415,6 +415,71 @@ fn a_failure_half_way_puts_the_files_back() {
 }
 
 #[test]
+fn what_somebody_writes_at_that_moment_stays() {
+    let f = Fixture::new();
+    f.write("edited", "one");
+    f.write("gone", "one");
+    symlink("one", f.at("link")).unwrap();
+    let name = f.take();
+    f.write("edited", "two");
+    f.write("made", "new");
+    fs::remove_file(f.at("gone")).unwrap();
+    fs::remove_file(f.at("link")).unwrap();
+    symlink("two", f.at("link")).unwrap();
+    let snapshots = f.open().unwrap();
+    let plan = snapshots.plan(name).unwrap();
+    // The files as they were then, where a rewind makes them ready.
+    let ready = f.root.path().join("ready");
+    fs::create_dir(&ready).unwrap();
+    for path in ["edited", "gone"] {
+        fs::write(ready.join(path), "one").unwrap();
+    }
+    symlink("one", ready.join("link")).unwrap();
+    let before = f.files();
+
+    // After the last look at all files, and before their turn.
+    f.write("edited", "by hand");
+    f.write("gone", "by hand");
+    f.write("made", "by hand");
+    fs::remove_file(f.at("link")).unwrap();
+    symlink("by hand", f.at("link")).unwrap();
+    let theirs = f.files();
+    for change in &plan.changes {
+        let one = vec![change.clone()];
+        let (made, refused) = restore::apply(&snapshots.dir, one, &ready, false);
+        let refused = refused.unwrap_err().to_string();
+        assert!(refused.contains("at this moment"), "{refused}");
+        assert!(made.is_empty());
+    }
+    assert_eq!(f.files(), theirs);
+
+    // Nor is it lost when the files go back as they were, as the chat could not follow.
+    f.write("edited", "two");
+    f.write("made", "new");
+    for path in ["gone", "link"] {
+        fs::remove_file(f.at(path)).unwrap();
+    }
+    symlink("two", f.at("link")).unwrap();
+    assert_eq!(f.files(), before);
+    let restored = snapshots.restore(name, &plan, None).unwrap();
+    f.write("edited", "by hand");
+    f.write("made", "by hand");
+    let failed = restored.undo().unwrap_err().to_string();
+    assert!(failed.contains("made: somebody") || failed.contains("edited: somebody"));
+    let mut after = f.files();
+    let mut left = before;
+    for path in ["edited", "made"] {
+        assert_eq!(after.remove(Path::new(path)).unwrap().1, b"by hand");
+        left.remove(Path::new(path));
+    }
+    assert_eq!(after, left);
+    let copies = failed.split_once("Copies of them are in ").unwrap().1;
+    let copies = Path::new(copies.trim_end_matches('.'));
+    assert_eq!(fs::read(copies.join("edited")).unwrap(), b"two");
+    assert_eq!(fs::read(copies.join("made")).unwrap(), b"new");
+}
+
+#[test]
 fn a_folder_git_does_not_have_or_works_in_is_refused() {
     let f = Fixture::new();
     f.write("a", "one");

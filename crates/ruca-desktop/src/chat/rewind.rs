@@ -165,7 +165,7 @@ fn told(shown: &Rewind, with_files: bool, before: bool) -> Vec<String> {
         lines.push("File changes on disk are kept.".to_owned());
     }
     lines.push(
-        "You can undo this until the chat goes on: with your next message, another rewind or a cleared context. Then what went is deleted."
+        "You can undo this for 30 days, or until the chat goes on: with your next message, another rewind or a cleared context. What went stays in Ruca's data until then, and is deleted after that."
             .to_owned(),
     );
     if before {

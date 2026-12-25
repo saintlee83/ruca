@@ -218,6 +218,17 @@ fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
+/// What Git names an object of this size by, up to its content. The name is as long as `id`.
+fn naming(id: &str, kind: &str, size: u64) -> ring::digest::Context {
+    let mut digest = ring::digest::Context::new(if id.len() == 40 {
+        &ring::digest::SHA1_FOR_LEGACY_USE_ONLY
+    } else {
+        &ring::digest::SHA256
+    });
+    digest.update(format!("{kind} {size}\0").as_bytes());
+    digest
+}
+
 /// An object as `cat-file --batch` gives it. Git does not look whether its content belongs to its
 /// name, and an agent can replace what the user's repository lends.
 struct Object<'a, R> {
@@ -235,16 +246,10 @@ impl<'a, R: BufRead> Object<'a, R> {
             .strip_prefix(&format!("{id} {kind} "))
             .and_then(|size| size.parse::<u64>().ok())
             .ok_or_else(|| invalid(GONE))?;
-        let mut digest = ring::digest::Context::new(if id.len() == 40 {
-            &ring::digest::SHA1_FOR_LEGACY_USE_ONLY
-        } else {
-            &ring::digest::SHA256
-        });
-        digest.update(format!("{kind} {size}\0").as_bytes());
         Ok(Self {
             from: from.take(size),
             id,
-            digest,
+            digest: naming(id, kind, size),
         })
     }
 

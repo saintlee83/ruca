@@ -29,7 +29,7 @@ pub use files::Files;
 pub(super) use fork::COPIED;
 pub use fork::Forked;
 pub use undo::Undo;
-pub(super) use undo::{end, make_room};
+pub(super) use undo::end;
 
 /// `chat_turn_ends`: the last message of a turn in Claude's session, or Codex's own turn, and the
 /// folder the agent keeps that in. `chat_rewinds`: the session the chat's next turn forks, and the
