@@ -286,7 +286,7 @@ fn preview_note_source_context_menu_never_keeps_a_draft_for_new_text() -> io::Re
         ]);
         h.run_steps(3);
     }
-    h.get_by_label("Add Review Note").click();
+    h.get_by_label("Add review note").click();
     h.run_steps(4);
     h.get_by_label("source.md:2");
     type_text(&mut h, "old draft");

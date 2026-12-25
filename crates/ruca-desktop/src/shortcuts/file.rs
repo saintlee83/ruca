@@ -26,6 +26,8 @@ const NAME: &str = "keybindings.json";
 const LIMIT: usize = 256 * 1024;
 const DEBOUNCE: Duration = Duration::from_millis(160);
 const FALLBACK: Duration = Duration::from_secs(3);
+/// macOS can drop a notice or hold it back for minutes, so the file is also read now and then.
+const LOOK_EVERY: Duration = Duration::from_secs(if cfg!(test) { 1 } else { 15 });
 
 fn directory(path: &Path) -> io::Result<Dir> {
     Dir::open_ambient_dir(path, cap_std::ambient_authority())
@@ -269,9 +271,10 @@ impl Keybindings {
                 ctx.request_repaint_after(at - now);
             }
         }
-        if self.watcher.is_none() && self.next_read.is_none() {
-            self.next_read = Some(now + FALLBACK);
-            ctx.request_repaint_after(FALLBACK);
+        if self.next_read.is_none() && self.reading.is_none() {
+            let wait = self.watcher.as_ref().map_or(FALLBACK, |_| LOOK_EVERY);
+            self.next_read = Some(now + wait);
+            ctx.request_repaint_after(wait);
         }
         reloaded
     }

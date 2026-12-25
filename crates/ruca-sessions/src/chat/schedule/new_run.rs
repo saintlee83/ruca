@@ -157,6 +157,10 @@ impl Chats {
         reservation: bots::resend::Reservation,
         worktree: Option<Planned>,
     ) -> io::Result<u64> {
+        if let Err(e) = self.check_terminal(chat) {
+            self.record_task_failure(chat, &e, None)?;
+            return Err(e);
+        }
         if let Some(planned) = worktree
             && let Err(e) = self
                 .info(chat)

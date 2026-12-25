@@ -75,7 +75,7 @@ fn host(session: &mut Session, boot: &Bootstrap) -> io::Result<()> {
         session.follow_typed_line()?;
     }
     let (watch, printed) = if boot.automation {
-        let (watch, printed) = agent_run::Watch::start(Path::new(&boot.profile), boot.id)?;
+        let (watch, printed) = agent_run::Watch::start(Path::new(&boot.profile), boot.id, agent)?;
         (Some(watch), Some(printed))
     } else {
         (None, None)

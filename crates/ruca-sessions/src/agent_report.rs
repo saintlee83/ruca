@@ -140,7 +140,9 @@ pub(crate) const UNTOLD: &str =
     "Ruca runs an automation in a terminal only with Claude Code, Codex or OpenCode.";
 
 /// Whether this agent says its state in a terminal reliably enough for an automation to wait
-/// for its end. An agent whose hooks nobody has tried live does not belong here.
+/// for its end. Tried live with Claude Code 2.1.358, Codex 0.180.0 and OpenCode 1.19.6. OpenCode 2
+/// has the same name here and was not tried: should it not load the plugin, its runs ask for the
+/// user and are given up after six hours. Other agents, untried too, do not belong here.
 pub(crate) fn tells(agent: &str) -> bool {
     matches!(agent, "claude" | "codex" | "opencode")
 }
@@ -251,6 +253,16 @@ pub(crate) fn said_in_terminal(body: &[u8]) -> Option<Option<(State, bool)>> {
         _ => return None,
     };
     (find(b"app")? == TERMINAL_AGENT.as_bytes()).then_some(Some((state, word == b"error")))
+}
+
+/// Whether an agent in this session says that it works or asks something. After a run's end that
+/// is a turn it began by itself, when a command it left in the background ended.
+pub(crate) fn at_work(session: &Session) -> bool {
+    let mut reports = Reports::default();
+    reports.poll(session);
+    let state = reports.current().map(|report| report.state);
+    // Codex says it only to the terminal, where the session's worker notes it.
+    matches!(state, Some(State::Working | State::Waiting)) || session.agent_works().unwrap_or(false)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -373,6 +385,8 @@ impl Reports {
         if self.root.is_none() {
             self.root = resources::program(session).ok().flatten();
         }
+        // While the session starts nobody can tell whose report it is: it is read again.
+        self.root?;
         // Any program can write here, but only for an agent that runs in this terminal.
         let above = self.above(report.pid);
         self.seen = Some(at);

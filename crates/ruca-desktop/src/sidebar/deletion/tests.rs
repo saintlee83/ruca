@@ -17,7 +17,7 @@ fn an_agent_outside_the_tabs_stops_an_ordinary_deletion() -> io::Result<()> {
     let (mut h, topic) = window(root.path())?;
     record_run(&root.path().join("state"), &topic.path)?;
     ask(&mut h, &topic.path)?;
-    press(&mut h, "Delete worktree");
+    press(&mut h, "Delete");
     until(&mut h, |h| h.state().deletion.is_none());
     assert!(topic.path.join("readme").exists());
     let notice = &h.state().card_notices[&topic.path];

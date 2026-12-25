@@ -710,6 +710,38 @@ fn a_session_a_later_call_goes_on_with_belongs_to_that_call() {
 }
 
 #[test]
+fn a_session_named_after_the_call_was_told_belongs_to_that_call() {
+    let task = |status: &str, metadata: Value| {
+        json!({"type": "tool_use", "part": {"type": "tool", "tool": "task", "callID": "one", "state": {
+            "status": status, "output": "Seen", "input": {"description": "one", "prompt": "Look"},
+            "metadata": metadata}}})
+    };
+    let part = json!({"id": "p1", "text": "First"});
+    let said = super::told("ses_1", json!({"type": "text", "part": part}));
+    let named = json!({"sessionId": "ses_1"});
+    let read = |events: &[Value]| {
+        let (mut reader, mut steps) = (Reader::default(), vec![]);
+        for event in events {
+            reader.observe(&mut steps, Provider::OpenCode, event, 1);
+        }
+        steps
+    };
+    let mut events = vec![
+        task("running", json!({})),
+        said,
+        task("running", named.clone()),
+    ];
+    let steps = read(&events);
+    assert_eq!(agent(&steps[0]).thread.as_deref(), Some("ses_1"));
+    assert_eq!(agent(&steps[0]).steps[0].detail.as_deref(), Some("First"));
+    // It may even be named only when the call is done.
+    events[2] = task("completed", named);
+    let steps = read(&events);
+    assert_eq!(agent(&steps[0]).thread.as_deref(), Some("ses_1"));
+    assert_eq!(agent(&steps[0]).state, State::Completed);
+}
+
+#[test]
 fn early_events_of_unknown_subagents_do_not_pile_up() {
     let mut reader = Reader::default();
     let mut steps = vec![];

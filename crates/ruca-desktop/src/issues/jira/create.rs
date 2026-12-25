@@ -761,6 +761,11 @@ mod tests {
     }
 
     #[test]
+    fn every_control_has_a_name() {
+        assert_eq!(crate::focus::tests::nameless(&window()), [""; 0]);
+    }
+
+    #[test]
     fn project_filter_uses_keys_or_ids_but_never_a_jql_draft() {
         let catalog = catalog("https://first.atlassian.net");
         let mut query = Query::default();

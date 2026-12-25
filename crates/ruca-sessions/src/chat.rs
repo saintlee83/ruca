@@ -106,6 +106,7 @@ fn runs_command(provider: Provider, prompt: &str) -> bool {
 const PROMPT_LIMIT: usize = 128 * 1024;
 const RESULT_LIMIT: usize = 1024 * 1024;
 const WORKER_DIED: &str = "Session ended before the provider completed";
+const OWNER_STOPPED: &str = "Session stopped by owner";
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize, clap::ValueEnum)]
 #[serde(rename_all = "lowercase")]
@@ -147,6 +148,10 @@ impl Provider {
         Self::parse(value).unwrap_or(Self::Unsupported)
     }
     pub fn executable(self) -> io::Result<PathBuf> {
+        Ok(self.installed()?.executable)
+    }
+    /// The agent that works for this provider, with the arguments it always takes.
+    fn installed(self) -> io::Result<ruca_terminal::agents::Agent> {
         if self == Self::Unsupported {
             return Err(invalid(
                 "This version of Ruca cannot run this conversation's agent. Update Ruca to continue it",
@@ -159,7 +164,7 @@ impl Provider {
                 .then(|| named("opencode2"))
                 .flatten()
                 .or_else(|| named(self.name()))
-                .map(|a| a.executable.clone())
+                .cloned()
         };
         find()
             // It may be on the PATH that is just being read.
@@ -605,16 +610,16 @@ impl Chats {
             .map_err(db_err)
     }
     fn reconcile(&self, id: Uuid) -> io::Result<()> {
-        let active: Option<(String, u64)> = self
+        let active: Option<(String, u64, bool)> = self
             .db
             .query_row(
-                "SELECT session,created FROM turns WHERE chat=? AND state IN ('queued','running')",
+                "SELECT session,created,state='queued' FROM turns WHERE chat=? AND state IN ('queued','running')",
                 [id.to_string()],
-                |r| Ok((r.get(0)?, r.get(1)?)),
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
             )
             .optional()
             .map_err(db_err)?;
-        if let Some((sid, created)) = active {
+        if let Some((sid, created, queued)) = active {
             let ended = match self.store.open(sid.parse().map_err(io::Error::other)?) {
                 Ok(s) => {
                     let ended = !matches!(s.info()?.state, State::Starting | State::Running);
@@ -624,7 +629,10 @@ impl Chats {
                     ended
                 }
                 Err(e) if e.kind() == io::ErrorKind::NotFound => {
-                    now().saturating_sub(created) > START_WAIT.as_millis() as u64
+                    let wait = START_WAIT.as_millis() as u64;
+                    // A clock moved back leaves a turn that never started in the future.
+                    now().saturating_sub(created) > wait
+                        || (queued && created.saturating_sub(now()) > wait)
                 }
                 Err(e) => return Err(e),
             };
@@ -1068,7 +1076,7 @@ pub(super) fn run_turn_if_requested() -> bool {
                     .and_then(|session| session.stop_requested())
                     .unwrap_or(false);
                 let (state, error) = if stopping {
-                    ("interrupted", "Session stopped by owner".to_owned())
+                    ("interrupted", OWNER_STOPPED.to_owned())
                 } else if e.kind() == io::ErrorKind::Interrupted {
                     // The turn has to end even if its offer cannot be kept.
                     let _ = stopped::record(&chats.db, &sid.to_string());
@@ -1156,6 +1164,8 @@ impl Chats {
         };
         let mut cmd = agent.command();
         cmd.env(bots::made_in::CHAT_ENV, &id);
+        // Without it the turn goes ahead, and a run it creates names no chat.
+        let _ = self.prove_turn(sid, &mut cmd);
         // The detached worker has already entered the approved launch directory.
         cmd.current_dir(".")
             .stdin(Stdio::piped())
@@ -1512,8 +1522,7 @@ impl Chats {
                     let most = most / (1024 * 1024);
                     return Err(invalid(&format!("provider event exceeds {most} MiB")));
                 }
-                // What the agent loads or starts can print to its output too, as OpenCode's plugins.
-                if !line.trim_ascii_start().starts_with(b"{") {
+                if !wire::event(&line) {
                     continue;
                 }
                 let e = wire::parse(&line)?;
@@ -1522,6 +1531,8 @@ impl Chats {
                         Some(e) => e,
                         None => continue,
                     },
+                    // A log can be JSON too.
+                    None if !e["type"].is_string() => continue,
                     None => e,
                 };
                 if let Some(asker) = &asker

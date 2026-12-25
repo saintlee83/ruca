@@ -136,6 +136,7 @@ pub(super) struct Chat {
     held: bool,
     prompt: String,
     pending: Option<Pending>,
+    made: creation::Made,
     /// The conversation whose message was just sent, for the window to name.
     sent: Option<Uuid>,
     creation_queue: Vec<String>,
@@ -357,6 +358,7 @@ impl Chat {
         self.turns.clear();
         self.updated = None;
         self.bot = Some(bot);
+        self.made = Default::default();
         self.model = None;
         self.reasoning = Default::default();
         // A first read would otherwise open the newest conversation instead.
@@ -379,6 +381,7 @@ impl Chat {
         self.provider = provider;
         self.reasoning = model_choice::Reasoning::explicit(model.is_some());
         self.bot = None;
+        self.made = Default::default();
         let previous = self.current.take();
         if previous.is_none() {
             self.pictures.renew_blank();
@@ -430,9 +433,15 @@ impl Chat {
                     ])
                     .stderr(std::process::Stdio::null())
                     .output()?;
-                let listed = String::from_utf8_lossy(&out.stdout);
-                let files = listed.split_terminator('\0').take(50_000);
-                Ok(files.map(str::to_owned).collect())
+                let names = out.stdout.split(|byte| *byte == 0);
+                let names = names.filter_map(|name| std::str::from_utf8(name).ok());
+                // A name can hold a line break or hidden text, and it goes into the prompt.
+                let shown = names.filter(|name| {
+                    !name.is_empty()
+                        && !name.contains(char::is_control)
+                        && hidden::strip(name, None, None).1.is_none()
+                });
+                Ok(shown.take(50_000).map(str::to_owned).collect())
             });
             self.files = Some((cwd.to_owned(), Some(job), vec![]));
         }
@@ -502,6 +511,7 @@ impl Default for Chat {
             held: false,
             prompt: String::new(),
             pending: None,
+            made: Default::default(),
             sent: None,
             creation_queue: Vec::new(),
             continuation: Default::default(),
@@ -862,6 +872,7 @@ impl Chat {
             match result {
                 Ok(id) => {
                     self.sent = Some(id);
+                    self.made = Default::default();
                     self.replies.sent(sent.reply);
                     if sent.typed.is_some() {
                         self.pictures
@@ -880,9 +891,7 @@ impl Chat {
                         self.restarts = false;
                         if let Some(typed) = &sent.typed {
                             self.goal_mode = false;
-                            // Other panes can add to the draft while it is sent.
-                            let added = self.prompt.strip_prefix(typed.as_str());
-                            self.prompt = added.unwrap_or_default().trim_start().to_owned();
+                            self.prompt = unsent(&self.prompt, typed);
                             self.recovery = Default::default();
                             if !self.prompt.is_empty() {
                                 self.recovery.injected();
@@ -896,8 +905,15 @@ impl Chat {
                         {
                             self.go_latest();
                         }
-                    } else if sent.typed.is_some() {
-                        self.drafts.remove(&sent.conversation);
+                    } else if let Some(typed) = &sent.typed
+                        && let Some((draft, _)) = self.drafts.remove(&sent.conversation)
+                    {
+                        let added = unsent(&draft, typed);
+                        if !added.is_empty() {
+                            let mut slot = drafts::Slot::default();
+                            slot.injected();
+                            self.drafts.insert(sent.conversation, (added, slot));
+                        }
                     }
                 }
                 Err(e) => {
@@ -998,8 +1014,10 @@ impl Chat {
         self.subagents
             .refresh(ui.ctx(), sessions, self.current, fresh);
         // Neither a bot nor a goal takes attachments, nor does a chat that can no longer be
-        // written to: a long paste goes back into the draft.
-        if self.bot.is_some() || self.goal_mode || self.documents.homeless() {
+        // written to: a long paste goes back into the draft, unless it is being sent.
+        if self.pending.is_none()
+            && (self.bot.is_some() || self.goal_mode || self.documents.homeless())
+        {
             self.return_pasted();
         }
         let removed = self.documents.removed.take();
@@ -1119,7 +1137,7 @@ impl Chat {
                 // An independent draft can choose a provider, but never adopt an older session.
                 if !self.pinned || self.current.is_some() {
                     ui.add_enabled_ui(!self.pinned, |ui| {
-                        egui::ComboBox::from_id_salt("conversation")
+                        let chooser = egui::ComboBox::from_id_salt("conversation")
                             .selected_text(
                                 selected.map_or_else(|| "New conversation".into(), label),
                             )
@@ -1128,10 +1146,11 @@ impl Chat {
                                     ui.selectable_value(&mut self.current, Some(c.id), label(c));
                                 }
                             });
+                        controls::name(&chooser.response, "Conversation");
                     });
                 }
                 if self.current.is_none() {
-                    egui::ComboBox::from_id_salt("chat-provider")
+                    let chooser = egui::ComboBox::from_id_salt("chat-provider")
                         .selected_text(
                             self.bots
                                 .iter()
@@ -1175,6 +1194,7 @@ impl Chat {
                                 }
                             }
                         });
+                    controls::name(&chooser.response, "Agent");
                 }
             });
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -1567,7 +1587,7 @@ impl Chat {
                             {
                                 self.dismissed_picker = Some(self.prompt.clone());
                             }
-                            if self.dismissed_picker.is_some() {
+                            if self.dismissed_picker.is_some() || !editable {
                                 picks.clear();
                             }
                             // A mention selection may arrive before its file list.
@@ -1630,7 +1650,7 @@ impl Chat {
                                     self.commands.skill = (index >= commands.len()).then(|| file.to_lowercase());
                                     self.prompt = format!("/{file} ");
                                 } else {
-                                    take_mention(&mut self.prompt, file);
+                                    take_mention(&mut self.prompt, &file_mention(file));
                                 }
                                 if index < commands.len() && editable {
                                     self.run_command(ui.ctx(), sessions, agent, active || submitting, replyable);
@@ -1739,11 +1759,11 @@ impl Chat {
                             let attachments_only = !self.goal_mode && (self.documents.has_pasted()
                                 || (self.pictures.has_notes() || !self.documents.is_empty())
                                     && !self.replies.selected(self.current));
-                            let ready = editable && !restored && !image_paste && !continuing && self.pictures.ready()
+                            sendable = !restored && !image_paste && !continuing && self.pictures.ready()
                                 && self.documents.ready()
                                 && (self.pictures.is_empty() || supports_images)
                                 && (has_text || attachments_only);
-                            sendable = ready;
+                            let ready = editable && sendable;
                             send = ready && submit.is_some();
                             let chord = submit == Some(composer::Submit::Chord);
                             steer &= chord == self.behavior.queue_follow_ups;
@@ -2667,6 +2687,9 @@ impl Chat {
         {
             self.error = Some(e.to_string());
         }
+        if let Some(id) = self.current {
+            self.subagents.stop_workers(ui.ctx(), sessions, id);
+        }
         if let Some(id) = self.current
             && let Err(error) =
                 self.subagents
@@ -2813,6 +2836,7 @@ impl Chat {
                 self.stalled = false;
             }
             let bot = self.bot;
+            let made = self.made.clone();
             let current = self.current;
             // File consent applies to this message only, never to the persistent goal.
             let goal = self.goal_mode.then(|| prompt.clone());
@@ -2837,24 +2861,14 @@ impl Chat {
                     }
                     let id = match current {
                         Some(id) => id,
-                        None if provider == Provider::Codex => chats.create_interactive_codex(
+                        None => made.chat(
+                            &chats,
                             &cwd,
+                            provider,
+                            model,
                             reasoning.as_ref(),
                             permission.as_deref(),
                         )?,
-                        None => {
-                            let id = chats.create(&cwd, provider)?;
-                            if model.is_some() {
-                                chats.options(id, Some(model), None)?;
-                            }
-                            if let Some(pick) = reasoning.filter(|pick| pick.effort.is_some()) {
-                                chats.pick_effort(id, &pick)?;
-                            }
-                            if permission.is_some() {
-                                chats.set_permission(id, permission.as_deref())?;
-                            }
-                            id
-                        }
                     };
                     // As the composer shows it: another window may have changed it since.
                     if let Some(plan) = plan {
@@ -3203,13 +3217,22 @@ fn slash_query(prompt: &str) -> Option<&str> {
     (!rest.contains(char::is_whitespace)).then_some(rest)
 }
 
-/// The mention being written, replaced by the file chosen for it.
-fn take_mention(prompt: &mut String, file: &str) {
+/// What was added to `draft`, by another pane, while `typed` of it was sent.
+fn unsent(draft: &str, typed: &str) -> String {
+    let added = draft.strip_prefix(typed).unwrap_or_default();
+    added.strip_prefix("\n\n").unwrap_or(added).to_owned()
+}
+
+fn file_mention(file: &str) -> String {
+    documents::mention(Path::new(file)).unwrap_or_else(|| format!("@{file}"))
+}
+
+/// The mention being written, replaced by the one chosen for it.
+fn take_mention(prompt: &mut String, mention: &str) {
     if let Some(query) = mention_query(prompt) {
         let cut = prompt.len() - query.len() - 1;
         prompt.truncate(cut);
-        let mention = documents::mention(Path::new(file));
-        prompt.push_str(&mention.unwrap_or_else(|| format!("@{file}")));
+        prompt.push_str(mention);
         prompt.push(' ');
     }
 }
@@ -3533,7 +3556,7 @@ mod tests {
         assert_eq!(mention_query("look at @src/main.rs "), None);
         assert_eq!(mention_query("mail me@"), None);
         let mut prompt = "look at @ma".to_owned();
-        take_mention(&mut prompt, "src/main.rs");
+        take_mention(&mut prompt, &file_mention("src/main.rs"));
         assert_eq!(prompt, "look at @src/main.rs ");
     }
 
@@ -3543,6 +3566,10 @@ mod tests {
         let name = "문서/release notes.md";
         std::fs::create_dir(root.path().join("문서"))?;
         std::fs::write(root.path().join(name), "")?;
+        #[cfg(unix)]
+        for name in ["two\nlines.md", "turned\u{202e}dm.exe"] {
+            std::fs::write(root.path().join(name), "")?;
+        }
         let git = std::process::Command::new("git")
             .arg("-C")
             .arg(root.path())
@@ -3558,7 +3585,7 @@ mod tests {
         }
         assert_eq!(chat.files(root.path(), &ctx), [name]);
         let mut prompt = "read @rel".to_owned();
-        take_mention(&mut prompt, name);
+        take_mention(&mut prompt, &file_mention(name));
         assert_eq!(prompt, format!("read @\"{name}\" "));
         assert_eq!(mention_query(&prompt), None);
         Ok(())

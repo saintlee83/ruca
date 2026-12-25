@@ -353,8 +353,7 @@ impl Terminal {
     pub(crate) fn draw_chat(&mut self, ui: &mut Ui) -> egui::Response {
         let id = self.input_id();
         self.poll();
-        self.unseen = false;
-        self.shown_at = Some(Instant::now());
+        self.look(ui.ctx());
         let managed = self.chat_source().is_some();
         let current = self.check_not_left();
         let agent = if managed {

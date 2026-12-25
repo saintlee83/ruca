@@ -176,6 +176,7 @@ impl Session {
             .ok_or_else(|| invalid("Missing session profile."))?;
         let chats = Store {
             root: root.to_owned(),
+            ended: Default::default(),
         }
         .chats()?;
         source.verify(&chats, &info.cwd)?;
@@ -248,6 +249,7 @@ impl Session {
                 "Finish or cancel the current terminal input before sending a chat message.",
             ));
         }
+        Self::mark_used(&tx)?;
         Self::queue_prompt(&tx, body)?;
         tx.commit().map_err(db_err)
     }
@@ -255,7 +257,7 @@ impl Session {
     /// Caller holds the transaction, so that the Enter never goes without its text.
     pub(super) fn queue_prompt(db: &Connection, body: &[u8]) -> io::Result<()> {
         for (part, kind) in [(body, "chat_body"), (b"\r", "chat_enter")] {
-            Self::queue_input(db, part)?;
+            Self::queue_unused(db, part)?;
             db.execute(
                 &format!("UPDATE input SET {kind}=1 WHERE id=last_insert_rowid()"),
                 [],
@@ -327,6 +329,7 @@ impl Session {
                 "Finish or cancel the current terminal input before sending a chat message.",
             ));
         }
+        Self::mark_used(&tx)?;
         Self::queue_prompt(&tx, body)?;
         tx.execute(
             "UPDATE input SET reader=? WHERE chat_body=1 OR chat_enter=1",

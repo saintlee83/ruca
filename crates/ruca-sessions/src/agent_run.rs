@@ -5,7 +5,7 @@
 //! automation can be sent to it, see [`Session::offer`].
 use crate::{
     Connection, OptionalExtension, Session, Store, TransactionBehavior,
-    agent_report::{self, Reports, State},
+    agent_report::{self, Report, Reports, State, TERMINAL_AGENT},
     db_err, io, now, params, terminal_chat,
 };
 use ruca_terminal::{Callbacks, Parser, Screen};
@@ -18,11 +18,23 @@ use std::{
         mpsc::{Receiver, RecvTimeoutError, Sender, channel},
     },
     thread,
-    time::{Duration, UNIX_EPOCH},
+    time::{Duration, Instant, UNIX_EPOCH},
 };
 use uuid::Uuid;
 
 const LOOK_EVERY: Duration = Duration::from_millis(250);
+
+/// How long the word that the agent is done has to stand, as in Orca. A hook of the user's can
+/// send it on, and so can the end of a command it left in the background.
+const HOLD: Duration = Duration::from_secs(30);
+
+/// Tests do not wait that long. A release knows no other.
+fn hold() -> Duration {
+    let test = std::env::var("RUCA_TEST_RUN_END_MS").ok();
+    let test = test.filter(|_| cfg!(debug_assertions));
+    test.and_then(|ms| ms.parse().ok())
+        .map_or(HOLD, Duration::from_millis)
+}
 
 pub(crate) struct Watch {
     ended: Arc<AtomicBool>,
@@ -43,9 +55,49 @@ impl Callbacks for Said {
     }
 }
 
+/// The run as far as the agent has told it.
+#[derive(Default)]
+struct Run {
+    state: Option<&'static str>,
+    /// How it ended, and when the agent said so.
+    end: Option<(&'static str, Instant)>,
+}
+
+impl Run {
+    fn hear(&mut self, state: State, failed: bool, at: Instant) {
+        self.state = Some(match state {
+            // Started, and nothing to do yet.
+            State::Idle => return,
+            State::Working | State::Waiting => {
+                self.end = None;
+                match state {
+                    State::Waiting => "waiting",
+                    _ => "running",
+                }
+            }
+            // The first one counts: Codex says that a turn failed, and then that it is done.
+            State::Done => {
+                let end = if failed { "failed" } else { "completed" };
+                self.end.get_or_insert((end, at));
+                "running"
+            }
+        });
+    }
+
+    /// The state to keep. An end counts once it has stood for `hold`.
+    fn known(&self, now: Instant, hold: Duration) -> Option<&'static str> {
+        let end = self.end.filter(|(_, at)| now.duration_since(*at) >= hold);
+        end.map(|(end, _)| end).or(self.state)
+    }
+}
+
 impl Watch {
-    /// The sender takes what the terminal prints.
-    pub(crate) fn start(profile: &Path, id: Uuid) -> io::Result<(Self, Sender<Vec<u8>>)> {
+    /// Follows the agent this session was started with. The sender takes what the terminal prints.
+    pub(crate) fn start(
+        profile: &Path,
+        id: Uuid,
+        agent: Option<&'static str>,
+    ) -> io::Result<(Self, Sender<Vec<u8>>)> {
         let store = Store::at(profile)?;
         let session = store.open(id)?;
         let ended = Arc::new(AtomicBool::new(false));
@@ -53,7 +105,7 @@ impl Watch {
         let stop = ended.clone();
         let thread = thread::Builder::new()
             .name("ruca-automation-run".into())
-            .spawn(move || follow(&store, &session, &printed, &stop))?;
+            .spawn(move || follow(&store, &session, agent, &printed, &stop))?;
         Ok((Self { ended, thread }, send))
     }
 
@@ -121,6 +173,16 @@ impl Session {
     /// Whether this session keeps what its agent does. One of an earlier Ruca does not.
     pub(crate) fn follows_agent(&self) -> io::Result<bool> {
         self.db.table_exists(None, "followed_agent").map_err(db_err)
+    }
+
+    /// Whether the agent last said that it works or asks something.
+    pub(crate) fn agent_works(&self) -> io::Result<bool> {
+        if !self.follows_agent()? {
+            return Ok(false);
+        }
+        let sql =
+            "SELECT EXISTS(SELECT 1 FROM followed_agent WHERE state IN ('working','waiting'))";
+        self.db.query_row(sql, [], |r| r.get(0)).map_err(db_err)
     }
 
     /// The run whose prompt this session got last, and when.
@@ -207,13 +269,14 @@ impl Session {
 /// Something the agent said. A report has the time it was written.
 struct Word {
     state: Option<(State, bool)>,
-    at: Option<u64>,
+    heard: Instant,
+    written: Option<u64>,
 }
 
-/// The state of `run` as far as the agent said it.
+/// The run whose prompt the agent got last.
 struct Heard {
-    run: String,
-    state: Option<&'static str>,
+    id: String,
+    run: Run,
     known: Option<&'static str>,
 }
 
@@ -222,26 +285,27 @@ impl Heard {
         let Some((state, failed)) = word.state else {
             return;
         };
-        // Nothing after the first end is the run's, and nothing from before its prompt.
-        if matches!(self.state, Some("completed" | "failed"))
-            || entered.is_none_or(|entered| word.at.is_some_and(|at| at < entered))
+        // Nothing from before its prompt is the run's. The terminal tells every step, so an end
+        // that comes first there is that of the turn before.
+        if entered.is_none_or(|entered| word.written.is_some_and(|at| at < entered))
+            || state == State::Done && word.written.is_none() && self.run.state.is_none()
         {
             return;
         }
-        self.state = match state {
-            // Started, and nothing to do yet.
-            State::Idle => self.state,
-            State::Working => Some("running"),
-            State::Waiting => Some("waiting"),
-            // The terminal tells every step, so this ends the turn before the prompt.
-            State::Done if word.at.is_none() && self.state.is_none() => None,
-            State::Done if failed => Some("failed"),
-            State::Done => Some("completed"),
-        };
+        self.run.hear(state, failed, word.heard);
     }
 }
 
-fn follow(store: &Store, session: &Session, printed: &Receiver<Vec<u8>>, ended: &AtomicBool) {
+fn follow(
+    store: &Store,
+    session: &Session,
+    agent: Option<&'static str>,
+    printed: &Receiver<Vec<u8>>,
+    ended: &AtomicBool,
+) {
+    // Both releases report under the same name.
+    let agent = agent.map(|id| if id == "opencode2" { "opencode" } else { id });
+    let hold = hold();
     let mut reports = Reports::default();
     let (rows, cols) = (NonZeroU16::new(24).unwrap(), NonZeroU16::new(80).unwrap());
     let mut parser = Parser::new_with_callbacks(rows, cols, 0, Said::default());
@@ -261,23 +325,35 @@ fn follow(store: &Store, session: &Session, printed: &Receiver<Vec<u8>>, ended: 
             Err(RecvTimeoutError::Disconnected) if last => {}
             Err(RecvTimeoutError::Disconnected) => thread::sleep(LOOK_EVERY),
         }
-        let said = std::mem::take(&mut parser.callbacks_mut().0);
-        words.extend(said.into_iter().map(|state| Word { state, at: None }));
-        let before = reports.current().is_some();
-        let fresh = reports.poll(session).is_some();
-        let current = reports.current();
-        if fresh || before && current.is_none() {
-            words.push(Word {
-                state: current.map(|report| (report.state, report.failed)),
-                at: reports
-                    .written()
-                    .and_then(|at| at.duration_since(UNIX_EPOCH).ok())
-                    .map(|at| at.as_millis() as u64),
-            });
+        let printed = std::mem::take(&mut parser.callbacks_mut().0);
+        let heard_at = Instant::now();
+        // Only the run's own agent speaks for it: it can start another one, whose end is not its.
+        if agent == Some(TERMINAL_AGENT) {
+            words.extend(printed.into_iter().map(|state| Word {
+                state,
+                heard: heard_at,
+                written: None,
+            }));
+        } else {
+            let own = |report: &Report| Some(report.agent) == agent;
+            let before = reports.current().is_some_and(|report| own(&report));
+            let fresh = reports.poll(session).is_some();
+            let current = reports.current();
+            if fresh && current.is_some_and(|report| own(&report)) || before && current.is_none() {
+                words.push(Word {
+                    state: current.map(|report| (report.state, report.failed)),
+                    heard: heard_at,
+                    written: reports
+                        .written()
+                        .and_then(|at| at.duration_since(UNIX_EPOCH).ok())
+                        .map(|at| at.as_millis() as u64),
+                });
+            }
         }
         // A busy database is tried again at the next look. The run is read after its agent was
         // heard: its prompt is on record before the agent can answer it.
-        let _ = keep(store, session, &mut words, &mut heard);
+        let hold = if last { Duration::ZERO } else { hold };
+        let _ = keep(store, session, &mut words, &mut heard, hold);
         if last {
             return;
         }
@@ -289,17 +365,18 @@ fn keep(
     session: &Session,
     words: &mut Vec<Word>,
     heard: &mut Option<Heard>,
+    hold: Duration,
 ) -> io::Result<()> {
     if !words.is_empty() {
         session.note_agent(words)?;
     }
-    let Some((run, entered)) = session.followed_run()? else {
+    let Some((id, entered)) = session.followed_run()? else {
         return Ok(());
     };
-    if heard.as_ref().is_none_or(|heard| heard.run != run) {
+    if heard.as_ref().is_none_or(|heard| heard.id != id) {
         *heard = Some(Heard {
-            run,
-            state: None,
+            id,
+            run: Run::default(),
             known: None,
         });
     }
@@ -307,10 +384,48 @@ fn keep(
     for word in words.drain(..) {
         heard.take(&word, entered);
     }
-    if let Some(state) = heard.state.filter(|_| heard.state != heard.known) {
-        let error = (state == "failed").then_some("The agent ended its turn with an error.");
-        store.chats()?.record_terminal(&heard.run, state, error)?;
-        heard.known = heard.state;
+    // Nothing after its end is the run's.
+    if matches!(heard.known, Some("completed" | "failed")) {
+        return Ok(());
+    }
+    let state = heard.run.known(Instant::now(), hold);
+    if let Some(word) = state.filter(|_| state != heard.known) {
+        let error = (word == "failed").then_some("The agent ended its turn with an error.");
+        store.chats()?.record_terminal(&heard.id, word, error)?;
+        heard.known = state;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_end_counts_only_once_it_has_stood() {
+        let start = Instant::now();
+        let at = |seconds| start + Duration::from_secs(seconds);
+        let mut run = Run::default();
+        let known = |run: &Run, seconds| run.known(at(seconds), HOLD);
+        run.hear(State::Idle, false, at(0));
+        assert_eq!(known(&run, 100), None);
+        run.hear(State::Working, false, at(100));
+        // The user's own hook sends it back to work.
+        run.hear(State::Done, false, at(101));
+        assert_eq!(known(&run, 130), Some("running"));
+        run.hear(State::Working, false, at(130));
+        assert_eq!(known(&run, 500), Some("running"));
+        run.hear(State::Waiting, false, at(500));
+        assert_eq!(known(&run, 600), Some("waiting"));
+        // The first word of an end counts, from when it was said.
+        run.hear(State::Done, true, at(600));
+        run.hear(State::Done, false, at(629));
+        run.hear(State::Idle, false, at(629));
+        assert_eq!(known(&run, 629), Some("running"));
+        assert_eq!(known(&run, 630), Some("failed"));
+        // The terminal ends.
+        run.hear(State::Working, false, at(700));
+        run.hear(State::Done, false, at(701));
+        assert_eq!(run.known(at(701), Duration::ZERO), Some("completed"));
+    }
 }

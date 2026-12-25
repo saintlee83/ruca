@@ -15,7 +15,7 @@ use std::{
     ffi::OsString,
     fs::{self, File},
     io::{self, BufRead, BufReader, ErrorKind, Read, Seek, Write},
-    path::{Path, PathBuf},
+    path::{Component, Path, PathBuf},
     process::{Command, Stdio},
     time::{Duration, Instant, SystemTime},
 };
@@ -50,6 +50,9 @@ pub struct Snapshots {
     dir: Dir,
     /// The top of the user's checkout.
     pub top: PathBuf,
+    /// The data of the user's Git that was looked at, and its checkout, both from the folder.
+    data: PathBuf,
+    checkout: PathBuf,
     index_lock: PathBuf,
     place: PathBuf,
     until: Instant,
@@ -171,10 +174,20 @@ fn output(command: &mut Command, input: &[u8], until: Instant) -> io::Result<(Fi
         std::thread::sleep(Duration::from_millis(1));
     };
     out.rewind()?;
+    let mut stderr = vec![];
+    err.rewind()?;
+    err.read_to_end(&mut stderr)?;
+    // Git goes on, but leaves out the files in there. Later a rewind would take them for new.
+    let closed = String::from_utf8_lossy(&stderr)
+        .lines()
+        .find_map(|line| line.strip_prefix("warning: could not open directory "))
+        .map(str::to_owned);
+    if let Some(closed) = closed {
+        return Err(invalid(format!(
+            "Git can't open a folder of this workspace ({closed}), so Ruca can't tell which files are new. Make the folder readable, delete it or let Git ignore it.",
+        )));
+    }
     if !status.success() && status.code() != Some(1) {
-        let mut stderr = vec![];
-        err.rewind()?;
-        err.read_to_end(&mut stderr)?;
         git::checked(std::process::Output {
             status,
             stdout: vec![],
@@ -330,12 +343,46 @@ fn store(dir: &Dir, folder: &Path) -> io::Result<String> {
     Ok(activity::hashed(&folder.join(id.to_string())))
 }
 
+/// Whether the way to `path`, with its links followed, goes through `folder`. Who may write there
+/// can lead it anywhere, so where it ends now says nothing.
+fn passes(path: &Path, folder: &Path) -> io::Result<bool> {
+    let folder = folder.metadata()?;
+    let (mut at, mut links) = (PathBuf::new(), 0);
+    let mut ways = vec![std::path::absolute(path)?];
+    while let Some(way) = ways.pop() {
+        let mut parts = way.components();
+        let Some(part) = parts.next() else { continue };
+        ways.push(parts.as_path().to_owned());
+        match part {
+            Component::CurDir => continue,
+            Component::ParentDir => {
+                at.pop();
+                continue;
+            }
+            _ => at.push(part),
+        }
+        let meta = at.symlink_metadata()?;
+        if meta.is_symlink() {
+            links += 1;
+            if links > 40 {
+                return Err(invalid("Too many links lead to Ruca's own data."));
+            }
+            ways.push(at.read_link()?);
+            at.pop();
+        } else if (meta.dev(), meta.ino()) == (folder.dev(), folder.ino()) {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 /// Looks at one path after the other, in their order, from the folder that was opened.
 struct Walk<'a> {
     dir: &'a Dir,
     /// The folders that the last path is in, the outermost first.
     way: Vec<(Vec<u8>, Dir)>,
     folders: BTreeMap<Vec<u8>, Found>,
+    until: Instant,
 }
 
 impl Walk<'_> {
@@ -358,7 +405,7 @@ impl Walk<'_> {
         };
         let repository = dir.symlink_metadata(".git").is_ok();
         let dir = dir.into_std_file();
-        if repository || access::open_to_others(&dir) {
+        if repository || access::open_to_others(&dir, self.until) {
             return Ok(Found::Leave);
         }
         let rights = Rights::of(&dir)?;
@@ -419,7 +466,7 @@ impl Walk<'_> {
         let rights = Rights::of(&file)?;
         let small = meta.is_file() && meta.len() <= FILE_LIMIT;
         Ok(
-            if small && rights.mode & 0o444 != 0 && !access::open_to_others(&file) {
+            if small && rights.mode & 0o444 != 0 && !access::open_to_others(&file, self.until) {
                 Found::Take(meta.len(), rights)
             } else {
                 Found::Leave
@@ -441,10 +488,9 @@ impl Snapshots {
             return Err(invalid("Git ignores this folder."));
         }
         directory(profile)?;
-        let profile = crate::canonical_path(profile)?;
         // An agent that may only write here could make Git run a command of its own, by the
         // configuration of the snapshots.
-        if profile.starts_with(&folder) {
+        if passes(profile, &folder)? {
             return Err(invalid(
                 "Ruca keeps its own data in this folder, where an agent can change it.",
             ));
@@ -454,6 +500,7 @@ impl Snapshots {
                 "rev-parse",
                 "--show-toplevel",
                 "--absolute-git-dir",
+                "--git-common-dir",
                 "--git-path",
                 "objects",
                 "--git-path",
@@ -464,7 +511,7 @@ impl Snapshots {
             until,
         )?;
         let said: Vec<_> = git::git_line(&said)?.split('\n').collect();
-        let [top, own, objects, index, format] = said[..] else {
+        let [top, data, common, objects, index, format] = said[..] else {
             return Err(invalid(
                 "The path of this folder has a line break, so its files have no snapshots.",
             ));
@@ -472,23 +519,39 @@ impl Snapshots {
         let top = crate::canonical_path(Path::new(top))?;
         let objects = crate::canonical_path(&folder.join(objects))?;
         // What Git lists says which files are new, and a rewind deletes those.
-        for said in [&top.join(".git"), Path::new(own), &folder.join(index)] {
+        let data = crate::canonical_path(Path::new(data))?;
+        let common = crate::canonical_path(&folder.join(common))?;
+        for said in [
+            &top.join(".git"),
+            &data,
+            &common,
+            &common.join("config"),
+            &folder.join(index),
+        ] {
             let file = match File::open(said) {
                 Err(e) if e.kind() == ErrorKind::NotFound => continue,
                 file => file?,
             };
-            if access::open_to_others(&file) {
+            if access::open_to_others(&file, until)
+                || !access::stays(&crate::canonical_path(said)?, Some(&folder), until)
+            {
                 return Err(invalid(
                     "Other accounts can change this repository's Git data, so its files have no snapshots.",
                 ));
             }
         }
         let index_lock = folder.join(format!("{index}.lock"));
+        let data = match data.strip_prefix(&folder) {
+            Ok(inside) => inside.to_owned(),
+            Err(_) => data,
+        };
+        let inner = folder.strip_prefix(&top).map_err(io::Error::other)?;
+        let checkout = Path::new(".").join(inner.iter().map(|_| "..").collect::<PathBuf>());
 
+        let profile = crate::canonical_path(profile)?;
         let place = profile.join(FOLDER).join(store(&dir, &folder)?);
         directory(&place)?;
-        // It can have got access rules from the profile's folder.
-        if access::open_to_others(&File::open(&place)?) {
+        if !access::private(&place, until)? {
             return Err(invalid(
                 "Other accounts have access to the folder of Ruca's own data, so it keeps no snapshots of files there.",
             ));
@@ -498,6 +561,8 @@ impl Snapshots {
             folder,
             dir,
             top,
+            data,
+            checkout,
             index_lock,
             place,
             until,
@@ -544,6 +609,15 @@ impl Snapshots {
             Err(e) if e.kind() != ErrorKind::NotFound => Err(e),
             _ => Ok(snapshots),
         }
+    }
+
+    /// The user's Git, with the data that was looked at, wherever `.git` leads by now.
+    fn user(&self) -> io::Result<Command> {
+        let mut command = git_in(&self.dir)?;
+        command
+            .env("GIT_DIR", &self.data)
+            .env("GIT_WORK_TREE", &self.checkout);
+        Ok(command)
     }
 
     /// Git with Ruca's own repository and none of the user's settings.
@@ -611,12 +685,12 @@ impl Snapshots {
     /// each such file or folder.
     fn keep(&self, also: &[u8]) -> io::Result<(String, BTreeSet<Vec<u8>>, Vec<u8>)> {
         let root = self.dir.try_clone()?.into_std_file();
-        if access::open_to_others(&root) {
+        if access::open_to_others(&root, self.until) {
             return Err(invalid(RULED));
         }
         let list = |args: &[&str]| {
             run(
-                git_in(&self.dir)?
+                self.user()?
                     .args(["ls-files", "-z", "--exclude-standard"])
                     .args(args),
                 &[],
@@ -637,6 +711,7 @@ impl Snapshots {
             dir: &self.dir,
             way: vec![],
             folders: BTreeMap::from([(ROOT.into(), Found::Take(0, Rights::of(&root)?))]),
+            until: self.until,
         };
         let (mut again, mut new, mut modes) = (vec![], vec![], vec![]);
         let mut note = |path: &[u8], rights: Rights| {
@@ -716,7 +791,7 @@ impl Snapshots {
         let (files, mut left, modes) = self.keep(&[])?;
         // Those may show up as new later, when Git no longer ignores them.
         let ignored = run(
-            git_in(&self.dir)?.args([
+            self.user()?.args([
                 "ls-files",
                 "-z",
                 "--others",
