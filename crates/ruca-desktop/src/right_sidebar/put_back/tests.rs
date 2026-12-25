@@ -357,3 +357,23 @@ fn the_menu_undoes_the_explorer_s_last_change_once_and_only_its_own() -> io::Res
     }
     Ok(())
 }
+
+#[test]
+fn a_dialog_without_the_focus_keeps_undo_from_the_explorer() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let (mut h, dir, _) = window(root.path())?;
+    h.state_mut().change_entry(Prompt::Rename {
+        path: "notes".into(),
+        name: "renamed".into(),
+    })?;
+    h.state_mut().tree_keys = true;
+    h.run_steps(2);
+    assert!(h.state().tree_has_keys(&h.ctx));
+    h.state_mut().open_project_form();
+    h.run_steps(3);
+    assert_eq!(h.ctx.memory(|m| m.focused()), None);
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::Z);
+    h.run_steps(3);
+    assert!(dir.join("renamed").exists());
+    Ok(())
+}

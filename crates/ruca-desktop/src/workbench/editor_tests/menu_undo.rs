@@ -50,8 +50,8 @@ fn a_click_in_the_editor_takes_the_undo_of_files_from_the_explorer() -> io::Resu
     assert!(allowed(&h));
     click_source(&mut h, "right.txt");
     assert!(allowed(&h));
-    // Without the keyboard, what is undone would be the file.
-    h.key_press(Key::Escape);
+    // The editor lets go of the keyboard, as when its tab closes.
+    h.ctx.memory_mut(|m| m.stop_text_input());
     h.run_steps(3);
     assert!(!allowed(&h));
     command(&mut h, Key::Z);
