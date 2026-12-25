@@ -180,8 +180,10 @@ impl Upkeep {
         ui.weak("Merges, rewords or forgets facts and saves that without asking. You can undo a whole run here.");
         ui.weak(match agent {
             Some(agent) => format!(
-                "Each night after 3 AM when there are new facts, or once Ruca and this computer are on again. Starts {}, the Source Control agent, without tools, sends it these facts and spends its tokens.",
-                agent.id
+                "Each night after 3 AM when there are new facts, or once Ruca and this computer are on again. Starts {}, the Source Control agent,{} sends it these facts and spends its tokens.",
+                agent.id,
+                // What a command of the user's own can do is not known here.
+                if agent.command.is_some() { "" } else { " without tools," }
             ),
             None => "It needs an agent: install Claude or Codex, or choose the Source Control agent in Settings.".to_owned(),
         });

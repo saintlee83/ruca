@@ -17,6 +17,7 @@ use crate::controls::{self, RowFill};
 use crate::issues::{search::Search, table};
 use crate::job::Job;
 use crate::theme;
+pub(crate) use create::Writing;
 use eframe::egui::{self, Margin, pos2};
 use ruca_workspace::github::work_items::tasks::{Kind, Page};
 use ruca_workspace::{
@@ -36,6 +37,7 @@ struct Draft {
     draft: bool,
     /// Set for a form that pushes the branch when GitHub does not have it.
     pushed: Option<create::Pushed>,
+    writer: create::Writer,
 }
 
 /// From `git branch --list`: the checked-out branch, and the usual trunk when the
@@ -192,6 +194,9 @@ pub(super) struct Pulls {
     viewed: files::Viewed,
     draft: Option<Draft>,
     submission: Option<create::Submission>,
+    /// The pass this was last drawn in, and a page to open in the browser.
+    shown: u64,
+    browse: Option<String>,
     pending: Option<Job<Reply>>,
     error: Option<std::io::Error>,
     /// Only reads can be repeated after an error. In particular, never replay Create.
@@ -216,9 +221,10 @@ enum Reply {
     Tasks(Page),
     Pull(Box<pull_details::Header>),
     /// The branch and the subject of its last commit, to start a pull request from.
-    Draft(Draft),
-    Start(ruca_workspace::github::push_create::Start),
-    Created(u64),
+    Draft(Box<Draft>),
+    /// The branch has this open pull request already.
+    Open(u64),
+    Created(String, u64),
     /// The outcome of a merge or state change, which is never sent again from here.
     Merge(std::io::Result<()>),
 }
@@ -445,12 +451,13 @@ impl Pulls {
                 .lines()
                 .find_map(|line| line.strip_prefix("    "));
             let title = subject.unwrap_or_default().trim().to_owned();
-            Ok(Reply::Draft(Draft {
+            let form = Draft::opening(&path, &base);
+            Ok(Reply::Draft(Box::new(Draft {
                 head,
                 base,
                 title,
-                ..Default::default()
-            }))
+                ..form
+            })))
         }));
     }
 
@@ -474,9 +481,10 @@ impl Pulls {
                 draft: as_draft,
             };
             let created = pull_action(&path, action)?;
+            let repo = created["base"]["repo"]["full_name"].as_str();
             let number = created.get("number").and_then(|n| n.as_u64());
             number
-                .map(Reply::Created)
+                .map(|number| Reply::Created(repo.unwrap_or_default().to_owned(), number))
                 .ok_or_else(|| std::io::Error::other("GitHub did not name the pull request."))
         }));
     }
@@ -557,12 +565,14 @@ impl Pulls {
                         }
                     });
                 }
-                Ok(Reply::Draft(draft)) => self.draft = Some(draft),
-                Ok(Reply::Start(start)) => self.started(start, ctx),
-                Ok(Reply::Created(number)) => {
-                    self.draft = None;
+                Ok(Reply::Draft(mut draft)) => {
+                    draft.draft = Writing::of(ctx).as_draft;
+                    self.draft = Some(*draft);
+                }
+                Ok(Reply::Open(number)) => self.load(Read::Pull(number), ctx),
+                Ok(Reply::Created(repo, number)) => {
                     self.list_stale = true;
-                    self.load(Read::Pull(number), ctx);
+                    self.created(&repo, number, ctx);
                     return true;
                 }
                 Ok(Reply::Merge(result)) => {
@@ -597,6 +607,17 @@ impl Pulls {
 
     /// Draws the pane. Reports a page to open in the browser.
     pub fn show(
+        &mut self,
+        ui: &mut egui::Ui,
+        split: bool,
+        links: Option<&mut crate::issues::workspaces::Links>,
+    ) -> Option<String> {
+        self.shown = ui.ctx().cumulative_pass_nr();
+        let page = self.contents(ui, split, links);
+        self.browse.take().or(page)
+    }
+
+    fn contents(
         &mut self,
         ui: &mut egui::Ui,
         split: bool,
@@ -681,27 +702,32 @@ impl Pulls {
                                 .size(13.0)
                                 .color(p.muted_foreground),
                         );
-                        let field = |ui: &mut egui::Ui, name: &str, text: &mut String| {
+                        draft.tools(ui, &self.path);
+                        ui.add_enabled_ui(!draft.writer.running(), |ui| {
+                            let field = |ui: &mut egui::Ui, name: &str, text: &mut String| {
+                                let label = ui.add(
+                                    egui::Label::new(egui::RichText::new(name).size(13.0))
+                                        .selectable(false),
+                                );
+                                ui.add(
+                                    egui::TextEdit::singleline(text).desired_width(f32::INFINITY),
+                                )
+                                .labelled_by(label.id);
+                            };
+                            field(ui, "Title", &mut draft.title);
+                            field(ui, "Into branch", &mut draft.base);
                             let label = ui.add(
-                                egui::Label::new(egui::RichText::new(name).size(13.0))
+                                egui::Label::new(egui::RichText::new("Description").size(13.0))
                                     .selectable(false),
                             );
-                            ui.add(egui::TextEdit::singleline(text).desired_width(f32::INFINITY))
-                                .labelled_by(label.id);
-                        };
-                        field(ui, "Title", &mut draft.title);
-                        field(ui, "Into branch", &mut draft.base);
-                        let label = ui.add(
-                            egui::Label::new(egui::RichText::new("Description").size(13.0))
-                                .selectable(false),
-                        );
-                        ui.add(
-                            egui::TextEdit::multiline(&mut draft.body)
-                                .desired_rows(8)
-                                .desired_width(f32::INFINITY),
-                        )
-                        .labelled_by(label.id);
-                        ui.checkbox(&mut draft.draft, "Open as a draft");
+                            ui.add(
+                                egui::TextEdit::multiline(&mut draft.body)
+                                    .desired_rows(8)
+                                    .desired_width(f32::INFINITY),
+                            )
+                            .labelled_by(label.id);
+                            ui.checkbox(&mut draft.draft, "Open as a draft");
+                        });
                         ui.horizontal(|ui| {
                             create = draft.button(ui);
                             cancel = controls::ghost_button(ui, true, "Cancel").clicked();

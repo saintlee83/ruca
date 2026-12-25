@@ -1,5 +1,6 @@
 mod base_ref;
 mod create_pull;
+pub(crate) mod custom_command;
 pub(crate) mod file;
 mod pull_policy;
 mod recovery;
@@ -146,6 +147,8 @@ pub struct CommitAgent {
     pub id: &'static str,
     pub program: PathBuf,
     pub model: Option<String>,
+    /// The custom command, which runs instead of a program Ruca knows.
+    pub command: Option<String>,
 }
 
 /// Orca's prompt for a commit message; the staged diff takes the place of `{{DIFF}}`.
@@ -279,6 +282,15 @@ pub(crate) fn run_headless_until(
     what: &str,
     stop: &AtomicBool,
 ) -> io::Result<String> {
+    if let Some(line) = &agent.command {
+        let (command, prompt) = custom_command::plan(line, prompt)?;
+        return run_agent(worktree, agent, command, prompt, what, stop);
+    }
+    let with = |args: &[String]| {
+        let mut command = program(&agent.program);
+        command.args(args);
+        command
+    };
     let mut args = headless_args(agent.id, agent.model.as_deref())
         .ok_or_else(|| io::Error::other(format!("{} cannot write {what}.", agent.id)))?;
     args.extend(extra.iter().map(|arg| (*arg).to_owned()));
@@ -286,36 +298,40 @@ pub(crate) fn run_headless_until(
         let list = [&NOTHING_OUTSIDE[..], &["mcp", "list", "--json"]].concat();
         let list: Vec<String> = list.into_iter().map(str::to_owned).collect();
         let what = "the list of its MCP servers";
-        let listed = run_agent(worktree, agent, &list, String::new(), what, stop)?;
+        let listed = run_agent(worktree, agent, with(&list), String::new(), what, stop)?;
         args.extend(NOTHING_OUTSIDE.map(str::to_owned));
         args.extend(["-c".to_owned(), servers_off(&listed)?]);
     }
-    run_agent(worktree, agent, &args, prompt, what, stop)
+    run_agent(worktree, agent, with(&args), prompt, what, stop)
+}
+
+/// `program` with the PATH of the login shell.
+fn program(program: &Path) -> std::process::Command {
+    let mut command = std::process::Command::new(program);
+    if let Some(path) = ruca_terminal::agents::search_path() {
+        command.env("PATH", path);
+    }
+    command
 }
 
 fn run_agent(
     worktree: &Path,
     agent: &CommitAgent,
-    args: &[String],
+    mut command: std::process::Command,
     prompt: String,
     what: &str,
     stop: &AtomicBool,
 ) -> io::Result<String> {
     use std::io::{Read, Write};
-    let mut command = std::process::Command::new(&agent.program);
     command
-        .args(args)
         .current_dir(worktree)
         .stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped());
-    if let Some(path) = ruca_terminal::agents::search_path() {
-        command.env("PATH", path);
-    }
     // Codex's launcher runs the agent as a child of its own, which has to end with it.
     #[cfg(unix)]
     std::os::unix::process::CommandExt::process_group(&mut command, 0);
-    let mut child = command.spawn()?;
+    let mut child = command.spawn().map_err(custom_command::explain)?;
     let end = |child: &mut std::process::Child| {
         // SAFETY: the child is not reaped yet, so its group ID is still its own.
         #[cfg(unix)]
@@ -377,12 +393,18 @@ fn run_agent(
         err.join().unwrap_or_default(),
     );
     if !status.success() {
-        let said = String::from_utf8_lossy(&err);
+        // Claude says on standard output that it is not signed in.
+        let said = if err.trim_ascii().is_empty() {
+            out
+        } else {
+            err
+        };
+        let said = String::from_utf8_lossy(&said);
         let last = said
             .lines()
             .rev()
             .find(|l| !l.trim().is_empty())
-            .unwrap_or_default();
+            .map_or_else(|| status.to_string(), str::to_owned);
         return Err(io::Error::other(format!(
             "{} could not write {what}: {last}",
             agent.id
@@ -3298,6 +3320,7 @@ esac
             id: "codex",
             program,
             model: None,
+            command: None,
         };
         let run = || super::run_headless(dir.path(), &agent, &[], "Diff".into(), "a message");
         let said = run()?;

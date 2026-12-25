@@ -230,7 +230,10 @@ impl Pane {
             Self::Git => &[
                 "Branch prefix",
                 "Keep local main up to date",
+                "Draft by default",
+                "Open pull request after creation",
                 "Source Control agent",
+                "Custom command",
                 "Action recipes",
                 "Default compare base",
                 "Source control group order",

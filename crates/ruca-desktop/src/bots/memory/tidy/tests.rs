@@ -153,6 +153,7 @@ fn codex_tidies_up_outside_the_bot_s_repository() -> io::Result<()> {
         id: "codex",
         program,
         model: None,
+        command: None,
     };
     let store = &h.state().sessions;
     // It answered nothing, so there is nothing to propose.

@@ -1,6 +1,9 @@
 use super::*;
 use crate::review::{PanelTarget, Review};
-use egui_kittest::{Harness, kittest::Queryable};
+use egui_kittest::{
+    Harness,
+    kittest::{NodeT, Queryable},
+};
 use ruca_workspace::Store;
 use serde_json::{Value, json};
 use std::{
@@ -161,6 +164,8 @@ struct App {
     review: Review,
     store: Store,
     repo: PathBuf,
+    /// The page last asked to be opened in the browser.
+    page: Option<String>,
 }
 
 struct Fixture {
@@ -201,6 +206,7 @@ impl Fixture {
             review: Review::default(),
             store: Store::new(root.path().join("state")),
             repo: repo.clone(),
+            page: None,
         };
         let window = Harness::builder()
             .with_size(egui::vec2(1200.0, 900.0))
@@ -213,7 +219,10 @@ impl Fixture {
                             app.review.panel(ui, target, &app.store, &mut false, None);
                         });
                     egui::CentralPanel::default().show(ctx, |ui| {
-                        app.review.show(ui, &app.repo, &[], false);
+                        let ask = app.review.show(ui, &app.repo, &[], false);
+                        if let Some(crate::review::Ask::Browse(page)) = ask {
+                            app.page = Some(page);
+                        }
                     });
                 },
                 app,
@@ -384,6 +393,11 @@ fn unpushed_commits_are_pushed_before_creating_even_when_the_form_is_left() {
         return;
     }
     let mut f = Fixture::new();
+    let open = write::Writing {
+        open: true,
+        ..Default::default()
+    };
+    open.lend(&f.window.ctx);
     git(&f.repo, &["push", "-qu", "origin", "feature"]);
     f.window.state_mut().review.invalidate();
     f.wait_offer("Create PR");
@@ -401,6 +415,42 @@ fn unpushed_commits_are_pushed_before_creating_even_when_the_form_is_left() {
     assert_eq!(f.remote_head(), f.head());
     assert_eq!(f.sent().len(), 1);
     assert_eq!(f.sent()[0]["title"], "Count to three by hand");
+    // Its page comes up neither over what is looked at now nor when the list is opened later.
+    let list = f.window.get_all_by_label("Pull requests").next();
+    list.unwrap().click();
+    f.window.run_steps(3);
+    assert_eq!(f.window.state().page, None);
+}
+
+#[test]
+fn a_form_starts_from_the_template_and_the_defaults_and_opens_the_new_page() {
+    if !isolated("a_form_starts_from_the_template_and_the_defaults_and_opens_the_new_page") {
+        return;
+    }
+    let mut f = Fixture::new();
+    let defaults = write::Writing {
+        as_draft: true,
+        open: true,
+        ..Default::default()
+    };
+    defaults.lend(&f.window.ctx);
+    git(&f.repo, &["switch", "-q", "main"]);
+    std::fs::write(f.repo.join("PULL_REQUEST_TEMPLATE.md"), "## Why\n").unwrap();
+    git(&f.repo, &["add", "."]);
+    git(&f.repo, &["commit", "-qm", "Ask why"]);
+    git(&f.repo, &["push", "-q", "origin", "main"]);
+    git(&f.repo, &["switch", "-q", "feature"]);
+    f.window.state_mut().review.invalidate();
+    f.compose(PUSH);
+    // Generating needs an agent, and there is none here.
+    let generate = f.window.get_by_label("Generate title and description");
+    assert!(generate.accesskit_node().is_disabled());
+    f.confirm(PUSH, 1);
+    f.wait_created();
+    assert_eq!(f.sent()[0]["draft"], true);
+    assert_eq!(f.sent()[0]["body"], "## Why\nBecause.");
+    let page = f.window.state().page.as_deref();
+    assert_eq!(page, Some("https://github.com/acme/app/pull/7"));
 }
 
 #[test]

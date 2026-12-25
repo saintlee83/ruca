@@ -3874,6 +3874,14 @@ impl Desktop {
     /// Orca's Source Control agent: the one the settings name, else the default agent, else
     /// the first agent offered that can write a commit message headless.
     pub(crate) fn commit_agent(&self) -> Option<crate::review::CommitAgent> {
+        if self.settings.source_control_agent == crate::review::custom_command::CHOICE {
+            return Some(crate::review::CommitAgent {
+                id: crate::review::custom_command::NAME,
+                program: PathBuf::new(),
+                model: None,
+                command: Some(self.settings.source_control_command.clone()),
+            });
+        }
         let able = |id: &str| crate::review::headless_args(id, None).is_some();
         let named = |id: &str| self.agents.iter().find(|a| a.id == id && able(a.id));
         let agent = match self.settings.source_control_agent.trim() {
@@ -3897,6 +3905,7 @@ impl Desktop {
             id: agent.id,
             program,
             model: (!model.is_empty()).then(|| model.to_owned()),
+            command: None,
         })
     }
 
