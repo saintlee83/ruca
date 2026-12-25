@@ -61,6 +61,12 @@ impl World {
 
     /// Runs one task of the bot and gives its chat, its turn and what its agent wrote down.
     fn run(&self) -> io::Result<(Uuid, Turn, Value)> {
+        self.run_in(&Value::Null)
+    }
+
+    /// The same with `env` around it, as a command that an agent runs has.
+    fn run_in(&self, env: &Value) -> io::Result<(Uuid, Turn, Value)> {
+        let env = env.as_object().into_iter().flatten();
         let root = self.root.path();
         let path = [&root.join("bin"), Path::new("/usr/bin"), Path::new("/bin")];
         let out = Command::new(env!("CARGO_BIN_EXE_ruca-session"))
@@ -75,6 +81,7 @@ impl World {
             .env("RUCA_BOT_TOOL_SHELL_NOTES_KEY", VALUE)
             .env_remove("NOT_SET")
             .env_remove("OPENCODE_CONFIG_CONTENT")
+            .envs(env.map(|(name, value)| (name, value.as_str().unwrap())))
             .output()?;
         let said = String::from_utf8_lossy(&out.stdout);
         let task: Value = serde_json::from_str(&said).unwrap_or_else(|_| panic!("{out:?}"));
@@ -281,6 +288,34 @@ fn open_code_gets_the_skills_beside_the_folders_of_the_user_s_settings() -> io::
     let (_, turn, _) = world.run()?;
     let error = turn.error.unwrap();
     assert!(error.contains("opencode debug config"), "{error}");
+    Ok(())
+}
+
+#[test]
+fn a_turn_that_an_open_code_bot_starts_does_not_get_what_that_bot_has() -> io::Result<()> {
+    let mut world = World::new(Provider::OpenCode, "opencode")?;
+    fs::write(world.root.path().join("config"), "{}")?;
+    world.add("files", program(key("TOKEN", "NOTES_KEY")))?;
+    world.add_skill("pdf")?;
+    let first = world.bot;
+    let role = world.chats.bot(first)?.role;
+    let folder = world.root.path().to_owned();
+    let other = world
+        .chats
+        .register_bot(&folder, Provider::OpenCode, role)?;
+    let name = "OPENCODE_CONFIG_CONTENT";
+    for own in [None, Some(r#"{"model":"a/b"}"#)] {
+        world.bot = first;
+        let around = own.map_or(Value::Null, |own| serde_json::json!({ name: own }));
+        let (_, turn, ran) = world.run_in(&around)?;
+        assert_eq!(turn.state, "completed", "{turn:?}");
+        assert!(ran["env"][name].as_str().unwrap().contains("bot-skills"));
+        world.bot = other;
+        let (_, turn, nested) = world.run_in(&ran["env"])?;
+        assert_eq!(turn.state, "completed", "{turn:?}");
+        assert_eq!(nested["env"].get(name).and_then(Value::as_str), own);
+        assert!(!nested["env"].to_string().contains(VALUE));
+    }
     Ok(())
 }
 

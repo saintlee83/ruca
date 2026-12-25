@@ -25,6 +25,10 @@ use std::{
 pub(in crate::chat) const PREFIX: &str = "RUCA_BOT_TOOL_";
 /// Before a variable that the worker gets from the user's login shell.
 const SHELL: &str = "RUCA_BOT_TOOL_SHELL_";
+/// Where OpenCode reads a config from its environment.
+const INLINE: &str = "OPENCODE_CONFIG_CONTENT";
+/// What `INLINE` was before this turn put the bot's tools and skills in it.
+const OWN: &str = "RUCA_BOT_TOOL_OWN_CONFIG";
 /// Starts a server with its own names for the values: `KEY=VARIABLE … -- program argument …`.
 const WORKER: &str = "__ruca_bot_tool_v1";
 
@@ -40,6 +44,16 @@ pub(in crate::chat) fn scrub(text: &str) -> String {
         .fold(text.to_owned(), |text, value| {
             text.replace(value, "[hidden]")
         })
+}
+
+/// A turn that the agent of an OpenCode bot starts, in its shell, inherits that bot's config. The
+/// tools and skills in it are not for this turn's agent.
+pub(in crate::chat) fn without_another_bots(cmd: &mut Command) {
+    match env::var_os(OWN) {
+        Some(own) if own.is_empty() => cmd.env_remove(INLINE),
+        Some(own) => cmd.env(INLINE, own),
+        None => cmd,
+    };
 }
 
 fn value(variable: &str) -> Option<String> {
@@ -208,7 +222,6 @@ impl Launch {
 
     /// OpenCode takes a config from its environment and puts it over its files.
     pub fn open_code(&self, agent: &Agent, cmd: &mut Command, first: bool) -> io::Result<()> {
-        const INLINE: &str = "OPENCODE_CONFIG_CONTENT";
         if self.ready.is_empty() && self.skills.is_none() {
             return Ok(());
         }
@@ -227,6 +240,7 @@ impl Launch {
         };
         let config = own.unwrap_or_default().into_string().unwrap_or_default();
         cmd.env(INLINE, self.open_code_config(&config, first, &folders)?);
+        cmd.env(OWN, config);
         Ok(())
     }
 
