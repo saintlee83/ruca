@@ -667,28 +667,53 @@ mod tests {
         cards(&mut h, root.path(), 60);
         h.get_by_label("card-10, project").focus();
         h.run_steps(2);
-        let end = h.get_by_label("card-50, project").accesskit_node().id();
+        let end = h.get_by_label("card-50, project");
+        let above = h.get_by_label("card-49, project").rect();
+        let icon = h
+            .get_all_by_label("Project icon · project")
+            .find(|icon| above.contains(icon.rect().center()))
+            .unwrap();
+        let (end, icon) = (end.accesskit_node().id(), icon.accesskit_node().id());
         let ctx = h.ctx.clone();
         ctx.disable_accesskit();
-        // Each card and its project's icon.
-        for _ in 0..80 {
+        let mut run = |event| {
             let mut input = h.input().clone();
-            input.events = vec![egui::Event::Key {
-                key: egui::Key::Tab,
-                physical_key: None,
-                pressed: true,
-                repeat: false,
-                modifiers: egui::Modifiers::NONE,
-            }];
+            input.events = vec![event];
             for _ in 0..3 {
                 let _ = ctx.run(input.clone(), |ctx| h.state_mut().show(ctx));
                 input.events.clear();
             }
+            let focus = ctx.memory(|m| m.focused()).unwrap();
+            let rect = ctx.read_response(focus).unwrap().rect;
+            (egui::accesskit::NodeId(focus.value()), rect.center().y)
+        };
+        let tab = |modifiers| egui::Event::Key {
+            key: egui::Key::Tab,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers,
+        };
+        // Each card and its project's icon.
+        for _ in 0..79 {
+            run(tab(egui::Modifiers::NONE));
         }
-        let focus = ctx.memory(|m| m.focused()).unwrap();
-        assert_eq!(egui::accesskit::NodeId(focus.value()), end);
-        // It has come into view.
-        assert!(ctx.read_response(focus).unwrap().rect.bottom() < 800.0);
+        let (focus, y) = run(tab(egui::Modifiers::NONE));
+        assert_eq!(focus, end);
+        assert!((0.0..800.0).contains(&y), "{y}");
+        // Back from a card that was scrolled away is the icon of the one above it.
+        run(egui::Event::PointerMoved(pos2(170.0, 400.0)));
+        for _ in 0..10 {
+            run(egui::Event::MouseWheel {
+                unit: egui::MouseWheelUnit::Point,
+                delta: vec2(0.0, 100_000.0),
+                modifiers: egui::Modifiers::NONE,
+            });
+        }
+        let (focus, y) = run(egui::Event::PointerMoved(pos2(170.0, 401.0)));
+        assert_eq!(focus, end);
+        assert!(y > 800.0, "{y}");
+        assert_eq!(run(tab(egui::Modifiers::SHIFT)).0, icon);
         Ok(())
     }
 
