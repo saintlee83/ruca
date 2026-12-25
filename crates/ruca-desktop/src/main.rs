@@ -50,6 +50,7 @@ mod open_files;
 mod picker;
 mod plugins;
 mod ports;
+mod provision;
 mod pulls;
 mod rail;
 mod recipes;
@@ -93,6 +94,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 use tabs::Tab;
 use terminal::Terminal;
+use unicode_normalization::{UnicodeNormalization, char::is_combining_mark};
 
 fn main() -> eframe::Result {
     if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--workspace-browser")) {
@@ -424,8 +426,16 @@ fn branch_for(name: &str, typed: &str, prefix: &str, stamp: u64) -> String {
         return typed.to_owned();
     }
     let mut slug = String::new();
-    for c in name.trim().chars().flat_map(char::to_lowercase) {
-        if c.is_ascii_alphanumeric() || c == '/' || c == '.' || c == '_' {
+    // Orca keeps the letters and digits of every language, an accent or a vowel sign with its
+    // letter, composed as Git stores them.
+    for c in name.trim().chars().flat_map(char::to_lowercase).nfc() {
+        let kept = if is_combining_mark(c) {
+            !is_invisible_mark(c)
+                && slug.ends_with(|c: char| c.is_alphanumeric() || is_combining_mark(c))
+        } else {
+            c.is_alphanumeric() || matches!(c, '/' | '.' | '_')
+        };
+        if kept {
             slug.push(c);
         } else if !slug.is_empty() && !slug.ends_with('-') {
             slug.push('-');
@@ -453,6 +463,11 @@ fn branch_for(name: &str, typed: &str, prefix: &str, stamp: u64) -> String {
     } else {
         format!("{prefix}{slug}")
     }
+}
+
+/// Selects how the character before it looks, and shows nothing itself, as in an emoji.
+fn is_invisible_mark(c: char) -> bool {
+    matches!(c, '\u{34f}' | '\u{180b}'..='\u{180f}' | '\u{fe00}'..='\u{fe0f}' | '\u{e0100}'..='\u{e01ef}')
 }
 
 /// Orca's New sparse preset and Edit sparse preset, under the dialog's Sparse checkout: a
@@ -617,7 +632,7 @@ fn project_name_problem(name: &str, parent: &str) -> Option<String> {
         return Some("Use a folder name, not a path.".to_owned());
     }
     let parent = parent.trim();
-    (!parent.is_empty() && Path::new(parent).join(name).exists())
+    (!parent.is_empty() && provision::expand_home(parent).join(name).exists())
         .then(|| format!("A folder named {name} is already there."))
 }
 
@@ -1180,7 +1195,7 @@ struct Desktop {
     /// A worktree being deleted, with its children when they go too.
     deletion: Option<sidebar::Deletion>,
     /// A repository being cloned or created.
-    provision: Option<job::Job<Project>>,
+    provision: Option<provision::Provision>,
     catalog_recovery: catalog_recovery::Recovery,
     error: Option<String>,
 }
@@ -2278,48 +2293,6 @@ impl Desktop {
         }
     }
 
-    /// Clones `url` under `parent`, or creates an empty repository called `name` there without
-    /// one. The dialog stays, with why, while another is being set up: its result would be lost.
-    fn start_provision(&mut self, ctx: &egui::Context, parent: String, name: String, url: String) {
-        if self.provision.is_some() {
-            self.error = Some(
-                "Another repository is still being set up. Try again once it is there.".to_owned(),
-            );
-            return;
-        }
-        let store = self.store.clone();
-        self.provision = Some(job::Job::start(ctx, move || {
-            let (name, source) = match clone_name(&url) {
-                Some(name) => (name, Some(url.trim())),
-                None if url.trim().is_empty() => (name.trim(), None),
-                None => return Err(io::Error::other("The URL does not name a repository.")),
-            };
-            let parent = match parent.trim() {
-                "" => {
-                    let parent = store.default_create_parent()?;
-                    std::fs::create_dir_all(&parent)?;
-                    parent
-                }
-                parent => PathBuf::from(parent),
-            };
-            store.provision(&parent.join(name), ProjectKind::Git, source)
-        }));
-        self.error = None;
-        self.form = None;
-    }
-
-    fn finish_provision(&mut self) {
-        let Some(result) = self.provision.as_ref().and_then(|job| job.poll()) else {
-            return;
-        };
-        self.provision = None;
-        match result {
-            // Opened the way an added folder is, once unsaved edits allow it.
-            Ok(project) => self.next = Some(Navigation::AddProject(project.path)),
-            Err(e) => self.error = Some(e.to_string()),
-        }
-    }
-
     /// Reads the theme selection once, and again after a pack is installed.
     fn load_appearance(&mut self) {
         if self.appearance.is_some() {
@@ -2585,6 +2558,10 @@ impl Desktop {
         let Some(form) = &mut self.form else { return };
         let mut browse = false;
         let mut provision = None;
+        // Orca keeps the dialog while it clones. Closing it or going back cancels the clone.
+        let busy = matches!(form, Form::Project { .. })
+            && self.provision.as_ref().is_some_and(|p| !p.cancelled());
+        let mut back = false;
         let mut configure_agents = false;
         let mut switch_project: Option<Project> = None;
         let mut add_project_form = false;
@@ -2617,6 +2594,9 @@ impl Desktop {
                         url,
                         name,
                     } => {
+                        if busy {
+                            ui.disable();
+                        }
                         let title = match step {
                             AddStep::Start => "Add a project",
                             AddStep::Clone => "Clone from URL",
@@ -2694,7 +2674,7 @@ impl Desktop {
                                 }
                                 let field = parent(ui, path);
                                 // Orca's name checks: a folder name, not one already there.
-                                let problem = project_name_problem(name, path);
+                                let problem = project_name_problem(name, path).filter(|_| !busy);
                                 if let Some(problem) = &problem {
                                     ui.colored_label(ui.visuals().error_fg_color, problem);
                                 }
@@ -3245,6 +3225,7 @@ impl Desktop {
                     }
                 });
                 let (submittable, submitted_field) = body.inner;
+                let submittable = submittable && !busy;
                 // The scroll area measures its content on the first pass.
                 // Recenter before publishing the new pointer targets.
                 let height_key = body.id.with("last-height");
@@ -3267,6 +3248,8 @@ impl Desktop {
                     |ui| {
                         let label = match form {
                             Form::Project { step, .. } => match step {
+                                AddStep::Create if busy => "Creating…",
+                                _ if busy => "Cloning…",
                                 AddStep::Start => "Add project",
                                 AddStep::Clone => "Clone",
                                 AddStep::Create => "Create project",
@@ -3279,6 +3262,9 @@ impl Desktop {
                             ui.input(|i| i.modifiers.command && i.key_pressed(egui::Key::Enter));
                         let worktree = matches!(form, Form::Worktree { .. });
                         let submit = controls::primary_button(ui, submittable, label);
+                        if busy {
+                            ui.add(egui::Spinner::new().size(14.0));
+                        }
                         if worktree {
                             let keys = ui.ctx().format_shortcut(&egui::KeyboardShortcut::new(
                                 egui::Modifiers::COMMAND,
@@ -3300,15 +3286,19 @@ impl Desktop {
                                     url,
                                     name,
                                 } => match step {
-                                    // A folder without Git is asked about first.
-                                    AddStep::Start
-                                        if !Path::new(path.trim()).join(".git").exists()
-                                            && Path::new(path.trim()).is_dir() =>
-                                    {
-                                        *step = AddStep::Folder;
-                                    }
                                     AddStep::Start | AddStep::Folder => {
-                                        add = Some(PathBuf::from(path.trim()));
+                                        match provision::typed_folder(path) {
+                                            // A folder without Git is asked about first.
+                                            Ok(folder)
+                                                if *step == AddStep::Start
+                                                    && !folder.join(".git").exists()
+                                                    && folder.is_dir() =>
+                                            {
+                                                *step = AddStep::Folder;
+                                            }
+                                            Ok(folder) => add = Some(folder),
+                                            Err(e) => self.error = Some(e.to_string()),
+                                        }
                                     }
                                     AddStep::Clone => {
                                         provision =
@@ -3383,8 +3373,7 @@ impl Desktop {
                                                 source: source.clone(),
                                                 project: project.clone(),
                                                 branch: branch.clone(),
-                                                path: (!path.is_empty())
-                                                    .then(|| PathBuf::from(path.as_str()))
+                                                path: provision::typed_destination(project, path)
                                                     .or_else(|| {
                                                         workspace_destination(
                                                             &self.settings,
@@ -3417,6 +3406,7 @@ impl Desktop {
                             && controls::ghost_button(ui, true, "Back").clicked()
                         {
                             *step = AddStep::Start;
+                            back = true;
                         }
                     },
                 );
@@ -3427,7 +3417,12 @@ impl Desktop {
         if self.project_picker.is_some() {
             return;
         }
-        if modal.should_close() {
+        // A click beside the dialog does not throw a running clone away.
+        let closed = modal.should_close() && !(busy && modal.backdrop_response.clicked());
+        if let Some(provision) = self.provision.as_ref().filter(|_| busy && (back || closed)) {
+            provision.cancel();
+        }
+        if closed {
             self.form = None;
             self.error = None;
         }
@@ -3682,7 +3677,7 @@ impl Desktop {
             self.settings_target = Some(("Keep local main up to date".to_owned(), None));
         }
         self.unshallow(ctx);
-        self.finish_provision();
+        self.finish_provision(ctx);
         self.poll_plugins(ctx);
         self.load_appearance();
         #[cfg(target_os = "macos")]
@@ -3894,6 +3889,7 @@ impl eframe::App for Desktop {
         self.file_copy.finish_writes();
         self.finish_deletion();
         self.end_creation();
+        self.end_provision();
         self.finish_window_writes();
         #[cfg(unix)]
         self.agent_hooks.finish();
@@ -4748,7 +4744,7 @@ mod tests {
         assert_eq!(old[0].height(), new[0].height());
         assert!(harness.state().settings.split_diff);
 
-        harness.get_by_label("One column").click();
+        harness.get_by_label("Inline").click();
         harness.run_steps(3);
         assert_eq!(holding(&harness, "-one"), holding(&harness, "+two"));
         Ok(())
@@ -7728,7 +7724,7 @@ mod tests {
         }
         assert_eq!(harness.state().mission_control, Some(vec![]));
         assert!(harness.query_by_label(shortcuts::MISSION_CONTROL).is_none());
-        // Control+1 is Go to tab by number's on macOS and Select Workspace 1–9's elsewhere:
+        // Control+1 is Go to tab by number's on macOS and Select workspace 1–9's elsewhere:
         // with Mission Control on it, that row says so, and the Conflicts filter shows it.
         harness.state_mut().mission_control = Some(vec![(Modifiers::CTRL, Key::Num1)]);
         harness.run_steps(2);
@@ -7739,7 +7735,7 @@ mod tests {
         harness.get_by_label(if cfg!(target_os = "macos") {
             "Go to tab by number"
         } else {
-            "Select Workspace 1–9"
+            "Select workspace 1–9"
         });
         assert!(harness.query_by_label("Open tasks").is_none());
         // Leaving the page forgets them: they are read again when it opens next.
@@ -8031,7 +8027,7 @@ mod tests {
 
         // Work that is not committed is never deleted: the dialog only explains.
         ask_to_delete(&mut harness, "feature/changed");
-        assert!(harness.query_by_label("Delete worktree").is_none());
+        assert!(harness.query_by_label("Delete").is_none());
         // The dialog still grows with what a forced deletion would lose, so not by a click.
         harness.key_press(egui::Key::Escape);
         harness.run_steps(2);
@@ -8039,7 +8035,7 @@ mod tests {
         assert!(changed.path.join("untracked").is_file());
 
         ask_to_delete(&mut harness, "feature/clean");
-        harness.get_by_label("Delete worktree").click();
+        harness.get_by_label("Delete").click();
         deleted(&mut harness);
         let app = harness.state();
         assert_eq!(app.error, None);
@@ -9051,8 +9047,9 @@ mod tests {
         let mut harness = window(root.path())?;
         let ctx = harness.ctx.clone();
         let offered = |harness: &egui_kittest::Harness<'_, Desktop>| {
-            let item = harness.get_by_label("Open Page In Default Browser");
-            !egui_kittest::kittest::NodeT::accesskit_node(&item).is_disabled()
+            // The sidebar has the same button, for a web page only.
+            let mut items = harness.get_all_by_label("Open Page In Default Browser");
+            items.all(|item| !egui_kittest::kittest::NodeT::accesskit_node(&item).is_disabled())
         };
 
         harness
@@ -10174,6 +10171,11 @@ mod tests {
             ("/tmp//files/", "tmp/files"),
             ("docs/.github", "docs/github"),
             ("...", "workspace-abc"),
+            ("로그인 수정", "로그인-수정"),
+            ("修复登录", "修复登录"),
+            ("Ünïcode E\u{301}té", "ünïcode-été"),
+            ("हिन्दी", "हिन्दी"),
+            ("1\u{fe0f}\u{20e3} Fix ❤\u{fe0f}", "1-fix"),
         ] {
             assert_eq!(branch_for(name, "", "", 0xabc), branch);
         }

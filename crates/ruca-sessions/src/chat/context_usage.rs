@@ -237,7 +237,7 @@ fn used(usage: &Value) -> Option<u64> {
 }
 
 /// Everything OpenCode counts for one response, as its own meter adds it up.
-fn step_used(tokens: &Value) -> Option<u64> {
+pub(super) fn step_used(tokens: &Value) -> Option<u64> {
     let cache = &tokens["cache"];
     let parts = [
         &tokens["input"],

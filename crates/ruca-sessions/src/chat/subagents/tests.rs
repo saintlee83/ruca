@@ -547,8 +547,8 @@ fn a_stop_that_comes_too_late_is_dropped() -> io::Result<()> {
     assert!(!chats.stop_subagent(chat, session, "a")?);
     turn("steps", &working);
     assert!(chats.stop_subagent(chat, session, "a")?);
-    let request = chats.take_subagent_stop(session)?.unwrap();
-    assert_eq!(request["request"]["task_id"], "t1");
+    let (_, task) = chats.take_subagent_stop(session)?.unwrap();
+    assert_eq!(task, "t1");
     // Written once.
     assert!(chats.take_subagent_stop(session)?.is_none());
     assert!(!chats.stop_subagent(chat, session, "a")?);
@@ -672,4 +672,83 @@ fn a_workflow_is_background_work_with_its_error() {
     let listed = json!({"tasks": [{"task_id": "w-a", "task_type": "local_workflow"},
         {"task_id": "x", "task_type": "remote"}]});
     assert_eq!(stops::behind(&listed), ["w-a"]);
+}
+
+#[test]
+fn a_session_a_later_call_goes_on_with_belongs_to_that_call() {
+    let task = |id: &str, status: &str| {
+        json!({"type": "tool_use", "part": {"type": "tool", "tool": "task", "callID": id, "state": {
+            "status": status, "output": "Seen", "input": {"description": id, "prompt": "Look"},
+            "metadata": {"sessionId": "ses_1"}}}})
+    };
+    let said = |id: &str, text: &str| {
+        let part = json!({"id": id, "text": text});
+        super::told("ses_1", json!({"type": "text", "part": part}))
+    };
+    let steps = told(
+        Provider::OpenCode,
+        &[
+            task("one", "running"),
+            said("p1", "First"),
+            task("one", "completed"),
+            // A late one, told again, and its reply after its end.
+            said("p1", "First"),
+            said("p2", "Seen"),
+            task("two", "running"),
+            said("p3", "Second"),
+        ],
+    );
+    let words = |step: &Step| -> Vec<_> {
+        let said = agent(step).steps.iter();
+        said.map(|step| step.detail.clone().unwrap()).collect()
+    };
+    assert_eq!(words(&steps[0]), ["First"]);
+    assert_eq!(words(&steps[1]), ["Second"]);
+    let states = [agent(&steps[0]).state, agent(&steps[1]).state];
+    assert_eq!(states, [State::Completed, State::Working]);
+    assert_eq!(agent(&steps[1]).calls, Some(0));
+}
+
+#[test]
+fn a_session_named_after_the_call_was_told_belongs_to_that_call() {
+    let task = |status: &str, metadata: Value| {
+        json!({"type": "tool_use", "part": {"type": "tool", "tool": "task", "callID": "one", "state": {
+            "status": status, "output": "Seen", "input": {"description": "one", "prompt": "Look"},
+            "metadata": metadata}}})
+    };
+    let part = json!({"id": "p1", "text": "First"});
+    let said = super::told("ses_1", json!({"type": "text", "part": part}));
+    let named = json!({"sessionId": "ses_1"});
+    let read = |events: &[Value]| {
+        let (mut reader, mut steps) = (Reader::default(), vec![]);
+        for event in events {
+            reader.observe(&mut steps, Provider::OpenCode, event, 1);
+        }
+        steps
+    };
+    let mut events = vec![
+        task("running", json!({})),
+        said,
+        task("running", named.clone()),
+    ];
+    let steps = read(&events);
+    assert_eq!(agent(&steps[0]).thread.as_deref(), Some("ses_1"));
+    assert_eq!(agent(&steps[0]).steps[0].detail.as_deref(), Some("First"));
+    // It may even be named only when the call is done.
+    events[2] = task("completed", named);
+    let steps = read(&events);
+    assert_eq!(agent(&steps[0]).thread.as_deref(), Some("ses_1"));
+    assert_eq!(agent(&steps[0]).state, State::Completed);
+}
+
+#[test]
+fn early_events_of_unknown_subagents_do_not_pile_up() {
+    let mut reader = Reader::default();
+    let mut steps = vec![];
+    for id in 0..2 * EARLY {
+        let event = began(&format!("t{id}"));
+        assert!(!reader.observe(&mut steps, Provider::Codex, &event, 1));
+    }
+    assert_eq!(reader.0.len(), EARLY);
+    assert!(steps.is_empty());
 }

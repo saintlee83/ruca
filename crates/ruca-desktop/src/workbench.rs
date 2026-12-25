@@ -3988,7 +3988,7 @@ impl Desktop {
             }
             Command::PreviousWorkspace => self.step_workspace(false),
             Command::NextWorkspace => self.step_workspace(true),
-            // Orca's Select Workspace 1–9: the sidebar's workspace at that place.
+            // Orca's Select workspace 1–9: the sidebar's workspace at that place.
             Command::SelectWorkspace(number) => {
                 if let Some((project, path)) = self.card_order.get(number - 1).cloned() {
                     self.page = Page::Workbench;

@@ -68,7 +68,7 @@ impl Folds {
         Some((id, stop))
     }
 
-    /// Asks Claude for the stops that were pressed.
+    /// Asks the agent for the stops that were pressed.
     pub(super) fn stop(&mut self, sessions: &Store, chat: Uuid) -> io::Result<()> {
         let pressed = std::mem::take(&mut self.pressed);
         if let Some(stops) = self.stops.as_mut().filter(|_| !pressed.is_empty()) {
