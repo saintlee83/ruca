@@ -13,7 +13,68 @@ pub(super) fn not_in_cli(chats: &Chats, chat: Uuid) -> io::Result<()> {
     Ok(())
 }
 
+pub(super) const INTERRUPT: &str = "Interrupt & send";
+pub(super) const INTERRUPT_HINT: &str = "Stop the agent's current turn and send this message now";
+
+/// Stops the turn `turn` for a message that was just queued. If that fails, the message waits in
+/// the queue like any other.
+pub(super) fn interrupt(
+    ctx: &egui::Context,
+    sessions: &Store,
+    chat: Uuid,
+    message: Uuid,
+    turn: Uuid,
+) -> io::Result<()> {
+    let stopped = sessions
+        .chats()
+        .and_then(|chats| chats.queue_interrupt(chat, message, turn))
+        .map_err(|e| io::Error::other(format!("The agent was not stopped: {e}")))?;
+    if !stopped {
+        crate::toast::info(
+            ctx,
+            "The agent had already begun another turn. Your message goes after it.",
+        );
+    }
+    Ok(())
+}
+
+/// Whether the key of Cmd/Ctrl+Enter is held alone for the composer `field`, or for a pane that
+/// is `active` while nothing has the keyboard. It takes a moment, so that Cmd+C does not show it.
+pub(super) fn chord_held(ui: &egui::Ui, field: egui::Id, active: bool) -> bool {
+    let held = ui.input(|i| i.focused && i.modifiers.command_only() && i.keys_down.is_empty())
+        && ui
+            .memory(|m| m.focused())
+            .map_or(active, |focused| focused == field);
+    let id = field.with("chord-held");
+    ui.ctx().animate_bool_with_time(id, held, 0.15) >= 1.
+}
+
 impl Chat {
+    /// Whether Cmd/Ctrl+Enter stops the running turn for what is written. A turn that takes
+    /// messages is steered instead.
+    pub(super) fn interrupts(&self) -> bool {
+        self.queue_state.interruptible.is_some()
+            && self.steerable().is_none()
+            && self.editing.is_none()
+            && !self.goal_mode
+    }
+
+    /// Has `message` sent next in place of the turn `turn`. The composer stays open meanwhile.
+    pub(super) fn interrupt(
+        &mut self,
+        ctx: &egui::Context,
+        sessions: &Store,
+        message: Uuid,
+        turn: Uuid,
+    ) {
+        if let Some(chat) = self.current {
+            let (ui, sessions) = (ctx.clone(), sessions.clone());
+            let job = Job::start(ctx, move || interrupt(&ui, &sessions, chat, message, turn));
+            self.stopping = Some((chat, job));
+            self.held = false;
+        }
+    }
+
     pub(super) fn send_failed(
         &mut self,
         ctx: &egui::Context,

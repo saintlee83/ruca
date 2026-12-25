@@ -98,12 +98,13 @@ pub(super) fn read(db: &Connection, chat: Uuid, since: u64) -> io::Result<Upcomi
                 found.optional().map_err(db_err)
             };
             let stop = find("chat_stops", "asked")?;
-            // Send now stopped the turn to have its message sent, however old both are.
+            // The user had the first message sent instead of the turn, however old both are. It goes
+            // too if the turn ended by itself in that moment.
             let send_now = find("chat_send_now", "asked")?
                 .is_some_and(|at| at >= since && stop.is_none_or(|stop| at > stop));
             let (before, held) = match (&*state, stop) {
-                ("interrupted" | "canceled", _) if send_now => (0, STOPPED),
                 ("failed", _) if find("chat_usage_limits", "1")?.is_some() => (ALL, LIMITED),
+                _ if send_now => (0, STOPPED),
                 ("failed", _) => (ALL, FAILED),
                 // Also when the turn completed before the stop reached it.
                 (_, Some(at)) => (at + 1, STOPPED),

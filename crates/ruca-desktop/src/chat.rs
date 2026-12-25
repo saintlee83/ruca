@@ -749,6 +749,9 @@ impl Chat {
             self.queue_state.upcoming = chats.queue_upcoming(id, self.behavior.since)?;
             self.queue_state.steers = steers;
             self.queue_state.steerable = chats.steerable(id)?.filter(|t| Some(t.session) == active);
+            self.queue_state.interruptible = chats
+                .interruptible(id)?
+                .filter(|turn| Some(*turn) == active);
             self.retry = match active {
                 Some(turn) => chats.turn_retry(turn)?.map(|retry| (turn, retry)),
                 None => None,
@@ -855,8 +858,8 @@ impl Chat {
     }
 
     /// Keeps the composer's prompt for after the turn that is running, or puts it into the turn
-    /// `steer`.
-    fn enqueue(&mut self, sessions: &Store, steer: Option<Uuid>) -> io::Result<()> {
+    /// `steer`. The ID is the message's.
+    fn enqueue(&mut self, sessions: &Store, steer: Option<Uuid>) -> io::Result<Uuid> {
         let chat = self
             .current
             .ok_or_else(|| io::Error::other("no conversation is open"))?;
@@ -870,6 +873,7 @@ impl Chat {
             chats.set_plan_mode(chat, plan)?;
         }
         let queued = chats.queue_add(chat, prompt + &notes)?;
+        let id = queued.id;
         // It stays queued if the turn cannot take it any more.
         if !steer.is_some_and(|turn| {
             let steered = chats.steer(chat, queued.id, queued.revision, turn);
@@ -887,7 +891,7 @@ impl Chat {
             self.go_latest();
         }
         self.stalled = false;
-        Ok(())
+        Ok(id)
     }
 
     /// Takes the prompt at `index` out of the queue.
@@ -1343,6 +1347,9 @@ impl Chat {
         // Whether the turn can take what is written, and whether it is to.
         let steers = queues && !self.goal_mode && self.steerable().is_some();
         let mut steer = steers;
+        // The same for stopping the turn to have it go next.
+        let interrupts = queues && replyable && self.interrupts();
+        let mut interrupt = false;
         let mut restored = false;
         let mut continue_turn = false;
         let mut open_find = false;
@@ -1817,6 +1824,7 @@ impl Chat {
                             send = ready && submit.is_some();
                             let chord = submit == Some(composer::Submit::Chord);
                             steer &= chord == self.behavior.queue_follow_ups;
+                            interrupt = chord && interrupts;
                             if chord && queues && replyable && !submitting && !has_text
                                 && self.pictures.is_empty() && self.documents.is_empty()
                             {
@@ -1943,16 +1951,27 @@ impl Chat {
                                             let holds = self.behavior.queue_follow_ups;
                                             let (label, enter, chord) = match (queues, steers) {
                                                 (false, _) => ("Send", "send", "send"),
+                                                _ if interrupts => ("Queue", "queue", "interrupt & send"),
                                                 (true, false) => ("Queue", "queue", "queue"),
                                                 _ if holds => ("Queue", "queue", "steer"),
                                                 _ => ("Steer", "steer", "queue"),
                                             };
-                                            if round_button(ui, Icon::ArrowUp, label, ready)
-                                                .on_hover_text(composer::hint(ui.ctx(), enter, chord))
+                                            // Orca's button while the key is held: a click does what Enter would.
+                                            let held = interrupts && ready
+                                                && sending::chord_held(ui, field_id, workspace.active);
+                                            let (icon, label, hint) = if held {
+                                                let icon = Icon::named("CircleStop");
+                                                (icon, sending::INTERRUPT, sending::INTERRUPT_HINT.to_owned())
+                                            } else {
+                                                (Icon::ArrowUp, label, composer::hint(ui.ctx(), enter, chord))
+                                            };
+                                            if round_button(ui, icon, label, ready)
+                                                .on_hover_text(hint)
                                                 .clicked()
                                             {
                                                 send = true;
                                                 steer = steers && !holds;
+                                                interrupt = held;
                                             }
                                         }
                                         ui.add_space(6.0);
@@ -2929,12 +2948,19 @@ impl Chat {
             steer = None;
         }
         let steer = steer.map(|turn| turn.session);
+        let interrupt = (self.queue_state.interruptible).filter(|_| send && interrupt);
         if send && queues && self.pictures.is_empty() && self.documents.is_empty() {
-            self.error = self.enqueue(sessions, steer).err().map(|e| e.to_string());
+            let queued = self.enqueue(sessions, steer);
+            if let (Ok(message), Some(turn)) = (&queued, interrupt) {
+                self.interrupt(ui.ctx(), sessions, *message, turn);
+            }
+            self.error = queued.err().map(|e| e.to_string());
         } else if !active
             && !send
             && !self.queue_waits()
             && !submitting
+            // The message that a turn is being stopped for may not be the first yet.
+            && self.stopping.is_none()
             && self.before.is_none()
             // Find or Jump to latest can change the cursor after this frame's
             // load. Wait for the live turn and queue before sending.
@@ -2979,6 +3005,7 @@ impl Chat {
                 // Retrying an image batch resumes dispatch just like enqueue().
                 // A refused upload stalls it again when the job reports back.
                 self.stalled = false;
+                self.held &= interrupt.is_none();
             }
             let bot = self.bot;
             let made = self.made.clone();
@@ -2989,6 +3016,7 @@ impl Chat {
             let sessions = sessions.clone();
             let receipt = self.recovery.ticket();
             let mentions = self.mentions.named(current, &self.prompt);
+            let ctx = ui.ctx().clone();
             self.pending = Some(Pending {
                 conversation: current,
                 typed: Some(self.prompt.clone()),
@@ -3047,6 +3075,12 @@ impl Chat {
                         made.discard_unsent(&chats);
                     }
                     let (id, queued) = sent?;
+                    if let (Some(queued), Some(turn)) = (&queued, interrupt)
+                        && let Err(why) = sending::interrupt(&ctx, &sessions, id, queued.id, turn)
+                    {
+                        // The message is in the queue. An error here would keep it as a draft too.
+                        crate::toast::warning(&ctx, why.to_string());
+                    }
                     if let (Some(queued), Some(turn)) = (queued, steer) {
                         // It stays queued if the turn cannot take it any more.
                         let _ = chats.steer(id, queued.id, queued.revision, turn);

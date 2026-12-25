@@ -105,6 +105,37 @@ pub(super) fn install(db: &Connection) -> io::Result<()> {
     .map_err(db_err)
 }
 
+/// The latest turn's session and state.
+fn latest_turn(db: &Connection, chat: Uuid) -> io::Result<(String, String)> {
+    db.query_row(
+        "SELECT session,state FROM turns WHERE chat=? ORDER BY number DESC LIMIT 1",
+        [chat.to_string()],
+        |row| Ok((row.get(0)?, row.get(1)?)),
+    )
+    .optional()
+    .map_err(db_err)?
+    .ok_or_else(|| invalid("The active turn changed. Review the queue again."))
+}
+
+/// Puts a message before the others, also before those a running turn has yet to read: they come
+/// back to the queue when it is stopped.
+fn first_in_queue(tx: &Transaction<'_>, chat: Uuid, item: Uuid) -> io::Result<()> {
+    super::upcoming::keep_times(tx, chat)?;
+    let moved = tx
+        .execute(
+            "UPDATE chat_prompts SET created=min(created,coalesce((SELECT min(created)-1 FROM (
+                SELECT created FROM chat_prompts WHERE chat=?1 AND id!=?2
+                UNION ALL SELECT created FROM chat_steers WHERE chat=?1)),created))
+             WHERE chat=?1 AND id=?2",
+            [chat.to_string(), item.to_string()],
+        )
+        .map_err(db_err)?;
+    if moved != 1 {
+        return Err(invalid("The message is no longer queued."));
+    }
+    Ok(())
+}
+
 impl Chats {
     fn writable_queue(&self, chat: Uuid) -> io::Result<()> {
         self.check_manual(chat)?;
@@ -153,18 +184,16 @@ impl Chats {
         item: Uuid,
         active_session: Uuid,
     ) -> io::Result<()> {
+        self.not_in_cli(chat)?;
         let tx =
             Transaction::new_unchecked(&self.db, TransactionBehavior::Immediate).map_err(db_err)?;
         if self.reviewed_queue(chat, expected)?.paused {
             return Err(busy());
         }
-        let state: Option<String> = tx.query_row(
-            "SELECT state FROM turns WHERE chat=? AND session=? AND state IN ('queued','running')",
-            params![chat.to_string(), active_session.to_string()],
-            |row| row.get(0),
-        ).optional().map_err(db_err)?;
-        let state =
-            state.ok_or_else(|| invalid("The active turn changed. Review the queue again."))?;
+        let (latest, state) = latest_turn(&tx, chat)?;
+        if latest != active_session.to_string() || !matches!(&*state, "queued" | "running") {
+            return Err(invalid("The active turn changed. Review the queue again."));
+        }
         let rows = self.queue_revisions(chat)?;
         let key = item.to_string();
         let (_, revision) = rows
@@ -175,34 +204,94 @@ impl Chats {
             let first = rows[0].0.parse().map_err(io::Error::other)?;
             Self::move_in(&tx, chat, item, *revision, Some(first))?;
         }
-        super::upcoming::keep_times(&tx, chat)?;
-        // What the stopped turn has not read comes back to the queue, but behind this message.
-        tx.execute(
-            "UPDATE chat_prompts SET created=min(created,s.first-1)
-             FROM (SELECT min(created) first FROM chat_steers WHERE chat=?1) s
-             WHERE id=?2 AND s.first IS NOT NULL",
-            [chat.to_string(), key],
-        )
-        .map_err(db_err)?;
-        // The message goes next even if nobody looks at the chat by the time the turn has stopped.
+        first_in_queue(&tx, chat, item)?;
+        self.make_way(&tx, active_session, &state)?;
+        tx.commit().map_err(db_err)
+    }
+
+    /// The turn that a new message can stop to go next. Not one whose agent takes messages while
+    /// it works, or will once it has started: those are steered.
+    pub fn interruptible(&self, chat: Uuid) -> io::Result<Option<Uuid>> {
+        if self.check_manual(chat).is_err() || paused(&self.db, chat)? {
+            return Ok(None);
+        }
+        let turn: Option<String> = self
+            .db
+            .query_row(
+                "SELECT t.session FROM turns t JOIN chats c ON c.id=t.chat
+                 WHERE t.chat=? AND t.state IN ('queued','running')
+                    AND NOT (c.provider IN ('claude','codex')
+                        AND EXISTS(SELECT 1 FROM chat_ask_turns WHERE session=t.session))",
+                [chat.to_string()],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(db_err)?;
+        turn.map(|id| id.parse().map_err(io::Error::other))
+            .transpose()
+    }
+
+    /// Puts a message that was just queued before all others and stops the turn `active` for it.
+    /// If that turn is over by now, the message goes all the same, however it ended. False when
+    /// another turn began since, which goes on: the message is the next after it.
+    ///
+    /// The others keep their revisions, so one that is being edited is not in the way.
+    pub fn queue_interrupt(&self, chat: Uuid, item: Uuid, active: Uuid) -> io::Result<bool> {
+        self.not_in_cli(chat)?;
+        let tx =
+            Transaction::new_unchecked(&self.db, TransactionBehavior::Immediate).map_err(db_err)?;
+        self.writable_queue(chat)?;
+        if paused(&tx, chat)? {
+            return Err(busy());
+        }
+        // The turn ended, and the message was the next in the queue.
+        if self.queue_receipt(chat, item)?.is_some() {
+            return Ok(true);
+        }
+        first_in_queue(&tx, chat, item)?;
+        let (latest, state) = latest_turn(&tx, chat)?;
+        let current = latest == active.to_string();
+        if current {
+            self.make_way(&tx, active, &state)?;
+        }
+        tx.commit().map_err(db_err)?;
+        Ok(current)
+    }
+
+    /// The next message could not go while the agent's own CLI goes on with the chat.
+    fn not_in_cli(&self, chat: Uuid) -> io::Result<()> {
+        if self.linked_cli(chat, &self.info(chat)?.cwd)? {
+            return Err(invalid(
+                "This chat is open in its CLI. Exit the CLI there first.",
+            ));
+        }
+        Ok(())
+    }
+
+    /// Stops a turn unless it is over. The first message goes next even if nobody looks at the
+    /// chat by the time the turn has stopped.
+    fn make_way(&self, tx: &Transaction<'_>, turn: Uuid, state: &str) -> io::Result<()> {
         tx.execute_batch(
             "CREATE TABLE IF NOT EXISTS chat_send_now(session TEXT PRIMARY KEY, asked INTEGER NOT NULL)",
         )
         .map_err(db_err)?;
         tx.execute(
             "INSERT OR REPLACE INTO chat_send_now(session,asked) VALUES(?,?)",
-            params![active_session.to_string(), now()],
+            params![turn.to_string(), now()],
         )
         .map_err(db_err)?;
-        if state == "queued" {
-            tx.execute(
-                "UPDATE turns SET state='canceled',error='Interrupted by Send now' WHERE chat=? AND session=? AND state='queued'",
-                params![chat.to_string(), active_session.to_string()],
-            ).map_err(db_err)?;
-        } else {
-            self.store.open(active_session)?.stop()?;
+        match state {
+            "queued" => {
+                tx.execute(
+                    "UPDATE turns SET state='canceled',error='Stopped to send another message' WHERE session=? AND state='queued'",
+                    [turn.to_string()],
+                )
+                .map_err(db_err)?;
+            }
+            "running" => self.store.open(turn)?.stop()?,
+            _ => {}
         }
-        tx.commit().map_err(db_err)
+        Ok(())
     }
 
     fn delivery_in_snapshot(&self, chat: Uuid, r: &Record) -> io::Result<Delivery> {
@@ -294,6 +383,9 @@ impl Chats {
         })
     }
 }
+
+#[cfg(test)]
+mod interrupt_tests;
 
 #[cfg(test)]
 mod reviewed_tests {
