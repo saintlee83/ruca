@@ -173,9 +173,12 @@ fn split_from_row_preserves_both_group_orders_and_reopen_restores_the_slot() -> 
     assert_eq!(tabs(&h).list.len(), 3);
     click(&mut h, "Close file (Unstaged)");
     assert_eq!(active(&h).target.path, "untracked.txt");
-    // Windows refuses to write a file that Git still reads.
     finish_reads(&mut h);
-    fs::write(path.join("file"), "edited while closed\n")?;
+    // Windows refuses to write a file that Git still reads, and nobody waits for the read of
+    // the closed tab.
+    wait(&mut h, "the write", |_| {
+        fs::write(path.join("file"), "edited while closed\n").is_ok()
+    });
     h.key_press_modifiers(Modifiers::COMMAND | Modifiers::SHIFT, Key::T);
     h.run_steps(4);
     patch(&mut h, "+edited while closed");
