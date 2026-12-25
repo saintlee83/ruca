@@ -1,6 +1,7 @@
 //! Ordinary text cards only. Keep exact byte boundaries even when a prompt
 //! itself contains the batch separator, headings, or multibyte text.
 use super::super::{BatchItem, PROMPT_LIMIT, Queued, Uuid, invalid, validate};
+use crate::chat::files;
 use std::{collections::BTreeSet, io, ops::Range};
 
 pub(super) struct Body {
@@ -30,6 +31,10 @@ pub(super) fn compose(rows: &[Queued], goal: Option<&str>) -> io::Result<Body> {
     for (index, row) in rows.iter().enumerate() {
         if !row.image_attachments.is_empty() {
             return Err(invalid("Send queued image messages separately"));
+        }
+        // What tells the agent of them ends a message.
+        if !files::split(&row.prompt).1.is_empty() {
+            return Err(invalid("Send queued messages with files separately"));
         }
         validate(&row.prompt)?;
         let first = row

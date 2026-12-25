@@ -243,6 +243,7 @@ Choose **Attach files** or drop a document, then decide how to include it.
 
 - **Use @reference** adds the workspace-relative path. An agent with file access can read the file at that location.
 - **Review contents** shows the text. Choose **Include contents** to send that copy with the message and save it in chat history. An external file contributes its name and approved text. Check for sensitive information before including it.
+- **Attach a copy** is for any file outside the workspace, such as a PDF, an archive, or a long log. When you send the message, the chat keeps a private copy, and the message tells the agent where that copy is. The agent opens it with its own tools and may read only the folder of this chat’s files in addition to what it could read before. Files can be up to 50 MB each, and all chats together keep up to 128 MB of attachments. Rewinding the chat to before the message removes the copy. Group rooms do not offer this choice.
 
 Ruca checks the file again before sending. If it changed, review it again. Text attachments must be complete UTF-8 documents of at most 64 KiB each. Attach up to 16 files within the 128 KiB limit for the full message. Hidden characters in the text are removed, with a warning.
 

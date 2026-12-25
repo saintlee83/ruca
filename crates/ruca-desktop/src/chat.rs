@@ -37,6 +37,7 @@ pub(crate) mod details;
 pub(crate) mod documents;
 pub(crate) mod drafts;
 mod edit_cards;
+mod files;
 mod find;
 mod github_links;
 pub(crate) mod hidden;
@@ -1112,6 +1113,7 @@ impl Chat {
                     workspace,
                     chat: self.current,
                     identity: selected.map(documents::identity),
+                    copies: agent != Provider::Unsupported,
                     sessions,
                 });
         let reviewing = self.documents.begin(ui, documents);
@@ -1418,6 +1420,7 @@ impl Chat {
                                 ui, sessions, assets.map(|s| s.owner), &queued.image_attachments,
                                 &queued.prompt, None,
                             );
+                            files::chips(ui, &queued.prompt);
                         },
                     );
                     self.mcp.show(ui, agent, !self.turns.is_empty(), self.older_active.unwrap_or(active));
@@ -2072,6 +2075,7 @@ impl Chat {
                             for t in &self.turns {
                                 for (index, text) in steers::said(t).enumerate() {
                                     let (_, body) = Quote::split(split_mentions(text).0);
+                                    let body = files::words(text, body);
                                     if index == 0 && self.automation_runs.sent(t.number)
                                         || !body.to_lowercase().contains(&wanted)
                                     {
@@ -2082,7 +2086,7 @@ impl Chat {
                                     let short: String = first.chars().take(60).collect();
                                     if ui
                                         .selectable_label(false, short)
-                                        .on_hover_text(body)
+                                        .on_hover_text(&body)
                                         .clicked()
                                     {
                                         self.scroll_target = Some(t.number);
@@ -2226,6 +2230,7 @@ impl Chat {
                                                     &t.prompt,
                                                     Some((t.session, None)),
                                                 );
+                                                files::chips(ui, &t.prompt);
                                                 if let Some(quote) = &quote {
                                                     reply::summary(ui, quote);
                                                 }
@@ -2828,6 +2833,7 @@ impl Chat {
                 reply,
                 request: Job::start(ui.ctx(), move || {
                     let chats = sessions.chats()?.attended();
+                    let copies = approved.copies(&chats)?;
                     let prompt = approved.prepare(&chats, current, prompt)?;
                     let notes = chats.mention_notes(&cwd, &mentions)?;
                     if current.is_none()
@@ -2877,7 +2883,7 @@ impl Chat {
                         &chats,
                         id,
                         prompt,
-                        &notes,
+                        (&notes, copies),
                         images,
                         queues,
                         &std::env::current_exe()?,

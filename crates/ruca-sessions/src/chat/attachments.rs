@@ -18,7 +18,8 @@ pub const CHUNK: usize = 64 * 1024;
 pub const WRITE_CHUNK: usize = 384 * 1024;
 pub const READ_CHUNK: usize = 256 * 1024;
 pub const MAX_BYTES: u64 = 50 * 1024 * 1024;
-const STORAGE: u64 = 128 * 1024 * 1024;
+/// Of all chats together.
+pub const STORAGE: u64 = 128 * 1024 * 1024;
 const FILES: u64 = 4096;
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -363,7 +364,15 @@ impl Chats {
                 UNION ALL SELECT 1 FROM chat_steers q,json_each(q.image_ids) i
                 WHERE q.chat=?1 AND i.value=?2
                 UNION ALL SELECT 1 FROM chat_prompts q,json_each(q.image_ids) i
-                WHERE q.chat=?1 AND i.value=?2)",
+                WHERE q.chat=?1 AND i.value=?2
+                UNION ALL SELECT 1 FROM turns t WHERE t.chat=?1
+                AND (?3 OR t.state IN ('queued','running')) AND instr(t.prompt,?2)
+                UNION ALL SELECT 1 FROM turns t,json_each(t.steps) s WHERE t.chat=?1
+                AND (?3 OR t.state IN ('queued','running')) AND instr(t.steps,?2)
+                AND json_extract(s.value,'$.steer') IS NOT NULL
+                AND instr(json_extract(s.value,'$.target'),?2)
+                UNION ALL SELECT 1 FROM chat_steers q WHERE q.chat=?1 AND instr(q.prompt,?2)
+                UNION ALL SELECT 1 FROM chat_prompts q WHERE q.chat=?1 AND instr(q.prompt,?2))",
                 params![chat.to_string(), id.to_string(), keep_history],
                 |row| row.get(0),
             )
@@ -373,7 +382,7 @@ impl Chats {
         }
         if in_use {
             return Err(invalid(
-                "Remove the queued prompt or wait for the active image turn before removing its attachment",
+                "Remove the queued prompt or wait for the active turn before removing its attachment",
             ));
         }
         tx.execute(
@@ -383,7 +392,9 @@ impl Chats {
         .map_err(db_err)?;
         tx.execute("DELETE FROM chat_attachments WHERE id=?", [id.to_string()])
             .map_err(db_err)?;
-        tx.commit().map_err(db_err)
+        tx.commit().map_err(db_err)?;
+        self.tidy_files();
+        Ok(())
     }
     /// A local viewer may support formats that are not eligible for turns.
     /// Read one completed attachment in a single, chat-scoped snapshot.

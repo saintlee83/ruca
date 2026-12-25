@@ -76,7 +76,15 @@ fn text_body_preserves_literal_boundaries_and_rejects_unsupported_cards_and_budg
     assert!(body::compose(&rows, Some(&"g".repeat(1024))).is_err());
     rows[1].prompt = "\u{1}".repeat(60 * 1024);
     assert!(body::compose(&rows, None).is_err());
+    let (line, id) = (
+        "\n\n[Ruca file \"a\" (file, 1 B): the user attached it, and a copy is at `/chat-files/ID/ID/a`. Open it with your own tools.]",
+        Uuid::nil(),
+    );
+    rows[1].prompt = line.replace("ID", &id.to_string());
+    let refused = body::compose(&rows, None).err().unwrap().to_string();
+    assert!(refused.contains("with files separately"), "{refused}");
     rows[1].prompt = "plain".into();
+    assert!(body::compose(&rows, None).is_ok());
     rows[0].image_attachments.push(Uuid::new_v4());
     assert!(body::compose(&rows, None).is_err());
     Ok(())

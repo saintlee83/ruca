@@ -393,3 +393,48 @@ fn a_message_returns_with_what_it_mentions_and_without_the_lines_for_the_agent()
     assert_eq!(h.state().mentions.named(Some(f.id), body), [mention]);
     Ok(())
 }
+
+#[test]
+fn a_message_returns_with_its_files() -> io::Result<()> {
+    use ruca_sessions::chat::files::{notes, split};
+    let f = Fixture::new(Provider::Claude)?;
+    let chats = f.sessions.chats()?;
+    let attach = |name: &str| -> io::Result<_> {
+        let id = chats.attachment_start(f.id, name, 3, None)?.id;
+        chats.attachment_append(f.id, id, 0, b"%P\xff")?;
+        chats.attachment_commit(f.id, id)?;
+        chats.lay_file(f.id, id)
+    };
+    let (own, later) = (attach("a.pdf")?, attach("b.pdf")?);
+    let sent = format!("Read it{}", notes(std::slice::from_ref(&own)));
+    f.turn(&sent, "completed", &[])?;
+    f.turn(&format!("More{}", notes(&[later])), "completed", &[])?;
+    let mut h = f.window();
+    h.get_by_label("a.pdf · PDF, 3 B");
+    assert!(h.query_by_label_contains("[Ruca file").is_none());
+    ask(&mut h, "Read it");
+    h.get_by_label_contains("1 later message with 1 file and the agent's work");
+    click(&mut h, "Rewind");
+    wait(&mut h, |h| !h.state().rewind.waiting());
+    assert_eq!(h.state().error, None);
+    assert_eq!(h.state().composer(), "Read it");
+    assert!(chats.attachments(f.id)?.is_empty());
+    assert!(!Path::new(&own.path).exists());
+
+    // It is sent as before, from a new copy.
+    h.get_by_label("Copy · a.pdf · 3 B");
+    f.db.execute(
+        "INSERT INTO turns(chat,session,state,prompt,created) VALUES(?,?,'running','held',?)",
+        rusqlite::params![f.id.to_string(), Uuid::new_v4().to_string(), i64::MAX / 2],
+    )
+    .unwrap();
+    wait(&mut h, |h| h.query_by_label("Queue").is_some());
+    click(&mut h, "Queue");
+    wait(&mut h, |h| h.state().pending.is_none());
+    assert_eq!(h.state().error, None);
+    let queued = chats.queue_list(f.id)?.pop().unwrap();
+    let (body, files) = split(&queued.prompt);
+    assert_eq!((body, files[0].name.as_str()), ("Read it", "a.pdf"));
+    assert_eq!(fs::read(&files[0].path)?, b"%P\xff");
+    Ok(())
+}

@@ -628,6 +628,8 @@ impl Room {
             workspace,
             chat: None,
             identity: None,
+            // Its agents have a chat each.
+            copies: false,
             sessions,
         };
         self.pictures.keep_pastes(Some(to.id));

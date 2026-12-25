@@ -20,6 +20,7 @@ pub mod delegation;
 pub mod edits;
 pub mod events;
 pub mod external;
+pub mod files;
 pub mod find;
 pub mod gates;
 mod gemini_acp;
@@ -1198,6 +1199,9 @@ impl Chats {
             _ => vec![],
         };
         mcp.leave_out(std::mem::take(&mut tools.left_out));
+        if look.is_empty() {
+            self.grant_files(&mut cmd, provider, info.id);
+        }
         match provider {
             Provider::Copilot => copilot = Some(copilot::command(&agent, &mut cmd)?),
             // `executable` has refused it.

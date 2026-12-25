@@ -3,7 +3,7 @@
 //! Nothing here writes: a message sent to a chat would start its next turn, and what is typed into
 //! a terminal can answer a permission question.
 
-use super::{Chats, Uuid, invalid};
+use super::{Chats, Uuid, files, invalid};
 use crate::State;
 use std::io;
 
@@ -116,6 +116,8 @@ pub fn notes(mentions: &[Mention]) -> String {
 
 /// A message without the lines above, as its author sees it, and what they are about.
 pub fn split(text: &str) -> (&str, Vec<Mention>) {
+    // Those about its files stand after them.
+    let (text, _) = files::split(text);
     let found = text.rsplit_once("\n\n").and_then(|(body, last)| {
         let found: Vec<_> = last.lines().map(Mention::parse).collect::<Option<_>>()?;
         let named = |mention: &Mention| body.contains(&mention.token());
@@ -124,13 +126,18 @@ pub fn split(text: &str) -> (&str, Vec<Mention>) {
     found.unwrap_or((text, vec![]))
 }
 
-/// The same for the start of a message, which can end within those lines.
+/// The same for the start of a message, which can end within those lines. One that is nothing but
+/// its files goes by the name of the first.
 pub(super) fn authored(text: &str) -> &str {
-    let at = [CHAT, TERMINAL]
+    let at = [CHAT, TERMINAL, files::START]
         .into_iter()
         .filter_map(|kind| text.find(&format!("\n\n{kind}")))
         .min();
-    at.map_or(text, |at| &text[..at])
+    let said = at.map_or(text, |at| &text[..at]);
+    if said.trim().is_empty() || said.starts_with(files::START) {
+        return files::first_name(text).unwrap_or(said);
+    }
+    said
 }
 
 impl Chats {

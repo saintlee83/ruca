@@ -351,6 +351,7 @@ impl Chats {
         tx.execute("DELETE FROM bots WHERE id=?", [&key])
             .map_err(db_err)?;
         tx.commit().map_err(db_err)?;
+        self.tidy_files();
         Ok(gone)
     }
 }

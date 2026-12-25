@@ -140,6 +140,7 @@ impl Chats {
         }
         retire(&tx, &key, shown.revision)?;
         tx.commit().map_err(db_err)?;
+        self.tidy_files();
         Ok(gone)
     }
 
