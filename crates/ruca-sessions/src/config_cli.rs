@@ -61,7 +61,7 @@ pub fn run(chats: &Chats, command: ConfigCommand) -> io::Result<()> {
                 tmp.as_file().sync_all()?;
                 tmp.persist_noclobber(path).map_err(|e| e.error)?;
             } else {
-                io::stdout().lock().write_all(&bytes)?
+                ruca_sessions::written(io::stdout().lock().write_all(&bytes))
             }
         }
         ConfigCommand::Preview { destination: d } => println!(

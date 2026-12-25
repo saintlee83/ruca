@@ -44,6 +44,7 @@ remote run --worktree "$WORKTREE" stop "$RUN"
 - The host returns the run ID immediately. It reserves each ready task once, up to the reviewed limit of 1–8 live workers. A plan contains 1–64 tasks, up to 1 MiB of combined instructions. The default polling interval is 250 ms.
 - A failed prerequisite blocks its dependents. Independent tasks can continue. An abandoned provider occupies its slot until it finishes. Stopping the run prevents later admissions.
 - A coordinator seals the task list. A changed task, role or workspace pauses new dispatch. Check `reason` and `updatedAtMs`. A paused or stopping run keeps its coordinator slot until explicitly resumed or stopped.
+- `run stop` and `run worker-stop` of `ruca-session` also work when the workspace folder was deleted. When another folder took its place they stop nothing and name the chat to cancel first.
 - A disconnected client can reattach. A restarted host needs the same approval and an explicit `coordinate` call. `drivingOnThisHost` distinguishes a current local driver from the last recorded state. A resumed plan preserves existing turn IDs.
 
 ## Ask a worker question and inspect its output

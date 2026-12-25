@@ -14,6 +14,11 @@ pub mod diagnostics;
 mod environments;
 pub mod file_import;
 pub mod file_metadata;
+#[cfg(unix)]
+pub mod file_snapshots;
+#[cfg(not(unix))]
+#[path = "file_snapshots/absent.rs"]
+pub mod file_snapshots;
 pub mod folders;
 pub mod jira;
 pub mod linear;
