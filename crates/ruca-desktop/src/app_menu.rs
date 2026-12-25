@@ -660,7 +660,7 @@ impl Desktop {
                 if let Some(home) = std::env::home_dir() {
                     let reports = home.join("Library/Logs/DiagnosticReports");
                     if reports.is_dir() {
-                        crate::open_with_default_app(&reports);
+                        crate::open_with_default_app(ctx, &reports);
                     } else {
                         self.error = Some("The crash reports folder is unavailable.".into());
                     }

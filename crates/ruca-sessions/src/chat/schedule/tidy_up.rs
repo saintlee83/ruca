@@ -123,7 +123,8 @@ impl Chats {
             .map_err(db_err)?;
         let (on, failures, started, ended, error, last, undone) = row.unwrap_or_default();
         let open = started.filter(|_| ended.is_none());
-        let running = open.is_some_and(|at| now().saturating_sub(at) < RUN_LIMIT_MS);
+        // The clock can have moved back since the start.
+        let running = open.is_some_and(|at| now().abs_diff(at) < RUN_LIMIT_MS);
         // A run counts as failed from its start until it ends well.
         let gave_up = on && !running && failures >= FAILURES;
         let last = last

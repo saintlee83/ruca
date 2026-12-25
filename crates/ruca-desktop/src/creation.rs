@@ -315,8 +315,8 @@ impl Desktop {
         let (workspace, report) = match result {
             Ok(made) => made,
             Err(error) => {
-                // A hook or sparse checkout can fail after Git has already
-                // created a checkout. Always refresh and let the user review.
+                // A hook can fail after Git has already created a checkout.
+                // Always refresh and let the user review.
                 self.rows_stale = true;
                 self.creation_error = Some(error.to_string());
                 return;

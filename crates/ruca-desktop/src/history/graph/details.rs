@@ -1,5 +1,6 @@
 use super::*;
 use crate::diff::DiffView;
+use ruca_workspace::comparison::file::Source;
 
 impl Graph {
     fn references(
@@ -215,7 +216,11 @@ impl CommitDiff {
         let mut reload = false;
         if let Some(result) = self.read.as_ref().and_then(Job::poll) {
             self.read = None;
-            self.view = Some(result.map(|data| (DiffView::new(data.text), data.truncated)));
+            self.view = Some(result.map(|data| {
+                let mut view = DiffView::new(data.text);
+                view.compare_pictures(path, &Source::Commit(self.id.clone()));
+                (view, data.truncated)
+            }));
         }
         ui.push_id((path, &self.id), |ui| {
             ui.horizontal_wrapped(|ui| {

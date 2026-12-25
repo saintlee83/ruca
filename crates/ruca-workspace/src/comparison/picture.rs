@@ -3,7 +3,7 @@ use super::{
     command,
     file::{regular, valid_path},
     history::valid_id,
-    root,
+    line, root,
 };
 use crate::{changes::bounded_bytes, invalid};
 use std::{
@@ -20,6 +20,26 @@ pub enum Side {
     Commit(String),
     Index,
     Working,
+    /// A pull request's file: at its head or, with `base`, where it left that commit's branch.
+    Pull {
+        base: Option<String>,
+        head: String,
+        path: String,
+    },
+}
+
+/// Everything here comes from objects on this computer, also in a partial clone.
+fn pull_object(repo: &Path, base: Option<&str>, head: &str, path: &str) -> io::Result<String> {
+    if !valid_id(head) || !base.is_none_or(valid_id) || !valid_path(path) {
+        return Err(invalid("Invalid Git object ID."));
+    }
+    let object = match base {
+        // GitHub compares with the merge base, not with what the base branch is now.
+        Some(base) => format!("{}:{path}", line(repo, &["merge-base", base, head])?),
+        None => format!("{head}:{path}"),
+    };
+    line(repo, &["cat-file", "-t", &object])?;
+    Ok(object)
 }
 
 /// `path` is relative to the workspace, also for a file in the submodule at `submodule`.
@@ -57,6 +77,10 @@ pub fn read(
             Side::Blob(id) if valid_id(id) => id.clone(),
             Side::Commit(id) if valid_id(id) => format!("{id}:{path}"),
             Side::Index => format!(":0:{path}"),
+            Side::Pull { base, head, path } => pull_object(&repo, base.as_deref(), head, path)
+                .map_err(|_| {
+                    invalid("This version is not on this computer. Fetch the pull request and its base branch with Git and refresh, or open its files on GitHub.")
+                })?,
             _ => return Err(invalid("Invalid Git object ID.")),
         };
         bounded_bytes(command(&repo).args(["cat-file", "blob", &object]), LIMIT)?

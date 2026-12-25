@@ -406,7 +406,7 @@ fn actions(ui: &mut Ui, skill: &Skill) -> Option<Action> {
     if controls::menu_item(ui, Icon::Folder, "Reveal file").clicked()
         && let Some(folder) = skill.file.parent()
     {
-        crate::open_with_default_app(folder);
+        crate::open_with_default_app(ui.ctx(), folder);
     }
     if controls::menu_item(ui, Icon::Copy, "Copy path").clicked() {
         crate::toast::copy(ui.ctx(), skill.file.display().to_string(), "path");
@@ -873,7 +873,7 @@ fn details(
             if ui.button("Reveal file").clicked()
                 && let Some(folder) = file.parent()
             {
-                crate::open_with_default_app(folder);
+                crate::open_with_default_app(ui.ctx(), folder);
             }
             manage = ui.button("Manage installs").clicked();
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {

@@ -102,6 +102,7 @@ pub fn inspect_git(worktree: &Path, view: GitInspect<'_>) -> io::Result<crate::C
                 "-m",
                 "--first-parent",
                 "--patch",
+                "--full-index",
             ])
             .arg(format!("{commit}^{{commit}}"));
             path

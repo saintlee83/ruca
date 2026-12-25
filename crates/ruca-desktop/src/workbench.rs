@@ -60,7 +60,7 @@ pub(crate) use terminal_launch::LaunchTarget;
 /// The largest file the editor colors.
 pub(crate) const HIGHLIGHT_LIMIT: usize = 256 * 1024;
 
-mod picture;
+pub(crate) mod picture;
 
 /// Whether the path names a picture the window can show instead of opening it as text.
 pub(crate) fn is_picture(path: &Path) -> bool {
@@ -3943,27 +3943,7 @@ impl Desktop {
     /// Command with plus, minus or zero sizes a focused picture, terminal
     /// or chat. The whole window takes the shortcut otherwise.
     fn zoom_keys(&mut self, ctx: &egui::Context) {
-        let command = egui::Modifiers::COMMAND;
-        let step = ctx.input_mut(|i| {
-            // egui lets Shift and Alt pass when matching; with them these are other keys.
-            if i.modifiers.alt {
-                return None;
-            }
-            let shift = i.modifiers.shift;
-            if i.consume_key(command, egui::Key::Plus)
-                || i.consume_key(command, egui::Key::Equals)
-                || i.consume_key(command | egui::Modifiers::SHIFT, egui::Key::Equals)
-            {
-                Some(1.0)
-            } else if !shift && i.consume_key(command, egui::Key::Minus) {
-                Some(-1.0)
-            } else if !shift && i.consume_key(command, egui::Key::Num0) {
-                Some(0.0)
-            } else {
-                None
-            }
-        });
-        let Some(step) = step else {
+        let Some(step) = picture::zoom_step(ctx) else {
             return;
         };
         let terminal = self.terminal_has_keyboard();

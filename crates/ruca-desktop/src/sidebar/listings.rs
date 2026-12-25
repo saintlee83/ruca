@@ -133,8 +133,8 @@ impl Desktop {
                 Ok(projects
                     .into_iter()
                     .map(|project| {
-                        let ((workspaces, archived), failed) =
-                            match store.partition_workspaces(&project) {
+                        let ((workspaces, archived, unnamed), failed) =
+                            match store.checkouts(&project) {
                                 Ok(rows) => (rows, None),
                                 Err(error) => (Default::default(), Some(error.to_string())),
                             };
@@ -150,6 +150,7 @@ impl Desktop {
                                 metadata,
                                 details,
                                 failed,
+                                unnamed,
                                 ..Default::default()
                             },
                         )

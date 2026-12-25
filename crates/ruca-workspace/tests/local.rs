@@ -396,6 +396,70 @@ fn a_checkout_git_could_not_fill_leaves_no_branch_in_the_way_of_the_next_try() -
 
 #[cfg(unix)]
 #[test]
+fn a_failed_sparse_checkout_takes_back_only_what_this_creation_made() -> io::Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    let temp = tempdir()?;
+    let (store, project) = project_with_a_file(temp.path())?;
+    let repo = &project.path;
+    git(repo, &["branch", "mine"]);
+    store.sparse_preset(repo, "code", Some(&["src".to_owned()]))?;
+    // The lock it leaves lets Git finish the checkout and then refuse the sparse one.
+    let hook = repo.join(".git/hooks/post-checkout");
+    fs::create_dir_all(hook.parent().unwrap())?;
+    fs::write(
+        &hook,
+        "#!/bin/sh\n: > untracked\n: > \"$(git rev-parse --absolute-git-dir)/index.lock\"\n\
+         case $(git symbolic-ref HEAD) in\n\
+         *used) git --git-dir=\"$(git rev-parse --git-common-dir)\" symbolic-ref HEAD refs/heads/used;;\n\
+         *moved) git update-ref refs/heads/moved \"$(git -c user.name=Test \
+         -c user.email=test@example.invalid commit-tree -m more HEAD^{tree})\";;\n\
+         esac\n",
+    )?;
+    fs::set_permissions(&hook, fs::Permissions::from_mode(0o700))?;
+    let path = temp.path().join("topic");
+    let branches = || {
+        let out = Command::new("git")
+            .arg("-C")
+            .arg(repo)
+            .args(["for-each-ref", "--format=%(refname:short)", "refs/heads"])
+            .output()
+            .unwrap();
+        String::from_utf8(out.stdout).unwrap()
+    };
+    let before = branches();
+    for failed in [
+        store.create_worktree_with(&project, "topic", Some(&path), None, Some("code")),
+        store.create_worktree_on_branch(&project, "mine", Some(&path), Some("code")),
+    ] {
+        let error = failed.unwrap_err().to_string();
+        assert!(error.contains("the new worktree was removed"), "{error}");
+        assert!(!path.exists());
+        assert_eq!(workspaces(&project)?.len(), 1);
+        assert_eq!(branches(), before);
+    }
+    // One that a hook committed on or that another checkout took stays, and that is said.
+    for branch in ["moved", "used"] {
+        let error = store
+            .create_worktree_with(&project, branch, Some(&path), None, Some("code"))
+            .unwrap_err()
+            .to_string();
+        assert!(
+            error.contains(&format!("its branch {branch} stays")),
+            "{error}"
+        );
+        assert!(!path.exists());
+        git(
+            repo,
+            &["rev-parse", "--verify", &format!("refs/heads/{branch}")],
+        );
+    }
+    fs::remove_file(&hook)?;
+    store.create_worktree_with(&project, "topic", Some(&path), None, Some("code"))?;
+    Ok(())
+}
+
+#[cfg(unix)]
+#[test]
 fn one_clone_is_cancelled_without_the_others() -> io::Result<()> {
     use std::{
         sync::atomic::{AtomicBool, Ordering},
