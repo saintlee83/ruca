@@ -98,17 +98,25 @@ impl Walk {
             .marked
             .or_else(|| self.in_view().map(|at| self.messages[at].name));
         let message = self.messages.iter().find(|m| Some(m.name) == self.stop);
-        if let Some((message, view)) = message.zip(self.view) {
-            // Where it was last drawn: Tab goes by the order in which widgets are made.
+        if let Some(message) = message {
+            // Tab goes by the order in which widgets are made.
+            self.place(ui, message);
+        }
+    }
+
+    /// Makes the message a widget where it was last drawn. One out of view is not scrolled to.
+    fn place(&self, ui: &Ui, message: &Drawn) -> Id {
+        let id = self.id(message.name);
+        if let Some(view) = self.view {
             let rect = message.rect.expand(4.).intersect(view);
             let rect = if rect.is_positive() {
                 rect
             } else {
                 Rect::from_pos(view.center())
             };
-            let id = self.id(message.name);
             ui.interact(rect, id, Sense::focusable_noninteractive());
         }
+        id
     }
 
     fn in_view(&self) -> Option<usize> {
@@ -366,9 +374,8 @@ impl Walk {
         let Some(message) = message else {
             return self.write(ui.ctx());
         };
-        let id = self.id(message.name);
+        let id = self.place(ui, message);
         focus::no_field(ui.ctx(), id);
-        ui.interact(message.rect, id, Sense::focusable_noninteractive());
         ui.memory_mut(|m| m.request_focus(id));
     }
 

@@ -81,9 +81,10 @@ pub(in crate::chat) fn painted<S>(h: &Harness<'_, S>, text: &str) -> Option<Rect
 /// The top of a text that can be seen.
 #[track_caller]
 fn top(h: &Window, text: &str) -> f32 {
-    painted(h, text)
-        .unwrap_or_else(|| panic!("{text:?} is out of view"))
-        .top()
+    let Some(rect) = painted(h, text) else {
+        panic!("{text:?} is out of view");
+    };
+    rect.top()
 }
 
 fn ringed(h: &Window) -> bool {
@@ -579,14 +580,23 @@ fn new_output_is_followed_but_not_past_a_marked_message() -> io::Result<()> {
     press(&mut h, Modifiers::NONE, Key::Escape);
     assert!(writing(&h) && !end(&h));
     top(&h, "First question");
-    // End goes below what stands under the last message.
+    Ok(())
+}
+
+#[test]
+fn end_goes_below_what_stands_under_the_last_message() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let (_, mut h) = window(root.path())?;
+    lengthen(&mut h, 12);
+    let end = |h: &Window| h.state().transcript.follows();
+    back(&mut h);
+    press(&mut h, Modifiers::NONE, Key::Home);
     h.state_mut().turns[2].state = "failed".into();
     h.state_mut().turns[2].error = Some("No luck\n".repeat(20));
     h.run_steps(4);
-    back(&mut h);
     press(&mut h, Modifiers::NONE, Key::End);
     assert!(focused(&h).contains("Third answer") && end(&h));
-    grow(&mut h);
+    lengthen(&mut h, 20);
     assert!(end(&h));
     Ok(())
 }
