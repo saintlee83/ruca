@@ -40,6 +40,10 @@ pub struct Run {
     pub turn: Option<u64>,
     pub state: String,
     pub error: Option<String>,
+    /// It was claimed for a terminal, so its chat is empty.
+    pub in_terminal: bool,
+    /// The terminal session it works in, once that was opened.
+    pub session: Option<Uuid>,
 }
 struct Recorded {
     run: Run,
@@ -169,7 +173,7 @@ impl Chats {
             .into_iter()
             .map(|record| {
                 let run = record.run;
-                cancel::card(
+                let mut card = cancel::card(
                     id,
                     run.id,
                     run.chat,
@@ -177,7 +181,12 @@ impl Chats {
                     run.turn,
                     &run.state,
                     record.canceled_at,
-                )
+                );
+                if run.in_terminal {
+                    card["sessionKind"] = "terminal".into();
+                    card["chatSessionId"] = Value::Null;
+                }
+                card
             })
             .collect::<Vec<_>>();
         Ok(json!({"runs":rows,"nextBefore":next}))
@@ -233,6 +242,8 @@ impl Chats {
             entries.into_iter().take(usize::from(limit))
         {
             let canceled = self.schedule_cancellation(&id.to_string(), &run)?;
+            let terminal = self.terminal_run(&run)?;
+            let session = terminal.as_ref().map(|run| run.session);
             let (held, number) = self.run_turn(&run)?;
             let chat: Uuid = held.parse().map_err(io::Error::other)?;
             let (turn, state, error, canceled_at) = if let Some(stamp) = canceled {
@@ -242,6 +253,8 @@ impl Chats {
                     Some(cancel::MESSAGE.to_owned()),
                     Some(stamp.at),
                 )
+            } else if let Some(found) = terminal {
+                (None, found.state, found.error, None)
             } else {
                 self.reconcile(chat)?;
                 let turn: Option<(u64, String, Option<String>)> = self
@@ -269,6 +282,8 @@ impl Chats {
             rows.push(Recorded {
                 run: Run {
                     id: run.parse().map_err(io::Error::other)?,
+                    in_terminal: self.runs_in_terminal(&run)?,
+                    session,
                     chat,
                     slot_ms,
                     created_ms,

@@ -94,8 +94,8 @@ pub(super) struct Listed {
 }
 
 pub(super) enum Found {
-    /// The folders of the sessions that run, or None when they could not be read.
-    Sessions(Option<Vec<(Uuid, PathBuf)>>),
+    /// The folders of the sessions that run, or why they are not known.
+    Sessions(Result<Vec<(Uuid, PathBuf)>, String>),
     Project(Project, io::Result<Vec<Listed>>),
     /// What Git says of the worktree at a path, and a checkout inside it.
     Evidence(PathBuf, io::Result<Evidence>, Option<PathBuf>),
@@ -111,9 +111,7 @@ pub(super) fn start(
     only: Option<Only>,
 ) -> Reads<Found> {
     Reads::start(ctx, move |out| {
-        let known = sessions.list().ok();
-        let known = known.filter(|rows| !rows.iter().any(ruca_sessions::Info::unplaced));
-        let live = known.map(|rows| {
+        let live = sessions.placed().map_err(|e| e.to_string()).map(|rows| {
             let rows = rows.into_iter().filter(force_delete::live);
             rows.map(|s| (s.id, ruca_workspace::simplified_path(&s.cwd).to_owned()))
                 .collect()

@@ -29,6 +29,7 @@ fn guarded() -> Options {
         }),
         extra_args: Some("--model opus".into()),
         reuse_session: false,
+        terminal: false,
     }
 }
 
