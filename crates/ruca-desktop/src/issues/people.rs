@@ -10,7 +10,7 @@ use crate::{
 };
 use eframe::egui::{self, Color32, Rect, Response, RichText, Ui, pos2, vec2};
 pub(crate) use ruca_workspace::github::people::Item;
-use ruca_workspace::github::people::{Change, Choices, Kind, Reason, has};
+use ruca_workspace::github::people::{Change, Choices, Kind, Part, Reason, has};
 use serde_json::Value;
 use std::{
     io,
@@ -33,8 +33,9 @@ pub(crate) struct Editor {
     query: String,
     loading: Option<Job<Choices>>,
     choices: Option<io::Result<Choices>>,
-    sending: Option<(Change, Job<Value>)>,
-    problem: Option<String>,
+    pub sending: Option<(Change, Job<Value>)>,
+    /// The last change that failed, and why.
+    pub problem: Option<(Change, String)>,
     /// The number of the other issue, while the state menu asks for it.
     duplicate: Option<String>,
     /// The item GitHub returned after the last change made here, and when.
@@ -67,7 +68,7 @@ pub(crate) fn notices(ui: &mut Ui, items: impl Iterator<Item = Item>) {
     for item in items {
         let shared = editor(ui.ctx(), &item);
         let mut editor = shared.lock().unwrap();
-        if let Some(problem) = &editor.problem
+        if let Some((_, problem)) = &editor.problem
             && notice(ui, &format!("#{}: {problem}", item.number()))
         {
             editor.problem = None;
@@ -117,6 +118,10 @@ fn done(change: &Change) -> &'static str {
         Change::Close(_) => "Issue closed",
         Change::Duplicate(_) => "Issue closed as a duplicate",
         Change::Reopen => "Issue reopened",
+        Change::Edit { part, .. } => match part {
+            Part::Title => "Title saved",
+            Part::Description => "Description saved",
+        },
     }
 }
 
@@ -144,11 +149,12 @@ impl Editor {
         updated: &str,
         loaded: Instant,
     ) -> Option<&Value> {
-        if let Some(result) = self.sending.as_ref().and_then(|(_, job)| job.poll()) {
-            self.sending = None;
+        if let Some(result) = self.sending.as_ref().and_then(|(_, job)| job.poll())
+            && let Some((change, _)) = self.sending.take()
+        {
             match result {
                 Ok(item) => self.confirmed = Some((item, Instant::now())),
-                Err(error) => self.problem = Some(error.to_string()),
+                Err(error) => self.problem = Some((change, error.to_string())),
             }
             ctx.request_repaint();
         }
@@ -496,8 +502,11 @@ impl Editor {
         original.ok().map(Change::Duplicate)
     }
 
-    pub fn problem(&self, ui: &mut Ui) {
-        if let Some(problem) = &self.problem {
+    /// Why the last change failed, if it is one that is shown `here`.
+    pub fn problem(&self, ui: &mut Ui, here: impl Fn(&Change) -> bool) {
+        if let Some((change, problem)) = &self.problem
+            && here(change)
+        {
             ui.colored_label(theme::palette(ui.ctx()).destructive, problem);
         }
     }

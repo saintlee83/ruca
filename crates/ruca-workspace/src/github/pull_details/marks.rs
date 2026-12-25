@@ -1,5 +1,6 @@
-//! What the REST pages of a pull request leave out: which review threads are resolved and
-//! the reactions of the selected account. A change is checked, sent once and read back.
+//! What the REST pages of a pull request leave out: which review threads are resolved, the
+//! reactions of the selected account and whether it may edit the pull request. A change is
+//! checked, sent once and read back.
 
 use super::{
     Header, Revision, access, invalid,
@@ -16,7 +17,7 @@ pub const LIMIT: usize = 100;
 const THREAD_PAGES: usize = 30;
 
 const THREADS: &str = r#"query RucaReviewThreads($owner:String!,$repo:String!,$number:Int!,$after:String){
-  repository(owner:$owner,name:$repo){nameWithOwner pullRequest(number:$number){number
+  repository(owner:$owner,name:$repo){nameWithOwner pullRequest(number:$number){number viewerCanUpdate
     reviewThreads(first:100,after:$after){pageInfo{hasNextPage endCursor}
       nodes{id isResolved comments(first:1){nodes{id}}}}}}
 }"#;
@@ -43,6 +44,8 @@ pub struct Marks {
     pub threads: HashMap<String, Thread>,
     /// By the node ID of a comment or review.
     pub reactions: HashMap<String, Vec<Reaction>>,
+    /// Whether the account may edit the title and the description. None is not known.
+    pub may_edit: Option<bool>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -130,6 +133,7 @@ impl Revision {
             {
                 return Err(invalid("GitHub returned a different pull request."));
             }
+            marks.may_edit = pull["viewerCanUpdate"].as_bool();
             let threads = &pull["reviewThreads"];
             for thread in threads["nodes"].as_array().ok_or_else(incomplete)? {
                 let (Some(node), Some(resolved)) =
@@ -295,7 +299,7 @@ mod tests {
     #[test]
     fn threads_and_reactions_are_read_for_the_selected_pull_request_only() {
         let page = |name: &str, node: &str, next: bool| {
-            json!({"data":{"repository":{"nameWithOwner":name,"pullRequest":{"number":7,
+            json!({"data":{"repository":{"nameWithOwner":name,"pullRequest":{"number":7,"viewerCanUpdate":false,
                 "reviewThreads":{"pageInfo":{"hasNextPage":next,"endCursor":"next"},
                     "nodes":[{"id":node,"isResolved":next,"comments":{"nodes":[{"id":format!("root-{node}")}]}}]}}}}})
             .to_string()
@@ -316,6 +320,7 @@ mod tests {
         assert_eq!(requests[1].payload["variables"]["after"], "next");
         assert!(marks.threads["root-T1"].resolved && !marks.threads["root-T2"].resolved);
         assert_eq!(marks.threads["root-T2"].node, "T2");
+        assert_eq!(marks.may_edit, Some(false));
         assert_eq!(marks.reactions["C"][0].count, 2);
         assert!(marks.reactions["C"][0].mine && marks.reactions.len() == 1);
         let (other, _) = serve(vec![(200, page("other/repo", "T1", false))], read);

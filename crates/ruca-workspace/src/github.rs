@@ -139,11 +139,13 @@ fn api_request(
 pub(crate) struct HttpFailure(pub u16);
 impl std::fmt::Display for HttpFailure {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(
-            f,
-            "GitHub returned HTTP {}. Check repository access and API rate limits.",
-            self.0
-        )
+        let hint = match self.0 {
+            401 => {
+                "The sign-in of the selected account is not valid or has expired. Renew it and try again."
+            }
+            _ => "Check repository access and API rate limits.",
+        };
+        write!(f, "GitHub returned HTTP {}. {hint}", self.0)
     }
 }
 impl std::error::Error for HttpFailure {}

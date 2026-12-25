@@ -1,7 +1,7 @@
 //! GitHub issue conversation. Only the two submit buttons can queue a write.
 //! Reading another page or refreshing an issue leaves unsent text alone.
 
-use super::{Issue, Job, Start, controls, people, start, theme};
+use super::{Issue, Job, Start, controls, images::Images, people, start, theme};
 use crate::{icons::Icon, toast};
 use eframe::egui::{self, RichText, Ui};
 use egui_commonmark::{CommonMarkCache, CommonMarkViewer};
@@ -32,6 +32,59 @@ pub(crate) struct Editor {
     pub text: String,
     preview: bool,
     id: Option<ruca_sessions::Uuid>,
+    images: Images,
+}
+
+/// A text that replaces the one GitHub or Linear has.
+pub(crate) struct Draft {
+    /// What it replaces, as it was when the user began.
+    pub original: String,
+    pub editor: Editor,
+}
+
+impl Draft {
+    pub fn new(original: &str) -> Self {
+        Self {
+            original: original.to_owned(),
+            editor: Editor {
+                text: original.to_owned(),
+                ..Default::default()
+            },
+        }
+    }
+
+    /// Returns whether to save and whether to cancel. `service` has the `latest` text, and
+    /// `more` is shown after the buttons.
+    pub fn actions(
+        &mut self,
+        ui: &mut Ui,
+        (service, name): (&str, &str),
+        latest: &str,
+        ready: bool,
+        more: impl FnOnce(&mut Ui, &mut Editor),
+    ) -> (bool, bool) {
+        let differs = self.editor.text.trim_end() != latest.trim_end();
+        let moved = differs && self.original != latest;
+        if moved {
+            ui.colored_label(
+                theme::palette(ui.ctx()).status_warning,
+                format!("{service} has a different {name} than when you began. Your text is kept."),
+            );
+            ui.collapsing(format!("Latest {name}"), |ui| ui.label(latest));
+        }
+        let label = if moved {
+            format!("Replace the latest {name}")
+        } else {
+            format!("Save {name}")
+        };
+        ui.horizontal_wrapped(|ui| {
+            let save = controls::primary_button(ui, ready && differs, &label).clicked();
+            let cancel = controls::ghost_button(ui, true, "Cancel edit").clicked();
+            more(ui, &mut self.editor);
+            (save, cancel)
+        })
+        .inner
+    }
 }
 
 struct Edit {
@@ -231,10 +284,10 @@ impl Details {
 
     fn dirty(&self) -> bool {
         !self.comment.text.is_empty()
-            || self
-                .edit
-                .as_ref()
-                .is_some_and(|edit| edit.original != edit.editor.text)
+            || self.comment.images.sending()
+            || self.edit.as_ref().is_some_and(|edit| {
+                edit.original != edit.editor.text || edit.editor.images.sending()
+            })
     }
 
     /// A removed repository is no longer a valid destination. Allow the
@@ -406,7 +459,7 @@ impl Details {
                         if let Some((item, editor)) = &mut editing {
                             editor.field(ui, path, item, Kind::Label, &issue.labels);
                             editor.field(ui, path, item, Kind::Assignee, &issue.assignees);
-                            editor.problem(ui);
+                            editor.problem(ui, |_| true);
                         } else {
                             for names in [&issue.labels, &issue.assignees] {
                                 if !names.is_empty() {
@@ -415,12 +468,12 @@ impl Details {
                             }
                         }
                         ui.separator();
-                        if self.description(ui, issue, markdown) {
+                        if self.description(ui, path, issue, markdown) {
                             action = Some(Action::Save);
                         }
                         if issue.target.is_some() {
                             ui.separator();
-                            if let Some(choice) = self.discussion(ui, issue, markdown) {
+                            if let Some(choice) = self.discussion(ui, path, issue, markdown) {
                                 action = Some(choice);
                             }
                         }
@@ -434,7 +487,13 @@ impl Details {
         outcome
     }
 
-    fn description(&mut self, ui: &mut Ui, issue: &Issue, markdown: &mut CommonMarkCache) -> bool {
+    fn description(
+        &mut self,
+        ui: &mut Ui,
+        path: &Path,
+        issue: &Issue,
+        markdown: &mut CommonMarkCache,
+    ) -> bool {
         let busy = self.busy();
         ui.horizontal(|ui| {
             ui.strong("Description");
@@ -466,7 +525,7 @@ impl Details {
             );
             ui.collapsing("Latest description", |ui| render(ui, markdown, &issue.body));
         }
-        ui.push_id("description", |ui| {
+        let field = ui.push_id("description", |ui| {
             edit.editor.show(ui, markdown, busy, "Issue description")
         });
         let (save, cancel) = ui
@@ -475,6 +534,10 @@ impl Details {
                     controls::primary_button(ui, !busy && edit.can_save(issue), "Save description")
                         .clicked();
                 let cancel = controls::ghost_button(ui, !busy, "Cancel edit").clicked();
+                if let Some(target) = &issue.target {
+                    let repo = target.repository();
+                    edit.editor.attach(ui, path, repo, field.inner, !busy);
+                }
                 destination(ui, issue);
                 (save, cancel)
             })
@@ -491,6 +554,7 @@ impl Details {
     fn discussion(
         &mut self,
         ui: &mut Ui,
+        path: &Path,
         issue: &Issue,
         markdown: &mut CommonMarkCache,
     ) -> Option<Action> {
@@ -540,7 +604,7 @@ impl Details {
         // A read updates only the conversation. Keep the local draft
         // editable, but gate Post until that request has settled.
         let writing = self.writing();
-        ui.push_id("comment", |ui| {
+        let field = ui.push_id("comment", |ui| {
             self.comment.show(ui, markdown, writing, "Comment body")
         });
         ui.horizontal_wrapped(|ui| {
@@ -557,6 +621,10 @@ impl Details {
                         .filter_map(|c| c["user"]["login"].as_str()),
                 );
             self.comment.mention(ui, !busy, users);
+            if let Some(target) = &issue.target {
+                let repo = target.repository();
+                self.comment.attach(ui, path, repo, field.inner, !writing);
+            }
             destination(ui, issue);
         });
         action
@@ -577,10 +645,13 @@ impl Edit {
 }
 
 impl Editor {
+    fn fits(&self) -> bool {
+        self.text.len() <= MAX_REVIEW_BODY && !self.text.contains('\0')
+    }
+
+    /// Whether the text can be sent. A picture on its way is not in it yet.
     pub fn valid(&self, allow_empty: bool) -> bool {
-        (allow_empty || !self.text.trim().is_empty())
-            && self.text.len() <= MAX_REVIEW_BODY
-            && !self.text.contains('\0')
+        (allow_empty || !self.text.trim().is_empty()) && self.fits() && !self.images.sending()
     }
 
     /// Returns the text field unless the preview is showing.
@@ -591,6 +662,7 @@ impl Editor {
         busy: bool,
         label: &str,
     ) -> Option<egui::Response> {
+        self.id.get_or_insert_with(ruca_sessions::Uuid::new_v4);
         let mut field = None;
         if let Some(mode) =
             controls::segmented(ui, self.preview, &[(false, "Write"), (true, "Preview")])
@@ -604,25 +676,39 @@ impl Editor {
                 render(ui, markdown, &self.text);
             }
         } else {
-            let id = *self.id.get_or_insert_with(ruca_sessions::Uuid::new_v4);
             field = Some(
                 ui.add_enabled(
                     !busy,
                     egui::TextEdit::multiline(&mut self.text)
-                        .id_salt((label, id))
+                        .id_salt((label, self.id))
                         .hint_text(label)
                         .desired_rows(4)
                         .desired_width(f32::INFINITY),
                 ),
             );
         }
-        if !self.valid(true) {
+        if !self.fits() {
             ui.colored_label(
                 theme::palette(ui.ctx()).destructive,
                 "Use up to 64 KiB of Markdown without null characters.",
             );
         }
+        self.images.problem(ui);
         field
+    }
+
+    /// Adds a picture to a text for GitHub, from a file or pasted into its `field`.
+    pub fn attach(
+        &mut self,
+        ui: &mut Ui,
+        path: &Path,
+        repo: &str,
+        field: Option<egui::Response>,
+        enabled: bool,
+    ) {
+        let ids = (egui::Id::new(self.id), field.map(|field| field.id));
+        self.images
+            .show(ui, &mut self.text, path, repo, ids, enabled);
     }
 
     pub fn mention<'a>(
@@ -764,6 +850,32 @@ mod tests {
         detail.error = None;
         detail.leaving = true;
         assert!(!detail.can_refresh_automatically());
+    }
+
+    #[test]
+    fn a_picture_on_its_way_holds_the_comment_back_and_is_not_left_behind() {
+        let mut ui = fixture();
+        let (images, answer) = crate::issues::images::tests::uploading(&ui.ctx);
+        ui.state_mut().detail.comment = Editor {
+            text: "Look".into(),
+            images,
+            ..Default::default()
+        };
+        ui.run_steps(2);
+        ui.get_by_label("Uploading image…");
+        ui.get_by_label("Post comment").click();
+        ui.run_steps(2);
+        assert!(!ui.state().detail.busy());
+        ui.state_mut().detail.comment.text.clear();
+        assert!(ui.state().detail.dirty());
+        answer.send(Ok("![a.png](x)".into())).unwrap();
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while ui.query_by_label("Uploading image…").is_some() {
+            assert!(std::time::Instant::now() < until);
+            std::thread::sleep(std::time::Duration::from_millis(5));
+            ui.run_steps(1);
+        }
+        assert_eq!(ui.state().detail.comment.text, "![a.png](x)\n");
     }
 
     struct Fixture {

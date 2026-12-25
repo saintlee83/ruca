@@ -54,6 +54,7 @@ pub(crate) mod model_lists;
 pub(crate) mod naming;
 mod notices;
 mod pictures;
+pub(crate) use pictures::pasted_picture;
 mod plan;
 mod queue;
 mod reply;

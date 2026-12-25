@@ -1,5 +1,6 @@
-//! Resolving review threads and reacting to comments. The state lives in the window's memory
-//! by pull request, so the page and the Checks panel agree and a refresh cannot send twice.
+//! Resolving review threads, reacting to comments and what the account may edit. The state
+//! lives in the window's memory by pull request, so the page and the Checks panel agree and
+//! a refresh cannot send twice.
 
 use crate::{controls, icons::Icon, job::Job, theme, toast};
 use eframe::egui::{self, RichText, Ui};
@@ -34,6 +35,8 @@ pub(super) struct Marks {
     reading: Option<Job<marks::Marks>>,
     /// The comments whose reactions were asked for since the page was read.
     asked: HashSet<String>,
+    /// Everything is to be read again, also when there is no comment.
+    again: bool,
     error: Option<String>,
     /// The thread or comment being changed. Only one is sent at a time.
     sending: Option<(String, Job<State>)>,
@@ -87,9 +90,13 @@ impl Marks {
             match result {
                 Ok(read) => {
                     self.known.threads = read.threads;
+                    self.known.may_edit = read.may_edit;
                     self.known.reactions.extend(read.reactions);
                 }
-                Err(error) => self.error = Some(error.to_string()),
+                Err(error) => {
+                    self.known.may_edit = None;
+                    self.error = Some(error.to_string());
+                }
             }
             ctx.request_repaint();
         }
@@ -101,15 +108,22 @@ impl Marks {
             .take(LIMIT)
             .map(str::to_owned)
             .collect();
-        if missing.is_empty() {
+        if missing.is_empty() && !self.again {
             return;
         }
+        self.again = false;
         self.asked.extend(missing.iter().cloned());
         let (path, rev) = (path.to_owned(), rev.clone());
         self.reading = Some(Job::start(ctx, move || rev.marks(&path, &missing)));
     }
 
+    /// False when GitHub said that the account may not edit the pull request.
+    pub fn may_edit(&self) -> bool {
+        self.known.may_edit != Some(false)
+    }
+
     fn retry(&mut self) {
+        self.again = true;
         self.reading = None;
         self.error = None;
         self.asked.clear();

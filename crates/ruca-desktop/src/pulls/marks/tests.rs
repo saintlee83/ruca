@@ -181,3 +181,24 @@ fn a_reaction_nobody_gave_yet_is_added_from_the_menu() {
         [("C".to_owned(), Mark::Reaction { content, add })]
     );
 }
+
+#[test]
+fn only_a_known_no_hides_the_editors_also_without_a_comment() {
+    let (mut ui, ..) = window();
+    ui.get_by_label("Edit description");
+    with(&ui, |marks| marks.known.may_edit = Some(false));
+    ui.run_steps(2);
+    assert!(ui.query_by_label("Edit description").is_none());
+
+    // It is read for a pull request that nobody has commented on too.
+    with(&ui, |marks| {
+        *marks = Marks::default();
+        marks.known.may_edit = Some(false);
+    });
+    ui.state_mut().conversation = Conversation::fixture(vec![]);
+    // This read fails, so it is not known any more.
+    wait(&mut ui, |marks| marks.error.is_some());
+    ui.get_by_label("Edit description");
+    // There is no reaction or thread to miss, so nothing is said about them.
+    assert!(ui.query_by_label("Read them again").is_none());
+}

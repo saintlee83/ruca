@@ -1,14 +1,16 @@
-//! Labels, assignees, requested reviewers and the issue state, edited from the page of one item.
-//! Each call sends one difference, never a whole list, so that other people's changes survive.
+//! Labels, assignees, requested reviewers, the issue state and the text of a pull request,
+//! edited from the page of one item. Each call sends one difference, never a whole list or
+//! item, so that other people's changes survive.
 
 use super::{
-    HttpFailure, PullAction, invalid,
+    HttpFailure, PullAction, access, check_body, invalid,
     issues::{Remote, Target, create::ASSIGNEE_LIMIT},
     lookup::page_rows,
     manage::{GraphFailure, graph_operation, node_id, validate_reviewers},
     pull_details::Revision,
     read_json, remote_slug, request,
 };
+use crate::accounts::Access;
 use percent_encoding::{NON_ALPHANUMERIC, utf8_percent_encode};
 use reqwest::Method;
 use serde_json::{Value, json};
@@ -24,7 +26,8 @@ const CHOICE_PAGES: u32 = 30;
 #[derive(Clone)]
 pub enum Item {
     Issue(Target, Remote),
-    Pull(Revision),
+    /// With the account that read its page, which is the one that may change it from there.
+    Pull(Revision, Option<Box<Access>>),
     Listed(Listed),
 }
 
@@ -87,6 +90,39 @@ pub enum Change {
     /// Closes the issue as a duplicate of another issue in its repository.
     Duplicate(u64),
     Reopen,
+    /// New text for a pull request. `before` is the text the user saw while writing it.
+    Edit {
+        part: Part,
+        before: String,
+        after: String,
+    },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Part {
+    Title,
+    Description,
+}
+
+impl Part {
+    fn field(self) -> &'static str {
+        match self {
+            Self::Title => "title",
+            Self::Description => "body",
+        }
+    }
+
+    /// The text of a pull request from the REST API. An empty description is null there.
+    pub fn of(self, item: &Value) -> &str {
+        item[self.field()].as_str().unwrap_or_default()
+    }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Title => "title",
+            Self::Description => "description",
+        }
+    }
 }
 
 pub struct Choices {
@@ -123,8 +159,15 @@ impl Reason {
     }
 }
 
+/// GitHub can return other line ends and drop space at the end of a text.
+fn same_text(a: &str, b: &str) -> bool {
+    let clean = |text: &str| text.replace("\r\n", "\n").trim_end().to_owned();
+    clean(a) == clean(b)
+}
+
 impl Change {
-    fn applied(&self, item: &Value) -> bool {
+    /// Whether the item from the REST API is as this change makes it.
+    pub fn applied(&self, item: &Value) -> bool {
         match self {
             Self::Add(kind, name) => has(&names(item, *kind), name),
             Self::Remove(kind, name) => !has(&names(item, *kind), name),
@@ -133,10 +176,11 @@ impl Change {
             }
             Self::Duplicate(_) => item["state"] == "closed" && item["state_reason"] == "duplicate",
             Self::Reopen => item["state"] == "open",
+            Self::Edit { part, after, .. } => same_text(part.of(item), after),
         }
     }
 
-    fn check(&self) -> io::Result<()> {
+    pub fn check(&self) -> io::Result<()> {
         match self {
             Self::Add(Kind::Label, name) | Self::Remove(Kind::Label, name) => {
                 // A URL drops the segments "." and "..", encoded or not. Removing the
@@ -155,6 +199,22 @@ impl Change {
             }
             Self::Duplicate(0) => Err(invalid("Use a positive issue number.")),
             Self::Close(_) | Self::Duplicate(_) | Self::Reopen => Ok(()),
+            Self::Edit {
+                part: Part::Title,
+                after,
+                ..
+            } => {
+                // GitHub's own limit.
+                if after.is_empty()
+                    || after.trim() != after
+                    || after.chars().count() > 256
+                    || after.chars().any(char::is_control)
+                {
+                    return Err(invalid("Use a single-line title of 1 to 256 characters."));
+                }
+                Ok(())
+            }
+            Self::Edit { after, .. } => check_body(after, true),
         }
     }
 }
@@ -167,14 +227,14 @@ impl Item {
     fn remote(&self) -> Remote {
         match self {
             Self::Issue(_, remote) => *remote,
-            Self::Pull(_) | Self::Listed(_) => Remote::Origin,
+            Self::Pull(..) | Self::Listed(_) => Remote::Origin,
         }
     }
 
     pub fn url(&self) -> String {
         match self {
             Self::Issue(target, _) => target.url(),
-            Self::Pull(revision) => revision.url(),
+            Self::Pull(revision, _) => revision.url(),
             Self::Listed(pull) => format!("https://github.com/{}/pull/{}", pull.repo, pull.number),
         }
     }
@@ -182,7 +242,7 @@ impl Item {
     fn repository(&self) -> &str {
         match self {
             Self::Issue(target, _) => target.repository(),
-            Self::Pull(revision) => &revision.repo,
+            Self::Pull(revision, _) => &revision.repo,
             Self::Listed(pull) => &pull.repo,
         }
     }
@@ -204,6 +264,11 @@ impl Item {
     /// Sends at most one request that writes. Returns the item as it is after the change.
     pub fn change(&self, path: &Path, change: &Change) -> io::Result<Value> {
         let selected = self.selection(path)?;
+        if let Self::Pull(_, reviewed) = self
+            && reviewed.as_deref() != Some(&access(path)?)
+        {
+            return Err(changed());
+        }
         self.change_at(
             &selected.target.base,
             selected.token.as_deref(),
@@ -225,7 +290,7 @@ impl Item {
                 target.check_issue(&item)?;
                 Ok(item)
             }
-            Self::Pull(revision) => {
+            Self::Pull(revision, _) => {
                 let item = pull(revision.number)?;
                 revision.check_pull(&item)?;
                 Ok(item)
@@ -241,7 +306,7 @@ impl Item {
     pub fn number(&self) -> u64 {
         match self {
             Self::Issue(target, _) => target.number,
-            Self::Pull(revision) => revision.number,
+            Self::Pull(revision, _) => revision.number,
             Self::Listed(pull) => pull.number,
         }
     }
@@ -300,7 +365,7 @@ impl Item {
                 let path = format!("/issues/{number}/assignees");
                 (member(add), path, Some(json!({"assignees":[login]})))
             }
-            (Self::Pull(_), Change::Add(kind, name) | Change::Remove(kind, name)) => {
+            (Self::Pull(..), Change::Add(kind, name) | Change::Remove(kind, name)) => {
                 if before["state"] != "open" {
                     return Err(invalid(
                         "The pull request is no longer open, so its reviewers were not changed.",
@@ -367,6 +432,24 @@ impl Item {
             (Self::Issue(..), Change::Reopen) => {
                 let body = json!({"state":"open"});
                 (Method::PATCH, format!("/issues/{number}"), Some(body))
+            }
+            (
+                Self::Pull(..),
+                Change::Edit {
+                    part,
+                    before: seen,
+                    after,
+                },
+            ) => {
+                if !same_text(part.of(&before), seen) {
+                    let name = part.name();
+                    return Err(invalid(format!(
+                        "The {name} changed on GitHub since this page was read, so nothing was sent. Refresh this page to compare it with yours."
+                    )));
+                }
+                let mut body = json!({});
+                body[part.field()] = after.as_str().into();
+                (Method::PATCH, format!("/pulls/{number}"), Some(body))
             }
             _ => return Err(invalid("This change does not apply to this item.")),
         };
@@ -472,7 +555,16 @@ mod tests {
     }
 
     fn on_pull() -> Item {
-        Item::Pull(Revision::from_item("owner/repo", 7, &pull(json!({}))).unwrap())
+        let revision = Revision::from_item("owner/repo", 7, &pull(json!({}))).unwrap();
+        Item::Pull(revision, None)
+    }
+
+    fn edit(part: Part, before: &str, after: &str) -> Change {
+        Change::Edit {
+            part,
+            before: before.into(),
+            after: after.into(),
+        }
     }
 
     /// Runs one change and returns the requests that write.
@@ -605,6 +697,26 @@ mod tests {
                 ],
                 ("PATCH", "/issues/7", json!({"state":"open"})),
             ),
+            (
+                on_pull(),
+                edit(Part::Title, "Parser", "Adjust the parser"),
+                vec![
+                    (200, pull(json!({"title":"Parser","state":"closed"}))),
+                    (200, json!({})),
+                    (200, pull(json!({"title":"Adjust the parser"}))),
+                ],
+                ("PATCH", "/pulls/7", json!({"title":"Adjust the parser"})),
+            ),
+            (
+                on_pull(),
+                edit(Part::Description, "One\nTwo", ""),
+                vec![
+                    (200, pull(json!({"title":"Parser","body":"One\r\nTwo\r\n"}))),
+                    (200, json!({})),
+                    (200, pull(json!({"title":"Parser","body":null}))),
+                ],
+                ("PATCH", "/pulls/7", json!({"body":""})),
+            ),
         ];
         for (item, change, replies, (method, target, body)) in cases {
             let after = replies.last().unwrap().1.clone();
@@ -670,6 +782,59 @@ mod tests {
         );
         assert!(result.unwrap_err().to_string().contains("changed"));
         assert!(writes.is_empty());
+    }
+
+    #[test]
+    fn another_repository_or_account_than_the_page_had_changes_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let git = |args: &[&str]| {
+            crate::git::checked(crate::git::git(dir.path()).args(args).output().unwrap()).unwrap()
+        };
+        git(&["init", "-q"]);
+        git(&["remote", "add", "origin", "https://github.com/other/repo"]);
+        let refused = || {
+            let change = edit(Part::Title, "Old", "Mine");
+            let error = on_pull().change(dir.path(), &change).unwrap_err();
+            assert!(error.to_string().contains("account changed"), "{error}");
+        };
+        refused();
+        // This page has no account, so no selection can match it.
+        git(&[
+            "remote",
+            "set-url",
+            "origin",
+            "https://github.com/owner/repo",
+        ]);
+        refused();
+    }
+
+    #[test]
+    fn a_text_that_changed_on_github_is_not_overwritten() {
+        let now = || pull(json!({"title":"Theirs","body":"Theirs"}));
+        for part in [Part::Title, Part::Description] {
+            let change = edit(part, "Old", "Mine");
+            let (result, writes) = run(&on_pull(), change, vec![(200, now())], true);
+            let error = result.unwrap_err().to_string();
+            assert!(error.contains("nothing was sent"), "{error}");
+            assert!(writes.is_empty());
+            // It has this text already, as after an answer that was lost.
+            let change = edit(part, "Old", "Theirs");
+            let (result, writes) = run(&on_pull(), change, vec![(200, now())], true);
+            assert_eq!(result.unwrap(), now());
+            assert!(writes.is_empty());
+        }
+        for title in [String::new(), " ".into(), "a\nb".into(), "ü".repeat(257)] {
+            let change = edit(Part::Title, "Old", &title);
+            assert!(run(&on_pull(), change, vec![], true).0.is_err());
+        }
+        assert!(edit(Part::Title, "", &"ü".repeat(256)).check().is_ok());
+        let long = "a".repeat(super::super::MAX_REVIEW_BODY + 1);
+        assert!(edit(Part::Description, "", &long).check().is_err());
+        // The title of an issue is not edited here.
+        let change = edit(Part::Title, "File picker", "Mine");
+        let steps = vec![(200, issue(json!({})))];
+        let (result, writes) = run(&on_issue(), change, steps, true);
+        assert!(result.is_err() && writes.is_empty());
     }
 
     #[test]

@@ -6,6 +6,7 @@ use crate::{
     controls,
     diff::Position,
     icons::Icon,
+    issues::images::Images,
     job::Job,
     theme::{self, Palette},
     toast,
@@ -14,7 +15,7 @@ use eframe::egui::{self, Context, RichText, Ui};
 use ruca_workspace::github::{
     MAX_REVIEW_BODY,
     pull_details::{
-        Revision,
+        Header, Revision,
         line_comment::{LineComment, Lost, Sent},
     },
 };
@@ -40,6 +41,7 @@ struct Draft {
     /// The line numbers belong to this revision only.
     revision: Revision,
     comment: LineComment,
+    images: Images,
     /// A new comment starts with a fresh undo stack.
     id: egui::Id,
     focus: bool,
@@ -72,7 +74,9 @@ pub(super) fn start(ctx: &Context, revision: &Revision, file: &str, at: Position
     let mut drafts = drafts.lock().unwrap_or_else(PoisonError::into_inner);
     let open = &mut drafts.open;
     if let Some(draft) = open.get_mut(&key(revision))
-        && (draft.pending.is_some() || !draft.comment.body.trim().is_empty())
+        && (draft.pending.is_some()
+            || draft.images.sending()
+            || !draft.comment.body.trim().is_empty())
     {
         let old = &draft.comment;
         draft.kept = draft.revision != *revision
@@ -88,6 +92,7 @@ pub(super) fn start(ctx: &Context, revision: &Revision, file: &str, at: Position
             left: at.left,
             body: String::new(),
         },
+        images: Images::default(),
         id: egui::Id::new(ruca_sessions::Uuid::new_v4()),
         focus: true,
         kept: false,
@@ -140,7 +145,8 @@ pub(super) fn collect(ctx: &Context, revision: &Revision) -> Option<Value> {
 }
 
 /// The composer below the files. Nothing is shown without a draft.
-pub(super) fn show(ui: &mut Ui, path: &Path, revision: &Revision) {
+pub(super) fn show(ui: &mut Ui, path: &Path, header: &Header) {
+    let revision = &header.revision;
     let drafts = drafts(ui.ctx());
     let mut drafts = drafts.lock().unwrap_or_else(PoisonError::into_inner);
     #[cfg(test)]
@@ -153,11 +159,12 @@ pub(super) fn show(ui: &mut Ui, path: &Path, revision: &Revision) {
     let mut send = false;
     egui::TopBottomPanel::bottom(ui.id().with("line-comment"))
         .frame(egui::Frame::new().fill(p.card).inner_margin(10))
-        .show_inside(ui, |ui| (send, discard) = draft.form(ui, p, revision));
+        .show_inside(ui, |ui| (send, discard) = draft.form(ui, p, path, revision));
     if send && draft.pending.is_none() {
         let find = draft.unconfirmed;
         let (revision, comment) = (draft.revision.clone(), draft.comment.clone());
         let (path, lost) = (path.to_owned(), draft.lost);
+        let access = header.access.clone();
         draft.problem = None;
         draft.kept = false;
         draft.pending = Some(Job::start(ui.ctx(), move || {
@@ -168,7 +175,7 @@ pub(super) fn show(ui: &mut Ui, path: &Path, revision: &Revision) {
             Ok(if find {
                 revision.find_line_comment(&path, &comment, lost)
             } else {
-                revision.comment_on_line(&path, &comment, lost)
+                revision.comment_on_line(&path, access.as_ref(), &comment, lost)
             })
         }));
     } else if discard {
@@ -178,7 +185,7 @@ pub(super) fn show(ui: &mut Ui, path: &Path, revision: &Revision) {
 
 impl Draft {
     /// Reports whether to post (or look for a lost comment) and whether to discard.
-    fn form(&mut self, ui: &mut Ui, p: Palette, current: &Revision) -> (bool, bool) {
+    fn form(&mut self, ui: &mut Ui, p: Palette, path: &Path, current: &Revision) -> (bool, bool) {
         let comment = &mut self.comment;
         let at = Position {
             line: comment.line,
@@ -211,6 +218,8 @@ impl Draft {
                 "Use up to 64 KiB of Markdown without null characters.",
             );
         }
+        let empty = body.trim().is_empty();
+        self.images.problem(ui);
         if self.kept {
             ui.label("Post or discard this comment before starting another.");
         }
@@ -236,20 +245,24 @@ impl Draft {
             }
             if self.unconfirmed {
                 send = controls::primary_button(ui, true, "Check GitHub").clicked();
-            } else if !changed {
-                let ready = fits && !body.trim().is_empty();
-                send = controls::primary_button(ui, ready, "Comment").clicked();
+            } else {
+                if !changed {
+                    let ready = fits && !empty && !self.images.sending();
+                    send = controls::primary_button(ui, ready, "Comment").clicked();
+                }
+                // A picture on its way still belongs to the text the user can copy.
+                if !changed || self.images.sending() {
+                    let ids = (self.id, Some(field.id));
+                    let repo = &self.revision.repo;
+                    (self.images).show(ui, &mut comment.body, path, repo, ids, !changed);
+                }
             }
             if (changed || self.unconfirmed)
                 && controls::icon_button(ui, Icon::Copy, "Copy comment text").clicked()
             {
-                toast::copy(ui.ctx(), body, "comment text");
+                toast::copy(ui.ctx(), &comment.body, "comment text");
             }
-            let label = if body.trim().is_empty() {
-                "Cancel"
-            } else {
-                "Discard"
-            };
+            let label = if empty { "Cancel" } else { "Discard" };
             discard = controls::ghost_button(ui, true, label).clicked();
             ui.weak(format!("GitHub · {}#{}", current.repo, current.number));
         });
@@ -266,7 +279,6 @@ mod tests {
     use super::*;
     use egui::{Event, PointerButton};
     use egui_kittest::{Harness, kittest::Queryable};
-    use ruca_workspace::github::pull_details::Header;
     use serde_json::json;
 
     const FIRST: &str = "Comment on src/a.rs:1";
@@ -433,6 +445,64 @@ mod tests {
         assert_eq!(*calls.lock().unwrap(), 1);
         h.get_by_label("src/a.rs:1");
         assert!(body(&h.ctx).is_none());
+    }
+
+    #[test]
+    fn a_picture_on_its_way_holds_back_the_comment_and_its_line() {
+        let mut h = window();
+        let calls = answer(&h.ctx, vec![]);
+        click(&mut h, FIRST);
+        let (images, picture) = crate::issues::images::tests::uploading(&h.ctx);
+        let shared = drafts(&h.ctx);
+        shared
+            .lock()
+            .unwrap()
+            .open
+            .values_mut()
+            .next()
+            .unwrap()
+            .images = images;
+        h.run_steps(1);
+        click(&mut h, "Next file");
+        click(&mut h, "Comment on src/b.rs:1");
+        h.get_by_label("src/a.rs:1");
+        click(&mut h, "Comment");
+        picture.send(Ok("![a.png](x)".into())).unwrap();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while h.query_by_label("Uploading image…").is_some() {
+            assert!(std::time::Instant::now() < deadline);
+            std::thread::sleep(std::time::Duration::from_millis(5));
+            h.run_steps(1);
+        }
+        assert_eq!(body(&h.ctx).as_deref(), Some("![a.png](x)\n"));
+        assert!(calls.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_picture_that_arrives_after_the_pull_request_changed_joins_the_text_to_copy() {
+        let mut h = window();
+        click(&mut h, FIRST);
+        write(&mut h, "Look");
+        let (images, picture) = crate::issues::images::tests::uploading(&h.ctx);
+        let shared = drafts(&h.ctx);
+        if let Some(draft) = shared.lock().unwrap().open.values_mut().next() {
+            draft.images = images;
+        }
+        h.state_mut().0 = sample('c');
+        h.state_mut().0.tab = Tab::Files;
+        h.run_steps(3);
+        h.get_by_label("Uploading image…");
+        assert!(h.query_by_label("Comment").is_none());
+        picture.send(Ok("![a.png](x)".into())).unwrap();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while h.query_by_label("Uploading image…").is_some() {
+            assert!(std::time::Instant::now() < deadline);
+            std::thread::sleep(std::time::Duration::from_millis(5));
+            h.run_steps(1);
+        }
+        assert_eq!(body(&h.ctx).as_deref(), Some("Look\n![a.png](x)\n"));
+        h.run_steps(1);
+        assert!(h.query_by_label("Attach image").is_none());
     }
 
     #[test]

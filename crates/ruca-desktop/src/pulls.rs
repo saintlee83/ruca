@@ -3,6 +3,7 @@ mod badges;
 mod conversation;
 mod create;
 mod detail;
+mod edit;
 mod files;
 mod lifecycle;
 mod line_comment;
@@ -660,7 +661,17 @@ impl Pulls {
                     self.pending = None;
                     self.quiet = false;
                 }
-                self.detail = None;
+                // The list was read before a title that was edited on the page.
+                if let Some(detail) = self.detail.take()
+                    && let Some(title) = detail.title()
+                    && let Some(row) = self.rows.iter_mut().find(|row| {
+                        let (repo, rev) = (row.repo.as_deref(), detail.revision());
+                        row.number == rev.number
+                            && repo.is_some_and(|repo| repo.eq_ignore_ascii_case(&rev.repo))
+                    })
+                {
+                    row.title = title.to_owned();
+                }
                 self.error = None;
                 ui.ctx().request_repaint();
             }
@@ -740,7 +751,7 @@ impl Pulls {
         }
         for row in &mut self.rows {
             if let Some(people) = &mut row.people {
-                people.apply(ui.ctx(), &mut row.updated);
+                people.apply(ui.ctx(), &mut row.title, &mut row.updated);
             }
         }
         let items = self.rows.iter().filter_map(|row| row.people.as_ref());
@@ -943,6 +954,37 @@ mod tests {
         ui.state_mut().more = false;
         ui.run_steps(2);
         assert!(ui.query_by_label(note).is_none());
+    }
+
+    #[test]
+    fn a_title_edited_on_the_page_is_the_one_in_the_list_behind_it() {
+        use egui_kittest::kittest::Queryable;
+        let row = |number| Row {
+            repo: Some("Owner/Repo".into()),
+            ..Row::from(PullRequest {
+                number,
+                title: "Before".into(),
+                head_ref_name: "feature".into(),
+                base_ref_name: "main".into(),
+                is_draft: false,
+            })
+        };
+        let mut ui = egui_kittest::Harness::builder().build_ui_state(
+            |ui, pane: &mut Pulls| {
+                pane.show(ui, true, None);
+            },
+            Pulls {
+                path: "missing-checkout".into(),
+                rows: vec![row(6), row(7)],
+                detail: Some(detail::tests::sample('a')),
+                ..Default::default()
+            },
+        );
+        ui.run_steps(2);
+        ui.get_by_label("Pull requests").click();
+        ui.run_steps(3);
+        ui.get_by_label("#6 Before");
+        ui.get_by_label("#7 Adjust the parser");
     }
 
     #[test]
