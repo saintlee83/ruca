@@ -24,7 +24,9 @@ When you reopen Ruca, it checks the previous window bounds against the connected
 
 macOS shows the application, **Edit**, **View**, **Window** and **Help** menus in its menu bar. On Linux and Windows the same entries are in Ruca's window: choose **Application menu** (…) at the left end of the title row, above the app rail. **File** holds Settings, Restart and Exit there, and **Help** holds **About Ruca** with the running version. **About Ruca** opens **Settings → General**. An entry that has a shortcut shows the current one from **Settings → Shortcuts**.
 
-With the keyboard, press Tab until the button has the focus, then Enter. The up and down arrows move between entries, the right arrow opens a submenu, the left arrow goes back, Enter chooses and Escape closes the menu. Opened with the mouse, **Cut**, **Copy**, **Paste** and **Select All** act on the field, terminal or file list that had the keyboard before.
+With the keyboard, press Tab until the button has the focus, then Enter. The up and down arrows move between entries, the right arrow opens a submenu, the left arrow goes back, Enter chooses and Escape closes the menu. Opened with the mouse, **Undo**, **Redo**, **Cut**, **Copy**, **Paste** and **Select All** act on the field, terminal or file list that had the keyboard before.
+
+**Undo** and **Redo** in **Edit** act on the text field, file or message that has the keyboard, and on a drawing over a web page. In the explorer, **Undo** takes back the last rename, move or deletion, and there is no **Redo**. In a terminal both are disabled. On Linux and Windows, Ctrl+Z goes to the program there.
 
 ### Desktop recovery
 
