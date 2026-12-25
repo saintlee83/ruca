@@ -263,6 +263,25 @@ mod tests {
     }
 
     #[test]
+    fn the_linear_issue_linked_first_stays_the_current_one() -> io::Result<()> {
+        let f = repo()?;
+        let ws = &f.topic;
+        let current = || -> io::Result<Option<String>> {
+            let issue = f.store.current_linear_issue(&f.project.path, &ws.path)?;
+            Ok(issue.map(|issue| issue.identifier))
+        };
+        // Listed before the other one, but not linked by the user yet.
+        let second = "https://linear.app/team/issue/ENG-2";
+        f.store.edit_reference(&f.project, ws, second, true)?;
+        f.save(ws, Patch::default(), &adding(&[LINEAR]))?;
+        f.save(ws, Patch::default(), &adding(&[second]))?;
+        assert_eq!(current()?.as_deref(), Some("ENG-1"));
+        f.save(ws, Patch::default(), &removing(LINEAR))?;
+        assert_eq!(current()?.as_deref(), Some("ENG-2"));
+        Ok(())
+    }
+
+    #[test]
     fn nothing_is_saved_over_newer_notes_or_for_a_workspace_that_was_replaced() -> io::Result<()> {
         let f = repo()?;
         let notes = || Patch {

@@ -88,6 +88,7 @@ async fn selected_issue_is_limited_to_live_registered_roots() -> Result<()> {
         &[
             ("--share-linear-context", &repo),
             ("--share-linear-context", &folder),
+            ("--share-worktree-ps", &repo),
         ],
     )?;
     let mut peer = Peer::open(&link).await?;
@@ -229,16 +230,18 @@ async fn selected_issue_is_limited_to_live_registered_roots() -> Result<()> {
         .await?["error"]["code"],
         "permission_denied"
     );
-    store.update_reference(
-        &git,
-        &ws,
-        "https://linear.app/other/issue/T-7",
-        Edit::Select,
-    )?;
+    // A second one does not end what works with the first.
+    let second = "https://linear.app/other/issue/T-8";
+    store.update_reference(&git, &ws, second, Edit::Select)?;
     assert_eq!(
-        peer.call(METHOD, json!({"cwd":sub})).await?["error"]["code"],
-        "linear_no_linked_issue"
+        peer.call(METHOD, json!({"cwd":sub})).await?["result"],
+        expected
     );
+    let ps = peer.call("worktree.ps", json!({})).await?;
+    assert_eq!(ps["result"]["worktrees"][0]["linkedLinearIssue"], "T-7");
+    store.update_reference(&git, &ws, selected, Edit::Deselect)?;
+    let next = peer.call(METHOD, json!({"cwd":sub})).await?;
+    assert_eq!(next["result"]["identifier"], "T-8");
     let record = peer.call(METHOD, json!({"cwd":folder})).await?["result"].clone();
     assert_eq!(
         record,

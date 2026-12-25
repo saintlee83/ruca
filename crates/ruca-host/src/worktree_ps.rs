@@ -190,7 +190,7 @@ impl Grants {
                 activity.last_output_at,
                 activity.live_terminals,
             ));
-            // The upstream scalar fields can represent one chosen item of each kind.
+            // The upstream scalar fields hold one item of each kind: the one selected first.
             let refs = store
                 .references(&grant.project.path, &workspace.path)
                 .map_err(|_| UNAVAILABLE)?;
@@ -201,11 +201,9 @@ impl Grants {
                 ("gitlab", "issue", "linkedGitLabIssue"),
                 ("linear", "issue", "linkedLinearIssue"),
             ] {
-                let mut choices = refs
+                if let Some(item) = refs
                     .iter()
-                    .filter(|r| r.selected && r.provider == provider && r.kind == kind);
-                if let Some(item) = choices.next()
-                    && choices.next().is_none()
+                    .find(|r| r.selected && r.provider == provider && r.kind == kind)
                 {
                     row[field] = match field {
                         "linkedPR" => json!({"number":item.number,"state":"unknown"}),

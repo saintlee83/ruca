@@ -115,7 +115,7 @@ Right-click a card of the open project and choose **Edit Details…**. Beside th
 - An item you add appears on the card and on the browser’s New Tab page, and **Tasks** offers **Open** or **Resume** for it. One attached with `ruca reference add` appears on the card only, until you add it here too. The first pull request you add from the origin repository also becomes the one whose checks Ruca shows, unless the workspace already shows another. In a plain folder, **Tasks** and the New Tab page use only its main item, which is the first one linked.
 - The button at the end of a row removes the link in Ruca. The item on GitHub, GitLab, Linear or Jira does not change. A pull request that Ruca finds by the workspace’s branch stays on the card. Hide it with **Unlink PR from workspace** in **Checks**.
 - Everything is saved together when you choose **Save**. Only what you changed is written, so what another window or the command line changed meanwhile stays. If the notes were changed there too, nothing is saved. After a failed save the dialog stays open with what you typed.
-- With several Linear issues linked, `ruca-remote linear-issues … --current` has no single issue to use. Name the issue or unlink the others.
+- With several Linear issues linked, `ruca-remote linear-issues … --current` keeps using the one linked first. Unlink it to use the next.
 
 #### Deleting a workspace
 

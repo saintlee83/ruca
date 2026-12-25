@@ -294,7 +294,16 @@ fn change_row(rows: &mut Vec<Reference>, mut item: Reference, edit: Edit) -> io:
         (Edit::Remove, Some(i)) => {
             rows.remove(i);
         }
-        (Edit::Select | Edit::Deselect, Some(i)) => rows[i].selected = matches!(edit, Edit::Select),
+        (Edit::Select, Some(i)) if !rows[i].selected => {
+            let mut row = rows.remove(i);
+            row.selected = true;
+            // Behind the selected ones of its kind: the first of them stays the current item.
+            let last = rows
+                .iter()
+                .rposition(|r| r.selected && (&r.provider, &r.kind) == (&row.provider, &row.kind));
+            rows.insert(last.map_or(i, |last| i.max(last + 1)), row);
+        }
+        (Edit::Deselect, Some(i)) => rows[i].selected = false,
         (Edit::Attach | Edit::Select, None) => {
             if rows.len() >= 256 {
                 return Err(invalid("A workspace can store up to 256 references"));
@@ -444,7 +453,7 @@ impl Store {
         let p = &c.projects[project_index(&c.projects, repo)?];
         Ok(c.workspace_references(&p.path, ws).into_owned())
     }
-    /// Resolve a unique selection and its optional folder attachment from the same catalog snapshot.
+    /// Resolve the issue selected first and its optional folder attachment from the same catalog snapshot.
     pub fn current_linear_issue(
         &self,
         repo: &Path,
@@ -471,15 +480,12 @@ impl Store {
         let catalog = self.catalog()?;
         let project = &catalog.projects[project_index(&catalog.projects, repo)?];
         let refs = catalog.workspace_references(&project.path, ws);
-        let mut selected = refs
+        let Some(row) = refs
             .iter()
-            .filter(|r| r.selected && r.provider == "linear" && r.kind == "issue");
-        let Some(row) = selected.next() else {
+            .find(|r| r.selected && r.provider == "linear" && r.kind == "issue")
+        else {
             return Ok(None);
         };
-        if selected.next().is_some() {
-            return Ok(None);
-        }
         let parsed = Reference::parse(&row.url)?;
         if parsed.provider != "linear"
             || parsed.key != row.key
