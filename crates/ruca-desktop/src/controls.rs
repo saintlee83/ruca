@@ -54,6 +54,68 @@ pub(crate) fn keep_ime_focus(field: &Response, composing: bool) {
     }
 }
 
+/// Names a control that says nothing itself, for a screen reader.
+pub fn name(response: &Response, name: &str) {
+    response
+        .ctx
+        .accesskit_node_builder(response.id, |node| node.set_label(name));
+}
+
+/// Text or a card that is clicked: a screen reader would call it plain text. `does` is what the
+/// eye learns from its tooltip.
+pub fn name_button(response: &Response, name: &str, does: &str) {
+    response.ctx.accesskit_node_builder(response.id, |node| {
+        node.set_role(egui::accesskit::Role::Button);
+        node.set_label(name);
+        node.set_description(does);
+        node.clear_value();
+    });
+}
+
+/// Draws the controls that `label` stands beside, and has it name each field, slider and combo
+/// box among them that has no name.
+pub fn labelled<R>(ui: &mut Ui, label: egui::Id, draw: impl FnOnce(&mut Ui) -> R) -> R {
+    use egui::accesskit::Role;
+    let (ctx, layer) = (ui.ctx().clone(), ui.layer_id());
+    let before = ctx.viewport(|v| v.this_pass.widgets.get_layer(layer).count());
+    let drawn = draw(ui);
+    let nameless: Vec<egui::Id> = ctx.viewport(|v| {
+        let nodes = v.this_pass.accesskit_state.as_ref().map(|s| &s.nodes);
+        let new = v.this_pass.widgets.get_layer(layer).skip(before);
+        new.map(|w| w.id)
+            .filter(|id| {
+                nodes.and_then(|nodes| nodes.get(id)).is_some_and(|node| {
+                    let field = matches!(
+                        node.role(),
+                        Role::TextInput
+                            | Role::ComboBox
+                            | Role::Slider
+                            | Role::SpinButton
+                            | Role::ColorWell
+                    );
+                    field && node.label().is_none_or(str::is_empty) && node.labelled_by().is_empty()
+                })
+            })
+            .collect()
+    });
+    for id in nameless {
+        ctx.accesskit_node_builder(id, |node| name_from(node, label));
+    }
+    drawn
+}
+
+/// `labelled_by` for a combo box, whose own empty name would win over it.
+pub fn label_combo(combo: &Response, label: Id) {
+    combo
+        .ctx
+        .accesskit_node_builder(combo.id, |node| name_from(node, label));
+}
+
+fn name_from(node: &mut egui::accesskit::Node, label: Id) {
+    node.clear_label();
+    node.push_labelled_by(egui::accesskit::NodeId(label.value()));
+}
+
 /// A region frame with no margin: bars and lists own their padding.
 pub fn surface(fill: Color32) -> Frame {
     Frame::new().fill(fill)
@@ -213,6 +275,7 @@ pub fn resize_key(
     steps: [f32; 2],
     range: std::ops::RangeInclusive<f32>,
 ) -> Option<f32> {
+    crate::focus::takes_keys(handle);
     ctx.accesskit_node_builder(handle.id, |node| {
         node.set_role(egui::accesskit::Role::Splitter);
         node.set_label(label);
@@ -441,17 +504,6 @@ fn icon_button_sized(
         if hot {
             ui.painter().rect_filled(rect, 4, p.wash(0.1));
         }
-        if response.has_focus() {
-            ui.painter().rect_stroke(
-                rect,
-                4,
-                Stroke {
-                    width: 1.0,
-                    color: p.ring,
-                },
-                egui::StrokeKind::Inside,
-            );
-        }
         let color = if !enabled {
             p.muted_foreground.gamma_multiply(0.45)
         } else if hot {
@@ -476,7 +528,8 @@ pub fn window_drag(ui: &Ui) {
     let response = ui.interact(
         ui.max_rect(),
         ui.id().with("window-drag"),
-        Sense::click_and_drag(),
+        // Not a stop for the keyboard.
+        Sense::CLICK | Sense::DRAG,
     );
     if response.drag_started_by(egui::PointerButton::Primary) {
         ui.ctx().send_viewport_cmd(egui::ViewportCommand::StartDrag);
@@ -753,9 +806,8 @@ fn confirm_with(
     can_remember: bool,
 ) -> Option<Answer> {
     let remember_id = egui::Id::new(("confirm-remember", id));
-    let mut remember = ctx
-        .data(|d| d.get_temp::<bool>(remember_id))
-        .unwrap_or(false);
+    let remembered = ctx.data(|d| d.get_temp::<bool>(remember_id));
+    let mut remember = remembered.unwrap_or(false);
     let mut answer = None;
     let modal = egui::Modal::new(egui::Id::new(("confirm", id)))
         .frame(dialog_frame(ctx))
@@ -772,7 +824,12 @@ fn confirm_with(
                     if destructive_button(ui, true, action).clicked() {
                         answer = Some(Answer::Confirm { remember });
                     }
-                    if ghost_button(ui, true, "Cancel").clicked() {
+                    let cancel = ghost_button(ui, true, "Cancel");
+                    // As in Orca, so that Enter does not confirm by accident.
+                    if remembered.is_none() {
+                        cancel.request_focus();
+                    }
+                    if cancel.clicked() {
                         answer = Some(Answer::Cancel);
                     }
                 });

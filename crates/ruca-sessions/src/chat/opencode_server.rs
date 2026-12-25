@@ -1,7 +1,7 @@
 //! An OpenCode 1 turn that can ask the user, over `opencode serve`. One server runs one turn. What
 //! it reports is put in the words of `opencode run --format json`, so that all that reads a turn
 //! stays the same, and both go on with the same sessions.
-use super::{Command, Provider, Store, Uuid, asks::opencode::Asker, invalid};
+use super::{Command, Provider, Store, Uuid, asks::opencode::Asker, invalid, subagents, wire};
 use reqwest::blocking::{Client, Response};
 use serde_json::{Value, json};
 use std::{
@@ -117,8 +117,19 @@ impl Api {
 
     /// Ends the turn with what its tools started, which the server's own end leaves running.
     fn abort(&self) {
-        let path = format!("/session/{}/abort", self.session);
-        let _ = self.post(&path, &json!({}), ABORTING);
+        let _ = self.stop(&self.session);
+    }
+
+    /// Ends what one session does, a subagent's too, with the subagents and commands it started.
+    pub fn stop(&self, session: &str) -> io::Result<()> {
+        if !Provider::OpenCode.valid_session(session) {
+            return Err(invalid("invalid provider session ID"));
+        }
+        match self.post(&format!("/session/{session}/abort"), &json!({}), ABORTING) {
+            Ok((200..300, _)) => Ok(()),
+            Ok((status, _)) => Err(io::Error::other(format!("HTTP {status}"))),
+            Err(_) => Err(io::Error::other("no answer")),
+        }
     }
 
     /// Answers a request. The turn ends if the server cannot take that, since it would wait on.
@@ -287,6 +298,10 @@ impl Read for Events {
             self.asker.observe(&event)?;
             if let Some(event) = self.told(&event) {
                 self.line = format!("{event}\n").into_bytes();
+                // What a subagent wrote does not end the turn by its size.
+                if event["type"] == subagents::INSIDE && self.line.len() > FRAME_LIMIT {
+                    self.line.clear();
+                }
             }
         }
         let count = (&self.line[self.read..]).read(buffer)?;
@@ -315,7 +330,7 @@ impl Events {
                 return Err(invalid("OpenCode event exceeds 32 MiB"));
             }
             if let Some(event) = line.strip_prefix(b"data:") {
-                return Ok(serde_json::from_slice(event)?);
+                return Ok(wire::parse(event)?);
             }
         }
     }
@@ -323,8 +338,14 @@ impl Events {
     /// What `opencode run --format json` prints for the event, if it does.
     fn told(&mut self, event: &Value) -> Option<Value> {
         let told = &event["properties"];
+        let text = &told["part"]["text"];
+        if told["part"]["synthetic"] == true
+            && let Some(ended) = subagents::background(text.as_str().unwrap_or(""))
+        {
+            return Some(ended);
+        }
         if told["sessionID"] != *self.session {
-            return None;
+            return self.inside(event);
         }
         let line = |kind: &str, key: &str, value: &Value| {
             Some(json!({"type":kind,"sessionID":self.session,key:value}))
@@ -355,7 +376,7 @@ impl Events {
                     ("text", _) if part["time"]["end"].is_number() => {
                         return line("text", "part", part);
                     }
-                    ("tool", Some("completed" | "error")) => {
+                    ("tool", status) if told_of(part, status) => {
                         return line("tool_use", "part", part);
                     }
                     _ => {}
@@ -365,4 +386,33 @@ impl Events {
         }
         None
     }
+
+    /// The same of a subagent's session. Its message parts have an id of their own, unlike calls.
+    fn inside(&self, event: &Value) -> Option<Value> {
+        let told = &event["properties"];
+        let session = told["sessionID"].as_str()?;
+        if !self.asker.known(&told["sessionID"]) {
+            return None;
+        }
+        if told["error"]["name"] == "MessageAbortedError" {
+            return Some(subagents::finished(session, subagents::State::Stopped, ""));
+        }
+        let part = &told["part"];
+        let status = part["state"]["status"].as_str();
+        let kind = match part["type"].as_str()? {
+            "step-finish" => "step_finish",
+            "text" if part["time"]["end"].is_number() => "text",
+            "tool" if told_of(part, status) => "tool_use",
+            _ => return None,
+        };
+        let mut part = part.clone();
+        part["callID"] = part["id"].clone();
+        Some(subagents::told(session, json!({"type":kind,"part":part})))
+    }
+}
+
+/// Whether a tool call is told: once it ended, and a subagent's from its start.
+fn told_of(part: &Value, status: Option<&str>) -> bool {
+    matches!(status, Some("completed" | "error"))
+        || status == Some("running") && part["tool"] == "task"
 }

@@ -1305,6 +1305,7 @@ impl Terminal {
                     ui.label(name.as_ref());
                     ui.add(image.max_size(egui::vec2(240.0, 180.0)));
                 });
+            crate::controls::name(&chip, &format!("Open {name}"));
             if chip.clicked()
                 && let Ok(url) = url::Url::from_file_path(path)
             {

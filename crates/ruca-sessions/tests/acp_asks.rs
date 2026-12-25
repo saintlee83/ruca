@@ -20,6 +20,8 @@ use std::{
 
 #[path = "asks/opencode.rs"]
 mod opencode;
+#[path = "asks/subagent_tree.rs"]
+mod subagent_tree;
 
 /// Runs `name` again as a process of its own, whose environment the worker inherits.
 fn alone(name: &str, provider: Provider, test: fn(&Chat) -> io::Result<()>) -> io::Result<()> {

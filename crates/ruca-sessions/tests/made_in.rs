@@ -98,6 +98,85 @@ printf '{"type":"result","subtype":"success","is_error":false,"session_id":"e518
 }
 
 #[test]
+fn a_run_names_the_chat_whose_agent_created_it_whatever_the_agent_says() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    fs::create_dir(root.join("bin")).unwrap();
+    let claude = root.join("bin/claude");
+    fs::write(
+        &claude,
+        r#"#!/bin/sh
+cat >/dev/null
+printf %s "$RUCA_TURN" > proof
+"$TEST_CLI" run --cwd . create --objective Own >&2 || exit 1
+RUCA_CHAT_ID=$TEST_OTHER "$TEST_CLI" run --cwd . create --objective Claimed >&2 || exit 1
+RUCA_TURN=$TEST_OTHER RUCA_CHAT_ID=$TEST_OTHER "$TEST_CLI" run --cwd . create --objective Forged >&2 || exit 1
+printf '{"type":"result","subtype":"success","is_error":false,"session_id":"e518e93e-8598-42f3-91aa-8a04f1b490f7","result":"done"}\n'
+"#,
+    )
+    .unwrap();
+    fs::set_permissions(&claude, fs::Permissions::from_mode(0o700)).unwrap();
+    let chats = Store::at(&root.join("profile")).unwrap().chats().unwrap();
+    let chat = chats.create(root, Provider::Claude).unwrap().to_string();
+    let other = chats.create(root, Provider::Claude).unwrap().to_string();
+    let run = |proof: Option<&str>, args: &[&str]| {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_ruca-session"));
+        command
+            .current_dir(root)
+            .env(
+                "PATH",
+                format!("{}:/usr/bin:/bin", root.join("bin").display()),
+            )
+            .env("HOME", root)
+            .env("RUCA_HOME", root.join("profile"))
+            .env("TEST_CLI", env!("CARGO_BIN_EXE_ruca-session"))
+            .env("TEST_OTHER", &other)
+            .env_remove("RUCA_CHAT_ID")
+            .env_remove("RUCA_TURN")
+            .args(args);
+        if let Some(proof) = proof {
+            command.env("RUCA_TURN", proof);
+        }
+        let output = command.output().unwrap();
+        assert!(output.status.success(), "{args:?} {output:?}");
+    };
+    run(
+        None,
+        &["chat", "send", &chat, "--prompt", "Coordinate", "--wait"],
+    );
+    let turn = chats
+        .history(chat.parse().unwrap(), None, 1)
+        .unwrap()
+        .pop()
+        .unwrap();
+    assert_eq!(turn.state, "completed", "{turn:?}");
+    let proof = fs::read_to_string(root.join("proof")).unwrap();
+    assert!(proof.starts_with(&turn.session.to_string()));
+    let create = ["run", "--cwd", ".", "create", "--objective"];
+    run(Some(&proof), &[&create[..], &["Too late"]].concat());
+    run(None, &[&create[..], &["Owner"]].concat());
+
+    let db = rusqlite::Connection::open(root.join("profile/sessions/chats.sqlite3")).unwrap();
+    let mut query = db
+        .prepare("SELECT r.objective,c.chat FROM local_runs r LEFT JOIN run_chats c ON c.run=r.id ORDER BY r.seq")
+        .unwrap();
+    let runs: Vec<(String, Option<String>)> = query
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap();
+    let expected = [
+        ("Own", true),
+        ("Claimed", true),
+        ("Forged", false),
+        ("Too late", false),
+        ("Owner", false),
+    ];
+    let expected = expected.map(|(run, own)| (run.to_owned(), own.then(|| chat.clone())));
+    assert_eq!(runs, expected);
+}
+
+#[test]
 fn a_database_of_an_earlier_ruca_gains_the_tables_and_keeps_its_version_and_facts() {
     let temp = tempfile::tempdir().unwrap();
     let store = Store::at(temp.path()).unwrap();

@@ -24,6 +24,7 @@ mod document;
 mod explorer;
 mod file_icons;
 mod find;
+mod focus;
 mod format;
 mod github_refresh;
 mod history;
@@ -49,6 +50,7 @@ mod open_files;
 mod picker;
 mod plugins;
 mod ports;
+mod provision;
 mod pulls;
 mod rail;
 mod recipes;
@@ -92,6 +94,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 use tabs::Tab;
 use terminal::Terminal;
+use unicode_normalization::{UnicodeNormalization, char::is_combining_mark};
 
 fn main() -> eframe::Result {
     if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--workspace-browser")) {
@@ -423,8 +426,16 @@ fn branch_for(name: &str, typed: &str, prefix: &str, stamp: u64) -> String {
         return typed.to_owned();
     }
     let mut slug = String::new();
-    for c in name.trim().chars().flat_map(char::to_lowercase) {
-        if c.is_ascii_alphanumeric() || c == '/' || c == '.' || c == '_' {
+    // Orca keeps the letters and digits of every language, an accent or a vowel sign with its
+    // letter, composed as Git stores them.
+    for c in name.trim().chars().flat_map(char::to_lowercase).nfc() {
+        let kept = if is_combining_mark(c) {
+            !is_invisible_mark(c)
+                && slug.ends_with(|c: char| c.is_alphanumeric() || is_combining_mark(c))
+        } else {
+            c.is_alphanumeric() || matches!(c, '/' | '.' | '_')
+        };
+        if kept {
             slug.push(c);
         } else if !slug.is_empty() && !slug.ends_with('-') {
             slug.push('-');
@@ -452,6 +463,11 @@ fn branch_for(name: &str, typed: &str, prefix: &str, stamp: u64) -> String {
     } else {
         format!("{prefix}{slug}")
     }
+}
+
+/// Selects how the character before it looks, and shows nothing itself, as in an emoji.
+fn is_invisible_mark(c: char) -> bool {
+    matches!(c, '\u{34f}' | '\u{180b}'..='\u{180f}' | '\u{fe00}'..='\u{fe0f}' | '\u{e0100}'..='\u{e01ef}')
 }
 
 /// Orca's New sparse preset and Edit sparse preset, under the dialog's Sparse checkout: a
@@ -616,7 +632,7 @@ fn project_name_problem(name: &str, parent: &str) -> Option<String> {
         return Some("Use a folder name, not a path.".to_owned());
     }
     let parent = parent.trim();
-    (!parent.is_empty() && Path::new(parent).join(name).exists())
+    (!parent.is_empty() && provision::expand_home(parent).join(name).exists())
         .then(|| format!("A folder named {name} is already there."))
 }
 
@@ -820,6 +836,8 @@ fn env_name(name: &str) -> bool {
 }
 
 struct Creation {
+    /// Workspaces open here whose folder was gone when this began.
+    gone: Vec<PathBuf>,
     opening: creation::Opening,
     project: Project,
     branch: String,
@@ -1048,6 +1066,7 @@ struct Desktop {
     settings_project: Option<sidebar::ProjectPage>,
     /// The pages that were left with something that could not be saved, for when they reopen.
     unsaved_projects: Vec<sidebar::ProjectPage>,
+    saving_projects: Vec<settings::project::Saving>,
     /// The single setting a settings search result landed on, by name, and when it was lit.
     settings_target: Option<(String, Option<f64>)>,
     /// Orca's tree selection: the rows picked, the last one picked or moved to, a row to
@@ -1116,10 +1135,10 @@ struct Desktop {
     settings_search: String,
     /// macOS's caffeinate while it holds system sleep off.
     awake: Option<std::process::Child>,
-    /// Whether Git answered on the PATH, asked once, and whether its warning was dismissed.
-    git_present: Option<bool>,
-    /// Whether the GitHub CLI runs, asked once, and whether its warning was dismissed.
-    gh_present: Option<bool>,
+    /// Whether Git and the GitHub CLI run, asked once, and whether their warnings were dismissed.
+    tools_run: Option<[bool; 2]>,
+    trying_tools: Option<job::Job<[bool; 2]>>,
+    git_warning_dismissed: bool,
     gh_warning_dismissed: bool,
     /// Orca's Jump to top, asked this frame, and when Reveal current last found the card.
     jump_to_top: bool,
@@ -1131,7 +1150,6 @@ struct Desktop {
     /// Orca's Add or Edit Quick Command dialog: the command's place when it is edited, and
     /// the command as typed so far.
     quick_edit: Option<(Option<usize>, state::QuickCommand)>,
-    git_warning_dismissed: bool,
     /// Parts of the window that panicked, with what they said, until Retry.
     broken_parts: std::collections::HashMap<&'static str, String>,
     /// The query in the Agents panel. Results belong to the active list request.
@@ -1169,6 +1187,7 @@ struct Desktop {
     /// Orca's Agents list of the open workspace.
     agent_list: agent_list::AgentList,
     creation: Option<Creation>,
+    formatting: Vec<format::Formatting>,
     creation_error: Option<String>,
     creation_lookup: creation::Lookup,
     waiting_setups: Vec<creation::Waiting>,
@@ -1177,7 +1196,7 @@ struct Desktop {
     /// A worktree being deleted, with its children when they go too.
     deletion: Option<sidebar::Deletion>,
     /// A repository being cloned or created.
-    provision: Option<job::Job<Project>>,
+    provision: Option<provision::Provision>,
     catalog_recovery: catalog_recovery::Recovery,
     error: Option<String>,
 }
@@ -1350,6 +1369,7 @@ impl Desktop {
             settings_target: None,
             settings_project: None,
             unsaved_projects: vec![],
+            saving_projects: vec![],
             graphs: HashMap::new(),
             kept_selection: None,
             conversations: HashMap::new(),
@@ -1397,8 +1417,8 @@ impl Desktop {
             settings_search: String::new(),
             awake: None,
             broken_parts: Default::default(),
-            git_present: None,
-            gh_present: None,
+            tools_run: None,
+            trying_tools: None,
             gh_warning_dismissed: false,
             jump_to_top: false,
             revealed_at: None,
@@ -1426,6 +1446,7 @@ impl Desktop {
             dispatching: None,
             dispatched_at: None,
             creation: None,
+            formatting: Vec::new(),
             creation_error: None,
             creation_lookup: Default::default(),
             waiting_setups: Vec::new(),
@@ -1681,6 +1702,7 @@ impl Desktop {
         let mut surviving_keys = Vec::new();
         let mut browser_pages = browser::Pages::default();
         let mut drafts = std::collections::HashSet::new();
+        let mut unknown = Vec::new();
         let (saved_group, saved_group_down, saved_group_before) =
             (saved.group.clone(), saved.group_down, saved.group_before);
         for (index, tab) in saved.tabs.into_iter().enumerate() {
@@ -1786,6 +1808,7 @@ impl Desktop {
                 }
                 SavedTab::Graph => list.push(Tab::Graph),
                 SavedTab::Conflicts => list.push(Tab::Conflicts),
+                SavedTab::Unknown(_) => unknown.push((index, index < saved.pinned, tab)),
             }
             front_restored |= index == saved.front && list.len() > before;
             // Only a tab that came back can be the one beside the front.
@@ -1886,6 +1909,12 @@ impl Desktop {
                 strip.titles.insert(tab.key(), title);
             }
         }
+        if !unknown.is_empty() {
+            // One of these names may be theirs.
+            strip.titles.extend(titles);
+        }
+        strip.unknown = unknown;
+        strip.newer = saved.newer;
         let asleep = saved.asleep && strip.terminals().next().is_none();
         strip.asleep = asleep;
         strip.browser_pages = browser_pages;
@@ -2091,6 +2120,7 @@ impl Desktop {
                 group_down: tabs.group.as_ref().is_some_and(|g| g.down),
                 group_before: tabs.group.as_ref().is_some_and(|g| g.before),
                 group_ratio: tabs.group.as_ref().map(|g| g.ratio).unwrap_or_default(),
+                newer: tabs.newer.clone(),
                 ..Default::default()
             };
             let mut front_saved = false;
@@ -2160,10 +2190,24 @@ impl Desktop {
             if tabs.pinned >= tabs.list.len() {
                 saved.pinned = saved.tabs.len();
             }
+            for (at, pinned, tab) in &tabs.unknown {
+                saved.keep_unknown(*at, *pinned, tab.clone());
+            }
             workspaces.insert(key.to_owned(), saved);
         }
-        // Panes of workspaces not opened in this run keep the names they had.
+        // Panes of workspaces not opened in this run keep the names they had. A pane in no strip
+        // is gone, unless a tab this version cannot read has it.
+        let mut placed = std::collections::HashSet::<&ruca_sessions::Uuid>::new();
+        let mut unsure = false;
+        for tab in workspaces.values().flat_map(|strip| &strip.tabs) {
+            match tab {
+                SavedTab::Terminal(split) => placed.extend(split.leaves()),
+                SavedTab::Unknown(_) => unsure = true,
+                _ => {}
+            }
+        }
         let mut pane_names = self.saved.pane_names.clone();
+        pane_names.retain(|id, _| unsure || placed.contains(id));
         let strips = self.benches.values().flat_map(|tabs| tabs.terminals());
         for terminal in strips.flat_map(|split| split.leaves()) {
             match &terminal.name {
@@ -2239,48 +2283,6 @@ impl Desktop {
                     self.select_workspace(root);
                 }
             }
-            Err(e) => self.error = Some(e.to_string()),
-        }
-    }
-
-    /// Clones `url` under `parent`, or creates an empty repository called `name` there without
-    /// one. The dialog stays, with why, while another is being set up: its result would be lost.
-    fn start_provision(&mut self, ctx: &egui::Context, parent: String, name: String, url: String) {
-        if self.provision.is_some() {
-            self.error = Some(
-                "Another repository is still being set up. Try again once it is there.".to_owned(),
-            );
-            return;
-        }
-        let store = self.store.clone();
-        self.provision = Some(job::Job::start(ctx, move || {
-            let (name, source) = match clone_name(&url) {
-                Some(name) => (name, Some(url.trim())),
-                None if url.trim().is_empty() => (name.trim(), None),
-                None => return Err(io::Error::other("The URL does not name a repository.")),
-            };
-            let parent = match parent.trim() {
-                "" => {
-                    let parent = store.default_create_parent()?;
-                    std::fs::create_dir_all(&parent)?;
-                    parent
-                }
-                parent => PathBuf::from(parent),
-            };
-            store.provision(&parent.join(name), ProjectKind::Git, source)
-        }));
-        self.error = None;
-        self.form = None;
-    }
-
-    fn finish_provision(&mut self) {
-        let Some(result) = self.provision.as_ref().and_then(|job| job.poll()) else {
-            return;
-        };
-        self.provision = None;
-        match result {
-            // Opened the way an added folder is, once unsaved edits allow it.
-            Ok(project) => self.next = Some(Navigation::AddProject(project.path)),
             Err(e) => self.error = Some(e.to_string()),
         }
     }
@@ -2545,6 +2547,10 @@ impl Desktop {
         let Some(form) = &mut self.form else { return };
         let mut browse = false;
         let mut provision = None;
+        // Orca keeps the dialog while it clones. Closing it or going back cancels the clone.
+        let busy = matches!(form, Form::Project { .. })
+            && self.provision.as_ref().is_some_and(|p| !p.cancelled());
+        let mut back = false;
         let mut configure_agents = false;
         let mut switch_project: Option<Project> = None;
         let mut add_project_form = false;
@@ -2577,6 +2583,9 @@ impl Desktop {
                         url,
                         name,
                     } => {
+                        if busy {
+                            ui.disable();
+                        }
                         let title = match step {
                             AddStep::Start => "Add a project",
                             AddStep::Clone => "Clone from URL",
@@ -2654,7 +2663,7 @@ impl Desktop {
                                 }
                                 let field = parent(ui, path);
                                 // Orca's name checks: a folder name, not one already there.
-                                let problem = project_name_problem(name, path);
+                                let problem = project_name_problem(name, path).filter(|_| !busy);
                                 if let Some(problem) = &problem {
                                     ui.colored_label(ui.visuals().error_fg_color, problem);
                                 }
@@ -2716,7 +2725,7 @@ impl Desktop {
                             }
                         }
                         let git = |p: &&Project| p.kind == ruca_workspace::ProjectKind::Git;
-                        egui::ComboBox::from_id_salt("new-worktree-project")
+                        let combo = egui::ComboBox::from_id_salt("new-worktree-project")
                             .width(ui.available_width())
                             .selected_text(form_project.name.clone())
                             .show_ui(ui, |ui| {
@@ -2744,8 +2753,8 @@ impl Desktop {
                                     add_project_form = true;
                                 }
                             })
-                            .response
-                            .labelled_by(label.id);
+                            .response;
+                        controls::label_combo(&combo, label.id);
                         ui.add_space(8.0);
                         // Orca's Workspace name, optional: the branch is made from it.
                         let label = field_label(ui, "Workspace name");
@@ -2875,7 +2884,7 @@ impl Desktop {
                             }
                         };
                         ui.horizontal(|ui| {
-                            egui::ComboBox::from_id_salt("first-terminal")
+                            let combo = egui::ComboBox::from_id_salt("first-terminal")
                                 .width(ui.available_width() - 30.0)
                                 .selected_text(agent_name(*agent))
                                 .show_ui(ui, |ui| {
@@ -2904,8 +2913,8 @@ impl Desktop {
                                         }
                                     }
                                 })
-                                .response
-                                .labelled_by(label.id);
+                                .response;
+                            controls::label_combo(&combo, label.id);
                             if controls::small_icon_button(
                                 ui,
                                 icons::Icon::Settings,
@@ -3039,7 +3048,7 @@ impl Desktop {
                                     };
                                     property_row(ui, "Nest under", |ui, key| {
                                         let shown = parent.as_deref().map_or("None".to_owned(), named);
-                                        egui::ComboBox::from_id_salt("new-worktree-parent")
+                                        let combo = egui::ComboBox::from_id_salt("new-worktree-parent")
                                             .width(ui.available_width())
                                             .icon(updown(ink(parent.is_some())))
                                             .selected_text(
@@ -3071,8 +3080,8 @@ impl Desktop {
                                                 }
                                                 ui.data_mut(|d| d.insert_temp(id, search));
                                             })
-                                            .response
-                                            .labelled_by(key)
+                                            .response;
+                                        controls::label_combo(&combo, key);
                                     });
                                     note_field = Some(property_row(ui, "Note", |ui, key| {
                                         ui.add(
@@ -3098,7 +3107,7 @@ impl Desktop {
                                     // presets, with a new one or a change to one made right here.
                                     property_row(ui, "Checkout", |ui, key| {
                                         let shown = sparse.clone().unwrap_or_else(|| "Full".to_owned());
-                                        egui::ComboBox::from_id_salt("new-worktree-sparse")
+                                        let combo = egui::ComboBox::from_id_salt("new-worktree-sparse")
                                             .width(ui.available_width() - 30.0)
                                             .icon(updown(ink(sparse.is_some())))
                                             .selected_text(
@@ -3141,8 +3150,8 @@ impl Desktop {
                                                 }
                                                 ui.data_mut(|d| d.insert_temp(id, search));
                                             })
-                                            .response
-                                            .labelled_by(key);
+                                            .response;
+                                        controls::label_combo(&combo, key);
                                         let chosen = sparse.as_ref().and_then(|n| presets.get(n));
                                         if let (Some(name), Some(dirs)) = (sparse.as_ref(), chosen)
                                             && controls::small_icon_button(
@@ -3205,6 +3214,7 @@ impl Desktop {
                     }
                 });
                 let (submittable, submitted_field) = body.inner;
+                let submittable = submittable && !busy;
                 // The scroll area measures its content on the first pass.
                 // Recenter before publishing the new pointer targets.
                 let height_key = body.id.with("last-height");
@@ -3227,6 +3237,8 @@ impl Desktop {
                     |ui| {
                         let label = match form {
                             Form::Project { step, .. } => match step {
+                                AddStep::Create if busy => "Creating…",
+                                _ if busy => "Cloning…",
                                 AddStep::Start => "Add project",
                                 AddStep::Clone => "Clone",
                                 AddStep::Create => "Create project",
@@ -3239,6 +3251,9 @@ impl Desktop {
                             ui.input(|i| i.modifiers.command && i.key_pressed(egui::Key::Enter));
                         let worktree = matches!(form, Form::Worktree { .. });
                         let submit = controls::primary_button(ui, submittable, label);
+                        if busy {
+                            ui.add(egui::Spinner::new().size(14.0));
+                        }
                         if worktree {
                             let keys = ui.ctx().format_shortcut(&egui::KeyboardShortcut::new(
                                 egui::Modifiers::COMMAND,
@@ -3260,15 +3275,19 @@ impl Desktop {
                                     url,
                                     name,
                                 } => match step {
-                                    // A folder without Git is asked about first.
-                                    AddStep::Start
-                                        if !Path::new(path.trim()).join(".git").exists()
-                                            && Path::new(path.trim()).is_dir() =>
-                                    {
-                                        *step = AddStep::Folder;
-                                    }
                                     AddStep::Start | AddStep::Folder => {
-                                        add = Some(PathBuf::from(path.trim()));
+                                        match provision::typed_folder(path) {
+                                            // A folder without Git is asked about first.
+                                            Ok(folder)
+                                                if *step == AddStep::Start
+                                                    && !folder.join(".git").exists()
+                                                    && folder.is_dir() =>
+                                            {
+                                                *step = AddStep::Folder;
+                                            }
+                                            Ok(folder) => add = Some(folder),
+                                            Err(e) => self.error = Some(e.to_string()),
+                                        }
                                     }
                                     AddStep::Clone => {
                                         provision =
@@ -3343,8 +3362,7 @@ impl Desktop {
                                                 source: source.clone(),
                                                 project: project.clone(),
                                                 branch: branch.clone(),
-                                                path: (!path.is_empty())
-                                                    .then(|| PathBuf::from(path.as_str()))
+                                                path: provision::typed_destination(project, path)
                                                     .or_else(|| {
                                                         workspace_destination(
                                                             &self.settings,
@@ -3377,6 +3395,7 @@ impl Desktop {
                             && controls::ghost_button(ui, true, "Back").clicked()
                         {
                             *step = AddStep::Start;
+                            back = true;
                         }
                     },
                 );
@@ -3387,7 +3406,12 @@ impl Desktop {
         if self.project_picker.is_some() {
             return;
         }
-        if modal.should_close() {
+        // A click beside the dialog does not throw a running clone away.
+        let closed = modal.should_close() && !(busy && modal.backdrop_response.clicked());
+        if let Some(provision) = self.provision.as_ref().filter(|_| busy && (back || closed)) {
+            provision.cancel();
+        }
+        if closed {
             self.form = None;
             self.error = None;
         }
@@ -3581,6 +3605,7 @@ impl Desktop {
     }
 
     fn show(&mut self, ctx: &egui::Context) {
+        focus::begin(ctx);
         self.app_menu_frame(ctx);
         self.later_launches(ctx);
         self.poll_open_files(ctx);
@@ -3630,6 +3655,7 @@ impl Desktop {
         self.stopped_chats(ctx);
         self.continue_queues(ctx);
         self.finish_creation(ctx);
+        self.poll_formatting(std::time::Duration::ZERO);
         self.local_base.poll(
             ctx,
             &mut self.settings.refresh_local_base,
@@ -3641,7 +3667,7 @@ impl Desktop {
             self.settings_target = Some(("Keep local main up to date".to_owned(), None));
         }
         self.unshallow(ctx);
-        self.finish_provision();
+        self.finish_provision(ctx);
         self.poll_plugins(ctx);
         self.load_appearance();
         #[cfg(target_os = "macos")]
@@ -3832,6 +3858,7 @@ impl Desktop {
         self.sync_window_title(ctx);
         self.file_copy.finish_frame(ctx);
         self.finish_put_back();
+        focus::finish(ctx, self.app_menu.is_open(ctx));
         // At most once a second: a sidebar drag changes the state on every frame. A window
         // about to close has no later frame to save in.
         let closing = ctx.input(|i| i.viewport().close_requested());
@@ -3845,13 +3872,15 @@ impl Desktop {
 impl eframe::App for Desktop {
     // On macOS Command-Q can reach this callback without returning from run_native.
     fn on_exit(&mut self, _: Option<&eframe::glow::Context>) {
-        self.leave_project_page();
+        self.finish_project_saves();
         self.finish_look_focus();
+        self.poll_formatting(format::LIMIT);
         self.finish_tidy_ups();
         self.chat_text.finish();
         self.file_copy.finish_writes();
         self.finish_deletion();
         self.end_creation();
+        self.end_provision();
         self.finish_window_writes();
         #[cfg(unix)]
         self.agent_hooks.finish();
@@ -3935,6 +3964,17 @@ mod tests {
             std::thread::sleep(std::time::Duration::from_millis(20));
         }
         panic!("the window never showed {label:?}");
+    }
+
+    /// A project's settings are saved off the UI thread.
+    pub(super) fn project_saved(harness: &mut egui_kittest::Harness<'_, Desktop>) {
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(60);
+        harness.run_steps(3);
+        while !harness.state().saving_projects.is_empty() {
+            assert!(std::time::Instant::now() < until, "the save never ended");
+            std::thread::sleep(std::time::Duration::from_millis(5));
+            harness.run_steps(3);
+        }
     }
 
     /// Runs Git in `repo` with an identity for commits and returns what it printed.
@@ -4706,7 +4746,7 @@ mod tests {
         assert_eq!(old[0].height(), new[0].height());
         assert!(harness.state().settings.split_diff);
 
-        harness.get_by_label("One column").click();
+        harness.get_by_label("Inline").click();
         harness.run_steps(3);
         assert_eq!(holding(&harness, "-one"), holding(&harness, "+two"));
         Ok(())
@@ -6082,9 +6122,15 @@ mod tests {
         app.page = Page::Settings;
         app.settings_pane = settings::Pane::Advanced;
         harness.run_steps(3);
-        // The page reports on the machine and on the open workspace.
+        // The page reports on the machine and on the open workspace, once that was looked at.
         harness.get_by_label("Diagnostics");
-        harness.get_by_label_contains("available on the workspace volume");
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(60);
+        let space = "available on the workspace volume";
+        while harness.query_by_label_contains(space).is_none() {
+            assert!(std::time::Instant::now() < until, "no diagnostics");
+            std::thread::sleep(std::time::Duration::from_millis(10));
+            harness.step();
+        }
         harness.state_mut().settings_pane = settings::Pane::Agents;
         // The rows are below the texts of the page, and only what is in view can be clicked.
         harness.set_size(egui::vec2(1280.0, 1200.0));
@@ -6171,7 +6217,7 @@ mod tests {
             harness.run_steps(2);
             harness.get_by_label("Include globs (one per line)");
             harness.get_by_label("Save").click();
-            harness.run_steps(3);
+            project_saved(&mut harness);
             assert_eq!(harness.state().error.is_none(), accepted, "{include:?}");
             let chosen = harness.state().store.formatter(&project.path)?;
             assert_eq!(chosen.is_some(), accepted);
@@ -6179,13 +6225,27 @@ mod tests {
         assert_eq!(harness.state().error, None);
         harness.state_mut().page = Page::Workbench;
 
-        let edit = |harness: &mut egui_kittest::Harness<'_, Desktop>, file: &str| {
+        let save = |harness: &mut egui_kittest::Harness<'_, Desktop>, file: &str| {
             harness.state_mut().next = Some(Navigation::File(file.into()));
             harness.run_steps(3);
             let explorer = harness.state_mut().explorer.as_mut().unwrap();
             let doc = &mut explorer.documents[explorer.active];
             doc.text.push_str(" and more");
-            harness.state_mut().save_file()
+            let ctx = harness.ctx.clone();
+            harness.state_mut().save_file(&ctx)
+        };
+        let edit = |harness: &mut egui_kittest::Harness<'_, Desktop>, file: &str| {
+            let saved = save(harness, file);
+            let until = std::time::Instant::now() + std::time::Duration::from_secs(90);
+            while !harness.state().formatting.is_empty() {
+                assert!(
+                    std::time::Instant::now() < until,
+                    "the formatter never ended"
+                );
+                std::thread::sleep(std::time::Duration::from_millis(10));
+                harness.run_steps(1);
+            }
+            saved
         };
         let read = |file: &str| std::fs::read_to_string(folder.join(file));
         // A file the program is for is saved as the program leaves it, another as typed.
@@ -6206,9 +6266,19 @@ mod tests {
         assert!(edit(&mut harness, "notes"));
         assert_eq!(read("notes")?, "LOCAL-ONLY AND MORE and more");
         let said = harness.state_mut().error.take().unwrap_or_default();
-        assert!(said.starts_with("Saved without formatting: "), "{said}");
+        assert!(
+            said.starts_with("Saved notes without formatting: "),
+            "{said}"
+        );
         let chosen = harness.state().store.formatter(&project.path)?.unwrap();
         assert!(sidebar::FormatterFields::of(chosen).changed);
+
+        // One saved just before the window closes is formatted still.
+        std::fs::write(&program, "#!/bin/sh\ntr a-z A-Z\n")?;
+        assert!(save(&mut harness, "notes"));
+        assert_eq!(read("notes")?, "LOCAL-ONLY AND MORE and more and more");
+        eframe::App::on_exit(harness.state_mut(), None);
+        assert_eq!(read("notes")?, "LOCAL-ONLY AND MORE AND MORE AND MORE");
         Ok(())
     }
 
@@ -7680,7 +7750,7 @@ mod tests {
         }
         assert_eq!(harness.state().mission_control, Some(vec![]));
         assert!(harness.query_by_label(shortcuts::MISSION_CONTROL).is_none());
-        // Control+1 is Go to tab by number's on macOS and Select Workspace 1–9's elsewhere:
+        // Control+1 is Go to tab by number's on macOS and Select workspace 1–9's elsewhere:
         // with Mission Control on it, that row says so, and the Conflicts filter shows it.
         harness.state_mut().mission_control = Some(vec![(Modifiers::CTRL, Key::Num1)]);
         harness.run_steps(2);
@@ -7691,7 +7761,7 @@ mod tests {
         harness.get_by_label(if cfg!(target_os = "macos") {
             "Go to tab by number"
         } else {
-            "Select Workspace 1–9"
+            "Select workspace 1–9"
         });
         assert!(harness.query_by_label("Open tasks").is_none());
         // Leaving the page forgets them: they are read again when it opens next.
@@ -7983,7 +8053,7 @@ mod tests {
 
         // Work that is not committed is never deleted: the dialog only explains.
         ask_to_delete(&mut harness, "feature/changed");
-        assert!(harness.query_by_label("Delete worktree").is_none());
+        assert!(harness.query_by_label("Delete").is_none());
         // The dialog still grows with what a forced deletion would lose, so not by a click.
         harness.key_press(egui::Key::Escape);
         harness.run_steps(2);
@@ -7991,7 +8061,7 @@ mod tests {
         assert!(changed.path.join("untracked").is_file());
 
         ask_to_delete(&mut harness, "feature/clean");
-        harness.get_by_label("Delete worktree").click();
+        harness.get_by_label("Delete").click();
         deleted(&mut harness);
         let app = harness.state();
         assert_eq!(app.error, None);
@@ -8520,7 +8590,7 @@ mod tests {
             });
             harness.run_steps(2);
             harness.get_by_label("Save").click();
-            harness.run_steps(3);
+            project_saved(&mut harness);
             assert_eq!(harness.state().error.is_none(), accepted, "{base}");
         }
         // Orca's shared paths are kept as each is added, and a path out of the checkout refused.
@@ -9003,8 +9073,9 @@ mod tests {
         let mut harness = window(root.path())?;
         let ctx = harness.ctx.clone();
         let offered = |harness: &egui_kittest::Harness<'_, Desktop>| {
-            let item = harness.get_by_label("Open Page In Default Browser");
-            !egui_kittest::kittest::NodeT::accesskit_node(&item).is_disabled()
+            // The sidebar has the same button, for a web page only.
+            let mut items = harness.get_all_by_label("Open Page In Default Browser");
+            items.all(|item| !egui_kittest::kittest::NodeT::accesskit_node(&item).is_disabled())
         };
 
         harness
@@ -9367,7 +9438,7 @@ mod tests {
         assert!(app.has_edits());
         assert!(app.next.is_some());
         assert_eq!(std::fs::read_to_string(folder.join("notes"))?, "local-only");
-        assert!(app.save_file());
+        assert!(app.save_file(&ctx));
         let _ = ctx.run(egui::RawInput::default(), |ctx| app.show(ctx));
         assert_eq!(
             std::fs::read_to_string(folder.join("notes"))?,
@@ -10007,6 +10078,7 @@ mod tests {
             matches!(&harness.state().prompt, Some(sidebar::Prompt::TrashMany(p)) if p.len() == 2)
         );
         harness.state_mut().prompt = None;
+        harness.run_steps(1);
         // The arrows move the pick, Escape lets it go.
         harness.state_mut().tree_selection = vec!["alpha".into()];
         harness.state_mut().tree_anchor = Some("alpha".into());
@@ -10074,7 +10146,7 @@ mod tests {
         let doc = &mut explorer.documents[explorer.active];
         assert!(doc.read_only && doc.text.starts_with("head"));
         doc.text.push_str(" more");
-        assert!(!app.save_file());
+        assert!(!app.save_file(&egui::Context::default()));
         assert_eq!(std::fs::read(folder.join("blob.bin"))?, b"head\0tail");
         Ok(())
     }
@@ -10125,6 +10197,11 @@ mod tests {
             ("/tmp//files/", "tmp/files"),
             ("docs/.github", "docs/github"),
             ("...", "workspace-abc"),
+            ("로그인 수정", "로그인-수정"),
+            ("修复登录", "修复登录"),
+            ("Ünïcode E\u{301}té", "ünïcode-été"),
+            ("हिन्दी", "हिन्दी"),
+            ("1\u{fe0f}\u{20e3} Fix ❤\u{fe0f}", "1-fix"),
         ] {
             assert_eq!(branch_for(name, "", "", 0xabc), branch);
         }

@@ -137,6 +137,12 @@ fn partial(profile: &Path, bytes: &[u8]) -> io::Result<tempfile::NamedTempFile> 
     Ok(file)
 }
 
+pub(super) fn archive(profile: &Path, bytes: &[u8]) -> io::Result<()> {
+    let name = format!("desktop.unreadable-{}.json", ruca_sessions::Uuid::new_v4());
+    partial(profile, bytes)?.persist_noclobber(profile.join(name))?;
+    Ok(())
+}
+
 fn save_copy(profile: &Path, mut desktop: Saved, expected: Option<Version>) -> io::Result<()> {
     desktop.settings.remember_chat_text = false;
     desktop.page = Page::Workbench;
@@ -172,11 +178,7 @@ fn repair(profile: &Path, original: Version, choice: Repair) -> io::Result<()> {
         }
     };
     let bytes = serde_json::to_vec_pretty(&restored)?;
-    let archive = profile.join(format!(
-        "desktop.unreadable-{}.json",
-        ruca_sessions::Uuid::new_v4()
-    ));
-    partial(profile, &broken)?.persist_noclobber(archive)?;
+    archive(profile, &broken)?;
     if read(profile, FILE)?.as_ref() != Some(&broken) {
         return Err(changed());
     }

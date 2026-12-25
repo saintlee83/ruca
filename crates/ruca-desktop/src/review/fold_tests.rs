@@ -137,7 +137,7 @@ fn refresh_keeps_unchanged_checks_and_folds_even_if_an_earlier_file_moves_rows()
     h.get_by_label("Unmark b.txt as viewed");
     h.get_by_label("Collapse b.txt");
     h.get_by_label("Expand guide.md");
-    click(&mut h, "One column");
+    click(&mut h, "Inline");
     h.get_by_label("Unmark b.txt as viewed");
     h.get_by_label("Expand guide.md");
     click(&mut h, "Side by side");
@@ -216,7 +216,7 @@ fn diff_preferences_do_not_restage_the_patch_or_change_other_files_review_state(
     h.get_by_label("Unmark guide.md as viewed");
     h.get_by_label("Expand guide.md");
     assert!(h.state().settings.diff_show_whitespace);
-    click(&mut h, "One column");
+    click(&mut h, "Inline");
     click(&mut h, "Hide file tree");
     click(&mut h, "Whitespace On");
     assert!(!h.state().settings.diff_show_whitespace);

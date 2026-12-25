@@ -1,4 +1,5 @@
 mod directory;
+use crate::job::Job;
 pub(crate) use directory::decode as decode_uri_path;
 use eframe::egui;
 use ruca_sessions::{Info, Session, State, Store, Uuid, agent_report};
@@ -398,11 +399,13 @@ pub(super) struct History {
     path: Option<PathBuf>,
     last: Option<Instant>,
     entries: Vec<Info>,
+    reading: Option<Job<Vec<Info>>>,
     transcript: Option<(Uuid, String)>,
 }
 impl History {
     pub(super) fn refresh(&mut self) {
         self.last = None;
+        self.reading = None;
     }
     /// Lists the workspace's sessions; returns the one the user asked to attach.
     pub(super) fn show(
@@ -414,14 +417,23 @@ impl History {
     ) -> io::Result<Option<Uuid>> {
         if self.path.as_deref() != Some(path) {
             self.path = Some(path.into());
-            self.last = None;
+            self.refresh();
+            self.entries.clear();
             self.transcript = None;
         }
-        if self
-            .last
-            .is_none_or(|t| t.elapsed() >= Duration::from_secs(2))
+        if let Some(read) = self.reading.as_ref().and_then(Job::poll) {
+            self.reading = None;
+            self.entries = read?;
+        }
+        if self.reading.is_none()
+            && self
+                .last
+                .is_none_or(|t| t.elapsed() >= Duration::from_secs(2))
         {
-            self.entries = owners().in_workspace(sessions, path)?;
+            let (owners, sessions, path) = (owners(), sessions.clone(), path.to_owned());
+            self.reading = Some(Job::start(ui.ctx(), move || {
+                owners.in_workspace(&sessions, &path)
+            }));
             self.last = Some(Instant::now());
         }
         if self.entries.is_empty() {
@@ -445,7 +457,7 @@ impl History {
                         if ui.button("Attach").clicked() {
                             attach = Some(info.id);
                         }
-                        if ui.button("Stop").clicked() {
+                        if ui.button("End").clicked() {
                             stop = Some(info.id);
                         }
                     }
@@ -457,7 +469,7 @@ impl History {
         }
         if let Some(id) = stop {
             sessions.open(id)?.stop()?;
-            self.last = None;
+            self.refresh();
         }
         if let Some(id) = read {
             self.transcript = Some((
@@ -566,6 +578,40 @@ mod tests {
         change("UPDATE session SET revision=revision+1,error=NULL")?;
         h.run_steps(2);
         assert!(h.query_by_label(notice).is_none());
+        Ok(())
+    }
+
+    #[test]
+    fn session_history_is_read_beside_the_frames() -> io::Result<()> {
+        use egui_kittest::kittest::Queryable;
+        let temp = tempfile::tempdir()?;
+        let cwd = temp.path().canonicalize()?;
+        let sessions = Store::at(&cwd.join("profile"))?;
+        // A directory cannot be run, which leaves a record.
+        assert!(sessions.start(&cwd, &[], &cwd).is_err());
+        // While another process holds the record, a read of it waits.
+        let id = sessions.list()?[0].id;
+        let file = cwd.join(format!("profile/sessions/{id}/session.sqlite3"));
+        let other = rusqlite::Connection::open(file).unwrap();
+        other
+            .execute_batch(
+                "PRAGMA locking_mode=EXCLUSIVE; PRAGMA journal_mode=DELETE; BEGIN EXCLUSIVE",
+            )
+            .unwrap();
+        let mut history = History::default();
+        let mut h = egui_kittest::Harness::new_ui(move |ui| {
+            let owners = crate::terminal_owners::Owners::default;
+            history.show(ui, &sessions, &cwd, owners).unwrap();
+        });
+        h.run_steps(2);
+        assert!(h.query_by_label("Transcript").is_none());
+        drop(other);
+        let deadline = Instant::now() + Duration::from_secs(30);
+        while h.query_by_label("Transcript").is_none() {
+            assert!(Instant::now() < deadline);
+            std::thread::sleep(Duration::from_millis(20));
+            h.run_steps(1);
+        }
         Ok(())
     }
 

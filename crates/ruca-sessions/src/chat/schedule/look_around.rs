@@ -267,10 +267,11 @@ fn key(title: &str) -> String {
 /// The suggestions in an answer, or None when it does not end with the format asked for.
 fn parse(answer: &str) -> Option<Vec<Found>> {
     let answer = answer.trim();
-    // Codex puts what it said along the way before its reply.
+    // What the agent said along the way comes before its reply.
     let block = match answer.rsplit_once("```json\n") {
         Some((_, rest)) => rest.split_once("\n```")?.0,
-        None => answer,
+        None if answer.starts_with('{') => answer,
+        None => answer.rfind("\n\n{").map_or(answer, |at| &answer[at + 2..]),
     };
     if block.len() > MAX_REPLY_BYTES {
         return None;

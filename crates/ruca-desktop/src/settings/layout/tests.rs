@@ -1,6 +1,6 @@
 use super::super::{Pane, agent_docs, general};
 use crate::{Desktop, tests::window};
-use eframe::egui::{Event, OutputCommand, Pos2, vec2};
+use eframe::egui::{Color32, Event, OutputCommand, Pos2, Shape, vec2};
 use egui_kittest::{
     Harness,
     kittest::{By, NodeT, Queryable},
@@ -35,6 +35,7 @@ fn settings<'a>(profile: &std::path::Path, width: f32) -> io::Result<Harness<'a,
     s.sidebar_tinted = true;
     s.autosave = true;
     s.terminal_shell = "/bin/zsh".into();
+    s.notify_sound = "bong".into();
     s.quick_commands.push(crate::state::QuickCommand {
         label: "Dev server".into(),
         ..Default::default()
@@ -59,8 +60,8 @@ fn the_search_lands_on_every_setting_it_lists() -> io::Result<()> {
     for pane in Pane::all() {
         open(&mut h, pane);
         for name in pane.settings() {
-            // Drawn only with overrides.
-            if *name == "Reset shortcuts" {
+            // Drawn only with overrides, or with several projects.
+            if ["Reset shortcuts", "Project name"].contains(name) {
                 continue;
             }
             h.state_mut().settings_sub = general::destination(pane, name);
@@ -70,6 +71,57 @@ fn the_search_lands_on_every_setting_it_lists() -> io::Result<()> {
             assert!(landed, "{} › {name}", pane.title());
         }
     }
+    Ok(())
+}
+
+/// The other way round: a row nobody listed could not be found. A row's name is drawn at 14
+/// points at the left edge of its card.
+#[test]
+fn the_search_lists_every_row_that_is_drawn() -> io::Result<()> {
+    fn names(shape: &Shape, weak: Color32, found: &mut Vec<(f32, String)>) {
+        match shape {
+            Shape::Vec(shapes) => shapes.iter().for_each(|s| names(s, weak, found)),
+            Shape::Text(text) if !text.galley.text().is_empty() => {
+                let format = &text.galley.job.sections[0].format;
+                if format.font_id == crate::theme::sans(14.0) && format.color != weak {
+                    found.push((text.pos.x, text.galley.text().to_owned()));
+                }
+            }
+            _ => {}
+        }
+    }
+    let tmp = tempfile::tempdir()?;
+    let mut h = settings(tmp.path(), 1200.0)?;
+    let weak = h.ctx.style().visuals.weak_text_color();
+    let mut drawn = vec![];
+    for pane in Pane::all() {
+        open(&mut h, pane);
+        let mut found = vec![];
+        for clipped in &h.output().shapes {
+            names(&clipped.shape, weak, &mut found);
+        }
+        drawn.extend(found.into_iter().map(|(x, name)| (pane, x, name)));
+    }
+    let edge = drawn.iter().find(|row| row.2 == "Terminal attention");
+    let edge = edge.unwrap().1;
+    drawn.retain(|row| (row.1 - edge).abs() < 1.0);
+    let rows = drawn.len();
+    let mut missing = vec![];
+    for (pane, _, name) in drawn {
+        // Not settings: the version, a value, the tools and apps, the quick commands themselves.
+        let other = name.starts_with("Ruca ")
+            || name.ends_with('%')
+            || name.contains(" CLI · ")
+            || crate::sidebar::editors()
+                .iter()
+                .any(|(app, _)| *app == name)
+            || pane == Pane::QuickCommands;
+        if !other && !pane.settings().contains(&name.as_str()) {
+            missing.push((pane.title(), name));
+        }
+    }
+    assert!(rows > 80, "only {rows} rows were recognized");
+    assert!(missing.is_empty(), "{missing:#?}");
     Ok(())
 }
 
