@@ -750,6 +750,7 @@ fn independent_input_ends_a_pending_confirmation_before_the_next_enter() -> io::
 }
 
 mod plus_menu;
+mod pointer;
 
 #[test]
 fn undo_in_a_terminal_is_the_program_s_key_and_not_the_menu_s() -> io::Result<()> {

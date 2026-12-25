@@ -223,7 +223,7 @@ impl Terminal {
             Some(Ok(chip)) => {
                 self.remember_image(chip);
                 self.selection = None;
-                self.session.scroll(isize::MIN);
+                self.feel.sent = true;
                 self.error = None;
             }
             Some(Err(err)) => self.error = Some(format!("Image paste failed. {err}")),

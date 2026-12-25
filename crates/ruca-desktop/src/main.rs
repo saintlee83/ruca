@@ -3869,6 +3869,7 @@ impl Desktop {
                     theme::terminal_family_found(ctx),
                 ),
                 cursor_blink: self.settings.cursor_blink,
+                feel: self.settings.terminal_feel.bounded(),
                 palette: Some(self.terminal_palette(ctx)),
             },
         );
@@ -3964,6 +3965,7 @@ impl Desktop {
         self.finish_navigation(ctx);
         self.finish_chat_drafts(ctx);
         self.name_chats(ctx);
+        self.follow_pointer(ctx);
         self.finish_terminal_keys(ctx);
         self.stop_hidden_tidy_ups();
         self.sync_window_title(ctx);
