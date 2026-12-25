@@ -5,6 +5,7 @@ use super::{
 };
 use crate::{Desktop, settings::worktree_base, sidebar};
 use eframe::egui::{self, RichText, Ui};
+use ruca_sessions::agent_report;
 use ruca_sessions::chat::{
     Chats, Provider,
     schedule::{
@@ -34,6 +35,8 @@ impl Place {
 const MODE_HELP: &str = "Worktree runs in the selected workspace. New run creates a fresh workspace from the selected branch each time.";
 
 const SESSION_HELP: &str = "Reuse sends future runs to the conversation of the last run. If it is gone, or the agent or workspace changed, Ruca starts a new one. A run waits while you use that conversation.";
+
+const PLACE_HELP: &str = "Chat keeps each run as a conversation. Terminal starts the agent in a terminal of the workspace, where it can ask you for permission.";
 
 const GRACE: [u32; 7] = [0, 30, 60, 180, 720, 1440, 2880];
 const GRACE_HELP: &str = "If Ruca was not running or this computer was asleep at the scheduled time, Ruca runs one missed occurrence when it becomes available within this window. Older missed runs are skipped.";
@@ -98,6 +101,7 @@ pub(super) struct Editor {
     precheck_seconds: u32,
     extra_args: String,
     reuse_session: bool,
+    terminal: bool,
     rendered: Option<String>,
     pub(super) error: Option<String>,
 }
@@ -132,6 +136,7 @@ impl Editor {
             precheck_seconds: 60,
             extra_args: String::new(),
             reuse_session: false,
+            terminal: false,
             rendered: None,
             error: None,
         };
@@ -181,6 +186,11 @@ impl Editor {
                 "Choose an active workspace. The selected folder is no longer registered here.",
             )
         };
+        if self.in_terminal()
+            && let Some(why) = agent_report::unavailable(store.profile_dir(), provider)
+        {
+            return Err(io::Error::other(why));
+        }
         let chosen = selected(places, path).ok_or_else(gone)?;
         let owner = store.get(&chosen.project.path)?;
         if owner.kind != chosen.project.kind
@@ -244,7 +254,8 @@ impl Editor {
                 timeout_seconds: self.precheck_seconds,
             }),
             extra_args: filled(&self.extra_args),
-            reuse_session: self.reuse_session && !self.new_run,
+            reuse_session: self.reuse_session && !self.new_run && !self.in_terminal(),
+            terminal: self.in_terminal(),
         };
         chats.save_schedule(
             action,
@@ -256,14 +267,50 @@ impl Editor {
         )
     }
 
-    fn option_controls(&mut self, ui: &mut Ui) {
+    /// A bot's automations run in its chats.
+    fn in_terminal(&self) -> bool {
+        self.terminal && self.bot.is_none()
+    }
+
+    fn place_controls(&mut self, ui: &mut Ui, store: &Store) {
+        let p = theme::palette(ui.ctx());
+        let (_, provider) = self.destination();
+        let why = match self.bot {
+            Some(_) => Some("A bot’s automations run in a chat."),
+            None => agent_report::unavailable(store.profile_dir(), provider),
+        };
+        let terminal = self.in_terminal();
+        ui.label("Open in").on_hover_text(PLACE_HELP);
+        ui.vertical(|ui| {
+            let choices = [(false, "Chat"), (true, "Terminal")];
+            let choices = &choices[..if why.is_none() || terminal { 2 } else { 1 }];
+            let place = ui.horizontal(|ui| controls::segmented(ui, terminal, choices));
+            place.response.on_hover_text(PLACE_HELP);
+            if let Some(terminal) = place.inner {
+                self.terminal = terminal;
+            }
+            if let Some(why) = why {
+                let ink = if terminal {
+                    p.destructive
+                } else {
+                    p.muted_foreground
+                };
+                let text = RichText::new(format!("Terminal is not available. {why}"));
+                ui.add(egui::Label::new(text.size(12.).color(ink)).wrap());
+            }
+        });
+        ui.end_row();
+    }
+
+    fn option_controls(&mut self, ui: &mut Ui, store: &Store) {
+        self.place_controls(ui, store);
         let p = theme::palette(ui.ctx());
         ui.label("Session").on_hover_text(SESSION_HELP);
         ui.vertical(|ui| {
-            let reuse = self.reuse_session && !self.new_run;
-            let session = ui.horizontal(|ui| {
-                controls::segmented(ui, reuse, &[(false, "Fresh"), (true, "Reuse")])
-            });
+            let reuse = self.reuse_session && !self.new_run && !self.in_terminal();
+            let choices = [(false, "Fresh"), (true, "Reuse")];
+            let choices = &choices[..if self.in_terminal() { 1 } else { 2 }];
+            let session = ui.horizontal(|ui| controls::segmented(ui, reuse, choices));
             session.response.on_hover_text(SESSION_HELP);
             if let Some(reuse) = session.inner {
                 self.reuse_session = reuse;
@@ -677,7 +724,7 @@ impl Editor {
                             .show(ui, |ui| {
                                 self.target_controls(ui, store, places, providers, bots);
                                 self.timing_controls(ui);
-                                self.option_controls(ui);
+                                self.option_controls(ui, store);
                             });
                         if self.bot.is_some() {
                             ui.weak("Runs use this bot’s workspace, agent, role and saved memory.");
@@ -716,6 +763,8 @@ impl Editor {
                     );
                 }
                 let ready = available
+                    && (!self.in_terminal()
+                        || agent_report::unavailable(store.profile_dir(), provider).is_none())
                     && !self.name.trim().is_empty()
                     && !self.prompt.trim().is_empty()
                     && (self.preset == Preset::Interval || !self.expression().is_empty());
@@ -750,6 +799,7 @@ pub(super) fn editor_for(row: &Row) -> Editor {
     }
     editor.extra_args = options.extra_args.clone().unwrap_or_default();
     editor.reuse_session = options.reuse_session;
+    editor.terminal = options.terminal;
     if let Some(new_run) = &row.schedule.new_run {
         editor.new_run = true;
         editor.base = new_run.base.clone().unwrap_or_default();
@@ -1046,6 +1096,8 @@ mod tests {
         }
         h.run_steps(4);
         h.get_by_label("Bot target · Inspector");
+        h.get_by_label("Create paused").scroll_to_me();
+        h.run_steps(3);
         h.get_by_label("Create paused").click();
         h.run_steps(3);
         h.get_by_label("Create").click();
@@ -1099,6 +1151,7 @@ mod tests {
             }),
             extra_args: Some("--model opus".into()),
             reuse_session: false,
+            terminal: false,
         };
         assert_eq!(saved.options, expected);
         let reopen = || {
@@ -1126,6 +1179,7 @@ mod tests {
                 precheck: None,
                 extra_args: None,
                 reuse_session: true,
+                terminal: false,
             }
         );
         assert!(reopen().reuse_session);
@@ -1171,6 +1225,8 @@ mod tests {
         }
         let field = h.get_by_role_and_label(egui::accesskit::Role::MultilineTextInput, "Precheck");
         assert_eq!(field.value().as_deref(), Some("test -e ready"));
+        h.get_by_label("Reuse").scroll_to_me();
+        h.run_steps(3);
         let pos = h.get_by_label("Reuse").rect().center();
         h.input_mut().events.push(egui::Event::PointerMoved(pos));
         for pressed in [true, false] {
@@ -1191,6 +1247,68 @@ mod tests {
         h.get_by_label(
             "\"--print\" isn't allowed in extra arguments for Claude. Allowed: --model, --effort, --add-dir.",
         );
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn terminal_is_offered_only_where_ruca_hears_that_the_agent_is_done() -> io::Result<()> {
+        let root = tempfile::tempdir()?;
+        let mut h = window(root.path())?;
+        let app = h.state();
+        let cwd = app.workspace.clone().unwrap();
+        let profile = app.store.profile_dir().to_owned();
+        let places = app.automation_places();
+        let providers = [Provider::Claude, Provider::Gemini];
+        let chats = app.sessions.chats()?;
+        let mut editor = Editor::new(&cwd, Provider::Claude, Some(0), None);
+        editor.start_paused = true;
+        assert!(!editor.terminal, "Chat is the default");
+        let store = app.store.clone();
+        let app = h.state_mut();
+        app.page = crate::Page::Automations;
+        app.automations.editor = Some(editor);
+        h.run_steps(4);
+        // Without the hooks nobody would hear it.
+        assert!(h.query_by_label("Terminal").is_none());
+        let why = "Terminal is not available. Turn on Agent status hooks in Settings: they tell Ruca when this agent is done in a terminal.";
+        h.get_by_label(why);
+        agent_report::set_script(&profile, true)?;
+        h.run_steps(3);
+        assert!(h.query_by_label(why).is_none());
+        let pos = h.get_by_label("Terminal").rect().center();
+        h.input_mut().events.push(egui::Event::PointerMoved(pos));
+        for pressed in [true, false] {
+            h.input_mut().events.push(egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: Default::default(),
+            });
+            h.run_steps(1);
+        }
+        h.run_steps(3);
+        assert!(h.query_by_label("Reuse").is_none());
+        let editor = h.state_mut().automations.editor.take().unwrap();
+        assert!(editor.terminal);
+        let saved = editor.save(&chats, &store, &places, &providers)?;
+        assert!(saved.options.terminal);
+        let (rows, _) = super::super::read(&chats)?;
+        let mut edit = editor_for(&rows[0]);
+        assert!(edit.terminal);
+        h.state_mut().automations.listed = None;
+        h.state_mut().automations.selected = Some(saved.id);
+        h.run_steps(4);
+        h.get_by_label("Terminal");
+        // An agent that never says it, and hooks turned off since.
+        edit.provider = Provider::Gemini;
+        assert!(edit.save(&chats, &store, &places, &providers).is_err());
+        edit.provider = Provider::Claude;
+        agent_report::set_script(&profile, false)?;
+        assert!(edit.save(&chats, &store, &places, &providers).is_err());
+        edit.terminal = false;
+        let chat = edit.save(&chats, &store, &places, &providers)?;
+        assert!(!chat.options.terminal);
         Ok(())
     }
 }

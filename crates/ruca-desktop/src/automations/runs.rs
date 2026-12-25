@@ -45,6 +45,7 @@ enum Status {
     #[default]
     All,
     Running,
+    Waiting,
     Succeeded,
     Failed,
     Interrupted,
@@ -56,7 +57,8 @@ enum Status {
 impl Status {
     fn of(run: &Run) -> Self {
         match run.state.as_str() {
-            "queued" | "running" => Self::Running,
+            "queued" | "starting" | "running" => Self::Running,
+            "waiting" => Self::Waiting,
             "completed" => Self::Succeeded,
             "failed" | "error" => Self::Failed,
             "canceled" | "cancelled" | "interrupted" | "stopped" => Self::Interrupted,
@@ -71,6 +73,7 @@ impl Status {
         match self {
             Self::All => "All statuses",
             Self::Running => "Running",
+            Self::Waiting => "Needs input",
             Self::Succeeded => "Succeeded",
             Self::Failed => "Failed",
             Self::Interrupted => "Interrupted",
@@ -82,7 +85,7 @@ impl Status {
 
     fn ink(self, p: &theme::Palette) -> egui::Color32 {
         match self {
-            Self::Running => p.status_warning,
+            Self::Running | Self::Waiting => p.status_warning,
             Self::Succeeded => p.status_success,
             Self::Failed => p.destructive,
             _ => p.muted_foreground,
@@ -218,6 +221,7 @@ impl Dashboard {
                     for status in [
                         Status::All,
                         Status::Running,
+                        Status::Waiting,
                         Status::Succeeded,
                         Status::Failed,
                         Status::Interrupted,

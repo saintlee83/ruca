@@ -263,6 +263,16 @@ impl Transcript {
         self.measured.clear();
     }
 
+    /// Whether a pane that was not drawn in `frame` can give up its turns: the next read brings
+    /// the newest ones. Whoever scrolled up keeps them, as the chat can go on in the meantime.
+    pub(super) fn release(&mut self, frame: u64) -> bool {
+        if self.last_frame.is_none_or(|last| last >= frame) || self.view.detached {
+            return false;
+        }
+        self.view.paging = None;
+        true
+    }
+
     pub(super) fn off_tail(&self) -> bool {
         self.view.gap || !self.view.newer.is_empty()
     }

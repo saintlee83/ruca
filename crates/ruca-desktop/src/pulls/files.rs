@@ -12,7 +12,10 @@ use crate::{
 };
 use eframe::egui::{self, RichText, Ui};
 use filter::Filter;
-use ruca_workspace::github::pull_details::{Collection, Header, Revision};
+use ruca_workspace::{
+    comparison::picture::Side,
+    github::pull_details::{Collection, Header, Revision},
+};
 use std::{
     collections::{BTreeMap, BTreeSet},
     path::Path,
@@ -72,7 +75,30 @@ fn tree(mut paths: Vec<(&str, usize)>) -> Vec<Node> {
     nodes
 }
 
+/// Both versions of a changed picture, as far as the row says there was one.
+fn sides(row: &serde_json::Value, header: &Header) -> [Option<Side>; 2] {
+    let file = row["filename"].as_str().unwrap_or_default();
+    let before = row["previous_filename"].as_str().unwrap_or(file);
+    let side = |base: Option<&str>, path: &str| Side::Pull {
+        base: base.map(str::to_owned),
+        head: header.revision.head.clone(),
+        path: path.to_owned(),
+    };
+    let base = header.item["base"]["sha"].as_str().unwrap_or_default();
+    [
+        (row["status"] != "added").then(|| side(Some(base), before)),
+        (row["status"] != "removed").then(|| side(None, file)),
+    ]
+}
+
 impl Files {
+    /// Pictures that were missing can have been fetched since.
+    pub(super) fn reread_pictures(&mut self) {
+        if let Some((_, view)) = &mut self.patch {
+            view.reread_pictures();
+        }
+    }
+
     pub(super) fn collect(&mut self, ctx: &egui::Context) {
         let old = self.data.rows.len();
         self.data.collect(ctx, Collection::Files);
@@ -344,25 +370,25 @@ impl Files {
                 ui.colored_label(p.git_deleted, format!("−{n}"));
             }
         });
-        let Some(text) = self.data.rows[self.selected]["patch"]
-            .as_str()
-            .filter(|patch| !patch.is_empty())
-        else {
+        let row = &self.data.rows[self.selected];
+        let file = row["filename"].as_str().unwrap_or_default();
+        let text = row["patch"].as_str().filter(|patch| !patch.is_empty());
+        if text.is_none() && !crate::workbench::is_picture(Path::new(file)) {
             controls::empty_state(
                 ui,
                 "GitHub omitted the text patch for this file. Open files on GitHub for details.",
             );
             return url;
-        };
+        }
         if self
             .patch
             .as_ref()
             .is_none_or(|(index, _)| *index != self.selected)
         {
-            let file = self.data.rows[self.selected]["filename"]
-                .as_str()
-                .unwrap_or_default();
-            let view = DiffView::new(text.to_owned()).commentable(file);
+            let view = match text {
+                Some(text) => DiffView::new(text.to_owned()).commentable(file),
+                None => DiffView::of_picture(path, file, sides(row, header)),
+            };
             self.patch = Some((self.selected, view));
         }
         let (_, patch) = self.patch.as_mut().unwrap();
@@ -383,7 +409,10 @@ impl Files {
 mod tests {
     use super::*;
     use crate::state::Settings;
-    use egui_kittest::{Harness, kittest::Queryable};
+    use egui_kittest::{
+        Harness,
+        kittest::{NodeT, Queryable},
+    };
     use serde_json::{Value, json};
 
     #[derive(Default)]
@@ -394,8 +423,21 @@ mod tests {
     }
 
     fn window(rows: Vec<Value>) -> Harness<'static, Pane> {
-        let item = json!({"number":7,"id":1,"base":{"repo":{"full_name":"owner/repo"},"sha":"b".repeat(40)},
-            "head":{"sha":"a".repeat(40)}});
+        window_at(
+            Path::new("offline"),
+            ["b", "a"].map(|id| id.repeat(40)),
+            rows,
+        )
+    }
+
+    fn window_at(
+        path: &Path,
+        [base, head]: [String; 2],
+        rows: Vec<Value>,
+    ) -> Harness<'static, Pane> {
+        let path = path.to_owned();
+        let item = json!({"number":7,"id":1,"base":{"repo":{"full_name":"owner/repo"},"sha":base},
+            "head":{"sha":head}});
         let header = Header {
             revision: Revision::from_item("owner/repo", 7, &item).unwrap(),
             item,
@@ -411,8 +453,7 @@ mod tests {
                 move |ctx, pane: &mut Pane| {
                     diff::begin_frame(ctx, &pane.settings);
                     egui::CentralPanel::default().show(ctx, |ui| {
-                        let path = Path::new("offline");
-                        pane.files.show(ui, path, &header, None, &mut pane.viewed);
+                        pane.files.show(ui, &path, &header, None, &mut pane.viewed);
                     });
                     diff::finish_frame(ctx, &mut pane.settings);
                 },
@@ -425,6 +466,84 @@ mod tests {
     fn click(h: &mut Harness<'static, Pane>, label: &str) {
         h.get_by_label(label).click();
         h.run_steps(3);
+    }
+
+    fn wait(h: &mut Harness<'static, Pane>, text: &str) {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        while h.query_by_label_contains(text).is_none() {
+            assert!(std::time::Instant::now() < deadline, "waiting for {text}");
+            std::thread::sleep(std::time::Duration::from_millis(10));
+            h.step();
+        }
+    }
+
+    #[test]
+    fn pictures_come_from_local_commits_and_say_when_those_are_missing() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = ruca_workspace::canonical_path(tmp.path()).unwrap();
+        let git = |args: &[&str]| {
+            let out = std::process::Command::new("git")
+                .current_dir(&path)
+                .args(["-c", "user.name=Test"])
+                .args(["-c", "user.email=test@example.invalid"])
+                .args(["-c", "commit.gpgSign=false"])
+                .args(args)
+                .output()
+                .unwrap();
+            assert!(out.status.success(), "git {args:?}");
+            String::from_utf8(out.stdout).unwrap().trim().to_owned()
+        };
+        let write = |name: &str, side| {
+            let png = crate::image_decode::fixtures::raster(image::ImageFormat::Png, side, side);
+            std::fs::write(path.join(name), png).unwrap();
+        };
+        let commit = || {
+            git(&["add", "-A"]);
+            git(&["commit", "-qm", "Pictures"]);
+            git(&["rev-parse", "HEAD"])
+        };
+        git(&["init", "-q", "-b", "main"]);
+        write("a.png", 2);
+        write("gone.png", 3);
+        commit();
+        git(&["switch", "-qc", "topic"]);
+        write("a.png", 4);
+        write("new.png", 5);
+        std::fs::remove_file(path.join("gone.png")).unwrap();
+        let head = commit();
+        git(&["switch", "-q", "main"]);
+        write("a.png", 6);
+        let base = commit();
+        let rows = || {
+            vec![
+                json!({"filename":"a.png","status":"modified"}),
+                json!({"filename":"gone.png","status":"removed"}),
+                json!({"filename":"new.png","status":"added"}),
+                json!({"filename":"data.bin","status":"added"}),
+            ]
+        };
+        let mut h = window_at(&path, [base.clone(), head], rows());
+        crate::image_decode::install(&h.ctx);
+        // The pull request left main before main's own change to the picture.
+        wait(&mut h, "Original a.png: 2 × 2");
+        wait(&mut h, "Modified a.png: 4 × 4");
+        click(&mut h, "Next file");
+        wait(&mut h, "Original gone.png: 3 × 3");
+        h.get_by_label("Modified gone.png: No preview");
+        click(&mut h, "Next file");
+        wait(&mut h, "Modified new.png: 5 × 5");
+        h.get_by_label("Original new.png: No preview");
+        click(&mut h, "Next file");
+        h.get_by_label_contains("GitHub omitted the text patch");
+
+        let mut h = window_at(&path, [base, "a".repeat(40)], rows());
+        for side in ["Original", "Modified"] {
+            let failed = format!("{side} a.png: Failed to load file preview");
+            wait(&mut h, &failed);
+            let node = h.get_by_label_contains(&failed);
+            let label = node.accesskit_node().label().unwrap();
+            assert!(label.contains("not on this computer"), "{label}");
+        }
     }
 
     #[test]

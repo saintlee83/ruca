@@ -7,6 +7,7 @@ use cap_fs_ext::{DirExt, FollowSymlinks, OpenOptionsFollowExt};
 use cap_std::fs::{Dir, OpenOptions};
 use serde::Serialize;
 use std::{
+    collections::BTreeSet,
     io::{self, Read},
     path::{Path, PathBuf},
     time::{Duration, Instant},
@@ -16,11 +17,15 @@ pub(crate) fn components(p: &Path) -> io::Result<Vec<&str>> {
     path_components(p, false)
 }
 
-pub(super) fn conflict_components(p: &Path) -> io::Result<Vec<&str>> {
-    path_components(p, cfg!(unix))
+/// As [`components`], with the joiners that some languages and emoji need in a name, and with
+/// the names only Windows gives a meaning to where it is not running.
+pub(super) fn local_components(p: &Path) -> io::Result<Vec<&str>> {
+    path_components(p, true)
 }
 
-fn path_components(p: &Path, unix_names: bool) -> io::Result<Vec<&str>> {
+fn path_components(p: &Path, local: bool) -> io::Result<Vec<&str>> {
+    let unix_names = local && cfg!(unix);
+    let joiner = |c| matches!(c, '\u{200c}' | '\u{200d}');
     if !literal_path(p) {
         return Err(invalid("Specify a literal path inside this worktree"));
     }
@@ -47,16 +52,19 @@ fn path_components(p: &Path, unix_names: bool) -> io::Result<Vec<&str>> {
             });
         let unsupported = s.chars().any(|c| match c {
             ':' | '\\' | '\n' | '\t' | '\r' => !unix_names,
+            _ if joiner(c) => !local,
             _ => c.is_control() || matches!(c, '\u{200c}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{206a}'..='\u{206f}' | '\u{feff}'),
         });
-        if s.is_empty()
-            || s.eq_ignore_ascii_case(".git")
-            || s.ends_with([' ', '.'])
-            || unsupported
+        let windows_only = s.ends_with([' ', '.'])
             || dos
             || stem
                 .rsplit_once('~')
-                .is_some_and(|(_, n)| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+                .is_some_and(|(_, n)| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()));
+        if s.is_empty()
+            // HFS+ takes no notice of the joiners.
+            || s.replace(joiner, "").eq_ignore_ascii_case(".git")
+            || unsupported
+            || !unix_names && windows_only
         {
             return Err(invalid("Unsupported or protected Git worktree path"));
         }
@@ -146,7 +154,7 @@ impl Protected {
     }
 }
 fn check_discard_path(root: &Dir, p: &Path, protected: &Protected) -> io::Result<()> {
-    checked_parent(root.try_clone()?, &components(p)?, protected).map(|_| ())
+    checked_parent(root.try_clone()?, &local_components(p)?, protected).map(|_| ())
 }
 
 pub(crate) fn checked_parent(
@@ -185,12 +193,16 @@ pub(crate) fn checked_parent(
                 dir = child;
             }
         } else if !last {
-            return Err(invalid("A worktree path parent is not a directory"));
+            return Err(io::Error::new(
+                io::ErrorKind::NotADirectory,
+                "A worktree path parent is not a directory",
+            ));
         }
     }
     Ok(Some(dir))
 }
 
+/// The folder a conflicted file is in. None if there is none, as when a file has its name now.
 pub(super) fn conflict_parent(
     store: &Store,
     worktree: &Path,
@@ -198,7 +210,77 @@ pub(super) fn conflict_parent(
 ) -> io::Result<Option<Dir>> {
     let root = Dir::open_ambient_dir(worktree, cap_std::ambient_authority())?;
     let protected = Protected::load(&root, store)?;
-    checked_parent(root, &conflict_components(path)?, &protected)
+    match checked_parent(root, &local_components(path)?, &protected) {
+        Err(e) if e.kind() == io::ErrorKind::NotADirectory => Ok(None),
+        parent => parent,
+    }
+}
+
+/// The folders above `paths` that are Git repositories of their own though Git lists the files
+/// in them, as a bare one or one whose worktree was removed. A discard refuses those files.
+pub fn nested_repositories(worktree: &Path, paths: &[String]) -> BTreeSet<String> {
+    let Ok(root) = Dir::open_ambient_dir(worktree, cap_std::ambient_authority()) else {
+        return BTreeSet::new();
+    };
+    let folders: BTreeSet<&str> = paths
+        .iter()
+        .flat_map(|path| path.match_indices('/').map(|(at, _)| &path[..at]))
+        .collect();
+    folders
+        .into_iter()
+        .filter(|folder| {
+            let opened = root.open_dir(folder);
+            opened.and_then(|dir| child_root(&dir)).unwrap_or(false)
+        })
+        .map(str::to_owned)
+        .collect()
+}
+
+/// Whether `dir` holds a file that is neither one of `discarded` nor inside one.
+fn holds_other_files(dir: &Dir, path: &Path, discarded: &[&Path]) -> io::Result<bool> {
+    for entry in dir.entries()? {
+        let entry = entry?;
+        let path = path.join(entry.file_name());
+        if discarded.iter().any(|d| path.starts_with(d)) {
+            continue;
+        }
+        if !entry.file_type()?.is_dir() || holds_other_files(&entry.open_dir()?, &path, discarded)?
+        {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// The files of `tracked` that only `git add --intent-to-add` put in the index, which has no
+/// content of theirs to go back to. Refuses one in conflict, which Git would not restore.
+fn intended(worktree: &Path, tracked: &[&Path]) -> io::Result<Vec<PathBuf>> {
+    let mut cmd = git::git(worktree);
+    cmd.args([
+        "--literal-pathspecs",
+        "diff",
+        "--name-status",
+        "--no-renames",
+        "--diff-filter=AU",
+        "-z",
+        "--",
+    ])
+    .args(tracked);
+    let listed = crate::changes::bounded_output(cmd)?;
+    if listed.truncated || listed.text.contains('\u{fffd}') {
+        return Err(invalid("Select fewer UTF-8 tracked paths to discard"));
+    }
+    let mut fields = listed.text.split_terminator('\0');
+    let mut names = Vec::new();
+    while let (Some(kind), Some(name)) = (fields.next(), fields.next()) {
+        if kind == "U" {
+            return Err(invalid(format!(
+                "Nothing was discarded. {name} is in conflict. Resolve it, then try again."
+            )));
+        }
+        names.push(PathBuf::from(name));
+    }
+    Ok(names)
 }
 
 pub fn discard(store: &Store, worktree: &Path, paths: &[PathBuf]) -> io::Result<()> {
@@ -208,8 +290,9 @@ pub fn discard(store: &Store, worktree: &Path, paths: &[PathBuf]) -> io::Result<
     }
     let root = Dir::open_ambient_dir(worktree, cap_std::ambient_authority())?;
     let protected = Protected::load(&root, store)?;
-    let mut tracked = Vec::new();
-    let mut untracked = Vec::new();
+    let mut tracked: Vec<&Path> = Vec::new();
+    let mut untracked: Vec<&Path> = Vec::new();
+    let mut restored = Vec::new();
     for p in paths {
         check_discard_path(&root, p, &protected)?;
         let mut cmd = git::git(worktree);
@@ -224,22 +307,35 @@ pub fn discard(store: &Store, worktree: &Path, paths: &[PathBuf]) -> io::Result<
         } else {
             for file in entries.text.split_terminator('\0') {
                 check_discard_path(&root, Path::new(file), &protected)?;
+                restored.push(PathBuf::from(file));
             }
             tracked.push(p);
         }
     }
+    let intended = match tracked.is_empty() {
+        true => vec![],
+        false => intended(worktree, &tracked)?,
+    };
+    restored.retain(|file| !intended.contains(file));
+    tracked.retain(|p| restored.iter().any(|file| file.starts_with(p)));
+    untracked.extend(intended.iter().map(PathBuf::as_path));
+    // Git's restore deletes a folder that took a tracked file's place, with everything in it.
+    for file in &restored {
+        if root.symlink_metadata(file).is_ok_and(|m| m.is_dir())
+            && holds_other_files(&root.open_dir(file)?, file, &untracked)?
+        {
+            return Err(invalid(format!(
+                "Nothing was discarded. A folder with other files is now where {} was. Move it away, then try again.",
+                file.display()
+            )));
+        }
+    }
     let _mutation = super::activity::begin_in(store.profile_dir(), worktree)?;
-    if !tracked.is_empty() {
+    if !intended.is_empty() {
         git::checked(
             git::git(worktree)
-                .args([
-                    "--literal-pathspecs",
-                    "restore",
-                    "--worktree",
-                    "--no-recurse-submodules",
-                    "--",
-                ])
-                .args(tracked)
+                .args(["--literal-pathspecs", "rm", "--cached", "--quiet", "--"])
+                .args(&intended)
                 .output()?,
         )?;
     }
@@ -252,6 +348,20 @@ pub fn discard(store: &Store, worktree: &Path, paths: &[PathBuf]) -> io::Result<
             git::git(worktree)
                 .args(["--literal-pathspecs", "clean", "-fdx", "--quiet", "--"])
                 .args(untracked)
+                .output()?,
+        )?;
+    }
+    if !tracked.is_empty() {
+        git::checked(
+            git::git(worktree)
+                .args([
+                    "--literal-pathspecs",
+                    "restore",
+                    "--worktree",
+                    "--no-recurse-submodules",
+                    "--",
+                ])
+                .args(tracked)
                 .output()?,
         )?;
     }

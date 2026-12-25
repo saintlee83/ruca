@@ -577,6 +577,61 @@ fn viewer_patches_hold_whole_files_until_those_are_too_large() -> io::Result<()>
 }
 
 #[test]
+fn pull_request_pictures_come_from_local_objects_and_are_never_fetched() -> io::Result<()> {
+    use comparison::picture::{Side, read};
+    let tmp = repo()?;
+    let path = tmp.path();
+    git(path, &["reset", "-q", "--hard"]);
+    git(path, &["mv", "file", "moved"]);
+    git(path, &["commit", "-qm", "rename"]);
+    let head = git(path, &["rev-parse", "HEAD"]);
+    git(path, &["switch", "-q", "main"]);
+    fs::write(path.join("file"), "main moved on\n")?;
+    git(path, &["commit", "-qam", "later"]);
+    let base = git(path, &["rev-parse", "HEAD"]);
+    let side = |base: Option<&String>, path: &str| Side::Pull {
+        base: base.cloned(),
+        head: head.clone(),
+        path: path.into(),
+    };
+    let shown = |side: &Side| read(path, None, side, "moved");
+    assert_eq!(shown(&side(Some(&base), "file"))?, b"base\n");
+    assert_eq!(shown(&side(None, "moved"))?, b"base\ncommitted\n");
+    for absent in [
+        side(Some(&"a".repeat(40)), "file"),
+        side(Some(&"--all".into()), "file"),
+        side(None, "gone"),
+    ] {
+        let error = shown(&absent).unwrap_err().to_string();
+        assert!(error.contains("not on this computer"), "{error}");
+    }
+
+    // The head alone is not enough for the original version: its base has to be fetched too.
+    let clone = tempfile::tempdir()?;
+    git(clone.path(), &["init", "-q"]);
+    git(path, &["branch", "-f", "request", &head]);
+    let source = path.to_str().unwrap();
+    git(clone.path(), &["fetch", "-q", source, "request"]);
+    let original = || read(clone.path(), None, &side(Some(&base), "file"), "moved");
+    let error = original().unwrap_err().to_string();
+    assert!(error.contains("and its base branch"), "{error}");
+    git(clone.path(), &["fetch", "-q", source, "main"]);
+    assert_eq!(original()?, b"base\n");
+
+    git(path, &["config", "uploadpack.allowFilter", "true"]);
+    let parent = tempfile::tempdir()?;
+    let url = format!("file://{}", path.display());
+    let filter = ["clone", "-q", "--no-checkout", "--filter=blob:none"];
+    git(parent.path(), &[&filter[..], &[&url, "partial"]].concat());
+    let partial = parent.path().join("partial");
+    let objects = || git(&partial, &["count-objects", "-v"]);
+    let before = objects();
+    assert!(read(&partial, None, &side(None, "moved"), "moved").is_err());
+    assert_eq!(objects(), before);
+    Ok(())
+}
+
+#[test]
 fn picture_sides_come_from_the_named_version_and_never_from_outside_the_workspace() -> io::Result<()>
 {
     use comparison::picture::{Side, read};

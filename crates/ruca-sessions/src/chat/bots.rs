@@ -320,8 +320,23 @@ impl Chats {
         let tx = self.db.unchecked_transaction().map_err(db_err)?;
         let chat = self.insert_task(&bot, &title)?;
         tx.commit().map_err(db_err)?;
-        self.submit_task(chat, &prompt, worker, None)
-            .map(|turn| (chat, turn))
+        let sent = self.submit_task(chat, &prompt, worker, None);
+        if sent.is_err() {
+            // The caller still has the message, and each try makes its own task. One that cannot
+            // be removed, or that was written to from elsewhere meanwhile, shows its error.
+            let _ = self.remove_unsent_task(&chat.to_string());
+        }
+        sent.map(|turn| (chat, turn))
+    }
+
+    fn remove_unsent_task(&self, chat: &str) -> io::Result<()> {
+        let tx = rusqlite::Transaction::new_unchecked(&self.db, TransactionBehavior::Immediate)
+            .map_err(db_err)?;
+        let used = "SELECT (SELECT count(*) FROM turns WHERE chat=?1)+(SELECT count(*) FROM chat_prompts WHERE chat=?1)";
+        if delete::count(&tx, used, chat)? == 0 {
+            delete::release(&tx, chat, None)?;
+        }
+        tx.commit().map_err(db_err)
     }
 
     pub(super) fn saved_prompt(&self, id: Uuid, prompt: &str) -> io::Result<String> {
@@ -375,6 +390,10 @@ impl Chats {
     ) -> io::Result<u64> {
         let sent = match &schedule {
             None => self.send_turn(chat, prompt, worker, Admission::Manual),
+            // A terminal has no numbered turns.
+            Some(r) if self.runs_in_terminal(&chat.to_string())? => self
+                .start_terminal(r.schedule, chat, prompt, worker)
+                .map(|()| 0),
             Some(r) => self
                 .schedule_by_id(r.schedule)
                 .and_then(|job| self.free_conversation(&job))
@@ -439,7 +458,8 @@ impl Chats {
             };
             let start_wait = self.start_wait(&id, row.get(8).map_err(db_err)?)?;
             let outcome = self.run_outcome(&id)?;
-            let (state, error) = latest.unwrap_or_else(|| {
+            let terminal = self.terminal_run(&id)?.map(|run| (run.state, run.error));
+            let (state, error) = terminal.or(latest).unwrap_or_else(|| {
                 let fallback = if let Some(outcome) = &outcome {
                     outcome
                 } else if startup_error.is_some() {

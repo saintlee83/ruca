@@ -15,8 +15,9 @@ use crate::theme::{self, Palette};
 pub(crate) use base_ref::Selection;
 use base_ref::Target;
 use eframe::egui::{self, Align, Color32, Layout, Margin, Rect, Ui, pos2, vec2};
+pub(crate) use recovery::clean;
 use ruca_sessions::Uuid;
-use ruca_workspace::comparison::{self, Revision, Scope};
+use ruca_workspace::comparison::{self, Revision, Scope, history};
 use ruca_workspace::folders::{AttachedWorktree, FolderRegistration};
 use ruca_workspace::index::conflict::Resolution;
 use ruca_workspace::index::remote::{Operation, transfer};
@@ -427,7 +428,8 @@ impl Entry {
 enum Op {
     Stage(Vec<PathBuf>),
     Unstage(Vec<PathBuf>),
-    StageAll,
+    /// Everything, or these files, without the links the project shares between worktrees.
+    StageAll(Option<Vec<PathBuf>>),
     /// Settles the conflict of one path by what is kept of it.
     Resolve(PathBuf, Resolution),
     Discard(Vec<PathBuf>),
@@ -436,8 +438,9 @@ enum Op {
     CommitThen(Vec<Operation>),
     /// Orca's one remote action, which may take two operations, as Sync does.
     Remote(Vec<Operation>),
-    /// Orca's Rebase from Base: onto the remote's default branch.
-    RebaseFromBase,
+    /// Orca's Rebase from Base: onto the base chosen for the workspace, or without one the
+    /// remote's default branch.
+    RebaseFromBase(Option<String>),
     Switch(SwitchTo),
     /// Merges the named branch, given with its commit, into the checked-out one.
     Merge(String, String),
@@ -468,9 +471,9 @@ impl SwitchTo {
         let name = self.name();
         let mut done = format!("Switched to {name}.");
         match self {
-            Self::Local(_) => {}
+            Self::Local(_) => change_branch(path, BranchAction::Switch { name })?,
             Self::Track(_, start) => {
-                change_branch(path, BranchAction::Create { name, start })?;
+                change_branch(path, BranchAction::CreateAndSwitch { name, start })?
             }
             Self::New(_) => {
                 let head = GitInspect::History {
@@ -480,11 +483,11 @@ impl SwitchTo {
                 };
                 let log = inspect_git(path, head)?;
                 let start = log.text.split(' ').next().unwrap_or_default();
-                change_branch(path, BranchAction::Create { name, start })?;
                 done = format!("Created {name}.");
+                change_branch(path, BranchAction::CreateAndSwitch { name, start })?
             }
-        }
-        change_branch(path, BranchAction::Switch { name }).map(|_| done)
+        };
+        Ok(done)
     }
 }
 
@@ -593,6 +596,16 @@ struct Status {
     tracking: String,
     staged: Vec<Entry>,
     unstaged: Vec<Entry>,
+    /// Untracked repositories, which Git names without the files in them.
+    nested: Vec<String>,
+}
+
+/// What a discard is asked about.
+#[derive(Default)]
+struct Discard {
+    paths: Vec<PathBuf>,
+    /// Other repositories among the files, which stay as they are.
+    kept: std::collections::BTreeSet<String>,
 }
 
 /// Lines added and deleted, by path and whether staged.
@@ -644,20 +657,11 @@ impl Review {
         if self.commits_for.as_ref() != Some(&wanted) && self.commits_job.is_none() {
             self.commits_for = Some(wanted);
             let path = worktree.to_owned();
-            self.commits_job = Some(Job::start(ui.ctx(), move || {
-                let log = GitInspect::History {
-                    limit: 30,
-                    skip: 0,
-                    path: None,
-                };
-                inspect_git(&path, log).map(|out| out.text)
-            }));
+            self.commits_job = Some(Job::start(ui.ctx(), move || history::recent(&path, 30)));
         }
         if let Some(result) = self.commits_job.as_ref().and_then(Job::poll) {
             self.commits_job = None;
-            self.commits = result
-                .map(|text| crate::history::log_lines(&text))
-                .unwrap_or_default();
+            self.commits = result.unwrap_or_default();
         }
         let folded = self.folded.contains("Commits");
         let label = format!("Commits, {}", self.commits.len());
@@ -702,11 +706,7 @@ impl Review {
         let shown: Vec<_> = self
             .commits
             .iter()
-            .filter(|(id, _, summary)| {
-                wanted.is_empty()
-                    || summary.to_lowercase().contains(&wanted)
-                    || id.starts_with(&wanted)
-            })
+            .filter(|row| crate::history::matches(row, &wanted))
             .collect();
         if self.commits_job.is_some() && self.commits.is_empty() {
             ui.label(egui::RichText::new("Loading commits…").size(12.0).weak());
@@ -716,8 +716,10 @@ impl Review {
             ui.label(egui::RichText::new("No matching commits").size(12.0).weak());
         }
         let mut asked = None;
-        for (id, day, summary) in shown {
-            let short = &id[..id.len().min(8)];
+        for row in shown {
+            let (id, subject) = (&row.id, &row.subject);
+            let (short, day) = (&id[..8], row.date.get(..10).unwrap_or(&row.date));
+            let summary = format!("{} {subject}", row.author);
             let (rect, response) =
                 controls::row(ui, 24.0, false, true, fill, &format!("{short} {summary}"));
             let middle = rect.center().y;
@@ -733,7 +735,7 @@ impl Review {
                 ui,
                 pos2(rect.left() + 16.0 + used, middle),
                 rect.width() - used - 24.0,
-                summary,
+                &summary,
                 theme::sans(12.5),
                 p.foreground,
             );
@@ -743,12 +745,12 @@ impl Review {
                     ui.close();
                 }
                 if ui.button("Copy commit message").clicked() {
-                    crate::toast::copy(ui.ctx(), summary.clone(), "commit message");
+                    crate::toast::copy(ui.ctx(), subject.clone(), "commit message");
                     ui.close();
                 }
                 if ui.button("Explain changes").clicked() {
                     asked = Some(CommitAsk::Explain(crate::recipes::explain_commit(
-                        id, summary,
+                        id, subject,
                     )));
                     ui.close();
                 }
@@ -783,8 +785,8 @@ fn remote(path: &Path, operations: &[Operation], committed: Option<String>) -> r
     recovery::Outcome::Done(said.join(" "))
 }
 
-/// The remote's default branch, by name, and the commit it points at.
-fn base_commit(path: &Path) -> io::Result<(String, String)> {
+/// The branch to rebase onto, by name, and the commit it points at once its remote was fetched.
+fn base_commit(path: &Path, pinned: Option<String>) -> io::Result<(String, String)> {
     let git = |args: &[&str]| -> Option<String> {
         let out = std::process::Command::new("git")
             .arg("-C")
@@ -796,23 +798,55 @@ fn base_commit(path: &Path) -> io::Result<(String, String)> {
         let text = String::from_utf8(out.stdout).ok()?.trim().to_owned();
         (out.status.success() && !text.is_empty()).then_some(text)
     };
-    let name = git(&["rev-parse", "--abbrev-ref", "origin/HEAD"])
-        .filter(|n| n != "origin/HEAD")
-        .or_else(|| {
-            ["origin/main", "origin/master", "main", "master"]
+    let commit = |name: &str| git(&["rev-parse", "--verify", &format!("{name}^{{commit}}")]);
+    let automatic = || {
+        // Left behind when the default branch was renamed on the remote, it names nothing.
+        git(&["symbolic-ref", "--quiet", "refs/remotes/origin/HEAD"])
+            .filter(|name| commit(name).is_some())
+            .or_else(|| {
+                [
+                    "refs/remotes/origin/main",
+                    "refs/remotes/origin/master",
+                    "refs/heads/main",
+                    "refs/heads/master",
+                ]
                 .into_iter()
-                .find(|b| git(&["rev-parse", "--verify", "--quiet", b]).is_some())
+                .find(|name| commit(name).is_some())
                 .map(str::to_owned)
-        })
-        .ok_or_else(|| io::Error::other("No base branch to rebase onto."))?;
-    let commit = git(&["rev-parse", "--verify", &format!("{name}^{{commit}}")])
-        .ok_or_else(|| io::Error::other(format!("{name} names no commit.")))?;
-    Ok((name, commit))
+            })
+            .ok_or_else(|| io::Error::other("No base branch to rebase onto."))
+    };
+    let chosen = pinned.is_some();
+    let mut name = pinned.map_or_else(automatic, Ok)?;
+    // A remote's name may itself hold a slash.
+    let remotes = git(&["remote"]).unwrap_or_default();
+    let remote = name.strip_prefix("refs/remotes/").and_then(|rest| {
+        let owns = |r: &&str| rest.strip_prefix(r).is_some_and(|b| b.starts_with('/'));
+        remotes.lines().filter(owns).max_by_key(|r| r.len())
+    });
+    if let Some(remote) = remote {
+        transfer(path, Operation::Fetch, Some(remote), None)?;
+        // The fetch drops a default branch that was renamed since the last one.
+        if !chosen {
+            name = automatic()?;
+        }
+    }
+    let short = base_ref::short(&name).to_owned();
+    let commit = commit(&name).ok_or_else(|| {
+        io::Error::other(format!(
+            "The base branch {short} no longer exists. Choose another with Change Base Ref."
+        ))
+    })?;
+    Ok((short, commit))
 }
 
 /// The upstream of `## branch...upstream [ahead 1, behind 2]`, and how far ahead and behind.
 fn tracking_of(tracking: &str) -> (Option<&str>, usize, usize) {
     let (upstream, counts) = tracking.split_once(" [").unwrap_or((tracking, ""));
+    // An upstream deleted on its remote leaves only its configuration behind.
+    if counts == "gone]" {
+        return (None, 0, 0);
+    }
     let count = |word: &str| {
         counts
             .trim_end_matches(']')
@@ -856,6 +890,11 @@ fn parse_status(text: &str) -> Status {
         } else {
             None
         };
+        if index == '?'
+            && let Some(folder) = path.strip_suffix('/')
+        {
+            status.nested.push(folder.to_owned());
+        }
         if !comparison::file::valid_path(path) {
             continue;
         }
@@ -974,8 +1013,8 @@ pub struct Review {
     picked_anchor: Option<(String, ChangeView)>,
     /// Orca's Commits section: the commits read, the read in flight and what it was for,
     /// and the filter typed.
-    commits: Vec<(String, String, String)>,
-    commits_job: Option<Job<String>>,
+    commits: Vec<history::Row>,
+    commits_job: Option<Job<Vec<history::Row>>>,
     commits_for: Option<(PathBuf, u64)>,
     commit_filter: String,
     /// Orca's branch search in the branch picker.
@@ -984,8 +1023,8 @@ pub struct Review {
     abort_armed: Option<std::time::Instant>,
     /// Orca's Filter files.
     filter: String,
-    /// Paths waiting for the user to confirm a discard.
-    discarding: Option<Vec<PathBuf>>,
+    /// A discard waiting for the user to confirm it.
+    discarding: Option<Discard>,
     /// The local branches, read when the branch menu opens.
     branches: Option<Job<Vec<Branch>>>,
     branch_list: Result<Vec<Branch>, String>,
@@ -1207,6 +1246,25 @@ impl Review {
         }
     }
 
+    /// The notes being written on the changes, by worktree.
+    pub(crate) fn unfinished(&self) -> impl Iterator<Item = (&Path, Note)> {
+        let shown = self.worktree.as_ref().zip(self.patch.as_ref());
+        let shown = shown.map(|(worktree, patch)| (worktree, &patch.view));
+        (self.noted.iter().chain(shown))
+            .filter_map(|(worktree, view)| Some((&**worktree, view.unfinished()?)))
+    }
+
+    /// Drops what is kept of a worktree that is gone.
+    pub(crate) fn forget(&mut self, worktree: &Path) {
+        self.notes.remove(worktree);
+        self.noted.remove(worktree);
+        self.comparisons.remove(worktree);
+        // Leaving it would keep the note on it once more.
+        if self.worktree.as_deref() == Some(worktree) {
+            self.patch = None;
+        }
+    }
+
     /// Whether `worktree` has notes not sent yet, which the changes tab then shows with where
     /// to send them, in place of its pull requests or history.
     pub fn reveal_notes(&mut self, worktree: &Path) -> bool {
@@ -1269,8 +1327,9 @@ impl Review {
             let result = match op {
                 Op::Stage(paths) => stage_paths(&path, &paths, true).map(|()| String::new()),
                 Op::Unstage(paths) => stage_paths(&path, &paths, false).map(|()| String::new()),
-                Op::StageAll => {
-                    ruca_workspace::index::stage_worktree(&path, true).map(|()| String::new())
+                Op::StageAll(only) => {
+                    ruca_workspace::index::stage_worktree(&store, &path, only.as_deref())
+                        .map(|()| String::new())
                 }
                 Op::Resolve(file, resolution) => {
                     ruca_workspace::index::conflict::resolve(&store, &path, &file, resolution)
@@ -1286,8 +1345,8 @@ impl Review {
                     return Ok(remote(&path, &then, Some(committed)));
                 }
                 Op::Remote(operations) => return Ok(remote(&path, &operations, None)),
-                Op::RebaseFromBase => {
-                    let base = base_commit(&path)?;
+                Op::RebaseFromBase(pinned) => {
+                    let base = base_commit(&path, pinned)?;
                     change_branch(&path, BranchAction::Rebase { base: &base.1 })
                         .map(|_| format!("Rebased onto {}.", base.0))
                 }
@@ -1312,9 +1371,20 @@ impl Review {
         self.actions.start(context, job);
     }
 
+    /// Lets a conflict that is being settled in any repository end when the window closes.
+    pub(crate) fn finish_resolving(&self) {
+        self.actions.finish_resolving();
+        self.parked
+            .values()
+            .for_each(recovery::Actions::finish_resolving);
+        self.sections
+            .values()
+            .for_each(|section| section.finish_resolving());
+    }
+
     /// Asks before changes are thrown away.
     fn discard_dialog(&mut self, ctx: &egui::Context, target: PanelTarget<'_>, store: &Store) {
-        let Some(paths) = &self.discarding else {
+        let Some(Discard { paths, kept }) = &self.discarding else {
             return;
         };
         let p = theme::palette(ctx);
@@ -1342,6 +1412,17 @@ impl Review {
                     .size(13.0)
                     .color(p.muted_foreground),
                 );
+                if !kept.is_empty() {
+                    let mut names: Vec<_> = kept.iter().take(8).map(String::as_str).collect();
+                    let more = format!("{} more", kept.len() - names.len());
+                    if kept.len() > names.len() {
+                        names.push(&more);
+                    }
+                    ui.label(format!(
+                        "Left as they are, because they are Git repositories of their own: {}.",
+                        names.join(", ")
+                    ));
+                }
                 ui.add_space(8.0);
                 ui.allocate_ui_with_layout(
                     vec2(ui.available_width(), 28.0),
@@ -1354,7 +1435,7 @@ impl Review {
                     },
                 );
             });
-        if confirmed && let Some(paths) = self.discarding.take() {
+        if confirmed && let Some(Discard { paths, .. }) = self.discarding.take() {
             self.start(ctx, target, store, Op::Discard(paths));
         } else if modal.should_close() {
             self.discarding = None;
@@ -1707,7 +1788,7 @@ impl Review {
                             }
                             ui.separator();
                             if ui.button("Rebase from Base").clicked() {
-                                request = Some(Op::RebaseFromBase);
+                                request = Some(Op::RebaseFromBase(selection.reference.clone()));
                                 ui.close();
                             }
                         });
@@ -1827,7 +1908,7 @@ impl Review {
                                         .weak(),
                                     );
                                     if ui.add_enabled(!working, egui::Button::new("Stage All")).clicked() {
-                                        request = Some(Op::StageAll);
+                                        request = Some(Op::StageAll(None));
                                     }
                                 }
                                 status
@@ -2201,14 +2282,20 @@ impl Review {
                                 if controls::small_icon_button(&mut actions, Icon::Plus, "Stage all")
                                     .clicked()
                                 {
-                                    request = Some(Op::StageAll);
+                                    // A filter hides files, and what is hidden stays as it is.
+                                    request = Some(Op::StageAll((!wanted.is_empty()).then(|| {
+                                        entries.iter().flat_map(Entry::paths).collect()
+                                    })));
                                 }
                                 // Orca's Discard all, asked first.
-                                if controls::small_icon_button(&mut actions, Icon::Undo, "Discard all")
-                                    .clicked()
+                                if entries.iter().any(|e| self.submodules.discardable(e))
+                                    && controls::small_icon_button(&mut actions, Icon::Undo, "Discard all")
+                                        .clicked()
                                 {
-                                    let paths = entries.iter().flat_map(Entry::paths);
-                                    self.discarding = Some(paths.collect());
+                                    let mut discard = self.submodules.discard(entries.iter());
+                                    let named = |name: &&String| name.to_lowercase().contains(&wanted);
+                                    discard.kept.extend(status.nested.iter().filter(named).cloned());
+                                    self.discarding = Some(discard);
                                 }
                             }
                             if folded {
@@ -2222,11 +2309,9 @@ impl Review {
                                     last_folder = Some(folder);
                                     let rect = Self::folder_row(ui, folder, fill, &p);
                                     if crate::focus::within(ui, rect) && !working {
-                                        let inside: Vec<PathBuf> = entries
-                                            .iter()
-                                            .filter(|e| e.path.starts_with(&format!("{folder}/")))
-                                            .flat_map(Entry::paths)
-                                            .collect();
+                                        let within = format!("{folder}/");
+                                        let rows = || entries.iter().filter(|e| e.path.starts_with(&within));
+                                        let inside: Vec<PathBuf> = rows().flat_map(Entry::paths).collect();
                                         let mut actions = ui.new_child(
                                             egui::UiBuilder::new()
                                                 .max_rect(Rect::from_min_max(
@@ -2241,10 +2326,15 @@ impl Review {
                                             }
                                         } else if title != "Conflicts" {
                                             if controls::small_icon_button(&mut actions, Icon::Plus, "Stage folder").clicked() {
-                                                request = Some(Op::Stage(inside.clone()));
+                                                request = Some(Op::StageAll(Some(inside)));
                                             }
-                                            if controls::small_icon_button(&mut actions, Icon::Undo, "Discard folder").clicked() {
-                                                self.discarding = Some(inside);
+                                            if rows().any(|e| self.submodules.discardable(e))
+                                                && controls::small_icon_button(&mut actions, Icon::Undo, "Discard folder").clicked()
+                                            {
+                                                let mut discard = self.submodules.discard(rows());
+                                                let within = |name: &&String| name.starts_with(&within);
+                                                discard.kept.extend(status.nested.iter().filter(within).cloned());
+                                                self.discarding = Some(discard);
                                             }
                                         }
                                     }
@@ -2381,7 +2471,10 @@ impl Review {
                                         )
                                         .clicked()
                                         {
-                                            self.discarding = Some(vec![target]);
+                                            self.discarding = Some(Discard {
+                                                paths: vec![target],
+                                                ..Default::default()
+                                            });
                                         }
                                     }
                                 }
@@ -2594,8 +2687,8 @@ impl Review {
         self.discard_dialog(ui.ctx(), target, store);
         // Orca's Clear Notes, asked first.
         if self.clearing_notes {
-            let body = "Every review note of this worktree goes away.";
-            match controls::confirm(ui.ctx(), "clear-notes", "Clear Notes", body, "Clear Notes") {
+            let count = self.notes.get(worktree).map_or(0, Vec::len);
+            match ask_to_clear(ui.ctx(), count, None) {
                 Some(controls::Answer::Confirm { .. }) => {
                     self.clearing_notes = false;
                     self.notes.remove(worktree);
@@ -3078,8 +3171,19 @@ impl Review {
                     if controls::ghost_button(ui, true, "Send to new agent").clicked() {
                         sent = Some(Ask::ReviewAgent(batch()));
                     }
+                    let clearing = ui.id().with(("clearing-notes", worktree));
                     if controls::ghost_button(ui, true, "Clear Notes").clicked() {
-                        notes.retain(|note| !belongs(note));
+                        ui.data_mut(|d| d.insert_temp(clearing, true));
+                    }
+                    if ui.data(|d| d.get_temp::<bool>(clearing)).is_some() {
+                        let count = notes.iter().filter(|n| belongs(n)).count();
+                        let file = target.map(|target| &*target.path);
+                        if let Some(answer) = ask_to_clear(ui.ctx(), count, file) {
+                            ui.data_mut(|d| d.remove::<bool>(clearing));
+                            if answer != controls::Answer::Cancel {
+                                notes.retain(|note| !belongs(note));
+                            }
+                        }
                     }
                 });
             });
@@ -3088,6 +3192,16 @@ impl Review {
         }
         sent
     }
+}
+
+/// Orca's question before Clear Notes, asked every time: nothing brings the notes back.
+fn ask_to_clear(ctx: &egui::Context, count: usize, file: Option<&str>) -> Option<controls::Answer> {
+    let notes = if count == 1 { "note" } else { "notes" };
+    let place = file.map_or("this workspace", |path| {
+        path.rsplit('/').next().unwrap_or(path)
+    });
+    let body = format!("Clear {count} {notes} from {place}?");
+    controls::confirm_always(ctx, "clear-notes", "Clear Notes", &body, "Clear Notes")
 }
 
 /// A one-line note above a pane's content.
@@ -3139,6 +3253,7 @@ mod tracking_tests {
         );
         assert_eq!(tracking_of("origin/main"), (Some("origin/main"), 0, 0));
         assert_eq!(tracking_of(""), (None, 0, 0));
+        assert_eq!(tracking_of("origin/topic [gone]"), (None, 0, 0));
     }
 }
 
@@ -3208,6 +3323,45 @@ esac
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_new_branch_is_only_made_when_the_checkout_moves_to_it() -> io::Result<()> {
+        let root = tempfile::tempdir()?;
+        let path = ruca_workspace::canonical_path(root.path())?;
+        let git = |args: &[&str]| {
+            let out = std::process::Command::new("git")
+                .current_dir(&path)
+                .args(["-c", "user.name=t", "-c", "user.email=t@example.invalid"])
+                .args(args)
+                .output()
+                .unwrap();
+            (out.status.success(), String::from_utf8(out.stdout).unwrap())
+        };
+        let commit = |text: &str| {
+            std::fs::write(path.join("file"), text).unwrap();
+            assert!(git(&["add", "."]).0 && git(&["commit", "-qm", "step"]).0);
+        };
+        assert!(git(&["init", "-q", "-b", "main"]).0);
+        commit("base\n");
+        assert!(git(&["switch", "-qc", "side"]).0);
+        commit("side\n");
+        let side = git(&["rev-parse", "HEAD"]).1.trim().to_owned();
+        assert!(git(&["switch", "-q", "main"]).0);
+        std::fs::write(path.join("file"), "edited\n")?;
+        let track = SwitchTo::Track("tracked".into(), side);
+        assert!(track.switch(&path).is_err());
+        commit("main\n");
+        assert!(!git(&["merge", "side"]).0);
+        let new = SwitchTo::New("new".into());
+        assert!(new.switch(&path).is_err());
+        let names = || git(&["branch", "--format=%(refname:short)"]).1;
+        assert_eq!(names(), "main\nside\n");
+        assert!(git(&["merge", "--abort"]).0);
+        assert_eq!(new.switch(&path)?, "Created new.");
+        assert_eq!(track.switch(&path)?, "Switched to tracked.");
+        assert_eq!(git(&["branch", "--show-current"]).1, "tracked\n");
+        Ok(())
+    }
 
     #[test]
     fn source_control_only_refreshes_details_for_a_new_successful_status() -> io::Result<()> {
@@ -3418,6 +3572,7 @@ mod tests {
 
 #[cfg(test)]
 mod fold_tests;
-
+#[cfg(test)]
+mod note_tests;
 #[cfg(test)]
 mod picture_tests;

@@ -146,6 +146,8 @@ fn outcome_windows_use_scheduled_time_and_exclude_future_pending_and_interrupted
         turn: None,
         workspace: "local".into(),
         error: None,
+        in_terminal: false,
+        session: None,
     };
     let rows = [
         record(now - DAY, "completed"),
@@ -155,13 +157,15 @@ fn outcome_windows_use_scheduled_time_and_exclude_future_pending_and_interrupted
         record(now - 7 * DAY - 1, "completed"),
         record(now, "queued"),
         record(now, "running"),
+        record(now, "waiting"),
         record(now, "interrupted"),
         record(now, "canceled"),
         record(now, "error"),
     ];
     assert_eq!(counts(&rows, now), [1, 1, 2, 2]);
     assert_eq!(Status::of(&rows[5]), Status::Running);
-    assert_eq!(Status::of(&rows[8]), Status::Interrupted);
+    assert_eq!(Status::of(&rows[7]), Status::Waiting);
+    assert_eq!(Status::of(&rows[9]), Status::Interrupted);
     assert_eq!(searchable("한글"), searchable("한글"));
 }
 
@@ -647,5 +651,93 @@ fn a_skipped_run_shows_why_and_offers_no_chat() -> io::Result<()> {
     assert!(h.query_by_label("Open in Chat").is_none());
     click(&mut h, "Older run");
     h.get_by_label("Skipped");
+    Ok(())
+}
+
+/// A run that works in `session`, whose record says `state`.
+#[cfg(unix)]
+fn terminal_run(app: &Desktop, rule: &Schedule, session: Uuid, state: &str) -> io::Result<Uuid> {
+    let now = crate::sidebar::now_ms();
+    let run = record(app, rule, now, now, None)?;
+    let db = Connection::open(app.store.profile_dir().join("sessions/chats.sqlite3")).unwrap();
+    db.execute("UPDATE bot_work SET error=NULL", []).unwrap();
+    db.execute(
+        "INSERT INTO schedule_terminal_runs(run,session,state,started,finished) VALUES(?,?,?,?,?)",
+        params![
+            run.to_string(),
+            session.to_string(),
+            state,
+            now,
+            (state != "waiting").then_some(now)
+        ],
+    )
+    .unwrap();
+    Ok(run)
+}
+
+#[cfg(unix)]
+#[test]
+fn a_finished_terminal_run_opens_its_terminal_in_the_workspace_it_ran_in() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let app = app(root.path())?;
+    let mut other = app.projects.iter().map(|p| p.path.clone());
+    let other = other.find(|p| Some(p) != app.workspace.as_ref());
+    let other = other.unwrap();
+    let rule = rule(&app, &register(&app, &other, "Owner")?, "Audit")?;
+    // A folder as the worker cannot start one. Its session has ended, as after a restart.
+    let profile = app.store.profile_dir();
+    assert!(app.sessions.start(&other, &[], profile).is_err());
+    let session = app.sessions.list()?[0].id;
+    let run = terminal_run(&app, &rule, session, "completed")?;
+    let mut h = view(app, 1040.);
+    click(&mut h, "Runs");
+    click(&mut h, &title("Audit", run));
+    wait(&mut h, "Open its terminal to read what the agent wrote.");
+    assert!(h.query_by_label("Open in Chat").is_none());
+    click(&mut h, "Open Terminal");
+    assert_eq!(h.state().workspace.as_ref(), Some(&other));
+    assert_eq!(h.state().page, Page::Workbench);
+    let shown = |h: &Window| {
+        let tabs = &h.state().benches[&other].list;
+        tabs.iter().filter(|tab| tab.has_session(session)).count()
+    };
+    assert_eq!(shown(&h), 1);
+    // The next time it is only brought to the front.
+    let key = crate::activity::ThreadKey::Terminal(session);
+    h.state_mut().open_thread(other.clone(), key);
+    h.run_steps(2);
+    assert_eq!(shown(&h), 1);
+    Ok(())
+}
+
+#[cfg(unix)]
+#[test]
+fn a_run_that_waits_in_its_terminal_says_so_and_is_notified_of_once() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let mut app = app(root.path())?;
+    let here = app.workspace.clone().unwrap();
+    let rule = rule(&app, &register(&app, &here, "Owner")?, "Audit")?;
+    let session = Uuid::new_v4();
+    let run = terminal_run(&app, &rule, session, "waiting")?;
+    let waiting = app.sessions.chats()?.waiting_runs()?;
+    let key = crate::activity::ThreadKey::Terminal(session);
+    let news = app.waiting_news(waiting.clone());
+    assert_eq!(news.len(), 1);
+    assert_eq!(news[0].0, "Audit needs your input.");
+    assert_eq!((&news[0].2, news[0].3), (&here, key));
+    assert!(app.waiting_news(waiting.clone()).is_empty());
+    // It went on, and waits again.
+    assert!(app.waiting_news(Vec::new()).is_empty());
+    let muted = here.to_str().unwrap().to_owned();
+    app.settings.muted_workspaces.push(muted);
+    assert!(app.waiting_news(waiting.clone()).is_empty());
+    app.settings.muted_workspaces.clear();
+    app.waiting_news(Vec::new());
+    assert_eq!(app.waiting_news(waiting).len(), 1);
+    let mut h = view(app, 1040.);
+    click(&mut h, "Runs");
+    click(&mut h, &title("Audit", run));
+    wait(&mut h, "Open Terminal");
+    h.get_by_label("Needs input");
     Ok(())
 }

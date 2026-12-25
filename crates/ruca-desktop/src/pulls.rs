@@ -504,7 +504,12 @@ impl Pulls {
     }
     fn refresh_on_return(&mut self, ctx: &egui::Context) -> bool {
         // A new header replaces every tab, including any not currently on screen.
-        if !self.on_return.due(ctx) || !self.can_refresh() || self.error.is_some() {
+        // An open dialog would close for as long as the read takes.
+        if !self.on_return.due(ctx)
+            || !self.can_refresh()
+            || self.error.is_some()
+            || ctx.memory(|m| m.top_modal_layer().is_some())
+        {
             return false;
         }
         self.detail
@@ -969,6 +974,37 @@ mod tests {
         frame(60., true);
         assert!(pane.refresh_on_return(&ctx));
         assert!(!pane.refresh_on_return(&ctx));
+    }
+
+    #[test]
+    fn a_return_to_an_open_dialog_does_not_read_the_pull_request_under_it() {
+        let ctx = egui::Context::default();
+        let frame = |time, focused, dialog| {
+            let input = egui::RawInput {
+                time: Some(time),
+                focused,
+                ..Default::default()
+            };
+            let _ = ctx.run(input, |ctx| {
+                crate::github_refresh::observe(ctx);
+                if dialog {
+                    egui::Modal::new("expanded".into()).show(ctx, |ui| ui.label("Picture"));
+                }
+            });
+        };
+        let mut pane = Pulls::default();
+        frame(0., true, true);
+        pane.on_return.started(&ctx);
+        frame(20., false, true);
+        frame(30., true, true);
+        assert!(!pane.refresh_on_return(&ctx));
+        // Closing the dialog does not bring the read back; the next return does.
+        frame(31., true, false);
+        frame(32., true, false);
+        assert!(!pane.refresh_on_return(&ctx));
+        frame(40., false, false);
+        frame(60., true, false);
+        assert!(pane.refresh_on_return(&ctx));
     }
 
     #[test]

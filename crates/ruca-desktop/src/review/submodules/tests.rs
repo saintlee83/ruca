@@ -348,3 +348,81 @@ fn opening_and_collapsing_one_parent_row_never_stages_its_children() -> io::Resu
     );
     Ok(())
 }
+
+#[test]
+fn discard_all_takes_the_files_and_leaves_a_submodule_beside_them() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let (parent, child) = repo(root.path())?;
+    fs::write(parent.join("scratch"), "text\n")?;
+    let store = Store::new(root.path().join("state"));
+    store.add(&parent)?;
+    let mut app = Desktop::new(store)?;
+    app.right_sidebar_open = true;
+    app.activity = Activity::SourceControl;
+    let mut h = Harness::builder()
+        .with_size(egui::vec2(1440., 1000.))
+        .build_state(|ctx, app: &mut Desktop| app.show(ctx), app);
+    crate::configure_style(&h.ctx);
+    wait(&mut h, "Expand unstaged submodule");
+    h.get_by_label("Discard all").click();
+    h.run_steps(3);
+    h.get_by_label("Discard").click();
+    let until = Instant::now() + Duration::from_secs(20);
+    while parent.join("scratch").exists() {
+        h.run_steps(2);
+        assert!(Instant::now() < until, "scratch was not discarded");
+        std::thread::sleep(Duration::from_millis(12));
+    }
+    assert_eq!(
+        fs::read_to_string(child.join("file.txt"))?,
+        "working content\n"
+    );
+    Ok(())
+}
+
+#[test]
+fn discard_all_names_the_repositories_it_leaves_and_takes_the_rest() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let (parent, _) = repo(root.path())?;
+    fs::write(parent.join("scratch"), "text\n")?;
+    // Git lists the files of a worktree whose repository is gone, but not those of a clone.
+    fs::create_dir(parent.join("stale"))?;
+    fs::write(parent.join("stale/.git"), "gitdir: missing\n")?;
+    fs::write(parent.join("stale/work"), "only copy\n")?;
+    fs::create_dir(parent.join("clone"))?;
+    git(&parent.join("clone"), &["init", "-q", "-b", "main"]);
+    fs::write(parent.join("clone/work"), "only copy\n")?;
+    let store = Store::new(root.path().join("state"));
+    store.add(&parent)?;
+    let mut app = Desktop::new(store)?;
+    app.right_sidebar_open = true;
+    app.activity = Activity::SourceControl;
+    let mut h = Harness::builder()
+        .with_size(egui::vec2(1440., 1000.))
+        .build_state(|ctx, app: &mut Desktop| app.show(ctx), app);
+    crate::configure_style(&h.ctx);
+    wait(&mut h, "Expand unstaged submodule");
+    h.get_by_label("Discard all").click();
+    h.run_steps(3);
+    h.get_by_label_contains("repositories of their own: clone, stale.");
+    h.get_by_label("Discard").click();
+    let until = Instant::now() + Duration::from_secs(20);
+    while parent.join("scratch").exists() {
+        h.run_steps(2);
+        assert!(Instant::now() < until, "scratch was not discarded");
+        std::thread::sleep(Duration::from_millis(12));
+    }
+    for name in ["stale/work", "clone/work"] {
+        assert_eq!(fs::read_to_string(parent.join(name))?, "only copy\n");
+    }
+    // It is known without a gap while a newer status is looked into.
+    let status = crate::review::parse_status("?? scratch\0?? stale/work\0");
+    let mut modules = Modules {
+        nested: ["stale".to_owned()].into(),
+        ..Default::default()
+    };
+    modules.poll(&h.ctx, &parent, 2, &status);
+    let discard = modules.discard(status.unstaged.iter());
+    assert_eq!(discard.paths, [PathBuf::from("scratch")]);
+    Ok(())
+}

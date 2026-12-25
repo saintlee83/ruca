@@ -6,7 +6,7 @@ use eframe::egui::{self, Align, Frame, Layout, Margin, RichText};
 use ruca_sessions::{
     Store, TerminalChat, Uuid,
     chat::{
-        Conversation, Provider, Turn,
+        Chats, Conversation, Provider, Turn,
         bots::Bot,
         context_usage::ContextUsage,
         options::{permissions, takes_model},
@@ -40,6 +40,7 @@ mod edit_cards;
 mod find;
 mod github_links;
 pub(crate) mod hidden;
+mod looks;
 mod mcp_tray;
 mod message;
 pub(crate) use message::{
@@ -150,7 +151,12 @@ pub(super) struct Chat {
     /// Only a live reply selection enables the composer on an older page.
     /// Check the latest turn separately before deciding to queue or send.
     older_active: Option<bool>,
+    /// When the store was last looked at. None asks for a read on the next frame.
     updated: Option<Instant>,
+    /// What the chats stood at, and the canonical workspace, before what is shown was read.
+    seen: Option<(ruca_sessions::chat::kept::Stand, PathBuf)>,
+    #[cfg(test)]
+    reads: usize,
     loaded: bool,
     /// The workspace whose canonical directory matched the current chat list.
     loaded_workspace: Option<PathBuf>,
@@ -522,6 +528,9 @@ impl Default for Chat {
             rewind: Default::default(),
             older_active: None,
             updated: None,
+            seen: None,
+            #[cfg(test)]
+            reads: 0,
             loaded: false,
             loaded_workspace: None,
             before: None,
@@ -649,17 +658,22 @@ impl Chat {
         }
     }
 
+    #[cfg(test)]
     fn load(&mut self, sessions: &Store, cwd: &Path) -> io::Result<()> {
+        self.read(&sessions.chats()?, cwd)
+    }
+
+    /// What this reads must be a matter of `chats` alone, or else keep `settled` false.
+    fn read(&mut self, chats: &Chats, cwd: &Path) -> io::Result<()> {
+        #[cfg(test)]
+        {
+            self.reads += 1;
+        }
         self.older_active = None;
         self.loaded_workspace = None;
-        let chats = sessions.chats()?;
         let path = cwd.canonicalize()?;
         if !self.pinned || self.current.is_some() {
-            self.list = chats
-                .list()?
-                .into_iter()
-                .filter(|c| c.cwd == path)
-                .collect();
+            self.list = chats.list_in(&path)?;
         }
         self.bots = chats
             .bots()?
@@ -680,7 +694,7 @@ impl Chat {
                 None
             };
             let latest = recent.as_deref().unwrap_or(&fresh);
-            self.find.refresh(&chats, id, latest.last())?;
+            self.find.refresh(chats, id, latest.last())?;
             let active = latest.last().filter(|t| is_active(t)).map(|t| t.session);
             self.older_active = Some(active.is_some());
             self.transcript.observe(id, latest);
@@ -706,7 +720,7 @@ impl Chat {
                 self.subagents.stops = stops;
                 self.transcript.reflow();
             }
-            self.pictures.check_open_attachment(&chats, id);
+            self.pictures.check_open_attachment(chats, id);
         } else {
             self.turns.clear();
             self.asks = Default::default();
@@ -999,20 +1013,9 @@ impl Chat {
         {
             self.updated = None;
         }
-        let mut fresh = false;
-        if self
-            .updated
-            .is_none_or(|t| t.elapsed() >= Duration::from_millis(700))
-        {
-            self.updated = Some(Instant::now());
-            fresh = true;
-            if let Err(e) = self.load(sessions, cwd) {
-                self.queue_state = Default::default();
-                self.error = Some(e.to_string());
-            }
-        }
+        let look = self.look(ui.ctx(), sessions, cwd);
         self.subagents
-            .refresh(ui.ctx(), sessions, self.current, fresh);
+            .refresh(ui.ctx(), sessions, self.current, look);
         // Neither a bot nor a goal takes attachments, nor does a chat that can no longer be
         // written to: a long paste goes back into the draft, unless it is being sent.
         if self.pending.is_none()
@@ -2125,7 +2128,14 @@ impl Chat {
                     || scroll_target.is_some();
                 let blocked = self.find.open || finding || self.updated.is_none();
                 let resuming = self.transcript.off_tail();
+                let ends =
+                    |turns: &[Turn]| [turns.first(), turns.last()].map(|t| t.map(|t| t.number));
+                let before = ends(&self.turns);
                 let mut geometry = self.transcript.prepare(&mut self.turns, jump, blocked);
+                if ends(&self.turns) != before {
+                    // What stands between an earlier page's turns comes with the next look.
+                    self.seen = None;
+                }
                 if resuming && !self.transcript.off_tail() {
                     // The newest turns and queued prompts can both have
                     // changed while this view held a historical window.
@@ -2912,7 +2922,7 @@ impl Chat {
                 }),
             });
         }
-        ui.ctx().request_repaint_after(Duration::from_millis(700));
+        ui.ctx().request_repaint_after(looks::EVERY);
     }
 }
 

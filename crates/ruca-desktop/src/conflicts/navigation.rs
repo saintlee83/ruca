@@ -1,16 +1,11 @@
 //! Each conflict banner navigates markers in its own file. A first Next
 //! reveals the first marker and a first Previous wraps to the last one.
-use super::{Ui, controls, egui, regions, theme};
+use super::{Ui, WIDTH, controls, egui, split, theme};
 use crate::icons::Icon;
 use std::ops::Range;
 
 #[cfg(test)]
 mod tests;
-
-pub(super) fn incomplete(text: &str) -> bool {
-    text.lines()
-        .any(|s| s.starts_with("<<<<<<<") || s.starts_with(">>>>>>>"))
-}
 
 fn next(current: Option<usize>, count: usize, previous: bool) -> Option<usize> {
     if count == 0 {
@@ -56,7 +51,7 @@ pub(crate) fn editor_navigation(ui: &mut Ui, editor: egui::Id, text: &str) -> Op
         ui.data_mut(|d| d.remove::<usize>(id));
         return None;
     }
-    let blocks = regions(text);
+    let blocks = split(text, WIDTH).found;
     if blocks.is_empty() {
         ui.data_mut(|d| d.remove::<usize>(id));
         return None;

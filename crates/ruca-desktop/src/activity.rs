@@ -534,6 +534,13 @@ impl Desktop {
         match key {
             ThreadKey::Terminal(pane) if self.workspace.as_ref() == Some(&workspace) => {
                 self.page = crate::Page::Workbench;
+                // The terminal of an automation's run opens without a tab of this window.
+                let run = !self.shows_terminal(&workspace, pane)
+                    && (self.sessions.chats())
+                        .is_ok_and(|c| c.is_run_terminal(pane).is_ok_and(|r| r));
+                if run {
+                    self.attach_session(workspace.clone(), pane, false);
+                }
                 self.focus_agent_pane(&workspace, pane);
             }
             ThreadKey::Chat(chat) if self.workspace.as_ref() == Some(&workspace) => {
@@ -547,6 +554,11 @@ impl Desktop {
                 ))
             }
         }
+    }
+
+    pub(crate) fn shows_terminal(&self, workspace: &std::path::Path, session: Uuid) -> bool {
+        (self.benches.get(workspace))
+            .is_some_and(|tabs| tabs.list.iter().any(|tab| tab.has_session(session)))
     }
 
     pub(crate) fn focus_agent_pane(&mut self, workspace: &std::path::Path, pane: Uuid) {

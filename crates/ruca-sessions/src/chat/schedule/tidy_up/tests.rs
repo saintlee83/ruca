@@ -148,6 +148,12 @@ fn a_night_is_claimed_once_and_only_when_it_is_owed() -> io::Result<()> {
     assert_eq!(claims.len(), 1);
     // It never ends, as after a crash: not again until the next night.
     assert_eq!(f.claim(late + 1), None);
+    // The clock moved back during the run.
+    f.sql(&format!(
+        "UPDATE bot_tidy_ups SET started={}",
+        now() + 2 * RUN_LIMIT_MS
+    ));
+    assert!(!f.view().running);
     f.sql(&format!(
         "UPDATE bot_tidy_ups SET started={}",
         now() - RUN_LIMIT_MS
@@ -161,7 +167,11 @@ fn a_night_is_claimed_once_and_only_when_it_is_owed() -> io::Result<()> {
             .finish_tidy_up(&claims[0], Err("Late".into()))?
             .is_none()
     );
-    assert_eq!(f.view().error, None);
+    let kept: Option<String> = chats
+        .db
+        .query_row("SELECT error FROM bot_tidy_ups", [], |r| r.get(0))
+        .map_err(db_err)?;
+    assert_eq!(kept, None);
     // Nothing to change ends well, and without a new fact later nights start nothing.
     assert_eq!(chats.finish_tidy_up(&next, Ok((f.seen().0, vec![])))?, None);
     assert!(f.view().last.is_none());

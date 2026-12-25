@@ -403,3 +403,45 @@ fn a_stopped_sync_never_offers_a_commit_or_push_fix_for_a_failed_pull() {
     assert!(work.message.is_empty() && work.failure.is_none() && work.committed_before_error);
     assert_eq!(work.latest, Some(Err("pull failed".into())));
 }
+
+#[test]
+fn a_conflict_that_is_being_settled_ends_before_the_window_does() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let ctx = egui::Context::default();
+    let running = |op: Op, name: &str| {
+        let ended = root.path().join(name);
+        let job = Job::start(&ctx, move || {
+            std::thread::sleep(Duration::from_millis(400));
+            fs::write(ended, "")?;
+            Ok(Outcome::Done(String::new()))
+        });
+        let mut actions = Actions::default();
+        actions.start(Context::capture(&op, "", None), job);
+        actions
+    };
+    let keep = ruca_workspace::index::conflict::Resolution::KeepFile;
+    let resolving = |name| running(Op::Resolve("file".into(), keep), name);
+    let section = Review {
+        actions: resolving("section"),
+        ..Default::default()
+    };
+    Review {
+        actions: resolving("shown"),
+        parked: [("other".into(), resolving("parked"))].into(),
+        sections: [("nested".into(), Box::new(section))].into(),
+        ..Default::default()
+    }
+    .finish_resolving();
+    for name in ["shown", "parked", "section"] {
+        assert!(root.path().join(name).exists(), "{name}");
+    }
+    // Nothing else holds the window open.
+    let staging = Review {
+        actions: running(Op::Stage(vec![]), "staged"),
+        ..Default::default()
+    };
+    staging.finish_resolving();
+    assert!(!root.path().join("staged").exists());
+    std::thread::sleep(Duration::from_millis(600));
+    Ok(())
+}
