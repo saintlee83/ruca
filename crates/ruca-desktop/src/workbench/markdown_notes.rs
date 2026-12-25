@@ -111,7 +111,7 @@ impl Source<'_> {
             }
             if path.is_some() {
                 ui.separator();
-                if ui.button("Add Review Note").clicked() {
+                if ui.button("Add review note").clicked() {
                     request = true;
                     ui.close();
                 }

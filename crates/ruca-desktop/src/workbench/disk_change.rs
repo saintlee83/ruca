@@ -304,7 +304,7 @@ impl Desktop {
         } else {
             doc.adopt_disk(disk);
             if action == Action::Overwrite {
-                self.save_file();
+                self.save_file(ctx);
             } else if self.settings.autosave && doc.dirty() {
                 // Resume with a full delay. A timer from before the
                 // comparison must not immediately overwrite the disk.

@@ -105,6 +105,7 @@ fn runs_command(provider: Provider, prompt: &str) -> bool {
 const PROMPT_LIMIT: usize = 128 * 1024;
 const RESULT_LIMIT: usize = 1024 * 1024;
 const WORKER_DIED: &str = "Session ended before the provider completed";
+const OWNER_STOPPED: &str = "Session stopped by owner";
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize, clap::ValueEnum)]
 #[serde(rename_all = "lowercase")]
@@ -1068,7 +1069,7 @@ pub(super) fn run_turn_if_requested() -> bool {
                     .and_then(|session| session.stop_requested())
                     .unwrap_or(false);
                 let (state, error) = if stopping {
-                    ("interrupted", "Session stopped by owner".to_owned())
+                    ("interrupted", OWNER_STOPPED.to_owned())
                 } else if e.kind() == io::ErrorKind::Interrupted {
                     // The turn has to end even if its offer cannot be kept.
                     let _ = stopped::record(&chats.db, &sid.to_string());
@@ -1095,7 +1096,8 @@ pub(super) fn run_turn_if_requested() -> bool {
 }
 
 impl Chats {
-    fn store_steps(&self, sid: Uuid, taken: &[steps::Step]) -> io::Result<()> {
+    fn store_steps(&self, sid: Uuid, taken: &mut [steps::Step]) -> io::Result<()> {
+        images::keep(&self.db, sid, taken);
         let taken = serde_json::to_string(taken)?;
         let store = "UPDATE turns SET steps=? WHERE session=?";
         self.keep(store, params![taken, sid.to_string()])
@@ -1155,6 +1157,8 @@ impl Chats {
         };
         let mut cmd = agent.command();
         cmd.env(bots::made_in::CHAT_ENV, &id);
+        // Without it the turn goes ahead, and a run it creates names no chat.
+        let _ = self.prove_turn(sid, &mut cmd);
         // The detached worker has already entered the approved launch directory.
         cmd.current_dir(".")
             .stdin(Stdio::piped())
@@ -1482,6 +1486,7 @@ impl Chats {
         let mut limit = limits::Detector::default();
         let mut open_code = opencode::Parts::default();
         let mut taken: Vec<steps::Step> = Vec::new();
+        let mut reader = subagents::Reader::default();
         // The reply Claude failed at, while it still has a message to read.
         let mut failed: Option<String> = None;
         // Whether the agent said all it had to say of the messages it was sent.
@@ -1495,10 +1500,8 @@ impl Chats {
             // An app-server stays once its turn is over.
             while !server.as_ref().is_some_and(|server| server.over) {
                 line.clear();
-                let most = match &server {
-                    Some(_) => codex_server::FRAME_LIMIT,
-                    None => 4 * RESULT_LIMIT,
-                };
+                // A picture a tool gave back comes in one line too.
+                let most = codex_server::FRAME_LIMIT;
                 events
                     .by_ref()
                     .take((most + 1) as u64)
@@ -1542,14 +1545,15 @@ impl Chats {
                 context.observe(provider, &e);
                 mcp.observe(provider, &e);
                 limit.observe(provider, &e);
-                if steps::observe(&mut taken, provider, &e, crate::now()) {
-                    self.store_steps(sid, &taken)?;
+                if reader.observe(&mut taken, provider, &e, crate::now()) {
+                    self.store_steps(sid, &mut taken)?;
                 }
                 if provider == Provider::Claude {
                     self.turn_reached(sid, &e, claude.as_deref())?;
                 }
                 let ty = e["type"].as_str().unwrap_or("");
                 let (new_id, text) = match (provider, ty) {
+                    (_, subagents::INSIDE) => (None, None),
                     (Provider::OpenCode, _) => {
                         let session = e["sessionID"].as_str().filter(|id| !id.is_empty());
                         if ty != "error" && session.is_none() {
@@ -1626,7 +1630,7 @@ impl Chats {
                     }
                 }
                 if rollout.follow(thread_id.as_deref(), &mut context, &mut taken) {
-                    self.store_steps(sid, &taken)?;
+                    self.store_steps(sid, &mut taken)?;
                 }
                 self.codex_turn_reached(sid, thread_id.as_deref(), &mut rollout)?;
                 if provider == Provider::OpenCode {
@@ -1714,7 +1718,7 @@ impl Chats {
         }
         // Codex writes the last of its session file as it ends.
         if rollout.follow(thread_id.as_deref(), &mut context, &mut taken) {
-            self.store_steps(sid, &taken)?;
+            self.store_steps(sid, &mut taken)?;
         }
         self.codex_turn_reached(sid, thread_id.as_deref(), &mut rollout)?;
         context.finish(provider);

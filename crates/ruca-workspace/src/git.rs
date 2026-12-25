@@ -8,6 +8,7 @@ use std::{
 
 use crate::{Project, ProjectKind, Workspace, canonical_path, directory, invalid};
 mod fork;
+mod missing;
 
 #[derive(Clone, Copy)]
 pub(super) enum Start<'a> {
@@ -91,6 +92,16 @@ pub(crate) fn root(path: &Path) -> io::Result<Option<PathBuf>> {
             .starts_with(b"fatal: not a git repository (or any")
     {
         return Ok(None);
+    }
+    if output
+        .stderr
+        .trim_ascii_end()
+        .ends_with(b"must be run in a work tree")
+    {
+        return Err(invalid(format!(
+            "{} is a bare repository, or inside a .git folder, and has no files to work on. Clone it and add the clone.",
+            path.display()
+        )));
     }
     Ok(Some(canonical_path(Path::new(git_line(&checked(
         output,
@@ -346,19 +357,16 @@ pub(super) fn add_worktree(
         })?;
     let mut stray_branch = false;
     let result = (|| {
-        crate::Store::new(profile.to_owned()).forget_previous(project, &dest)?;
+        let store = crate::Store::new(profile.to_owned());
+        store.forget_previous(project, &dest)?;
         let _destination_mutation = crate::index::activity::begin_in(profile, &dest)?;
         let mut add = git(&project.path);
         let _one_add =
             crate::index::activity::serialize_worktree_add(profile, &project.path, &mut add)?;
+        missing::drop_registration(&store, project, &dest)?;
         if let Start::Fork(source, identity) = start {
             // The source may have changed while another add held the gate.
-            fork::verify(
-                &crate::Store::new(profile.to_owned()),
-                project,
-                source,
-                identity,
-            )?;
+            fork::verify(&store, project, source, identity)?;
             add.arg("-c")
                 .arg(if cfg!(windows) {
                     "core.hooksPath=NUL"

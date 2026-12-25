@@ -3,6 +3,7 @@
 use super::{FILE, Saved, SavedTab};
 mod recovery;
 pub(crate) use recovery::Repair;
+mod salvage;
 #[cfg(test)]
 mod tests;
 use crate::{Desktop, egui};
@@ -23,6 +24,8 @@ pub(crate) struct WindowWrites {
     // Exact input, including fields unknown to this build. A retry must
     // never replace another window's newer snapshot.
     last: Option<Vec<u8>>,
+    /// Values that cannot be read were left out: the next save keeps a copy of the file.
+    dropped: bool,
     /// `Desktop::saved` holds a tab that the file does not.
     ahead: bool,
     stored: Option<Instant>,
@@ -65,7 +68,11 @@ impl WindowWrites {
         let mut writes = Self::default();
         match fs::read(profile.join(FILE)) {
             Ok(bytes) => {
-                if let Ok(mut state) = serde_json::from_slice::<Saved>(&bytes) {
+                let state = serde_json::from_slice(&bytes).ok().or_else(|| {
+                    writes.dropped = true;
+                    salvage::read(&bytes)
+                });
+                if let Some(mut state) = state {
                     state.window = state.window.sanitized();
                     writes.last = Some(bytes);
                     return (state, false, writes);
@@ -109,6 +116,10 @@ impl WindowWrites {
                     io::ErrorKind::AlreadyExists,
                     "Desktop state changed",
                 ));
+            }
+            if let Some(before) = self.last.as_ref().filter(|_| self.dropped) {
+                recovery::archive(profile, before)?;
+                self.dropped = false;
             }
             replace(profile, &bytes)?;
         }

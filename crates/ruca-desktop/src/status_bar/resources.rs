@@ -227,11 +227,12 @@ impl Usage {
         let label = pty_count(rows.len());
         let segment = ui
             .add(
-                Label::new(RichText::new(label).size(12.).color(p.muted_foreground))
+                Label::new(RichText::new(&label).size(12.).color(p.muted_foreground))
                     .selectable(false)
                     .sense(Sense::click()),
             )
             .on_hover_text("Resource Manager");
+        controls::name_button(&segment, &label, "Resource Manager");
         let mut open = None;
         egui::Popup::menu(&segment)
             .id(popup_id(ui.ctx()))

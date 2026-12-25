@@ -82,6 +82,7 @@ fn the_setting_adds_the_hooks_and_takes_them_out() -> io::Result<()> {
     path.push(std::env::var_os("PATH").unwrap_or_default());
     ruca_terminal::agents::set_search_path(path);
     assert_eq!(crate::settings::tool("claude-runtime"), Some(runtime));
+    assert!(crate::workbench::runs("claude-runtime"));
     let config = root.join("config");
     fs::create_dir(&config)?;
     fs::write(config.join("settings.json"), "{ broken")?;

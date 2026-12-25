@@ -49,7 +49,7 @@ use ruca_workspace::lineage::Removal;
 use ruca_workspace::workspace_meta::Metadata;
 use ruca_workspace::workspace_meta::Patch;
 use ruca_workspace::workspace_meta::PullLink;
-use ruca_workspace::{Project, ProjectKind, Workspace};
+use ruca_workspace::{Project, ProjectKind, Store, Workspace};
 use std::collections::BTreeMap;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -79,7 +79,7 @@ pub(crate) struct ProjectPage {
 
 /// A project's formatter as its settings page edits it. The arguments are separated by
 /// spaces, the patterns of the files it is for by lines.
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub(crate) struct FormatterFields {
     pub program: String,
     pub arguments: String,
@@ -2173,7 +2173,7 @@ impl Desktop {
                         if controls::small_icon_button(
                             ui,
                             Icon::ExternalLink,
-                            "Open page in default browser",
+                            "Open Page In Default Browser",
                         )
                         .clicked()
                         {
@@ -2504,7 +2504,8 @@ impl Desktop {
         let mut request = None;
         // Orca's keyboard in the list: arrows, Home and End move between cards, Enter opens
         // one and Command+Backspace deletes it. A click or another field ends it.
-        if self.list_cursor.is_some() {
+        // The keys belong to a dialog over the list, such as the one that deletes a card.
+        if self.list_cursor.is_some() && ui.memory(|m| m.top_modal_layer().is_none()) {
             let count = self.card_order.len();
             let ctx = ui.ctx().clone();
             let elsewhere =
@@ -2758,6 +2759,7 @@ impl Desktop {
                 // arrow. They stay while the menu is open, with the pointer on it.
                 let menu_id = id.with("actions");
                 let hovering = egui::Popup::is_id_open(ui.ctx(), menu_id)
+                    || crate::focus::within(ui, rect)
                     || ui
                         .ctx()
                         .pointer_hover_pos()
@@ -2998,6 +3000,7 @@ impl Desktop {
                             .font(theme::sans(13.5))
                             .desired_width(at.width()),
                     );
+                    controls::name(&edit, "Workspace name");
                     if !edit.has_focus() && !edit.lost_focus() {
                         edit.request_focus();
                     }
@@ -3559,7 +3562,7 @@ impl Desktop {
             Some(Request::Settings(project)) => {
                 self.error = None;
                 self.open_settings(ui.ctx(), None);
-                self.open_project_page(project);
+                self.open_project_page(ui.ctx(), project);
             }
             None => {}
         }
@@ -4303,7 +4306,7 @@ impl Desktop {
                             "" => "No status".to_owned(),
                             id => crate::board::status_label(id),
                         };
-                        egui::ComboBox::from_id_salt("workspace-status")
+                        let combo = egui::ComboBox::from_id_salt("workspace-status")
                             .selected_text(shown)
                             .show_ui(ui, |ui| {
                                 let known = crate::board::statuses();
@@ -4318,8 +4321,8 @@ impl Desktop {
                                     ui.selectable_value(status, other.clone(), other);
                                 }
                             })
-                            .response
-                            .labelled_by(label.id);
+                            .response;
+                        controls::label_combo(&combo, label.id);
                         let label = ui.horizontal(|ui| {
                             let label = ui.add(
                                 Label::new(RichText::new("Notes").size(13.0)).selectable(false),
@@ -4342,7 +4345,8 @@ impl Desktop {
                         (Some("Save"), false)
                     }
                     Prompt::Delete(plan, force) => {
-                        ui.heading("Delete worktree?");
+                        let meta = self.metadata.get(&plan.workspace.path);
+                        ui.heading(format!("Delete {}?", card_title(&plan.workspace, meta)));
                         ui.monospace(plan.workspace.path.display().to_string());
                         if plan.removable && force.is_none() {
                             quiet(
@@ -4354,7 +4358,7 @@ impl Desktop {
                             if !held.terminals.is_empty() {
                                 quiet(ui, deletion::stopped(held.terminals.len()));
                             }
-                            (Some("Delete worktree"), true)
+                            (Some("Delete"), true)
                         } else {
                             if plan.dirty_or_ignored {
                                 quiet(ui, "It holds uncommitted or ignored files.".into());
@@ -4672,9 +4676,9 @@ impl Desktop {
         page
     }
 
-    /// Without a `formatter`, the one chosen before stays.
+    /// Without a `formatter`, the one chosen before stays. It runs Git.
     pub(crate) fn save_project(
-        &mut self,
+        store: &Store,
         project: &Project,
         name: &str,
         base: &str,
@@ -4682,7 +4686,7 @@ impl Desktop {
         presets: &[(String, String)],
     ) -> io::Result<()> {
         if project.kind == ProjectKind::Git {
-            let settings = self.store.repo_settings(&project.path)?;
+            let settings = store.repo_settings(&project.path)?;
             let stored = settings.sparse_presets;
             let wanted: BTreeMap<String, Vec<String>> = presets
                 .iter()
@@ -4707,32 +4711,26 @@ impl Desktop {
             }
             let base = (!base.is_empty()).then_some(base);
             if settings.base_ref.as_deref() != base {
-                self.store.set_base(&project.path, base)?;
+                store.set_base(&project.path, base)?;
             }
             for name in stored.keys().filter(|name| !wanted.contains_key(*name)) {
-                self.store.sparse_preset(&project.path, name, None)?;
+                store.sparse_preset(&project.path, name, None)?;
             }
             for (name, dirs) in wanted
                 .iter()
                 .filter(|(name, dirs)| stored.get(*name) != Some(dirs))
             {
-                self.store.sparse_preset(&project.path, name, Some(dirs))?;
+                store.sparse_preset(&project.path, name, Some(dirs))?;
             }
         }
         if let Some(formatter) = formatter
-            && self.store.formatter(&project.path)? != formatter
+            && store.formatter(&project.path)? != formatter
         {
-            self.store.set_formatter(&project.path, formatter)?;
+            store.set_formatter(&project.path, formatter)?;
         }
         if name.trim() != project.name {
-            self.store.rename_project(&project.path, name)?;
-            // Not a refresh, which opens the workspace again and asks about unsaved files.
-            let open = self.project.iter_mut().chain(&mut self.projects);
-            for known in open.filter(|p| p.path == project.path) {
-                known.name = name.trim().to_owned();
-            }
+            store.rename_project(&project.path, name)?;
         }
-        self.listings_stale = true;
         Ok(())
     }
 
@@ -4749,7 +4747,7 @@ impl Desktop {
         self.next.get_or_insert(Navigation::Refresh);
     }
 
-    fn let_go(&mut self, path: &Path) {
+    pub(crate) fn let_go(&mut self, path: &Path) {
         self.search.forget(path);
         self.forget_workspace(path);
         // Only after the checkout is gone: a refused removal leaves its sessions running.

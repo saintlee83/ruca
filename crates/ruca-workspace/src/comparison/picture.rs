@@ -1,0 +1,68 @@
+//! The bytes of one side of a changed picture.
+use super::{
+    command,
+    file::{regular, valid_path},
+    history::valid_id,
+    root,
+};
+use crate::{changes::bounded_bytes, invalid};
+use std::{
+    io::{self, Read},
+    path::Path,
+};
+
+const LIMIT: usize = 16 * 1024 * 1024;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Side {
+    /// The object a patch names.
+    Blob(String),
+    Commit(String),
+    Index,
+    Working,
+}
+
+/// `path` is relative to the workspace, also for a file in the submodule at `submodule`.
+pub fn read(
+    worktree: &Path,
+    submodule: Option<&str>,
+    side: &Side,
+    path: &str,
+) -> io::Result<Vec<u8>> {
+    if !valid_path(path) {
+        return Err(invalid("Invalid workspace file path."));
+    }
+    let top = root(worktree)?;
+    let (bytes, truncated) = if *side == Side::Working {
+        let mut bytes = vec![];
+        regular(&top, path)?
+            .take(LIMIT as u64 + 1)
+            .read_to_end(&mut bytes)?;
+        let truncated = bytes.len() > LIMIT;
+        (bytes, truncated)
+    } else {
+        let (repo, path) = match submodule {
+            None => (top, path),
+            Some(sub) => {
+                let inner = path.strip_prefix(sub).and_then(|p| p.strip_prefix('/'));
+                let repo = root(&top.join(sub))?;
+                let inner = inner.filter(|_| valid_path(sub) && repo.starts_with(&top));
+                (
+                    repo,
+                    inner.ok_or_else(|| invalid("Invalid submodule path."))?,
+                )
+            }
+        };
+        let object = match side {
+            Side::Blob(id) if valid_id(id) => id.clone(),
+            Side::Commit(id) if valid_id(id) => format!("{id}:{path}"),
+            Side::Index => format!(":0:{path}"),
+            _ => return Err(invalid("Invalid Git object ID.")),
+        };
+        bounded_bytes(command(&repo).args(["cat-file", "blob", &object]), LIMIT)?
+    };
+    if truncated {
+        return Err(invalid("This file is over 16 MiB, too large to show."));
+    }
+    Ok(bytes)
+}

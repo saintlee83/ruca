@@ -163,6 +163,7 @@ impl Desktop {
 
     fn name_markdown(
         &mut self,
+        ctx: &egui::Context,
         workspace: &Path,
         path: &Path,
         folder: &str,
@@ -237,6 +238,7 @@ impl Desktop {
             explorer.reveal(&target);
         }
         tabs.untitled.remove(path);
+        self.format_saved(ctx, &target);
         Ok(())
     }
 
@@ -262,7 +264,7 @@ impl Desktop {
                         .map(|path| self.create_markdown(&dialog.workspace, *second, path)),
                     Kind::Name { path, name, folder } => {
                         save_as(ui, &dialog.workspace, path, name, folder, focus)
-                            .then(|| self.name_markdown(&dialog.workspace, path, folder, name))
+                            .then(|| self.name_markdown(ctx, &dialog.workspace, path, folder, name))
                     }
                 };
                 match result {

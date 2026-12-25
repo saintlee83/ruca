@@ -796,6 +796,63 @@ fn workspace_runs_isolate_current_workers_predecessors_and_stop() {
 }
 
 #[test]
+fn one_worker_is_stopped_from_the_dock_and_the_others_go_on() {
+    let f = Fixture::new();
+    // Workers of one bot would write to the same files.
+    let bots = [f.bot("a"), f.bot("b")];
+    let store = ruca_sessions::Store::at(&f.path("home/profile")).unwrap();
+    let chats = store.chats().unwrap();
+    let provider = ruca_sessions::chat::Provider::Claude;
+    let chat = chats.create(&f.path("a"), provider).unwrap();
+    let mut started = vec![];
+    for (cwd, bot) in ["a", "b"].iter().zip(&bots) {
+        let prompt = "WAIT_FIXTURE";
+        f.ok(&[
+            "bot",
+            "save-prompt",
+            bot,
+            "--name",
+            "wait",
+            "--prompt",
+            prompt,
+        ]);
+        let runs = chats.runs(&f.path(cwd)).unwrap();
+        let run = Uuid::new_v4();
+        runs.create_in(Some(chat), run, "Ship").unwrap();
+        let (run, task) = (run.to_string(), key());
+        let cli = |args: &[&str]| f.json(&[&["run", "--cwd", cwd], args].concat());
+        cli(&[
+            "task-add", &run, "--id", &task, "--bot", bot, "--saved", "wait",
+        ]);
+        cli(&["start", &run, &task]);
+        started.push((*cwd, run, task));
+    }
+    let deadline = Instant::now() + Duration::from_secs(90);
+    while !(f.path("a/waiting").exists() && f.path("b/waiting").exists()) {
+        assert!(Instant::now() < deadline);
+        std::thread::sleep(Duration::from_millis(20))
+    }
+    let (cwd, run, task) = &started[0];
+    let listed = chats.dock(chat).unwrap().workers;
+    let worker = listed.iter().find(|worker| worker.call.1 == *task).unwrap();
+    assert!(chats.stop_run_worker(chat, &worker.call).unwrap());
+
+    // What the agent that coordinates the run reads, as of any other end.
+    let told = f.json(&["run", "--cwd", cwd, "worker", run, task]);
+    assert_eq!(told["task"]["state"], "failed");
+    assert_eq!(told["task"]["worker_state"], "stopped");
+    assert_eq!(told["error"], "Session stopped by owner");
+    f.fail(&["run", "--cwd", cwd, "start", run, task, "--wait"]);
+
+    let left = chats.dock(chat).unwrap().workers;
+    let (cwd, run, task) = &started[1];
+    assert!(left.len() == 1 && left[0].call.1 == *task && left[0].failed.is_none());
+    let other = f.json(&["run", "--cwd", cwd, "worker", run, task]);
+    assert_eq!(other["task"]["worker_state"], "running");
+    f.json(&["run", "--cwd", cwd, "stop", run]);
+}
+
+#[test]
 fn owner_group_positions_are_stable_and_deleting_an_empty_group_never_removes_its_bot() {
     let f = Fixture::new();
     let bot = f.bot("a");
@@ -904,6 +961,86 @@ fn a_paused_member_says_so_and_the_others_answer_with_their_own_settings() {
         arguments.contains("--permission-mode default"),
         "{arguments}"
     );
+}
+
+#[test]
+fn a_run_stops_when_its_folder_is_gone_and_explains_one_that_was_replaced() {
+    let f = Fixture::new();
+    let bot = f.bot("a");
+    let wait = "WAIT_FIXTURE";
+    f.ok(&["bot", "save-prompt", &bot, "--name", wait, "--prompt", wait]);
+    let cli = |args: &[&str]| f.cmd(&[&["run", "--cwd", "a"], args].concat());
+    let start = || {
+        let (run, task) = (key(), key());
+        for args in [
+            &["create", "--objective", wait, "--id", &run][..],
+            &[
+                "task-add", &run, "--bot", &bot, "--saved", wait, "--id", &task,
+            ],
+        ] {
+            check(cli(args).output().unwrap());
+        }
+        let started = check(cli(&["start", &run, &task]).output().unwrap());
+        let worker: Value = serde_json::from_str(&started).unwrap();
+        (run, worker)
+    };
+    let ((first, stopped), (second, other)) = (start(), start());
+    let end = Instant::now() + Duration::from_secs(90);
+    while fs::read_to_string(f.path("a/count")).unwrap_or_default() != "run\nrun\n" {
+        assert!(Instant::now() < end);
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let store = ruca_sessions::Store::at(&f.path("home/profile")).unwrap();
+    let asked = |worker: &Value| {
+        let id = worker["session"].as_str().unwrap().parse().unwrap();
+        store.open(id).unwrap().stop_requested().unwrap()
+    };
+
+    fs::rename(f.path("a"), f.path("moved")).unwrap();
+    let run: Value =
+        serde_json::from_str(&check(cli(&["stop", &first]).output().unwrap())).unwrap();
+    assert_eq!(run["state"], "stopped");
+    assert!(asked(&stopped) && !asked(&other));
+
+    fs::create_dir(f.path("a")).unwrap();
+    let refused = cli(&["stop", &second]).output().unwrap();
+    let message = String::from_utf8_lossy(&refused.stderr);
+    let chat = other["task"]["chat"].as_str().unwrap();
+    assert!(!refused.status.success());
+    assert!(
+        message.contains(&format!("`ruca-session chat cancel {chat}`")),
+        "{message}"
+    );
+    assert!(!asked(&other));
+    f.ok(&["chat", "cancel", chat]);
+    while !cli(&["stop", &second]).output().unwrap().status.success() {
+        assert!(Instant::now() < end);
+        std::thread::sleep(Duration::from_millis(100));
+    }
+}
+
+#[test]
+fn a_closed_standard_output_ends_a_command_without_a_message() {
+    let f = Fixture::new();
+    let id = f.ok(&["start", "--cwd", "a", "--", "/bin/echo", "printed"]);
+    let end = Instant::now() + Duration::from_secs(90);
+    while !f.ok(&["read", &id]).contains("printed") {
+        assert!(Instant::now() < end);
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    for args in [
+        &["list"][..],
+        &["read", &id],
+        &["read", &id, "--raw"],
+        &["bot", "list"],
+        &["run", "--cwd", "a", "list"],
+    ] {
+        let (reader, writer) = std::io::pipe().unwrap();
+        drop(reader);
+        let out = f.cmd(args).stdout(writer).output().unwrap();
+        assert_eq!(String::from_utf8_lossy(&out.stderr), "", "{args:?}");
+        assert_eq!(out.status.code(), Some(141), "{args:?}");
+    }
 }
 
 #[test]
