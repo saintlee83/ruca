@@ -261,6 +261,8 @@ pub struct QuickOpen {
     /// The listing in flight; a finished job must not be asked again.
     listing: Option<Job<(Vec<PathBuf>, bool)>>,
     files: Vec<PathBuf>,
+    /// The workspace holds more files than are listed.
+    partial: bool,
     /// The workspace's files opened lately, the latest first: Orca lists them first.
     recent: Vec<PathBuf>,
     /// The text the rows were ranked for, the rows with their sections, and how many other
@@ -272,11 +274,17 @@ impl QuickOpen {
     /// Opens the palette and lists the workspace's files on a worker thread.
     pub fn start(ctx: &egui::Context, workspace: PathBuf, recent: Vec<PathBuf>) -> Self {
         let root = workspace.clone();
+        // Closed tabs remember files deleted or renamed since.
+        let recent = recent
+            .into_iter()
+            .filter(|path| workspace.join(path).is_file())
+            .collect();
         Self {
             query: String::new(),
             root,
             listing: Some(Job::start(ctx, move || Ok(files(&workspace)))),
             files: vec![],
+            partial: false,
             recent,
             shown: None,
         }
@@ -913,7 +921,7 @@ impl Desktop {
         if let Some(result) = palette.listing.as_ref().and_then(Job::poll) {
             palette.listing = None;
             match result {
-                Ok((files, _)) => palette.files = files,
+                Ok((files, partial)) => (palette.files, palette.partial) = (files, partial),
                 Err(e) => self.error = Some(e.to_string()),
             }
             palette.shown = None;
@@ -921,16 +929,21 @@ impl Desktop {
         let QuickOpen {
             query,
             root,
+            listing,
             files,
+            partial,
             recent,
             shown,
-            ..
         } = palette;
         let (chosen, closed) = controls::palette(
             ctx,
             "quick-open",
             "Go to file",
-            "No file matches.",
+            if listing.is_some() {
+                "Loading files…"
+            } else {
+                "No file matches."
+            },
             None,
             query,
             |query| {
@@ -960,10 +973,19 @@ impl Desktop {
                         )
                     });
                 }
+                if *partial {
+                    rows.push(controls::PaletteRow {
+                        section: Some("Files"),
+                        ..controls::PaletteRow::new(
+                            format!("Only the first {MAX_FILES} files are listed"),
+                            "Enter a full path to open another",
+                        )
+                    });
+                }
                 rows
             },
         );
-        // The count of further matches is a note: choosing it changes nothing.
+        // The rows after the files are notes: choosing one changes nothing.
         let picked = chosen.and_then(|index| {
             let (_, paths, _) = self.quick_open.as_ref()?.shown.as_ref()?;
             paths.get(index).map(|(path, _)| path.clone())
@@ -1726,6 +1748,41 @@ mod tests {
         assert_eq!(rows[0], (PathBuf::from("main.rs"), "Open file"));
         let (rows, _) = file_rows(root.path(), &files, &recent, "/elsewhere/main.rs");
         assert!(rows.iter().all(|(_, section)| *section != "Open file"));
+    }
+
+    #[test]
+    fn go_to_file_says_what_it_has_not_listed_and_offers_only_files_that_are_there()
+    -> std::io::Result<()> {
+        use egui_kittest::kittest::Queryable;
+        let root = tempfile::tempdir()?;
+        let mut h = crate::tests::window(root.path())?;
+        let workspace = h.state().workspace.clone().unwrap();
+        fs::write(workspace.join("kept.rs"), "")?;
+        let recent = vec!["gone.rs".into(), "kept.rs".into()];
+        let mut palette = QuickOpen::start(&h.ctx, workspace, recent);
+        assert_eq!(palette.recent, [PathBuf::from("kept.rs")]);
+        // A listing that still runs has not missed anything yet.
+        let (go, wait) = std::sync::mpsc::channel::<()>();
+        palette.listing = Some(Job::start(&h.ctx, move || {
+            let _ = wait.recv();
+            Ok((vec!["kept.rs".into()], true))
+        }));
+        palette.query = "nothing".into();
+        h.state_mut().quick_open = Some(palette);
+        h.run_steps(3);
+        h.get_by_label("Loading files…");
+        assert!(h.query_by_label("No file matches.").is_none());
+        go.send(()).unwrap();
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while h
+            .query_by_label("Only the first 50000 files are listed")
+            .is_none()
+        {
+            assert!(std::time::Instant::now() < until, "no note");
+            h.run_steps(2);
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        Ok(())
     }
 
     #[test]
