@@ -5,7 +5,7 @@
 mod tests;
 mod text;
 
-use super::{Chats, Provider, Uuid, accounts, db_err, invalid, io, params};
+use super::{Chats, Provider, Uuid, accounts, db_err, invalid, io, mentions, params};
 use serde_json::{Value, json};
 use std::{ops::RangeInclusive, path::PathBuf};
 
@@ -219,7 +219,11 @@ impl Target {
                         .map_err(db_err)?
                         .as_str()
                         .map_err(io::Error::other)?;
-                    if scan.message(turn, part, body) {
+                    let body = match part {
+                        Part::Prompt => mentions::shown(body),
+                        Part::Answer => body.into(),
+                    };
+                    if scan.message(turn, part, &body) {
                         break 'scan;
                     }
                 }

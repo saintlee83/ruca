@@ -13,6 +13,49 @@ fn turn(db: &Connection, chat: Uuid, prompt: &str, answer: &str) -> Result<u64> 
 }
 
 #[tokio::test]
+async fn a_message_is_read_without_the_lines_on_what_it_mentions() -> Result<()> {
+    use ruca_sessions::chat::mentions::{Mention, Target, notes};
+    let tmp = tempdir()?;
+    let home = tmp.path().join("profile");
+    let root = tmp.path().join("work");
+    fs::create_dir(&root)?;
+    Store::new(home.clone()).add_as(&root, ProjectKind::Folder)?;
+    let chats = ruca_sessions::Store::at(&home)?.chats()?;
+    let chat = chats.create(&root, Provider::Claude)?;
+    let db = Connection::open(home.join("sessions/chats.sqlite3"))?;
+    let mention = Mention::new("Parser", Target::Chat(chat), "ruca-session").unwrap();
+    let body = "Ask @\"Parser\"";
+    let sent = format!("{body}{}", notes(&[mention]));
+    let number = turn(&db, chat, &sent, "Done")?;
+    chats.queue_add(chat, sent)?;
+    let link = home.join("runtime");
+    let shared = chat.to_string();
+    let share = [("--share-agent-chat", Path::new(&shared))];
+    let _host = start(&home, "127.0.0.1:0", &link, None, false, &share)?;
+    let mut peer = Peer::open(&link).await?;
+    let history = json!({"sessionId":chat,"limit":1});
+    let history = result(&mut peer, "agentSession.history", history).await?;
+    let item = json!({"sessionId":chat,"turn":number,"part":"prompt","offset":0});
+    let item = result(&mut peer, "agentSession.item", item).await?;
+    let queue = json!({"sessionId":chat});
+    let queue = result(&mut peer, "ruca.agentSession.queue", queue).await?;
+    let query = json!({"sessionId":chat,"query":"newest last"});
+    let found = result(&mut peer, FIND, query).await?;
+    let first = &history["turns"][0];
+    assert_eq!(
+        json!([
+            first["prompt"],
+            first["promptBytes"],
+            item["text"],
+            queue["queue"][0]["prompt"],
+            found["totalMatches"]
+        ]),
+        json!([body, body.len(), body, body, 0])
+    );
+    Ok(())
+}
+
+#[tokio::test]
 async fn chat_find_navigates_to_an_old_hit_without_returning_bodies_or_private_fields() -> Result<()>
 {
     let tmp = tempdir()?;

@@ -4,7 +4,7 @@
 
 use super::{Uuid, hidden};
 use crate::{Desktop, activity, tabs::Tab};
-use ruca_sessions::chat::mentions::{Mention, Target};
+use ruca_sessions::chat::mentions::{Mention, Target, parts, split};
 use std::{path::Path, sync::OnceLock};
 
 /// An agent or a chat that a message can mention.
@@ -128,28 +128,44 @@ impl Mentions {
     /// Notes `peer` for the `draft` of `chat`, and gives what names it there.
     pub fn pick(&mut self, chat: Option<Uuid>, draft: &str, peer: &Peer) -> Option<String> {
         self.keep(chat, draft);
-        let mine: Vec<_> = self.of(chat).collect();
+        let mine: Vec<_> = self.of(chat).cloned().collect();
         if let Some(known) = mine.iter().find(|known| known.target == peer.target) {
             return Some(known.token());
         }
         let made = |name| Mention::new(name, peer.target, tool()?);
-        let plain = made(&peer.title).or_else(|| made(peer.agent))?;
-        let mention = std::iter::once(plain.clone())
-            .chain((2..).map(|number| plain.numbered(number)))
-            .find(|new| mine.iter().all(|known| known.token() != new.token()))?;
+        let mention = unused(made(&peer.title).or_else(|| made(peer.agent))?, &mine);
         let token = mention.token();
         self.0.push((chat, mention));
         Some(token)
     }
 
-    /// Takes back what a message that returns to the draft of `chat` mentions. A name the draft
-    /// already uses keeps what it stands for there.
-    pub fn restore(&mut self, chat: Option<Uuid>, mentions: Vec<Mention>) {
-        for mention in mentions {
-            if self.of(chat).all(|known| known.token() != mention.token()) {
+    /// Takes back `text`, a sent message that returns to the `draft` of `chat`, and gives what
+    /// goes there. A name that stands for something else in the draft gets a number.
+    pub fn restore(&mut self, chat: Option<Uuid>, draft: &str, text: &str) -> String {
+        self.keep(chat, draft);
+        let mut back = String::new();
+        for part in parts(text) {
+            let (said, sent) = split(part);
+            let mut said = said.to_owned();
+            for (index, mention) in sent.iter().enumerate() {
+                let token = mention.token();
+                let mut taken: Vec<_> = self.of(chat).cloned().collect();
+                let known = |known: &Mention| (known.token(), known.target);
+                if taken.iter().any(|m| known(m) == known(mention)) {
+                    continue;
+                }
+                taken.extend_from_slice(&sent[index + 1..]);
+                let mut mention = unused(mention.clone(), &taken);
+                // The app can stand elsewhere than when this was sent.
+                if let Some(tool) = tool() {
+                    mention.tool = tool.to_owned();
+                }
+                said = said.replace(&token, &mention.token());
                 self.0.push((chat, mention));
             }
+            back.push_str(&said);
         }
+        back
     }
 
     fn of(&self, chat: Option<Uuid>) -> impl Iterator<Item = &Mention> {
@@ -168,6 +184,17 @@ impl Mentions {
         self.0
             .retain(|(of, mention)| *of != chat || draft.contains(&mention.token()));
     }
+}
+
+/// `mention` by a name that none of `taken` has.
+fn unused(mention: Mention, taken: &[Mention]) -> Mention {
+    let mut new = mention.clone();
+    let mut number = 2;
+    while taken.iter().any(|known| known.token() == new.token()) {
+        new = mention.numbered(number);
+        number += 1;
+    }
+    new
 }
 
 #[cfg(test)]

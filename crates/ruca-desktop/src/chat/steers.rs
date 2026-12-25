@@ -91,10 +91,11 @@ impl Bubble<'_> {
         let p = appearance::palette(ui);
         let key = (self.turn.number, part);
         let searching = self.find.expand(key.0, part);
+        let said = super::as_shown(prompt);
         let (quote, body) = if searching {
-            (None, prompt)
+            (None, &*said)
         } else {
-            Quote::split(super::split_mentions(prompt).0)
+            Quote::split(&said)
         };
         let folded = folded(body);
         let long = folded.is_some() && !searching;

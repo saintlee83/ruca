@@ -43,6 +43,7 @@ impl std::str::FromStr for BatchItem {
 pub struct Queued {
     pub id: Uuid,
     pub revision: u32,
+    #[serde(serialize_with = "super::mentions::serialize")]
     pub prompt: String,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub image_attachments: Vec<Uuid>,
@@ -358,6 +359,9 @@ impl Chats {
         prompt: Option<String>,
     ) -> io::Result<()> {
         let changed=if let Some(text)=prompt{
+            let before = self.db.query_row("SELECT prompt FROM chat_prompts WHERE chat=?1 AND id=?2 AND revision=?3",
+                params![chat.to_string(),id.to_string(),revision],|r|r.get::<_,String>(0)).optional().map_err(db_err)?;
+            let text = super::mentions::kept(&before.unwrap_or_default(), text);
             validate(&text)?;
             self.db.execute("UPDATE chat_prompts SET prompt=?1,revision=revision+1 WHERE chat=?2 AND id=?3 AND revision=?4",params![text,chat.to_string(),id.to_string(),revision])
         }else{

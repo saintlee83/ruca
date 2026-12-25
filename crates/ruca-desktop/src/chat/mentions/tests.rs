@@ -2,6 +2,10 @@ use super::*;
 use crate::chat::{Chat, Provider, Quote, Store, Workspace, split_mentions};
 use eframe::egui;
 use egui_kittest::{Harness, kittest::Queryable};
+use ruca_sessions::chat::{
+    mentions::notes,
+    steps::{Steer, Step},
+};
 use std::{
     io,
     time::{Duration, Instant},
@@ -163,6 +167,126 @@ fn the_agent_gets_the_command_and_the_user_sees_the_name() -> io::Result<()> {
     let named = chats.list()?.into_iter().find(|chat| chat.id == f.id);
     assert_eq!(named.unwrap().title.as_deref(), Some(body.trim()));
     Ok(())
+}
+
+/// A message as it was sent, and its words.
+fn sent(target: Uuid) -> (String, &'static str) {
+    let mention = Mention::new("Parser", Target::Chat(target), "ruca-session").unwrap();
+    let body = "Ask @\"Parser\"";
+    (format!("{body}{}", notes(&[mention])), body)
+}
+
+/// A chat with a turn of two messages sent together, and one put into it.
+fn answered() -> io::Result<(Fixture, String, &'static str)> {
+    let mut f = fixture(|_, _| vec![])?;
+    let (sent, body) = sent(f.id);
+    let together = |first: &str| format!("Queued #1\n\n{first}\n\n---\n\nQueued #2\n\nThen stop");
+    let steered = Step {
+        target: sent.clone(),
+        steer: Some(Steer::default()),
+        ..Default::default()
+    };
+    f.db.execute(
+        "INSERT INTO turns(chat,session,prompt,answer,state,created,finished,steps)
+         VALUES(?,?,?,'Done','completed',1,2,?)",
+        rusqlite::params![
+            f.id.to_string(),
+            Uuid::new_v4().to_string(),
+            together(&sent),
+            serde_json::to_string(&[steered])?
+        ],
+    )
+    .unwrap();
+    f.h.state_mut().updated = None;
+    f.h.run_steps(4);
+    Ok((f, together(body), body))
+}
+
+fn find(h: &mut Window, words: &str, status: &str) {
+    h.state_mut().open_find();
+    h.run_steps(2);
+    h.input_mut().events.push(egui::Event::Text(words.into()));
+    wait(h, |h| h.query_by_label(status).is_some());
+}
+
+#[test]
+fn the_bubbles_have_no_lines_for_the_agent_even_while_find_opens_them() -> io::Result<()> {
+    let (mut f, together, steered) = answered()?;
+    f.h.get_by_label(&together);
+    f.h.get_by_label(steered);
+    find(&mut f.h, "parser", "1/2");
+    // Find can lay the text it marks over the bubble's own.
+    let shown = [&*together, steered].map(|text| f.h.query_all_by_label(text).next().is_some());
+    assert_eq!(shown, [true, true]);
+    Ok(())
+}
+
+#[test]
+fn a_reply_does_not_quote_the_lines_for_the_agent() -> io::Result<()> {
+    let (mut f, ..) = answered()?;
+    let number = f.h.state().turns[0].number;
+    f.h.state_mut().pick_reply(number, None);
+    let (reply, _) = f.h.state().replies.compose(Some(f.id), "Why?", false);
+    assert!(reply.contains("Then stop"), "{reply}");
+    assert!(!reply.contains("[Ruca "), "{reply}");
+    Ok(())
+}
+
+#[test]
+fn find_does_not_count_what_the_bubbles_do_not_show() -> io::Result<()> {
+    let (mut f, ..) = answered()?;
+    find(&mut f.h, "newest last", "No results");
+    Ok(())
+}
+
+#[test]
+fn a_copied_edit_has_no_lines_for_the_agent() -> io::Result<()> {
+    let mut f = fixture(|_, _| vec![])?;
+    let (prompt, body) = sent(f.id);
+    // It is no longer in the queue.
+    let edit = crate::chat::reply::Edit::new(&ruca_sessions::chat::queued::Queued {
+        id: Uuid::new_v4(),
+        revision: 1,
+        prompt,
+        image_attachments: vec![],
+        plan: false,
+    });
+    f.h.state_mut().editing = Some(edit);
+    f.h.run_steps(2);
+    f.h.get_by_label("Copy edit").click();
+    f.h.step();
+    let copied = egui::OutputCommand::CopyText(body.to_owned());
+    let commands = &f.h.output().platform_output.commands;
+    assert!(commands.contains(&copied), "{commands:?}");
+    Ok(())
+}
+
+#[test]
+fn a_returned_message_keeps_what_it_mentions_beside_the_draft() {
+    let peers = [terminal(""), terminal(""), terminal("")];
+    let [_, one, two] = peers
+        .each_ref()
+        .map(|peer| Mention::new("claude", peer.target, "/gone/ruca-session").unwrap());
+    let sent = |mention| format!("Ask @\"claude\"{}", notes(&[mention]));
+    let mut mentions = Mentions::default();
+    let draft = mentions.pick(None, "", &peers[0]).unwrap();
+    let together = format!(
+        "Queued #1\n\n{}\n\n---\n\nQueued #2\n\n{}",
+        sent(one.clone()),
+        sent(two)
+    );
+    let back = mentions.restore(None, &draft, &together);
+    assert_eq!(
+        back,
+        "Queued #1\n\nAsk @\"claude (2)\"\n\n---\n\nQueued #2\n\nAsk @\"claude (3)\""
+    );
+    let named = mentions.named(None, &format!("{draft} {back}"));
+    let targets: Vec<_> = named.iter().map(|mention| mention.target).collect();
+    assert_eq!(targets, peers.map(|peer| peer.target));
+    // Its command is this app's, wherever that stood when the message was sent.
+    assert!(named.iter().all(|mention| mention.tool == "ruca-session"));
+    // The draft no longer names the first, so its name is free.
+    assert_eq!(mentions.restore(None, "", &sent(one)), "Ask @\"claude\"");
 }
 
 #[test]
