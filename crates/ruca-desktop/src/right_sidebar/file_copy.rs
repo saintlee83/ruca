@@ -399,14 +399,19 @@ impl Desktop {
         Some(if folder(path)? { path } else { path.parent()? }.to_owned())
     }
 
-    fn tree_owns_clipboard(&self, ctx: &Context) -> bool {
+    /// Whether the tree of files is in view, not its search or another page.
+    pub(super) fn tree_shown(&self) -> bool {
         self.page == crate::Page::Workbench
             && self.right_sidebar_open
             && self.activity == super::Activity::Explorer
             && self.workspace.is_some()
             && self.explorer.is_some()
-            && self.tree_keys
             && self.search.draft.query.trim().is_empty()
+    }
+
+    fn tree_owns_clipboard(&self, ctx: &Context) -> bool {
+        self.tree_shown()
+            && self.tree_keys
             && self.search.tree_focused(ctx)
             && !self.explorer_find_blocked(ctx)
             && ctx.memory(|m| m.top_modal_layer().is_none())

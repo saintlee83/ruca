@@ -8,7 +8,9 @@ use objc2::{
     DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send, rc::Retained,
     runtime::Sel, sel,
 };
-use objc2_app_kit::{NSApplication, NSApplicationActivationPolicy, NSMenu, NSMenuItem};
+use objc2_app_kit::{
+    NSApplication, NSApplicationActivationPolicy, NSMenu, NSMenuItem, NSResponder,
+};
 use objc2_foundation::{NSObject, NSObjectProtocol, NSString};
 use std::cell::{Cell, OnceCell};
 use std::sync::mpsc::{self, Receiver, SyncSender};
@@ -47,6 +49,9 @@ impl RucaMenuTarget {
         let Some(action) = self.action_for(sender) else {
             return false;
         };
+        if let Some(able) = self.native_undo(action, false) {
+            return able;
+        }
         if let Some(selector) = action.edit_selector() {
             // SAFETY: These are standard AppKit one-argument editing actions.
             // Resolve at menu opening, including changes in native web focus
@@ -63,6 +68,9 @@ impl RucaMenuTarget {
         let Some(action) = self.action_for(sender) else {
             return;
         };
+        if self.native_undo(action, true).is_some() {
+            return;
+        }
         if let Some(selector) = action.edit_selector() {
             let app = NSApplication::sharedApplication(self.mtm());
             // SAFETY: Cut, Copy, Paste and Select All take a single sender.
@@ -79,6 +87,37 @@ impl RucaMenuTarget {
         }
     }
 
+    /// Undo and Redo of the web page or native field that has the keyboard, by its undo
+    /// manager: whether it can, and doing it. None leaves them to egui.
+    fn native_undo(&self, action: Action, run: bool) -> Option<bool> {
+        let redo = action.redoes()?;
+        let app = NSApplication::sharedApplication(self.mtm());
+        // Not `undo:`, which every window answers, also while egui has the keyboard.
+        // SAFETY: Only looks up who takes a standard one-argument editing action.
+        let text = unsafe { app.targetForAction(sel!(selectAll:)) }?;
+        let text = text.downcast::<NSResponder>().ok()?;
+        // SAFETY: Getters and actions of NSResponder and NSUndoManager without arguments.
+        unsafe {
+            let manager: Option<Retained<NSObject>> = msg_send![&*text, undoManager];
+            let Some(manager) = manager else {
+                return Some(false);
+            };
+            let able: bool = if redo {
+                msg_send![&*manager, canRedo]
+            } else {
+                msg_send![&*manager, canUndo]
+            };
+            if run && able {
+                let () = if redo {
+                    msg_send![&*manager, redo]
+                } else {
+                    msg_send![&*manager, undo]
+                };
+            }
+            Some(able)
+        }
+    }
+
     fn action_for(&self, item: &NSMenuItem) -> Option<Action> {
         self.ivars()
             .actions
@@ -89,6 +128,15 @@ impl RucaMenuTarget {
 }
 
 impl Action {
+    /// Whether it is Redo, of the two that a native undo manager does.
+    fn redoes(self) -> Option<bool> {
+        match self {
+            Self::Undo => Some(false),
+            Self::Redo => Some(true),
+            _ => None,
+        }
+    }
+
     fn edit_selector(self) -> Option<Sel> {
         match self {
             Self::Cut => Some(sel!(cut:)),
@@ -304,6 +352,12 @@ mod tests {
         assert_eq!(Action::Paste.edit_selector(), Some(sel!(paste:)));
         for action in [Action::Cut, Action::Copy, Action::Paste, Action::SelectAll] {
             assert!(action.edits() && action.edit_selector().is_some());
+            assert!(action.redoes().is_none());
+        }
+        // By the undo manager, for a window answers `undo:` itself.
+        for (action, redo) in [(Action::Undo, false), (Action::Redo, true)] {
+            assert!(action.edits() && action.edit_selector().is_none());
+            assert_eq!(action.redoes(), Some(redo));
         }
         assert!(Action::Settings.edit_selector().is_none());
         assert_eq!(Action::Front.window_selector(), Some(sel!(arrangeInFront:)));
