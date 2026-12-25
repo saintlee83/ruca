@@ -484,15 +484,19 @@ fn a_step_says_how_its_background_command_stands_and_an_old_one_reads_as_before(
     Ok(())
 }
 
-/// Reads the turns again, then waits for what the dock reads beside them.
+/// Reads the turns again, then waits for what the dock reads beside them. No read goes on after it, which
+/// would move the rows while a test presses one.
 fn reread(h: &mut Harness<'static, Window>, done: impl Fn(&Harness<'static, Window>) -> bool) {
     let until = std::time::Instant::now() + std::time::Duration::from_secs(60);
+    let reading = |h: &Harness<'static, Window>| h.state().chat.subagents.beside.reading();
     loop {
-        h.state_mut().chat.updated = None;
+        if !reading(h) {
+            h.state_mut().chat.updated = None;
+        }
         h.run_steps(2);
         std::thread::sleep(std::time::Duration::from_millis(20));
         h.run_steps(2);
-        if done(h) {
+        if !reading(h) && done(h) {
             return;
         }
         assert!(
