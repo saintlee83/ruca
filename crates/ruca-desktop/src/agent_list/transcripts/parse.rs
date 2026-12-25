@@ -446,7 +446,7 @@ pub(crate) fn exchanges(
             _ => claude_message(&record),
         }?;
         let text = said(content);
-        (!text.trim().is_empty() && !(user && is_context(&text))).then_some((user, text))
+        (!(text.trim().is_empty() || user && is_context(&text))).then_some((user, text))
     });
     Ok(paired(messages, count))
 }

@@ -303,7 +303,7 @@ fn opencode_names_its_conversation_apart_from_its_state() -> io::Result<()> {
         (format!("{own} ses_1aB\n"), Some("ses_1aB")),
         (format!("{own} \n"), None),
         (format!("{own} ses_2\n"), Some("ses_2")),
-        (format!("1 ses_1aB\n"), None),
+        ("1 ses_1aB\n".into(), None),
         (format!("{own} ses_../a\n"), None),
         (format!("{own} {}\n", Uuid::nil()), None),
     ] {
