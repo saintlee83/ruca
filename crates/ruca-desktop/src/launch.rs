@@ -153,7 +153,10 @@ impl Desktop {
             return;
         };
         // An agent uninstalled or turned off meanwhile cannot be set up any more.
-        launch.chosen = launch.chosen.filter(|id| agents.contains(id));
+        if launch.chosen.is_some_and(|id| !agents.contains(&id)) {
+            launch.chosen = None;
+            launch.model_picker = Default::default();
+        }
         let mut go = None;
         let modal = egui::Modal::new("agent-launch".into())
             .frame(controls::dialog_frame(ctx))
@@ -521,12 +524,17 @@ mod tests {
     fn an_agent_that_goes_away_while_it_is_set_up_leaves_the_list() -> std::io::Result<()> {
         let root = tempfile::tempdir()?;
         let mut h = dialog(root.path())?;
-        h.state_mut().agent_launch.as_mut().unwrap().chosen = Some("aider");
+        let launch = h.state_mut().agent_launch.as_mut().unwrap();
+        launch.chosen = Some("aider");
+        launch.model_picker.model = Some("its own".into());
         h.run_steps(2);
         h.get_by_label("Configure aider");
         h.state_mut().agents.clear();
         h.run_steps(2);
         h.get_by_label("Blank Terminal");
+        // The next agent does not start with the model of the one that is gone.
+        let launch = h.state().agent_launch.as_ref().unwrap();
+        assert_eq!(launch.model_picker.model, None);
         assert_eq!(h.state().agent_launch_prompt(), Some("Look at this"));
         Ok(())
     }
