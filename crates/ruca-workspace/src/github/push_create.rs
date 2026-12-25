@@ -53,7 +53,7 @@ pub struct Fields<'a> {
 
 pub enum Submitted {
     Created(u64),
-    /// This one is open, but not in the stack it was meant for, and why.
+    /// This one is open, but not known to be in the stack it was meant for, and why.
     Unstacked(u64, String),
     /// Someone else opened this one for the branch. Nothing was created.
     Open(u64),

@@ -32,7 +32,7 @@ pub struct Parents {
 }
 
 impl Parents {
-    /// The one whose last commit the checkout contains, the nearest if there are several.
+    /// The one whose last commit the branch contains, the nearest if there are several.
     pub fn nearest(&self) -> Option<&Parent> {
         self.open.get(self.nearest?)
     }
@@ -43,7 +43,7 @@ impl Parents {
         found.next().filter(|_| found.next().is_none())
     }
 
-    /// Forgets what the checkout builds on, once it is another one.
+    /// Forgets what the branch builds on, once it is another one.
     pub fn moved(&mut self) {
         self.nearest = None;
     }
@@ -64,7 +64,7 @@ fn leads_to(pulls: &[ApiPull], pull: &ApiPull, branch: &str) -> bool {
     true
 }
 
-/// Reads what a pull request of the checked-out `branch` can go into besides `default`, in one
+/// Reads what a pull request of the local `branch` can go into besides `default`, in one
 /// request.
 pub fn parents(
     path: &Path,
@@ -87,6 +87,8 @@ pub fn parents(
             head != branch && head != default && !leads_to(&pulls, pull, branch)
         })
         .collect();
+    // The branch of the form, which need not be the one checked out by now.
+    let tip = format!("refs/heads/{branch}");
     // What the default branch has too says nothing about the branch this one started from.
     let trunk = format!("^refs/remotes/origin/{default}");
     let commits = remote::lines(
@@ -96,7 +98,7 @@ pub fn parents(
             "--topo-order",
             "--max-count=1000",
             "--ignore-missing",
-            "HEAD",
+            &tip,
             &trunk,
             "--",
         ],
@@ -173,14 +175,14 @@ pub(super) fn create(
     if refusal.reason != "stack_creation_unconfirmed" {
         return Err(io::Error::other(refusal.text));
     }
-    // Without a clear answer GitHub may have created it, and only the reply was lost.
+    // Without a clear answer GitHub may have created it anyway.
     match repository.open_pull(&plan.branch) {
         Ok(Some(number)) => Ok(Submitted::Unstacked(
             number,
-            "GitHub's reply was lost.".into(),
+            "GitHub gave no clear answer when it was created.".into(),
         )),
         Ok(None) => Err(io::Error::other(
-            "GitHub's reply was lost, and the pull request does not exist. You can try again.",
+            "GitHub did not confirm the pull request, and it does not exist. Check that the selected account may create one, then try again.",
         )),
         Err(error) => Err(io::Error::other(format!(
             "{error} Ruca could not confirm whether the pull request exists. Trying again looks for it first."
@@ -293,7 +295,7 @@ fn add(
         }
         "stack_creation_unconfirmed" => "GitHub does not list it yet.".into(),
         "stack_registration_failed" => {
-            "GitHub did not confirm it. Trying again adds nothing twice.".into()
+            "Try again, which adds nothing twice, or add it to the stack on GitHub.".into()
         }
         _ => answer["error"].as_str().unwrap_or_default().to_owned(),
     };
@@ -377,6 +379,9 @@ mod tests {
         let nearest = found.nearest().unwrap();
         assert_eq!((nearest.number, &*nearest.branch), (6, "parser"));
         assert!(!nearest.covered);
+        // Another branch is checked out before the form has its answer.
+        git(dir.path(), &["switch", "-q", "lexer"]);
+        assert_eq!(read(dir.path(), &known).nearest().unwrap().number, 6);
         // The user may type any of them as the base, but not the default branch or a fork's.
         assert_eq!(found.of("other").unwrap().number, 3);
         assert!(found.of("main").is_none() && found.of("patch").is_none());

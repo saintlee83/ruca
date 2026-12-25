@@ -168,26 +168,26 @@ impl Grant {
         match values.as_array().map(Vec::as_slice) {
             Some([]) => Ok(None),
             Some([v]) => {
+                let mut found = p.clone();
+                // GitHub keeps the base commit a pull request was opened with when that branch
+                // moves on, so it does not say whether this is the pair.
                 if !parent
-                    && v["base"]["ref"] != p.base
                     && let (Some(base), Some(tip)) =
                         (v["base"]["ref"].as_str(), v["base"]["sha"].as_str())
                 {
-                    let mut other = p.clone();
-                    other.base = base.to_owned();
-                    other.base_oid = tip.to_owned();
-                    let review = self
-                        .0
-                        .review(v, &other, id, false)
-                        .map_err(|_| failure("stack_parent_unverified", "unknown"))?;
+                    found.base = base.to_owned();
+                    found.base_oid = tip.to_owned();
+                }
+                let review = self
+                    .0
+                    .review(v, &found, id, parent)
+                    .map_err(|_| failure("stack_parent_unverified", "unknown"))?;
+                if found.base != p.base {
                     let mut err = failure("stack_existing_review_other_base", "validation");
                     err["createdReview"] = json!(review);
                     return Err(err);
                 }
-                self.0
-                    .review(v, p, id, parent)
-                    .map(Some)
-                    .map_err(|_| failure("stack_parent_unverified", "unknown"))
+                Ok(Some(review))
             }
             Some(_) => {
                 let mut e = if parent {

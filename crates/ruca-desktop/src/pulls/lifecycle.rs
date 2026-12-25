@@ -238,11 +238,16 @@ impl Lifecycle {
                             self.confirmed = Some((header.shown(), Change::DisableAutoMerge));
                         }
                     } else if let Some(method) = status.auto_methods.first()
-                        && !header.stacked()
                         && ui
-                            .button("Enable auto-merge")
+                            .add_enabled(
+                                !header.stacked(),
+                                egui::Button::new("Enable auto-merge"),
+                            )
                             .on_hover_text(
                                 "Merge this pull request automatically once requirements are met",
+                            )
+                            .on_disabled_hover_text(
+                                "In a stack. Enable it on GitHub, together with any open pull requests below it.",
                             )
                             .clicked()
                     {

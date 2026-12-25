@@ -69,7 +69,8 @@ fn git(path: &Path, args: &[&str]) -> String {
 
 #[derive(Clone, Copy)]
 enum OnCreate {
-    Refuse,
+    /// With this status, and nothing is created.
+    Refuse(u16),
     /// Creates it, then hangs up without a reply.
     LoseReply,
 }
@@ -159,8 +160,8 @@ fn serve(bare: PathBuf) -> Arc<Mutex<GitHub>> {
                 let asked: Value = serde_json::from_slice(&body).unwrap();
                 github.sent.push(asked.clone());
                 let next = github.next.take();
-                if matches!(next, Some(OnCreate::Refuse)) {
-                    (422, json!({}))
+                if let Some(OnCreate::Refuse(status)) = next {
+                    (status, json!({}))
                 } else {
                     let name = |side: &str| asked[side].as_str().unwrap().to_owned();
                     let pull = pull(&bare, 7, &asked["title"], &name("head"), &name("base"));
@@ -566,7 +567,7 @@ fn a_refused_creation_after_the_push_retries_only_the_creation() {
         return;
     }
     let mut f = Fixture::new();
-    f.github.lock().unwrap().next = Some(OnCreate::Refuse);
+    f.github.lock().unwrap().next = Some(OnCreate::Refuse(422));
     f.compose(PUSH);
     f.confirm(PUSH, 1);
     f.wait("Push succeeded, but PR creation failed: GitHub refused it.");

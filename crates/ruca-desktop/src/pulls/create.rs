@@ -186,7 +186,9 @@ impl Pulls {
                 pushed.open = Some(number);
                 let stack = pushed.above.as_ref();
                 let stack = stack.map_or_else(String::new, |(n, _)| format!(" of #{n}"));
-                format!("PR #{number} is open, but it is not in the stack{stack}. {why}")
+                format!(
+                    "PR #{number} is open, but could not be confirmed in the stack{stack}. {why}"
+                )
             }
             Ok(Ok(Submitted::Open(number))) => {
                 pushed.open = Some(number);

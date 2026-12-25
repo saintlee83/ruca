@@ -87,11 +87,17 @@ fn a_pull_request_that_missed_its_stack_is_added_without_creating_another() {
     f.choose_stack();
     f.github.lock().unwrap().refuse_stack = true;
     f.confirm(PUSH, 1);
-    f.wait("PR #7 is open, but it is not in the stack of #12.");
+    f.wait("PR #7 is open, but could not be confirmed in the stack of #12.");
     f.window.get_by_label("Open PR #7");
     // Nothing is said to be pushed or created any more.
     f.window
         .get_by_label("PR #7 is open for feature in acme/app.");
+    // The parent goes on. #7 keeps the base commit it was opened with, as on GitHub.
+    let tree = ["commit-tree", "parser^{tree}", "-p", "parser", "-m", "More"];
+    let more = format!("{}:refs/heads/parser", git(&f.repo, &tree));
+    git(&f.repo, &["push", "-q", "origin", &more]);
+    let parent = pull(&f.bare, 12, &json!("Add a parser"), "parser", "main");
+    f.github.lock().unwrap().open[0] = parent;
     f.confirm("Stack it above #12", 2);
     f.wait_created();
     assert_eq!(f.sent().len(), 1);
@@ -108,7 +114,7 @@ fn a_lost_reply_leaves_the_pull_request_to_be_stacked() {
     f.choose_stack();
     f.github.lock().unwrap().next = Some(OnCreate::LoseReply);
     f.confirm(PUSH, 1);
-    f.wait("GitHub's reply was lost.");
+    f.wait("GitHub gave no clear answer when it was created.");
     // Closed meanwhile, it is not replaced by another.
     let closed = f.github.lock().unwrap().open.pop();
     f.confirm("Stack it above #12", 1);
@@ -118,6 +124,20 @@ fn a_lost_reply_leaves_the_pull_request_to_be_stacked() {
     f.confirm("Stack it above #12", 1);
     f.wait_created();
     assert_eq!((f.sent().len(), f.stacking().len()), (1, 1));
+}
+
+#[test]
+fn an_account_that_may_not_create_is_not_told_of_a_lost_reply() {
+    if !isolated("stack::an_account_that_may_not_create_is_not_told_of_a_lost_reply") {
+        return;
+    }
+    let mut f = Fixture::on_parser();
+    f.choose_stack();
+    // GitHub's answer to a token without the right to write.
+    f.github.lock().unwrap().next = Some(OnCreate::Refuse(404));
+    f.confirm(PUSH, 1);
+    f.wait("it does not exist. Check that the selected account may create one");
+    assert_eq!((f.sent().len(), f.stacking().len()), (1, 0));
 }
 
 #[test]
