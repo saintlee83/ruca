@@ -137,6 +137,21 @@ fn the_end_of_the_turn_queues_what_was_not_written_and_shows_what_was() -> io::R
 }
 
 #[test]
+fn an_unread_message_comes_back_before_one_queued_after_it() -> io::Result<()> {
+    let f = running(false)?;
+    let chats = f.chats();
+    let first = chats.queue_add(f.chat, "first".into())?;
+    // Both in one moment, or the clock was set back between them.
+    let ahead = "UPDATE chat_prompts SET created=created+60000";
+    chats.db.execute(ahead, []).map_err(db_err)?;
+    assert!(chats.steer(f.chat, first.id, 1, f.session)?);
+    chats.queue_add(f.chat, "later".into())?;
+    f.end();
+    assert_eq!(f.queue(), [("first".into(), 2), ("later".into(), 1)]);
+    Ok(())
+}
+
+#[test]
 fn a_read_message_is_kept_past_the_step_limit_and_found() -> io::Result<()> {
     let f = running(false)?;
     let chats = f.chats();

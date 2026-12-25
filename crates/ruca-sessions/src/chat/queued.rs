@@ -217,9 +217,11 @@ impl Chats {
     fn insert_queued(&self, chat: Uuid, prompt: String, images: &[Uuid]) -> io::Result<Queued> {
         let id = Uuid::new_v4();
         let stored = serde_json::to_string(images)?;
+        // After those on their way into the running turn too: what it does not read comes back.
         let n=self.db.execute(
             "INSERT INTO chat_prompts(id,chat,prompt,revision,created,image_ids)
-             SELECT ?1,?2,?3,1,max(?4,coalesce((SELECT max(created)+1 FROM chat_prompts WHERE chat=?2),0)),?5 WHERE (SELECT count(*) FROM chat_prompts WHERE chat=?2)<128
+             SELECT ?1,?2,?3,1,max(?4,coalesce((SELECT max(created)+1 FROM
+                (SELECT created FROM chat_prompts WHERE chat=?2 UNION ALL SELECT created FROM chat_steers WHERE chat=?2)),0)),?5 WHERE (SELECT count(*) FROM chat_prompts WHERE chat=?2)<128
                AND NOT EXISTS(SELECT 1 FROM json_each(?5) i WHERE NOT EXISTS(
                   SELECT 1 FROM chat_attachments a WHERE a.id=i.value AND a.chat=?2 AND a.ready=1))",
             params![id.to_string(),chat.to_string(),&prompt,now(),stored]).map_err(db_err)?;
