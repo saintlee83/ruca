@@ -93,7 +93,7 @@ Default-visible navigation surfaces that only read data the desktop already hold
 - ✓ [M] Add Current Tab, Open Tabs and Recent Chats & Terminals sections — `sidebar/recent_tabs.rs` — The jump palette shows six recent tabs, expands the list and resolves a tab by workspace and key.
 - ✓ [M] Add the Actions & Settings section — `sidebar.rs, shortcuts.rs, settings.rs`
 - ✓ [S] Add Create worktree "query" and Go to project rows — `sidebar.rs jump_palette`
-- ✓ [M] Complete Go to file: recents first, more-matches note, key hints, absolute paths — `search.rs QuickOpen`
+- ✓ [M] Complete Go to file: recents first, more-matches note, loading and 50,000-file notes, key hints, absolute paths — `search.rs QuickOpen`
 - ✓ [M] Show a Switch Tab overlay on Ctrl+Tab with a Tab order setting — `tabs.rs recent, shortcuts.rs, settings.rs`
 - ✓ [M] Open the workspace board as a sidebar drawer with status lanes and counts — `board.rs, sidebar.rs`
 - ✓ [M] Add board search, New workspace in status, pin drop and box selection — `board.rs`
@@ -233,7 +233,7 @@ Editor surfaces that are visible by default and UI-only — 11 tasks (S 5 · M 5
 - ✓ [S] Add case, word, regex and preserve-case to find — `find.rs`
 - ✓ [S] Add Copy Path to Line, relative and remote URL copies — `workbench.rs`
 - ✓ [M] Reload clean files on disk change and show a banner for edited ones — `workbench/disk_change.rs` — Compare, reload with a short undo window, or keep the draft after reviewing an external edit.
-- ✓ [S] Add Retry, Open with default app, Open anyway and non-UTF-8 opening — `document/encoding.rs` — Save preserves UTF-8 and UTF-16 with a byte order mark. Unmarked UTF-16 and UTF-32 are unsupported.
+- ✓ [S] Add Retry, Open with default app, Open anyway and non-UTF-8 opening — `document/encoding.rs` — Save preserves UTF-8 and UTF-16 with a byte order mark. Unmarked UTF-16 and UTF-32 are unsupported. A file opened anyway is read-only and follows the disk.
 - ✓ [M] Add a default Markdown view menu and preview to the side — `workbench.rs`
 - ✓ [M] Render front matter, code copy, find, callouts and local images in Markdown — `workbench/preview_find.rs` — Search runs inside a rendered preview, including headings, tables and inline formatting.
 - ✓ [M] Add the Markdown table of contents panel — `workbench.rs`

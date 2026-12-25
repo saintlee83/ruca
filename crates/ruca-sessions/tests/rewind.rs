@@ -250,9 +250,12 @@ fn a_chat_that_works_waits_or_went_on_stays_as_it_is() -> io::Result<()> {
             chat.start("wait")?;
             let db = Connection::open(chat.profile().join("sessions/chats.sqlite3")).unwrap();
             let reached = "SELECT EXISTS(SELECT 1 FROM chat_turn_ends WHERE session=?)";
+            // What it said can be stored after the place it reached.
             chat.until(|turn| {
-                db.query_row(reached, [turn.session.to_string()], |r| r.get(0))
-                    .unwrap()
+                turn.answer.ends_with("wait")
+                    && db
+                        .query_row(reached, [turn.session.to_string()], |r| r.get(0))
+                        .unwrap()
             })?;
             chat.refused(&two, "Claude is working")?;
             let refused = chat.chats()?.rewind(&shown).unwrap_err().to_string();

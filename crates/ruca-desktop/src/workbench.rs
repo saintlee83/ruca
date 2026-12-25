@@ -2897,9 +2897,14 @@ impl Desktop {
                             ui.close();
                         }
                     });
-                    if doc.dirty() {
+                    let state = if doc.read_only {
+                        Some("Read-only")
+                    } else {
+                        doc.dirty().then_some("Unsaved")
+                    };
+                    if let Some(state) = state {
                         ui.add(
-                            Label::new(RichText::new("Unsaved").size(12.0).color(p.foreground))
+                            Label::new(RichText::new(state).size(12.0).color(p.foreground))
                                 .selectable(false),
                         );
                     }
@@ -3147,6 +3152,9 @@ impl Desktop {
                         None => find.step(&now, step == Some(Step::Next)),
                     };
                 }
+                Some(Step::Replace | Step::ReplaceAll) if doc.read_only => {
+                    crate::toast::info(ui.ctx(), "This file is read-only: it was opened anyway.");
+                }
                 Some(Step::Replace) => {
                     reveal = find.replace(&mut doc.text);
                     edited = true;
@@ -3316,9 +3324,10 @@ impl Desktop {
                 let marks = ui.painter().add(egui::Shape::Noop);
 
                 // Keep the hit target registered in both groups so the very first
-                // press can place the caret. Only the front document can mutate.
+                // press can place the caret. Only the front document can mutate, and not
+                // one opened anyway: its edits could never be saved.
                 let mut background;
-                let text: &mut dyn egui::TextBuffer = if focused {
+                let text: &mut dyn egui::TextBuffer = if focused && !doc.read_only {
                     &mut doc.text
                 } else {
                     background = doc.text.as_str();
@@ -3349,6 +3358,10 @@ impl Desktop {
                     .layouter(&mut layouter)
                     .show(ui);
                 crate::text_menu::drawn(&output, markdown);
+                if doc.read_only {
+                    // Once the file can be edited, undo must not bring back what could not be read.
+                    output.state.clear_undoer();
+                }
                 parent.expand_to_include_rect(ui.min_rect());
                 if let Some(view) = display.as_mut() {
                     let mut backdrop = vec![];
