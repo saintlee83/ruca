@@ -2220,7 +2220,7 @@ impl Chat {
                                 let top = ui.cursor().top();
                                 geometry.turn(t.number, top, origin);
                                 let edge = [last, new].map(|n| n == Some(t.number));
-                                if geometry.skip(ui, t, edge) {
+                                if !self.walk.marks() && geometry.skip(ui, t, edge) {
                                     continue;
                                 }
                                 let parent = &mut *ui;
