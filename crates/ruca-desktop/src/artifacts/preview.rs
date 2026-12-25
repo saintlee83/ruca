@@ -297,11 +297,11 @@ impl Builder {
                 }
             }
             "p" | "section" | "article" | "header" | "footer" | "div" | "address" | "aside"
-            | "main" | "table" | "figure" | "figcaption" | "summary" | "details" | "dt" | "dd" => {
+            | "main" | "table" | "figure" | "figcaption" | "summary" | "details" | "dt" | "dd"
                 // A list item's first paragraph stays beside its marker.
-                if !(open && self.marker) {
-                    self.flush();
-                }
+                if !(open && self.marker) =>
+            {
+                self.flush();
             }
             "br" if open => self.flush(),
             "hr" if open => {

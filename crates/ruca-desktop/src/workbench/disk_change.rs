@@ -56,7 +56,7 @@ struct Comparison {
 
 enum Read {
     Loading(Job<(Document, Lines)>),
-    Ready(Document, Lines),
+    Ready(Box<Document>, Lines),
     Failed(String),
 }
 
@@ -132,7 +132,7 @@ impl Comparison {
             && let Some(result) = job.poll()
         {
             self.read = match result {
-                Ok((disk, lines)) => Read::Ready(disk, lines),
+                Ok((disk, lines)) => Read::Ready(Box::new(disk), lines),
                 Err(error) => Read::Failed(error.to_string()),
             };
         }
@@ -380,7 +380,7 @@ impl Desktop {
             Some(Action::Compare) => self.disk_change.comparison = Some(compare),
             Some(choice) => {
                 if let Read::Ready(disk, _) = compare.read {
-                    self.apply_disk_choice(ctx, index, choice, disk);
+                    self.apply_disk_choice(ctx, index, choice, *disk);
                 }
             }
         }
