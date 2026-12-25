@@ -74,10 +74,9 @@ impl Walk {
         }
         self.editable = editable;
         // Menus and dialogs have the keys to themselves, and give them back to the message.
-        if !Popup::is_any_open(ctx)
-            && ctx.memory(|m| m.top_modal_layer().is_none())
-            && self.follow(ui)
-        {
+        if Popup::is_any_open(ctx) || ctx.memory(|m| m.top_modal_layer().is_some()) {
+            self.moved = None;
+        } else if self.follow(ui) {
             // Tab has left their last control, for the composer and not for their stop.
             self.stop = None;
             return;
@@ -209,6 +208,8 @@ impl Walk {
             Some(at) => at.saturating_add_signed(by).min(last),
             None => self.in_view().unwrap_or_default(),
         };
+        // Alt with an arrow is another command.
+        let plain = ctx.input(|i| !i.modifiers.alt);
         let to = ctx.input_mut(|i| {
             [
                 (Key::ArrowUp, step(-1), Align::TOP),
@@ -217,7 +218,7 @@ impl Walk {
                 (Key::End, last, Align::BOTTOM),
             ]
             .into_iter()
-            .find(|(key, ..)| i.consume_key(Modifiers::NONE, *key))
+            .find(|(key, ..)| plain && i.consume_key(Modifiers::NONE, *key))
         });
         if let Some((_, to, align)) = to {
             let name = self.messages[to].name;
@@ -398,6 +399,10 @@ fn spoken(who: &str, at: Option<u64>, body: Body<'_>) -> String {
     }
     let when = at.and_then(|ms| transcript::local_time(ms, &jiff::Zoned::now()));
     let when = when.map_or_else(String::new, |(short, _)| format!(", {short}"));
+    if words.is_empty() {
+        // A picture on its own.
+        return format!("{who}{when}");
+    }
     format!("{who}{when}: {words}")
 }
 

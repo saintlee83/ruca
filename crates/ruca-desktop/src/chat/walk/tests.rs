@@ -141,6 +141,8 @@ fn arrows_move_the_mark_into_view_and_page_keys_leave_it() -> io::Result<()> {
     press(&mut h, Modifiers::NONE, Key::ArrowUp);
     seen(&h, "First question");
     h.get_by_label("Reply to your message");
+    press(&mut h, Modifiers::ALT, Key::ArrowDown);
+    seen(&h, "First question");
     let top = |h: &Window| h.get_by_label("First question").rect().top();
     let before = top(&h);
     press(&mut h, Modifiers::NONE, Key::PageDown);
@@ -332,5 +334,12 @@ fn a_message_says_who_wrote_it_when_and_the_start_of_its_text() -> io::Result<()
     press(&mut h, Modifiers::NONE, Key::ArrowUp);
     let label = focused(&h);
     assert!(label.starts_with("You, ") && label.ends_with(": Third question"));
+    h.state_mut().turns.last_mut().unwrap().prompt.clear();
+    h.run_steps(4);
+    let label = focused(&h);
+    assert!(
+        label.starts_with("You, ") && !label.ends_with(' '),
+        "{label:?}"
+    );
     Ok(())
 }
