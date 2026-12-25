@@ -1105,7 +1105,9 @@ mod tests {
             let app = h.state_mut();
             app.settings.app_rail = rail;
             app.sidebar_open = rail;
+            let workspace = app.workspace.clone().unwrap();
             app.change_entry(crate::sidebar::Prompt::Rename {
+                workspace,
                 path: "notes".into(),
                 name: "renamed".into(),
             })?;

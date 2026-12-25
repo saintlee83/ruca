@@ -365,7 +365,9 @@ fn the_menu_undoes_the_explorer_s_last_change_once_and_only_its_own() -> io::Res
     let (mut h, dir, _) = window(root.path())?;
     let ctx = h.ctx.clone();
     let allowed = |h: &Window, action| State::read(h.state(), &ctx).allowed(action);
+    let workspace = h.state().workspace.clone().unwrap();
     let rename = |from: &str, name: &str| Prompt::Rename {
+        workspace: workspace.clone(),
         path: from.into(),
         name: name.into(),
     };
@@ -410,7 +412,9 @@ fn the_menu_undoes_the_explorer_s_last_change_once_and_only_its_own() -> io::Res
 fn a_dialog_without_the_focus_keeps_undo_from_the_explorer() -> io::Result<()> {
     let root = tempfile::tempdir()?;
     let (mut h, dir, _) = window(root.path())?;
+    let workspace = h.state().workspace.clone().unwrap();
     h.state_mut().change_entry(Prompt::Rename {
+        workspace,
         path: "notes".into(),
         name: "renamed".into(),
     })?;
