@@ -593,9 +593,46 @@ impl PullAction<'_> {
         }
         Ok(result)
     }
+
+    /// Only a merge that GitHub forbids is followed by a look at whether that is for a stack.
+    fn send_or_explain(&self, base_url: &str, token: Option<&str>) -> io::Result<Value> {
+        self.send(base_url, token).map_err(|error| {
+            let forbidden = error
+                .get_ref()
+                .and_then(|cause| cause.downcast_ref())
+                .is_some_and(|HttpFailure(status, _)| *status == 403);
+            match self {
+                Self::Merge { number, .. } if forbidden => Self::Show(*number)
+                    .send(base_url, token)
+                    .and_then(|pull| {
+                        check_no_stack(
+                            &pull,
+                            "This pull request is in a stack, which Ruca cannot merge. GitHub refused it and merged nothing. Merge it on GitHub, together with any open pull requests below it.",
+                        )
+                    })
+                    .err()
+                    .filter(|told| told.kind() == io::ErrorKind::Unsupported)
+                    .unwrap_or(error),
+                _ => error,
+            }
+        })
+    }
 }
+
+/// GitHub's requests to merge one pull request, now or later, do not take one of a stack.
+pub const STACK_MERGE: &str = "This pull request is in a stack, which Ruca cannot merge. Nothing was sent. Merge it on GitHub, together with any open pull requests below it.";
+pub const STACK_AUTO_MERGE: &str = "This pull request is in a stack, for which only GitHub's page can enable auto-merge. Nothing was sent.";
+
+/// Refuses it with one of the texts above. The kind of the error tells it from other refusals.
+fn check_no_stack(pull: &Value, refusal: &'static str) -> io::Result<()> {
+    if pull["stack"].is_object() {
+        return Err(io::Error::new(io::ErrorKind::Unsupported, refusal));
+    }
+    Ok(())
+}
+
 pub fn pull_action(path: &Path, action: PullAction<'_>) -> io::Result<Value> {
-    action.send(&repository(path)?, token(path)?.as_deref())
+    action.send_or_explain(&repository(path)?, token(path)?.as_deref())
 }
 
 #[cfg(test)]
@@ -679,6 +716,49 @@ mod tests {
         );
         assert!(action.send(&base, Some("local-test")).is_err());
         server.join().unwrap();
+    }
+
+    #[test]
+    fn a_merge_github_forbids_for_a_stack_says_so_and_others_send_one_request() {
+        let commit = "3".repeat(40);
+        let merge = |replies: Vec<(u16, Value)>| {
+            let steps = replies
+                .into_iter()
+                .map(|(status, v)| (status, v.to_string()));
+            let action = PullAction::Merge {
+                number: 23,
+                commit: &commit,
+                strategy: MergeStrategy::Merge,
+            };
+            let (result, requests) = service_test::serve(steps.collect(), |origin| {
+                action.send_or_explain(&format!("{origin}/repos/acme/repo/pulls"), Some("test"))
+            });
+            let sent: Vec<_> = requests.into_iter().map(|r| r.method).collect();
+            (result.map_err(|e| e.to_string()), sent)
+        };
+        let forbidden = json!({"message":"Merging stacked PRs via this endpoint is not supported"});
+        let (stacked, sent) = merge(vec![
+            (403, forbidden.clone()),
+            (200, json!({"number":23,"stack":{"number":5}})),
+        ]);
+        let stacked = stacked.unwrap_err();
+        assert!(
+            stacked.starts_with("This pull request is in a stack"),
+            "{stacked}"
+        );
+        assert!(stacked.contains("merged nothing"), "{stacked}");
+        assert_eq!(sent, ["PUT", "GET"]);
+        // Not in one, or it cannot be told: what GitHub answered stays.
+        for look in [(200, json!({"number":23,"stack":null})), (502, json!({}))] {
+            let (refused, _) = merge(vec![(403, forbidden.clone()), look]);
+            assert!(refused.unwrap_err().contains("HTTP 403"));
+        }
+        let (refused, sent) = merge(vec![(409, json!({}))]);
+        assert!(refused.unwrap_err().contains("HTTP 409"));
+        assert_eq!(sent, ["PUT"]);
+        let (merged, sent) = merge(vec![(200, json!({"merged":true,"sha":commit}))]);
+        assert!(merged.is_ok());
+        assert_eq!(sent, ["PUT"]);
     }
 
     #[test]

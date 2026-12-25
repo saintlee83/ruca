@@ -5,7 +5,7 @@
 use super::{Header, PullAction, Revision, access, invalid, repository, token};
 use crate::accounts::Access;
 use crate::github::{
-    HttpFailure, MergeStrategy,
+    HttpFailure, MergeStrategy, STACK_AUTO_MERGE, check_no_stack,
     manage::{self, GraphFailure},
 };
 use serde_json::{Value, json};
@@ -193,10 +193,8 @@ impl Shown {
             ));
         }
         // GitHub's page has it for a stack, where it merges those below too. Its API refuses it.
-        if matches!(change, Change::EnableAutoMerge(_)) && now.stacked() {
-            return Err(invalid(
-                "This pull request is in a stack, for which only GitHub's page can enable auto-merge. Nothing was sent.",
-            ));
+        if matches!(change, Change::EnableAutoMerge(_)) {
+            check_no_stack(&now.item, STACK_AUTO_MERGE)?;
         }
         if !now.item["node_id"].as_str().is_some_and(manage::node_id) {
             return Err(invalid(
