@@ -67,7 +67,10 @@ impl GraphAction {
                         start: &commit,
                     },
                 )?;
-                change_branch(&path, BranchAction::Switch { name: &name })?;
+                // The branch is there now: said, or a second try would only find it taken.
+                change_branch(&path, BranchAction::Switch { name: &name }).map_err(|e| {
+                    std::io::Error::other(format!("Created {name}, but did not switch to it. {e}"))
+                })?;
                 Ok(format!("Created {name}."))
             }
             GraphAction::CherryPick(commit) => {
