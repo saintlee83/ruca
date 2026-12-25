@@ -51,7 +51,7 @@ fn reclaims_clean_checkout_and_restores_current_branch_without_overwriting_an_oc
     store.set_parent(&p, &w.path, Some(&p.path))?;
     let original = ruca_workspace::lineage::Checkout::read(&p.path, &w.path)?;
     let task = "https://github.com/acme/repo/issues/19";
-    store.link_created_task(&p, &w, task, &original)?;
+    store.link_created_task(&p, &w, task, &original, true)?;
     let before = store.publish_caller_parent(&p, &w.path, &original)?;
     assert!(store.archive_checkout(&p, &w.path, "incorrect").is_err());
     fs::write(w.path.join("ignored"), "preserve")?;
