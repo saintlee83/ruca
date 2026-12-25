@@ -210,6 +210,8 @@ With write access, a pull request's page can also merge, squash or rebase it, cl
 
 **Add a comment** at the end of the conversation, also in the **Checks** panel, comments on the pull request itself. The pencil beside the title and **Edit description** change its text, also after it was closed or merged. They are missing if GitHub says that your account may not edit it. If someone else changed the text on GitHub meanwhile, Ruca sends nothing, keeps yours, and shows theirs after you refresh the page. If GitHub's answer to a comment is lost, choose **Check and post**: Ruca looks for the comment on GitHub before it sends it again.
 
+Comments, texts, labels, people and the state of an issue or pull request are only sent with the account that read the page or list. After you select another account for the project, Ruca refuses them, keeps your text and asks you to refresh.
+
 To add an image to a comment or description of a GitHub issue or pull request, choose **Attach image** or paste it into the text. Ruca uploads it to the same repository right away, with the account selected for the project, and adds its link at the end of your text. PNG, JPEG, GIF, WebP and SVG files up to 10 MiB work. GitHub decides whether your account may upload images. The preview shows a warning sign in place of the image, because Ruca does not load images from the web.
 
 You can read public repositories without signing in. GitHub limits unauthenticated requests to 60 per hour per IP address, and loading a pull request with its checks and reviews takes several requests. For private repositories, configure a GitHub account or provide `GH_TOKEN` or `GITHUB_TOKEN` with read access.

@@ -22,13 +22,13 @@ const REVIEWER_LIMIT: usize = 15;
 /// Pages of 100 names that a picker reads.
 const CHOICE_PAGES: u32 = 30;
 
-/// The item on screen.
+/// The item on screen, with the account that read its page or list. That is the one that may
+/// change it from there.
 #[derive(Clone)]
 pub enum Item {
-    Issue(Target, Remote),
-    /// With the account that read its page, which is the one that may change it from there.
+    Issue(Target, Remote, Option<Box<Access>>),
     Pull(Revision, Option<Box<Access>>),
-    Listed(Listed),
+    Listed(Listed, Option<Box<Access>>),
 }
 
 /// A pull request as a list has it. A search result does not name its commits.
@@ -219,31 +219,33 @@ impl Change {
     }
 }
 
-fn changed() -> io::Error {
+pub(super) fn changed() -> io::Error {
     invalid("The GitHub repository or account changed, so nothing was sent. Refresh this page.")
 }
 
 impl Item {
     fn remote(&self) -> Remote {
         match self {
-            Self::Issue(_, remote) => *remote,
-            Self::Pull(..) | Self::Listed(_) => Remote::Origin,
+            Self::Issue(_, remote, _) => *remote,
+            Self::Pull(..) | Self::Listed(..) => Remote::Origin,
         }
     }
 
     pub fn url(&self) -> String {
         match self {
-            Self::Issue(target, _) => target.url(),
+            Self::Issue(target, ..) => target.url(),
             Self::Pull(revision, _) => revision.url(),
-            Self::Listed(pull) => format!("https://github.com/{}/pull/{}", pull.repo, pull.number),
+            Self::Listed(pull, _) => {
+                format!("https://github.com/{}/pull/{}", pull.repo, pull.number)
+            }
         }
     }
 
     fn repository(&self) -> &str {
         match self {
-            Self::Issue(target, _) => target.repository(),
+            Self::Issue(target, ..) => target.repository(),
             Self::Pull(revision, _) => &revision.repo,
-            Self::Listed(pull) => &pull.repo,
+            Self::Listed(pull, _) => &pull.repo,
         }
     }
 
@@ -264,9 +266,9 @@ impl Item {
     /// Sends at most one request that writes. Returns the item as it is after the change.
     pub fn change(&self, path: &Path, change: &Change) -> io::Result<Value> {
         let selected = self.selection(path)?;
-        if let Self::Pull(_, reviewed) = self
-            && reviewed.as_deref() != Some(&access(path)?)
-        {
+        let (Self::Issue(.., reviewed) | Self::Pull(_, reviewed) | Self::Listed(_, reviewed)) =
+            self;
+        if reviewed.as_deref() != Some(&access(path)?) {
             return Err(changed());
         }
         self.change_at(
@@ -284,7 +286,7 @@ impl Item {
     fn read(&self, base: &str, token: Option<&str>) -> io::Result<Value> {
         let pull = |number| PullAction::Show(number).send(&format!("{base}/pulls"), token);
         match self {
-            Self::Issue(target, _) => {
+            Self::Issue(target, ..) => {
                 let path = format!("/issues/{}", target.number);
                 let item = read_json(request(Method::GET, base, &path, ACCEPT, None, token)?)?;
                 target.check_issue(&item)?;
@@ -295,7 +297,7 @@ impl Item {
                 revision.check_pull(&item)?;
                 Ok(item)
             }
-            Self::Listed(listed) => {
+            Self::Listed(listed, _) => {
                 let item = pull(listed.number)?;
                 listed.check_pull(&item)?;
                 Ok(item)
@@ -305,9 +307,9 @@ impl Item {
 
     pub fn number(&self) -> u64 {
         match self {
-            Self::Issue(target, _) => target.number,
+            Self::Issue(target, ..) => target.number,
             Self::Pull(revision, _) => revision.number,
-            Self::Listed(pull) => pull.number,
+            Self::Listed(pull, _) => pull.number,
         }
     }
 
@@ -397,7 +399,7 @@ impl Item {
                 let body = json!({"state":"closed","state_reason":reason.as_str()});
                 (Method::PATCH, format!("/issues/{number}"), Some(body))
             }
-            (Self::Issue(target, _), Change::Duplicate(other)) => {
+            (Self::Issue(target, ..), Change::Duplicate(other)) => {
                 if *other == number {
                     return Err(invalid("Choose a different issue. Nothing was sent."));
                 }
@@ -551,6 +553,7 @@ mod tests {
         Item::Issue(
             Target::from_item(&issue(json!({}))).unwrap(),
             Remote::Origin,
+            None,
         )
     }
 
@@ -792,10 +795,12 @@ mod tests {
         };
         git(&["init", "-q"]);
         git(&["remote", "add", "origin", "https://github.com/other/repo"]);
+        let change = Change::Add(Kind::Assignee, "ada".into());
         let refused = || {
-            let change = edit(Part::Title, "Old", "Mine");
-            let error = on_pull().change(dir.path(), &change).unwrap_err();
-            assert!(error.to_string().contains("account changed"), "{error}");
+            for item in [on_pull(), on_issue(), on_list()] {
+                let error = item.change(dir.path(), &change).unwrap_err();
+                assert_eq!(error.to_string(), changed().to_string());
+            }
         };
         refused();
         // This page has no account, so no selection can match it.
@@ -885,12 +890,19 @@ mod tests {
         }
     }
 
+    fn row() -> Value {
+        // A search result has another ID than the pull request and names no commits.
+        json!({"id":4200,"number":7,"node_id":"PR_7","pull_request":{},
+            "repository_url":"https://api.github.com/repos/owner/repo"})
+    }
+
+    fn on_list() -> Item {
+        Item::Listed(Listed::from_item(&row()).unwrap(), None)
+    }
+
     #[test]
     fn a_listed_pull_request_is_the_one_that_changes() {
-        // A search result has another ID than the pull request and names no commits.
-        let row = json!({"id":4200,"number":7,"node_id":"PR_7","pull_request":{},
-            "repository_url":"https://api.github.com/repos/owner/repo"});
-        let item = Item::Listed(Listed::from_item(&row).unwrap());
+        let item = on_list();
         assert_eq!(item.url(), on_pull().url());
         let ada = || Change::Add(Kind::Assignee, "ada".into());
         let now = |changes: Value| {
@@ -907,7 +919,7 @@ mod tests {
         other["node_id"] = "PR_8".into();
         let (result, writes) = run(&item, ada(), vec![(200, other)], true);
         assert!(result.is_err() && writes.is_empty());
-        let mut issue = row;
+        let mut issue = row();
         issue.as_object_mut().unwrap().remove("pull_request");
         assert!(Listed::from_item(&issue).is_none());
     }

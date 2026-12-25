@@ -22,6 +22,7 @@ pub(crate) use create::Writing;
 use eframe::egui::{self, Margin, pos2};
 use ruca_workspace::github::work_items::tasks::{Kind, Page};
 use ruca_workspace::{
+    accounts::Access,
     github::{PullAction, PullRequest, checks, pull_action, pull_details},
     index::{GitInspect, inspect_git},
 };
@@ -126,7 +127,7 @@ impl From<PullRequest> for Row {
 impl Row {
     /// GitHub's search endpoint returns author and status but omits branch names.
     /// Keep the branch pair when listing open PRs through the pulls endpoint.
-    fn task(item: &serde_json::Value) -> Option<Self> {
+    fn task(item: &serde_json::Value, access: &Option<Box<Access>>) -> Option<Self> {
         let detail = match (item["head"]["ref"].as_str(), item["base"]["ref"].as_str()) {
             (Some(head), Some(base)) => format!("{head} → {base}"),
             _ => {
@@ -164,7 +165,7 @@ impl Row {
             number: item["number"].as_u64()?,
             title: item["title"].as_str()?.to_owned(),
             detail,
-            people: people::Listed::from_item(item),
+            people: people::Listed::from_item(item, access),
         })
     }
 
@@ -240,9 +241,10 @@ impl Pulls {
     pub(crate) fn selected_task(
         path: &Path,
         item: &serde_json::Value,
+        access: &Option<Box<Access>>,
         ctx: &egui::Context,
     ) -> Option<Self> {
-        let row = Row::task(item)?;
+        let row = Row::task(item, access)?;
         let number = row.number;
         let mut pulls = Self::unloaded_tasks(path);
         pulls.rows.push(row);
@@ -378,7 +380,9 @@ impl Pulls {
     }
     #[cfg(test)]
     pub(crate) fn set_rows(&mut self, rows: &[serde_json::Value]) {
-        self.rows = rows.iter().filter_map(Row::task).collect();
+        self.rows = (rows.iter())
+            .filter_map(|item| Row::task(item, &None))
+            .collect();
     }
     fn new(path: &Path, ctx: &egui::Context, search: Option<Search>) -> Self {
         let mut pane = Self {
@@ -548,7 +552,8 @@ impl Pulls {
                     if let Some(search) = &mut self.search {
                         search.loaded(&page);
                     }
-                    self.rows = page.rows.iter().filter_map(Row::task).collect();
+                    let row = |item| Row::task(item, &page.access);
+                    self.rows = page.rows.iter().filter_map(row).collect();
                     self.badges.start(ctx, &self.path, &self.rows);
                 }
                 Ok(Reply::Pull(header)) => {
@@ -974,7 +979,7 @@ mod tests {
                 pane.show(ui, true, None);
             },
             Pulls {
-                rows: vec![Row::task(&row).unwrap()],
+                rows: vec![Row::task(&row, &None).unwrap()],
                 more: true,
                 ..Default::default()
             },
@@ -1083,15 +1088,15 @@ mod tests {
     #[test]
     fn task_pr_rows_show_the_branch_pair_or_the_search_status_and_author() {
         let mut row = serde_json::json!({"number": 2, "title":"Save", "user":{"login":"ada"}, "state":"closed", "pull_request":{"merged_at":"2026-01-01"}});
-        assert_eq!(Row::task(&row).unwrap().detail, "Merged · @ada");
+        assert_eq!(Row::task(&row, &None).unwrap().detail, "Merged · @ada");
         row["pull_request"]["merged_at"] = serde_json::Value::Null;
-        assert_eq!(Row::task(&row).unwrap().detail, "Closed · @ada");
+        assert_eq!(Row::task(&row, &None).unwrap().detail, "Closed · @ada");
         row["state"] = "open".into();
         row["draft"] = true.into();
-        assert_eq!(Row::task(&row).unwrap().detail, "Draft · @ada");
+        assert_eq!(Row::task(&row, &None).unwrap().detail, "Draft · @ada");
         row["head"]["ref"] = "feature".into();
         row["base"]["ref"] = "main".into();
-        assert_eq!(Row::task(&row).unwrap().detail, "feature → main");
+        assert_eq!(Row::task(&row, &None).unwrap().detail, "feature → main");
     }
 
     #[test]

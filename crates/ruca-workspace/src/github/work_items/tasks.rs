@@ -1,8 +1,11 @@
 //! One repository and one kind per desktop Tasks list. The CLI's mixed lists retain
 //! their separate plain-title search contract.
 
-use super::{ACCEPT, Source, invalid, read_json, request, search_rows, token};
-use crate::github::issues::Remote;
+use super::{ACCEPT, Source, invalid, read_json, request, search_rows};
+use crate::{
+    accounts::Access,
+    github::{access, issues::Remote},
+};
 use reqwest::{Method, Url, header::LINK};
 use serde_json::Value;
 use std::{collections::HashSet, io, path::Path};
@@ -29,6 +32,8 @@ pub struct Page {
     pub pages: u32,
     /// The search API returns a count. The ordinary pulls API returns page links.
     pub total: Option<u64>,
+    /// The account that read it, which is the one that may change an item from there.
+    pub access: Option<Box<Access>>,
 }
 
 impl Query {
@@ -202,7 +207,11 @@ impl Query {
 
     pub fn read(&self, path: &Path, page: u32) -> io::Result<Page> {
         let (base, _) = Source::Origin.resolve(path)?;
-        self.read_at(&base, page, token(path)?.as_deref())
+        let access = access(path)?;
+        Ok(Page {
+            access: Some(Box::new(access.clone())),
+            ..self.read_at(&base, page, access.token.as_deref())?
+        })
     }
 
     /// Read the selected issue source without changing the PR list's origin.
@@ -217,7 +226,10 @@ impl Query {
             return Err(invalid("The issue source only applies to GitHub issues."));
         }
         let selection = remote.selection(path)?;
-        let result = self.read_at(&selection.target.base, page, selection.token.as_deref())?;
+        let result = Page {
+            access: Some(Box::new(access(path)?)),
+            ..self.read_at(&selection.target.base, page, selection.token.as_deref())?
+        };
         if remote.selection(path)? != selection {
             return Err(invalid(
                 "The selected GitHub repository or account changed. Refresh the Tasks list.",
@@ -258,6 +270,7 @@ impl Query {
             rows,
             pages: total.min(MAX_RESULTS).div_ceil(u64::from(PAGE_SIZE)).max(1) as u32,
             total: Some(total),
+            access: None,
         })
     }
 }
@@ -424,6 +437,7 @@ fn open_pulls(base: &str, repo: &str, page: u32, token: Option<&str>) -> io::Res
         rows,
         pages,
         total: None,
+        access: None,
     })
 }
 
