@@ -7,25 +7,37 @@ mod style;
 
 use composition::{Phase, Styling};
 use eframe::egui::{
-    self, Event, Id, ImeEvent, Key, Modifiers, Ui,
+    self, Event, EventFilter, Id, ImeEvent, Key, Modifiers, Ui,
     text::{CCursor, CCursorRange},
 };
+use std::ops::Range;
 
 /// Room for the send button, the context ring and the narrowest model picker. With less, they go
 /// on a line of their own.
 pub(super) const PICKERS_WIDTH: f32 = 140.0;
+
+/// The `@` and `/` list over a message box.
+#[derive(Clone, Copy, PartialEq)]
+pub(super) enum List {
+    Closed,
+    /// It only says that nothing was found. Escape closes it.
+    Empty,
+    /// Enter, Tab and the arrows are for its rows too.
+    Open,
+}
 
 #[derive(Clone, Copy)]
 pub(super) enum Field {
     Message {
         pane: f32,
         images: bool,
-        picker: bool,
+        picker: List,
         command: bool,
     },
     /// A group room's message, in a pane this high.
     Room {
         pane: f32,
+        picker: List,
     },
     QueueEdit,
 }
@@ -34,7 +46,7 @@ impl Field {
     fn height(self, line: f32) -> f32 {
         match self {
             Self::QueueEdit => line * 8.0 + 8.0,
-            Self::Room { pane } => (pane * 0.4).clamp(48.0, 12.0 * line + 8.0),
+            Self::Room { pane, .. } => (pane * 0.4).clamp(48.0, 12.0 * line + 8.0),
             Self::Message { pane, images, .. } => {
                 // Orca's chat dock: half the pane including its chrome.
                 // On short panes leave space for the transcript and images.
@@ -90,29 +102,67 @@ pub(super) fn composing(ui: &Ui, id: Id) -> bool {
 }
 
 fn byte_at(text: &str, index: usize) -> usize {
-    text.char_indices()
-        .nth(index)
-        .map_or(text.len(), |(at, _)| at)
+    let mut chars = text.chars();
+    if let Some(last) = index.checked_sub(1) {
+        // This skips a long text in blocks, unlike `char_indices`.
+        chars.nth(last);
+    }
+    text.len() - chars.as_str().len()
+}
+
+/// The byte the cursor stands at. None while text is selected, which what is being `composed` is
+/// too, up to the frame that ends it.
+pub(super) fn caret(ui: &Ui, id: Id, text: &str, composed: bool) -> Option<usize> {
+    let range =
+        egui::TextEdit::load_state(ui.ctx(), id).and_then(|state| state.cursor.char_range());
+    match range {
+        Some(range) if !range.is_empty() && !composed => None,
+        Some(range) => Some(byte_at(text, range.as_sorted_char_range().end)),
+        None => Some(text.len()),
+    }
 }
 
 /// Takes the characters of `range` out of `text`.
-pub(super) fn cut(text: &mut String, range: std::ops::Range<usize>) {
+pub(super) fn cut(text: &mut String, range: Range<usize>) {
     let bytes = byte_at(text, range.start)..byte_at(text, range.end);
     text.replace_range(bytes, "");
 }
 
 /// Deletes the selection as typing over it does: undo brings it back.
 pub(super) fn remove(ui: &Ui, id: Id, text: &mut String, selection: CCursorRange) {
-    let mut state = egui::TextEdit::load_state(ui.ctx(), id).unwrap_or_default();
-    let mut undo = state.undoer();
-    undo.add_undo(&(selection, text.clone()));
-    state.set_undoer(undo);
     let range = selection.as_sorted_char_range();
-    let start = CCursor::new(range.start);
-    cut(text, range);
-    state.cursor.set_char_range(Some(CCursorRange::one(start)));
+    let bytes = byte_at(text, range.start)..byte_at(text, range.end);
+    replace(ui, id, text, bytes, "");
+}
+
+/// Puts `new` in place of the bytes `at`, with the cursor behind it. One undo takes it back.
+pub(super) fn replace(ui: &Ui, id: Id, text: &mut String, at: Range<usize>, new: &str) {
+    let mut state = egui::TextEdit::load_state(ui.ctx(), id).unwrap_or_default();
+    let cursor = |at| CCursorRange::one(CCursor::new(at));
+    let before = state.cursor.char_range();
+    let before = before.unwrap_or_else(|| cursor(text.chars().count()));
+    let mut undo = state.undoer();
+    undo.add_undo(&(before, text.clone()));
+    state.set_undoer(undo);
+    let end = at.start + new.len();
+    text.replace_range(at, new);
+    let after = cursor(text[..end].chars().count());
+    state.cursor.set_char_range(Some(after));
     state.store(ui.ctx(), id);
     ui.ctx().request_repaint();
+}
+
+/// egui moves the focus along for a Tab before any widget sees the key. The field that took it
+/// gets the focus back in the next frame.
+pub(super) fn keep_focus(ui: &Ui, id: Id) {
+    let pass = ui.ctx().cumulative_pass_nr();
+    ui.data_mut(|d| d.insert_temp(id.with("indent-focus"), pass));
+}
+
+/// Whether the cursor stands in the first and in the last line on screen, as last drawn.
+pub(super) fn at_edges(ui: &Ui, id: Id) -> (bool, bool) {
+    ui.data(|d| d.get_temp(id.with("edges")))
+        .unwrap_or_default()
 }
 
 fn change(
@@ -168,14 +218,17 @@ pub(super) fn show(
     markdown: bool,
 ) -> Option<Submit> {
     let queued = matches!(field, Field::QueueEdit);
-    let picker = matches!(field, Field::Message { picker: true, .. });
+    let list = match field {
+        Field::Message { picker, .. } | Field::Room { picker, .. } => picker,
+        Field::QueueEdit => List::Closed,
+    };
+    let picker = list != List::Closed;
     // A handled Tab is an indent. egui schedules traversal before widgets
     // see the key, so reclaim focus on the next frame for that edit only.
-    if editable
-        && ui
-            .data_mut(|d| d.remove_temp::<bool>(id.with("indent-focus")))
-            .is_some()
-    {
+    let pass = ui.ctx().cumulative_pass_nr();
+    let taken = ui.data(|d| d.get_temp::<u64>(id.with("indent-focus")));
+    if editable && taken.is_some_and(|taken| taken < pass) {
+        ui.data_mut(|d| d.remove::<u64>(id.with("indent-focus")));
         ui.memory_mut(|m| m.request_focus(id));
     }
     let focused = editable && ui.memory(|m| m.has_focus(id));
@@ -234,7 +287,7 @@ pub(super) fn show(
             )
         });
         if key == Key::Tab {
-            ui.data_mut(|d| d.insert_temp(id.with("indent-focus"), true));
+            keep_focus(ui, id);
         }
     }
     let font = egui::TextStyle::Body.resolve(ui.style());
@@ -276,6 +329,27 @@ pub(super) fn show(
                 })
                 .inner;
             crate::text_menu::drawn(&output, markdown);
+            if picker {
+                // Else egui takes the focus away for Tab and Escape before the list sees them.
+                // Shift+Tab goes back, as does Tab onward from a list without a row.
+                // shortcut: egui asks before it reads the frame's keys, so a Shift+Tab whose Shift
+                // came in the same frame is lost, use its filter for modifiers once it has one.
+                let keys = EventFilter {
+                    tab: list == List::Open && !ui.input(|i| i.modifiers.shift),
+                    escape: true,
+                    vertical_arrows: true,
+                    horizontal_arrows: true,
+                };
+                ui.memory_mut(|m| m.set_focus_lock_filter(id, keys));
+            }
+            if matches!(field, Field::Message { .. }) {
+                let cursor = output.cursor_range.filter(CCursorRange::is_empty);
+                let edges = cursor.map_or((false, false), |cursor| {
+                    let row = output.galley.layout_from_cursor(cursor.primary).row;
+                    (row == 0, row + 1 >= output.galley.rows.len())
+                });
+                ui.data_mut(|d| d.insert_temp(id.with("edges"), edges));
+            }
             Styling::remember(ui, id, held.as_ref(), &output.galley.job);
             if ui
                 .data_mut(|d| d.remove_temp::<bool>(id.with("markdown-reveal")))
@@ -331,7 +405,7 @@ mod tests {
         Field::Message {
             pane,
             images,
-            picker: false,
+            picker: List::Closed,
             command: true,
         }
     }
@@ -476,7 +550,7 @@ mod tests {
         h.state_mut().field = Field::Message {
             pane: 660.0,
             images: false,
-            picker: true,
+            picker: List::Open,
             command: true,
         };
         h.key_press_modifiers(Modifiers::SHIFT, Key::Enter);

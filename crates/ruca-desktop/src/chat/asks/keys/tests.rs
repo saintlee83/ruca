@@ -319,6 +319,76 @@ fn words_are_for_the_message_box_and_never_for_a_button() -> io::Result<()> {
 }
 
 #[test]
+fn a_sentence_typed_beside_a_card_waits_in_the_message_box() -> io::Result<()> {
+    let sentence = "yes, go on with the 2 files please";
+    let root = tempfile::tempdir()?;
+    for fresh in [true, false] {
+        let f = Fixture::new(root.path())?;
+        let mut h = f.window_of(root.path(), 0.04);
+        rest(&mut h);
+        let item = f.ask("Bash", json!({"command":"ls"}));
+        h.state_mut().updated = None;
+        // Begun before the card could take the keyboard, or later.
+        until(&mut h, "the card", |h| says(h, "Allow Bash?"));
+        if !fresh {
+            until(&mut h, "its focus", |h| focused(h) == "Allow Bash?");
+            h.ctx.memory_mut(|m| m.stop_text_input());
+            rest(&mut h);
+        }
+        assert_eq!(focused(&h), "");
+        types(&mut h, sentence);
+        types(&mut h, "\n");
+        rest(&mut h);
+        stays(&mut h, &f, &item);
+        assert!(writing(&h));
+        assert_eq!(h.state().composer(), sentence);
+        let queue = |f: &Fixture| f.sessions.chats()?.queue_list(f.id);
+        assert!(queue(&f)?.is_empty());
+        // Once the user has seen where it went, Enter sends it.
+        types(&mut h, "\n");
+        until(&mut h, "the message", |h| h.state().composer().is_empty());
+        assert_eq!(queue(&f)?[0].prompt, sentence);
+        assert_eq!(f.answer(&item), None);
+    }
+    Ok(())
+}
+
+#[test]
+fn the_rest_of_an_answer_is_not_for_the_message_box_before_a_pause() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let f = Fixture::new(root.path())?;
+    let asked = json!({"questions":[{"question":"Why?","options":[]}]});
+    let first = f.ask("AskUserQuestion", asked);
+    let mut h = quick(&f, root.path(), FIELD);
+    write(&mut h, FIELD, "So");
+    let chats = f.sessions.chats()?;
+    assert!(chats.answer_ask(f.id, first.parse().unwrap(), &Answer::Dismiss)?);
+    h.state_mut().updated = None;
+    while h.state().asks.waiting() {
+        types(&mut h, "a");
+    }
+    types(&mut h, "nd so on");
+    // The next card comes while it is still typed.
+    let second = f.ask("Bash", json!({"command":"ls"}));
+    h.state_mut().updated = None;
+    while !h.state().asks.waiting() {
+        types(&mut h, "a");
+    }
+    types(&mut h, "nd on, to the end\n");
+    stays(&mut h, &f, &second);
+    assert_eq!(h.state().composer(), "");
+    assert_eq!(focused(&h), "Allow Bash?");
+
+    assert!(chats.answer_ask(f.id, second.parse().unwrap(), &Answer::Deny(None))?);
+    h.state_mut().updated = None;
+    until(&mut h, "the end", |h| !h.state().asks.waiting());
+    rest(&mut h);
+    types(&mut h, "Now");
+    assert_eq!(h.state().composer(), "Now");
+    Ok(())
+}
+
+#[test]
 fn a_button_does_not_get_the_keyboard_unseen() -> io::Result<()> {
     let root = tempfile::tempdir()?;
     let f = Fixture::new(root.path())?;
@@ -476,6 +546,7 @@ fn the_message_box_gets_the_keyboard_only_where_the_user_is() {
                     scope,
                     active: s.active,
                     field: Some(field),
+                    begun: false,
                 };
                 if s.card {
                     s.keys

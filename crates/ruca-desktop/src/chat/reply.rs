@@ -504,6 +504,17 @@ mod tests {
         h.get_by_label("Edit message").click();
         h.run_steps(3);
         assert_eq!(h.state().editing.as_ref().unwrap().words, "Update");
+        // Typing beside it goes into no other message.
+        h.ctx.memory_mut(|m| {
+            if let Some(focused) = m.focused() {
+                m.surrender_focus(focused);
+            }
+        });
+        h.run_steps(2);
+        let typed = h.state().composer().to_owned();
+        h.input_mut().events.push(egui::Event::Text("x".into()));
+        h.run_steps(3);
+        assert_eq!(h.state().composer(), typed);
         h.get_by_label("Cancel queued reply").click();
         h.run_steps(4);
         assert!(h.state().editing.as_ref().unwrap().quote.is_none());
@@ -610,11 +621,18 @@ mod tests {
         let root = tempfile::tempdir()?;
         let (_, mut h) = setup(root.path())?;
         let chat = h.state().current.unwrap();
-        h.state_mut().prompt = "look @src".into();
-        h.state_mut().mentioning = true;
-        h.state_mut().files = Some((root.path().into(), None, vec!["src/main.rs".into()]));
-        h.run_steps(2);
-        h.get_by_label("src/main.rs");
+        std::fs::create_dir(root.path().join("src"))?;
+        std::fs::write(root.path().join("src/main.rs"), "")?;
+        let mut git = std::process::Command::new("git");
+        git.arg("-C").arg(root.path()).args(["init", "-q"]);
+        assert!(git.status()?.success());
+        crate::chat::picker::tests::write(&mut h, "look @src");
+        let until = std::time::Instant::now() + Duration::from_secs(90);
+        while h.query_by_label("src/main.rs").is_none() {
+            assert!(std::time::Instant::now() < until);
+            std::thread::sleep(Duration::from_millis(5));
+            h.run_steps(1);
+        }
         let (tx, rx) = std::sync::mpsc::channel::<()>();
         h.state_mut().pending = Some(Pending {
             conversation: Some(chat),

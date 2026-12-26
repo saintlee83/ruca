@@ -162,6 +162,32 @@ fn a_message_that_went_into_a_long_turn_is_shown() -> io::Result<()> {
 }
 
 #[test]
+fn a_message_that_the_running_turn_has_yet_to_read_is_shown() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let f = Fixture::new(root.path())?;
+    let turn = f.add("Begin", "Well");
+    let steps = r#"[{"action":"Read your message","target":"Go","steer":{"images":[],"after":4}}]"#;
+    let sql = "UPDATE turns SET state='running',steps=?,created=4102444800000 WHERE number=?";
+    f.db.execute(sql, params![steps, turn]).unwrap();
+    let sql = "INSERT INTO chat_steers(id,chat,session,prompt,revision,created,image_ids)
+        SELECT ?,chat,session,?,1,1700000000000,'[]' FROM turns";
+    for n in 10..60 {
+        let row = params![Uuid::new_v4().to_string(), format!("Wait {n}")];
+        f.db.execute(sql, row).unwrap();
+    }
+    let mut h = f.window(root.path());
+    assert_eq!(h.state().rail.rows.len(), 52);
+    let bubble = |h: &Window| h.get_by_role_and_label(Role::Label, "Wait 12").rect();
+    assert!(bubble(&h).top() < 0., "{:?}", bubble(&h));
+    filter(&mut h, "wait 12");
+    h.get_by_role_and_label(Role::Button, "Wait 12").click();
+    h.run_steps(4);
+    let bubble = bubble(&h);
+    assert!((0. ..300.).contains(&bubble.top()), "{bubble:?}");
+    Ok(())
+}
+
+#[test]
 fn the_list_follows_the_chat_and_leaves_with_it() -> io::Result<()> {
     let root = tempfile::tempdir()?;
     let f = Fixture::new(root.path())?;

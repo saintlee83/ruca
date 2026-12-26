@@ -22,7 +22,7 @@ use std::{
 };
 use viewer::{Gallery, Origin, Viewer};
 
-pub(super) use data::{BYTES, deliver, prepare};
+pub(super) use data::{BYTES, deliver, prepare, without_notes};
 pub(super) const MAX: usize = 4;
 
 /// A picture from the clipboard as a PNG or JPEG, with a name for it.

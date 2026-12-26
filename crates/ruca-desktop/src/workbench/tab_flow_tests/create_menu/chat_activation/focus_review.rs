@@ -216,12 +216,11 @@ fn missing_tab_and_empty_reopen_cannot_focus_an_unfocused_composer() -> io::Resu
         h.state_mut().run_command(&ctx, command);
         h.run_steps(3);
         assert_eq!(h.ctx.memory(|m| m.focused()), None);
-        text(&mut h, "lost");
-        assert!(
-            h.state().benches[&path].chat_drafts[&id]
-                .composer()
-                .is_empty()
-        );
+        // What is typed goes there all the same, and brings the keyboard along.
+        text(&mut h, "kept");
+        let chat = &h.state().benches[&path].chat_drafts[&id];
+        assert_eq!(chat.composer(), "kept");
+        assert_eq!(h.ctx.memory(|m| m.focused()), Some(composer));
     }
     Ok(())
 }

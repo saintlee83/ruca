@@ -2163,6 +2163,24 @@ impl Desktop {
             })
     }
 
+    /// The files of the workspace at `path` that were open lately: the front one, the other open
+    /// ones, then those closed lately.
+    fn recent_files(&self, path: &Path) -> Vec<PathBuf> {
+        let mut recent: Vec<PathBuf> = vec![];
+        if let Some(tabs) = self.benches.get(path) {
+            let front = tabs.list.get(tabs.front).into_iter();
+            let closed = tabs.closed.iter().rev();
+            for tab in front.chain(&tabs.list).chain(closed) {
+                if let Tab::File(path) | Tab::Image(path) = tab
+                    && !recent.contains(path)
+                {
+                    recent.push(path.clone());
+                }
+            }
+        }
+        recent
+    }
+
     /// Takes in the branch switch a chat's details row asked for, once it ended.
     pub(crate) fn finish_branch_switch(&mut self, ctx: &egui::Context) {
         let done = self.composer_row.borrow_mut().finished();
@@ -2214,6 +2232,10 @@ impl Desktop {
                 .get(&path)
                 .is_some_and(|tabs| tabs.group.is_some());
         let peers = self.peers(&path);
+        let recent = self.recent_files(&path);
+        if self.tree_has_keys(ui.ctx()) || self.list_cursor.is_some() {
+            crate::focus::claim(ui.ctx());
+        }
         let mut front = self
             .benches
             .get_mut(&path)
@@ -2340,6 +2362,7 @@ impl Desktop {
                 let id = *id;
                 let tabs = self.benches.get_mut(&path).unwrap();
                 let chat = tabs.chat_draft(id, &self.installed_agents);
+                chat.set_recent(recent);
                 ui.push_id(("chat-draft", &path, id), |ui| {
                     chat.show_styled(
                         ui,
@@ -2358,6 +2381,7 @@ impl Desktop {
             }
             Some(Tab::Chat) => {
                 let chat = self.chat_panes.entry(path.clone()).or_default();
+                chat.set_recent(recent);
                 let width = &mut self.settings.chat_width;
                 chat.show_styled(
                     ui,
@@ -2383,6 +2407,7 @@ impl Desktop {
                     .conversations
                     .entry(*id)
                     .or_insert_with(|| crate::chat::Chat::of(*id));
+                chat.set_recent(recent);
                 let width = &mut self.settings.chat_width;
                 chat.show_styled(
                     ui,
@@ -4282,19 +4307,7 @@ impl Desktop {
             return;
         }
         if matches!(command, Command::QuickOpen | Command::GoToLine) {
-            // The front file, the other open ones, then those closed lately.
-            let mut recent: Vec<PathBuf> = vec![];
-            if let Some(tabs) = self.benches.get(&workspace) {
-                let front = tabs.list.get(tabs.front).into_iter();
-                let closed = tabs.closed.iter().rev();
-                for tab in front.chain(&tabs.list).chain(closed) {
-                    if let Tab::File(path) | Tab::Image(path) = tab
-                        && !recent.contains(path)
-                    {
-                        recent.push(path.clone());
-                    }
-                }
-            }
+            let recent = self.recent_files(&workspace);
             let mut palette = crate::search::QuickOpen::start(ctx, workspace, recent);
             if command == Command::GoToLine {
                 palette.query.push(':');
