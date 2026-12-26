@@ -374,6 +374,19 @@ fn click(
     h.step();
 }
 
+fn press_enter(h: &mut egui_kittest::Harness<'_, Window>, modifiers: Modifiers) {
+    h.input_mut().modifiers = modifiers;
+    h.input_mut().events.push(Event::Key {
+        key: Key::Enter,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers,
+    });
+    h.step();
+    h.input_mut().modifiers = Modifiers::NONE;
+}
+
 #[test]
 fn a_click_with_shift_selects_from_the_click_before() -> io::Result<()> {
     let root = tempfile::tempdir()?;
@@ -399,6 +412,15 @@ fn a_click_with_shift_selects_from_the_click_before() -> io::Result<()> {
     assert_eq!(selected(&h).as_deref(), Some("37\nline"));
     click(&mut h, "line 36", 5., Modifiers::SHIFT, 1);
     assert_eq!(selected(&h).as_deref(), Some("36\nline 37"));
+    // Shift+Enter is no click, and leaves alone what was copied elsewhere since.
+    let prefs = theme::TerminalPrefs {
+        copy_on_select: true,
+        ..Default::default()
+    };
+    theme::set_terminal_prefs(&h.ctx, prefs);
+    press_enter(&mut h, Modifiers::SHIFT);
+    let mut commands = h.output().platform_output.commands.iter();
+    assert!(!commands.any(|command| matches!(command, egui::OutputCommand::CopyText(_))));
 
     // A program with the mouse gets the plain clicks, and Shift keeps the others here.
     let session = &mut h.state_mut().pane.session;
@@ -418,6 +440,10 @@ fn a_click_with_shift_selects_from_the_click_before() -> io::Result<()> {
     h.input_mut().events.push(Event::Text("x".into()));
     h.step();
     click(&mut h, "line 38", 3., Modifiers::SHIFT, 1);
+    assert_eq!(selected(&h), None);
+    // So does clearing the pane.
+    h.state_mut().pane.clear();
+    click(&mut h, "more", 2., Modifiers::SHIFT, 1);
     assert_eq!(selected(&h), None);
     Ok(())
 }
@@ -467,6 +493,9 @@ fn a_link_of_a_program_tells_its_target_and_opens_only_an_address() -> io::Resul
     };
     theme::set_terminal_prefs(&h.ctx, prefs);
     click(&mut h, "https://bank.example", 3., Modifiers::SHIFT, 1);
+    assert!(h.state().opened.is_none());
+    // Nor does a key, while the pointer rests there.
+    press_enter(&mut h, Modifiers::NONE);
     assert!(h.state().opened.is_none());
     Ok(())
 }

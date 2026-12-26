@@ -7,6 +7,7 @@ use std::{
     io,
     num::NonZeroU16,
     path::Path,
+    process::Command,
     thread,
     time::{Duration, Instant},
 };
@@ -151,6 +152,37 @@ dd bs=1 count=1 of=key 2>/dev/null"#;
     probe.exits();
     assert_eq!(std::fs::read(tmp.path().join("line"))?, b"typed");
     assert_eq!(std::fs::read(tmp.path().join("key"))?, b"k");
+    Ok(())
+}
+
+#[test]
+fn a_shell_at_its_prompt_gets_no_answers_that_others_asked_for() -> io::Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let profile = tmp.path().join("profile");
+    let store = Store::at(&profile)?;
+    std::fs::write(tmp.path().join(".bash_profile"), "PS1='READY> '\n")?;
+    let asked = "\x1b]11;?\x1b\\\x1b[?996n\x1b[?1004h\x1b[?2031h";
+    std::fs::write(tmp.path().join("asked"), asked)?;
+    let started = Command::new(env!("CARGO_BIN_EXE_ruca-session"))
+        .env("HOME", tmp.path())
+        .env("RUCA_HOME", &profile)
+        .env("SHELL", "/bin/bash")
+        .args(["start", "--cwd"])
+        .arg(tmp.path())
+        .output()?;
+    let id = String::from_utf8_lossy(&started.stdout).trim().parse();
+    let mut probe = Probe(store.open(id.expect("a session"))?);
+    probe.shows("READY> ");
+    probe.0.set_view(&view(true, DARK))?;
+    // The first is over when its output is read, or nearly. The other prints below the prompt.
+    let command = "cat asked; (sleep 0.5; cat asked; echo LA''TER) &\r";
+    probe.0.send(command.as_bytes())?;
+    probe.shows("LATER");
+    probe.0.set_view(&view(false, [0; 19]))?;
+    thread::sleep(Duration::from_millis(300));
+    probe.0.send(b"echo own >typed\r")?;
+    let typed = || std::fs::read(tmp.path().join("typed")).unwrap_or_default();
+    probe.wait("command", |_| typed() == b"own\n");
     Ok(())
 }
 

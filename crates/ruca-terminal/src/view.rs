@@ -15,7 +15,8 @@ pub struct View {
 }
 
 /// The process group that reads the terminal key by key now. There is none while the terminal
-/// collects a line: `cat` shows what a file holds then, and does not wait for an answer.
+/// collects a line: `cat` shows what a file holds then, and does not wait for an answer. Nor does
+/// the user's shell at its prompt.
 pub(crate) type Reader = Arc<dyn Fn() -> Option<i32> + Send + Sync>;
 
 /// The color of a number past the sixteen that a theme names: a cube, then grays.

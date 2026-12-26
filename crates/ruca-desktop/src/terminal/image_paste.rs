@@ -223,6 +223,7 @@ impl Terminal {
             Some(Ok(chip)) => {
                 self.remember_image(chip);
                 self.selection = None;
+                self.drag = None;
                 self.feel.sent = true;
                 self.error = None;
             }

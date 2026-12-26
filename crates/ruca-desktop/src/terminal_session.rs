@@ -60,11 +60,14 @@ struct Titles(
     Option<(u8, u8)>,
     /// OSC 7501: what an agent says it is doing, and whether that is news.
     Option<(agent_report::State, bool)>,
+    /// Whether a program follows the focus (1004) or the colors (2031), or may do so.
+    bool,
 );
 
 impl Callbacks for Titles {
     fn terminal_reset(&mut self, _: &mut Screen) {
         self.4 = KeyboardModes::default();
+        self.8 = false;
     }
 
     fn set_window_title(&mut self, _: &mut Screen, title: &[u8]) {
@@ -115,6 +118,12 @@ impl Callbacks for Titles {
             self.5
                 .extend_from_slice(format!("\x1b[?{flags}u").as_bytes());
         }
+        if prefix == Some(b'?')
+            && matches!(c, 'h' | 'l')
+            && params.iter().any(|mode| matches!(mode, [1004 | 2031]))
+        {
+            self.8 = c == 'h';
+        }
     }
 
     /// OSC 52: text a program copies, in base64.
@@ -137,6 +146,7 @@ fn reset_modes(parser: &mut Parser<Titles>) {
     let state = parser.callbacks_mut();
     state.4 = KeyboardModes::default();
     state.5.clear();
+    state.8 = false;
 }
 
 /// Only old workers and ended sessions need an immediate local reset.
@@ -268,7 +278,8 @@ impl Attachment {
         }
         if first != self.position {
             // Output is missing, and with it perhaps the answer and the rest of a copy.
-            self.parser.callbacks_mut().7 = None;
+            let known = self.parser.callbacks_mut();
+            (known.7, known.8) = (None, true);
             self.parser.drop_partial_sequence();
         }
         replay(&mut self.parser, first, &bytes, &resets);
@@ -340,9 +351,10 @@ impl Attachment {
         if self.told != view {
             self.session.set_view(&view)?;
             self.active_at = Instant::now();
-            if self.told != View::default() {
-                // What the program draws anew for it is not work either.
-                self.input_at = Some(self.active_at);
+            if self.told != View::default() && self.parser.callbacks().8 {
+                // What the program draws anew for it is not work either. Out of sight that is
+                // seen a second later, at the next look.
+                self.input_at = Some(self.active_at + Duration::from_secs(1));
             }
             self.told = view;
         }
@@ -610,14 +622,33 @@ mod tests {
             focused: Some(focused),
             colors: None,
         };
+        let print = |text: &str| {
+            db.execute_batch(&format!(
+                "UPDATE session SET position=position+length('{text}'),revision=revision+1;
+                 INSERT INTO output SELECT position,CAST('{text}' AS BLOB) FROM session"
+            ))
+            .map_err(io::Error::other)
+        };
         // The first word of a new window reaches programs that were at work before.
-        for (focused, work) in [(false, true), (false, true), (true, false), (false, false)] {
+        for (mode, focused, work) in [
+            ("\x1b[?1004h", false, true),
+            ("", false, true),
+            ("", true, false),
+            ("", false, false),
+            // Nobody asked for it, so what comes is something else.
+            ("\x1b[?1004l", true, true),
+            ("\x1b[?2031h", false, false),
+        ] {
+            print(&format!("{mode}."))?;
+            pane.status()?;
             (pane.output_at, pane.input_at) = (None, None);
             pane.tell_view(view(focused))?;
-            db.execute_batch("UPDATE session SET position=position+1,revision=revision+1")
-                .map_err(io::Error::other)?;
+            // Out of sight the pane is looked at once a second.
+            let later = Duration::from_millis(1_100);
+            pane.input_at = pane.input_at.and_then(|at| at.checked_sub(later));
+            print("drawn")?;
             pane.status()?;
-            assert_eq!(pane.output_at.is_some(), work, "{focused}");
+            assert_eq!(pane.output_at.is_some(), work, "{mode:?} {focused}");
         }
         Ok(())
     }
@@ -629,6 +660,10 @@ mod tests {
         let cwd = temp.path().canonicalize()?;
         let (session, db, _owner) = own_session(&cwd)?;
         let change = |sql: &str| db.execute_batch(sql).map_err(io::Error::other);
+        // Nor can the window say that the pane got the keyboard.
+        change(
+            "CREATE TRIGGER full BEFORE INSERT ON view BEGIN SELECT RAISE(ABORT,'no room'); END",
+        )?;
         let mut pane = crate::Terminal::attach(session)?;
         // As the worker does it: the screen goes on while the journal stays where it is.
         change(
@@ -645,9 +680,13 @@ mod tests {
         let notice = "disk full. The program goes on. Free some disk space.";
         h.run_steps(2);
         h.get_by_label(notice);
-        change("UPDATE session SET revision=revision+1,error=NULL")?;
+        // The user did nothing that failed.
+        assert!(h.query_by_label("Dismiss").is_none());
+        change("UPDATE session SET revision=revision+1,error=NULL;DROP TRIGGER full")?;
         h.run_steps(2);
         assert!(h.query_by_label(notice).is_none());
+        let shown = db.query_row("SELECT shown FROM view", [], |row| row.get::<_, String>(0));
+        assert!(shown.unwrap().contains("\"focused\":true"));
         Ok(())
     }
 

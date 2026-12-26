@@ -63,11 +63,19 @@ fn position(fragment: &str) -> Option<Position> {
     Position::from_one_based(number(text)?, column)
 }
 
-/// Where a link leads, for the user to read. The start of an address says whose it is.
+/// Where a link leads, for the user to read. The start of an address says whose it is, but for a
+/// name before an `@`: that can look like the host, and push it out of sight.
 pub(in crate::terminal) fn told(link: &Link) -> String {
     const MOST: usize = 300;
     let text = match link {
-        Link::Url(url) => url.clone(),
+        Link::Url(url) => Url::parse(url).map_or_else(
+            |_| url.clone(),
+            |mut url| {
+                let _ = url.set_username("");
+                let _ = url.set_password(None);
+                url.into()
+            },
+        ),
         Link::File(file) => {
             let line = file.position.map(|at| format!(":{}", at.line));
             format!("{}{}", file.path.display(), line.unwrap_or_default())
@@ -100,14 +108,13 @@ mod tests {
                     "HTTPS://Exam\u{440}le.org/\u{202e}x",
                     "https://xn--examle-erf.org/%E2%80%AEx",
                 ),
-                (
-                    "http://github.com@evil.example/",
-                    "http://github.com@evil.example/",
-                ),
             ] {
                 assert_eq!(open(uri), Some(Link::Url(shown.into())));
                 assert_eq!(told(&open(uri).unwrap()), shown);
             }
+            let named = format!("http://github.com:{}@evil.example/", "a".repeat(400));
+            assert_eq!(open(&named), Some(Link::Url(named.clone())));
+            assert_eq!(told(&open(&named).unwrap()), "http://evil.example/");
             let host = host_name().unwrap();
             let name = "src/%ED%95%9C%20a.rs";
             for (uri, line, column) in [

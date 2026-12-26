@@ -471,6 +471,7 @@ impl Terminal {
             return;
         }
         self.selection = None;
+        self.drag = None;
         self.found = None;
         self.find_at = None;
         self.session.clear();
@@ -525,6 +526,7 @@ impl Terminal {
         self.dragged = None;
         self.preedit.clear();
         self.selection = None;
+        self.drag = None;
         self.found = None;
         self.find_at = None;
         if let Err(error) = self.session.reset_input_modes() {
@@ -746,10 +748,10 @@ impl Terminal {
             focused: Some(self.focused && drawn && ctx.input(|i| i.focused)),
             colors: theme::terminal_prefs(ctx).palette.map(|p| p.told()),
         };
-        if !self.ended
-            && let Err(err) = self.session.tell_view(view)
-        {
-            self.error = Some(err.to_string());
+        if !self.ended {
+            // What cannot be written now is tried again. It is nothing that the user did, and
+            // what they type says what is wrong.
+            let _ = self.session.tell_view(view);
         }
     }
 
@@ -951,7 +953,9 @@ impl Terminal {
                 MouseProtocolMode::ButtonMotion | MouseProtocolMode::AnyMotion
             )
         }) && !shift;
-        let selects = response.clicked() && (!mouse || shift);
+        // Not Enter or Space, which egui takes for a click on what has the keyboard.
+        let clicked = response.clicked_by(egui::PointerButton::Primary);
+        let selects = clicked && (!mouse || shift);
         if response.dragged() && !drags || selects {
             self.drag_selection(ui, &response, area, cell, (rows, cols));
         }
@@ -1352,9 +1356,7 @@ impl Terminal {
                 } else if let Some(hint) = hint {
                     let _ = response.clone().on_hover_text(hint);
                 }
-                if response.clicked()
-                    && let Some(click) = click
-                {
+                if clicked && let Some(click) = click {
                     opened = Some((link.clone(), click));
                 }
                 if response.middle_clicked()

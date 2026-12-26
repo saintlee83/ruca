@@ -168,6 +168,12 @@ impl PtySession {
         #[cfg(unix)]
         let inherit_cwd = cwd == Path::new(".");
         let command = foreground_command(cwd, argv)?;
+        // The user's shell, also as the desktop starts it after a setup script.
+        let shell = match argv {
+            [] => true,
+            [sh, c, _, name] => sh == "/bin/sh" && c == "-c" && name == "sh",
+            _ => false,
+        };
         let size = PtySize::default();
         let closing = Arc::new(AtomicBool::new(false));
         #[cfg(windows)]
@@ -215,6 +221,11 @@ impl PtySession {
                 .map_err(io::Error::other)?;
             (pair.master, child, reader, writer, keys)
         };
+        // That shell does not ask. What comes while it reads was printed before by a program that
+        // is over, such as `cat`, or comes from one in the background: at its prompt an answer
+        // would stand there as if it was typed.
+        let shell = child.process_id().filter(|_| shell);
+        let keys: Reader = Arc::new(move || keys().filter(|group| shell != Some(*group as u32)));
         let (input, rx) = mpsc::sync_channel::<Vec<u8>>(16);
         let parser = vt100::Parser::new_with_callbacks(
             NonZeroU16::new(size.rows).unwrap(),
@@ -408,9 +419,11 @@ impl PtySession {
 
 /// The output with the user's own cursor back in it. The shell that goes on after a killed editor
 /// does not reset it, but may give it a shape of its own, which has to come later. What the
-/// program was cut off in ends at the first control character, or is not over yet.
+/// program was cut off in ends at the first control character, or is not over yet. A bell can be
+/// that end, and would ring behind the reset.
 fn with_own_cursor(output: &[u8]) -> Option<Vec<u8>> {
     let at = output.iter().position(|byte| *byte < b' ')?;
+    let at = at + usize::from(output[at] == 7);
     Some([&output[..at], b"\x1b[0 q", &output[at..]].concat())
 }
 
@@ -601,6 +614,8 @@ fn the_user_s_cursor_comes_back_between_two_sequences() {
         ("\x1b[5 q$ ", Some("\x1b[0 q\x1b[5 q$ ")),
         // The first read ended in a color.
         ("1mred\r\n$ ", Some("1mred\x1b[0 q\r\n$ ")),
+        // Or in a title.
+        ("tle\x07$ ", Some("tle\x07\x1b[0 q$ ")),
         ("한", None),
     ] {
         let expected = expected.map(|text| text.as_bytes().to_vec());
