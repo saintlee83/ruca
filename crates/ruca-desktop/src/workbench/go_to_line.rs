@@ -77,6 +77,23 @@ impl Desktop {
         })
     }
 
+    /// Whether the text of the editor in front has the keyboard, or its Find bar. A rendered
+    /// note is no code.
+    pub(super) fn editor_has_keyboard(&self, ctx: &Context) -> bool {
+        let (Page::Workbench, Some(root), Some(Tab::File(file))) =
+            (&self.page, &self.workspace, self.front_tab())
+        else {
+            return false;
+        };
+        let own = fields(self.benches[root].editor_id(root, file));
+        let own = ctx.data(|d| d.get_temp::<[Id; 5]>(own));
+        let focused = ctx.memory(|m| m.focused());
+        own.zip(focused)
+            .is_some_and(|([source, _, _, query, replacement], field)| {
+                [source, query, replacement].contains(&field)
+            })
+    }
+
     /// Has the editor in front show the place a query names.
     pub(crate) fn go_to_line(&self, ctx: &Context, query: &str) {
         if let (Some(root), Some(Tab::File(file))) = (&self.workspace, self.front_tab())

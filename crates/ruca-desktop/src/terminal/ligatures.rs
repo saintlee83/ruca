@@ -1,14 +1,15 @@
 //! OpenType shaping for coding operators. The PTY still owns every column.
 //! Programming fonts may replace one glyph per cell, or draw one glyph with
 //! a negative bearing over preceding blank glyphs. Rasterize the whole run.
-use super::fonts::PRIMARY;
 use ab_glyph::{Font, FontRef, GlyphId, PxScale, point};
-use eframe::egui::{self, Color32, ColorImage, FontData, Painter, Pos2, Rect, TextureHandle, Vec2};
+use eframe::egui::{
+    self, Color32, ColorImage, FontData, FontId, Painter, Pos2, Rect, TextureHandle, Vec2,
+};
 use egui::epaint::{AlphaFromCoverage, mutex::Mutex};
 use std::collections::{HashMap, VecDeque};
 use std::sync::Arc;
 
-pub(super) const MAX_RUN: usize = 48;
+pub(crate) const MAX_RUN: usize = 48;
 const MAX_ENTRIES: usize = 512;
 const MAX_PIXELS: usize = 512 * 1024; // At most 2 MiB of RGBA masks per window.
 
@@ -46,34 +47,60 @@ impl Cache {
     }
 }
 
-pub(super) struct Shaper<'a> {
+pub(crate) struct Shaper<'a> {
     painter: &'a Painter,
     cache: Arc<Mutex<Cache>>,
     em: f32,
     row_height: f32,
 }
 
+#[derive(Clone, Copy)]
+pub(crate) struct Style {
+    pub color: Color32,
+    pub italic: bool,
+    pub bold: bool,
+}
+
+/// The first face of a font, which has the operators. egui's active definitions tell it: a
+/// change takes effect on the next frame.
+fn source(ctx: &egui::Context, font: &FontId) -> Option<Arc<FontData>> {
+    ctx.fonts(|fonts| {
+        let fonts = fonts.lock();
+        let definitions = fonts.fonts.definitions();
+        let first = definitions.families.get(&font.family)?.first()?;
+        definitions.font_data.get(first).cloned()
+    })
+}
+
+/// Whether the font has another shape for a common operator than the signs it consists of.
+pub(crate) fn has_ligatures(ctx: &egui::Context, font: &FontId) -> bool {
+    let Some(source) = source(ctx, font) else {
+        return false;
+    };
+    let id = egui::Id::new("has-ligatures");
+    // The address stays that of this font while it is kept here.
+    if let Some((of, known)) = ctx.data(|d| d.get_temp::<(Arc<FontData>, bool)>(id))
+        && Arc::ptr_eq(&of, &source)
+    {
+        return known;
+    }
+    let face = rustybuzz::Face::from_slice(&source.font, source.index);
+    let known = face.is_some_and(|face| {
+        let mut operators = ["->", "=>", "!=", "==="].into_iter();
+        operators.any(|text| substituted(&face, text).is_some())
+    });
+    ctx.data_mut(|d| d.insert_temp(id, (source, known)));
+    known
+}
+
 impl<'a> Shaper<'a> {
-    pub(super) fn new(painter: &'a Painter, points: f32, row_height: f32) -> Option<Self> {
+    pub(crate) fn new(painter: &'a Painter, font: &FontId, row_height: f32) -> Option<Self> {
         let ctx = painter.ctx();
-        if !super::theme::terminal_prefs(ctx).ligatures {
-            return None;
-        }
-        // Use egui's active definitions. A font change takes effect on the next frame.
-        let source = ctx.fonts(|fonts| {
-            fonts
-                .lock()
-                .fonts
-                .definitions()
-                .font_data
-                .get(PRIMARY)
-                .cloned()
-        })?;
+        let source = source(ctx, font)?;
         let cache = ctx.data_mut(|data| {
-            data.get_temp_mut_or_default::<Arc<Mutex<Cache>>>(egui::Id::new(
-                "terminal-ligature-masks",
-            ))
-            .clone()
+            let id = egui::Id::new(("ligature-masks", &font.family));
+            data.get_temp_mut_or_default::<Arc<Mutex<Cache>>>(id)
+                .clone()
         });
         {
             let mut cache = cache.lock();
@@ -91,13 +118,13 @@ impl<'a> Shaper<'a> {
         Some(Self {
             painter,
             cache,
-            em: points * ctx.pixels_per_point(),
+            em: font.size * ctx.pixels_per_point(),
             row_height,
         })
     }
 
     /// Try a tinted mask. A cache miss without a substitution is remembered too.
-    pub(super) fn draw(&self, text: &str, rect: Rect, style: super::Ink) -> bool {
+    pub(crate) fn draw(&self, text: &str, rect: Rect, style: Style) -> bool {
         let ctx = self.painter.ctx();
         let ppp = ctx.pixels_per_point();
         let key = Key {
@@ -128,40 +155,43 @@ impl<'a> Shaper<'a> {
         let dest =
             Rect::from_min_size(at, egui::vec2(key.size[0] as f32, key.size[1] as f32) / ppp);
         let uv = Rect::from_min_size(Pos2::ZERO, Vec2::splat(1.0));
-        self.painter.image(texture.id(), dest, uv, style.fg);
+        self.painter.image(texture.id(), dest, uv, style.color);
         if style.bold {
-            self.painter
-                .image(texture.id(), dest.translate(Vec2::X / ppp), uv, style.fg);
+            let dest = dest.translate(Vec2::X / ppp);
+            self.painter.image(texture.id(), dest, uv, style.color);
         }
         true
     }
 }
 
+/// The glyphs of `text`, if they are others than those of its characters.
+fn substituted(face: &rustybuzz::Face<'_>, text: &str) -> Option<rustybuzz::GlyphBuffer> {
+    let mut buf = rustybuzz::UnicodeBuffer::new();
+    buf.set_direction(rustybuzz::Direction::LeftToRight);
+    buf.set_script(rustybuzz::script::LATIN);
+    buf.push_str(text);
+    let shaped = rustybuzz::shape(face, &[], buf);
+    let infos = shaped.glyph_infos();
+    let plain = infos.len() == text.len()
+        && infos.iter().zip(text.chars()).all(|(info, ch)| {
+            face.glyph_index(ch)
+                .is_some_and(|id| u32::from(id.0) == info.glyph_id)
+        });
+    let missing = infos.iter().any(|info| info.glyph_id == 0);
+    (!plain && !missing).then_some(shaped)
+}
+
 fn rasterize(source: &FontData, text: &str, key: Key, em: f32) -> Option<ColorImage> {
     let [width, height] = key.size;
     if !(1..=2048).contains(&width)
-        || !(1..=128).contains(&height)
+        || !(1..=256).contains(&height)
         || !(2..=MAX_RUN).contains(&text.len())
     {
         return None;
     }
     let face = rustybuzz::Face::from_slice(&source.font, source.index)?;
-    let mut buf = rustybuzz::UnicodeBuffer::new();
-    buf.set_direction(rustybuzz::Direction::LeftToRight);
-    buf.set_script(rustybuzz::script::LATIN);
-    buf.push_str(text);
-    let shaped = rustybuzz::shape(&face, &[], buf);
+    let shaped = substituted(&face, text)?;
     let infos = shaped.glyph_infos();
-    if infos.iter().any(|info| info.glyph_id == 0)
-        || (infos.len() == text.len()
-            && infos.iter().zip(text.chars()).all(|(info, ch)| {
-                face.glyph_index(ch)
-                    .is_some_and(|id| u32::from(id.0) == info.glyph_id)
-            }))
-    {
-        return None;
-    }
-
     let font = FontRef::try_from_slice_and_index(&source.font, source.index).ok()?;
     let advance: f32 = shaped
         .glyph_positions()
@@ -221,7 +251,10 @@ fn rasterize(source: &FontData, text: &str, key: Key, em: f32) -> Option<ColorIm
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{terminal, theme};
+    use crate::{
+        terminal::{self, fonts::PRIMARY},
+        theme,
+    };
     use std::num::NonZeroU16;
 
     #[test]
@@ -369,7 +402,7 @@ mod tests {
         theme::set_terminal_font_size(&ctx, 20.0);
         let larger = frame(&ctx, "=>", true, false, "");
         assert_ne!(one[0].texture_id, masks(&larger)[0].texture_id);
-        ctx.set_fonts(crate::app_fonts(Some(hack), None));
+        ctx.set_fonts(crate::app_fonts(Some(FontData::from_owned(hack)), None));
         let unshaped = frame(&ctx, "=>", true, false, "");
         assert!(masks(&unshaped).is_empty());
         assert!(unshaped.textures_delta.free.contains(&one[0].texture_id));

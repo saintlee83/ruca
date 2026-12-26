@@ -30,7 +30,8 @@ pub(crate) use feel::Feel;
 pub(crate) use session_title::{clean as clean_title, home_folder};
 pub(crate) use work::{Work, tells_work};
 
-pub(crate) use fonts::{Ligatures, font_preview, primary_family, read_font, register_fonts};
+pub(crate) use fonts::{Ligatures, MONO, font_preview, primary_family, register_fonts};
+pub(crate) use ligatures::{MAX_RUN, Shaper, Style, has_ligatures};
 pub(crate) use links::{
     Position as SourcePosition, Source, Workspace as LinkWorkspace, diagnostic as source_diagnostic,
 };
@@ -1944,7 +1945,13 @@ fn paint_row(
                     .rect
                     .union(row[count - 1].rect)
                     .translate(egui::vec2(0.0, lift));
-                if shaper.draw(run, rect, first.ink) {
+                let ink = first.ink;
+                let style = ligatures::Style {
+                    color: ink.fg,
+                    italic: ink.italic,
+                    bold: ink.bold,
+                };
+                if shaper.draw(run, rect, style) {
                     row = &row[count..];
                     continue;
                 }
@@ -1989,7 +1996,10 @@ fn paint_grid(
     // A row taller than the font, by the line height, keeps its text in the middle.
     let row_height = painter.ctx().fonts(|f| f.row_height(font));
     let lift = ((size.y - row_height) / 2.0).max(0.0);
-    let shaper = ligatures::Shaper::new(painter, font.size, row_height);
+    let shaper = theme::terminal_prefs(painter.ctx())
+        .ligatures
+        .then(|| ligatures::Shaper::new(painter, font, row_height))
+        .flatten();
     let mut glyphs = Vec::with_capacity(usize::from(cols));
     let mut run = String::new();
     let mut last = None;

@@ -1,6 +1,9 @@
 //! Appearance settings and their live sample, scoped to one panel.
 use super::*;
-use crate::settings::{end_row_before_combo, quiet, row};
+use crate::{
+    fonts,
+    settings::{end_row_before_combo, quiet, row},
+};
 
 fn number(
     ui: &mut Ui,
@@ -34,27 +37,10 @@ fn number(
 }
 
 fn font_family(ui: &mut Ui, prefs: &mut Preferences) {
-    let id = ui.make_persistent_id("chat-font-family");
-    let mut typed = ui
-        .data_mut(|data| data.remove_temp::<String>(id))
-        .unwrap_or_else(|| prefs.font_family.clone());
-    let about = "Choose a preset or type an installed font family and press Enter.";
+    let about = "Choose an installed font or type its name and press Enter.";
     row(ui, "Font family", about, |ui| {
-        let field = ui.add(
-            egui::TextEdit::singleline(&mut typed)
-                .id(id)
-                .hint_text("Same as interface font")
-                .char_limit(128)
-                .desired_width(205.),
-        );
-        ui.ctx()
-            .accesskit_node_builder(field.id, |node| node.set_label("Chat font family"));
-        if field.lost_focus() && !ui.input(|i| i.key_pressed(egui::Key::Escape)) {
-            prefs.font_family = typed.trim().to_owned();
-        }
-        if field.has_focus() {
-            ui.data_mut(|d| d.insert_temp(id, typed));
-        }
+        let hint = "Same as interface font";
+        fonts::field(ui, "Chat font family", hint, 205., &mut prefs.font_family);
         end_row_before_combo(ui);
         egui::ComboBox::from_id_salt("chat-font-choices")
             .selected_text("Choose")

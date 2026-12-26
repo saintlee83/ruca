@@ -496,3 +496,49 @@ fn a_deleted_line_after_a_file_with_conflicts_takes_a_note() {
     let note = &h.state().saved[0];
     assert_eq!((note.path.as_str(), note.line), ("next", 8));
 }
+
+#[test]
+fn another_text_size_lays_the_diff_out_again_at_the_same_line() {
+    let mut source =
+        "diff --git a/demo.rs b/demo.rs\n--- /dev/null\n+++ b/demo.rs\n@@ -0,0 +1,300 @@\n"
+            .to_string();
+    for i in 1..=300 {
+        source.push_str(&format!("+line {i}\n"));
+    }
+    let shown = |h: &Window| {
+        let numbers = (1..=300).filter(|n| {
+            let label = format!("Add note on demo.rs:{n}");
+            h.query_by_label(&label).is_some()
+        });
+        numbers.collect::<Vec<u32>>()
+    };
+    let mut settings = crate::state::Settings::default();
+    for split in [false, true] {
+        let mut h = window(&source, split);
+        let over = line(&h, 9);
+        h.input_mut().events.extend([
+            Event::PointerMoved(over),
+            Event::MouseWheel {
+                unit: egui::MouseWheelUnit::Point,
+                delta: egui::vec2(0., -2000.),
+                modifiers: Modifiers::NONE,
+            },
+        ]);
+        h.run_steps(16);
+        let before = shown(&h);
+        assert!(before[0] > 50, "{before:?}");
+        for (size, height) in [(24., 1.), (24., 1.8), (13., 1.)] {
+            settings.editor_font_size = size;
+            settings.editor_line_height = height;
+            crate::editor_text::share(&h.ctx, &settings);
+            h.run_steps(4);
+            let now = shown(&h);
+            assert!(now[0].abs_diff(before[0]) <= 1, "{now:?} from {before:?}");
+            assert_eq!(now.len() < before.len() - 9, size > 13.);
+            let step = line(&h, now[4]).y - line(&h, now[3]).y;
+            let font = crate::editor_text::diff_font(&h.ctx);
+            let row = h.ctx.fonts(|fonts| fonts.row_height(&font)) * height;
+            assert!((step - row).abs() < 0.6, "{step} is not {row}");
+        }
+    }
+}

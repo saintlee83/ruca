@@ -949,8 +949,7 @@ impl Stack {
             return None;
         }
         let ctx = ui.ctx().clone();
-        let font = theme::editor_font(&ctx, 12.5);
-        self.row = ui.fonts(|fonts| fonts.row_height(&font));
+        self.row = super::row_height(ui);
         if self.seen.is_none() && preferences::starts_collapsed(&ctx) {
             self.fold_all(true);
             if let Some((i, _)) = self.at {

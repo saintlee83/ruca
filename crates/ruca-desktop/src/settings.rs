@@ -252,6 +252,7 @@ impl Pane {
                 "Blinking cursor",
                 feel::OPACITY,
                 "Font family",
+                "Font weight",
                 "Font ligatures",
                 "Line height",
                 "Scrollback rows",
@@ -291,7 +292,7 @@ impl Pane {
                 "Terminal themes",
                 "Dark theme",
                 "Light theme",
-                "Import themes",
+                "Import settings",
                 "Color overrides",
             ],
             Self::QuickCommands => &["Add Quick Command"],
@@ -345,7 +346,11 @@ impl Pane {
                 "Format on save",
                 "Insert final newline",
                 "End of line",
+                "Editor font size",
                 "Editor font family",
+                "Editor font weight",
+                "Editor line height",
+                "Editor font ligatures",
                 "Editor word wrap",
                 "Inline Git blame",
                 "Default diff view",
@@ -463,7 +468,8 @@ impl Pane {
                  ui zoom scale composer bottom row branch folder chat appearance font family text size contrast line height width"
             }
             Self::Input => {
-                "editor autosave save wrap lines preview tabs delay format newline end of line eol"
+                "editor autosave save wrap lines preview tabs delay format newline end of line eol \
+                 font family typeface size zoom weight bold line height spacing ligatures"
             }
             Self::Notifications => {
                 "notify background quiet agent task complete needs input permission question bell test storage disk space"
@@ -1912,7 +1918,11 @@ impl Desktop {
     /// Orca's Terminal themes: a palette for a dark and a light app, imports from other
     /// terminals, and colors laid over the palette in use.
     fn terminal_theme_settings(&mut self, ui: &mut Ui) {
-        use crate::terminal_themes::{self, BUILT_IN};
+        use crate::{
+            terminal_import::Source,
+            terminal_themes::{BUILT_IN, from_warp_folder},
+        };
+        self.terminal_import_dialog(ui.ctx());
         let custom: Vec<String> = self
             .settings
             .custom_terminal_themes
@@ -1945,18 +1955,23 @@ impl Desktop {
                         });
                 });
             }
-            row(ui, "Import themes", "", |ui| {
+            let about = "Ghostty and Kitty bring their theme, font, cursor and padding, and you see them first. Warp brings its themes.";
+            row(ui, "Import settings", about, |ui| {
                 for (label, source) in [
-                    ("Import from Ghostty", "ghostty"),
-                    ("Import from Kitty", "kitty"),
-                    ("Import from Warp", "warp"),
+                    ("Import from Ghostty", Source::Ghostty),
+                    ("Import from Kitty", Source::Kitty),
                 ] {
-                    let ready = self.importing_themes.is_none();
+                    let ready = self.terminal_import.idle();
                     if ui.add_enabled(ready, egui::Button::new(label)).clicked() {
-                        self.importing_themes = Some(Job::start(ui.ctx(), move || {
-                            terminal_themes::import(source).map_err(std::io::Error::other)
-                        }));
+                        self.terminal_import.start(ui.ctx(), source);
                     }
+                }
+                let warp = egui::Button::new("Import from Warp");
+                if ui
+                    .add_enabled(self.importing_themes.is_none(), warp)
+                    .clicked()
+                {
+                    self.importing_themes = Some(Job::start(ui.ctx(), from_warp_folder));
                 }
             });
             controls::rule(ui);

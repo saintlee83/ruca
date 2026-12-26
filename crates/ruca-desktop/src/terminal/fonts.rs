@@ -3,19 +3,19 @@ use super::{Marks, paint, theme};
 use ab_glyph::{Font, FontRef};
 use eframe::egui;
 use serde::{Deserialize, Serialize};
-use std::path::PathBuf;
 
 pub(super) const PRIMARY: &str = "Terminal";
 const SYMBOLS: &str = "Symbols Nerd Font Mono";
-const MONO: &[u8] = include_bytes!("../../assets/JetBrainsMono-Regular.ttf");
+/// JetBrains Mono.
+pub(crate) const MONO: &[u8] = include_bytes!("../../assets/JetBrainsMono-Regular.ttf");
 const ICONS: &[u8] = include_bytes!("../../assets/SymbolsNerdFontMono-Regular.ttf");
 
-pub(crate) fn register_fonts(fonts: &mut egui::FontDefinitions, custom: Option<Vec<u8>>) {
+pub(crate) fn register_fonts(fonts: &mut egui::FontDefinitions, custom: Option<egui::FontData>) {
     use egui::{FontData, FontFamily};
-    let primary = custom.map_or_else(|| FontData::from_static(MONO), FontData::from_owned);
+    let primary = custom.unwrap_or_else(|| FontData::from_static(MONO));
     // The symbols face is square. Fit the advance of the terminal's M, including
     // for narrow custom faces. Consult this face before egui's private-use icons.
-    let width = FontRef::try_from_slice(&primary.font)
+    let width = FontRef::try_from_slice_and_index(&primary.font, primary.index)
         .ok()
         .and_then(|face| Some(face.h_advance_unscaled(face.glyph_id('M')) / face.units_per_em()?))
         .unwrap_or(0.6);
@@ -30,20 +30,6 @@ pub(crate) fn register_fonts(fonts: &mut egui::FontDefinitions, custom: Option<V
     fonts
         .families
         .insert(FontFamily::Name(theme::TERMINAL_FAMILY.into()), chain);
-}
-
-/// Invalid files must fall back before egui tries to instantiate the face.
-pub(crate) fn read_font(path: PathBuf) -> Option<Vec<u8>> {
-    if std::fs::metadata(&path).ok()?.len() > 64 * 1024 * 1024 {
-        return None;
-    }
-    let bytes = std::fs::read(path).ok()?;
-    let face = FontRef::try_from_slice(&bytes).ok()?;
-    face.units_per_em()?;
-    (face.height_unscaled() > 0.0
-        && face.glyph_id('M').0 != 0
-        && face.h_advance_unscaled(face.glyph_id('M')) > 0.0)
-        .then_some(bytes)
 }
 
 pub(crate) fn primary_family(stack: &str) -> &str {

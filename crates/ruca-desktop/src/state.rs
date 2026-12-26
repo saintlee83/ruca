@@ -139,6 +139,12 @@ pub struct Settings {
     pub format_on_save: bool,
     /// Orca's editor font family for editors and diffs; empty follows the terminal font.
     pub editor_font_family: String,
+    /// Orca's editor typography, for diffs as well. No weight is the regular one of the editor's
+    /// own font, or that of the terminal's.
+    pub editor_font_size: f32,
+    pub editor_font_weight: String,
+    pub editor_line_height: f32,
+    pub editor_ligatures: crate::terminal::Ligatures,
     /// Orca's Default Markdown view: `source` or `preview`.
     pub markdown_view: String,
     /// Orca's Show Whitespace in the editor.
@@ -552,6 +558,10 @@ impl Default for Settings {
             autosave_delay_ms: 1000,
             format_on_save: true,
             editor_font_family: String::new(),
+            editor_font_size: crate::editor_text::SIZE,
+            editor_font_weight: String::new(),
+            editor_line_height: 1.0,
+            editor_ligatures: crate::terminal::Ligatures::Off,
             diff_show_whitespace: false,
             diff_tree_visible: false,
             diff_word_wrap: false,

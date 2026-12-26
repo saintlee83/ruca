@@ -120,8 +120,9 @@ impl Lines {
 
     pub(super) fn show(&mut self, ui: &mut egui::Ui, disk: &str, draft: &str) {
         let p = theme::palette(ui.ctx());
-        let font = theme::editor_font(ui.ctx(), 12.5);
-        let row_height = ui.fonts(|f| f.row_height(&font)).ceil() + 5.0;
+        let font = crate::editor_text::diff_font(ui.ctx());
+        let line = crate::editor_text::Line::of(ui.ctx(), &font);
+        let row_height = line.height.ceil() + 5.0;
         ui.spacing_mut().item_spacing.y = 0.0;
         let mut area = egui::ScrollArea::vertical().auto_shrink([false, false]);
         if let Some(first) = self.reveal.take() {

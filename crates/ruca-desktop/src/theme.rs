@@ -360,7 +360,7 @@ pub(crate) fn workspace_fonts_pending(ctx: &egui::Context) -> bool {
 }
 
 /// Orca's editor font for editors and diffs: the one the settings name, else the terminal's,
-/// else the built-in monospace.
+/// else the built-in monospace. `editor_text` has it in the size of the settings.
 pub fn editor_font(ctx: &egui::Context, size: f32) -> FontId {
     if editor_family_found(ctx) {
         named_or_mono(ctx, EDITOR_FAMILY, size)
@@ -380,84 +380,6 @@ pub fn terminal_family_found(ctx: &egui::Context) -> bool {
 /// Whether the settings' terminal font was found and registered.
 pub fn set_terminal_family(ctx: &egui::Context, found: bool) {
     ctx.data_mut(|data| data.insert_temp(egui::Id::new(TERMINAL_FAMILY), found));
-}
-
-/// A font file of the system named `family`, in `weight`: its file named after both, such as
-/// `JetBrainsMono-Bold.ttf`, or after the family alone for Regular.
-pub fn find_font(family: &str, weight: &str) -> Option<std::path::PathBuf> {
-    let home = std::env::var_os("HOME").map(std::path::PathBuf::from);
-    let mut dirs: Vec<std::path::PathBuf> = vec![
-        "/System/Library/Fonts".into(),
-        "/Library/Fonts".into(),
-        "/usr/share/fonts".into(),
-        "/usr/local/share/fonts".into(),
-        "C:\\Windows\\Fonts".into(),
-    ];
-    if let Some(home) = home {
-        dirs.extend([
-            home.join("Library/Fonts"),
-            home.join(".local/share/fonts"),
-            home.join(".fonts"),
-        ]);
-    }
-    fn walk(
-        dir: &std::path::Path,
-        depth: u8,
-        found: &mut dyn FnMut(&std::path::Path) -> bool,
-    ) -> bool {
-        let Ok(entries) = std::fs::read_dir(dir) else {
-            return false;
-        };
-        for entry in entries.flatten() {
-            let path = entry.path();
-            if path.is_dir() {
-                if depth > 0 && walk(&path, depth - 1, found) {
-                    return true;
-                }
-            } else if found(&path) {
-                return true;
-            }
-        }
-        false
-    }
-    let mut hit = None;
-    for dir in dirs {
-        let found = walk(&dir, 3, &mut |path| {
-            let font = path
-                .extension()
-                .and_then(|e| e.to_str())
-                .is_some_and(|e| ["ttf", "otf", "ttc"].contains(&e.to_ascii_lowercase().as_str()));
-            let stem = path
-                .file_stem()
-                .and_then(|s| s.to_str())
-                .unwrap_or_default();
-            let matched = font && font_named(stem, family, weight);
-            if matched {
-                hit = Some(path.to_owned());
-            }
-            matched
-        });
-        if found {
-            break;
-        }
-    }
-    hit
-}
-
-/// Whether a font file named `stem` is `family` in `weight`, spaces, dashes and case aside.
-fn font_named(stem: &str, family: &str, weight: &str) -> bool {
-    let plain = |s: &str| {
-        s.chars()
-            .filter(|c| c.is_alphanumeric())
-            .flat_map(char::to_lowercase)
-            .collect::<String>()
-    };
-    let (stem, family, weight) = (plain(stem), plain(family), plain(weight));
-    if weight.is_empty() || weight == "regular" {
-        stem == family || stem == format!("{family}regular")
-    } else {
-        stem == format!("{family}{weight}")
-    }
 }
 
 pub fn set_terminal_font_size(ctx: &egui::Context, size: f32) {
@@ -753,23 +675,5 @@ mod tests {
             assert!(surface.b() > surface.r(), "{surface:?} lost the theme tint");
         }
         assert_eq!(p.primary_foreground, hex(0xfafafa));
-    }
-}
-
-#[cfg(test)]
-mod font_tests {
-    use super::font_named;
-
-    #[test]
-    fn a_font_file_is_known_by_its_family_and_weight() {
-        assert!(font_named(
-            "JetBrainsMono-Regular",
-            "JetBrains Mono",
-            "Regular"
-        ));
-        assert!(font_named("Menlo", "menlo", ""));
-        assert!(font_named("FiraCode-Bold", "Fira Code", "Bold"));
-        assert!(!font_named("FiraCode-Bold", "Fira Code", "Regular"));
-        assert!(!font_named("FiraSans", "Fira Code", "Regular"));
     }
 }
