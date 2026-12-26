@@ -1,5 +1,5 @@
 //! Resume a conversation from an agent's own files in a terminal of its folder, or as a chat.
-use super::Row;
+use super::{Row, log};
 use crate::{
     Desktop, Navigation, Page, job::Job, sidebar, terminal::shell_word, toast,
     workbench::agent_drop::SessionTarget,
@@ -15,11 +15,21 @@ use std::{
     path::{Path, PathBuf},
 };
 
-/// Where a conversation goes on.
+/// What the menu of a conversation asks for.
 #[derive(Clone, Copy)]
 pub(crate) enum Way {
+    /// To the terminal that has it open, or else to one where it goes on.
     Terminal,
     Chat,
+    Log,
+}
+
+/// What to do in the workspace a session of the list belongs to, once that is open.
+pub(crate) enum Visit {
+    /// Show the terminal that has it.
+    Terminal(Uuid),
+    /// Go on with it by this command.
+    Resume(Box<Row>, Vec<OsString>),
 }
 
 /// The chat on its way that goes on with a conversation, with its name, and the workspace that
@@ -38,6 +48,9 @@ fn chats(agent: &str) -> Option<Provider> {
     }
 }
 
+/// Orca's words for going to the terminal that has a session open.
+pub(crate) const JUMP: &str = "Jump to Original Pane";
+
 /// The arguments that make the agent continue a session.
 fn arguments(agent: &str, session: &str) -> Vec<String> {
     match agent {
@@ -46,6 +59,47 @@ fn arguments(agent: &str, session: &str) -> Vec<String> {
         "copilot" => vec![format!("--resume={session}")],
         _ => vec!["--resume".into(), session.into()],
     }
+}
+
+fn words(row: &Row) -> impl Iterator<Item = OsString> {
+    let words = arguments(&row.agent, &row.session);
+    words.into_iter().map(OsString::from)
+}
+
+/// The session a command makes the agent go on with, when it names one by its ID. A name, a
+/// number or `latest` can be any.
+pub(crate) fn named(agent: &str, argv: &[OsString]) -> Option<String> {
+    let words = || argv.iter().filter_map(|word| word.to_str());
+    // A fork writes a new session, not the one it is made from.
+    if words().any(|word| matches!(word, "--fork-session" | "--fork")) {
+        return None;
+    }
+    let flag = match agent {
+        "codex" => "resume",
+        "opencode" => "--session",
+        _ => "--resume",
+    };
+    let inline = || words().find_map(|word| word.strip_prefix(flag)?.strip_prefix('='));
+    let id = words().skip_while(|word| *word != flag).nth(1);
+    id.or_else(inline)
+        .filter(|id| id.parse::<Uuid>().is_ok() || id.starts_with("ses_"))
+        .map(str::to_owned)
+}
+
+/// Whether a command may take up a session from before.
+pub(crate) fn takes_up(agent: &str, argv: &[OsString]) -> bool {
+    argv.iter().any(|word| {
+        let word = word.to_string_lossy();
+        let word = word.split('=').next().unwrap_or_default();
+        // `-c` sets an option of Codex.
+        match agent {
+            "codex" => matches!(word, "resume" | "fork"),
+            _ => matches!(
+                word,
+                "--resume" | "-r" | "--continue" | "-c" | "--session" | "-s" | "--from-pr"
+            ),
+        }
+    })
 }
 
 /// The line that resumes the conversation from any shell; none for a folder that no quoting
@@ -63,13 +117,19 @@ pub(super) fn command(row: &Row) -> Option<String> {
     Some(format!("{cd} {} && {resume}", shell_word(&row.cwd)?))
 }
 
-/// Orca's session row menu for such a conversation; says whether to resume it, and where.
-pub(crate) fn menu(ui: &mut Ui, row: &Row) -> Option<Way> {
+/// Orca's session row menu for such a conversation; says what to do with it. One that is `open`
+/// in a terminal is not resumed in another.
+pub(crate) fn menu(ui: &mut Ui, row: &Row, open: bool) -> Option<Way> {
     const NO_FOLDER: &str = "Its history does not name a folder.";
     let named = !row.cwd.as_os_str().is_empty();
     let mut resume = None;
+    let (enabled, label) = if open {
+        (true, JUMP)
+    } else {
+        (named, "Resume in Terminal")
+    };
     if ui
-        .add_enabled(named, Button::new("Resume in Terminal"))
+        .add_enabled(enabled, Button::new(label))
         .on_disabled_hover_text(NO_FOLDER)
         .clicked()
     {
@@ -98,6 +158,9 @@ pub(crate) fn menu(ui: &mut Ui, row: &Row) -> Option<Way> {
         ui.close();
     }
     ui.separator();
+    if row.log.as_deref().is_some_and(log::readable) && ui.button("Open Log").clicked() {
+        resume = Some(Way::Log);
+    }
     if let Some(log) = &row.log
         && ui.button("Reveal Log").clicked()
     {
@@ -138,21 +201,32 @@ impl Desktop {
         Some(agent.command())
     }
 
+    /// Whether a terminal starts right now to go on with it.
+    pub(crate) fn is_resuming(&self, row: &Row) -> bool {
+        let words: Vec<OsString> = words(row).collect();
+        let mut starts = self
+            .session_starts
+            .iter()
+            .filter_map(|s| s.resumes.as_ref());
+        starts.any(|argv| argv.ends_with(&words))
+    }
+
+    /// Resumes a session that no terminal has open, as far as that is known.
     pub(crate) fn request_transcript(&mut self, ctx: &Context, workspace: &Path, row: &Row) {
         let Some(mut argv) = self.resumes(row) else {
             return;
         };
-        argv.extend(
-            arguments(&row.agent, &row.session)
-                .into_iter()
-                .map(OsString::from),
-        );
+        argv.extend(words(row));
         let owner = self.workspace_holding(&row.place, workspace);
-        if owner == workspace {
-            self.resume_transcript(ctx, owner, row.cwd.clone(), argv);
+        self.request_visit(ctx, owner, Visit::Resume(Box::new(row.clone()), argv));
+    }
+
+    pub(crate) fn request_visit(&mut self, ctx: &Context, workspace: PathBuf, visit: Visit) {
+        if self.workspace.as_ref() == Some(&workspace) {
+            self.visit_session(ctx, workspace, visit);
         } else {
             // Ordinary navigation settles edits in the open workspace first.
-            self.next = Some(Navigation::ResumeTranscript(owner, row.cwd.clone(), argv));
+            self.next = Some(Navigation::AgentSession(workspace, visit));
         }
     }
 
@@ -230,7 +304,7 @@ impl Desktop {
 
     /// The deepest known workspace a folder is in, by its real path, or the folder itself.
     /// Workspaces are listed with their real paths: looking them up here could hang the window.
-    fn workspace_holding(&self, folder: &Path, open: &Path) -> PathBuf {
+    pub(crate) fn workspace_holding(&self, folder: &Path, open: &Path) -> PathBuf {
         std::iter::once(open)
             .chain(
                 self.listings
@@ -243,13 +317,7 @@ impl Desktop {
             .to_owned()
     }
 
-    pub(crate) fn resume_transcript(
-        &mut self,
-        ctx: &Context,
-        workspace: PathBuf,
-        cwd: PathBuf,
-        argv: Vec<OsString>,
-    ) {
+    pub(crate) fn visit_session(&mut self, ctx: &Context, workspace: PathBuf, visit: Visit) {
         if self.workspace.as_ref() == Some(&workspace) && self.explorer.is_some() {
             // Opening it again would drop the unsaved edits in its editor.
             self.page = crate::Page::Workbench;
@@ -259,18 +327,16 @@ impl Desktop {
         if self.workspace.as_ref() != Some(&workspace) || self.explorer.is_none() {
             return;
         }
-        // Two agents on one conversation would each write to its file.
-        // shortcut: a terminal kept from an earlier run of Ruca is not recognized; compare
-        // with the session's saved command once the store gives it.
-        let running = self.benches.get(&workspace).and_then(|tabs| {
-            tabs.terminals()
-                .flat_map(|split| split.leaves())
-                .find(|terminal| !terminal.ended && terminal.runs(&argv))
-                .map(|terminal| terminal.id())
-        });
-        if let Some(pane) = running {
-            self.focus_agent_pane(&workspace, pane);
-            return;
+        let (row, argv) = match visit {
+            Visit::Terminal(id) => {
+                let second = self.active_group(&workspace);
+                return self.attach_session(workspace, id, second);
+            }
+            Visit::Resume(row, argv) => (row, argv),
+        };
+        // It can have been opened since the click, while the user was asked about unsaved edits.
+        if let Some((owner, id)) = self.terminal_with(&row) {
+            return self.request_visit(ctx, owner, Visit::Terminal(id));
         }
         if let Some(tabs) = self.benches.get_mut(&workspace)
             && let Some(pending) = self.session_starts.iter().find_map(|launch| {
@@ -283,7 +349,7 @@ impl Desktop {
             return;
         }
         let second = self.active_group(&workspace);
-        self.start_terminal_in_folder(ctx, workspace, cwd, argv.clone(), second);
+        self.start_terminal_in_folder(ctx, workspace, row.cwd, argv.clone(), second);
         if let Some(launch) = self.session_starts.last_mut() {
             launch.resumes = Some(argv);
         }

@@ -48,6 +48,19 @@ impl Chats {
             .map_err(db_err)
     }
 
+    /// The chat that has this session of an agent's own, the newest if there are more.
+    pub fn chat_with_session(&self, agent: &str, session: &str) -> io::Result<Option<Uuid>> {
+        let sql = "SELECT id FROM chats WHERE provider=? AND thread=? ORDER BY created DESC,id";
+        let found: Option<String> = self
+            .db
+            .query_row(sql, [agent, session], |r| r.get(0))
+            .optional()
+            .map_err(db_err)?;
+        found
+            .map(|id| id.parse().map_err(io::Error::other))
+            .transpose()
+    }
+
     pub fn vault_list(&self, args: Value, grants: Option<&[Uuid]>) -> io::Result<Value> {
         let conditional = args.get("afterFingerprint").is_some();
         let req: Request =

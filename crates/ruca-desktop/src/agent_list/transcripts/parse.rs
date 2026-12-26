@@ -19,7 +19,7 @@ pub(super) const END: u64 = 128 * 1024;
 // larger one is not listed; stream it when such files turn up.
 const DOCUMENT: u64 = 8 * 1024 * 1024;
 /// The most memory a packed file can ask for. Codex packs with 2 MiB.
-const WINDOW: u64 = 8 * 1024 * 1024;
+pub(super) const WINDOW: u64 = 8 * 1024 * 1024;
 const NAMES: u64 = 4 * 1024 * 1024;
 pub(super) const PREVIEW: usize = 5;
 
@@ -252,6 +252,8 @@ fn listed(file: &File, session: Session, partial: bool) -> io::Result<Option<Row
         preview: session.talk.preview.into(),
         log: Some(file.path.clone()),
         partial,
+        // Counted for all the files together.
+        subagents: 0,
     }))
 }
 
@@ -405,11 +407,27 @@ fn claude(session: &mut Session, records: impl Iterator<Item = Value>, path: &Pa
 
 /// Whether the user said it, and what was said, in a record that holds a message.
 fn claude_message(record: &Value) -> Option<(bool, &Value)> {
+    claude_said(record).filter(|_| record["isSidechain"] != true)
+}
+
+/// The same for a record of a subagent too, to which its session's agent is the user.
+fn claude_said(record: &Value) -> Option<(bool, &Value)> {
     let kind = record["type"].as_str()?;
-    (matches!(kind, "user" | "assistant")
-        && record["isMeta"] != true
-        && record["isSidechain"] != true)
+    (matches!(kind, "user" | "assistant") && record["isMeta"] != true)
         .then(|| (kind == "user", &record["message"]["content"]))
+}
+
+/// What a subagent of Claude was asked first, by its own file, and how many messages that
+/// holds, or whether it holds more than these.
+pub(super) fn subagent(path: &Path) -> io::Result<(Option<String>, u64, bool)> {
+    let (start, end) = read(path, false)?;
+    let mut talk = Talk::default();
+    for record in records(&start).chain(records(end.as_deref().unwrap_or_default())) {
+        if let Some((user, content)) = claude_said(&record) {
+            talk.add(user, content);
+        }
+    }
+    Ok((talk.first, talk.count, end.is_some()))
 }
 
 /// The same for Copilot.

@@ -427,6 +427,10 @@ impl Follow {
         })
     }
 
+    pub(super) fn id(&self) -> Uuid {
+        self.id
+    }
+
     fn poll(&mut self, ctx: &egui::Context) {
         if let Some(job) = &self.job {
             let Some(result) = job.poll() else { return };

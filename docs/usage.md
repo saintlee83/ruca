@@ -648,7 +648,7 @@ Search settings to configure worktree locations and branch prefixes, agents and 
 
 Open **Agents** in the right sidebar. **View options** groups local history by project, folder or agent. Select providers, hide empty sessions, or switch between the current folder and all folders. Search uses titles when indexing is off. Enable message indexing to sort matches by relevance or newest activity. Use **Show more sessions** or **Load more matches** for the next 25 results.
 
-The list also has the sessions of Claude, Codex, Gemini, Copilot and OpenCode that you started outside Ruca's chats, for example in a terminal. Ruca reads them from the agents' own files. Click one to resume it in a terminal. For a session of Claude or Codex, the row menu also has **Resume in New Chat**:
+The list also has the sessions of Claude, Codex, Gemini, Copilot and OpenCode that you started outside Ruca's chats, for example in a terminal. Ruca only reads the agents' own files, and never changes them. Click a session to resume it in a terminal. For one of Claude or Codex, the row menu also has **Resume in New Chat**:
 
 - The chat shows what you and the agent said in the session so far. Tool calls, pictures, files and subagents are not shown, but the agent still knows what it knew of them. A line under these messages says so, and also says when the session has earlier messages that are left out: a chat takes the newest 2,000 turns with up to 16 MB of text.
 - The chat goes on in a copy of the session. The session itself stays as it is, and can be open in a terminal, another window or the agent's own app meanwhile.
@@ -658,6 +658,21 @@ The list also has the sessions of Claude, Codex, Gemini, Copilot and OpenCode th
 - Your first message is refused, with the reason, if the session no longer fits what the chat shows: messages were taken back or summarized meanwhile, or Codex was in the middle of a turn that went on. Choose **Resume in New Chat** again. In such a chat you also can't rewind or fork to the places in the session that the agent would no longer find.
 
 Codex must be 0.180.0 or later. Archives that you imported yourself stay read-only.
+
+A dot beside the time of a row says that its session is open in a terminal or a chat of Ruca. Rest the pointer on the row to read where, and whether the agent works, needs your attention or is idle.
+
+If a terminal has the session, a click goes there, in whatever workspace, tab or split it is. If a chat of Ruca has it, the click opens the chat. Otherwise it resumes the session in a new terminal. Two agents on one session would both write to its file, so Ruca asks first when it cannot be sure:
+
+- On macOS and Linux, Claude, Copilot and OpenCode say which session they have open while **Agent status hooks** is on, also if you started them yourself in a terminal of Ruca.
+- Otherwise, Ruca knows only the session it started an agent on, until you type a command there that can change it, or until you start Ruca again. That is always so for Codex, which does not say it, and for Gemini, which says it too late after a change.
+- If an agent of the same kind runs in the folder of the session and Ruca cannot tell which session it has open, a dialog lists those terminals. Go to one of them to look, or choose **Resume Anyway**.
+- Ruca does not know of an agent that runs outside its own terminals.
+
+In **Search inside sessions**, the up and down arrows go through the rows while you keep typing, and Enter opens the marked one. At first that is the first row.
+
+**Open Log** in the row menu shows the file the agent keeps the session in, to read and copy from. Of a file larger than 16 MiB it shows the end, and of a packed one the start. OpenCode keeps all its sessions in one database, so its rows do not have the command.
+
+A session of Claude that has subagents lists them under its row, with what each was asked to do and how it ended. Click one to open its log.
 
 Drag a conversation onto a workbench group to resume it without sending text to the underlying shell. An open conversation returns to its existing tab. A session from another folder opens in its original workspace after any unsaved changes are handled.
 
