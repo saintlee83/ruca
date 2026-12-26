@@ -21,7 +21,7 @@ use std::{
 const FIELD: &str = "Type your answer";
 const CLIP: &str = "Attach files to this answer";
 const ENDED: &str =
-    "The question ended before your answer was sent. What you wrote and attached was not used.";
+    "The question ended before your answer was sent. What is listed here was not used.";
 
 fn file(root: &Path, name: &str, bytes: &[u8]) -> io::Result<PathBuf> {
     let path = root.join(name);
@@ -180,6 +180,82 @@ fn a_question_that_ended_gives_back_what_was_attached() -> io::Result<()> {
     assert_eq!(stored, Ok(0));
     press(&mut h, "Dismiss");
     assert!(!says(&h, ENDED));
+    Ok(())
+}
+
+#[test]
+fn a_message_takes_no_more_files_of_an_answer_than_it_has_room_for() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let f = Fixture::new(root.path())?;
+    let names: Vec<_> = (0..20).map(|n| format!("{n}.txt")).collect();
+    let files = names.iter().map(|name| file(root.path(), name, b"text"));
+    let files = files.collect::<io::Result<Vec<_>>>()?;
+    let mut h = f.window(root.path());
+    let end = |h: &mut Window, question: &str, files: &[PathBuf]| {
+        let choices = json!([{"label":"A"},{"label":"B"}]);
+        let asked = json!({"questions":[{"question":question,"options":choices}]});
+        f.ask("AskUserQuestion", asked);
+        until(h, "the card", |h| says(h, question));
+        write(h, FIELD, question);
+        drop(h, &files.iter().collect::<Vec<_>>());
+        until(h, "the files", |h| {
+            says(h, &format!("{}.txt · 4 B", files.len() - 1))
+        });
+        let sql = "UPDATE chat_asks SET state='answered',said='You answered: A'";
+        f.db.execute(sql, []).unwrap();
+        until(h, "the notice", |h| says(h, ENDED));
+    };
+    const FULL: &str = "Choose at most 16 files.";
+    end(&mut h, "First?", &files[..10]);
+    press(&mut h, "Add to message");
+    assert!(!says(&h, ENDED) && !says(&h, FULL));
+    end(&mut h, "Second?", &files[..9]);
+    press(&mut h, "Add to message");
+    // Three wait for room. The words went along, once.
+    assert!(says(&h, ENDED) && says(&h, FULL));
+    assert_eq!(h.state().documents.room(), 0);
+    assert_eq!(h.state().composer(), "First?\n\nSecond?");
+    for name in ["6.txt", "7.txt", "8.txt"] {
+        assert!(has(&h, &format!("Remove {name} from the answer")), "{name}");
+    }
+    press(&mut h, "Remove 8.txt from the answer");
+    for (room, name) in [(1, "Remove file 0.txt"), (2, "Remove file 1.txt")] {
+        h.run_steps(4);
+        h.get_all_by_label(name).next().unwrap().click();
+        until(&mut h, name, |h| h.state().documents.room() == room);
+    }
+    press(&mut h, "Add to message");
+    assert!(!says(&h, ENDED) && !says(&h, FULL));
+    assert_eq!(h.state().documents.room(), 0);
+    assert_eq!(h.state().composer(), "First?\n\nSecond?");
+    Ok(())
+}
+
+#[test]
+fn what_only_has_the_name_of_a_picture_is_shown_as_a_file() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let f = Fixture::new(root.path())?;
+    let png = raster(ImageFormat::Png, 13, 17);
+    let shot = file(root.path(), "shot.png", &png)?;
+    let text = file(root.path(), "text.png", b"text")?;
+    let asked =
+        json!({"questions":[{"question":"Which?","options":[{"label":"A"},{"label":"B"}]}]});
+    f.ask("AskUserQuestion", asked);
+    let mut h = f.window(root.path());
+    until(&mut h, "the card", |h| says(h, "Which?"));
+    drop(&mut h, &[&text, &shot]);
+    until(&mut h, "the files", |h| {
+        says(h, "text.png · 4 B") && h.query_by_label_contains("shot.png · ").is_some()
+    });
+    press(&mut h, "Submit");
+    until(&mut h, "the file", |h| says(h, "text.png · PNG, 4 B"));
+    // The other one is the only picture, which its preview goes by too.
+    until(&mut h, "the picture", |h| {
+        has(h, "Open image 1") && !has(h, "Open image 2")
+    });
+    h.run_steps(4);
+    h.get_by_label("Open image 1").click();
+    until(&mut h, "the preview", |h| has(h, "Close preview"));
     Ok(())
 }
 

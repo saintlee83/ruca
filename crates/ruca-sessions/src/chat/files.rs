@@ -111,6 +111,11 @@ fn folder(root: &Path, chat: Uuid) -> Option<String> {
     folder.chars().all(plain).then_some(folder)
 }
 
+/// What was stored before then and has no message gets none any more.
+fn day_ago() -> u64 {
+    now().saturating_sub(24 * 3600 * 1000)
+}
+
 fn nameable(root: &Path, chat: Uuid) -> io::Result<String> {
     folder(root, chat).ok_or_else(|| {
         invalid(
@@ -199,13 +204,56 @@ impl Chats {
         })
     }
 
+    /// Says whether it is gone. What a draft took in is not.
     fn forget_unsent(&self, chat: &str, id: &str) -> io::Result<bool> {
         let parse = |id: &str| Uuid::parse_str(id).map_err(io::Error::other);
+        let (chat, id) = (parse(chat)?, parse(id)?);
+        // Most were sent, and to find that out nobody else has to wait.
+        if attachments::in_use(&self.db, chat, id, true)? {
+            return Ok(false);
+        }
         let tx =
             Transaction::new_unchecked(&self.db, TransactionBehavior::Immediate).map_err(db_err)?;
-        let gone = attachments::forget(&tx, parse(chat)?, parse(id)?, true)?;
+        let drafted = "SELECT EXISTS(SELECT 1 FROM chat_unsent_files WHERE id=? AND drafted)";
+        let drafted: bool = tx
+            .query_row(drafted, [id.to_string()], |r| r.get(0))
+            .map_err(db_err)?;
+        let gone = !drafted && attachments::forget(&tx, chat, id, true)?;
         tx.commit().map_err(db_err)?;
         Ok(gone)
+    }
+
+    /// Removes what was stored for a message that never came, as Ruca ended before it sent it.
+    /// What else is stored without a message, such as with `ruca-session attachment`, waits for one.
+    pub fn tidy_unsent_files(&self) -> io::Result<()> {
+        let unsent = self
+            .db
+            .prepare_cached(
+                "SELECT a.chat,a.id FROM chat_unsent_files u JOIN chat_attachments a ON a.id=u.id
+                 WHERE a.updated<? AND NOT u.drafted",
+            )
+            .and_then(|mut q| {
+                q.query_map([day_ago()], |r| Ok((r.get(0)?, r.get(1)?)))?
+                    .collect::<rusqlite::Result<Vec<(String, String)>>>()
+            })
+            .map_err(db_err)?;
+        let mut tidy = false;
+        for (chat, id) in unsent {
+            match self.forget_unsent(&chat, &id) {
+                Ok(true) => tidy = true,
+                // It was sent.
+                Ok(false) => {
+                    let sql = "DELETE FROM chat_unsent_files WHERE id=? AND NOT drafted";
+                    self.db.execute(sql, [id]).map_err(db_err)?;
+                }
+                // The next pass tries again, and this one goes on with the others.
+                Err(_) => {}
+            }
+        }
+        if tidy {
+            self.tidy_files();
+        }
+        Ok(())
     }
 
     /// Removes the copies whose attachment is gone, and with their attachment those that no message
@@ -238,7 +286,7 @@ impl Chats {
                     .collect::<rusqlite::Result<HashSet<String>>>()
             });
         let Ok(forks) = forks else { return };
-        let day_ago = now().saturating_sub(24 * 3600 * 1000);
+        let day_ago = day_ago();
         for copy in copies {
             let name = copy.file_name();
             let id = name.to_str().unwrap_or_default();

@@ -92,6 +92,20 @@ pub(super) fn schema(db: &Connection) -> io::Result<()> {
         CREATE INDEX IF NOT EXISTS attachments_by_chat ON chat_attachments(chat,id);
         CREATE TABLE IF NOT EXISTS chat_attachment_chunks(id TEXT NOT NULL,pos INTEGER NOT NULL,data BLOB NOT NULL,PRIMARY KEY(id,pos));").map_err(db_err)
 }
+
+/// What `added_schema` adds. `turns_steered`: the turns that messages were sent into, which have
+/// those in their steps. `chat_unsent_files`: what was stored for a message that Ruca sends next,
+/// and what a draft took in since, which stays.
+pub(super) fn added(db: &Connection) -> io::Result<()> {
+    db.execute_batch(
+        "CREATE INDEX IF NOT EXISTS turns_steered ON turns(chat) WHERE instr(steps,'\"steer\":');
+         CREATE TABLE IF NOT EXISTS chat_unsent_files(
+            id TEXT PRIMARY KEY,drafted INTEGER NOT NULL DEFAULT 0);
+         CREATE TRIGGER IF NOT EXISTS chat_unsent_file_gone AFTER DELETE ON chat_attachments
+         BEGIN DELETE FROM chat_unsent_files WHERE id=OLD.id; END;",
+    )
+    .map_err(db_err)
+}
 #[cfg(test)]
 thread_local! {
     /// Stands in for the free space of the real disk.
@@ -204,8 +218,36 @@ pub(super) fn store(tx: &Connection, chat: Uuid, name: &str, bytes: &[u8]) -> io
     Ok(id)
 }
 
-/// Removes a stored file in the caller's transaction, unless a message or an answer has it: with
-/// `keep_history` any, else one that is queued or running. Says whether it is gone.
+/// Whether a message or an answer has a stored file: with `history` any, else one that is queued
+/// or running.
+pub(super) fn in_use(db: &Connection, chat: Uuid, id: Uuid, history: bool) -> io::Result<bool> {
+    db.query_row(
+        // The turns come last, as a chat has many. Of their steps, which can be long, only those
+        // of turns that a message was sent into are read.
+        "SELECT EXISTS(SELECT 1 FROM chat_asks a JOIN turns t ON t.session=a.session
+        WHERE a.chat=?1 AND (?3 OR t.state IN ('queued','running')) AND instr(a.said,?2)
+        UNION ALL SELECT 1 FROM chat_steers
+        WHERE chat=?1 AND (instr(prompt,?2) OR instr(image_ids,?2))
+        UNION ALL SELECT 1 FROM chat_prompts
+        WHERE chat=?1 AND (instr(prompt,?2) OR instr(image_ids,?2))
+        UNION ALL SELECT 1 FROM turns t INDEXED BY turns_steered
+        WHERE t.chat=?1 AND instr(t.steps,'\"steer\":')
+        AND (?3 OR t.state IN ('queued','running')) AND instr(t.steps,?2)
+        AND EXISTS(SELECT 1 FROM json_each(t.steps) s
+            WHERE json_extract(s.value,'$.steer') IS NOT NULL
+            AND (instr(json_extract(s.value,'$.target'),?2)
+                OR instr(json_extract(s.value,'$.steer.images'),?2)))
+        UNION ALL SELECT 1 FROM turns t WHERE t.chat=?1
+        AND (?3 OR t.state IN ('queued','running'))
+        AND (instr(t.prompt,?2) OR instr(t.image_ids,?2)))",
+        params![chat.to_string(), id.to_string(), history],
+        |row| row.get(0),
+    )
+    .map_err(db_err)
+}
+
+/// Removes a stored file in the caller's transaction, unless it is `in_use`. Says whether it is
+/// gone.
 pub(super) fn forget(
     tx: &Connection,
     chat: Uuid,
@@ -213,32 +255,7 @@ pub(super) fn forget(
     keep_history: bool,
 ) -> io::Result<bool> {
     get(tx, chat, id)?;
-    let in_use: bool = tx
-        .query_row(
-            // The answers first: a chat has few, and to go through its turns takes a while.
-            "SELECT EXISTS(SELECT 1 FROM chat_asks a JOIN turns t ON t.session=a.session
-            WHERE a.chat=?1 AND (?3 OR t.state IN ('queued','running')) AND instr(a.said,?2)
-            UNION ALL SELECT 1 FROM turns t WHERE t.chat=?1
-            AND (?3 OR t.state IN ('queued','running')) AND instr(t.prompt,?2)
-            UNION ALL SELECT 1 FROM turns t,json_each(t.image_ids) i
-            WHERE t.chat=?1 AND (?3 OR t.state IN ('queued','running')) AND i.value=?2
-            UNION ALL SELECT 1 FROM turns t,json_each(t.steps) s,json_each(s.value,'$.steer.images') i
-            WHERE t.chat=?1 AND (?3 OR t.state IN ('queued','running')) AND i.value=?2
-            UNION ALL SELECT 1 FROM chat_steers q,json_each(q.image_ids) i
-            WHERE q.chat=?1 AND i.value=?2
-            UNION ALL SELECT 1 FROM chat_prompts q,json_each(q.image_ids) i
-            WHERE q.chat=?1 AND i.value=?2
-            UNION ALL SELECT 1 FROM turns t,json_each(t.steps) s WHERE t.chat=?1
-            AND (?3 OR t.state IN ('queued','running')) AND instr(t.steps,?2)
-            AND json_extract(s.value,'$.steer') IS NOT NULL
-            AND instr(json_extract(s.value,'$.target'),?2)
-            UNION ALL SELECT 1 FROM chat_steers q WHERE q.chat=?1 AND instr(q.prompt,?2)
-            UNION ALL SELECT 1 FROM chat_prompts q WHERE q.chat=?1 AND instr(q.prompt,?2))",
-            params![chat.to_string(), id.to_string(), keep_history],
-            |row| row.get(0),
-        )
-        .map_err(db_err)?;
-    if in_use {
+    if in_use(tx, chat, id, keep_history)? {
         return Ok(false);
     }
     for sql in [
@@ -258,12 +275,49 @@ impl Chats {
         size: u64,
         expected: Option<&str>,
     ) -> io::Result<Attachment> {
+        self.start(chat, name, size, expected, false)
+    }
+
+    /// The same for a message that is sent as soon as its files are stored. `tidy_unsent_files`
+    /// removes the file when that message never came.
+    pub fn attachment_to_send(&self, chat: Uuid, name: &str, size: u64) -> io::Result<Attachment> {
+        self.start(chat, name, size, None, true)
+    }
+
+    /// For a draft that takes in the text of a stored file. The clean-up of files whose message
+    /// never came leaves it alone from now on.
+    pub fn attachment_drafted(&self, chat: Uuid, id: Uuid) -> io::Result<()> {
+        if in_use(&self.db, chat, id, true)? {
+            return Ok(());
+        }
+        let sql = "INSERT INTO chat_unsent_files(id,drafted)
+            SELECT id,1 FROM chat_attachments WHERE chat=? AND id=?
+            ON CONFLICT(id) DO UPDATE SET drafted=1";
+        let place = params![chat.to_string(), id.to_string()];
+        match self.db.execute(sql, place).map_err(db_err)? {
+            0 => Err(invalid("Unknown attachment in this chat")),
+            _ => Ok(()),
+        }
+    }
+
+    fn start(
+        &self,
+        chat: Uuid,
+        name: &str,
+        size: u64,
+        expected: Option<&str>,
+        to_send: bool,
+    ) -> io::Result<Attachment> {
         if self.info(chat)?.imported.is_some() {
             return Err(invalid("Imported conversations are read-only"));
         }
         let tx = rusqlite::Transaction::new_unchecked(&self.db, TransactionBehavior::Immediate)
             .map_err(db_err)?;
         let item = reserve(&tx, chat, name, size, expected)?;
+        if to_send {
+            let sql = "INSERT INTO chat_unsent_files(id) VALUES(?)";
+            tx.execute(sql, [item.id.to_string()]).map_err(db_err)?;
+        }
         tx.commit().map_err(db_err)?;
         Ok(item)
     }

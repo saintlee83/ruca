@@ -17,6 +17,7 @@ use std::{
 };
 
 const MAX_FILES: usize = 16;
+const TOO_MANY: &str = "Choose at most 16 files.";
 const MAX_PROMPT: usize = 128 * 1024;
 /// Orca's threshold: a paste this long becomes an attachment.
 const LONG_PASTE: usize = 32 * 1024;
@@ -274,7 +275,7 @@ impl Documents {
             return Ok(());
         }
         if self.active.items.len() >= MAX_FILES {
-            return Err(io::Error::other("Choose at most 16 files."));
+            return Err(io::Error::other(TOO_MANY));
         }
         self.active.items.push(Pick {
             id: Uuid::new_v4(),
@@ -403,9 +404,15 @@ impl Documents {
         given
     }
 
-    /// Those of an answer that the user wants in the message after all.
-    pub fn add(&mut self, copies: Vec<Copy>) {
+    /// How many more files the message takes.
+    pub fn room(&self) -> usize {
+        MAX_FILES.saturating_sub(self.active.items.len())
+    }
+
+    /// Those of an answer that the user wants in the message after all, as far as there was room.
+    pub fn add(&mut self, copies: Vec<Copy>, all: bool) {
         self.active.items.extend(copies.into_iter().map(Pick::from));
+        self.notice = (!all).then(|| TOO_MANY.into());
     }
 
     /// Takes out those that `give_back` put in.

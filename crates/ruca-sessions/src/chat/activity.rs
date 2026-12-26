@@ -19,6 +19,16 @@ pub struct Snapshot {
     pub finished_ms: Option<u64>,
 }
 
+impl Snapshot {
+    /// The result it shows, by the version that the bots' marks have of it.
+    pub fn result(&self) -> Option<String> {
+        let ended = !matches!(self.state.as_str(), "queued" | "running");
+        let turn = self.turn.filter(|_| ended)?;
+        let finished = self.finished_ms.unwrap_or(0);
+        Some(format!("{turn}/{}/{finished}", self.state))
+    }
+}
+
 impl Chats {
     pub fn activity_snapshot(
         &self,

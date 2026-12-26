@@ -361,8 +361,8 @@ impl Desktop {
             ui.push_id(("bot-row", bot.id), |ui| {
                 if let Some((_, name)) = self.renaming_bot.as_mut().filter(|(id, _)| *id == bot.id)
                 {
-                    let field =
-                        ui.add(egui::TextEdit::singleline(name).desired_width(f32::INFINITY));
+                    let field = egui::TextEdit::singleline(name).desired_width(f32::INFINITY);
+                    let field = ui.add(controls::name_edit("name", field));
                     controls::name(&field, "Bot name");
                     if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
                         self.renaming_bot = None;
@@ -370,7 +370,7 @@ impl Desktop {
                         *asked = Some(Ask::Rename(bot.id, name.trim().to_owned()));
                     } else if field.lost_focus() {
                         self.renaming_bot = None;
-                    } else {
+                    } else if !field.has_focus() {
                         field.request_focus();
                     }
                     return;

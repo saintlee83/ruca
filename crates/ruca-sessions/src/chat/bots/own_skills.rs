@@ -82,17 +82,21 @@ impl Chats {
         self.bot_plugin(bot).join(SKILLS)
     }
 
-    pub(super) fn count_bot_skills(&self, bot: Uuid) -> io::Result<u64> {
+    pub(super) fn bot_skill_names(&self, bot: Uuid) -> io::Result<Vec<String>> {
         let listed = match self.bot_skills_folder(bot).read_dir() {
-            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(0),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(vec![]),
             listed => listed?,
         };
-        let mut count = 0;
+        let mut names = vec![];
         for entry in listed {
+            let entry = entry?;
             // One that is being copied has no SKILL.md there.
-            count += u64::from(entry?.path().join("SKILL.md").is_file());
+            if entry.path().join("SKILL.md").is_file() {
+                names.push(entry.file_name().to_string_lossy().into_owned());
+            }
         }
-        Ok(count)
+        names.sort();
+        Ok(names)
     }
 
     /// Saves `contents` as the bot's skill `name`. Its next turns start with it.
@@ -159,7 +163,7 @@ impl Chats {
         let Some(bot) = self.lending_bot(turn)? else {
             return Ok(None);
         };
-        if self.count_bot_skills(bot)? == 0 {
+        if self.bot_skill_names(bot)?.is_empty() {
             return Ok(None);
         }
         ruca_workspace::canonical_path(&self.bot_plugin(bot)).map(Some)

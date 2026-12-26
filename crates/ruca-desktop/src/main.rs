@@ -10490,6 +10490,32 @@ mod tests {
         }
     }
 
+    /// Types a syllable with an input method, with an Escape on the way, and ends it with Enter:
+    /// some leave these keys to the window as well.
+    pub(crate) fn end_syllable(harness: &mut egui_kittest::Harness<'_, Desktop>) {
+        use egui::{Event, ImeEvent};
+        let key = |key| Event::Key {
+            key,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: Default::default(),
+        };
+        let typing = |text: &str| Event::Ime(ImeEvent::Preedit(text.into()));
+        for events in [
+            vec![Event::Ime(ImeEvent::Enabled), typing("하")],
+            vec![key(egui::Key::Escape)],
+            vec![typing("한")],
+            vec![
+                Event::Ime(ImeEvent::Commit("한".into())),
+                key(egui::Key::Enter),
+            ],
+        ] {
+            harness.input_mut().events.extend(events);
+            harness.run_steps(2);
+        }
+    }
+
     #[test]
     fn a_card_is_renamed_in_place_and_escape_keeps_its_name() -> io::Result<()> {
         let root = tempfile::tempdir()?;
@@ -10538,6 +10564,8 @@ mod tests {
             .events
             .push(egui::Event::Text("two".into()));
         harness.run_steps(1);
+        end_syllable(&mut harness);
+        assert!(harness.state().renaming.is_some());
         harness.key_press(egui::Key::Enter);
         harness.run_steps(3);
         idle(&mut harness);

@@ -406,7 +406,8 @@ fn stored_text_cannot_move_to_another_conversation_and_disappearing_bytes_are_no
     let (mut h, f) = Fixture::new(root.path())?;
     let chats = f.store.chats()?;
     let other = chats.create(&f.path, Provider::Codex)?;
-    let item = chats.attachment_start(f.id, "valid.txt", 8, None)?;
+    // Its own message never came, as Ruca ended before.
+    let item = chats.attachment_to_send(f.id, "valid.txt", 8)?;
     chats.attachment_append(f.id, item.id, 0, b"approved")?;
     chats.attachment_commit(f.id, item.id)?;
     h.get_by_label("Chat attachments").click();
@@ -429,6 +430,13 @@ fn stored_text_cannot_move_to_another_conversation_and_disappearing_bytes_are_no
     h.run_steps(4);
     assert_eq!(f.choices(&h), 1);
     assert!(f.chat(&h).documents.ready());
+    // The clean-up leaves it to the draft, however old it is.
+    let profile = h.state().store.profile_dir().join("sessions/chats.sqlite3");
+    let db = rusqlite::Connection::open(profile).unwrap();
+    db.execute("UPDATE chat_attachments SET updated=1", [])
+        .unwrap();
+    chats.tidy_unsent_files()?;
+    assert_eq!(chats.attachments(f.id)?.len(), 1);
     chats.remove_attachment(f.id, item.id, false)?;
     f.submit(&mut h);
     h.get_by_label_contains("An attached file changed");

@@ -82,6 +82,19 @@ impl Files {
         ready.collect()
     }
 
+    /// Takes those out that there is `room` for, and drops those that cannot go. The rest stays.
+    pub fn take(&mut self, room: usize) -> Vec<Copy> {
+        let mut taken = vec![];
+        self.items.retain(|item| match &item.load {
+            Load::Ready(ready) if taken.len() < room => {
+                taken.push(ready.copy.clone());
+                false
+            }
+            load => matches!(load, Load::Ready(_)),
+        });
+        taken
+    }
+
     pub fn poll(&mut self) {
         self.items.iter_mut().for_each(|item| item.load.poll());
     }

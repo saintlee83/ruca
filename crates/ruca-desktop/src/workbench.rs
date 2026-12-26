@@ -2848,12 +2848,10 @@ impl Desktop {
                 ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
                     // Orca's path: a click renames the file there, its menu copies it.
                     if focused && let Some(typed) = &mut self.header_rename {
-                        let field = ui.add(
-                            egui::TextEdit::singleline(typed)
-                                .id_salt(("file-name", &full))
-                                .font(theme::mono(12.0))
-                                .desired_width(240.0),
-                        );
+                        let field = egui::TextEdit::singleline(typed)
+                            .font(theme::mono(12.0))
+                            .desired_width(240.0);
+                        let field = ui.add(controls::name_edit(("file-name", &full), field));
                         controls::name(&field, "File name");
                         if !field.has_focus() && !field.lost_focus() {
                             field.request_focus();

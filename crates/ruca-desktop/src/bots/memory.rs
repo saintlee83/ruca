@@ -229,12 +229,10 @@ impl Memory {
 
     fn facts(&mut self, ui: &mut Ui, sessions: &Store, bot: Uuid, read: &Read) {
         ui.weak("New chats with this bot start with these facts, newest first.");
-        let field = ui.add(
-            egui::TextEdit::singleline(&mut self.adding)
-                .id_salt(("add-memory", bot))
-                .hint_text("Remember something new…")
-                .desired_width(f32::INFINITY),
-        );
+        let field = egui::TextEdit::singleline(&mut self.adding)
+            .hint_text("Remember something new…")
+            .desired_width(f32::INFINITY);
+        let field = ui.add(controls::name_edit(("add-memory", bot), field));
         field.widget_info(|| {
             egui::WidgetInfo::labeled(egui::WidgetType::TextEdit, true, "Add memory")
         });

@@ -69,6 +69,11 @@ impl Cached {
 }
 
 impl Feed {
+    /// The result a row shows, if the chat has one.
+    pub(super) fn result(&self, id: Uuid) -> Option<String> {
+        self.rows.get(&id)?.snapshot.result()
+    }
+
     pub(super) fn read(&mut self, id: Uuid) {
         self.read_through.insert(id, now_ms());
         if let Some(chat) = self.rows.get_mut(&id) {

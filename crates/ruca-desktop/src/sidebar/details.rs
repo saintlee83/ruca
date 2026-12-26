@@ -194,15 +194,12 @@ impl Details {
         };
         let title = |text: &str| Label::new(RichText::new(text).size(13.0)).selectable(false);
         let label = ui.add(title("Display Name"));
-        let display = ui
-            .add(
-                egui::TextEdit::singleline(&mut self.name)
-                    // Undo must not bring back the name of another workspace.
-                    .id_salt(("workspace-name", &self.workspace.path))
-                    .hint_text(self.workspace.branch.as_deref().unwrap_or_default())
-                    .desired_width(f32::INFINITY),
-            )
-            .labelled_by(label.id);
+        let display = egui::TextEdit::singleline(&mut self.name)
+            .hint_text(self.workspace.branch.as_deref().unwrap_or_default())
+            .desired_width(f32::INFINITY);
+        // Undo must not bring back the name of another workspace.
+        let display = controls::name_edit(("workspace-name", &self.workspace.path), display);
+        let display = ui.add(display).labelled_by(label.id);
         // Enter in the name saves; the notes take it as a new line. Asked before the focus is
         // given back, which hides that Enter ended it.
         let confirmed = display.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));

@@ -1430,11 +1430,12 @@ impl Chat {
                         self.updated = None;
                     }
                     let open = editable && documents.is_some() && !self.goal_mode;
-                    if let Some((words, files)) = self.asks.left(ui, open) {
+                    let room = self.documents.room();
+                    if let Some((words, files, all)) = self.asks.left(ui, open, room) {
                         if !words.is_empty() {
                             self.add_to_composer(&words);
                         }
-                        self.documents.add(files);
+                        self.documents.add(files, all);
                         self.focus_composer = true;
                     }
                     // Orca's send failure: its first line, the rest under Details, Copy error,

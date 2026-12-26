@@ -1057,12 +1057,10 @@ impl Desktop {
                                 );
                                 // Its own id: a row that comes in above must not make it another
                                 // field, without what is selected in it.
-                                let field = ui.put(
-                                    field_rect,
-                                    egui::TextEdit::singleline(typed)
-                                        .id(ui.id().with(("rename", &row.path)))
-                                        .font(theme::sans(13.0)),
-                                );
+                                let field =
+                                    egui::TextEdit::singleline(typed).font(theme::sans(13.0));
+                                let field = controls::name_edit(("rename", &row.path), field);
+                                let field = ui.put(field_rect, field);
                                 controls::name(&field, "File name");
                                 if !field.has_focus() && !field.lost_focus() {
                                     field.request_focus();

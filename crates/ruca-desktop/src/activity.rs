@@ -434,7 +434,7 @@ impl Desktop {
                 self.next = Some(Navigation::Activity(workspace, None))
             }
             Some(Ask::Read(ids, read)) => {
-                self.mark_items(&ids, read);
+                self.mark_shown(ui.ctx(), &ids, read);
                 self.inbox.selected.clear();
                 self.inbox.focus = true;
             }
@@ -447,7 +447,7 @@ impl Desktop {
                     self.inbox.clear(row);
                     cleared.push(row.key);
                 }
-                self.mark_items(&cleared, true);
+                self.mark_shown(ui.ctx(), &cleared, true);
                 self.inbox.focus = true;
             }
             None => {}
@@ -601,6 +601,18 @@ impl Desktop {
                 .collect::<Vec<_>>(),
             read,
         );
+    }
+
+    /// Marks rows as the user asked to. A bot's chat has one mark in Orca, so what its row shows
+    /// is read or unread in the list of bots as well.
+    pub(crate) fn mark_shown(&mut self, ctx: &egui::Context, rows: &[ThreadKey], read: bool) {
+        let result = |row: &ThreadKey| match row {
+            ThreadKey::Chat(chat) => Some((*chat, self.inbox.native.result(*chat)?)),
+            ThreadKey::Terminal(_) => None,
+        };
+        let results = rows.iter().filter_map(result).collect();
+        self.mark_results(ctx, results, read);
+        self.mark_items(rows, read);
     }
 
     pub(crate) fn mark_items(&mut self, panes: &[ThreadKey], read: bool) {

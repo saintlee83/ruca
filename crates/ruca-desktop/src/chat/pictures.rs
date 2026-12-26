@@ -15,7 +15,11 @@ pub(super) use data::File;
 use eframe::egui::{self, Color32, Context, TextureHandle, Ui, Vec2, vec2};
 use mark::Note;
 use ruca_sessions::chat::{Chats, steps::Step};
-use std::{collections::HashMap, io, path::PathBuf};
+use std::{
+    collections::{HashMap, HashSet},
+    io,
+    path::PathBuf,
+};
 use viewer::{Gallery, Origin, Viewer};
 
 pub(super) use data::{BYTES, deliver, prepare};
@@ -111,6 +115,8 @@ pub(super) struct Pictures {
     draft: Vec<Draft>,
     parked: HashMap<Option<Uuid>, Vec<Draft>>,
     saved: HashMap<(Uuid, Uuid), Cached>,
+    /// Files of answers that have the name of a picture and could not be shown as one.
+    no_pictures: HashSet<Uuid>,
     viewer: Option<Viewer>,
     media: media::Media,
 }
@@ -167,6 +173,7 @@ impl Pictures {
         self.viewer = None;
         self.media = Default::default();
         self.saved.clear();
+        self.no_pictures.clear();
         let picks = std::mem::take(&mut self.draft);
         if !picks.is_empty() {
             self.parked.insert(old, picks);
@@ -559,6 +566,15 @@ impl Pictures {
             row(ui, step.image.as_slice(), "generated image");
             self.viewed(ui, Some(scope), (turn, 0), std::slice::from_ref(step));
         }
+    }
+
+    /// Whether a file could not be shown as the picture that its name says it is.
+    pub fn no_picture(&mut self, chat: Option<Uuid>, id: Uuid) -> bool {
+        let tile = chat.and_then(|chat| self.saved.get(&(chat, id)));
+        if tile.is_some_and(|tile| matches!(tile.data, Load::Failed(_))) {
+            self.no_pictures.insert(id);
+        }
+        self.no_pictures.contains(&id)
     }
 
     pub fn saved_row(
