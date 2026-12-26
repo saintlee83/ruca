@@ -313,7 +313,7 @@ fn keep_local_main_fetches_first_moves_a_checked_out_base_and_works_offline() ->
     fs::rename(&remote, temp.path().join("away"))?;
     assert_eq!(create(&mut app, "offline"), Some(new));
     h.run_steps(3);
-    h.get_by_label("Could not fetch the latest origin/main, so this workspace started from the copy fetched earlier and may be missing recent remote changes.");
+    h.get_by_label("Could not fetch the latest origin/main, so this workspace started from the copy fetched earlier and may be missing recent remote changes. There is no such repository, or you have no access to it. Check the address of the remote.");
     Ok(())
 }
 

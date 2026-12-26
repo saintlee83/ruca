@@ -407,7 +407,7 @@ impl Store {
         repo: &Path,
         requested: Option<&str>,
         limit: Option<std::time::Duration>,
-    ) -> io::Result<(String, String, &'static str)> {
+    ) -> io::Result<crate::index::remote::Refreshed> {
         let project = self.get(repo)?;
         if project.kind != ProjectKind::Git {
             return Err(invalid("Choose a registered Git repository"));

@@ -23,7 +23,7 @@ pub(crate) use base_ref::Selection;
 use base_ref::Target;
 pub(crate) use branch_list::{Branch, branches};
 use eframe::egui::{self, Align, Color32, Layout, Margin, Rect, Ui, pos2, vec2};
-pub(crate) use recovery::clean;
+pub(crate) use recovery::{clean, said};
 use ruca_sessions::Uuid;
 use ruca_workspace::comparison::{self, Revision, Scope, history, numstat::Against};
 use ruca_workspace::folders::{AttachedWorktree, FolderRegistration};
@@ -845,7 +845,7 @@ fn remote(
             Err(error) if error.kind() == io::ErrorKind::Interrupted => {
                 return recovery::Outcome::Stopped(error.to_string());
             }
-            Err(error) => return recovery::Outcome::RemoteError(*operation, error.to_string()),
+            Err(error) => return recovery::Outcome::RemoteError(*operation, error),
         };
         said.push(match target.branch {
             Some(branch) => format!("{verb} {}/{branch}.", target.remote),

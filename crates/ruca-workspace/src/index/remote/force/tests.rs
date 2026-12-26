@@ -150,10 +150,8 @@ fn commits_nobody_fetched_are_never_replaced() -> io::Result<()> {
         .send(&path, &Online::default())
         .unwrap_err()
         .to_string();
-    assert!(
-        refused.contains("only replaced while it is where"),
-        "{refused}"
-    );
+    assert!(refused.contains("nothing was replaced"), "{refused}");
+    assert!(refused.contains("[rejected]"), "{refused}");
     let refused = plan(&path).err().unwrap().to_string();
     assert!(
         refused.contains("not where it was last fetched"),

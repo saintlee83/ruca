@@ -154,19 +154,23 @@ fn registered_remote_fetch_pull_publish_lease_and_literal_arguments() {
     git(&other, &["checkout", "--detach", "FETCH_HEAD"]);
     let newer = commit(&other, "foreign update");
     git(&other, &["push", "origin", "HEAD:refs/heads/feature/one"]);
-    assert!(
-        !repo
-            .run(&[
-                "push",
-                "--remote",
-                "origin",
-                "--branch",
-                "feature/one",
-                "--force-with-lease"
-            ])
-            .status
-            .success()
-    );
+    let topic = ["push", "--remote", "origin", "--branch", "feature/one"];
+    for (args, sentence, git) in [
+        (&topic[..], "so the push was rejected.", "(fetch first)"),
+        (
+            &[&topic[..], &["--force-with-lease"]].concat(),
+            "so nothing was replaced.",
+            "(stale info)",
+        ),
+    ] {
+        let refused = repo.run(args);
+        assert!(!refused.status.success());
+        let refused = String::from_utf8_lossy(&refused.stderr);
+        assert!(
+            refused.contains(sentence) && refused.contains(git),
+            "{refused}"
+        );
+    }
     assert_eq!(git(&repo.origin, &["rev-parse", "feature/one"]), newer);
     repo.result(&["fetch", "--remote", "origin"]);
     repo.result(&[

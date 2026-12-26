@@ -110,7 +110,7 @@ pub(crate) fn resolve_conflicts(
     lines.join("\n")
 }
 
-/// The most of a failure's output a prompt carries.
+/// The most of an output a prompt carries.
 const OUTPUT_LIMIT: usize = 8_000;
 
 pub(crate) fn clipped(output: &str) -> String {
@@ -122,6 +122,15 @@ pub(crate) fn clipped(output: &str) -> String {
         end -= 1;
     }
     format!("{}\n...(output truncated)", &output[..end])
+}
+
+/// The end of a failure's output, which says how it ended.
+fn ending(output: &str) -> String {
+    let start = output.ceil_char_boundary(output.len().saturating_sub(OUTPUT_LIMIT));
+    match start {
+        0 => output.to_owned(),
+        _ => format!("(earlier output left out)...\n{}", &output[start..]),
+    }
 }
 
 fn file_lines(files: &[(String, String)]) -> Vec<String> {
@@ -167,7 +176,7 @@ pub(crate) fn fix_commit(
     ].map(str::to_owned));
     lines.push(format!(
         "Failure output JSON string: {}",
-        quoted(&clipped(error))
+        quoted(&ending(error))
     ));
     lines.push(String::new());
     lines.push("Reply with the root cause, files changed, validation run, final git status, and anything left for the user.".to_owned());
@@ -214,7 +223,7 @@ pub(crate) fn fix_push(
     ].map(str::to_owned));
     lines.push(format!(
         "Failure output JSON string: {}",
-        quoted(&clipped(error))
+        quoted(&ending(error))
     ));
     lines.push(String::new());
     lines.push("Reply with the root cause, files changed, validation run, final git status, and anything left for the user.".to_owned());
@@ -255,6 +264,15 @@ mod tests {
             explain_commit("0123456789", "Fix")
                 .starts_with("Explain the changes introduced by commit 01234567.")
         );
+        // The end says how it failed.
+        let long = format!("강{}\nerror: last", "x".repeat(OUTPUT_LIMIT));
+        for prompt in [
+            fix_push("/w", "", &[], "", &long),
+            fix_commit("/w", "", &[], "", &long),
+        ] {
+            assert!(prompt.contains("string: \"(earlier output left out)...\\nx"));
+            assert!(prompt.contains("x\\nerror: last\"") && !prompt.contains('강'));
+        }
         assert_eq!(render(None, "base"), "base");
         assert_eq!(
             render(Some("Be brief.\n\n{basePrompt}"), "base"),
