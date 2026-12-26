@@ -1345,7 +1345,7 @@ mod tests {
         editor.set_new_run(true, &places);
         let saved = editor.save(&chats, &store, &places, &[provider])?;
         assert!(saved.new_run.is_some());
-        assert_eq!(chats.bot(saved.bot)?.cwd, project.path);
+        assert_eq!(chats.bot(saved.bot)?.cwd, project.path.canonicalize()?);
         let (rows, _) = super::super::read(&chats)?;
         assert!(editor_for(&rows[0]).new_run);
         Ok(())
