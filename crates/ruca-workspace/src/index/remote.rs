@@ -786,16 +786,22 @@ pub fn sync_fork(path: &Path, expected: &str, limit: Option<Duration>) -> io::Re
     }
     // Not from the start: another change to the checkout can have been waited for.
     let end = limit.map(|limit| Instant::now() + limit);
-    let online = |args: &[&str]| {
-        asked(path, args, |mut cmd| match end {
-            Some(end) => {
-                let left = end.saturating_duration_since(Instant::now());
-                within(cmd, args[0], left)
-            }
-            None => cmd.status(),
-        })
+    let finish = |mut cmd: Command, command: &str| match end {
+        Some(end) => {
+            let left = end.saturating_duration_since(Instant::now());
+            within(cmd, command, left)
+        }
+        None => cmd.status(),
     };
-    let advertised = online(&["ls-remote", "--symref", "--", "upstream", "HEAD"]);
+    let online = |args: &[&str]| {
+        let finish = |cmd| finish(cmd, args[0]);
+        failure::explained(path, git::git(path), args, None, finish)
+    };
+    let advertised = asked(
+        path,
+        &["ls-remote", "--symref", "--", "upstream", "HEAD"],
+        |cmd| finish(cmd, "ls-remote"),
+    );
     if let Err(error) = &advertised
         && let Some(late) = late(error, unchanged("upstream"))
     {
@@ -1019,6 +1025,19 @@ mod limit_tests {
         git("fork.git", &["update-ref", "refs/heads/main", &old]);
         git("repo", &["push", "-q", "origin", "upstream/main:main"]);
         assert_eq!(tip("fork.git"), new);
+
+        // A hook of the repository can stop it, and is heard on both streams.
+        git("fork.git", &["update-ref", "refs/heads/main", &old]);
+        git("repo", &["config", "core.hooksPath", ".git/hooks"]);
+        let hook = root.join("repo/.git/hooks/pre-push");
+        std::fs::create_dir_all(hook.parent().unwrap()).unwrap();
+        std::fs::write(&hook, "#!/bin/sh\necho one; echo two >&2; exit 1\n").unwrap();
+        let run = std::os::unix::fs::PermissionsExt::from_mode(0o755);
+        std::fs::set_permissions(hook, run).unwrap();
+        let said = sync(90).err().unwrap().to_string();
+        let told = "Pre-push hook failed.\n\none\ntwo\nerror: failed to push";
+        assert!(said.starts_with(told), "{said}");
+        assert_eq!(tip("fork.git"), old);
     }
 }
 

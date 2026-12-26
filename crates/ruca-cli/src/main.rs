@@ -758,7 +758,7 @@ fn refreshed_base(
     let (reference, commit, status, failed) = store.refresh_worktree_base(repo, base, None)?;
     if let Some(error) = failed {
         eprintln!(
-            "ruca: remote refresh failed. {} Using cached {reference} at {commit}",
+            "ruca: remote refresh failed. Using cached {reference} at {commit}. {}",
             ruca_workspace::index::remote::brief(&error)
         );
     }

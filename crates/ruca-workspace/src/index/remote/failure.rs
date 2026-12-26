@@ -6,17 +6,21 @@ use std::{
     ffi::OsString,
     fmt,
     fs::File,
-    io::{self, Read, Seek, SeekFrom},
+    io::{self, Read},
     path::Path,
     process::{Command, ExitStatus},
+    sync::{Arc, Mutex, PoisonError},
+    time::{Duration, Instant},
 };
 
 /// How much of the output is kept, from its end.
 const LIMIT: usize = 16 * 1024;
 /// How much is read for that. A credential is looked for in more than what is kept, so that one
 /// the cut goes through is found.
-const WINDOW: u64 = 4 * LIMIT as u64;
+const WINDOW: usize = 4 * LIMIT;
 const CUT: &str = "[The output was longer. This is its end.]";
+/// How Git ends a push that failed, apart from its hints.
+const NOT_PUSHED: &str = "error: failed to push some refs to ";
 
 /// What Git's own words, or the server's, leave no doubt about.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -28,6 +32,8 @@ enum Reason {
     TooLarge,
     Refused,
     Hook,
+    OtherKey,
+    HostKey,
     Access,
     Network,
     NoRepository,
@@ -58,11 +64,17 @@ impl Reason {
             }
             Self::Refused => "The server refused the push.",
             Self::Hook => "Pre-push hook failed.",
+            Self::OtherKey => {
+                "The server's SSH key is not the one known for it. Someone could be posing as the server. Ask whoever runs it whether the key was changed before you trust the new one."
+            }
+            Self::HostKey => {
+                "SSH could not make sure that this is the right server, so it did not connect. Connect once in a terminal, and compare the key it shows with the one the owner of the server publishes."
+            }
             Self::Access => {
-                "No access. Git has no sign-in that the server accepts for this repository."
+                "No access. Git has no sign-in that the server accepts for this repository, or could not ask you for a password or passphrase."
             }
             Self::Network => {
-                "The server could not be reached. Check the network and the address of the remote."
+                "The server could not be reached. Check the network, the proxy if you use one, and the address of the remote."
             }
             Self::NoRepository => {
                 "There is no such repository, or you have no access to it. Check the address of the remote."
@@ -140,20 +152,20 @@ pub(super) fn explained(
     answer: Option<&File>,
     finish: impl FnOnce(Command) -> io::Result<ExitStatus>,
 ) -> io::Result<()> {
-    // Files, not pipes: a program that Git leaves running, such as a shared SSH connection, does
-    // not hold them open. They have no name and are gone with this call.
-    // shortcut: they grow with what a hook prints, cap them if one is seen to fill the disk.
-    let mut said = tempfile::tempfile()?;
-    cmd.stdout(answer.unwrap_or(&said).try_clone()?)
-        .stderr(said.try_clone()?)
-        .env("GIT_TERMINAL_PROMPT", "0")
-        .args(args);
+    // Not a file: on Linux a hook that writes to `/dev/stderr` would empty it.
+    let (said, pipe) = io::pipe()?;
+    match answer {
+        Some(file) => cmd.stdout(file.try_clone()?),
+        None => cmd.stdout(pipe.try_clone()?),
+    };
+    cmd.stderr(pipe).env("GIT_TERMINAL_PROMPT", "0").args(args);
     speak_english(&mut cmd, std::env::var_os("LC_ALL"));
+    let said = listen(said);
     let ended = finish(cmd)?;
     if ended.success() {
         return Ok(());
     }
-    let (text, cut) = end_of(&mut said).unwrap_or_default();
+    let (text, cut) = heard(&said);
     let hook = || {
         lines(path, &["rev-parse", "--git-path", "hooks/pre-push"])
             .is_ok_and(|hook| path.join(hook).is_file())
@@ -171,13 +183,58 @@ fn speak_english(cmd: &mut Command, language: Option<OsString>) {
     };
 }
 
-/// The end of what is in `said`, and whether there was more.
-fn end_of(said: &mut File) -> io::Result<(String, bool)> {
-    let start = said.seek(SeekFrom::End(0))?.saturating_sub(WINDOW);
-    said.seek(SeekFrom::Start(start))?;
-    let mut bytes = Vec::new();
-    said.take(WINDOW).read_to_end(&mut bytes)?;
-    Ok((redact::tidy(&String::from_utf8_lossy(&bytes)), start > 0))
+/// The end of what was said, and whether there was more.
+#[derive(Default)]
+struct Said {
+    end: Vec<u8>,
+    cut: bool,
+    all: bool,
+}
+
+/// Listens to `pipe` until nobody can write to it any more. That is not when Git ends if it left a
+/// program running, such as a shared SSH connection, which has to be able to go on.
+fn listen(mut pipe: impl Read + Send + 'static) -> Arc<Mutex<Said>> {
+    let said = Arc::new(Mutex::new(Said::default()));
+    let ours = said.clone();
+    std::thread::spawn(move || {
+        let mut bytes = [0; 8 * 1024];
+        loop {
+            let read = pipe.read(&mut bytes);
+            let mut said = ours.lock().unwrap_or_else(PoisonError::into_inner);
+            match read {
+                Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+                Ok(0) | Err(_) => {
+                    said.all = true;
+                    break;
+                }
+                Ok(read) => {
+                    said.end.extend_from_slice(&bytes[..read]);
+                    let more = said.end.len().saturating_sub(WINDOW);
+                    said.cut |= more > 0;
+                    // Not for every few bytes.
+                    if more > WINDOW {
+                        said.end.drain(..more);
+                    }
+                }
+            }
+        }
+    });
+    said
+}
+
+/// What Git said, which has ended.
+fn heard(said: &Mutex<Said>) -> (String, bool) {
+    // All of it is in the pipe by now, and is read in no time.
+    let until = Instant::now() + Duration::from_secs(3);
+    loop {
+        let said = said.lock().unwrap_or_else(PoisonError::into_inner);
+        if said.all || Instant::now() >= until {
+            let end = &said.end[said.end.len().saturating_sub(WINDOW)..];
+            return (redact::tidy(&String::from_utf8_lossy(end)), said.cut);
+        }
+        drop(said);
+        std::thread::sleep(Duration::from_millis(5));
+    }
 }
 
 fn explain(
@@ -222,16 +279,25 @@ fn short(line: &str) -> String {
     }
 }
 
-/// The last line of a push in which Git or the server refuses a branch: which of them, and why.
+/// The lines from the last one on, without Git's hints.
+fn from_end(text: &str) -> impl Iterator<Item = &str> {
+    let lines = text.lines().rev();
+    lines.filter(|line| !line.is_empty() && !line.starts_with("hint:"))
+}
+
+/// Whether the server or Git itself refuses the branch of a push, and why. Git ends with these three
+/// lines then. A hook can have printed such lines too, of another push or fetch, but not as the last.
 fn refusal(text: &str) -> Option<(bool, &str)> {
-    text.lines().rev().find_map(|line| {
-        let by_server = line.starts_with(" ! [remote rejected] ");
-        if !by_server && !line.starts_with(" ! [rejected] ") {
-            return None;
-        }
-        let (_, why) = line.strip_suffix(')')?.split_once(" (")?;
-        Some((by_server, why))
-    })
+    let mut lines = from_end(text);
+    lines.next().filter(|line| line.starts_with(NOT_PUSHED))?;
+    let line = lines.next()?;
+    lines.next().filter(|line| line.starts_with("To "))?;
+    let by_server = line.starts_with(" ! [remote rejected] ");
+    if !by_server && !line.starts_with(" ! [rejected] ") {
+        return None;
+    }
+    let (_, why) = line.strip_suffix(')')?.split_once(" (")?;
+    Some((by_server, why))
 }
 
 /// Goes by Git's and SSH's own lines: Git puts `remote:` before those of a server. Over SSH a server
@@ -246,8 +312,12 @@ fn reason(args: &[&str], text: &str, hook: impl FnOnce() -> bool) -> Option<Reas
                 return Some(Reason::Moved);
             }
             Some(_) => return None,
-            None if stopped_by_hook(text) && hook() => return Some(Reason::Hook),
             None => {}
+        }
+        // It got as far as the hook, which can have said anything.
+        let last = from_end(text).next().unwrap_or_default();
+        if last.starts_with(NOT_PUSHED) || last == "fatal: the remote end hung up unexpectedly" {
+            return (stopped_by_hook(text) && hook()).then_some(Reason::Hook);
         }
     }
     if args.contains(&"--ff-only")
@@ -258,6 +328,14 @@ fn reason(args: &[&str], text: &str, hook: impl FnOnce() -> bool) -> Option<Reas
     {
         return Some(Reason::Diverged);
     }
+    // SSH says at its end only that it did not connect, or not even that where the user let it.
+    let other_key = |line: &str| {
+        line.contains("WARNING: REMOTE HOST IDENTIFICATION HAS CHANGED!")
+            && !line.starts_with("remote:")
+    };
+    if text.lines().any(other_key) {
+        return Some(Reason::OtherKey);
+    }
     text.lines().rev().find_map(of_line)
 }
 
@@ -267,7 +345,8 @@ fn refused(text: &str, why: &str) -> Reason {
         text.lines()
             .any(|line| line.starts_with("remote:") && what.iter().all(|what| line.contains(what)))
     };
-    if says(&["GH001:"])
+    // It also warns of large files that it does take.
+    if says(&["error: GH001:"])
         || says(&["exceeds GitHub's file size limit"])
         || says(&["blobs which exceed the", "limit"])
     {
@@ -286,10 +365,10 @@ fn refused(text: &str, why: &str) -> Reason {
 
 /// Git ends in this way, with nothing of its own before it, when a `pre-push` hook fails.
 fn stopped_by_hook(text: &str) -> bool {
-    let mut lines = text.lines().rev().filter(|line| !line.is_empty());
+    let mut lines = from_end(text);
     lines
         .next()
-        .is_some_and(|last| last.starts_with("error: failed to push some refs to "))
+        .is_some_and(|last| last.starts_with(NOT_PUSHED))
         && !lines.take(4).any(|line| {
             [
                 "fatal: ",
@@ -297,6 +376,7 @@ fn stopped_by_hook(text: &str) -> bool {
                 "error: src refspec",
                 "send-pack: ",
                 "Everything up-to-date",
+                " ! [remote failure] ",
             ]
             .iter()
             .any(|git| line.starts_with(git))
@@ -323,6 +403,8 @@ fn of_line(line: &str) -> Option<Reason> {
             "fatal: Couldn't find remote ref ",
         ]) {
             Reason::NoBranch
+        } else if line == "Host key verification failed." {
+            Reason::HostKey
         } else if starts(&[
             "fatal: Authentication failed for ",
             "fatal: could not read Username for ",
@@ -393,7 +475,12 @@ fn telling(output: &str) -> Option<&str> {
                 " + ",
                 "fatal: Could not read from remote repository.",
                 "fatal: the remote end hung up unexpectedly",
-                "error: failed to push some refs to ",
+                "fatal: early EOF",
+                "error: some local refs could not be updated",
+                "fatal: fetch-pack: invalid index-pack output",
+                "fatal: index-pack failed",
+                "fatal: unpack-objects failed",
+                NOT_PUSHED,
                 "Please make sure you have the correct access rights",
                 "and the repository exists.",
                 "Everything up-to-date",

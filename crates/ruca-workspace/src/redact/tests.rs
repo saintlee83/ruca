@@ -164,6 +164,17 @@ fn headers_answers_and_helpers_lose_their_secrets() {
             "host=git.example\n",
         ),
         ("+ TOKEN=hunter2 deploy", &["hunter2"], "TOKEN="),
+        // What `GIT_CURL_VERBOSE` adds. A token can be the user.
+        (
+            "* Server auth using Basic with user 'hunter2'\n> GET /",
+            &["hunter2"],
+            "with user [removed]\n> GET /",
+        ),
+        (
+            "http.c:845: == Info: [HTTP/2] [1] [authorization: Basic aHVudA==]\nhttp.c:2",
+            &["aHVudA"],
+            "\nhttp.c:2",
+        ),
         (
             "+ curl -u alice:hunter2 https://git.example",
             &["alice", "hunter2"],
@@ -223,6 +234,7 @@ fn a_token_is_known_by_its_form_also_when_it_is_broken() {
         "ghp_",
         "gho_",
         "ghs_",
+        "ghs_12345_eyJhbGciOiJ.",
         "github_pat_",
         "glpat-",
         "xoxb-",
@@ -252,6 +264,7 @@ fn a_token_is_known_by_its_form_also_when_it_is_broken() {
         format!("remote: used ghp_{first}\nremote:   {last}  \nremote: and then"),
         format!("used ghp_{first}\n{last} and then"),
         format!("used ghp_\n{first}\n{last}\nand then"),
+        format!("used ghp_{first}\u{200d}\x1b[1m{last}\nand then"),
     ] {
         hides(&text, &[first, last], &["used [removed]", "and then"]);
     }
@@ -300,6 +313,8 @@ fn what_is_no_secret_stays() {
 fn hidden_and_reordering_characters_are_taken_out_of_every_line() {
     let text = "\u{feff}a\u{202e}b\u{2066}c\x1b]0;title\x07\x1b[31md\x00\x08e   \r\nf\rg\t\n\n";
     assert_eq!(shown(text), "abcde\nf\ng");
+    let joined = "\u{1f469}\u{200d}\u{1f4bb} \u{645}\u{6cc}\u{200c}\u{62e}";
+    assert_eq!(shown(joined), joined);
 }
 
 #[test]

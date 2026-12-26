@@ -14,22 +14,33 @@ fn git_s_own_lines_name_the_reason_and_nothing_else_does() {
     const FETCH: &[&str] = &["fetch"];
     const PULL: &[&str] = &["pull", "--ff-only"];
     let refused = "To https://git.example/r.git\n ! [remote rejected] HEAD -> main";
+    let rejected = "To https://git.example/r.git\n ! [rejected]        HEAD -> main";
     let ended = "error: failed to push some refs to 'https://git.example/r.git'";
     let unread = "fatal: Could not read from remote repository.\n\nPlease make sure you have the correct access rights\nand the repository exists.";
     for (args, text, reason) in [
-        (PUSH, format!(" ! [rejected]        HEAD -> main (fetch first)\n{ended}\nhint: x"), Ahead),
-        (PUSH, format!(" ! [rejected] HEAD -> main (non-fast-forward)\n{ended}"), Ahead),
-        (PUSH, format!(" ! [rejected]        HEAD -> main (stale info)\n{ended}"), Moved),
+        (PUSH, format!("{rejected} (fetch first)\n{ended}\nhint: x\nhint: y"), Ahead),
+        (PUSH, format!("{rejected} (non-fast-forward)\n{ended}"), Ahead),
+        (PUSH, format!("{rejected} (stale info)\n{ended}"), Moved),
         (PUSH, format!("remote: error: GH006: Protected branch update failed.\n{refused} (protected branch hook declined)\n{ended}"), Protected),
         (PUSH, format!("remote: GitLab: You are not allowed to push code to protected branches on this project.\n{refused} (pre-receive hook declined)\n{ended}"), Protected),
-        (PUSH, format!("remote: Gitea: Not allowed to push to protected branch main\n{refused} (pre-receive hook declined)"), Protected),
+        (PUSH, format!("remote: Gitea: Not allowed to push to protected branch main\n{refused} (pre-receive hook declined)\n{ended}"), Protected),
         (PUSH, format!("remote: error: GH013: Repository rule violations found for refs/heads/main.\n{refused} (push declined due to repository rule violations)\n{ended}"), Rules),
         (PUSH, format!("remote: error: GH001: Large files detected.\n{refused} (pre-receive hook declined)\n{ended}"), TooLarge),
-        (PUSH, format!("remote: GitLab: You are attempting to check in one or more blobs which exceed the 100.0MiB limit:\n{refused} (pre-receive hook declined)"), TooLarge),
+        (PUSH, format!("remote: GitLab: You are attempting to check in one or more blobs which exceed the 100.0MiB limit:\n{refused} (pre-receive hook declined)\n{ended}"), TooLarge),
+        // GitHub only warns of this one, and refuses for another reason.
+        (PUSH, format!("remote: warning: File a is 60.00 MB; this is larger than GitHub's recommended maximum file size of 50.00 MB\nremote: warning: GH001: Large files detected.\nremote: error: GH006: Protected branch update failed.\n{refused} (protected branch hook declined)\n{ended}"), Protected),
+        (PUSH, format!("remote: warning: GH001: Large files detected.\n{refused} (failed)\n{ended}"), Refused),
         (PUSH, format!("{refused} (cannot lock ref 'refs/heads/main' (x))\n{ended}"), Refused),
         // Words of a hook that passed.
         (PUSH, format!("Permission denied (publickey).\nCONFLICT (content)\n{refused} (hook declined)\n{ended}"), Refused),
         (PUSH, format!("Permission denied (publickey).\nfatal: from the hook\na\nb\nc\nd\n{ended}"), Hook),
+        // It pushed or fetched something else, in vain.
+        (PUSH, format!("{rejected} (fetch first)\nerror: failed to push some refs to 'mirror'\nhint: x\n{ended}"), Hook),
+        (PUSH, format!("From mirror\n ! [rejected]        main -> main  (non-fast-forward)\n{ended}"), Hook),
+        (FETCH, format!("No ED25519 host key is known for git.example and you have requested strict checking.\r\nHost key verification failed.\r\n{unread}"), HostKey),
+        (FETCH, format!("@@@\n@    WARNING: REMOTE HOST IDENTIFICATION HAS CHANGED!     @\n@@@\nHost key verification failed.\n{unread}"), OtherKey),
+        // The user has SSH go on with another key.
+        (PUSH, format!("@    WARNING: REMOTE HOST IDENTIFICATION HAS CHANGED!     @\nalice@git.example: Permission denied (publickey).\n{unread}"), OtherKey),
         (FETCH, format!("alice@git.example: Permission denied (publickey).\r\n{unread}"), Access),
         (PUSH, format!("ERROR: Permission to o/r.git denied to alice.\n{unread}"), Access),
         (FETCH, "remote: Invalid username or token.\nfatal: Authentication failed for 'https://git.example/r.git/'".into(), Access),
@@ -77,12 +88,18 @@ fn git_s_own_lines_name_the_reason_and_nothing_else_does() {
         (PULL, format!("{refusal}\nfatal: something else"), "Git pull failed: fatal: something else".into()),
         (&["pull"], refusal.into(), format!("Git pull failed: {refusal}")),
         (FETCH, format!("remote: Permission denied (publickey).\nremote: CONFLICT (\n{unread}"), "Git fetch failed: remote: CONFLICT (".into()),
-        (FETCH, format!("Host key verification failed.\n{unread}"), "Git fetch failed: Host key verification failed.".into()),
+        (FETCH, format!("remote: Host key verification failed.\nkex_exchange_identification: read: Connection reset by peer\n{unread}"), "Git fetch failed: kex_exchange_identification: read: Connection reset by peer".into()),
+        (FETCH, "From local\n ! [new branch]      a/b        -> origin/a/b  (unable to update local ref)\nerror: some local refs could not be updated; try running\n 'git remote prune origin' to remove any old, conflicting branches".into(), "Git fetch failed: ! [new branch]      a/b        -> origin/a/b  (unable to update local ref)".into()),
+        (FETCH, "fatal: write error: No space left on device\nfatal: fetch-pack: invalid index-pack output".into(), "Git fetch failed: fatal: write error: No space left on device".into()),
         (FETCH, " ! [rejected]        main       -> origin/main  (non-fast-forward)\n   a..b  x -> origin/x".into(), "Git fetch failed: ! [rejected]        main       -> origin/main  (non-fast-forward)".into()),
         (PUSH, format!("error: RPC failed; HTTP 413 curl 22 The requested URL returned error: 413\nfatal: the remote end hung up unexpectedly\nEverything up-to-date\n{ended}"), "Git push failed: error: RPC failed; HTTP 413 curl 22 The requested URL returned error: 413".into()),
+        // After a hook that passed, or said these things itself.
+        (PUSH, format!("CONFLICT (content)\n{refused} (failed)\nb\nc\nd\ne\nfatal: bad revision\n{ended}"), "Git push failed: fatal: bad revision".into()),
+        (PUSH, format!("Permission denied (publickey).\nTo https://git.example/r.git\n ! [remote failure] HEAD -> main (remote failed to report status)\n{ended}"), "Git push failed: ! [remote failure] HEAD -> main (remote failed to report status)".into()),
+        (PUSH, "Permission denied (publickey).\nclient_loop: send disconnect: Broken pipe\nfatal: the remote end hung up unexpectedly".into(), "Git push failed: client_loop: send disconnect: Broken pipe".into()),
         (PUSH, String::new(), "Git push failed (exit status: 0).".into()),
     ] {
-        let found = told(args, &text, args != PUSH);
+        let found = told(args, &text, true);
         assert_eq!((found.reason, &found.sentence), (None, &sentence), "{text}");
     }
     // The hint at a hook is not enough.
@@ -110,16 +127,14 @@ fn another_device_gets_only_sentences_of_ruca() {
 }
 
 #[test]
-fn the_end_of_much_output_is_kept_without_half_a_secret() -> io::Result<()> {
-    use std::io::Write;
+fn the_end_of_much_output_is_kept_without_half_a_secret() {
+    let end_of = |text: String| heard(&listen(io::Cursor::new(text)));
     let secret = "hunter2".repeat(8);
     let address = format!("https://alice:{secret}@git.example/r ");
     // Wherever the cuts fall, one of the addresses is under them.
     let much = format!("start\n{}\n{}", address.repeat(4_000), "강".repeat(1_000));
-    let mut file = tempfile::tempfile()?;
-    writeln!(file, "{much}\nerror: last")?;
-    let (text, cut) = end_of(&mut file)?;
-    assert!(cut && text.len() <= WINDOW as usize + 8);
+    let (text, cut) = end_of(format!("{much}\nerror: last\n"));
+    assert!(cut && text.len() <= WINDOW + 8);
     let found = explain(&["push"], ExitStatus::default(), &text, cut, || false);
     let output = found.output;
     assert!(output.starts_with(CUT) && output.ends_with("강\nerror: last"));
@@ -128,14 +143,12 @@ fn the_end_of_much_output_is_kept_without_half_a_secret() -> io::Result<()> {
     assert_eq!(found.sentence, "Git push failed: error: last");
     // A line without an end, and one of nothing but colours.
     for line in ["x", "\x1b[0m"] {
-        let mut file = tempfile::tempfile()?;
-        writeln!(file, "{}\nlast", line.repeat(1024 * 1024))?;
-        let (text, cut) = end_of(&mut file)?;
+        let (text, cut) = end_of(format!("{}\nlast\n", line.repeat(1024 * 1024)));
         let found = explain(&["push"], ExitStatus::default(), &text, cut, || false);
         assert!(found.output.ends_with("last") && found.output.len() < LIMIT + 100);
         assert_eq!(found.sentence, "Git push failed: last");
     }
-    Ok(())
+    assert_eq!(end_of("all\n".into()), ("all".to_owned(), false));
 }
 
 fn run(path: &Path, args: &[&str]) -> String {
@@ -248,7 +261,8 @@ fn git_itself_says_these_things() {
             "ssh: connect to host git.example.invalid port 22: No route to host",
             Some(Reason::Network),
         ),
-        ("Host key verification failed.", None),
+        ("Host key verification failed.", Some(Reason::HostKey)),
+        ("banner exchange: Connection timed out", None),
     ] {
         let ssh =
             format!("sh -c 'echo \"{says}\" >&2; echo to alice:hunter2@x: >&2; exit 255' ssh");
@@ -284,14 +298,14 @@ fn a_hook_is_named_with_its_output_and_keeps_the_language_of_the_user() {
     let (_dir, work, remote) = ahead();
     let push = || failed(transfer(&work, PUSH, None, None));
     // What it leaves running holds nothing up.
-    let script = "echo language ${LC_ALL-none}\necho tests failed: https://alice:hunter2@git.example/r >&2\nsleep 100 &\nexit 1";
+    let script = "echo language ${LC_ALL-none} >&2\necho 2 tests\necho tests failed: https://alice:hunter2@git.example/r > /dev/stderr\nsleep 100 &\nexit 1";
     hook(&work.join(".git"), "pre-push", script);
     let asked = std::time::Instant::now();
     let (reason, said) = push();
     assert_eq!(reason, Some(Reason::Hook));
     let language = std::env::var("LC_ALL").unwrap_or("none".into());
     let told = format!(
-        "Pre-push hook failed.\n\nlanguage {language}\ntests failed: https://git.example/r\nerror: failed to push some refs to "
+        "Pre-push hook failed.\n\nlanguage {language}\n2 tests\ntests failed: https://git.example/r\nerror: failed to push some refs to "
     );
     assert!(said.starts_with(&told), "{said}");
     assert!(asked.elapsed() < std::time::Duration::from_secs(90));

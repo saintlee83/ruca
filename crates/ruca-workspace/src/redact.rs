@@ -44,6 +44,7 @@ static NAME: LazyLock<Regex> = LazyLock::new(|| {
         | (?-u:\b|_) (?: pass | pw | auth | sig | signature ) =
         | \s -- [a-z0-9_-]* (?: password | passwd | passphrase | secret | token | api-key ) \s
         | \s login \s+ \S+ \s+ password \s
+        | \s auth \s using \s \w+ \s with \s user \s
         "#,
     )
 });
@@ -51,7 +52,7 @@ static NAME: LazyLock<Regex> = LazyLock::new(|| {
 static SECRET: LazyLock<Regex> = LazyLock::new(|| {
     regex(
         r"(?x)
-        (?-u:\b) (?: gh[pousr]_[A-Za-z0-9]* | github_pat_[[:word:]]*
+        (?-u:\b) (?: gh[pousr]_[[:word:].-]* | github_pat_[[:word:]]*
             | gl(?:pat|ptt|dt|rt|cbt|oas|ft|imt|agent|soat|ffct)-[[:word:].-]*
             | xox[a-z]-[[:word:]-]* | xapp-[[:word:]-]* | [rs]k_(?:live|test)_[[:word:]]*
             | sk-(?:ant|proj)-[[:word:]-]* | sk-[[:word:]-]{16,} | npm_[A-Za-z0-9]{20,}
@@ -76,7 +77,14 @@ pub fn shown(raw: &str) -> String {
 /// `raw` in lines without escape sequences, hidden characters and blanks at their ends.
 pub(crate) fn tidy(raw: &str) -> String {
     let lines = raw.replace("\r\n", "\n").replace('\r', "\n");
-    let lines = crate::github::checks::details::excerpt::clean(&lines);
+    let mut lines = crate::github::checks::details::excerpt::clean(&lines);
+    // Emoji and some scripts need the joiners that are left. After a plain letter they only hide.
+    let mut last = ' ';
+    lines.retain(|c| {
+        let hidden = last.is_ascii() && matches!(c, '\u{200c}' | '\u{200d}');
+        last = if hidden { last } else { c };
+        !hidden
+    });
     let lines: Vec<_> = lines.lines().map(str::trim_end).collect();
     lines.join("\n").trim_matches('\n').to_owned()
 }
