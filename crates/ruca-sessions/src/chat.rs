@@ -1223,6 +1223,8 @@ impl Chats {
             schedule::extra_args::Kind::Effort => options.reasoning_effort.is_none(),
             schedule::extra_args::Kind::Directory => look.is_empty(),
         });
+        // The reduced environment of a hand-over cannot be read from `cmd` for an app-server.
+        let plain = extra.is_empty() && look.is_empty() && !handoff;
         let agent = delegation::Agent {
             exe: provider.executable()?,
             handoff,
@@ -1407,7 +1409,9 @@ impl Chats {
         }
         let mut rollout = codex_rollout::Rollout::of(self, &info, previous.as_deref());
         let (permission, model) = (options.permission.as_deref(), options.model.as_deref());
-        let served = if asks && provider == Provider::Codex {
+        // Full access asks nobody, so nobody has to be there.
+        let serves = asks || plain && permission == Some("full-access");
+        let served = if serves && provider == Provider::Codex {
             codex_server::open(
                 self,
                 &info,
@@ -1421,7 +1425,7 @@ impl Chats {
         };
         let (mut child, pipes, served) = match served {
             Some(opened) => {
-                let served = (opened.thread, opened.early);
+                let served = ((opened.thread, opened.asks), opened.early);
                 (opened.child, Some(opened.pipes), Some(served))
             }
             None if info.account.is_some() => {
@@ -1579,6 +1583,7 @@ impl Chats {
         let mut failed: Option<String> = None;
         // Where the answer to what came after Claude's last result begins.
         let mut settled = 0;
+        let steers = asks || server.is_some();
         // Whether the agent said all it had to say of the messages it was sent.
         let mut read_out = false;
         let store_answer = |answer: &str| {
@@ -1621,7 +1626,7 @@ impl Chats {
                 {
                     continue;
                 }
-                if asks && e["type"] == "command_lifecycle" {
+                if steers && e["type"] == "command_lifecycle" {
                     if self.steer_reported(sid, &e, &mut taken, answer.len())? {
                         // The reply before it does not answer it.
                         completed = false;
@@ -1657,7 +1662,11 @@ impl Chats {
                         }
                         (session, None)
                     }
-                    (Provider::Codex, "thread.started") => (e["thread_id"].as_str(), None),
+                    (Provider::Codex, "thread.started") => {
+                        // Codex can go on for its goal, and then reads what is sent to it.
+                        (completed, read_out) = (false, false);
+                        (e["thread_id"].as_str(), None)
+                    }
                     (Provider::Codex, "item.completed") if e["item"]["type"] == "agent_message" => {
                         (None, e["item"]["text"].as_str())
                     }
@@ -1787,7 +1796,7 @@ impl Chats {
         let wrote = writing
             .join()
             .map_err(|_| io::Error::other("prompt sender ended"))?;
-        if asks && read_out {
+        if steers && read_out {
             // The turn is over and nothing was said of them, so they were not read.
             self.return_unread_steers(sid)?;
         }

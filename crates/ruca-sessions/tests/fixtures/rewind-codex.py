@@ -133,9 +133,12 @@ for line in sys.stdin:
         result = {"thread": {"id": thread}}
     elif method in ("thread/start", "thread/resume"):
         thread = params.get("threadId") or start()
-        kind = {"read-only": "readOnly", "workspace-write": "workspaceWrite"}[params["sandbox"]]
-        result = {"thread": {"id": thread}, "approvalPolicy": "on-request", "approvalsReviewer": "user",
+        kind = {"read-only": "readOnly", "workspace-write": "workspaceWrite",
+                "danger-full-access": "dangerFullAccess"}[params["sandbox"]]
+        result = {"thread": {"id": thread}, "approvalPolicy": params["approvalPolicy"], "approvalsReviewer": "user",
                   "sandbox": {"type": kind}}
+    elif method == "turn/start":
+        result = {"turn": {"id": "t"}}
     emit({"id": said["id"], "error": {"code": -32600, "message": error}} if error
          else {"id": said["id"], "result": result})
     if method == "turn/start":

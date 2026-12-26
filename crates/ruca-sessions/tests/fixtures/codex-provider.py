@@ -58,7 +58,14 @@ assert hello["params"]["capabilities"]["experimentalApi"] is True
 emit({"id": hello["id"], "result": {"userAgent": f"ruca/{setting('version', '0.180.0')} (test) (ruca; 1)"}})
 assert receive() == {"method": "initialized"}
 opening = receive()
+if opening["method"] == "account/read":
+    signed = setting("login", "chatgpt")
+    emit({"id": opening["id"], "result": {
+        "account": {"type": signed} if signed != "none" else None, "requiresOpenaiAuth": True}})
+    opening = receive()
 given = opening["params"]
+# Told a folder, the real one marks a new thread's project as trusted.
+assert ("cwd" in given) == (opening["method"] == "thread/resume"), given
 note("opened", opening)
 if Path("silent").exists():
     sys.exit(1)
@@ -66,12 +73,18 @@ emit({"method": "thread/started", "params": {"thread": {"id": THREAD}}})
 emit({"method": "mcpServer/startupStatus/updated", "params": {
     "threadId": THREAD, "name": "early", "status": "ready", "error": None, "failureReason": None}})
 emit({"id": opening["id"], "result": {
-    "thread": {"id": THREAD}, "approvalPolicy": "on-request",
+    "thread": {"id": THREAD}, "approvalPolicy": setting("policy", given["approvalPolicy"]),
     "approvalsReviewer": setting("reviewer", "user"),
-    "sandbox": {"type": {"read-only": "readOnly", "workspace-write": "workspaceWrite"}[given["sandbox"]]}}})
+    "sandbox": {"type": {"read-only": "readOnly", "workspace-write": "workspaceWrite",
+                         "danger-full-access": "dangerFullAccess"}[given["sandbox"]]}}})
 start = request("turn/start")
 note("ran", ["server", start["params"]])
 mode = start["params"]["input"][-1]["text"]
+if mode == "goal-before":
+    # With a goal from before, a turn for it can begin and end first.
+    for method, status in (("turn/started", "inProgress"), ("turn/completed", "completed")):
+        emit({"method": method, "params": {"threadId": THREAD, "turn": {
+            "id": "g", "rootTurnId": "g", "status": status, "error": None}}})
 if mode == "refused start":
     emit({"id": start["id"], "error": {"code": -32600, "message": "The model is gone"}})
     receive()
@@ -361,8 +374,34 @@ elif mode == "steer-crash":
     steered()
     os.kill(os.getpid(), signal.SIGKILL)
 elif mode == "steer-stop":
+    note("pid", os.getpid())
     steered()
     signal.pause()
+elif mode.startswith("goal"):
+    # As Codex 0.180.0 works at a goal: the next turn begins by itself, until the goal is done.
+    def goal(turn, status):
+        tell("thread/goal/updated", turnId=turn, goal={"status": status})
+
+    goal("t", "active")
+    said = {"type": "agentMessage", "id": "m0", "text": "first"}
+    tell("item/completed", item=said)
+    tell("turn/completed", turn={"id": "t", "status": "completed", "error": None})
+    tell("turn/started", turn={"id": "t2", "rootTurnId": "g" if mode in ("goal-old", "goal-before") else "t"})
+    if mode == "goal-crash":
+        sys.exit(0)
+    if mode == "goal":
+        tell("item/completed", turnId="t2", item={**said, "id": "m1", "text": "second"})
+        goal("t2", "complete")
+        tell("turn/completed", turn={"id": "t2", "status": "completed", "error": None})
+    if sys.stdin.readline():
+        note("late", True)
+    sys.exit(0)
+elif mode == "edit":
+    changes = [{"path": "/work/a", "kind": {"type": "add"}, "diff": "one\n"},
+               {"path": "/work/b", "kind": {"type": "update", "move_path": "/work/c"},
+                "diff": "@@ -1,2 +1,2 @@\n x\n-y\n+z\n\n\nMoved to: /work/c"}]
+    for method, status in (("item/started", "inProgress"), ("item/completed", "completed")):
+        tell(method, item={"type": "fileChange", "id": "e", "changes": changes, "status": status})
 elif mode == "reviewed":
     tell("item/autoApprovalReview/started", review={})
 elif mode == "limit":

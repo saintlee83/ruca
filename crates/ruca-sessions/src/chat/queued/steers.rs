@@ -78,8 +78,8 @@ fn immediate(db: &Connection) -> io::Result<Transaction<'_>> {
 }
 
 impl Chats {
-    /// The turn a message can go into now. Only a turn sent from the desktop has one, to Claude or
-    /// to a Codex that can ask the user, and only while the chat's messages are not held back.
+    /// The turn a message can go into now, while the chat's messages are not held back: one of
+    /// Claude that was sent from the desktop, or one of Codex that runs over its app-server.
     pub fn steerable(&self, chat: Uuid) -> io::Result<Option<Steerable>> {
         if self.queue_delivery_paused(chat)? {
             return Ok(None);
