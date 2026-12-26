@@ -70,9 +70,14 @@ fn clipped(name: &str) -> &str {
     }
 }
 
-/// The name in an agent's answer: its first line without the marks, quotes and hidden
-/// characters it may come with.
+/// The name in an agent's answer, as long as a chat's can be.
 fn name_in(answer: &str) -> Option<String> {
+    line_in(answer).map(|name| clipped(&name).to_owned())
+}
+
+/// The first line of an agent's answer without the marks, quotes and hidden characters it may
+/// come with.
+pub(crate) fn line_in(answer: &str) -> Option<String> {
     let text = review::cleaned(&hidden::strip(answer, None, None).0);
     if text.starts_with("<think>") || text.starts_with("◁think▷") {
         return None;
@@ -107,7 +112,7 @@ fn name_in(answer: &str) -> Option<String> {
         name = bare;
     }
     let name = name.split_whitespace().collect::<Vec<_>>().join(" ");
-    Some(clipped(&name).to_owned()).filter(|name| !name.is_empty())
+    Some(name).filter(|name| !name.is_empty())
 }
 
 /// Names the chat and stores the name, unless the chat went or was renamed while the agent
@@ -178,6 +183,7 @@ impl Desktop {
             .chain(self.conversations.values_mut())
             .filter_map(|chat| chat.sent.take())
             .collect();
+        self.name_workspaces(ctx, &sent);
         if self.settings.chat_auto_name
             && !sent.is_empty()
             && let Some(agent) = self.commit_agent()

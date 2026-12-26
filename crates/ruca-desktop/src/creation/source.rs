@@ -312,19 +312,21 @@ impl Source {
         Ok(Some(commit))
     }
 
+    /// With `adopt_pull` a pull request also becomes the one whose checks the workspace shows.
     pub(crate) fn link(
         &self,
         store: &Store,
         project: &Project,
         ws: &Workspace,
         checkout: Option<&Checkout>,
+        adopt_pull: bool,
     ) -> io::Result<()> {
         if !self.skip_link
             && let Some(task) = &self.task
         {
             let checkout =
                 checkout.ok_or_else(|| io::Error::other("Could not verify the new checkout."))?;
-            store.link_created_task(project, ws, &task.url, checkout)?;
+            store.link_created_task(project, ws, &task.url, checkout, adopt_pull)?;
         }
         Ok(())
     }

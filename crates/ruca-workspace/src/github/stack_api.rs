@@ -18,6 +18,14 @@ impl ReviewStackApi {
     ) -> io::Result<Self> {
         Selection::pinned(store, project, origin).map(Self)
     }
+    pub(super) fn of(repository: &super::push_create::Repository) -> io::Result<Self> {
+        let slug = repository.name()?.to_owned();
+        Ok(Self(Selection::public(
+            repository.url.clone(),
+            slug,
+            repository.token.clone(),
+        )))
+    }
     pub(crate) fn web(&self) -> &str {
         &self.0.target.web
     }

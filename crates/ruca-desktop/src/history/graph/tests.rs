@@ -212,6 +212,37 @@ fn one_click_shows_metadata_and_parent_controls_without_modifying_the_checkout()
 }
 
 #[test]
+fn a_commit_opens_on_the_remote_that_has_it_and_else_says_so() -> io::Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let (mut h, path) = fixture(tmp.path())?;
+    let side = git(&path, &["rev-parse", "side"]);
+    git(
+        &path,
+        &["remote", "add", "origin", "https://gitlab.com/me/app"],
+    );
+    git(&path, &["update-ref", "refs/remotes/origin/side", "side"]);
+    let ask = |h: &mut Window, commit: &str, subject: &str| {
+        h.get_by_label(&label(commit, subject)).click_secondary();
+        h.run_steps(3);
+        h.get_by_label("Open commit in browser").click();
+    };
+    ask(&mut h, &side, "Add side");
+    let page = format!("https://gitlab.com/me/app/-/commit/{side}");
+    crate::history::page::tests::opens(&mut h, &page);
+    let head = git(&path, &["rev-parse", "HEAD"]);
+    ask(&mut h, &head, "Merge subject");
+    wait(&mut h, "why it has no page", |h| {
+        let said = crate::toast::said(&h.ctx);
+        said.iter().any(|text| text.contains("Push it, or fetch"))
+    });
+    // The commit's own panel has the same menu.
+    settled(&mut h);
+    click(&mut h, "Commit actions");
+    h.get_by_label("Open commit in browser");
+    Ok(())
+}
+
+#[test]
 fn double_click_and_file_diff_reuse_their_tabs_and_return_to_the_graph() -> io::Result<()> {
     let tmp = tempfile::tempdir()?;
     let (mut h, path) = fixture(tmp.path())?;

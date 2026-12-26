@@ -372,3 +372,16 @@ fn an_unfinished_merge_state_is_read_again_a_bounded_number_of_times() {
         assert!(read(vec![repo(&[change])]).0.is_err());
     }
 }
+
+#[test]
+fn a_stacked_pull_request_gets_no_auto_merge_but_can_be_closed() {
+    let stacked = with(&[("/stack", json!({"number":3}))]);
+    let (result, requests) = run(&stacked, SQUASH, &[(200, stacked.clone())]);
+    assert!(result.unwrap_err().to_string().contains("in a stack"));
+    assert_eq!(writes(&requests), 0);
+    let closed = with(&[("/state", json!("closed"))]);
+    let replies = [(200, stacked.clone()), (200, closed)];
+    let (result, requests) = run(&stacked, Change::Close, &replies);
+    result.unwrap();
+    assert_eq!(writes(&requests), 1);
+}

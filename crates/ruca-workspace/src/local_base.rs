@@ -117,7 +117,12 @@ impl Failure {
 }
 
 // Why: update-ref runs the reference-transaction hook; these writes never run repository code.
-pub(crate) const NO_HOOKS: [&str; 2] = ["-c", "core.hooksPath=/dev/null"];
+pub(crate) const NO_HOOKS: [&str; 4] = [
+    "-c",
+    "core.hooksPath=/dev/null",
+    "-c",
+    "core.fsmonitor=false",
+];
 /// What Git keeps in a worktree's own folder while an operation there is unfinished.
 const UNFINISHED: [&str; 7] = [
     "MERGE_HEAD",
@@ -417,6 +422,8 @@ fn merge_in(
     // Read without index.lock, so that it cannot fail a Git the user runs there meanwhile.
     let status = [
         "--no-optional-locks",
+        "-c",
+        "core.fsmonitor=false",
         "status",
         "--porcelain",
         "--untracked-files=no",

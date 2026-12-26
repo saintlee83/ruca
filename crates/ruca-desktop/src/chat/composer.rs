@@ -11,6 +11,10 @@ use eframe::egui::{
     text::{CCursor, CCursorRange},
 };
 
+/// Room for the send button, the context ring and the narrowest model picker. With less, they go
+/// on a line of their own.
+pub(super) const PICKERS_WIDTH: f32 = 140.0;
+
 #[derive(Clone, Copy)]
 pub(super) enum Field {
     Message {

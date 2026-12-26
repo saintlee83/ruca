@@ -314,29 +314,36 @@ fn git_is_asked_for_all_folders_and_one_it_cannot_tell_of_spoils_no_other() -> i
 fn git_starts_no_program_of_the_repository_and_is_not_waited_for_without_end() -> io::Result<()> {
     let root = tempfile::tempdir()?;
     let root = root.path();
-    git(root, &["init", "-q"]);
+    let ran = sparse::tests::spied(root)?;
     fs::write(root.join(".gitignore"), "*.log\n")?;
-    git(root, &["add", ".gitignore"]);
-    let ran = root.join("ran");
-    let monitor = format!("echo >'{}'; printf 'token\\0'", ran.display());
-    git(root, &["config", "core.fsmonitor", &monitor]);
-    git(root, &["update-index", "--fsmonitor"]);
-    git(root, &["status"]);
-    assert!(ran.exists(), "Git took no file monitor from the settings");
-    fs::remove_file(&ran)?;
     let ask = |path: &str, limit| {
         let until = Instant::now() + limit;
         git_ignored(root, [path.into(), "notes".into()].into_iter(), until)
     };
     let long = Duration::from_secs(90);
     assert_eq!(ask("run.log", long), Some(vec![true, false]));
-    crate::explorer::git_marks(root);
+    let marks = |limit| crate::explorer::git_marks(root, limit);
+    assert_eq!(marks(long)?.get(Path::new("a")), Some(&'M'));
     assert!(!ran.exists());
     // Git waits for whoever writes into this one.
     fs::create_dir(root.join("stuck"))?;
     let pipe = root.join("stuck/.gitignore");
     assert!(Command::new("mkfifo").arg(&pipe).status()?.success());
     assert_eq!(ask("stuck/run", Duration::from_millis(500)), None);
+    let late = marks(Duration::from_millis(500));
+    assert_eq!(late.unwrap_err().kind(), io::ErrorKind::TimedOut);
+    // The marks from before stay then.
+    let mut tree = Explorer::open(root)?;
+    let ctx = egui::Context::default();
+    tree.marks = [("a".into(), 'M')].into();
+    tree.marks_due = false;
+    tree.marking = Some(Job::start(&ctx, || Err(io::ErrorKind::TimedOut.into())));
+    let deadline = Instant::now() + long;
+    while tree.marking.is_some() {
+        assert!(Instant::now() < deadline);
+        tree.read_marks(&ctx);
+    }
+    assert_eq!(tree.mark(Path::new("a"), false), Some('M'));
     Ok(())
 }
 

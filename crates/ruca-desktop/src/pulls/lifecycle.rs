@@ -184,6 +184,11 @@ impl Lifecycle {
                         | MergeState::ChecksPending
                 )
             });
+        let stacked = header.stacked();
+        if can_merge && stacked {
+            hint = "In a stack. Merge it on GitHub, together with any open pull requests below it.";
+        }
+        let can_merge = can_merge && !stacked;
         let hint = RichText::new(hint).size(12.0).color(p.muted_foreground);
         if narrow {
             ui.colored_label(color, label);
@@ -234,9 +239,15 @@ impl Lifecycle {
                         }
                     } else if let Some(method) = status.auto_methods.first()
                         && ui
-                            .button("Enable auto-merge")
+                            .add_enabled(
+                                !header.stacked(),
+                                egui::Button::new("Enable auto-merge"),
+                            )
                             .on_hover_text(
                                 "Merge this pull request automatically once requirements are met",
+                            )
+                            .on_disabled_hover_text(
+                                "In a stack. Enable it on GitHub, together with any open pull requests below it.",
                             )
                             .clicked()
                     {

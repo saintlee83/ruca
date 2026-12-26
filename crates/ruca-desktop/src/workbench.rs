@@ -2843,6 +2843,7 @@ impl Desktop {
                     if focused && let Some(typed) = &mut self.header_rename {
                         let field = ui.add(
                             egui::TextEdit::singleline(typed)
+                                .id_salt(("file-name", &full))
                                 .font(theme::mono(12.0))
                                 .desired_width(240.0),
                         );

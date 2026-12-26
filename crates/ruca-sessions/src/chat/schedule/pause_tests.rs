@@ -51,6 +51,20 @@ fn turns(chats: &Chats) -> u64 {
 }
 
 #[test]
+fn nothing_more_starts_once_the_app_closes() -> io::Result<()> {
+    let (root, chats, _) = setup(Provider::Claude)?;
+    let job = hourly(&chats, root.path(), Options::default())?;
+    let due = "UPDATE bot_schedules SET next_ms=1000";
+    chats.db.execute(due, []).map_err(db_err)?;
+    let closing = chats.store.clone().closing();
+    closing.store(true, std::sync::atomic::Ordering::Relaxed);
+    assert!(chats.dispatch_due(root.path())?.is_empty());
+    let left = chats.schedule_by_id(job.id)?;
+    assert_eq!((left.next_ms, left.last_chat), (1000, None));
+    Ok(())
+}
+
+#[test]
 fn slots_wait_for_a_paused_bot_and_only_the_latest_one_starts_after_it() -> io::Result<()> {
     let (root, chats, _) = setup(Provider::Claude)?;
     let job = hourly(&chats, root.path(), Options::default())?;

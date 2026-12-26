@@ -184,3 +184,112 @@ fn a_saved_agent_prompt_opens_the_picker_and_never_becomes_shell_input() -> io::
     assert_eq!(h.state().benches[&path].list.len(), 5);
     Ok(())
 }
+
+fn type_in(h: &mut Window, text: &str) {
+    h.input_mut().events.push(egui::Event::Text(text.into()));
+    h.run_steps(3);
+}
+
+#[test]
+fn the_menu_s_search_runs_the_row_the_keys_are_on_and_never_the_press_that_opened_it()
+-> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let (mut h, path) = split(root.path(), false, false)?;
+    // One command needs no search.
+    h.state_mut().settings.quick_commands = vec![command("Preview", "echo sample")];
+    h.run_steps(3);
+    let menu = |h: &mut Window| {
+        h.get_all_by_label("More quick commands")
+            .min_by(|a, b| a.rect().left().total_cmp(&b.rect().left()))
+            .unwrap()
+            .focus();
+        h.run_steps(2);
+        h.key_press(egui::Key::Enter);
+        h.run_steps(4);
+    };
+    menu(&mut h);
+    h.get_by_label("Preview");
+    assert!(h.query_by_label("Search quick commands").is_none());
+    h.key_press(egui::Key::Escape);
+    h.run_steps(3);
+    let mut project = command("Watch", "npm run dev");
+    let here = h.state().project.as_ref().unwrap().path.clone();
+    project.project = Some(here.display().to_string());
+    h.state_mut().settings.quick_commands = vec![
+        command("Preview", "echo sample"),
+        command("Check", "npm test"),
+        command("Tidy", "npm run lint"),
+        project,
+    ];
+    h.run_steps(3);
+    menu(&mut h);
+    assert!(h.state().session_starts.is_empty());
+    assert!(h.get_by_label("Search quick commands").is_focused());
+    type_in(&mut h, "nothing of this");
+    h.get_by_label("No commands match");
+    h.key_press(egui::Key::Enter);
+    h.run_steps(3);
+    assert!(h.state().session_starts.is_empty());
+    // Escape gives the keyboard back, and the next visit starts over.
+    h.key_press(egui::Key::Escape);
+    h.run_steps(3);
+    assert!(h.query_by_label("Search quick commands").is_none());
+    menu(&mut h);
+    h.get_by_label("Preview");
+    // Found in the text too, and the project's own stay ahead.
+    type_in(&mut h, "NPM  run");
+    let top = |label: &str| h.get_by_label(label).rect().top();
+    assert!(top("Watch") < top("Tidy"));
+    assert!(h.query_by_label("Preview").is_none() && h.query_by_label("Check").is_none());
+    let shell = Shell::new(&h, &path)?;
+    // Enter in one frame with the arrow or the letter before it: that row was never shown.
+    let key = |key, pressed| egui::Event::Key {
+        key,
+        physical_key: None,
+        pressed,
+        repeat: false,
+        modifiers: egui::Modifiers::NONE,
+    };
+    for first in [key(egui::Key::ArrowUp, true), egui::Event::Text(" ".into())] {
+        let both = [first, key(egui::Key::Enter, true)];
+        h.input_mut().events.extend(both);
+        h.run_steps(1);
+        h.input_mut().events.push(key(egui::Key::Enter, false));
+        h.run_steps(1);
+        assert!(h.query_by_label("Search quick commands").is_some());
+    }
+    h.key_press(egui::Key::ArrowDown);
+    h.run_steps(2);
+    h.key_press(egui::Key::Enter);
+    h.run_steps(2);
+    settle(&mut h);
+    assert_eq!(shell.input(), [b"npm run lint\r".to_vec()]);
+    assert!(h.query_by_label("Search quick commands").is_none());
+    Ok(())
+}
+
+#[test]
+fn the_settings_search_edits_the_command_it_shows() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let mut h = crate::tests::window(root.path())?;
+    let app = h.state_mut();
+    app.settings.quick_commands = vec![command("Preview", "echo"), command("Check", "npm test")];
+    app.page = Page::Settings;
+    app.settings_pane = crate::settings::Pane::QuickCommands;
+    h.run_steps(3);
+    assert_eq!(h.get_all_by_label("Edit").count(), 2);
+    h.get_by_label("Search commands").focus();
+    h.run_steps(2);
+    type_in(&mut h, "test");
+    h.get_by_label("Edit").click();
+    h.run_steps(2);
+    let (place, edited) = h.state().quick_edit.as_ref().unwrap();
+    assert_eq!((*place, edited.name()), (Some(1), "Check"));
+    h.state_mut().quick_edit = None;
+    h.run_steps(2);
+    h.get_by_label("Search commands").focus();
+    h.run_steps(2);
+    type_in(&mut h, "s");
+    h.get_by_label("No commands match this search.");
+    Ok(())
+}

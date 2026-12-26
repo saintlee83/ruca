@@ -845,9 +845,11 @@ fn header(
         let hovered = ui.rect_contains_pointer(ui.max_rect());
         ui.spacing_mut().item_spacing.x = 5.0;
         ui.add_space(4.0);
+        let id = terminal.id();
         if let Some(name) = &mut terminal.naming {
             let field = ui.add(
                 egui::TextEdit::singleline(name)
+                    .id_salt(("pane-title", id))
                     .font(theme::sans(11.0))
                     .hint_text("Pane title")
                     .desired_width(200.0),

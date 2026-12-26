@@ -381,6 +381,9 @@ impl Chats {
         };
         let mut dispatches = Vec::new();
         for (id, prompt) in pending {
+            if self.store.is_closing() {
+                break;
+            }
             self.sample_scheduler_pressure()?;
             let chat = id.parse().map_err(io::Error::other)?;
             let error = match self.send_turn(chat, &prompt, worker, Admission::Event) {

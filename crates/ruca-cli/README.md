@@ -18,6 +18,7 @@ ruca repo check-clone-target --url "$SOURCE" --destination "$HOME/projects"
 ruca repo clone --url "$SOURCE" --destination "$HOME/projects" --folder-name demo-copy
 ruca repo settings --repo demo set-base main
 ruca repo settings --repo demo save-preset rust crates
+ruca repo settings --repo demo worktree-folder "$HOME/trees"
 ruca worktree create --repo demo --name review --path review --sparse-preset rust
 ruca worktree metadata --worktree review --name "Review" --pinned true
 ruca worktree activate --worktree review
@@ -30,6 +31,8 @@ ruca worktree lineage --repo demo
 ruca worktree preview-removal --worktree review
 ruca doctor --worktree selected
 ```
+
+`ruca repo settings --repo <path> worktree-folder <folder>` chooses the folder for new worktrees of that project, `--clear` goes back to the managed directory of the profile, and without either it shows the choice. A relative folder starts at the project. In a folder outside the project, worktrees go into one with the project's name. Existing worktrees stay. [What happens in which folder](../../docs/usage.md#a-folder-of-its-own-for-new-worktrees)
 
 `ruca worktree remove --worktree <path> --expect-head <full-sha>` removes a pre-verified connection checkout while preserving the Git branch. It fails if there is a default checkout, a detached HEAD, uncommitted and untraced files, ignored files, or a subdirectory workspace. It also fails if commits are only in the checkout's own log, as after work on a detached HEAD, and names them: `git log -g` in the checkout shows them, `git branch <name> <commit>` keeps one, and `onlyLogged` in `preview-removal --json` counts them. After the removal it stops the terminals and agents that still run in the checkout, as the desktop does. It does not run the project's archive script, and says so if there is one. To hide files in a list while keeping the files in the folder, use `worktree archive`.
 

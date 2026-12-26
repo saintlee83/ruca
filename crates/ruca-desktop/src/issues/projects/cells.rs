@@ -270,6 +270,8 @@ impl Cells {
                     composing: false,
                     error: None,
                 });
+                // Every cell has the same field, and Undo must not bring back another's text.
+                ui.data_mut(|d| d.remove::<egui::text_edit::TextEditState>(Id::new(FIELD)));
                 response.surrender_focus();
             }
             return;

@@ -444,6 +444,9 @@ impl Chats {
             })
             .map_err(db_err)?;
         for chat in due {
+            if self.store.is_closing() {
+                break;
+            }
             let chat = chat.parse().map_err(io::Error::other)?;
             let Some(limit) = self.usage_limit(chat)? else {
                 continue;

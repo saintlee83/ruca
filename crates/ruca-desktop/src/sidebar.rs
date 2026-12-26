@@ -71,7 +71,11 @@ pub(crate) struct ProjectPage {
     pub base: String,
     pub base_picker: crate::settings::worktree_base::Picker,
     pub formatter: FormatterFields,
+    pub check: crate::settings::project::Check,
     pub presets: Vec<(String, String)>,
+    /// Orca's worktree location as it is typed: none is where the worktrees of all projects go.
+    pub location: String,
+    pub fork: crate::settings::fork_sync::Look,
     /// Orca's worktree shared paths, saved as each is added or removed, and the one typed.
     pub shared: Vec<String>,
     pub adding: String,
@@ -89,18 +93,17 @@ pub(crate) struct FormatterFields {
     pub program: String,
     pub arguments: String,
     pub include: String,
-    /// The program on disk is not the one that was chosen.
+    /// The program on disk is not the one that was chosen, as far as is known yet.
     pub changed: bool,
 }
 
 impl FormatterFields {
     pub(crate) fn of(chosen: Formatter) -> Self {
-        let now = std::fs::File::open(&chosen.program).and_then(|file| Formatter::hash(&file));
         Self {
             program: chosen.program.display().to_string(),
             arguments: chosen.args.join(" "),
             include: chosen.include.join("\n"),
-            changed: now.ok().as_ref() != Some(&chosen.sha256),
+            changed: false,
         }
     }
 
@@ -3057,6 +3060,7 @@ impl Desktop {
                     let edit = ui.put(
                         at,
                         egui::TextEdit::singleline(text)
+                            .id_salt(("workspace-name", &w.path))
                             .font(theme::sans(13.5))
                             .desired_width(at.width()),
                     );
@@ -4258,7 +4262,19 @@ impl Desktop {
         let mut confirmed = false;
         // Orca's choice for a worktree with children: delete them too, or keep them detached.
         let mut lineage = None::<bool>;
-        let modal = egui::Modal::new("sidebar-prompt".into())
+        // Undo must not bring back the name of another entry.
+        let about = match &*prompt {
+            Prompt::Rename {
+                workspace, path, ..
+            }
+            | Prompt::Move {
+                workspace, path, ..
+            } => workspace.join(path),
+            Prompt::RenameGroup { id, .. } => id.into(),
+            _ => PathBuf::new(),
+        };
+        let about = (std::mem::discriminant(&*prompt), about);
+        let modal = egui::Modal::new(egui::Id::new(("sidebar-prompt", about)))
             .frame(controls::dialog_frame(ctx))
             .show(ctx, |ui| {
                 ui.set_width(420.0);
@@ -4442,12 +4458,7 @@ impl Desktop {
                     }
                     Prompt::TrashMany { paths, .. } => {
                         ui.heading(format!("Move {} items to trash?", paths.len()));
-                        for path in paths.iter().take(6) {
-                            ui.monospace(path.display().to_string());
-                        }
-                        if paths.len() > 6 {
-                            quiet(ui, format!("and {} more", paths.len() - 6));
-                        }
+                        controls::path_list(ui, paths);
                         quiet(ui, "They can be put back from the system trash.".into());
                         (Some("Move to trash"), true)
                     }
@@ -4620,8 +4631,15 @@ impl Desktop {
                 .unwrap_or_default(),
             adding: String::new(),
             name: project.name.clone(),
+            location: base
+                .as_ref()
+                .and_then(|s| s.worktree_folder.as_ref())
+                .map(|folder| folder.display().to_string())
+                .unwrap_or_default(),
+            fork: Default::default(),
             base: base.and_then(|s| s.base_ref).unwrap_or_default(),
             base_picker: Default::default(),
+            check: crate::settings::project::Check::of(formatter.clone()),
             formatter: formatter.map(FormatterFields::of).unwrap_or_default(),
             presets,
             #[cfg(unix)]
@@ -4636,7 +4654,7 @@ impl Desktop {
         page
     }
 
-    /// Without a `formatter`, the one chosen before stays. It runs Git.
+    /// Without a `formatter` or a `location`, the one chosen before stays. It runs Git.
     pub(crate) fn save_project(
         store: &Store,
         project: &Project,
@@ -4644,6 +4662,7 @@ impl Desktop {
         base: &str,
         formatter: Option<Option<Formatter>>,
         presets: &[(String, String)],
+        location: Option<&str>,
     ) -> io::Result<()> {
         if project.kind == ProjectKind::Git {
             let settings = store.repo_settings(&project.path)?;
@@ -4668,6 +4687,13 @@ impl Desktop {
                 return Err(io::Error::other(
                     "Give each sparse checkout preset a name of its own.",
                 ));
+            }
+            if let Some(typed) = location {
+                let folder = crate::provision::expand_home(typed);
+                let folder = (!folder.as_os_str().is_empty()).then_some(folder);
+                if settings.worktree_folder != folder {
+                    store.set_worktree_folder(&project.path, folder.as_deref())?;
+                }
             }
             let base = (!base.is_empty()).then_some(base);
             if settings.base_ref.as_deref() != base {

@@ -13,6 +13,7 @@ mod people;
 mod replies;
 mod runs;
 mod sidebar;
+mod stack;
 
 use crate::controls::{self, RowFill};
 use crate::issues::{search::Search, table};
@@ -22,6 +23,7 @@ pub(crate) use create::Writing;
 use eframe::egui::{self, Margin, pos2};
 use ruca_workspace::github::work_items::tasks::{Kind, Page};
 use ruca_workspace::{
+    accounts::Access,
     github::{PullAction, PullRequest, checks, pull_action, pull_details},
     index::{GitInspect, inspect_git},
 };
@@ -38,6 +40,7 @@ struct Draft {
     draft: bool,
     /// Set for a form that pushes the branch when GitHub does not have it.
     pushed: Option<create::Pushed>,
+    offer: create::Offer,
     writer: create::Writer,
 }
 
@@ -126,7 +129,7 @@ impl From<PullRequest> for Row {
 impl Row {
     /// GitHub's search endpoint returns author and status but omits branch names.
     /// Keep the branch pair when listing open PRs through the pulls endpoint.
-    fn task(item: &serde_json::Value) -> Option<Self> {
+    fn task(item: &serde_json::Value, access: &Option<Box<Access>>) -> Option<Self> {
         let detail = match (item["head"]["ref"].as_str(), item["base"]["ref"].as_str()) {
             (Some(head), Some(base)) => format!("{head} → {base}"),
             _ => {
@@ -164,7 +167,7 @@ impl Row {
             number: item["number"].as_u64()?,
             title: item["title"].as_str()?.to_owned(),
             detail,
-            people: people::Listed::from_item(item),
+            people: people::Listed::from_item(item, access),
         })
     }
 
@@ -240,9 +243,10 @@ impl Pulls {
     pub(crate) fn selected_task(
         path: &Path,
         item: &serde_json::Value,
+        access: &Option<Box<Access>>,
         ctx: &egui::Context,
     ) -> Option<Self> {
-        let row = Row::task(item)?;
+        let row = Row::task(item, access)?;
         let number = row.number;
         let mut pulls = Self::unloaded_tasks(path);
         pulls.rows.push(row);
@@ -378,7 +382,9 @@ impl Pulls {
     }
     #[cfg(test)]
     pub(crate) fn set_rows(&mut self, rows: &[serde_json::Value]) {
-        self.rows = rows.iter().filter_map(Row::task).collect();
+        self.rows = (rows.iter())
+            .filter_map(|item| Row::task(item, &None))
+            .collect();
     }
     fn new(path: &Path, ctx: &egui::Context, search: Option<Search>) -> Self {
         let mut pane = Self {
@@ -455,6 +461,7 @@ impl Pulls {
             let form = Draft::opening(&path, &base);
             Ok(Reply::Draft(Box::new(Draft {
                 head,
+                offer: create::Offer::beside(&base),
                 base,
                 title,
                 ..form
@@ -548,7 +555,8 @@ impl Pulls {
                     if let Some(search) = &mut self.search {
                         search.loaded(&page);
                     }
-                    self.rows = page.rows.iter().filter_map(Row::task).collect();
+                    let row = |item| Row::task(item, &page.access);
+                    self.rows = page.rows.iter().filter_map(row).collect();
                     self.badges.start(ctx, &self.path, &self.rows);
                 }
                 Ok(Reply::Pull(header)) => {
@@ -557,17 +565,21 @@ impl Pulls {
                             previous.on_return(*header)
                         }
                         other => {
+                            let (tab, stack) = other.map(|d| (d.tab, d.stack)).unwrap_or_default();
                             let tab = if self.open_checks.take() == Some(header.revision.number) {
                                 detail::Tab::Checks
                             } else {
-                                other.map(|d| d.tab).unwrap_or_default()
+                                tab
                             };
-                            detail::Detail::new(*header, tab)
+                            let mut detail = detail::Detail::new(*header, tab);
+                            detail.stack = stack.again();
+                            detail
                         }
                     });
                 }
                 Ok(Reply::Draft(mut draft)) => {
                     draft.draft = Writing::of(ctx).as_draft;
+                    draft.look(&self.path, ctx);
                     self.draft = Some(*draft);
                 }
                 Ok(Reply::Open(number)) => self.load(Read::Pull(number), ctx),
@@ -682,6 +694,11 @@ impl Pulls {
             if self.send_confirmed(ui.ctx()) {
                 return page;
             }
+            let chosen = self.detail.as_mut().and_then(|d| d.stack.chosen.take());
+            if let Some(number) = chosen {
+                self.load(Read::Pull(number), ui.ctx());
+                return page;
+            }
             if back {
                 if self.quiet {
                     self.pending = None;
@@ -705,6 +722,7 @@ impl Pulls {
         }
         if let Some(draft) = &mut self.draft {
             let mut create = false;
+            let mut stack = false;
             let mut cancel = false;
             egui::ScrollArea::vertical()
                 .auto_shrink([false, false])
@@ -719,6 +737,8 @@ impl Pulls {
                                 .color(p.muted_foreground),
                         );
                         draft.tools(ui, &self.path);
+                        // Undo must not bring back the text of another branch.
+                        let of = egui::Id::new((&self.path, &draft.head));
                         ui.add_enabled_ui(!draft.writer.running(), |ui| {
                             let field = |ui: &mut egui::Ui, name: &str, text: &mut String| {
                                 let label = ui.add(
@@ -726,18 +746,23 @@ impl Pulls {
                                         .selectable(false),
                                 );
                                 ui.add(
-                                    egui::TextEdit::singleline(text).desired_width(f32::INFINITY),
+                                    egui::TextEdit::singleline(text)
+                                        .id_salt((name, of))
+                                        .desired_width(f32::INFINITY),
                                 )
                                 .labelled_by(label.id);
                             };
                             field(ui, "Title", &mut draft.title);
                             field(ui, "Into branch", &mut draft.base);
+                            // It comes while one writes the description, which keeps its focus.
+                            ui.push_id("bases", |ui| draft.bases(ui));
                             let label = ui.add(
                                 egui::Label::new(egui::RichText::new("Description").size(13.0))
                                     .selectable(false),
                             );
                             ui.add(
                                 egui::TextEdit::multiline(&mut draft.body)
+                                    .id_salt(("Description", of))
                                     .desired_rows(8)
                                     .desired_width(f32::INFINITY),
                             )
@@ -746,12 +771,15 @@ impl Pulls {
                         });
                         ui.horizontal(|ui| {
                             create = draft.button(ui);
+                            stack = draft.stack_button(ui);
                             cancel = controls::ghost_button(ui, true, "Cancel").clicked();
                         });
                     });
                 });
             if create {
                 self.create(ui.ctx());
+            } else if stack {
+                self.stack_again(ui.ctx());
             } else if cancel {
                 self.draft = None;
                 self.error = None;
@@ -974,7 +1002,7 @@ mod tests {
                 pane.show(ui, true, None);
             },
             Pulls {
-                rows: vec![Row::task(&row).unwrap()],
+                rows: vec![Row::task(&row, &None).unwrap()],
                 more: true,
                 ..Default::default()
             },
@@ -1083,15 +1111,15 @@ mod tests {
     #[test]
     fn task_pr_rows_show_the_branch_pair_or_the_search_status_and_author() {
         let mut row = serde_json::json!({"number": 2, "title":"Save", "user":{"login":"ada"}, "state":"closed", "pull_request":{"merged_at":"2026-01-01"}});
-        assert_eq!(Row::task(&row).unwrap().detail, "Merged · @ada");
+        assert_eq!(Row::task(&row, &None).unwrap().detail, "Merged · @ada");
         row["pull_request"]["merged_at"] = serde_json::Value::Null;
-        assert_eq!(Row::task(&row).unwrap().detail, "Closed · @ada");
+        assert_eq!(Row::task(&row, &None).unwrap().detail, "Closed · @ada");
         row["state"] = "open".into();
         row["draft"] = true.into();
-        assert_eq!(Row::task(&row).unwrap().detail, "Draft · @ada");
+        assert_eq!(Row::task(&row, &None).unwrap().detail, "Draft · @ada");
         row["head"]["ref"] = "feature".into();
         row["base"]["ref"] = "main".into();
-        assert_eq!(Row::task(&row).unwrap().detail, "feature → main");
+        assert_eq!(Row::task(&row, &None).unwrap().detail, "feature → main");
     }
 
     #[test]

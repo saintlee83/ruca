@@ -273,6 +273,7 @@ impl Grants {
         let response = target.auth.add_child(
             &pair,
             target.remote_id,
+            None,
             layer,
             || check().map_err(as_io),
             |layer| {

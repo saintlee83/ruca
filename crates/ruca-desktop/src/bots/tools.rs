@@ -436,7 +436,11 @@ impl Tools {
         }
         if let Some(form) = &mut self.form {
             ui.separator();
-            let (save, close) = form.ui(ui, bot, &read, self.saving.is_some());
+            // Undo stays with the fields of this tool.
+            let tool = egui::Id::new((bot.id, form.old.as_ref().map(|old| &old.name)));
+            let saving = self.saving.is_some();
+            let shown = ui.push_id(tool, |ui| form.ui(ui, bot, &read, saving));
+            let (save, close) = shown.inner;
             if save {
                 let (id, old, tool) = (bot.id, form.old.clone(), form.tool());
                 self.write(ui.ctx(), sessions, move |chats| {

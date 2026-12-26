@@ -33,7 +33,7 @@ fn find(root: &Path, repo: Option<&str>, number: u64) -> io::Result<PullLink> {
     Ok(PullLink {
         repo: header.revision.repo,
         number,
-        hidden: false,
+        ..Default::default()
     })
 }
 

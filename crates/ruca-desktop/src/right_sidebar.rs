@@ -18,7 +18,8 @@ use crate::workbench::{agent_drop::SessionTarget, file_drop};
 use eframe::egui::{
     self, Align, Frame, Layout, Margin, Rect, Sense, Ui, WidgetInfo, WidgetType, pos2, vec2,
 };
-use put_back::{Trashed, Undo};
+use put_back::{Moved, Trashed, Undo};
+use std::collections::HashSet;
 use std::io;
 use std::path::{Path, PathBuf};
 
@@ -591,12 +592,9 @@ impl Desktop {
                     Prompt::Trash { path, .. } => std::slice::from_ref(path),
                     _ => unreachable!("matched above"),
                 };
+                let picked: HashSet<&Path> = paths.iter().map(PathBuf::as_path).collect();
                 paths.iter().try_for_each(|path| {
-                    if path
-                        .ancestors()
-                        .skip(1)
-                        .any(|a| paths.iter().any(|p| p == a))
-                    {
+                    if path.ancestors().skip(1).any(|a| picked.contains(a)) {
                         return Ok(());
                     }
                     self.file_copy.allow_moving(workspace, path)?;
@@ -626,8 +624,14 @@ impl Desktop {
                     *picked = now;
                 }
             }
+            let entry = crate::explorer::copy::entry(&explorer.root, &to).ok();
+            let moved = Undo::Moved(Moved {
+                now: to,
+                was: from,
+                entry,
+            });
             self.tree_undo
-                .insert(workspace.clone(), (explorer.id, Undo::Moved(to, from)));
+                .insert(workspace.clone(), (explorer.id, moved));
         }
         if !trashed.is_empty() {
             // Command-Z works right after, also for an item deleted from its menu.
@@ -759,26 +763,8 @@ impl Desktop {
             let undo = here.and_then(|here| self.tree_undo.remove_entry(here));
             if let Some((here, (root, Undo::Trashed(items)))) = undo {
                 self.put_back(ui.ctx(), here, root, items);
-            } else if let Some((here, (_, Undo::Moved(now, was)))) = undo {
-                let undone = if now.parent() == was.parent() {
-                    let name = was
-                        .file_name()
-                        .map(|n| n.to_string_lossy().into_owned())
-                        .unwrap_or_default();
-                    self.change_entry(Prompt::Rename {
-                        workspace: here.clone(),
-                        path: now,
-                        name,
-                    })
-                } else {
-                    let folder = was.parent().unwrap_or(Path::new(""));
-                    self.move_dragged(here.clone(), now, folder)
-                };
-                // The undo is not itself undone by the next Command-Z.
-                self.tree_undo.remove(&here);
-                if let Err(e) = undone {
-                    self.error = Some(e.to_string());
-                }
+            } else if let Some((here, (root, Undo::Moved(moved)))) = undo {
+                self.move_back(here, root, moved);
             }
             return;
         }
@@ -786,6 +772,21 @@ impl Desktop {
             self.tree_selection.clear();
             self.tree_anchor = None;
             self.tree_keys = false;
+            return;
+        }
+        if (pressed(ui, Modifiers::NONE, Key::Delete)
+            || pressed(ui, Modifiers::COMMAND, Key::Backspace))
+            && let Some(workspace) = self.workspace.clone()
+        {
+            let mut paths = self.picked_rows(order);
+            self.prompt = match paths.len() {
+                0 => None,
+                1 => Some(Prompt::Trash {
+                    workspace,
+                    path: paths.remove(0),
+                }),
+                _ => Some(Prompt::TrashMany { workspace, paths }),
+            };
             return;
         }
         let Some((path, is_dir, expanded)) = at.map(|at| order[at].clone()) else {
@@ -810,17 +811,24 @@ impl Desktop {
             } else {
                 Navigation::File(path)
             });
-        } else if (pressed(ui, Modifiers::NONE, Key::Delete)
-            || pressed(ui, Modifiers::COMMAND, Key::Backspace))
-            && let Some(workspace) = self.workspace.clone()
-        {
-            let paths = self.tree_selection.clone();
-            self.prompt = Some(if paths.len() > 1 {
-                Prompt::TrashMany { workspace, paths }
-            } else {
-                Prompt::Trash { workspace, path }
-            });
         }
+    }
+
+    /// Orca's rows for a key: the picked ones that the tree shows, or else the one the keys are
+    /// at. What is folded away with its folder is not among them.
+    fn picked_rows(&self, order: &[(PathBuf, bool, bool)]) -> Vec<PathBuf> {
+        let rows = order.iter().map(|(path, ..)| path);
+        let selected: HashSet<&PathBuf> = self.tree_selection.iter().collect();
+        let mut picked: Vec<_> = rows
+            .clone()
+            .filter(|path| selected.contains(path))
+            .cloned()
+            .collect();
+        if picked.is_empty() {
+            let at = rows.filter(|path| Some(*path) == self.tree_anchor.as_ref());
+            picked.extend(at.cloned());
+        }
+        picked
     }
 
     /// Shows `activity`. Orca's Explorer tab goes back to the tree: its search is cleared.
@@ -934,6 +942,7 @@ impl Desktop {
         };
         // Orca's selection: the rows picked, in the order the tree lists them.
         let selection = &self.tree_selection;
+        let selected: HashSet<&PathBuf> = selection.iter().collect();
         let scroll_to = self.tree_scroll.take();
         let mut order: Vec<(PathBuf, bool, bool)> = vec![];
         let mut clicked = None::<(PathBuf, egui::Modifiers)>;
@@ -964,7 +973,7 @@ impl Desktop {
                             let entry = row.entry;
                             let name = entry.name.to_string_lossy();
                             order.push((row.path.clone(), entry.is_dir, row.expanded));
-                            let picked = selection.contains(&row.path);
+                            let picked = selected.contains(&row.path);
                             let size = vec2(ui.available_width(), 24.0);
                             let (_, rect) = ui.allocate_space(size);
                             // By its path: its menu stays open when a row comes in above.
@@ -1098,7 +1107,7 @@ impl Desktop {
                             response.context_menu(|ui| {
                                 let picked: Vec<_> = rows
                                     .iter()
-                                    .filter(|r| selection.contains(&r.path))
+                                    .filter(|r| selected.contains(&r.path))
                                     .map(|r| r.path.clone())
                                     .collect();
                                 row_ask = explorer_row_menu(

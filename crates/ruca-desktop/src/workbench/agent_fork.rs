@@ -24,6 +24,8 @@ pub(crate) struct AgentFork {
     draft: String,
     problem: Option<String>,
     creation: Option<Job<Outcome>>,
+    /// The project's own folder for new worktrees.
+    folder: Option<PathBuf>,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -134,12 +136,18 @@ impl AgentFork {
             draft,
             problem: None,
             creation: None,
+            folder: app.store.repo_settings(&project.path)?.worktree_folder,
         })
     }
 
     fn destination(&self, app: &Desktop) -> PathBuf {
         let project = &self.origin.project;
         let branch = self.branch.trim();
+        if let Some(folder) = &self.folder
+            && let Ok(place) = ruca_workspace::worktree_place(&project.path, folder)
+        {
+            return place.join(branch.replace(['/', '\\'], "-"));
+        }
         if let Some(path) = crate::workspace_destination(&app.settings, project, branch)
             && !path.starts_with(&project.path)
             && !path.starts_with(&self.origin.workspace.path)

@@ -202,7 +202,7 @@ impl Recovery {
     }
     fn locations(&self, store: &Store, create: bool) -> io::Result<(Dir, Dir, Dir, Dir)> {
         let p = store.get(&self.project)?;
-        if self.working.parent() != Some(store.retirement_root(&p)?.as_path())
+        if !store.manages_worktree(&p, &self.working)?
             || self.working.file_name().is_none()
             || Path::new(&self.admin_name).file_name() != Some(self.admin_name.as_ref())
         {
