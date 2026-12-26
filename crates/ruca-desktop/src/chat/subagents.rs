@@ -11,7 +11,7 @@ use super::{
     pictures::{Pictures, Scope},
     step_line,
     steps::{self, Step, tokens},
-    timing,
+    steps_whole, timing,
 };
 use crate::icons::{self, Icon};
 use egui::{Frame, Margin, RichText, Sense, Ui, vec2};
@@ -373,14 +373,20 @@ impl Steps<'_> {
             } else if step.action == steps::MESSAGE {
                 self.words(ui, step.detail.as_deref().unwrap_or(""), place);
             } else {
-                let line = ui.scope(|ui| step_line(ui, step, live)).response;
+                let mut told = steps_whole::Row::default();
+                let line = ui.scope(|ui| step_line(ui, step, live, self.cwd, &mut told));
+                let line = line.response;
+                if told.asked.is_some() {
+                    *self.action = told.asked;
+                }
                 // The dock leads to a background command.
                 let key = (self.turn.number, place.clone());
                 if self.folds.reveal.as_ref() == Some(&key) {
                     line.scroll_to_me(Some(egui::Align::Min));
                 }
                 let at = (self.turn.session, &*place);
-                self.outputs.show(ui, self.sessions, at, step, live);
+                let short = told.short.then_some(self.cwd);
+                self.outputs.show(ui, self.sessions, at, step, live, short);
             }
             let inside = place.len() > 1;
             self.pictures

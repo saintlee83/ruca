@@ -34,7 +34,7 @@ fn failed(path: &str) -> Step {
 
 pub(in crate::chat) struct Window {
     pub chat: Chat,
-    asked: Vec<String>,
+    pub asked: Vec<String>,
 }
 
 /// A conversation whose finished turns took these steps, in a pane of its own.

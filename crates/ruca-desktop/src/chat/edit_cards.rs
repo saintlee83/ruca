@@ -1,5 +1,5 @@
 //! Orca's card for each edit an agent made, and the files a turn changed under its reply.
-use super::{FileAction, Turn, appearance, controls, egui, message, steps::Step, theme};
+use super::{FileAction, Turn, appearance, controls, egui, hidden, message, steps::Step, theme};
 use crate::{
     diff::Hunks,
     icons::{self, Icon},
@@ -96,7 +96,7 @@ fn name(path: &str) -> &str {
 }
 
 /// The agent's folder as the agent reports it, also when the workspace was opened through a link.
-fn resolved(cwd: &Path) -> PathBuf {
+pub(super) fn resolved(cwd: &Path) -> PathBuf {
     ruca_workspace::canonical_path(cwd).unwrap_or_else(|_| cwd.to_owned())
 }
 
@@ -107,32 +107,61 @@ fn within(path: &str, folder: &Path) -> String {
     path.display().to_string()
 }
 
-/// The path as a link in a reply gives it; its own characters stay part of the name.
-fn link(path: &str) -> String {
-    let path = path.replace('%', "%25").replace(' ', "%20");
-    format!("#orca-native-chat-file-path={path}")
+/// The same for the user to read, with the line it leads to.
+pub(super) fn shown((path, line): (&str, Option<u64>), folder: &Path) -> String {
+    let path = hidden::reveal(&within(path, folder));
+    match line {
+        Some(line) => format!("{path}:{line}"),
+        None => path,
+    }
 }
 
-/// The file's name, a link with a reply link's menu unless the file is gone. Reports what was
-/// asked of the file.
-fn file_name(ui: &mut Ui, path: &str, deleted: bool, room: f32, cwd: &Path) -> Option<FileAction> {
+/// The path as a link in a reply gives it; its own characters stay part of the name.
+fn link(path: &str, line: Option<u64>) -> String {
+    let link = path.replace('%', "%25").replace(' ', "%20");
+    match line {
+        // There, a colon in the name would be read as the line's.
+        Some(line) if !path.contains(':') => format!("#orca-native-chat-file={link}:{line}"),
+        _ => format!("#orca-native-chat-file-path={link}"),
+    }
+}
+
+/// The file's name, a link to its `line` with a reply link's menu unless the file is gone. Reports
+/// what was asked of the file.
+pub(super) fn file_name(
+    ui: &mut Ui,
+    (path, line): (&str, Option<u64>),
+    deleted: bool,
+    room: f32,
+    cwd: &Path,
+) -> Option<FileAction> {
     let p = appearance::palette(ui);
     let font = appearance::activity_font(ui);
-    let text = controls::truncated(ui, name(path), font, p.foreground, room);
+    let title = hidden::reveal(name(path));
+    let text = controls::truncated(ui, &title, font, p.foreground, room);
     let sense = if deleted {
         Sense::hover()
     } else {
         Sense::click()
     };
-    let label = egui::Label::new(text).selectable(false).sense(sense);
-    let response = ui.add(label).on_hover_text(path);
+    let label = egui::Label::new(text)
+        .selectable(false)
+        .show_tooltip_when_elided(false)
+        .sense(sense);
+    let response = ui.add(label).on_hover_ui(|ui| {
+        ui.set_max_width(ui.spacing().tooltip_width);
+        ui.label(shown((path, line), &resolved(cwd)));
+    });
+    ui.ctx().accesskit_node_builder(response.id, |node| {
+        node.set_description(shown((path, line), cwd));
+    });
     if deleted {
         return None;
     }
     let response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
     ui.ctx().accesskit_node_builder(response.id, |node| {
         node.set_role(egui::accesskit::Role::Link);
-        node.set_label(name(path));
+        node.set_label(title);
     });
     if response.hovered() || response.has_focus() {
         let (rect, stroke) = (response.rect, (1.0, p.foreground));
@@ -142,16 +171,16 @@ fn file_name(ui: &mut Ui, path: &str, deleted: bool, room: f32, cwd: &Path) -> O
     response.context_menu(|ui| {
         let path = within(path, &resolved(cwd));
         if message::preview_item(ui, Path::new(&path)) {
-            action = Some(FileAction::Preview(link(&path)));
+            action = Some(FileAction::Preview(link(&path, None)));
             ui.close();
         }
         if controls::menu_item(ui, Icon::Copy, "Copy Path").clicked() {
-            action = Some(FileAction::Copy(link(&path)));
+            action = Some(FileAction::Copy(link(&path, None)));
             ui.close();
         }
     });
     if response.clicked() {
-        action = Some(FileAction::Open(link(&within(path, &resolved(cwd)))));
+        action = Some(FileAction::Open(link(&within(path, &resolved(cwd)), line)));
     }
     action
 }
@@ -170,6 +199,7 @@ fn faint(ui: &mut Ui, text: impl Into<String>, ink: egui::Color32) {
 
 /// The chevron that shows or hides `path`'s diff.
 fn chevron(ui: &mut Ui, path: &str, open: bool) -> bool {
+    let path = hidden::reveal(path);
     let (icon, label) = if open {
         (Icon::ChevronDown, format!("Hide diff: {path}"))
     } else {
@@ -215,7 +245,7 @@ impl EditCards {
             // Room for the counts, the notice and the two buttons after the name.
             let room = ui.available_width() - if edit.cut { 220.0 } else { 130.0 };
             let deleted = edit.kind == Kind::Deleted;
-            action = file_name(ui, &edit.path, deleted, room.max(60.0), cwd);
+            action = file_name(ui, (&edit.path, None), deleted, room.max(60.0), cwd);
             counts(ui, &p, edit.added, edit.removed);
             if edit.cut {
                 faint(ui, "Diff truncated", p.muted_foreground);
@@ -334,7 +364,7 @@ impl EditCards {
             let mark = egui::Rect::from_center_size(rect.center(), vec2(13.0, 13.0));
             icons::paint(ui.painter(), mark, Icon::File, p.muted_foreground);
             let room = (ui.available_width() - 150.0).max(60.0);
-            action = file_name(ui, &file.path, file.deleted, room, cwd);
+            action = file_name(ui, (&file.path, None), file.deleted, room, cwd);
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 ui.spacing_mut().item_spacing.x = 6.0;
                 if file.diff && chevron(ui, &file.path, shown) {
@@ -346,7 +376,8 @@ impl EditCards {
                         faint(ui, "Deleted", p.muted_foreground);
                     }
                     let folder = &file.path[..file.path.len() - name(&file.path).len()];
-                    let text = RichText::new(folder).size(12.0).color(p.muted_foreground);
+                    let folder = RichText::new(hidden::reveal(folder));
+                    let text = folder.size(12.0).color(p.muted_foreground);
                     ui.add(egui::Label::new(text).truncate().selectable(false));
                 });
             });

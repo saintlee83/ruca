@@ -7,7 +7,7 @@ use crate::chat::{
 use egui_kittest::{Harness, kittest::Queryable};
 use ruca_sessions::{Store, Uuid, chat::edits::Kind};
 use rusqlite::{Connection, params};
-use std::io;
+use std::{io, path::Path};
 
 fn step(action: &str, started_ms: Option<u64>, ended_ms: Option<u64>) -> Step {
     Step {
@@ -28,7 +28,7 @@ fn a_verb_claims_only_what_is_so() {
         ("Ran", "Running", "Tried to run"),
         ("Searched", "Searching", "Tried to search"),
         ("Fetched", "Fetching", "Tried to fetch"),
-        ("mcp__a__b", "mcp__a__b", "mcp__a__b"),
+        ("Other", "Other", "Other"),
     ] {
         let open = step(action, Some(1), None);
         assert_eq!((verb(&open, true), verb(&open, false)), (doing, tried));
@@ -40,6 +40,12 @@ fn a_verb_claims_only_what_is_so() {
         // Kept before times were, it reads as it did, also while a turn runs.
         assert_eq!(verb(&step(action, None, None), true), action);
     }
+    // A tool of an MCP server is called, whatever its agent names it.
+    let mut call = step("mcp__a__b", None, None);
+    assert_eq!(verb(&call, true), "Called");
+    call.started_ms = Some(1);
+    let said = (verb(&call, true), verb(&call, false));
+    assert_eq!(said, ("Calling", "Tried to call"));
 }
 
 #[test]
@@ -160,7 +166,9 @@ fn a_running_line_shows_its_clock_without_asking_for_frames() {
         long.target = "cargo test ".repeat(40);
         let mut h = Harness::builder()
             .with_size(egui::vec2(400., 100.))
-            .build_ui(move |ui| step_line(ui, &long, live));
+            .build_ui(move |ui| {
+                step_line(ui, &long, live, Path::new("/w"), &mut Default::default());
+            });
         h.run();
         h
     };

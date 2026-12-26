@@ -7,7 +7,7 @@ use super::{
     super::{
         Turn, Uuid,
         bot_cards::{self, Target},
-        controls, egui,
+        controls, egui, hidden,
         steps::Step,
         theme, timing,
     },
@@ -231,7 +231,7 @@ pub(in crate::chat) fn rows(turns: &[Turn], folds: &Folds) -> Vec<Row> {
                         Some(_) => Kind::Subagent,
                         None => Kind::Command,
                     },
-                    name: name.clone(),
+                    name: hidden::reveal(name),
                     beside: timing::clock(step, true, now),
                     stop: (folds.stoppable(turn.session, step))
                         .map(|(call, stop)| (Ends::Step(call), stop)),
@@ -257,7 +257,7 @@ pub(in crate::chat) fn rows(turns: &[Turn], folds: &Folds) -> Vec<Row> {
             } else {
                 Kind::Subagent
             },
-            name: failure.name.clone(),
+            name: hidden::reveal(&failure.name),
             beside: Some(failure.reason.clone()),
             stop: None,
             failed: Some(failure.call.clone()),
