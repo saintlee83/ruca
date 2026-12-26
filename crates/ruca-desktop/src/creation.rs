@@ -299,6 +299,18 @@ impl Desktop {
             });
     }
 
+    /// Once the workspace that is being made is open, what is in it can be work of the user or an
+    /// agent. So Cancel leaves it there.
+    pub(super) fn keep_opened(&self, path: &std::path::Path) {
+        if let Some(job) = &self.creation
+            && let Some((project, row)) = self.listed_owner(path)
+            && project.path == job.project.path
+            && row.branch.as_ref() == Some(&job.branch)
+        {
+            job.progress.keep();
+        }
+    }
+
     pub(super) fn finish_creation(&mut self, ctx: &egui::Context) {
         self.poll_setups(ctx);
         if toast::acted(ctx, REOPEN_DRAFT) && self.form.is_none() && self.creation.is_none() {
@@ -323,6 +335,8 @@ impl Desktop {
         self.listings_stale = true;
         let undone = matches!(&result, Err(e) if e.kind() == std::io::ErrorKind::Interrupted);
         if job.progress.cancelled() && (job.progress.before_checkout() || undone) {
+            // A list that was read meanwhile has it.
+            self.rows_stale = true;
             toast::action(
                 ctx,
                 "Workspace creation cancelled",

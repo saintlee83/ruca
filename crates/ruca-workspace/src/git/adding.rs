@@ -1,9 +1,11 @@
 //! How `git worktree add` writes the files of a large repository: with several workers, only the
 //! chosen folders of a sparse worktree, and followed by whoever waits for them.
 use super::*;
+#[cfg(unix)]
+use crate::index::remote::{halt, stop};
 use crate::{
     CloneProgress,
-    index::remote::{listen, rest, stop},
+    index::remote::{listen, rest},
     provision::progress,
 };
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -18,10 +20,11 @@ pub(crate) struct Files<'a> {
 
 /// Follows the files of a new worktree, and can stop them.
 pub struct Watch<'a> {
-    /// Once set, Git is stopped and nothing of the worktree stays, unless all is `written`.
+    /// Once set, Git is stopped and nothing of the worktree stays, unless all is `written` or
+    /// another folder has come to its place.
     pub stop: &'a AtomicBool,
     pub progress: &'a dyn Fn(CloneProgress),
-    /// Called when it is too late to stop: what runs from here on are the repository's own hooks.
+    /// Called when it is too late to stop, before the repository's own hooks run.
     pub written: &'a dyn Fn(),
 }
 
@@ -53,22 +56,24 @@ pub(super) fn chosen(project: &Path, head: &str, dirs: &[String]) -> io::Result<
     let (own, common) = git_line(&folders)?
         .split_once('\n')
         .ok_or_else(|| invalid("Expected two Git folders"))?;
-    let temp = tempfile::tempdir()?;
+    // In there, as the user's configuration can go by the place of a repository, and set for
+    // example where its hooks are.
+    // shortcut: a few kilobytes stay there if Ruca is killed meanwhile; remove old ones if they add up.
+    let temp = tempfile::Builder::new()
+        .prefix("ruca-sparse-")
+        .tempdir_in(common)?;
     let at = temp.path();
     fs::write(at.join("HEAD"), format!("{head}\n"))?;
     fs::write(at.join("commondir"), format!("{common}\n"))?;
     // The new worktree takes these over too, but for where the main checkout is.
     let settings = at.join("config.worktree");
+    let change = |args: &[&str]| {
+        let mut config = git(project);
+        config.args(["config", "--file"]).arg(&settings).args(args);
+        config.output()
+    };
     match fs::copy(Path::new(own).join("config.worktree"), &settings) {
-        Ok(_) => {
-            for key in ["core.worktree", "core.bare"] {
-                git(at)
-                    .args(["config", "--file"])
-                    .arg(&settings)
-                    .args(["--unset-all", key])
-                    .output()?;
-            }
-        }
+        Ok(_) => drop(change(&["--unset-all", "core.worktree"])?),
         Err(e) if e.kind() == ErrorKind::NotFound => (),
         Err(e) => return Err(e),
     }
@@ -76,11 +81,30 @@ pub(super) fn chosen(project: &Path, head: &str, dirs: &[String]) -> io::Result<
         git(at)
             .env("GIT_DIR", at)
             .env("GIT_WORK_TREE", at)
+            // Git's own monitor never answers for such a folder.
+            .args(["-c", "core.fsmonitor=false"])
             .args(["sparse-checkout", "set", "--cone", "--"])
             .args(dirs)
             .output()?,
     )?;
+    // Else Git takes the branch that a bare repository is on for one that is checked out.
+    if is_bare(project) {
+        checked(change(&["core.bare", "true"])?)?;
+    }
     Ok(temp)
+}
+
+/// Whether something else has come to `dest`, where a folder was `made`. That one is kept open, so
+/// that no other can get its number.
+#[cfg(unix)]
+fn replaced(dest: &Path, made: &fs::File) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    let number = |folder: fs::Metadata| (folder.dev(), folder.ino());
+    match (fs::symlink_metadata(dest), made.metadata()) {
+        (Ok(now), Ok(made)) => number(now) != number(made),
+        (Err(e), _) if e.kind() == ErrorKind::NotFound => false,
+        _ => true,
+    }
 }
 
 impl Watch<'_> {
@@ -94,9 +118,16 @@ impl Watch<'_> {
         Ok(())
     }
 
-    /// Runs `add` to its end, or until it is stopped with all that it started.
-    pub(super) fn run(&self, mut add: Command) -> io::Result<Output> {
-        self.stopped()?;
+    /// Runs `add` to its end, or until it is stopped with all that it started. Then nothing stays
+    /// in the folder at `dest`, which was `made` for it, nor does its registration.
+    #[cfg_attr(not(unix), allow(unused_variables))]
+    pub(super) fn run(
+        &self,
+        mut add: Command,
+        project: &Project,
+        dest: &Path,
+        made: &io::Result<fs::File>,
+    ) -> io::Result<Output> {
         // Git says there that it has written the files, before it runs a hook.
         let mut out = tempfile::tempfile()?;
         // A pipe, so that Git takes the checkout back if Ruca is gone.
@@ -112,22 +143,35 @@ impl Watch<'_> {
         drop(add);
         let said = listen(said);
         // Only a process group can be stopped as a whole.
-        let mut written = cfg!(not(unix));
-        if written {
-            (self.written)();
-        }
+        #[cfg(not(unix))]
+        (self.written)();
+        #[cfg(unix)]
+        let mut written = false;
         let mut shown = None;
         let status = loop {
             if let Some(status) = child.try_wait()? {
                 break status;
             }
+            #[cfg(unix)]
             if !written {
-                if out.metadata().is_ok_and(|out| out.len() > 0) {
+                let all = || out.metadata().is_ok_and(|out| out.len() > 0);
+                written = all();
+                if !written && let Err(stopped) = self.stopped() {
+                    // It stands still for a last look, so that no hook begins after that. What
+                    // Git would remove itself has to be its own folder, too.
+                    halt(&child, true);
+                    match made {
+                        Ok(made) if !all() && !replaced(dest, made) => {
+                            stop(&mut child);
+                            discard(project, dest, made);
+                            return Err(stopped);
+                        }
+                        _ => halt(&child, false),
+                    }
                     written = true;
+                }
+                if written {
                     (self.written)();
-                } else if let Err(stopped) = self.stopped() {
-                    stop(&mut child);
-                    return Err(stopped);
                 }
             }
             let now = progress::last(&said.lock().unwrap_or_else(PoisonError::into_inner).end);
@@ -148,10 +192,15 @@ impl Watch<'_> {
     }
 }
 
-/// Takes away what a stopped `git worktree add` left at `dest`, a folder that was made for it.
-pub(super) fn discard(project: &Project, dest: &Path) {
+/// Takes away what a stopped `git worktree add` left at `dest`, unless Git did so and another
+/// folder is there by now.
+#[cfg(unix)]
+fn discard(project: &Project, dest: &Path, made: &fs::File) {
     // What Git had started can write for a moment longer.
     for _ in 0..100 {
+        if replaced(dest, made) {
+            break;
+        }
         match fs::remove_dir_all(dest) {
             Err(e) if e.kind() != ErrorKind::NotFound => {
                 std::thread::sleep(Duration::from_millis(20));

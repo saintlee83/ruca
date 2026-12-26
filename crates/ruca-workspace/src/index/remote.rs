@@ -289,6 +289,8 @@ pub(crate) fn stop(child: &mut Child) {
         let group = -(child.id() as i32);
         // SAFETY: the child is not reaped yet, so its group id is still its own.
         unsafe { libc::kill(group, libc::SIGTERM) };
+        // SAFETY: as above. What is halted hears the first signal once it goes on.
+        unsafe { libc::kill(group, libc::SIGCONT) };
         // Asked first, Git removes its lock files.
         if matches!(ended_within(child, Duration::from_secs(2)), Ok(Some(_))) {
             return;
@@ -298,6 +300,14 @@ pub(crate) fn stop(child: &mut Child) {
     }
     let _ = child.kill();
     let _ = child.wait();
+}
+
+/// Halts a child that leads its own process group, and the group with it, or lets them go on.
+#[cfg(unix)]
+pub(crate) fn halt(child: &Child, halted: bool) {
+    let signal = if halted { libc::SIGSTOP } else { libc::SIGCONT };
+    // SAFETY: as in [`stop`].
+    unsafe { libc::kill(-(child.id() as i32), signal) };
 }
 
 #[derive(Clone, Copy)]

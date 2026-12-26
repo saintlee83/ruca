@@ -127,6 +127,77 @@ fn a_sparse_worktree_never_has_the_other_folders_and_its_hook_sees_what_it_alway
 }
 
 #[test]
+fn a_sparse_worktree_goes_by_all_that_is_set_for_its_repository() {
+    let f = Fixture::new(folders);
+    let repo = &f.project.path;
+    let dirs = ["docs".to_owned()];
+    let names = |folder: &Path| {
+        let rows = fs::read_dir(folder).unwrap();
+        let mut names: Vec<_> = rows.map(|row| row.unwrap().file_name()).collect();
+        names.sort();
+        names
+    };
+    // Settings that hold for the repositories in one folder.
+    f.hook("echo ran > ../ran");
+    fs::rename(repo.join(".git/hooks"), f.at("hooks")).unwrap();
+    let settings = format!("[core]\n\thooksPath = {}\n", f.at("hooks").display());
+    fs::write(f.at("settings"), settings).unwrap();
+    let place = format!(
+        "includeIf.gitdir:{}/.path",
+        repo.parent().unwrap().display()
+    );
+    run(
+        repo,
+        &["config", &place, f.at("settings").to_str().unwrap()],
+    );
+    // A monitor only gets to see checkouts.
+    let monitor = format!("#!/bin/sh\npwd >> '{}'\nexit 1\n", f.at("seen").display());
+    fs::write(f.at("monitor"), monitor).unwrap();
+    fs::set_permissions(f.at("monitor"), fs::Permissions::from_mode(0o700)).unwrap();
+    run(
+        repo,
+        &[
+            "config",
+            "core.fsmonitor",
+            f.at("monitor").to_str().unwrap(),
+        ],
+    );
+    f.store.sparse_preset(repo, "docs", Some(&dirs)).unwrap();
+    let before = names(&repo.join(".git"));
+    let make = |project: &Project, name: &str, existing: bool| {
+        let (at, preset) = (f.at(name), Some("docs"));
+        let store = &f.store;
+        let made = match existing {
+            true => store.create_worktree_on_branch(project, name, Some(&at), preset),
+            false => store.create_worktree_with(project, name, Some(&at), None, preset),
+        };
+        let path = made.unwrap().path;
+        assert!(path.join("docs/three").exists() && !path.join("app").exists());
+        assert_eq!(run(&path, &["status", "--porcelain"]), "");
+    };
+    make(&f.project, "fix", false);
+    assert_eq!(f.read("ran"), "ran\n");
+    let seen = f.read("seen");
+    assert!(!seen.contains(".git"), "{seen}");
+    let mut after = names(&repo.join(".git"));
+    after.retain(|name| name != "worktrees" && name != "config.worktree");
+    assert_eq!(after, before, "nothing of Ruca's stays");
+
+    // A bare repository has no files, so the branch it is on is free. And it keeps no log.
+    let bare = f.at("bare.git");
+    run(
+        repo,
+        &["clone", "-q", "--bare", ".", bare.to_str().unwrap()],
+    );
+    let project = f.store.add(&bare).unwrap();
+    f.store.sparse_preset(&bare, "docs", Some(&dirs)).unwrap();
+    make(&project, "main", true);
+    // Git has written down by now that it is bare, in another file.
+    make(&project, "topic", false);
+    assert!(!bare.join("logs").exists());
+}
+
+#[test]
 fn several_sparse_worktrees_made_at_once_all_get_their_own_folders() {
     let f = Fixture::new(folders);
     let repo = &f.project.path;
@@ -311,9 +382,110 @@ fn what_a_killed_git_left_is_taken_away_too() {
     fs::remove_file(path.join(".git")).unwrap();
     let locked = f.project.path.join(".git/worktrees/fix/locked");
     fs::write(locked, "initializing").unwrap();
-    discard(&f.project, &path);
+    let folder = fs::File::open(&path).unwrap();
+    discard(&f.project, &path, &folder);
     assert!(!path.exists());
     assert!(!run(&f.project.path, &["worktree", "list"]).contains("fix"));
+    // What someone else puts there next is not taken for it.
+    fs::create_dir(&path).unwrap();
+    fs::write(path.join("mine"), "").unwrap();
+    discard(&f.project, &path, &folder);
+    assert!(path.join("mine").exists());
+}
+
+/// One whose checkout waits at a file until `go` is there, and says so with `started`.
+fn waiting() -> Fixture {
+    let f = Fixture::new(|repo| {
+        folders(repo);
+        fs::write(repo.join("slow"), "text").unwrap();
+        fs::write(repo.join(".gitattributes"), "slow filter=slow\n").unwrap();
+    });
+    let smudge = format!(
+        "touch '{}'; while [ ! -e '{}' ]; do sleep 0.05; done; cat",
+        f.at("started").display(),
+        f.at("go").display()
+    );
+    run(&f.project.path, &["config", "filter.slow.smudge", &smudge]);
+    f
+}
+
+#[test]
+fn a_checkout_is_not_stopped_once_something_else_is_in_its_place() {
+    for link in [false, true] {
+        let f = waiting();
+        let (at, moved) = (f.at("fix"), f.at("moved"));
+        let stop = AtomicBool::new(false);
+        std::thread::scope(|scope| {
+            let making = scope.spawn(|| {
+                let watch = Watch {
+                    stop: &stop,
+                    progress: &|_| (),
+                    // Too late to stop, so it goes on.
+                    written: &|| fs::write(f.at("go"), "").unwrap(),
+                };
+                f.store.create_worktree_watched(
+                    &f.project,
+                    "fix",
+                    Some(&at),
+                    None,
+                    None,
+                    false,
+                    &watch,
+                )
+            });
+            wait_for(&f.at("started"));
+            fs::rename(&at, &moved).unwrap();
+            if link {
+                std::os::unix::fs::symlink(&moved, &at).unwrap();
+            } else {
+                fs::create_dir(&at).unwrap();
+            }
+            fs::write(at.join("mine"), "work").unwrap();
+            stop.store(true, Ordering::Relaxed);
+            making.join().unwrap().unwrap();
+        });
+        assert_eq!(f.read("fix/mine"), "work");
+        assert_eq!(at.is_symlink(), link);
+        for file in ["top", "docs/three", "slow"] {
+            assert!(moved.join(file).exists(), "{file}");
+        }
+    }
+}
+
+#[test]
+fn who_waits_for_a_stopped_creation_finds_its_name_free() {
+    for _ in 0..5 {
+        let f = waiting();
+        let (stop, never) = (AtomicBool::new(false), AtomicBool::new(false));
+        let make = |name: &str, stop: &AtomicBool| {
+            let watch = Watch {
+                stop,
+                progress: &|_| (),
+                written: &|| (),
+            };
+            let at = f.at(name);
+            f.store
+                .create_worktree_watched(&f.project, "fix", Some(&at), None, None, false, &watch)
+        };
+        std::thread::scope(|scope| {
+            let first = scope.spawn(|| make("first", &stop));
+            wait_for(&f.at("started"));
+            let next = scope.spawn(|| make("next", &never));
+            wait_for(&f.at("next"));
+            std::thread::sleep(Duration::from_millis(100));
+            stop.store(true, Ordering::Relaxed);
+            let stopped = first.join().unwrap().unwrap_err();
+            assert_eq!(stopped.kind(), ErrorKind::Interrupted, "{stopped}");
+            fs::write(f.at("go"), "").unwrap();
+            next.join().unwrap().unwrap();
+        });
+        assert!(!f.at("first").exists());
+        assert_eq!(run(&f.at("next"), &["status", "--porcelain"]), "");
+        assert_eq!(
+            run(&f.at("next"), &["log", "--format=%s", "fix"]),
+            "initial"
+        );
+    }
 }
 
 #[test]

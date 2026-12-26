@@ -550,6 +550,7 @@ pub(super) fn add_worktree(
             Err(e) => return Err(io::Error::new(e.kind(), format!("{}: {e}", dest.display()))),
         }
     }
+    let made = fs::File::open(&dest);
     let child_root = parent_plan
         .map(|_| crate::index::scoped::root(&dest))
         .transpose()
@@ -561,6 +562,8 @@ pub(super) fn add_worktree(
         })?;
     let mut stray_branch = false;
     let mut stopped = false;
+    // Held until what a failed one leaves is tidied up, so that the next finds the names free.
+    let mut one_add = None;
     let has_branch = || {
         git(&project.path)
             .args(["show-ref", "--verify", "--quiet"])
@@ -572,8 +575,7 @@ pub(super) fn add_worktree(
         store.forget_previous(project, &dest)?;
         let _destination_mutation = crate::index::activity::begin_in(profile, &dest)?;
         let mut add = git(&project.path);
-        let _one_add =
-            crate::index::activity::serialize_worktree_add(profile, &project.path, &mut add)?;
+        one_add = crate::index::activity::serialize_worktree_add(profile, &project.path, &mut add)?;
         if let Start::Fork(source, identity) = start {
             // The source may have changed while another add held the gate.
             fork::verify(&store, project, source, identity)?;
@@ -604,14 +606,15 @@ pub(super) fn add_worktree(
         }
         let absent = !existing && !has_branch()?;
         let output = match files.watch {
-            Some(watch) => watch.run(add),
+            Some(watch) => {
+                watch.stopped()?;
+                let output = watch.run(add, project, &dest, &made);
+                stopped = matches!(&output, Err(e) if e.kind() == ErrorKind::Interrupted);
+                stray_branch = stopped && absent;
+                output
+            }
             None => add.output(),
         };
-        stopped = files.watch.is_some()
-            && matches!(&output, Err(e) if e.kind() == ErrorKind::Interrupted);
-        if stopped {
-            stray_branch = absent;
-        }
         let mut output = output?;
         // Git makes the branch first, and ends with 255 when that step is what failed.
         stray_branch = absent && !output.status.success() && output.status.code() != Some(255);
@@ -619,9 +622,6 @@ pub(super) fn add_worktree(
         checked(output)
     })();
     if let Err(error) = result {
-        if stopped {
-            adding::discard(project, &dest);
-        }
         // A failing post-checkout hook can leave a fully populated checkout and branch.
         if let Err(cleanup) = fs::remove_dir(&dest)
             && cleanup.kind() != ErrorKind::NotFound
@@ -642,6 +642,7 @@ pub(super) fn add_worktree(
         }
         return Err(error);
     }
+    drop(one_add);
     let workspace = Workspace {
         path: dest,
         branch: Some(branch.to_owned()),

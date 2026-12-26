@@ -490,6 +490,11 @@ fn a_cancelled_checkout_says_how_far_it_was_and_leaves_nothing() -> io::Result<(
         std::thread::sleep(Duration::from_millis(5));
         h.run_steps(1);
     }
+    // As the list is read whenever another workspace is opened.
+    let app = h.state_mut();
+    app.workspaces = app.store.workspaces(&project, false)?;
+    app.rows_stale = false;
+    assert_eq!(app.workspaces.len(), 2);
     h.get_by_label("Cancel creation").click();
     h.run_steps(3);
     let app = h.state_mut();
@@ -503,6 +508,58 @@ fn a_cancelled_checkout_says_how_far_it_was_and_leaves_nothing() -> io::Result<(
     assert!(toast::said(&ctx)[0].contains("Workspace creation cancelled"));
     assert_eq!(git(repo, &["for-each-ref", "refs/heads"])?, branches);
     assert_eq!(app.store.workspaces(&project, false)?.len(), 1);
+    assert!(app.rows_stale, "it would stay in the list");
+    Ok(())
+}
+
+#[cfg(unix)]
+#[test]
+fn a_checkout_whose_workspace_was_opened_meanwhile_is_kept() -> io::Result<()> {
+    let temp = tempfile::tempdir()?;
+    let mut app = fixture(temp.path())?;
+    let project = app.project.clone().unwrap();
+    let repo = &project.path;
+    let (started, go) = (temp.path().join("started"), temp.path().join("go"));
+    let smudge = format!(
+        "touch '{}'; while [ ! -e '{}' ]; do sleep 0.05; done; cat",
+        started.display(),
+        go.display()
+    );
+    git(repo, &["config", "filter.slow.smudge", &smudge])?;
+    fs::write(repo.join("slow"), "text")?;
+    fs::write(repo.join(".gitattributes"), "slow filter=slow\n")?;
+    git(repo, &["add", "."])?;
+    git(repo, &["commit", "-qm", "Slow"])?;
+    let request = asked(&app, "topic");
+    app.start_creation(&egui::Context::default(), request);
+    let mut h = preview(app);
+    let deadline = Instant::now() + Duration::from_secs(90);
+    while !started.exists() {
+        assert!(Instant::now() < deadline, "{:?}", h.state().creation_error);
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    // As the list is read whenever another workspace is opened.
+    let app = h.state_mut();
+    app.workspaces = app.store.workspaces(&project, false)?;
+    app.select_workspace(repo.clone());
+    h.run_steps(2);
+    h.get_by_label("Cancel creation");
+    let app = h.state_mut();
+    let mut rows = app.workspaces.iter();
+    let topic = rows.find(|w| w.branch.as_deref() == Some("topic")).unwrap();
+    let topic = topic.path.clone();
+    app.select_workspace(topic.clone());
+    fs::write(topic.join("mine"), "work")?;
+    h.run_steps(2);
+    h.get_by_label("Cancel launch").click();
+    h.run_steps(3);
+    fs::write(go, "")?;
+    let ctx = egui::Context::default();
+    finish(h.state_mut(), &ctx);
+    assert_eq!(h.state().creation_error, None);
+    assert_eq!(fs::read_to_string(topic.join("mine"))?, "work");
+    assert_eq!(fs::read_to_string(topic.join("slow"))?, "text");
+    assert!(toast::said(&ctx)[0].contains("Workspace kept without launching"));
     Ok(())
 }
 

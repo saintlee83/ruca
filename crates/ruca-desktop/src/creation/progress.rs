@@ -41,8 +41,10 @@ struct State {
     phase: Phase,
     /// How far Git is with the files.
     files: Option<CloneProgress>,
-    /// All files are there, so the checkout stays from now on.
-    written: bool,
+    /// The most of them, as Git counts each of its phases from the start.
+    reached: u8,
+    /// The checkout stays from now on: all files are there, or its workspace is open.
+    kept: bool,
     cancelled: bool,
     checkout: Option<Checkout>,
 }
@@ -50,7 +52,7 @@ struct State {
 impl State {
     /// Whether Cancel leaves nothing of the workspace.
     fn can_undo(&self) -> bool {
-        self.phase.before_checkout() || self.phase == Phase::CheckingOut && !self.written
+        self.phase.before_checkout() || self.phase == Phase::CheckingOut && !self.kept
     }
 }
 
@@ -95,14 +97,22 @@ impl Progress {
         make(&ruca_workspace::Watch {
             stop: &self.0.stop,
             progress: &|files| {
-                self.state().files = Some(files);
+                let mut state = self.state();
+                state.reached = state.reached.max(files.percent);
+                state.files = Some(files);
+                drop(state);
                 ctx.request_repaint();
             },
             written: &|| {
-                self.state().written = true;
+                self.keep();
                 ctx.request_repaint();
             },
         })
+    }
+
+    /// From now on Cancel only skips the launch.
+    pub(super) fn keep(&self) {
+        self.state().kept = true;
     }
 
     pub(super) fn created(&self, checkout: Checkout) {
@@ -164,10 +174,11 @@ impl Progress {
     }
 
     pub(super) fn header(&self, ui: &mut egui::Ui, branch: &str) {
-        let (phase, cancelled, undo, files) = {
+        let (phase, cancelled, undo, files, reached) = {
             let state = self.state();
             let files = state.files.filter(|_| state.phase == Phase::CheckingOut);
-            (state.phase, state.cancelled, state.can_undo(), files)
+            let undo = state.can_undo();
+            (state.phase, state.cancelled, undo, files, state.reached)
         };
         let label = if cancelled && undo && (phase.before_checkout() || self.undoing()) {
             "Cancelling creation…".to_owned()
@@ -201,7 +212,7 @@ impl Progress {
         let fraction = match phase {
             Phase::Preparing => 0.08,
             Phase::Fetching => 0.2,
-            Phase::CheckingOut => 0.25 + files.map_or(0., |f| f32::from(f.percent) * 0.0045),
+            Phase::CheckingOut => 0.25 + f32::from(reached) * 0.0045,
             Phase::Saving => 0.7,
             Phase::Updating => 0.86,
             Phase::Opening => 1.,
@@ -257,5 +268,18 @@ mod tests {
             progress.undo();
             assert!(watch.stop.load(Ordering::Relaxed));
         });
+    }
+
+    #[test]
+    fn the_bar_does_not_go_back_when_git_begins_another_phase() {
+        let ctx = egui::Context::default();
+        let progress = Progress::default();
+        progress.watching(&ctx, |watch| {
+            for (phase, percent) in [("Updating files", 100), ("Filtering content", 3)] {
+                (watch.progress)(CloneProgress { phase, percent });
+            }
+        });
+        let state = progress.state();
+        assert_eq!((state.files.unwrap().percent, state.reached), (3, 100));
     }
 }

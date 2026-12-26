@@ -1687,6 +1687,7 @@ impl Desktop {
 
     /// Opens a workspace after the one that `shown` is the tree of.
     fn open_workspace(&mut self, path: PathBuf, shown: Option<Explorer>) {
+        self.keep_opened(&path);
         // Keep the per-tab choice, but release the previous editor's Git
         // data. Each workspace visit must resolve the current HEAD afresh.
         for tabs in self.benches.values_mut() {
