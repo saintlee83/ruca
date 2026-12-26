@@ -211,6 +211,14 @@ pub fn validate_commit_message(message: &str) -> io::Result<()> {
     Ok(())
 }
 
+/// Every staged change with the full IDs of its contents, to tell whether it is still the same.
+/// Takes no lock.
+pub fn staged_changes(worktree: &Path) -> io::Result<Vec<u8>> {
+    let raw = ["diff", "--cached", "--raw", "-z", "--no-abbrev"];
+    let whole = ["--no-renames", "--ignore-submodules=none", "--"];
+    git::checked(checkout(worktree)?.args(raw).args(whole).output()?)
+}
+
 pub fn commit_staged(worktree: &Path, message: &str) -> io::Result<String> {
     validate_commit_message(message)?;
     let mut file = tempfile::NamedTempFile::new()?;

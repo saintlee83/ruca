@@ -508,12 +508,17 @@ impl Desktop {
                 .id_salt("attached-repositories")
                 .auto_shrink([false, false])
                 .show(ui, |ui| {
+                    card(ui, |ui| {
+                        let missing = missing.iter().map(|(project, ..)| project.name.clone());
+                        self.review
+                            .shared_commit(ui, &folder, &items, missing, &self.store);
+                    });
                     for item in &items {
                         card(ui, |ui| self.attached_changes(ui, &folder, item, true));
                     }
                     for (project, checkout, error) in &missing {
                         card(ui, |ui| {
-                            sections::header(ui, &project.name, "Unavailable", None);
+                            sections::header(ui, &project.name, "Unavailable", None, false);
                             egui::Frame::new().inner_margin(8).show(ui, |ui| {
                                 ui.label(format!("Couldn’t read {}", checkout.display()));
                                 ui.weak(error);

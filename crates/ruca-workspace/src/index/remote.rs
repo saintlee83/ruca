@@ -1,4 +1,6 @@
 //! Owner-invoked network operations. Only configured remote names reach Git as destinations.
+pub mod force;
+
 use super::{check_oid, checkout};
 use crate::{git, invalid};
 use serde::Serialize;
@@ -488,12 +490,16 @@ pub(crate) fn push_commit(path: &Path, commit: &str, branch: &str) -> io::Result
             &format!("{commit}:{destination}"),
         ],
     )?;
-    // Git sets no upstream for a commit. The branch is published even if noting it fails.
-    for (key, value) in [("remote", "origin"), ("merge", &destination)] {
+    set_upstream(path, branch, "origin", &destination);
+    Ok(())
+}
+
+/// Git sets no upstream for a commit. The branch is published even if noting it fails.
+fn set_upstream(path: &Path, branch: &str, remote: &str, destination: &str) {
+    for (key, value) in [("remote", remote), ("merge", destination)] {
         let key = format!("branch.{branch}.{key}");
         let _ = lines(path, &["config", "--replace-all", &key, value]);
     }
-    Ok(())
 }
 
 pub fn transfer(
