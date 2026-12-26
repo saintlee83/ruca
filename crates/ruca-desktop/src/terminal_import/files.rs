@@ -151,7 +151,12 @@ pub(super) fn ghostty(places: &Places, reader: &mut Reader) -> Values {
         let text = reader.read(&path, &named(&path), optional);
         for (key, value) in ghostty_values(&text.unwrap_or_default()) {
             if key != "config-file" {
-                values.push((key, value));
+                if value.is_empty() {
+                    // Back to what Ghostty has without the lines before.
+                    values.retain(|(known, _)| *known != key);
+                } else {
+                    values.push((key, value));
+                }
                 continue;
             }
             let file = value.strip_prefix('?');

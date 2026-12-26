@@ -82,12 +82,11 @@ pub(crate) struct Family {
     faces: Vec<Face>,
 }
 
-impl Family {
-    fn face(&self, weight: u16) -> Option<&Face> {
-        let faces = self.faces.iter();
-        faces.min_by_key(|face| (face.odd, face.weight.abs_diff(weight)))
-    }
+fn closest<'a>(faces: impl Iterator<Item = &'a Face>, weight: u16) -> Option<&'a Face> {
+    faces.min_by_key(|face| (face.odd, face.weight.abs_diff(weight)))
+}
 
+impl Family {
     /// The weights that it comes in, as the settings name them.
     pub fn weights(&self) -> Vec<&'static str> {
         let odd = self.faces.iter().map(|face| face.odd).min();
@@ -154,14 +153,21 @@ impl Installed {
         own.or_else(|| families().find(|family| family.names.contains(&name)))
     }
 
-    /// The face closest to `weight`; or the one whose own name is given instead of a family's.
+    /// The face closest to `weight` in a family, or among those with a name of their own: up to
+    /// four can share one.
     fn face(&self, name: &str, weight: u16) -> Option<&Face> {
         if let Some(family) = self.family(name) {
-            return family.face(weight);
+            return closest(family.faces.iter(), weight);
         }
         let name = fold(name);
-        let mut faces = self.0.iter().flat_map(|family| &family.faces);
-        faces.find(|face| face.names.contains(&name))
+        let own = |name: String| {
+            let faces = self.0.iter().flat_map(|family| &family.faces);
+            closest(faces.filter(|face| face.names.contains(&name)), weight)
+        };
+        // Older settings have the beginning of a file's name, before the weight.
+        let of_file = |weight| own(name.clone() + &fold(weight_name(weight)));
+        let whole = own(name.clone());
+        whole.or_else(|| of_file(weight)).or_else(|| of_file(400))
     }
 
     /// The families for a typed text, those that begin with it first, and all without one.
@@ -492,19 +498,22 @@ fn usable(data: &FontData) -> bool {
         return false;
     };
     let within = |size: f32| size > em * 0.05 && size < em * 10.;
+    // What egui makes a row high.
+    let row = font.height_unscaled() + font.line_gap_unscaled();
     let letter = face.glyph_index('M');
     let drawn = letter.is_some_and(|letter| face.glyph_bounding_box(letter).is_some());
     let wide = font.h_advance_unscaled(font.glyph_id('M'));
-    if !drawn || !within(font.height_unscaled()) || !within(wide) {
+    if !drawn || !within(font.height_unscaled()) || !within(row) || !within(wide) {
         return false;
     }
-    // At the largest text size on the largest scale, 40 em is about as wide as the texture.
+    // At the largest text size on the largest scale, 40 em is about as wide as the texture. egui
+    // starts again at a third of its height once it is full, without room for a higher one.
     let most = i32::from(face.units_per_em()) * 40;
     (0..face.number_of_glyphs()).all(|glyph| {
         let bounds = face.glyph_bounding_box(ttf_parser::GlyphId(glyph));
         bounds.is_none_or(|bounds| {
             i32::from(bounds.x_max) - i32::from(bounds.x_min) <= most
-                && i32::from(bounds.y_max) - i32::from(bounds.y_min) <= most
+                && i32::from(bounds.y_max) - i32::from(bounds.y_min) <= most / 3
         })
     })
 }

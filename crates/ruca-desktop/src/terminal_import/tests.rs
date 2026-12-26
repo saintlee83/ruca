@@ -232,6 +232,23 @@ fn a_ghostty_theme_is_looked_for_by_its_name_only() {
     let (settings, _) = computer.applied(Source::Ghostty);
     assert_eq!(settings.terminal_light_theme, "Ghostty");
     assert_eq!(palette(&settings, "Ghostty").background, 0x101820);
+    // An empty value takes back what was set before, in any file.
+    computer.write(
+        GHOSTTY,
+        "theme = Night\npalette = 1=#111111\nforeground = #222222\nfont-size = 20\n\
+         palette =\npalette = 2=#333333\nfont-size = \"\"\ncursor-style =\nconfig-file = more\n",
+    );
+    computer.write(".config/ghostty/more", "foreground =\n");
+    let (settings, left_out) = computer.applied(Source::Ghostty);
+    let colors = palette(&settings, "Night (Ghostty)");
+    let own = crate::terminal_themes::BUILT_IN[0].palette();
+    assert_eq!(colors.foreground, own.foreground);
+    assert_eq!((colors.ansi[1], colors.ansi[2]), (own.ansi[1], 0x333333));
+    assert_eq!(
+        settings.terminal_font_size,
+        Settings::default().terminal_font_size
+    );
+    assert!(left_out.is_empty(), "{left_out:?}");
 }
 
 #[test]

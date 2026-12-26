@@ -117,7 +117,11 @@ fn read(source: Source, places: &Places) -> io::Result<Import> {
                 reader.leave("color16 and above");
                 continue;
             }
-            Source::Ghostty if key == "font-family" => family(first_family(&values)),
+            Source::Ghostty if key == "font-family" => {
+                // The first is the main one.
+                let mut fonts = values.iter().filter(|(key, _)| key == "font-family");
+                family(fonts.next().map_or("", |(_, name)| name))
+            }
             Source::Ghostty => ghostty_setting(key, value, places.mac),
             Source::Kitty => kitty_setting(key, value, places.mac),
         };
@@ -317,17 +321,6 @@ fn ghostty_themes(places: &Places, reader: &mut Reader, values: &Values) -> Vec<
         }
     }
     changes
-}
-
-/// Ghostty's first font is the main one, and an empty name starts the list again.
-fn first_family(values: &Values) -> &str {
-    let mut first = "";
-    for (_, value) in values.iter().filter(|(key, _)| key == "font-family") {
-        if first.is_empty() || value.is_empty() {
-            first = value;
-        }
-    }
-    first
 }
 
 fn family(name: &str) -> Vec<Change> {

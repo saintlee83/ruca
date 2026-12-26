@@ -173,6 +173,34 @@ fn fonts_are_known_by_the_names_inside_their_files() -> io::Result<()> {
     let second = installed.face("Pack Two", 400).unwrap();
     assert_eq!((second.index, second.weight), (1, 400));
     assert_eq!(installed.face("Old Mac", 400).unwrap().weight, 700);
+
+    // Two faces with one name beside the family's, for programs that know no more than four.
+    let shared = |style| {
+        [
+            (1, ENGLISH, "Shared NF"),
+            (2, ENGLISH, style),
+            (16, ENGLISH, "Shared Nerd Font"),
+        ]
+    };
+    let folder = dir.path().join("shared");
+    fs::create_dir(&folder)?;
+    for (file, style, weight, italic) in [
+        ("SharedNerd-Bold.ttf", "Bold", 700, false),
+        ("SharedNerd-Italic.ttf", "Italic", 400, true),
+        ("SharedNerd-Regular.ttf", "Regular", 400, false),
+    ] {
+        fs::write(folder.join(file), only(&shared(style), weight, italic))?;
+    }
+    let shared = read(&folder);
+    let file = |name: &str, weight| shared.face(name, weight).map(|f| f.path.clone());
+    // By that name, and by the beginning of the files' names, as Ruca looked for one before.
+    for name in ["Shared NF", "SharedNerd", "Shared Nerd Font"] {
+        for (weight, found) in [(400, "Regular"), (700, "Bold"), (300, "Regular")] {
+            let found = folder.join(format!("SharedNerd-{found}.ttf"));
+            assert_eq!(file(name, weight), Some(found), "{name} {weight}");
+        }
+    }
+    assert_eq!(file("Shared", 400), None);
     assert_eq!(family(".System Text"), Some(".System Text"));
     assert_eq!(family("Nothing"), None);
 
@@ -349,6 +377,29 @@ fn a_font_that_cannot_be_used_leaves_the_built_in_one_with_a_note() -> io::Resul
     let own = settings(&mut h, "JetBrains Mono", "", "");
     assert_eq!(own.0, Outcome::Used(400));
     Ok(())
+}
+
+#[test]
+fn a_font_with_measures_out_of_reason_is_not_used() {
+    // The table, the place of a number in it, and that number.
+    let usable = |changes: &[(&[u8; 4], usize, i16)]| {
+        let mut bytes = font(&[(1, ENGLISH, "Strange")], 400);
+        for (table, at, number) in changes {
+            let entry = bytes.windows(4).position(|tag| tag == *table).unwrap();
+            let at = long(&bytes, entry + 8).unwrap() as usize + at;
+            bytes[at..at + 2].copy_from_slice(&number.to_be_bytes());
+        }
+        super::usable(&FontData::from_owned(bytes))
+    };
+    assert!(usable(&[]) && usable(&[(b"OS/2", 72, 300)]));
+    // The gap between two lines makes rows of no height, or of very many characters'.
+    for gap in [-1320, i16::MIN, i16::MAX] {
+        assert!(!usable(&[(b"OS/2", 72, gap)]), "{gap}");
+    }
+    // Its highest character is one of a thousand units.
+    let low = [(b"OS/2", 68, 100), (b"OS/2", 70, -20)];
+    let em = |em| [low[0], low[1], (b"head", 18, em)];
+    assert!(usable(&em(100)) && !usable(&em(65)));
 }
 
 /// A field for a font alone.

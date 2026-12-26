@@ -414,14 +414,6 @@ fn row_height(ui: &Ui) -> f32 {
     editor_text::Line::of(ui.ctx(), &font).height
 }
 
-/// Keeps the line at the top there when the rows became higher or lower.
-fn kept_place(area: egui::ScrollArea, place: Option<(f32, f32)>, row: f32) -> egui::ScrollArea {
-    match place {
-        Some((before, at)) if before != row => area.vertical_scroll_offset(at * row / before),
-        _ => area,
-    }
-}
-
 /// The tint behind a changed line.
 fn tint(kind: Option<&Line>, p: &Palette) -> Option<Color32> {
     match kind {
@@ -713,6 +705,7 @@ impl DiffView {
                 None
             };
         }
+        let looked = self.looked_at(ui);
         let galley = self.inline(ui, p, width);
         let (marked, gutter) = (self.marked(), self.gutter());
         let view = self.shown.as_ref().expect("prepared");
@@ -725,10 +718,9 @@ impl DiffView {
         let margin = if self.section { 0.0 } else { 8.0 };
         let mut asked = None;
         let row = row_height(ui);
-        // The page around the sections keeps its own place.
-        let place = self.place.filter(|_| !self.section);
         let area = egui::ScrollArea::new([true, !self.section]);
-        let scrolled = kept_place(area, place, row)
+        let scrolled = self
+            .kept_place(area, looked, row)
             .auto_shrink([false, false])
             .show(ui, |ui| {
                 ui.set_clip_rect(ui.clip_rect().intersect(content));
@@ -851,6 +843,27 @@ impl DiffView {
         note
     }
 
+    /// The line at the top, and how far it is scrolled past, if the rows are about to have
+    /// another height. The page around the sections keeps its own place.
+    fn looked_at(&self, ui: &Ui) -> Option<(usize, f32)> {
+        let (_, offset) = (self.place).filter(|at| !self.section && at.0 != row_height(ui))?;
+        let (line, top) = self.line_at(offset - 8.0)?;
+        Some((line, offset - top))
+    }
+
+    /// Keeps that line at the top.
+    fn kept_place(
+        &self,
+        area: egui::ScrollArea,
+        looked: Option<(usize, f32)>,
+        row: f32,
+    ) -> egui::ScrollArea {
+        match looked.and_then(|(line, below)| Some(self.place(line)? + below.min(row))) {
+            Some(offset) => area.vertical_scroll_offset(offset),
+            None => area,
+        }
+    }
+
     /// Settles what is shown, before it is laid out `width` wide.
     fn prepare(&mut self, ui: &Ui, width: f32) {
         self.sync_whitespace(ui.ctx());
@@ -963,6 +976,7 @@ impl DiffView {
     /// Draws the old side and the new side in two columns that scroll down together. A
     /// line longer than its column is reached by scrolling that column sideways.
     fn show_sides(&mut self, ui: &mut Ui, p: Palette, active: bool) -> Option<Note> {
+        let looked = self.looked_at(ui);
         let columns = self.columns(ui, p);
         let view = self.shown.as_ref().expect("prepared");
         let Shown {
@@ -997,7 +1011,7 @@ impl DiffView {
         let margin = if self.section { 0.0 } else { 8.0 };
         let line = row_height(ui);
         let vertical = egui::ScrollArea::vertical().auto_shrink([false, false]);
-        let mut vertical = kept_place(vertical, self.place, line);
+        let mut vertical = self.kept_place(vertical, looked, line);
         // Move the shared viewport directly. Neither horizontal scroll area
         // should consume a tree or F7 request before the other column is drawn.
         if let Some(target) = reveal.and_then(|row| first.rows.get(row)) {

@@ -542,3 +542,41 @@ fn another_text_size_lays_the_diff_out_again_at_the_same_line() {
         }
     }
 }
+
+#[test]
+fn another_text_size_keeps_the_line_at_the_top_of_wrapped_lines() {
+    let mut source = String::from("diff --git a/demo.rs b/demo.rs\n@@ -0,0 +1,300 @@\n");
+    for i in 1..=300 {
+        // Many of them take more rows the larger the text is.
+        source.push_str(&format!("+line {i}{}\n", " more".repeat(i % 4 * 25)));
+    }
+    let mut h = window(&source, false);
+    crate::diff::set_wrap(&h.ctx, true);
+    h.run_steps(3);
+    let top = |h: &Window| {
+        let (_, offset) = h.state().view.place.unwrap();
+        h.state().view.line_at(offset - 8.0).unwrap().0
+    };
+    let over = line(&h, 9);
+    h.input_mut().events.extend([
+        Event::PointerMoved(over),
+        Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point,
+            delta: egui::vec2(0., -4000.),
+            modifiers: Modifiers::NONE,
+        },
+    ]);
+    h.run_steps(16);
+    let before = top(&h);
+    assert!(before > 100, "{before}");
+    for (size, height) in [(24., 1.), (32., 2.), (8., 1.), (13., 1.)] {
+        let settings = crate::state::Settings {
+            editor_font_size: size,
+            editor_line_height: height,
+            ..Default::default()
+        };
+        crate::editor_text::share(&h.ctx, &settings);
+        h.run_steps(4);
+        assert_eq!(top(&h), before, "{size} {height}");
+    }
+}
