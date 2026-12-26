@@ -223,6 +223,7 @@ fn listed(file: &File, session: Session, partial: bool) -> io::Result<Option<Row
         .modified
         .duration_since(UNIX_EPOCH)
         .map_or(0, |at| at.as_millis() as u64);
+    let first_prompt = session.talk.first.clone();
     let title = session.name.or(session.talk.first).unwrap_or_else(|| {
         let start: String = session.id.chars().take(8).collect();
         format!("{} {start}", super::super::view::agent_name(file.agent))
@@ -247,6 +248,7 @@ fn listed(file: &File, session: Session, partial: bool) -> io::Result<Option<Row
         messages: session.talk.count,
         queued: 0,
         last_prompt: None,
+        first_prompt,
         preview: session.talk.preview.into(),
         log: Some(file.path.clone()),
         partial,

@@ -4,7 +4,7 @@
 //! It is made as if the chat had been taken back to just after that reply, so its first turn
 //! forks the agent's session as after a rewind. The old chat and its session are only read.
 use super::{
-    Chats, Point, Provider, Uuid, accounts, check_session, codex, db_err, inbox, invalid, params,
+    Chats, Point, Provider, Unshown, Uuid, accounts, codex, db_err, inbox, invalid, params,
 };
 use crate::chat::{
     attachments, files::DIRECTORY, idle_compaction::COMMAND, now, outputs, steps::COMPACTING,
@@ -36,6 +36,8 @@ pub struct Forked {
     pub source: Option<(Uuid, Option<String>)>,
     /// The last turn that came along, unless all of them were taken back.
     pub through: Option<u64>,
+    /// It goes on with a session of a terminal, and does not show all of it.
+    pub terminal: Option<Unshown>,
 }
 
 /// A turn that comes along, with its text as the new chat has it.
@@ -201,7 +203,7 @@ impl Chats {
             self.find_codex_reply(chat, turn)?;
         }
         let from = self.fork_point(chat, turn)?;
-        check_session(from.0, &from.1)?;
+        self.check_place(chat, from.0, &from.1)?;
         let end = if from.0 == Provider::Codex {
             codex::check_version()?;
             self.codex_reply_end(chat, turn, &from.1)?
@@ -407,6 +409,14 @@ impl Chats {
             [id, old],
         )
         .map_err(db_err)?;
+        // The session of a terminal can go on, which its first message then has to look for.
+        tx.execute(
+            "INSERT INTO chat_cli_sessions(chat,source,message,size,earlier,summarized)
+             SELECT ?1,source,message,size,earlier,summarized FROM chat_cli_sessions
+             WHERE chat=?2 AND source=?3 AND message=?4",
+            [id, old, &from.1.thread, end],
+        )
+        .map_err(db_err)?;
         titles::fork(&tx, chat, id.parse().map_err(io::Error::other)?)?;
         let laid = self.own_attachments(&tx, attached)?;
         tx.execute(
@@ -477,7 +487,11 @@ impl Chats {
             Err(error) if error.kind() == io::ErrorKind::NotFound => None,
             Err(error) => return Err(error),
         };
-        Ok(Some(Forked { source, through }))
+        Ok(Some(Forked {
+            source,
+            through,
+            terminal: self.unshown(chat)?,
+        }))
     }
 
     /// The copies on the disk that the agent of a fork knows from before it, by chat and ID.

@@ -60,6 +60,8 @@ pub struct Row {
     pub messages: u64,
     pub queued: u64,
     pub last_prompt: Option<String>,
+    /// How the user began it, where that is known.
+    pub first_prompt: Option<String>,
     /// The last few messages, oldest first: who said it, and what.
     pub preview: Vec<(String, String)>,
     /// The agent's own file, for a session that is not in the store.
@@ -78,6 +80,7 @@ pub struct AgentList {
     /// Set with the first read: what a session in an agent's own file must be, to be listed.
     known: Option<Known>,
     scan: transcripts::Scan,
+    making: Option<transcripts::resume::Making>,
     /// How many rows are shown; Show more sessions adds a page.
     pub shown: usize,
     pub results: search::Results,
@@ -102,6 +105,7 @@ impl Default for AgentList {
             job: None,
             known: None,
             scan: Default::default(),
+            making: None,
             shown: PAGE,
             results: Default::default(),
             everywhere: false,
@@ -234,12 +238,14 @@ impl AgentList {
         *self = Self {
             everywhere: self.everywhere,
             scan: std::mem::take(&mut self.scan),
+            making: self.making.take(),
             ..Default::default()
         };
     }
 
     pub fn loading(&self) -> bool {
-        self.job.is_some() || self.scan.loading() || self.results.loading()
+        let making = self.making.is_some();
+        making || self.job.is_some() || self.scan.loading() || self.results.loading()
     }
 }
 
@@ -303,6 +309,7 @@ fn row(chat: Uuid, item: &Value) -> Row {
         messages: item["messageCount"].as_u64().unwrap_or(0),
         queued: item["queuedMessageCount"].as_u64().unwrap_or(0),
         last_prompt: text("lastUserPrompt"),
+        first_prompt: None,
         place: ruca_workspace::simplified_path(&cwd).to_owned(),
         cwd,
         preview,
