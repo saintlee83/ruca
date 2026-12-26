@@ -805,8 +805,15 @@ fn a_message_of_the_rail_is_shown_from_the_end_of_the_chat() -> io::Result<()> {
     let root = tempfile::tempdir()?;
     let fixture = Fixture::new(root.path(), 25)?;
     let mut h = fixture.window(root.path());
-    h.state_mut().chat.rail = true;
+    h.state_mut().chat.rail.toggle();
     h.run_steps(3);
+    h.get_by_role(Role::TextInput).click();
+    h.run_steps(2);
+    h.input_mut().events.push(Event::Text("QUESTION 3".into()));
+    wait(&mut h, |h| {
+        h.query_by_role_and_label(Role::Button, "question 3")
+            .is_some()
+    });
     h.get_by_role_and_label(Role::Button, "question 3").click();
     h.run_steps(6);
     let at = h.get_by_role_and_label(Role::Label, "question 3").rect();
