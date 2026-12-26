@@ -165,7 +165,7 @@ impl Message {
             return;
         };
         if let Target::File(raw) = &target
-            && let Some(file) = files.and_then(|workspace| links::resolve(raw, workspace))
+            && let Some(file) = files.and_then(|w| links::resolve_from(raw, w, &self.0.cwd))
             && preview_item(ui, &file.path)
         {
             let _ = self.0.file.set(FileAction::Preview(raw.clone()));

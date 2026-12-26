@@ -259,6 +259,7 @@ impl<T> Split<T> {
 pub(crate) struct PaneContext<'a> {
     pub links: Option<LinkWorkspace<'a>>,
     pub fork_agents: Option<&'a [ruca_terminal::agents::Agent]>,
+    pub chat: crate::chat::cli::Place<'a>,
 }
 
 pub enum Action {
@@ -273,6 +274,8 @@ pub enum Action {
     ForkAgent,
     /// Opens a link the pane's program printed, as it was clicked.
     Open(Link, LinkClick),
+    /// The same for a file named in the pane's chat, by the folder its agent works in.
+    File(crate::chat::FileAction, std::path::PathBuf),
     /// Trades places with the pane dragged onto this one.
     Swap(Uuid),
     /// Gives the panes of a row or a column the same size again.
@@ -550,7 +553,9 @@ fn pane_body(
     let prefs = theme::terminal_prefs(ui.ctx());
     let (x, y) = prefs.padding;
     let (link, surface) = if terminal.chat_visible() {
-        (None, terminal.draw_chat(ui))
+        let (surface, asked) = terminal.draw_chat(ui, workspace.chat);
+        action = asked.or(action);
+        (None, surface)
     } else {
         Frame::new()
             .inner_margin(egui::Margin::symmetric(x as i8, y as i8))

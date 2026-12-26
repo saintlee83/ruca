@@ -22,6 +22,8 @@ use std::{
 
 mod claude;
 mod codex;
+mod follow;
+pub use follow::CliTurns;
 
 /// `chat_cli_sessions`: the session `source` a chat was made from, the place in it where the chat
 /// goes on, how many records it had if its last turn was not over, whether it has turns before
@@ -66,6 +68,18 @@ pub struct Unshown {
     pub summarized: bool,
 }
 
+/// How a turn stands, by what the agent wrote down of it.
+#[derive(Debug, Default, PartialEq)]
+enum Stop {
+    /// Nothing says that it is over.
+    #[default]
+    Open,
+    Done,
+    /// By the user.
+    Interrupted,
+    Failed(String),
+}
+
 /// A turn of the session as the chat shows it.
 #[derive(Debug, Default)]
 struct Said {
@@ -82,6 +96,8 @@ struct Said {
     ended: bool,
     /// The agent said all it had to say.
     over: bool,
+    /// Only what is followed while the agent works looks at it, and Codex's is not.
+    stop: Stop,
 }
 
 /// What was said in a session, and how it stands.
@@ -92,6 +108,9 @@ struct Talk {
     plan: bool,
     /// How many records it has, if the last turn is not over and can still change.
     size: Option<u64>,
+    /// The turns that began, and those left out at the start.
+    begun: u64,
+    gone: u64,
 }
 
 /// Adds to what was said, up to a limit.
@@ -127,6 +146,7 @@ impl Talk {
     fn begin(&mut self, turn: Said) {
         self.settle();
         self.turns.push_back(turn);
+        self.begun += 1;
         let size = |turn: &Said| {
             let steps: usize = turn.steps.iter().map(|step| step.target.len()).sum();
             turn.prompt.len() + turn.answer.len() + steps
@@ -137,6 +157,7 @@ impl Talk {
                 break;
             };
             text -= size(&gone);
+            self.gone += 1;
             self.unshown.earlier = true;
             self.unshown.summarized |= gone.steps.iter().any(|s| s.action == steps::COMPACTED);
         }
@@ -207,6 +228,7 @@ impl Talk {
             step
         }));
         (before.until, before.ended, before.over) = (last.until, last.ended, last.over);
+        before.stop = last.stop;
     }
 }
 

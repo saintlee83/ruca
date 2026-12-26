@@ -282,7 +282,19 @@ mod tests {
     fn a_retry_keeps_the_exact_payload_and_never_reopens_an_uncertain_claim() -> io::Result<()> {
         let dir = tempfile::tempdir()?;
         let profile = dir.path().canonicalize()?;
-        let reserve = |id, text| Attempt::reserve(&profile, "project-and-actor", id, "title", text);
+        // A process that another test starts holds the claim's lock between fork and exec.
+        let reserve = |id, text| {
+            let once = || Attempt::reserve(&profile, "project-and-actor", id, "title", text);
+            for _ in 0..20 {
+                match once() {
+                    Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
+                        std::thread::sleep(std::time::Duration::from_millis(10));
+                    }
+                    done => return done,
+                }
+            }
+            once()
+        };
         let Attempt::New(claim) = reserve("a", "body")? else {
             panic!("expected new claim")
         };

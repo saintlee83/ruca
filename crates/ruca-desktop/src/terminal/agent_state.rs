@@ -108,7 +108,7 @@ impl Terminal {
     }
 
     /// The state the pane's agent told last, whether or not it still holds.
-    fn last_word(&self) -> Option<State> {
+    pub(super) fn last_word(&self) -> Option<State> {
         let report = self.reported.reports.current();
         let told = report.filter(|_| self.reported.on).map(|r| r.state);
         told.or_else(|| {

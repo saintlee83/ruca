@@ -84,11 +84,7 @@ fn path_text(path: &str) -> Option<String> {
     Some(decoded)
 }
 
-pub(crate) fn resolve(href: &str, workspace: LinkWorkspace<'_>) -> Option<Source> {
-    resolve_from(href, workspace, workspace.path)
-}
-
-/// The same for a link written in a file of the folder `cwd`.
+/// The file a link leads to that was written in the folder `cwd`, or by an agent at work there.
 pub(crate) fn resolve_from(href: &str, workspace: LinkWorkspace<'_>, cwd: &Path) -> Option<Source> {
     let href = href.trim();
     if external(href) || href.chars().any(char::is_control) {
@@ -98,7 +94,7 @@ pub(crate) fn resolve_from(href: &str, workspace: LinkWorkspace<'_>, cwd: &Path)
     // Decode at most once and never redirect a nested value to a browser.
     if let Some(encoded) = href.strip_prefix("#orca-native-chat-file-path=") {
         let name = decode_uri_path(encoded)?;
-        return workspace.source(workspace.path, &name, None);
+        return workspace.source(cwd, &name, None);
     }
     let (decoded, location) = if let Some(encoded) = href.strip_prefix("#orca-native-chat-file=") {
         (decode_uri_path(encoded)?, None)
@@ -132,6 +128,10 @@ pub(crate) fn resolve_from(href: &str, workspace: LinkWorkspace<'_>, cwd: &Path)
 mod tests {
     use super::*;
     use std::{fs, io};
+
+    fn resolve(href: &str, workspace: LinkWorkspace<'_>) -> Option<Source> {
+        resolve_from(href, workspace, workspace.path)
+    }
 
     #[test]
     fn locations_are_one_based_decoded_once_and_bound_to_regular_workspace_files() -> io::Result<()>

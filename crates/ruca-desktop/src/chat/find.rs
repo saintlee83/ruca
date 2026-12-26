@@ -52,11 +52,12 @@ fn stamp(turn: u64, steps: &[Step], reply: &str) -> (u64, u64) {
 }
 
 /// What is searched.
-#[derive(Clone, Copy)]
 pub(super) enum Source {
     Chat(Uuid),
     /// A group, and one of its rooms.
     Room(Uuid, Uuid),
+    /// All there is, as it is shown.
+    Turns(Arc<Vec<Turn>>),
 }
 
 /// A room's messages take the place of turns: post `post` itself is part 0, and its answers
@@ -114,6 +115,17 @@ impl Results {
                 });
             }
         };
+        let counts = |prompt: &str, steers: &[Step], reply: &str| {
+            let mut parts = vec![pattern.find_iter(&as_shown(prompt)).count()];
+            for piece in pieces(steers, reply) {
+                parts.push(reply_count(piece.answer, &pattern));
+                let steer = piece
+                    .steer
+                    .map(|step| pattern.find_iter(&as_shown(&step.target)).count());
+                parts.extend(steer);
+            }
+            parts
+        };
         let mut tail = None;
         let mut before = None;
         let mut page = 0;
@@ -133,21 +145,20 @@ impl Results {
                 })?;
                 return Ok(Self::of(pattern, rows, None));
             }
+            Source::Turns(turns) => {
+                for turn in turns.iter().take_while(|_| !canceled()) {
+                    let parts = counts(&turn.prompt, &turn.steps, &turn.answer);
+                    keep(turn.number, None, parts);
+                }
+                return Ok(Self::of(pattern, rows, None));
+            }
         };
         chats.visit_messages(id, |turn, prompt, steers, reply| {
             if canceled() {
                 return false;
             }
             tail.get_or_insert_with(|| stamp(turn, steers, reply));
-            let mut parts = vec![pattern.find_iter(&as_shown(prompt)).count()];
-            for piece in pieces(steers, reply) {
-                parts.push(reply_count(piece.answer, &pattern));
-                let steer = piece
-                    .steer
-                    .map(|step| pattern.find_iter(&as_shown(&step.target)).count());
-                parts.extend(steer);
-            }
-            keep(turn, before, parts);
+            keep(turn, before, counts(prompt, steers, reply));
             page += 1;
             if page == HISTORY_PAGE {
                 before = Some(turn);

@@ -537,7 +537,10 @@ impl Terminal {
     /// Whether a text field is a part of this pane: the message of its chat or its search.
     pub(crate) fn owns_field(&self, field: egui::Id) -> bool {
         let input = self.input_id();
-        field == input || field == input.with("find")
+        field == input
+            || ["find", "chat-find"]
+                .iter()
+                .any(|find| field == input.with(find))
     }
 
     pub(super) fn reset_input_modes(&mut self) {
