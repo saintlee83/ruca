@@ -393,3 +393,22 @@ fn a_project_s_settings_choose_whether_its_agents_ask() -> io::Result<()> {
     h.get_by_label(OFF);
     Ok(())
 }
+
+#[test]
+fn a_worktree_of_a_bare_repository_is_trusted_as_its_project_says() -> io::Result<()> {
+    let f = Fixture::new()?;
+    let bare = crate::provision::adding::tests::bare(&f.root)?;
+    let project = f.store.add(&bare)?;
+    let made = f
+        .store
+        .create_worktree(&project, "feature", Some(&f.root.join("made")))?;
+    f.start("store.git", &["claude"]);
+    assert_eq!(fs::read_to_string(&f.claude)?, CLAUDE, "it is no workspace");
+    f.store.set_agents_ask_trust(&bare, true)?;
+    f.start("made", &["claude"]);
+    assert_eq!(fs::read_to_string(&f.claude)?, CLAUDE);
+    f.store.set_agents_ask_trust(&bare, false)?;
+    f.start("made", &["claude"]);
+    assert_eq!(f.trusted()?, [made.path]);
+    Ok(())
+}

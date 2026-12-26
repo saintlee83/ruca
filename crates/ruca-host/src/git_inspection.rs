@@ -172,7 +172,7 @@ impl Pinned {
         if identity(work)? != identity(&self.share.path)?
             || directory(r.path())? != self.admin
             || directory(r.commondir())? != self.common
-            || directory(&self.share.project.join(".git"))? != self.common
+            || directory(&ruca_workspace::git_folder(&self.share.project))? != self.common
             || directory(&objects)? != self.objects
         {
             return Err(DENIED);

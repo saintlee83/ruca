@@ -224,6 +224,9 @@ pub struct Snapshot {
     /// Journal offset of the latest input mode reset. The transcript contains
     /// only the bytes emitted by the child.
     pub reset_at: Option<u64>,
+    /// Journal offset where the user last cleared the terminal. What was printed before is still
+    /// needed for what it set, such as the title, but not to be shown again.
+    pub cleared_at: Option<u64>,
     /// Some when the live PTY owner answers keyboard queries and tracks modes.
     pub keyboard_flags: Option<u8>,
     pub rows: u16,
@@ -261,13 +264,15 @@ pub struct Session {
     db: Connection,
     has_mode_reset: bool,
     has_keyboard: bool,
+    has_clear: bool,
 }
 #[derive(Clone, Copy)]
 enum Purpose<'a> {
     /// Its title, and the shell variables its worker gets.
     Turn(&'a str, &'a [(OsString, OsString)]),
     Continue(TerminalChat),
-    Desktop(&'a Path),
+    /// A terminal of this workspace, and the shell variables it gets.
+    Desktop(&'a Path, &'a [(OsString, OsString)]),
     /// A terminal run of an automation in this workspace, whose worker follows the agent, and the
     /// shell variables it gets.
     Automation(&'a Path, Uuid, &'a [(OsString, OsString)]),
@@ -512,11 +517,13 @@ impl Store {
 
     /// Publish the owning desktop workspace with the record, before the
     /// worker can become visible to a different workspace's session scan.
+    /// `variables` is what the command finds in its environment beside the usual.
     pub fn start_for_desktop(
         &self,
         workspace: &Path,
         cwd: &Path,
         argv: &[OsString],
+        variables: &[(OsString, OsString)],
         worker_exe: &Path,
     ) -> io::Result<Session> {
         let root = ruca_workspace::canonical_path(workspace)?;
@@ -528,7 +535,7 @@ impl Store {
             cwd,
             argv,
             worker_exe,
-            Some(Purpose::Desktop(&root)),
+            Some(Purpose::Desktop(&root, variables)),
             None,
         )
     }
@@ -604,7 +611,7 @@ impl Store {
                 source.verify(&self.chats()?, &cwd)?;
                 None
             }
-            Some(Purpose::Desktop(_) | Purpose::Automation(..)) | None => None,
+            Some(Purpose::Desktop(..) | Purpose::Automation(..)) | None => None,
         };
         let worker_exe = worker_exe.canonicalize()?;
         // Serialize reservation and publication so independent CLI processes see a starting worker.
@@ -663,7 +670,8 @@ impl Store {
             db.execute_batch("PRAGMA journal_mode=WAL;
                 CREATE TABLE session(id INTEGER PRIMARY KEY CHECK(id=1), cwd BLOB NOT NULL, title TEXT NOT NULL, created INTEGER NOT NULL, state TEXT NOT NULL, code INTEGER, error TEXT, stop INTEGER NOT NULL DEFAULT 0,
                      rows INTEGER NOT NULL DEFAULT 24, cols INTEGER NOT NULL DEFAULT 80, revision INTEGER NOT NULL DEFAULT 0, position INTEGER NOT NULL DEFAULT 0, screen BLOB NOT NULL DEFAULT X'',
-                     reset_pending INTEGER, reset_at INTEGER, keyboard_flags INTEGER, desktop_workspace BLOB);
+                     reset_pending INTEGER, reset_at INTEGER, keyboard_flags INTEGER, desktop_workspace BLOB,
+                     clear_requests INTEGER, cleared_at INTEGER);
                 CREATE TABLE output(end INTEGER PRIMARY KEY, data BLOB NOT NULL);
                 CREATE TABLE input_resets(position INTEGER PRIMARY KEY);
                 CREATE TRIGGER remember_reset AFTER UPDATE OF reset_at ON session
@@ -690,7 +698,7 @@ impl Store {
                 .map_err(db_err)?;
             }
             let workspace = match purpose {
-                Some(Purpose::Desktop(root) | Purpose::Automation(root, ..)) => {
+                Some(Purpose::Desktop(root, _) | Purpose::Automation(root, ..)) => {
                     Some(serde_json::to_vec(root.as_os_str())?)
                 }
                 _ => None,
@@ -753,8 +761,11 @@ impl Store {
             {
                 command.env("PATH", path);
             }
-            if let Some(Purpose::Turn(_, variables) | Purpose::Automation(_, _, variables)) =
-                purpose
+            if let Some(
+                Purpose::Turn(_, variables)
+                | Purpose::Desktop(_, variables)
+                | Purpose::Automation(_, _, variables),
+            ) = purpose
             {
                 command.envs(variables.iter().map(|(name, value)| (name, value)));
             }
@@ -842,7 +853,12 @@ impl Session {
             && db
                 .column_exists(None, "session", "keyboard_flags")
                 .map_err(db_err)?;
+        let has_clear = has_keyboard
+            && db
+                .column_exists(None, "session", "cleared_at")
+                .map_err(db_err)?;
         Ok(Session {
+            has_clear,
             has_keyboard,
             has_mode_reset,
             worker: None,
@@ -964,12 +980,14 @@ impl Session {
             .ok_or_else(|| invalid("missing session screen"))
     }
     pub fn screen_since(&self, revision: u64) -> io::Result<Option<Snapshot>> {
-        let sql = if self.has_keyboard {
-            "SELECT revision,rows,cols,screen,position,reset_at,keyboard_flags FROM session WHERE revision<>?"
+        let sql = if self.has_clear {
+            "SELECT revision,rows,cols,screen,position,reset_at,keyboard_flags,cleared_at FROM session WHERE revision<>?"
+        } else if self.has_keyboard {
+            "SELECT revision,rows,cols,screen,position,reset_at,keyboard_flags,NULL FROM session WHERE revision<>?"
         } else if self.has_mode_reset {
-            "SELECT revision,rows,cols,screen,position,reset_at,NULL FROM session WHERE revision<>?"
+            "SELECT revision,rows,cols,screen,position,reset_at,NULL,NULL FROM session WHERE revision<>?"
         } else {
-            "SELECT revision,rows,cols,screen,position,NULL,NULL FROM session WHERE revision<>?"
+            "SELECT revision,rows,cols,screen,position,NULL,NULL,NULL FROM session WHERE revision<>?"
         };
         self.db
             .query_row(sql, [i64::try_from(revision).unwrap_or(-1)], |r| {
@@ -978,6 +996,7 @@ impl Session {
                     position: r.get(4)?,
                     reset_at: r.get(5)?,
                     keyboard_flags: r.get(6)?,
+                    cleared_at: r.get(7)?,
                     rows: r.get(1)?,
                     cols: r.get(2)?,
                     bytes: r.get(3)?,
@@ -1041,17 +1060,47 @@ impl Session {
             .map(|rows| rows == 1)
             .map_err(db_err)
     }
-    /// Exact PTY output in order, retaining the most recent 4 MiB plus one partial read.
+    /// Ask the PTY owner to drop the output so far, before it takes input that is sent after
+    /// this. Older workers and closed sessions cannot: only the local view is cleared then.
+    pub fn request_clear(&self) -> io::Result<bool> {
+        if !self.has_clear {
+            return Ok(false);
+        }
+        self.db
+            .execute(
+                "UPDATE session SET clear_requests=clear_requests+1
+                 WHERE state='running' AND stop=0 AND clear_requests IS NOT NULL",
+                [],
+            )
+            .map(|rows| rows == 1)
+            .map_err(db_err)
+    }
+    /// Where the output starts that the user has not cleared.
+    pub fn cleared_at(&self) -> io::Result<u64> {
+        if !self.has_clear {
+            return Ok(0);
+        }
+        self.db
+            .query_row("SELECT coalesce(cleared_at,0) FROM session", [], |r| {
+                r.get(0)
+            })
+            .map_err(db_err)
+    }
+    /// Exact PTY output in order since it was last cleared, retaining the most recent 4 MiB plus
+    /// one partial read.
     pub fn transcript(&self) -> io::Result<Vec<u8>> {
-        self.output_between(0, i64::MAX as u64)
+        self.output_between(self.cleared_at()?, i64::MAX as u64)
             .map(|(_, data)| data)
     }
 
-    /// Retained PTY bytes and cumulative completed lines from the same SQLite snapshot.
+    /// Retained PTY bytes since the terminal was last cleared, and cumulative completed lines
+    /// from the same SQLite snapshot. The offset is 0 if none of those bytes is missing.
     /// Older workers only provide the line count while their entire journal is still retained.
     pub fn transcript_with_cursor(&self) -> io::Result<(u64, Vec<u8>, Option<u64>)> {
         let tx = self.db.unchecked_transaction().map_err(db_err)?;
-        let (first, data) = self.output_between(0, i64::MAX as u64)?;
+        let cleared = self.cleared_at()?;
+        let (first, data) = self.output_between(cleared, i64::MAX as u64)?;
+        let first = if first > cleared { first } else { 0 };
         let counted:bool=tx.query_row("SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='journal_cursor')",[],|row|row.get(0)).map_err(db_err)?;
         let completed = if counted {
             Some(

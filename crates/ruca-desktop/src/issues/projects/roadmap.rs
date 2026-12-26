@@ -3,7 +3,7 @@
 //! throughout: no time zone takes part.
 
 use super::cells::Place;
-use super::data::{Field, Row};
+use super::data::{Field, Group, Row};
 use super::render::{HEIGHT, Look, cell, dot};
 use crate::{
     controls,
@@ -249,12 +249,65 @@ pub(super) struct State {
     placed: bool,
 }
 
-/// A part of the timeline that is drawn, and can be clicked, only within `clip`.
-fn part(ui: &mut Ui, id: impl std::hash::Hash, rect: Rect, clip: Rect) -> Ui {
+/// A part of the timeline or the table that is drawn, and can be clicked, only within `clip`.
+pub(super) fn part(ui: &mut Ui, id: impl std::hash::Hash, rect: Rect, clip: Rect) -> Ui {
     let mut part = ui.new_child(UiBuilder::new().id_salt(id).max_rect(rect));
     part.set_clip_rect(clip.intersect(ui.clip_rect()));
     part.spacing_mut().item_spacing = egui::Vec2::ZERO;
     part
+}
+
+/// The line of a group, which folds and unfolds it. Returns whether it did.
+pub(super) fn fold(
+    ui: &mut Ui,
+    band: Rect,
+    clip: Rect,
+    group: &Group,
+    today: Date,
+    folded: &mut BTreeSet<String>,
+) -> bool {
+    let p = theme::palette(ui.ctx());
+    let mut text = format!("{}  ·  {}", group.label, group.rows.len());
+    if let Some(span) = &group.span {
+        text += &format!("  ·  {}", span.label());
+        if (span.start..=span.last).contains(&today) {
+            text += "  ·  Current";
+        }
+    }
+    let mut ui = part(ui, ("group", &group.id), band, clip);
+    let fill = band.with_max_y(band.bottom() - 1.0);
+    ui.painter().rect_filled(fill, 0, p.card);
+    let fill = controls::RowFill {
+        hover: p.hover(p.card),
+        current: p.accent,
+    };
+    let id = ui.id().with("fold");
+    let (rect, row) = controls::keyed_row(&mut ui, id, HEIGHT, fill, &text);
+    let closed = folded.contains(&group.id);
+    ui.ctx()
+        .accesskit_node_builder(row.id, |node| node.set_expanded(!closed));
+    icons::paint(
+        ui.painter(),
+        Rect::from_center_size(pos2(rect.left() + 14.0, rect.center().y), vec2(12.0, 12.0)),
+        if closed {
+            Icon::ChevronRight
+        } else {
+            Icon::ChevronDown
+        },
+        p.muted_foreground,
+    );
+    controls::text(
+        &ui,
+        pos2(rect.left() + 26.0, rect.center().y),
+        rect.width() - 34.0,
+        &text,
+        theme::sans(11.0),
+        p.muted_foreground,
+    );
+    if row.clicked() && !folded.remove(&group.id) {
+        folded.insert(group.id.clone());
+    }
+    row.clicked()
 }
 
 fn toolbar(ui: &mut Ui, timeline: &Timeline, zoom: Zoom, state: &mut State) -> Zoom {
@@ -425,46 +478,7 @@ pub(super) fn show(
             let index = match *line {
                 Line::Group(index) => {
                     let group = &table.groups[index];
-                    let mut text = format!("{}  ·  {}", group.label, group.rows.len());
-                    if let Some(span) = &group.span {
-                        text += &format!("  ·  {}", span.label());
-                        if (span.start..=span.last).contains(&today) {
-                            text += "  ·  Current";
-                        }
-                    }
-                    let mut ui = part(ui, ("group", &group.id), band, below);
-                    ui.painter()
-                        .rect_filled(band.with_max_y(y + HEIGHT - 1.0), 0, p.card);
-                    let fill = controls::RowFill {
-                        hover: p.hover(p.card),
-                        current: p.accent,
-                    };
-                    let (rect, row) = controls::row(&mut ui, HEIGHT, false, true, fill, &text);
-                    let folded = state.folded.contains(&group.id);
-                    icons::paint(
-                        ui.painter(),
-                        Rect::from_center_size(
-                            pos2(rect.left() + 14.0, rect.center().y),
-                            vec2(12.0, 12.0),
-                        ),
-                        if folded {
-                            Icon::ChevronRight
-                        } else {
-                            Icon::ChevronDown
-                        },
-                        p.muted_foreground,
-                    );
-                    controls::text(
-                        &ui,
-                        pos2(rect.left() + 26.0, rect.center().y),
-                        rect.width() - 34.0,
-                        &text,
-                        theme::sans(11.0),
-                        p.muted_foreground,
-                    );
-                    if row.clicked() && !state.folded.remove(&group.id) {
-                        state.folded.insert(group.id.clone());
-                    }
+                    fold(ui, band, below, group, today, &mut state.folded);
                     continue;
                 }
                 Line::Item(index) => index,

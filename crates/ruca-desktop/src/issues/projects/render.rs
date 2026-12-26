@@ -1,8 +1,8 @@
-//! Saved views. All layouts use the same ordered item indexes.
+//! Saved views. All layouts use the same item indexes.
 
 use super::cells::{Cells, Place};
-use super::data::{Field, ProjectViews, View};
-use super::{Layout, roadmap};
+use super::data::{ProjectViews, View};
+use super::{Layout, Shared, grid, roadmap};
 use crate::{controls, theme};
 use eframe::egui::{self, Color32, Response, Sense, Ui, WidgetInfo, WidgetType, pos2, vec2};
 
@@ -46,14 +46,17 @@ pub(super) fn tabs(ui: &mut Ui, list: &ProjectViews, active: Option<usize>) -> O
     picked
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(super) fn show(
     ui: &mut Ui,
     place: Place<'_>,
     view: &View,
     layout: Layout,
     timeline: &mut roadmap::State,
+    arranged: &mut grid::State,
     selected: &mut Option<usize>,
     cells: &mut Cells,
+    shared: &mut Shared<'_>,
 ) -> Option<String> {
     let Place { project, table, .. } = place;
     let item = selected.and_then(|index| table.rows.get(index));
@@ -95,7 +98,7 @@ pub(super) fn show(
                     }
                     if let Some(body) = item.body() {
                         ui.separator();
-                        ui.add(egui::Label::new(body).wrap().selectable(true));
+                        crate::markdown::text(ui, shared.markdown, body);
                     }
                 });
             });
@@ -126,19 +129,9 @@ pub(super) fn show(
     *selected = match (layout, &table.roadmap) {
         (Layout::Board, _) => super::board::show(ui, place, cells),
         (Layout::Roadmap, Some(roadmap)) => roadmap::show(ui, place, roadmap, timeline),
-        _ => grid(ui, place, cells),
+        _ => grid::show(ui, place, &view.id, arranged, shared.columns, cells),
     };
     None
-}
-
-fn width(field: &Field) -> f32 {
-    match field.data_type.as_str() {
-        "TITLE" => 312.0,
-        "ITEM_TYPE" | "NUMBER" => 104.0,
-        "DATE" | "SUB_ISSUES_PROGRESS" => 132.0,
-        "REPOSITORY" | "TEXT" => 210.0,
-        _ => 166.0,
-    }
 }
 
 pub(super) const HEIGHT: f32 = 30.0;
@@ -157,14 +150,15 @@ pub(super) fn cell(ui: &mut Ui, width: f32, text: &str, name: &str, look: Look) 
     let heading = look == Look::Heading;
     let clickable = matches!(look, Look::Title | Look::Editable | Look::Empty);
     let p = theme::palette(ui.ctx());
-    let (rect, response) = ui.allocate_exact_size(
-        vec2(width, HEIGHT),
-        if clickable {
-            Sense::click()
-        } else {
-            Sense::hover()
-        },
-    );
+    let sense = if clickable {
+        Sense::click()
+    } else {
+        Sense::hover()
+    };
+    let (_, rect) = ui.allocate_space(vec2(width, HEIGHT));
+    // Every cell has a Ui of its own. A number that egui counts up would be another one once
+    // other rows are in sight, and the focus and an open menu would go.
+    let response = ui.interact(rect, ui.id().with("cell"), sense);
     let role = if clickable {
         WidgetType::Button
     } else {
@@ -193,77 +187,6 @@ pub(super) fn cell(ui: &mut Ui, width: f32, text: &str, name: &str, look: Look) 
         controls::hairline_below(ui, rect);
     }
     response.on_hover_text(text)
-}
-
-enum Line<'a> {
-    Group(&'a str, usize),
-    Item(usize),
-}
-
-fn grid(ui: &mut Ui, place: Place<'_>, cells: &mut Cells) -> Option<usize> {
-    let table = place.table;
-    let mut lines = Vec::new();
-    if table.groups.is_empty() {
-        lines.extend((0..table.rows.len()).map(Line::Item));
-    } else {
-        for group in &table.groups {
-            lines.push(Line::Group(&group.label, group.rows.len()));
-            lines.extend(group.rows.iter().copied().map(Line::Item));
-        }
-    }
-    let mut chosen = None;
-    let width_all: f32 = table.columns.iter().map(width).sum();
-    let width_all = width_all.max(ui.available_width());
-    egui::ScrollArea::horizontal()
-        .id_salt("columns")
-        .auto_shrink([false, false])
-        .show(ui, |ui| {
-            ui.set_width(width_all);
-            ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
-            ui.horizontal(|ui| {
-                for field in &table.columns {
-                    cell(ui, width(field), &field.name, &field.name, Look::Heading);
-                }
-            });
-            egui::ScrollArea::vertical()
-                .id_salt("project-rows")
-                .auto_shrink([false, false])
-                .show_rows(ui, HEIGHT, lines.len(), |ui, range| {
-                    for line in &lines[range] {
-                        match line {
-                            Line::Group(name, count) => {
-                                let text = format!("{name}  ·  {count}");
-                                cell(ui, width_all, &text, &text, Look::Heading);
-                            }
-                            Line::Item(index) => {
-                                let row = &table.rows[*index];
-                                ui.push_id(&row.id, |ui| {
-                                    ui.horizontal(|ui| {
-                                        for (at, field) in table.columns.iter().enumerate() {
-                                            let width = width(field);
-                                            if !row.restricted() && field.property().is_some() {
-                                                ui.push_id(at, |ui| {
-                                                    cells.show(ui, place, row, field, width);
-                                                });
-                                                continue;
-                                            }
-                                            let text = row.cell(field);
-                                            let title =
-                                                !row.restricted() && field.data_type == "TITLE";
-                                            let look =
-                                                if title { Look::Title } else { Look::Value };
-                                            if cell(ui, width, &text, &text, look).clicked() {
-                                                chosen = Some(*index);
-                                            }
-                                        }
-                                    });
-                                });
-                            }
-                        }
-                    }
-                });
-        });
-    chosen
 }
 
 pub(super) fn dot(token: &str, p: &theme::Palette) -> Color32 {

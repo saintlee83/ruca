@@ -75,7 +75,7 @@ pub(super) fn plan(
     let branch = plan.branch.as_deref();
     let branch = along::merged(store, project, path, branch, Some(&plan.head));
     let mut lost = force_delete::summary(&plan, &held);
-    lost.extend(rescue.iter().map(|_| force_delete::loose(&plan)));
+    lost.extend(rescue.iter().map(|_| force_delete::loose(plan.only_here)));
     Ok(Plan {
         approval: plan.digest(),
         lost,

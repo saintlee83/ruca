@@ -373,8 +373,9 @@ fn history(session: &Session) -> io::Result<Value> {
     }
     drop(rows);
     drop(stmt);
+    let cleared = session.cleared_at()?.saturating_sub(first) as usize;
     tx.commit().map_err(db_err)?;
-    let text = plain_transcript(&bytes);
+    let text = plain_transcript(&bytes[cleared.min(bytes.len())..]);
     Ok(
         json!({"status": if text.is_empty() {"empty"} else {"available"},
         "firstByte":first,"endByte":end,"truncated":first>0 || text.len()>1024*1024}),

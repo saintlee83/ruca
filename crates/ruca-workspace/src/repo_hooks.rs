@@ -30,12 +30,12 @@ struct Scripts {
     setup: Option<String>,
     archive: Option<String>,
 }
-#[derive(Serialize)]
+#[derive(Clone, Serialize)]
 pub struct CommandText {
     pub source: &'static str,
     pub content: String,
 }
-#[derive(Serialize)]
+#[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Hooks {
     pub setup: Option<CommandText>,
@@ -106,8 +106,17 @@ fn config(dir: &Dir) -> io::Result<Config> {
     read(dir, CONFIG, CONFIG_BYTES)?.map_or_else(|| Ok(Config::default()), |text| parsed(&text))
 }
 /// As `config` finds it in a checkout of this commit, where a link is no configuration either.
-fn config_at(project: &Project, commit: &str) -> io::Result<Config> {
-    let mut list = git::git(&project.path);
+/// Only with `fetch` a partial clone gets what it lacks for that from its remote.
+fn config_at(project: &Project, commit: &str, fetch: bool) -> io::Result<Config> {
+    let git = || {
+        let mut git = git::git(&project.path);
+        if !fetch {
+            git.env("GIT_NO_LAZY_FETCH", "1")
+                .env("GIT_ALLOW_PROTOCOL", "");
+        }
+        git
+    };
+    let mut list = git();
     list.args(["ls-tree", "-z", "--full-tree", commit, "--", CONFIG]);
     let (entry, _) = bounded_bytes(&mut list, 4096)?;
     if entry.is_empty() {
@@ -119,7 +128,7 @@ fn config_at(project: &Project, commit: &str) -> io::Result<Config> {
         (Some("100644" | "100755"), Some("blob"), Some(id)) => id,
         _ => return Err(invalid("Expected a bounded regular file: orca.yaml")),
     };
-    let mut show = git::git(&project.path);
+    let mut show = git();
     let (bytes, cut) = bounded_bytes(show.args(["cat-file", "blob", blob]), CONFIG_BYTES)?;
     if cut {
         return Err(invalid("Configuration exceeds its size limit"));
@@ -189,8 +198,7 @@ impl Store {
 
     pub fn repo_hooks(&self, project: &Project, target: Option<&Path>) -> io::Result<Hooks> {
         self.repo_settings(&project.path)?;
-        let primary = Dir::open_ambient_dir(&project.path, cap_std::ambient_authority())?;
-        let source = config(&primary)?;
+        let source = self.project_config(project)?;
         let setup = match target {
             None => source.scripts.setup,
             Some(target) => {
@@ -203,12 +211,27 @@ impl Store {
                 .setup
             }
         };
-        let issue_command = self.repo_issue_command(project)?;
+        let issue_command = self.issue_command_or(project, || Ok(source.issue_command))?;
         Ok(Hooks {
             setup: command("orca.yaml", setup)?,
             archive: command("orca.yaml", source.scripts.archive)?,
             issue_command,
         })
+    }
+    /// The project's own `orca.yaml`: as it is in the main checkout, or without one, as in a bare
+    /// repository, in the commit that new worktrees start from.
+    fn project_config(&self, project: &Project) -> io::Result<Config> {
+        if !project.is_bare() {
+            let primary = Dir::open_ambient_dir(&project.path, cap_std::ambient_authority())?;
+            return config(&primary);
+        }
+        let settings = self.repo_settings(&project.path)?;
+        match resolve_base(project, settings.start(None)) {
+            Ok(commit) => config_at(project, &commit, false),
+            // HEAD can name a branch that is still to come.
+            Err(_) if settings.base_ref.is_none() => Ok(Config::default()),
+            Err(e) => Err(e),
+        }
     }
     /// What sets up a new worktree of the project: the desktop's local script or the one in the
     /// worktree's `orca.yaml`, and nothing for a project whose setup is Never.
@@ -254,10 +277,18 @@ impl Store {
     ) -> io::Result<Option<CommandText>> {
         let settings = self.repo_settings(&project.path)?;
         self.setup_script(project, || {
-            config_at(project, &resolve_base(project, settings.start(base))?)
+            config_at(project, &resolve_base(project, settings.start(base))?, true)
         })
     }
     pub fn repo_issue_command(&self, project: &Project) -> io::Result<Option<CommandText>> {
+        self.issue_command_or(project, || Ok(self.project_config(project)?.issue_command))
+    }
+    /// The project's issue command, or the `shared` one of its `orca.yaml`.
+    fn issue_command_or(
+        &self,
+        project: &Project,
+        shared: impl FnOnce() -> io::Result<Option<String>>,
+    ) -> io::Result<Option<CommandText>> {
         let (profile, shared_only) = self.issue_override(project)?;
         if let Some(text) = command("ruca profile", profile)? {
             return Ok(Some(text));
@@ -275,7 +306,7 @@ impl Store {
         if let Some(text) = command(".orca/issue-command", local)? {
             return Ok(Some(text));
         }
-        command("orca.yaml", config(&primary)?.issue_command)
+        command("orca.yaml", shared()?)
     }
     /// Return only issue-command text from the granted checkout and the local profile.
     pub fn shared_issue_command(

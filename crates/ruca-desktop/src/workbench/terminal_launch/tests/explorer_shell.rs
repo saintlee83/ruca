@@ -87,6 +87,43 @@ fn explorer_uses_the_configured_arguments_in_the_literal_folder_and_active_strip
     Ok(())
 }
 
+#[cfg(unix)]
+#[test]
+fn a_setup_script_that_is_started_again_still_has_its_variables() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let (mut app, workspace) = window(root.path())?;
+    let ctx = egui::Context::default();
+    std::fs::write(workspace.join("print.sh"), "printf '<%s>' \"$ROOT\"\n")?;
+    let script = ["/bin/sh".into(), "print.sh".into()];
+    let variables = vec![("ROOT".into(), "a 한글".into())];
+    app.start_after_setup(&ctx, workspace.clone(), script.to_vec(), variables);
+    // Restart gives the ended terminal's own command, and a new pane beside it has none.
+    app.settings.terminal_shell = "/bin/sh".to_owned();
+    app.settings.shell_arguments = "-e print.sh".to_owned();
+    let mut last = None;
+    let mut seen = vec![];
+    for (again, printed) in [(true, "<a 한글>"), (true, "<a 한글>"), (false, "<>")] {
+        if let Some((pane, argv)) = last {
+            let argv = if again { argv } else { vec![] };
+            app.start_session(&ctx, workspace.clone(), argv, Some((pane, false)));
+        }
+        finish(&mut app, 0);
+        assert!(app.error.is_none(), "{:?}", app.error);
+        let Some(Tab::Terminal(split)) = app.benches[&workspace].front() else {
+            panic!("expected a terminal")
+        };
+        let mut panes = split.leaves().into_iter();
+        let pane = panes.find(|pane| !seen.contains(&pane.id())).unwrap();
+        seen.push(pane.id());
+        let session = app.sessions.open(pane.id())?;
+        session.wait_stopped(Instant::now() + Duration::from_secs(90))?;
+        let output = ruca_sessions::plain_transcript(&session.transcript()?);
+        assert_eq!(output.trim(), printed);
+        last = Some((pane.id(), pane.restart_argv(&[])));
+    }
+    Ok(())
+}
+
 #[test]
 fn explorer_reports_a_missing_configured_shell_without_creating_a_tab() -> io::Result<()> {
     let root = tempfile::tempdir()?;

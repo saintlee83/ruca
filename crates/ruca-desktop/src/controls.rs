@@ -721,6 +721,55 @@ pub fn path_list(ui: &mut Ui, paths: &[std::path::PathBuf]) {
     }
 }
 
+/// A scrolling list of one button per row. There can be thousands: what is out of sight is only
+/// drawn when it is needed, also while the keyboard is in the list or may come to it. A button
+/// that is not drawn loses it.
+pub fn button_rows<T>(
+    ui: &mut Ui,
+    area: egui::ScrollArea,
+    rows: &[T],
+    mut row: impl FnMut(&mut Ui, &T) -> Response,
+) {
+    let kept = ui.id().with("keyboard");
+    // The row that had the keyboard, or none when a key was pressed that moves it.
+    let before = ui.data(|data| data.get_temp::<Option<egui::Id>>(kept));
+    let mut now = None;
+    let mut draw = |ui: &mut Ui, rows: &[T]| {
+        for of in rows {
+            let row = row(ui, of);
+            if ui.memory(|memory| memory.has_focus(row.id)) {
+                now = Some(row.id);
+                if before != Some(now) {
+                    // With the rows beside it: an arrow key goes to what is nearest, which could
+                    // be a button outside the list.
+                    let near = row.rect.expand2(vec2(0.0, 1.5 * row.rect.height()));
+                    let at_once = egui::style::ScrollAnimation::none();
+                    ui.scroll_to_rect_animation(near, None, at_once);
+                }
+            }
+        }
+    };
+    if before.is_some() || all_needed(ui.ctx()) {
+        // The scope gives the buttons the same ids as `show_rows` does.
+        area.show(ui, |ui| ui.scope(|ui| draw(ui, rows)));
+    } else {
+        let text = ui.text_style_height(&egui::TextStyle::Button);
+        let height = text + 2.0 * ui.spacing().button_padding.y;
+        let height = height.max(ui.spacing().interact_size.y);
+        area.show_rows(ui, height, rows.len(), |ui, seen| draw(ui, &rows[seen]));
+    }
+    use egui::Key::{ArrowDown, ArrowUp, Tab};
+    let moves = ui.input(|input| {
+        [ArrowDown, ArrowUp, Tab]
+            .iter()
+            .any(|key| input.key_pressed(*key))
+    });
+    ui.data_mut(|data| match now.is_some() || moves {
+        true => data.insert_temp(kept, now),
+        false => data.remove::<Option<egui::Id>>(kept),
+    });
+}
+
 #[derive(Clone, Copy)]
 pub struct RowFill {
     pub hover: Color32,

@@ -3,7 +3,7 @@ mod badges;
 mod conversation;
 mod create;
 mod detail;
-mod edit;
+pub(crate) mod edit;
 mod files;
 mod lifecycle;
 mod line_comment;
@@ -680,7 +680,7 @@ impl Pulls {
             } else {
                 egui::Frame::new()
                     .inner_margin(Margin::symmetric(12, 8))
-                    .show(ui, |ui| ui.colored_label(p.destructive, error.to_string()));
+                    .show(ui, |ui| crate::review::said(ui, &error.to_string()));
             }
         }
         if let Some(detail) = &mut self.detail {

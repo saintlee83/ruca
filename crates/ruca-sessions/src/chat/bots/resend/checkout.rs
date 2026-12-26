@@ -3,7 +3,7 @@
 use super::{SHA256, digest, unavailable};
 use crate::{Store, control};
 use ruca_workspace::{
-    ProjectKind,
+    ProjectKind, git_folder,
     lineage::Checkout,
     repo_hooks::{group_directory, read_single_config},
     simplified_path,
@@ -108,7 +108,7 @@ fn linked(store: &Store, cwd: &Path) -> io::Result<Vec<u8>> {
         .find(|p| {
             p.kind == ProjectKind::Git
                 && p.path != cwd
-                && admin.parent() == Some(p.path.join(".git/worktrees").as_path())
+                && admin.parent() == Some(git_folder(&p.path).join("worktrees").as_path())
         })
         .ok_or_else(unavailable)?
         .path;
@@ -120,7 +120,7 @@ fn linked(store: &Store, cwd: &Path) -> io::Result<Vec<u8>> {
     let back = read_single_config(&dir, "gitdir", 8192)?.ok_or_else(unavailable)?;
     let common = read_single_config(&dir, "commondir", 8192)?.ok_or_else(unavailable)?;
     if resolve(&admin, &back)? != marker
-        || resolve(&admin, &common)? != primary.join(".git")
+        || resolve(&admin, &common)? != git_folder(&primary)
         || read()? != content
         || marker_id(&marker)? != id
         || Checkout::read(&primary, cwd)? != checkout

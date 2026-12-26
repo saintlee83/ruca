@@ -6,7 +6,6 @@ use super::*;
 use egui_kittest::{Harness, kittest::Queryable};
 use ruca_workspace::github::projects::FieldValue;
 use serde_json::json;
-use std::path::Path;
 
 fn date(text: &str) -> Date {
     text.parse().unwrap()
@@ -205,9 +204,7 @@ fn window(table: Table) -> Harness<'static, Projects> {
     let mut ui = Harness::builder()
         .with_size(egui::vec2(1100.0, 600.0))
         .build_ui_state(
-            |ui, projects: &mut Projects| {
-                projects.show(ui, Path::new("offline-project-that-does-not-exist"));
-            },
+            |ui, projects: &mut Projects| super::super::tests::draw(ui, projects),
             projects,
         );
     crate::configure_style(&ui.ctx);
@@ -249,7 +246,7 @@ fn a_bar_opens_its_item_and_groups_fold_and_the_zoom_is_kept() {
     assert!(ui.query_by_label(&range).is_none());
     ui.get_by_label("#2  Task 2");
     click(&mut ui, "Table");
-    ui.get_by_label("Type");
+    ui.get_by_label("Sort by Type");
     click(&mut ui, "Roadmap");
     // The zoom and the folded group are as they were.
     ui.get_by_label(&today.year().to_string());
@@ -280,7 +277,7 @@ fn only_visible_rows_are_drawn_and_a_view_without_dates_lists_its_items() {
 
     let ui = window(table(json!([]), json!([]), vec![item(1, json!({}))]));
     ui.get_by_label_contains("no date or iteration field");
-    ui.get_by_label("Type");
+    ui.get_by_label("Sort by Type");
     ui.get_by_label("#1  Task 1");
 }
 

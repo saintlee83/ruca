@@ -502,6 +502,27 @@ fn local_branch_changes_protect_unrelated_work_and_recover_conflicted_picks() {
     assert_eq!(git(&["rev-parse", "HEAD^"]), main);
     assert_eq!(git(&["branch", "--show-current"]), "replay");
     assert_eq!(git(&["status", "--porcelain"]), "");
+    // Git refuses to continue or abort a stopped `git am` as a rebase.
+    git(&["format-patch", "-1", "-o", "../patches", &topic]);
+    let am = || {
+        let out = Command::new("git")
+            .current_dir(&work)
+            .args(["am", "-3", "../patches/0001-topic-change.patch"])
+            .output()
+            .unwrap();
+        assert!(!out.status.success());
+    };
+    action(&["sequencer", "am", "abort"], false);
+    am();
+    action(&["sequencer", "rebase", "abort"], false);
+    assert_eq!(action(&["sequencer", "am", "abort"], true), rebased);
+    am();
+    fs::write(work.join("value"), "patched\n").unwrap();
+    git(&["add", "value"]);
+    let patched = action(&["sequencer", "am", "continue"], true);
+    assert_eq!(git(&["rev-parse", "HEAD"]), patched);
+    assert_eq!(git(&["rev-parse", "HEAD^"]), rebased);
+    assert_eq!(git(&["log", "-1", "--format=%s"]), "topic change");
 }
 
 #[test]

@@ -268,6 +268,9 @@ pub struct Status {
     /// The account cannot write to this repository.
     pub denied: bool,
     pub auto_merge: bool,
+    /// The methods the repository and the rules of the base branch allow, the repository's default
+    /// first. None when GitHub did not tell.
+    pub methods: Option<Vec<MergeStrategy>>,
     /// The methods auto-merge can be enabled with, the repository's default first.
     /// Empty when it cannot be enabled.
     pub auto_methods: Vec<MergeStrategy>,
@@ -330,31 +333,39 @@ impl Status {
         ) && pull["mergeable"] != "CONFLICTING"
             && !matches!(merge, Some("DIRTY" | "UNSTABLE"))
             && !queue;
-        let mut auto_methods = vec![];
-        if waits && !denied && !auto_merge && repo["autoMergeAllowed"] == true {
-            for (method, name, allowed) in [
-                (MergeStrategy::Squash, "SQUASH", "squashMergeAllowed"),
-                (MergeStrategy::Merge, "MERGE", "mergeCommitAllowed"),
-                (MergeStrategy::Rebase, "REBASE", "rebaseMergeAllowed"),
-            ] {
-                let ruled_out = rules.iter().any(|rule| {
-                    rule["parameters"]["allowedMergeMethods"]
-                        .as_array()
-                        .is_some_and(|methods| !methods.iter().any(|allowed| allowed == name))
-                });
-                if repo[allowed] == true && !ruled_out {
-                    let first = repo["viewerDefaultMergeMethod"] == name;
-                    auto_methods.insert(if first { 0 } else { auto_methods.len() }, method);
-                }
-            }
-        }
+        let methods = methods(repo, rules);
+        let auto = waits && !denied && !auto_merge && repo["autoMergeAllowed"] == true;
         Self {
             state,
             denied,
             auto_merge,
-            auto_methods,
+            auto_methods: methods.clone().filter(|_| auto).unwrap_or_default(),
+            methods,
         }
     }
+}
+
+// shortcut: only rulesets are read, not an older branch protection that wants a linear history.
+// Add requiresLinearHistory when someone meets one: GitHub refuses the merge commit then.
+fn methods(repo: &Value, rules: &[Value]) -> Option<Vec<MergeStrategy>> {
+    let mut methods = vec![];
+    for (method, name, allowed) in [
+        (MergeStrategy::Squash, "SQUASH", "squashMergeAllowed"),
+        (MergeStrategy::Merge, "MERGE", "mergeCommitAllowed"),
+        (MergeStrategy::Rebase, "REBASE", "rebaseMergeAllowed"),
+    ] {
+        let ruled_out = rules.iter().any(|rule| {
+            name == "MERGE" && rule["type"] == "REQUIRED_LINEAR_HISTORY"
+                || rule["parameters"]["allowedMergeMethods"]
+                    .as_array()
+                    .is_some_and(|methods| !methods.iter().any(|allowed| allowed == name))
+        });
+        if repo[allowed].as_bool()? && !ruled_out {
+            let first = repo["viewerDefaultMergeMethod"] == name;
+            methods.insert(if first { 0 } else { methods.len() }, method);
+        }
+    }
+    Some(methods)
 }
 
 impl Revision {

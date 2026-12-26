@@ -1,7 +1,7 @@
 use crate::chat::{
     Chat, Provider, Queued, Store, Turn, Uuid, edit_cards, outputs::tests::seen, steps::Step,
 };
-use eframe::egui::{self, Event, ImeEvent, Key, Modifiers, Rect, vec2};
+use eframe::egui::{self, Event, ImeEvent, Key, Modifiers, Rect, os::OperatingSystem, vec2};
 use egui_kittest::{
     Harness,
     kittest::{NodeT, Queryable},
@@ -776,13 +776,18 @@ fn typing_while_nothing_has_the_keyboard_goes_into_the_message_box() -> io::Resu
     // Alt with a letter is for a menu, but writes on a Mac, and an arrow is for nobody.
     leave(&mut h);
     press(&mut h, Modifiers::NONE, Key::ArrowDown);
-    h.input_mut().modifiers = Modifiers::ALT;
-    send(&mut h, [Event::Text("a".into())]);
-    h.input_mut().modifiers = Modifiers::NONE;
-    h.run_steps(3);
-    assert!(!writing(&h));
-    assert_eq!(h.state().composer(), said);
+    for (os, writes) in [(OperatingSystem::Nix, ""), (OperatingSystem::Mac, "a")] {
+        h.ctx.set_os(os);
+        h.input_mut().modifiers = Modifiers::ALT;
+        send(&mut h, [Event::Text("a".into())]);
+        h.input_mut().modifiers = Modifiers::NONE;
+        h.run_steps(3);
+        said += writes;
+        assert_eq!(writing(&h), !writes.is_empty());
+        assert_eq!(h.state().composer(), said);
+    }
     // A menu that is open has the keys.
+    leave(&mut h);
     h.get_by_label("Chat model").click();
     h.run_steps(4);
     assert!(egui::Popup::is_any_open(&h.ctx));

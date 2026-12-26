@@ -1,8 +1,8 @@
 //! Select a GitHub API destination only after the HTTPS authority in the selected account matches the checkout.
-use super::{remote_slug, slug};
+use super::remote::{addresses, name_on};
 use crate::{
-    accounts::{References, Service},
-    api::{checkout_remote_path, https_authority},
+    accounts::{Access, References, Service},
+    api::https_authority,
     canonical_path, git, invalid,
 };
 use std::{io, path::Path};
@@ -50,6 +50,12 @@ impl Selection {
             account: None,
         }
     }
+    /// Whether this was made with the account and token of `access`.
+    pub(super) fn used(&self, access: &Access) -> bool {
+        let named =
+            |(name, refs): &(String, References)| (name.clone(), Credential::from_refs(refs));
+        self.account == access.account.as_ref().map(named) && self.token == access.token
+    }
     pub(super) fn same_named_account(&self, other: &Self) -> bool {
         self.account.is_some()
             && self.account == other.account
@@ -81,15 +87,13 @@ impl Target {
                 .unwrap_or("github.com"),
         )?;
         let web = origin.origin().ascii_serialization();
-        let repo = if web == PUBLIC {
-            slug(remote)
-        } else {
-            checkout_remote_path(&origin, remote).and_then(remote_slug)
-        }
-        .ok_or_else(|| {
-            invalid("The checkout remote must match the selected GitHub host and repository path")
-        })?
-        .to_ascii_lowercase();
+        let repo = name_on(&origin, remote)
+            .ok_or_else(|| {
+                invalid(
+                    "The checkout remote must match the selected GitHub host and repository path",
+                )
+            })?
+            .to_ascii_lowercase();
         let api = if web == PUBLIC {
             "https://api.github.com".into()
         } else {
@@ -133,21 +137,22 @@ impl Target {
         account: Option<&References>,
     ) -> io::Result<Self> {
         let path = canonical_path(path)?;
-        let key = format!("remote.{name}.url");
-        let args: &[&str] = if account
-            .as_ref()
-            .and_then(|a| a.github_host.as_deref())
-            .is_some()
-        {
-            &["config", "--local", "--no-includes", "--get-all", &key]
-        } else {
-            &["remote", "get-url", name]
-        };
-        let output = git::git(&path).args(args).output()?;
+        let missing = || invalid(format!("Choose a checkout with a GitHub {name} remote."));
+        if account.is_some_and(|a| a.github_host.is_some()) {
+            let mut target = Err(missing());
+            for address in addresses(&path, name)? {
+                target = Self::from_origin(&address, account);
+                if target.is_ok() {
+                    break;
+                }
+            }
+            return target;
+        }
+        let output = git::git(&path).args(["remote", "get-url", name]).output()?;
         let remote = std::str::from_utf8(&output.stdout)
             .ok()
             .filter(|_| output.status.success())
-            .ok_or_else(|| invalid(format!("Choose a checkout with a GitHub {name} remote.")))?;
+            .ok_or_else(missing)?;
         Self::from_origin(remote.trim_end_matches(['\r', '\n']), account)
     }
 }
@@ -200,6 +205,27 @@ mod tests {
         assert!(public.blob.is_none());
     }
     #[test]
+    fn a_selection_is_only_used_by_the_account_and_token_it_was_made_with() {
+        let refs = |key: &str| -> References {
+            serde_json::from_value(serde_json::json!({"tokenEnv":key})).unwrap()
+        };
+        let mut selected = Selection::public(String::new(), String::new(), Some("one".into()));
+        selected.account = Some(("work".into(), Credential::from_refs(&refs("GH_WORK"))));
+        let access = |name: &str, key: &str, token: &str| Access {
+            account: Some((name.into(), refs(key))),
+            token: Some(token.into()),
+        };
+        assert!(selected.used(&access("work", "GH_WORK", "one")));
+        for other in [
+            access("home", "GH_WORK", "one"),
+            access("work", "GH_HOME", "one"),
+            access("work", "GH_WORK", "two"),
+            Access::default(),
+        ] {
+            assert!(!selected.used(&other));
+        }
+    }
+    #[test]
     fn remote_selection_uses_the_exact_configured_alias_without_falling_back_to_origin()
     -> io::Result<()> {
         let tmp = tempfile::tempdir()?;
@@ -224,6 +250,14 @@ mod tests {
         assert_eq!(
             Target::from_checkout(tmp.path(), "upstream", Some(&bound))?.slug,
             "team/app"
+        );
+        // Also at an address that Git puts another one in place of.
+        git(&["config", "url.https://github.com/.insteadOf", "gh:"])?;
+        git(&["remote", "set-url", "upstream", "gh:Team/Other.git"])?;
+        assert_eq!(resolve("upstream")?, "team/other");
+        assert_eq!(
+            Target::from_checkout(tmp.path(), "upstream", Some(&bound))?.slug,
+            "team/other"
         );
         git(&[
             "remote",

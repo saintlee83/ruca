@@ -7,9 +7,12 @@ use super::{
 };
 use crate::{controls, icons::Icon, job::Job, theme};
 use eframe::egui::{self, Align, Layout, RichText, Ui};
-use ruca_workspace::github::pull_details::{
-    Header,
-    lifecycle::{Change, MergeState, Shown, Standing, Status},
+use ruca_workspace::github::{
+    MergeStrategy,
+    pull_details::{
+        Header,
+        lifecycle::{Change, MergeState, Shown, Standing, Status},
+    },
 };
 use std::{io, path::Path};
 
@@ -65,6 +68,11 @@ fn state_text(state: MergeState) -> (&'static str, &'static str) {
     }
 }
 
+/// The merge methods the repository allows, its default first. None while that is not known.
+fn allowed(status: &Option<io::Result<Status>>) -> Option<&[MergeStrategy]> {
+    status.as_ref()?.as_ref().ok()?.methods.as_deref()
+}
+
 impl Lifecycle {
     /// The merge state is read again. A question about an older page is withdrawn.
     pub(super) fn on_return(self, header: &Header, same_revision: bool, merge: &mut Merge) -> Self {
@@ -81,6 +89,10 @@ impl Lifecycle {
             stale: true,
             ..Self::default()
         }
+    }
+
+    pub(super) fn methods(&self) -> Option<&[MergeStrategy]> {
+        allowed(&self.status)
     }
 
     /// A change was just sent, so the status before it must not offer the same one again.
@@ -188,7 +200,14 @@ impl Lifecycle {
         if can_merge && stacked {
             hint = "In a stack. Merge it on GitHub, together with any open pull requests below it.";
         }
-        let can_merge = can_merge && !stacked;
+        let mut can_merge = can_merge && !stacked;
+        let no_method = self.methods().is_some_and(<[_]>::is_empty);
+        if can_merge && no_method {
+            can_merge = false;
+            hint = "The settings of the repository and the rules of its base branch leave no way to merge. Change them on GitHub.";
+        }
+        let first = self.methods().and_then(<[_]>::first);
+        let first = first.copied().unwrap_or(MergeStrategy::Merge);
         let hint = RichText::new(hint).size(12.0).color(p.muted_foreground);
         if narrow {
             ui.colored_label(color, label);
@@ -196,13 +215,13 @@ impl Lifecycle {
                 ui.add(egui::Label::new(hint.clone()).wrap());
             }
             ui.horizontal_wrapped(|ui| {
-                merge.button(ui, header, can_merge, hint.text());
+                merge.button(ui, header, can_merge, hint.text(), first);
                 self.actions(ui, header);
             });
         } else {
             controls::toolbar(ui, p.card, |ui| {
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    merge.button(ui, header, can_merge, hint.text());
+                    merge.button(ui, header, can_merge, hint.text(), first);
                     self.actions(ui, header);
                     ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
                         ui.colored_label(color, label);
@@ -282,6 +301,7 @@ impl Lifecycle {
                 "Enable",
             ),
         };
+        let allowed = allowed(&self.status);
         let mut confirmed = false;
         let modal = egui::Modal::new("change-pull-request".into())
             .frame(controls::dialog_frame(ctx))
@@ -299,13 +319,10 @@ impl Lifecycle {
                         .color(p.muted_foreground),
                 );
                 ui.label(body);
-                if let Change::EnableAutoMerge(method) = change
-                    && let Some(Ok(status)) = &self.status
-                {
-                    for option in &status.auto_methods {
-                        ui.radio_value(method, *option, merge::label(*option));
-                    }
-                }
+                let fits = match change {
+                    Change::EnableAutoMerge(method) => merge::choose(ui, method, allowed),
+                    _ => true,
+                };
                 ui.add_space(8.0);
                 ui.allocate_ui_with_layout(
                     egui::vec2(ui.available_width(), 28.0),
@@ -314,7 +331,7 @@ impl Lifecycle {
                         confirmed = if *change == Change::Close {
                             controls::destructive_button(ui, true, action)
                         } else {
-                            controls::primary_button(ui, true, action)
+                            controls::primary_button(ui, fits, action)
                         }
                         .clicked();
                         if controls::ghost_button(ui, true, "Cancel").clicked() {

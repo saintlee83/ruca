@@ -101,8 +101,11 @@ impl Checkout {
     fn identify(project: &Path, path: &Path, references: bool) -> io::Result<Self> {
         let dir = crate::index::scoped::root(path)?;
         let primary = crate::index::scoped::root(project)?;
-        let separate = primary.symlink_metadata(".git")?.is_file();
-        let (common, common_path) = if separate {
+        let bare = git::is_bare(project);
+        let separate = !bare && primary.symlink_metadata(".git")?.is_file();
+        let (common, common_path) = if bare {
+            (primary, project.to_owned())
+        } else if separate {
             if !references {
                 return Err(io::Error::new(
                     io::ErrorKind::Unsupported,

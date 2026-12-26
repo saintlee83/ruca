@@ -30,6 +30,14 @@ fn checkout(path: &Path) -> io::Result<Command> {
     checkout_root(path).map(|root| git::git(&root))
 }
 
+/// Whether `path` is a [`checkout`] or a bare repository, for what touches refs and no files.
+fn repository(path: &Path) -> io::Result<()> {
+    if git::is_bare(&canonical_path(path)?) {
+        return Ok(());
+    }
+    checkout_root(path).map(drop)
+}
+
 /// [`checkout`] for reading what the user did not ask for: the repository's configuration names
 /// no program for it.
 fn reader(path: &Path) -> io::Result<Command> {
@@ -41,9 +49,12 @@ fn literal_path(path: &Path) -> bool {
 }
 
 pub enum GitInspect<'a> {
-    /// The local branches and the remote ones, as `git branch --all` lists them.
+    /// The local branches and the remote ones, a line for each: `*` if it is checked out here,
+    /// `+` if in any worktree, its commit, its ref, and what that points at if it is symbolic.
     AllBranches,
     Branches,
+    /// The names of the remotes.
+    Remotes,
     History {
         limit: u16,
         skip: u32,
@@ -95,13 +106,25 @@ pub fn inspect_git(worktree: &Path, view: GitInspect<'_>) -> io::Result<crate::C
         cmd.args(crate::comparison::filters::off(worktree, false)?.options);
     }
     let path = match view {
-        GitInspect::Branches => {
-            cmd.args(["branch", "--list", "--verbose", "--no-abbrev"]);
-            None
-        }
-        GitInspect::AllBranches => {
-            cmd.args(["branch", "--list", "--verbose", "--no-abbrev", "--all"]);
-            None
+        GitInspect::Branches | GitInspect::AllBranches | GitInspect::Remotes => {
+            cmd.args(match view {
+                GitInspect::Branches => &["branch", "--list", "--verbose", "--no-abbrev"][..],
+                // Without --verbose, which compares every branch with its upstream.
+                GitInspect::AllBranches => &[
+                    "branch",
+                    "--list",
+                    "--all",
+                    "--no-column",
+                    "--format=%(HEAD)%(if)%(worktreepath)%(then)+%(else)-%(end)%(objectname) %(refname) %(symref)",
+                ],
+                _ => &["remote"],
+            });
+            // Each of them can be the one that is looked for, so none is cut off.
+            let text = git::checked(cmd.output()?)?;
+            return Ok(crate::Changes {
+                text: String::from_utf8_lossy(&text).into_owned(),
+                truncated: false,
+            });
         }
         GitInspect::History { limit, skip, path } => {
             if !(1..=1000).contains(&limit) {
@@ -225,6 +248,8 @@ pub fn commit_staged(worktree: &Path, message: &str) -> io::Result<String> {
     file.write_all(message.as_bytes())?;
     let mut cmd = checkout(worktree)?;
     let _mutation = activity::begin(worktree)?;
+    // Git would take it, without the author and message of the patch.
+    activity::no_am(worktree, "committing")?;
     commit_output::run(cmd.args(["commit", "--file"]).arg(file.path()))
 }
 
@@ -266,6 +291,7 @@ pub enum SequenceOperation {
     Revert,
     Merge,
     Rebase,
+    Am,
 }
 
 pub enum BranchAction<'a> {
@@ -314,6 +340,7 @@ pub fn sequence_command(
         SequenceOperation::Revert => ("revert", Some("REVERT_HEAD")),
         SequenceOperation::Merge => ("merge", Some("MERGE_HEAD")),
         SequenceOperation::Rebase => ("rebase", None),
+        SequenceOperation::Am => ("am", Some("rebase-apply/applying")),
     };
     let mut cmd = checkout(worktree)?;
     if let Some(marker) = expected {
@@ -339,6 +366,14 @@ pub fn sequence_command(
 pub fn change_branch(worktree: &Path, action: BranchAction<'_>) -> io::Result<String> {
     let mut cmd = checkout(worktree)?;
     let mut result_ref = String::from("HEAD");
+    if let BranchAction::FastForward { .. }
+    | BranchAction::CherryPick { .. }
+    | BranchAction::Revert { .. }
+    | BranchAction::Merge { .. } = action
+    {
+        // Git would do these, and then an abort could not take the patches off the branch again.
+        activity::no_am(worktree, "adding other commits")?;
+    }
     match action {
         BranchAction::Create { name, start } | BranchAction::CreateAndSwitch { name, start } => {
             git::check_branch(worktree, name)?;

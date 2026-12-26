@@ -4,7 +4,7 @@ use egui_kittest::{Harness, kittest::Queryable};
 use std::time::Instant;
 
 /// Draws until `done`.
-fn until(h: &mut Harness<'_, Desktop>, done: impl Fn(&Desktop) -> bool) {
+pub(crate) fn until(h: &mut Harness<'_, Desktop>, done: impl Fn(&Desktop) -> bool) {
     let limit = Instant::now() + Duration::from_secs(60);
     while !done(h.state()) {
         assert!(Instant::now() < limit, "{:?}", h.state().error);
@@ -26,7 +26,7 @@ fn clone_form(h: &mut Harness<'_, Desktop>, parent: &str, url: &str) {
 }
 
 /// A click by the pointer: `click()` can miss a button in a dialog's row.
-fn press(h: &mut Harness<'_, Desktop>, label: &str) {
+pub(super) fn press(h: &mut Harness<'_, Desktop>, label: &str) {
     let pos = h.get_by_label(label).rect().center();
     press_at(h, pos);
 }
@@ -61,6 +61,59 @@ fn a_failed_clone_keeps_what_was_typed_and_says_why() -> io::Result<()> {
     let why = app.error.clone().unwrap();
     assert!(why.contains("Expected an existing local path"), "{why}");
     h.get_by_label("Clone");
+    Ok(())
+}
+
+#[test]
+fn a_clone_whose_folder_name_is_taken_asks_for_another() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let mut h = window(root.path())?;
+    let made = std::process::Command::new("git")
+        .args(["init", "-q"])
+        .arg(root.path().join("source"))
+        .status()?;
+    assert!(made.success());
+    let parent = root.path().join("clones");
+    std::fs::create_dir_all(parent.join("source"))?;
+    std::fs::write(parent.join("source/mine"), "kept")?;
+    let typed = parent.display().to_string();
+    let source = root.path().join("source").display().to_string();
+    clone_form(&mut h, &typed, &source);
+    until(&mut h, |app| app.provision.is_none());
+    let why = "“source” already exists in this folder, so this clone needs its own folder.";
+    h.get_by_label(why);
+    assert_eq!(h.state().error, None);
+    let free = h.state().clone_folder.as_ref().unwrap().name.clone();
+    assert!(!parent.join(&free).exists(), "{free}");
+    assert_eq!(h.state().projects.len(), 1);
+    // Another address or parent folder has its own usual name.
+    let retype = |h: &mut Harness<'_, Desktop>, to: &str| {
+        if let Some(Form::Project { url, .. }) = &mut h.state_mut().form {
+            *url = to.into();
+        }
+        h.run_steps(2);
+    };
+    retype(&mut h, "https://example.invalid/other.git");
+    assert!(h.query_by_label(why).is_none());
+    retype(&mut h, &source);
+    h.get_by_label(why);
+    // Without a name there is nothing to try.
+    h.state_mut().clone_folder.as_mut().unwrap().name = " ".into();
+    h.run_steps(2);
+    press(&mut h, "Clone");
+    assert!(h.state().provision.is_none());
+    h.state_mut().clone_folder.as_mut().unwrap().name = "다른 이름".into();
+    h.run_steps(2);
+    press(&mut h, "Clone");
+    until(&mut h, |app| app.provision.is_none());
+    until(&mut h, |app| app.projects.len() == 2);
+    assert!(h.state().form.is_none());
+    assert_eq!(h.state().project.as_ref().unwrap().name, "다른 이름");
+    assert!(parent.join("다른 이름/.git").exists());
+    assert_eq!(std::fs::read_to_string(parent.join("source/mine"))?, "kept");
+    // The next time the dialog is opened, nothing of it is left.
+    h.state_mut().open_project_step(AddStep::Clone);
+    assert!(h.state().clone_folder.is_none());
     Ok(())
 }
 
@@ -136,6 +189,14 @@ mod cancelled {
             clone_form(&mut h, &parent.display().to_string(), &url);
             until(&mut h, |_| !entries(&parent).is_empty());
             h.get_by_label("Cloning…");
+            h.get_by_label("Connecting 0%");
+            let progress = h.state().provision.as_ref().unwrap().progress.clone();
+            *progress.unwrap().lock().unwrap() = Some(CloneProgress {
+                phase: "Receiving objects",
+                percent: 45,
+            });
+            h.run_steps(1);
+            h.get_by_label("Receiving objects 45%");
             // A click beside the dialog keeps the clone.
             press_at(&mut h, egui::pos2(5.0, 795.0));
             assert!(h.state().form.is_some());

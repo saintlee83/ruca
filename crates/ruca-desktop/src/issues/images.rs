@@ -5,6 +5,7 @@ use crate::{
     chat::pasted_picture, controls, icons::Icon, job::Job, picker, terminal::image_paste, theme,
 };
 use eframe::egui::{Id, Ui};
+use ruca_workspace::accounts::Access;
 use std::{
     io,
     path::{Path, PathBuf},
@@ -24,6 +25,8 @@ enum Picture {
 pub(crate) struct Images {
     sending: Option<Job<String>>,
     problem: Option<String>,
+    /// The only account that may upload. None for the one selected for the project.
+    pub account: Option<Box<Access>>,
 }
 
 impl Images {
@@ -81,13 +84,14 @@ impl Images {
             return;
         };
         self.problem = None;
-        let (path, repo) = (path.to_owned(), repo.to_owned());
+        let (path, repo, account) = (path.to_owned(), repo.to_owned(), self.account.clone());
         #[cfg(test)]
         let github = tests::github(ui.ctx());
         self.sending = Some(Job::start(ui.ctx(), move || {
             upload(
                 &path,
                 &repo,
+                account.as_deref(),
                 picture,
                 #[cfg(test)]
                 github,
@@ -100,6 +104,7 @@ impl Images {
 fn upload(
     path: &Path,
     repo: &str,
+    account: Option<&Access>,
     picture: Picture,
     #[cfg(test)] github: tests::Fake,
 ) -> io::Result<String> {
@@ -115,7 +120,7 @@ fn upload(
     };
     #[cfg(test)]
     let sent = {
-        let _ = (path, file);
+        let _ = (path, account, file);
         github(repo, &name, bytes.len())
     };
     #[cfg(not(test))]
@@ -124,8 +129,8 @@ fn upload(
         // The repository of the draft, also when the project's remote was changed meanwhile.
         let source = Source::Repository(repo);
         match file {
-            Some(file) => attachments::upload(path, source, &file),
-            None => attachments::upload_bytes(path, source, &name, bytes),
+            Some(file) => attachments::upload(path, source, account, &file),
+            None => attachments::upload_bytes(path, source, account, &name, bytes),
         }
     };
     let sent = sent?;

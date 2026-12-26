@@ -133,7 +133,7 @@ impl Desktop {
                 Ok(projects
                     .into_iter()
                     .map(|project| {
-                        let ((workspaces, archived, unnamed), failed) =
+                        let ((workspaces, archived, left_out), failed) =
                             match store.checkouts(&project) {
                                 Ok(rows) => (rows, None),
                                 Err(error) => (Default::default(), Some(error.to_string())),
@@ -143,14 +143,18 @@ impl Desktop {
                             .workspace_details(&project, &workspaces)
                             .unwrap_or_default();
                         (
-                            project.path,
+                            project.path.clone(),
                             Listing {
+                                bare: project.is_bare().then(|| {
+                                    let hooks = store.repo_hooks(&project, None);
+                                    hooks.map_err(|error| error.to_string())
+                                }),
                                 workspaces,
                                 archived,
                                 metadata,
                                 details,
                                 failed,
-                                unnamed,
+                                left_out,
                                 ..Default::default()
                             },
                         )
@@ -295,8 +299,8 @@ mod tests {
         let deadline = Instant::now() + std::time::Duration::from_secs(60);
         loop {
             app.load_rows(ctx);
-            app.finish_adding();
-            if app.rows_job.is_none() && app.adding.is_empty() && !app.rows_stale {
+            app.finish_adding(ctx);
+            if app.rows_job.is_none() && app.adding.jobs.is_empty() && !app.rows_stale {
                 return;
             }
             assert!(Instant::now() < deadline);

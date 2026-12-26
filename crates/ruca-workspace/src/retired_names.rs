@@ -98,7 +98,7 @@ fn directory_id(dir: &Dir) -> io::Result<(u64, u64)> {
 impl Store {
     pub fn retirement_root(&self, p: &Project) -> io::Result<PathBuf> {
         Ok(canonical_path(&self.directory)?.join("worktrees").join(
-            p.path.file_name().ok_or_else(|| {
+            git::folder_name(&p.path).ok_or_else(|| {
                 invalid("A filesystem-root checkout needs an explicit destination")
             })?,
         ))
@@ -108,10 +108,8 @@ impl Store {
             canonical_path(&self.directory)?,
             cap_std::ambient_authority(),
         )?;
-        let leaf = p
-            .path
-            .file_name()
-            .ok_or_else(|| invalid("Expected a project basename"))?;
+        let leaf =
+            git::folder_name(&p.path).ok_or_else(|| invalid("Expected a project basename"))?;
         for component in [std::ffi::OsStr::new("worktrees"), leaf] {
             if create
                 && let Err(e) = dir.create_dir(component)
@@ -251,7 +249,9 @@ impl Store {
             base.or(settings.base_ref.as_deref()).unwrap_or("HEAD"),
         )?;
         let mut unavailable = BTreeSet::new();
-        let missing = git::missing::missing(p)?.into_iter().map(|row| row.path);
+        let missing = git::missing::missing(p)?
+            .into_iter()
+            .map(|row| row.workspace.path);
         for path in git::workspaces(p)?
             .into_iter()
             .map(|w| w.path)
