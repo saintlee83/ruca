@@ -1,8 +1,4 @@
-use super::{
-    super::*,
-    Cache, PASS, Root,
-    resume::{self, Visit},
-};
+use super::{super::*, Cache, PASS, Root, resume};
 use crate::{Desktop, right_sidebar::Activity, tests::window};
 use egui_kittest::{Harness, kittest::Queryable};
 use ruca_sessions::chat::Provider;
@@ -535,7 +531,7 @@ fn a_folder_reached_through_a_link_is_the_workspace_it_leads_to() {
     assert_eq!(app.session_starts[0].workspace, cwd);
     app.request_transcript(&ctx, &cwd, &far);
     assert!(
-        matches!(&app.next, Some(crate::Navigation::AgentSession(owner, Visit::Resume(row, _)))
+        matches!(&app.next, Some(crate::Navigation::AgentSession(owner, resume::Visit::Resume(row, _)))
             if *owner == other && row.cwd == far.cwd)
     );
     app.next = None;
@@ -616,7 +612,7 @@ fn a_click_resumes_it_once_in_the_workspace_that_holds_its_folder() {
 
     app.request_transcript(&ctx, &cwd, &far);
     assert!(
-        matches!(&app.next, Some(crate::Navigation::AgentSession(owner, Visit::Resume(row, _)))
+        matches!(&app.next, Some(crate::Navigation::AgentSession(owner, resume::Visit::Resume(row, _)))
             if *owner == other && row.cwd == other)
     );
     app.next = None;
