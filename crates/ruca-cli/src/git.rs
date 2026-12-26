@@ -205,6 +205,7 @@ enum Operation {
     Revert,
     Merge,
     Rebase,
+    Am,
 }
 #[derive(Clone, clap::ValueEnum)]
 enum Step {
@@ -310,7 +311,7 @@ impl Git {
             Action::AtRiskLocalFiles => {
                 let result = ws::index::local_files::at_risk_files(
                     &workspace.path,
-                    (!workspace.is_main).then_some(project.path.as_path()),
+                    (!workspace.is_main && !project.is_bare()).then_some(project.path.as_path()),
                 )?;
                 if !result.complete && !json_output {
                     eprintln!("ruca: some ignored files could not be verified");
@@ -386,6 +387,7 @@ impl Git {
                     Operation::Revert => ws::SequenceOperation::Revert,
                     Operation::Merge => ws::SequenceOperation::Merge,
                     Operation::Rebase => ws::SequenceOperation::Rebase,
+                    Operation::Am => ws::SequenceOperation::Am,
                 };
                 change(match step {
                     Step::Continue => BranchAction::Continue(kind),

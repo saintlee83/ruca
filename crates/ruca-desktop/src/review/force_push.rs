@@ -101,7 +101,7 @@ pub(super) fn run(
         Err(error) if error.kind() == io::ErrorKind::Interrupted => {
             recovery::Outcome::Stopped(error.to_string())
         }
-        Err(error) => recovery::Outcome::RemoteError(force, error.to_string()),
+        Err(error) => recovery::Outcome::RemoteError(force, error),
     })
 }
 
@@ -176,9 +176,7 @@ impl Review {
                             ui.label("Asking the remote where the branch is…");
                         });
                     }
-                    Some(Err(error)) => {
-                        ui.colored_label(ui.visuals().error_fg_color, error);
-                    }
+                    Some(Err(error)) => said(ui, error),
                     Some(Ok((plan, _))) => describe(ui, plan, asked.commits),
                 }
                 ui.add_space(8.0);

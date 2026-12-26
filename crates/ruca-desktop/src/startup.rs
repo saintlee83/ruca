@@ -46,7 +46,7 @@ impl Desktop {
             || self.creation.is_some()
             || self.next.is_some()
             // The folder of this launch, which opens instead.
-            || !self.adding.is_empty()
+            || !self.adding.jobs.is_empty()
             || self.explorer.is_none()
             || ctx.input(|i| i.viewport().close_requested())
         {
@@ -184,9 +184,9 @@ mod tests {
         fs::create_dir(&second)?;
         app.add_project(&ctx, second);
         assert_eq!(request(&mut app, &ctx), None);
-        while !app.adding.is_empty() {
+        while !app.adding.jobs.is_empty() {
             std::thread::sleep(std::time::Duration::from_millis(5));
-            app.finish_adding();
+            app.finish_adding(&ctx);
         }
         assert_ne!(app.workspace, Some(first));
         assert_eq!(request(&mut app, &ctx), app.workspace);

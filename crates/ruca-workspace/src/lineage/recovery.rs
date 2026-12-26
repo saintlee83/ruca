@@ -190,7 +190,7 @@ impl Recovery {
             .join("worktree-removals")
             .join(self.instance.to_string())
             .join("checkout");
-        let common = self.project.join(".git");
+        let common = git::git_folder(&self.project);
         let original = common.join("worktrees").join(&self.admin_name);
         let lock_status = self.git_lock_status(store);
         let admin = common

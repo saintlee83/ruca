@@ -313,7 +313,11 @@ impl Store {
             ));
         }
         let root = checkout_root(&project.path)?;
-        let admin = subdir(&root, ".git")?.ok_or_else(unsafe_storage)?;
+        let admin = if project.is_bare() {
+            root.try_clone()?
+        } else {
+            subdir(&root, ".git")?.ok_or_else(unsafe_storage)?
+        };
         forbid(&admin, "commondir")?;
         // The live repository supplies only its hash format. Object reads use the pinned handles.
         let repo = git2::Repository::open_ext(

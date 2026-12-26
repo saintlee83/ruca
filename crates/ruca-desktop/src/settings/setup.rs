@@ -1,9 +1,10 @@
 //! Project setup is a local preference. Suggestions are inert text and
 //! a remembered approval applies only to the exact reviewed script.
 use crate::{
-    Project, ProjectKind, SetupChoice, Store, controls, egui, job::Job, state::Settings, theme,
+    Desktop, Project, ProjectKind, SetupChoice, Store, controls, egui, job::Job, state::Settings,
+    theme,
 };
-use ruca_workspace::repo_hooks::CommandText;
+use ruca_workspace::repo_hooks::{CommandText, Hooks};
 use serde_json::Value;
 use std::io;
 
@@ -35,8 +36,12 @@ impl Editor {
         if project.kind != ProjectKind::Git {
             return Self::default();
         }
-        let key = project.path.to_string_lossy();
         let hooks = store.repo_hooks(project, None);
+        Self::with(hooks.map_err(|e| e.to_string()), settings, project)
+    }
+
+    fn with(hooks: Result<Hooks, String>, settings: &Settings, project: &Project) -> Self {
+        let key = project.path.to_string_lossy();
         let mut editor = Self {
             local: settings.local_setup.get(key.as_ref()).cloned(),
             wait: !settings.parallel_setup.contains(key.as_ref()),
@@ -47,7 +52,7 @@ impl Editor {
                 editor.shared = hooks.setup.map(|s| s.content);
                 editor.archive = hooks.archive;
             }
-            Err(error) => editor.error = Some(error.to_string()),
+            Err(error) => editor.error = Some(error),
         }
         editor.policy = if settings.skip_setup.contains(key.as_ref()) {
             Policy::Never
@@ -276,6 +281,18 @@ impl Editor {
     }
 }
 
+impl Desktop {
+    /// Of a bare repository as the listing read it off the UI thread, since that takes Git.
+    pub(crate) fn setup_editor(&self, project: &Project) -> Editor {
+        let listing = self.listings.get(&project.path);
+        match listing.and_then(|listing| listing.bare.clone()) {
+            Some(hooks) => Editor::with(hooks, &self.settings, project),
+            // Before the first listing it is read here.
+            None => Editor::read(&self.store, &self.settings, project),
+        }
+    }
+}
+
 /// The script as it has to be read before it may run: a character that hides something shows its
 /// code. Whether there is more of it than the box shows at once.
 pub(crate) fn script_preview(ui: &mut egui::Ui, id: &str, script: &str) -> bool {
@@ -292,7 +309,7 @@ pub(crate) fn script_preview(ui: &mut egui::Ui, id: &str, script: &str) -> bool 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{Desktop, Form, configure_style};
+    use crate::{Form, configure_style};
     use egui_kittest::{Harness, kittest::Queryable};
     use std::{
         fs,

@@ -13,6 +13,9 @@ pub mod preview;
 pub mod projects;
 pub mod pull_details;
 pub mod push_create;
+mod remote;
+pub(crate) use remote::addresses;
+pub use remote::repository_name;
 #[cfg(test)]
 pub(crate) mod service_test;
 pub mod sidebar;
@@ -38,31 +41,23 @@ pub struct PullRequest {
     pub is_draft: bool,
 }
 
-fn slug(remote: &str) -> Option<&str> {
-    let name = [
-        "https://github.com/",
-        "git@github.com:",
-        "ssh://git@github.com/",
-        "git://github.com/",
-    ]
-    .into_iter()
-    .find_map(|prefix| remote.strip_prefix(prefix))?;
-    remote_slug(name)
-}
 fn remote_slug(name: &str) -> Option<&str> {
     let name = name.trim_end_matches('/');
     let name = name.strip_suffix(".git").unwrap_or(name);
-    let (owner, repo) = name.split_once('/')?;
-    [owner, repo]
-        .iter()
-        .all(|s| {
-            !s.is_empty()
-                && !s.starts_with(['.', '-'])
-                && s.len() <= 100
-                && s.bytes()
-                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'_'))
-        })
-        .then_some(name)
+    full_name(name).then_some(name)
+}
+/// Whether `name` is `owner/name` as GitHub has them. A name can start with a dot, as `.github`.
+fn full_name(name: &str) -> bool {
+    name.split_once('/').is_some_and(|(owner, repo)| {
+        !owner.starts_with(['.', '-'])
+            && !matches!(repo, "." | "..")
+            && !repo.starts_with('-')
+            && [owner, repo].iter().all(|s| {
+                (1..=100).contains(&s.len())
+                    && s.bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'_'))
+            })
+    })
 }
 
 pub fn valid_account_host(host: &str) -> bool {
@@ -72,9 +67,7 @@ pub fn valid_account_host(host: &str) -> bool {
 /// Resolve an explicitly selected gh hostname against the registered checkout's direct origin.
 pub fn binding_repository(host: &str, remote: &str) -> io::Result<String> {
     let authority = crate::api::https_authority(host)?;
-    crate::api::checkout_remote_path(&authority, remote)
-        .and_then(remote_slug)
-        .map(str::to_owned)
+    remote::name_on(&authority, remote)
         .ok_or_else(|| invalid("The GitHub host does not match the checkout origin"))
 }
 
@@ -89,16 +82,31 @@ pub fn origin_matches(path: &Path, repo: &str) -> bool {
         .is_ok_and(|url| url.eq_ignore_ascii_case(&format!("https://api.github.com/repos/{repo}")))
 }
 
+/// The remote of a checkout that is `repo`, without contacting GitHub or reading credentials.
+pub fn remote_of(path: &Path, repo: &str) -> Option<&'static str> {
+    let repo = format!("https://api.github.com/repos/{repo}");
+    let is = |remote: &&str| {
+        remote_repository(path, remote).is_ok_and(|url| url.eq_ignore_ascii_case(&repo))
+    };
+    ["origin", "upstream"].into_iter().find(is)
+}
+
 fn remote_repository(path: &Path, remote: &str) -> io::Result<String> {
     let path = canonical_path(path)?;
     let origin = git::git(&path)
         .args(["remote", "get-url", remote])
         .output()?;
-    let repo = std::str::from_utf8(&origin.stdout)
+    let address = std::str::from_utf8(&origin.stdout)
         .ok()
-        .and_then(|s| slug(s.trim_end_matches(['\r', '\n'])))
         .filter(|_| origin.status.success())
-        .ok_or_else(|| invalid(format!("This project needs a GitHub.com {remote} remote")))?;
+        .unwrap_or_default()
+        .trim_end_matches(['\r', '\n']);
+    let repo = repository_name(address).ok_or_else(|| {
+        invalid(format!(
+            "This project needs a GitHub.com {remote} remote{}",
+            remote::advice(address)
+        ))
+    })?;
     Ok(format!("https://api.github.com/repos/{repo}"))
 }
 
@@ -648,6 +656,23 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_repository_is_found_as_the_origin_or_the_upstream_of_a_checkout() {
+        let dir = tempfile::tempdir().unwrap();
+        for args in [
+            &["init", "-q"][..],
+            &["remote", "add", "origin", "https://github.com/lee/App.git"],
+            &["remote", "add", "upstream", "git@github.com:team/app.git"],
+            &["remote", "add", "other", "https://github.com/other/app"],
+        ] {
+            git::checked(git::git(dir.path()).args(args).output().unwrap()).unwrap();
+        }
+        assert_eq!(remote_of(dir.path(), "Lee/app"), Some("origin"));
+        assert_eq!(remote_of(dir.path(), "Team/App"), Some("upstream"));
+        assert_eq!(remote_of(dir.path(), "other/app"), None);
+        assert_eq!(remote_of(&dir.path().join("gone"), "lee/app"), None);
+    }
+
+    #[test]
     fn every_page_of_open_pull_requests_is_listed_once() {
         let page = |numbers: std::ops::RangeInclusive<u64>| {
             let rows: Vec<_> = numbers
@@ -926,26 +951,5 @@ mod tests {
             .payload(2)
             .is_err()
         );
-    }
-
-    #[test]
-    fn only_a_github_origin_can_select_the_credential_destination() {
-        for remote in [
-            "git@github.com:Org/repo.git",
-            "https://github.com/Org/repo",
-            "ssh://git@github.com/Org/repo.git",
-        ] {
-            assert_eq!(slug(remote), Some("Org/repo"));
-        }
-        for remote in [
-            "https://github.com.attacker.invalid/a/b",
-            "https://github.com/user/a/b",
-            "https://github.com/../repo",
-            "https://github.com/org/repo?other",
-            "https://example.invalid/org/repo",
-            "https://github.com/@example.com/repo",
-        ] {
-            assert!(slug(remote).is_none());
-        }
     }
 }

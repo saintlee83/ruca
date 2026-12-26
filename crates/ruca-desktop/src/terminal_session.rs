@@ -24,6 +24,7 @@ pub(super) struct Attachment {
     position: u64,
     revision: u64,
     reset_at: Option<u64>,
+    cleared_at: Option<u64>,
     owner_keyboard: Option<u8>,
     /// What a running session says about output it cannot save now.
     pub unsaved: Option<String>,
@@ -160,12 +161,26 @@ fn after_reset_request(parser: &mut Parser<Titles>, owner_accepted: bool) {
 
 /// Every reset matters. Otherwise shell lines between two interrupted TUIs
 /// land on the alternate screen, where they never enter normal scrollback.
-fn replay(parser: &mut Parser<Titles>, first: u64, bytes: &[u8], resets: &[u64]) {
+/// Of the clears only the last one leaves a trace.
+fn replay(
+    parser: &mut Parser<Titles>,
+    first: u64,
+    bytes: &[u8],
+    resets: &[u64],
+    cleared: Option<u64>,
+) {
+    let resets = resets.iter().map(|&at| (at, false));
+    let mut changes: Vec<_> = resets.chain(cleared.map(|at| (at, true))).collect();
+    changes.sort_unstable();
     let mut cursor = 0;
-    for &at in resets {
+    for (at, clear) in changes {
         let end = at.saturating_sub(first).min(bytes.len() as u64) as usize;
         parser.process(&bytes[cursor..end]);
-        reset_modes(parser);
+        if clear {
+            ruca_terminal::clear(parser);
+        } else {
+            reset_modes(parser);
+        }
         cursor = end;
     }
     parser.process(&bytes[cursor..]);
@@ -245,6 +260,7 @@ impl Attachment {
             position: 0,
             revision: u64::MAX,
             reset_at: None,
+            cleared_at: None,
             owner_keyboard: None,
             unsaved: None,
             requested_size: None,
@@ -282,7 +298,8 @@ impl Attachment {
             (known.7, known.8) = (None, true);
             self.parser.drop_partial_sequence();
         }
-        replay(&mut self.parser, first, &bytes, &resets);
+        let cleared = s.cleared_at.filter(|at| Some(*at) > self.cleared_at);
+        replay(&mut self.parser, first, &bytes, &resets, cleared);
         if self.revision == u64::MAX {
             // Said, rung and copied before this window followed the session.
             let past = self.parser.callbacks_mut();
@@ -293,11 +310,14 @@ impl Attachment {
             past.3 = None;
         }
         self.reset_at = s.reset_at;
+        self.cleared_at = s.cleared_at;
         // Recover exact cursor, colors and screen when reattaching or missing journal bytes.
         if self.revision == u64::MAX
             || changed
             || first != self.position
             || first + bytes.len() as u64 != s.position
+            // The line that was kept came from this screen, not from the owner's.
+            || cleared.is_some()
             // The screen goes on while its output cannot be saved.
             || self.session.info()?.error.is_some()
         {
@@ -407,23 +427,11 @@ impl Attachment {
         self.active_at = Instant::now();
         Ok(())
     }
-    /// Drops the output kept here. As in Orca, the line of the cursor moves to the top: a shell
-    /// does not print its prompt again.
-    // shortcut: only the program clears the screen that the session's owner keeps. Without its
-    // redraw a new size of the pane brings the last screen back, until the owner can clear, too.
-    pub(super) fn clear(&mut self) {
-        let screen = self.parser.screen_mut();
-        screen.set_scrollback(0);
-        let (row, column) = screen.cursor_position();
-        // Wider than the row, so that it is written as one that does not go on from another.
-        let line = screen.rows_formatted(0, u16::MAX).nth(row.into());
-        let bytes = format!(
-            "\x1b[m\x1b[H\x1b[2J\x1b[3J{}\x1b[1;{}H{}",
-            line.unwrap_or_default(),
-            column + 1,
-            screen.attributes_formatted()
-        );
-        self.parser.process_snapshot(bytes.as_bytes());
+    /// Drops the output here at once, and has the session's owner drop what it keeps for a new
+    /// size of the pane, another window and the next start.
+    pub(super) fn clear(&mut self) -> io::Result<()> {
+        ruca_terminal::clear(&mut self.parser);
+        self.session.request_clear().map(drop)
     }
     pub(super) fn send(&mut self, bytes: &[u8]) -> io::Result<()> {
         self.active_at = Instant::now();
@@ -1056,7 +1064,7 @@ mod tests {
         let before = b"hello\x1b[?1049h\x1b[?1003h\x1b[>3u";
         let after = b"!\x1b[?2004h\x1b[>1u";
         let bytes = [before.as_slice(), after.as_slice()].concat();
-        replay(&mut parser, 100, &bytes, &[100 + before.len() as u64]);
+        replay(&mut parser, 100, &bytes, &[100 + before.len() as u64], None);
         assert_eq!(parser.screen().contents().trim(), "hello!");
         assert!(!parser.screen().alternate_screen());
         assert_eq!(
@@ -1072,7 +1080,7 @@ mod tests {
             1
         );
         // A marker older than the retained journal still precedes all retained bytes.
-        replay(&mut parser, 300, b"\x1b[>2u", &[100]);
+        replay(&mut parser, 300, b"\x1b[>2u", &[100], None);
         assert_eq!(
             parser
                 .callbacks()
@@ -1083,6 +1091,76 @@ mod tests {
         assert!(parser.screen().bracketed_paste());
         parser.process(b"\x1b[?2004l");
         assert!(!parser.screen().bracketed_paste());
+    }
+
+    #[test]
+    fn what_the_owner_cleared_does_not_come_back_with_a_new_size_or_a_new_window() -> io::Result<()>
+    {
+        let root = tempfile::tempdir()?;
+        let sessions = ruca_sessions::Store::at(&root.path().join("profile"))?;
+        // A folder as the worker starts nothing: this test is the owner.
+        assert!(sessions.start(root.path(), &[], root.path()).is_err());
+        let id = sessions.list()?[0].id;
+        let path = root.path().join("profile/sessions").join(id.to_string());
+        let db = rusqlite::Connection::open(path.join("session.sqlite3")).unwrap();
+        db.execute_batch("UPDATE session SET state='running',stop=0,clear_requests=0")
+            .unwrap();
+        let n = |size| NonZeroU16::new(size).unwrap();
+        let mut owner = Parser::new_with_callbacks(n(5), n(20), 0, Titles::default());
+        let show = |owner: &Parser<Titles>| {
+            let (rows, cols) = owner.screen().size();
+            db.execute(
+                "UPDATE session SET revision=revision+1,rows=?,cols=?,screen=?,position=(SELECT max(end) FROM output)",
+                (rows.get(), cols.get(), owner.screen().state_formatted().into_bytes()),
+            )
+            .unwrap();
+        };
+        let print = |owner: &mut Parser<Titles>, text: &str| {
+            owner.process(text.as_bytes());
+            db.execute(
+                "INSERT INTO output(end,data) SELECT coalesce(max(end),0)+length(?1),?1 FROM output",
+                [text.as_bytes()],
+            )
+            .unwrap();
+            show(owner);
+        };
+        let lines = |view: &Attachment| {
+            let mut lines = all_lines(view.parser.screen());
+            lines.truncate(
+                lines
+                    .iter()
+                    .rposition(|l| !l.is_empty())
+                    .map_or(0, |at| at + 1),
+            );
+            lines
+        };
+        print(
+            &mut owner,
+            &format!("\x1b]0;agent\x07{}$ ls", "old\r\n".repeat(9)),
+        );
+        let mut view = Attachment::new(sessions.open(id)?, 1_000, root.path())?;
+        assert_eq!(lines(&view).len(), 10);
+        view.clear()?;
+        assert_eq!(lines(&view), ["$ ls"]);
+        let asked = "SELECT clear_requests FROM session";
+        assert_eq!(db.query_row(asked, [], |r| r.get(0)), Ok(1));
+
+        // It printed something that this window had not read yet when it cleared.
+        print(&mut owner, "\r\nlate\r\n$ ls");
+        ruca_terminal::clear(&mut owner);
+        db.execute_batch("UPDATE session SET cleared_at=position")
+            .unwrap();
+        print(&mut owner, "\r\nfile");
+        view.update()?;
+        assert_eq!(lines(&view), ["$ ls", "file"]);
+        owner.set_size(n(9), n(30));
+        show(&owner);
+        view.update()?;
+        assert_eq!(lines(&view), ["$ ls", "file"]);
+        let after = Attachment::new(sessions.open(id)?, 1_000, root.path())?;
+        assert_eq!(lines(&after), ["$ ls", "file"]);
+        assert_eq!(after.window_title(), "agent");
+        Ok(())
     }
 
     #[test]
@@ -1108,6 +1186,7 @@ mod tests {
             offset,
             &bytes,
             &[offset + pending.len() as u64],
+            None,
         );
         assert_eq!(
             clicked.screen().state_formatted(),
@@ -1144,6 +1223,7 @@ mod tests {
             0,
             &bytes,
             &[first.len() as u64, bytes.len() as u64],
+            None,
         );
         attached.process(live.screen().state_formatted().as_bytes());
         assert_eq!(all_lines(attached.screen()), all_lines(live.screen()));

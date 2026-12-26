@@ -4,6 +4,7 @@ pub mod cleanup;
 pub mod force;
 mod origins;
 mod records;
+pub mod registration;
 pub use origins::{Creation, CreationSource, WorkspaceDetails, WorkspaceIdentity};
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 pub mod recovery;
@@ -171,7 +172,7 @@ impl Store {
         };
         let only_logged = match &ws.head {
             Some(head) if dirty.is_none() && !ws.is_main => {
-                branch::only_in_own_log(&p.path, path, head)?
+                branch::only_in_own_log(&p.path, path, Some(head))?
             }
             _ => 0,
         };
@@ -384,7 +385,7 @@ fn only_logged(path: &Path, commits: u64) -> String {
 
 /// A removal of `path` must not take along a worktree that no plan can name.
 fn workspaces_around(project: &Project, path: &Path) -> io::Result<Vec<Workspace>> {
-    let (rows, unnamed) = git::checkouts(project)?;
+    let (rows, unnamed, _) = git::checkouts(project)?;
     if let Some(inner) = unnamed.iter().find(|inner| inner.starts_with(path)) {
         return Err(invalid(format!(
             "{} contains the worktree {}, whose path is not valid UTF-8. Move that one with \

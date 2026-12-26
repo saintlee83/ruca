@@ -96,13 +96,6 @@ pub(crate) struct Links {
 }
 
 impl Desktop {
-    pub(crate) fn task_links(&self) -> Links {
-        self.project
-            .as_ref()
-            .map(|p| self.task_links_for(p))
-            .unwrap_or_default()
-    }
-
     pub(crate) fn task_links_for(&self, project: &crate::Project) -> Links {
         let mut links = Links::default();
         let (workspaces, metadata) = self.listed(project);

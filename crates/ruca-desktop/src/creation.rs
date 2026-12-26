@@ -141,6 +141,11 @@ impl Desktop {
                     None if store.repo_settings(&target.path)?.worktree_folder.is_none() => shared,
                     path => path,
                 };
+                if path.as_ref().is_some_and(|p| p.starts_with(&target.path)) && target.is_bare() {
+                    return Err(std::io::Error::other(
+                        "A bare repository's own folder is no place for a worktree. Type a whole path.",
+                    ));
+                }
                 // The workspace directory of the settings, or the project's folder in it, may
                 // not be there yet.
                 if let Some(parent) = path.as_deref().and_then(std::path::Path::parent) {

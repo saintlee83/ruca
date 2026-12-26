@@ -115,7 +115,7 @@ impl Desktop {
             || self.rows_job.is_some() && !self.asking()
             || self.rows_stale
             || self.removal.is_some()
-            || !self.adding.is_empty()
+            || !self.adding.jobs.is_empty()
             || self.base_search.is_some()
             || matches!(self.next, Some(super::Navigation::Refresh))
     }
@@ -126,7 +126,7 @@ impl Desktop {
         let until = Instant::now() + limit;
         let left = || until.saturating_duration_since(Instant::now());
         let saves = std::mem::take(&mut self.saves);
-        for (_, job) in self.adding.drain(..) {
+        for (_, job) in self.adding.jobs.drain(..) {
             job.settle(left());
         }
         if let Some((_, job)) = self.saving.take()

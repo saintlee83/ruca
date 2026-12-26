@@ -84,6 +84,9 @@ async fn only_the_approved_clean_checkout_switches_existing_local_branches() -> 
             "local Git lock"
         );
         fs::remove_file(admin.join("index.lock"))?;
+        // A stopped `git am` in another checkout holds that one's branch only.
+        fs::create_dir(root.join(".git/rebase-apply"))?;
+        fs::write(root.join(".git/rebase-apply/applying"), "")?;
         fs::write(wt.join("a"), "staged\n")?;
         git(&wt, &["add", "a"])?;
         fs::write(wt.join("a"), "working\n")?;

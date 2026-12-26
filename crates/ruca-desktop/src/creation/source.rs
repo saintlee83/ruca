@@ -5,7 +5,10 @@ use crate::{
     Project, SetupChoice, Store, egui,
     issues::{Start, workspaces::Task},
 };
-use ruca_workspace::{Workspace, github::pull_details::Header, gitlab::GitLab, lineage::Checkout};
+use ruca_workspace::{
+    Workspace, github::pull_details::Header, gitlab::GitLab, index::remote::brief,
+    lineage::Checkout,
+};
 use std::{collections::BTreeMap, io, path::PathBuf, time::Duration};
 
 /// Orca's longest wait for a base to be fetched.
@@ -291,22 +294,24 @@ impl Source {
         }
         let fetched =
             store.refresh_worktree_base(&project.path, chosen.as_deref(), Some(FETCH_LIMIT));
-        let (reference, commit, state) = match fetched {
+        let (reference, commit, _, failed) = match fetched {
             Err(error) if !self.refresh => {
                 let name = chosen.unwrap_or_default();
-                crate::toast::info(ctx, format!("Could not fetch the latest {name}: {error}"));
+                let why = brief(&error);
+                crate::toast::info(ctx, format!("Could not fetch the latest {name}. {why}"));
                 return Ok(base.map(str::to_owned));
             }
             fetched => fetched?,
         };
-        if state == "cached" {
+        if let Some(error) = failed {
             crate::toast::info(
                 ctx,
                 format!(
-                    "Could not fetch the latest {}, so this workspace started from the copy fetched earlier and may be missing recent remote changes.",
+                    "Could not fetch the latest {}, so this workspace started from the copy fetched earlier and may be missing recent remote changes. {}",
                     reference
                         .strip_prefix("refs/remotes/")
-                        .unwrap_or(&reference)
+                        .unwrap_or(&reference),
+                    brief(&error)
                 ),
             );
         }

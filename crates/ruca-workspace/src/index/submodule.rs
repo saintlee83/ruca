@@ -421,6 +421,9 @@ fn load(worktree: &Path, relative: &Path, staged: bool, expanded: bool) -> io::R
         "unknown"
     } else if own.join("MERGE_HEAD").exists() {
         "merge"
+    } else if own.join("rebase-apply/applying").exists() {
+        // A `git am`, for which the paired app has no name.
+        "unknown"
     } else if own.join("rebase-merge").exists() || own.join("rebase-apply").exists() {
         "rebase"
     } else if own.join("CHERRY_PICK_HEAD").exists() {

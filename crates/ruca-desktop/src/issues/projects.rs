@@ -4,14 +4,17 @@
 mod board;
 mod cells;
 mod data;
+pub(crate) mod grid;
+mod item;
 mod render;
 mod roadmap;
 #[cfg(test)]
 mod tests;
 
-use super::{Job, controls, theme};
+use super::{Job, Start, controls, theme, workspaces::Links};
 use data::{Catalog, Choice, ProjectViews, Table};
 use eframe::egui::{self, RichText, Ui};
+use egui_commonmark::CommonMarkCache;
 use std::{collections::BTreeMap, io, path::Path};
 
 #[derive(Default)]
@@ -84,6 +87,14 @@ pub(super) struct Projects {
     cells: cells::Cells,
 }
 
+/// What the page uses of Tasks and the window.
+pub(super) struct Shared<'a> {
+    pub markdown: &'a mut CommonMarkCache,
+    pub links: &'a mut Links,
+    pub columns: &'a mut grid::Layouts,
+    pub add_project: &'a mut bool,
+}
+
 struct Selection {
     choice: Choice,
     views: Read<ProjectViews>,
@@ -95,30 +106,45 @@ struct Selection {
     draft: String,
     layout: Layout,
     timeline: roadmap::State,
+    grid: grid::State,
+    /// The item whose values are shown, a draft or one of an Enterprise server.
     detail: Option<usize>,
+    /// The issue or pull request whose page is shown in place of the view.
+    item: Option<Box<item::Open>>,
     /// The table may not hold what a saved change made of it: it is read again.
     stale: bool,
 }
 
 impl Projects {
-    /// Keeps only a cell being edited, or a change GitHub has not confirmed, while another
-    /// workspace is shown.
+    /// Keeps only a cell being edited, the unsent text of an item, or a change GitHub has not
+    /// confirmed, while another workspace is shown.
     pub(super) fn park(mut self) -> Option<Self> {
+        let mut unfinished = self.cells.unfinished();
         if let Some(state) = &mut self.selection {
             state.stale = true;
+            state.item = state.item.take().and_then(|item| item.park()).map(Box::new);
+            unfinished |= state.item.is_some();
         }
-        self.cells.unfinished().then_some(self)
+        unfinished.then_some(self)
     }
 
     pub(super) fn toolbar(&mut self, ui: &mut Ui) {
         let busy = match &self.selection {
-            Some(s) => s.views.pending() || s.table.pending(),
+            Some(s) => match &s.item {
+                Some(item) => item.busy(),
+                None => s.views.pending() || s.table.pending(),
+            },
             None => self.catalog.pending(),
         };
         self.refresh = super::refresh(ui, !busy);
     }
 
-    pub(super) fn show(&mut self, ui: &mut Ui, path: &Path) -> Option<String> {
+    pub(super) fn show(
+        &mut self,
+        ui: &mut Ui,
+        path: &Path,
+        mut shared: Shared<'_>,
+    ) -> (Option<Start>, Option<String>) {
         let refresh = std::mem::take(&mut self.refresh);
         ui.push_id(("github-projects", path), |ui| {
             for write in self.cells.finished() {
@@ -128,18 +154,32 @@ impl Projects {
             }
             self.cells.notices(ui);
             if let Some(state) = &mut self.selection {
+                if let Some(item) = &mut state.item {
+                    let table = match &state.table {
+                        Read::Ready(table) => Some(table),
+                        _ => None,
+                    };
+                    let shown = item.show(ui, path, table, refresh, &mut shared);
+                    if shown.back {
+                        state.stale |= item.changed(ui.ctx());
+                        state.item = None;
+                        ui.ctx().request_repaint();
+                    }
+                    return (shown.start, shown.url);
+                }
                 let mut back = false;
-                let url = state.show(ui, path, refresh, &mut back, &mut self.cells);
+                let cells = &mut self.cells;
+                let url = state.show(ui, path, refresh, &mut back, cells, &mut shared);
                 if back {
                     self.selection = None;
                 }
-                return url;
+                return (None, url);
             }
             if let Some(choice) = self.picker(ui, path, refresh) {
                 self.selection = Some(Box::new(Selection::new(choice)));
                 ui.ctx().request_repaint();
             }
-            None
+            (None, None)
         })
         .inner
     }
@@ -255,7 +295,9 @@ impl Selection {
             draft: String::new(),
             layout: Layout::Table,
             timeline: Default::default(),
+            grid: Default::default(),
             detail: None,
+            item: None,
             stale: false,
         }
     }
@@ -268,6 +310,7 @@ impl Selection {
             let view = &list.views[index];
             self.draft = self.filters.get(&view.id).cloned().unwrap_or_default();
             self.timeline = Default::default();
+            self.grid = Default::default();
             self.layout = match view.layout.as_str() {
                 "BOARD_LAYOUT" => Layout::Board,
                 "ROADMAP_LAYOUT" => Layout::Roadmap,
@@ -322,6 +365,7 @@ impl Selection {
         refresh: bool,
         back: &mut bool,
         cells: &mut cells::Cells,
+        shared: &mut Shared<'_>,
     ) -> Option<String> {
         // Unsupported layouts can still be opened in GitHub. Refresh their
         // view list too, since there is no local table to refresh.
@@ -497,25 +541,35 @@ impl Selection {
             return open;
         }
         if let Read::Ready(table) = &self.table {
+            let place = cells::Place {
+                path,
+                project: &list.project,
+                table,
+            };
             let url = ui
                 .push_id((&list.project.host, &view.id), |ui| {
-                    let place = cells::Place {
-                        path,
-                        project: &list.project,
-                        table,
-                    };
                     render::show(
                         ui,
                         place,
                         view,
                         self.layout,
                         &mut self.timeline,
+                        &mut self.grid,
                         &mut self.detail,
                         cells,
+                        shared,
                     )
                 })
                 .inner;
             open = url.or(open);
+            let chosen = self.detail.and_then(|at| table.rows.get(at));
+            if let Some(item) = chosen.and_then(|row| item::Open::new(ui.ctx(), place, row)) {
+                self.item = Some(Box::new(item));
+                // The cells are not drawn any more, so an open editor would not see its focus go.
+                cells.leave(ui.ctx(), path);
+                self.detail = None;
+                ui.ctx().request_repaint();
+            }
         }
         open
     }

@@ -317,7 +317,10 @@ async fn search_refs_folder_returns_empty_and_archiving_revokes_access() -> Resu
     let bare = tmp.path().join("bare.git");
     fs::create_dir(&bare)?;
     git(&bare, &["init", "--bare", "-q"])?;
-    assert!(store.add_as(&bare, ProjectKind::Git).is_err());
+    // A bare repository can be a project, but only its worktrees can be shared.
+    store.add_as(&bare, ProjectKind::Git)?;
+    let (link, mobile) = (home.join("bare.link"), home.join("bare-mobile.link"));
+    assert!(start_with(&home, &bare, &link, &mobile, &["--share-repo-refs"]).is_err());
     let link = home.join("folder.link");
     let _host = start_with(
         &home,

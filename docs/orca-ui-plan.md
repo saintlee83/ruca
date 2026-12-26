@@ -1,6 +1,6 @@
 # Desktop UI implementation plan
 
-On December 27, 2026, **438 of 486 planned desktop UI tasks were complete (90.1%)**. Another 43 were partially implemented and 5 had yet to start. Each task counts once, regardless of size. These counts cover 37 phases. The original feature audit below used a different unit of measurement.
+On December 27, 2026, **440 of 488 planned desktop UI tasks were complete (90.2%)**. Another 43 were partially implemented and 5 had yet to start. Each task counts once, regardless of size. These counts cover 37 phases. The original feature audit below used a different unit of measurement.
 
 The November 30, 2026 audit grouped the user-facing features in Orca’s renderer (`ref/orca`) into 13 areas. A second reviewer checked each area against Ruca’s `orca-ui-rebuild` branch. Even a small difference in wording or layout counted as a partial match. The table records that initial audit. The numbered phases below track subsequent work.
 
@@ -172,10 +172,11 @@ The main create flow; every field reuses Store creation, refs, hooks and presets
 
 ### 9. Adding projects, groups and folders
 
-Project admission and grouping, all on existing Store functions — 6 tasks (S 1 · M 5 · L 0)
+Project admission and grouping, all on existing Store functions — 7 tasks (S 1 · M 6 · L 0)
 
 - ✓ [S] Split the Add project menu into Browse folder, Clone from URL and Create new project — `sidebar.rs`
 - ✓ [M] Turn the Add project form into Orca's steps, with Open as Folder and name checks — `main.rs Form::Project`
+- ✓ [M] Add several folders at once, show how far a clone is, name its folder when the name is taken, and make worktrees from a bare repository — `provision.rs`, `provision/adding.rs`, `ruca-workspace/provision/progress.rs`, `git.rs` — A bare project has worktrees only. The paired host shares those worktrees, but not the bare folder, and creates none from it.
 - ✓ [M] Scan nested repositories in the background with a checklist and group naming — `sidebar.rs import_nested, job.rs`
 - ✓ [M] Add group counts, Rename, Refresh, nested groups and a confirmed Delete group — `sidebar.rs project_rows` — Use New subgroup to create a nested group.
 - ✓ [M] List and register folder workspaces in project groups — `sidebar/folder.rs`. Choose an existing directory or the group's registered root.
@@ -256,7 +257,7 @@ Visible panel; all Git operations exist in ruca_workspace::index — 13 tasks (S
 - ✓ [S] Add a Conflicts section, collapsible sections and Discard all — `review.rs`
 - ✓ [L] Open individual diffs from change rows with counts, icons and a context menu — `review/file.rs, workbench/file_diff.rs` — Click for a preview, double-click to keep the tab or use Alt-click for a side group.
 - ✓ [M] Multi-select changes with a bulk bar — `review.rs`
-- ✓ [M] Add the Commit split button, Cmd+Enter and failure dialogs — `review/recovery.rs`, `review/force_push.rs` — Failed commits and failed post-commit pushes have separate recovery actions. Commit & Force Push and Force Push ask each time and name the commits they replace.
+- ✓ [M] Add the Commit split button, Cmd+Enter and failure dialogs — `review/recovery.rs`, `review/force_push.rs`, `index/remote/failure.rs` — Failed commits and failed post-commit pushes have separate recovery actions. Commit & Force Push and Force Push ask each time and name the commits they replace. A failed push, pull or fetch says why in one sentence with Git's own words, without credentials.
 - ✓ [M] Pick one smart remote action with reasons, Rebase from Base and pull policy — `review/pull_policy.rs` — The divergence panel copies terminal configuration commands and leaves the repository unchanged.
 - ✓ [M] Search local and remote branches in the branch picker with Orca's blockers — `review.rs`
 - ✓ [M] Add Uncommitted / All changes scope with Change Base Ref, and one commit as a scope — `review/base_ref.rs`, `review/commit_scope.rs`, `review/totals.rs` — The worktree keeps its comparison scope and selected reference. The lines of the shown scope split into source, tests and generated files.
@@ -478,7 +479,7 @@ Settings > Plugins is visible to everyone; local install, enable and inspect exi
 
 ### 28. Workspace lifecycle features that need new local backend
 
-Visible sidebar features waiting on small new records (activity time, origin, hidden flag, icons, progress) — 16 tasks (S 0 · M 13 · L 3)
+Visible sidebar features waiting on small new records (activity time, origin, hidden flag, icons, progress) — 17 tasks (S 0 · M 14 · L 3)
 
 - ✓ [M] Record visits, terminal output and chat completion times and offer Recent and Project sorts — `sidebar/sections.rs`, `state/workspaces.rs`.
 - ✓ [L] Group by None, Workspace status, PR status or Project and show Pinned first — `sidebar/sections.rs`. A second display of a pin still has one keyboard position.
@@ -490,6 +491,7 @@ Visible sidebar features waiting on small new records (activity time, origin, hi
 - ✓ [M] Create a worktree on an existing branch — `main.rs`
 - ✓ [M] Delete a worktree with its descendants or detach them — `sidebar.rs prompt_dialog`
 - ✓ [M] Force delete one worktree with local changes, after listing what is lost — `sidebar/force_delete.rs`, `lineage/force.rs`. Confirmed each time, with no saved skip. Child workspaces stay, and the branch unless its box is ticked. Locked, pinned and main checkouts, and worktrees holding other repositories, are refused.
+- ✓ [M] Show a worktree whose folder is missing and drop its registration — `sidebar/missing.rs`, `lineage/registration.rs` — Confirmed each time, after naming what is lost with it and whether its disk seems to be away. The branch stays. Locked ones and those with submodule data are refused.
 - ✓ [M] Run the project's archive script before a workspace is deleted, and offer its merged branch — `sidebar/along.rs`, `ruca-workspace lineage/branch.rs`, `ruca-sessions chat/archive_script.rs` — The script runs only when ticked or trusted as it is; a branch goes only with `git branch -d` and never by default. The dialogs count commits that only a log has, and Delete all takes only the workspaces it listed.
 - ✓ [M] Suggest a local setup script, edit it in the desktop profile and choose a run policy — `settings/setup.rs`. Importing a suggestion never runs it.
 - ✓ [M] Hide projects from the sidebar with a Hidden projects section — `sidebar.rs, settings.rs`
@@ -566,7 +568,7 @@ Read and write GitHub items from inside the app, after the lists exist — 14 ta
 - ✓ [M] Add review comments on diff lines — `pulls/line_comment.rs`, `diff/pick.rs` — Post one comment on a line of the reviewed revision. Line ranges and pending reviews are not included.
 - ✓ [M] Add the Checks tab with details, logs and rerun — `pulls/runs.rs`, `pulls/runs/rerun.rs` — Finished GitHub Actions runs of the reviewed commit can be rerun. A failed job shows a bounded log excerpt with a link to the full log on GitHub.
 - ✓ [M] Request and remove reviewers — `pulls/people.rs` — The Conversation tab shows each reviewer with their review state. Requested teams can be removed but not added.
-- ✓ [M] Show merge state and merge, close, reopen, ready and auto-merge actions — `pulls/merge.rs`, `pulls/lifecycle.rs` — An open PR can be merged at the reviewed commit with Merge, Squash or Rebase. A strip under the tabs shows the merge state and what to do about it. It also holds Reopen, Ready for review and auto-merge with a method the repository allows. Close is under More actions. Adding a PR to a merge queue still happens on GitHub.
+- ✓ [M] Show merge state and merge, close, reopen, ready and auto-merge actions — `pulls/merge.rs`, `pulls/lifecycle.rs` — An open PR can be merged at the reviewed commit with a method that the repository and its rulesets allow, the repository's default first. If GitHub does not say which, all are offered with a note. A strip under the tabs shows the merge state and what to do about it. It also holds Reopen, Ready for review and auto-merge with a method the repository allows. Close is under More actions. Adding a PR to a merge queue still happens on GitHub.
 - ✓ [M] Send failing checks to an agent — `pulls/runs.rs`, `checks_panel.rs`, `pulls/actions.rs`. Confirm the prompt on a matching checkout or start a workspace from the reviewed PR.
 
 ### 33. Checks panel, PR creation and creating from PRs
@@ -594,7 +596,7 @@ Remaining GitHub surfaces in the right sidebar, composer and chat — 15 tasks (
 Other read/write sources on existing github::projects and gitlab clients — 10 tasks (S 1 · M 7 · L 2)
 
 - ✓ [M] Add the GitHub Projects picker and toolbar — `issues/projects.rs` — Select a project, choose a saved view and filter results.
-- ✓ [L] Add the Projects table view with cell editors — `issues/projects.rs` — Click a single-select, iteration, text, number or date cell to edit or clear it.
+- ✓ [L] Add the Projects table view with cell editors — `issues/projects.rs`, `issues/projects/grid.rs`, `issues/projects/item.rs` — Click a single-select, iteration, text, number or date cell to edit or clear it. Fold groups, sort by a header, resize or hide columns; the title stays while the others scroll. An issue or pull request opens with its text, comments, title, labels and assignees, and starts a workspace in the project that has its repository. The issue type cannot be edited.
 - ✓ [L] Add Projects board and roadmap views — `issues/projects.rs`, `issues/projects/roadmap.rs` — Board columns are available, and a card moves to another column by drag and drop or from its menu. Roadmap views show a timeline by month, quarter or year, with today's line and foldable groups. Without a date or iteration field they list their items.
 - ✓ [M] Add the GitLab source views in Tasks and the create dialog — `issues/gitlab.rs, issues/pick.rs, creation/lookup.rs` — Tasks and New workspace both have a source picker. The dialog searches merge requests and issues together.
 - ✓ [M] Add the GitLab item list — `issues/gitlab.rs` — Switch between issues and merge requests. Search by text, #issue or !MR number.

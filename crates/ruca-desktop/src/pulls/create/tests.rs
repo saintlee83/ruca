@@ -549,7 +549,7 @@ fn a_rejected_push_creates_nothing_and_keeps_the_text() {
     // Git refuses a branch below a name that is already a branch.
     git(&f.bare, &["update-ref", "refs/heads/feature/x", "main"]);
     f.confirm(PUSH, 1);
-    f.wait("Git push failed");
+    f.wait("The server refused the push");
     assert!(f.sent().is_empty());
     f.window.get_by_label_contains("Pushes feature to origin");
     git(&f.bare, &["update-ref", "-d", "refs/heads/feature/x"]);

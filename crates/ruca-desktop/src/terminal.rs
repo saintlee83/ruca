@@ -105,6 +105,8 @@ pub struct Terminal {
     pub(crate) find_focus: bool,
     /// The command the session was started with here; `None` for one found running.
     argv: Option<Vec<OsString>>,
+    /// What that command found in its environment beside the usual.
+    variables: Vec<(OsString, OsString)>,
     /// The last pass it was drawn in.
     drawn: Option<u64>,
     /// As of the last frame it was shown.
@@ -262,16 +264,24 @@ impl Terminal {
         workspace: &Path,
         cwd: &Path,
         argv: &[OsString],
+        variables: &[(OsString, OsString)],
         scrollback: usize,
     ) -> io::Result<Self> {
         let named = session_title::with_id(argv);
         let launch = named.as_deref().unwrap_or(argv);
         let mut terminal = Self::attach_with_scrollback(
-            sessions.start_for_desktop(workspace, cwd, launch, &std::env::current_exe()?)?,
+            sessions.start_for_desktop(
+                workspace,
+                cwd,
+                launch,
+                variables,
+                &std::env::current_exe()?,
+            )?,
             scrollback,
         )?;
         // Started again, it is a new conversation and needs another ID.
         terminal.started_with(argv);
+        terminal.variables = variables.to_vec();
         terminal.session_title = session_title::Follow::launched(launch);
         Ok(terminal)
     }
@@ -292,6 +302,15 @@ impl Terminal {
     pub(crate) fn started_with_chat(mut self) -> Self {
         self.conversation = true;
         self
+    }
+
+    /// The variables that `argv` needs if it is the command of this terminal, started again.
+    pub(crate) fn variables_for(&self, argv: &[OsString]) -> Vec<(OsString, OsString)> {
+        if self.argv.as_deref() == Some(argv) {
+            self.variables.clone()
+        } else {
+            vec![]
+        }
     }
 
     /// The command that starts the session again.
@@ -333,6 +352,7 @@ impl Terminal {
             prompt: None,
             asked: work::Asked::Over,
             argv: None,
+            variables: vec![],
             ended: false,
             working: false,
             waiting: false,
@@ -476,10 +496,11 @@ impl Terminal {
         self.drag = None;
         self.found = None;
         self.find_at = None;
-        self.session.clear();
-        if self.redraws()
-            && let Err(err) = self.session.send(b"\x0c")
-        {
+        let mut done = self.session.clear();
+        if self.redraws() {
+            done = done.and(self.session.send(b"\x0c"));
+        }
+        if let Err(err) = done {
             self.error = Some(err.to_string());
         }
     }

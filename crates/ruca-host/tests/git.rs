@@ -944,6 +944,8 @@ async fn path_diff_compares_head_index_and_constrained_worktree_under_separate_g
     Ok(())
 }
 
+#[path = "git/bare.rs"]
+mod bare;
 #[path = "git/branch_create.rs"]
 mod branch_create;
 

@@ -30,7 +30,7 @@ pub fn worktree_place(project: &Path, folder: &Path) -> io::Result<PathBuf> {
     }
     if !place.starts_with(project) {
         place.push(
-            project.file_name().ok_or_else(|| {
+            git::folder_name(project).ok_or_else(|| {
                 invalid("A filesystem-root checkout needs an explicit destination")
             })?,
         );
@@ -147,6 +147,10 @@ impl Store {
             || git::inside_git_dir(&around)?
         {
             return refused("inside Git metadata".into());
+        }
+        // The folder around a bare repository can lead to it and has no files of it.
+        if git::bare_around(&around)?.is_some() {
+            return Ok((target, false));
         }
         let Some(checkout) = git::root(&around)? else {
             return Ok((target, false));

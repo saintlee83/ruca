@@ -17,11 +17,19 @@ const UNAVAILABLE: Fault = (
 );
 const PAGE: usize = 32 * 1024;
 
-pub(super) fn page(session: &Terminal, state: &State, after: Option<u64>) -> Result<Value, Fault> {
+/// What follows `after`: the position and the last clear that the page before ended with.
+pub(super) fn page(
+    session: &Terminal,
+    state: &State,
+    after: Option<(u64, u64)>,
+) -> Result<Value, Fault> {
     let running = matches!(state, State::Starting | State::Running);
-    if let Some(after) = after {
+    if let Some((after, cleared)) = after {
+        // Read first: a clear that comes in between is told with the next page.
+        let now = session.cleared_at().map_err(|_| UNAVAILABLE)?;
         let (start, bytes, end) = session.output_page(after, PAGE).map_err(|_| UNAVAILABLE)?;
-        if start == after {
+        // What was cleared is dropped on the other side, too, with a new screen.
+        if start == after && now == cleared {
             let final_page = !running && after.saturating_add(bytes.len() as u64) >= end;
             let mut used = bytes.len();
             // Incomplete UTF-8 at a read boundary is consumed with the next journal page.
@@ -38,18 +46,21 @@ pub(super) fn page(session: &Terminal, state: &State, after: Option<u64>) -> Res
             }
             let event = (used > 0)
                 .then(|| json!({"type":"data","chunk":String::from_utf8_lossy(&bytes[..used])}));
-            return Ok(json!({"position":after+used as u64,"event":event,"end":final_page}));
+            return Ok(
+                json!({"position":after+used as u64,"cleared":cleared,"event":event,"end":final_page}),
+            );
         }
     }
     let screen = session.screen().map_err(|_| UNAVAILABLE)?;
-    let start = screen.position.saturating_sub(PAGE as u64);
+    let cleared = screen.cleared_at.unwrap_or(0);
+    let start = screen.position.saturating_sub(PAGE as u64).max(cleared);
     let (retained, bytes) = session
         .output_between(start, screen.position)
         .map_err(|_| UNAVAILABLE)?;
     let text = ruca_sessions::plain_transcript(&bytes);
     let mut lines: Vec<_> = text.lines().rev().take(120).collect();
     lines.reverse();
-    let mut event = json!({"type":"scrollback","lines":lines,"truncated":retained>0 || text.lines().count()>120 || after.is_some(),"rows":screen.rows,"cols":screen.cols});
+    let mut event = json!({"type":"scrollback","lines":lines,"truncated":retained>cleared || text.lines().count()>120 || after.is_some(),"rows":screen.rows,"cols":screen.cols});
     if screen.revision > 0
         && let Ok(mut text) = String::from_utf8(screen.bytes)
     {
@@ -60,7 +71,7 @@ pub(super) fn page(session: &Terminal, state: &State, after: Option<u64>) -> Res
             event["serialized"] = json!(text);
         }
     }
-    Ok(json!({"position":screen.position,"event":event,"end":false}))
+    Ok(json!({"position":screen.position,"cleared":cleared,"event":event,"end":false}))
 }
 
 /// A formatted screen without the targets of its links, which can be longer than its text.
@@ -101,6 +112,8 @@ struct Slot {
     key: String,
     terminal: String,
     position: Option<u64>,
+    /// The last clear it was told of.
+    cleared: u64,
     budget: Option<usize>,
     byte_stream: bool,
     acknowledged: bool,
@@ -195,6 +208,7 @@ impl Streams {
                 key,
                 terminal,
                 position,
+                cleared: 0,
                 byte_stream,
                 acknowledged: false,
                 token: (!byte_stream && caps["outputAck"] == 1)
@@ -291,7 +305,8 @@ impl Streams {
                 i += 1;
                 continue;
             }
-            let params = json!({"terminal":slot.terminal,"position":slot.position});
+            let params =
+                json!({"terminal":slot.terminal,"position":slot.position,"cleared":slot.cleared});
             let method = if slot.byte_stream {
                 "terminal.subscribeBytes"
             } else {
@@ -334,6 +349,7 @@ impl Streams {
                         slot.acknowledged = true;
                     }
                     slot.position = Some(pos);
+                    slot.cleared = result["cleared"].as_u64().unwrap_or(0);
                     let mut event = result["event"].take();
                     if event["type"] == "scrollback"
                         && let Some(budget) = slot.budget

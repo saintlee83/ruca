@@ -85,8 +85,11 @@ impl Opening {
         argv: Vec<OsString>,
         title: Option<String>,
     ) {
+        let variables = target.project.script_variables(&target.workspace.path);
+        let variables = variables.map(|(name, value)| (name.into(), value)).to_vec();
         if let Some((script, wait)) = self.setup {
-            let ready = app.start_setup_terminal(ctx, target.workspace.path.clone(), script);
+            let path = target.workspace.path.clone();
+            let ready = app.start_setup_terminal(ctx, path, script, variables.clone());
             if wait && let Some(composer) = self.chat {
                 app.waiting_setups.push(Waiting {
                     target,
@@ -105,7 +108,12 @@ impl Opening {
             let before = app.session_starts.len();
             // The dialog resolved the requested surface, including an
             // explicit terminal override of a chat-by-default agent.
-            app.start_terminal(ctx, target.workspace.path, argv, None);
+            let path = target.workspace.path;
+            if crate::without_setup(&argv) == argv {
+                app.start_terminal(ctx, path, argv, None);
+            } else {
+                app.start_after_setup(ctx, path, argv, variables);
+            }
             if let Some(launch) = app.session_starts.get_mut(before) {
                 launch.title = title;
             }
@@ -319,6 +327,60 @@ mod tests {
                 assert!(app.sessions.chats()?.list()?.is_empty());
             }
             assert!(app.sessions.list()?.is_empty());
+        }
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_setup_script_gets_the_variables_that_name_its_workspace() -> io::Result<()> {
+        let temp = tempfile::tempdir()?;
+        let mut app = fixture(temp.path())?;
+        let project = app.project.clone().unwrap();
+        let ctx = egui::Context::default();
+        let script =
+            r#"printf '<%s>' "$ORCA_ROOT_PATH" "$ORCA_WORKTREE_PATH" "$CONDUCTOR_WORKSPACE_NAME""#;
+        // In the terminal of the agent, and in one beside it.
+        for (wait, name, terminals) in [(true, "first", 1), (false, "beside", 2)] {
+            let workspace = app.store.create_worktree(&project, name, None)?;
+            let path = workspace.path.clone();
+            let choice = SetupChoice {
+                script: script.into(),
+                source: "local settings",
+                run: true,
+                trust: false,
+                wait,
+                seen: true,
+            };
+            // This takes the place of the agent.
+            let argv = vec!["true".into()];
+            let (opening, argv, title) = Opening::prepare(None, Some(&choice), Some("codex"), argv);
+            let target = Target {
+                project: project.clone(),
+                checkout: Some(Checkout::read(&project.path, &path)?),
+                workspace,
+                store: app.store.clone(),
+            };
+            opening.launch(&mut app, &ctx, target, argv, title);
+            let deadline = Instant::now() + Duration::from_secs(90);
+            let ended = loop {
+                let mut rows = app.sessions.list()?;
+                rows.retain(|row| row.cwd == path && row.state == State::Exited);
+                if rows.len() == terminals {
+                    break rows;
+                }
+                assert!(Instant::now() < deadline, "{:?}", app.sessions.list()?);
+                std::thread::sleep(Duration::from_millis(20));
+            };
+            let printed = ended.iter().map(|row| {
+                let transcript = app.sessions.open(row.id)?.transcript()?;
+                Ok(ruca_sessions::plain_transcript(&transcript))
+            });
+            let folder = path.file_name().unwrap().to_string_lossy();
+            assert_eq!(
+                printed.collect::<io::Result<Vec<_>>>()?.concat(),
+                format!("<{}><{}><{folder}>", project.path.display(), path.display())
+            );
         }
         Ok(())
     }

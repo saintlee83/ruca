@@ -87,6 +87,58 @@ fn a_plan_names_the_commits_it_replaces_and_sends_what_was_committed_since() -> 
 }
 
 #[test]
+fn a_stopped_git_am_waits_for_no_other_commits_and_is_not_pushed_or_pulled() -> io::Result<()> {
+    use crate::index::{
+        BranchAction, change_branch,
+        remote::{Operation, transfer_online},
+    };
+    let (dir, path) = rewritten();
+    let online = Online::default();
+    let shown = plan(&path)?;
+    let sent = there(dir.path(), "topic");
+    let tip = git(&path, &["rev-parse", "HEAD"]);
+    // What is there already cannot be added again. Without conflicts, Git lets all of this pass.
+    let patch = dir.path().join("second.patch");
+    let mail = git(&path, &["format-patch", "-1", "--stdout"]);
+    fs::write(&patch, mail + "\n")?;
+    let mut am = Command::new("git");
+    am.current_dir(&path).arg("am").arg(&patch);
+    assert!(!am.output()?.status.success());
+
+    let pull = Operation::Pull { ff_only: true };
+    let push = Operation::Push {
+        force_with_lease: false,
+    };
+    let branch = |action| change_branch(&path, action).map(|_| ());
+    for (what, done) in [
+        ("plan", plan(&path).map(|_| ())),
+        ("force push", shown.send(&path, &online)),
+        (
+            "pull",
+            transfer_online(&path, pull, None, None, Some(&online)).map(|_| ()),
+        ),
+        (
+            "push",
+            transfer_online(&path, push, None, None, Some(&online)).map(|_| ()),
+        ),
+        ("merge", branch(BranchAction::Merge { commit: &sent })),
+        ("pick", branch(BranchAction::CherryPick { commit: &sent })),
+        ("revert", branch(BranchAction::Revert { commit: &tip })),
+        (
+            "forward",
+            branch(BranchAction::FastForward { commit: &tip }),
+        ),
+    ] {
+        let refused = done.expect_err(what).to_string();
+        assert!(refused.contains("Finish or abort the git am"), "{refused}");
+    }
+    assert!(!path.join(".git/FETCH_HEAD").exists());
+    assert_eq!(there(dir.path(), "topic"), sent);
+    assert_eq!(git(&path, &["rev-parse", "HEAD"]), tip);
+    Ok(())
+}
+
+#[test]
 fn commits_nobody_fetched_are_never_replaced() -> io::Result<()> {
     let (dir, path) = rewritten();
     let shown = plan(&path)?;
@@ -98,10 +150,8 @@ fn commits_nobody_fetched_are_never_replaced() -> io::Result<()> {
         .send(&path, &Online::default())
         .unwrap_err()
         .to_string();
-    assert!(
-        refused.contains("only replaced while it is where"),
-        "{refused}"
-    );
+    assert!(refused.contains("nothing was replaced"), "{refused}");
+    assert!(refused.contains("[rejected]"), "{refused}");
     let refused = plan(&path).err().unwrap().to_string();
     assert!(
         refused.contains("not where it was last fetched"),
