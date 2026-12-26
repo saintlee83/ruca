@@ -1,6 +1,6 @@
 # Desktop UI implementation plan
 
-On December 26, 2026, **435 of 480 planned desktop UI tasks were complete (90.6%)**. Another 40 were partially implemented and 5 had yet to start. Each task counts once, regardless of size. These counts cover 37 phases. The original feature audit below used a different unit of measurement.
+On December 26, 2026, **436 of 481 planned desktop UI tasks were complete (90.6%)**. Another 40 were partially implemented and 5 had yet to start. Each task counts once, regardless of size. These counts cover 37 phases. The original feature audit below used a different unit of measurement.
 
 The November 30, 2026 audit grouped the user-facing features in Orca’s renderer (`ref/orca`) into 13 areas. A second reviewer checked each area against Ruca’s `orca-ui-rebuild` branch. Even a small difference in wording or layout counted as a partial match. The table records that initial audit. The numbered phases below track subsequent work.
 
@@ -442,7 +442,7 @@ Orca shows a Bots section by default and ChatStore bots exist; local only, no co
 
 ### 26. Bots, part 2: panel, items and groups
 
-Rest of the local bot surfaces; some need small new backend — 13 tasks (S 0 · M 7 · L 6)
+Rest of the local bot surfaces; some need small new backend — 14 tasks (S 0 · M 8 · L 6)
 
 - ✓ [M] Show Needs you in the sidebar and Activity — `bots/needs.rs`, `bots/panel.rs`. A bot chat adds Home and Chats tabs to the right sidebar.
 - ✓ [M] Start an automation from a bot — `bots/sidebar.rs`, `bots/panel.rs`. Home lists the bot’s automations with their next run.
@@ -457,6 +457,7 @@ Rest of the local bot surfaces; some need small new backend — 13 tasks (S 0 ·
 - ◐ [L] Add Look around suggestions — `bots/look_around.rs`, `chat/schedule/look_around.rs`. A Codex or Claude bot looks when asked or at set times on weekdays, for what its owner says to look for, and reads only. A Claude look can only read and search files inside the workspace, without a shell, and needs Claude Code 2.1.347 or later. Its suggestions carry links, are marked until seen, and become planned items or are dismissed. Off until the owner turns it on for a bot. Connected apps remain.
 - ◐ [M] Add Hand to bot on cards — `sidebar.rs`, `bots/hand_over.rs`. A Git workspace's card menu starts one new chat of the picked bot, or of a bot made in the dialog, with the workspace's path, an optional goal and the agents open there by name and state. The dialog shows the whole message before it is sent. The agents keep running and are not told. The workspace stays where it is: Ruca's bots have no home of their own to move it under, and a bot cannot yet ask an agent in another tab where things stand.
 - ✓ [M] Import bots from another app or an export folder — `bots/editor/import.rs`. Notes from OpenClaw, Hermes, OpenBot or a folder become the bot's role and memory after a review. Logins, connectors, schedules, abilities, chats and pictures stay behind, and OpenBot's database is not read.
+- ✓ [M] Let a bot ask its owner — `ruca-sessions chat/bots/by_hand.rs`, `chat/asks.rs` — In turns the owner starts by hand, a bot asks for permission and asks questions, takes steered messages, and its subagents can be stopped. Its other work is refused as before. Not for bots: Plan mode, rewind, groups.
 
 ### 27. Plugins (local)
 
