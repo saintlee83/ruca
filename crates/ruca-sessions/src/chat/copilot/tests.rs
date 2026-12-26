@@ -269,6 +269,40 @@ fn tool_calls_become_steps_with_their_result_and_files() {
 }
 
 #[test]
+fn a_step_has_its_whole_command_and_path_also_when_an_update_brings_them() {
+    let told = |updates: &[Value]| {
+        let mut steps = vec![];
+        for update in updates {
+            tool(&mut steps, update, 1);
+        }
+        steps.remove(0)
+    };
+    let ran = told(&[
+        json!({"toolCallId":"a","kind":"execute","status":"pending"}),
+        json!({"toolCallId":"a","status":"in_progress","kind":"execute",
+            "rawInput":{"command":"cat <<EOF\none\nEOF"},"locations":[{"path":"/r/x"}]}),
+    ]);
+    assert_eq!(ran.target, "cat <<EOF");
+    assert_eq!(ran.told(), ("cat <<EOF\none\nEOF", false));
+    let read = told(&[
+        json!({"toolCallId":"a","title":"View a file","kind":"read","status":"pending",
+        "rawInput":{"path":"/r/src/a.rs","view_range":[12,40]}}),
+    ]);
+    assert_eq!(
+        (&*read.target, read.file(), read.line),
+        ("a.rs", Some("/r/src/a.rs"), Some(12))
+    );
+    let sought = told(&[
+        json!({"toolCallId":"a","title":"grep","kind":"search","status":"pending",
+        "rawInput":{"pattern":"foo","path":"/r/src"}}),
+    ]);
+    assert_eq!(
+        (&*sought.target, sought.place(), sought.file()),
+        ("foo", Some("/r/src"), None)
+    );
+}
+
+#[test]
 fn a_command_s_output_is_the_one_for_people_where_that_has_more() {
     let output = |raw: Value| {
         let mut steps = vec![];

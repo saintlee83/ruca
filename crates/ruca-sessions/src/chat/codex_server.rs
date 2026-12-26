@@ -464,7 +464,8 @@ fn item(item: &Value) -> Option<Value> {
             json!({"type":"file_change","id":id,"status":status,"changes":changes})
         }
         "mcpToolCall" => {
-            json!({"type":"mcp_tool_call","id":id,"status":status,"tool":item["tool"],
+            json!({"type":"mcp_tool_call","id":id,"status":status,
+                "server":item["server"],"tool":item["tool"],
                 "result":{"content":item["result"]["content"]},"error":item["error"]})
         }
         "imageGeneration" => json!({"type":"image_generation","id":id,"status":item["status"],

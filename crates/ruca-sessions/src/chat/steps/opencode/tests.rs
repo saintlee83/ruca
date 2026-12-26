@@ -32,6 +32,7 @@ fn both_opencodes_tell_a_command_with_its_exit_code_and_time() {
         assert_eq!(steps.len(), 1);
         let step = &steps[0];
         assert_eq!(line(step), ("Ran", "cargo test", Some("1 failed")));
+        assert_eq!(step.told(), ("cargo test\n--quiet", false));
         assert_eq!((step.exit, step.failed), (Some(101), true));
         assert_eq!((step.started_ms, step.ended_ms), (Some(1000), Some(3500)));
         assert_eq!(step.id.as_deref(), Some("call_1"));
@@ -79,6 +80,10 @@ fn each_tool_reads_in_orcas_words() {
         // Without times there is no claim of any.
         assert_eq!((step.started_ms, step.ended_ms), (None, None));
     }
+    assert_eq!(cases[0].0.file(), Some("/w/src/a.rs"));
+    assert_eq!(cases[2].0.place(), Some("src"));
+    let read = ok("read", json!({"filePath": "/w/a.rs", "offset": 40}));
+    assert_eq!(read.line, Some(40));
     let todo = json!({"todos": [{"content": "Read", "status": "completed", "priority": "high"}]});
     let list = ok("todowrite", todo);
     assert_eq!(

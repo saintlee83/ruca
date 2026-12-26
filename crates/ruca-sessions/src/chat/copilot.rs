@@ -418,8 +418,10 @@ fn tool(kept: &mut Vec<steps::Step>, update: &Value, now: u64) -> bool {
             at
         }
     };
-    if kept[at].target.is_empty() {
-        kept[at].target = described.target;
+    let step = &mut kept[at];
+    if step.target.is_empty() {
+        (step.target, step.full) = (described.target, described.full);
+        (step.path, step.line) = (described.path, described.line);
     }
     let failed = match update["status"].as_str() {
         Some("completed") => false,
@@ -486,20 +488,25 @@ fn describe(update: &Value) -> steps::Step {
         _ => "",
     };
     let input = &update["rawInput"];
-    let target = input["path"]
+    let path = input["path"]
         .as_str()
-        .or(update["locations"][0]["path"].as_str())
-        .map(file_name)
-        .or_else(|| {
-            ["command", "pattern", "query", "url", "description"]
-                .iter()
-                .find_map(|key| input[key].as_str())
-        });
-    match (action, title) {
+        .or(update["locations"][0]["path"].as_str());
+    let target = match path {
+        Some(path) if !steps::has_place(action) => Some(file_name(path)),
+        _ => ["command", "pattern", "query", "url", "description"]
+            .iter()
+            .find_map(|key| input[key].as_str()),
+    };
+    let step = match (action, title) {
         ("", "") => steps::step("Tool", target.unwrap_or("")),
         // The tool's own name, or a sentence of the model: one short line of it.
         ("", title) => steps::step(&steps::step("", title).target, target.unwrap_or("")),
         (action, title) => steps::step(action, target.unwrap_or(title)),
+    };
+    steps::Step {
+        path: path.and_then(steps::whole_path),
+        line: input["view_range"][0].as_u64().filter(|line| *line > 0),
+        ..step
     }
 }
 

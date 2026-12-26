@@ -6,7 +6,7 @@ use super::{
     edits::{self, Edit},
     opened_pulls,
     outputs::{self, Output},
-    subagents::{self, Background, Subagent},
+    subagents::{self, Background, Subagent, Text},
     timing,
 };
 use serde::{Deserialize, Serialize};
@@ -16,6 +16,8 @@ mod opencode;
 
 /// At most this many are kept per turn; later ones are dropped.
 pub const LIMIT: usize = 200;
+/// The most characters of `Step::target`, before the `…` of one that was cut.
+const LINE: usize = 200;
 
 /// One step: what was done, such as `Read`, and to what, such as a file's name. A step of
 /// Orca's reasoning keeps what was thought, a compaction that failed the provider's words, and
@@ -87,6 +89,62 @@ pub struct Step {
     /// The path of the picture the agent opened.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub viewed: Option<String>,
+    /// All of the command, or of what else `target` has the first line of, if that is not all.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub full: Option<Text>,
+    /// The file the call was for, or where it searched or ran, as the provider wrote it, and the
+    /// line, from 1, at which it began to read.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub path: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub line: Option<u64>,
+    /// The MCP server whose tool was called, where the tool's name does not say it as Claude's do.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub server: Option<String>,
+}
+
+impl Step {
+    /// The command, or what else the call was given, and whether only its start was kept.
+    pub fn told(&self) -> (&str, bool) {
+        match &self.full {
+            Some(full) => (&full.text, full.cut),
+            // One kept before `full` was.
+            None => (&self.target, self.target.chars().nth(LINE).is_some()),
+        }
+    }
+
+    /// The file the call was for, as the provider wrote it.
+    pub fn file(&self) -> Option<&str> {
+        let edited = self.edit.as_ref().map(|edit| &*edit.path);
+        edited.or(self.path.as_deref().filter(|_| !has_place(&self.action)))
+    }
+
+    /// Where it searched or ran, as the provider wrote it, if that was said.
+    pub fn place(&self) -> Option<&str> {
+        self.path.as_deref().filter(|_| has_place(&self.action))
+    }
+
+    /// The MCP server whose tool was called, and the tool's own name.
+    pub fn mcp(&self) -> Option<(&str, &str)> {
+        if let Some(server) = &self.server {
+            let named = self.action.strip_prefix("mcp_");
+            let named = named.and_then(|rest| rest.strip_prefix(&**server)?.strip_prefix('_'));
+            return Some((server, named.unwrap_or(&self.target)));
+        }
+        // As Orca reads Claude's names, though a server's own can hold two underscores too.
+        let (server, tool) = self.action.strip_prefix("mcp__")?.split_once("__")?;
+        (!server.is_empty() && !tool.is_empty()).then_some((server, tool))
+    }
+}
+
+/// Whether the path of such a call is where it looked or ran, not what it was for.
+pub(super) fn has_place(action: &str) -> bool {
+    ["Searched", "Ran"].contains(&action)
+}
+
+/// A path as a step keeps it: one that was cut would lead to another file.
+pub(super) fn whole_path(path: &str) -> Option<String> {
+    edits::named(path).then(|| path.to_owned())
 }
 
 /// Orca's words for a picture the agent makes, made, could not make, and one that cannot be shown.
@@ -451,17 +509,19 @@ pub(super) fn of(provider: Provider, event: &Value) -> Vec<Step> {
         (Provider::Claude, "system") if !event["parent_tool_use_id"].is_string() => {
             compaction(event)
         }
-        (Provider::Gemini, "tool_use") => vec![Step {
-            id: event["tool_id"].as_str().map(str::to_owned),
-            edit: edits::asked(
-                event["tool_name"].as_str().unwrap_or(""),
-                &event["parameters"],
-            ),
-            ..tool(
-                event["tool_name"].as_str().unwrap_or("Tool"),
-                &event["parameters"],
-            )
-        }],
+        (Provider::Gemini, "tool_use") => {
+            let name = event["tool_name"].as_str().unwrap_or("Tool");
+            // `mcp_server_tool`: Gemini itself parts such a name at the first underscore.
+            let mcp = name.strip_prefix("mcp_").and_then(|n| n.split_once('_'));
+            vec![Step {
+                id: event["tool_id"].as_str().map(str::to_owned),
+                edit: edits::asked(name, &event["parameters"]),
+                server: mcp
+                    .filter(|(server, tool)| !server.is_empty() && !tool.is_empty())
+                    .map(|(server, _)| server.to_owned()),
+                ..tool(name, &event["parameters"])
+            }]
+        }
         // Codex's task list arrives when it starts and with each update, not only at the end:
         // each comes as the same item, so its step is replaced, not repeated.
         (Provider::Codex, "item.started" | "item.updated" | "item.completed")
@@ -564,6 +624,7 @@ pub(super) fn of(provider: Provider, event: &Value) -> Vec<Step> {
                     vec![Step {
                         id,
                         viewed: picture(path),
+                        path: whole_path(path),
                         ..step("Viewed image", file_name(path))
                     }]
                 }
@@ -577,6 +638,10 @@ pub(super) fn of(provider: Provider, event: &Value) -> Vec<Step> {
                         all,
                         failed: item["status"] == "failed",
                         gave: pictures(content),
+                        server: item["server"]
+                            .as_str()
+                            .map(|server| step("", server).target)
+                            .filter(|server| !server.is_empty()),
                         ..step("Called", item["tool"].as_str().unwrap_or(""))
                     }]
                 }
@@ -615,8 +680,7 @@ pub(super) fn picture(path: &str) -> Option<String> {
     let known = shown
         .iter()
         .any(|kind| extension.eq_ignore_ascii_case(kind));
-    // One that was cut short would lead to another file.
-    (known && path.len() <= 4096).then(|| path.to_owned())
+    whole_path(path).filter(|_| known)
 }
 
 /// A named tool call, put in Orca's words where it has them.
@@ -626,9 +690,13 @@ fn tool(name: &str, input: &Value) -> Step {
         "Edit" | "MultiEdit" | "NotebookEdit" | "replace" => "Edited",
         "Write" | "write_file" => "Wrote",
         "Bash" | "run_shell_command" => "Ran",
-        "Grep" | "Glob" | "search_file_content" | "glob" | "WebSearch" | "google_web_search" => {
-            "Searched"
-        }
+        "Grep"
+        | "Glob"
+        | "search_file_content"
+        | "grep_search"
+        | "glob"
+        | "WebSearch"
+        | "google_web_search" => "Searched",
         "WebFetch" | "web_fetch" => "Fetched",
         "Task" | "Agent" => "Started agent",
         "TodoWrite" => {
@@ -649,31 +717,46 @@ fn tool(name: &str, input: &Value) -> Step {
         }
         other => other,
     };
-    let path = ["file_path", "absolute_path", "path", "notebook_path"]
-        .iter()
-        .find_map(|key| input[key].as_str());
+    let path = [
+        "file_path",
+        "absolute_path",
+        "path",
+        "notebook_path",
+        "dir_path",
+    ]
+    .iter()
+    .find_map(|key| input[key].as_str());
     let target = match path {
-        Some(path) => file_name(path),
-        None => ["command", "pattern", "query", "url", "description"]
+        Some(path) if !has_place(action) => file_name(path),
+        _ => ["command", "pattern", "query", "url", "description"]
             .iter()
             .find_map(|key| input[key].as_str())
             .unwrap_or(""),
     };
+    let line = match name {
+        "Read" => &input["offset"],
+        "read_file" => &input["start_line"],
+        _ => &Value::Null,
+    };
     Step {
         viewed: path.filter(|_| action == "Read").and_then(picture),
+        path: path.and_then(whole_path),
+        line: line.as_u64().filter(|line| *line > 0),
         ..step(action, target)
     }
 }
 
 pub(super) fn step(action: &str, target: &str) -> Step {
-    // One line of a long command or query is enough to say what it was.
-    let line = target.lines().next().unwrap_or("").trim();
-    let target = match line.char_indices().nth(200) {
+    // One line of a long command or query is enough to say what it was; `full` has the rest.
+    let all = target.trim();
+    let line = all.lines().next().unwrap_or("").trim();
+    let target = match line.char_indices().nth(LINE) {
         Some((end, _)) => format!("{}…", &line[..end]),
         None => line.to_owned(),
     };
     Step {
         action: action.to_owned(),
+        full: (target != all).then(|| Text::of(all)),
         target,
         ..Step::default()
     }
@@ -764,6 +847,123 @@ mod tests {
         assert!(of(Provider::Codex, &json!({"type": "assistant"})).is_empty());
         let long = "x".repeat(300);
         assert_eq!(step("Ran", &long).target.chars().count(), 201);
+    }
+
+    #[test]
+    fn a_step_has_all_of_its_command_its_path_and_its_server() {
+        let claude = |name: &str, input: Value| {
+            let call = json!({"type": "assistant", "message": {"content": [
+                {"type": "tool_use", "id": "1", "name": name, "input": input}]}});
+            of(Provider::Claude, &call).remove(0)
+        };
+        let gemini = |name: &str, input: Value| {
+            let call = json!({"type": "tool_use", "tool_name": name, "parameters": input});
+            of(Provider::Gemini, &call).remove(0)
+        };
+        let codex = |item: Value| {
+            let event = json!({"type": "item.completed", "item": item});
+            of(Provider::Codex, &event).remove(0)
+        };
+        let script = "cat <<EOF > a\none\nEOF";
+        for step in [
+            claude("Bash", json!({"command": script, "description": "Write"})),
+            gemini(
+                "run_shell_command",
+                json!({"command": format!("\n{script}\n")}),
+            ),
+            codex(json!({"type": "command_execution", "command": script})),
+        ] {
+            assert_eq!((&*step.action, &*step.target), ("Ran", "cat <<EOF > a"));
+            assert_eq!(step.told(), (script, false));
+        }
+        // It is kept once where one line is all of it.
+        assert_eq!(claude("Bash", json!({"command": "ls"})).full, None);
+
+        let read = claude("Read", json!({"file_path": "/w/src/a.rs", "offset": 120}));
+        let same = gemini(
+            "read_file",
+            json!({"file_path": "src/a.rs", "start_line": 9}),
+        );
+        assert_eq!(
+            (&*read.target, read.file(), read.line),
+            ("a.rs", Some("/w/src/a.rs"), Some(120))
+        );
+        assert_eq!((same.file(), same.line), (Some("src/a.rs"), Some(9)));
+        let long = "a/".repeat(3000);
+        assert_eq!(claude("Read", json!({"file_path": long})).file(), None);
+        let change = json!({"type": "file_change", "status": "failed",
+            "changes": [{"path": "/w/src/b.rs", "kind": "update"}]});
+        assert_eq!(codex(change).file(), Some("/w/src/b.rs"));
+
+        // What was looked for, then where.
+        for step in [
+            claude("Grep", json!({"pattern": "foo", "path": "/w/src"})),
+            gemini(
+                "grep_search",
+                json!({"pattern": "foo", "dir_path": "/w/src"}),
+            ),
+        ] {
+            assert_eq!((&*step.action, &*step.target), ("Searched", "foo"));
+            assert_eq!((step.place(), step.file()), (Some("/w/src"), None));
+        }
+        let ran = json!({"command": "make", "dir_path": "sub"});
+        assert_eq!(gemini("run_shell_command", ran).target, "make");
+
+        let search = json!({"query": "bugs"});
+        let step = claude("mcp__github__find_issues", search.clone());
+        assert_eq!(step.mcp(), Some(("github", "find_issues")));
+        assert_eq!(step.target, "bugs");
+        let step = gemini("mcp_github_find_issues", search);
+        assert_eq!(step.mcp(), Some(("github", "find_issues")));
+        let call = json!({"type": "mcp_tool_call", "server": "github", "tool": "find_issues"});
+        assert_eq!(codex(call).mcp(), Some(("github", "find_issues")));
+        // Kept before the server was, or no such call.
+        assert_eq!(step_of("Called", "find_issues").mcp(), None);
+        assert_eq!(claude("mcp__github__", json!({})).mcp(), None);
+        assert_eq!(gemini("mcp_github", json!({})).mcp(), None);
+    }
+
+    fn step_of(action: &str, target: &str) -> Step {
+        serde_json::from_value(json!({"action": action, "target": target})).unwrap()
+    }
+
+    #[test]
+    fn a_long_command_is_cut_and_says_so_and_other_versions_read_the_step() {
+        let long = format!("cat <<EOF\n{}\nEOF", "é".repeat(9000));
+        let cut = step("Ran", &long);
+        let (told, is_cut) = cut.told();
+        assert!(is_cut && long.starts_with(told));
+        assert_eq!(told.chars().count(), 8 * 1024);
+        // An earlier Ruca reads the words it knows; its own steps say what they lack.
+        let kept = serde_json::to_value(&cut).unwrap();
+        assert_eq!(kept["target"], "cat <<EOF");
+        assert_eq!(
+            serde_json::to_value(step("Ran", "ls")).unwrap(),
+            json!({"action": "Ran", "target": "ls"})
+        );
+        assert_eq!(step_of("Ran", "ls").told(), ("ls", false));
+        assert!(step_of("Ran", &format!("{}…", "x".repeat(200))).told().1);
+        // What a subagent ran is told the same way.
+        let call = |id: &str, name: &str, parent: Value| {
+            json!({"type": "assistant", "parent_tool_use_id": parent, "message": {"content": [
+                {"type": "tool_use", "id": id, "name": name,
+                 "input": {"command": "a\nb", "description": "Look", "prompt": "Look"}}]}})
+        };
+        let mut steps = vec![];
+        observe(
+            &mut steps,
+            Provider::Claude,
+            &call("1", "Agent", Value::Null),
+            1,
+        );
+        observe(
+            &mut steps,
+            Provider::Claude,
+            &call("2", "Bash", json!("1")),
+            2,
+        );
+        let inside = &steps[0].agent.as_ref().unwrap().steps[0];
+        assert_eq!(inside.told(), ("a\nb", false));
     }
 
     #[test]

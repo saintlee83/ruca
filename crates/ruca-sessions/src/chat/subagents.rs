@@ -118,7 +118,7 @@ pub struct Text {
 }
 
 impl Text {
-    fn of(text: &str) -> Self {
+    pub(super) fn of(text: &str) -> Self {
         let text = text.trim();
         let end = text.char_indices().nth(TEXT_LIMIT).map(|(end, _)| end);
         Self {
@@ -537,7 +537,8 @@ pub(super) fn report(steps: &mut [Step], provider: Provider, event: &Value) -> b
             let command = event["task_type"] == "local_bash" && event["is_backgrounded"] == true;
             if workflow {
                 // The call itself only holds the script.
-                step.target = steps::step("", event["description"].as_str().unwrap_or("")).target;
+                let told = steps::step("", event["description"].as_str().unwrap_or(""));
+                (step.target, step.full) = (told.target, told.full);
             }
             let behind = workflow || command;
             if behind {
