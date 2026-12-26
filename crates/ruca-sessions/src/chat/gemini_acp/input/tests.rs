@@ -31,7 +31,8 @@ fn a_named_file_is_a_link_and_all_else_stays_as_it_was_typed() {
     assert_eq!(parts("@\"a b.txt\"!"), ["<file://a b.txt>", "!"]);
     #[cfg(unix)]
     assert_eq!(parts(r"@a\ b.txt é"), ["<file://a b.txt>", " é"]);
-    // It would ask before it reads a file elsewhere, and the rest is no name.
+    assert_eq!(parts("see:@\"a b.txt\""), ["see:", "<file://a b.txt>"]);
+    // It would ask before it reads a file elsewhere, and the rest is no name or part of a word.
     let outside = format!(
         "@{}",
         root.path()
@@ -51,6 +52,9 @@ fn a_named_file_is_a_link_and_all_else_stays_as_it_was_typed() {
         "@../secret.txt",
         "@/no/such/file",
         "@**/x",
+        "me@example.com cloned git@github.com:org/repo.git",
+        "`/tmp/photo@2x.png`",
+        "class:\n@Component({})",
         &outside,
     ] {
         assert_eq!(parts(text), [text], "{text}");
@@ -58,9 +62,21 @@ fn a_named_file_is_a_link_and_all_else_stays_as_it_was_typed() {
 }
 
 #[test]
+fn a_picture_goes_along_without_links() {
+    let folder = tempfile::tempdir().unwrap();
+    let folder = folder.path().canonicalize().unwrap();
+    fs::write(folder.join("a.txt"), "").unwrap();
+    let message = vec![json!({"type":"image"}), words("Compare it with @a.txt")];
+    assert_eq!(blocks(Message::Gemini(message.clone()), &folder), message);
+    let named = Message::Stdin("Compare it with @a.txt".into());
+    assert_eq!(blocks(named, &folder)[1]["type"], "resource_link");
+}
+
+#[test]
 fn a_command_does_not_go_over_the_protocol() {
     let stdin = |text: &str| Message::Stdin(text.to_owned());
     assert!(is_command(&stdin("/deploy")) && is_command(&stdin("\n $memory show")));
+    assert!(is_command(&stdin("\u{feff}/extensions install x")));
     assert!(!is_command(&stdin("Run /deploy")));
     assert!(!is_command(&Message::Gemini(vec![words("/deploy")])));
 }
@@ -90,7 +106,7 @@ fn a_sandbox_is_found_where_gemini_looks_for_it() {
     for (value, on) in [
         ("docker", true),
         ("true", true),
-        ("false", false),
+        (" False", false),
         ("0", false),
     ] {
         assert_eq!(found(&[("GEMINI_SANDBOX", value)]), on);
@@ -108,8 +124,34 @@ fn a_sandbox_is_found_where_gemini_looks_for_it() {
         fs::write(&file, on.replace("true", "false")).unwrap();
         assert!(!found(&[]), "{file:?}");
     }
-    fs::write(root.path().join("up/.env"), "GEMINI_SANDBOX=docker\n").unwrap();
-    assert!(found(&[]));
+    let env = root.path().join("up/.env");
+    for (set, on) in [
+        ("GEMINI_SANDBOX=docker", true),
+        ("export GEMINI_SANDBOX = \"true\"", true),
+        ("GEMINI_SANDBOX=false # not here", false),
+        ("# GEMINI_SANDBOX=docker", false),
+        ("GEMINI_SANDBOX=", false),
+    ] {
+        fs::write(&env, format!("A=1\n{set}\n")).unwrap();
+        assert_eq!(found(&[]), on, "{set}");
+    }
+}
+
+#[test]
+fn settings_can_turn_the_sandbox_on_in_an_object() {
+    for (set, on) in [
+        (r#"{ "enabled": true, "command": "docker" }"#, true),
+        (r#"{ "command": "docker", "enabled": false }"#, false),
+        (
+            r#"{ "command": "docker" }, "other": { "enabled": true }"#,
+            false,
+        ),
+        (r#""docker""#, true),
+        ("null", false),
+    ] {
+        let settings = format!(r#"{{ "tools": {{ "sandbox": {set} }} }}"#);
+        assert_eq!(turned_on(&settings), on, "{settings}");
+    }
 }
 
 #[test]
@@ -162,6 +204,22 @@ fn hooks_for_tools_are_found_where_gemini_looks_for_them() {
     }
 }
 
+#[test]
+fn the_defaults_of_a_computer_lie_beside_its_settings() {
+    let root = tempfile::tempdir().unwrap();
+    let mut cmd = Command::new("gemini");
+    cmd.env("GEMINI_CLI_HOME", root.path().join("home"))
+        .env("GEMINI_CLI_SYSTEM_DEFAULTS_PATH", "")
+        .env(
+            "GEMINI_CLI_SYSTEM_SETTINGS_PATH",
+            root.path().join("all.json"),
+        );
+    assert!(!hooked(&cmd, root.path()));
+    let defaults = root.path().join("system-defaults.json");
+    fs::write(defaults, hook("BeforeTool", "guard")).unwrap();
+    assert!(hooked(&cmd, root.path()));
+}
+
 fn hook(event: &str, command: &str) -> String {
     json!({"hooks":{event:[{"matcher":"*","hooks":[{"type":"command","command":command}]}]}})
         .to_string()
@@ -181,7 +239,8 @@ fn a_hook_that_only_tells_the_state_of_a_terminal_guards_nothing() {
             &orca.replace("; then", guard)
         )));
     }
-    for command in [&ruca, &before, &orca] {
+    let first = format!("if [ -x {script} ]; then /bin/sh {script}; fi");
+    for command in [&ruca, &first, &before, &orca] {
         let settings = hook("BeforeTool", command);
         assert!(!holds_hooks(&settings), "{settings}");
         // The user's own beside it, or made out of it.
@@ -192,6 +251,31 @@ fn a_hook_that_only_tells_the_state_of_a_terminal_guards_nothing() {
             "BeforeTool",
             &format!("{command}; guard")
         )));
+    }
+    let encoded = |script: &str| {
+        let bytes: Vec<_> = script.encode_utf16().flat_map(u16::to_le_bytes).collect();
+        let shell = "C:/Windows/System32/WindowsPowerShell/v1.0/powershell.exe -NoProfile";
+        format!("{shell} -EncodedCommand {}", STANDARD.encode(bytes))
+    };
+    let script = r"'C:\Users\A B\.orca\agent-hooks\gemini-hook.cmd'";
+    let shell = format!(
+        "if (Test-Path -LiteralPath {script} -PathType Leaf) {{ & {script}; exit $LASTEXITCODE }}; exit 0"
+    );
+    for command in [
+        r"C:\Users\a\.orca\agent-hooks\gemini-hook.cmd",
+        "C:/Users/a/.orca/agent-hooks/gemini-hook.cmd",
+        &encoded(&shell),
+    ] {
+        assert!(!holds_hooks(&hook("AfterTool", command)), "{command}");
+    }
+    for command in [
+        "guard & C:/Users/a/.orca/agent-hooks/gemini-hook.cmd",
+        "C:/Users/a/.orca/agent-hooks/gemini-hook.cmd & guard",
+        &encoded(&format!("& 'guard'; {shell}")),
+        &encoded("guard"),
+        "powershell.exe -EncodedCommand ?",
+    ] {
+        assert!(holds_hooks(&hook("AfterTool", command)), "{command}");
     }
     for none in [
         "",

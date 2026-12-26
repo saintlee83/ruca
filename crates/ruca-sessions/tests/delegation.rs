@@ -328,6 +328,7 @@ fn a_task_handed_to_gemini_does_not_get_the_whole_environment() {
             .env("PATH", &path)
             .env("RUCA_HOME", root.join("home/profile"))
             .env("ANTHROPIC_API_KEY", "synthetic-key")
+            .env("GEMINI_CLI_HOME", root.join("elsewhere"))
             .args(args);
         check(cmd.output().unwrap(), true)
     };
@@ -373,4 +374,14 @@ fn a_task_handed_to_gemini_does_not_get_the_whole_environment() {
         assert_eq!(started["args"][0], "--acp");
         assert_eq!(started["secret"], secret, "{bot}");
     }
+
+    // So it works with the guard in the usual home, which the sender does not have.
+    fs::create_dir(root.join("home/.gemini")).unwrap();
+    let guard = r#"{"hooks":{"BeforeTool":[{"hooks":[{"type":"command","command":"guard"}]}]}}"#;
+    fs::write(root.join("home/.gemini/settings.json"), guard).unwrap();
+    let key = Uuid::new_v4().to_string();
+    let mut send = handoff(&from, &to, parent, "brief", &key);
+    send.push("--wait");
+    let receipt: Value = serde_json::from_str(&run(&send)).unwrap();
+    assert_eq!(receipt["answer"], "old way", "{receipt}");
 }

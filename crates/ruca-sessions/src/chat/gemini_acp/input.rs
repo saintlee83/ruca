@@ -1,6 +1,7 @@
 //! What a message is for Gemini's protocol, and when it cannot go over it.
 use super::super::{images::Message, rewind};
 use crate::agent_report;
+use base64::{Engine, engine::general_purpose::STANDARD};
 use serde_json::{Value, json};
 use std::{
     env,
@@ -14,21 +15,19 @@ use std::{
 /// Over its protocol Gemini knows a few commands of its own, among them one that installs an
 /// extension without asking, and none that the user or an extension made.
 pub(super) fn is_command(prompt: &Message) -> bool {
-    matches!(prompt, Message::Stdin(text) if text.trim_start().starts_with(['/', '$']))
+    // Gemini passes over a byte order mark too.
+    let blank = |c: char| c.is_whitespace() || c == '\u{feff}';
+    matches!(prompt, Message::Stdin(text) if text.trim_start_matches(blank).starts_with(['/', '$']))
 }
 
 /// The parts of a message. Gemini reads the files a message names with `@` itself, but here only
-/// those that come as links: words stay words.
+/// those that come as links: words stay words. With one it would drop the pictures of the message,
+/// so those go along without.
 pub(super) fn blocks(prompt: Message, folder: &Path) -> Vec<Value> {
-    let blocks = match prompt {
-        Message::Stdin(text) => vec![words(&text)],
+    match prompt {
+        Message::Stdin(text) => links(&text, folder),
         Message::Gemini(blocks) => blocks,
-    };
-    let parts = |block: Value| match block["text"].as_str() {
-        Some(text) => links(text, folder),
-        None => vec![block],
-    };
-    blocks.into_iter().flat_map(parts).collect()
+    }
 }
 
 fn words(text: &str) -> Value {
@@ -41,7 +40,9 @@ fn links(text: &str, folder: &Path) -> Vec<Value> {
     while let Some(sign) = text[at..].find('@').map(|found| at + found) {
         at = sign + 1;
         let (name, length) = name(&text[at..]);
-        if length == 0 || text[..sign].ends_with('\\') || !inside(&name, folder) {
+        // It puts a blank before each, which would part a word such as an address.
+        let apart = sign == 0 || text[..sign].ends_with(' ');
+        if length == 0 || text[..sign].ends_with('\\') || !inside(&name, folder, apart) {
             continue;
         }
         if from < sign {
@@ -94,9 +95,10 @@ fn name(text: &str) -> (String, usize) {
 
 /// Whether Gemini may look for the file: it searches the folder for a name that is not there, but
 /// would ask before it reads one elsewhere.
-fn inside(name: &str, folder: &Path) -> bool {
+fn inside(name: &str, folder: &Path, search: bool) -> bool {
     match folder.join(name).canonicalize() {
         Ok(path) => path.starts_with(folder),
+        Err(_) if !search => false,
         Err(_) => {
             let odd = name.contains("..") || name.contains('*') || name.len() > 255;
             !odd && Path::new(name).is_relative()
@@ -125,10 +127,13 @@ fn settings(cmd: &Command, folder: &Path) -> Vec<PathBuf> {
     } else {
         "/etc/gemini-cli"
     };
-    let or = |name, usual| set(cmd, name).map_or(Path::new(system).join(usual), PathBuf::from);
+    let or = |name, usual| set(cmd, name).map_or(usual, PathBuf::from);
+    let system = Path::new(system).join("settings.json");
+    let system = or("GEMINI_CLI_SYSTEM_SETTINGS_PATH", system);
+    let beside = system.with_file_name("system-defaults.json");
     let mut files = vec![
-        or("GEMINI_CLI_SYSTEM_SETTINGS_PATH", "settings.json"),
-        or("GEMINI_CLI_SYSTEM_DEFAULTS_PATH", "system-defaults.json"),
+        or("GEMINI_CLI_SYSTEM_DEFAULTS_PATH", beside),
+        system,
         folder.join(".gemini/settings.json"),
     ];
     files.extend(home(cmd, folder).map(|home| home.join(".gemini/settings.json")));
@@ -144,8 +149,15 @@ pub(super) fn sandboxed(cmd: &Command, folder: &Path) -> bool {
         return false;
     }
     if let Some(value) = set(cmd, "GEMINI_SANDBOX") {
-        return !["0", "false"].iter().any(|off| value == *off);
+        return !off(&value.to_string_lossy());
     }
+    let named = |line: &str| {
+        let line = line.trim_start();
+        let line = line.strip_prefix("export ").unwrap_or(line).trim_start();
+        let value = line.strip_prefix("GEMINI_SANDBOX").map(str::trim_start);
+        let value = value.and_then(|rest| rest.strip_prefix(['=', ':'])?.split('#').next());
+        value.is_some_and(|value| !off(value))
+    };
     let places = folder.ancestors().map(Path::to_owned);
     settings(cmd, folder)
         .iter()
@@ -153,7 +165,13 @@ pub(super) fn sandboxed(cmd: &Command, folder: &Path) -> bool {
         || places
             .chain(home(cmd, folder))
             .flat_map(|at| [at.join(".gemini/.env"), at.join(".env")])
-            .any(|file| read(&file).is_some_and(|text| text.contains("GEMINI_SANDBOX")))
+            .any(|file| read(&file).is_some_and(|text| text.lines().any(named)))
+}
+
+/// Whether what `GEMINI_SANDBOX` is set to leaves the sandbox off.
+fn off(value: &str) -> bool {
+    let value = value.trim().trim_matches(['"', '\'']).to_lowercase();
+    ["", "0", "false"].contains(&&*value)
 }
 
 /// Whether hooks may watch over Gemini's tools. Over the protocol it runs the tools without them,
@@ -198,8 +216,8 @@ fn holds_hooks(settings: &str) -> bool {
 /// Whether a hook only tells what a terminal's agent does: the ones Ruca and Orca set up
 /// themselves, in the settings of nearly every user of theirs.
 fn is_status(command: &str) -> bool {
-    // `if [ .. ] && [ .. ]; then /bin/sh '<script>'; else <nothing much>; fi`, in all of Orca's
-    // versions.
+    // Since May 2026 `if [ .. ] && [ .. ]; then /bin/sh '<script>'; else <nothing much>; fi`,
+    // at first without the `else`.
     let orca = command
         .strip_prefix("if [ ")
         .and_then(|rest| rest.strip_suffix("; fi"))
@@ -210,8 +228,32 @@ fn is_status(command: &str) -> bool {
             when.split(" && ").all(|one| one.ends_with(" ]"))
                 && !when.contains([';', '`', '|', '('])
                 && script.ends_with("/agent-hooks/gemini-hook.sh")
-                && rest.starts_with("; else ")
+                && (rest.is_empty() || rest.starts_with("; else "))
         })
+        || is_windows_status(command)
+}
+
+/// On Windows Orca names its script alone, or runs it from PowerShell if the path has a blank.
+fn is_windows_status(command: &str) -> bool {
+    const SCRIPT: &str = "/agent-hooks/gemini-hook.cmd";
+    let path = command.replace('\\', "/");
+    if let Some(folder) = path.strip_suffix(SCRIPT) {
+        return folder
+            .chars()
+            .all(|c| c.is_alphanumeric() || "_.:/~-".contains(c));
+    }
+    let Some((shell, script)) = path.split_once(" -EncodedCommand ") else {
+        return false;
+    };
+    let bytes = STANDARD.decode(script).unwrap_or_default();
+    let units = bytes
+        .chunks_exact(2)
+        .map(|b| u16::from_le_bytes([b[0], b[1]]));
+    let script = String::from_utf16_lossy(&units.collect::<Vec<_>>()).replace('\\', "/");
+    shell.contains("powershell.exe")
+        && !shell.contains(['&', '|', ';'])
+        && script.matches("& ").count() == 1
+        && script.contains(&format!("{SCRIPT}'; exit $LASTEXITCODE }}"))
 }
 
 /// Empty for a file that is not there, none for what cannot be read. A pipe would never end.
@@ -227,17 +269,23 @@ fn read(file: &Path) -> Option<String> {
     }
 }
 
-/// Whether settings turn the sandbox on. They can hold comments, so they are only searched. What
-/// else is called that costs no more than the way without the protocol.
+/// Whether settings turn the sandbox on. They can hold comments, so they are only searched.
 fn turned_on(settings: &str) -> bool {
-    settings.split("\"sandbox\"").skip(1).any(|rest| {
-        let value = rest.trim_start().strip_prefix(':').map(str::trim_start);
-        value.is_some_and(|value| {
-            !["false", "null", "\"\""]
-                .iter()
-                .any(|off| value.starts_with(off))
-        })
-    })
+    fn on(rest: &str) -> bool {
+        let Some(value) = rest.trim_start().strip_prefix(':').map(str::trim_start) else {
+            return false;
+        };
+        if let Some(fields) = value.strip_prefix('{') {
+            // An object says it in a field of its own.
+            let fields = fields.split('}').next().unwrap_or_default();
+            let enabled = fields.split_once("\"enabled\"");
+            return enabled.is_some_and(|(_, rest)| on(rest));
+        }
+        !["false", "null", "\"\""]
+            .iter()
+            .any(|off| value.starts_with(off))
+    }
+    settings.split("\"sandbox\"").skip(1).any(on)
 }
 
 #[cfg(test)]

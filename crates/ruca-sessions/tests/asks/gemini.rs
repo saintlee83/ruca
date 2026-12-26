@@ -260,6 +260,7 @@ fn the_answer_holds_what_gemini_said_and_not_its_notices() -> io::Result<()> {
             let turn = f.turn("mode:yolo")?;
             assert_eq!((&*turn.state, &*turn.answer), ("failed", "Before"));
             assert!(turn.error.unwrap().contains("more rights than you chose"));
+            assert!(!f.dir.join("made").exists(), "it went on");
             for (reason, why) in [
                 ("max_tokens", "longest answer"),
                 ("max_turn_requests", "most steps"),

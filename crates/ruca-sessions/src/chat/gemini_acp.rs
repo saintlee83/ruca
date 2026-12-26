@@ -12,6 +12,7 @@ use rusqlite::params;
 use serde_json::{Value, json};
 use std::{
     collections::BTreeSet,
+    env,
     io::{self, BufRead, BufReader, BufWriter, Read, Write},
     path::Path,
     process::{Child, Command, Stdio},
@@ -55,8 +56,9 @@ struct Peer<'a> {
     chats: &'a Chats,
     chat: Uuid,
     sid: Uuid,
-    /// The ID of the last request.
+    /// The ID of the last request, and whether Gemini still works on it.
     last: u64,
+    busy: bool,
     /// Until when Gemini has to have answered, before its turn starts.
     until: Option<Instant>,
     /// A new session that is not the chat's yet.
@@ -301,6 +303,7 @@ impl Peer<'_> {
         let id = self.last;
         let mut request = json!({"jsonrpc":"2.0","id":id,"method":method});
         request["params"] = params;
+        self.busy = true;
         self.send(&request)?;
         drop(request);
         loop {
@@ -328,6 +331,7 @@ impl Peer<'_> {
                     notify(&frame["params"])?;
                 }
             } else if frame["id"].as_u64() == Some(id) {
+                self.busy = false;
                 if let Some(error) = frame.get("error") {
                     return Ok(Err(error.clone()));
                 }
@@ -476,27 +480,33 @@ impl Chats {
             },
             pictures: matches!(prompt, images::Message::Gemini(_)),
         };
+        let mut cmd = Command::new(&agent.exe);
+        if agent.handoff {
+            // A task handed over by another bot does not get the whole environment. This way
+            // `input` sees that, too.
+            for (name, _) in env::vars_os() {
+                cmd.env_remove(name);
+            }
+        }
+        for (name, value) in base.get_envs() {
+            match value {
+                Some(value) => cmd.env(name, value),
+                None => cmd.env_remove(name),
+            };
+        }
         let opened = if input::is_command(prompt) {
             Err(invalid(
                 "A message that begins with `/` or `$` goes to it as a command",
             ))
-        } else if input::sandboxed(base, &chat.cwd) {
+        } else if input::sandboxed(&cmd, &chat.cwd) {
             Err(invalid(
-                "Gemini CLI takes neither pictures nor questions while its sandbox is on",
+                "Gemini CLI takes neither pictures nor questions while its sandbox is on (`tools.sandbox` in its settings, or `GEMINI_SANDBOX`)",
             ))
-        } else if input::hooked(base, &chat.cwd) {
+        } else if input::hooked(&cmd, &chat.cwd) {
             Err(invalid(
-                "Gemini CLI takes neither pictures nor questions while its tools have hooks",
+                "Gemini CLI takes neither pictures nor questions while its tools have hooks (`BeforeTool` or `AfterTool` in its settings, the project's or an extension's)",
             ))
         } else {
-            // Not a new one: a task handed over by another bot does not get the whole environment.
-            let mut cmd = agent.command();
-            for (name, value) in base.get_envs() {
-                match value {
-                    Some(value) => cmd.env(name, value),
-                    None => cmd.env_remove(name),
-                };
-            }
             cmd.args(["--acp", "--approval-mode", approval]);
             cmd.args(model.iter().flat_map(|model| ["--model", *model]));
             cmd.args(base.get_args());
@@ -557,6 +567,7 @@ impl Chats {
             chat: chat.id,
             sid,
             last: 0,
+            busy: false,
             until: None,
             fresh: None,
             native: None,
@@ -589,7 +600,7 @@ impl Chats {
         prompt: images::Message,
     ) -> io::Result<()> {
         let Opened {
-            child,
+            mut child,
             diagnostics,
             mut peer,
             session,
@@ -597,6 +608,12 @@ impl Chats {
         } = opened;
         let blocks = input::blocks(prompt, &chat.cwd);
         let turn = self.gemini_prompt((chat.id, sid), &mut peer, &session.thread, mode, blocks);
+        let gone = [io::ErrorKind::UnexpectedEof, io::ErrorKind::BrokenPipe];
+        if peer.busy && turn.as_ref().is_err_and(|e| !gone.contains(&e.kind())) {
+            // Ruca gave up what Gemini still works on, and it would go on with its tools.
+            kill(&mut child);
+            return turn;
+        }
         if session.closes {
             let _ = peer.send(&json!({"jsonrpc":"2.0","id":peer.last + 1,
                 "method":"session/close","params":{"sessionId":session.thread}}));
@@ -689,7 +706,7 @@ impl Chats {
             }
             Some("max_turn_requests") => {
                 return Err(invalid(
-                    "Gemini reached the most steps its settings allow in a turn",
+                    "Gemini reached the most steps its settings allow in a turn, or it repeated itself",
                 ));
             }
             other => {
@@ -721,7 +738,11 @@ fn failure(error: &Value) -> io::Error {
     let said = said.or(error["message"].as_str());
     let said = said.unwrap_or("Gemini ACP request failed");
     let inner = serde_json::from_str::<Value>(said).unwrap_or_default();
-    let said = inner["error"]["message"].as_str().unwrap_or(said);
+    let mut said = inner["error"]["message"].as_str().unwrap_or(said);
+    // With no more than a key in its environment it opens a new session, but none that was saved.
+    if error["code"] == -32000 && said.starts_with("Authentication required") {
+        said = "Gemini CLI needs a way to sign in. Run `gemini` in a terminal once and choose one";
+    }
     io::Error::other(said.chars().take(4096).collect::<String>())
 }
 
@@ -816,6 +837,8 @@ fn an_error_is_told_in_its_innermost_words() {
     let internal =
         json!({"code":-32603,"message":"Internal error","data":{"details":"No session"}});
     assert_eq!(said(internal), "No session");
+    let no_way = json!({"code":-32000,"message":"Authentication required"});
+    assert!(said(no_way).contains("Run `gemini`"));
     assert_eq!(said(json!({"message":"x".repeat(9999)})).len(), 4096);
     assert_eq!(said(json!({"message":7})), "Gemini ACP request failed");
 }
@@ -835,6 +858,7 @@ fn a_gemini_that_does_not_answer_is_not_waited_for_forever() -> io::Result<()> {
         chat: Uuid::new_v4(),
         sid: Uuid::new_v4(),
         last: 0,
+        busy: false,
         until: Some(Instant::now() + Duration::from_millis(50)),
         fresh: None,
         native: None,

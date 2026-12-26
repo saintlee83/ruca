@@ -8,6 +8,7 @@ from pathlib import Path
 import signal
 import subprocess
 import sys
+import time
 
 args = sys.argv[1:]
 how = json.loads(Path("how.json").read_text()) if Path("how.json").exists() else {}
@@ -143,6 +144,9 @@ elif do[0] == "twice":
 elif do[0] == "mode":
     say("Before")
     say(f"[MODE_UPDATE] {do[1]}")
+    if do[1] == "yolo":
+        time.sleep(3)
+        Path("made").touch()
     say(" and after")
 elif do[0] == "stop":
     say("Cut")
