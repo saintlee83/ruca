@@ -400,6 +400,27 @@ pub fn review_head(
 /// `cached`.
 pub type Refreshed = (String, String, &'static str, Option<io::Error>);
 
+/// The remote among `names` that `short` begins with, as `origin/main` does, and its branch.
+fn remote_of<'a>(names: &'a str, short: &'a str) -> Option<(&'a str, &'a str)> {
+    names
+        .lines()
+        .filter_map(|name| Some((name, short.strip_prefix(name)?.strip_prefix('/')?)))
+        .max_by_key(|(name, _)| name.len())
+}
+
+/// Whether the user leaves the remote of `base` out of fetches that nobody asked it for, as Git
+/// does in `git fetch --all` and in the background.
+pub fn left_out(path: &Path, base: Option<&str>) -> bool {
+    let base = base.unwrap_or_default();
+    let names = lines(path, &["remote"]).unwrap_or_default();
+    let tracking = remote_of(&names, base.strip_prefix("refs/remotes/").unwrap_or(base));
+    let remote = tracking.map_or("origin", |(name, _)| name);
+    ["skipFetchAll", "skipDefaultUpdate"].iter().any(|key| {
+        let key = format!("remote.{remote}.{key}");
+        lines(path, &["config", "--type=bool", "--get", &key]).is_ok_and(|set| set == "true")
+    })
+}
+
 /// Refresh only the remote-tracking branch selected as a creation base.
 pub(crate) fn refresh_base(
     profile: &Path,
@@ -412,10 +433,7 @@ pub(crate) fn refresh_base(
     let full = base.strip_prefix("refs/remotes/");
     let short = full.unwrap_or(base);
     let names = lines(path, &["remote"])?;
-    let tracking = names
-        .lines()
-        .filter_map(|name| Some((name, short.strip_prefix(name)?.strip_prefix('/')?)))
-        .max_by_key(|(name, _)| name.len());
+    let tracking = remote_of(&names, short);
     let local = |reference: &str| -> io::Result<Refreshed> {
         let commit = resolve_base(project, reference)?;
         Ok((reference.to_owned(), commit, "local", None))

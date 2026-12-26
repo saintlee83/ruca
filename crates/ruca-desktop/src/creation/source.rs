@@ -1,6 +1,6 @@
 //! The worktree dialog keeps the task link separate from the checkout base.
 //! Only an explicit review or refresh request, or Keep local main up to date, performs any
-//! network work.
+//! network work. For the last two it begins while the dialog is open.
 use crate::{
     Project, SetupChoice, Store, egui,
     issues::{Start, workspaces::Task},
@@ -9,10 +9,7 @@ use ruca_workspace::{
     Workspace, github::pull_details::Header, gitlab::GitLab, index::remote::brief,
     lineage::Checkout,
 };
-use std::{collections::BTreeMap, io, path::PathBuf, time::Duration};
-
-/// Orca's longest wait for a base to be fetched.
-const FETCH_LIMIT: Duration = Duration::from_secs(60);
+use std::{collections::BTreeMap, io, path::PathBuf, sync::Arc};
 
 #[derive(Clone)]
 pub(super) struct Proposal {
@@ -38,6 +35,7 @@ pub(crate) struct Source {
     pub(super) outside_folder: bool,
     pub(super) proposals: BTreeMap<PathBuf, Proposal>,
     pub(super) setup_before_review: Option<(bool, bool)>,
+    pub(super) fetches: Vec<Arc<super::base_fetch::Fetch>>,
 }
 
 impl crate::Desktop {
@@ -89,6 +87,7 @@ impl crate::Desktop {
         (*next_name, *next_note, *next_agent) = (name, note, agent);
         source.chat = old.chat;
         source.board_status = old.board_status;
+        source.fetches = old.fetches;
         source.folder = old.folder;
         source.skip_attach = old.skip_attach;
         source.outside_folder = source.folder.as_ref().is_some_and(|(folder, _)| {
@@ -292,30 +291,30 @@ impl Source {
         if !self.refresh && chosen.is_none() {
             return Ok(None);
         }
-        let fetched =
-            store.refresh_worktree_base(&project.path, chosen.as_deref(), Some(FETCH_LIMIT));
-        let (reference, commit, _, failed) = match fetched {
+        let fetch = self.fetch(&project.path, chosen.as_deref());
+        let (reference, commit, _, failed) = match fetch.result(store) {
             Err(error) if !self.refresh => {
                 let name = chosen.unwrap_or_default();
-                let why = brief(&error);
+                let why = brief(error);
                 crate::toast::info(ctx, format!("Could not fetch the latest {name}. {why}"));
                 return Ok(base.map(str::to_owned));
             }
-            fetched => fetched?,
+            Err(error) => return Err(io::Error::new(error.kind(), error.to_string())),
+            Ok(fetched) => fetched,
         };
         if let Some(error) = failed {
             crate::toast::info(
                 ctx,
                 format!(
                     "Could not fetch the latest {}, so this workspace started from the copy fetched earlier and may be missing recent remote changes. {}",
-                    reference
-                        .strip_prefix("refs/remotes/")
-                        .unwrap_or(&reference),
-                    brief(&error)
+                    reference.strip_prefix("refs/remotes/").unwrap_or(reference),
+                    brief(error)
                 ),
             );
         }
-        Ok(Some(commit))
+        // Fetched while the dialog was open, it can have moved on by now.
+        let now = store.prepare_worktree_base(&project.path, Some(reference), None);
+        Ok(Some(now.map_or_else(|_| commit.clone(), |(_, now)| now)))
     }
 
     /// With `adopt_pull` a pull request also becomes the one whose checks the workspace shows.

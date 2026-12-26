@@ -1042,6 +1042,8 @@ struct Desktop {
     adding: provision::adding::Adding,
     /// The branch search of the new worktree form that runs, and the project and text it is for.
     base_search: Option<(PathBuf, String, job::Job<Vec<String>>)>,
+    /// What that form fetched last to create from.
+    base_fetch: Option<std::sync::Arc<creation::base_fetch::Fetch>>,
     /// The catalog change being written and those that wait for it, in order.
     saving: Option<(sidebar::AfterSave, job::Job<()>)>,
     saves: std::collections::VecDeque<(sidebar::AfterSave, sidebar::Save)>,
@@ -1405,6 +1407,7 @@ impl Desktop {
             removal: None,
             adding: Default::default(),
             base_search: None,
+            base_fetch: None,
             saving: None,
             saves: Default::default(),
             collapsed,
@@ -2980,6 +2983,17 @@ impl Desktop {
                                     *base = name;
                                 }
                             }
+                        }
+                        // Once the base is no longer being typed.
+                        if !source.review_head && !*existing_branch && !start.has_focus() {
+                            let chosen = Some(base.trim()).filter(|base| !base.is_empty());
+                            source.fetch_early(
+                                &self.store,
+                                &form_project.path,
+                                chosen.or(default.as_deref()),
+                                self.settings.refresh_local_base,
+                                &mut self.base_fetch,
+                            );
                         }
                         ui.add_space(8.0);
                         let label = field_label(ui, "Agent [Optional]");

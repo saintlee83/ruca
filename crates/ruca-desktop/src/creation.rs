@@ -1,4 +1,5 @@
 //! Workspace creation runs outside the frame loop.
+pub(crate) mod base_fetch;
 mod composer;
 pub(crate) mod file_drop;
 mod lookup;

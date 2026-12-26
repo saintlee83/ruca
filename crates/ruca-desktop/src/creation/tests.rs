@@ -10,7 +10,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-fn git(path: &Path, args: &[&str]) -> io::Result<String> {
+pub(super) fn git(path: &Path, args: &[&str]) -> io::Result<String> {
     let out = Command::new("git")
         .current_dir(path)
         .args([
