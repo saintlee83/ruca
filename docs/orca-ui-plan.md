@@ -1,6 +1,6 @@
 # Desktop UI implementation plan
 
-On December 25, 2026, **421 of 465 planned desktop UI tasks were complete (90.5%)**. Another 39 were partially implemented and 5 had yet to start. Each task counts once, regardless of size. These counts cover 37 phases. The original feature audit below used a different unit of measurement.
+On December 26, 2026, **434 of 478 planned desktop UI tasks were complete (90.8%)**. Another 39 were partially implemented and 5 had yet to start. Each task counts once, regardless of size. These counts cover 37 phases. The original feature audit below used a different unit of measurement.
 
 The November 30, 2026 audit grouped the user-facing features in Orca’s renderer (`ref/orca`) into 13 areas. A second reviewer checked each area against Ruca’s `orca-ui-rebuild` branch. Even a small difference in wording or layout counted as a partial match. The table records that initial audit. The numbered phases below track subsequent work.
 
@@ -68,7 +68,7 @@ The default view of the app; backend already exists for every item — 13 tasks 
 
 ### 3. Workspace cards
 
-Cards are the main list content; all items reuse existing metadata, lineage and references — 14 tasks (S 5 · M 9 · L 0)
+Cards are the main list content; all items reuse existing metadata, lineage and references — 15 tasks (S 5 · M 10 · L 0)
 
 - ✓ [M] Dim read cards and show an optional activity summary and project chip — `sidebar/display.rs`, `sidebar/project_badges.rs`.
 - ✓ [S] Show muted, detached and primary badges on cards — `sidebar.rs worktree_card`
@@ -154,7 +154,7 @@ Terminal fidelity and terminal settings; UI-only except vt100 callbacks — 11 t
 
 ### 8. New workspace dialog
 
-The main create flow; every field reuses Store creation, refs, hooks and presets — 11 tasks (S 4 · M 6 · L 1)
+The main create flow; every field reuses Store creation, refs, hooks and presets — 12 tasks (S 4 · M 7 · L 1)
 
 - ✓ [S] Title the dialog per target, submit on Cmd+Enter with a key hint and spinner — `main.rs Form::Worktree, sidebar.rs open_worktree_form` — The sidebar shows progress in the Creating workspace… row.
 - ✓ [M] Add the Project picker with recent and registered Git projects and an Add project entry — `main.rs`, `sidebar.rs`. The folder workspace dialog belongs to the selected project group.
@@ -202,7 +202,7 @@ Settings chrome and the default-visible sections that need no new backend — 15
 
 ### 11. Agent settings and AI source-control actions
 
-Agent configuration is visible by default and the backend (agent_preferences, git_draft) exists — 6 tasks (S 0 · M 4 · L 2)
+Agent configuration is visible by default and the backend (agent_preferences, git_draft) exists — 7 tasks (S 0 · M 5 · L 2)
 
 - ◐ [M] Rework the agents catalog with enable switch, Set as default and re-detect — `settings.rs agent_settings, settings/agent_docs.rs` — The agents that are not installed are listed, each with **Docs**. The **Install** action waits for the user's decision, since it would run the agents' installers.
 - ✓ [M] Add per-agent binary path, arguments and environment overrides — `settings.rs, main.rs agent_argv`
@@ -276,7 +276,7 @@ Review surfaces; only the notes store is new local backend — 7 tasks (S 0 · M
 
 ### 16. Chat transcript
 
-Native chat is visible by default; these are UI-only or read existing turn data — 14 tasks (S 7 · M 7 · L 0)
+Native chat is visible by default; these are UI-only or read existing turn data — 15 tasks (S 7 · M 8 · L 0)
 
 - ✓ [M] Open each chat in its own tab named after the chat — `chat.rs, tabs.rs, main.rs chat_panes`
 - ✓ [M] Add the chat settings gear with Width and the Chat appearance settings — `chat/appearance.rs` — Choose fonts, size, code size, contrast, line height, width and terminal theme matching.
@@ -440,7 +440,7 @@ Orca shows a Bots section by default and ChatStore bots exist; local only, no co
 
 ### 26. Bots, part 2: panel, items and groups
 
-Rest of the local bot surfaces; some need small new backend — 12 tasks (S 0 · M 7 · L 5)
+Rest of the local bot surfaces; some need small new backend — 13 tasks (S 0 · M 7 · L 6)
 
 - ✓ [M] Show Needs you in the sidebar and Activity — `bots/needs.rs`, `bots/panel.rs`. A bot chat adds Home and Chats tabs to the right sidebar.
 - ✓ [M] Start an automation from a bot — `bots/sidebar.rs`, `bots/panel.rs`. Home lists the bot’s automations with their next run.
@@ -471,7 +471,7 @@ Settings > Plugins is visible to everyone; local install, enable and inspect exi
 
 ### 28. Workspace lifecycle features that need new local backend
 
-Visible sidebar features waiting on small new records (activity time, origin, hidden flag, icons, progress) — 14 tasks (S 0 · M 11 · L 3)
+Visible sidebar features waiting on small new records (activity time, origin, hidden flag, icons, progress) — 16 tasks (S 0 · M 13 · L 3)
 
 - ✓ [M] Record visits, terminal output and chat completion times and offer Recent and Project sorts — `sidebar/sections.rs`, `state/workspaces.rs`.
 - ✓ [L] Group by None, Workspace status, PR status or Project and show Pinned first — `sidebar/sections.rs`. A second display of a pin still has one keyboard position.
@@ -492,7 +492,7 @@ Visible sidebar features waiting on small new records (activity time, origin, hi
 
 ### 29. Chat stream details that need provider parsing
 
-Turn details need ruca_sessions to keep more of each provider's stream — 12 tasks (S 1 · M 8 · L 3)
+Turn details need ruca_sessions to keep more of each provider's stream — 13 tasks (S 2 · M 8 · L 3)
 
 - ✓ [M] Keep and show reasoning — `chat.rs`, `ruca-sessions chat/timing.rs` — Thought is collapsible. Claude's stream says how long it thought. Codex gives the thought only once it is done, so it has no time, and Gemini and OpenCode stream none.
 - ✓ [M] Show tool lines with tense, whole output, duration and exit code — `chat.rs step_line`, `chat/outputs.rs`, `chat/timing.rs`, `ruca-sessions chat/outputs.rs`, `chat/timing.rs`, `chat/steps/opencode.rs`, `chat/gemini_acp/tools.rs` — Up to 2 MiB of each output is kept. OpenCode prints a tool only once it ended, so its line has no running state. Gemini gives no exit code. Claude shortens a failed command's long output itself.
@@ -563,7 +563,7 @@ Read and write GitHub items from inside the app, after the lists exist — 14 ta
 
 ### 33. Checks panel, PR creation and creating from PRs
 
-Remaining GitHub surfaces in the right sidebar, composer and chat — 14 tasks (S 3 · M 6 · L 5)
+Remaining GitHub surfaces in the right sidebar, composer and chat — 15 tasks (S 3 · M 6 · L 6)
 
 - ✓ [S] Put a status dot on the Checks tab — `right_sidebar.rs` — The icon also reports status when the tab is in the overflow menu.
 - ✓ [M] Show PR state, summary wording and empty/blocked states in Checks — `checks_panel.rs` — A missing GitHub origin, a failed lookup and an empty result have distinct states.
