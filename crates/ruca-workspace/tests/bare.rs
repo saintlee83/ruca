@@ -204,15 +204,8 @@ fn fetching_and_pulling_in_a_mirror_leaves_its_branches_alone() -> io::Result<()
     };
     // Neither is on the server, and it has another commit on main.
     let (kept, main) = (own("kept"), own("main"));
-    git(
-        &path,
-        &[
-            "push",
-            "-q",
-            origin.to_str().unwrap(),
-            "HEAD~2:refs/heads/feature",
-        ],
-    );
+    // Not by a push: that of a newer Git takes the mirror's own branch back too.
+    git(&origin, &["branch", "feature"]);
     git(&origin, &["commit", "-q", "--allow-empty", "-m", "second"]);
     let second = git(&origin, &["rev-parse", "HEAD"]);
     let at = |name: &str| git(&folder, &["rev-parse", name]);
