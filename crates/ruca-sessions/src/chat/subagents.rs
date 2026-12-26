@@ -118,7 +118,7 @@ pub struct Text {
 }
 
 impl Text {
-    fn of(text: &str) -> Self {
+    pub(super) fn of(text: &str) -> Self {
         let text = text.trim();
         let end = text.char_indices().nth(TEXT_LIMIT).map(|(end, _)| end);
         Self {
@@ -240,9 +240,9 @@ pub(super) fn claude(name: &str, input: &Value) -> Option<Box<Subagent>> {
     })
 }
 
-fn started(id: &Value, agent: Subagent) -> Step {
+fn started(id: Option<&str>, agent: Subagent) -> Step {
     Step {
-        id: id.as_str().map(str::to_owned),
+        id: id.map(str::to_owned),
         agent: Some(Box::new(agent.clone())),
         ..steps::step("Started agent", &agent.name)
     }
@@ -257,7 +257,7 @@ pub(super) fn codex(item: &Value) -> Vec<Step> {
     let prompt = item["prompt"].as_str().unwrap_or("");
     let name = item["name"].as_str().unwrap_or(prompt.trim());
     let input = json!({"description": name, "prompt": prompt});
-    vec![started(&item["id"], Subagent::of(&input))]
+    vec![started(item["id"].as_str(), Subagent::of(&input))]
 }
 
 /// What OpenCode 1 says of a task: the subagent's session, `running`, `completed` or `error`, and
@@ -321,9 +321,7 @@ pub(super) fn opencode(part: &Value) -> Vec<Step> {
     agent.thread = state["metadata"]["sessionId"].as_str().map(str::to_owned);
     // Who tells of its start tells of what it does.
     agent.calls = (state["status"] == "running").then_some(0);
-    let id = [&part["callID"], &part["id"]];
-    let id = id.into_iter().find(|id| id.is_string());
-    vec![started(id.unwrap_or(&Value::Null), agent)]
+    vec![started(steps::opencode::id(part), agent)]
 }
 
 /// A turn's step with this id, and how many subagents it stands in.
@@ -537,7 +535,8 @@ pub(super) fn report(steps: &mut [Step], provider: Provider, event: &Value) -> b
             let command = event["task_type"] == "local_bash" && event["is_backgrounded"] == true;
             if workflow {
                 // The call itself only holds the script.
-                step.target = steps::step("", event["description"].as_str().unwrap_or("")).target;
+                let told = steps::step("", event["description"].as_str().unwrap_or(""));
+                (step.target, step.full) = (told.target, told.full);
             }
             let behind = workflow || command;
             if behind {

@@ -70,6 +70,7 @@ mod sending;
 pub(crate) mod shell_variables;
 mod side;
 mod steers;
+mod steps_whole;
 pub(crate) mod stopped;
 mod subagents;
 mod tabs;
@@ -180,6 +181,8 @@ pub(super) struct Chat {
     loaded: bool,
     /// The workspace whose canonical directory matched the current chat list.
     loaded_workspace: Option<PathBuf>,
+    /// The same as the agent tells it, also when the workspace was opened through a link.
+    folder: PathBuf,
     before: Option<u64>,
     transcript: transcript::Transcript,
     walk: walk::Walk,
@@ -560,6 +563,7 @@ impl Default for Chat {
             reads: 0,
             loaded: false,
             loaded_workspace: None,
+            folder: PathBuf::new(),
             before: None,
             transcript: Default::default(),
             walk: Default::default(),
@@ -804,6 +808,7 @@ impl Chat {
             }
         }
         self.loaded_workspace = Some(cwd.to_owned());
+        self.folder = ruca_workspace::simplified_path(&path).to_owned();
         Ok(())
     }
 
@@ -1077,6 +1082,10 @@ impl Chat {
             self.updated = None;
         }
         let look = self.look(ui.ctx(), sessions, cwd);
+        let folder = match self.loaded_workspace.as_deref() == Some(cwd) {
+            true => self.folder.clone(),
+            false => cwd.to_owned(),
+        };
         self.subagents
             .refresh(ui.ctx(), sessions, self.current, look);
         // Neither a bot nor a goal takes attachments, nor does a chat that can no longer be
@@ -2511,7 +2520,7 @@ impl Chat {
                                     if open {
                                         let mut steps = subagents::Steps {
                                             turn: t,
-                                            cwd,
+                                            cwd: &folder,
                                             leading: style.leading,
                                             previews: self.behavior.link_previews,
                                             folds: &mut self.subagents,
@@ -2733,7 +2742,7 @@ impl Chat {
                                     }
                                 }
                                 if !running && workspace.changed_files {
-                                    let open = self.edit_cards.rollup(ui, t, cwd);
+                                    let open = self.edit_cards.rollup(ui, t, &folder);
                                     self.file_action = open.or(self.file_action.take());
                                 }
                                 if self.behavior.opened_pulls {
@@ -3305,7 +3314,13 @@ fn compaction_row(ui: &mut egui::Ui, label: &str, failed: bool, running: bool, w
 }
 
 /// One tool call: what was done, then to what, in code type.
-fn step_line(ui: &mut egui::Ui, step: &steps::Step, live: bool) {
+fn step_line(
+    ui: &mut egui::Ui,
+    step: &steps::Step,
+    live: bool,
+    cwd: &Path,
+    row: &mut steps_whole::Row,
+) {
     let p = appearance::palette(ui);
     // Orca's compaction row, with the sizes Claude gave, or the compaction that failed and why.
     match step.action.as_str() {
@@ -3392,25 +3407,21 @@ fn step_line(ui: &mut egui::Ui, step: &steps::Step, live: bool) {
             p.muted_foreground
         };
         ui.label(
-            RichText::new(timing::verb(step, live))
+            RichText::new(hidden::reveal(timing::verb(step, live)))
                 .font(appearance::activity_font(ui))
                 .color(ink),
         );
         let clock = timing::clock(step, live, timing::now_ms());
         let background = timing::background(step);
-        if !step.target.is_empty() {
-            // Room for the exit code and the time after a long target.
-            let beside = [
-                (step.failed, 60.0),
-                (clock.is_some(), 80.0),
-                (background.is_some(), 240.0),
-            ];
-            let beside: f32 = beside.iter().filter(|b| b.0).map(|b| b.1).sum();
-            let font = egui::TextStyle::Monospace.resolve(ui.style());
-            let room = (ui.available_width() - beside).max(40.0);
-            let target = controls::truncated(ui, &step.target, font, p.foreground, room);
-            ui.add(egui::Label::new(target));
-        }
+        // Room for the exit code and the time after a long target.
+        let beside = [
+            (step.failed, 60.0),
+            (clock.is_some(), 80.0),
+            (background.is_some(), 240.0),
+        ];
+        let beside: f32 = beside.iter().filter(|b| b.0).map(|b| b.1).sum();
+        let room = (ui.available_width() - beside).max(40.0);
+        steps_whole::target(ui, step, room, cwd, row);
         if let Some(state) = background {
             ui.label(RichText::new(state).size(12.0).color(p.muted_foreground));
         }
@@ -3654,7 +3665,9 @@ mod tests {
         ];
         let mut harness = egui_kittest::Harness::new_ui(move |ui| {
             for (index, step) in steps.iter().enumerate() {
-                ui.push_id(index, |ui| step_line(ui, step, false));
+                ui.push_id(index, |ui| {
+                    step_line(ui, step, false, Path::new("/w"), &mut Default::default());
+                });
             }
         });
         harness.run();

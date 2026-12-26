@@ -402,8 +402,9 @@ fn tool(kept: &mut Vec<steps::Step>, update: &Value, now: u64) -> bool {
         return false;
     };
     let place = |kept: &[steps::Step]| kept.iter().position(|s| s.id.as_deref() == Some(id));
-    let described = describe(update);
-    let at = match place(kept) {
+    let before = place(kept);
+    let described = describe(update, before.map_or("", |at| &kept[at].action));
+    let at = match before {
         Some(at) => at,
         None => {
             let begun = steps::Step {
@@ -418,8 +419,12 @@ fn tool(kept: &mut Vec<steps::Step>, update: &Value, now: u64) -> bool {
             at
         }
     };
-    if kept[at].target.is_empty() {
-        kept[at].target = described.target;
+    let step = &mut kept[at];
+    // The command says what runs, which a title in the model's words that came first does not.
+    let command = step.ended_ms.is_none() && update["rawInput"]["command"].is_string();
+    if step.target.is_empty() || command {
+        (step.target, step.full) = (described.target, described.full);
+        (step.path, step.line) = (described.path, described.line);
     }
     let failed = match update["status"].as_str() {
         Some("completed") => false,
@@ -462,18 +467,15 @@ fn tool(kept: &mut Vec<steps::Step>, update: &Value, now: u64) -> bool {
                 ..Edit::of(path, Kind::Edited, String::new())
             }),
             ended_ms: Some(now),
-            ..steps::step("Edited", file_name(path))
+            ..steps::step("Edited", steps::file_name(path))
         };
         steps::merge(kept, vec![edited]);
     }
     true
 }
 
-fn file_name(path: &str) -> &str {
-    path.rsplit(['/', '\\']).next().unwrap_or(path)
-}
-
-fn describe(update: &Value) -> steps::Step {
+/// `before` is the action that its call has so far: an update leaves out what did not change.
+fn describe(update: &Value, before: &str) -> steps::Step {
     let title = update["title"].as_str().unwrap_or("").trim();
     let action = match update["kind"].as_str().unwrap_or("") {
         "read" => "Read",
@@ -485,21 +487,28 @@ fn describe(update: &Value) -> steps::Step {
         "fetch" => "Fetched",
         _ => "",
     };
+    let has_place = steps::has_place(if action.is_empty() { before } else { action });
     let input = &update["rawInput"];
-    let target = input["path"]
-        .as_str()
-        .or(update["locations"][0]["path"].as_str())
-        .map(file_name)
-        .or_else(|| {
-            ["command", "pattern", "query", "url", "description"]
-                .iter()
-                .find_map(|key| input[key].as_str())
-        });
-    match (action, title) {
+    // The protocol's locations are the files a call is about, not where a command runs.
+    let about = update["locations"][0]["path"].as_str();
+    let path = input["path"].as_str();
+    let path = path.or(about.filter(|_| !has_place));
+    let target = match path {
+        Some(path) if !has_place => Some(steps::file_name(path)),
+        _ => ["command", "pattern", "query", "url", "description"]
+            .iter()
+            .find_map(|key| input[key].as_str()),
+    };
+    let step = match (action, title) {
         ("", "") => steps::step("Tool", target.unwrap_or("")),
         // The tool's own name, or a sentence of the model: one short line of it.
         ("", title) => steps::step(&steps::step("", title).target, target.unwrap_or("")),
         (action, title) => steps::step(action, target.unwrap_or(title)),
+    };
+    steps::Step {
+        path: path.and_then(steps::whole_path),
+        line: input["view_range"][0].as_u64().filter(|line| *line > 0),
+        ..step
     }
 }
 

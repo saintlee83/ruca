@@ -21,7 +21,7 @@ pub(in crate::chat) fn opencode(part: &Value) -> Vec<Step> {
     edits.retain(|edit| named(&edit.path));
     // A turn keeps no more steps than this.
     edits.truncate(steps::LIMIT);
-    let id = part["callID"].as_str().or(part["id"].as_str());
+    let id = steps::opencode::id(part);
     let settled = edits.into_iter().enumerate().map(|(index, mut edit)| {
         edit.landed = !failed;
         if failed {

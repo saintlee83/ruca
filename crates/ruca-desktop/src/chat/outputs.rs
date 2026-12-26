@@ -1,8 +1,8 @@
-//! What a tool printed, folded under its step. Once opened, all of it is read from the chat's
-//! database and stands in Orca's box, which scrolls by the wheel and the keys. Only the rows
-//! around the view are laid out, so megabytes and lines without an end cost no more than some
-//! pages.
-use super::{Job, Store, Uuid, appearance, controls, edit_cards::Place, egui, steps};
+//! What a tool printed, folded under its step, below all of what its row has no room for. Once
+//! opened, all of it is read from the chat's database and stands in Orca's box, which scrolls by
+//! the wheel and the keys. Only the rows around the view are laid out, so megabytes and lines
+//! without an end cost no more than some pages.
+use super::{Job, Store, Uuid, appearance, controls, edit_cards::Place, egui, steps, steps_whole};
 use crate::{focus, icons::Icon, toast};
 use egui::{
     Context, EventFilter, Key, Modifiers, Rect, RichText, Sense, TextStyle, Ui, text::LayoutJob,
@@ -13,7 +13,7 @@ use ruca_sessions::chat::{
     outputs::{Output, plain},
     steps::Step,
 };
-use std::{collections::HashMap, ops::Range};
+use std::{collections::HashMap, ops::Range, path::Path};
 
 /// The most of the box's height that shows text.
 const HEIGHT: f32 = 256.;
@@ -21,11 +21,16 @@ const PAD: f32 = 8.;
 /// About how many rows are laid out as one label.
 const TOGETHER: usize = 64;
 
-/// Those that are open, by their turn and step.
+/// Those that are open, by their turn and step, and the commands above them.
 #[derive(Default)]
-pub(super) struct Outputs(HashMap<(Uuid, String), View>);
+pub(super) struct Outputs(
+    HashMap<(Uuid, String), View>,
+    pub(super) HashMap<(Uuid, String), View>,
+);
 
-struct View {
+pub(super) struct View {
+    /// What its text is called.
+    what: &'static str,
     /// What the step said when this was made, and whether there is more to read.
     said: String,
     whole: bool,
@@ -43,6 +48,7 @@ struct View {
 }
 
 impl Outputs {
+    /// `short` is the workspace, if the step's row had no room for all that is known of the step.
     pub(super) fn show(
         &mut self,
         ui: &mut Ui,
@@ -50,21 +56,31 @@ impl Outputs {
         (turn, place): (Uuid, &Place),
         step: &Step,
         live: bool,
+        short: Option<&Path>,
     ) {
         // A thought and a list of tasks have a form of their own.
         let own_form = step.detail.is_some() || !step.todos.is_empty();
-        let Some(said) = step.output.as_ref().filter(|_| !own_form) else {
-            return;
+        let said = step.output.as_ref().filter(|_| !own_form);
+        let title = match (steps_whole::noun(step), said) {
+            ("command", Some(_)) if short.is_some() => "Command and output",
+            (_, Some(_)) => "Output",
+            _ if short.is_none() => return,
+            ("command", None) => "Command",
+            _ => "Details",
         };
         let ink = appearance::palette(ui).muted_foreground;
         ui.indent("output", |ui| {
-            let title = RichText::new("Output").size(12.0).color(ink);
+            let title = RichText::new(title).size(12.0).color(ink);
             let header = egui::CollapsingHeader::new(title).id_salt("output");
             let key = || {
                 let id = step.id.clone();
                 (turn, id.unwrap_or_else(|| format!("{place:?}")))
             };
             let shown = header.show(ui, |ui| {
+                if let Some(cwd) = short {
+                    ui.push_id("whole", |ui| self.whole(ui, key(), step, cwd));
+                }
+                let Some(said) = said else { return };
                 let make = |ctx: &Context| View::new(ctx, sessions, turn, step);
                 let view = self.0.entry(key());
                 let view = view.or_insert_with(|| make(ui.ctx()));
@@ -77,14 +93,56 @@ impl Outputs {
                     *view = make(ui.ctx());
                 }
             });
-            if shown.body_returned.is_none() && !self.0.is_empty() {
+            if shown.body_returned.is_none() && !(self.0.is_empty() && self.1.is_empty()) {
                 self.0.remove(&key());
+                self.1.remove(&key());
             }
         });
+    }
+
+    /// All of what the step was given, with the tool and the folder it was for.
+    fn whole(&mut self, ui: &mut Ui, key: (Uuid, String), step: &Step, cwd: &Path) {
+        let ink = appearance::palette(ui).muted_foreground;
+        let line = |ui: &mut Ui, text: String| {
+            let text = RichText::new(text).size(12.0).color(ink);
+            ui.add(egui::Label::new(text).wrap().selectable(true));
+        };
+        if let Some(tool) = steps_whole::tool(step) {
+            line(ui, tool);
+        }
+        let raw = steps_whole::raw(step);
+        if steps_whole::given(step) {
+            let view = self.1.entry(key);
+            let view = view.or_insert_with(|| View::whole(step, cwd));
+            if view.said != raw {
+                *view = View::whole(step, cwd);
+            }
+            view.show(ui, false);
+        }
+        if let Some(place) = steps_whole::place(step, cwd) {
+            line(ui, format!("in {place}"));
+        }
     }
 }
 
 impl View {
+    fn whole(step: &Step, cwd: &Path) -> Self {
+        Self {
+            what: steps_whole::noun(step),
+            said: steps_whole::raw(step).to_owned(),
+            whole: true,
+            text: steps_whole::text(step, cwd),
+            note: steps_whole::lost(step),
+            reading: None,
+            unread: false,
+            rows: vec![],
+            laid: Default::default(),
+            offset: 0.,
+            fails: false,
+            to_end: false,
+        }
+    }
+
     fn new(ctx: &Context, sessions: &Store, turn: Uuid, step: &Step) -> Self {
         let said = step.output.clone().unwrap_or_default();
         let id = step.id.clone().filter(|_| step.whole);
@@ -93,6 +151,7 @@ impl View {
             Job::start(ctx, move || sessions.chats()?.tool_output(turn, &id))
         });
         Self {
+            what: "output",
             // An earlier Ruca kept what only a terminal acts on.
             text: plain(&said),
             said,
@@ -153,9 +212,10 @@ impl View {
         };
         ui.horizontal_wrapped(|ui| {
             if self.reading.is_none()
-                && controls::small_icon_button(ui, Icon::Copy, "Copy output").clicked()
+                && controls::small_icon_button(ui, Icon::Copy, &format!("Copy {}", self.what))
+                    .clicked()
             {
-                toast::copy(ui.ctx(), self.text.clone(), "output");
+                toast::copy(ui.ctx(), self.text.clone(), self.what);
             }
             if let Some(note) = note {
                 ui.label(RichText::new(note).size(12.0).color(ink));
@@ -195,7 +255,7 @@ impl View {
             let place = ui.interact(rect, ui.id().with("tool-output"), Sense::click());
             ui.ctx().accesskit_node_builder(place.id, |node| {
                 node.set_role(egui::accesskit::Role::ScrollView);
-                node.set_label("Tool output");
+                node.set_label(format!("Tool {}", self.what));
             });
             focus::takes_keys(&place);
             if ui.input(|i| i.pointer.primary_pressed()) && ui.rect_contains_pointer(rect) {
