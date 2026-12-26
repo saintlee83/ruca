@@ -6,10 +6,11 @@ use std::time::Duration;
 /// How often a drag above or below the text scrolls, in seconds.
 const SCROLL_EVERY: f64 = 0.05;
 
-/// A drag that selects.
+/// Where a selection starts. It outlives the drag: a click with Shift goes on from there.
 pub(super) struct Drag {
-    /// Where the button went down.
-    pub(super) from: Place,
+    /// The cell where the button went down, or all of the word or line that a double or triple
+    /// click took.
+    pub(super) from: (Place, Place),
     /// When it last scrolled the pane.
     scrolled: f64,
 }
@@ -69,8 +70,18 @@ impl Terminal {
         ))
     }
 
+    /// Selects a word or a line, for a later click with Shift to go on from.
+    pub(super) fn select_from_click(&mut self, from: Place, to: Place) {
+        self.selection = Some((from, to));
+        self.drag = Some(Drag {
+            from: (from, to),
+            scrolled: 0.0,
+        });
+    }
+
     /// Selects from where the button went down to the pointer. Above and below the text the pane
-    /// scrolls, faster with the distance, as in xterm.js.
+    /// scrolls, faster with the distance, as in xterm.js. A click only sets the start, or with
+    /// one set before selects up to it.
     pub(super) fn drag_selection(
         &mut self,
         ui: &Ui,
@@ -85,15 +96,26 @@ impl Terminal {
             (top + usize::from(row.min(rows - 1)), col.min(cols - 1))
         };
         let now = ui.input(|i| i.time);
-        if response.drag_started()
-            && let Some(start) = ui.input(|i| i.pointer.press_origin())
+        let pointer = response.interact_pointer_pos();
+        let start = if response.clicked() {
+            pointer
+        } else {
+            ui.input(|i| i.pointer.press_origin())
+        };
+        if self.drag.is_none()
+            && (response.clicked() || response.drag_started())
+            && let Some(start) = start
         {
+            let from = place(self.view_top(), start);
             self.drag = Some(Drag {
-                from: place(self.view_top(), start),
+                from: (from, from),
                 scrolled: now,
             });
+            if response.clicked() {
+                return;
+            }
         }
-        let (Some(drag), Some(point)) = (&mut self.drag, response.interact_pointer_pos()) else {
+        let (Some(drag), Some(point)) = (&mut self.drag, pointer) else {
             return;
         };
         let from = drag.from;
@@ -111,7 +133,8 @@ impl Terminal {
         if past != 0.0 {
             to.1 = if past < 0.0 { 0 } else { cols - 1 };
         }
-        self.selection = Some(self.session.with_screen(|s| cells::drag(s, from, to)));
+        let (first, last) = (from.0.min(to), from.1.max(to));
+        self.selection = Some(self.session.with_screen(|s| cells::drag(s, first, last)));
     }
 }
 

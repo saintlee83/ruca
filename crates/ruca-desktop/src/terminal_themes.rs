@@ -15,6 +15,16 @@ pub struct Palette {
     pub ansi: [u32; 16],
 }
 
+impl Palette {
+    /// The colors a terminal tells its programs of.
+    pub fn told(&self) -> ruca_terminal::ViewColors {
+        let mut colors = [0; 19];
+        colors[..3].copy_from_slice(&[self.foreground, self.background, self.cursor]);
+        colors[3..].copy_from_slice(&self.ansi);
+        colors
+    }
+}
+
 /// A palette Orca ships, by its name.
 pub struct TerminalTheme {
     pub name: &'static str,

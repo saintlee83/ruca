@@ -178,6 +178,7 @@ impl Session {
             root: root.to_owned(),
             ended: Default::default(),
             closing: Default::default(),
+            colors: Default::default(),
         }
         .chats()?;
         source.verify(&chats, &info.cwd)?;

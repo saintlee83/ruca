@@ -517,9 +517,13 @@ Open a fresh terminal after updating Ruca to pick up its color environment. The 
 
 **Color contrast** under **Rendering** makes text readable that is too close to its background, such as white on a light theme. **Automatic** aims for 4.5:1 on a light background and 3:1 on a dark one, and dim text needs half. **Off** keeps the colors a program chose, and **Custom** takes a target from 1.1 to 21. Backgrounds, the cursor, selected text, search matches and characters that draw lines, blocks or Powerline separators keep their colors. **Bold text in bright colors** draws bold text in the bright version of the eight base colors. If you used Ruca before it had these settings, both start off, and so does **Trim indentation on copy**. In a new profile they start on.
 
+A program can ask the terminal for its colors, as Neovim, `delta` and `bat` do to choose between a light and a dark theme. Ruca answers with the colors of the pane’s theme, and tells a program that follows them when they change. It also tells a program that asks for it when its pane gets or loses the keyboard. Only a program that reads its keys one by one is told, and not the shell that the terminal started with: what a file shown with `cat` asks for would end up at its prompt. On Windows, programs are told neither.
+
+The cursor has the shape and blinking you chose under **Settings → Terminal**, until a program such as Vim or a Zsh prompt asks for a block, a bar or an underline. When that program ends without giving the shape back, the next output brings yours back; on Windows, **Reset Terminal** does. In a pane without the keyboard the cursor stands still and a block is an outline.
+
 **Settings → Terminal → Scrollback rows** applies immediately to all Ruca panes. Choose 5k, 10k, 25k, 50k or **Custom**. Commit a custom value from 1,000 to 50,000 with Enter or by moving focus. Lowering the limit discards older rows in the view. Raising it provides room for future output.
 
-Drag past the top or bottom edge of a terminal to scroll and go on selecting. The selection stays when you scroll with the wheel, and **Select All** includes the scrollback. A copy joins wrapped lines and leaves out blanks at the end of a line. When the pane's width changes, wrapped lines are laid out again; full-screen programs draw their own screen. A program can copy up to 768 KiB of text to the clipboard. If it tries to copy more, Ruca shows a notice and the clipboard stays as it was.
+Drag past the top or bottom edge of a terminal to scroll and go on selecting. Shift+click extends the selection to where you click, or selects from the place you clicked before. The selection stays when you scroll with the wheel, and **Select All** includes the scrollback. A copy joins wrapped lines and leaves out blanks at the end of a line. When the pane's width changes, wrapped lines are laid out again; full-screen programs draw their own screen. A program can copy up to 768 KiB of text to the clipboard. If it tries to copy more, Ruca shows a notice and the clipboard stays as it was.
 
 **Trim indentation on copy** removes the spaces that all selected lines start with, and keeps the indentation of the lines against each other. It applies to copies, not to **Add to chat**.
 
@@ -542,6 +546,8 @@ On macOS and Linux, Ruca shows whether an agent in its terminals works, is done 
 Press Command+F on macOS or Ctrl+F elsewhere to find text in the current terminal. Use **Aa** for case-sensitive matches and `.*` for regular expressions. Enter moves forward, Shift+Enter moves back, and Escape returns to the pane. Each match counts separately even on the same line.
 
 Command-click a path on macOS or Ctrl-click elsewhere to open a workspace file. Locations such as `src/main.rs:24:7`, grep context lines and Git rename summaries can take you to the source. Relative paths use the shell’s most recent valid directory report.
+
+Links that a program gives its text itself, as `gh`, `ls --hyperlink` and compilers do, open the same way. The text can say something else than where the link leads, so Ruca shows the target when you point at it; for a file, hold Command or Ctrl. Only web addresses open, and files of the workspace on this computer.
 
 A dot on the tab and workspace card marks sessions producing output or finishing in the background. Restart an ended command from its pane. **Ports** lists listening processes and **Checks** opens checks for the branch’s GitHub pull request. On macOS and Linux, Ruca can show a desktop notification when an agent or chat finishes, fails or needs your input, or when a terminal rings the bell. Choose which under **Settings → Notifications**. **Suppress while focused** leaves out the workspace you are looking at. Ruca on Windows shows no notifications yet.
 

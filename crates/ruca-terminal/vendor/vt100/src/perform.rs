@@ -234,6 +234,9 @@ impl<CB: crate::Callbacks> vte::Perform for crate::screen::WrappedScreen<CB> {
                     self.callbacks.unhandled_osc(&mut self.screen, params);
                 }
             },
+            [b"8", _, _, ..] => {
+                self.screen.set_link(&crate::links::target(params));
+            }
             _ => {
                 self.callbacks.unhandled_osc(&mut self.screen, params);
             }

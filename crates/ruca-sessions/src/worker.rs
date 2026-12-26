@@ -80,10 +80,15 @@ fn host(session: &mut Session, boot: &Bootstrap) -> io::Result<()> {
     } else {
         (None, None)
     };
+    // The window that shows the session writes here. An earlier version of Ruca does not.
+    let viewed =
+        boot.interactive_workspace && session.db.table_exists(None, "view").map_err(db_err)?;
+    let mut shown = if viewed { shown_as(&session.db)? } else { None };
     let mut pty = PtySession::open_recording_with_keyboard(
         Path::new("."),
         &boot.argv,
         boot.interactive_workspace && session.has_keyboard,
+        view(shown.as_deref()),
         move |bytes| {
             // The program goes on when its output cannot be saved. The next snapshot that can
             // be written names what is missing, and only then are the bytes after it saved.
@@ -240,6 +245,13 @@ fn host(session: &mut Session, boot: &Bootstrap) -> io::Result<()> {
             pty.resize(rows, cols)?;
             size = (rows, cols);
             dirty.store(true, Ordering::Release);
+        }
+        if viewed {
+            // Before the keys that were typed since.
+            let now = shown_as(db)?;
+            if now != shown && pty.set_view(view(now.as_deref())).is_ok() {
+                shown = now;
+            }
         }
         for _ in 0..16 {
             // Both remote input and resize use the same FIFO as local keystrokes.
@@ -402,6 +414,20 @@ fn host(session: &mut Session, boot: &Bootstrap) -> io::Result<()> {
     )
     .map_err(db_err)?;
     tx.commit().map_err(db_err)
+}
+
+/// How the window shows the session, in its own words.
+fn shown_as(db: &Connection) -> io::Result<Option<String>> {
+    db.query_row("SELECT shown FROM view", [], |r| r.get(0))
+        .optional()
+        .map_err(db_err)
+}
+
+fn view(shown: Option<&str>) -> ruca_terminal::View {
+    // What another version says in another way is not known here.
+    shown
+        .and_then(|shown| serde_json::from_str(shown).ok())
+        .unwrap_or_default()
 }
 
 /// Input that is dealt with, while it waits to be removed from the queue.

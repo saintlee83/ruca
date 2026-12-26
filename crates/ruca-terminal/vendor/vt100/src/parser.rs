@@ -111,6 +111,8 @@ impl<CB: crate::Callbacks> Parser<CB> {
         let parser = core::mem::take(&mut self.parser);
         let osc = core::mem::take(&mut self.osc);
         let after_question = core::mem::take(&mut self.after_question);
+        // Nor does it lead where the program's text does.
+        self.screen.screen.set_link("");
         self.process(bytes);
         self.parser = parser;
         self.osc = osc;
