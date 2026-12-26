@@ -305,7 +305,7 @@ fn a_base_is_fetched_into_it_and_worktrees_can_go_beside_it() -> io::Result<()> 
     let origin = f.root.join("origin");
     git(&origin, &["commit", "-q", "--allow-empty", "-m", "second"]);
     let second = git(&origin, &["rev-parse", "HEAD"]);
-    let (name, commit, _) = f
+    let (name, commit, _, _) = f
         .store
         .refresh_worktree_base(&folder, Some("origin/main"), None)?;
     assert_eq!(
