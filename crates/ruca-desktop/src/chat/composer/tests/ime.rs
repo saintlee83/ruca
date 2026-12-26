@@ -1,6 +1,7 @@
 //! Inspect what TextEdit actually drew. These events go through the
 //! normal editor without a system IME, provider or platform clipboard.
 use super::*;
+use crate::input_method_tests::{Mac, korean};
 use egui::{
     Event,
     ImeEvent::{self, Commit, Disabled, Enabled, Preedit},
@@ -248,4 +249,32 @@ fn a_second_start_can_precede_its_candidate_and_plain_input_ends_the_wait() {
         .push(Event::Text(" **English**".into()));
     h.run_steps(2);
     assert!(format(&h, "English").extra_letter_spacing > 0.);
+}
+
+#[test]
+fn a_korean_message_on_macos_is_sent_once_and_whole() {
+    for (typed, sent, text) in [
+        ("한글.\n", Some("한글."), "한글."),
+        ("(한글) 됨\n\n", Some("(한글) 됨"), "(한글) 됨"),
+        // The Enter that ends a syllable does not send.
+        ("한글\n", None, "한글"),
+        ("한글\n\n", Some("한글"), "한글"),
+        // A letter that was taken back is gone.
+        ("가ㅎ⌫\n", Some("가"), "가"),
+        ("ㅎ⌫\n", Some(""), ""),
+    ] {
+        let mut h = editor("");
+        let mut mac = Mac::new(&h.ctx);
+        mac.types(&mut h, &korean(typed), 1);
+        assert_eq!(h.state().text, text);
+        assert_eq!(h.state().sent, Vec::from_iter(sent), "{typed:?}");
+    }
+    // Nor does one that comes in the same frame.
+    let mut h = editor("");
+    let mut mac = Mac::new(&h.ctx);
+    mac.types(&mut h, &korean("한글.\n"), 100);
+    assert_eq!(h.state().text, "한글.");
+    assert!(h.state().sent.is_empty());
+    mac.types(&mut h, &korean("\n"), 1);
+    assert_eq!(h.state().sent, ["한글."]);
 }

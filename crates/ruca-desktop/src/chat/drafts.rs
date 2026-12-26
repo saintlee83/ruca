@@ -319,6 +319,8 @@ impl Slot {
             return;
         }
         if active.is_some()
+            // On macOS egui-winit has the text stay, whatever ends the composition.
+            && ui.ctx().os() != egui::os::OperatingSystem::Mac
             && !ui.input(|i| {
                 i.events
                     .iter()

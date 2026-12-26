@@ -32,6 +32,8 @@ mod github_refresh;
 mod history;
 mod icons;
 mod image_decode;
+#[cfg(test)]
+mod input_method_tests;
 mod issues;
 mod job;
 mod launch;

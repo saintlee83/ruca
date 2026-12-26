@@ -196,6 +196,23 @@ fn a_dialog_field_keeps_its_selection_and_focus_through_every_entry() {
     assert!(entry(&h, "Paste").is_none());
 }
 
+/// A syllable is selected only while it is composed, and on macOS a press ends that.
+#[test]
+fn a_right_click_on_a_syllable_being_composed_selects_nothing() {
+    use crate::input_method_tests::{Mac, korean};
+    let id = Id::new(FIELD);
+    let mut h = dialog(Dialog::default());
+    select(&mut h, id, 0, 0);
+    let mut mac = Mac::new(&h.ctx);
+    mac.types(&mut h, &korean("한"), 1);
+    assert_eq!(range(&h, id), 0..1);
+    let (inside, _) = ends(&h);
+    assert!(mac.adapter.leave_composition(true));
+    right_click(&mut h, inside);
+    assert!(range(&h, id).is_empty());
+    assert_eq!(h.state().text, "한");
+}
+
 #[test]
 fn dismissing_the_menu_leaves_the_dialog_or_popover_behind_it_open() {
     for popover in [false, true] {

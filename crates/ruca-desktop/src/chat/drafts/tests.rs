@@ -285,6 +285,47 @@ fn ime_preedit_is_never_saved_and_committed_hangul_is_restored() -> io::Result<(
 }
 
 #[test]
+fn a_draft_is_saved_when_a_composition_on_macos_is_left() -> io::Result<()> {
+    use crate::input_method_tests::{Mac, korean};
+    let root = tempfile::tempdir()?;
+    let mut h = window(root.path())?;
+    h.state_mut().settings.remember_chat_text = true;
+    new_tab(&mut h, "");
+    focus(&mut h);
+    let mut mac = Mac::new(&h.ctx);
+    let field = current(&h).composer_input.unwrap();
+    let end = |h: &App| h.ctx.read_response(field).unwrap().rect.right_top() + vec2(-8., 12.);
+    // A letter that was taken back changed nothing.
+    mac.types(&mut h, &korean("ㅎ⌫한"), 1);
+    let pos = end(&h);
+    assert!(!mac.click(&mut h, pos));
+    flush(&mut h);
+    assert_eq!(body(&h).as_deref(), Some("한"));
+    mac.types(&mut h, &korean("글"), 1);
+    // Beside the field.
+    assert!(!mac.click(&mut h, egui::pos2(640., 300.)));
+    flush(&mut h);
+    assert_eq!(current(&h).composer(), "한글");
+    assert_eq!(body(&h).as_deref(), Some("한글"));
+    // Something else takes the keyboard.
+    focus(&mut h);
+    mac.types(&mut h, &korean("다"), 1);
+    h.ctx.memory_mut(|m| m.surrender_focus(field));
+    mac.draw(&mut h);
+    flush(&mut h);
+    assert_eq!(body(&h).as_deref(), Some("한글다"));
+    // All of it is replaced by a letter that is taken back.
+    focus(&mut h);
+    h.key_press_modifiers(Modifiers::COMMAND, Button::A);
+    h.run_steps(1);
+    mac.types(&mut h, &korean("ㅎ⌫"), 1);
+    flush(&mut h);
+    assert_eq!(current(&h).composer(), "");
+    assert_eq!(body(&h), None);
+    Ok(())
+}
+
+#[test]
 fn cross_window_edits_deletes_and_disabling_are_conditional_on_the_last_seen_version()
 -> io::Result<()> {
     let root = tempfile::tempdir()?;
