@@ -2,7 +2,13 @@
 //! draft, and its Markdown is then added to the end of that draft only.
 
 use crate::{
-    chat::pasted_picture, controls, icons::Icon, job::Job, picker, terminal::image_paste, theme,
+    chat::pasted_picture,
+    controls,
+    icons::Icon,
+    job::Job,
+    picker,
+    terminal::image_paste::{self, Pasted},
+    theme,
 };
 use eframe::egui::{Id, Ui};
 use ruca_workspace::accounts::Access;
@@ -79,7 +85,10 @@ impl Images {
         if !idle {
             return;
         }
-        let pasted = || image_paste::pasted(ui, field?, draft).map(Picture::Pasted);
+        let pasted = || match image_paste::pasted(ui, field?, draft, one_picture)? {
+            Pasted::Picture(read) => Some(Picture::Pasted(read)),
+            Pasted::Files(files) => files.into_iter().next().map(Picture::File),
+        };
         let Some(picture) = chosen.map(Picture::File).or_else(pasted) else {
             return;
         };
@@ -98,6 +107,12 @@ impl Images {
             )
         }));
     }
+}
+
+/// A comment takes one picture at a time. The names of any other files are pasted as text.
+fn one_picture(files: &[PathBuf]) -> bool {
+    let kind = files.first().and_then(|file| file.extension());
+    files.len() == 1 && kind.is_some_and(|kind| TYPES.iter().any(|t| kind.eq_ignore_ascii_case(t)))
 }
 
 /// Returns the Markdown of the picture once GitHub has it.

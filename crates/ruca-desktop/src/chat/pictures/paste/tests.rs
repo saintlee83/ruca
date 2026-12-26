@@ -291,8 +291,10 @@ fn image_only_commands_leave_ime_and_ordinary_file_paste_alone() -> io::Result<(
     h.run_steps(2);
     assert!(draft(&h, 0).pictures.is_empty());
     assert!(!used.load(Ordering::Acquire));
-    image_paste::inject(&h.ctx, Box::new(|| Ok(png())));
-    assert!(clipboard::paste_event(&h.ctx, None, false).is_none());
+    let event = marker(&h, Box::new(|| Ok(png())));
+    h.input_mut().events.push(event);
+    h.run_steps(2);
+    assert!(draft(&h, 0).pictures.is_empty());
     h.input_mut().events.extend([
         Event::Ime(ImeEvent::Commit("한".into())),
         Event::Ime(ImeEvent::Disabled),
@@ -304,6 +306,7 @@ fn image_only_commands_leave_ime_and_ordinary_file_paste_alone() -> io::Result<(
     h.get_by_role_and_label(Role::MultilineTextInput, "notes.txt")
         .focus();
     h.run_steps(3);
+    image_paste::inject(&h.ctx, Box::new(|| Ok(png())));
     assert!(clipboard::paste_event(&h.ctx, None, false).is_none());
     let text = clipboard::paste_event(&h.ctx, Some("plain text".into()), false).unwrap();
     h.input_mut().events.push(text);
@@ -723,5 +726,124 @@ fn what_is_typed_or_pasted_with_nothing_focused_goes_to_the_new_chat_in_front() 
     assert_eq!(h.state().list_cursor, Some(card));
     h.state_mut().list_cursor = None;
     assert_eq!(typed(&mut h), "Secondx");
+    Ok(())
+}
+
+/// What the keys make of files that were copied in a file manager, which adds their names.
+fn copied(h: &Window, files: &[PathBuf]) -> Event {
+    image_paste::copy_files(&h.ctx, files);
+    let names = files
+        .iter()
+        .map(|file| file.file_name().unwrap().to_str().unwrap());
+    let names = names.collect::<Vec<_>>().join("\n");
+    clipboard::paste_event(&h.ctx, Some(names), false).expect("a paste")
+}
+
+#[test]
+fn copied_files_are_attached_once_and_text_or_a_picture_beside_them_keeps_its_place()
+-> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let (mut h, _) = window(root.path(), false)?;
+    let files = ["shot.png", "\u{1106}\u{1166}\u{1106}\u{1169} 1.txt"].map(|n| root.path().join(n));
+    fs::write(&files[0], png())?;
+    fs::write(&files[1], "notes")?;
+    // The Finder adds the icon of a file as a picture.
+    image_paste::inject(&h.ctx, Box::new(|| panic!("the files go before it")));
+    let event = copied(&h, &files);
+    h.input_mut()
+        .events
+        .extend([Event::Text("Look ".into()), event, enter()]);
+    wait(&mut h, |h| {
+        !draft(h, 0).pictures.is_empty() && draft(h, 0).pictures.ready()
+    });
+    let saved = draft(&h, 0).pictures.snapshot()?;
+    assert_eq!(saved.len(), 1);
+    assert_eq!(saved[0].0.name, "shot.png");
+    assert!(!draft(&h, 0).documents.is_empty());
+    h.get_by_label("Remove file \u{1106}\u{1166}\u{1106}\u{1169} 1.txt");
+    assert_eq!(draft(&h, 0).composer(), "Look ");
+    assert!(draft(&h, 0).pending.is_none());
+    // A held key pastes them once.
+    let held = clipboard::paste_event(&h.ctx, Some("shot.png".into()), true);
+    assert_eq!(held, None);
+    h.run_steps(3);
+    assert_eq!(draft(&h, 0).pictures.draft.len(), 1);
+
+    // Text of its own is the user's, whatever else is on the clipboard.
+    let text = clipboard::paste_event(&h.ctx, Some("shot.png is new".into()), false);
+    assert_eq!(text, Some(Event::Paste("shot.png is new".into())));
+    // A screenshot tool adds the picture and its file, but no text.
+    let picture = marker(&h, Box::new(|| Ok(png())));
+    h.input_mut().events.push(picture);
+    wait(&mut h, |h| draft(h, 0).pictures.ready());
+    let saved = draft(&h, 0).pictures.snapshot()?;
+    assert_eq!(saved.len(), 2);
+    assert_eq!(saved[1].0.name, "Pasted image.png");
+
+    // The limits are those of a drop.
+    let event = copied(&h, &[files[0].clone(), files[0].clone(), files[0].clone()]);
+    h.input_mut().events.push(event);
+    h.run_steps(4);
+    h.get_by_label_contains("at most four images");
+    assert_eq!(draft(&h, 0).pictures.draft.len(), 4);
+    Ok(())
+}
+
+#[test]
+fn copied_files_go_to_the_message_box_of_the_key_press_only() -> io::Result<()> {
+    use crate::text_menu::tests::{asked_to_paste, choose, right_click};
+    let root = tempfile::tempdir()?;
+    let (mut h, _) = window(root.path(), true)?;
+    let file = [root.path().join("a.txt")];
+    fs::write(&file[0], "a")?;
+    let empty = |h: &Window, index| {
+        draft(h, index).documents.is_empty() && draft(h, index).composer().is_empty()
+    };
+    // The keyboard moves between the key and the frame that would attach it.
+    let event = copied(&h, &file);
+    let right = draft(&h, 1).composer_input.unwrap();
+    h.ctx.memory_mut(|m| m.request_focus(right));
+    h.input_mut().events.push(event);
+    h.run_steps(4);
+    assert!(empty(&h, 0) && empty(&h, 1));
+
+    // Beside a syllable that is still composed, which stays.
+    focus(&mut h, 1);
+    h.input_mut().events.extend([
+        Event::Ime(ImeEvent::Enabled),
+        Event::Ime(ImeEvent::Preedit("한".into())),
+    ]);
+    h.run_steps(2);
+    let event = copied(&h, &file);
+    h.input_mut().events.push(event);
+    h.run_steps(2);
+    h.input_mut().events.extend([
+        Event::Ime(ImeEvent::Commit("한".into())),
+        Event::Ime(ImeEvent::Disabled),
+    ]);
+    h.run_steps(3);
+    assert!(!draft(&h, 1).documents.is_empty());
+    assert_eq!(draft(&h, 1).composer(), "한");
+    assert!(empty(&h, 0));
+
+    // From the menu of the field.
+    let left = draft(&h, 0).composer_input.unwrap();
+    let at = h.ctx.read_response(left).unwrap().rect.center();
+    right_click(&mut h, at);
+    choose(&mut h, "Paste");
+    assert!(asked_to_paste(&h));
+    let event = copied(&h, &file);
+    h.input_mut().events.push(event);
+    h.run_steps(3);
+    assert!(!draft(&h, 0).documents.is_empty());
+    assert!(draft(&h, 0).composer().is_empty());
+
+    // In a field that takes no files their names are text, as ever.
+    h.state_mut().next = Some(Navigation::File("notes.txt".into()));
+    h.run_steps(4);
+    h.get_by_role_and_label(Role::MultilineTextInput, "notes.txt")
+        .focus();
+    h.run_steps(3);
+    assert_eq!(copied(&h, &file), Event::Paste("a.txt".into()));
     Ok(())
 }

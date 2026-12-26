@@ -1,7 +1,7 @@
 //! One explicit non-text keyboard command has one live target for one frame.
-use super::Reader;
+use super::{Reader, files};
 use eframe::egui::{self, Context, Event, Id, Ui};
-use std::{io, sync::Arc};
+use std::{io, path::PathBuf, sync::Arc};
 
 pub(crate) type Claim = Box<dyn FnOnce() -> io::Result<Option<Reader>> + Send>;
 
@@ -13,15 +13,22 @@ struct Target {
     draft: Option<Id>,
 }
 
+/// Whether a target takes these files. If not, a paste types their names as before.
+type Takes = fn(&[PathBuf]) -> bool;
+
 #[derive(Default)]
 struct Frame {
-    target: Option<Target>,
-    next: Option<Target>,
+    target: Option<(Target, Takes)>,
+    next: Option<(Target, Takes)>,
     pending: Option<(Target, Claim)>,
+    /// Files that were on the clipboard as the key was pressed.
+    files: Option<(Target, Vec<PathBuf>)>,
     /// The message box that gets a paste while nothing has the keyboard.
     idle: Option<Id>,
     #[cfg(test)]
     fixture: Option<Reader>,
+    #[cfg(test)]
+    copied: Vec<PathBuf>,
 }
 
 fn state<R>(ctx: &Context, f: impl FnOnce(&mut Frame) -> R) -> R {
@@ -41,6 +48,35 @@ pub(super) fn encoded(bytes: Vec<u8>) -> Reader {
 #[cfg(test)]
 pub(crate) fn inject(ctx: &Context, read: Reader) {
     state(ctx, |s| s.fixture = Some(read));
+}
+
+/// Puts `files` on the clipboard of a test, where they stay.
+#[cfg(test)]
+pub(crate) fn copy_files(ctx: &Context, files: &[PathBuf]) {
+    state(ctx, |s| s.copied = files.to_vec());
+}
+
+/// Whether [`copied`] can tell the files of another app on this system.
+pub(crate) const TELLS_FILES: bool = cfg!(any(test, target_os = "linux", target_os = "macos"));
+
+/// The files on the clipboard, beside `text`. Only an explicit paste may ask for them.
+pub(crate) fn copied(_ctx: &Context, _text: &str) -> Vec<PathBuf> {
+    #[cfg(test)]
+    {
+        state(_ctx, |s| s.copied.clone())
+    }
+    #[cfg(all(not(test), target_os = "macos"))]
+    {
+        super::macos::files()
+    }
+    #[cfg(all(not(test), target_os = "linux"))]
+    {
+        super::linux::files(_ctx, _text)
+    }
+    #[cfg(not(any(test, target_os = "linux", target_os = "macos")))]
+    {
+        Vec::new()
+    }
 }
 
 fn probe(ctx: &Context) -> io::Result<Option<Claim>> {
@@ -86,8 +122,10 @@ pub(super) fn explicit(_ctx: &Context) -> io::Result<Option<Reader>> {
 }
 
 pub(crate) fn install_image_paste(ctx: &Context) {
-    egui_winit::clipboard::on_non_text_paste(ctx, |ctx| {
-        crate::right_sidebar::file_copy::accepts_non_text(ctx) || capture(ctx, || probe(ctx))
+    egui_winit::clipboard::on_non_text_paste(ctx, |ctx, text| {
+        crate::right_sidebar::file_copy::takes_paste(ctx, text)
+            || (text.is_empty() && capture(ctx, || probe(ctx)))
+            || capture_files(ctx, text)
     });
 }
 
@@ -106,17 +144,16 @@ fn capture(ctx: &Context, probe: impl FnOnce() -> io::Result<Option<Claim>>) -> 
     let Some(input) = focused(ctx) else {
         return false;
     };
-    let Some(target) = state(ctx, |s| {
-        s.target.filter(|t| t.input == input && s.pending.is_none())
+    let Some((target, _)) = state(ctx, |s| {
+        s.target
+            .filter(|(t, _)| t.input == input && s.pending.is_none())
     }) else {
         return false;
     };
     // A file selection may also advertise an image thumbnail. Do not turn
-    // copied files into chat images. Linux rejects text/uri-list at discovery.
-    #[cfg(all(target_os = "macos", not(test)))]
-    if target.draft.is_some() && super::macos::has_files() {
-        return false;
-    }
+    // copied files into chat images. The Finder names its files as text, so a
+    // picture without text is one, also beside the file a screenshot tool adds.
+    // Linux rejects text/uri-list at discovery.
     #[cfg(all(windows, not(test)))]
     if target.draft.is_some()
         && clipboard_win::raw::is_format_avail(clipboard_win::formats::CF_HDROP)
@@ -132,27 +169,74 @@ fn capture(ctx: &Context, probe: impl FnOnce() -> io::Result<Option<Claim>>) -> 
     true
 }
 
+/// Files go before text that only names them, as in Orca. Any other text is the user's.
+fn capture_files(ctx: &Context, text: &str) -> bool {
+    let input = focused(ctx);
+    let Some((target, takes)) = state(ctx, |s| {
+        s.target
+            .filter(|(t, _)| Some(t.input) == input && s.pending.is_none())
+    }) else {
+        return false;
+    };
+    let copied = copied(ctx, text);
+    let taken = !copied.is_empty()
+        && (text.is_empty() || files::only_names(text, &copied))
+        && takes(&copied);
+    if taken {
+        state(ctx, |s| s.files = Some((target, copied)));
+    }
+    taken
+}
+
+/// Keeps files for the tree of files, which has a paste of its own.
+pub(crate) fn keep_files(ctx: &Context, input: Id, files: Vec<PathBuf>) {
+    state(ctx, |s| {
+        s.files = Some((Target { input, draft: None }, files))
+    });
+}
+
+/// Whether a paste without text is among the input. A clipboard that holds a picture and no
+/// text arrives as one, and so do copied files.
+fn marked(ctx: &Context) -> bool {
+    let empty = |event: &Event| matches!(event, Event::Paste(text) if text.is_empty());
+    ctx.input(|i| i.events.iter().any(empty))
+}
+
+/// The files that a paste into `input` stands for in this frame.
+pub(crate) fn pasted_files(ctx: &Context, input: Id, draft: Option<Id>) -> Option<Vec<PathBuf>> {
+    // A held key keeps files as well, but only its first press is a paste.
+    if draft.is_some() && !marked(ctx) {
+        return None;
+    }
+    let focused = focused(ctx);
+    state(ctx, |s| {
+        let target = Target { input, draft };
+        let live = |(owner, _): &mut (Target, _)| *owner == target && focused == Some(input);
+        s.files.take_if(live).map(|(_, files)| files)
+    })
+}
+
 pub(in crate::terminal) fn arm(ctx: &Context, input: Id) {
-    state(ctx, |s| s.next = Some(Target { input, draft: None }));
+    let target = Target { input, draft: None };
+    state(ctx, |s| s.next = Some((target, |_| true)));
 }
 
 /// `input` has the keyboard, or gets what is typed while nothing has it.
-pub(crate) fn arm_chat(ctx: &Context, input: Id, draft: Id) {
+pub(crate) fn arm_chat(ctx: &Context, input: Id, draft: Id, takes: Takes) {
     let idle = ctx.memory(|m| m.focused().is_none());
+    let draft = Some(draft);
     state(ctx, |s| {
         s.idle = idle.then_some(input);
-        s.next = Some(Target {
-            input,
-            draft: Some(draft),
-        })
+        s.next = Some((Target { input, draft }, takes));
     });
 }
 
 pub(crate) fn finish_paste_frame(ctx: &Context) {
     let focused = focused(ctx);
     state(ctx, |s| {
-        s.target = s.next.take().filter(|target| Some(target.input) == focused);
+        s.target = s.next.take().filter(|(t, _)| Some(t.input) == focused);
         s.pending = None;
+        s.files = None;
     });
 }
 
@@ -184,27 +268,35 @@ pub(crate) fn chat_request(ctx: &Context, input: Id, draft: Id) -> Option<Claim>
     )
 }
 
-/// The picture that a paste into the focused `field` stands for. The field takes one from the
-/// next frame on, so it has to be asked in each.
-pub(crate) fn pasted(ui: &Ui, field: Id, draft: Id) -> Option<Reader> {
+pub(crate) enum Pasted {
+    Picture(Reader),
+    Files(Vec<PathBuf>),
+}
+
+/// The picture, or the files it `takes`, that a paste into the focused `field` stands for. The
+/// field takes one from the next frame on, so it has to be asked in each.
+pub(crate) fn pasted(ui: &Ui, field: Id, draft: Id, takes: Takes) -> Option<Pasted> {
     if !ui.memory(|m| m.has_focus(field)) {
         return None;
     }
-    arm_chat(ui.ctx(), field, draft);
-    // A clipboard that holds a picture and no text arrives as an empty paste.
-    let empty = |event: &Event| matches!(event, Event::Paste(text) if text.is_empty());
-    if !ui.input(|i| i.events.iter().any(empty)) {
+    arm_chat(ui.ctx(), field, draft, takes);
+    if !marked(ui.ctx()) {
         return None;
     }
-    match chat_request(ui.ctx(), field, draft)?() {
-        Ok(Some(read)) => Some(read),
-        Ok(None) => Some(Box::new(|| {
-            Err(io::Error::other(
-                "The clipboard changed. Paste the image again.",
-            ))
-        })),
-        Err(error) => Some(Box::new(move || Err(error))),
+    if let Some(files) = pasted_files(ui.ctx(), field, Some(draft)) {
+        return Some(Pasted::Files(files));
     }
+    Some(Pasted::Picture(
+        match chat_request(ui.ctx(), field, draft)?() {
+            Ok(Some(read)) => read,
+            Ok(None) => Box::new(|| {
+                Err(io::Error::other(
+                    "The clipboard changed. Paste the image again.",
+                ))
+            }),
+            Err(error) => Box::new(move || Err(error)),
+        },
+    ))
 }
 
 pub(super) fn claim(ctx: &Context, input: Id) -> io::Result<Option<Reader>> {
@@ -215,14 +307,14 @@ pub(super) fn claim(ctx: &Context, input: Id) -> io::Result<Option<Reader>> {
 pub(crate) fn takes_images(ctx: &Context, input: Id) -> bool {
     state(ctx, |s| {
         s.target
-            .is_some_and(|t| t.input == input && t.draft.is_some())
+            .is_some_and(|(t, _)| t.input == input && t.draft.is_some())
     })
 }
 
 /// eframe's RequestPaste handles text alone. Give an armed editor an image
 /// marker only if the explicit menu command actually holds an image.
 pub(crate) fn menu_image(ctx: &Context) -> bool {
-    if !state(ctx, |s| s.target.is_some_and(|t| t.draft.is_some())) {
+    if !state(ctx, |s| s.target.is_some_and(|(t, _)| t.draft.is_some())) {
         return false;
     }
     let accepted = capture(ctx, || {
@@ -266,14 +358,15 @@ mod tests {
     #[cfg(unix)]
     use std::time::{Duration, Instant};
 
-    fn fake(ctx: &Context) -> bool {
-        capture(ctx, || {
-            Ok(Some(Box::new(|| {
-                Ok(Some(encoded(
-                    include_bytes!("../../../assets/ruca.png").to_vec(),
-                )))
-            })))
-        })
+    fn fake(ctx: &Context, text: &str) -> bool {
+        text.is_empty()
+            && capture(ctx, || {
+                Ok(Some(Box::new(|| {
+                    Ok(Some(encoded(
+                        include_bytes!("../../../assets/ruca.png").to_vec(),
+                    )))
+                })))
+            })
     }
 
     #[test]
@@ -310,6 +403,54 @@ mod tests {
             finish_paste_frame(ctx);
             assert!(claim(ctx, right).unwrap().is_none());
         });
+    }
+
+    #[test]
+    fn copied_files_replace_their_names_once_and_only_where_they_are_taken() {
+        let input = Id::new("field");
+        let file = vec![PathBuf::from("/w/a.txt")];
+        let ctx = Context::default();
+        install_image_paste(&ctx);
+        copy_files(&ctx, &file);
+        let press = |repeat| clipboard::paste_event(&ctx, Some("a.txt".into()), repeat);
+        let text = Some(Event::Paste("a.txt".into()));
+        let marker = Some(Event::Paste(String::new()));
+        let taken = || pasted_files(&ctx, input, None);
+        let _ = ctx.run(Default::default(), |ctx| {
+            ctx.memory_mut(|m| m.request_focus(input));
+            finish_paste_frame(ctx);
+            // A field that takes no files, or not these.
+            assert_eq!(press(false), text);
+            arm_chat(ctx, input, input, |_| false);
+            finish_paste_frame(ctx);
+            assert_eq!(press(false), text);
+            arm(ctx, input);
+            finish_paste_frame(ctx);
+            // Two keys in one frame paste once, and a held one no more, not even the names.
+            assert_eq!(press(false), marker);
+            assert_eq!(press(false), marker);
+            assert_eq!(press(true), None);
+            assert_eq!(pasted_files(ctx, Id::new("other"), None), None);
+            assert_eq!(pasted_files(ctx, input, Some(input)), None);
+            assert_eq!(taken(), Some(file.clone()));
+            assert_eq!(taken(), None);
+            // What no field took is gone in the next frame.
+            arm(ctx, input);
+            finish_paste_frame(ctx);
+            assert_eq!(press(false), marker);
+            finish_paste_frame(ctx);
+            assert_eq!(taken(), None);
+        });
+        // A dialog over the field has the keys.
+        for _ in 0..2 {
+            let _ = ctx.run(Default::default(), |ctx| {
+                egui::Modal::new(Id::new("dialog")).show(ctx, |ui| ui.label("Sure?"));
+                ctx.memory_mut(|m| m.request_focus(input));
+                arm(ctx, input);
+                finish_paste_frame(ctx);
+            });
+        }
+        assert_eq!(press(false), text);
     }
 
     #[test]

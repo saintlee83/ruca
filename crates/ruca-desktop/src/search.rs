@@ -1603,7 +1603,7 @@ impl Desktop {
                                         workspace,
                                         path,
                                         menu_key && active == Some(at),
-                                        self.file_copy.can_paste(),
+                                        self.file_copy.ready(),
                                     )
                                 {
                                     menu_action = Some((path.to_path_buf(), action));

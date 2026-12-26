@@ -2,11 +2,23 @@
 //! and writes keep their original workspace even if the user switches panels.
 mod native;
 use super::{Desktop, Icon, Path, PathBuf, RowAsk, Ui, controls, egui};
-use crate::explorer::copy::{Destination, Selection};
+use crate::{
+    explorer::copy::{Destination, Selection},
+    terminal::image_paste,
+    toast,
+};
 use egui::{Context, Event, Id, Key, Modifiers};
-use std::{io, sync::Arc, thread::JoinHandle, time::Duration};
+use std::{
+    io,
+    sync::Arc,
+    thread::JoinHandle,
+    time::{Duration, Instant},
+};
 
 const POLL: Duration = Duration::from_millis(50);
+/// A copy that takes longer than this says that it goes on.
+const SLOW: Duration = Duration::from_secs(1);
+const COPYING: &str = "explorer-copying";
 
 struct Preparing {
     generation: Option<u64>,
@@ -20,8 +32,11 @@ struct Pending {
     workspace: PathBuf,
     selection: Vec<PathBuf>,
     anchor: Option<PathBuf>,
-    /// The folder files dropped from the system are copied into, by its path.
+    /// The folder files from another app are copied into, by its path.
     importing: Option<PathBuf>,
+    began: Instant,
+    /// Whether it was said that the copy goes on.
+    told: bool,
     worker: JoinHandle<Copied>,
 }
 
@@ -88,6 +103,20 @@ impl FileCopy {
     pub(crate) fn can_paste(&self) -> bool {
         self.source.is_some() && self.pending.is_none()
     }
+
+    /// Whether a paste can begin. Whether another app copied files shows only then.
+    pub(crate) fn ready(&self) -> bool {
+        let others = image_paste::TELLS_FILES && self.preparing.is_none();
+        self.pending.is_none() && (others || self.source.is_some())
+    }
+
+    /// Whether what was copied here last is still what there is to paste.
+    fn current(&mut self) -> bool {
+        let Some(source) = &self.source else {
+            return false;
+        };
+        self.window_only.is_some() || self.native.current(&source.files())
+    }
 }
 
 impl Drop for FileCopy {
@@ -131,7 +160,7 @@ impl Desktop {
             Err(e) => return Err(e),
         };
         self.file_copy.source = Some(Arc::new(source));
-        crate::toast::info(
+        toast::info(
             ctx,
             if self.file_copy.window_only.is_some() {
                 "Copied for pasting in this Ruca window".to_owned()
@@ -155,7 +184,7 @@ impl Desktop {
         ) else {
             return Ok(());
         };
-        if self.file_copy.window_only.is_none() && !self.file_copy.native.current(&source.files()) {
+        if !self.file_copy.current() {
             self.file_copy.source = None;
             return Err(io::Error::other(
                 "The clipboard changed. Copy the items again in Explorer.",
@@ -173,14 +202,43 @@ impl Desktop {
             selection: self.tree_selection.clone(),
             anchor: self.tree_anchor.clone(),
             importing: None,
+            began: Instant::now(),
+            told: false,
             worker,
         });
         ctx.request_repaint_after(POLL);
         Ok(())
     }
 
-    /// Copies in what was dropped from the system, in the place of a paste: it is waited for
-    /// before the window closes. One that cannot be copied does not hold back the others.
+    /// Pastes what was copied here, or else the files `copied` in another app, into `folder`.
+    pub(super) fn paste_files(
+        &mut self,
+        ctx: &Context,
+        folder: &Path,
+        copied: impl FnOnce() -> Vec<PathBuf>,
+    ) {
+        // The clipboard still has what was there before the copy that is being prepared.
+        if self.file_copy.preparing.is_some() {
+            return;
+        }
+        let own = self.file_copy.current();
+        let files = if own { Vec::new() } else { copied() };
+        let done = if let Some(workspace) = self.workspace.clone()
+            && !files.is_empty()
+        {
+            self.file_copy.clear();
+            self.import_entries(ctx, &workspace, files, folder.to_owned())
+        } else {
+            if self.file_copy.source.is_none() && !self.file_copy.pasting() {
+                toast::info(ctx, "There are no copied files to paste");
+            }
+            self.paste_entries(ctx, folder)
+        };
+        self.error = done.err().map(|e| e.to_string());
+    }
+
+    /// Copies in files from another app, dropped or pasted, in the place of a paste: it is waited
+    /// for before the window closes. One that cannot be copied does not hold back the others.
     pub(super) fn import_entries(
         &mut self,
         ctx: &Context,
@@ -190,7 +248,7 @@ impl Desktop {
     ) -> io::Result<()> {
         if self.file_copy.pasting() {
             return Err(io::Error::other(
-                "Other files are still being copied. Drop these again when they are there.",
+                "Other files are still being copied. Try again when they are there.",
             ));
         }
         let root = workspace.to_owned();
@@ -212,6 +270,8 @@ impl Desktop {
             selection: self.tree_selection.clone(),
             anchor: self.tree_anchor.clone(),
             importing,
+            began: Instant::now(),
+            told: false,
             worker,
         });
         ctx.request_repaint_after(POLL);
@@ -249,18 +309,21 @@ impl Desktop {
                 }
             }
         }
-        if self
-            .file_copy
-            .pending
-            .as_ref()
-            .is_some_and(|p| !p.worker.is_finished())
+        if let Some(pending) = &mut self.file_copy.pending
+            && !pending.worker.is_finished()
         {
+            if !pending.told && pending.began.elapsed() > SLOW {
+                pending.told = true;
+                let (card, stays) = (Default::default(), f64::INFINITY);
+                toast::card(ctx, COPYING, "Copying files…", "", None, card, stays);
+            }
             ctx.request_repaint_after(POLL);
             return;
         }
         let Some(pending) = self.file_copy.pending.take() else {
             return;
         };
+        toast::dismiss(ctx, COPYING);
         let (paths, done) = pending.worker.join().unwrap_or_else(|_| {
             let why = io::Error::other("Could not finish pasting the files.");
             (vec![], Err(why))
@@ -288,27 +351,48 @@ impl Desktop {
         }
         match done {
             Ok(()) if paths.len() == 1 => {
-                crate::toast::info(ctx, format!("Pasted {}", paths[0].display()))
+                toast::info(ctx, format!("Pasted {}", paths[0].display()))
             }
-            Ok(()) => crate::toast::info(ctx, format!("Pasted {} items", paths.len())),
+            Ok(()) => toast::info(ctx, format!("Pasted {} items", paths.len())),
             Err(e) => self.error = Some(e.to_string()),
         }
     }
+}
+
+/// What the tree can paste of its own while it has the keyboard.
+#[derive(Clone, Copy, PartialEq)]
+enum Own {
+    None,
+    Files,
+    /// The clipboard could not take the files, so its text tells whether it changed since.
+    WindowOnly,
 }
 
 fn target(ctx: &Context) -> Id {
     Id::new(("explorer-paste-target", ctx.viewport_id()))
 }
 
-pub(crate) fn accepts_non_text(ctx: &Context) -> bool {
+/// The tree, if it had the keyboard in the frame before, and what it can paste of its own.
+fn armed(ctx: &Context) -> Option<(Id, Own)> {
     let frame = ctx.cumulative_frame_nr();
-    let Some(owner) = ctx.memory(|m| m.focused().filter(|_| m.top_modal_layer().is_none())) else {
+    let focused = ctx.memory(|m| m.focused().filter(|_| m.top_modal_layer().is_none()))?;
+    let (at, owner, own) = ctx.data(|d| d.get_temp::<(u64, Id, Own)>(target(ctx)))?;
+    let live = ctx.input(|i| i.focused) && !egui::Popup::is_any_open(ctx);
+    (live && at == frame && owner == focused).then_some((owner, own))
+}
+
+/// Whether the tree has files to paste as the key is pressed. Those copied in another app are
+/// kept for it. It has no use for `text`, whatever that says.
+pub(crate) fn takes_paste(ctx: &Context, text: &str) -> bool {
+    let Some((owner, own)) = armed(ctx) else {
         return false;
     };
-    let key = target(ctx);
-    ctx.input(|i| i.focused)
-        && !egui::Popup::is_any_open(ctx)
-        && ctx.data(|d| d.get_temp::<(u64, Id)>(key)) == Some((frame, owner))
+    let copied = image_paste::copied(ctx, "");
+    let any = !copied.is_empty();
+    if any {
+        image_paste::keep_files(ctx, owner, copied);
+    }
+    any && own != Own::WindowOnly || text.is_empty() && own != Own::None
 }
 
 #[derive(Clone, Copy)]
@@ -431,7 +515,7 @@ impl Desktop {
     }
 
     pub(crate) fn tree_paste_enabled(&self, ctx: &Context) -> bool {
-        self.file_copy.can_paste() && self.tree_owns_clipboard(ctx)
+        self.file_copy.ready() && self.tree_owns_clipboard(ctx)
     }
 
     pub(crate) fn paste_from_tree_menu(&mut self, ctx: &Context) {
@@ -448,10 +532,7 @@ impl Desktop {
         }) else {
             return;
         };
-        self.error = self
-            .paste_entries(ctx, &folder)
-            .err()
-            .map(|e| e.to_string());
+        self.paste_files(ctx, &folder, || image_paste::copied(ctx, ""));
     }
 
     pub(super) fn file_keys(&mut self, ctx: &Context, order: &[(PathBuf, bool, bool)]) {
@@ -461,7 +542,9 @@ impl Desktop {
         let owner = self.search.tree_id();
         // A non-text marker may have been captured by a terminal or chat
         // before focus moved here. Only the tree that armed it may paste.
-        let accepts_marker = accepts_non_text(ctx);
+        let accepts_marker = armed(ctx).is_some();
+        let mut copied = image_paste::pasted_files(ctx, owner, None);
+        let has_files = self.file_copy.can_paste() || copied.is_some();
         let mut commands = Vec::new();
         ctx.input_mut(|i| {
             i.events.retain(|event| match event {
@@ -470,9 +553,7 @@ impl Desktop {
                     false
                 }
                 // poll_file_paste already invalidated any replaced file selection.
-                Event::Paste(text)
-                    if self.file_copy.can_paste() && (!text.is_empty() || accepts_marker) =>
-                {
+                Event::Paste(text) if has_files && (!text.is_empty() || accepts_marker) => {
                     commands.push(Some(KeyAction::Paste));
                     false
                 }
@@ -523,7 +604,8 @@ impl Desktop {
                     }) else {
                         continue;
                     };
-                    RowAsk::Paste(folder)
+                    self.paste_files(ctx, &folder, || copied.take().unwrap_or_default());
+                    continue;
                 }
                 _ => {
                     let paths = self.picked_rows(order);
@@ -542,11 +624,14 @@ impl Desktop {
         // Native egui turns Cmd+C into Copy, and drops a paste with no text.
         // Retain the modifiers and opt just this focused tree into file paste.
         egui_winit::clipboard::retain_copy_cut_keys(ctx, owner);
-        if self.file_copy.can_paste() {
-            let key = target(ctx);
-            let frame = ctx.cumulative_frame_nr() + 1;
-            ctx.data_mut(|d| d.insert_temp(key, (frame, owner)));
-        }
+        let own = match &self.file_copy {
+            copy if !copy.can_paste() => Own::None,
+            copy if copy.window_only.is_some() => Own::WindowOnly,
+            _ => Own::Files,
+        };
+        let key = target(ctx);
+        let frame = ctx.cumulative_frame_nr() + 1;
+        ctx.data_mut(|d| d.insert_temp(key, (frame, owner, own)));
     }
 }
 

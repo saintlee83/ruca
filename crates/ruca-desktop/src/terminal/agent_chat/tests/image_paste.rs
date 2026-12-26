@@ -258,3 +258,146 @@ fn linked_chat_keeps_text_paste_without_arming_raw_terminal_or_native_chat_image
     assert!(owner.input().is_empty());
     Ok(())
 }
+
+/// What the keys make of files that were copied in a file manager, which adds `text`.
+fn files(h: &Window, files: &[PathBuf], text: &str) -> Event {
+    image_paste::copy_files(&h.ctx, files);
+    egui_winit::clipboard::paste_event(&h.ctx, Some(text.into()), false).expect("a paste")
+}
+
+fn words(files: &[PathBuf]) -> String {
+    let words = files.iter().map(|file| shell_word(file).unwrap() + " ");
+    words.collect()
+}
+
+#[test]
+fn copied_files_are_typed_as_quoted_paths_and_no_name_presses_a_key() -> io::Result<()> {
+    for bracketed in [false, true] {
+        let root = tempfile::tempdir()?;
+        let (mut app, path) = window(root.path())?;
+        let owner = Fixture::new(&app, &path)?;
+        let mut pane = owner.terminal(&app, "agent")?;
+        if bracketed {
+            pane.session.feed_find_fixture("\x1b[?2004h");
+        }
+        app.benches
+            .insert(path, Tabs::new(vec![Tab::Terminal(Split::Leaf(pane))], 0));
+        let mut h = terminal_window(app);
+        let shot = root.path().join("shot 1.png");
+        fs::write(&shot, png()?)?;
+        let good = [
+            root.path().join("it's a note; rm -rf x.txt"),
+            shot.clone(),
+            root.path().join("\u{1112}\u{1161}\u{11ab}"),
+        ];
+        // The picture of a file's icon is not one that was copied.
+        image_paste::inject(&h.ctx, Box::new(|| panic!("the files go before it")));
+        let marker = files(&h, &good, "it's a note; rm -rf x.txt\nshot 1.png\n\u{d55c}");
+        h.input_mut()
+            .events
+            .extend([Event::Text("ls ".into()), marker, Event::Text("-l".into())]);
+        h.run_steps(3);
+        let (start, end) = if bracketed {
+            ("\x1b[200~", "\x1b[201~")
+        } else {
+            ("", "")
+        };
+        let mut typed = format!("ls {start}{}{end}-l", words(&good));
+        assert_eq!(owner.input(), typed.as_bytes());
+        let chips: Vec<_> = owner
+            .pane(&h)
+            .images
+            .iter()
+            .map(|chip| &chip.path)
+            .collect();
+        assert_eq!(chips, [&shot]);
+
+        // Enter, the end of a bracketed paste and other control keys are never typed.
+        let bad =
+            ["a\nrm -rf x", "b\r", "c\x1b[201~", "d\u{9b}201~"].map(|name| root.path().join(name));
+        for name in &bad {
+            let text = name.file_name().unwrap().to_str().unwrap().to_owned();
+            let marker = files(&h, &[name.clone(), good[0].clone()], &text);
+            h.input_mut().events.push(marker);
+            h.run_steps(2);
+            typed += &format!("{start}{}{end}", words(&good[..1]));
+            assert_eq!(owner.input(), typed.as_bytes(), "{text:?}");
+            let error = owner.pane(&h).error.as_deref().unwrap_or_default();
+            assert!(error.contains("A path was not typed"), "{error}");
+        }
+
+        // Text that says more than the names is the user's.
+        let paste = files(&h, &good, "it's a note");
+        assert_eq!(paste, Event::Paste("it's a note".into()));
+    }
+    Ok(())
+}
+
+#[test]
+fn copied_files_go_to_the_pane_of_the_key_press_also_from_its_menu_and_beside_a_syllable()
+-> io::Result<()> {
+    use crate::text_menu::tests::asked_to_paste;
+    let root = tempfile::tempdir()?;
+    let (mut app, path) = window(root.path())?;
+    let left = Fixture::new(&app, &path)?;
+    let right = Fixture::new(&app, &path)?;
+    let a = left.terminal(&app, "one")?;
+    let mut b = right.terminal(&app, "two")?;
+    b.defer_focus();
+    app.benches.insert(
+        path.clone(),
+        Tabs::new(
+            vec![Tab::Terminal(Split::Leaf(a)), Tab::Terminal(Split::Leaf(b))],
+            0,
+        ),
+    );
+    let mut h = terminal_window(app);
+    let copied = [root.path().join("note.txt")];
+    let typed = words(&copied);
+    // The tab changes between the key and the frame that would type it.
+    let marker = files(&h, &copied, "note.txt");
+    h.state_mut().benches.get_mut(&path).unwrap().focus(1);
+    h.input_mut().events.push(marker);
+    h.run_steps(4);
+    assert!(left.input().is_empty() && right.input().is_empty());
+
+    h.input_mut()
+        .events
+        .push(Event::Ime(egui::ImeEvent::Preedit("ㅎ".into())));
+    h.run_steps(2);
+    let marker = files(&h, &copied, "note.txt");
+    h.input_mut().events.push(marker);
+    h.run_steps(2);
+    h.input_mut()
+        .events
+        .push(Event::Ime(egui::ImeEvent::Commit("하".into())));
+    h.run_steps(2);
+    let mut all = typed.clone() + "하";
+    assert_eq!(right.input(), all.as_bytes());
+
+    // eframe reads the clipboard for a menu right after the frame of the click, which can be
+    // the first in which this pane has the keyboard.
+    h.ctx.memory_mut(|m| {
+        if let Some(focused) = m.focused() {
+            m.surrender_focus(focused);
+        }
+    });
+    h.get_by_role(Role::Terminal).click_secondary();
+    h.run_steps(3);
+    h.get_by_label_contains("Paste").click();
+    for _ in 0..5 {
+        h.step();
+        if asked_to_paste(&h) {
+            break;
+        }
+    }
+    assert!(asked_to_paste(&h));
+    let marker = files(&h, &copied, "note.txt");
+    assert_eq!(marker, Event::Paste(String::new()));
+    h.input_mut().events.push(marker);
+    h.run_steps(2);
+    all += &typed;
+    assert_eq!(right.input(), all.as_bytes());
+    assert!(left.input().is_empty());
+    Ok(())
+}

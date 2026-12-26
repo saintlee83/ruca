@@ -1,5 +1,6 @@
-//! Image-only clipboard paste. The ordered route is shared by terminals
-//! and native chat. Only terminals need temporary files and PTY writes.
+//! Clipboard paste of pictures and of copied files. The ordered route is shared
+//! by terminals and native chat. Only terminals need temporary files and PTY writes.
+mod files;
 #[cfg(any(target_os = "linux", all(test, target_os = "macos")))]
 mod linux;
 #[cfg(target_os = "macos")]
@@ -9,16 +10,20 @@ mod route;
 mod tests;
 #[cfg(any(windows, test))]
 mod windows;
-use super::{Chip, Terminal, paste, shell_word};
+use super::{Chip, Terminal, paste, safe_word};
 use crate::job::Job;
 use eframe::egui::{self, Context, TextureHandle};
 use image::{ImageEncoder, ImageFormat};
 pub(super) use route::arm;
-#[cfg(test)]
-pub(crate) use route::inject;
+pub(crate) use route::{Pasted, TELLS_FILES, copied, keep_files, pasted_files};
 pub(crate) use route::{arm_chat, chat_request, menu_image, pasted, takes_images};
+#[cfg(test)]
+pub(crate) use route::{copy_files, inject};
 pub(crate) use route::{finish_paste_frame, install_image_paste};
-use std::{io, path::Path};
+use std::{
+    io,
+    path::{Path, PathBuf},
+};
 use tempfile::TempPath;
 
 pub(crate) type Reader = Box<dyn FnOnce() -> io::Result<Vec<u8>> + Send>;
@@ -147,11 +152,7 @@ impl Images {
                     "This pane reached its temporary image limit.",
                 ));
             }
-            let word = image
-                .file
-                .to_str()
-                .filter(|name| !name.chars().any(char::is_control))
-                .and_then(|_| shell_word(&image.file))
+            let word = safe_word(&image.file)
                 .ok_or_else(|| io::Error::other("Cannot quote the temporary image path."))?;
             let mut input = paste(&word, pending.bracketed);
             input.push(b' ');
@@ -169,6 +170,11 @@ impl Images {
 }
 
 impl Terminal {
+    /// The copied files a paste into this pane stands for in this frame.
+    pub(super) fn keyboard_files(&self, ctx: &Context) -> Option<Vec<PathBuf>> {
+        route::pasted_files(ctx, self.input_id(), None)
+    }
+
     pub(super) fn keyboard_image(&mut self, ctx: &Context) {
         if self.preedit.is_empty() {
             let input = self.input_id();

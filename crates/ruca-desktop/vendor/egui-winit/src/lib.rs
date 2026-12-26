@@ -194,9 +194,16 @@ impl State {
         self.egui_input.max_texture_side = Some(max_texture_side);
     }
 
-    /// Fetches text from the clipboard and returns it.
+    /// Fetches text from the clipboard and returns it. What a widget takes in place of text
+    /// is marked in the input instead, as for a key.
     pub fn clipboard_text(&mut self) -> Option<String> {
-        self.clipboard.get()
+        match clipboard::paste_event(&self.egui_ctx, self.clipboard.get(), false)? {
+            egui::Event::Paste(text) if !text.is_empty() => Some(text),
+            marker => {
+                self.egui_input.events.push(marker);
+                None
+            }
+        }
     }
 
     /// Places the text onto the clipboard.

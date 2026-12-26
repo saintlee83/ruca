@@ -806,7 +806,7 @@ fn questions(
     if question.other {
         rows.push(field);
         ui.horizontal(typed);
-        draft.files.paste(ui, field, field);
+        draft.files.paste(ui, sessions, field);
         if draft.files.loading() {
             keys.picked = None;
         }

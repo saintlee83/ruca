@@ -52,6 +52,7 @@ use crate::right_sidebar::Activity;
 use crate::shortcuts::{self, Command};
 use crate::split::{Action, Divider, Ratio};
 use crate::tabs::Tab;
+use crate::terminal::image_paste::{self, Pasted};
 use crate::terminal::{Link, Terminal};
 use crate::theme::{self, HEADER_HEIGHT};
 use crate::{Desktop, Form};
@@ -3762,8 +3763,15 @@ impl Desktop {
         let blamed = (!changes && !doc.dirty()).then(|| doc.path.clone());
         if markdown && !doc.read_only {
             let (note, field) = (doc.path.clone(), id.with("source"));
-            if focused && let Some(read) = crate::terminal::image_paste::pasted(ui, field, field) {
-                let pasted = vec![note_pictures::Picture::Pasted(read)];
+            let all = |files: &[PathBuf]| files.iter().all(|file| note_pictures::accepts(file));
+            if focused && let Some(pasted) = image_paste::pasted(ui, field, field, all) {
+                let pasted = match pasted {
+                    Pasted::Picture(read) => vec![note_pictures::Picture::Pasted(read)],
+                    Pasted::Files(files) => files
+                        .into_iter()
+                        .map(note_pictures::Picture::File)
+                        .collect(),
+                };
                 // What an input method composes is selected too, but not for this.
                 let replaced = !typing::composing(ui.ctx(), field);
                 self.give_pictures(ui.ctx(), &note, field, pasted, replaced);

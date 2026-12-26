@@ -141,6 +141,32 @@ fn text_on_the_clipboard_is_pasted_without_the_picture_beside_it() {
 }
 
 #[test]
+fn one_copied_picture_file_is_uploaded_and_other_files_are_named() {
+    let (mut ui, uploads, answer) = window();
+    ui.get_by_role(Role::MultilineTextInput).focus();
+    ui.run_steps(2);
+    let mut paste = |names: &[&str]| {
+        let files: Vec<_> = names.iter().map(|n| Path::new("copied").join(n)).collect();
+        image_paste::copy_files(&ui.ctx, &files);
+        let text = Some(names.join("\n"));
+        let event = egui_winit::clipboard::paste_event(&ui.ctx, text, false);
+        ui.input_mut().events.push(event.unwrap());
+        ui.run_steps(2);
+    };
+    paste(&["a.png", "b.png"]);
+    paste(&[" c.txt"]);
+    paste(&["Shot 1.PNG"]);
+    answer
+        .send(Ok(json!({"url":"https://x.invalid/1"})))
+        .unwrap();
+    settle(&mut ui);
+    let text = "a.png\nb.png c.txt\n![Shot 1.PNG](https://x.invalid/1)\n";
+    assert_eq!(ui.state().editors[0].text, text);
+    let sent = ("owner/repo".into(), "Shot 1.PNG".into(), 0);
+    assert_eq!(*uploads.lock().unwrap(), [sent]);
+}
+
+#[test]
 fn a_refused_picture_leaves_the_text_and_says_why() {
     let (mut ui, _, answer) = window();
     paste(&mut ui);
