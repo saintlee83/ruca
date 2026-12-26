@@ -285,7 +285,7 @@ fn ime_preedit_is_never_saved_and_committed_hangul_is_restored() -> io::Result<(
 }
 
 #[test]
-fn a_click_during_a_composition_on_macos_keeps_saving_the_draft() -> io::Result<()> {
+fn a_draft_is_saved_when_a_composition_on_macos_is_left() -> io::Result<()> {
     use crate::input_method_tests::{Mac, korean};
     let root = tempfile::tempdir()?;
     let mut h = window(root.path())?;
@@ -307,6 +307,21 @@ fn a_click_during_a_composition_on_macos_keeps_saving_the_draft() -> io::Result<
     flush(&mut h);
     assert_eq!(current(&h).composer(), "한글");
     assert_eq!(body(&h).as_deref(), Some("한글"));
+    // Something else takes the keyboard.
+    focus(&mut h);
+    mac.types(&mut h, &korean("다"), 1);
+    h.ctx.memory_mut(|m| m.surrender_focus(field));
+    mac.draw(&mut h);
+    flush(&mut h);
+    assert_eq!(body(&h).as_deref(), Some("한글다"));
+    // All of it is replaced by a letter that is taken back.
+    focus(&mut h);
+    h.key_press_modifiers(Modifiers::COMMAND, Button::A);
+    h.run_steps(1);
+    mac.types(&mut h, &korean("ㅎ⌫"), 1);
+    flush(&mut h);
+    assert_eq!(current(&h).composer(), "");
+    assert_eq!(body(&h), None);
     Ok(())
 }
 

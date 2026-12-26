@@ -94,7 +94,11 @@ impl Mac {
                     let cursor = self.marked.then_some((text.len(), text.len()));
                     self.send(Ime::Preedit(text.clone(), cursor));
                 }
-                Insert(text) if self.marked && self.state != State::Disabled => {
+                Insert(text)
+                    if self.marked
+                        && self.state != State::Disabled
+                        && !text.starts_with(char::is_control) =>
+                {
                     self.send(Ime::Preedit(String::new(), None));
                     self.send(Ime::Commit(text.clone()));
                     self.state = State::Committed;
@@ -155,8 +159,10 @@ impl Mac {
     /// `unmarkText`, with which the adapter has the input method forget what it composed.
     fn unmark(&mut self) {
         self.marked = false;
-        self.state = State::Ground;
         self.send(Ime::Preedit(String::new(), None));
+        if self.state != State::Disabled {
+            self.state = State::Ground;
+        }
     }
 
     /// A frame, and what the adapter does when it is drawn.
@@ -348,6 +354,13 @@ fn an_enter_that_ends_a_syllable_comes_with_the_next_press() {
 #[test]
 fn other_input_methods_and_dead_keys_write_what_they_commit() {
     let key = |asks: &[Ask], key, text| Stroke(asks.to_vec(), key, text);
+    // The last consonant of a syllable goes over to the next one.
+    let moved = [
+        key(&[mark("가")], Key::K, "k"),
+        key(&[mark("갑")], Key::Q, "q"),
+        key(&[insert("가"), mark("비")], Key::L, "l"),
+        key(&[insert("비"), insert(".")], Key::Period, "."),
+    ];
     let japanese = [
         key(&[mark("ｎ")], Key::N, "n"),
         key(&[mark("に")], Key::I, "i"),
@@ -374,10 +387,14 @@ fn other_input_methods_and_dead_keys_write_what_they_commit() {
         key(&[insert("´"), insert("x")], Key::X, "x"),
         key(&[mark("´")], Key::E, "´"),
         key(&[mark("")], Key::Backspace, ""),
+        // Emptied by a commit of nothing.
+        key(&[mark("´")], Key::E, "´"),
+        key(&[insert("")], Key::Backspace, ""),
         key(&[insert("y")], Key::Y, "y"),
     ];
     for (keys, text) in [
-        (&japanese[..], "日本。ご"),
+        (&moved[..], "가비."),
+        (&japanese, "日本。ご"),
         (&chinese, "你好，"),
         (&accents, "é´xy"),
     ] {
@@ -455,6 +472,13 @@ fn a_click_finishes_the_syllable_where_it_is() {
             mac.types(&mut h, &[Stroke(vec![mark(next)], Key::N, "n")], 1);
         }
         assert_eq!(*h.state(), texts, "{place}");
+        // The field gets the keyboard back without a click. What was composed is not selected.
+        if place > 3 {
+            h.ctx.memory_mut(|m| m.request_focus(first()));
+            mac.draw(&mut h);
+            mac.types(&mut h, &korean("나"), 1);
+            assert_eq!(h.state()[0], "ab하나", "{place}");
+        }
     }
     // Nothing is composed: a click is a click.
     let (mut h, mut mac) = fields(["", ""]);
@@ -475,16 +499,22 @@ fn another_field_gets_the_keyboard_without_the_syllable() {
     assert_eq!(*h.state(), ["하", "all of it"]);
     assert_eq!(selected(&h.ctx, second()), 0..9);
 
-    let (mut h, mut mac) = fields(["", "all of it"]);
-    mac.types(&mut h, &korean("하"), 1);
-    h.ctx.memory_mut(|m| m.request_focus(second()));
-    select(&h.ctx, second(), [0, 9]);
-    mac.draw(&mut h);
-    assert!(!mac.marked, "the input method has to forget the syllable");
-    mac.draw(&mut h);
-    assert_eq!(selected(&h.ctx, second()), 0..9);
-    mac.types(&mut h, &korean("나."), 1);
-    assert_eq!(*h.state(), ["하", "나."]);
+    for (typed, text) in [("라", "하라"), ("⌫라", "라")] {
+        let (mut h, mut mac) = fields(["", "all of it"]);
+        mac.types(&mut h, &korean("하"), 1);
+        h.ctx.memory_mut(|m| m.request_focus(second()));
+        select(&h.ctx, second(), [0, 9]);
+        mac.draw(&mut h);
+        assert!(!mac.marked, "the input method has to forget the syllable");
+        mac.draw(&mut h);
+        assert_eq!(selected(&h.ctx, second()), 0..9);
+        mac.types(&mut h, &korean("나."), 1);
+        assert_eq!(*h.state(), ["하", "나."]);
+        // The dialog closes.
+        h.ctx.memory_mut(|m| m.request_focus(first()));
+        mac.types(&mut h, &korean(typed), 1);
+        assert_eq!(h.state()[0], text);
+    }
 }
 
 /// egui-winit 0.32.3 as it is published.

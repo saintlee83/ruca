@@ -526,7 +526,7 @@ impl State {
                     // Ruca: macOS commits the space or full stop that ends a syllable on its own,
                     // after the syllable. A field drops what it did not see composed or begun.
                     self.ime_event_enable();
-                } else if field.is_some() {
+                } else if field.is_some() && !text.is_empty() {
                     // Ruca: it was emptied just now for this text, which replaces it in one step.
                     let events = &mut self.egui_input.events;
                     let emptied = Event::Ime(ImeEvent::Preedit(String::new()));
@@ -580,13 +580,25 @@ impl State {
         if focused == Some(owner) && !pressed {
             return false;
         }
-        if !self.is_field(owner) {
+        let Some(mut field) = egui::TextEdit::load_state(&self.egui_ctx, owner) else {
             // The first letter typed on a chat message goes on in the message box.
             if !pressed {
                 self.composing = focused;
             }
             return false;
+        };
+        // It is selected. Left so, the next letter typed in this field would replace it.
+        let text = field.cursor.char_range();
+        if !pressed {
+            // egui does not notice that a field lost the keyboard after it was drawn. With the
+            // keyboard back it would take the text for composed, and drop Backspace and arrows.
+            let undoer = field.undoer();
+            field = egui::text_edit::TextEditState::default();
+            field.set_undoer(undoer);
         }
+        let end = text.map(|text| egui::text::CCursorRange::one(text.primary));
+        field.cursor.set_char_range(end);
+        field.store(&self.egui_ctx, owner);
         self.composing = None;
         self.ime_event_disable();
         true

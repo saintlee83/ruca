@@ -42,12 +42,12 @@ announced first. Backspace on the last letter empties the composition with
 no commit after it, and the field kept that letter: it now gets the empty
 composition. A click, or a change of focus, is not told to the input method,
 which went on with the same syllable in the new place: it now has to forget
-it, and the text stays as it is. This needs one message to winit's view,
-hence objc2, which arboard already brings in. All of it is limited to a
-focused TextEdit on macOS. A terminal, Windows and Linux get the events of
-the original. winit also swallows Enter, Tab and the arrow keys that end a
-syllable, and leaves nothing here that would tell them from the Enter that
-only confirms Japanese or Chinese text.
+it, and the text stays and is no longer selected. This needs one message to
+winit's view, hence objc2, which arboard already brings in. All of it is
+limited to a focused TextEdit on macOS. A terminal, Windows and Linux get
+the events of the original. winit also swallows Enter, Tab and the arrow
+keys that end a syllable, and leaves nothing here that would tell them from
+the Enter that only confirms Japanese or Chinese text.
 
 The local edits are in src/clipboard.rs, src/lib.rs, and the license paths
 and objc2 in Cargo.toml. Cargo excludes this dependency from the workspace.
