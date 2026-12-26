@@ -427,7 +427,7 @@ impl Store {
         Ok(ForcePlan {
             path: path.to_owned(),
             only_here: only_here(&p.path, &head, plan.workspace.branch.as_deref())?,
-            only_logged: branch::only_in_own_log(&p.path, path, &head)?,
+            only_logged: branch::only_in_own_log(&p.path, path, Some(&head))?,
             branch: plan.workspace.branch,
             head,
             lost: lost(path, &index)?,
@@ -493,7 +493,7 @@ impl Store {
     }
 
     /// Its children are those of now: one may have got another parent while the files went.
-    fn record_removed(&self, p: &Project, path: &Path) -> io::Result<()> {
+    pub(super) fn record_removed(&self, p: &Project, path: &Path) -> io::Result<()> {
         self.change_catalog(|c| {
             for (child, meta) in c.metadata.get_mut(&p.path).into_iter().flatten() {
                 if meta.parent.as_deref() != Some(path) {

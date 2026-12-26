@@ -439,6 +439,7 @@ impl Desktop {
         self.deletion.is_some()
             || self.trashing.is_some()
             || matches!(&self.prompt, Some(Prompt::Delete(_, Some(force), _)) if force.deleting())
+            || matches!(&self.prompt, Some(Prompt::Missing(missing)) if missing.forgetting())
             || self.kept_branch.as_ref().is_some_and(KeptBranch::deleting)
     }
 
@@ -460,6 +461,11 @@ impl Desktop {
             && force.finish()
         {
             gone.push(plan.workspace.path.clone());
+        }
+        if let Some(Prompt::Missing(missing)) = &self.prompt
+            && missing.finish()
+        {
+            gone.push(missing.path().to_owned());
         }
         for path in &gone {
             self.let_go(path);

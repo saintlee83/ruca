@@ -237,12 +237,12 @@ pub(super) fn git_path(bytes: &[u8]) -> PathBuf {
 }
 
 pub fn workspaces(project: &Project) -> io::Result<Vec<Workspace>> {
-    checkouts(project).map(|(rows, _)| rows)
+    checkouts(project).map(|(rows, _, _)| rows)
 }
 
 /// The workspaces, and apart from them the worktrees whose path is not UTF-8: the catalog and
-/// the clients cannot name those exactly.
-pub fn checkouts(project: &Project) -> io::Result<(Vec<Workspace>, Vec<PathBuf>)> {
+/// the clients cannot name those exactly. Then whether the folder of another one is not there.
+pub fn checkouts(project: &Project) -> io::Result<(Vec<Workspace>, Vec<PathBuf>, bool)> {
     if project.kind == ProjectKind::Folder {
         let row = Workspace {
             path: directory(&project.path)?,
@@ -250,7 +250,7 @@ pub fn checkouts(project: &Project) -> io::Result<(Vec<Workspace>, Vec<PathBuf>)
             head: None,
             is_main: true,
         };
-        return Ok((vec![row], Vec::new()));
+        return Ok((vec![row], Vec::new(), false));
     }
     verify_checkout(project)?;
     let output = git(&project.path)
@@ -271,6 +271,7 @@ pub fn checkouts(project: &Project) -> io::Result<(Vec<Workspace>, Vec<PathBuf>)
     };
     let mut result = Vec::new();
     let mut unnamed = Vec::new();
+    let mut absent = false;
     let mut fields = bytes.split(|byte| *byte == separator);
     let mut is_main = true;
     while let Some(first) = fields.next() {
@@ -308,7 +309,10 @@ pub fn checkouts(project: &Project) -> io::Result<(Vec<Workspace>, Vec<PathBuf>)
             }
         }
         is_main = false;
-        if !skip && row.path.try_exists()? {
+        // Git takes a locked one for present, as it does one that is an empty folder now.
+        if !row.is_main && matches!(row.path.join(".git").try_exists(), Ok(false)) {
+            absent = true;
+        } else if !skip && row.path.try_exists()? {
             if row.is_main && project.path.join(".git").is_file() {
                 let git_dir = checked(
                     git(&project.path)
@@ -327,7 +331,7 @@ pub fn checkouts(project: &Project) -> io::Result<(Vec<Workspace>, Vec<PathBuf>)
             }
         }
     }
-    Ok((result, unnamed))
+    Ok((result, unnamed, absent))
 }
 
 pub(super) fn check_branch(path: &Path, branch: &str) -> io::Result<()> {
@@ -422,7 +426,7 @@ pub(super) fn add_worktree(
     }
     let mut suffix = 1u64;
     loop {
-        let there = missing.iter().find(|row| row.path == dest);
+        let there = missing.iter().find(|row| row.workspace.path == dest);
         if let Some(there) = there.filter(|_| !choose_available) {
             return Err(there.refusal(&store, project)?);
         }

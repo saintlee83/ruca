@@ -760,13 +760,14 @@ fn scan(project: &Project) -> io::Result<(Vec<Workspace>, Vec<PathBuf>)> {
         return Ok(Default::default());
     }
     checkouts(project)
+        .map(|(rows, unnamed, _)| (rows, unnamed))
         .map_err(|e| io::Error::new(e.kind(), format!("{}: {e}", project.path.display())))
 }
 
 fn listed(store: &Store, project: &Project, archived: bool) -> io::Result<Vec<Workspace>> {
     let (active, hidden, left_out) = store.checkouts(project)?;
     let rows = if archived { hidden } else { active };
-    for path in left_out {
+    for path in left_out.unnamed {
         eprintln!("ruca: left out {}", unnamed(&path));
     }
     Ok(rows)

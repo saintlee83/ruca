@@ -692,7 +692,12 @@ fn a_worktree_whose_path_cannot_be_decoded_is_named_at_its_project() -> io::Resu
     }
     if !odd.exists() {
         // macOS has no such names, so its scan is stood in for.
-        h.state_mut().listings.get_mut(&project).unwrap().unnamed = vec![odd];
+        h.state_mut()
+            .listings
+            .get_mut(&project)
+            .unwrap()
+            .left_out
+            .unnamed = vec![odd];
     }
     h.run_steps(2);
     let name = &h.state().projects[0].name;
