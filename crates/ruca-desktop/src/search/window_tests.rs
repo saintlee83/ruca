@@ -4,7 +4,6 @@ use crate::tests::window;
 use egui::{Event, PointerButton};
 use egui_kittest::{Harness, kittest::Queryable};
 use std::fs;
-use std::time::Instant;
 
 type Window = Harness<'static, Desktop>;
 
@@ -224,6 +223,7 @@ fn running(h: &mut Window) -> (mpsc::Sender<Vec<Hit>>, mpsc::Sender<End>, Arc<At
         job,
         hits: found,
         found: vec![],
+        started: Instant::now(),
         cancelled: cancelled.clone(),
     };
     h.state_mut().search.scan.as_mut().unwrap().1 = ScanState::Running(worker);
@@ -283,6 +283,35 @@ fn matches_show_while_the_search_runs_and_those_there_stay_where_they_are() -> i
     assert!(h.query_by_label("Searching…").is_none());
     h.get_by_label("Line 4: a needle");
     assert_eq!(h.get_by_label("Line 1: a needle").rect(), first);
+    Ok(())
+}
+
+#[test]
+fn a_read_that_hangs_ends_the_search_at_its_limit_with_what_was_found() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let mut h = window(root.path())?;
+    let (hits, _ended, cancelled) = running(&mut h);
+    let hit = Hit::of(Path::new("a.rs"), 1, "a needle", 2..8);
+    hits.send(vec![hit]).unwrap();
+    // The names are read from the same disk, and never come.
+    let (_go, listed) = mpsc::channel();
+    let names = h.state_mut().plus_files.as_mut().unwrap();
+    names.job = Some(Job::start(&egui::Context::default(), move || {
+        listed.recv().map_err(io::Error::other)
+    }));
+    h.run_steps(2);
+    h.get_by_label("Searching…");
+    let scan = h.state_mut().search.scan.as_mut();
+    let Some((_, ScanState::Running(worker))) = scan else {
+        panic!("it runs");
+    };
+    let late = content::TIME_LIMIT + Duration::from_secs(6);
+    worker.started = Instant::now().checked_sub(late).unwrap();
+    h.run_steps(2);
+    h.get_by_label("Line 1: a needle");
+    h.get_by_label(TIME_CUT);
+    assert!(h.query_by_label("Searching…").is_none());
+    assert!(cancelled.load(Ordering::Relaxed));
     Ok(())
 }
 
@@ -371,6 +400,19 @@ fn the_search_shortcut_takes_the_text_selected_in_the_editor() -> io::Result<()>
         search_shortcut(&mut h);
         assert_eq!(h.state().search.draft.query, "l");
     }
+
+    // A syllable that is not finished is selected, too.
+    select(&mut h, 4, 4);
+    for ime in [
+        egui::ImeEvent::Enabled,
+        egui::ImeEvent::Preedit("한".into()),
+    ] {
+        h.input_mut().events.push(Event::Ime(ime));
+    }
+    h.run_steps(1);
+    assert_eq!(selected(&h, "code.rs"), (4, "한".into()));
+    search_shortcut(&mut h);
+    assert_eq!(h.state().search.draft.query, "l");
 
     // Lines are joined without their indentation, and the length has a limit.
     let search = &mut h.state_mut().search;

@@ -34,7 +34,7 @@ mod terminal_chat;
 mod terminal_launch;
 mod terminal_reopen;
 mod text_layout;
-mod typing;
+pub(crate) mod typing;
 mod word_wrap;
 pub(crate) use tab_closing::{ClosingTabs, ReturnInput};
 pub(crate) use tab_input::QueuedSwitch;

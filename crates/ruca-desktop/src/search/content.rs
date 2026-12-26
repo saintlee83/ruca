@@ -25,6 +25,8 @@ pub(super) const TIME_LIMIT: Duration = Duration::from_secs(60);
 const MAX_LEFT: usize = 200;
 /// How much is kept of a line, in bytes.
 const CONTEXT: usize = 500;
+/// Where Git looks for a zero byte, which text has none of. A log can have one further on.
+const HEAD: usize = 8_000;
 /// How much of a file is searched before the search looks whether it is still wanted.
 const BLOCK: usize = 256 * 1024;
 
@@ -183,10 +185,9 @@ pub(super) fn scan(
     let (include, exclude) = (globs(&include)?, globs(&exclude)?);
     let named =
         |globs: &Gitignore, path: &Path| globs.matched_path_or_any_parents(path, false).is_ignore();
-    let wanted = |path: &Path| {
-        include.as_ref().is_none_or(|globs| named(globs, path))
-            && !exclude.as_ref().is_some_and(|globs| named(globs, path))
-    };
+    let excluded = |path: &Path| exclude.as_ref().is_some_and(|globs| named(globs, path));
+    let wanted =
+        |path: &Path| include.as_ref().is_none_or(|globs| named(globs, path)) && !excluded(path);
     let folder = crate::explorer::open_root(root)?;
     let until = Instant::now() + limit;
     let late = AtomicBool::new(false);
@@ -232,6 +233,8 @@ pub(super) fn scan(
                     };
                     (path, hits, left)
                 }
+                // Nobody misses what is in a folder that was left out by its name.
+                Err(folder) if excluded(&folder.join("_")) => (folder, vec![], None),
                 Err(folder) => (folder, vec![], Some(Why::Unreadable)),
             };
             lock(&board).take(index, path, hits, left);
@@ -295,7 +298,11 @@ fn text<'a>(
     let large = file.metadata().map_err(unreadable)?.len() > MAX_FILE_BYTES;
     bytes.clear();
     // The beginning of a large file tells a film from a log.
-    let limit = if large { 8192 } else { MAX_FILE_BYTES + 1 };
+    let limit = if large {
+        HEAD as u64
+    } else {
+        MAX_FILE_BYTES + 1
+    };
     file.take(limit).read_to_end(bytes).map_err(unreadable)?;
     let large = large || bytes.len() as u64 > MAX_FILE_BYTES;
     match decode(bytes) {
@@ -314,7 +321,7 @@ fn decode(bytes: &[u8]) -> Result<Option<(Cow<'_, str>, bool)>, Why> {
         let text = Document::decode_original(bytes).map_err(|_| Why::Encoding)?;
         return Ok(Some((text.into(), false)));
     }
-    if bytes.contains(&0) {
+    if bytes[..bytes.len().min(HEAD)].contains(&0) {
         return if unmarked_utf16(bytes) {
             Err(Why::Encoding)
         } else {

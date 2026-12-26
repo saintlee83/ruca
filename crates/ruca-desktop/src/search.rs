@@ -11,7 +11,7 @@ use crate::right_sidebar::{Activity, RowAsk, explorer_row_menu};
 use crate::shortcuts::{self, Command};
 use crate::tabs::Tab;
 use crate::theme;
-use crate::workbench::go_to_line;
+use crate::workbench::{go_to_line, typing};
 use content::{Cut, End, Hit, MAX_HITS, Why};
 use eframe::egui::text::{LayoutJob, TextFormat, TextWrapping};
 use eframe::egui::{
@@ -26,8 +26,8 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
-use std::time::Duration;
-use unicode_normalization::UnicodeNormalization;
+use std::time::{Duration, Instant};
+use unicode_normalization::{UnicodeNormalization, is_nfc};
 
 /// The names listed stop here: those of a larger workspace are covered in part.
 const MAX_FILES: usize = 50_000;
@@ -59,9 +59,12 @@ fn entries(root: &Path) -> impl Iterator<Item = Result<PathBuf, PathBuf>> + Send
         }
     }
     let inside = move |path: &Path| path.strip_prefix(root).ok().map(Path::to_owned);
+    // A repository ends what the `.gitignore` files around it say, as for Git: the one in the
+    // folder of a project's worktrees leaves out every file of them. Outside of any they count too.
+    let repository = root.ancestors().any(|dir| dir.join(".git").exists());
     ignore::WalkBuilder::new(root)
         .hidden(false)
-        .require_git(false)
+        .require_git(repository)
         .sort_by_file_name(|a, b| a.cmp(b))
         .filter_entry(|entry| entry.file_name() != ".git")
         .build()
@@ -191,10 +194,11 @@ impl Options {
         let body = if self.regex {
             query.to_owned()
         } else {
-            regex::escape(query)
+            literal(query)
         };
         let body = if self.word {
-            format!(r"\b(?:{body})\b")
+            // As ripgrep does it: `call()` ends where no word goes on, too.
+            format!(r"\b{{start-half}}(?:{body})\b{{end-half}}")
         } else {
             body
         };
@@ -203,9 +207,33 @@ impl Options {
             .case_insensitive(!self.case)
             .multi_line(true)
             .crlf(true)
-            .size_limit(1 << 20)
             .build()
             .map_err(|_| "Invalid regular expression".to_owned())
+    }
+}
+
+/// The pattern for `text`, with its accents and Hangul syllables composed or not: a keyboard
+/// types the one, and a file can hold either.
+fn literal(text: &str) -> String {
+    let exact = regex::escape(text);
+    if text.is_ascii() {
+        return exact;
+    }
+    let form = |c: char| {
+        let composed = regex::escape(c.encode_utf8(&mut [0; 4]));
+        let apart: String = std::iter::once(c).nfd().collect();
+        if apart.chars().eq([c]) {
+            composed
+        } else {
+            format!("(?:{composed}|{})", regex::escape(&apart))
+        }
+    };
+    let either: String = text.nfc().map(form).collect();
+    // Some characters are never what composing gives.
+    if is_nfc(text) {
+        either
+    } else {
+        format!("(?:{exact}|{either})")
     }
 }
 
@@ -438,7 +466,16 @@ struct Worker {
     /// The matches found since the last frame, and those before.
     hits: mpsc::Receiver<Vec<Hit>>,
     found: Vec<Hit>,
+    started: Instant,
     cancelled: Arc<AtomicBool>,
+}
+
+impl Worker {
+    /// It looks at the time between two files. A read that hangs, from a network disk that is
+    /// gone for example, never lets it.
+    fn hangs(&self) -> bool {
+        self.started.elapsed() > content::TIME_LIMIT + Duration::from_secs(5)
+    }
 }
 
 impl Drop for Worker {
@@ -796,14 +833,21 @@ impl Search {
                         job,
                         hits,
                         found: vec![],
+                        started: Instant::now(),
                         cancelled,
                     })
                 };
             }
-            ScanState::Running(_) if !named => {}
+            ScanState::Running(worker) if !named && !worker.hangs() => {}
             ScanState::Running(worker) => {
                 // Asked first: no match comes after the end.
-                let ended = worker.job.poll();
+                let ended = worker.job.poll().or_else(|| {
+                    let end = End {
+                        cut: Some(Cut::Time),
+                        ..End::default()
+                    };
+                    worker.hangs().then_some(Ok(end))
+                });
                 worker.found.extend(worker.hits.try_iter().flatten());
                 if let Some(ended) = ended {
                     *state = ScanState::Done(match ended {
@@ -1082,6 +1126,8 @@ impl Desktop {
             && let Some(doc) = explorer.documents.iter().find(|doc| doc.path == *file)
             && let source = self.benches[root].editor_id(root, file).with("source")
             && ctx.memory(|m| m.has_focus(source))
+            // What an input method composes is selected too, but not for this.
+            && !typing::composing(ctx, source)
             && let Some(state) = egui::TextEdit::load_state(ctx, source)
             && let Some(range) = state.cursor.char_range()
         {
@@ -2196,6 +2242,42 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(count("needle", named)?, 3);
+        Ok(())
+    }
+
+    #[test]
+    fn a_worktree_in_an_ignored_folder_of_its_project_is_listed_and_searched() -> io::Result<()> {
+        let root = tempfile::tempdir()?;
+        let project = root.path().join("project");
+        // As Ruca makes the folder for worktrees in a project.
+        let fix = project.join(".ruca/worktrees/fix");
+        let plain = root.path().join("plain");
+        fs::create_dir_all(project.join(".git"))?;
+        fs::create_dir_all(fix.join("src"))?;
+        fs::create_dir(&plain)?;
+        fs::write(project.join(".ruca/worktrees/.gitignore"), "*\n")?;
+        fs::write(fix.join(".git"), "gitdir: elsewhere\n")?;
+        // Its own rules count, also in a folder of it. So do those of one that Git does not know.
+        for folder in [&fix, &plain] {
+            fs::write(folder.join(".gitignore"), "*.log\n")?;
+            fs::write(folder.join("b.log"), "needle")?;
+            fs::write(folder.join("c.rs"), "needle")?;
+        }
+        fs::write(fix.join("src/a.rs"), "needle")?;
+        fs::write(fix.join("src/a.log"), "needle")?;
+        for (folder, expected) in [
+            (&fix, &["c.rs", "src/a.rs"][..]),
+            (&fix.join("src"), &["a.rs"]),
+            (&plain, &["c.rs"]),
+        ] {
+            let (hits, end) = grep(folder, "needle", &Options::default())?;
+            let paths = hits.iter().map(|hit| crate::slash_path(&hit.path));
+            assert_eq!(paths.collect::<Vec<_>>(), expected);
+            assert_eq!(end, End::default());
+            let (mut listed, _) = files(folder);
+            listed.retain(|path| path != Path::new(".gitignore"));
+            assert_eq!(listed, hits.into_iter().map(|h| h.path).collect::<Vec<_>>());
+        }
         Ok(())
     }
 

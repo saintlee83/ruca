@@ -93,6 +93,9 @@ fn large_files_and_other_encodings_are_searched_or_named() -> io::Result<()> {
     write("film.mp4", &film)?;
     write("picture.png", b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR needle")?;
     write("bom.txt", b"\xef\xbb\xbfneedle")?;
+    // A log goes on after a zero byte that a crash has left in it.
+    let crash = [&b"x".repeat(HEAD)[..], b"\0\nneedle\n"].concat();
+    write("crash.log", &crash)?;
     let little = utf16("\u{feff}x\r\nneedle 가\r\n", u16::to_le_bytes);
     write("le.txt", &little)?;
     write("be.txt", &utf16("\u{feff}needle", u16::to_be_bytes))?;
@@ -115,6 +118,7 @@ fn large_files_and_other_encodings_are_searched_or_named() -> io::Result<()> {
         [
             ("be.txt", 1),
             ("bom.txt", 1),
+            ("crash.log", 2),
             ("large.log", lines),
             ("latin.txt", 1),
             ("le.txt", 2),
@@ -145,6 +149,52 @@ fn large_files_and_other_encodings_are_searched_or_named() -> io::Result<()> {
     };
     let (_, end) = find_within(root.path(), "needle", &only, TIME_LIMIT);
     assert_eq!(end, End::default());
+    Ok(())
+}
+
+#[test]
+fn a_text_is_found_however_it_is_composed() -> io::Result<()> {
+    use unicode_normalization::UnicodeNormalization;
+    let root = tempfile::tempdir()?;
+    let write = |text: &str| fs::write(root.path().join("a"), text);
+    let composed = "한글 Café.";
+    let apart: String = composed.nfd().collect();
+    write(&format!("{composed}\n{apart}\n한글 Cafe.\n"))?;
+    for query in ["한글 CAFÉ.", &apart] {
+        let (found, _) = find(root.path(), query);
+        let shown: Vec<_> = found.iter().map(|(.., shown)| shown.as_str()).collect();
+        assert_eq!(shown, [composed, &apart], "{query:?}");
+    }
+    // The sign for ångström composes to the letter, and is found as it is.
+    write("\u{212b}")?;
+    assert_eq!(find(root.path(), "\u{212b}").0.len(), 1);
+    Ok(())
+}
+
+#[test]
+fn the_longest_text_that_may_be_searched_for_is_no_pattern_too_large() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    for c in ["s", "é", "한"] {
+        let long = c.repeat(super::super::MAX_TEXT_BYTES / c.len());
+        fs::write(root.path().join("a"), &long)?;
+        assert_eq!(find(root.path(), &long).0.len(), 1, "{c}");
+    }
+    Ok(())
+}
+
+#[test]
+fn a_whole_word_can_begin_and_end_with_a_sign() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let word = Options {
+        word: true,
+        ..Default::default()
+    };
+    fs::write(root.path().join("a"), "recall() call()er call(); $call")?;
+    for (query, at) in [("call()", 18), ("$call", 26)] {
+        let (found, _) = find_within(root.path(), query, &word, TIME_LIMIT);
+        let places: Vec<_> = found.iter().map(|(_, _, at, _)| *at).collect();
+        assert_eq!(places, [at], "{query}");
+    }
     Ok(())
 }
 
@@ -302,10 +352,21 @@ fn links_and_special_files_are_left_alone_and_a_closed_folder_is_named() -> io::
     mode(0o000)?;
     let root_user = fs::read_dir(inside.join("closed")).is_ok();
     let (found, end) = find(&inside, "needle");
+    // Whoever leaves the folder out does not miss it.
+    let without = |exclude: &str| {
+        let exclude = exclude.to_owned();
+        let options = Options {
+            exclude,
+            ..Default::default()
+        };
+        find_within(&inside, "needle", &options, TIME_LIMIT).1
+    };
+    let ends = ["closed", "closed/", "closed/**", "open"].map(without);
     mode(0o700)?;
     if !root_user {
         assert_eq!(found.len(), 1);
         assert_eq!(end.left, [("closed".into(), Why::Unreadable)]);
+        assert_eq!(ends.map(|end| end.left_out), [0, 0, 0, 1]);
     }
     Ok(())
 }
