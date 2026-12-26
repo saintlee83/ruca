@@ -158,7 +158,8 @@ impl LinkedChat {
         let why = match agent {
             _ if self.note.is_some_and(|(note, _)| note == ELSEWHERE) => String::new(),
             // Only these two can say it of a conversation that Ruca opened.
-            Provider::Claude | Provider::Copilot if cfg!(unix) => format!(
+            #[cfg(unix)]
+            Provider::Claude | Provider::Copilot => format!(
                 "{agent:?} has not said which conversation it has open, which takes “{}” in Settings. ",
                 crate::agent_hooks::LABEL
             ),
