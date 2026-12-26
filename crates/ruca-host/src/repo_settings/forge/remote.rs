@@ -1,5 +1,6 @@
-//! Classify a direct fetch URL without contacting the forge or expanding an
-//! SSH alias. No transport username, password or query string is returned.
+//! Classify a direct fetch URL without contacting the forge. An SSH alias is
+//! looked up only to recognize GitHub. No transport username, password or
+//! query string is returned.
 use super::{AMBIGUOUS, Fault};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
@@ -127,16 +128,6 @@ fn network(raw: &str) -> Option<Remote> {
     if count != 2 {
         return None;
     }
-    if host == "github.com" || ssh && host == "ssh.github.com" {
-        // Reuse the checkout binding validator on the public authority and
-        // literal path only. Credentials never reach the returned identity.
-        let slug = ruca_workspace::github::binding_repository(
-            "github.com",
-            &format!("https://github.com/{path}.git"),
-        )
-        .ok()?;
-        return Some(Remote::GitHub(slug));
-    }
     if host == "bitbucket.org"
         || ssh && matches!(host.as_str(), "ssh.bitbucket.org" | "altssh.bitbucket.org")
     {
@@ -158,7 +149,9 @@ impl Remote {
         {
             return Self::Local;
         }
-        network(raw).unwrap_or(Self::Unknown)
+        network(raw)
+            .or_else(|| ruca_workspace::github::repository_name(raw).map(Self::GitHub))
+            .unwrap_or(Self::Unknown)
     }
     fn github(&self) -> Value {
         let Self::GitHub(slug) = self else {
@@ -213,8 +206,8 @@ impl Sources {
         }
         match &self.upstream {
             Remote::GitHub(_) => self.upstream.github(),
-            // A custom server might be GHES, and resolving a local SSH
-            // alias would require the owner's personal configuration.
+            // A custom server might be GHES, and an SSH alias one that the
+            // owner's configuration does not surely give to GitHub.
             Remote::Unknown => Value::Null,
             Remote::Local | Remote::Other(_) => self.origin.github(),
         }
@@ -276,7 +269,6 @@ mod tests {
             "https://github.com/org/name/other",
             "https://bitbucket.org/team/project/repo",
             "https://dev.azure.com/team/project",
-            "git@work-alias:team/repo.git",
             "mirror::https://github.com/Org/Repo",
             "file:///fixture/github.com/Org/Repo",
             "C:\\fixture\\github.com\\Org\\Repo",
@@ -297,7 +289,11 @@ mod tests {
         assert_eq!(upstream.issues("auto")["owner"], "org");
         let s = sources([("origin", github), ("upstream", other)]).unwrap();
         assert_eq!(s.issues("upstream")["repo"], "repo");
-        let s = sources([("origin", github), ("upstream", "git@corp-alias:o/r")]).unwrap();
+        let s = sources([
+            ("origin", github),
+            ("upstream", "https://code.corp.invalid/o/r"),
+        ])
+        .unwrap();
         assert!(s.issues("auto").is_null());
         assert_eq!(s.issues("origin")["owner"], "org");
         let s = sources([("origin", "../local"), ("fork", github)]).unwrap();

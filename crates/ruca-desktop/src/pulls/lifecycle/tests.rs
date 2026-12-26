@@ -37,6 +37,7 @@ fn status(state: MergeState) -> Status {
         state,
         denied: false,
         auto_merge: false,
+        methods: None,
         auto_methods: vec![],
     }
 }
@@ -257,8 +258,10 @@ fn a_stacked_pull_request_leaves_auto_merge_to_github() {
 
 #[test]
 fn auto_merge_offers_the_allowed_methods_and_sends_the_chosen_one() {
+    let methods = vec![MergeStrategy::Rebase, MergeStrategy::Squash];
     let blocked = Status {
-        auto_methods: vec![MergeStrategy::Rebase, MergeStrategy::Squash],
+        methods: Some(methods.clone()),
+        auto_methods: methods,
         ..status(MergeState::Blocked)
     };
     let (mut ui, sent, reply) = window(header(&[]), blocked);
@@ -274,6 +277,65 @@ fn auto_merge_offers_the_allowed_methods_and_sends_the_chosen_one() {
         *sent.lock().unwrap(),
         [Change::EnableAutoMerge(MergeStrategy::Squash)]
     );
+}
+
+#[test]
+fn the_merge_offers_only_the_allowed_methods_with_the_default_chosen() {
+    use MergeStrategy::{Rebase, Squash};
+    let known = Status {
+        methods: Some(vec![Squash, Rebase]),
+        ..status(MergeState::Ready)
+    };
+    let (mut ui, ..) = window(header(&[]), known);
+    click(&mut ui, "Merge pull request");
+    ui.get_by_label("Squash and merge PR #7?");
+    ui.get_by_label("Rebase and merge");
+    assert!(ui.query_by_label("Create merge commit").is_none());
+    assert!(ui.query_by_label_contains("It is not known").is_none());
+
+    let none = Status {
+        methods: Some(vec![]),
+        ..status(MergeState::Ready)
+    };
+    let (ui, ..) = window(header(&[]), none);
+    let button = ui.get_by_label("Merge pull request");
+    assert!(button.accesskit_node().is_disabled());
+    ui.get_by_label_contains("leave no way to merge");
+}
+
+#[test]
+fn a_method_that_turns_out_not_to_be_allowed_is_never_sent_nor_replaced() {
+    let (mut ui, sent, _reply) = window(header(&[]), status(MergeState::Ready));
+    // Not read yet, or GitHub did not say: all are offered.
+    click(&mut ui, "Merge pull request");
+    ui.get_by_label("It is not known which of these the repository allows.");
+    click(&mut ui, "Rebase and merge");
+    let learn = |ui: &mut Window, methods: &[MergeStrategy]| {
+        let detail = ui.state_mut().detail.as_mut().unwrap();
+        detail.lifecycle.status = Some(Ok(Status {
+            methods: Some(methods.to_vec()),
+            ..status(MergeState::Ready)
+        }));
+        ui.run_steps(3);
+        !ui.get_by_label("Confirm merge")
+            .accesskit_node()
+            .is_disabled()
+    };
+    // Allowed: the choice stays, although it is not the default.
+    assert!(learn(
+        &mut ui,
+        &[MergeStrategy::Squash, MergeStrategy::Rebase]
+    ));
+    ui.get_by_label("Rebase and merge PR #7?");
+    assert!(!learn(&mut ui, &[MergeStrategy::Squash]));
+    ui.get_by_label("\u{201c}Rebase and merge\u{201d} is not allowed here. Choose another method.");
+    click(&mut ui, "Confirm merge");
+    let detail = ui.state().detail.as_ref().unwrap();
+    assert!(detail.merge.confirmed.is_none() && sent.lock().unwrap().is_empty());
+    click(&mut ui, "Squash and merge");
+    ui.get_by_label("Squash and merge PR #7?");
+    let confirm = ui.get_by_label("Confirm merge");
+    assert!(!confirm.accesskit_node().is_disabled());
 }
 
 #[test]

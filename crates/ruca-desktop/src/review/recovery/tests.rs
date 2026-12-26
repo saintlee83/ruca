@@ -410,7 +410,8 @@ fn a_stopped_sync_never_offers_a_commit_or_push_fix_for_a_failed_pull() {
 fn a_push_to_a_server_that_never_answers_can_be_stopped() -> io::Result<()> {
     let root = tempfile::tempdir()?;
     let (mut h, path, _) = setup(root.path())?;
-    let address = "git@example.invalid:owner/repo.git";
+    // Without an owner, so that the developer's SSH settings are not asked whether it is GitHub.
+    let address = "git@example.invalid:repo.git";
     git(&path, &["remote", "add", "origin", address]);
     git(&path, &["config", "ssh.variant", "simple"]);
     git(
