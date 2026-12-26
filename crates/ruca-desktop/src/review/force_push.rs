@@ -2,15 +2,29 @@
 //! commits there that it replaces.
 use super::*;
 use ruca_workspace::index::{
-    remote::force::{self, NAMED, Plan},
+    remote::{
+        Online,
+        force::{self, NAMED, Plan},
+    },
     staged_changes,
 };
 
 /// The plan, and what is staged where that is committed first.
 type Planned = (Plan, Option<Vec<u8>>);
 
+/// Ends the question to the server once nobody waits for the answer.
+#[derive(Default)]
+struct Waiting(Arc<Online>);
+
+impl Drop for Waiting {
+    fn drop(&mut self) {
+        self.0.stop();
+    }
+}
+
 /// The force push asked for, with a commit before it or on its own.
 struct Asked {
+    _waiting: Waiting,
     commits: bool,
     reading: Option<Job<Planned>>,
     plan: Option<Result<Planned, String>>,
@@ -65,6 +79,7 @@ pub(super) fn run(
     plan: &Plan,
     staged: Option<&[u8]>,
     message: &str,
+    online: &Online,
 ) -> io::Result<recovery::Outcome> {
     plan.check(path)?;
     let commit = |staged| {
@@ -77,11 +92,14 @@ pub(super) fn run(
     let force = Operation::Push {
         force_with_lease: true,
     };
-    Ok(match plan.send(path) {
+    Ok(match plan.send(path, online) {
         Ok(()) => {
             let done = format!("Force-pushed {}/{}.", plan.remote, plan.target);
             let said: Vec<_> = committed.into_iter().chain([done]).collect();
             recovery::Outcome::Done(said.join(" "))
+        }
+        Err(error) if error.kind() == io::ErrorKind::Interrupted => {
+            recovery::Outcome::Stopped(error.to_string())
         }
         Err(error) => recovery::Outcome::RemoteError(force, error.to_string()),
     })
@@ -98,10 +116,12 @@ impl Review {
     ) {
         let resolve = target.for_action();
         let store = store.clone();
+        let waiting = Waiting::default();
+        let online = waiting.0.clone();
         let job = Job::start(ctx, move || {
             let path = resolve(&store)?;
             let staged = commits.then(|| staged_changes(&path)).transpose()?;
-            let plan = force::plan(&path)?;
+            let plan = force::plan(&path, &online)?;
             // The menu knows the default branch only as it was last fetched.
             if commits && plan.default {
                 return Err(io::Error::other(format!(
@@ -112,6 +132,7 @@ impl Review {
             Ok((plan, staged))
         });
         self.force_push.asked = Some(Asked {
+            _waiting: waiting,
             commits,
             reading: Some(job),
             plan: None,

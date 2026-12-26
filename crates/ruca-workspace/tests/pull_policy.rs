@@ -117,6 +117,36 @@ fn a_dirty_fast_forward_reports_a_regular_failure_and_a_clean_one_advances() -> 
 }
 
 #[test]
+fn a_pull_puts_local_edits_aside_where_the_configuration_says_so() -> io::Result<()> {
+    let repo = repository()?;
+    let path = repo.path();
+    git(path, &["config", "core.autocrlf", "false"]);
+    let text = |first: &str, last: &str| format!("{first}\n\n\n\n\n\n{last}\n");
+    let file = path.join("file");
+    fs::write(&file, text("base", "end"))?;
+    git(path, &["commit", "-qam", "longer"]);
+    git(path, &["switch", "-qC", "upstream"]);
+    fs::write(&file, text("remote", "end"))?;
+    git(path, &["commit", "-qam", "upstream"]);
+    git(path, &["switch", "-q", "main"]);
+    git(path, &["config", "rebase.autoStash", "true"]);
+    // A user can allow no remote that is a folder. This repository itself is none.
+    git(path, &["config", "protocol.file.allow", "never"]);
+    for (key, value) in [("pull.rebase", "true"), ("branch.main.rebase", "merges")] {
+        git(path, &["config", key, value]);
+        for pull in PULLS {
+            fs::write(&file, text("base", "mine"))?;
+            pull(path)?;
+            assert_eq!(fs::read_to_string(&file)?, text("remote", "mine"), "{key}");
+            assert_eq!(git(path, &["stash", "list"]), "");
+            git(path, &["reset", "-q", "--hard", "HEAD~1"]);
+        }
+        git(path, &["config", "--unset", key]);
+    }
+    Ok(())
+}
+
+#[test]
 fn a_server_that_never_answers_can_be_left_and_nothing_has_changed() -> io::Result<()> {
     let repo = repository()?;
     let path = repo.path();

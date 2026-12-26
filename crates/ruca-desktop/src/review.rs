@@ -1499,7 +1499,7 @@ impl Review {
                 }
                 Op::Remote(operations) => return Ok(remote(&path, &operations, None, &online)),
                 Op::ForcePush(plan, staged) => {
-                    return force_push::run(&path, &plan, staged.as_deref(), &message);
+                    return force_push::run(&path, &plan, staged.as_deref(), &message, &online);
                 }
                 Op::RebaseFromBase(pinned) => {
                     let base = match base_commit(&path, pinned, &online) {
