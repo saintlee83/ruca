@@ -125,7 +125,7 @@ impl Detail {
         ui.push_id("stack", |ui| self.stack.show(ui, path, &self.header, true));
         self.lifecycle
             .show(ui, path, &self.header, &mut self.merge, true);
-        self.merge.show(ui, &self.header);
+        (self.merge).show(ui, &self.header, self.lifecycle.methods());
     }
 
     pub(super) fn sidebar_comments(
@@ -257,7 +257,7 @@ impl Detail {
         });
         self.lifecycle
             .show(ui, path, &self.header, &mut self.merge, false);
-        self.merge.show(ui, &self.header);
+        (self.merge).show(ui, &self.header, self.lifecycle.methods());
         ui.push_id(rev, |ui| match self.tab {
             Tab::Conversation => {
                 if let Some((file, _)) = self.conversation.show(ui, path, &self.header, links) {

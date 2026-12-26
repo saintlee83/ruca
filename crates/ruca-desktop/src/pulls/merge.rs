@@ -28,6 +28,30 @@ pub(super) fn label(method: MergeStrategy) -> &'static str {
     }
 }
 
+/// The methods that can be chosen, `allowed` or, where that is not known, all of them. The chosen
+/// one is never replaced by another: false if it is not among them.
+pub(super) fn choose(
+    ui: &mut Ui,
+    method: &mut MergeStrategy,
+    allowed: Option<&[MergeStrategy]>,
+) -> bool {
+    let offered = allowed.unwrap_or(&METHODS);
+    for option in offered {
+        ui.radio_value(method, *option, label(*option));
+    }
+    let p = theme::palette(ui.ctx());
+    let fits = offered.contains(method);
+    if !fits {
+        let name = label(*method);
+        let note = format!("\u{201c}{name}\u{201d} is not allowed here. Choose another method.");
+        ui.colored_label(p.destructive, note);
+    } else if allowed.is_none() {
+        let note = "It is not known which of these the repository allows.";
+        ui.label(RichText::new(note).size(12.0).color(p.muted_foreground));
+    }
+    fits
+}
+
 #[derive(Default)]
 pub(super) struct Merge {
     asking: Option<(Reviewed, MergeStrategy)>,
@@ -45,8 +69,16 @@ impl Merge {
         self
     }
 
-    /// `why` says what holds the merge back while the button is off.
-    pub(super) fn button(&mut self, ui: &mut Ui, header: &Header, enabled: bool, why: &str) {
+    /// `why` says what holds the merge back while the button is off, `first` is the method to
+    /// begin with.
+    pub(super) fn button(
+        &mut self,
+        ui: &mut Ui,
+        header: &Header,
+        enabled: bool,
+        why: &str,
+        first: MergeStrategy,
+    ) {
         let Some(reviewed) = header.reviewed() else {
             self.asking = None;
             return;
@@ -59,11 +91,12 @@ impl Merge {
             .clicked()
         {
             self.notice = None;
-            self.asking = Some((reviewed, MergeStrategy::Merge));
+            self.asking = Some((reviewed, first));
         }
     }
 
-    pub(super) fn show(&mut self, ui: &mut Ui, header: &Header) {
+    /// `allowed` are the methods the repository allows, as far as that is known.
+    pub(super) fn show(&mut self, ui: &mut Ui, header: &Header, allowed: Option<&[MergeStrategy]>) {
         let p = theme::palette(ui.ctx());
         if let Some(notice) = &self.notice {
             egui::Frame::new()
@@ -99,15 +132,13 @@ impl Merge {
                     ui.label(RichText::new(name).size(12.0).color(p.muted_foreground));
                     ui.add(egui::Label::new(RichText::new(value).monospace().size(12.0)).wrap());
                 }
-                for option in METHODS {
-                    ui.radio_value(method, option, label(option));
-                }
+                let fits = choose(ui, method, allowed);
                 ui.add_space(8.0);
                 ui.allocate_ui_with_layout(
                     egui::vec2(ui.available_width(), 28.0),
                     Layout::right_to_left(Align::Center),
                     |ui| {
-                        confirmed = controls::primary_button(ui, true, "Confirm merge").clicked();
+                        confirmed = controls::primary_button(ui, fits, "Confirm merge").clicked();
                         if controls::ghost_button(ui, true, "Cancel").clicked() {
                             ui.close();
                         }
