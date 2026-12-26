@@ -1,6 +1,6 @@
 # Desktop UI implementation plan
 
-On December 27, 2026, **436 of 482 planned desktop UI tasks were complete (90.5%)**. Another 41 were partially implemented and 5 had yet to start. Each task counts once, regardless of size. These counts cover 37 phases. The original feature audit below used a different unit of measurement.
+On December 27, 2026, **438 of 486 planned desktop UI tasks were complete (90.1%)**. Another 43 were partially implemented and 5 had yet to start. Each task counts once, regardless of size. These counts cover 37 phases. The original feature audit below used a different unit of measurement.
 
 The November 30, 2026 audit grouped the user-facing features in Orca’s renderer (`ref/orca`) into 13 areas. A second reviewer checked each area against Ruca’s `orca-ui-rebuild` branch. Even a small difference in wording or layout counted as a partial match. The table records that initial audit. The numbered phases below track subsequent work.
 
@@ -138,7 +138,7 @@ Completes the workbench layout model before other surfaces open into it — 13 t
 
 ### 7. Terminal input, links and appearance
 
-Terminal fidelity and terminal settings; UI-only except vt100 callbacks — 11 tasks (S 3 · M 6 · L 2)
+Terminal fidelity and terminal settings; UI-only except vt100 callbacks — 12 tasks (S 3 · M 6 · L 3)
 
 - ✓ [M] Open a link action popover on plain click, with hover hint and middle-click — `terminal.rs resolve, workbench.rs`
 - ✓ [S] Ask once whether terminal links open in Ruca or the system browser; add link routing settings — `workbench.rs, settings.rs, state.rs`
@@ -279,7 +279,7 @@ Review surfaces; only the notes store is new local backend — 7 tasks (S 0 · M
 
 ### 16. Chat transcript
 
-Native chat is visible by default; these are UI-only or read existing turn data — 15 tasks (S 7 · M 8 · L 0)
+Native chat is visible by default; these are UI-only or read existing turn data — 18 tasks (S 8 · M 10 · L 0)
 
 - ✓ [M] Open each chat in its own tab named after the chat — `chat.rs, tabs.rs, main.rs chat_panes`
 - ✓ [M] Add the chat settings gear with Width and the Chat appearance settings — `chat/appearance.rs` — Choose fonts, size, code size, contrast, line height, width and terminal theme matching.
@@ -290,8 +290,10 @@ Native chat is visible by default; these are UI-only or read existing turn data 
 - ✓ [S] Add Copy message and Scroll to top hover actions — `chat.rs`
 - ✓ [M] Add Fork from this response — `chat/fork.rs`, `ruca-sessions chat/rewind/fork.rs` — A new chat beside this one knows a Claude or Codex chat up to and including a reply; the old chat stays as it is. Also `/fork` for the latest reply. A Claude reply from before a summary can't be forked.
 - ✓ [M] Add Find in chat — `chat/find.rs` — Match and highlight individual occurrences across formatted text.
-- ✓ [M] Add the Your messages rail — `chat/rail.rs`, `chat/said.rs` — The whole chat with the time and the start of each reply. What an automation sent is left out.
-- ✓ [M] Answer an agent's cards from the keyboard — `chat/asks/keys.rs` — 1 to 9, arrows, Space and Enter; a single choice moves on by itself. The message box stays, so a card takes the keyboard only when nothing else has it, and words typed then go to the message box, not to a button.
+- ✓ [M] Add the Your messages rail — `chat/rail.rs`, `chat/said.rs` — The whole chat with the time and the start of each reply. What automations, bots, other agents and Ruca itself sent is left out, by the same rule as recall in the message box.
+- ✓ [M] Answer an agent's cards from the keyboard — `chat/asks/keys.rs` — 1 to 9, arrows, Space and Enter; a single choice moves on by itself. The message box stays, so a card takes the keyboard only when nothing else has it, and words typed then go to the message box, not to a button. An Enter right after words typed beside a card does not send them.
+- ✓ [M] Bring back sent messages with Up and Down — `chat/recall.rs`, `ruca-sessions/chat/said.rs`
+- ◐ [S] Send typing without a focus to the message box — `chat/walk.rs` — Not while a queued message is edited in its row, where Orca returns to that row, and not in a chat that goes on in a terminal.
 - ✓ [S] Add Jump to latest, the New marker and prepend older turns on scroll — `chat/transcript.rs` — A sliding window of up to 100 turns preserves the reading position while older pages arrive.
 - ✓ [S] Show a live Working for clock and Failed/Interrupted wording — `chat.rs worked`
 - ✓ [S] Offer Continue after an interrupted turn — `chat/continuation.rs` — Continue targets the latest eligible interrupted thread and preserves the draft, quote, goal and attachments.
@@ -305,7 +307,7 @@ Composer behaviour on top of existing queue, attachment and options APIs — 12 
 - ✓ [S] Send on Enter, steer/queue hint, Esc stops, Stop the agent label — `chat.rs`
 - ✓ [M] Build the queue panel with Send now, inline edit, Clear all and Retry — `chat/queue.rs`, `chat/background.rs`, `chat/queued/delivery.rs`, `chat/queued/background.rs`, `chat/queue/order.rs`, `chat/sending.rs`. Any row can go next. Pause and edit holds apply across windows. The queue also goes on while its chat is not on screen, after each turn that completed. After a failure, a usage limit, a stop, a killed agent or a restart it waits, on screen or not, and says why. Resume queue, Send now or the next turn has it go on. Orca also delivers mail from other agents after a failure; in Ruca it waits with the queue. Rows are put into another order by dragging their handle or with the Up and Down keys on it. With Gemini, OpenCode and Copilot, Cmd/Ctrl+Enter is Interrupt & send: it stops the turn and sends the new message before the queue. Orca also does this with the first queued message from an empty box; Ruca does not.
 - ◐ [M] Attach any file, paste and drop images with thumbnails — `chat/pictures.rs, chat/documents.rs, chat/files.rs` — Choose or drop files and paste images. Send workspace references, include reviewed UTF-8 text, or attach a private copy of any file up to 50 MB, which the agent opens with its own tools. A picture too large for a message can go as a copy. Group rooms, new bot tasks, paired devices and the command line cannot attach a copy yet.
-- ◐ [M] Add composer pills and the @ picker for files, agents and chats — `chat.rs`, `chat/mentions.rs`, `chat/notices.rs` — The @ picker supports files, bots as the recipient of a new draft, the agents running in this workspace's terminals and its other open chats. A mention shows as a short name, and the agent gets the command that reads that chat or terminal. Orca's mentions give an address for `orca orchestration send`; Ruca's only read, as it has no command that sends to a chat or terminal without starting a turn or possibly answering a permission question. Mentions are plain text, not pills. Send and Continue failures, refused files and removed hidden characters show as dismissible notices above the message box. A missing sign-in or agent program is told in the agent's words, without Orca's Sign in, Install and Update buttons.
+- ◐ [M] Add composer pills and the @ picker for files, agents and chats — `chat.rs`, `chat/mentions.rs`, `chat/notices.rs` — `@` and `/` work at the cursor, for folders too, with the best match first, and one Undo takes a choice back. The @ picker supports files, bots as the recipient of a new draft, the agents running in this workspace's terminals and its other open chats. A mention shows as a short name, and the agent gets the command that reads that chat or terminal. Orca's mentions give an address for `orca orchestration send`; Ruca's only read, as it has no command that sends to a chat or terminal without starting a turn or possibly answering a permission question. Mentions are plain text, not pills. Send and Continue failures, refused files and removed hidden characters show as dismissible notices above the message box. A missing sign-in or agent program is told in the agent's words, without Orca's Sign in, Install and Update buttons.
 - ✓ [S] Word the permissions chip per agent with the next-message hint — `chat.rs`
 - ✓ [M] Search models with descriptions and effort — `chat/model_choice.rs`, `chat/claude_choice.rs`, `ruca-sessions chat/claude.rs` — Codex, Claude and Copilot chats have a reasoning effort. Claude Code says which levels a model has and whether it has the fast mode, which is off until chosen for a named model. Explicit Codex choices are remembered for eligible new conversations. Codex's speed tiers are left out.
 - ✓ [M] Add Goal mode chip and goal banner — `chat.rs`
