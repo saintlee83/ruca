@@ -2,11 +2,11 @@
 //! menu for all of them, and what one or more bots are changed to away from the UI thread.
 use super::{
     Ask, Desktop, Icon, Preferences,
-    catalog::{Listed, Show},
+    catalog::{self, Listed, Show},
     controls,
     delete::count,
 };
-use crate::{job::Job, sidebar::picked::Gesture, theme::Palette};
+use crate::{activity::ThreadKey, job::Job, sidebar::picked::Gesture, theme::Palette};
 use eframe::egui::{self, EventFilter, Key, Modifiers, Response, RichText, Ui};
 use ruca_sessions::Uuid;
 use std::{collections::BTreeSet, io, time::Duration};
@@ -41,13 +41,20 @@ pub(super) enum Change {
     Read(bool),
 }
 
-pub(super) struct Changing {
-    change: Change,
-    job: Job<Vec<Changed>>,
+/// The changes under way, and what each came to.
+pub(super) type Changing = Job<Vec<(Change, io::Result<Vec<Changed>>)>>;
+
+/// A bot to change, as the list showed it.
+pub(super) struct Asked {
+    id: Uuid,
+    name: String,
+    latest: u64,
+    open: Vec<Uuid>,
+    ended: Vec<ThreadKey>,
 }
 
-/// A bot, its name when it was asked for, and why it could not be changed.
-type Changed = (Uuid, String, Option<String>);
+/// Why a bot could not be changed, if it could not.
+type Changed = (Asked, Option<String>);
 
 /// The row of a bot, wherever it stands: its menu and the keyboard stay with the bot.
 pub(super) fn row_id(bot: Uuid) -> egui::Id {
@@ -142,7 +149,11 @@ impl Several {
         if ours.escape && pressed(Modifiers::NONE, Key::Escape) {
             return Some(Pressed::Escape);
         }
-        if pressed(Modifiers::NONE, Key::Delete) || pressed(Modifiers::COMMAND, Key::Backspace) {
+        // With Shift the last one is Delete workspace's.
+        let shift = ui.input(|i| i.modifiers.shift);
+        if pressed(Modifiers::NONE, Key::Delete)
+            || !shift && pressed(Modifiers::COMMAND, Key::Backspace)
+        {
             return Some(Pressed::Delete);
         }
         let next = if pressed(Modifiers::SHIFT, Key::ArrowDown) {
@@ -225,47 +236,67 @@ pub(super) fn menu(
 impl Desktop {
     /// Pauses, resumes or marks these bots, one after another on a worker.
     pub(super) fn change_bots(&mut self, ctx: &egui::Context, change: Change, bots: Vec<Uuid>) {
-        // One change at a time, so that the later word wins.
-        self.follow_bot_change(Duration::from_secs(5));
         let rows = &self.bot_list.rows;
         let bots: Vec<_> = bots
             .into_iter()
             .map(|id| {
                 let row = rows.iter().find(|row| row.bot.id == id);
-                let name = row.map(|row| row.bot.role.name.clone());
-                let latest = row.and_then(Listed::latest);
-                (id, name.unwrap_or_default(), latest.unwrap_or_default())
+                let ended = row.into_iter().flat_map(|row| &row.entries);
+                let ended = ended.filter(|chat| catalog::ended(chat));
+                Asked {
+                    id,
+                    name: row.map(|row| row.bot.role.name.clone()).unwrap_or_default(),
+                    latest: row.and_then(Listed::latest).unwrap_or_default(),
+                    open: row.map(Listed::open).unwrap_or_default(),
+                    ended: ended.map(|chat| ThreadKey::Chat(chat.session_id)).collect(),
+                }
             })
             .collect();
+        // Changes run in the order they were asked for, so that the later word wins.
+        let earlier = self.bot_list.change.take();
         let store = self.sessions.clone();
-        let job = Job::start(ctx, move || {
-            let chats = store.chats()?;
-            let change = |(id, name, latest)| {
-                let changed = match change {
-                    Change::Pause(paused) => chats.pause_bot(id, paused),
-                    Change::Read(true) => chats.mark_bot_read(id, latest),
-                    Change::Read(false) => chats.mark_bot_unread(id),
-                };
-                (id, name, changed.err().map(|error| error.to_string()))
+        self.bot_list.change = Some(Job::start(ctx, move || {
+            let mut all = match earlier.and_then(|job| job.settle(Duration::MAX)) {
+                Some(Ok(all)) => all,
+                Some(Err(error)) => vec![(change, Err(error))],
+                None => vec![],
             };
-            Ok(bots.into_iter().map(change).collect())
-        });
-        self.bot_list.change = Some(Changing { change, job });
+            let changed = store.chats().map(|chats| {
+                let changed = |bot: Asked| {
+                    let changed = match change {
+                        Change::Pause(paused) => chats.pause_bot(bot.id, paused),
+                        Change::Read(true) => chats.mark_bot_read(bot.id, bot.latest, &bot.open),
+                        Change::Read(false) => chats.mark_bot_unread(bot.id),
+                    };
+                    (bot, changed.err().map(|error| error.to_string()))
+                };
+                bots.into_iter().map(changed).collect()
+            });
+            all.push((change, changed));
+            Ok(all)
+        }));
     }
 
-    /// Takes in what a change came to. Waits for it for at most `limit`.
+    /// Takes in what the changes came to. Waits for them for at most `limit`.
     pub(crate) fn follow_bot_change(&mut self, limit: Duration) {
-        let Some(Changing { change, job }) = &self.bot_list.change else {
+        let job = self.bot_list.change.as_ref();
+        let Some(ended) = job.and_then(|job| job.settle(limit)) else {
             return;
         };
-        let Some(ended) = job.settle(limit) else {
-            return;
-        };
-        let change = *change;
         self.bot_list.change = None;
         self.bot_list.invalidate();
-        if let Err(error) = self.changed_bots(change, ended) {
-            self.error = Some(error.to_string());
+        let mut failed = vec![];
+        match ended {
+            Ok(all) => {
+                for (change, ended) in all {
+                    let error = self.changed_bots(change, ended).err();
+                    failed.extend(error.map(|error| error.to_string()));
+                }
+            }
+            Err(error) => failed.push(error.to_string()),
+        }
+        if !failed.is_empty() {
+            self.error = Some(failed.join("\n"));
         }
     }
 
@@ -273,13 +304,19 @@ impl Desktop {
         let ended = ended?;
         let all = ended.len();
         let mut failed = vec![];
-        for (id, name, error) in ended {
-            let row = self.bot_list.rows.iter_mut().find(|row| row.bot.id == id);
-            match (error, change, row) {
-                (Some(error), ..) if all > 1 => failed.push(format!("{name}: {error}")),
-                (Some(error), ..) => failed.push(error),
-                (None, Change::Pause(paused), Some(row)) => row.bot.paused = paused,
-                _ => {}
+        for (bot, error) in ended {
+            match (error, change) {
+                (Some(error), _) if all > 1 => failed.push(format!("{}: {error}", bot.name)),
+                (Some(error), _) => failed.push(error),
+                (None, Change::Pause(paused)) => {
+                    let mut rows = self.bot_list.rows.iter_mut();
+                    if let Some(row) = rows.find(|row| row.bot.id == bot.id) {
+                        row.bot.paused = paused;
+                    }
+                }
+                // Activity and the Dock badge count the chats that are open here on their own.
+                (None, Change::Read(true)) => self.mark_items(&bot.ended, true),
+                (None, Change::Read(false)) => {}
             }
         }
         if failed.is_empty() {

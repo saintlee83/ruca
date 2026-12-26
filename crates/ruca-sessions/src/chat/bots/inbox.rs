@@ -234,8 +234,9 @@ impl Chats {
     }
 
     /// Marks what a bot finished up to `latest` as read, the time `visit_bot_activity` gave
-    /// last. What ended since the owner looked stays unread.
-    pub fn mark_bot_read(&self, bot: Uuid, latest: u64) -> io::Result<()> {
+    /// last. What ended since the owner looked stays unread, also in the chats that were `open`
+    /// then: a turn whose worker died and a run that never started have no time of their end.
+    pub fn mark_bot_read(&self, bot: Uuid, latest: u64, open: &[Uuid]) -> io::Result<()> {
         self.reconcile_bot_activity(bot, None)?;
         let tx =
             Transaction::new_unchecked(&self.db, TransactionBehavior::Immediate).map_err(db_err)?;
@@ -247,9 +248,10 @@ impl Chats {
             INSERT INTO bot_chat_seen(bot,chat,version)
             SELECT ?1,chat,version FROM activity
             WHERE {ENDED} AND coalesce(finished,started,created)<=?2
+              AND chat NOT IN (SELECT value FROM json_each(?3))
             ON CONFLICT(bot,chat) DO UPDATE SET version=excluded.version"
             ),
-            params![bot.to_string(), latest],
+            params![bot.to_string(), latest, serde_json::to_string(open)?],
         )
         .map_err(db_err)?;
         tx.commit().map_err(db_err)
@@ -328,26 +330,32 @@ mod tests {
         };
         // Nothing has ended yet, and nothing to mark is said.
         chats.open_bot_thread(bot, "Empty")?;
-        chats.mark_bot_read(bot, 9)?;
+        chats.mark_bot_read(bot, 9, &[])?;
         assert!(chats.mark_bot_unread(bot).is_err());
         turn(bot, "Old", "completed", 3)?;
         turn(bot, "Failed", "failed", 5)?;
         turn(bot, "Late", "completed", 8)?;
         turn(other, "Theirs", "completed", 3)?;
-        chats.mark_bot_read(bot, 5)?;
+        chats.mark_bot_read(bot, 5, &[])?;
         assert_eq!(unread(bot)?, ["Late"]);
         assert_eq!(unread(other)?, ["Theirs"]);
-        chats.mark_bot_read(bot, 8)?;
+        chats.mark_bot_read(bot, 8, &[])?;
         assert!(unread(bot)?.is_empty());
-        chats.mark_bot_read(other, 8)?;
+        chats.mark_bot_read(other, 8, &[])?;
         chats.mark_bot_unread(bot)?;
         assert_eq!(unread(bot)?, ["Late"]);
         assert!(unread(other)?.is_empty());
         // A chat that goes on after it was read is unread again by itself.
-        chats.mark_bot_read(bot, 8)?;
+        chats.mark_bot_read(bot, 8, &[])?;
         turn(bot, "Old", "completed", 9)?;
         assert_eq!(unread(bot)?, ["Old"]);
-        assert!(chats.mark_bot_read(Uuid::new_v4(), 9).is_err());
+        assert!(chats.mark_bot_read(Uuid::new_v4(), 9, &[]).is_err());
+        // It was shown at work, and its worker was gone before the owner answered.
+        chats.mark_bot_read(bot, 9, &[])?;
+        turn(bot, "Old", "running", 10)?;
+        let old = chats.open_bot_thread(bot, "Old")?;
+        chats.mark_bot_read(bot, 10, &[old])?;
+        assert_eq!(unread(bot)?, ["Old"]);
         Ok(())
     }
 

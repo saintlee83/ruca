@@ -4024,6 +4024,7 @@ impl eframe::App for Desktop {
         self.finish_tidy_ups();
         // A bot that was paused just before Ruca quits stays paused.
         self.follow_bot_change(std::time::Duration::from_secs(5));
+        self.finish_bot_deletion();
         self.agent_runs.finish();
         self.end_side_chats();
         self.workspace_naming.finish();

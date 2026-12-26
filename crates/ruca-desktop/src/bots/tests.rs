@@ -178,6 +178,7 @@ fn activity_sort_search_and_filters_have_one_source_and_keep_project_order() -> 
         } else {
             vec![entry("failed", 99)]
         };
+        row.fold();
     }
     let filtered = |show, search: Option<&str>| {
         let preferences = Preferences {

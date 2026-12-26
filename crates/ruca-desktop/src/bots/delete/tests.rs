@@ -248,6 +248,70 @@ fn a_group_keeps_the_last_of_its_bots_and_the_question_says_so() -> io::Result<(
 }
 
 #[test]
+fn only_the_bot_a_group_would_be_empty_without_is_told_to_stay() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let (h, a, _, zebra, alpine) = setup(root.path())?;
+    let chats = h.state().sessions.chats()?;
+    let role = ruca_sessions::chat::bots::Role {
+        name: "Middle".into(),
+        purpose: "Review".into(),
+        watches: None,
+        does: None,
+        reports: None,
+    };
+    let middle = chats.register_bot(&a, ruca_sessions::chat::Provider::Codex, role)?;
+    // The group of the last two comes first.
+    let last = chats.create_group("Last", &[middle, alpine])?;
+    chats.reorder_group(last.id.parse().unwrap(), last.revision, 0)?;
+    chats.create_group("First", &[zebra, middle])?;
+    let ids = [zebra, middle, alpine];
+    let review = |id: &Uuid| chats.review_bot_deletion(*id).map(Contents::Bot);
+    let reviews: io::Result<Vec<_>> = ids.iter().map(review).collect();
+    let mut found: Vec<_> = reviews?.into_iter().map(Ok).collect();
+    last_of_groups(&chats, &ids, &mut found);
+    // As the store has it when they are deleted one after another.
+    for (id, found) in ids.iter().zip(&found) {
+        let shown = chats.review_bot_deletion(*id);
+        let gone = shown.and_then(|shown| chats.delete_bot(*id, &shown));
+        assert_eq!(gone.is_err(), *id == middle);
+        assert_eq!(found.is_err(), *id == middle);
+    }
+    let Err(why) = &found[1] else {
+        unreachable!();
+    };
+    assert!(why.contains("“First”"), "{why}");
+    Ok(())
+}
+
+#[test]
+fn a_deletion_that_was_agreed_to_ends_before_ruca_quits() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let (mut h, _, _, zebra, alpine) = setup(root.path())?;
+    let chats = h.state().sessions.chats()?;
+    h.state_mut().settings.bots.order = vec![zebra, alpine];
+    let (ctx, store) = (h.ctx.clone(), h.state().sessions.clone());
+    h.state_mut()
+        .bot_action(&ctx, crate::bots::Ask::Delete(vec![zebra, alpine]));
+    wait(&mut h, |h| h.query_by_label("Delete 2 bots").is_some());
+    // Another writer keeps it waiting for a while.
+    let db = rusqlite::Connection::open(root.path().join("profile/sessions/chats.sqlite3"))
+        .map_err(io::Error::other)?;
+    db.execute_batch("BEGIN IMMEDIATE")
+        .map_err(io::Error::other)?;
+    let deleting = h.state_mut().bot_list.deleting.as_mut().unwrap();
+    deleting.start(&ctx, &store);
+    let other = std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(400));
+        db.execute_batch("COMMIT").unwrap();
+    });
+    eframe::App::on_exit(h.state_mut(), None);
+    assert!(chats.bot(zebra).is_err() && chats.bot(alpine).is_err());
+    assert!(h.state().settings.bots.order.is_empty());
+    other.join().unwrap();
+    Ok(())
+}
+
+#[test]
 fn deleting_from_the_editor_keeps_typed_changes_until_the_bot_is_gone() -> io::Result<()> {
     let root = tempfile::tempdir()?;
     let (mut h, _, _, zebra, _) = setup(root.path())?;

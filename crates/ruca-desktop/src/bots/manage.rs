@@ -267,10 +267,16 @@ impl Row {
     }
 }
 
-/// Orca's Needs you only, with how many of these rows it leaves.
-pub(super) fn needs_only<'a>(ui: &mut Ui, on: &mut bool, rows: impl Iterator<Item = &'a Row>) {
+/// Orca's Needs you only, with how many of these rows it leaves. `more` were not read yet.
+pub(super) fn needs_only<'a>(
+    ui: &mut Ui,
+    on: &mut bool,
+    rows: impl Iterator<Item = &'a Row>,
+    more: bool,
+) {
     let count = rows.filter(|row| row.needs_owner()).count();
-    ui.checkbox(on, format!("Needs you only · {count}"));
+    let plus = if more { "+" } else { "" };
+    ui.checkbox(on, format!("Needs you only · {count}{plus}"));
 }
 
 /// The items a change was refused for, with the reason.

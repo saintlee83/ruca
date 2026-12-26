@@ -186,6 +186,7 @@ impl Desktop {
                     self.rename_home(&bot, &name);
                     if let Some(row) = self.bot_list.rows.iter_mut().find(|row| row.bot.id == id) {
                         row.bot.role.name = name;
+                        row.fold();
                     }
                     self.bot_list.invalidate();
                     self.renaming_bot = None;

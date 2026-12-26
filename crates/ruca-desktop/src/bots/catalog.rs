@@ -94,6 +94,7 @@ struct Older {
     working: bool,
     unread: bool,
     attention: bool,
+    open: Vec<Uuid>,
 }
 
 fn preview(chats: &Chats, bot: Uuid) -> io::Result<(Vec<Entry>, bool, Older)> {
@@ -122,6 +123,9 @@ fn preview(chats: &Chats, bot: Uuid) -> io::Result<(Vec<Entry>, bool, Older)> {
             older.working |= working(&hidden);
             older.unread |= unread(&hidden);
             older.attention |= requires_attention(&hidden);
+            if !ended(&hidden) {
+                older.open.push(hidden.session_id);
+            }
         }
     })?;
     if let Some((key, row)) = home {
@@ -136,6 +140,8 @@ pub(crate) struct Listed {
     pub(super) error: Option<String>,
     pub(super) more: bool,
     older: Older,
+    /// What the search looks through, its name first. Folded once, when it is read.
+    words: Vec<String>,
     pub(super) needs: u64,
     /// Look around suggestions the owner has not seen.
     pub(super) suggested: u64,
@@ -182,6 +188,13 @@ impl Listed {
         self.entries.iter().any(ended)
     }
 
+    /// The chats that had not ended when it was read. What comes of them has not been seen.
+    pub(super) fn open(&self) -> Vec<Uuid> {
+        let open = self.entries.iter().filter(|row| !ended(row));
+        let open = open.map(|row| row.session_id);
+        open.chain(self.older.open.iter().copied()).collect()
+    }
+
     pub(super) fn recent(&self) -> impl Iterator<Item = &Entry> {
         self.entries
             .iter()
@@ -200,15 +213,19 @@ impl Listed {
         format!("{:?} · {}", self.bot.provider, self.bot.cwd.display())
     }
 
+    pub(super) fn fold(&mut self) {
+        let (role, description) = (&self.bot.role, self.description());
+        let own = [role.name.as_str(), role.purpose.as_str(), &description];
+        let titles = self.recent().map(|entry| entry.title.as_str());
+        self.words = own.into_iter().chain(titles).map(folded).collect();
+    }
+
     pub(super) fn text_matches(&self, query: &Query) -> bool {
-        [
-            self.bot.role.name.as_str(),
-            self.bot.role.purpose.as_str(),
-            &self.description(),
-        ]
-        .into_iter()
-        .any(|text| query.finds(text))
-            || self.recent().any(|entry| query.finds(&entry.title))
+        self.words.iter().any(|text| query.within(text))
+    }
+
+    pub(super) fn name_matches(&self, query: &Query) -> bool {
+        self.words.first().is_some_and(|name| query.within(name))
     }
 }
 
@@ -218,7 +235,7 @@ pub(super) struct Query(String);
 
 impl Query {
     pub(super) fn new(typed: Option<&str>) -> Self {
-        Self(folded(typed.unwrap_or_default().trim()))
+        Self(folded(typed.unwrap_or_default()).trim().to_owned())
     }
 
     pub(super) fn is_empty(&self) -> bool {
@@ -226,10 +243,11 @@ impl Query {
     }
 
     pub(super) fn finds(&self, text: &str) -> bool {
-        if self.is_empty() {
-            return true;
-        }
-        let text = folded(text);
+        self.within(&folded(text))
+    }
+
+    /// The same for a text that is folded already.
+    fn within(&self, text: &str) -> bool {
         let starts = |word: &str| {
             text.match_indices(word)
                 .any(|(at, _)| !text[..at].ends_with(char::is_alphanumeric))
@@ -243,7 +261,9 @@ fn folded(text: &str) -> String {
     if text.is_ascii() {
         return text.to_ascii_lowercase();
     }
-    text.nfd()
+    // The compatibility form also makes the first consonant of a syllable that is still being
+    // typed the one a Hangul syllable starts with.
+    text.nfkd()
         .filter(|c| !is_combining_mark(*c))
         .flat_map(char::to_lowercase)
         // The one letter that is written differently at the end of a word.
@@ -277,15 +297,18 @@ pub(super) fn read(store: &Store) -> io::Result<Vec<Listed>> {
                 error.get_or_insert_with(|| failure.to_string());
                 0
             });
-        rows.push(Listed {
+        let mut row = Listed {
             bot,
             needs,
             suggested,
             entries,
             more,
             older,
+            words: vec![],
             error,
-        });
+        };
+        row.fold();
+        rows.push(row);
     }
     Ok(rows)
 }
@@ -300,6 +323,8 @@ pub(crate) struct Catalog {
     pending: Option<Job<Loaded>>,
     pub(super) error: Option<String>,
     pub(super) search: Option<String>,
+    /// Whether an input method is at a syllable or word in the search.
+    pub(super) composing: bool,
     pub(super) expanded: HashSet<Uuid>,
     pub(crate) pictures: RefCell<super::picture::Pictures>,
     pub(super) history: Option<super::history::History>,
@@ -308,7 +333,7 @@ pub(crate) struct Catalog {
     pub(super) import: Option<super::editor::Find>,
     pub(super) deleting: Option<super::delete::Deleting>,
     pub(super) several: super::several::Several,
-    /// The change of one or several bots under way.
+    /// The changes of one or several bots under way.
     pub(super) change: Option<super::several::Changing>,
     pub(super) panel: super::panel::Panel,
     pub(super) groups: super::groups::Groups,
@@ -420,7 +445,7 @@ impl Catalog {
         }
         if !query.is_empty() {
             // Orca's results: first those whose name says it.
-            shown.sort_by_cached_key(|i| !query.finds(&self.rows[*i].bot.role.name));
+            shown.sort_by_cached_key(|i| !self.rows[*i].name_matches(&query));
         }
         shown
     }

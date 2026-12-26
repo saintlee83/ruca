@@ -12,7 +12,7 @@ mod tests;
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Contents {
     role: String,
-    /// Its name when it was read, for a question about more than one bot.
+    /// Its name when it was read, for the question.
     pub name: String,
     /// Conversations with messages. They stay as ordinary chats.
     pub chats: u64,

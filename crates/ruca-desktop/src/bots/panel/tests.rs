@@ -580,3 +580,31 @@ fn needs_you_only_leaves_what_waits_for_the_owner_and_drops_hidden_picks() -> io
     assert!(h.query_by_label("1 selected").is_none());
     Ok(())
 }
+
+#[test]
+fn needs_you_only_says_that_more_items_can_be_read() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let (mut h, a, _, one, _) = setup(root.path())?;
+    let chats = h.state().sessions.chats()?;
+    needs_item(&chats, one)?;
+    for n in 0..PAGE {
+        let add = Change::Add {
+            chat: None,
+            title: format!("Later {n}"),
+            description: String::new(),
+            done_means: String::new(),
+            status: Status::Working,
+        };
+        chats.change_item(one, Uuid::new_v4(), None, add)?;
+    }
+    visit(&mut h, one, &a)?;
+    wait(&mut h, |h| {
+        h.query_by_label("Needs you only · 0+").is_some()
+    });
+    pressed(&mut h, "Needs you only · 0+");
+    h.get_by_label("No items match among those read so far.");
+    pressed(&mut h, "Show more items");
+    wait(&mut h, |h| h.query_by_label("Needs you only · 1").is_some());
+    h.get_by_label("#1 · Confirm platform");
+    Ok(())
+}

@@ -97,32 +97,32 @@ impl Contents {
 }
 
 /// Why one of several bots has to stay: a group keeps a bot, so the last of its bots is refused
-/// once the others are gone.
+/// once those before it in the list are gone.
 fn last_of_groups(chats: &Chats, ids: &[Uuid], found: &mut [Result<Contents, String>]) {
-    let mut after = None;
-    loop {
-        // Unread groups are no reason to stop: the store refuses the last bot all the same.
-        let Ok(page) = chats.groups(after, 50) else {
-            return;
-        };
-        for group in &page {
-            let goes = |at: &usize| found[*at].is_ok();
-            let place = |member: &String| ids.iter().position(|id| id.to_string() == *member);
-            let picked: Option<Vec<usize>> = group
-                .members
-                .iter()
-                .map(|m| place(m).filter(goes))
-                .collect();
-            if let Some(last) = picked.and_then(|all| all.into_iter().max()) {
-                found[last] = Err(format!(
-                    "Without it, the group “{}” would have no bot left. Add another bot to it or delete the group first.",
-                    group.name
-                ));
-            }
-        }
+    let (mut groups, mut after) = (vec![], None);
+    // Unread groups are no reason to stop: the store refuses the last bot all the same.
+    while let Ok(page) = chats.groups(after, 50) {
         after = page.last().and_then(|group| group.id.parse().ok());
-        if page.len() < 50 || after.is_none() {
-            return;
+        let more = page.len() == 50 && after.is_some();
+        groups.extend(page);
+        if !more {
+            break;
+        }
+    }
+    for (id, found) in ids.iter().zip(found) {
+        let id = id.to_string();
+        if found.is_err() {
+            continue;
+        }
+        if let Some(group) = groups.iter().find(|group| group.members == [id.as_str()]) {
+            *found = Err(format!(
+                "Without it, the group “{}” would have no bot left. Add another bot to it or delete the group first.",
+                group.name
+            ));
+            continue;
+        }
+        for group in &mut groups {
+            group.members.retain(|member| *member != id);
         }
     }
 }
@@ -360,6 +360,20 @@ impl Desktop {
             deleting.start(ctx, &self.sessions);
         } else if close {
             self.bot_list.deleting = None;
+        }
+    }
+
+    /// Lets a deletion that was agreed to end before Ruca quits, for the last save.
+    pub(crate) fn finish_bot_deletion(&mut self) {
+        if let Some(deleting) = self.bot_list.deleting.take()
+            && let Some(job) = deleting.delete
+            && let Some(Ok(done)) = job.settle(crate::sidebar::END_LIMIT)
+        {
+            for (id, result) in done {
+                if let Ok(chats) = result {
+                    self.deleted(id, deleting.group, &chats);
+                }
+            }
         }
     }
 

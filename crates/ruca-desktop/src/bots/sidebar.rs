@@ -180,9 +180,13 @@ impl Desktop {
 
     fn bot_rows(&mut self, ui: &mut Ui, p: &Palette, asked: &mut Option<Ask>, focus_search: bool) {
         let field = egui::Id::new("bot-search");
-        // Enter in the search opens the first result.
-        let mut enter = false;
+        // Enter in the search opens the first result, but not the one that ends a syllable.
+        let (mut enter, mut ime) = (false, false);
         if let Some(text) = &mut self.bot_list.search {
+            let owns = ui.memory(|m| m.has_focus(field));
+            let composing = &mut self.bot_list.composing;
+            *composing &= owns;
+            ime = controls::ime_navigation(ui, composing, owns);
             let close = ui
                 .horizontal(|ui| {
                     let input = ui.add(
@@ -196,6 +200,7 @@ impl Desktop {
                     if focus_search {
                         input.request_focus();
                     }
+                    controls::keep_ime_focus(&input, *composing);
                     controls::name(&input, "Search bots and chats");
                     enter = input.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
                     controls::small_icon_button(ui, Icon::Close, "Close bot search").clicked()
@@ -606,7 +611,7 @@ impl Desktop {
             several.clear();
         }
         several.follow(&ids, clicked);
-        if walk(ui, field, &results) {
+        if !ime && walk(ui, field, &results) {
             *search = None;
         }
         if let Some(moved) = moved {

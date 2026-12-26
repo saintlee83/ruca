@@ -251,6 +251,11 @@ impl Home {
         board.is_some_and(|board| board.more.contains(&true))
     }
 
+    /// Whether it has open items that were not read yet.
+    pub(super) fn more_open(&self) -> bool {
+        self.board.as_ref().is_some_and(|board| board.more[0])
+    }
+
     pub(super) fn read_more(&mut self) {
         self.pages = self.pages.map(|pages| pages + 1);
         self.reload();
@@ -382,11 +387,10 @@ impl Home {
                 listed.bot.role.name
             ));
         } else {
-            needs_only(ui, &mut self.needs_only, board.items.iter());
-            if self.needs_only
-                && !board.items.iter().any(Row::needs_owner)
-                && no_match(ui, board.more.contains(&true))
-            {
+            // What waits for the owner is never among the closed ones.
+            let more = board.more[0];
+            needs_only(ui, &mut self.needs_only, board.items.iter(), more);
+            if self.needs_only && !board.items.iter().any(Row::needs_owner) && no_match(ui, more) {
                 self.needs_only = false;
             }
         }

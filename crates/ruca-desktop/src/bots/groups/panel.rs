@@ -169,8 +169,9 @@ impl Desktop {
                         let of = members
                             .iter()
                             .filter(|bot| only.is_empty() || only.contains(&bot.bot.id));
+                        let more = of.clone().any(|bot| homes[&bot.bot.id].more_open());
                         let of = of.flat_map(|bot| items(bot));
-                        manage::needs_only(ui, needs_only, of);
+                        manage::needs_only(ui, needs_only, of, more);
                     });
                 }
                 let mut any = false;
@@ -216,7 +217,11 @@ impl Desktop {
                 if !any && loading {
                     ui.spinner();
                 } else if !any && filtering {
-                    let more = members.iter().any(|bot| homes[&bot.bot.id].has_more());
+                    let more = members
+                        .iter()
+                        .filter(|bot| only.is_empty() || only.contains(&bot.bot.id))
+                        .map(|bot| &homes[&bot.bot.id])
+                        .any(|home| home.more_open() || !*needs_only && home.has_more());
                     if no_match(ui, more) {
                         *needs_only = false;
                         only.clear();

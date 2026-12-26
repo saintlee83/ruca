@@ -253,8 +253,7 @@ impl Catalog {
                         || query.finds(&row.group.name)
                         || row.threads.iter().any(|(_, room)| query.finds(&room.title))
                         || members.any(|bot| {
-                            !hidden.contains(&bot.bot.id.to_string())
-                                && query.finds(&bot.bot.role.name)
+                            !hidden.contains(&bot.bot.id.to_string()) && bot.name_matches(&query)
                         }))
             })
             .map(|(index, _)| index)

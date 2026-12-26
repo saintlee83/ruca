@@ -6,6 +6,7 @@ use crate::bots::{
     delete::tests::{says, turn},
     tests::{Window, pressed, setup, wait},
 };
+use crate::tabs::{Tab, Tabs};
 use egui::{Event, PointerButton};
 use egui_kittest::kittest::{NodeT, Queryable};
 use ruca_sessions::chat::{Provider, bots::Role};
@@ -194,17 +195,19 @@ fn a_bot_that_is_paused_as_ruca_quits_stays_paused() -> io::Result<()> {
             held.lock().unwrap().execute_batch("COMMIT").unwrap();
         }))
     };
-    let first = busy().map_err(io::Error::other::<rusqlite::Error>)?;
+    // The window does not wait for the first word to give a second one, which is what counts.
+    let hold = |sql| db.lock().unwrap().execute_batch(sql);
+    hold("BEGIN IMMEDIATE").map_err(io::Error::other)?;
     h.state_mut()
         .bot_action(&ctx, Ask::Pause(bots.to_vec(), true));
-    // A second word waits for the first one, and is the one that counts.
     h.state_mut()
         .bot_action(&ctx, Ask::Pause(vec![bots[0]], false));
+    hold("COMMIT").map_err(io::Error::other)?;
     wait(&mut h, |h| h.state().bot_list.change.is_none());
+    assert_eq!(h.state().error, None);
     assert_eq!(paused(&h, bots)?, [false, true, true]);
-    first.join().unwrap();
 
-    let second = busy().map_err(io::Error::other)?;
+    let second = busy().map_err(io::Error::other::<rusqlite::Error>)?;
     h.state_mut()
         .bot_action(&ctx, Ask::Pause(vec![bots[1]], false));
     eframe::App::on_exit(h.state_mut(), None);
@@ -271,6 +274,13 @@ fn the_keys_of_a_row_pick_the_next_one_ask_to_delete_and_let_go() -> io::Result<
     assert!(picked(&h).is_empty());
     assert!(focused(&h, bots[1]));
 
+    // Delete workspace has these.
+    key(
+        &mut h,
+        Modifiers::COMMAND | Modifiers::SHIFT,
+        Key::Backspace,
+    );
+    assert!(h.state().bot_list.deleting.is_none());
     // Without a selection it is the bot the keys are at.
     key(&mut h, Modifiers::NONE, Key::Delete);
     assert!(says(&h, "Delete Middle?"));
@@ -336,6 +346,82 @@ fn bots_are_marked_read_and_unread_and_muted_from_the_row_and_together() -> io::
 }
 
 #[test]
+fn a_bot_marked_as_read_has_no_open_chat_that_activity_calls_unread() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let (mut h, [_, middle, _]) = three(root.path())?;
+    let home = h.state().sessions.chats()?.open_bot_thread(middle, HOME)?;
+    turn(root.path(), home, "completed")?;
+    let app = h.state_mut();
+    let here = app.workspace.clone().unwrap();
+    // Behind another tab, as the one in front is read by itself.
+    let chat = Tab::Conversation(home, "Home".into());
+    app.benches
+        .insert(here, Tabs::new(vec![Tab::Browser, chat], 0));
+    app.mark_items(&[ThreadKey::Chat(home)], false);
+    app.bot_list.invalidate();
+    wait(&mut h, |h| {
+        let mut rows = h.state().bot_list.rows.iter();
+        rows.any(|row| row.matches(Show::Unread)) && h.state().unread_threads() == 1
+    });
+    let ctx = h.ctx.clone();
+    h.state_mut()
+        .bot_action(&ctx, Ask::Read(vec![middle], true));
+    wait(&mut h, |h| h.state().bot_list.change.is_none());
+    assert_eq!(h.state().unread_threads(), 0);
+    assert_eq!(h.state().error, None);
+    Ok(())
+}
+
+#[test]
+fn a_renamed_bot_is_found_by_its_new_name_at_once() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let (mut h, [_, _, zebra]) = three(root.path())?;
+    let ctx = h.ctx.clone();
+    h.state_mut()
+        .bot_action(&ctx, Ask::Rename(zebra, "Quokka".into()));
+    // No frame has passed, so the list was not read again yet.
+    let query = Query::new(Some("quokka"));
+    let mut rows = h.state().bot_list.rows.iter();
+    assert!(rows.any(|row| row.name_matches(&query)));
+    Ok(())
+}
+
+#[test]
+fn the_keys_an_input_method_ends_a_syllable_with_open_nothing() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let (mut h, [_, _, zebra]) = three(root.path())?;
+    let chats = h.state().sessions.chats()?;
+    chats.rename_bot(zebra, "제브라")?;
+    h.state_mut().bot_list.invalidate();
+    wait(&mut h, |h| h.query_by_label("제브라").is_some());
+    pressed(&mut h, "Search bots");
+    let field = egui::Id::new("bot-search");
+    let press = |key| Event::Key {
+        key,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers: Modifiers::NONE,
+    };
+    let send = |h: &mut Window, events: Vec<Event>| {
+        h.input_mut().events.extend(events);
+        h.run_steps(3);
+    };
+    let ime = |text: &str| Event::Ime(egui::ImeEvent::Preedit(text.into()));
+    send(&mut h, vec![Event::Ime(egui::ImeEvent::Enabled), ime("제")]);
+    send(&mut h, vec![press(Key::ArrowDown)]);
+    assert!(h.ctx.memory(|m| m.has_focus(field)));
+    let end = Event::Ime(egui::ImeEvent::Commit("제".into()));
+    send(&mut h, vec![end, press(Key::Enter)]);
+    assert_eq!(h.state().bot_list.search.as_deref(), Some("제"));
+    assert!(h.ctx.memory(|m| m.has_focus(field)));
+    assert!(chats.list()?.is_empty());
+    send(&mut h, vec![press(Key::Enter)]);
+    assert_eq!(chats.bot_of_chat(chats.list()?[0].id)?, Some(zebra));
+    Ok(())
+}
+
+#[test]
 fn enter_opens_the_first_match_and_the_arrows_go_between_the_field_and_the_rows() -> io::Result<()>
 {
     let root = tempfile::tempdir()?;
@@ -392,6 +478,9 @@ fn a_search_finds_a_phrase_or_words_without_case_and_accents() {
         ("하", "한국어 봇"),
         ("한국", "\u{1112}\u{1161}\u{11ab}\u{1100}\u{116e}\u{11a8}"),
         ("ΟΔΟΣ", "οδος"),
+        // The next syllable has begun, and an accent alone is nothing to search for yet.
+        ("한ㄱ", "한국어 봇"),
+        ("´", "Anything"),
     ] {
         assert!(finds(typed, text), "{typed} in {text}");
     }
