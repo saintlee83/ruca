@@ -1,5 +1,5 @@
 use super::*;
-use crate::review::{PanelTarget, Review};
+use crate::review::Review;
 use egui_kittest::{Harness, kittest::Queryable};
 use ruca_workspace::Store;
 use std::{
@@ -426,7 +426,7 @@ fn a_push_to_a_server_that_never_answers_can_be_stopped() -> io::Result<()> {
     settle(&mut h);
     h.state_mut().review.actions.message = "second".into();
     h.run_steps(3);
-    let target = PanelTarget::Direct(&path);
+    let target = crate::review::PanelTarget::Direct(&path);
     let store = h.state().store.clone();
     let ctx = h.ctx.clone();
     let review = &mut h.state_mut().review;
