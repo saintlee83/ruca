@@ -1015,10 +1015,6 @@ pub fn dialog_frame(ctx: &egui::Context) -> Frame {
         .shadow(ctx.style().visuals.window_shadow)
 }
 
-/// A muted line for a pane with nothing to list yet.
-/// A modal with one text field over a short list. The arrow keys move through the rows and
-/// Enter takes the marked one. `rows` gives each row's title and detail for the text as
-/// typed. Returns the row chosen and whether the palette was dismissed.
 /// A row of Orca's palette: what it names, a quieter detail, the section it opens when it
 /// differs from the row above, and a tag such as Current.
 #[derive(Default)]
@@ -1027,6 +1023,8 @@ pub struct PaletteRow {
     pub detail: String,
     pub section: Option<&'static str>,
     pub tag: Option<&'static str>,
+    /// What the row stands for, where its words do not tell: two folders can have one name.
+    pub key: Option<Id>,
 }
 
 impl PaletteRow {
@@ -1039,8 +1037,19 @@ impl PaletteRow {
     }
 }
 
+/// Where the palette `id` keeps which row is marked, by what it stands for.
+pub fn palette_mark(id: Id) -> Id {
+    id.with("marked")
+}
+
+/// A modal with one text field over a short list. The arrow keys move through the rows and
+/// Enter takes the marked one. `rows` gives the rows for the text as typed, and `field` draws
+/// the text field with what a palette has around it. Returns the row chosen and whether the
+/// palette was dismissed.
+///
 /// `loading` is `Some` for Orca's search dialog (Cmd+J): its list glides to each new height,
 /// and while `Some(true)` with no rows yet a skeleton stands in for the rows to come.
+#[allow(clippy::too_many_arguments)]
 pub fn palette(
     ctx: &egui::Context,
     id: &str,
@@ -1048,6 +1057,7 @@ pub fn palette(
     empty: &str,
     loading: Option<bool>,
     query: &mut String,
+    field: impl FnOnce(&mut Ui, egui::TextEdit<'_>) -> Response,
     rows: impl FnOnce(&str) -> Vec<PaletteRow>,
 ) -> (Option<usize>, bool) {
     let p = theme::palette(ctx);
@@ -1083,12 +1093,11 @@ pub fn palette(
                 state.cursor.set_char_range(Some(end));
                 state.store(ui.ctx(), field_id);
             }
-            let field = ui.add(
-                egui::TextEdit::singleline(query)
-                    .id(field_id)
-                    .hint_text(hint)
-                    .desired_width(f32::INFINITY),
-            );
+            let edit = egui::TextEdit::singleline(query)
+                .id(field_id)
+                .hint_text(hint)
+                .desired_width(f32::INFINITY);
+            let field = field(ui, edit);
             if opening || ui.memory(|m| m.focused().is_none()) {
                 field.request_focus();
             }
@@ -1096,22 +1105,49 @@ pub fn palette(
             let focused = field.has_focus();
             ui.data_mut(|d| d.insert_temp(field_id, (pass, composing && focused)));
             let rows = rows(query);
-            // The marked row is kept between frames and starts over when the text changes.
+            let mut keys: Vec<Id> = vec![];
+            for row in &rows {
+                let words = || id.with((row.section, &row.title, &row.detail));
+                let mut key = row
+                    .key
+                    .map_or_else(words, |key| id.with((row.section, key)));
+                while keys.contains(&key) {
+                    key = key.with("again");
+                }
+                keys.push(key);
+            }
+            // The keys belong to a menu that is open over the palette.
+            let aside = egui::Popup::is_any_open(ui.ctx());
             let step = ui.input_mut(|i| {
-                i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowDown) as usize
-                    + (rows.len().saturating_sub(1))
-                        * i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowUp) as usize
+                let mut pressed = |key| i.consume_key(egui::Modifiers::NONE, key) as usize;
+                if aside {
+                    return 0;
+                }
+                pressed(egui::Key::ArrowDown)
+                    + rows.len().saturating_sub(1) * pressed(egui::Key::ArrowUp)
             });
-            let marked = ui.data_mut(|data| {
+            // The mark starts over when the text changes. Otherwise it stays with what it was
+            // on, wherever that is now: the rows can change without the user, and Enter opens
+            // nothing that took the place of a row.
+            let mark = palette_mark(id);
+            let (marked, gone) = ui.data_mut(|data| {
+                let held = data.get_temp::<Id>(mark);
+                let at = held.map(|held| keys.iter().position(|key| *key == held));
                 let marked = data.get_temp_mut_or_default::<usize>(id);
-                *marked = if opening || field.changed() || rows.is_empty() {
-                    0
-                } else {
-                    (*marked + step) % rows.len()
+                *marked = match at {
+                    _ if opening || field.changed() || rows.is_empty() => 0,
+                    Some(at) => (at.unwrap_or(0) + step) % rows.len(),
+                    None => (*marked + step) % rows.len(),
                 };
-                *marked
+                let marked = *marked;
+                match keys.get(marked) {
+                    Some(key) => data.insert_temp(mark, *key),
+                    None => data.remove::<Id>(mark),
+                }
+                (marked, at == Some(None) && !opening && !field.changed())
             });
-            let enter = !ime && ui.input(|i| i.key_pressed(egui::Key::Enter));
+            let enter =
+                owns && !ime && !aside && !gone && ui.input(|i| i.key_pressed(egui::Key::Enter));
             let fill = RowFill {
                 hover: p.hover(p.popover),
                 current: p.accent,
@@ -1137,6 +1173,10 @@ pub fn palette(
                     .max_height(height)
                     .min_scrolled_height(height);
             }
+            if field.changed() {
+                // Back to the best match, which has the mark.
+                area = area.vertical_scroll_offset(0.0);
+            }
             let show = |ui: &mut Ui| {
                 area.show(ui, |ui| {
                     let mut section = None;
@@ -1153,9 +1193,18 @@ pub fn palette(
                         let PaletteRow {
                             title, detail, tag, ..
                         } = palette_row;
-                        let (rect, response) = row(ui, 30.0, index == marked, true, fill, title);
+                        // By what it stands for: a click opens the row that was pressed, if they move under it.
+                        let (_, rect) = ui.allocate_space(vec2(ui.available_width(), 30.0));
+                        let state = [index == marked, true];
+                        let response = row_at(ui, keys[index], rect, state, fill, title);
                         if index == marked && step > 0 {
                             response.scroll_to_me(None);
+                        }
+                        if response.clicked() || (enter && index == marked) {
+                            chosen = Some(index);
+                        }
+                        if !ui.is_rect_visible(rect) {
+                            continue;
                         }
                         let middle = rect.center().y;
                         let mut used = text(
@@ -1191,13 +1240,8 @@ pub fn palette(
                             p.muted_foreground,
                         );
                         // The whole line, path and all, follows the pointer when the row cuts it short.
-                        let response = if detail.is_empty() {
-                            response
-                        } else {
-                            response.on_hover_text(format!("{title}  {detail}"))
-                        };
-                        if response.clicked() || (enter && index == marked) {
-                            chosen = Some(index);
+                        if !detail.is_empty() {
+                            response.on_hover_text(format!("{title}  {detail}"));
                         }
                     }
                     if rows.is_empty() {
@@ -1351,6 +1395,7 @@ fn skeleton(ui: &mut Ui) {
         .widget_info(|| WidgetInfo::labeled(WidgetType::Label, true, "Loading search results"));
 }
 
+/// A muted line for a pane with nothing to list yet.
 pub fn empty_state(ui: &mut Ui, message: &str) {
     ui.add_space(24.0);
     ui.vertical_centered(|ui| {
@@ -1494,6 +1539,7 @@ mod tests {
                             "No matches",
                             loading,
                             &mut s.query,
+                            |ui, field| ui.add(field),
                             |_| {
                                 vec![
                                     PaletteRow::new("한글", "first"),
@@ -1538,6 +1584,60 @@ mod tests {
             h.run_steps(2);
             assert_eq!(h.state().picked, Some(0));
         }
+    }
+
+    #[test]
+    fn enter_opens_the_row_that_was_marked_when_the_rows_have_changed() {
+        use super::{PaletteRow, palette};
+        use eframe::egui::{self, Key, vec2};
+        use egui_kittest::kittest::Queryable;
+        let frame = |ctx: &egui::Context, s: &mut (Vec<&'static str>, Option<&'static str>)| {
+            let mut query = String::new();
+            let rows = s.0.clone();
+            let field = |ui: &mut egui::Ui, field: egui::TextEdit<'_>| ui.add(field);
+            let (chosen, _) = palette(ctx, "p", "", "None", None, &mut query, field, |_| {
+                rows.iter()
+                    .map(|title| PaletteRow::new(*title, ""))
+                    .collect()
+            });
+            if let Some(at) = chosen {
+                s.1 = Some(s.0[at]);
+            }
+        };
+        let mut h = egui_kittest::Harness::builder()
+            .with_size(vec2(900., 580.))
+            .build_state(frame, (vec!["one", "two", "three"], None));
+        h.run_steps(3);
+        h.key_press(Key::ArrowDown);
+        h.run_steps(2);
+        // Other rows come before it while the user reaches for Enter.
+        h.state_mut().0 = vec!["zero", "half", "one", "two", "three"];
+        h.key_press(Key::Enter);
+        h.run_steps(2);
+        assert_eq!(h.state_mut().1.take(), Some("two"));
+        // It is gone: what took its place was not asked for, until it is seen marked.
+        h.state_mut().0 = vec!["one", "three"];
+        h.key_press(Key::Enter);
+        h.run_steps(2);
+        assert_eq!(h.state().1, None);
+        h.key_press(Key::Enter);
+        h.run_steps(2);
+        assert_eq!(h.state_mut().1.take(), Some("one"));
+        // A click opens what was pressed, also if another row is there when it ends.
+        let at = h.get_by_label("three").rect().center();
+        for (pressed, rows) in [(true, vec!["one", "three"]), (false, vec!["three", "one"])] {
+            h.state_mut().0 = rows;
+            h.input_mut().events.push(egui::Event::PointerMoved(at));
+            h.input_mut().events.push(egui::Event::PointerButton {
+                pos: at,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            });
+            h.run_steps(1);
+        }
+        h.run_steps(2);
+        assert_eq!(h.state().1, Some("three"));
     }
 
     #[test]

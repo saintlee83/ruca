@@ -79,7 +79,6 @@ fn a_blank_palette_expands_six_recent_tabs_without_expanding_workspaces_and_rese
         h.get_by_label("Recent Chats & Terminals");
         h.get_by_label("See more tabs").click();
         h.run_steps(4);
-        assert!(!h.state().palette_more);
         assert!(h.state().palette.is_some());
         assert!(h.query_by_label("See more tabs").is_none());
         h.key_press(egui::Key::Escape);

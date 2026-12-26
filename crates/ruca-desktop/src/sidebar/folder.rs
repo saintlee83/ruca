@@ -125,7 +125,7 @@ impl FolderForm {
 }
 
 impl Desktop {
-    pub(super) fn folder_group(&self, project: &Project) -> Option<&Group> {
+    pub(crate) fn folder_group(&self, project: &Project) -> Option<&Group> {
         self.groups
             .iter()
             .find(|group| group.projects.contains(&project.path))

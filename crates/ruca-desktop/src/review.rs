@@ -1434,11 +1434,15 @@ impl Review {
         }
     }
 
+    pub(crate) fn unsent_notes(&self, worktree: &Path) -> bool {
+        let notes = self.notes.get(worktree);
+        notes.is_some_and(|notes| notes.iter().any(|note| !note.sent))
+    }
+
     /// Whether `worktree` has notes not sent yet, which the changes tab then shows with where
     /// to send them, in place of its pull requests or history.
     pub fn reveal_notes(&mut self, worktree: &Path) -> bool {
-        let notes = self.notes.get(worktree);
-        let unsent = notes.is_some_and(|notes| notes.iter().any(|note| !note.sent));
+        let unsent = self.unsent_notes(worktree);
         if unsent {
             self.leave_pulls();
             self.history = None;

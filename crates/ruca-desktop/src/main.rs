@@ -1063,8 +1063,7 @@ struct Desktop {
     manual_switch: Option<state::workspaces::Sort>,
     /// The jump palette's text while it is open.
     palette: Option<String>,
-    /// The jump palette shows every workspace match, after its See more.
-    palette_more: bool,
+    jump: sidebar::palette::State,
     recent_tabs: sidebar::RecentTabs,
     /// Orca's Switch Tab while Ctrl is held: the row marked in its order.
     switcher: Option<workbench::TabSwitcher>,
@@ -1416,7 +1415,7 @@ impl Desktop {
             renaming: None,
             card_notices: BTreeMap::new(),
             manual_switch: None,
-            palette_more: false,
+            jump: Default::default(),
             recent_tabs: Default::default(),
             switcher: None,
             board_open: false,
