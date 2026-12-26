@@ -140,8 +140,10 @@ impl Review {
     pub(super) fn poll_status(&mut self, ctx: &egui::Context, worktree: &Path) {
         let reading = self.sections.values().filter(|s| s.status.busy()).count();
         if self.status.busy() || reading < READS {
-            self.status
-                .poll(ctx, worktree, ChangeView::Summary, Target::default());
+            let (view, target) = (ChangeView::Summary, Target::default());
+            self.status.poll(ctx, worktree, view, target, |path, _, _| {
+                Ok((None, comparison::file::status(path)?))
+            });
         } else {
             ctx.request_repaint_after(std::time::Duration::from_millis(100));
         }

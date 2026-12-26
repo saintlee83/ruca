@@ -133,8 +133,7 @@ fn a_note_being_written_is_back_after_a_quit_unless_its_workspace_went() -> io::
             generation: 0,
             request: Default::default(),
             revision: None,
-            truncated: false,
-            view: DiffView::noting_on(note("a", text)),
+            stack: Stack::noting_on(note("a", text)),
         })
     };
     // A folder workspace puts the page away and drops the sections it does not have.

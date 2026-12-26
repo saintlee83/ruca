@@ -1,8 +1,8 @@
 //! The parent status identifies gitlinks. Only expanded rows read a child,
 //! and a child row can never join the parent's bulk operations.
 use super::{
-    Activation, ChangeView, Discard, Entry, Icon, Job, MAX_ROWS, Path, Rect, RowFill, Status, Ui,
-    controls, egui, file, icons, pos2, theme, vec2,
+    Activation, ChangeView, Discard, Entry, Icon, Job, Path, Rect, RowFill, Status, Ui, controls,
+    egui, file, icons, out_of_view, pos2, theme, vec2,
 };
 use ruca_workspace::index::{local_files::nested_repositories, submodule};
 use std::{
@@ -257,7 +257,10 @@ impl Modules {
                     if status.entries.is_empty() && !status.truncated() {
                         ui.weak("No changes inside this submodule");
                     }
-                    for entry in status.entries.iter().take(MAX_ROWS) {
+                    for entry in &status.entries {
+                        if out_of_view(ui, status.entries.len(), 24.0) {
+                            continue;
+                        }
                         let target = entry.comparison(&key.path, key.staged);
                         let full = format!("{}/{}", key.path, entry.path());
                         let current =
@@ -335,7 +338,7 @@ impl Modules {
                             file::path_menu(ui, worktree, &full);
                         });
                     }
-                    if status.truncated() || status.entries.len() > MAX_ROWS {
+                    if status.truncated() {
                         ui.weak("More submodule changes were omitted");
                     }
                 }

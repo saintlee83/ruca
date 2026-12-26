@@ -5,14 +5,12 @@ pub(crate) mod page;
 pub(crate) use graph::{CommitDiff, Graph, Open, rows::matches};
 
 use crate::controls::{self, RowFill};
-use crate::diff::DiffView;
+use crate::diff::Stack;
 use crate::job::Job;
 use crate::theme;
 use eframe::egui::{self, Margin, pos2};
-use ruca_workspace::Changes;
-use ruca_workspace::comparison::file::Source;
-use ruca_workspace::comparison::history::{self, Row, Scope};
-use ruca_workspace::index::{GitInspect, inspect_git};
+use ruca_workspace::comparison::history::{self, Details, Row, Scope};
+use ruca_workspace::comparison::whole;
 use std::path::{Path, PathBuf};
 
 /// The commits listed; older ones are a terminal's `git log` away.
@@ -107,14 +105,13 @@ fn lanes(painter: &egui::Painter, left: f32, rect: egui::Rect, [above, line, bel
 }
 
 struct Patch {
-    id: String,
-    truncated: bool,
-    view: DiffView,
+    commit: Box<Details>,
+    stack: Stack,
 }
 
 enum Reply {
     List(Vec<Row>),
-    Diff(String, Changes),
+    Diff(Box<Details>, whole::List),
 }
 
 pub(super) struct History {
@@ -177,11 +174,8 @@ impl History {
             }
             None => history::recent(&path, LIMIT).map(Reply::List),
             Some(id) => {
-                let show = GitInspect::CommitDiff {
-                    commit: &id,
-                    path: None,
-                };
-                inspect_git(&path, show).map(|diff| Reply::Diff(id.clone(), diff))
+                let commit = Box::new(history::metadata(&path, &id)?);
+                whole::commit(&path, &id).map(|list| Reply::Diff(commit, list))
             }
         }));
     }
@@ -192,7 +186,7 @@ impl History {
 
     /// Reads the open commit again, or the list when none is open.
     pub fn reload(&mut self, ctx: &egui::Context) {
-        self.load(self.patch.as_ref().map(|patch| patch.id.clone()), ctx);
+        self.load(self.patch.as_ref().map(|p| p.commit.id.clone()), ctx);
     }
 
     pub fn show(&mut self, ui: &mut egui::Ui, split: bool) {
@@ -206,14 +200,9 @@ impl History {
             self.pending = None;
             match reply {
                 Ok(Reply::List(rows)) => self.rows = rows,
-                Ok(Reply::Diff(id, patch)) => {
-                    let mut view = DiffView::new(patch.text);
-                    view.compare_pictures(&self.path, &Source::Commit(id.clone()));
-                    self.patch = Some(Patch {
-                        id,
-                        truncated: patch.truncated,
-                        view,
-                    });
+                Ok(Reply::Diff(commit, list)) => {
+                    let stack = Stack::new(&self.path, list);
+                    self.patch = Some(Patch { commit, stack });
                 }
                 Err(e) => self.error = Some(e.to_string()),
             }
@@ -223,10 +212,12 @@ impl History {
                 .inner_margin(Margin::symmetric(12, 8))
                 .show(ui, |ui| ui.colored_label(p.destructive, error));
         }
-        if let Some(patch) = &mut self.patch {
+        if let Some(Patch { commit, stack }) = &mut self.patch {
             let back = controls::toolbar(ui, p.card, |ui| {
                 let back = controls::ghost_button(ui, true, "History").clicked();
-                ui.label(egui::RichText::new(&patch.id[..patch.id.len().min(10)]).monospace());
+                let short = &commit.id[..commit.id.len().min(10)];
+                ui.label(egui::RichText::new(short).monospace())
+                    .on_hover_text(&commit.id);
                 back
             });
             if back {
@@ -237,11 +228,24 @@ impl History {
                 }
                 return;
             }
-            if patch.truncated {
-                crate::review::notice(ui, "Showing the first 256 KiB.");
+            egui::Frame::new()
+                .inner_margin(Margin::symmetric(12, 4))
+                .show(ui, |ui| {
+                    let date = commit.date.replace('T', " ");
+                    ui.weak(format!("{} <{}>  {date}", commit.author, commit.email));
+                    egui::ScrollArea::vertical()
+                        .id_salt(("message", &commit.id))
+                        .max_height(120.0)
+                        .auto_shrink([false, true])
+                        .show(ui, |ui| {
+                            ui.add(egui::Label::new(commit.message.as_str()).wrap())
+                        });
+                });
+            if stack.is_empty() {
+                controls::empty_state(ui, "No files changed.");
             }
-            patch.view.split = split;
-            patch.view.show(ui);
+            stack.split = split;
+            ui.push_id(&commit.id, |ui| stack.show(ui, true));
             return;
         }
         if let Some(result) = self.action.as_ref().and_then(Job::poll) {
@@ -497,6 +501,31 @@ mod tests {
             let page = format!("https://github.com/ada/engine/commit/{id}");
             page::tests::opens(&mut h, &page);
         }
+        Ok(())
+    }
+
+    #[test]
+    fn an_open_commit_says_who_made_it_and_why() -> std::io::Result<()> {
+        let root = tempfile::tempdir()?;
+        let path = root.path();
+        git(path, &["init", "-q", "-b", "main"]);
+        std::fs::write(path.join("file"), "one\n")?;
+        git(path, &["add", "."]);
+        git(path, &["commit", "-qm", "Count\n\nIt was slow."]);
+        let id = &history::recent(path, 1)?[0].id;
+        let pane = History::open_at(path, id, &Default::default());
+        let mut h = egui_kittest::Harness::builder()
+            .with_size(egui::vec2(900.0, 600.0))
+            .build_ui_state(|ui, pane: &mut History| pane.show(ui, false), pane);
+        crate::configure_style(&h.ctx);
+        let until = Instant::now() + Duration::from_secs(30);
+        while h.query_by_label_contains("+one").is_none() {
+            assert!(Instant::now() < until, "still reading");
+            std::thread::sleep(Duration::from_millis(5));
+            h.step();
+        }
+        h.get_by_label("Count\n\nIt was slow.");
+        h.get_by_label_contains("Ada Lovelace <ada@example.invalid>");
         Ok(())
     }
 

@@ -58,6 +58,7 @@ fn finish_reads(h: &mut Window) {
         !matches!(h.state().front_tab(), Some(crate::tabs::Tab::Diff(file)) if file.busy())
             && !review.status.busy()
             && !review.diff.busy()
+            && !(review.patch.as_ref()).is_some_and(|patch| patch.stack.reading())
             && !review.branch_scope.busy()
             && !review.totals.busy()
             && !review.commit_scope.busy()
@@ -209,13 +210,8 @@ fn view_all_committed_ignores_working_edits_and_the_changes_tab_follows_new_pins
     label(&mut h, "Committed file");
     h.get_by_label("View all committed changes").click();
     let patch = |h: &Window, needle: &str| {
-        h.state()
-            .review
-            .diff
-            .result
-            .as_ref()
-            .and_then(|r| r.as_ref().ok())
-            .is_some_and(|c| c.text.contains(needle))
+        let patch = h.state().review.patch.as_ref();
+        patch.is_some_and(|patch| patch.stack.text().contains(needle))
     };
     wait(&mut h, "HEAD comparison", |h| patch(h, "+committed"));
     assert!(!patch(&h, "working"));
@@ -587,5 +583,42 @@ fn stage_all_and_a_rebase_act_on_the_files_and_the_base_the_panel_shows() -> io:
     let pinned = Some("refs/remotes/origin/release".into());
     let gone = base_commit(&path, pinned, &Online::default()).unwrap_err();
     assert!(gone.to_string().contains("Change Base Ref"), "{gone}");
+    Ok(())
+}
+
+#[test]
+fn a_section_of_hundreds_of_files_lists_every_one_and_draws_those_in_view() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let (mut h, path, _) = fixture(root.path())?;
+    let name = |n: usize| format!("new{n:03}.txt");
+    for n in 0..900 {
+        fs::write(path.join(name(n)), "")?;
+    }
+    h.state_mut().review.invalidate();
+    wait(&mut h, "the new files", |h| {
+        h.query_by_label_contains(&name(0)).is_some()
+    });
+    let drawn = |h: &Window| h.query_all_by_label_contains("new").count();
+    assert!((10..200).contains(&drawn(&h)), "{} rows", drawn(&h));
+    let pos = h.get_by_label_contains(&name(0)).rect().center();
+    h.input_mut().events.extend([
+        egui::Event::PointerMoved(pos),
+        egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point,
+            delta: vec2(0.0, -1e6),
+            modifiers: Default::default(),
+        },
+    ]);
+    h.run_steps(4);
+    assert!(h.query_by_label_contains(&name(0)).is_none());
+    let label = name(899);
+    let last = h.get_by_label_contains(&label);
+    assert!(h.ctx.screen_rect().contains_rect(last.rect()));
+    last.click();
+    h.run_steps(3);
+    assert!(
+        matches!(h.state().front_tab(), Some(crate::tabs::Tab::Diff(file)) if file.target.path == label)
+    );
+    finish_reads(&mut h);
     Ok(())
 }

@@ -80,6 +80,7 @@ struct Picture {
 pub(super) struct Pictures {
     worktree: PathBuf,
     submodule: Option<String>,
+    /// Held weakly by each running read, and shared by the views of a page.
     reads: Arc<()>,
     /// By the line of the patch each stands on.
     list: BTreeMap<usize, Picture>,
@@ -162,12 +163,12 @@ impl Pane {
             }
         }
         if self.reading.is_none() && (self.stale || self.loaded.is_none()) {
-            if Arc::strong_count(reads) > READS {
+            if Arc::weak_count(reads) >= READS {
                 ctx.request_repaint_after(std::time::Duration::from_millis(30));
                 return;
             }
             self.stale = false;
-            let (side, turn) = (side.clone(), reads.clone());
+            let (side, turn) = (side.clone(), Arc::downgrade(reads));
             let (root, module) = (worktree.to_owned(), submodule.map(str::to_owned));
             let path = path.to_owned();
             self.reading = Some(Job::start(ctx, move || {
@@ -352,6 +353,26 @@ impl Pane {
 }
 
 impl Pictures {
+    /// Whether a picture is shown over the window.
+    pub fn large(&self) -> bool {
+        let mut panes = self.list.values().flat_map(|picture| &picture.panes);
+        panes.any(|pane| pane.large.is_some())
+    }
+
+    /// Lets go of the pictures themselves. Their places keep their size.
+    pub fn rest(&mut self) {
+        for pane in self.list.values_mut().flat_map(|p| &mut p.panes) {
+            (pane.reading, pane.loaded, pane.drawn) = (None, None, false);
+        }
+    }
+
+    /// Reads no more pictures at once than all that share `reads`.
+    pub fn share(&mut self, reads: &Arc<()>) {
+        if !Arc::ptr_eq(&self.reads, reads) {
+            self.reads = reads.clone();
+        }
+    }
+
     pub fn height(&self, line: Option<&usize>) -> Option<f32> {
         Some(self.list.get(line?)?.height)
     }
