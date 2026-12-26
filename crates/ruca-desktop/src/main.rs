@@ -1112,6 +1112,8 @@ struct Desktop {
     tree_scroll: Option<PathBuf>,
     tree_keys: bool,
     file_copy: right_sidebar::file_copy::FileCopy,
+    note_index: workbench::note_links::NoteIndex,
+    note_pictures: workbench::note_pictures::NotePictures,
     /// The explorer's last rename, move or deletion in each workspace, and the folder that was
     /// at the workspace's path then.
     tree_undo: HashMap<PathBuf, (explorer::copy::Identity, right_sidebar::put_back::Undo)>,
@@ -1455,6 +1457,8 @@ impl Desktop {
             tree_scroll: None,
             tree_keys: false,
             file_copy: Default::default(),
+            note_index: Default::default(),
+            note_pictures: Default::default(),
             tree_undo: HashMap::new(),
             bin: right_sidebar::put_back::system(),
             putting_back: None,
@@ -3651,6 +3655,7 @@ impl Desktop {
 
     fn read_again(&mut self, ctx: &egui::Context) {
         self.review.invalidate();
+        self.note_index.changed();
         self.blame.again();
         self.refresh_pictures(ctx);
         if let Some(explorer) = &mut self.explorer {
@@ -3799,6 +3804,7 @@ impl Desktop {
         self.autosave(ctx);
         self.follow_disk(ctx);
         self.poll_file_paste(ctx);
+        self.poll_note_pictures(ctx);
         #[cfg(unix)]
         self.sync_agent_hooks(ctx);
         if ruca_sessions::chat::shell_env::take_fresh() {
@@ -4047,6 +4053,7 @@ impl eframe::App for Desktop {
         self.workspace_naming.finish();
         self.chat_text.finish();
         self.file_copy.finish_writes();
+        self.note_pictures.finish();
         self.finish_deletion();
         self.end_rewinds();
         self.finish_conflicts();

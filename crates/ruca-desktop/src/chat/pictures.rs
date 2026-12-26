@@ -26,6 +26,13 @@ pub(crate) fn pasted_picture(bytes: Vec<u8>) -> io::Result<(String, Vec<u8>)> {
     let file = File::clipboard(bytes)?;
     Ok((file.name, file.bytes.to_vec()))
 }
+
+/// A picture of one of the [`TYPES`] as a PNG or JPEG, with a name for it.
+#[cfg(target_os = "macos")]
+pub(crate) fn picked_picture(path: &std::path::Path) -> io::Result<(String, Vec<u8>)> {
+    let file = File::pick(path)?;
+    Ok((file.name, file.bytes.to_vec()))
+}
 #[cfg(target_os = "macos")]
 pub(super) const TYPES: &[&str] = &["png", "jpg", "jpeg", "tif", "tiff", "heic", "heif"];
 #[cfg(not(target_os = "macos"))]

@@ -60,6 +60,14 @@ fn the_html_of_the_document_prints_as_the_preview_shows_it_with_every_section_op
 }
 
 #[test]
+fn a_link_to_a_note_prints_only_what_is_shown_for_it() {
+    let text = "See [[docs/Plan#Part|the <plan>]] and [[Plan]], not `[[code]]`.\n";
+    let page = source(text, true).html(|_| None);
+    let shown = "<p>See the &lt;plan&gt; and Plan, not <code>[[code]]</code>.</p>";
+    assert!(page.contains(shown), "{page}");
+}
+
+#[test]
 fn code_has_the_colors_of_its_language_and_stays_text() {
     let page = |text: &str| source(text, false).html(|_| None);
     let block = |text: &str| {

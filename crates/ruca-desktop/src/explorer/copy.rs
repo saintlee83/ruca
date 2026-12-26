@@ -9,7 +9,7 @@ use cap_std::{
 use std::{
     collections::HashSet,
     ffi::{OsStr, OsString},
-    io::{self, Read},
+    io::{self, Read, Write},
     path::{Component, Path, PathBuf},
     sync::OnceLock,
 };
@@ -408,6 +408,46 @@ impl Destination {
         }
         Ok(id)
     }
+
+    /// Lets `create` make an entry under the first of the names for a copy that is free.
+    fn free<T>(
+        &self,
+        name: &str,
+        create: impl Fn(&OsStr) -> io::Result<T>,
+    ) -> io::Result<(OsString, T)> {
+        for number in 0..10_000 {
+            let to = OsString::from(candidate(name, number));
+            if self.reserved.contains(&reserved_name(&to)) || self.dir.symlink_metadata(&to).is_ok()
+            {
+                continue;
+            }
+            match create(&to) {
+                Ok(entry) => return Ok((to, entry)),
+                Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
+                Err(e) => return Err(e),
+            }
+        }
+        Err(io::Error::other("Too many copies with the same name."))
+    }
+
+    /// Writes a new file and tells its name, which is another one if `name` is taken. One that
+    /// cannot be finished is taken away again.
+    pub fn save(&self, name: &str, bytes: &[u8]) -> io::Result<String> {
+        valid_name(OsStr::new(name))?;
+        self.check()?;
+        let (name, mut file) = self.free(name, |name| self.dir.open_with(name, &new_file()))?;
+        let done = file.write_all(bytes).and_then(|()| self.check());
+        if let Err(error) = done {
+            let written = Written {
+                path: PathBuf::from(&name),
+                revision: Revision::of(&file.metadata()?),
+            };
+            drop(file);
+            written.remove(&self.dir)?;
+            return Err(error);
+        }
+        Ok(name.to_string_lossy().into_owned())
+    }
 }
 
 /// Match Orca's "name copy.ext", "name copy 2.ext" and so on. Retain a
@@ -432,6 +472,16 @@ fn candidate(name: &str, number: usize) -> String {
     }
 }
 
+/// Never opens what is there already, be it a link that leads nowhere.
+fn new_file() -> OpenOptions {
+    let mut options = OpenOptions::new();
+    options
+        .write(true)
+        .create_new(true)
+        .follow(FollowSymlinks::No);
+    options
+}
+
 fn exclusive(parent: &Dir, name: &OsStr, source: &Entry) -> io::Result<Entry> {
     match source {
         Entry::Folder(_) => {
@@ -439,11 +489,7 @@ fn exclusive(parent: &Dir, name: &OsStr, source: &Entry) -> io::Result<Entry> {
             Ok(Entry::Folder(parent.open_dir_nofollow(name)?))
         }
         Entry::File(_) => {
-            let mut options = OpenOptions::new();
-            options
-                .write(true)
-                .create_new(true)
-                .follow(FollowSymlinks::No);
+            let mut options = new_file();
             #[cfg(unix)]
             {
                 use cap_std::fs::{OpenOptionsExt, PermissionsExt};
@@ -554,24 +600,7 @@ impl Selection {
                 .name
                 .to_str()
                 .ok_or_else(|| io::Error::other("Unreadable name."))?;
-            let mut number = 0;
-            let (to, entry) = loop {
-                if number >= 10_000 {
-                    return Err(io::Error::other("Too many copies with the same name."));
-                }
-                let to = OsString::from(candidate(name, number));
-                number += 1;
-                if target.reserved.contains(&reserved_name(&to))
-                    || target.dir.symlink_metadata(&to).is_ok()
-                {
-                    continue;
-                }
-                match exclusive(&target.dir, &to, &original) {
-                    Ok(entry) => break (to, entry),
-                    Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
-                    Err(e) => return Err(e),
-                }
-            };
+            let (to, entry) = target.free(name, |to| exclusive(&target.dir, to, &original))?;
             write_entry(node, original, entry, PathBuf::from(&to), written)?;
             pasted.push(target.path.join(to));
         }

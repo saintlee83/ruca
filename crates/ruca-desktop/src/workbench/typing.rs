@@ -7,13 +7,15 @@
 //! method composes, together with the keys pressed meanwhile.
 mod language;
 
-use super::{Path, egui};
+use super::{Path, egui, note_links::Offer};
+use crate::markdown::notes::Notes;
 use egui::{
-    Event, Id, ImeEvent, Key, TextEdit, Ui,
+    Context, Event, EventFilter, Id, ImeEvent, Key, TextEdit, Ui,
     text::{CCursor, CCursorRange},
+    text_edit::TextEditOutput,
 };
 use language::Language;
-use std::ops::Range;
+use std::{ops::Range, sync::Arc};
 
 /// A key that means more here than to egui.
 #[derive(Clone, Copy, PartialEq)]
@@ -30,6 +32,8 @@ enum Aid {
     /// The caret stays in the upper copy, or goes to the lower one.
     Duplicate(bool),
     Delete,
+    /// One for the list of notes below the caret.
+    Note(Key),
 }
 
 /// What has become of a key.
@@ -105,6 +109,9 @@ struct State {
     pairs: Vec<[usize; 2]>,
     /// When a key last changed the text.
     edited: Option<f64>,
+    /// Text was typed in this frame.
+    typed: bool,
+    offer: Offer,
 }
 
 /// Does the keys of this frame that are not left to the field. Tells whether one was an edit.
@@ -128,7 +135,7 @@ pub(super) fn keys(ui: &mut Ui, id: Id, path: &Path, text: &mut String) -> bool 
         left.append(&mut events);
     }
     if !state.pairs.is_empty() {
-        let (caret, length) = (caret(ui, id, text), text.chars().count());
+        let (caret, length) = (caret(ui.ctx(), id, text), text.chars().count());
         let caret = caret.as_sorted_char_range();
         state
             .pairs
@@ -166,7 +173,9 @@ pub(super) fn keys(ui: &mut Ui, id: Id, path: &Path, text: &mut String) -> bool 
             left.push(event);
             continue;
         }
-        let aid = Aid::of(&event).filter(|_| state.composed == Composed::Nothing);
+        let aid = state.offer.takes(&event).map(Aid::Note);
+        let aid = aid.or_else(|| Aid::of(&event));
+        let aid = aid.filter(|_| state.composed == Composed::Nothing);
         // egui takes what an input method sent before any other key of a frame, and drops some
         // of those. Before a key here it must have done all others: it alone knows where the
         // caret will be. Only Backspace, held down, would fall behind by that.
@@ -190,12 +199,19 @@ pub(super) fn keys(ui: &mut Ui, id: Id, path: &Path, text: &mut String) -> bool 
                 left.push(event);
             }
             Done::Nothing => {}
-            Done::Edited => changed = true,
+            Done::Edited => {
+                changed = true;
+                state.typed |= matches!(aid, Some(Aid::Type(_)));
+            }
         }
     }
     if left.iter().any(acts) {
         state.blank = None;
     }
+    state.typed |= left.iter().any(|event| {
+        matches!(event, Event::Text(text) | Event::Ime(ImeEvent::Preedit(text) | ImeEvent::Commit(text))
+            if !text.is_empty())
+    });
     ui.input_mut(|i| i.events = left);
 
     let now = ui.input(|i| i.time);
@@ -213,6 +229,94 @@ pub(super) fn keys(ui: &mut Ui, id: Id, path: &Path, text: &mut String) -> bool 
     }
     ui.data_mut(|d| d.insert_temp(kept, state));
     changed
+}
+
+/// Whether an input method has text in the field `id` that it can still change.
+pub(super) fn composing(ctx: &Context, id: Id) -> bool {
+    let state = ctx.data(|d| d.get_temp::<State>(id.with("typing")));
+    // A field that is not drawn any more keeps its last state.
+    let state = state.filter(|state| state.pass + 1 >= ctx.cumulative_pass_nr());
+    state.is_some_and(|state| state.composed == Composed::Open)
+}
+
+/// Shows below the caret the notes that a `[[` just typed can lead to. `notes` gives those of
+/// the workspace, and is told when they are asked for anew.
+pub(super) fn offer(
+    ui: &Ui,
+    output: &TextEditOutput,
+    text: &str,
+    notes: impl FnOnce(bool) -> Option<Arc<Notes>>,
+) {
+    let id = output.response.id;
+    let kept = id.with("typing");
+    let Some(mut state) = ui.data_mut(|d| d.remove_temp::<State>(kept)) else {
+        return;
+    };
+    let typed = std::mem::take(&mut state.typed);
+    if typed || state.offer.is_open() {
+        let range = output.state.cursor.char_range();
+        let range = range.map(|range| range.sorted_cursors().map(|at| byte(text, at.index)));
+        let caret = match range {
+            // What an input method composes is selected.
+            Some([start, end]) if start == end || state.composed != Composed::Nothing => Some(end),
+            _ => None,
+        };
+        let composing = state.composed != Composed::Nothing;
+        state.offer.update(text, caret, typed, composing, notes);
+        if state.offer.show(ui, output) {
+            // This key takes the note, before any that follows.
+            state.waiting.push(Event::Key {
+                key: Key::Enter,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: Default::default(),
+            });
+            ui.ctx().request_repaint();
+        }
+        if state.offer.is_shown() {
+            // egui would take the keyboard from the field on Escape.
+            let keys = EventFilter {
+                tab: true,
+                horizontal_arrows: true,
+                vertical_arrows: true,
+                escape: true,
+            };
+            ui.memory_mut(|m| m.set_focus_lock_filter(id, keys));
+        }
+    }
+    ui.data_mut(|d| d.insert_temp(kept, state));
+}
+
+/// Where a place in the text is once `range` was replaced by something `length` long: behind it
+/// if it was there, and else at the same character.
+pub(super) fn moved(at: usize, range: &Range<usize>, length: usize) -> usize {
+    if at < range.start {
+        at
+    } else {
+        at.max(range.end) - range.len() + length
+    }
+}
+
+/// Puts `with` in the place of `range`, which nobody typed, as a step of the field's own undo.
+/// The caret goes behind it if it was there.
+pub(super) fn insert(ctx: &Context, id: Id, text: &mut String, range: Range<usize>, with: &str) {
+    let before = caret(ctx, id, text);
+    let [anchor, head] =
+        [before.secondary, before.primary].map(|c| moved(byte(text, c.index), &range, with.len()));
+    let edit = Edit {
+        range,
+        with: with.to_owned(),
+        select: anchor.min(head)..anchor.max(head),
+    };
+    apply(ctx, id, text, edit, head < anchor);
+}
+
+/// The characters selected in the field `id`, in bytes of its text, and the end that moves.
+pub(super) fn selected(ctx: &Context, id: Id, text: &str) -> (Range<usize>, usize) {
+    let range = caret(ctx, id, text);
+    let [start, end] = range.sorted_cursors().map(|c| byte(text, c.index));
+    (start..end, byte(text, range.primary.index))
 }
 
 /// Whether egui's field may do something with the event that a later key depends on.
@@ -250,14 +354,14 @@ fn is_key(event: &Event) -> bool {
 }
 
 /// A replacement in the text, in bytes, and what is selected after it.
-struct Edit {
-    range: Range<usize>,
-    with: String,
-    select: Range<usize>,
+pub(super) struct Edit {
+    pub range: Range<usize>,
+    pub with: String,
+    pub select: Range<usize>,
 }
 
-fn caret(ui: &Ui, id: Id, text: &str) -> CCursorRange {
-    let field = TextEdit::load_state(ui.ctx(), id);
+fn caret(ctx: &Context, id: Id, text: &str) -> CCursorRange {
+    let field = TextEdit::load_state(ctx, id);
     field
         .and_then(|field| field.cursor.char_range())
         // Where egui has the caret of a field nobody clicked.
@@ -269,7 +373,7 @@ impl Aid {
         if self == Self::Backspace && state.pairs.is_empty() {
             return Done::Left;
         }
-        let before = caret(ui, id, text);
+        let before = caret(ui.ctx(), id, text);
         let [anchor, head] = [before.secondary, before.primary].map(|c| byte(text, c.index));
         let select = anchor.min(head)..anchor.max(head);
         let language = Language::of(path);
@@ -334,41 +438,52 @@ impl Aid {
                     select: at - 1..at - 1,
                 }
             }
+            Self::Note(key) => match state.offer.press(key, text, select) {
+                Some(edit) => edit,
+                None => return Done::Nothing,
+            },
         };
         // Two equal lines change places, too, and the caret goes along.
-        let same = text[edit.range.clone()] == edit.with;
-        let old = (before, text.clone());
-        text.replace_range(edit.range, &edit.with);
-        let [start, end] =
-            [edit.select.start, edit.select.end].map(|at| CCursor::new(text[..at].chars().count()));
-        let after = if head < anchor {
-            CCursorRange::two(end, start)
-        } else {
-            CCursorRange::two(start, end)
-        };
+        let changed = apply(ui.ctx(), id, text, edit, head < anchor);
         if self == Self::Enter {
-            state.blank = Some(end.index);
+            state.blank = Some(caret(ui.ctx(), id, text).primary.index);
         }
-        let mut field = TextEdit::load_state(ui.ctx(), id).unwrap_or_default();
-        field.cursor.set_char_range(Some(after));
-        if !same {
-            let new = (after, text.clone());
-            // shortcut: copies up to a hundred texts, 6 ms at 1 MB and 40 ms at 4 MB. Keep the
-            // changes only once larger files can be edited.
-            let mut undo = field.undoer();
-            undo.add_undo(&old);
-            // Fed first, it forgets what could be done again.
-            undo.feed_state(ui.input(|i| i.time), &new);
-            undo.add_undo(&new);
-            field.set_undoer(undo);
-        }
-        field.store(ui.ctx(), id);
-        if same && !matches!(self, Self::Type(_)) {
-            Done::Nothing
-        } else {
+        if changed || matches!(self, Self::Type(_)) {
             Done::Edited
+        } else {
+            Done::Nothing
         }
     }
+}
+
+/// Does `edit` as one step of the field's own undo, and selects what it says, from its end if
+/// `backwards`. Tells whether the text is another one now.
+fn apply(ctx: &Context, id: Id, text: &mut String, edit: Edit, backwards: bool) -> bool {
+    let same = text[edit.range.clone()] == edit.with;
+    let old = (caret(ctx, id, text), text.clone());
+    text.replace_range(edit.range, &edit.with);
+    let [start, end] =
+        [edit.select.start, edit.select.end].map(|at| CCursor::new(text[..at].chars().count()));
+    let after = if backwards {
+        CCursorRange::two(end, start)
+    } else {
+        CCursorRange::two(start, end)
+    };
+    let mut field = TextEdit::load_state(ctx, id).unwrap_or_default();
+    field.cursor.set_char_range(Some(after));
+    if !same {
+        let new = (after, text.clone());
+        // shortcut: copies up to a hundred texts, 6 ms at 1 MB and 40 ms at 4 MB. Keep the
+        // changes only once larger files can be edited.
+        let mut undo = field.undoer();
+        undo.add_undo(&old);
+        // Fed first, it forgets what could be done again.
+        undo.feed_state(ctx.input(|i| i.time), &new);
+        undo.add_undo(&new);
+        field.set_undoer(undo);
+    }
+    field.store(ctx, id);
+    !same
 }
 
 /// Where a character begins, or the `\r\n` it would otherwise be in the middle of.

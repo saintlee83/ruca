@@ -270,5 +270,7 @@ mod brackets;
 mod go_to_line;
 mod large;
 mod menu_undo;
+mod note_links;
+mod note_pictures;
 mod typing;
 mod word_wrap;

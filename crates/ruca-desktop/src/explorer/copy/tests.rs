@@ -234,3 +234,43 @@ fn rollback_keeps_a_replaced_file_and_never_removes_unowned_children() -> io::Re
     assert_eq!(fs::read_to_string(root.join("folder/foreign"))?, "keep");
     Ok(())
 }
+
+#[test]
+fn saved_bytes_take_a_free_name_inside_the_folder_and_nothing_else() -> io::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path().join("project");
+    fs::create_dir_all(root.join("notes"))?;
+    fs::write(root.join("notes/a.png"), "first")?;
+    fs::write(root.join("notes/draft copy.md"), "")?;
+    let mut explorer = Explorer::open(&root)?;
+    explorer.preview("notes/draft copy.md".into())?;
+    // Its text is still in the window.
+    fs::remove_file(root.join("notes/draft copy.md"))?;
+    fs::write(root.join("notes/draft.md"), "")?;
+    let to = Destination::new(&explorer, Path::new("notes"))?;
+    assert_eq!(to.save("a.png", b"second")?, "a copy.png");
+    assert_eq!(to.save("b.png", b"new")?, "b.png");
+    assert_eq!(to.save("draft.md", b"new")?, "draft copy 2.md");
+    assert_eq!(fs::read(root.join("notes/a.png"))?, b"first");
+    assert_eq!(fs::read(root.join("notes/a copy.png"))?, b"second");
+    for name in ["", "..", "../c.png", "x/c.png", ".git"] {
+        assert!(to.save(name, b"no").is_err(), "{name}");
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::symlink;
+        // A link that leads nowhere yet is a taken name, not a way out.
+        symlink("../../out.png", root.join("notes/c.png"))?;
+        assert_eq!(to.save("c.png", b"in")?, "c copy.png");
+        assert!(!dir.path().join("out.png").exists());
+        symlink(dir.path(), root.join("up"))?;
+        assert!(Destination::new(&explorer, Path::new("up")).is_err());
+    }
+    let count = fs::read_dir(root.join("notes"))?.count();
+    fs::rename(root.join("notes"), root.join("moved"))?;
+    fs::create_dir(root.join("notes"))?;
+    assert!(to.save("late.png", b"no").is_err());
+    assert_eq!(fs::read_dir(root.join("moved"))?.count(), count);
+    assert_eq!(fs::read_dir(root.join("notes"))?.count(), 0);
+    Ok(())
+}

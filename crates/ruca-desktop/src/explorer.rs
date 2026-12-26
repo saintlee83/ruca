@@ -183,6 +183,9 @@ pub fn import(workspace: &Path, source: &Path, folder: &Path) -> io::Result<Path
     Ok(folder.join(name))
 }
 
+/// The largest picture that is shown.
+pub(crate) const PICTURE_BYTES: usize = 16 * 1024 * 1024;
+
 /// The longest that Git may take for the marks: a large repository can need a while.
 const MARKS_LIMIT: Duration = Duration::from_secs(60);
 
@@ -817,7 +820,7 @@ impl Explorer {
 
     /// A picture's bytes, read through the same sandbox as the documents.
     pub fn picture(&self, path: &Path) -> io::Result<Vec<u8>> {
-        crate::document::read_file(&self.root, path, 16 * 1024 * 1024)
+        crate::document::read_file(&self.root, path, PICTURE_BYTES)
     }
 
     pub fn close_active(&mut self) {
