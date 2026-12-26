@@ -81,6 +81,8 @@ fn git_s_own_lines_name_the_reason_and_nothing_else_does() {
         PULL_DIVERGED
     );
 
+    // Windows words the status differently.
+    let nothing_said = format!("Git push failed ({}).", ExitStatus::default());
     let refusal = "fatal: Not possible to fast-forward, aborting.";
     for (args, text, sentence) in [
         // The words of a server, of a branch, and of a hook that does not exist.
@@ -97,17 +99,14 @@ fn git_s_own_lines_name_the_reason_and_nothing_else_does() {
         (PUSH, format!("CONFLICT (content)\n{refused} (failed)\nb\nc\nd\ne\nfatal: bad revision\n{ended}"), "Git push failed: fatal: bad revision".into()),
         (PUSH, format!("Permission denied (publickey).\nTo https://git.example/r.git\n ! [remote failure] HEAD -> main (remote failed to report status)\n{ended}"), "Git push failed: ! [remote failure] HEAD -> main (remote failed to report status)".into()),
         (PUSH, "Permission denied (publickey).\nclient_loop: send disconnect: Broken pipe\nfatal: the remote end hung up unexpectedly".into(), "Git push failed: client_loop: send disconnect: Broken pipe".into()),
-        (PUSH, String::new(), "Git push failed (exit status: 0).".into()),
+        (PUSH, String::new(), nothing_said.clone()),
     ] {
         let found = told(args, &text, true);
         assert_eq!((found.reason, &found.sentence), (None, &sentence), "{text}");
     }
     // The hint at a hook is not enough.
     let silent = told(PUSH, ended, false);
-    assert_eq!(
-        (silent.reason, &*silent.sentence),
-        (None, "Git push failed (exit status: 0).")
-    );
+    assert_eq!((silent.reason, &*silent.sentence), (None, &*nothing_said));
     assert_eq!(
         silent.output,
         "error: failed to push some refs to 'https://git.example/r.git'"
