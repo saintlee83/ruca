@@ -94,7 +94,7 @@ Default-visible navigation surfaces that only read data the desktop already hold
 - ✓ [M] Add Current Tab, Open Tabs and Recent Chats & Terminals sections — `sidebar/recent_tabs.rs` — The jump palette shows six recent tabs, expands the list and resolves a tab by workspace and key.
 - ✓ [M] Add the Actions & Settings section — `sidebar.rs, shortcuts.rs, settings.rs`
 - ✓ [S] Add Create worktree "query" and Go to project rows — `sidebar.rs jump_palette`
-- ✓ [M] Complete Go to file: recents first, more-matches note, loading and 50,000-file notes, key hints, absolute paths — `search.rs QuickOpen`
+- ✓ [M] Complete Go to file: recents first, more-matches note, loading and 50,000-file notes, key hints, absolute paths — `search.rs QuickOpen` — Accepts `name.rs:42` and `name.rs:42:7`, also with a path. A file name with a colon goes first.
 - ✓ [M] Show a Switch Tab overlay on Ctrl+Tab with a Tab order setting — `tabs.rs recent, shortcuts.rs, settings.rs`
 - ✓ [M] Open the workspace board as a sidebar drawer with status lanes and counts — `board.rs, sidebar.rs`
 - ✓ [M] Add board search, New workspace in status, pin drop and box selection — `board.rs`
@@ -686,7 +686,7 @@ This phase covers relevant changes from the 178 feature commits Orca added betwe
 #### New features
 
 - ✓ [S] Source Control header button to switch list and tree view (replaces View as tree in the menu) — `review.rs, state.rs` — The profile keeps the chosen layout across workspaces and restarts.
-- ✓ [M] Give Explorer one search field for file names and text — `right_sidebar.rs, search.rs` — Filename results have file actions. The app keeps up to 64 workspace drafts in memory and delays text scans by 300 ms.
+- ✓ [M] Give Explorer one search field for file names and text — `right_sidebar.rs, search.rs` — Filename results have file actions. The app keeps up to 64 workspace drafts in memory and delays text scans by 300 ms. Text search runs on up to four threads and lists matches as they arrive, one row each. It stops at 2,000 matches or 60 s and says so, and names the files not searched. A click selects the match, and Command+Shift+F takes the selected text.
 - ✓ [M] One-click Sync for local-only commits on the base branch: backup branch, compare-and-swap move, Undo — `ruca-workspace, main.rs` — For a base branch that is not checked out, Ruca supports fast-forward, Sync, Undo, and Stop checking. The setting defaults to off. While it is on, the base is fetched before a workspace is created (at most 60 seconds, then the copy fetched earlier is used), and a checked-out base without tracked changes is updated with `merge --ff-only`. A shallow clone offers Unshallow, which runs in a terminal tab.
 - ✓ [M] Activity keeps read rows: Unreads toggle, mark read/unread, Clear, Select All/None/Read/Unread, J/K/Enter/U/E/X keys — `activity.rs, activity/inbox.rs` — The terminal thread list supports range selection and scoped keyboard actions. Cleared items return on new activity.
 - ✓ [M] Reply to a bot item from Activity — `bots/needs.rs`. A local owner comment requires an explicit save against the displayed revision.
