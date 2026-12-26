@@ -380,12 +380,23 @@ impl Attachment {
         self.active_at = Instant::now();
         Ok(())
     }
-    /// Drops the output kept here and has the program draw its screen again.
-    pub(super) fn clear(&mut self) -> io::Result<()> {
-        // The scrollback and the screen are erased and the cursor goes home; a form feed
-        // then asks a shell for its prompt and a full-screen program for its screen.
-        self.parser.process_snapshot(b"\x1b[3J\x1b[2J\x1b[H");
-        self.send(b"\x0c")
+    /// Drops the output kept here. As in Orca, the line of the cursor moves to the top: a shell
+    /// does not print its prompt again.
+    // shortcut: only the program clears the screen that the session's owner keeps. Without its
+    // redraw a new size of the pane brings the last screen back, until the owner can clear, too.
+    pub(super) fn clear(&mut self) {
+        let screen = self.parser.screen_mut();
+        screen.set_scrollback(0);
+        let (row, column) = screen.cursor_position();
+        // Wider than the row, so that it is written as one that does not go on from another.
+        let line = screen.rows_formatted(0, u16::MAX).nth(row.into());
+        let bytes = format!(
+            "\x1b[m\x1b[H\x1b[2J\x1b[3J{}\x1b[1;{}H{}",
+            line.unwrap_or_default(),
+            column + 1,
+            screen.attributes_formatted()
+        );
+        self.parser.process_snapshot(bytes.as_bytes());
     }
     pub(super) fn send(&mut self, bytes: &[u8]) -> io::Result<()> {
         self.active_at = Instant::now();

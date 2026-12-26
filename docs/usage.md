@@ -402,7 +402,7 @@ Double-click a terminal or standalone chat tab to edit its title. Press Enter or
 
 Use **Split terminal right** or **Split terminal down** for multiple shells in one tab. The new pane starts in the directory reported by the shell, when available. Even if that directory is another project's root, the pane stays in its original workspace. Reopening the other project won't add a second copy of the same live session.
 
-Drag a divider to resize panes or tab groups. With the keyboard on a divider or on the right sidebar's edge (Tab reaches them), the arrow keys move it, Shift moves it further, and Home and End take it to its ends. Ruca restores the proportions, active pane and expanded state after a restart. If the window is too small, Ruca limits the size until more space is available. The pane menu can expand a pane, equalize pane sizes, clear the terminal or rename it. **Show Beside** keeps a second tab visible without moving it to a separate group.
+Drag a divider to resize panes or tab groups. With the keyboard on a divider or on the right sidebar's edge (Tab reaches them), the arrow keys move it, Shift moves it further, and Home and End take it to its ends. Ruca restores the proportions, active pane and expanded state after a restart. If the window is too small, Ruca limits the size until more space is available. The pane menu can expand a pane, equalize pane sizes, clear the terminal or rename it. Each of these [can have keys](#settings). **Show Beside** keeps a second tab visible without moving it to a separate group.
 
 When you switch back to a chat, you can continue typing at the previous cursor position. Finish composing a character in the terminal before switching panes if you want to keep it. Ruca cancels unfinished terminal input when the pane loses focus.
 
@@ -515,6 +515,31 @@ This example assigns two shortcuts to Tasks and clears the default new-terminal 
   }
 }
 ```
+
+Buttons and menu entries of tabs, terminal panes and the sidebars can have keys as well. The commands in this table start without any. They run only where there is something to act on: elsewhere the keys go to the terminal or field you are in, and the palette (Command+K on macOS, Ctrl+K elsewhere) leaves the command out.
+
+| Command | What it acts on |
+| :- | :- |
+| `terminal.clear` | The pane with the keyboard. Output and scrollback go, except for the line of the cursor. A full-screen program keeps its screen. The saved output of the session stays: it can return when the pane gets a new size, and does after Ruca restarts. |
+| `terminal.equalizePaneSizes` | The panes of the tab in front, unless one of them fills the tab. |
+| `terminal.setTitle`, `terminal.clearPaneTitle`, `terminal.copySessionId` | The pane with the keyboard. |
+| `tab.openQuickCommandsMenu` | The tab strip of the active group. The same keys close the menu. |
+| `tab.moveLeft`, `tab.moveRight` | The active tab, within its group and its pinned or unpinned tabs. |
+| `sidebar.checks.toggle` | The right sidebar. |
+| `sidebar.childWorkspaces.toggle` | The child workspaces of the open workspace, or of its parent. |
+| `botItem.back` | A bot's **Home** that shows one item. It goes back to the list. |
+| `tab.newAgent.claude` and so on | A new tab with that agent. **Shortcuts** lists the agents you have installed. |
+
+These have usual keys:
+
+| Command | macOS | Linux and Windows | Runs |
+| :- | :- | :- | :- |
+| Switch between Chat UI and terminal | Command+Shift+J | Ctrl+Shift+F11 or Ctrl+Shift+J | In a pane that offers **Continue in chat** or **Continue in terminal** |
+| Delete workspace | Command+Shift+Backspace | Ctrl+Shift+Backspace | While the workspace list has the keyboard. It asks before it deletes. |
+| Toggle dotfiles | Command+Shift+Period | Ctrl+Shift+Period | While the file tree has the keyboard |
+| Open plugins | None | Ctrl+Shift+Y | Anywhere but in a text field other than the chat’s message |
+
+If your `keybindings.json` already uses one of these keys for another command, that command keeps it. If the file gives a command of these two tables keys that another command has, such as `terminal.clear` the palette’s Mod+K, the other command keeps them, too, and **Settings → Shortcuts** shows a warning. Names this version of Ruca does not know, such as those of a newer one, get a warning and stay in the file.
 
 On macOS, **Shortcuts → Conflicts** flags shortcuts captured by Mission Control’s desktop switches. This check uses the current layout’s unmodified digit keys. Remap the shortcut in Ruca or change the corresponding entry in System Settings.
 

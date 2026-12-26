@@ -240,6 +240,16 @@ pub fn background(ctx: &egui::Context) -> egui::Color32 {
     }
 }
 
+/// Orca's empty prompt line: the cursor is behind the sign that ends a prompt, with nothing after
+/// it. PowerShell goes on with a command behind `>>`.
+fn at_empty_prompt(screen: &Screen) -> bool {
+    let (row, column) = screen.cursor_position();
+    let line = |width| screen.rows(0, width).nth(row.into()).unwrap_or_default();
+    let (before, all) = (line(column), line(u16::MAX));
+    let before = before.trim_end();
+    before == all.trim_end() && before.ends_with(['>', '$', '#', '%']) && !before.ends_with(">>")
+}
+
 impl Terminal {
     pub fn open(
         sessions: &ruca_sessions::Store,
@@ -382,6 +392,10 @@ impl Terminal {
         self.focus = true;
     }
 
+    pub fn grabs_focus(&self) -> bool {
+        self.focus
+    }
+
     /// The name the user gave the pane, else the conversation's own title, else one made from
     /// its first prompt.
     fn given_title(&self) -> Option<&str> {
@@ -438,14 +452,65 @@ impl Terminal {
             .or_else(|| ruca_terminal::agents::agent_id(std::ffi::OsStr::new(&self.title)))
     }
 
-    /// `terminal.clear`: drops the output kept in the pane; the program draws its screen again.
+    /// Whether there is output of this pane to clear. The other screen of a full-screen
+    /// program keeps none, and what it shows is the program's.
+    pub fn can_clear(&self) -> bool {
+        !self.ended && !self.chat_visible() && !self.session.with_screen(Screen::alternate_screen)
+    }
+
+    /// `terminal.clear`: drops the output kept in the pane, but for the line of the cursor.
     pub fn clear(&mut self) {
+        if !self.can_clear() {
+            return;
+        }
         self.selection = None;
         self.found = None;
         self.find_at = None;
-        if let Err(err) = self.session.clear() {
+        self.session.clear();
+        if self.redraws()
+            && let Err(err) = self.session.send(b"\x0c")
+        {
             self.error = Some(err.to_string());
         }
+    }
+
+    /// Whether what reads the keys is known to answer Control+L by drawing its screen again, and
+    /// to do nothing else: Claude Code, Codex, and the pane's shell while it runs no program.
+    /// Droid lets its agent do more on that key, another one opens a dialog, and `cat` or a
+    /// password prompt would take it for a part of the text.
+    fn redraws(&self) -> bool {
+        // Line editors and agents have pastes framed while they read what is typed.
+        let framed = self.session.with_screen(Screen::bracketed_paste);
+        if let Some(agent) = self.running_agent() {
+            return framed && matches!(agent, "claude" | "codex");
+        }
+        // Bash 3.2, which macOS has, and PowerShell do not ask for that.
+        let prompt = || {
+            ["bash", "powershell.exe"]
+                .iter()
+                .any(|shell| ruca_terminal::default_shell().ends_with(shell))
+                && self.session.with_screen(at_empty_prompt)
+        };
+        self.title == "Shell"
+            && (framed || prompt())
+            && self
+                .session
+                .session
+                .inspect_process(true)
+                .is_ok_and(|process| process.child_process_evidence == "no-children")
+    }
+
+    /// Orca's Set Title: the title in a field, unless it is being edited already.
+    pub fn edit_title(&mut self) {
+        if self.naming.is_none() {
+            self.naming = Some(self.header().0);
+        }
+    }
+
+    /// Whether a text field is a part of this pane: the message of its chat or its search.
+    pub(crate) fn owns_field(&self, field: egui::Id) -> bool {
+        let input = self.input_id();
+        field == input || field == input.with("find")
     }
 
     pub(super) fn reset_input_modes(&mut self) {
@@ -1964,6 +2029,24 @@ fn paint_grid(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_empty_prompt_ends_with_its_sign_and_has_the_cursor_behind_it() {
+        for (line, empty) in [
+            ("PS C:\\work> ", true),
+            ("bash-3.2$ ", true),
+            ("\x1b[32m~/work %\x1b[m ", true),
+            (">> ", false),
+            ("$ ls", false),
+            ("$ ls\x1b[2D", false),
+            ("Password: ", false),
+            ("", false),
+        ] {
+            let mut parser = ruca_terminal::Parser::default();
+            parser.process(format!("$ \r\n{line}").as_bytes());
+            assert_eq!(at_empty_prompt(parser.screen()), empty, "{line:?}");
+        }
+    }
 
     #[test]
     fn restoration_notice_respects_both_prompt_edges_cursor_and_selection() {

@@ -97,6 +97,11 @@ pub fn begin(ctx: &Context) {
     }
 }
 
+/// Counts what opens next as opened with the keys: a double-tap of a modifier has no key event.
+pub fn by_keys(ctx: &Context) {
+    ctx.data_mut(|d| d.get_temp_mut_or_default::<State>(state_id()).keys = true);
+}
+
 /// Shift+F10 on the widget with the focus, for a context menu under an id of its own.
 /// The others open by [`finish`].
 pub fn menu_key(response: &Response, popup: Id) {

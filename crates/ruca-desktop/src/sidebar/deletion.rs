@@ -259,6 +259,20 @@ fn kept(path: &Path, why: &io::Error) -> io::Error {
 }
 
 impl Desktop {
+    /// `workspace.delete`: asks about the workspace that the list's keyboard is on.
+    pub(crate) fn delete_listed(&mut self, ctx: &egui::Context) {
+        let Some((project, path)) = self.list_cursor.clone() else {
+            return;
+        };
+        if self.project.as_ref() == Some(&project) {
+            self.error = None;
+            self.look_before_deleting(ctx, path);
+        } else {
+            let first = format!("Open a workspace of {} before deleting one.", project.name);
+            crate::toast::info(ctx, first);
+        }
+    }
+
     /// Looks up what a worktree chosen for deletion holds. The dialog opens with the answer.
     pub(super) fn look_before_deleting(&mut self, ctx: &egui::Context, path: PathBuf) {
         self.look(ctx, path, None);

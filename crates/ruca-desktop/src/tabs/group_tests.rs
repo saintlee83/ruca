@@ -77,6 +77,11 @@ fn pinned_anchors_and_reordering_never_cross_the_pin_partition_or_disturb_siblin
     assert_eq!(tabs.group_indices(true), [1, 3, 5]);
     assert_ne!(tabs.front, front);
     assert_eq!(shown(&tabs), ("b".into(), "x".into()));
+    // "q" is pinned and "x" is not; "x" and "y" stand beside each other in their strip only.
+    assert_eq!(tabs.neighbor(at(&tabs, "q"), true), None);
+    assert_eq!(tabs.neighbor(at(&tabs, "x"), false), None);
+    assert_eq!(tabs.neighbor(at(&tabs, "x"), true), Some(at(&tabs, "y")));
+    assert_eq!(tabs.neighbor(at(&tabs, "y"), true), None);
     tabs.move_tab(at(&tabs, "q"), at(&tabs, "y"));
     tabs.move_tab(at(&tabs, "a"), at(&tabs, "p"));
     assert_eq!(titles(&tabs, false), ["p", "a", "b", "c"]);

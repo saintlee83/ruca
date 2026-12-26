@@ -1,7 +1,7 @@
 //! Derive both the disclosure and the title signals from the exact rows being
 //! displayed, after filtering and sorting. No hidden card opens a workspace.
 use super::{
-    Align2, Card, Desktop, Icon, Palette, Path, Project, ProjectKind, Rect, Response, Ui,
+    Align2, Card, Desktop, Icon, Palette, Path, PathBuf, Project, ProjectKind, Rect, Response, Ui,
     WidgetInfo, WidgetType, children_key, egui, group_key, icons, pos2, theme, vec2,
 };
 use std::collections::BTreeMap;
@@ -342,6 +342,32 @@ impl Desktop {
                         ),
                     )
             })
+    }
+
+    /// The fold that Orca's Toggle child workspaces turns: of the card the list's keyboard is on,
+    /// or else of the open workspace, and of its parent when it has no child in the list itself.
+    pub(crate) fn child_fold(&self) -> Option<PathBuf> {
+        let (project, path) = match &self.list_cursor {
+            Some((project, path)) => (project, path),
+            None => (self.project.as_ref()?, self.workspace.as_ref()?),
+        };
+        let notes = self.listed(project).1.get(path);
+        [Some(path), notes.and_then(|m| m.parent.as_ref())]
+            .into_iter()
+            .flatten()
+            .find(|path| self.card_parents.contains(*path))
+            .map(|path| children_key(path))
+    }
+
+    pub(crate) fn toggle_children(&mut self) {
+        let Some(key) = self.child_fold() else {
+            return;
+        };
+        if self.collapsed.remove(&key) {
+            self.sidebar_open = true;
+        } else {
+            self.collapsed.insert(key);
+        }
     }
 
     /// Reveal the active branch only. Sibling disclosures stay as the user left them.
