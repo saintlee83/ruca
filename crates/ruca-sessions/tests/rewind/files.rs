@@ -119,7 +119,9 @@ fn an_undo_brings_the_files_back_with_the_chat_or_neither() -> io::Result<()> {
             chat.send("edit a.new")?;
             let two = chat.send("edit b.new")?;
             chat.send("edit c.new")?;
-            // By hand, once the agent was done. This file is told from the others.
+            // By hand, once the agent was done. This file is told from the others. The clock of a
+            // file system can be a few milliseconds behind the one that a turn's end is taken from.
+            thread::sleep(Duration::from_millis(50));
             fs::write(path("c.new"), "by hand")?;
             let foreign = |files: &Files| -> Vec<_> {
                 let files = files.plan.files.iter().map(|f| (f.path.clone(), f.foreign));
