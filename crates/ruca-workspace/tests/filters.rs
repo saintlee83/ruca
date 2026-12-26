@@ -20,7 +20,11 @@ fn a_filter_of_the_user_s_own_works_and_the_repository_cannot_put_another_in_its
 -> io::Result<()> {
     let root = tempfile::tempdir()?;
     // SAFETY: this is the only test of the program, and nothing else reads the environment now.
-    unsafe { std::env::set_var("GIT_CONFIG_GLOBAL", root.path().join("user")) };
+    unsafe {
+        std::env::set_var("GIT_CONFIG_GLOBAL", root.path().join("user"));
+        // The computer may have the real Git LFS set up for everybody, as GitHub's runners do.
+        std::env::set_var("GIT_CONFIG_NOSYSTEM", "1");
+    }
     let repo = root.path().join("repo");
     fs::create_dir(&repo)?;
     let set = |scope: &str, name: &str, value: &str| {
