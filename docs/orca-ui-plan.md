@@ -253,10 +253,10 @@ Visible panel; all Git operations exist in ruca_workspace::index — 13 tasks (S
 - ✓ [S] Add a Conflicts section, collapsible sections and Discard all — `review.rs`
 - ✓ [L] Open individual diffs from change rows with counts, icons and a context menu — `review/file.rs, workbench/file_diff.rs` — Click for a preview, double-click to keep the tab or use Alt-click for a side group.
 - ✓ [M] Multi-select changes with a bulk bar — `review.rs`
-- ✓ [M] Add the Commit split button, Cmd+Enter and failure dialogs — `review/recovery.rs` — Failed commits and failed post-commit pushes have separate recovery actions.
+- ✓ [M] Add the Commit split button, Cmd+Enter and failure dialogs — `review/recovery.rs`, `review/force_push.rs` — Failed commits and failed post-commit pushes have separate recovery actions. Commit & Force Push and Force Push ask each time and name the commits they replace.
 - ✓ [M] Pick one smart remote action with reasons, Rebase from Base and pull policy — `review/pull_policy.rs` — The divergence panel copies terminal configuration commands and leaves the repository unchanged.
 - ✓ [M] Search local and remote branches in the branch picker with Orca's blockers — `review.rs`
-- ✓ [M] Add Uncommitted / All changes scope with Change Base Ref — `review/base_ref.rs` — The worktree keeps its comparison scope and selected reference.
+- ✓ [M] Add Uncommitted / All changes scope with Change Base Ref, and one commit as a scope — `review/base_ref.rs`, `review/commit_scope.rs`, `review/totals.rs` — The worktree keeps its comparison scope and selected reference. The lines of the shown scope split into source, tests and generated files.
 - ✓ [M] Add a Commits section to the panel with filter and menu — `review.rs, history.rs`
 - ✓ [M] Show the conflict status card, kind labels and confirm Abort — `review.rs sequence`
 - ✓ [M] Expand submodule rows to their own changes — `review/submodules.rs` — Expand an initialized gitlink for read-only commit, index, working and untracked changes.
@@ -295,7 +295,7 @@ Native chat is visible by default; these are UI-only or read existing turn data 
 
 ### 17. Chat composer
 
-Composer behaviour on top of existing queue, attachment and options APIs — 10 tasks (S 5 · M 5 · L 0)
+Composer behaviour on top of existing queue, attachment and options APIs — 11 tasks (S 5 · M 6 · L 0)
 
 - ✓ [S] Send on Enter, steer/queue hint, Esc stops, Stop the agent label — `chat.rs`
 - ✓ [M] Build the queue panel with Send now, inline edit, Clear all and Retry — `chat/queue.rs`, `chat/background.rs`, `chat/queued/delivery.rs`, `chat/queued/background.rs`, `chat/queue/order.rs`, `chat/sending.rs`. Any row can go next. Pause and edit holds apply across windows. The queue also goes on while its chat is not on screen, after each turn that completed. After a failure, a usage limit, a stop, a killed agent or a restart it waits, on screen or not, and says why. Resume queue, Send now or the next turn has it go on. Orca also delivers mail from other agents after a failure; in Ruca it waits with the queue. Rows are put into another order by dragging their handle or with the Up and Down keys on it. With Gemini, OpenCode and Copilot, Cmd/Ctrl+Enter is Interrupt & send: it stops the turn and sends the new message before the queue. Orca also does this with the first queued message from an empty box; Ruca does not.
@@ -307,15 +307,16 @@ Composer behaviour on top of existing queue, attachment and options APIs — 10 
 - ✓ [S] Show the worktree/branch chip above the composer — `chat.rs`
 - ✓ [S] Keep a saved draft per chat — `chat/drafts.rs, settings.rs` — An opt-in local store restores user-typed and pasted text by workspace, account and conversation or unsent tab. Attachments and generated prompts are excluded.
 - ✓ [S] Show send failures with Details, Copy error and resend — `chat.rs`
+- ✓ [M] Ask a side question with `/btw` or `/side` — `chat/side.rs`, `ruca-sessions chat/rewind/fork.rs` — A fork of a Claude or Codex chat from its newest finished reply opens beside it and gets the question. The chat goes on, also in the middle of a turn, and learns nothing of it. Text only. With other agents Ruca says why it can't.
 
 ### 18. Agent sessions, history and hand-off
 
 Agents panel and session moves, built on chat vault and transcript APIs — 10 tasks (S 2 · M 5 · L 3)
 
-- ✓ [M] Page the Agents list by last activity, scan CLI transcripts, add Refresh — `right_sidebar.rs agents_panel, agent_list/transcripts.rs` — Lists the store's history and the history files of Claude, Codex, Gemini, Copilot and OpenCode, including OpenCode's SQLite database and Codex's compressed `.jsonl.zst` files, with resume in a terminal.
+- ✓ [M] Page the Agents list by last activity, scan CLI transcripts, add Refresh — `right_sidebar.rs agents_panel, agent_list/transcripts.rs, agent_list/transcripts/resume.rs` — Lists the store's history and the history files of Claude, Codex, Gemini, Copilot and OpenCode, including OpenCode's SQLite database and Codex's compressed `.jsonl.zst` files, with resume in a terminal. Sessions of Claude and Codex can also go on in a new chat, in a fork of the session.
 - ✓ [M] Sort local session search, load additional matches and show the index status in Agents and Session Search settings — `agent_list/search.rs, settings.rs`.
 - ✓ [M] Group sessions by project, folder or agent, filter by provider and hide empty sessions — `agent_list/view.rs, right_sidebar.rs`.
-- ◐ [L] Add the session row menu, details on hover and drag to resume — `right_sidebar.rs, workbench/agent_drop.rs`. Deleting provider history remains an open decision.
+- ◐ [L] Add the session row menu, details on hover and drag to resume — `right_sidebar.rs, workbench/agent_drop.rs, agent_list/transcripts/resume.rs` — The menu has Resume in New Chat for sessions of Claude and Codex, and the hover shows the first prompt. Deleting provider history remains an open decision.
 - ✓ [M] Hand off recent turns or the full transcript from Agents and review the prompt before launching — `launch/handoff.rs`.
 - ✓ [L] Add Fork Agent Session into a new worktree — `workbench/agent_fork.rs` — Review the context, create a separate worktree and start with an unsent draft.
 - ✓ [S] Add Continue in terminal for a chat — `chat.rs`
@@ -402,7 +403,7 @@ Visible browser toolbar feature, no accounts; heavy page-script work kept togeth
 
 ### 24. Automations page
 
-Default-visible page; schedules, runs and calendar parsing exist in ruca_sessions — 14 tasks (S 2 · M 11 · L 1)
+Default-visible page; schedules, runs and calendar parsing exist in ruca_sessions — 15 tasks (S 2 · M 12 · L 1)
 
 - ✓ [M] List every project's automations with Automations/Runs tabs, count and Refresh — `automations.rs`
 - ✓ [S] Show the Start from a template empty state — `automations.rs`
@@ -417,6 +418,7 @@ Default-visible page; schedules, runs and calendar parsing exist in ruca_session
 - ✓ [M] Show automation cards in chat — `chat/automation_runs.rs`, `chat/schedule/reuse.rs`. The row names the automation, says Scheduled or Run now and opens the automation. Runs from before this version have no row.
 - ◐ [M] Offer installed agents only, Open in Chat/Terminal and session reuse — `automations/editor.rs`, `chat/schedule/reuse.rs`, `chat/schedule/terminal.rs`, `agent_run.rs` — The picker lists installed agents. Runs open in Chat or, for Claude Code, Codex and OpenCode on macOS and Linux, in a terminal whose worker records when the agent is done or needs input. Reuse continues the last run's chat, or pastes the prompt into the last run's terminal while its agent is idle there. A busy agent skips the run, as in Orca. A bot's automations stay in Chat.
 - ✓ [L] Run each automation in a fresh worktree (New run mode) — `chat/schedule/new_run.rs`, `automations/editor.rs`. Worktrees go to Ruca's default folder and stay until you remove them.
+- ✓ [M] Run the project's setup script in each new worktree first — `automations/setup.rs`, `chat/schedule/setup.rs`. Only the exact text allowed in the editor runs; another one skips the run.
 - ✓ [M] Add missed-run grace, precheck and extra arguments — `automations/editor.rs`, `chat/schedule/options.rs`. Paired clients cannot see or set them.
 
 ### 25. Bots, part 1: sidebar and home
@@ -692,7 +694,7 @@ This phase covers relevant changes from the 178 feature commits Orca added betwe
 - ✓ [S] Hidden characters stripped from pasted and quoted prompt text, with a warning — `chat.rs`, `chat/documents.rs` — Pasted text, Add to chat, terminal quotes and the included text of dropped documents are cleaned, with a warning. A paste of 32 KiB or more becomes a **Pasted text** attachment, sent whole in the message.
 - ✓ [S] Offer chat line height and share text size with bots and automations — `chat/appearance.rs, automations/runs/detail.rs` — Native chat supports line height and text size. Bot chats and group rooms use both, and an automation run's output and prompt share the text size.
 - ✓ [S] Open saved HTML and Markdown from chat links and diff headers — `chat/message.rs`, `chat/edit_cards.rs`, `browser/preview.rs`. The file names of per-edit chat cards and of the changed-files list have the same menu.
-- ◐ [L] Group local repositories, register folder workspaces and show the changes of all attached repositories at once in Source Control — `folders/worktrees.rs`, `right_sidebar/folder.rs`, `review/sections.rs`. As in Orca, View all opens one repository's diff. Shared project secrets remain open.
+- ◐ [L] Group local repositories, register folder workspaces and show the changes of all attached repositories at once in Source Control — `folders/worktrees.rs`, `right_sidebar/folder.rs`, `review/sections.rs`. As in Orca, View all opens one repository's diff. One message can be committed in every repository with staged changes (`review/shared_commit.rs`). Shared project secrets remain open.
 - ✓ [M] Bots: reassign an item to another bot or owner; block closing items with open PRs, live workers or waits — `bots/needs.rs`, `chat/items/assignment.rs`, `chat/items/guard.rs` — A linked GitHub pull request counts as open for a day after the sidebar last read it open. Reassigning starts no bot.
 - ✓ [S] Show Skip on the first-bot introduction and preserve the suggested agent in New bot — `bots/sidebar.rs`, `bots/editor.rs`.
 - ✓ [M] Browser: select several elements, copy/cut them, and move through the DOM with the keyboard (after phase 23) — `browser/annotate.rs`, `browser/annotate/picker.js`. As in Orca, a cut copies and clears the selection, and the page stays as it is.
