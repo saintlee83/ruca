@@ -401,6 +401,35 @@ fn preview_note_offscreen_duplicates_links_images_and_callouts_keep_original_lin
 }
 
 #[test]
+fn preview_note_on_a_link_to_a_note_keeps_its_line() -> io::Result<()> {
+    let temp = tempfile::tempdir()?;
+    let raw = "# First\n\nSee [[key|the other]] one.\n\n[[key|Its text]]\n";
+    let mut h = split(
+        temp.path(),
+        [("other.txt", "other"), ("key.md", raw)],
+        false,
+    )?;
+    click_source(&mut h, "key.md");
+    h.state_mut().previews.insert("key.md".into());
+    h.run_steps(3);
+    for (label, chars, location, quote) in [
+        (" one.", 4, "key.md:3", "one"),
+        ("Its text", 3, "key.md:5", "Its"),
+    ] {
+        let at = cursor(&h, "key.md", label, 0, 0);
+        let to = cursor(&h, "key.md", label, 0, chars);
+        drag(&mut h, at, to);
+        shortcut(&mut h);
+        h.get_by_label(location);
+        type_text(&mut h, "yes");
+        add(&mut h);
+        let notes = saved(&h);
+        assert_eq!(notes.last().unwrap().selected_text.as_deref(), Some(quote));
+    }
+    Ok(())
+}
+
+#[test]
 fn preview_note_shortcut_uses_the_keyboard_selection_and_never_quotes_front_matter()
 -> io::Result<()> {
     let temp = tempfile::tempdir()?;

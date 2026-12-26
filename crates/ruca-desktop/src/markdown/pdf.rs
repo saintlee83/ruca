@@ -6,7 +6,7 @@ mod print;
 #[cfg(test)]
 mod tests;
 
-use super::{Event, Parser, Path, PathBuf, Tag, html, options, resolve, split_front_matter};
+use super::{Event, Parser, Path, PathBuf, Tag, html, notes, options, resolve, split_front_matter};
 use crate::{Desktop, egui, job::Job, toast};
 use base64::{Engine, prelude::BASE64_STANDARD};
 use cap_std::{ambient_authority, fs::Dir};
@@ -45,6 +45,8 @@ impl Source {
         let dir = self.path.parent().unwrap_or(Path::new(""));
         let parser = Parser::new_ext(body, options() | Options::ENABLE_GFM);
         let events = html::shape(body, &mut parser.into_offset_iter());
+        // A page on its own has no other notes to go to.
+        let events = notes::shape(body, events, false);
         let events = events.into_iter().map(|(event, _)| {
             let (link_type, dest_url, title, id) = match event {
                 event if html::section(&event).is_some() => {

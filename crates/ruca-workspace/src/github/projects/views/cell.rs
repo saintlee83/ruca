@@ -1,11 +1,11 @@
 //! Change one cell of the project table on screen. The API URL and token are
 //! resolved once and used for the checks, the write and the read after it.
 use super::{
-    Request, Target, Value,
+    Reader, Request, Target, Value,
     fields::{Edit, Phase, pin},
     invalid, io,
 };
-use crate::github::projects::FieldValue;
+use crate::github::{people::changed, projects::FieldValue};
 use std::path::Path;
 
 const ACCESS: &str = "The selected GitHub account needs permission to edit this project and a token with the project scope, or with read and write access to Projects.";
@@ -24,21 +24,34 @@ pub struct CellEdit {
     pub seen: Value,
     /// None clears the field.
     pub value: Option<FieldValue>,
+    /// The account that read the table, which is the one that may change it.
+    pub reader: Option<Reader>,
 }
 
 impl CellEdit {
     /// Sends at most one change. An error says whether it was made.
     pub fn run(&self, path: &Path) -> io::Result<()> {
-        let (target, token) = Target::select(path)?;
-        if target.web.strip_prefix("https://") != Some(self.host.as_str()) {
+        let now = Target::selection(path)?;
+        if now.target.web.strip_prefix("https://") != Some(self.host.as_str()) {
             return Err(invalid(
                 "The selected GitHub host changed, so nothing was sent. Choose the project again.",
             ));
         }
-        self.run_at(&target.base, token.as_deref())
+        let read = self.reader.as_ref().map(|reader| &*reader.0);
+        if read != Some(&now) {
+            return Err(changed());
+        }
+        self.run_at(&now.target.base, now.token.as_deref(), || {
+            Target::selection(path).is_ok_and(|latest| latest == now)
+        })
     }
 
-    fn run_at(&self, base: &str, token: Option<&str>) -> io::Result<()> {
+    fn run_at(
+        &self,
+        base: &str,
+        token: Option<&str>,
+        still_selected: impl Fn() -> bool,
+    ) -> io::Result<()> {
         let denied = |message: String| io::Error::new(io::ErrorKind::PermissionDenied, message);
         if token.is_none() {
             return Err(denied(format!("Nothing was sent. {ACCESS}")));
@@ -78,7 +91,7 @@ impl CellEdit {
             token,
             &request,
             &identity,
-            || Ok(()),
+            || still_selected().then_some(()).ok_or_else(changed),
             Some(&self.seen),
             &mut phase,
         );
@@ -88,6 +101,7 @@ impl CellEdit {
         Err(match phase {
             // GitHub named the updated item. Only the read after it failed.
             Phase::Accepted => return Ok(()),
+            Phase::Unsent if !still_selected() => changed(),
             Phase::Unsent => unsent(error),
             Phase::Conflict => invalid(
                 "This item changed on GitHub after you opened it, so nothing was sent. Refresh the project to see its current value.",
@@ -123,6 +137,7 @@ mod tests {
             field: "F".into(),
             seen,
             value,
+            reader: None,
         }
     }
 
@@ -145,10 +160,19 @@ mod tests {
     }
 
     fn run(edit: &CellEdit, steps: Vec<(u16, Value)>) -> (io::Result<()>, Vec<Sent>) {
+        run_while(edit, steps, || true)
+    }
+
+    fn run_while(
+        edit: &CellEdit,
+        steps: Vec<(u16, Value)>,
+        still_selected: impl Fn() -> bool,
+    ) -> (io::Result<()>, Vec<Sent>) {
         let expected = steps.len();
         let steps = steps.into_iter().map(|(s, v)| (s, v.to_string()));
         let (result, requests) = serve(steps.collect(), |origin| {
-            edit.run_at(&format!("{origin}/repos/acme/demo"), Some("local-test"))
+            let base = format!("{origin}/repos/acme/demo");
+            edit.run_at(&base, Some("local-test"), still_selected)
         });
         assert_eq!(requests.len(), expected);
         (result, requests)
@@ -195,6 +219,31 @@ mod tests {
                 assert!(request.headers.contains("authorization: bearer local-test"));
             }
         }
+    }
+
+    #[test]
+    fn another_account_than_the_table_had_sends_nothing() {
+        let edit = edit(json!("todo"), option("done"));
+        let dir = tempfile::tempdir().unwrap();
+        for args in [
+            &["init", "-q"][..],
+            &["remote", "add", "origin", "https://github.com/acme/demo"],
+        ] {
+            let done = crate::git::git(dir.path()).args(args).output().unwrap();
+            crate::git::checked(done).unwrap();
+        }
+        // This table has no account, so no selection can match it.
+        let sent = edit.run(dir.path()).unwrap_err();
+        assert_eq!(sent.to_string(), changed().to_string());
+        // Another account is selected once the item was checked, right before the write.
+        let current = state(Some("todo"), "1");
+        let asked = std::cell::Cell::new(0);
+        let (result, requests) = run_while(&edit, steps(&current, vec![]), || {
+            asked.set(asked.get() + 1);
+            asked.get() < 7
+        });
+        assert_eq!(result.unwrap_err().to_string(), changed().to_string());
+        assert!(writes(&requests).is_empty());
     }
 
     #[test]
@@ -256,7 +305,7 @@ mod tests {
             assert_eq!(error.kind(), io::ErrorKind::PermissionDenied);
             assert!(error.to_string().contains("project scope"), "{error}");
         }
-        let signed_out = edit.run_at("http://127.0.0.1:9/repos/acme/demo", None);
+        let signed_out = edit.run_at("http://127.0.0.1:9/repos/acme/demo", None, || true);
         assert!(
             signed_out
                 .unwrap_err()

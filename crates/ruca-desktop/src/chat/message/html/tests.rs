@@ -68,7 +68,8 @@ fn a_page_is_shown_as_labels_and_nothing_in_it_can_be_opened() -> io::Result<()>
     let opens = |command: &OutputCommand| matches!(command, OutputCommand::OpenUrl(_));
     assert!(!commands.iter().any(opens), "{commands:?}");
     h.get_all_by_label("Copy code").next().unwrap().click();
-    copied(&mut h, &format!("{PAGE}\n"));
+    let end = if cfg!(windows) { "\r\n" } else { "\n" };
+    copied(&mut h, &format!("{PAGE}\n").replace('\n', end));
 
     // Find marks what the code says, and the preview is back after it.
     h.get_by_label("Find in chat").click();

@@ -42,9 +42,9 @@ pub(super) fn paths(
     pictures.pick(ctx, images)
 }
 
-/// A drop belongs to the visible destination under the pointer.
-pub(super) fn dropped(ui: &Ui) -> Vec<PathBuf> {
-    if !ui.rect_contains_pointer(ui.max_rect()) {
+/// A drop belongs to the visible destination under the pointer, which is at `rect`.
+pub(crate) fn dropped(ui: &Ui, rect: egui::Rect) -> Vec<PathBuf> {
+    if !ui.rect_contains_pointer(rect) {
         return Vec::new();
     }
     ui.input(|i| {

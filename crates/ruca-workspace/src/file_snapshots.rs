@@ -345,10 +345,10 @@ fn folder_in(dir: &Dir, name: &Path) -> io::Result<Dir> {
     Ok(Dir::from_std_file(opened.into()))
 }
 
-/// Git in this folder, wherever its path leads by now.
-fn git_in(dir: &Dir) -> io::Result<Command> {
+/// Git in this folder, wherever its path leads by now. That was `folder`.
+fn git_in(dir: &Dir, folder: &Path) -> io::Result<Command> {
     use std::os::{fd::AsRawFd, unix::process::CommandExt};
-    let mut command = comparison::command(Path::new("."));
+    let mut command = comparison::quiet(git::git_at(folder, Path::new(".")));
     let dir = dir.try_clone()?.into_std_file();
     // SAFETY: one system call, on a folder that stays open as long as the command is there.
     unsafe {
@@ -507,7 +507,13 @@ impl Snapshots {
             return Err(invalid("This folder is not in a Git repository."));
         }
         let dir = pin(&folder)?;
-        if output(git_in(&dir)?.args(["check-ignore", "-q", "."]), &[], until)?.1 {
+        if output(
+            git_in(&dir, &folder)?.args(["check-ignore", "-q", "."]),
+            &[],
+            until,
+        )?
+        .1
+        {
             return Err(invalid("Git ignores this folder."));
         }
         directory(profile)?;
@@ -519,7 +525,7 @@ impl Snapshots {
             ));
         }
         let said = run(
-            git_in(&dir)?.args([
+            git_in(&dir, &folder)?.args([
                 "rev-parse",
                 "--show-toplevel",
                 "--absolute-git-dir",
@@ -636,7 +642,7 @@ impl Snapshots {
 
     /// The user's Git, with the data that was looked at, wherever `.git` leads by now.
     fn user(&self) -> io::Result<Command> {
-        let mut command = git_in(&self.dir)?;
+        let mut command = git_in(&self.dir, &self.folder)?;
         command
             .env("GIT_DIR", &self.data)
             .env("GIT_WORK_TREE", &self.checkout);
@@ -645,7 +651,7 @@ impl Snapshots {
 
     /// Git with Ruca's own repository and none of the user's settings.
     fn own(&self) -> io::Result<Command> {
-        let mut command = git_in(&self.dir)?;
+        let mut command = git_in(&self.dir, &self.folder)?;
         command
             .env("GIT_DIR", self.place.join("git"))
             // The one it runs in.

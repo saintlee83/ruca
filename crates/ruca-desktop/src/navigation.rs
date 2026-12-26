@@ -256,6 +256,7 @@ impl Desktop {
         // starting its replacement. The queued close re-enters the normal path.
         // One worktree of a cleanup is deleted to its end too, and one being made is finished.
         if self.file_copy.pasting()
+            || self.note_pictures.saving()
             || self.cleanup.deleting()
             || self.deleting_worktree()
             || self.finishes_checkout(ctx, requested)

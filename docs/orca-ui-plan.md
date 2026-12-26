@@ -1,6 +1,6 @@
 # Desktop UI implementation plan
 
-On December 26, 2026, **434 of 478 planned desktop UI tasks were complete (90.8%)**. Another 39 were partially implemented and 5 had yet to start. Each task counts once, regardless of size. These counts cover 37 phases. The original feature audit below used a different unit of measurement.
+On December 26, 2026, **435 of 480 planned desktop UI tasks were complete (90.6%)**. Another 40 were partially implemented and 5 had yet to start. Each task counts once, regardless of size. These counts cover 37 phases. The original feature audit below used a different unit of measurement.
 
 The November 30, 2026 audit grouped the user-facing features in Orca’s renderer (`ref/orca`) into 13 areas. A second reviewer checked each area against Ruca’s `orca-ui-rebuild` branch. Even a small difference in wording or layout counted as a partial match. The table records that initial audit. The numbered phases below track subsequent work.
 
@@ -229,7 +229,7 @@ Visible panel; tree data and file ops already exist — 10 tasks (S 2 · M 8 · 
 
 ### 13. Editor and Markdown
 
-Editor surfaces that are visible by default and UI-only — 12 tasks (S 5 · M 6 · L 1)
+Editor surfaces that are visible by default and UI-only — 14 tasks (S 5 · M 8 · L 1)
 
 - ✓ [L] Add folding, bracket matching and higher limits to the code editor — `workbench/folding.rs, workbench/brackets.rs, workbench/text_layout.rs, workbench/go_to_line.rs, document.rs` — The editor folds indented blocks from the gutter, highlights bracket pairs and jumps between them. The regular edit limit is 4 MiB with syntax coloring through 256 KiB, read on a worker. An edit lays out only the lines it changed, and only the characters in view are painted. Control+G or "Go to line/column" takes a line or `line:column`. Monaco's fold keys belong to tab switching here.
 - ✓ [M] Add typing aids to the source editor — `workbench/typing.rs, workbench/typing/language.rs, shortcuts/fixed.rs` — Enter keeps the indentation and opens blocks, Tab and Shift+Tab move the selected lines, Cmd/Ctrl+/ comments them, brackets and quotes close themselves, and lines are moved, duplicated and deleted with Monaco's keys. Each is one undo step, and composed or pasted text is left alone. Not included: closing `<`, doc comment continuation, indenting again on `}`.
@@ -243,6 +243,8 @@ Editor surfaces that are visible by default and UI-only — 12 tasks (S 5 · M 6
 - ✓ [M] Add the Markdown table of contents panel — `workbench.rs`
 - ✓ [S] Add zoom, pan, actual size, Copy as PNG and more formats to the image viewer — `workbench/picture.rs, image_decode/` — GIF and animated WebP use bounded playback. SVG rerenders at the displayed resolution in the image tab. A changed picture shows Original and Modified in the Changes review, a file's diff, a commit and a pull request whose commits are on this computer, and **Expand image** opens one side large.
 - ✓ [S] Offer Open with default app for audio and video — `workbench.rs`
+- ✓ [M] Save pasted or dropped pictures beside a Markdown file and link them — `workbench/note_pictures.rs` — A taken name gets "copy". Undo removes the link and keeps the file.
+- ◐ [M] Link notes with `[[Note]]` and complete their names — `markdown/notes.rs, workbench/note_links.rs` — Links open in the preview, with headings and other text. Completing headings and updating links after a rename are missing.
 
 ### 14. Source Control panel
 

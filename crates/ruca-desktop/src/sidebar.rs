@@ -128,6 +128,9 @@ impl FormatterFields {
     }
 }
 
+/// What the dialog about the trash says until everything is there.
+pub(crate) const THROWING: &str = "Moving to the trash…";
+
 /// A question the sidebar asks before it changes a workspace or a project.
 pub(crate) enum Prompt {
     Sleep(sleeping::Plan),
@@ -4270,6 +4273,9 @@ impl Desktop {
         let (force_offered, force_ready, busy) = match prompt {
             Prompt::Delete(_, Some(force), _) => (force.offered(), force.ready(), force.deleting()),
             Prompt::Details(draft) => (false, false, draft.saving),
+            Prompt::Trash { .. } | Prompt::TrashMany { .. } => {
+                (false, false, self.trashing.is_some())
+            }
             _ => (false, false, false),
         };
         let mut forced = false;
@@ -4473,13 +4479,15 @@ impl Desktop {
                     Prompt::TrashMany { paths, .. } => {
                         ui.heading(format!("Move {} items to trash?", paths.len()));
                         controls::path_list(ui, paths);
-                        quiet(ui, "They can be put back from the system trash.".into());
+                        let back = "They can be put back from the system trash.";
+                        quiet(ui, if busy { THROWING } else { back }.into());
                         (Some("Move to trash"), true)
                     }
                     Prompt::Trash { path, .. } => {
                         ui.heading("Move to trash?");
                         ui.monospace(path.display().to_string());
-                        quiet(ui, "It can be put back from the system trash.".into());
+                        let back = "It can be put back from the system trash.";
+                        quiet(ui, if busy { THROWING } else { back }.into());
                         (Some("Move to trash"), true)
                     }
                     Prompt::DeleteQuickCommand(command) => {
@@ -4513,7 +4521,7 @@ impl Desktop {
                     |ui| {
                         if let Some(action) = action {
                             confirmed |= if destructive {
-                                controls::destructive_button(ui, true, action).clicked()
+                                controls::destructive_button(ui, !busy, action).clicked()
                             } else {
                                 controls::primary_button(ui, !busy, action).clicked()
                             };
@@ -4527,6 +4535,9 @@ impl Desktop {
                         let back = if action.is_some() { "Cancel" } else { "Close" };
                         if controls::ghost_button(ui, !busy, back).clicked() {
                             ui.close();
+                        }
+                        if self.trashing.is_some() {
+                            ui.spinner();
                         }
                     },
                 );
@@ -4615,6 +4626,9 @@ impl Desktop {
                 self.search.forget(&project.path);
                 self.next = Some(Navigation::Refresh);
             }),
+            Some(prompt @ (Prompt::Trash { .. } | Prompt::TrashMany { .. })) => {
+                self.throw_away(ctx, prompt)
+            }
             Some(prompt) => self.change_entry(prompt),
             None => Ok(()),
         };

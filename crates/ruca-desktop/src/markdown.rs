@@ -3,6 +3,7 @@
 //! at a time so a table of contents can scroll to each. [`page`] draws every other Markdown too.
 
 pub(crate) mod html;
+pub(crate) mod notes;
 pub(crate) mod page;
 #[cfg(target_os = "macos")]
 pub(crate) mod pdf;
@@ -12,7 +13,7 @@ pub(crate) mod review;
 use eframe::egui::{self, Align, RichText, Ui};
 use pulldown_cmark::{Event, LinkType, Options, Parser, Tag, TagEnd};
 use std::path::{Component, Path, PathBuf};
-use std::{borrow::Cow, collections::BTreeMap};
+use std::{borrow::Cow, collections::BTreeMap, sync::LazyLock};
 
 pub(crate) use page::text;
 #[cfg(test)]
@@ -84,8 +85,23 @@ fn parser(text: &str) -> Parser<'_> {
 }
 
 /// The document as it is drawn: without HTML of its own.
-fn events(text: &str) -> html::Events<'_> {
+fn plain_events(text: &str) -> html::Events<'_> {
     html::shape(text, &mut parser(text).into_offset_iter())
+}
+
+/// The same for a document of the workspace, with its links to notes.
+fn events(text: &str) -> html::Events<'_> {
+    notes::shape(text, plain_events(text), true)
+}
+
+/// Whether the byte `at` of the text is in code, in a line or in a block of its own.
+pub(crate) fn is_code(text: &str, at: usize) -> bool {
+    parser(text)
+        .into_offset_iter()
+        .take_while(|(_, span)| span.start <= at)
+        .any(|(event, span)| {
+            matches!(event, Event::Code(_) | Event::Start(Tag::CodeBlock(_))) && span.contains(&at)
+        })
 }
 
 /// Says so if `text` is for an agent and has a comment in HTML: its page leaves that out, and the
@@ -111,8 +127,8 @@ fn options() -> Options {
 /// Text shown by CommonMark, with every section open. Emphasis, links and
 /// inline code can split one phrase across widgets. Soft breaks draw a space.
 /// Block boundaries and images break continuity without contributing markup
-/// or metadata.
-pub(crate) fn search_text(body: &str) -> String {
+/// or metadata. `workspace` tells a document of the workspace, which can link to notes.
+pub(crate) fn search_text(body: &str, workspace: bool) -> String {
     let inline = |tag| {
         matches!(
             tag,
@@ -126,6 +142,7 @@ pub(crate) fn search_text(body: &str) -> String {
     };
     let mut images = 0usize;
     let mut text = String::with_capacity(body.len());
+    let events = if workspace { events } else { plain_events };
     for (event, _) in events(body) {
         match event {
             Event::Start(Tag::Image { .. }) => images += 1,
@@ -162,7 +179,8 @@ pub fn sections(text: &str, first_line: usize) -> Vec<Section<'_>> {
     let mut depth = 0;
     let mut heading = false;
     let mut source = parser(text).into_offset_iter();
-    for (event, span) in html::shape(text, &mut source) {
+    let events = html::shape(text, &mut source);
+    for (event, span) in notes::shape(text, events, true) {
         let step = html::step(&event);
         match event {
             Event::Start(tag) => {
@@ -211,12 +229,19 @@ pub fn sections(text: &str, first_line: usize) -> Vec<Section<'_>> {
     out
 }
 
-/// The section a link's `#name` leads to: its index and its line. Names are GitHub's: the
-/// heading in lower case without its punctuation, spaces as hyphens, and a number after one
-/// that is taken. A heading inside a list or a quote leads to the section it is in.
+/// GitHub's name for a heading: in lower case without its punctuation, and spaces as hyphens.
+pub(crate) fn anchor(title: &str) -> String {
+    static DROPPED: LazyLock<regex::Regex> =
+        LazyLock::new(|| regex::Regex::new(r"[^\w\- ]").expect("a fixed pattern"));
+    let title = title.to_lowercase();
+    DROPPED.replace_all(&title, "").replace(' ', "-")
+}
+
+/// The section a link's `#name` leads to: its index and its line. Names are GitHub's, with a
+/// number after one that is taken. A heading inside a list or a quote leads to the section it
+/// is in.
 pub fn anchored(text: &str, first_line: usize, name: &str) -> Option<(usize, usize)> {
     let name = crate::terminal_session::decode_uri_path(name)?.to_lowercase();
-    let dropped = regex::Regex::new(r"[^\w\- ]").expect("a fixed pattern");
     let mut taken = std::collections::HashMap::<String, usize>::new();
     let (mut title, mut heading, mut image) = (String::new(), false, false);
     let sections = sections(text, first_line);
@@ -237,8 +262,7 @@ pub fn anchored(text: &str, first_line: usize, name: &str) -> Option<(usize, usi
             Event::SoftBreak if heading => title.push(' '),
             Event::End(TagEnd::Heading(_)) => {
                 heading = false;
-                let title = std::mem::take(&mut title).to_lowercase();
-                let plain = dropped.replace_all(&title, "").replace(' ', "-");
+                let plain = self::anchor(&std::mem::take(&mut title));
                 let mut anchor = plain.clone();
                 while taken.contains_key(&anchor) {
                     let count = taken.entry(plain.clone()).or_default();
@@ -407,8 +431,13 @@ fn render_link(ui: &mut Ui, href: &str, label: egui::text::LayoutJob) {
         page::tell_address(ui.hyperlink_to(label, href), href);
         return;
     }
-    let link = ui.link(label).on_hover_text(href);
-    if link.clicked() || link.middle_clicked() {
+    let clicked = if let Some(target) = notes::target(href) {
+        notes::show(ui, target, label)
+    } else {
+        let link = ui.link(label).on_hover_text(href);
+        link.clicked() || link.middle_clicked()
+    };
+    if clicked {
         ui.data_mut(|d| d.insert_temp(clicked_link(), href.to_owned()));
     }
 }
@@ -509,7 +538,7 @@ mod tests {
         assert_eq!(anchored(text, 1, "two--more"), Some((0, 1)));
         assert_eq!(anchored(text, 1, "inside"), Some((0, 1)));
         assert_eq!(anchored(text, 1, "three"), Some((1, 10)));
-        let words = search_text(text);
+        let words = search_text(text, true);
         assert!(words.contains("H2O"), "{words}");
         assert!(words.contains("See\nInside\nThree"), "{words}");
         assert!(!words.contains("hidden") && !words.contains('<'), "{words}");

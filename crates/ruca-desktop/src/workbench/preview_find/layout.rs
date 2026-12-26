@@ -89,7 +89,7 @@ impl Hits {
         // A grid lays out each cell in its own horizontal UI. Use the
         // CommonMark block boundaries for continuity, never a widget's
         // wrapping policy or the distance between two labels.
-        let logical = markdown::search_text(content.text);
+        let logical = markdown::search_text(content.text, true);
         let mut remaining = logical.as_str();
         let mut inline = false;
         for shape in list.all_entries() {

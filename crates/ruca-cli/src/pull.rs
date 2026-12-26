@@ -362,7 +362,8 @@ impl ProjectOptions {
                         view_name: view_name.clone(),
                         query_override: query_override.clone(),
                     },
-                );
+                )
+                .map(|(table, _)| table);
             }
             ProjectCommand::ListViews { owner_type, number } => {
                 return projects::views::run(path, |host, default| {

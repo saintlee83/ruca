@@ -404,6 +404,50 @@ fn a_stopped_sync_never_offers_a_commit_or_push_fix_for_a_failed_pull() {
     assert_eq!(work.latest, Some(Err("pull failed".into())));
 }
 
+// A shell plays the server that never answers.
+#[cfg(unix)]
+#[test]
+fn a_push_to_a_server_that_never_answers_can_be_stopped() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let (mut h, path, _) = setup(root.path())?;
+    let address = "git@example.invalid:owner/repo.git";
+    git(&path, &["remote", "add", "origin", address]);
+    git(&path, &["config", "ssh.variant", "simple"]);
+    git(
+        &path,
+        &["config", "core.sshCommand", "sh -c 'sleep 300' ssh"],
+    );
+    fs::write(path.join("file"), "changed\n")?;
+    git(&path, &["add", "file"]);
+    let push = Operation::Push {
+        force_with_lease: false,
+    };
+    h.state_mut().review.invalidate();
+    settle(&mut h);
+    h.state_mut().review.actions.message = "second".into();
+    h.run_steps(3);
+    let target = crate::review::PanelTarget::Direct(&path);
+    let store = h.state().store.clone();
+    let ctx = h.ctx.clone();
+    let review = &mut h.state_mut().review;
+    review.start(&ctx, target, &store, Op::CommitThen(vec![push]));
+    wait(&mut h, "the server", |h| h.query_by_label("Stop").is_some());
+    h.get_by_label("Waiting for the remote…");
+    click(&mut h, "Stop");
+    settle(&mut h);
+    assert!(h.query_by_label("Stop").is_none());
+    h.get_by_label("The commit succeeded locally.");
+    h.get_by_label_contains("The push was stopped. main on origin is as it was");
+    assert!(h.query_by_label("Push blocked").is_none());
+    assert_eq!(git(&path, &["log", "-1", "--format=%s"]), "second");
+    // The next one starts anew.
+    h.get_by_label("Publish Branch").click();
+    wait(&mut h, "the server", |h| h.query_by_label("Stop").is_some());
+    click(&mut h, "Stop");
+    settle(&mut h);
+    Ok(())
+}
+
 #[test]
 fn a_conflict_that_is_being_settled_ends_before_the_window_does() -> io::Result<()> {
     let root = tempfile::tempdir()?;

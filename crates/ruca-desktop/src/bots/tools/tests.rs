@@ -1,6 +1,9 @@
 //! A bot's tools in the real Settings page, on scratch profiles. No agent starts.
 use super::*;
-use crate::bots::tests::{Window, setup, wait};
+use crate::{
+    bots::tests::{Window, setup, wait},
+    focus::undo_tests::{typed, undo_keeps},
+};
 use egui::accesskit::Role;
 use egui_kittest::kittest::{NodeT, Queryable};
 use ruca_sessions::Uuid;
@@ -123,6 +126,37 @@ fn a_tool_is_added_edited_and_removed_after_a_question() -> io::Result<()> {
     click(&mut h, "Remove");
     shown(&mut h, "No tools yet.");
     assert!(chats.bot_tools(one)?.is_empty());
+    Ok(())
+}
+
+#[test]
+fn undo_stays_with_the_tool_and_the_row_it_was_typed_for() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let (mut h, _, _, one, _) = setup(root.path())?;
+    let line = Role::TextInput;
+    open(&mut h, one);
+    click(&mut h, "Add a tool");
+    typed(&mut h, line, "Server name", "notes");
+    typed(&mut h, line, "Server URL", "https://example.com");
+    // Another field in the same place.
+    h.get_by_label("Run a command").click_accesskit();
+    h.run_steps(3);
+    undo_keeps(&mut h, line, "Executable", "");
+    for (add, row, field) in [
+        ("+ Add argument", "argument", "Argument #"),
+        ("+ Add variable", "variable", "Variable # name"),
+    ] {
+        for (n, text) in [("1", "one"), ("2", "two")] {
+            click(&mut h, add);
+            typed(&mut h, line, &field.replace('#', n), text);
+        }
+        click(&mut h, &format!("Remove {row} 1"));
+        undo_keeps(&mut h, line, &field.replace('#', "1"), "two");
+    }
+    typed(&mut h, line, "Server name", "-2");
+    click(&mut h, "Cancel");
+    click(&mut h, "Add a tool");
+    undo_keeps(&mut h, line, "Server name", "");
     Ok(())
 }
 

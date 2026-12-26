@@ -190,6 +190,7 @@ impl Desktop {
                     let app = (name.trim().to_owned(), command.trim().to_owned());
                     self.settings.open_in_apps.push(app);
                     (name, command) = Default::default();
+                    crate::focus::fields_changed(ui);
                 }
             });
             quiet(

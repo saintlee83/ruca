@@ -97,6 +97,42 @@ fn a_force_push_names_what_it_replaces_and_waits_for_its_own_answer() -> io::Res
     Ok(())
 }
 
+// A shell plays the server that never answers.
+#[cfg(unix)]
+#[test]
+fn a_force_push_and_the_question_before_it_can_be_left() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let (mut h, path, remote) = taken_back(root.path())?;
+    let there = || git(&remote, &["rev-parse", "topic"]);
+    let pushed = there();
+    let asked = root.path().join("asked");
+    let stall = format!("echo $$ >'{}'; exec sleep 300;", asked.display());
+    git(&path, &["config", "remote.origin.uploadpack", &stall]);
+    open(&mut h, "More remote actions", "Force Push…");
+    label(&mut h, "Asking the remote where the branch is…");
+    let server = || fs::read_to_string(&asked).ok()?.trim().parse::<i32>().ok();
+    wait(&mut h, "the question", |_| server().is_some());
+    let server = server().unwrap();
+    press(&mut h, "Cancel");
+    // SAFETY: signal 0 only asks whether the process is there.
+    wait(&mut h, "its end", |_| unsafe { libc::kill(server, 0) } != 0);
+
+    git(&path, &["config", "--unset", "remote.origin.uploadpack"]);
+    let stall = ["config", "remote.origin.receivepack", "exec sleep 300;"];
+    git(&path, &stall);
+    open(&mut h, "More remote actions", "Force Push…");
+    label(&mut h, "It replaces 1 commit on origin/topic:");
+    press(&mut h, "Force Push");
+    label(&mut h, "Stop");
+    press(&mut h, "Stop");
+    let told = "The push was stopped. topic on origin is as it was";
+    wait(&mut h, told, |h| h.query_by_label_contains(told).is_some());
+    assert!(h.query_by_label("Push blocked").is_none());
+    assert_eq!(there(), pushed);
+    finish_reads(&mut h);
+    Ok(())
+}
+
 #[test]
 fn a_message_or_a_file_that_comes_while_it_asks_is_not_taken_along() -> io::Result<()> {
     let root = tempfile::tempdir()?;

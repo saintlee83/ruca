@@ -20,7 +20,7 @@ use std::{
 const DEBOUNCE: Duration = Duration::from_millis(100);
 
 fn reply_count(body: &str, pattern: &Regex) -> usize {
-    pattern.find_iter(&reply_text(body)).count()
+    pattern.find_iter(&reply_text(body, false)).count()
 }
 
 // Only messages currently on screen or being navigated to need geometry.
@@ -526,7 +526,7 @@ impl Find {
             let source = match body {
                 Body::Prompt(text) => text,
                 Body::Reply(raw, _) => {
-                    rendered = reply_text(raw);
+                    rendered = reply_text(raw, false);
                     &rendered
                 }
             };

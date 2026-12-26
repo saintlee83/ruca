@@ -1,6 +1,6 @@
 //! One explicit non-text keyboard command has one live target for one frame.
 use super::Reader;
-use eframe::egui::{self, Context, Id};
+use eframe::egui::{self, Context, Event, Id, Ui};
 use std::{io, sync::Arc};
 
 pub(crate) type Claim = Box<dyn FnOnce() -> io::Result<Option<Reader>> + Send>;
@@ -175,11 +175,34 @@ pub(crate) fn chat_request(ctx: &Context, input: Id, draft: Id) -> Option<Claim>
     )
 }
 
+/// The picture that a paste into the focused `field` stands for. The field takes one from the
+/// next frame on, so it has to be asked in each.
+pub(crate) fn pasted(ui: &Ui, field: Id, draft: Id) -> Option<Reader> {
+    if !ui.memory(|m| m.has_focus(field)) {
+        return None;
+    }
+    arm_chat(ui.ctx(), field, draft);
+    // A clipboard that holds a picture and no text arrives as an empty paste.
+    let empty = |event: &Event| matches!(event, Event::Paste(text) if text.is_empty());
+    if !ui.input(|i| i.events.iter().any(empty)) {
+        return None;
+    }
+    match chat_request(ui.ctx(), field, draft)?() {
+        Ok(Some(read)) => Some(read),
+        Ok(None) => Some(Box::new(|| {
+            Err(io::Error::other(
+                "The clipboard changed. Paste the image again.",
+            ))
+        })),
+        Err(error) => Some(Box::new(move || Err(error))),
+    }
+}
+
 pub(super) fn claim(ctx: &Context, input: Id) -> io::Result<Option<Reader>> {
     request(ctx, Target { input, draft: None }).map_or(Ok(None), |read| read())
 }
 
-/// Whether `input` is a chat's message field that takes a pasted image.
+/// Whether `input` is a message, a comment or a note that takes a pasted image.
 pub(crate) fn takes_images(ctx: &Context, input: Id) -> bool {
     state(ctx, |s| {
         s.target

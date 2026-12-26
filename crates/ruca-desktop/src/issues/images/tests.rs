@@ -4,7 +4,7 @@ use crate::{
     issues::details::Editor,
     terminal::{finish_paste_frame, install_image_paste},
 };
-use eframe::egui::{self, Context, accesskit::Role};
+use eframe::egui::{self, Context, Event, accesskit::Role};
 use egui_commonmark::CommonMarkCache;
 use egui_kittest::{Harness, kittest::Queryable};
 use serde_json::{Value, json};

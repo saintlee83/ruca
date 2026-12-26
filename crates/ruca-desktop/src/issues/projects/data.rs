@@ -549,6 +549,8 @@ pub(super) struct Table {
     /// Set for a roadmap view that has a field to place its items on.
     pub roadmap: Option<Timeline>,
     editable: bool,
+    /// Who may change it from here.
+    pub reader: Option<views::Reader>,
     pub total: usize,
     pub parent_missing: bool,
 }
@@ -565,14 +567,17 @@ impl Table {
             query_override: query,
             ..Default::default()
         };
-        let result = views::table::run(
+        let (result, reader) = views::table::run(
             path,
             Some(&project.owner),
             &project.owner_type,
             project.number,
             &selector,
         )?;
-        Self::from_reply(project, view, result)
+        Ok(Self {
+            reader: Some(reader),
+            ..Self::from_reply(project, view, result)?
+        })
     }
 
     /// The field that moving a card changes. None when the columns cannot be changed here.
@@ -604,7 +609,10 @@ impl Table {
         if let Some(row) = rows.iter_mut().find(|row| row["id"] == item) {
             row["fieldValuesByFieldId"][field] = cell.cloned().unwrap_or_default();
         }
-        Self::from_reply(project, view, reply)
+        Ok(Self {
+            reader: self.reader.clone(),
+            ..Self::from_reply(project, view, reply)?
+        })
     }
 
     pub fn from_reply(project: &Project, view: &View, reply: Value) -> io::Result<Self> {
@@ -687,6 +695,7 @@ impl Table {
             board,
             column,
             roadmap,
+            reader: None,
             total: data.total_count,
             parent_missing: data.parent_field_dropped,
         })

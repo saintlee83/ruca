@@ -1,7 +1,11 @@
 //! Internal file drags are scoped to the original checkout. Claim a single
 //! target during layout, then deliver after every dialog has had a chance
 //! to intercept the gesture. No synthetic clipboard or OS file events.
-use super::{Desktop, Page, Path, PathBuf, Tab, Uuid, egui, theme};
+use super::{
+    Desktop, Page, Path, PathBuf, Tab, Uuid, egui,
+    note_pictures::{self, Picture},
+    theme,
+};
 use crate::{explorer::copy::DragRows, right_sidebar::Activity, tabs::Tabs};
 use egui::{Context, DragAndDrop, Event, Id, Key, PointerButton, Rect, Response, Sense, Ui};
 use std::{io, sync::Arc};
@@ -370,7 +374,7 @@ impl Desktop {
             return Ok(());
         }
         let pane = matches!(target, Target::Pane(_));
-        let files = rows
+        let mut files = rows
             .into_iter()
             .filter_map(|(path, dir)| (pane || !dir).then_some(path))
             .collect::<Vec<_>>();
@@ -394,6 +398,35 @@ impl Desktop {
                 {
                     return Ok(());
                 }
+                if let Some(Tab::File(note)) = tabs.list.get(index)
+                    && super::is_markdown(note)
+                    && !self.previews.contains(note)
+                    && explorer
+                        .documents
+                        .iter()
+                        .any(|doc| doc.path == *note && !doc.read_only)
+                {
+                    // Its editor takes pictures, as when they are dropped from another app.
+                    let (note, id) = (note.clone(), tabs.editor_id(workspace, note));
+                    let pictures: Vec<_> = files
+                        .extract_if(.., |path| note_pictures::accepts(path))
+                        .map(|path| Picture::File(workspace.join(path)))
+                        .collect();
+                    if !pictures.is_empty() {
+                        let field = id.with("source");
+                        if tabs.group.is_some() {
+                            tabs.focus(index);
+                        }
+                        self.give_pictures(ctx, &note, field, pictures, false);
+                        ctx.memory_mut(|m| m.request_focus(field));
+                    }
+                    if files.is_empty() {
+                        return Ok(());
+                    }
+                }
+                let Some(tabs) = self.benches.get(workspace) else {
+                    return Ok(());
+                };
                 // Reopening the existing secondary tab must not collapse
                 // Show Beside, even when dropped over the other half.
                 let beside = match tabs.beside().and_then(|i| tabs.list.get(i)) {

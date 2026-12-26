@@ -1,7 +1,7 @@
 //! One Markdown document as it stands on a page: which sections of it are open, and where its
 //! links and pictures lead.
 
-use super::{html, parser, pictures};
+use super::{html, pictures};
 use crate::{chat, icons, icons::Icon, theme};
 use eframe::egui::{self, Id, Response, Sense, Ui, WidgetInfo, WidgetType, text::LayoutJob};
 use egui_commonmark::{CommonMarkCache, CommonMarkViewer};
@@ -69,7 +69,11 @@ impl Page {
         cache: &mut CommonMarkCache,
         text: &str,
     ) -> (Response, usize) {
-        let events = html::shape(text, &mut parser(text).into_offset_iter());
+        let events = if self.site == Site::Workspace {
+            super::events(text)
+        } else {
+            super::plain_events(text)
+        };
         let sections = events.iter().filter_map(|(e, _)| html::section(e)).count();
         cache.render_image = Some(pictures::show);
         cache.render_details = Some(section);

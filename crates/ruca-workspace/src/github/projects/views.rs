@@ -6,7 +6,7 @@ pub mod table;
 #[cfg(test)]
 mod tests;
 use super::super::{
-    instance::Target,
+    instance::{Selection, Target},
     invalid,
     manage::{GraphFailure, graph_operation, node_id},
 };
@@ -17,8 +17,13 @@ use std::{
     collections::BTreeSet,
     io,
     path::Path,
+    sync::Arc,
     time::{Duration, Instant},
 };
+
+/// The account and the repository with which a table was read.
+#[derive(Clone)]
+pub struct Reader(Arc<Selection>);
 
 const QUERY: &str = "query RucaProjectViews($owner:String!,$number:Int!,$list:Boolean!,$after:String){viewer{id} repositoryOwner(login:$owner){__typename id login ... on ProjectV2Owner{projectV2(number:$number){id number title views(first:20,after:$after) @include(if:$list){pageInfo{hasNextPage endCursor} nodes{id number name layout}}}}}}";
 

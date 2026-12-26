@@ -3,7 +3,11 @@
 use super::{Entry, Icon, Job, Op, Operation, Status, Ui, Uuid, controls, egui};
 use crate::{Desktop, Page, right_sidebar::Activity};
 use regex::Regex;
-use std::{path::Path, sync::LazyLock};
+use ruca_workspace::index::remote::Online;
+use std::{
+    path::Path,
+    sync::{Arc, LazyLock},
+};
 
 pub(super) type Files = Vec<(String, String)>;
 
@@ -23,6 +27,7 @@ pub(super) struct Context {
     commit: Option<Attempt>,
     push: Option<Attempt>,
     resolving: bool,
+    pub online: Arc<Online>,
 }
 
 impl Context {
@@ -61,6 +66,7 @@ impl Context {
             commit,
             push,
             resolving: matches!(op, Op::Resolve(..)),
+            online: Arc::default(),
         }
     }
 }
@@ -70,6 +76,8 @@ impl Context {
 pub(super) enum Outcome {
     Done(String),
     RemoteError(Operation, String),
+    /// The user stopped it, which is no failure to fix.
+    Stopped(String),
 }
 
 #[derive(Default)]
@@ -173,6 +181,11 @@ impl Actions {
                 self.latest = Some(Ok(text));
                 return Some(context);
             }
+            Ok(Outcome::Stopped(text)) => {
+                self.committed_before_error = committed;
+                self.latest = Some(Ok(text));
+                return Some(context);
+            }
             Ok(Outcome::RemoteError(op, error)) => {
                 let push = matches!(op, Operation::Push { .. });
                 (context.push.take().filter(|_| push), error)
@@ -187,6 +200,28 @@ impl Actions {
             self.latest = Some(Err(error));
         }
         Some(context)
+    }
+
+    /// A way out while Git waits for a server, which can be for ever.
+    pub fn stop_offer(&self, ui: &mut Ui) {
+        let Some((context, _)) = &self.pending else {
+            return;
+        };
+        if !context.online.waiting() {
+            return;
+        }
+        ui.horizontal(|ui| {
+            let stopping = context.online.stopped();
+            if controls::ghost_button(ui, !stopping, "Stop").clicked() {
+                context.online.stop();
+            }
+            let text = if stopping {
+                "Stopping…"
+            } else {
+                "Waiting for the remote…"
+            };
+            ui.label(egui::RichText::new(text).size(12.0).weak());
+        });
     }
 
     pub fn notice(&mut self, ui: &mut Ui, worktree: &Path) {

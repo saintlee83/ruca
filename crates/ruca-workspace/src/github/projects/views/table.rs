@@ -3,7 +3,8 @@ mod rows;
 #[cfg(test)]
 mod tests;
 use super::{
-    Identity, Page, Request, Target, Value, failure, invalid, io, json, node_id, selected_page,
+    Identity, Page, Reader, Request, Target, Value, failure, invalid, io, json, node_id,
+    selected_page,
 };
 use crate::github::{
     manage::{graph_data, graph_request},
@@ -13,6 +14,7 @@ use serde::Deserialize;
 use std::{
     collections::BTreeSet,
     path::Path,
+    sync::Arc,
     time::{Duration, Instant},
 };
 
@@ -531,7 +533,7 @@ pub fn run(
     owner_type: &str,
     number: u32,
     selector: &Selector,
-) -> io::Result<Value> {
+) -> io::Result<(Value, Reader)> {
     let sel = Target::selection(path)?;
     let result = (|| {
         let host = sel
@@ -559,5 +561,6 @@ pub fn run(
             },
         )
     })();
-    Ok(result.unwrap_or_else(failure))
+    let reply = result.unwrap_or_else(failure);
+    Ok((reply, Reader(Arc::new(sel))))
 }

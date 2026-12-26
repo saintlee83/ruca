@@ -6,6 +6,10 @@ thread_local! {
     pub(super) static BEFORE_PUSH: RefCell<Option<Box<dyn Fn()>>> = const { RefCell::new(None) };
 }
 
+fn plan(path: &Path) -> io::Result<Plan> {
+    super::plan(path, &Online::default())
+}
+
 fn git(path: &Path, args: &[&str]) -> String {
     let output = Command::new("git")
         .current_dir(path)
@@ -77,7 +81,7 @@ fn a_plan_names_the_commits_it_replaces_and_sends_what_was_committed_since() -> 
     let tip = save(&path, "third");
     // Now it is another checkout than the one that was shown.
     assert!(plan.check(&path).is_err());
-    plan.send(&path)?;
+    plan.send(&path, &Online::default())?;
     assert_eq!(there(dir.path(), "topic"), tip);
     Ok(())
 }
@@ -90,7 +94,10 @@ fn commits_nobody_fetched_are_never_replaced() -> io::Result<()> {
     git(&other, &["switch", "-q", "topic"]);
     let theirs = save(&other, "theirs");
     git(&other, &["push", "-q", "origin", "topic"]);
-    let refused = shown.send(&path).unwrap_err().to_string();
+    let refused = shown
+        .send(&path, &Online::default())
+        .unwrap_err()
+        .to_string();
     assert!(
         refused.contains("only replaced while it is where"),
         "{refused}"
@@ -103,7 +110,7 @@ fn commits_nobody_fetched_are_never_replaced() -> io::Result<()> {
     assert_eq!(there(dir.path(), "topic"), theirs);
     // A fetch in the background does not widen what was agreed to.
     git(&path, &["fetch", "-q"]);
-    assert!(shown.send(&path).is_err());
+    assert!(shown.send(&path, &Online::default()).is_err());
     assert_eq!(there(dir.path(), "topic"), theirs);
     assert_eq!(plan(&path)?.replaced, 2);
     Ok(())
@@ -116,7 +123,10 @@ fn another_history_or_branch_than_the_one_shown_is_not_pushed() -> io::Result<()
     let shown = plan(&path)?;
     git(&path, &["reset", "-q", "--hard", "main"]);
     assert!(shown.check(&path).is_err());
-    let refused = shown.send(&path).unwrap_err().to_string();
+    let refused = shown
+        .send(&path, &Online::default())
+        .unwrap_err()
+        .to_string();
     assert!(refused.contains("no longer builds on"), "{refused}");
     git(&path, &["switch", "-qc", "elsewhere"]);
     assert!(shown.check(&path).is_err());
@@ -203,7 +213,7 @@ fn a_replaced_or_grafted_commit_does_not_hide_what_is_lost() -> io::Result<()> {
     save(&path, "unrelated");
     git(&path, &["replace", "--graft", "HEAD", &lost]);
     git(&path, &["merge-base", "--is-ancestor", &lost, "HEAD"]);
-    assert!(shown.send(&path).is_err());
+    assert!(shown.send(&path, &Online::default()).is_err());
     assert_eq!(there(dir.path(), "topic"), tip);
     Ok(())
 }
@@ -241,7 +251,7 @@ fn the_address_that_is_pushed_to_is_asked_and_kept() -> io::Result<()> {
     };
     pushed_to(&fork);
     // It has the same commit there, but it is not the place that was shown.
-    for refused in [before.check(&path), before.send(&path)] {
+    for refused in [before.check(&path), before.send(&path, &Online::default())] {
         let refused = refused.unwrap_err().to_string();
         assert!(refused.contains("another address"), "{refused}");
     }
@@ -252,7 +262,7 @@ fn the_address_that_is_pushed_to_is_asked_and_kept() -> io::Result<()> {
     git(&fork, &["update-ref", "refs/heads/topic", &main]);
     let refused = plan(&path).err().unwrap().to_string();
     assert!(refused.contains("another address"), "{refused}");
-    assert!(shown.send(&path).is_err());
+    assert!(shown.send(&path, &Online::default()).is_err());
     git(
         &path,
         &[
@@ -277,7 +287,7 @@ fn a_branch_that_moves_at_the_last_moment_is_pushed_as_it_was_looked_at() -> io:
     let repo = path.clone();
     let race = move || drop(git(&repo, &["reset", "-q", "--hard", "main"]));
     BEFORE_PUSH.set(Some(Box::new(race)));
-    let sent = shown.send(&path);
+    let sent = shown.send(&path, &Online::default());
     BEFORE_PUSH.set(None);
     sent?;
     assert_eq!(there(dir.path(), "topic"), own);

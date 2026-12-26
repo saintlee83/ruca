@@ -47,7 +47,11 @@ fn root(worktree: &Path) -> io::Result<PathBuf> {
 }
 
 pub(crate) fn command(path: &Path) -> Command {
-    let mut cmd = git::git(path);
+    quiet(git::git(path))
+}
+
+/// `cmd`, which then only reads and starts no file monitor.
+pub(crate) fn quiet(mut cmd: Command) -> Command {
     cmd.env("GIT_OPTIONAL_LOCKS", "0")
         .env("GIT_NO_LAZY_FETCH", "1")
         .env("GIT_TERMINAL_PROMPT", "0")

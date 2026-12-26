@@ -39,13 +39,39 @@ const NAMES_SHOWN: usize = 5;
 const MAX_DRAFTS: usize = 64;
 const TEXT_DELAY: f64 = 0.300;
 
-/// The regular files under `root`, by path in it. Symbolic links are not followed.
+/// The files under `root` that Git does not ignore.
 fn walk(root: &Path) -> impl Iterator<Item = PathBuf> + '_ {
-    ignore::WalkBuilder::new(root)
-        .hidden(false)
+    let mut walk = ignore::WalkBuilder::new(root);
+    walk.hidden(false)
         .require_git(false)
-        .filter_entry(|entry| entry.file_name() != ".git")
-        .build()
+        .filter_entry(|entry| entry.file_name() != ".git");
+    regular(root, &walk)
+}
+
+/// The Markdown files of the workspace, at most as many as [`files`] lists. As in Orca, notes
+/// that Git ignores are among them, and folders with a dot, except `.github`, are not.
+pub(crate) fn notes(root: &Path) -> Vec<PathBuf> {
+    let mut walk = ignore::WalkBuilder::new(root);
+    walk.standard_filters(false).filter_entry(|entry| {
+        let name = entry.file_name().as_encoded_bytes();
+        let folder = entry.file_type().is_some_and(|kind| kind.is_dir());
+        let left_out = name.starts_with(b".") && name != b".github" || name == b"node_modules";
+        entry.depth() == 0 || !folder || !left_out
+    });
+    let kinds = ["md", "mdx", "markdown"];
+    let note = |path: &PathBuf| {
+        let kind = path.extension();
+        kind.is_some_and(|kind| kinds.iter().any(|known| kind.eq_ignore_ascii_case(known)))
+    };
+    regular(root, &walk).filter(note).take(MAX_FILES).collect()
+}
+
+/// The regular files that are found, by path in `root`. Symbolic links are not followed.
+fn regular<'a>(
+    root: &'a Path,
+    walk: &ignore::WalkBuilder,
+) -> impl Iterator<Item = PathBuf> + use<'a> {
+    walk.build()
         .filter_map(Result::ok)
         .filter(|entry| entry.file_type().is_some_and(|kind| kind.is_file()))
         .filter_map(move |entry| entry.path().strip_prefix(root).ok().map(Path::to_owned))

@@ -7,7 +7,8 @@ use serde::Serialize;
 use std::{
     io::{self, BufRead, BufReader, Read, Seek},
     path::Path,
-    process::{Child, Command, Stdio},
+    process::{Child, Command, ExitStatus, Stdio},
+    sync::atomic::{AtomicBool, Ordering},
     time::{Duration, Instant},
 };
 
@@ -141,13 +142,105 @@ fn refused_fast_forward(mut input: impl BufRead) -> io::Result<bool> {
     }
 }
 
+/// The parts of a transfer that wait for its server. Only those can be stopped.
+#[derive(Default)]
+pub struct Online {
+    waiting: AtomicBool,
+    stopped: AtomicBool,
+}
+
+impl Online {
+    pub fn waiting(&self) -> bool {
+        self.waiting.load(Ordering::Relaxed)
+    }
+
+    /// Ends the transfer as soon as it waits for its server.
+    pub fn stop(&self) {
+        self.stopped.store(true, Ordering::Relaxed);
+    }
+
+    pub fn stopped(&self) -> bool {
+        self.stopped.load(Ordering::Relaxed)
+    }
+
+    /// Runs `cmd` until it ends or is stopped with whatever it started.
+    fn finish(&self, mut cmd: Command) -> io::Result<ExitStatus> {
+        if self.stopped() {
+            return Err(io::ErrorKind::Interrupted.into());
+        }
+        #[cfg(unix)]
+        std::os::unix::process::CommandExt::process_group(&mut cmd, 0);
+        let mut child = cmd.spawn()?;
+        self.waiting.store(true, Ordering::Relaxed);
+        let ended = loop {
+            match child.try_wait() {
+                Ok(None) if self.stopped() => {
+                    stop(&mut child);
+                    break Err(io::ErrorKind::Interrupted.into());
+                }
+                Ok(None) => std::thread::sleep(Duration::from_millis(20)),
+                Ok(Some(status)) => break Ok(status),
+                Err(error) => break Err(error),
+            }
+        };
+        self.waiting.store(false, Ordering::Relaxed);
+        #[cfg(test)]
+        pull_policy_tests::ENDED.with_borrow(|then| then.iter().for_each(|then| then()));
+        ended
+    }
+
+    /// [`lines`] for a Git that asks a server.
+    fn lines(&self, path: &Path, args: &[&str]) -> io::Result<String> {
+        let mut out = tempfile::tempfile()?;
+        let mut cmd = git::git(path);
+        cmd.env("GIT_TERMINAL_PROMPT", "0")
+            .args(args)
+            .stdout(out.try_clone()?)
+            .stderr(Stdio::null());
+        let ended = self.finish(cmd)?;
+        if !ended.success() {
+            return Err(io::Error::other(format!(
+                "Git {} failed ({ended})",
+                args[0]
+            )));
+        }
+        out.rewind()?;
+        let mut text = String::new();
+        out.take(1024 * 1024).read_to_string(&mut text)?;
+        Ok(text.trim_end_matches(['\r', '\n']).to_owned())
+    }
+}
+
+/// How things are after a push that was stopped: a server moves the branch in one step, and can do
+/// so after it has all commits.
+fn push_stopped(branch: &str, remote: &str) -> String {
+    format!(
+        "The push was stopped. {branch} on {remote} is as it was or has all your commits, never a part of them. Fetch to see which."
+    )
+}
+
 fn run(path: &Path, args: &[&str]) -> io::Result<()> {
+    run_with(path, args, None)
+}
+
+fn run_with(path: &Path, args: &[&str], online: Option<&Online>) -> io::Result<()> {
     let mut cmd = git::git(path);
+    // This very repository can be read by a user who allows no remote that is a folder. Hooks get
+    // the setting too, so nobody else has it changed.
+    if args.contains(&".") {
+        let set = match config(path, "protocol.file.allow")? {
+            None => config(path, "protocol.allow")?,
+            set => set,
+        };
+        if set.is_some_and(|set| set.eq_ignore_ascii_case("never")) {
+            cmd.args(["-c", "protocol.file.allow=user"]);
+        }
+    }
     cmd.env("GIT_TERMINAL_PROMPT", "0")
         .env("GIT_MERGE_AUTOEDIT", "no")
         .args(args)
         .stdout(Stdio::null());
-    let ok = if args.first() == Some(&"pull") && args.contains(&"--ff-only") {
+    let ok = if args.contains(&"--ff-only") {
         let mut child = cmd.stderr(Stdio::piped()).spawn()?;
         let denied = refused_fast_forward(BufReader::new(child.stderr.take().unwrap()));
         let status = child.wait()?;
@@ -156,7 +249,11 @@ fn run(path: &Path, args: &[&str]) -> io::Result<()> {
         }
         status
     } else {
-        cmd.stderr(Stdio::null()).status()?
+        cmd.stderr(Stdio::null());
+        match online {
+            Some(online) => online.finish(cmd)?,
+            None => cmd.status()?,
+        }
     };
     if !ok.success() {
         return Err(io::Error::other(format!(
@@ -524,6 +621,26 @@ pub fn transfer(
     selected: Option<&str>,
     selected_branch: Option<&str>,
 ) -> io::Result<Target> {
+    transfer_online(path, op, selected, selected_branch, None)
+}
+
+/// [`transfer`] that `online` can stop while it waits for the server: a fetch, a push, and of a
+/// fast-forward pull its fetch. The error is then of the kind `Interrupted` and says how things
+/// are.
+pub fn transfer_online(
+    path: &Path,
+    op: Operation,
+    selected: Option<&str>,
+    selected_branch: Option<&str>,
+    online: Option<&Online>,
+) -> io::Result<Target> {
+    let stopped = |told: &str| io::Error::new(io::ErrorKind::Interrupted, told);
+    let run_online = |args: &[&str], told: &str| match run_with(path, args, online) {
+        Err(error) if error.kind() == io::ErrorKind::Interrupted => Err(stopped(told)),
+        // It ended first, but what is to follow the fetch does not begin.
+        Ok(()) if args[0] == "fetch" && online.is_some_and(Online::stopped) => Err(stopped(told)),
+        done => done,
+    };
     checkout(path)?;
     let _mutation = super::activity::begin(path)?;
     let current = branch(path);
@@ -540,9 +657,9 @@ pub fn transfer(
         if let Some(name) = selected_branch {
             git::check_branch(path, name)?;
         }
-        run(
-            path,
+        run_online(
             &["fetch", "--prune", "--no-recurse-submodules", "--", remote],
+            "The fetch was stopped. Your files and local branches are as they were.",
         )?;
         return Ok(Target {
             remote: remote.into(),
@@ -561,6 +678,20 @@ pub fn transfer(
     match op {
         Operation::Pull { ff_only } => {
             let mut args = vec!["pull", "--no-recurse-submodules"];
+            // Only the fetch leaves the files alone, so it goes first and can be stopped. The pull
+            // is then from this repository, and does the rest as the user's configuration says.
+            let mut from = [remote, dest];
+            let fetched;
+            if ff_only && online.is_some() {
+                run_online(
+                    &["fetch", "--no-recurse-submodules", "--", remote, dest],
+                    "The pull was stopped while it was fetching. Your files and local branches are as they were.",
+                )?;
+                // By its ID, as another fetch can write the file anew.
+                fetched = lines(path, &["rev-parse", "--verify", "FETCH_HEAD^{commit}"])?;
+                check_oid(&fetched)?;
+                from = [".", &fetched];
+            }
             if ff_only {
                 args.push("--ff-only");
             } else if config(path, &format!("branch.{current}.rebase"))?.is_none()
@@ -569,7 +700,8 @@ pub fn transfer(
             {
                 args.push("--no-rebase");
             }
-            args.extend(["--", remote, dest]);
+            args.push("--");
+            args.extend(from);
             run(path, &args)?;
         }
         Operation::Push { force_with_lease } => {
@@ -597,7 +729,7 @@ pub fn transfer(
                 args.push(&lease);
             }
             args.extend(["--", remote, &refspec]);
-            run(path, &args)?;
+            run_online(&args, &push_stopped(dest, remote))?;
         }
         Operation::Fetch => unreachable!(),
     }
@@ -989,6 +1121,46 @@ mod fork_tests {
 #[cfg(test)]
 mod pull_policy_tests {
     use super::*;
+    use std::{cell::RefCell, sync::Arc};
+
+    thread_local! {
+        /// What happens right after a Git that asks a server ended.
+        pub(super) static ENDED: RefCell<Option<Box<dyn Fn()>>> = const { RefCell::new(None) };
+    }
+
+    #[test]
+    fn a_stop_that_comes_as_git_ends_holds_back_what_follows_a_fetch() {
+        let dir = tempfile::tempdir().unwrap();
+        let git = |args: &[&str]| {
+            let done = git::git(dir.path()).args(args).status().unwrap();
+            assert!(done.success(), "{args:?}");
+        };
+        git(&["init", "-q", "-b", "main"]);
+        git(&["config", "user.name", "Test"]);
+        git(&["config", "user.email", "t@example.invalid"]);
+        git(&["config", "commit.gpgSign", "false"]);
+        git(&["commit", "-q", "--allow-empty", "-m", "first"]);
+        git(&["init", "-q", "--bare", "remote.git"]);
+        git(&["remote", "add", "origin", "remote.git"]);
+        git(&["push", "-q", "-u", "origin", "main"]);
+        let transfer = |operation| {
+            let online = Arc::new(Online::default());
+            let late = online.clone();
+            ENDED.set(Some(Box::new(move || late.stop())));
+            let done = transfer_online(dir.path(), operation, None, None, Some(&online));
+            ENDED.set(None);
+            assert!(online.stopped());
+            done.map(|_| ()).map_err(|error| error.kind())
+        };
+        let stopped = Err(io::ErrorKind::Interrupted);
+        assert_eq!(transfer(Operation::Fetch), stopped);
+        assert_eq!(transfer(Operation::Pull { ff_only: true }), stopped);
+        // The server has it all, so this was not stopped.
+        let push = Operation::Push {
+            force_with_lease: false,
+        };
+        assert_eq!(transfer(push), Ok(()));
+    }
 
     #[test]
     fn only_a_local_final_git_diagnostic_can_request_pull_policy_guidance() {

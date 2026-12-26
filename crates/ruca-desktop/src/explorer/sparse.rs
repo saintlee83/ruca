@@ -79,7 +79,7 @@ impl Scope {
 /// Git for reading at `path`: the repository there cannot name a program for it to start as its
 /// file monitor.
 pub(crate) fn command(path: &Path) -> Command {
-    let mut command = Command::new("git");
+    let mut command = ruca_workspace::git_program(path);
     command
         .arg("-C")
         .arg(path)

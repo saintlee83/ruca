@@ -32,3 +32,8 @@ backend-release = [
 # executable stack before dispatch. Reserve 8 MiB, committed on demand.
 [target.'cfg(all(target_os = "windows", target_env = "msvc"))']
 rustflags = ["-C", "link-arg=/STACK:8388608"]
+
+# Tests draw the whole window, unoptimized, on a thread of their own, which has 2 MiB by default. One needs
+# 2.2 MiB on macOS. Give it what the app's main thread has.
+[env]
+RUST_MIN_STACK = "8388608"

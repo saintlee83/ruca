@@ -4,13 +4,13 @@ use super::{brackets::select, *};
 use egui::{ImeEvent, text::CCursorRange};
 use egui_kittest::kittest::NodeT;
 
-const NONE: Modifiers = Modifiers::NONE;
-const SHIFT: Modifiers = Modifiers::SHIFT;
-const COMMAND: Modifiers = Modifiers::COMMAND;
+pub(super) const NONE: Modifiers = Modifiers::NONE;
+pub(super) const SHIFT: Modifiers = Modifiers::SHIFT;
+pub(super) const COMMAND: Modifiers = Modifiers::COMMAND;
 
-type Press = (Modifiers, Key);
-const ENTER: Press = (NONE, Key::Enter);
-const TAB: Press = (NONE, Key::Tab);
+pub(super) type Press = (Modifiers, Key);
+pub(super) const ENTER: Press = (NONE, Key::Enter);
+pub(super) const TAB: Press = (NONE, Key::Tab);
 const OUTDENT: Press = (SHIFT, Key::Tab);
 const COMMENT: Press = (COMMAND, Key::Slash);
 const UP: Press = (Modifiers::ALT, Key::ArrowUp);
@@ -18,17 +18,17 @@ const DOWN: Press = (Modifiers::ALT, Key::ArrowDown);
 const DUPLICATE_UP: Press = (Modifiers::ALT.plus(SHIFT), Key::ArrowUp);
 const DUPLICATE_DOWN: Press = (Modifiers::ALT.plus(SHIFT), Key::ArrowDown);
 const DELETE: Press = (COMMAND.plus(SHIFT), Key::K);
-const UNDO: Press = (COMMAND, Key::Z);
-const REDO: Press = (COMMAND.plus(SHIFT), Key::Z);
+pub(super) const UNDO: Press = (COMMAND, Key::Z);
+pub(super) const REDO: Press = (COMMAND.plus(SHIFT), Key::Z);
 
-fn open(root: &Path, name: &str, text: &str) -> io::Result<Window> {
+pub(super) fn open(root: &Path, name: &str, text: &str) -> io::Result<Window> {
     let mut h = split(root, [("left.txt", "idle"), (name, text)], false)?;
     click_source(&mut h, name);
     Ok(h)
 }
 
 /// Puts `marked` into the file, as another program could.
-fn set(h: &mut Window, name: &str, marked: &str) {
+pub(super) fn set(h: &mut Window, name: &str, marked: &str) {
     let text = marked.replace(['^', '|'], "");
     let head = marked
         .replace('^', "")
@@ -50,7 +50,7 @@ fn caret(h: &Window, name: &str) -> CCursorRange {
     field.cursor.char_range().unwrap()
 }
 
-fn shown(h: &Window, name: &str) -> String {
+pub(super) fn shown(h: &Window, name: &str) -> String {
     let range = caret(h, name);
     let mut text: Vec<char> = texts(h)[1].chars().collect();
     let [head, anchor] = [range.primary.index, range.secondary.index];
@@ -61,13 +61,13 @@ fn shown(h: &Window, name: &str) -> String {
     text.into_iter().collect()
 }
 
-fn press(h: &mut Window, (modifiers, key): Press) {
+pub(super) fn press(h: &mut Window, (modifiers, key): Press) {
     h.key_press_modifiers(modifiers, key);
     h.run_steps(2);
 }
 
 /// One frame with all of these. The keys go up in the next one.
-fn frame(h: &mut Window, events: &[Event]) {
+pub(super) fn frame(h: &mut Window, events: &[Event]) {
     h.input_mut().events.extend(events.iter().cloned());
     h.step();
     for event in events {
@@ -78,7 +78,7 @@ fn frame(h: &mut Window, events: &[Event]) {
     h.run_steps(3);
 }
 
-fn down((modifiers, key): Press) -> Event {
+pub(super) fn down((modifiers, key): Press) -> Event {
     Event::Key {
         key,
         physical_key: None,

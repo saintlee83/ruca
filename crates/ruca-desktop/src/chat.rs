@@ -23,7 +23,7 @@ use std::{
 
 pub(crate) mod appearance;
 mod asks;
-mod attach;
+pub(crate) mod attach;
 mod automation_runs;
 mod background;
 pub(crate) use background::Queues;
@@ -59,6 +59,8 @@ mod notices;
 mod outputs;
 mod pictures;
 pub(crate) use pictures::pasted_picture;
+#[cfg(target_os = "macos")]
+pub(crate) use pictures::picked_picture;
 mod plan;
 mod queue;
 mod reply;
@@ -1371,7 +1373,7 @@ impl Chat {
         self.composer_input = editable.then_some(field_id);
         let (mut stop, mut retry) = (false, false);
         let mut exit_goal = false;
-        let paths = attach::dropped(ui);
+        let paths = attach::dropped(ui, ui.max_rect());
         if !paths.is_empty()
             && (viewing || !self.asks.attach(ui.ctx(), sessions, &paths))
             && editable
