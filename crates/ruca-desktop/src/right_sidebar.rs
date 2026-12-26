@@ -6,7 +6,9 @@ pub(crate) mod folder;
 pub(crate) mod put_back;
 
 use crate::Desktop;
+use crate::agent_list::transcripts::log::Log;
 use crate::agent_list::transcripts::resume::{self, Way};
+use crate::agent_list::transcripts::subagents::{self, Family};
 use crate::controls::{self, RowFill};
 use crate::icons::{self, Icon};
 use crate::navigation::Navigation;
@@ -1433,17 +1435,12 @@ impl Desktop {
         {
             self.error = Some(e.to_string());
         }
+        let marks = self.open_marks(ui.ctx(), now);
         Frame::new()
             .inner_margin(Margin::symmetric(8, 4))
             .show(ui, |ui| {
-                if ui
-                    .add(
-                        egui::TextEdit::singleline(&mut self.agent_search)
-                            .hint_text("Search inside sessions")
-                            .desired_width(f32::INFINITY),
-                    )
-                    .changed()
-                {
+                let field = self.agent_list.keys.field(ui, &mut self.agent_search);
+                if field.changed() {
                     self.agent_list.shown = crate::agent_list::PAGE;
                 }
                 // Orca's index status, and Enable while search is off.
@@ -1480,6 +1477,7 @@ impl Desktop {
                 Err(_) => self.error = Some("Could not enable search. Try again.".to_owned()),
             }
         }
+        let scroll = self.agent_list.keys.take_scroll();
         let query = self.agent_search.trim();
         let view = &self.settings.agent_history;
         let indexed =
@@ -1500,6 +1498,7 @@ impl Desktop {
             }
         }
         if view.empty() {
+            self.agent_list.keys.finish(ui.ctx(), vec![]);
             controls::empty_state(ui, "Select an agent in View options.");
             return;
         }
@@ -1527,8 +1526,11 @@ impl Desktop {
                 };
                 controls::empty_state(ui, message);
             }
+            self.agent_list.keys.finish(ui.ctx(), vec![]);
             return;
         }
+        // As the arrows of the search field go through them: only what is not folded away.
+        let mut drawn = vec![];
         let now_ms = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0, |d| d.as_millis() as u64);
@@ -1569,9 +1571,14 @@ impl Desktop {
                                 .then(|| row.preview.first())
                                 .flatten();
                             let height = if snippet.is_some() { 46. } else { 28. };
+                            drawn.push(row.chat);
+                            let current = self.agent_list.keys.marks(row.chat);
                             let (rect, response) =
-                                controls::row(ui, height, false, true, fill, &title);
+                                controls::row(ui, height, current, true, fill, &title);
                             let response = response.interact(Sense::click_and_drag());
+                            if current && scroll {
+                                response.scroll_to_me(None);
+                            }
                             if row.log.is_none()
                                 && response.drag_started_by(egui::PointerButton::Primary)
                             {
@@ -1603,7 +1610,18 @@ impl Desktop {
                                 row.updated_ms
                             };
                             let age = crate::chat::ago(when, now_ms);
-                            let age_width = 32.0;
+                            let mark = marks.of(row);
+                            let mut age_width = 32.0;
+                            if let Some(mark) = mark {
+                                age_width += 12.0;
+                                let dot = pos2(rect.right() - age_width, middle);
+                                mark.show(ui, dot, &response);
+                            }
+                            let keys = &self.agent_list.keys;
+                            keys.tell(ui, row.chat, rect, || match mark {
+                                Some(mark) => format!("{title}. {}", mark.says()),
+                                None => title.clone(),
+                            });
                             controls::text(
                                 ui,
                                 pos2(rect.left() + 28.0, middle),
@@ -1623,6 +1641,9 @@ impl Desktop {
                             let response = response.on_hover_ui(|ui| {
                                 ui.set_max_width(320.0);
                                 ui.label(egui::RichText::new(&title).strong());
+                                if let Some(mark) = mark {
+                                    ui.label(egui::RichText::new(mark.says()).size(12.0));
+                                }
                                 let model = row
                                     .model
                                     .as_deref()
@@ -1663,22 +1684,40 @@ impl Desktop {
                                     );
                                 }
                             });
+                            let held = mark.is_some_and(|mark| mark.terminal);
                             if row.log.is_some() {
                                 let mut resume = response.clicked().then_some(Way::Terminal);
                                 response.context_menu(|ui| {
-                                    resume = resume::menu(ui, row).or(resume);
+                                    resume = resume::menu(ui, row, held).or(resume);
                                 });
                                 if let Some(way) = resume {
                                     asked =
                                         Some(SessionAsk::Transcript(Box::new(row.clone()), way));
                                 }
+                                let family = self.agent_list.families.get(&row.chat);
+                                // Under the title of its session.
+                                let inside = Frame::new().inner_margin(Margin {
+                                    left: 20,
+                                    ..Default::default()
+                                });
+                                let ask = inside.show(ui, |ui| subagents::section(ui, row, family));
+                                // A read can wait for the next frame, a click cannot.
+                                if let Some(ask) = ask.inner
+                                    && (asked.is_none() || !matches!(ask, subagents::Ask::Read))
+                                {
+                                    asked = Some(SessionAsk::Subagent(Box::new(row.clone()), ask));
+                                }
                                 return;
                             }
                             if response.clicked() {
-                                asked = Some(SessionAsk::Resume(row.chat, SessionTarget::Open));
+                                asked = Some(SessionAsk::Open(Box::new(row.clone()), held));
                             }
                             // Orca's session row menu.
                             response.context_menu(|ui| {
+                                if held && ui.button(resume::JUMP).clicked() {
+                                    asked = Some(SessionAsk::Open(Box::new(row.clone()), true));
+                                    ui.close();
+                                }
                                 if ui.button("Open").clicked() {
                                     asked = Some(SessionAsk::Resume(row.chat, SessionTarget::Open));
                                     ui.close();
@@ -1784,14 +1823,39 @@ impl Desktop {
             }
             self.agent_list.shown += crate::agent_list::PAGE;
         }
+        if let Some(id) = self.agent_list.keys.finish(ui.ctx(), drawn) {
+            let mut rows = (self.agent_list.rows.iter()).chain(&self.agent_list.results.rows);
+            if let Some(row) = rows.find(|row| row.chat == id) {
+                let held = marks.of(row).is_some_and(|mark| mark.terminal);
+                asked = Some(SessionAsk::Open(Box::new(row.clone()), held));
+            }
+        }
         match asked {
             Some(SessionAsk::Resume(id, target)) => {
                 self.request_session(workspace, id, target);
             }
-            Some(SessionAsk::Transcript(row, way)) => match way {
-                Way::Terminal => self.request_transcript(ui.ctx(), workspace, &row),
-                Way::Chat => self.request_transcript_chat(ui.ctx(), workspace, &row),
-            },
+            // A chat that no terminal goes on with opens at once: it starts no agent.
+            Some(SessionAsk::Open(row, false)) if row.log.is_none() => {
+                self.request_session(workspace, row.chat, SessionTarget::Open);
+            }
+            Some(SessionAsk::Open(row, _) | SessionAsk::Transcript(row, Way::Terminal)) => {
+                self.request_open(ui.ctx(), workspace, &row);
+            }
+            Some(SessionAsk::Transcript(row, Way::Chat)) => {
+                self.request_transcript_chat(ui.ctx(), workspace, &row);
+            }
+            Some(SessionAsk::Transcript(row, Way::Log)) => {
+                let title = row.title.clone();
+                self.agent_list.log = row.log.map(|log| Log::open(ui.ctx(), title, log));
+            }
+            Some(SessionAsk::Subagent(_, subagents::Ask::Log(title, log))) => {
+                self.agent_list.log = Some(Log::open(ui.ctx(), title, log));
+            }
+            Some(SessionAsk::Subagent(row, subagents::Ask::Read)) => {
+                let families = &mut self.agent_list.families;
+                let old = families.remove(&row.chat);
+                families.extend(Family::load(ui.ctx(), &row, old).map(|family| (row.chat, family)));
+            }
             Some(SessionAsk::Handoff(id, agent, title)) => {
                 self.open_handoff(workspace.to_owned(), id, agent, title);
             }
@@ -1819,8 +1883,12 @@ impl Desktop {
 /// What a row of the Agents list asked for.
 enum SessionAsk {
     Resume(ruca_sessions::Uuid, SessionTarget),
+    /// To where it is open, or else open it. The flag says whether a terminal has it, as the
+    /// list knows it.
+    Open(Box<crate::agent_list::Row>, bool),
     /// One from an agent's own file.
     Transcript(Box<crate::agent_list::Row>, Way),
+    Subagent(Box<crate::agent_list::Row>, subagents::Ask),
     Handoff(ruca_sessions::Uuid, String, String),
 }
 

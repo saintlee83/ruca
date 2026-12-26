@@ -23,6 +23,7 @@ mod session_title;
 mod work;
 use crate::terminal_session::{Attachment, Copied};
 use crate::theme;
+pub(crate) use agent_state::AgentSession;
 pub(crate) use claude_panel::open_regular;
 use eframe::egui::{self, Color32, Event, FontId, Key, Modifiers, Pos2, Rect, Ui, Vec2};
 pub(crate) use feel::Feel;
@@ -287,9 +288,10 @@ impl Terminal {
         &self.cwd
     }
 
-    /// Whether it was started here with this command and still has its conversation.
-    pub(crate) fn runs(&self, argv: &[OsString]) -> bool {
-        self.conversation && self.argv.as_deref() == Some(argv)
+    /// The same for the agent of a chat that was started here to go on with it.
+    pub(crate) fn started_with_chat(mut self) -> Self {
+        self.conversation = true;
+        self
     }
 
     /// The command that starts the session again.

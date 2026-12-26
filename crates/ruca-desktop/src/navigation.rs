@@ -30,8 +30,8 @@ pub enum Navigation {
         ruca_sessions::Uuid,
         crate::workbench::agent_drop::SessionTarget,
     ),
-    /// A session from an agent's own file: the workspace, the session's folder and command.
-    ResumeTranscript(PathBuf, PathBuf, Vec<std::ffi::OsString>),
+    /// A session of the Agents list: the terminal that has it, or a new one to resume it in.
+    AgentSession(PathBuf, crate::agent_list::transcripts::resume::Visit),
     Activity(PathBuf, Option<crate::activity::ThreadKey>),
     ChatActivity(PathBuf, ChatTarget),
     Bot(crate::bots::Visit),
@@ -322,7 +322,7 @@ impl Desktop {
                 nav,
                 Navigation::CloseFile { .. }
                     | Navigation::ResumeConversation(..)
-                    | Navigation::ResumeTranscript(..)
+                    | Navigation::AgentSession(..)
                     | Navigation::ChatActivity(..)
                     | Navigation::Bot(..)
                     | Navigation::OpenTab(..)
@@ -370,7 +370,7 @@ impl Desktop {
                     self.next,
                     Some(
                         Navigation::ResumeConversation(..)
-                            | Navigation::ResumeTranscript(..)
+                            | Navigation::AgentSession(..)
                             | Navigation::ChatActivity(..)
                             | Navigation::Bot(..)
                             | Navigation::OpenTab(..)
@@ -404,9 +404,7 @@ impl Desktop {
             Navigation::ResumeConversation(path, chat, target) => {
                 self.visit_agent_session(path, chat, target)
             }
-            Navigation::ResumeTranscript(path, cwd, argv) => {
-                self.resume_transcript(ctx, path, cwd, argv)
-            }
+            Navigation::AgentSession(path, visit) => self.visit_session(ctx, path, visit),
             Navigation::Created(new) => self.open_created(ctx, *new),
             Navigation::Attached(visit) => self.visit_attached(ctx, *visit),
             Navigation::Launched(found) => self.show_file(ctx, *found),

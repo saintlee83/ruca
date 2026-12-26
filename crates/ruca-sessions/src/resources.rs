@@ -185,9 +185,22 @@ pub(crate) fn program(session: &Session) -> io::Result<Option<(u32, u64)>> {
     Ok(identity(session)?.map(|(_, _, pid, born)| (pid, born)))
 }
 
-/// A process of this session whose program has this name, or the name and a platform after it.
-pub fn find_program(session: &Session, name: &str) -> Option<(u32, u64)> {
-    let (pid, born) = program(session).ok()??;
+/// Whether a program goes by this name, or by the name and a platform after it.
+fn is_program(path: &Path, name: &str) -> bool {
+    let file = path.file_name().unwrap_or_default().to_string_lossy();
+    // Linux adds that the file was replaced: `codex (deleted)`.
+    file.split(['-', ' ']).next() == Some(name)
+        // Claude Code's installer names the file by its version: `claude/versions/2.1.358`.
+        || path
+            .parent()
+            .is_some_and(|folder| folder.ends_with(Path::new(name).join("versions")))
+}
+
+/// The processes of this session whose program goes by this name, without what one of them started.
+pub fn find_programs(session: &Session, name: &str) -> Vec<(u32, u64)> {
+    let Ok(Some((pid, born))) = program(session) else {
+        return vec![];
+    };
     let root = Root {
         session: session.id,
         workspace: 0,
@@ -195,15 +208,21 @@ pub fn find_program(session: &Session, name: &str) -> Option<(u32, u64)> {
         born,
         chat: None,
     };
-    let trees = collect(&[root], &HashSet::new()).ok()?;
-    let found = trees.get(&session.id)?.iter().find(|(pid, _)| {
-        native::executable(**pid).is_some_and(|path| {
-            let file = path.file_name().unwrap_or_default().to_string_lossy();
-            // Linux adds that the file was replaced: `codex (deleted)`.
-            file.split(['-', ' ']).next() == Some(name)
-        })
-    });
-    found.map(|(pid, row)| (*pid, row.born))
+    let Ok(mut trees) = collect(&[root], &HashSet::new()) else {
+        return vec![];
+    };
+    let rows = trees.remove(&session.id).unwrap_or_default();
+    let named: HashSet<u32> = (rows.keys().copied())
+        .filter(|pid| native::executable(*pid).is_some_and(|path| is_program(&path, name)))
+        .collect();
+    let started = |pid| {
+        let above = |pid: &u32| rows.get(pid)?.parent;
+        std::iter::successors(above(&pid), above).any(|pid| named.contains(&pid))
+    };
+    (rows.iter())
+        .filter(|(pid, _)| named.contains(pid) && !started(**pid))
+        .map(|(pid, row)| (*pid, row.born))
+        .collect()
 }
 
 /// Evidence about the original program only. Do not infer an agent from the
@@ -461,6 +480,19 @@ mod tests {
         let _ = child.kill();
         child.wait()?;
         result
+    }
+
+    #[test]
+    fn a_program_is_known_by_its_file_or_by_the_folder_of_its_versions() {
+        for (path, claude) in [
+            ("/opt/bin/claude", true),
+            ("/opt/bin/claude-linux-x64 (deleted)", true),
+            ("/home/me/.local/share/claude/versions/2.1.358", true),
+            ("/home/claude/project/versions/2.1.358", false),
+            ("/home/claude/bin/node", false),
+        ] {
+            assert_eq!(is_program(Path::new(path), "claude"), claude, "{path}");
+        }
     }
 }
 

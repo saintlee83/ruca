@@ -4000,6 +4000,7 @@ impl Desktop {
         self.jump_palette(ctx);
         self.quick_open(ctx);
         self.terminal_preview(ctx);
+        self.agent_session_dialogs(ctx);
         self.finish_file_drop(ctx);
         self.finish_navigation(ctx);
         self.finish_chat_drafts(ctx);
