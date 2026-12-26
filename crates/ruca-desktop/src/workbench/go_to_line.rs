@@ -7,7 +7,7 @@ use eframe::egui::{Context, Id};
 const BETWEEN: [char; 3] = [':', ',', '#'];
 
 /// The line and column a query names, counted from one.
-fn place(query: &str) -> Option<(usize, Option<usize>)> {
+pub(crate) fn place(query: &str) -> Option<(usize, Option<usize>)> {
     let mut numbers = query.strip_prefix(':')?.split(BETWEEN).map(str::trim);
     let line = numbers.next()?.parse().ok().filter(|line| *line > 0)?;
     let column = match numbers.next() {

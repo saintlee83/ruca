@@ -1,0 +1,427 @@
+//! Searches driven through the window, from the shortcut to the match in the editor.
+use super::*;
+use crate::tests::window;
+use egui::{Event, PointerButton};
+use egui_kittest::{Harness, kittest::Queryable};
+use std::fs;
+use std::time::Instant;
+
+type Window = Harness<'static, Desktop>;
+
+fn wait_until(h: &mut Window, what: &str, done: impl Fn(&Window) -> bool) {
+    let until = Instant::now() + Duration::from_secs(60);
+    while !done(h) {
+        assert!(Instant::now() < until, "never: {what}");
+        h.run_steps(2);
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+fn wait_for(h: &mut Window, label: &str) {
+    wait_until(h, label, |h| h.query_by_label(label).is_some());
+}
+
+fn type_text(h: &mut Window, text: &str) {
+    h.input_mut().events.push(Event::Text(text.into()));
+    h.run_steps(2);
+}
+
+fn search_shortcut(h: &mut Window) {
+    h.key_press_modifiers(Modifiers::COMMAND | Modifiers::SHIFT, Key::F);
+    h.run_steps(3);
+}
+
+/// Searches the text of the files for `query` and waits for the end.
+fn search_for(h: &mut Window, query: &str) {
+    h.state_mut().search.edited();
+    h.state_mut().search.draft.query = query.into();
+    h.state_mut().search.find();
+    wait_until(h, "the end of the search", |h| {
+        matches!(h.state().search.scan, Some((_, ScanState::Done(_))))
+            && h.query_by_label("Searching…").is_none()
+    });
+}
+
+fn click(h: &mut Window, label: &str) {
+    let pos = h.get_by_label(label).rect().center();
+    for pressed in [true, false] {
+        h.input_mut().events.push(Event::PointerMoved(pos));
+        h.input_mut().events.push(Event::PointerButton {
+            pos,
+            button: PointerButton::Primary,
+            pressed,
+            modifiers: Modifiers::NONE,
+        });
+        h.run_steps(1);
+    }
+    h.run_steps(5);
+}
+
+fn source(h: &Window, file: &str) -> egui::Id {
+    let root = h.state().workspace.as_ref().unwrap();
+    let tabs = &h.state().benches[root];
+    tabs.editor_id(root, Path::new(file)).with("source")
+}
+
+/// The characters before the selection in the editor of `file`, and what is selected.
+fn selected(h: &Window, file: &str) -> (usize, String) {
+    let explorer = h.state().explorer.as_ref().unwrap();
+    let doc = explorer.documents.iter().find(|doc| doc.path == *file);
+    let state = egui::TextEdit::load_state(&h.ctx, source(h, file)).unwrap();
+    let range = state.cursor.char_range().unwrap().as_sorted_char_range();
+    let text = &doc.unwrap().text;
+    let shown = egui::TextBuffer::char_range(text, range.clone());
+    (range.start, shown.to_owned())
+}
+
+fn is_front(h: &Window, file: &str) -> bool {
+    matches!(h.state().front_tab(), Some(Tab::File(path)) if path == Path::new(file))
+}
+
+#[test]
+fn a_result_opens_its_file_with_the_match_selected_whatever_became_of_the_file() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let mut h = window(root.path())?;
+    let folder = root.path().join("project");
+    let far = format!("{}끝 needle 셋", "가 ".repeat(400));
+    let text = format!("{}needle, needle\r\n{far}\r\n", "filler\r\n".repeat(3_000));
+    fs::write(folder.join("long.txt"), &text)?;
+    search_for(&mut h, "needle");
+    h.get_by_label("long.txt, 3 matches, expanded");
+    assert_eq!(
+        h.query_all_by_label("Line 3001: needle, needle").count(),
+        2,
+        "each match has a row"
+    );
+    // The match far to the right stands in its row, a little after the beginning.
+    let label = "Line 3002: …가 가 가 가 가 끝 needle 셋";
+    click(&mut h, label);
+    assert!(is_front(&h, "long.txt"));
+    let place = |text: &str| {
+        let text = text.replace("\r\n", "\n");
+        let at = text.rfind("needle").unwrap();
+        text[..at].chars().count()
+    };
+    assert_eq!(selected(&h, "long.txt"), (place(&text), "needle".into()));
+    let id = source(&h, "long.txt");
+    assert!(h.ctx.memory(|m| m.has_focus(id)));
+    let field = h.ctx.read_response(id).unwrap();
+    let row = field.rect.top() + field.rect.height() * 3_001.5 / 3_003.;
+    assert!(field.interact_rect.y_range().contains(row), "not in view");
+
+    // Unsaved lines above it, and the file changed since it was searched.
+    let unsaved = format!("한 줄\n두 줄\n{}", text.replace("\r\n", "\n"));
+    let explorer = h.state_mut().explorer.as_mut().unwrap();
+    explorer.documents[0].text.clone_from(&unsaved);
+    click(&mut h, label);
+    assert_eq!(selected(&h, "long.txt"), (place(&unsaved), "needle".into()));
+    assert!(h.state().has_edits());
+    let explorer = h.state_mut().explorer.as_mut().unwrap();
+    explorer.documents[0].text = "one\ntwo\n".into();
+    click(&mut h, label);
+    assert_eq!(selected(&h, "long.txt"), (8, String::new()));
+    assert_eq!(h.state().error, None);
+    Ok(())
+}
+
+#[test]
+fn a_result_leaves_the_preview_of_a_markdown_file_and_so_does_a_check_s_line() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let mut h = window(root.path())?;
+    let folder = root.path().join("project");
+    fs::write(folder.join("read.md"), "# One\n\nthe needle\n\nlast\n")?;
+    // Both a file that opens as preview by the setting and one that is in preview already.
+    h.state_mut().settings.markdown_view = "preview".into();
+    for _ in 0..2 {
+        search_for(&mut h, "needle");
+        click(&mut h, "Line 3: the needle");
+        assert!(is_front(&h, "read.md"));
+        assert!(h.state().previews.is_empty());
+        assert_eq!(selected(&h, "read.md"), (11, "needle".into()));
+        h.state_mut().previews.insert("read.md".into());
+        h.run_steps(3);
+    }
+    // As the Checks panel does.
+    h.state_mut().reveal_line = Some(("read.md".into(), 5));
+    h.state_mut().next = Some(Navigation::File("read.md".into()));
+    h.run_steps(5);
+    assert!(h.state().previews.is_empty());
+    assert_eq!(selected(&h, "read.md"), (19, String::new()));
+    // A line of another file changes nothing here.
+    h.state_mut().previews.insert("read.md".into());
+    h.state_mut().reveal_line = Some(("notes".into(), 1));
+    h.run_steps(3);
+    assert!(h.state().previews.contains(Path::new("read.md")));
+    Ok(())
+}
+
+#[test]
+fn a_result_in_a_file_the_editor_refuses_or_draws_is_shown_as_text() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let mut h = window(root.path())?;
+    let folder = root.path().join("project");
+    fs::write(folder.join("latin.txt"), b"caf\xe9\nfaire needle\n")?;
+    fs::write(
+        folder.join("mark.svg"),
+        "<svg>\n<!-- needle mark -->\n</svg>\n",
+    )?;
+    search_for(&mut h, "needle");
+    click(&mut h, "Line 2: faire needle");
+    assert!(h.state().open_failed.is_some());
+    click(&mut h, "Open anyway");
+    assert_eq!(selected(&h, "latin.txt"), (11, "needle".into()));
+
+    click(&mut h, "Line 2: <!-- needle mark -->");
+    assert_eq!(selected(&h, "mark.svg"), (11, "needle".into()));
+    // Its name alone still opens the picture.
+    h.state_mut().next = Some(Navigation::File("mark.svg".into()));
+    h.run_steps(3);
+    assert!(matches!(h.state().front_tab(), Some(Tab::Image(_))));
+
+    // A match whose file was never opened does not move the cursor of a file opened later.
+    click(&mut h, "Line 2: faire needle");
+    let app = h.state_mut();
+    app.search.chosen = Some(Hit::of(Path::new("gone"), 1, "needle", 0..6));
+    app.next = Some(Navigation::File("notes".into()));
+    h.run_steps(3);
+    assert!(h.state().search.chosen.is_none());
+    Ok(())
+}
+
+#[test]
+fn files_not_searched_are_named_and_open_from_the_list() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let mut h = window(root.path())?;
+    let folder = root.path().join("project");
+    fs::write(folder.join("huge.log"), "x\n".repeat(3_000_000))?;
+    search_for(&mut h, "needle");
+    assert!(h.query_by_label("No results").is_none());
+    h.get_by_label("No matches");
+    h.get_by_label("huge.log, not searched: over 5 MiB");
+    click(&mut h, "1 file not searched, expanded");
+    h.get_by_label("1 file not searched, collapsed");
+    assert!(
+        h.query_by_label("huge.log, not searched: over 5 MiB")
+            .is_none()
+    );
+    click(&mut h, "1 file not searched, collapsed");
+    click(&mut h, "huge.log, not searched: over 5 MiB");
+    assert_eq!(
+        h.state().open_failed.as_ref().unwrap().path,
+        Path::new("huge.log")
+    );
+    Ok(())
+}
+
+/// A search that finds what the test sends, and runs until its end is sent.
+fn running(h: &mut Window) -> (mpsc::Sender<Vec<Hit>>, mpsc::Sender<End>, Arc<AtomicBool>) {
+    search_for(h, "needle");
+    let (hits, found) = mpsc::channel();
+    let (ended, end) = mpsc::channel();
+    let cancelled = Arc::new(AtomicBool::new(false));
+    let job = Job::start(&h.ctx, move || end.recv().map_err(io::Error::other));
+    let worker = Worker {
+        job,
+        hits: found,
+        found: vec![],
+        cancelled: cancelled.clone(),
+    };
+    h.state_mut().search.scan.as_mut().unwrap().1 = ScanState::Running(worker);
+    h.run_steps(2);
+    (hits, ended, cancelled)
+}
+
+#[test]
+fn matches_show_while_the_search_runs_and_those_there_stay_where_they_are() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let mut h = window(root.path())?;
+    let hit = |path: &str, line| Hit::of(Path::new(path), line, "a needle", 2..8);
+    let (hits, ended, _) = running(&mut h);
+    h.get_by_label("Searching…");
+    assert!(h.query_by_label("Text").is_none());
+    hits.send(vec![hit("b.rs", 1), hit("b.rs", 2)]).unwrap();
+    h.run_steps(2);
+    let first = h.get_by_label("Line 1: a needle").rect();
+    let below = h.get_by_label("Searching…").rect().top();
+    assert!(below > h.get_by_label("Line 2: a needle").rect().top());
+
+    hits.send(vec![hit("a.rs", 3)]).unwrap();
+    h.run_steps(2);
+    assert_eq!(h.get_by_label("Line 1: a needle").rect(), first);
+    assert!(h.get_by_label("Line 3: a needle").rect().top() > first.top());
+
+    // While the names are listed again the matches wait: the names come above them.
+    let list_names = |h: &mut Window| {
+        let (go, listed) = mpsc::channel();
+        let names = h.state_mut().plus_files.as_mut().unwrap();
+        names.job = Some(Job::start(&egui::Context::default(), move || {
+            listed.recv().map_err(io::Error::other)
+        }));
+        h.run_steps(2);
+        go
+    };
+    let go = list_names(&mut h);
+    assert!(h.query_by_label("Line 1: a needle").is_none());
+    go.send((vec!["needle.md".into()], false)).unwrap();
+    wait_for(&mut h, "needle.md");
+    let first = h.get_by_label("Line 1: a needle").rect();
+
+    // So they do at the end. What came last is there, with the reason why there is no more.
+    let go = list_names(&mut h);
+    hits.send(vec![hit("c.rs", 4)]).unwrap();
+    let end = End {
+        cut: Some(Cut::Time),
+        ..Default::default()
+    };
+    ended.send(end).unwrap();
+    std::thread::sleep(Duration::from_millis(50));
+    h.run_steps(2);
+    h.get_by_label("Searching…");
+    assert!(h.query_by_label(TIME_CUT).is_none());
+    go.send((vec!["needle.md".into()], false)).unwrap();
+    wait_for(&mut h, TIME_CUT);
+    assert!(h.query_by_label("Searching…").is_none());
+    h.get_by_label("Line 4: a needle");
+    assert_eq!(h.get_by_label("Line 1: a needle").rect(), first);
+    Ok(())
+}
+
+#[test]
+fn a_new_query_another_panel_page_or_workspace_and_a_closed_panel_stop_the_search() -> io::Result<()>
+{
+    let root = tempfile::tempdir()?;
+    let mut h = window(root.path())?;
+    type Leave = fn(&mut Desktop);
+    let ways: [(&str, Leave); 5] = [
+        ("query", |app| app.search.draft.query.push('s')),
+        ("closed", |app| app.right_sidebar_open = false),
+        ("panel", |app| app.activity = Activity::Ports),
+        ("page", |app| app.page = crate::Page::Automations),
+        ("workspace", |app| {
+            app.search.select(Path::new("else"), Path::new("where"));
+        }),
+    ];
+    for (what, leave) in ways {
+        let (_hits, _ended, cancelled) = running(&mut h);
+        assert!(!cancelled.load(Ordering::Relaxed), "{what}");
+        leave(h.state_mut());
+        h.run_steps(1);
+        assert!(cancelled.load(Ordering::Relaxed), "{what}");
+        let app = h.state_mut();
+        app.right_sidebar_open = true;
+        app.activity = Activity::Explorer;
+        app.page = crate::Page::Workbench;
+        // What was asked for before is asked again once the panel is back.
+        if matches!(what, "closed" | "panel" | "page") {
+            wait_for(&mut h, "No results");
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn the_search_shortcut_takes_the_text_selected_in_the_editor() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let mut h = window(root.path())?;
+    let folder = root.path().join("project");
+    fs::write(
+        folder.join("code.rs"),
+        "  call(값);\r\n\r\n    next\r\nx\r\n",
+    )?;
+    h.state_mut().next = Some(Navigation::File("code.rs".into()));
+    h.run_steps(4);
+    let select = |h: &mut Window, from: usize, to: usize| {
+        use egui::text::{CCursor, CCursorRange};
+        let id = source(h, "code.rs");
+        let mut state = egui::TextEdit::load_state(&h.ctx, id).unwrap_or_default();
+        let range = CCursorRange::two(CCursor::new(to), CCursor::new(from));
+        state.cursor.set_char_range(Some(range));
+        state.store(&h.ctx, id);
+        h.ctx.memory_mut(|m| m.request_focus(id));
+        h.run_steps(2);
+    };
+    select(&mut h, 2, 9);
+    search_shortcut(&mut h);
+    assert_eq!(h.state().search.draft.query, "call(값)");
+    wait_for(&mut h, "Line 1: call(값);");
+    // The field has the keyboard now: its own selection is not the editor's.
+    h.state_mut().search.draft.query = "mine".into();
+    search_shortcut(&mut h);
+    assert_eq!(h.state().search.draft.query, "mine");
+
+    // A selection is text, also where patterns are looked for.
+    h.state_mut().search.draft.options.regex = true;
+    select(&mut h, 2, 9);
+    search_shortcut(&mut h);
+    assert_eq!(h.state().search.draft.query, r"call\(값\)");
+    wait_for(&mut h, "Line 1: call(값);");
+    h.state_mut().search.draft.options.regex = false;
+
+    // One letter is enough when it was selected, but not when it was typed.
+    select(&mut h, 21, 22);
+    search_shortcut(&mut h);
+    assert_eq!(h.state().search.draft.query, "x");
+    wait_for(&mut h, "Line 3: next");
+    type_text(&mut h, "l");
+    assert_eq!(h.state().search.draft.query, "l");
+    assert!(!h.state().search.draft.searchable());
+    // Without a selection, or with a blank one, the field keeps what it holds.
+    for (from, to) in [(4, 4), (0, 2)] {
+        select(&mut h, from, to);
+        search_shortcut(&mut h);
+        assert_eq!(h.state().search.draft.query, "l");
+    }
+
+    // Lines are joined without their indentation, and the length has a limit.
+    let search = &mut h.state_mut().search;
+    search.find_selected("  one two \r\n\r\n\tthree\n");
+    assert_eq!(search.draft.query, "one two three");
+    search.find_selected(&"가 나\n".repeat(5_000));
+    assert_eq!(search.draft.query.chars().count(), MAX_SELECTED);
+    assert_eq!(too_long(&search.draft.query, &Options::default()), None);
+    Ok(())
+}
+
+#[test]
+fn go_to_file_goes_to_the_place_typed_after_the_name() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let mut h = window(root.path())?;
+    let folder = root.path().join("project");
+    fs::create_dir(folder.join("deep"))?;
+    fs::write(folder.join("deep/name.rs"), "one\ntwo\nthr한ee\n")?;
+    h.state_mut().settings.markdown_view = "preview".into();
+    fs::write(folder.join("read.md"), "# One\n\nthree\n")?;
+    let whole = h.state().workspace.clone().unwrap().join("deep/name.rs");
+    let whole = format!("{}:2", whole.display());
+    for (query, label, file, at) in [
+        ("name.rs:3:5", "name.rs", "deep/name.rs", 12),
+        ("deep/name:2", "name.rs", "deep/name.rs", 4),
+        ("name.rs:3:", "name.rs", "deep/name.rs", 8),
+        (whole.as_str(), "name.rs", "deep/name.rs", 4),
+        ("read.md:3", "read.md", "read.md", 7),
+        ("name.rs:9999:1", "name.rs", "deep/name.rs", 15),
+    ] {
+        h.key_press_modifiers(Modifiers::COMMAND, Key::P);
+        h.run_steps(2);
+        type_text(&mut h, query);
+        wait_until(&mut h, label, |h| {
+            let palette = h.state().quick_open.as_ref().unwrap();
+            let shown = palette.shown.as_ref();
+            palette.listing.is_none()
+                && shown.is_some_and(|(asked, rows, ..)| {
+                    asked == query
+                        && rows
+                            .first()
+                            .is_some_and(|(path, _)| path == Path::new(file))
+                })
+        });
+        h.key_press(Key::Enter);
+        h.run_steps(5);
+        assert!(h.state().quick_open.is_none(), "{query}");
+        assert!(is_front(&h, file), "{query}");
+        assert_eq!(selected(&h, file), (at, String::new()), "{query}");
+    }
+    assert!(h.state().previews.is_empty());
+    assert_eq!(h.state().error, None);
+    Ok(())
+}

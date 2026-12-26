@@ -1,15 +1,18 @@
 //! Finds files of the open workspace by name and by content, skipping what Git ignores.
 
+mod content;
+
 use crate::Desktop;
 use crate::controls::{self, RowFill};
 use crate::icons::{self, Icon};
 use crate::job::Job;
 use crate::navigation::Navigation;
-use crate::right_sidebar::{RowAsk, explorer_row_menu};
+use crate::right_sidebar::{Activity, RowAsk, explorer_row_menu};
 use crate::shortcuts::{self, Command};
 use crate::tabs::Tab;
 use crate::theme;
 use crate::workbench::go_to_line;
+use content::{Cut, End, Hit, MAX_HITS, Why};
 use eframe::egui::text::{LayoutJob, TextFormat, TextWrapping};
 use eframe::egui::{
     self, Align2, Color32, FontId, Frame, Key, Margin, Modifiers, Pos2, Rect, Response, Sense,
@@ -17,35 +20,63 @@ use eframe::egui::{
 };
 use ignore::gitignore::{Gitignore, GitignoreBuilder};
 use std::collections::{HashSet, VecDeque};
-use std::fs;
 use std::io;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc;
+use std::time::Duration;
 use unicode_normalization::UnicodeNormalization;
 
-/// Listing and searching stop here: a larger workspace is covered in part.
+/// The names listed stop here: those of a larger workspace are covered in part.
 const MAX_FILES: usize = 50_000;
-const MAX_HITS: usize = 1_000;
-const MAX_FILE_BYTES: u64 = 1024 * 1024;
+/// What a list says at its end when it stopped at a limit.
+const NAMES_CUT: &str = "Only the first 50000 files are listed";
+const MATCHES_CUT: &str = "Only the first 2000 matches are listed";
+const LEFT_CUT: &str = "Only 200 of these files are listed";
+const TIME_CUT: &str = "Stopped after 60 seconds, not all files were searched";
 /// Orca's request limits: longer text is never scanned for, and a longer name query never
 /// listed.
 const MAX_TEXT_BYTES: usize = 8 * 1024;
 const MAX_NAME_BYTES: usize = 2 * 1024;
+/// Orca's limit for a query from selected text, in characters.
+const MAX_SELECTED: usize = 2 * 1024;
 /// The file names shown before Orca's Show all.
 const NAMES_SHOWN: usize = 5;
 /// Only the recently searched workspaces keep an in-memory draft.
 const MAX_DRAFTS: usize = 64;
 const TEXT_DELAY: f64 = 0.300;
 
-/// The files under `root` that Git does not ignore.
-fn walk(root: &Path) -> impl Iterator<Item = PathBuf> + '_ {
-    let mut walk = ignore::WalkBuilder::new(root);
-    walk.hidden(false)
+/// The regular files under `root` in the order of their names, by path in it, and as errors the
+/// folders that cannot be read. Symbolic links are not followed.
+fn entries(root: &Path) -> impl Iterator<Item = Result<PathBuf, PathBuf>> + Send + '_ {
+    fn unreadable(error: &ignore::Error) -> Option<&Path> {
+        match error {
+            ignore::Error::WithPath { path, .. } => Some(path),
+            ignore::Error::WithDepth { err, .. } => unreadable(err),
+            _ => None,
+        }
+    }
+    let inside = move |path: &Path| path.strip_prefix(root).ok().map(Path::to_owned);
+    ignore::WalkBuilder::new(root)
+        .hidden(false)
         .require_git(false)
-        .filter_entry(|entry| entry.file_name() != ".git");
-    regular(root, &walk)
+        .sort_by_file_name(|a, b| a.cmp(b))
+        .filter_entry(|entry| entry.file_name() != ".git")
+        .build()
+        .filter_map(move |entry| match entry {
+            Ok(entry) if entry.file_type()?.is_file() => inside(entry.path()).map(Ok),
+            Ok(_) => None,
+            // What went meanwhile is not missed.
+            Err(e) if e.io_error()?.kind() == io::ErrorKind::NotFound => None,
+            Err(e) => inside(unreadable(&e)?).map(Err),
+        })
+}
+
+/// The regular files under `root`, by path in it.
+fn walk(root: &Path) -> impl Iterator<Item = PathBuf> + '_ {
+    entries(root).filter_map(Result::ok)
 }
 
 /// The Markdown files of the workspace, at most as many as [`files`] lists. As in Orca, notes
@@ -143,16 +174,6 @@ fn best(files: &[PathBuf], query: &str, limit: usize) -> (Vec<PathBuf>, usize) {
     (paths.collect(), total)
 }
 
-#[derive(Debug, PartialEq)]
-pub struct Hit {
-    pub path: PathBuf,
-    /// Counted from one.
-    pub line: usize,
-    pub text: String,
-    /// Where in `text` the line matched, in bytes.
-    pub found: Range<usize>,
-}
-
 /// Orca's search options: Match Case, Match Whole Word, Use Regular Expression, and the
 /// files to include and to exclude, globs separated by commas.
 #[derive(Clone, Default, PartialEq)]
@@ -234,63 +255,6 @@ fn globs(patterns: &[String]) -> io::Result<Option<Gitignore>> {
     globs.build().map(Some).map_err(io::Error::other)
 }
 
-/// The lines under `root` that match `query` as `options` say, and whether the search
-/// stopped at its limit. Binary files and files over 1 MiB are skipped.
-// shortcut: one thread reads every file on each search, search in parallel or keep an index when workspaces outgrow it.
-fn grep(root: &Path, query: &str, options: &Options, cancelled: &AtomicBool) -> io::Result<Lines> {
-    let pattern = options.pattern(query).map_err(io::Error::other)?;
-    // `!` among the files to include leaves some out, as in Orca.
-    let (left_out, include): (Vec<_>, Vec<_>) = patterns(&options.include)
-        .into_iter()
-        .partition(|glob| glob.starts_with('!'));
-    let mut exclude = patterns(&options.exclude);
-    exclude.extend(left_out.iter().map(|glob| glob[1..].to_owned()));
-    let (include, exclude) = (globs(&include)?, globs(&exclude)?);
-    let named =
-        |globs: &Gitignore, path: &Path| globs.matched_path_or_any_parents(path, false).is_ignore();
-    let mut hits = Vec::new();
-    for path in walk(root).take(MAX_FILES) {
-        if cancelled.load(Ordering::Relaxed) {
-            break;
-        }
-        if include.as_ref().is_some_and(|globs| !named(globs, &path))
-            || exclude.as_ref().is_some_and(|globs| named(globs, &path))
-        {
-            continue;
-        }
-        let full = root.join(&path);
-        if fs::metadata(&full).map_or(true, |meta| meta.len() > MAX_FILE_BYTES) {
-            continue;
-        }
-        let Ok(bytes) = fs::read(&full) else { continue };
-        let Ok(text) = std::str::from_utf8(&bytes) else {
-            continue;
-        };
-        if text.contains('\0') || !pattern.is_match(text) {
-            continue;
-        }
-        for (index, line) in text.lines().enumerate() {
-            let Some(found) = pattern.find(line) else {
-                continue;
-            };
-            if hits.len() == MAX_HITS {
-                return Ok((hits, true));
-            }
-            // The line is shown trimmed and cut short; the match is kept where it lands there.
-            let lead = line.len() - line.trim_start().len();
-            let shown: String = line.trim().chars().take(200).collect();
-            let at = |byte: usize| byte.saturating_sub(lead).min(shown.len());
-            hits.push(Hit {
-                path: path.clone(),
-                line: index + 1,
-                found: at(found.start())..at(found.end()),
-                text: shown,
-            });
-        }
-    }
-    Ok((hits, false))
-}
-
 /// The Go to File palette while it is open.
 pub struct QuickOpen {
     pub query: String,
@@ -302,9 +266,9 @@ pub struct QuickOpen {
     partial: bool,
     /// The workspace's files opened lately, the latest first: Orca lists them first.
     recent: Vec<PathBuf>,
-    /// The text the rows were ranked for, the rows with their sections, and how many other
-    /// files match.
-    shown: Option<(String, FileRows, usize)>,
+    /// The text the rows were ranked for, the rows with their sections, how many other files
+    /// match, and the place it names in the one chosen.
+    shown: Option<(String, FileRows, usize, Option<Place>)>,
 }
 
 impl QuickOpen {
@@ -330,6 +294,37 @@ impl QuickOpen {
 
 /// Go to file's files, each with the section it is listed under.
 type FileRows = Vec<(PathBuf, &'static str)>;
+/// A line and perhaps a column, counted from one.
+type Place = (usize, Option<usize>);
+
+/// The file a query like `name.rs:42:7` is for, and the place in it. A colon can also be part
+/// of a file's name, which then goes first.
+fn target<'a>(files: &[PathBuf], query: &'a str) -> (&'a str, Option<Place>) {
+    let query = query.trim();
+    let named = |name: &str| {
+        let wanted = wanted(name);
+        // Not the letters in order alone: `a:42` would be found in `a:b42`.
+        files
+            .iter()
+            .any(|path| rank(path, &wanted).is_some_and(|rank| rank < 3))
+            || Path::new(name).is_absolute() && Path::new(name).is_file()
+    };
+    let mut name = query;
+    // Two numbers at most, the last of them perhaps still to be typed.
+    for _ in 0..2 {
+        match name.rsplit_once(':') {
+            Some((file, number))
+                if !file.is_empty()
+                    && number.bytes().all(|b| b.is_ascii_digit())
+                    && !named(name) =>
+            {
+                name = file;
+            }
+            _ => break,
+        }
+    }
+    (name, go_to_line::place(&query[name.len()..]))
+}
 
 /// Go to file's rows for `query`: an absolute path inside `root` that names a file, the
 /// recent files that match, then the best other matches; and how many more match.
@@ -420,13 +415,11 @@ impl FileList {
 
 /// What a text scan is for: the workspace, the query and the options.
 type Scan = (PathBuf, String, Options);
-/// The lines a scan found, and whether it stopped at its limit.
-type Lines = (Vec<Hit>, bool);
 
 /// What a text scan came to.
 enum Found {
-    /// The lines found, and whether the scan stopped at its limit.
-    Hits(Vec<Hit>, bool),
+    /// The matches, and what the scan did not get to.
+    Hits(Vec<Hit>, End),
     Failed(String),
     /// A limit kept the scan from running: the same input cannot do better.
     Skipped(&'static str),
@@ -441,7 +434,10 @@ enum ScanState {
 }
 
 struct Worker {
-    job: Job<Lines>,
+    job: Job<End>,
+    /// The matches found since the last frame, and those before.
+    hits: mpsc::Receiver<Vec<Hit>>,
+    found: Vec<Hit>,
     cancelled: Arc<AtomicBool>,
 }
 
@@ -460,6 +456,8 @@ pub(super) struct Draft {
     details: bool,
     /// Only an explicit request searches file contents. Editing the query ends it.
     text: bool,
+    /// The query is text selected elsewhere, which is searched for however short it is.
+    selected: bool,
 }
 
 enum Focus {
@@ -502,6 +500,8 @@ pub struct Search {
     /// An empty, open field lasts only until the workspace changes.
     open: bool,
     focus: Option<Focus>,
+    /// The match its file shows once that is open.
+    chosen: Option<Hit>,
 }
 
 impl Search {
@@ -548,6 +548,57 @@ impl Search {
     pub fn find(&mut self) {
         self.draft.text = true;
         self.focus_query();
+    }
+
+    /// Orca's Find with text selected: its lines without their indentation, one after another.
+    fn find_selected(&mut self, text: &str) {
+        let mut query = String::new();
+        for line in text.split(['\n', '\r']).map(str::trim) {
+            if !query.is_empty() && !line.is_empty() {
+                query.push(' ');
+            }
+            query.push_str(line);
+            if query.len() > 4 * MAX_SELECTED {
+                break;
+            }
+        }
+        if let Some((end, _)) = query.char_indices().nth(MAX_SELECTED) {
+            query.truncate(end);
+        }
+        if query.is_empty() {
+            return;
+        }
+        self.edited();
+        // It is text, not a pattern.
+        self.draft.query = if self.draft.options.regex {
+            regex::escape(&query)
+        } else {
+            query
+        };
+        self.draft.selected = true;
+    }
+
+    /// Whether a match in `path` waits for the editor to show it.
+    pub(crate) fn waits_for(&self, path: &Path) -> bool {
+        self.chosen.as_ref().is_some_and(|hit| hit.path == path)
+    }
+
+    /// Where the match chosen in `path` is in `text`, once.
+    pub(crate) fn take_place(&mut self, path: &Path, text: &str) -> Option<Range<usize>> {
+        let hit = self.chosen.take_if(|hit| hit.path == path)?;
+        Some(hit.place(text))
+    }
+
+    /// Another file was opened instead.
+    pub(crate) fn opened(&mut self, path: &Path) {
+        self.chosen.take_if(|hit| hit.path != path);
+    }
+
+    /// Ends a scan that nobody sees. The panel starts it again when it comes back.
+    pub(crate) fn out_of_sight(&mut self) {
+        if self.pending() {
+            self.scan = None;
+        }
     }
 
     /// A panel-local Find selects the text without starting a content scan.
@@ -667,6 +718,7 @@ impl Search {
 
     fn edited(&mut self) {
         self.draft.text = false;
+        self.draft.selected = false;
         self.all_names = false;
         self.invalidate();
     }
@@ -697,9 +749,10 @@ impl Search {
         )
     }
 
-    fn advance(&mut self, ctx: &egui::Context, now: f64) {
+    /// `named` once the names are listed. They go above the matches, which wait for them.
+    fn advance(&mut self, ctx: &egui::Context, now: f64, named: bool) {
         let draft = &self.draft;
-        if !draft.text || !searchable(&draft.query) {
+        if !draft.text || !draft.searchable() {
             self.scan = None;
             return;
         }
@@ -729,14 +782,32 @@ impl Search {
                     let (root, query, options) = scan.clone();
                     let cancelled = Arc::new(AtomicBool::new(false));
                     let flag = Arc::clone(&cancelled);
-                    let job = Job::start(ctx, move || grep(&root, &query, &options, &flag));
-                    ScanState::Running(Worker { job, cancelled })
+                    let (tx, hits) = mpsc::channel();
+                    let repaint = ctx.clone();
+                    let send = move |hits| {
+                        let _ = tx.send(hits);
+                        // A frame for every file would keep the window busy.
+                        repaint.request_repaint_after(Duration::from_millis(50));
+                    };
+                    let job = Job::start(ctx, move || {
+                        content::scan(&root, &query, &options, content::TIME_LIMIT, &flag, send)
+                    });
+                    ScanState::Running(Worker {
+                        job,
+                        hits,
+                        found: vec![],
+                        cancelled,
+                    })
                 };
             }
+            ScanState::Running(_) if !named => {}
             ScanState::Running(worker) => {
-                if let Some(result) = worker.job.poll() {
-                    *state = ScanState::Done(match result {
-                        Ok((hits, cut)) => Found::Hits(hits, cut),
+                // Asked first: no match comes after the end.
+                let ended = worker.job.poll();
+                worker.found.extend(worker.hits.try_iter().flatten());
+                if let Some(ended) = ended {
+                    *state = ScanState::Done(match ended {
+                        Ok(end) => Found::Hits(std::mem::take(&mut worker.found), end),
                         Err(e) => Found::Failed(e.to_string()),
                     });
                 }
@@ -759,9 +830,13 @@ fn too_long(query: &str, options: &Options) -> Option<&'static str> {
     }
 }
 
-/// Orca scans text for two characters or more: one alone matches too much to be of use.
-fn searchable(query: &str) -> bool {
-    query.trim().chars().count() >= 2
+impl Draft {
+    /// Orca scans text for two characters or more: one alone matches too much to be of use,
+    /// unless it is what the user selected.
+    fn searchable(&self) -> bool {
+        let least = if self.selected { 1 } else { 2 };
+        self.query.trim().chars().count() >= least
+    }
 }
 
 /// Orca's summary of the include and exclude patterns in effect, empty when there are none.
@@ -790,43 +865,58 @@ enum Row<'a> {
     SearchText,
     /// Holds the ask's place while its scan runs.
     Searching,
-    /// A file with lines found: how many, and whether they are folded away.
+    /// A file with matches: how many, and whether they are folded away.
     File(&'a Path, usize, bool),
-    /// A line found, and how many digits the file's line numbers take.
+    /// A match in its line, and how many digits the file's line numbers take.
     Line(&'a Hit, usize),
+    /// How many files the scan did not search, and whether they are folded away.
+    Left(usize, bool),
+    /// One of them, and why.
+    Unsearched(&'a Path, Why),
 }
+
+/// Stands for the files not searched among those folded: no file has this path.
+const LEFT: &str = "";
 
 impl Row<'_> {
     /// The rows the keys land on and Enter or a click acts on.
     fn selectable(&self) -> bool {
         matches!(
             self,
-            Row::Name(_) | Row::ShowAll(_) | Row::SearchText | Row::File(..) | Row::Line(..)
+            Row::Name(_)
+                | Row::ShowAll(_)
+                | Row::SearchText
+                | Row::File(..)
+                | Row::Line(..)
+                | Row::Left(..)
+                | Row::Unsearched(_, Why::Large | Why::Encoding)
         )
     }
 }
 
 /// Orca's combined rows. `names` holds the names shown, how many answer and whether the
 /// listing was cut short, or nothing while there is nothing true to say of them; `text` is
-/// the outcome of the scan asked for, and `pending` whether one runs for it.
+/// the outcome of the scan asked for, and `running` what one that still runs has found.
 fn combined_rows<'a>(
     names: Option<(&'a [PathBuf], usize, bool)>,
     text: Option<&'a Found>,
-    pending: bool,
+    running: Option<&'a [Hit]>,
     can_ask: bool,
     folded: &HashSet<PathBuf>,
 ) -> Vec<Row<'a>> {
-    let text = text.filter(|_| !pending);
+    let text = text.filter(|_| running.is_none());
     // A miss on both halves is one row. Without an ask the text never ran: that is no miss.
     let no_names = names.is_some_and(|(_, total, cut)| total == 0 && !cut);
-    if no_names && matches!(text, Some(Found::Hits(hits, false)) if hits.is_empty()) {
+    if no_names
+        && matches!(text, Some(Found::Hits(hits, end)) if hits.is_empty() && *end == End::default())
+    {
         return vec![Row::Note("No results")];
     }
     let mut rows = vec![];
     match names {
         Some((_, 0, cut)) => rows.extend([
             Row::Heading("Files", String::new()),
-            Row::Note(if cut { "Too many matches" } else { "No files" }),
+            Row::Note(if cut { NAMES_CUT } else { "No files" }),
         ]),
         Some((shown, total, cut)) => {
             let count = if cut {
@@ -839,12 +929,22 @@ fn combined_rows<'a>(
             if total > shown.len() {
                 rows.push(Row::ShowAll(total));
             }
+            if cut {
+                rows.push(Row::Note(NAMES_CUT));
+            }
         }
         None => {}
     }
+    // More matches come after those there are, so that no row moves under the pointer.
+    if let Some(hits) = running {
+        if !hits.is_empty() {
+            text_rows(&mut rows, hits, format!("{}+", hits.len()), folded);
+        }
+        rows.push(Row::Searching);
+        return rows;
+    }
     let heading = || Row::Heading("Text", String::new());
     match text {
-        _ if pending => rows.push(Row::Searching),
         None if can_ask => rows.push(Row::SearchText),
         None => {}
         // A failure may pass; a limit settles the same input the same way again.
@@ -855,43 +955,55 @@ fn combined_rows<'a>(
             }
         }
         Some(Found::Skipped(why)) => rows.extend([heading(), Row::Note(why)]),
-        Some(Found::Hits(hits, cut)) if hits.is_empty() => {
-            rows.extend([
-                heading(),
-                Row::Note(if *cut {
-                    "Too many matches"
-                } else {
-                    "No matches"
-                }),
-            ]);
-            if *cut && can_ask {
-                rows.push(Row::SearchText);
-            }
-        }
-        Some(Found::Hits(hits, cut)) => {
-            let count = match (hits.len(), *cut) {
-                (MAX_HITS.., _) => format!("{MAX_HITS}+"),
-                (count, true) => format!("{count}+"),
-                (count, false) => count.to_string(),
-            };
-            rows.push(Row::Heading("Text", count));
-            let mut digits = 1;
-            for (at, hit) in hits.iter().enumerate() {
-                let fold = folded.contains(&hit.path);
-                if at == 0 || hits[at - 1].path != hit.path {
-                    let lines = hits[at..].iter().take_while(|h| h.path == hit.path);
-                    let (count, last) =
-                        lines.fold((0, 0), |(n, last), h| (n + 1, h.line.max(last)));
-                    digits = last.to_string().len();
-                    rows.push(Row::File(&hit.path, count, fold));
+        Some(Found::Hits(hits, end)) => {
+            // The heading is in view, the end of a long list is not.
+            let count = match end.cut {
+                Some(Cut::Matches) => format!("first {MAX_HITS} matches"),
+                Some(Cut::Time) => {
+                    let limit = content::TIME_LIMIT.as_secs();
+                    format!("{}, stopped after {limit} s", hits.len())
                 }
-                if !fold {
-                    rows.push(Row::Line(hit, digits));
+                None if hits.is_empty() => String::new(),
+                None => hits.len().to_string(),
+            };
+            text_rows(&mut rows, hits, count, folded);
+            match end.cut {
+                Some(Cut::Matches) => rows.push(Row::Note(MATCHES_CUT)),
+                Some(Cut::Time) => rows.push(Row::Note(TIME_CUT)),
+                None if hits.is_empty() => rows.push(Row::Note("No matches")),
+                None => {}
+            }
+            if end.left_out > 0 {
+                let fold = folded.contains(Path::new(LEFT));
+                rows.push(Row::Left(end.left_out, fold));
+                let left = end.left.iter().filter(|_| !fold);
+                rows.extend(left.map(|(path, why)| Row::Unsearched(path, *why)));
+                if !fold && end.left.len() < end.left_out {
+                    rows.push(Row::Note(LEFT_CUT));
                 }
             }
         }
     }
     rows
+}
+
+/// The matches under a heading with their `count`, those of a file under the file.
+fn text_rows<'a>(
+    rows: &mut Vec<Row<'a>>,
+    hits: &'a [Hit],
+    count: String,
+    folded: &HashSet<PathBuf>,
+) {
+    rows.push(Row::Heading("Text", count));
+    for hits in hits.chunk_by(|a, b| a.path == b.path) {
+        let path = &hits[0].path;
+        let fold = folded.contains(path);
+        rows.push(Row::File(path, hits.len(), fold));
+        if !fold {
+            let digits = hits[hits.len() - 1].line.to_string().len();
+            rows.extend(hits.iter().map(|hit| Row::Line(hit, digits)));
+        }
+    }
 }
 
 /// Orca's highlighted row: the first text result after an ask from the keys, else the row
@@ -939,7 +1051,8 @@ fn preview(hit: &Hit) -> (String, &str, &str) {
     let after = &text[hit.found.end..];
     let count = before.chars().count();
     if count + matched.chars().count() <= 26 || count <= 12 {
-        return (before.to_owned(), matched, after);
+        let cut = if hit.cut { "…" } else { "" };
+        return (format!("{cut}{before}"), matched, after);
     }
     let start = before
         .char_indices()
@@ -961,6 +1074,25 @@ fn preview(hit: &Hit) -> (String, &str, &str) {
 }
 
 impl Desktop {
+    /// `sidebar.search.toggle`: the Explorer's field takes the keyboard, and the text it holds
+    /// is searched for, or what is selected in the editor that has the keyboard.
+    pub(crate) fn find_in_files(&mut self, ctx: &egui::Context) {
+        if let (Some(root), Some(Tab::File(file))) = (&self.workspace, self.front_tab())
+            && let Some(explorer) = &self.explorer
+            && let Some(doc) = explorer.documents.iter().find(|doc| doc.path == *file)
+            && let source = self.benches[root].editor_id(root, file).with("source")
+            && ctx.memory(|m| m.has_focus(source))
+            && let Some(state) = egui::TextEdit::load_state(ctx, source)
+            && let Some(range) = state.cursor.char_range()
+        {
+            let text = egui::TextBuffer::char_range(&doc.text, range.as_sorted_char_range());
+            self.search.find_selected(text);
+        }
+        self.right_sidebar_open = true;
+        self.activity = Activity::Explorer;
+        self.search.find();
+    }
+
     /// `worktree.quickOpen`: a palette over the workspace's files.
     pub(crate) fn quick_open(&mut self, ctx: &egui::Context) {
         let front = self
@@ -1014,10 +1146,11 @@ impl Desktop {
                 }
                 // Ranking every file is too much to repeat each frame.
                 if shown.as_ref().map(|(ranked, ..)| ranked.as_str()) != Some(query) {
-                    let (rows, more) = file_rows(root, files, recent, query);
-                    *shown = Some((query.to_owned(), rows, more));
+                    let (name, place) = target(files, query);
+                    let (rows, more) = file_rows(root, files, recent, name);
+                    *shown = Some((query.to_owned(), rows, more, place));
                 }
-                let (_, paths, more) = shown.as_ref().unwrap();
+                let (_, paths, more, _) = shown.as_ref().unwrap();
                 let mut rows: Vec<controls::PaletteRow> = paths
                     .iter()
                     .map(|(path, section)| {
@@ -1059,11 +1192,20 @@ impl Desktop {
         }
         // The rows after the files are notes: choosing one changes nothing.
         let picked = chosen.and_then(|index| {
-            let (_, paths, _) = self.quick_open.as_ref()?.shown.as_ref()?;
-            paths.get(index).map(|(path, _)| path.clone())
+            let palette = self.quick_open.as_ref()?;
+            let (_, paths, _, place) = palette.shown.as_ref()?;
+            let (path, _) = paths.get(index)?;
+            Some((palette.root.clone(), path.clone(), *place))
         });
-        if let Some(path) = picked {
+        if let Some((root, path, place)) = picked {
             self.quick_open = None;
+            if let Some((line, column)) = place
+                && let Some(at) = crate::terminal::SourcePosition::from_one_based(line, column)
+            {
+                self.go_to(ctx, &root, &path, at);
+                // A match in it may still wait, if the file was refused before.
+                self.search.chosen = None;
+            }
             self.next = Some(Navigation::File(path));
         } else if closed {
             self.quick_open = None;
@@ -1330,16 +1472,20 @@ impl Desktop {
             Some((shown, all.len(), partial))
         };
 
-        let can_ask = searchable(&query);
+        let can_ask = search.draft.searchable();
         if ask && can_ask {
             search.ask();
         }
-        search.advance(ui.ctx(), ui.input(|i| i.time));
-        let text = match &search.scan {
-            Some((_, ScanState::Done(found))) => Some(found),
-            _ => None,
+        search.advance(ui.ctx(), ui.input(|i| i.time), !names_loading);
+        let (text, running) = match &search.scan {
+            None => (None, None),
+            Some((_, ScanState::Done(found))) => (Some(found), None),
+            Some((_, ScanState::Running(worker))) if !names_loading => {
+                (None, Some(&worker.found[..]))
+            }
+            Some(_) => (None, Some(&[][..])),
         };
-        let list = combined_rows(names, text, search.pending(), can_ask, &search.folded);
+        let list = combined_rows(names, text, running, can_ask, &search.folded);
 
         let mut active = highlighted(&list, search.active, search.text_first, names_loading);
         if up || down {
@@ -1436,15 +1582,18 @@ impl Desktop {
             return true;
         }
         enum Pick {
-            Open(PathBuf, Option<usize>),
+            Open(PathBuf, Option<Hit>),
             ShowAll,
             Ask,
             Fold(PathBuf),
         }
         let pick = picked.and_then(|at| match &list[at] {
-            Row::Name(path) => Some(Pick::Open(path.to_path_buf(), None)),
-            Row::Line(hit, _) => Some(Pick::Open(hit.path.clone(), Some(hit.line))),
+            Row::Name(path) | Row::Unsearched(path, _) => {
+                Some(Pick::Open(path.to_path_buf(), None))
+            }
+            Row::Line(hit, _) => Some(Pick::Open(hit.path.clone(), Some((*hit).clone()))),
             Row::File(path, ..) => Some(Pick::Fold(path.to_path_buf())),
+            Row::Left(..) => Some(Pick::Fold(LEFT.into())),
             Row::ShowAll(_) => Some(Pick::ShowAll),
             Row::SearchText => Some(Pick::Ask),
             _ => None,
@@ -1459,8 +1608,8 @@ impl Desktop {
             field.request_focus();
         }
         match pick {
-            Some(Pick::Open(path, line)) => {
-                self.reveal_line = line.map(|line| (path.clone(), line));
+            Some(Pick::Open(path, hit)) => {
+                search.chosen = hit;
                 self.next = Some(Navigation::File(path));
             }
             // Show all goes with its row, so the highlight starts again from the top.
@@ -1588,7 +1737,19 @@ fn row_label(row: &Row, query: &str) -> String {
             let shown = format!("{before}{matched}{after}");
             format!("Line {}: {}", hit.line, shown.trim())
         }
+        Row::Left(count, folded) => {
+            let state = if *folded { "collapsed" } else { "expanded" };
+            format!("{}, {state}", not_searched(*count))
+        }
+        Row::Unsearched(path, why) => {
+            format!("{}, not searched: {}", path.display(), why.text())
+        }
     }
+}
+
+fn not_searched(count: usize) -> String {
+    let files = if count == 1 { "file" } else { "files" };
+    format!("{count} {files} not searched")
 }
 
 /// One elided line in `font` from parts in their own colors, a marked part on Orca's
@@ -1738,6 +1899,17 @@ fn draw_row(
                 muted,
             );
         }
+        Row::Left(count, _) => {
+            line(ui, left, right, &not_searched(*count), 12.0, muted);
+        }
+        Row::Unsearched(path, why) => {
+            let (name, folder) = name_and_folder(path);
+            icon(ui, crate::file_icons::for_path(&name));
+            let why = at_right(ui, why.text());
+            let to = why.left() - 6.0;
+            let used = line(ui, left + 20.0, to, &name, 12.0, muted);
+            line(ui, left + 26.0 + used, to, &folder, 11.0, muted);
+        }
         Row::Line(hit, digits) => {
             // Orca's line numbers end in one column per file, at its 28-point indent.
             let font = theme::sans(11.0);
@@ -1762,7 +1934,10 @@ fn draw_row(
         }
     }
     let tip = match row {
-        Row::Name(path) | Row::File(path, ..) => path.display().to_string(),
+        Row::Name(path) | Row::File(path, ..) | Row::Unsearched(path, _) => {
+            path.display().to_string()
+        }
+        Row::Note(note) => (*note).to_owned(),
         Row::Line(hit, _) => format!("{}:{}", hit.path.display(), hit.line),
         Row::Failed(why) => (*why).to_owned(),
         _ => String::new(),
@@ -1793,8 +1968,56 @@ fn draw_row(
 }
 
 #[cfg(test)]
+mod window_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
+    use std::borrow::Cow;
+    use std::fs;
+
+    /// Everything the scan finds, and how it ended.
+    fn grep(root: &Path, query: &str, options: &Options) -> io::Result<(Vec<Hit>, End)> {
+        let mut found = vec![];
+        let running = AtomicBool::new(false);
+        let end = content::scan(
+            root,
+            query,
+            options,
+            content::TIME_LIMIT,
+            &running,
+            |hits| {
+                found.extend(hits);
+            },
+        )?;
+        Ok((found, end))
+    }
+
+    #[test]
+    fn a_query_names_a_place_after_the_file_unless_the_file_has_the_colon() {
+        let files = ["src/name.rs", "log:42", "b/a:b42"].map(PathBuf::from);
+        for (query, name, place) in [
+            ("name.rs", "name.rs", None),
+            (" src/name.rs:42 ", "src/name.rs", Some((42, None))),
+            ("name.rs:42:7", "name.rs", Some((42, Some(7)))),
+            // While it is typed, the file stays listed.
+            ("name.rs:", "name.rs", None),
+            ("name.rs:42:", "name.rs", Some((42, None))),
+            ("other.rs:3", "other.rs", Some((3, None))),
+            ("name.rs:x", "name.rs:x", None),
+            // Some tools count columns from zero.
+            ("name.rs:1:0", "name.rs", Some((1, Some(0)))),
+            ("log:42", "log:42", None),
+            ("log:4", "log:4", None),
+            ("log:42:7", "log:42", Some((7, None))),
+            ("log:42:7:2", "log:42", Some((7, Some(2)))),
+            ("log:77", "log", Some((77, None))),
+            // Its letters are in `b/a:b42` in this order, but that is no reason.
+            ("a:42", "a", Some((42, None))),
+        ] {
+            assert_eq!(target(&files, query), (name, place), "{query}");
+        }
+    }
 
     #[test]
     fn go_to_file_lists_recents_first_counts_the_rest_and_opens_absolute_paths() {
@@ -1916,13 +2139,7 @@ mod tests {
         );
         assert!(matches(&listed, "zzz", 9).is_empty());
 
-        let (mut hits, partial) = grep(
-            root.path(),
-            "NEEDLE",
-            &Options::default(),
-            &AtomicBool::new(false),
-        )?;
-        hits.sort_by(|a, b| (&a.path, a.line).cmp(&(&b.path, b.line)));
+        let (hits, end) = grep(root.path(), "NEEDLE", &Options::default())?;
         let found: Vec<_> = hits
             .iter()
             .map(|hit| (crate::slash_path(&hit.path), hit.line, hit.text.as_str()))
@@ -1935,15 +2152,13 @@ mod tests {
                 ("src/workbench.rs".into(), 2, "A Needle here"),
             ]
         );
-        assert!(!partial);
+        assert_eq!(end, End::default());
         // The match is kept where it lands in the line as shown, trimmed.
         assert_eq!(hits[2].found, 2..8);
 
         // Orca's options: case, whole words, a regular expression, and globs.
         let count = |query: &str, options: Options| -> io::Result<usize> {
-            Ok(grep(root.path(), query, &options, &AtomicBool::new(false))?
-                .0
-                .len())
+            Ok(grep(root.path(), query, &options)?.0.len())
         };
         let case = Options {
             case: true,
@@ -1960,7 +2175,7 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(count("^needle$", regex.clone())?, 1);
-        assert!(grep(root.path(), "(", &regex, &AtomicBool::new(false)).is_err());
+        assert!(grep(root.path(), "(", &regex).is_err());
         let include = Options {
             include: "src/deep/**".into(),
             ..Default::default()
@@ -2018,13 +2233,9 @@ mod tests {
                 ..Default::default()
             };
             // The line's end is found in a file with Windows line endings too.
-            let (hits, _) = grep(root.path(), "needle$", &options, &AtomicBool::new(false))?;
-            let mut paths: Vec<_> = hits
-                .iter()
-                .map(|hit| crate::slash_path(&hit.path).into_owned())
-                .collect();
-            paths.sort();
-            io::Result::Ok(paths)
+            let (hits, _) = grep(root.path(), "needle$", &options)?;
+            let paths = hits.iter().map(|hit| crate::slash_path(&hit.path));
+            io::Result::Ok(paths.map(Cow::into_owned).collect::<Vec<_>>())
         };
         assert_eq!(find("", "")?.len(), 6);
         assert_eq!(
@@ -2063,12 +2274,7 @@ mod tests {
 
     fn hit(path: &str, line: usize, text: &str, word: &str) -> Hit {
         let at = text.find(word).unwrap_or(0);
-        Hit {
-            path: path.into(),
-            line,
-            text: text.into(),
-            found: at..at + word.len(),
-        }
+        Hit::of(Path::new(path), line, text, at..at + word.len())
     }
 
     #[test]
@@ -2101,27 +2307,27 @@ mod tests {
         let mut search = Search::default();
         search.select(root.path(), root.path());
         search.draft.query = "needle".into();
-        search.advance(&ctx, 0.0);
+        search.advance(&ctx, 0.0, true);
         assert!(search.scan.is_none(), "typing only filters file names");
 
         search.ask();
-        search.advance(&ctx, 1.0);
+        search.advance(&ctx, 1.0, true);
         search.draft.options.include = "*.rs".into();
-        search.advance(&ctx, 1.2);
+        search.advance(&ctx, 1.2, true);
         search.ask();
-        search.advance(&ctx, 1.499);
+        search.advance(&ctx, 1.499, true);
         assert!(matches!(search.scan, Some((_, ScanState::Waiting(_)))));
-        search.advance(&ctx, 1.5);
+        search.advance(&ctx, 1.5, true);
         let Some((_, ScanState::Running(worker))) = &search.scan else {
             panic!("a duplicate request must not extend the timer");
         };
         let cancelled = worker.cancelled.clone();
         search.draft.options.case = true;
-        search.advance(&ctx, 1.6);
+        search.advance(&ctx, 1.6, true);
         assert!(cancelled.load(Ordering::Relaxed));
         assert!(matches!(search.scan, Some((_, ScanState::Waiting(_)))));
         search.edited();
-        search.advance(&ctx, 2.0);
+        search.advance(&ctx, 2.0, true);
         assert!(search.scan.is_none());
     }
 
@@ -2161,25 +2367,26 @@ mod tests {
         let none = HashSet::new();
         let first = || Row::Name(Path::new("src/plan0.md"));
         // Typing lists five names with Show all, and offers the text without scanning it.
-        let rows = combined_rows(Some((&paths[..5], 7, false)), None, false, true, &none);
+        let rows = combined_rows(Some((&paths[..5], 7, false)), None, None, true, &none);
         assert_eq!(rows[..2], [Row::Heading("Files", "7".into()), first()]);
         assert_eq!(rows[6..], [Row::ShowAll(7), Row::SearchText]);
         // One character is too little to scan for; a listing cut short counts with a plus.
-        let rows = combined_rows(Some((&paths[..1], 1, true)), None, false, false, &none);
-        assert_eq!(rows, [Row::Heading("Files", "1+".into()), first()]);
+        let rows = combined_rows(Some((&paths[..1], 1, true)), None, None, false, &none);
+        assert_eq!(rows[..2], [Row::Heading("Files", "1+".into()), first()]);
+        assert_eq!(rows[2..], [Row::Note(NAMES_CUT)]);
         // While names load there is nothing to say of them; a running scan holds its place.
         assert_eq!(
-            combined_rows(None, None, true, true, &none),
+            combined_rows(None, None, Some(&[]), true, &none),
             [Row::Searching]
         );
         // A miss on both halves is one row; a miss on one says so in its section.
-        let missed = Found::Hits(vec![], false);
-        let rows = combined_rows(Some((&[], 0, false)), Some(&missed), false, true, &none);
+        let missed = Found::Hits(vec![], End::default());
+        let rows = combined_rows(Some((&[], 0, false)), Some(&missed), None, true, &none);
         assert_eq!(rows, [Row::Note("No results")]);
         let rows = combined_rows(
             Some((&paths[..1], 1, false)),
             Some(&missed),
-            false,
+            None,
             true,
             &none,
         );
@@ -2188,24 +2395,44 @@ mod tests {
             [Row::Heading("Text", String::new()), Row::Note("No matches")]
         );
         // Lines come under their file, which folds them away; the count says the scan stopped.
-        let found = Found::Hits(
-            vec![
-                hit("a.rs", 3, "needle", "needle"),
-                hit("a.rs", 12, "needle", "needle"),
-                hit("b.rs", 1, "needle", "needle"),
-            ],
-            true,
-        );
-        let rows = combined_rows(Some((&[], 0, false)), Some(&found), false, true, &none);
+        let hits = vec![
+            hit("a.rs", 3, "needle", "needle"),
+            hit("a.rs", 12, "needle", "needle"),
+            hit("b.rs", 1, "needle", "needle"),
+        ];
+        // What a scan has found so far stands above the place of what is still to come.
+        let rows = combined_rows(Some((&[], 0, false)), None, Some(&hits), true, &none);
+        assert_eq!(rows[2], Row::Heading("Text", "3+".into()));
+        assert_eq!((rows.len(), &rows[8]), (9, &Row::Searching));
+        let end = End {
+            cut: Some(Cut::Time),
+            left: vec![("c.log".into(), Why::Large)],
+            left_out: 2,
+        };
+        let found = Found::Hits(hits, end);
+        let rows = combined_rows(Some((&[], 0, false)), Some(&found), None, true, &none);
         assert_eq!(
             rows[..2],
             [Row::Heading("Files", String::new()), Row::Note("No files")]
         );
-        assert_eq!(rows[2], Row::Heading("Text", "3+".into()));
+        assert_eq!(
+            rows[2],
+            Row::Heading("Text", "3, stopped after 60 s".into())
+        );
         assert_eq!(rows[3], Row::File(Path::new("a.rs"), 2, false));
         assert!(matches!(rows[5], Row::Line(hit, 2) if hit.line == 12));
-        let folded = HashSet::from([PathBuf::from("a.rs")]);
-        let rows = combined_rows(None, Some(&found), false, true, &folded);
+        assert_eq!(
+            rows[8..],
+            [
+                Row::Note(TIME_CUT),
+                Row::Left(2, false),
+                Row::Unsearched(Path::new("c.log"), Why::Large),
+                Row::Note(LEFT_CUT)
+            ]
+        );
+        let folded = HashSet::from([PathBuf::from("a.rs"), PathBuf::from(LEFT)]);
+        let rows = combined_rows(None, Some(&found), None, true, &folded);
+        assert_eq!(rows.last(), Some(&Row::Left(2, true)));
         assert_eq!(
             rows[1..3],
             [
@@ -2215,13 +2442,13 @@ mod tests {
         );
         // A failure offers the scan again; a limit settles it with its notice.
         let failed = Found::Failed("Invalid regular expression".into());
-        let rows = combined_rows(None, Some(&failed), false, true, &none);
+        let rows = combined_rows(None, Some(&failed), None, true, &none);
         assert_eq!(
             rows[1..],
             [Row::Failed("Invalid regular expression"), Row::SearchText]
         );
         let skipped = Found::Skipped("Search text is too long");
-        let rows = combined_rows(None, Some(&skipped), false, true, &none);
+        let rows = combined_rows(None, Some(&skipped), None, true, &none);
         assert_eq!(
             rows,
             [
@@ -2236,23 +2463,24 @@ mod tests {
         let paths = [PathBuf::from("a.md"), PathBuf::from("b.md")];
         let none = HashSet::new();
         // Files, a.md, b.md, Search text.
-        let rows = combined_rows(Some((&paths[..], 2, false)), None, false, true, &none);
+        let rows = combined_rows(Some((&paths[..], 2, false)), None, None, true, &none);
         assert_eq!(highlighted(&rows, None, false, false), Some(1));
         assert_eq!(step(&rows, Some(1), false), Some(1));
         assert_eq!(step(&rows, Some(2), true), Some(3));
         assert_eq!(step(&rows, Some(3), true), Some(3));
         assert_eq!(step(&rows, None, false), Some(3));
         // While the names load, Enter cannot pass over them to the text.
-        let loading = combined_rows(None, None, false, true, &none);
+        let loading = combined_rows(None, None, None, true, &none);
         assert_eq!(highlighted(&loading, None, false, true), None);
         assert_eq!(highlighted(&loading, None, false, false), Some(0));
         // After an ask from the keys the highlight goes to the first text result; a row picked
         // that can no longer be gives way to the first.
-        let found = Found::Hits(vec![hit("c.md", 1, "a needle", "needle")], false);
+        let found = vec![hit("c.md", 1, "a needle", "needle")];
+        let found = Found::Hits(found, End::default());
         let rows = combined_rows(
             Some((&paths[..], 2, false)),
             Some(&found),
-            false,
+            None,
             true,
             &none,
         );
@@ -2267,12 +2495,21 @@ mod tests {
         let long = "let configuration_value = compute(alpha, needle)";
         let long = hit("a", 1, long, "needle");
         assert_eq!(preview(&long), ("…alpha, ".to_owned(), "needle", ")"));
+        // Something before a match too long to be kept whole is left out, too.
+        let line = format!("{}{}", "a".repeat(40), "b".repeat(900));
+        let long = Hit::of(Path::new("a"), 1, &line, 40..940);
+        let (before, matched, after) = preview(&long);
+        assert_eq!((before.as_str(), matched.len(), after), ("…", 500, ""));
     }
 
     #[test]
     fn text_is_scanned_for_from_two_characters_and_under_orca_s_limits() {
-        assert!(!searchable(" a "));
-        assert!(searchable("ab"));
+        let typed = |query: &str| Draft {
+            query: query.into(),
+            ..Default::default()
+        };
+        assert!(!typed(" a ").searchable());
+        assert!(typed("ab").searchable());
         let at_limit = "x".repeat(MAX_TEXT_BYTES);
         let over = "x".repeat(MAX_TEXT_BYTES + 1);
         assert_eq!(too_long(&at_limit, &Options::default()), None);
