@@ -181,6 +181,8 @@ pub(super) struct Chat {
     loaded: bool,
     /// The workspace whose canonical directory matched the current chat list.
     loaded_workspace: Option<PathBuf>,
+    /// The same as the agent tells it, also when the workspace was opened through a link.
+    folder: PathBuf,
     before: Option<u64>,
     transcript: transcript::Transcript,
     walk: walk::Walk,
@@ -561,6 +563,7 @@ impl Default for Chat {
             reads: 0,
             loaded: false,
             loaded_workspace: None,
+            folder: PathBuf::new(),
             before: None,
             transcript: Default::default(),
             walk: Default::default(),
@@ -805,6 +808,7 @@ impl Chat {
             }
         }
         self.loaded_workspace = Some(cwd.to_owned());
+        self.folder = ruca_workspace::simplified_path(&path).to_owned();
         Ok(())
     }
 
@@ -1078,6 +1082,10 @@ impl Chat {
             self.updated = None;
         }
         let look = self.look(ui.ctx(), sessions, cwd);
+        let folder = match self.loaded_workspace.as_deref() == Some(cwd) {
+            true => self.folder.clone(),
+            false => cwd.to_owned(),
+        };
         self.subagents
             .refresh(ui.ctx(), sessions, self.current, look);
         // Neither a bot nor a goal takes attachments, nor does a chat that can no longer be
@@ -2511,7 +2519,7 @@ impl Chat {
                                     if open {
                                         let mut steps = subagents::Steps {
                                             turn: t,
-                                            cwd,
+                                            cwd: &folder,
                                             leading: style.leading,
                                             previews: self.behavior.link_previews,
                                             folds: &mut self.subagents,
@@ -2733,7 +2741,7 @@ impl Chat {
                                     }
                                 }
                                 if !running && workspace.changed_files {
-                                    let open = self.edit_cards.rollup(ui, t, cwd);
+                                    let open = self.edit_cards.rollup(ui, t, &folder);
                                     self.file_action = open.or(self.file_action.take());
                                 }
                                 if self.behavior.opened_pulls {
@@ -3398,7 +3406,7 @@ fn step_line(
             p.muted_foreground
         };
         ui.label(
-            RichText::new(timing::verb(step, live))
+            RichText::new(hidden::reveal(timing::verb(step, live)))
                 .font(appearance::activity_font(ui))
                 .color(ink),
         );

@@ -197,25 +197,25 @@ pub(super) fn saved(
         _ => event,
     };
     let part = &event["part"];
-    let (ids, path): (Vec<&Value>, Option<&str>) = match (provider, event["type"].as_str()) {
+    let (ids, path): (Vec<&str>, Option<&str>) = match (provider, event["type"].as_str()) {
         (Provider::Claude, Some("user")) => {
             let blocks = event["message"]["content"].as_array().into_iter().flatten();
-            (blocks.map(|block| &block["tool_use_id"]).collect(), None)
+            let ids = blocks.filter_map(|block| block["tool_use_id"].as_str());
+            (ids.collect(), None)
         }
         (Provider::OpenCode, Some("tool_use")) => {
-            let ids = [&part["callID"], &part["id"]];
             let told = &part["state"]["metadata"];
             // OpenCode 2 has the tool's own metadata one level further in.
             let path = told["outputPath"].as_str();
             let path = path.or(told["metadata"]["outputPath"].as_str());
-            let id = ids.into_iter().find(|id| id.is_string());
+            let id = steps::opencode::id(part);
             (id.into_iter().collect(), Some(path.unwrap_or("")))
         }
         _ => (vec![], None),
     };
     let mut changed = false;
     for id in ids {
-        let step = find(steps, id.as_str().unwrap_or(""), 0).map(|(step, _)| step);
+        let step = find(steps, id, 0).map(|(step, _)| step);
         let Some((step, said)) = step.and_then(|step| {
             let said = step.output.clone()?;
             Some((step, said))

@@ -95,21 +95,17 @@ fn name(path: &str) -> &str {
     path.rsplit(['/', '\\']).next().unwrap_or(path)
 }
 
-/// The agent's folder as the agent reports it, also when the workspace was opened through a link.
-pub(super) fn resolved(cwd: &Path) -> PathBuf {
-    ruca_workspace::canonical_path(cwd).unwrap_or_else(|_| cwd.to_owned())
-}
-
-/// The path from the agent's folder when it is inside it.
-fn within(path: &str, folder: &Path) -> String {
-    let full = folder.join(path);
+/// The path from the agent's folder when it is inside it, and nothing for that folder itself.
+pub(super) fn within(path: &str, folder: &Path) -> String {
+    let full = folder.join(ruca_workspace::simplified_path(Path::new(path)));
     let path = full.strip_prefix(folder).unwrap_or(&full);
     path.display().to_string()
 }
 
 /// The same for the user to read, with the line it leads to.
 pub(super) fn shown((path, line): (&str, Option<u64>), folder: &Path) -> String {
-    let path = hidden::reveal(&within(path, folder));
+    let short = within(path, folder);
+    let path = hidden::reveal(if short.is_empty() { path } else { &short });
     match line {
         Some(line) => format!("{path}:{line}"),
         None => path,
@@ -137,7 +133,11 @@ pub(super) fn file_name(
 ) -> Option<FileAction> {
     let p = appearance::palette(ui);
     let font = appearance::activity_font(ui);
-    let title = hidden::reveal(name(path));
+    // A folder can be told with a slash behind it.
+    let title = match name(path.trim_end_matches(['/', '\\'])) {
+        "" => hidden::reveal(path),
+        name => hidden::reveal(name),
+    };
     let text = controls::truncated(ui, &title, font, p.foreground, room);
     let sense = if deleted {
         Sense::hover()
@@ -150,7 +150,7 @@ pub(super) fn file_name(
         .sense(sense);
     let response = ui.add(label).on_hover_ui(|ui| {
         ui.set_max_width(ui.spacing().tooltip_width);
-        ui.label(shown((path, line), &resolved(cwd)));
+        ui.label(shown((path, line), cwd));
     });
     ui.ctx().accesskit_node_builder(response.id, |node| {
         node.set_description(shown((path, line), cwd));
@@ -169,7 +169,7 @@ pub(super) fn file_name(
     }
     let mut action = None;
     response.context_menu(|ui| {
-        let path = within(path, &resolved(cwd));
+        let path = within(path, cwd);
         if message::preview_item(ui, Path::new(&path)) {
             action = Some(FileAction::Preview(link(&path, None)));
             ui.close();
@@ -180,7 +180,7 @@ pub(super) fn file_name(
         }
     });
     if response.clicked() {
-        action = Some(FileAction::Open(link(&within(path, &resolved(cwd)), line)));
+        action = Some(FileAction::Open(link(&within(path, cwd), line)));
     }
     action
 }
@@ -307,7 +307,7 @@ impl EditCards {
             .rollups
             .remove(&number)
             .filter(|rollup| rollup.edits == count)
-            .unwrap_or_else(|| Rollup::of(turn, &resolved(cwd)));
+            .unwrap_or_else(|| Rollup::of(turn, cwd));
         let p = appearance::palette(ui);
         let mut action = None;
         ui.push_id(("changed-files", number), |ui| {

@@ -35,8 +35,31 @@ fn both_opencodes_tell_a_command_with_its_exit_code_and_time() {
         assert_eq!(step.told(), ("cargo test\n--quiet", false));
         assert_eq!((step.exit, step.failed), (Some(101), true));
         assert_eq!((step.started_ms, step.ended_ms), (Some(1000), Some(3500)));
-        assert_eq!(step.id.as_deref(), Some("call_1"));
+        assert_eq!(step.id.as_deref(), Some("prt_1"));
     }
+}
+
+#[test]
+fn calls_that_the_model_s_server_gives_one_id_stay_apart() {
+    let mut kept = vec![];
+    for (part, tool, input) in [
+        ("prt_1", "bash", json!({"command": "rm a"})),
+        ("prt_2", "bash", json!({"command": "ls"})),
+        ("prt_3", "write", json!({"filePath": "a", "content": "a"})),
+        ("prt_4", "task", json!({"description": "Look"})),
+    ] {
+        let part = json!({"id": part, "callID": "call_0", "type": "tool", "tool": tool,
+            "state": {"status": "completed", "input": input, "output": format!("of {part}")}});
+        let event = json!({"type": "tool_use", "part": part});
+        observe(&mut kept, Provider::OpenCode, &event, 1);
+    }
+    let lines: Vec<_> = kept.iter().map(|step| &*step.target).collect();
+    assert_eq!(lines, ["rm a", "ls", "a", "Look"]);
+    let said = [&kept[0].output, &kept[1].output];
+    assert_eq!(
+        said.map(|s| s.as_deref()),
+        [Some("of prt_1"), Some("of prt_2")]
+    );
 }
 
 #[test]
@@ -82,6 +105,12 @@ fn each_tool_reads_in_orcas_words() {
     }
     assert_eq!(cases[0].0.file(), Some("/w/src/a.rs"));
     assert_eq!(cases[2].0.place(), Some("src"));
+    let ran = ok(
+        "bash",
+        json!({"command": "make clean", "workdir": "/w/sub"}),
+    );
+    assert_eq!((&*ran.target, ran.place()), ("make clean", Some("/w/sub")));
+    assert_eq!(ok("read", json!({"filePath": "/w/src/"})).target, "src");
     let read = ok("read", json!({"filePath": "/w/a.rs", "offset": 40}));
     assert_eq!(read.line, Some(40));
     let todo = json!({"todos": [{"content": "Read", "status": "completed", "priority": "high"}]});

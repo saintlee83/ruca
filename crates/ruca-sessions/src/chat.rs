@@ -1161,6 +1161,7 @@ impl Chats {
     fn store_steps(&self, sid: Uuid, taken: &mut [steps::Step]) -> io::Result<()> {
         images::keep(&self.db, sid, taken);
         outputs::keep(&self.db, sid, taken);
+        steps::bound(taken);
         let taken = serde_json::to_string(taken)?;
         let store = "UPDATE turns SET steps=? WHERE session=?";
         self.keep(store, params![taken, sid.to_string()])

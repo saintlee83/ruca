@@ -12,12 +12,16 @@ use super::{
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-mod opencode;
+pub(super) mod opencode;
 
 /// At most this many are kept per turn; later ones are dropped.
 pub const LIMIT: usize = 200;
 /// The most characters of `Step::target`, before the `…` of one that was cut.
 const LINE: usize = 200;
+/// The most bytes that the whole commands of a turn take together, and the characters that stay
+/// of each one before them.
+const WHOLE: usize = 512 * 1024;
+const START: usize = 1024;
 
 /// One step: what was done, such as `Read`, and to what, such as a file's name. A step of
 /// Orca's reasoning keeps what was thought, a compaction that failed the provider's words, and
@@ -135,6 +139,29 @@ impl Step {
         let (server, tool) = self.action.strip_prefix("mcp__")?.split_once("__")?;
         (!server.is_empty() && !tool.is_empty()).then_some((server, tool))
     }
+}
+
+/// Leaves the older commands of a turn their start once the newer ones fill the room for whole ones:
+/// the steps are written again with each event, and read with each look at the chat.
+pub(super) fn bound(steps: &mut [Step]) {
+    fn from_the_end(steps: &mut [Step], room: &mut usize) {
+        for step in steps.iter_mut().rev() {
+            if let Some(agent) = &mut step.agent {
+                from_the_end(&mut agent.steps, room);
+            }
+            let Some(full) = &mut step.full else {
+                continue;
+            };
+            if full.text.len() > *room
+                && let Some((end, _)) = full.text.char_indices().nth(START)
+            {
+                full.text.truncate(end);
+                full.cut = true;
+            }
+            *room = room.saturating_sub(full.text.len());
+        }
+    }
+    from_the_end(steps, &mut { WHOLE });
 }
 
 /// Whether the path of such a call is where it looked or ran, not what it was for.
@@ -575,6 +602,7 @@ pub(super) fn of(provider: Provider, event: &Value) -> Vec<Step> {
                         exit,
                         failed,
                         pulls: opened_pulls::opened(command, said, failed),
+                        path: item["cwd"].as_str().and_then(whole_path),
                         ..step("Ran", command)
                     }]
                 }
@@ -763,7 +791,10 @@ pub(super) fn step(action: &str, target: &str) -> Step {
 }
 
 pub(super) fn file_name(path: &str) -> &str {
-    path.rsplit(['/', '\\']).next().unwrap_or(path)
+    // Agents write a folder with a slash behind it too.
+    let mut name = path.trim_end_matches(['/', '\\']).rsplit(['/', '\\']);
+    let name = name.next().unwrap_or("");
+    if name.is_empty() { path } else { name }
 }
 
 #[cfg(test)]
@@ -964,6 +995,34 @@ mod tests {
         );
         let inside = &steps[0].agent.as_ref().unwrap().steps[0];
         assert_eq!(inside.told(), ("a\nb", false));
+    }
+
+    #[test]
+    fn the_older_commands_of_a_turn_give_way_to_the_newer_ones() {
+        let long = |n: usize| step("Ran", &format!("echo {n}\n{}", "é".repeat(7000)));
+        let mut steps: Vec<_> = (0..40).map(long).collect();
+        // What a subagent ran counts as well, where it stands.
+        steps[1].agent = Some(Box::new(Subagent {
+            steps: vec![long(40)],
+            ..Subagent::default()
+        }));
+        steps[0] = step("Ran", "ls\npwd");
+        bound(&mut steps);
+        let kept = |step: &Step| step.told().0.chars().count();
+        let whole = |step: &Step| !step.told().1 && kept(step) > 7000;
+        // 14 kB each, so that 37 of them have room.
+        assert!(steps[3..].iter().all(whole));
+        for cut in [
+            &steps[2],
+            &steps[1],
+            &steps[1].agent.as_ref().unwrap().steps[0],
+        ] {
+            assert_eq!((kept(cut), cut.told().1), (START, true));
+        }
+        assert_eq!(steps[0].told(), ("ls\npwd", false));
+        let before = steps.clone();
+        bound(&mut steps);
+        assert_eq!(steps, before);
     }
 
     #[test]

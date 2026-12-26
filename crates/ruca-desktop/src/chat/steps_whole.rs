@@ -39,6 +39,12 @@ pub(super) fn noun(step: &Step) -> &'static str {
     }
 }
 
+/// That only its start was kept.
+pub(super) fn lost(step: &Step) -> Option<String> {
+    let cut = step.file().is_none() && step.told().1;
+    cut.then(|| format!("The rest of the {} was not kept.", noun(step)))
+}
+
 /// The words of an approval card for a tool of an MCP server.
 pub(super) fn tool(step: &Step) -> Option<String> {
     let (server, tool) = step.mcp()?;
@@ -48,8 +54,9 @@ pub(super) fn tool(step: &Step) -> Option<String> {
 
 /// Where it searched or ran, unless that is the workspace itself.
 pub(super) fn place(step: &Step, folder: &Path) -> Option<String> {
-    let place = edit_cards::shown((step.place()?, None), folder);
-    (!place.is_empty()).then_some(place)
+    let place = step.place()?;
+    let elsewhere = !edit_cards::within(place, folder).is_empty();
+    elsewhere.then(|| edit_cards::shown((place, None), folder))
 }
 
 /// Whether `target` is what the tool was given: of an MCP server's, Codex keeps the name there.
@@ -60,19 +67,21 @@ pub(super) fn given(step: &Step) -> bool {
 /// All of it, under the pointer.
 fn whole(ui: &mut Ui, step: &Step, cwd: &Path) {
     let p = appearance::palette(ui);
-    let folder = edit_cards::resolved(cwd);
     let mut words: Vec<_> = tool(step).into_iter().collect();
-    words.extend(given(step).then(|| text(step, &folder)));
-    words.extend(place(step, &folder).map(|place| format!("in {place}")));
+    words.extend(given(step).then(|| text(step, cwd)));
+    words.extend(place(step, cwd).map(|place| format!("in {place}")));
     let font = TextStyle::Monospace.resolve(ui.style());
     let width = ui.spacing().tooltip_width;
     let mut job = LayoutJob::simple(words.join("\n"), font, p.foreground, width);
     job.wrap.max_rows = ROWS;
     let all = ui.fonts(|fonts| fonts.layout_job(job));
-    let more = all.elided;
+    let note = match all.elided {
+        true => Some("Unfold the step to see more.".to_owned()),
+        false => lost(step),
+    };
     ui.add(Label::new(all).show_tooltip_when_elided(false));
-    if more {
-        ui.label(RichText::new("Unfold the step to see more.").color(p.muted_foreground));
+    if let Some(note) = note {
+        ui.label(RichText::new(note).color(p.muted_foreground));
     }
 }
 
@@ -99,7 +108,10 @@ pub(super) fn target(ui: &mut Ui, step: &Step, room: f32, cwd: &Path, row: &mut 
     }
     let named = pieces.len();
     if given(step) {
-        pieces.push((hidden::reveal(&step.target), &code, p.foreground));
+        // A first line that looks harmless must not pass for the whole command.
+        let lines = step.told().0.contains('\n') && !step.target.ends_with('…');
+        let more = if lines { " …" } else { "" };
+        pieces.push((hidden::reveal(&step.target) + more, &code, p.foreground));
     }
     if let Some(place) = place(step, cwd) {
         pieces.push(("in".into(), &plain, p.muted_foreground));
@@ -127,10 +139,11 @@ pub(super) fn target(ui: &mut Ui, step: &Step, room: f32, cwd: &Path, row: &mut 
         left -= galley.size().x + gap;
         row.short |= galley.elided;
         let label = ui.add(Label::new(galley).show_tooltip_when_elided(false));
-        if index == named && more {
+        if index == named && more && ui.is_rect_visible(label.rect) {
             // A screen reader reads all of it, not the row's one line.
             ui.ctx().accesskit_node_builder(label.id, |node| {
-                node.set_value(text(step, cwd));
+                let all = [Some(text(step, cwd)), lost(step)];
+                node.set_value(all.into_iter().flatten().collect::<Vec<_>>().join("\n"));
             });
         }
         shown = Some(match shown {

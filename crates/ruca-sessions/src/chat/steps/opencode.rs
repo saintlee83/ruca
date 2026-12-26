@@ -23,6 +23,13 @@ pub(super) fn opencode(part: &Value) -> Vec<Step> {
     found
 }
 
+/// A part's own id. The model's server makes up the one of the call, and some give each call the
+/// same. OpenCode 2 has the call's in `id`.
+pub(in crate::chat) fn id(part: &Value) -> Option<&str> {
+    let ids = ["partID", "id", "callID"];
+    ids.iter().find_map(|key| part[key].as_str())
+}
+
 fn call(name: &str, part: &Value) -> Option<Step> {
     let (state, input) = (&part["state"], &part["state"]["input"]);
     let (said, error) = match state["status"].as_str() {
@@ -30,8 +37,7 @@ fn call(name: &str, part: &Value) -> Option<Step> {
         Some("error") => (state["error"].as_str().unwrap_or(""), true),
         _ => return None,
     };
-    let id = part["callID"].as_str().or(part["id"].as_str());
-    let id = id.map(str::to_owned);
+    let id = id(part).map(str::to_owned);
     if name == "todowrite" && !error {
         return Some(Step {
             id,
@@ -52,6 +58,7 @@ fn call(name: &str, part: &Value) -> Option<Step> {
     let path = match action {
         "Read" => Some(target),
         "Searched" => input["path"].as_str(),
+        "Ran" => input["workdir"].as_str(),
         _ => None,
     };
     let metadata = &state["metadata"];

@@ -2,11 +2,7 @@
 //! opened, all of it is read from the chat's database and stands in Orca's box, which scrolls by
 //! the wheel and the keys. Only the rows around the view are laid out, so megabytes and lines
 //! without an end cost no more than some pages.
-use super::{
-    Job, Store, Uuid, appearance, controls,
-    edit_cards::{self, Place},
-    egui, steps, steps_whole,
-};
+use super::{Job, Store, Uuid, appearance, controls, edit_cards::Place, egui, steps, steps_whole};
 use crate::{focus, icons::Icon, toast};
 use egui::{
     Context, EventFilter, Key, Modifiers, Rect, RichText, Sense, TextStyle, Ui, text::LayoutJob,
@@ -131,14 +127,12 @@ impl Outputs {
 
 impl View {
     fn whole(step: &Step, cwd: &Path) -> Self {
-        let what = steps_whole::noun(step);
-        let cut = step.file().is_none() && step.told().1;
         Self {
-            what,
+            what: steps_whole::noun(step),
             said: steps_whole::raw(step).to_owned(),
             whole: true,
-            text: steps_whole::text(step, &edit_cards::resolved(cwd)),
-            note: cut.then(|| format!("The rest of the {what} was not kept.")),
+            text: steps_whole::text(step, cwd),
+            note: steps_whole::lost(step),
             reading: None,
             unread: false,
             rows: vec![],

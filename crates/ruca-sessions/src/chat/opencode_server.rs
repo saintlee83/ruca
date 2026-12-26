@@ -389,7 +389,7 @@ impl Events {
         None
     }
 
-    /// The same of a subagent's session. Its message parts have an id of their own, unlike calls.
+    /// The same of a subagent's session.
     fn inside(&self, event: &Value) -> Option<Value> {
         let told = &event["properties"];
         let session = told["sessionID"].as_str()?;
@@ -407,8 +407,6 @@ impl Events {
             "tool" if told_of(part, status) => "tool_use",
             _ => return None,
         };
-        let mut part = part.clone();
-        part["callID"] = part["id"].clone();
         Some(subagents::told(session, json!({"type":kind,"part":part})))
     }
 }

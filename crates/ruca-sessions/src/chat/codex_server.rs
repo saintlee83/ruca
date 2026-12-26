@@ -454,7 +454,7 @@ fn item(item: &Value) -> Option<Value> {
     Some(match item["type"].as_str()? {
         "agentMessage" => json!({"type":"agent_message","id":id,"text":item["text"]}),
         "commandExecution" => json!({"type":"command_execution","id":id,"status":status,
-            "command":item["command"],"exit_code":item["exitCode"],
+            "command":item["command"],"cwd":item["cwd"],"exit_code":item["exitCode"],
             "aggregated_output":item["aggregatedOutput"]}),
         "fileChange" => {
             let changes = item["changes"].as_array().into_iter().flatten();

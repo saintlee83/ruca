@@ -6,7 +6,7 @@ use super::{
     bot_cards::Target,
     controls,
     edit_cards::{EditCards, Place, flip, landed},
-    egui, listed, message,
+    egui, hidden, listed, message,
     outputs::Outputs,
     pictures::{Pictures, Scope},
     step_line,
@@ -421,9 +421,10 @@ impl Steps<'_> {
         let open = self.folds.open.contains(&key);
         let stopping = matches!(stop, Some((_, Stop::Asked)));
         let facts = facts(agent, clock, stopping);
-        let row = |ui: &mut Ui| row(ui, &agent.name, &facts, agent.state, open);
+        let name = hidden::reveal(&agent.name);
+        let row = |ui: &mut Ui| row(ui, &name, &facts, agent.state, open);
         let row = if let Some((id, stop)) = stop {
-            let (row, pressed) = stop_button(ui, &agent.name, &stop, 24.0, row);
+            let (row, pressed) = stop_button(ui, &name, &stop, 24.0, row);
             refused(ui, &stop);
             if pressed {
                 self.folds.pressed.push(id);
