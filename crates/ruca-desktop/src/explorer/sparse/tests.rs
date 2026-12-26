@@ -278,6 +278,33 @@ fn rendered_picker_switches_root_and_remembers_an_explicit_choice_for_this_works
     Ok(())
 }
 
+#[test]
+fn a_folder_that_a_link_leads_to_is_selected_outside_the_chosen_root() -> io::Result<()> {
+    let temp = tempfile::tempdir()?;
+    let repo = repository(temp.path(), &["apps/one", "docs/two words"])?;
+    let mut h = window(temp.path(), &repo)?;
+    let explorer = h.state_mut().explorer.as_mut().unwrap();
+    explorer.set_root(Path::new("docs/two words"))?;
+    h.run_steps(2);
+    crate::tests::tree_read(&mut h);
+    assert!(h.query_by_label("apps").is_none());
+    let place = crate::terminal::LinkedPlace {
+        workspace: h.state().workspace.clone().unwrap(),
+        source: crate::terminal::Source {
+            path: "apps/one/sub".into(),
+            position: None,
+        },
+        folder: true,
+    };
+    let ctx = h.ctx.clone();
+    h.state_mut().visit_place(&ctx, place);
+    h.run_steps(2);
+    crate::tests::tree_read(&mut h);
+    h.get_by_label("sub");
+    assert_eq!(h.state().tree_selection, [Path::new("apps/one/sub")]);
+    Ok(())
+}
+
 #[cfg(unix)]
 #[test]
 fn links_replacing_a_checked_folder_or_its_ancestor_are_never_followed() -> io::Result<()> {

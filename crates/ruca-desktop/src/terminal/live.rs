@@ -9,6 +9,7 @@ impl Drop for Stop {
     }
 }
 
+#[track_caller]
 fn wait(mut ready: impl FnMut() -> bool) {
     let deadline = Instant::now() + Duration::from_secs(60);
     while !ready() {
@@ -610,5 +611,163 @@ fn only_a_line_for_the_agent_s_prompt_becomes_the_title() -> io::Result<()> {
         pane.send_input(&[key])?;
     }
     assert_eq!(kept(&pane), ("Fix the login".into(), String::new()));
+    Ok(())
+}
+
+/// A pane of `width` by 300 in a window of its own, and what was opened from it.
+fn drawn(
+    pane: Terminal,
+    here: &Path,
+    others: Vec<std::path::PathBuf>,
+    width: f32,
+) -> egui_kittest::Harness<'static, (Terminal, Vec<(Link, LinkClick)>)> {
+    let here = here.to_owned();
+    let mut h = egui_kittest::Harness::builder()
+        .with_size(egui::vec2(width, 300.))
+        .build_ui_state(
+            move |ui, (pane, opened): &mut (Terminal, Vec<_>)| {
+                opened.extend(pane.show_in(ui, Some(&here), &others).0);
+            },
+            (pane, vec![]),
+        );
+    crate::configure_style(&h.ctx);
+    h.run_steps(3);
+    h
+}
+
+#[test]
+fn a_path_opens_once_it_was_told_where_it_leads() -> io::Result<()> {
+    use egui_kittest::kittest::Queryable;
+    let temp = tempfile::tempdir()?;
+    let root = temp.path().canonicalize()?;
+    let (here, there) = (root.join("here"), root.join("there"));
+    let long = format!("{}/thing.rs", "한글-long-name-".repeat(6));
+    for path in [here.join("sub").join(&long), there.join("docs/x")] {
+        std::fs::create_dir_all(path.parent().unwrap())?;
+        std::fs::write(path, "one\ntwo\n")?;
+    }
+    session_title::TEST_HOME.set(Some(root.clone()));
+    let script = format!("printf 'at sub/{long}:2:3 now\\n~/there/docs first'; read -r _");
+    let (store, session) = start(&here, &script)?;
+    wait(|| shows(&session.0, "first"));
+    let pane = Terminal::attach(store.open(session.0.id())?)?;
+    let input = pane.input_id();
+    let mut h = drawn(pane, &here, vec![there.clone()], 500.);
+    let font = theme::terminal_font(&h.ctx);
+    let tall = theme::terminal_prefs(&h.ctx).line_height.max(0.8);
+    let cell = h
+        .ctx
+        .fonts(|f| egui::vec2(f.glyph_width(&font, 'M'), f.row_height(&font) * tall));
+    // Where a text begins that is in one row, and in which row.
+    let place = |h: &egui_kittest::Harness<'_, (Terminal, Vec<_>)>, text: &str| {
+        let session = &h.state().0.session;
+        let found = session.with_screen(|s| {
+            let (rows, cols) = s.size();
+            (0..rows.get()).find_map(|row| {
+                let line = cells::Line::read(s, row, cols.get());
+                Some((row, line.occurrences(text).first()?.start))
+            })
+        });
+        let (row, column) = found.unwrap();
+        let rect = h.ctx.read_response(input).unwrap().rect;
+        let at = egui::vec2(column as f32 + 0.5, f32::from(row) + 0.5) * cell;
+        (row, rect.min + egui::Vec2::splat(4.) + at)
+    };
+    let held = Modifiers::COMMAND;
+    let button = |pos, pressed| Event::PointerButton {
+        pos,
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: held,
+    };
+    let opened = |h: &mut egui_kittest::Harness<'_, (Terminal, Vec<_>)>| {
+        std::mem::take(&mut h.state_mut().1)
+            .into_iter()
+            .map(|(link, _)| link)
+            .collect::<Vec<_>>()
+    };
+
+    // The end of the long path is in a row of its own.
+    let (row, end) = place(&h, "thing.rs:2:3");
+    assert!(row > place(&h, "at sub").0, "it was not broken into rows");
+    let file = Link::File(Source {
+        path: Path::new("sub").join(&long),
+        position: SourcePosition::from_one_based(2, Some(3)),
+    });
+    let told = format!("sub/{long}:2");
+    // A click as fast as can be, before anything was told, opens nothing.
+    h.input_mut().modifiers = held;
+    let quick = [
+        Event::PointerMoved(end),
+        button(end, true),
+        button(end, false),
+    ];
+    h.input_mut().events.extend(quick);
+    h.step();
+    assert!(h.query_by_label(&told).is_none());
+    assert!(opened(&mut h).is_empty());
+    let lines = |h: &egui_kittest::Harness<'_, (Terminal, Vec<_>)>| {
+        let shapes = h.output().shapes.iter();
+        let lines = shapes.filter_map(|shape| match &shape.shape {
+            egui::Shape::LineSegment { points, .. } if points[0].y == points[1].y => {
+                Some(points[0].y)
+            }
+            _ => None,
+        });
+        lines.collect::<Vec<_>>()
+    };
+    let before = lines(&h).len();
+    wait(|| {
+        h.step();
+        h.query_by_label(&told).is_some()
+    });
+    assert!(
+        lines(&h).len() >= before + 2,
+        "a line under each of its rows"
+    );
+    // A new tooltip covers the pane for the one frame that finds its size, and then holds still.
+    h.run_steps(2);
+    for _ in 0..5 {
+        h.step();
+        h.get_by_label(&told);
+    }
+    h.input_mut()
+        .events
+        .extend([button(end, true), button(end, false)]);
+    h.step();
+    assert_eq!(opened(&mut h), [file]);
+
+    let (_, docs) = place(&h, "there/docs");
+    h.input_mut().events.push(Event::PointerMoved(docs));
+    wait(|| {
+        h.step();
+        h.query_by_label("Shows this folder in the workspace there")
+            .is_some()
+    });
+    h.get_by_label(there.join("docs").to_str().unwrap());
+    // Without the key it is text.
+    h.input_mut().modifiers = Modifiers::NONE;
+    h.run_steps(2);
+    assert!(
+        h.query_by_label("Shows this folder in the workspace there")
+            .is_none()
+    );
+    h.input_mut().events.extend([
+        Event::PointerButton {
+            pos: docs,
+            button: egui::PointerButton::Primary,
+            pressed: true,
+            modifiers: Modifiers::NONE,
+        },
+        Event::PointerButton {
+            pos: docs,
+            button: egui::PointerButton::Primary,
+            pressed: false,
+            modifiers: Modifiers::NONE,
+        },
+    ]);
+    h.step();
+    assert!(opened(&mut h).is_empty());
+    session_title::TEST_HOME.set(None);
     Ok(())
 }

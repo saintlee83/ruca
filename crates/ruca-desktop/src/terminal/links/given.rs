@@ -1,9 +1,10 @@
 //! Links that a program gives its text with OSC 8. What the text says and where it leads can
 //! differ, so the target is told before it opens.
-use super::{Position, Workspace, positive, resolve};
+use super::{Position, Scope, positive};
 use crate::chat::details::host_name;
 use crate::terminal::{Link, Screen};
 use std::ops::Range;
+use std::path::{Path, PathBuf};
 use url::Url;
 
 /// The columns of the link at a cell, and its target in the program's words.
@@ -20,18 +21,14 @@ pub(in crate::terminal) fn given(
     Some((column - before..column + after, uri.to_owned()))
 }
 
-/// What opens for a target: a web address, or a file of this machine in the workspace. Printed
-/// text leads to no other kind either.
-pub(in crate::terminal) fn target(
-    uri: &str,
-    workspace: Option<Workspace<'_>>,
-    command: bool,
-) -> Option<Link> {
+/// What opens for a target: a web address, or a path of this machine in a workspace. Printed
+/// text leads to no other kind either. Without a scope only web addresses do.
+pub(in crate::terminal) fn target(uri: &str, scope: Option<&Scope>) -> Option<Link> {
     let mut url = Url::parse(uri).ok()?;
     match url.scheme() {
         "http" | "https" => Some(Link::Url(url.into())),
         "file" => {
-            let workspace = workspace.filter(|_| command)?;
+            let scope = scope?;
             let named = url.host_str().map(str::to_owned);
             // `ls --hyperlink` names the machine in the address of a file.
             let ours = |host: String| host_name().is_ok_and(|us| us.eq_ignore_ascii_case(&host));
@@ -42,11 +39,10 @@ pub(in crate::terminal) fn target(
             url.set_host(Some("localhost")).ok()?;
             let path = url.to_file_path().ok()?;
             let path = path.to_str()?;
-            let source = match url.fragment().and_then(position) {
-                None => resolve(path, workspace, workspace.path),
-                at => workspace.source(workspace.path, path, at),
-            };
-            source.map(Link::File)
+            match url.fragment().and_then(position) {
+                None => scope.resolve(path),
+                at => scope.find(path, at),
+            }
         }
         _ => None,
     }
@@ -67,6 +63,10 @@ fn position(fragment: &str) -> Option<Position> {
 /// name before an `@`: that can look like the host, and push it out of sight.
 pub(in crate::terminal) fn told(link: &Link) -> String {
     const MOST: usize = 300;
+    let line = |path: std::path::Display, at: Option<Position>| match at {
+        Some(at) => format!("{path}:{}", at.line),
+        None => path.to_string(),
+    };
     let text = match link {
         Link::Url(url) => Url::parse(url).map_or_else(
             |_| url.clone(),
@@ -76,15 +76,34 @@ pub(in crate::terminal) fn told(link: &Link) -> String {
                 url.into()
             },
         ),
-        Link::File(file) => {
-            let line = file.position.map(|at| format!(":{}", at.line));
-            format!("{}{}", file.path.display(), line.unwrap_or_default())
+        Link::File(file) => line(file.path.display(), file.position),
+        Link::Place(place) => {
+            // Without the separator that an empty path would leave at the end.
+            let path: PathBuf = place
+                .workspace
+                .join(&place.source.path)
+                .components()
+                .collect();
+            line(path.display(), place.source.position)
         }
     };
     match text.char_indices().nth(MOST) {
         Some((end, _)) => format!("{}…", &text[..end]),
         None => text,
     }
+}
+
+/// What a click does besides opening a file here: `here` is the pane's workspace.
+pub(in crate::terminal) fn note(link: &Link, here: &Path) -> Option<String> {
+    let Link::Place(place) = link else {
+        return None;
+    };
+    let name = place.workspace.file_name().unwrap_or_default().display();
+    Some(match (place.folder, place.workspace == here) {
+        (true, true) => "Shows this folder in the Explorer".into(),
+        (true, false) => format!("Shows this folder in the workspace {name}"),
+        (false, _) => format!("Opens in the workspace {name}"),
+    })
 }
 
 #[cfg(test)]
@@ -96,11 +115,12 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn a_program_s_link_opens_what_printed_text_can_and_nothing_else() -> std::io::Result<()> {
-        use super::super::tests::{file, workspace};
+        use super::super::tests::{file, scope, workspace};
         workspace(&["src/한 a.rs", "b.rs:7"], |w| {
             let root = Url::from_file_path(w.path).unwrap();
             let path = root.path();
-            let open = |uri: &str| target(uri, Some(w), true);
+            let scope = scope(w, w.path);
+            let open = |uri: &str| target(uri, Some(&scope));
             for (uri, shown) in [
                 ("https://example.org/a;b?c#d", "https://example.org/a;b?c#d"),
                 // The address is told and opened as a browser reads it.
@@ -129,8 +149,7 @@ mod tests {
             ] {
                 assert_eq!(open(&uri), Some(file("src/한 a.rs", line, column)), "{uri}");
                 // Files take the command key, as printed ones do.
-                assert_eq!(target(&uri, Some(w), false), None);
-                assert_eq!(target(&uri, None, true), None);
+                assert_eq!(target(&uri, None), None);
             }
             let at = open(&format!("file://{path}/{name}#L12C3")).unwrap();
             assert_eq!(told(&at), "src/한 a.rs:12");
@@ -138,10 +157,44 @@ mod tests {
                 open(&format!("file://{path}/b.rs:7")),
                 Some(file("b.rs:7", 0, 0))
             );
+            for (uri, folder, note) in [
+                (
+                    format!("file://{path}/src/"),
+                    "src",
+                    "Shows this folder in the Explorer",
+                ),
+                (
+                    format!("file://{path}"),
+                    "",
+                    "Shows this folder in the Explorer",
+                ),
+            ] {
+                let link = open(&uri).unwrap();
+                let full = w.path.join(folder);
+                assert_eq!(told(&link), full.to_str().unwrap().trim_end_matches('/'));
+                assert_eq!(super::note(&link, w.path).as_deref(), Some(note));
+                let elsewhere = super::note(&link, Path::new("/elsewhere")).unwrap();
+                let name = w.path.file_name().unwrap().display();
+                assert_eq!(
+                    elsewhere,
+                    format!("Shows this folder in the workspace {name}")
+                );
+            }
+            let there = Link::Place(super::super::Place {
+                workspace: w.path.join("there"),
+                source: super::super::Source {
+                    path: "a.rs".into(),
+                    position: Position::from_one_based(3, None),
+                },
+                folder: false,
+            });
+            assert_eq!(told(&there), format!("{}/there/a.rs:3", w.path.display()));
+            let note = super::note(&there, w.path).unwrap();
+            assert_eq!(note, "Opens in the workspace there");
             for uri in [
                 format!("file://{path}/missing.rs"),
                 format!("file://{path}/../outside.rs"),
-                format!("file://{path}"),
+                format!("file://{path}/src#L3"),
                 format!("file://not-{host}{path}/{name}"),
                 format!("vscode://file{path}/{name}"),
                 "file:///etc/passwd".into(),

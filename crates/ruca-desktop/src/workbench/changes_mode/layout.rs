@@ -12,7 +12,8 @@ const MAX_CHARS: usize = 6_000_000;
 pub(crate) struct Display {
     original: String,
     version: Id,
-    reveal: bool,
+    /// Go to the first change, or the selected text, when it is shown.
+    pub reveal: bool,
     /// The widest original line seen. What can be scrolled to must not change with those in view.
     widest: f32,
     plan: Option<Plan>,
