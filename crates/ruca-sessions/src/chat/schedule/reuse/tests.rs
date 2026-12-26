@@ -311,6 +311,9 @@ fn a_chat_says_which_of_its_turns_an_automation_sent() -> io::Result<()> {
     );
     assert_eq!(runs.len(), 2);
     assert!(f.chats.chat_runs(chat, mine..=mine)?.is_empty());
+    // What the user said there is the message in between.
+    let said = f.chats.said(chat, Default::default())?.said;
+    assert_eq!(said.iter().map(|s| s.turn).collect::<Vec<_>>(), [mine]);
     f.chats.delete_schedule(job.id)?;
     assert!(
         f.chats

@@ -63,6 +63,7 @@ pub(crate) use pictures::pasted_picture;
 pub(crate) use pictures::picked_picture;
 mod plan;
 mod queue;
+mod rail;
 mod reply;
 pub(crate) mod rewind;
 pub(crate) mod room;
@@ -220,9 +221,7 @@ pub(super) struct Chat {
     jump_latest: bool,
     scroll_target: Option<u64>,
     find: find::Find,
-    /// The Your messages rail and its filter.
-    rail: bool,
-    rail_filter: String,
+    rail: rail::Rail,
     /// In a tab of its own: the conversation stays the one it opened with.
     pinned: bool,
     /// The conversation asked to open in a tab of its own, with its title.
@@ -591,8 +590,7 @@ impl Default for Chat {
             jump_latest: false,
             scroll_target: None,
             find: Default::default(),
-            rail: false,
-            rail_filter: String::new(),
+            rail: Default::default(),
             pictures: Default::default(),
             documents: Default::default(),
             pinned: false,
@@ -735,6 +733,7 @@ impl Chat {
             };
             let latest = recent.as_deref().unwrap_or(&fresh);
             self.find.refresh(chats, id, latest.last())?;
+            self.rail.changed();
             let active = latest.last().filter(|t| is_active(t)).map(|t| t.session);
             self.older_active = Some(active.is_some());
             self.transcript.observe(id, latest);
@@ -1277,7 +1276,7 @@ impl Chat {
                 preferences.gear(ui, width);
                 self.pictures.attachment_button(ui, assets);
                 if controls::small_icon_button(ui, Icon::List, "Your messages").clicked() {
-                    self.rail = !self.rail;
+                    self.rail.toggle();
                 }
                 if controls::small_icon_button(ui, Icon::Search, "Find in chat").clicked() {
                     if self.find.open {
@@ -1437,7 +1436,12 @@ impl Chat {
                         cwd,
                         previews: self.behavior.link_previews,
                     };
-                    if self.asks.card(ui, sessions, self.current, agent, &mut text) {
+                    let place = asks::Place {
+                        scope: self.composer_scope,
+                        active: workspace.active && !viewing,
+                        field: self.composer_input,
+                    };
+                    if self.asks.card(ui, sessions, self.current, agent, &mut text, &place) {
                         self.updated = None;
                     }
                     let open = editable && documents.is_some() && !self.goal_mode;
@@ -2180,50 +2184,25 @@ impl Chat {
                 ui.ctx().request_repaint();
             }
         }
-        // Orca's Your messages rail: this conversation's prompts, filtered, each a way to its
-        // turn.
-        if self.rail {
+        let mut picked = None;
+        if self.rail.open {
             egui::SidePanel::right(ui.id().with("your-messages"))
                 .default_width(220.0)
                 .frame(Frame::new().fill(p.card).inner_margin(8))
-                .show_inside(ui, |ui| {
-                    ui.label(RichText::new("Your messages").strong());
-                    ui.add(
-                        egui::TextEdit::singleline(&mut self.rail_filter)
-                            .hint_text("Filter your messages")
-                            .desired_width(f32::INFINITY),
-                    );
-                    let wanted = self.rail_filter.to_lowercase();
-                    let mut any = false;
-                    egui::ScrollArea::vertical()
-                        .id_salt("your-messages-list")
-                        .show(ui, |ui| {
-                            for t in &self.turns {
-                                for (index, text) in steers::said(t).enumerate() {
-                                    let said = as_shown(text);
-                                    let body = files::words(text, Quote::split(&said).1);
-                                    if index == 0 && self.automation_runs.sent(t.number)
-                                        || !body.to_lowercase().contains(&wanted)
-                                    {
-                                        continue;
-                                    }
-                                    any = true;
-                                    let first = body.lines().next().unwrap_or_default();
-                                    let short: String = first.chars().take(60).collect();
-                                    if ui
-                                        .selectable_label(false, short)
-                                        .on_hover_text(&body)
-                                        .clicked()
-                                    {
-                                        scroll_target = Some(t.number);
-                                    }
-                                }
-                            }
-                        });
-                    if !any {
-                        ui.label(RichText::new("No messages match").weak());
-                    }
-                });
+                .show_inside(ui, |ui| picked = self.rail.show(ui, sessions, self.current));
+        }
+        let mut scroll_part = 0;
+        if let Some((turn, part)) = picked.or(self.rail.to.take()) {
+            if self.turns.iter().any(|t| t.number == turn) {
+                (scroll_target, scroll_part) = (Some(turn), part);
+            } else if picked.is_some() {
+                // The next look brings it, unless it is gone by then.
+                self.rail.to = picked;
+                self.before = Some(turn.saturating_add(1));
+                self.transcript.reset();
+                self.updated = None;
+                ui.ctx().request_repaint();
+            }
         }
         egui::CentralPanel::default()
             .frame(Frame::new().fill(p.background))
@@ -2332,15 +2311,15 @@ impl Chat {
                                 let mut drawn = parent
                                     .new_child(egui::UiBuilder::new().id_salt(("turn", t.number)));
                                 let ui = &mut drawn;
-                                if scroll_target == Some(t.number) {
-                                    ui.scroll_to_rect(
-                                        egui::Rect::from_x_y_ranges(
-                                            ui.max_rect().x_range(),
-                                            top..=top + 20.0,
-                                        ),
-                                        Some(Align::TOP),
-                                    );
-                                }
+                                // To its prompt, or to a message that went into it later.
+                                let to = |ui: &egui::Ui, part: usize| {
+                                    if (scroll_target, scroll_part) == (Some(t.number), part) {
+                                        let (x, top) = (ui.max_rect().x_range(), ui.cursor().top());
+                                        let rect = egui::Rect::from_x_y_ranges(x, top..=top + 20.0);
+                                        ui.scroll_to_rect(rect, Some(Align::TOP));
+                                    }
+                                };
+                                to(ui, 0);
                                 // The prompt sits in a bubble at the trailing edge; the answer is plain text.
                                 // Orca folds a long prompt to its start.
                                 let searching = self.find.expand(t.number, 0);
@@ -2584,6 +2563,7 @@ impl Chat {
                                         steers::Fate::Read(step.started_ms)
                                     };
                                     let images = step.steer.as_ref().map_or(&[][..], |s| &s.images);
+                                    to(ui, index + 1);
                                     open_find |= steers::Bubble {
                                         id: step.id.as_deref(),
                                         turn: t,
