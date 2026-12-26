@@ -50,12 +50,19 @@ pub(super) struct Shown {
     pub kinds: Vec<Line>,
     pub originals: HashMap<usize, String>,
     pub folds: Vec<unchanged::Fold>,
+    /// The rows that are room for a card, each with the place of that card.
+    pub rooms: Vec<(usize, usize)>,
 }
 
 impl Shown {
     pub fn fold(&self, at: usize) -> Option<&unchanged::Fold> {
         let found = self.folds.binary_search_by_key(&at, |fold| fold.at).ok()?;
         Some(&self.folds[found])
+    }
+
+    pub fn room(&self, at: usize) -> Option<usize> {
+        let found = self.rooms.binary_search_by_key(&at, |room| room.0).ok()?;
+        Some(self.rooms[found].1)
     }
 }
 
@@ -290,7 +297,8 @@ impl Projection {
             .or_else(|| self.next(None, forward))
     }
 
-    /// `opened` holds the unchanged lines shown again; `None` folds none at all.
+    /// `opened` holds the unchanged lines shown again; `None` folds none at all. `cards` are
+    /// the lines below which there is to be room for one.
     pub fn visible(
         &self,
         text: &str,
@@ -298,13 +306,22 @@ impl Projection {
         files: &[File],
         folded: &BTreeSet<usize>,
         opened: Option<&[Range<usize>]>,
+        cards: &[usize],
     ) -> Shown {
+        let mut below: HashMap<usize, Vec<usize>> = HashMap::new();
+        for (card, line) in cards.iter().enumerate() {
+            below.entry(*line).or_default().push(card);
+        }
+        let mut rooms = vec![];
         let source: Vec<_> = text.split_inclusive('\n').collect();
         let runs = opened.map_or_else(Vec::new, |opened| {
-            // A line changed only in its whitespace still says why the file is here.
+            // A line changed only in its whitespace still says why the file is here, and one
+            // that something was said about is shown.
             let anchor = |at: usize| {
                 let row = self.rows[at];
-                row.old.is_some() || matches!(lines[row.raw], Line::Added | Line::Removed)
+                row.old.is_some()
+                    || matches!(lines[row.raw], Line::Added | Line::Removed)
+                    || below.contains_key(&row.raw)
             };
             let quiet = |at: usize| !anchor(at) && lines[self.rows[at].raw] == Line::Context;
             unchanged::runs(self.rows.len(), anchor, quiet, |at| {
@@ -365,6 +382,20 @@ impl Projection {
             }
             kept.push(row.raw);
             kinds.push(kind);
+            if skipping || below.is_empty() {
+                continue;
+            }
+            for line in [Some(row.raw), row.old].into_iter().flatten() {
+                for card in below.get(&line).into_iter().flatten() {
+                    if !shown.ends_with('\n') {
+                        shown.push('\n');
+                    }
+                    rooms.push((kept.len(), *card));
+                    shown.push_str(" \n");
+                    kept.push(row.raw);
+                    kinds.push(Line::Room);
+                }
+            }
         }
         Shown {
             raw: kept,
@@ -372,6 +403,7 @@ impl Projection {
             kinds,
             originals,
             folds,
+            rooms,
         }
     }
 }

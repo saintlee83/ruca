@@ -17,11 +17,12 @@ struct Node {
     full_name: bool,
 }
 
-fn nodes(files: &[File]) -> Vec<Node> {
+fn nodes(files: &[File], only: Option<&BTreeSet<usize>>) -> Vec<Node> {
     fn leaf(path: &str) -> &str {
         path.rsplit('/').next().unwrap_or_default()
     }
     let mut order: Vec<_> = (0..files.len()).collect();
+    order.retain(|file| only.is_none_or(|only| only.contains(file)));
     let mut counts = HashMap::new();
     for (_, path, ..) in files {
         *counts.entry(leaf(path)).or_insert(0usize) += 1;
@@ -63,6 +64,8 @@ fn nodes(files: &[File]) -> Vec<Node> {
 pub(super) struct Tree {
     nodes: Vec<Node>,
     pub closed: BTreeSet<String>,
+    /// The files it lists, unless it is all of them.
+    only: Option<BTreeSet<usize>>,
 }
 
 impl Tree {
@@ -71,17 +74,24 @@ impl Tree {
         self.nodes.clear();
     }
 
+    pub fn list_only(&mut self, files: Option<BTreeSet<usize>>) {
+        self.only = files;
+        self.nodes.clear();
+    }
+
+    /// Lists the files below what `above` draws.
     pub fn show(
         &mut self,
         ui: &mut Ui,
-        p: &Palette,
+        above: impl FnOnce(&mut Ui),
         files: &[File],
         viewed: &BTreeSet<usize>,
         at: Option<usize>,
         reveal: bool,
     ) -> Option<usize> {
+        let p = &theme::palette(ui.ctx());
         if self.nodes.is_empty() {
-            self.nodes = nodes(files);
+            self.nodes = nodes(files, self.only.as_ref());
         }
         let current = at.and_then(|line| files.iter().rposition(|f| f.0 <= line));
         if reveal && let Some(i) = current {
@@ -115,6 +125,7 @@ impl Tree {
                 .frame(egui::Frame::new().fill(p.card).inner_margin(8))
                 .show_inside(ui, |ui| {
                     own(ui);
+                    above(ui);
                     let mut list = egui::ScrollArea::vertical()
                         .id_salt("diff-file-list")
                         .auto_shrink([false, true]);

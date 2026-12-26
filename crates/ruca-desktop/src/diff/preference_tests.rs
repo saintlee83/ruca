@@ -106,7 +106,14 @@ fn unmatched_blank_lines_endings_conflicts_and_truncated_hunks_are_not_hidden() 
     let project = |patch: &str| {
         let view = DiffView::new(patch.to_owned());
         view.projection
-            .visible(&view.text, &view.lines, &view.files, &view.folded, None)
+            .visible(
+                &view.text,
+                &view.lines,
+                &view.files,
+                &view.folded,
+                None,
+                &[],
+            )
             .text
     };
     for patch in [
@@ -201,9 +208,14 @@ fn the_display_retains_each_sides_exact_payload_even_in_repeated_and_shifted_blo
                 text.push_str(&format!("+{line}\n"));
             }
             let view = DiffView::new(text.clone());
-            let shown =
-                view.projection
-                    .visible(&view.text, &view.lines, &view.files, &view.folded, None);
+            let shown = view.projection.visible(
+                &view.text,
+                &view.lines,
+                &view.files,
+                &view.folded,
+                None,
+                &[],
+            );
             let mut before = vec![];
             let mut after = vec![];
             let mut numbers = vec![];

@@ -1,7 +1,7 @@
 //! Read one exact Git change. The stored target is untrusted on session restore.
 //! Its paths reach Git as literal ones, and the raw record must still name exactly
 //! the requested file before its patch can be returned to the viewer.
-use super::{Revision, command, files_command, name, root};
+use super::{Revision, command, files_command, line, name, root};
 use crate::{
     Changes,
     changes::{bounded_output, complete_patch, output_up_to},
@@ -186,7 +186,7 @@ impl Target {
             git.arg("--");
             git
         };
-        verified(git, &self.path, self.old_path.as_deref())
+        verified(git, &self.path, self.old_path.as_deref(), complete_patch)
     }
 }
 
@@ -216,7 +216,12 @@ const PATCH: [&str; 15] = [
 ];
 
 /// Runs a command that still lacks its paths, and takes only the patch of exactly these.
-fn verified(mut git: Command, path: &str, old_path: Option<&str>) -> io::Result<Changes> {
+fn verified(
+    mut git: Command,
+    path: &str,
+    old_path: Option<&str>,
+    read: fn(Command) -> io::Result<Changes>,
+) -> io::Result<Changes> {
     let names = || [Some(path), old_path].into_iter().flatten();
     for name in names() {
         git.arg(format!(":(literal){name}"));
@@ -235,7 +240,7 @@ fn verified(mut git: Command, path: &str, old_path: Option<&str>) -> io::Result<
             git.arg(format!(":(exclude,glob){inside}**"));
         }
     }
-    let result = complete_patch(git)?;
+    let result = read(git)?;
     if result.text.is_empty() {
         return Ok(result);
     }
@@ -268,7 +273,33 @@ pub(super) fn since(
 ) -> io::Result<Changes> {
     let mut git = files_command(worktree)?;
     git.args(PATCH).args([commit, "--"]);
-    verified(git, path, old_path)
+    verified(git, path, old_path, complete_patch)
+}
+
+/// What GitHub shows around a change whatever the user's own Git is set to. It takes comments
+/// on these lines only.
+pub(crate) const AROUND: [&str; 3] = [
+    "--unified=3",
+    "--inter-hunk-context=0",
+    "--diff-algorithm=default",
+];
+
+/// One file of a pull request, from commits that are on this computer.
+pub(crate) fn pull(
+    worktree: &Path,
+    [base, head]: [&str; 2],
+    path: &str,
+    old_path: Option<&str>,
+) -> io::Result<Changes> {
+    if ![Some(path), old_path].into_iter().flatten().all(valid_path) {
+        return Err(invalid("Invalid workspace file path."));
+    }
+    let root = root(worktree)?;
+    // GitHub compares with the merge base, not with what the base branch is now.
+    let base = line(&root, &["merge-base", base, head])?;
+    let mut git = command(&root);
+    git.args(PATCH).args(AROUND).args([&base, head, "--"]);
+    verified(git, path, old_path, bounded_output)
 }
 
 /// A file with conflicts against both of its sides.

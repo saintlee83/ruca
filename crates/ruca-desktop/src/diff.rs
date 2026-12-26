@@ -11,17 +11,19 @@ mod pictures;
 mod preference_tests;
 mod preferences;
 mod projection;
-pub(crate) use pick::Position;
+pub(crate) use pick::{Lines, Position};
 pub(crate) use preferences::{
     begin_frame, finish_frame, options_menu, set_split_view, show_whitespace, split_view,
     whitespace_button,
 };
 use projection::{Marks, Projection, Shown};
 mod ranges;
+mod rooms;
 pub(crate) use ranges::{Draft as NoteDraft, Edit, Editor as NoteEditor};
+pub(crate) use rooms::Card;
 mod sections;
 mod stack;
-pub(crate) use stack::Stack;
+pub(crate) use stack::{Around, Stack};
 mod tree;
 mod unchanged;
 use crate::editor_text;
@@ -38,6 +40,8 @@ enum Line {
     Removed,
     Hunk,
     Meta,
+    /// No line of the patch, but room for what the page draws below one.
+    Room,
 }
 
 /// `@@ -start,old +start,new @@`: the line counts the hunk body still owes.
@@ -287,29 +291,49 @@ fn sides(
         rows: vec![0; lines.len()],
         ..Default::default()
     };
+    fn room(out: &mut Sides, at: usize) {
+        out.rows[at] = out.left_kinds.len();
+        out.modified.push(Some(at));
+        out.removed.push(None);
+        push(&mut out.left, &mut out.left_kinds, Some(" "), Line::Room);
+        push(&mut out.right, &mut out.right_kinds, Some(" "), Line::Room);
+    }
     let (mut removed, mut added) = (Vec::new(), Vec::new());
-    let flush =
-        |out: &mut Sides, removed: &mut Vec<(usize, &str)>, added: &mut Vec<(usize, &str)>| {
-            for row in 0..removed.len().max(added.len()) {
-                for (at, _) in removed.get(row).into_iter().chain(added.get(row)) {
-                    out.rows[*at] = out.left_kinds.len();
-                }
-                let old = removed.get(row).map(|(_, line)| *line);
-                push(&mut out.left, &mut out.left_kinds, old, Line::Removed);
-                out.removed.push(removed.get(row).map(|(at, _)| *at));
-                out.modified.push(added.get(row).map(|(at, _)| *at));
-                let new = added.get(row).map(|(_, line)| *line);
-                push(&mut out.right, &mut out.right_kinds, new, Line::Added);
+    // Room below a line of a run goes below the row that line shares, by that row.
+    let mut rooms: Vec<(usize, usize)> = vec![];
+    let flush = |out: &mut Sides,
+                 removed: &mut Vec<(usize, &str)>,
+                 added: &mut Vec<(usize, &str)>,
+                 rooms: &mut Vec<(usize, usize)>| {
+        for row in 0..removed.len().max(added.len()) {
+            for (at, _) in removed.get(row).into_iter().chain(added.get(row)) {
+                out.rows[*at] = out.left_kinds.len();
             }
-            removed.clear();
-            added.clear();
-        };
+            let old = removed.get(row).map(|(_, line)| *line);
+            push(&mut out.left, &mut out.left_kinds, old, Line::Removed);
+            out.removed.push(removed.get(row).map(|(at, _)| *at));
+            out.modified.push(added.get(row).map(|(at, _)| *at));
+            let new = added.get(row).map(|(_, line)| *line);
+            push(&mut out.right, &mut out.right_kinds, new, Line::Added);
+            for (_, at) in rooms.iter().filter(|(below, _)| *below == row) {
+                room(out, *at);
+            }
+        }
+        removed.clear();
+        added.clear();
+        rooms.clear();
+    };
     for (at, (line, kind)) in text.split_inclusive('\n').zip(lines).enumerate() {
         match kind {
             Line::Removed => removed.push((at, line)),
             Line::Added => added.push((at, line)),
+            Line::Room if removed.is_empty() && added.is_empty() => room(&mut out, at),
+            Line::Room => {
+                let run = if added.is_empty() { &removed } else { &added };
+                rooms.push((run.len() - 1, at));
+            }
             _ => {
-                flush(&mut out, &mut removed, &mut added);
+                flush(&mut out, &mut removed, &mut added, &mut rooms);
                 out.rows[at] = out.left_kinds.len();
                 out.modified.push(Some(at));
                 out.removed.push(None);
@@ -319,7 +343,7 @@ fn sides(
             }
         }
     }
-    flush(&mut out, &mut removed, &mut added);
+    flush(&mut out, &mut removed, &mut added, &mut rooms);
     out
 }
 
@@ -376,7 +400,7 @@ fn line_ink(kind: Line, p: &Palette) -> Color32 {
         Line::Added => p.git_added,
         Line::Removed => p.git_deleted,
         Line::Hunk => p.link,
-        Line::Meta => p.muted_foreground,
+        Line::Meta | Line::Room => p.muted_foreground,
     }
 }
 
@@ -498,9 +522,12 @@ pub struct DiffView {
     /// it.
     pub previews: Option<std::path::PathBuf>,
     pub previewed: Option<String>,
-    /// Review comments on the lines of a pull request file, and the line asked for.
+    /// Review comments on the lines of a pull request file, and the lines asked for.
     picker: Option<pick::Picker>,
-    pub(crate) picked: Option<Position>,
+    picked: Option<Lines>,
+    /// The file's path was asked for.
+    copied: bool,
+    rooms: Vec<rooms::Room>,
 }
 
 impl DiffView {
@@ -535,6 +562,8 @@ impl DiffView {
             previewed: None,
             picker: None,
             picked: None,
+            copied: false,
+            rooms: vec![],
         }
         .indexed()
     }
@@ -686,11 +715,12 @@ impl DiffView {
         });
     }
 
-    /// Draws the diff. Reports a note the user wrote for one of its lines.
+    #[cfg(test)]
     pub fn show(&mut self, ui: &mut Ui) -> Option<Note> {
         self.show_active(ui, true)
     }
 
+    /// Draws the diff. Reports a note the user wrote for one of its lines.
     pub(crate) fn show_active(&mut self, ui: &mut Ui, active: bool) -> Option<Note> {
         let p = theme::palette(ui.ctx());
         let width = ui.available_width();
@@ -706,6 +736,9 @@ impl DiffView {
             self.prepare(ui, width);
         }
         self.pictures.enlarge(ui.ctx());
+        for room in &mut self.rooms {
+            room.band = None;
+        }
         if self.split {
             return if !self.file_tab || self.folded.is_empty() {
                 self.show_sides(ui, p, active)
@@ -747,14 +780,23 @@ impl DiffView {
                     let mut reveal = self.reveal.take();
                     let mut first_row = true;
                     let mut pictures = vec![];
+                    let mut rooms = vec![];
                     for placed in &galley.rows {
                         let top = origin.y + placed.pos.y;
                         let bottom = top + placed.row.size.y;
                         // The patch's own line, past the folded files.
                         let line = kept.get(index).copied().unwrap_or(index);
+                        let room = view.room(index);
                         if let Some(surface) = &mut surface {
                             let raw = kept.get(index).filter(|_| view.fold(index).is_none());
+                            let raw = raw.filter(|_| room.is_none());
                             surface.row(raw.copied(), first_row, top, bottom);
+                        }
+                        if let Some(room) = room {
+                            let band = Rect::from_x_y_ranges(clip.x_range(), top..=bottom);
+                            rooms.push((room, band));
+                            (index, first_row) = (index + 1, true);
+                            continue;
                         }
                         if first_row
                             && let Some(fold) = view.fold(index)
@@ -782,9 +824,9 @@ impl DiffView {
                                 ui,
                                 band,
                                 file,
-                                self.folded.contains(&file.0),
-                                self.viewed.contains(&file.0),
+                                (self.folded.contains(&file.0), self.viewed.contains(&file.0)),
                                 self.previews.as_deref(),
+                                self.picker.is_some(),
                                 false,
                             )
                             .or(action.take());
@@ -815,8 +857,12 @@ impl DiffView {
                     for (line, band) in pictures {
                         self.pictures.show(ui, line, band, false);
                     }
-                    if let (Some(picker), Some(surface)) = (&self.picker, &surface) {
-                        self.picked = picker.show(ui, surface).or(self.picked);
+                    for (room, band) in rooms {
+                        self.rooms[room].band = Some(band);
+                    }
+                    if let (Some(picker), Some(surface)) = (&mut self.picker, &surface) {
+                        let picked = picker.show(ui, surface, None, &self.lines);
+                        self.picked = picked.or(self.picked);
                     }
                     if let Some(surface) = surface.filter(|_| self.notes) {
                         note = self.comments.interact(
@@ -857,12 +903,14 @@ impl DiffView {
         self.sync_marks(ui.ctx());
         self.sync_unchanged(ui.ctx());
         if self.shown.is_none() {
+            let cards: Vec<_> = self.rooms.iter().map(|room| room.line).collect();
             let mut shown = self.projection.visible(
                 &self.text,
                 &self.lines,
                 &self.files,
                 &self.folded,
                 self.collapse.then_some(&self.opened),
+                &cards,
             );
             if self.section && shown.text.ends_with('\n') {
                 // The next section follows at once.
@@ -897,27 +945,29 @@ impl DiffView {
         } else {
             f32::INFINITY
         };
+        let view = self.shown.as_ref().expect("prepared");
         let Shown {
             raw: kept,
             text: shown,
             kinds,
             ..
-        } = self.shown.as_ref().expect("prepared");
+        } = view;
         let marks = |at: usize| marks_of(&self.marks, kept.get(at));
         laid(&mut self.galley, ui, p, shown, kinds, width, marks, |at| {
-            self.pictures.height(kept.get(at))
+            rooms::space(view, &self.rooms, &self.pictures, at)
         })
     }
 
     /// The old side and the new side, as many rows high.
     fn columns(&mut self, ui: &Ui, p: Palette) -> [Arc<Galley>; 2] {
+        let view = self.shown.as_ref().expect("prepared");
         let Shown {
             raw: kept,
             text: shown,
             kinds,
             originals,
             ..
-        } = self.shown.as_ref().expect("prepared");
+        } = view;
         let section = self.section;
         let (sides, left, right) = self.sides.get_or_insert_with(|| {
             let mut sides = sides(shown, kinds, originals);
@@ -931,10 +981,10 @@ impl DiffView {
             let at = lines.get(row).copied().flatten();
             marks_of(&self.marks, at.and_then(|at| kept.get(at)))
         };
-        // A picture's line stands on both sides.
+        // A picture's line stands on both sides, and so does room for something else.
         let picture = |row: usize| {
             let at = sides.modified.get(row).copied().flatten()?;
-            self.pictures.height(kept.get(at))
+            rooms::space(view, &self.rooms, &self.pictures, at)
         };
         [
             laid(
@@ -1062,6 +1112,7 @@ impl DiffView {
                                                     .copied()
                                                     .flatten()
                                                     .filter(|at| view.fold(*at).is_none())
+                                                    .filter(|at| view.room(*at).is_none())
                                                     .and_then(|at| kept.get(at).copied());
                                                 surface.row(raw, true, top, *span.end());
                                             }
@@ -1074,9 +1125,11 @@ impl DiffView {
                                         }
                                         ui.painter().set(tints, Shape::Vec(shapes));
                                         if let (Some(picker), Some(surface)) =
-                                            (&self.picker, &surface)
+                                            (&mut self.picker, &surface)
                                         {
-                                            self.picked = picker.show(ui, surface).or(self.picked);
+                                            let old = Some(side == 0);
+                                            let picked = picker.show(ui, surface, old, &self.lines);
+                                            self.picked = picked.or(self.picked);
                                         }
                                         if side == 1 {
                                             modified = surface;
@@ -1109,9 +1162,9 @@ impl DiffView {
                         ui,
                         band,
                         file,
-                        self.folded.contains(&file.0),
-                        self.viewed.contains(&file.0),
+                        (self.folded.contains(&file.0), self.viewed.contains(&file.0)),
                         self.previews.as_deref(),
+                        self.picker.is_some(),
                         true,
                     )
                     .or(action.take());
@@ -1128,6 +1181,9 @@ impl DiffView {
             }
             for (line, band) in pictures {
                 self.pictures.show(ui, line, band, true);
+            }
+            for &(at, room) in &view.rooms {
+                self.rooms[room].band = sides.rows.get(at).and_then(|row| band_for(*row));
             }
             for fold in folds {
                 if let Some(band) = sides.rows.get(fold.at).and_then(|row| band_for(*row))
@@ -1202,7 +1258,7 @@ mod tests {
         view.fold(0, true);
         let kept = view
             .projection
-            .visible(patch, &view.lines, &view.files, &view.folded, None)
+            .visible(patch, &view.lines, &view.files, &view.folded, None, &[])
             .raw;
         assert_eq!(kept, [0]);
         for at in [5, 11, 5] {
@@ -1226,7 +1282,14 @@ mod tests {
             raw: kept,
             text: shown,
             ..
-        } = Projection::new(patch, &lines, false).visible(patch, &lines, &files, &folded, None);
+        } = Projection::new(patch, &lines, false).visible(
+            patch,
+            &lines,
+            &files,
+            &folded,
+            None,
+            &[],
+        );
         assert_eq!(kept[..2], [0, 7]);
         assert!(shown.starts_with("diff --git a/one b/one\ndiff --git a/two b/two\n"));
     }

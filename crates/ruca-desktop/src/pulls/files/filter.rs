@@ -1,9 +1,8 @@
-//! Which files the tree lists. As in Orca, the open file and the steps to the previous and
-//! next file do not follow it.
+//! Which files the tree lists. As in Orca, the page beside it still has all of them.
 
 use crate::{controls, icons::Icon};
 use eframe::egui::{self, Ui};
-use serde_json::Value;
+use ruca_workspace::comparison::whole::File;
 use std::collections::BTreeSet;
 use unicode_normalization::UnicodeNormalization;
 
@@ -37,36 +36,27 @@ impl Filter {
         self.hide_viewed
     }
 
-    #[cfg(test)]
-    pub fn hiding_viewed() -> Self {
-        Self {
-            hide_viewed: true,
-            ..Default::default()
-        }
-    }
-
-    /// The files it leaves, by their place in `rows`.
-    pub fn kept<'a>(&self, rows: &'a [Value], viewed: &BTreeSet<String>) -> Vec<(&'a str, usize)> {
+    /// The files it leaves, by their place.
+    pub fn kept(&self, files: &[File], viewed: &BTreeSet<String>) -> BTreeSet<usize> {
         let query = folded(self.query.trim());
-        rows.iter()
-            .enumerate()
-            .filter_map(|(index, row)| Some((row["filename"].as_str()?, index)))
-            .filter(|(path, index)| {
-                let row = &rows[*index];
-                let text = || {
-                    let from = row["previous_filename"].as_str().unwrap_or_default();
-                    let status = row["status"].as_str().unwrap_or_default();
-                    folded(&format!("{path} {from} {status}"))
-                };
-                (query.is_empty() || text().contains(&query))
-                    && (self.excluded.is_empty() || !self.excluded.contains(&extension(path)))
-                    && !(self.hide_viewed && viewed.contains(*path))
-            })
+        let kept = |file: &File| {
+            let path = &file.path;
+            let text = || {
+                let from = file.old_path.as_deref().unwrap_or_default();
+                let status = file.record.split(' ').next().unwrap_or_default();
+                folded(&format!("{path} {from} {status}"))
+            };
+            (query.is_empty() || text().contains(&query))
+                && (self.excluded.is_empty() || !self.excluded.contains(&extension(path)))
+                && !(self.hide_viewed && viewed.contains(path))
+        };
+        (files.iter().enumerate())
+            .filter_map(|(at, file)| kept(file).then_some(at))
             .collect()
     }
 
     /// Reports whether it changed.
-    pub fn show(&mut self, ui: &mut Ui, rows: &[Value]) -> bool {
+    pub fn show(&mut self, ui: &mut Ui, files: &[File]) -> bool {
         let mut changed = false;
         ui.horizontal(|ui| {
             let width = (ui.available_width() - 28.0).max(40.0);
@@ -78,18 +68,15 @@ impl Filter {
             let button = controls::small_icon_button(ui, Icon::ListFilter, "Filter diff files");
             egui::Popup::menu(&button)
                 .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
-                .show(|ui| changed |= self.menu(ui, rows));
+                .show(|ui| changed |= self.menu(ui, files));
         });
         changed
     }
 
-    fn menu(&mut self, ui: &mut Ui, rows: &[Value]) -> bool {
+    fn menu(&mut self, ui: &mut Ui, files: &[File]) -> bool {
         let mut changed = false;
         ui.strong("File extensions");
-        let extensions: BTreeSet<_> = rows
-            .iter()
-            .filter_map(|row| Some(extension(row["filename"].as_str()?)))
-            .collect();
+        let extensions: BTreeSet<_> = files.iter().map(|file| extension(&file.path)).collect();
         egui::ScrollArea::vertical()
             .max_height(240.0)
             .show(ui, |ui| {
@@ -122,6 +109,7 @@ impl Filter {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ruca_workspace::github::pull_details::files::listed;
     use serde_json::json;
 
     #[test]
@@ -132,11 +120,10 @@ mod tests {
             json!({"filename":".gitignore","status":"added"}),
             json!({"filename":"\u{1112}\u{1161}\u{11ab}.rs","status":"added"}),
         ];
+        let rows = rows.each_ref().map(|row| listed(row).unwrap());
         let viewed = BTreeSet::from(["src/Main.RS".to_owned()]);
-        let kept = |filter: &Filter| -> Vec<usize> {
-            let kept = filter.kept(&rows, &viewed);
-            kept.into_iter().map(|(_, index)| index).collect()
-        };
+        let kept =
+            |filter: &Filter| -> Vec<usize> { filter.kept(&rows, &viewed).into_iter().collect() };
         for (query, expected) in [
             (" main ", vec![0]),
             ("OLD.md", vec![1]),

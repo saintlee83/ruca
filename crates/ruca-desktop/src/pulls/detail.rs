@@ -267,9 +267,9 @@ impl Detail {
                 }
             }
             Tab::Files => {
-                url = self
-                    .files
-                    .show(ui, path, &self.header, split, viewed)
+                let talk = (&mut self.conversation, links);
+                url = (self.files)
+                    .show(ui, path, &self.header, split, viewed, talk)
                     .or(url.take())
             }
             Tab::Checks => url = self.runs.show(ui, path, &self.header, links).or(url.take()),
@@ -286,6 +286,8 @@ pub(super) struct Pages {
     pub pending: Option<Job<Page>>,
     pub error: Option<io::Error>,
     pub loaded: bool,
+    /// How often `rows` became others.
+    pub version: u64,
     /// How many pages `rows` holds.
     pub pages: u32,
     /// The pages being read again and their rows, which replace `rows` once all are here.
@@ -309,12 +311,14 @@ impl Pages {
 
     /// Adds an item sent from here, also to a read that may have begun before it.
     pub(super) fn add(&mut self, item: Value) {
+        let known = self.rows.len();
         let again = self.again.as_mut().map(|(_, rows)| rows);
         for rows in std::iter::once(&mut self.rows).chain(again) {
             if !rows.iter().any(|row| row["id"] == item["id"]) {
                 rows.push(item.clone());
             }
         }
+        self.version += u64::from(self.rows.len() > known);
     }
 
     fn start(&mut self, ctx: &egui::Context, path: &Path, rev: &Revision, kind: Collection) {
@@ -333,6 +337,13 @@ impl Pages {
             self.start(ctx, path, rev, kind);
         }
         self.collect(ctx, kind);
+    }
+
+    /// Reads the page after those that are here, unless one is on its way or failed.
+    pub fn go_on(&mut self, ctx: &egui::Context, path: &Path, rev: &Revision, kind: Collection) {
+        if self.next.is_some() && self.again.is_none() && self.settled() {
+            self.start(ctx, path, rev, kind);
+        }
     }
 
     pub(super) fn collect(&mut self, ctx: &egui::Context, kind: Collection) {
@@ -374,6 +385,7 @@ impl Pages {
                         }
                     }
                     self.loaded = true;
+                    self.version += 1;
                 }
                 Err(error) => self.error = Some(error),
             }
@@ -482,6 +494,32 @@ pub(super) mod tests {
         assert!(page.again.is_none() && page.next == Some(3));
         read(&mut page, &[6], None);
         assert_eq!(ids(&page), [1, 4, 9, 5, 6]);
+    }
+
+    #[test]
+    fn pages_follow_each_other_until_one_fails() {
+        let ctx = egui::Context::default();
+        let rev = sample('a').revision().clone();
+        // There is no repository, so that the read fails before it asks GitHub.
+        let nowhere = Path::new("offline");
+        let kind = Collection::Files;
+        let mut page = Pages {
+            loaded: true,
+            ..Default::default()
+        };
+        page.go_on(&ctx, nowhere, &rev, kind);
+        assert!(page.pending.is_none(), "there is no other page");
+        page.next = Some(2);
+        page.go_on(&ctx, nowhere, &rev, kind);
+        let deadline = Instant::now() + std::time::Duration::from_secs(10);
+        while page.pending.is_some() {
+            page.collect(&ctx, kind);
+            assert!(Instant::now() < deadline);
+            std::thread::yield_now();
+        }
+        assert!(page.error.is_some() && page.next == Some(2));
+        page.go_on(&ctx, nowhere, &rev, kind);
+        assert!(page.pending.is_none(), "it waits for Retry");
     }
 
     #[test]
@@ -602,17 +640,17 @@ pub(super) mod tests {
     }
 
     #[test]
-    fn returning_to_the_same_revision_preserves_the_selected_file_and_folded_tree() {
+    fn returning_to_the_same_revision_preserves_the_page_of_files() {
         let mut ui = window();
         ui.get_by_label("src/b.rs:2").click();
         ui.run_steps(3);
-        ui.get_by_label("Collapse all").click();
+        ui.get_by_label("Collapse All").click();
         ui.run_steps(3);
         let previous = std::mem::replace(&mut ui.state_mut().detail, sample('d'));
         ui.state_mut().detail = previous.on_return(sample('a').header);
         ui.run_steps(3);
-        ui.get_by_label("src/b.rs");
-        ui.get_by_label("Expand all");
+        ui.get_by_label("Expand src/b.rs");
+        ui.get_by_label("Expand All");
     }
 
     #[test]
@@ -640,12 +678,7 @@ pub(super) mod tests {
         ui.get_by_label("src/b.rs:2").click();
         ui.run_steps(3);
         assert_eq!(ui.state().detail.tab, Tab::Files);
-        ui.get_by_label("src/b.rs");
-        ui.get_by_label("Next file").click();
-        ui.run_steps(3);
-        assert_eq!(ui.get_all_by_label("icon.png").count(), 2);
-        ui.get_by_label_contains("Original icon.png");
-        ui.get_by_label_contains("Modified icon.png");
+        ui.get_by_label("Collapse src/b.rs");
         ui.get_by_label("Checks").click();
         ui.run_steps(3);
         ui.get_by_label("No checks");
@@ -659,30 +692,22 @@ pub(super) mod tests {
     }
 
     #[test]
-    fn folders_fold_and_viewed_marks_survive_refresh_only_for_the_reviewed_revision() {
+    fn viewed_marks_survive_refresh_only_for_the_reviewed_revision() {
         let mut ui = window();
         ui.get_by_label("Files").click();
         ui.run_steps(3);
-        ui.get_by_label("a.rs");
-        ui.get_by_label("Collapse all").click();
+        ui.get_by_label("Mark src/a.rs as viewed").click();
         ui.run_steps(3);
-        assert!(ui.query_by_label("a.rs").is_none());
-        ui.get_by_label("Expand all").click();
-        ui.run_steps(3);
-        ui.get_by_label("Viewed").click();
-        ui.run_steps(3);
-        ui.get_by_label("✓ a.rs");
         ui.get_by_label("1 / 3 files viewed");
-        ui.get_by_label("Hide file tree").click();
-        ui.run_steps(3);
-        assert!(ui.query_by_label("✓ a.rs").is_none());
-        ui.get_by_label("Show file tree").click();
-        ui.run_steps(3);
-        for (head, label) in [('a', "1 / 3 files viewed"), ('c', "0 / 3 files viewed")] {
+        for (head, label, mark) in [
+            ('a', "1 / 3 files viewed", "Unmark src/a.rs as viewed"),
+            ('c', "0 / 3 files viewed", "Mark src/a.rs as viewed"),
+        ] {
             ui.state_mut().detail = sample(head);
             ui.state_mut().detail.tab = Tab::Files;
             ui.run_steps(3);
             ui.get_by_label(label);
+            ui.get_by_label(mark);
         }
     }
 }

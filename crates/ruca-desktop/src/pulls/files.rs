@@ -1,23 +1,24 @@
-//! A foldable path tree next to one file's patch. Viewed marks are local to this
-//! pull request pane and are never sent to GitHub.
+//! The changed files of a pull request on one page, with the review threads at their lines.
+//! Viewed marks are local to this pull request pane and are never sent to GitHub.
 
 mod filter;
 
-use super::{detail::Pages, line_comment};
+use super::{conversation::Conversation, detail::Pages, line_comment};
 use crate::{
     controls,
-    diff::{self, DiffView},
+    diff::{self, Around, Card, Stack},
     icons::Icon,
-    theme, toast,
+    issues::workspaces::Links,
+    theme,
 };
-use eframe::egui::{self, RichText, Ui};
+use eframe::egui::{self, Ui};
 use filter::Filter;
 use ruca_workspace::{
-    comparison::picture::Side,
-    github::pull_details::{Collection, Header, Revision},
+    comparison::whole::{File, List, Whole},
+    github::pull_details::{Collection, Header, Revision, files::listed},
 };
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::{BTreeMap, BTreeSet, HashMap, HashSet},
     path::Path,
 };
 
@@ -34,94 +35,79 @@ impl Viewed {
 #[derive(Default)]
 pub(super) struct Files {
     data: Pages,
-    folded: BTreeSet<String>,
-    hidden: bool,
+    /// How many rows of `data` are in `listed`.
+    taken: usize,
+    listed: Vec<File>,
+    /// How many of them GitHub lists without their diff because it is large.
+    unlisted: usize,
+    page: Option<Stack>,
+    /// The page of the revision before, until this one has files.
+    before: Option<Stack>,
     filter: Filter,
-    tree: Vec<Node>,
-    selected: usize,
+    /// The files that the tree lists, unless it is all of them.
+    kept: Option<BTreeSet<usize>>,
+    /// The marks of the page as they were taken over last.
+    viewed: BTreeSet<usize>,
+    /// Which review threads were read off `Conversation`, and those the page is to get.
+    threads: Option<u64>,
+    cards: Option<HashMap<String, Vec<Card>>>,
+    /// How many are about files that are not listed.
+    elsewhere: usize,
+    /// The resolved and earlier ones that were opened.
+    open: HashSet<u64>,
+    /// The file to go to once it is listed.
     focus: Option<String>,
-    patch: Option<(usize, DiffView)>,
 }
 
-struct Node {
-    path: String,
-    index: Option<usize>,
-    depth: usize,
+/// What this tab adds to the page of files.
+struct Extras<'a> {
+    talk: &'a mut Conversation,
+    links: Option<&'a mut Links>,
+    path: &'a Path,
+    header: &'a Header,
+    open: &'a mut HashSet<u64>,
+    filter: &'a mut Filter,
+    files: &'a [File],
+    kept: Option<usize>,
+    filtered: bool,
 }
 
-/// Order by path components so all descendants are contiguous even when
-/// a sibling has the same prefix (for example src.rs and src/file.rs).
-fn tree(mut paths: Vec<(&str, usize)>) -> Vec<Node> {
-    paths.sort_by(|(a, _), (b, _)| a.split('/').cmp(b.split('/')));
-    let mut seen = BTreeSet::new();
-    let mut nodes = Vec::new();
-    for (path, index) in paths {
-        for (depth, (end, _)) in path.match_indices('/').enumerate() {
-            let parent = &path[..end];
-            if seen.insert(parent) {
-                nodes.push(Node {
-                    path: parent.to_owned(),
-                    index: None,
-                    depth,
-                });
-            }
-        }
-        nodes.push(Node {
-            path: path.to_owned(),
-            index: Some(index),
-            depth: path.matches('/').count(),
-        });
+impl Around for Extras<'_> {
+    fn card(&mut self, ui: &mut Ui, key: u64, placed: bool) {
+        let links = self.links.as_deref_mut();
+        let card = (key, placed);
+        (self.talk).card(ui, self.path, self.header, links, card, self.open);
     }
-    nodes
-}
 
-/// Both versions of a changed picture, as far as the row says there was one.
-fn sides(row: &serde_json::Value, header: &Header) -> [Option<Side>; 2] {
-    let file = row["filename"].as_str().unwrap_or_default();
-    let before = row["previous_filename"].as_str().unwrap_or(file);
-    let side = |base: Option<&str>, path: &str| Side::Pull {
-        base: base.map(str::to_owned),
-        head: header.revision.head.clone(),
-        path: path.to_owned(),
-    };
-    let base = header.item["base"]["sha"].as_str().unwrap_or_default();
-    [
-        (row["status"] != "added").then(|| side(Some(base), before)),
-        (row["status"] != "removed").then(|| side(None, file)),
-    ]
+    fn above_tree(&mut self, ui: &mut Ui) {
+        self.filtered |= self.filter.show(ui, self.files);
+        match self.kept {
+            None => {}
+            Some(0) => _ = ui.weak("No files match the current filters."),
+            Some(kept) => _ = ui.weak(format!("{kept} of {} files", self.files.len())),
+        }
+    }
 }
 
 impl Files {
     /// Pictures that were missing can have been fetched since.
     pub(super) fn reread_pictures(&mut self) {
-        if let Some((_, view)) = &mut self.patch {
-            view.reread_pictures();
+        if let Some(page) = &mut self.page {
+            page.reread_pictures();
         }
     }
 
     pub(super) fn collect(&mut self, ctx: &egui::Context) {
-        let old = self.data.rows.len();
         self.data.collect(ctx, Collection::Files);
-        if self.data.rows.len() != old {
-            // Rebuild lazily when this tab is next displayed.
-            self.tree.clear();
-        }
     }
 
     pub(super) fn for_new_revision(self) -> Self {
-        let focus = self.focus.or_else(|| {
-            self.data
-                .rows
-                .get(self.selected)?
-                .get("filename")?
-                .as_str()
-                .map(str::to_owned)
-        });
+        let top = || Some(self.page.as_ref()?.top()?.to_owned());
         Self {
-            focus,
-            hidden: self.hidden,
-            folded: self.folded,
+            focus: self.focus.clone().or_else(top),
+            before: self.page.or(self.before),
             filter: self.filter,
+            open: self.open,
             ..Default::default()
         }
     }
@@ -144,120 +130,113 @@ impl Files {
 
     pub fn reveal(&mut self, file: String) {
         self.focus = Some(file);
-        self.hidden = false;
     }
 
-    fn resolve_selection(&mut self) {
-        if let Some(file) = &self.focus
-            && let Some(index) = self
-                .data
-                .rows
-                .iter()
-                .position(|row| row["filename"] == file.as_str())
+    /// Hands the rows and review threads that are new to the page.
+    fn take(
+        &mut self,
+        ctx: &egui::Context,
+        path: &Path,
+        rev: &Revision,
+        marks: &BTreeSet<String>,
+        talk: &mut Conversation,
+    ) {
+        let rows = &self.data.rows[self.taken..];
+        if !rows.is_empty() {
+            let from = self.listed.len();
+            self.listed.extend(rows.iter().filter_map(listed));
+            self.taken = self.data.rows.len();
+            let list = List {
+                whole: Whole::Pull(rev.clone()),
+                files: self.listed.clone(),
+                truncated: false,
+            };
+            let page = match self.page.take() {
+                Some(mut page) => {
+                    page.refresh(list);
+                    page
+                }
+                None => {
+                    let mut page = Stack::new(path, list);
+                    if let Some(before) = self.before.take() {
+                        page.follow(before);
+                    }
+                    page
+                }
+            };
+            let page = self.page.insert(page);
+            page.joined(from, |file| marks.contains(file));
+            self.viewed.clone_from(page.viewed());
+            self.unlisted = self.listed.iter().filter(|file| unlisted(file)).count();
+            self.threads = None;
+            self.list(marks);
+        }
+        let Some(page) = &mut self.page else { return };
+        if self.threads != Some(talk.version()) {
+            self.threads = Some(talk.version());
+            self.cards = Some(talk.cards(rev));
+        }
+        // Lines must not move under a drag.
+        if !diff::pointer_held(ctx)
+            && let Some(mut cards) = self.cards.take()
         {
-            self.select(index);
+            page.set_cards(&mut cards);
+            self.elsewhere = cards.values().map(Vec::len).sum();
+        }
+        if self.focus.as_ref().is_some_and(|file| page.reveal(file)) {
+            self.focus = None;
         }
     }
 
-    fn select(&mut self, index: usize) {
-        self.selected = index;
-        self.focus = None;
-        let Some(path) = self
-            .data
-            .rows
-            .get(index)
-            .and_then(|v| v["filename"].as_str())
-        else {
-            return;
-        };
-        for (end, _) in path.match_indices('/') {
-            self.folded.remove(&path[..end]);
+    fn list(&mut self, marks: &BTreeSet<String>) {
+        let kept = || self.filter.kept(&self.listed, marks);
+        self.kept = self.filter.active().then(kept);
+        if let Some(page) = &mut self.page {
+            page.list_only(self.kept.clone());
         }
     }
 
-    fn file_tree(&mut self, ui: &mut Ui, marks: &BTreeSet<String>) {
-        let mut choice = None;
-        let p = theme::palette(ui.ctx());
-        egui::SidePanel::left(ui.id().with("pr-file-tree"))
-            .default_width(230.0)
-            .min_width(120.0)
-            .max_width((ui.available_width() * 0.55).max(120.0))
-            .frame(
-                egui::Frame::new()
-                    .fill(p.card)
-                    .inner_margin(egui::Margin::same(6)),
-            )
-            .show_inside(ui, |ui| {
-                if self.filter.show(ui, &self.data.rows) {
-                    self.tree = tree(self.filter.kept(&self.data.rows, marks));
-                }
-                if self.filter.active() {
-                    let kept = self.tree.iter().filter(|node| node.index.is_some()).count();
-                    if kept == 0 {
-                        ui.weak("No files match the current filters.");
-                    } else {
-                        ui.weak(format!("{kept} of {} files", self.data.rows.len()));
-                    }
-                }
-                let collapse = self.folded.is_empty();
-                if controls::ghost_button(
-                    ui,
-                    self.tree.iter().any(|node| node.index.is_none()),
-                    if collapse {
-                        "Collapse all"
-                    } else {
-                        "Expand all"
-                    },
-                )
-                .clicked()
-                {
-                    if collapse {
-                        self.folded.extend(
-                            self.tree
-                                .iter()
-                                .filter(|node| node.index.is_none())
-                                .map(|node| node.path.clone()),
-                        );
-                    } else {
-                        self.folded.clear();
-                    }
-                }
-                egui::ScrollArea::vertical().id_salt("tree").show(ui, |ui| {
-                    let mut hidden = None;
-                    for node in &self.tree {
-                        if hidden.is_some_and(|depth| node.depth > depth) {
-                            continue;
-                        }
-                        hidden = None;
-                        let name = node.path.rsplit('/').next().unwrap_or_default();
-                        let selected = node.index == Some(self.selected);
-                        let label = match node.index {
-                            Some(_) if marks.contains(&node.path) => format!("✓ {name}"),
-                            Some(_) => name.to_owned(),
-                            None if self.folded.contains(&node.path) => format!("▸ {name}"),
-                            None => format!("▾ {name}"),
-                        };
-                        ui.horizontal(|ui| {
-                            ui.add_space(node.depth.min(8) as f32 * 10.0);
-                            let button =
-                                egui::Button::selectable(selected, RichText::new(label).size(12.0))
-                                    .truncate();
-                            if ui.add(button).on_hover_text(&node.path).clicked() {
-                                if let Some(index) = node.index {
-                                    choice = Some(index);
-                                } else if !self.folded.remove(&node.path) {
-                                    self.folded.insert(node.path.clone());
-                                }
-                            }
-                        });
-                        if node.index.is_none() && self.folded.contains(&node.path) {
-                            hidden = Some(node.depth);
-                        }
-                    }
-                });
-            });
-        if let Some(index) = choice {
-            self.select(index);
+    /// Says what is not on the page, and why.
+    fn missing(&mut self, ui: &mut Ui, path: &Path, header: &Header, talk: &mut Conversation) {
+        let rev = &header.revision;
+        self.data.controls(ui, path, rev, Collection::Files);
+        let threads = talk.threads_left(ui, path, rev);
+        let all = self.data.loaded && self.data.next.is_none();
+        if (threads || self.data.next.is_some()) && !signed_in(header) {
+            ui.weak(
+                "Without an account GitHub answers only 60 requests an hour, so the rest is loaded on request.",
+            );
+        }
+        let count = self.listed.len();
+        let total = header.item["changed_files"].as_u64().unwrap_or(0);
+        if all && total > count as u64 {
+            ui.weak(format!(
+                "GitHub lists {count} of the {total} changed files, and never more than 3,000. Open the files on GitHub to see the others."
+            ));
+        }
+        match self.unlisted {
+            0 => {}
+            1 => {
+                ui.weak("GitHub leaves out the diff of 1 large file. Load it below its name.");
+            }
+            n => {
+                ui.weak(format!(
+                    "GitHub leaves out the diffs of {n} large files. Load them below their names."
+                ));
+            }
+        }
+        if all && self.page.is_some() && self.elsewhere > 0 {
+            let threads = match self.elsewhere {
+                1 => "1 review thread is".to_owned(),
+                n => format!("{n} review threads are"),
+            };
+            ui.weak(format!(
+                "{threads} about files that are not listed here. See the Conversation tab."
+            ));
+        }
+        if let Some(file) = &self.focus {
+            let file = crate::chat::hidden::reveal(file);
+            ui.weak(format!("{file} is outside the loaded file list."));
         }
     }
 
@@ -268,34 +247,23 @@ impl Files {
         header: &Header,
         split: Option<bool>,
         viewed: &mut Viewed,
+        (talk, links): (&mut Conversation, Option<&mut Links>),
     ) -> Option<String> {
         let rev = &header.revision;
         let marks = viewed.marks(rev);
-        let old = self.data.rows.len();
+        // Page after page as long as this is in view.
+        let on = signed_in(header);
         self.data.poll(ui.ctx(), path, rev, Collection::Files);
-        if self.data.rows.len() != old || self.tree.is_empty() {
-            self.tree = tree(self.filter.kept(&self.data.rows, marks));
+        if on {
+            self.data.go_on(ui.ctx(), path, rev, Collection::Files);
         }
-        self.resolve_selection();
+        talk.poll_threads(ui.ctx(), path, header, on);
+        self.take(ui.ctx(), path, rev, marks, talk);
         let mut url = None;
-        let total = header.item["changed_files"]
-            .as_u64()
-            .unwrap_or(self.data.rows.len() as u64);
+        let total = header.item["changed_files"].as_u64();
+        let total = total.unwrap_or(self.listed.len() as u64);
         let p = theme::palette(ui.ctx());
         controls::toolbar(ui, p.card, |ui| {
-            if controls::ghost_button(
-                ui,
-                true,
-                if self.hidden {
-                    "Show file tree"
-                } else {
-                    "Hide file tree"
-                },
-            )
-            .clicked()
-            {
-                self.hidden = !self.hidden;
-            }
             ui.weak(format!("{} / {total} files viewed", marks.len()));
             if split.is_none() {
                 let mut side = diff::split_view(ui.ctx());
@@ -312,97 +280,66 @@ impl Files {
             }
         });
         line_comment::show(ui, path, header);
-        self.data.controls(ui, path, rev, Collection::Files);
-        if self.data.loaded && self.data.next.is_none() && total > self.data.rows.len() as u64 {
-            ui.weak(format!(
-                "GitHub returned {} of {total} files. Open the full list on GitHub.",
-                self.data.rows.len()
-            ));
-        }
-        if self.data.rows.is_empty() {
+        // As one item, so that what is below keeps its IDs while these come and go.
+        ui.vertical(|ui| self.missing(ui, path, header, talk));
+        let Some(page) = &mut self.page else {
             if self.data.loaded {
                 controls::empty_state(ui, "No changed files.");
             }
             return url;
+        };
+        page.split = split.unwrap_or_else(|| diff::split_view(ui.ctx()));
+        page.chosen = line_comment::chosen(ui.ctx(), rev);
+        let mut extras = Extras {
+            talk,
+            links,
+            path,
+            header,
+            open: &mut self.open,
+            filter: &mut self.filter,
+            files: &self.listed,
+            kept: self.kept.as_ref().map(BTreeSet::len),
+            filtered: false,
+        };
+        page.show_with(ui, true, &mut extras);
+        let mut filtered = extras.filtered;
+        if let Some((file, lines)) = page.picked.take() {
+            let mut files = self.listed.iter();
+            let unlisted = files.any(|row| row.path == file && row.patch.is_none());
+            line_comment::start(ui.ctx(), rev, &file, lines, unlisted);
         }
-        if let Some(file) = &self.focus {
-            ui.weak(format!("{file} is outside the loaded file list."));
-        }
-        if !self.hidden {
-            self.file_tree(ui, marks);
-        }
-        ui.horizontal_wrapped(|ui| {
-            if controls::ghost_button(ui, self.selected > 0, "Previous file").clicked() {
-                self.select(self.selected - 1);
-            }
-            if controls::ghost_button(ui, self.selected + 1 < self.data.rows.len(), "Next file")
-                .clicked()
-            {
-                self.select(self.selected + 1);
-            }
-            let current = &self.data.rows[self.selected];
-            let filename = current["filename"].as_str().unwrap_or_default();
-            let mut checked = marks.contains(filename);
-            if ui.checkbox(&mut checked, "Viewed").changed() {
-                if checked {
-                    marks.insert(filename.to_owned());
+        let now = page.viewed();
+        if *now != self.viewed {
+            for i in now.symmetric_difference(&self.viewed) {
+                let file = &self.listed[*i].path;
+                if now.contains(i) {
+                    marks.insert(file.clone());
                 } else {
-                    marks.remove(filename);
-                }
-                if self.filter.hides_viewed() {
-                    // Built again the next time this is shown.
-                    self.tree.clear();
-                    ui.ctx().request_repaint();
+                    marks.remove(file);
                 }
             }
-            if controls::icon_button(ui, Icon::Copy, "Copy file path").clicked() {
-                toast::copy(ui.ctx(), filename, "file path");
-            }
-            ui.monospace(filename);
-            ui.weak(current["status"].as_str().unwrap_or_default());
-            if let Some(from) = current["previous_filename"].as_str() {
-                ui.weak(format!("from {from}"));
-            }
-            if let Some(n) = current["additions"].as_u64() {
-                ui.colored_label(p.git_added, format!("+{n}"));
-            }
-            if let Some(n) = current["deletions"].as_u64() {
-                ui.colored_label(p.git_deleted, format!("−{n}"));
-            }
-        });
-        let row = &self.data.rows[self.selected];
-        let file = row["filename"].as_str().unwrap_or_default();
-        let text = row["patch"].as_str().filter(|patch| !patch.is_empty());
-        if text.is_none() && !crate::workbench::is_picture(Path::new(file)) {
-            controls::empty_state(
-                ui,
-                "GitHub omitted the text patch for this file. Open files on GitHub for details.",
-            );
-            return url;
+            self.viewed.clone_from(now);
+            filtered |= self.filter.hides_viewed();
         }
-        if self
-            .patch
-            .as_ref()
-            .is_none_or(|(index, _)| *index != self.selected)
-        {
-            let view = match text {
-                Some(text) => DiffView::new(text.to_owned()).commentable(file),
-                None => DiffView::of_picture(path, file, sides(row, header)),
-            };
-            self.patch = Some((self.selected, view));
-        }
-        let (_, patch) = self.patch.as_mut().unwrap();
-        patch.split = split.unwrap_or_else(|| diff::split_view(ui.ctx()));
-        ui.push_id(("pr-file", self.selected), |ui| {
-            patch.show(ui);
-        });
-        if let Some(at) = patch.picked.take()
-            && let Some(file) = self.data.rows[self.selected]["filename"].as_str()
-        {
-            line_comment::start(ui.ctx(), rev, file, at);
+        if filtered {
+            self.list(marks);
+            ui.ctx().request_repaint();
         }
         url
     }
+}
+
+fn signed_in(header: &Header) -> bool {
+    header
+        .access
+        .as_ref()
+        .is_some_and(|access| access.signed_in())
+}
+
+fn unlisted(file: &File) -> bool {
+    file.patch.is_none()
+        && file.lines.is_some_and(|lines| lines != (0, 0))
+        && !crate::workbench::is_picture(Path::new(&file.path))
 }
 
 #[cfg(test)]
@@ -420,6 +357,15 @@ mod tests {
         files: Files,
         viewed: Viewed,
         settings: Settings,
+        talk: Conversation,
+        /// What GitHub counts, if that is not what it lists.
+        total: Option<u64>,
+    }
+
+    fn revision([base, head]: [String; 2]) -> Revision {
+        let item = json!({"number":7,"id":1,"base":{"repo":{"full_name":"owner/repo"},"sha":base},
+            "head":{"sha":head}});
+        Revision::from_item("owner/repo", 7, &item).unwrap()
     }
 
     fn window(rows: Vec<Value>) -> Harness<'static, Pane> {
@@ -427,24 +373,25 @@ mod tests {
             Path::new("offline"),
             ["b", "a"].map(|id| id.repeat(40)),
             rows,
+            vec![],
         )
     }
 
     fn window_at(
         path: &Path,
-        [base, head]: [String; 2],
+        sides: [String; 2],
         rows: Vec<Value>,
+        threads: Vec<Value>,
     ) -> Harness<'static, Pane> {
         let path = path.to_owned();
-        let item = json!({"number":7,"id":1,"base":{"repo":{"full_name":"owner/repo"},"sha":base},
-            "head":{"sha":head}});
-        let header = Header {
-            revision: Revision::from_item("owner/repo", 7, &item).unwrap(),
-            item,
+        let mut header = Header {
+            revision: revision(sides),
+            item: json!({}),
             access: None,
         };
         let pane = Pane {
             files: Files::fixture(rows),
+            talk: Conversation::fixture(threads),
             ..Default::default()
         };
         let mut h = Harness::builder()
@@ -452,15 +399,34 @@ mod tests {
             .build_state(
                 move |ctx, pane: &mut Pane| {
                     diff::begin_frame(ctx, &pane.settings);
+                    header.item["changed_files"] = pane.total.into();
                     egui::CentralPanel::default().show(ctx, |ui| {
-                        pane.files.show(ui, &path, &header, None, &mut pane.viewed);
+                        let talk = (&mut pane.talk, None);
+                        (pane.files).show(ui, &path, &header, None, &mut pane.viewed, talk);
                     });
                     diff::finish_frame(ctx, &mut pane.settings);
                 },
                 pane,
             );
-        h.run_steps(3);
+        settle(&mut h);
         h
+    }
+
+    /// Steps until the files in view are read.
+    fn settle(h: &mut Harness<'static, Pane>) {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        h.run_steps(3);
+        while (h.state().files.page.as_ref()).is_some_and(|page| page.reading()) {
+            assert!(std::time::Instant::now() < deadline, "never read");
+            std::thread::sleep(std::time::Duration::from_millis(3));
+            h.step();
+        }
+        h.run_steps(3);
+    }
+
+    fn go(h: &mut Harness<'static, Pane>, file: &str) {
+        h.state_mut().files.reveal(file.to_owned());
+        settle(h);
     }
 
     fn click(h: &mut Harness<'static, Pane>, label: &str) {
@@ -505,8 +471,10 @@ mod tests {
         git(&["init", "-q", "-b", "main"]);
         write("a.png", 2);
         write("gone.png", 3);
+        std::fs::write(path.join("big.txt"), "small\n").unwrap();
         commit();
         git(&["switch", "-qc", "topic"]);
+        std::fs::write(path.join("big.txt"), "large\n").unwrap();
         write("a.png", 4);
         write("new.png", 5);
         std::fs::remove_file(path.join("gone.png")).unwrap();
@@ -519,24 +487,30 @@ mod tests {
                 json!({"filename":"a.png","status":"modified"}),
                 json!({"filename":"gone.png","status":"removed"}),
                 json!({"filename":"new.png","status":"added"}),
-                json!({"filename":"data.bin","status":"added"}),
+                json!({"filename":"big.txt","status":"modified","additions":1,"deletions":1}),
             ]
         };
-        let mut h = window_at(&path, [base.clone(), head], rows());
+        let mut h = window_at(&path, [base.clone(), head], rows(), vec![]);
         crate::image_decode::install(&h.ctx);
         // The pull request left main before main's own change to the picture.
         wait(&mut h, "Original a.png: 2 × 2");
         wait(&mut h, "Modified a.png: 4 × 4");
-        click(&mut h, "Next file");
+        go(&mut h, "gone.png");
         wait(&mut h, "Original gone.png: 3 × 3");
         h.get_by_label("Modified gone.png: No preview");
-        click(&mut h, "Next file");
+        go(&mut h, "new.png");
         wait(&mut h, "Modified new.png: 5 × 5");
         h.get_by_label("Original new.png: No preview");
-        click(&mut h, "Next file");
-        h.get_by_label_contains("GitHub omitted the text patch");
+        go(&mut h, "big.txt");
+        h.get_by_label("GitHub leaves out the diff of 1 large file. Load it below its name.");
+        assert!(h.query_by_label_contains("+large").is_none());
+        click(&mut h, "Load diff: big.txt");
+        wait(&mut h, "+large");
+        h.get_by_label_contains("-small");
+        click(&mut h, "Comment on big.txt:1");
+        h.get_by_label_contains("may refuse a comment on it");
 
-        let mut h = window_at(&path, [base, "a".repeat(40)], rows());
+        let mut h = window_at(&path, [base, "a".repeat(40)], rows(), vec![]);
         for side in ["Original", "Modified"] {
             let failed = format!("{side} a.png: Failed to load file preview");
             wait(&mut h, &failed);
@@ -552,7 +526,7 @@ mod tests {
         let mut h = window(vec![json!({"filename":"a.rs","patch":long})]);
         click(&mut h, "Side by side");
         assert!(h.state().settings.split_diff);
-        assert!(h.state().files.patch.as_ref().unwrap().1.split);
+        assert!(h.state().files.page.as_ref().unwrap().split);
         click(&mut h, "Diff options");
         click(&mut h, "Hide whitespace");
         click(&mut h, "Wrap lines");
@@ -562,56 +536,204 @@ mod tests {
         // A change made in Settings is what this shows.
         h.state_mut().settings.split_diff = false;
         h.run_steps(3);
-        assert!(!h.state().files.patch.as_ref().unwrap().1.split);
+        assert!(!h.state().files.page.as_ref().unwrap().split);
     }
 
     #[test]
-    fn the_tree_hides_viewed_files_and_leaves_the_open_one_in_view() {
+    fn the_tree_hides_viewed_files_and_the_page_keeps_them() {
         let mut h = window(vec![
-            json!({"filename":"src/a.rs","patch":"@@ -1 +1 @@\n-a\n+b\n"}),
-            json!({"filename":"src/b.md"}),
+            json!({"filename":"src/a.rs","patch":"@@ -1 +1 @@\n-a\n+b\n","additions":1,"deletions":1}),
+            json!({"filename":"src/b.md","patch":"@@ -1 +1 @@\n-a\n+b\n","additions":2,"deletions":1}),
         ]);
+        let (first, second) = ("a.rs  +1 −1", "b.md  +2 −1");
+        click(&mut h, "Show file tree");
         click(&mut h, "Filter diff files");
         click(&mut h, "Viewed files");
         h.key_press(egui::Key::Escape);
         h.run_steps(3);
-        h.get_by_label("a.rs");
-        click(&mut h, "Viewed");
-        assert!(h.query_by_label("✓ a.rs").is_none());
-        h.get_by_label("b.md");
+        h.get_by_label(first);
+        click(&mut h, "Mark src/a.rs as viewed");
+        assert!(h.query_by_label_contains(first).is_none());
+        h.get_by_label(second);
         h.get_by_label("1 of 2 files");
-        h.get_by_label("src/a.rs");
-        click(&mut h, "Viewed");
-        h.get_by_label("a.rs");
-        click(&mut h, "Viewed");
+        h.get_by_label("1 / 2 files viewed");
+        click(&mut h, "Unmark src/a.rs as viewed");
+        h.get_by_label(first);
+        h.get_by_label("0 / 2 files viewed");
+        click(&mut h, "Mark src/a.rs as viewed");
         click(&mut h, "Filter diff files");
         click(&mut h, ".md");
         h.get_by_label("No files match the current filters.");
         click(&mut h, "Reset filters");
-        h.get_by_label("✓ a.rs");
-        h.get_by_label("b.md");
+        h.get_by_label(&format!("✔ {first}"));
+        h.get_by_label(second);
     }
 
     #[test]
-    fn a_new_revision_discards_stale_patch_data_and_restores_by_path_after_paging() {
-        let mut files = Files::fixture(vec![
-            json!({"filename":"one"}),
-            json!({"filename":"src/two"}),
+    fn a_new_revision_starts_over_at_the_same_file_once_that_is_listed() {
+        let patch = format!("@@ -0,0 +1,60 @@\n{}", "+line\n".repeat(60));
+        let row = |name: &str| json!({"filename":name,"status":"added","patch":patch});
+        let mut h = window(vec![row("one"), row("src/two"), row("docs/three")]);
+        click(&mut h, "Show file tree");
+        click(&mut h, "Collapse folder docs");
+        click(&mut h, "Mark one as viewed");
+        go(&mut h, "src/two");
+        let state = h.state_mut();
+        let old = std::mem::take(&mut state.files);
+        assert_eq!(old.focus, None);
+        state.files = old.for_new_revision();
+        assert!(state.files.data.rows.is_empty() && !state.files.data.loaded);
+        assert_eq!(state.files.focus.as_deref(), Some("src/two"));
+        state.files.data = Files::fixture(vec![row("new"), row("one")]).data;
+        settle(&mut h);
+        h.get_by_label("src/two is outside the loaded file list.");
+        // A mark stays with its file while more of them are read.
+        click(&mut h, "Mark new as viewed");
+        h.state_mut().files.data.rows.push(row("src/two"));
+        h.state_mut().files.data.rows.push(row("docs/three"));
+        settle(&mut h);
+        assert!(h.query_by_label_contains("outside the loaded").is_none());
+        let page = h.state().files.page.as_ref().unwrap();
+        assert_eq!(page.top(), Some("src/two"));
+        // "one" still has the mark from before, as this is the same revision.
+        assert_eq!(*page.viewed(), [0, 1].into());
+        h.get_by_label("2 / 4 files viewed");
+        h.get_by_label("Collapse folder src");
+        h.get_by_label("Expand folder docs");
+    }
+
+    fn thread(id: u64, more: Value) -> Value {
+        let mut item = json!({"id":id,"node_id":format!("N{id}"),"path":"a.rs","line":1,
+            "side":"RIGHT","commit_id":"a".repeat(40),"body":format!("Body {id}"),
+            "user":{"login":"ada"}});
+        for (key, value) in more.as_object().unwrap() {
+            item[key] = value.clone();
+        }
+        item
+    }
+
+    #[test]
+    fn threads_stand_at_their_lines_and_those_that_are_done_wait_folded() {
+        let patch = "@@ -1,3 +1,3 @@\n same\n-old\n+new\n last\n";
+        let mut h = window_at(
+            Path::new("offline"),
+            ["b", "a"].map(|id| id.repeat(40)),
+            vec![json!({"filename":"a.rs","status":"modified","patch":patch})],
+            vec![
+                thread(1, json!({"start_line":1,"start_side":"RIGHT","line":2})),
+                thread(2, json!({"in_reply_to_id":1,"body":"A reply"})),
+                thread(3, json!({"line":2,"side":"LEFT"})),
+                thread(
+                    4,
+                    json!({"line":null,"original_line":9,"commit_id":"e".repeat(40)}),
+                ),
+                thread(5, json!({"path":"else.rs"})),
+            ],
+        );
+        h.get_by_label("Body 1");
+        h.get_by_label("A reply");
+        h.get_by_label("Lines 1-2");
+        h.get_by_label("Body 3");
+        let top = |h: &Harness<'static, Pane>, label: &str| h.get_by_label(label).rect().top();
+        assert!(top(&h, "Comment on a.rs:2 (deleted line)") < top(&h, "Body 3"));
+        assert!(top(&h, "Body 3") < top(&h, "Comment on a.rs:2"));
+        assert!(top(&h, "Comment on a.rs:2") < top(&h, "Body 1"));
+        assert!(top(&h, "Body 1") < top(&h, "Comment on a.rs:3"));
+        h.get_by_label_contains("1 review thread is about files that are not listed here");
+        // The earlier one is told apart, below the name, and opens with what it was about.
+        assert!(h.query_by_label("Body 4").is_none());
+        let earlier = "Expand Earlier revision · a.rs:9 · @ada: Body 4";
+        assert!(top(&h, earlier) < top(&h, "Comment on a.rs:1"));
+        click(&mut h, earlier);
+        h.get_by_label("Body 4");
+        click(&mut h, &earlier.replace("Expand", "Collapse"));
+        assert!(h.query_by_label("Body 4").is_none());
+        // A resolved one waits at its line.
+        let revision = revision(["b", "a"].map(|id| id.repeat(40)));
+        let marks = super::super::marks::marks(&h.ctx, Path::new("offline"), &revision);
+        marks.lock().unwrap().known.threads.insert(
+            "N3".to_owned(),
+            ruca_workspace::github::pull_details::marks::Thread {
+                node: "T3".to_owned(),
+                resolved: true,
+            },
+        );
+        h.run_steps(3);
+        assert!(h.query_by_label("Body 3").is_none());
+        let resolved = "Expand Resolved · @ada: Body 3";
+        assert!(top(&h, "Comment on a.rs:2 (deleted line)") < top(&h, resolved));
+        assert!(top(&h, resolved) < top(&h, "Comment on a.rs:2"));
+        click(&mut h, resolved);
+        h.get_by_label("Body 3");
+        // Its place stays its own when another comment comes.
+        let comment = thread(6, json!({"line":3}));
+        h.state_mut().talk.add(comment.clone());
+        h.run_steps(4);
+        assert!(top(&h, "Comment on a.rs:3") < top(&h, "Body 6"));
+        let version = h.state().talk.version();
+        h.state_mut().talk.add(comment);
+        assert_eq!(h.state().talk.version(), version);
+        // Nor does one that comes during a drag move the lines.
+        let last = h.get_by_label("Comment on a.rs:3").rect();
+        let button = |pressed| egui::Event::PointerButton {
+            pos: last.center(),
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: Default::default(),
+        };
+        let events = [egui::Event::PointerMoved(last.center()), button(true)];
+        h.input_mut().events.extend(events);
+        h.run_steps(1);
+        h.state_mut().talk.add(thread(7, json!({"line":1})));
+        h.run_steps(3);
+        assert_eq!(top(&h, "Comment on a.rs:3"), last.top());
+        assert!(h.query_by_label("Body 7").is_none());
+        h.input_mut().events.push(button(false));
+        h.run_steps(4);
+        h.get_by_label("Body 7");
+    }
+
+    #[test]
+    fn a_reply_that_is_being_written_keeps_its_thread_open() {
+        let rows = vec![json!({"filename":"a.rs","patch":"@@ -1 +1 @@\n-old\n+new\n"})];
+        let old = thread(
+            4,
+            json!({"commit_id":"e".repeat(40),"line":null,"original_line":1}),
+        );
+        let sides = ["b", "a"].map(|id| id.repeat(40));
+        let mut h = window_at(Path::new("offline"), sides, rows, vec![old]);
+        click(&mut h, "Expand Earlier revision · a.rs:1 · @ada: Body 4");
+        click(&mut h, "Reply");
+        h.input_mut()
+            .events
+            .push(egui::Event::Text("Still true".into()));
+        h.run_steps(3);
+        click(&mut h, "Collapse Earlier revision · a.rs:1 · @ada: Body 4");
+        h.get_by_label("Body 4");
+        assert!(h.state().files.open.is_empty());
+        // Nor does folding the file lose it.
+        click(&mut h, "Collapse a.rs");
+        assert!(h.query_by_label("Body 4").is_none());
+        click(&mut h, "Expand a.rs");
+        // The field and its text.
+        assert_eq!(h.get_all_by_value("Still true").count(), 2);
+    }
+
+    #[test]
+    fn what_is_not_listed_is_said_and_without_an_account_loaded_on_request() {
+        let mut h = window(vec![
+            json!({"filename":"a.rs","patch":"@@ -1 +1 @@\n-a\n+b\n"}),
         ]);
-        files.select(1);
-        files.hidden = true;
-        files.folded.insert("other".into());
-        files.filter = Filter::hiding_viewed();
-        files.patch = Some((1, DiffView::new("stale".into())));
-        let mut next = files.for_new_revision();
-        assert!(next.patch.is_none() && next.data.rows.is_empty() && !next.data.loaded);
-        assert!(next.hidden && next.filter.hides_viewed() && next.folded.contains("other"));
-        next.data.rows = vec![json!({"filename":"new"}), json!({"filename":"one"})];
-        next.resolve_selection();
-        assert_eq!(next.focus.as_deref(), Some("src/two"));
-        next.data.rows.push(json!({"filename":"src/two"}));
-        next.resolve_selection();
-        assert_eq!(next.selected, 2);
-        assert!(next.focus.is_none());
+        h.state_mut().total = Some(4000);
+        h.state_mut().files.data.next = Some(2);
+        h.run_steps(3);
+        assert!(h.state().files.data.pending.is_none());
+        h.get_by_label("Load more files");
+        h.get_by_label_contains("only 60 requests an hour");
+        assert!(h.query_by_label_contains("never more than 3,000").is_none());
+        h.state_mut().files.data.next = None;
+        h.run_steps(3);
+        h.get_by_label_contains("GitHub lists 1 of the 4000 changed files");
+        assert!(h.query_by_label_contains("60 requests").is_none());
     }
 }
