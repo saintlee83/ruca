@@ -171,10 +171,11 @@ The main create flow; every field reuses Store creation, refs, hooks and presets
 
 ### 9. Adding projects, groups and folders
 
-Project admission and grouping, all on existing Store functions — 6 tasks (S 1 · M 5 · L 0)
+Project admission and grouping, all on existing Store functions — 7 tasks (S 1 · M 6 · L 0)
 
 - ✓ [S] Split the Add project menu into Browse folder, Clone from URL and Create new project — `sidebar.rs`
 - ✓ [M] Turn the Add project form into Orca's steps, with Open as Folder and name checks — `main.rs Form::Project`
+- ✓ [M] Add several folders at once, show how far a clone is, name its folder when the name is taken, and make worktrees from a bare repository — `provision.rs`, `provision/adding.rs`, `ruca-workspace/provision/progress.rs`, `git.rs` — A bare project has worktrees only. The paired host shares those worktrees, but not the bare folder, and creates none from it.
 - ✓ [M] Scan nested repositories in the background with a checklist and group naming — `sidebar.rs import_nested, job.rs`
 - ✓ [M] Add group counts, Rename, Refresh, nested groups and a confirmed Delete group — `sidebar.rs project_rows` — Use New subgroup to create a nested group.
 - ✓ [M] List and register folder workspaces in project groups — `sidebar/folder.rs`. Choose an existing directory or the group's registered root.
@@ -474,7 +475,7 @@ Settings > Plugins is visible to everyone; local install, enable and inspect exi
 
 ### 28. Workspace lifecycle features that need new local backend
 
-Visible sidebar features waiting on small new records (activity time, origin, hidden flag, icons, progress) — 16 tasks (S 0 · M 13 · L 3)
+Visible sidebar features waiting on small new records (activity time, origin, hidden flag, icons, progress) — 17 tasks (S 0 · M 14 · L 3)
 
 - ✓ [M] Record visits, terminal output and chat completion times and offer Recent and Project sorts — `sidebar/sections.rs`, `state/workspaces.rs`.
 - ✓ [L] Group by None, Workspace status, PR status or Project and show Pinned first — `sidebar/sections.rs`. A second display of a pin still has one keyboard position.
