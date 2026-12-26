@@ -267,7 +267,13 @@ fn saved_bytes_take_a_free_name_inside_the_folder_and_nothing_else() -> io::Resu
         assert!(Destination::new(&explorer, Path::new("up")).is_err());
     }
     let count = fs::read_dir(root.join("notes"))?.count();
-    fs::rename(root.join("notes"), root.join("moved"))?;
+    let moved = fs::rename(root.join("notes"), root.join("moved"));
+    if cfg!(windows) {
+        // A folder that is open stays where it is.
+        assert!(moved.is_err());
+        return Ok(());
+    }
+    moved?;
     fs::create_dir(root.join("notes"))?;
     assert!(to.save("late.png", b"no").is_err());
     assert_eq!(fs::read_dir(root.join("moved"))?.count(), count);
