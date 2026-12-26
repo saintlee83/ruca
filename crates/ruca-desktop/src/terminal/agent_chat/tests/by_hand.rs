@@ -1,5 +1,5 @@
-//! An agent that was started by hand in a shell. Its hooks' files are written here, and this
-//! test stands for its process and for the session's worker.
+//! An agent that says which conversation it has open, most of them started by hand in a shell. Its
+//! hooks' files are written here, and this test stands for its process and the session's worker.
 use super::*;
 use crate::terminal::session_title::TEST_HOME;
 use ruca_sessions::resources::birth;
@@ -14,7 +14,7 @@ struct ByHand {
 
 impl ByHand {
     fn window(root: &Path) -> io::Result<(Self, Window)> {
-        let (mut app, path) = window(root)?;
+        let (app, path) = window(root)?;
         // A folder as the worker starts nothing.
         assert!(app.sessions.start(&path, &[], &path).is_err());
         let id = app.sessions.list()?[0].id;
@@ -26,13 +26,42 @@ impl ByHand {
         let db = Connection::open(folder.join("session.sqlite3")).unwrap();
         // As the worker leaves it when the shell runs.
         db.execute_batch(
-            "CREATE TABLE resource_root(worker INTEGER,worker_born INTEGER,pid INTEGER,born INTEGER);
-             ALTER TABLE input ADD COLUMN chat_enter INTEGER NOT NULL DEFAULT 0;
+            "ALTER TABLE input ADD COLUMN chat_enter INTEGER NOT NULL DEFAULT 0;
              ALTER TABLE input ADD COLUMN chat_body INTEGER NOT NULL DEFAULT 0;
              ALTER TABLE input ADD COLUMN reader INTEGER;
              CREATE TABLE typed_line(pending INTEGER NOT NULL, refused INTEGER NOT NULL);
              INSERT INTO typed_line VALUES(0,0);
              UPDATE session SET state='running',error=NULL,stop=0;",
+        )
+        .unwrap();
+        let mut pane = Terminal::attach(app.sessions.open(id)?)?;
+        pane.name = Some("Shell".into());
+        Self::shown(app, pane, folder, db, path, owner)
+    }
+
+    /// The same for one that Ruca started with Continue in CLI.
+    fn managed(root: &Path, provider: Provider) -> io::Result<(Self, Window, Uuid)> {
+        let (app, path) = window(root)?;
+        let fixture = Fixture::of(provider, &app, &path)?;
+        let reader = "ALTER TABLE input ADD COLUMN reader INTEGER";
+        fixture.db.execute(reader, []).unwrap();
+        let pane = fixture.terminal(&app, "Agent")?;
+        let folder = root.join("state/sessions").join(fixture.id.to_string());
+        let thread = fixture.source.thread();
+        let (made, h) = Self::shown(app, pane, folder, fixture.db, path, fixture._owner)?;
+        Ok((made, h, thread))
+    }
+
+    fn shown(
+        mut app: Desktop,
+        pane: Terminal,
+        folder: PathBuf,
+        db: Connection,
+        path: PathBuf,
+        owner: fs::File,
+    ) -> io::Result<(Self, Window)> {
+        db.execute_batch(
+            "CREATE TABLE resource_root(worker INTEGER,worker_born INTEGER,pid INTEGER,born INTEGER);",
         )
         .unwrap();
         let pid = std::process::id();
@@ -41,8 +70,6 @@ impl ByHand {
             params![pid, birth(pid)],
         )
         .unwrap();
-        let mut pane = Terminal::attach(app.sessions.open(id)?)?;
-        pane.name = Some("Shell".into());
         app.benches.insert(
             path.clone(),
             Tabs::new(vec![Tab::Terminal(Split::Leaf(pane))], 0),
@@ -111,6 +138,10 @@ fn offered(h: &Window) -> bool {
     h.query_all_by_label("Continue in chat").next().is_some()
 }
 
+fn shows(h: &Window, words: &str) -> bool {
+    h.query_all_by_label_contains(words).next().is_some()
+}
+
 fn can_send(h: &Window) -> bool {
     let node = h.get_by_role_and_label(Role::Button, "Send");
     !node.accesskit_node().is_disabled()
@@ -127,30 +158,36 @@ fn an_agent_started_by_hand_is_shown_as_a_chat_and_back() -> io::Result<()> {
     let file = root.join(format!("home/.claude/projects/-project/{id}.jsonl"));
     let line = |kind: &str, text: &str| {
         format!(
-            r#"{{"type":"{kind}","sessionId":"{id}","message":{{"role":"{kind}","content":"{text}"}}}}"#
+            r#"{{"type":"{kind}","sessionId":"{id}","message":{{"role":"{kind}","content":[{{"type":"text","text":"{text}"}}]}}}}"#
         )
     };
     let mut lines = vec![line("user", "Fix it"), line("assistant", "Fixed.")];
     save(&file, &lines);
 
-    // Neither while it works nor while it asks, which typing alone does not end.
+    // It is shown while it works and while it asks, which typing alone does not end, and says so.
     for (state, why) in [("working", "is working"), ("waiting", "asked you")] {
         shell.says(&mut h, "claude", state, id);
         click(&mut h, "Continue in chat");
-        assert!(!shell.pane(&mut h).chat_visible(), "{state}");
-        let error = h.state_mut().error.take().unwrap();
-        assert!(error.contains(why), "{error}");
-        h.run_steps(3);
+        assert!(shell.pane(&mut h).chat_visible(), "{state}");
+        assert!(shows(&h, why), "{state}");
+        text(&mut h, "x");
+        assert!(!can_send(&h), "{state}");
+        h.key_press(Key::Backspace);
+        // The way there stands below what the terminal shows, besides the one in the pane's bar.
+        let ways = h.query_all_by_label("Continue in terminal").count();
+        assert_eq!(ways, if state == "waiting" { 2 } else { 1 });
+        click(&mut h, "Continue in terminal");
     }
     shell.pane(&mut h).send_input(b"\x1b[C")?;
     shell.db.execute("DELETE FROM input", []).unwrap();
     click(&mut h, "Continue in chat");
-    assert!(!shell.pane(&mut h).chat_visible());
-    h.state_mut().error = None;
+    assert!(shows(&h, "asked you"));
+    click(&mut h, "Continue in terminal");
 
     shell.says(&mut h, "claude", "done", id);
     click(&mut h, "Continue in chat");
     assert!(shell.pane(&mut h).chat_visible());
+    assert!(!shows(&h, "asked you"));
     shell.reads(&mut h, "Fixed.");
     assert_eq!(shell.view(&mut h).turns[0].prompt, "Fix it");
     assert!(shell.input().is_empty(), "showing it sends nothing");
@@ -365,5 +402,208 @@ fn opencode_started_by_hand_is_shown_until_it_leaves_the_conversation() -> io::R
     say("ses_1", 6, "assistant", "Not a command.");
     shell.reads(&mut h, "Not a command.");
     TEST_HOME.set(None);
+    Ok(())
+}
+
+/// The home folder that agents keep their history in here, and what is in a file of Claude's.
+struct Claude(PathBuf);
+
+impl Claude {
+    fn at(root: &Path) -> Self {
+        TEST_HOME.set(Some(root.join("home")));
+        Self(root.join("home/.claude/projects/-project"))
+    }
+
+    fn save(&self, id: Uuid, said: &[(&str, serde_json::Value)]) {
+        let lines: Vec<_> = said
+            .iter()
+            .map(|(kind, content)| {
+                let text = serde_json::json!([{"type":"text","text":content}]);
+                let content = if content.is_string() { &text } else { content };
+                let message = serde_json::json!({"role":kind,"content":content});
+                serde_json::json!({"type":kind,"sessionId":id,"message":message}).to_string()
+            })
+            .collect();
+        save(&self.0.join(format!("{id}.jsonl")), &lines);
+    }
+}
+
+impl Drop for Claude {
+    fn drop(&mut self) {
+        TEST_HOME.set(None);
+    }
+}
+
+#[test]
+fn a_chat_continued_in_claude_shows_claude_s_own_history_once_it_names_it() -> io::Result<()> {
+    let temp = tempfile::tempdir()?;
+    let root = temp.path().canonicalize()?;
+    let (pane, mut h, thread) = ByHand::managed(&root, Provider::Claude)?;
+    let claude = Claude::at(&root);
+    let tool = serde_json::json!([{"type":"text","text":"I **look**."},
+        {"type":"tool_use","id":"t1","name":"Bash","input":{"command":"cargo test"}}]);
+    claude.save(
+        thread,
+        &[("user", "In the terminal".into()), ("assistant", tool)],
+    );
+    let other = Uuid::new_v4();
+    claude.save(
+        other,
+        &[("user", "secret".into()), ("assistant", "hidden".into())],
+    );
+
+    // Nobody knows yet what the terminal has open.
+    click(&mut h, "Continue in chat");
+    assert!(shows(&h, "saved answer"));
+    assert!(shows(&h, "“Agent status hooks” in Settings"));
+    pane.says(&mut h, "claude", "done", other);
+    assert!(shows(&h, "saved answer"));
+    assert!(shows(&h, "The agent has another conversation open."));
+    assert!(!pane.view(&mut h).told);
+
+    pane.says(&mut h, "claude", "working", thread);
+    pane.reads(&mut h, "I **look**.");
+    h.run_steps(3);
+    assert!(!shows(&h, "saved answer"));
+    assert!(!shows(&h, "Agent status hooks"));
+    assert!(shows(&h, "In the terminal"));
+    assert!(shows(&h, "cargo test"));
+    assert!(shows(&h, "Working"));
+
+    // Sending is as it was: only the view says that it asks.
+    text(&mut h, "Go on");
+    pane.says(&mut h, "claude", "waiting", thread);
+    assert!(shows(&h, "Waiting for your answer in the terminal"));
+    assert!(shows(
+        &h,
+        "The agent asked you something. Answer it in the terminal."
+    ));
+    assert!(can_send(&h));
+
+    // It stays with its own conversation.
+    pane.says(&mut h, "claude", "done", other);
+    std::thread::sleep(Duration::from_millis(2100));
+    h.run_steps(5);
+    assert!(shows(&h, "In the terminal"));
+    assert!(shows(&h, "The agent has another conversation open."));
+    assert!(!shows(&h, "secret"));
+    assert!(!shows(&h, "hidden"));
+    click(&mut h, "Send");
+    assert!(pane.input().is_empty() && pane.view(&mut h).error.is_some());
+    Ok(())
+}
+
+#[test]
+fn a_question_of_codex_is_told_in_the_chat_and_the_way_to_it_works() -> io::Result<()> {
+    let temp = tempfile::tempdir()?;
+    let root = temp.path().canonicalize()?;
+    let (pane, mut h, _) = ByHand::managed(&root, Provider::Codex)?;
+    click(&mut h, "Continue in chat");
+    let asks = "The agent asked you something. Answer it in the terminal.";
+    assert!(!shows(&h, asks));
+    let terminal = pane.pane(&mut h);
+    terminal
+        .session
+        .feed_find_fixture("\x1b]7501;state=blocked:app=codex\x1b\\");
+    h.run_steps(3);
+    let note = h.get_by_label(asks).rect();
+    let ways = h.query_all_by_label("Continue in terminal");
+    let way = ways.max_by(|a, b| a.rect().top().total_cmp(&b.rect().top()));
+    let way = way.unwrap();
+    assert!(
+        (way.rect().top() - note.bottom()).abs() < 12.,
+        "it stands by the words"
+    );
+    way.click();
+    h.run_steps(3);
+    assert!(!pane.pane(&mut h).chat_visible());
+    assert!(pane.input().is_empty());
+    Ok(())
+}
+
+#[test]
+fn a_file_named_in_a_terminal_s_chat_opens_from_the_folder_of_its_agent() -> io::Result<()> {
+    let temp = tempfile::tempdir()?;
+    let root = temp.path().canonicalize()?;
+    let (shell, mut h) = ByHand::window(&root)?;
+    let claude = Claude::at(&root);
+    let folder = shell.path.join("inner");
+    fs::create_dir(&folder)?;
+    fs::write(folder.join("a.rs"), "fn a() {}\n")?;
+    let id = Uuid::new_v4();
+    let answer = "See [the code](a.rs) and [another](../../secret.txt).";
+    fs::write(root.join("secret.txt"), "no")?;
+    claude.save(
+        id,
+        &[("user", "Where?".into()), ("assistant", answer.into())],
+    );
+    shell.pane(&mut h).cwd = folder;
+    shell.says(&mut h, "claude", "done", id);
+    click(&mut h, "Continue in chat");
+    shell.reads(&mut h, answer);
+    h.run_steps(3);
+    let mut open = |link: &str| {
+        h.get_by_role_and_label(Role::Link, link).click();
+        h.run_steps(3);
+        let front = h.state().front_tab();
+        (
+            matches!(front, Some(Tab::File(path)) if path == Path::new("inner/a.rs")),
+            h.state().error.clone(),
+        )
+    };
+    let (opened, error) = open("another");
+    assert!(!opened && error.unwrap().contains("does not identify a file"));
+    assert!(open("the code").0);
+    Ok(())
+}
+
+#[test]
+fn the_chat_of_a_terminal_keeps_its_place_and_has_the_window_s_find() -> io::Result<()> {
+    let temp = tempfile::tempdir()?;
+    let root = temp.path().canonicalize()?;
+    let (shell, mut h) = ByHand::window(&root)?;
+    let claude = Claude::at(&root);
+    let id = Uuid::new_v4();
+    let answer = "a line\n\n".repeat(80) + "the end";
+    claude.save(
+        id,
+        &[
+            ("user", "Tell".into()),
+            ("assistant", answer.as_str().into()),
+        ],
+    );
+    shell.says(&mut h, "claude", "done", id);
+    click(&mut h, "Continue in chat");
+    shell.reads(&mut h, &answer);
+    h.run_steps(3);
+    assert_eq!(shell.view(&mut h).scroll, None, "it opens at the end");
+    shell.pane(&mut h).linked_chat.as_mut().unwrap().scroll = Some(300.);
+    h.run_steps(3);
+    click(&mut h, "Continue in terminal");
+    click(&mut h, "Continue in chat");
+    h.run_steps(3);
+    assert_eq!(shell.view(&mut h).scroll, Some(300.));
+
+    // The keys that size a chat's text do it here too.
+    let size = |h: &Window| serde_json::to_value(&h.state().settings.chat_appearance).unwrap();
+    let before = size(&h);
+    h.key_press_modifiers(Modifiers::COMMAND, Key::Plus);
+    h.run_steps(3);
+    assert_ne!(size(&h), before);
+
+    let ctx = h.ctx.clone();
+    h.state_mut()
+        .run_command(&ctx, crate::shortcuts::Command::Find);
+    h.run_steps(3);
+    text(&mut h, "the end");
+    let until = Instant::now() + Duration::from_secs(30);
+    while h.query_by_label("1/1").is_none() {
+        assert!(Instant::now() < until, "nothing was found");
+        std::thread::sleep(Duration::from_millis(20));
+        h.step();
+    }
+    h.run_steps(30);
+    assert_ne!(shell.view(&mut h).scroll, Some(300.));
+    assert!(shell.view(&mut h).draft.is_empty());
     Ok(())
 }

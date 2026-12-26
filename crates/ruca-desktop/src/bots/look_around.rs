@@ -371,7 +371,7 @@ impl Desktop {
             true => link,
             false => format!("#orca-native-chat-file={}", link.replace('%', "%25")),
         };
-        self.chat_file_action(ctx, &workspace, front, FileAction::Open(link));
+        self.chat_file_action(ctx, &workspace, front, &workspace, FileAction::Open(link));
         Ok(())
     }
 }

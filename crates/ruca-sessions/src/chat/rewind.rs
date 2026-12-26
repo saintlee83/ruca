@@ -25,7 +25,7 @@ mod codex;
 mod files;
 mod fork;
 mod undo;
-pub use cli_session::{CliSession, Unshown};
+pub use cli_session::{CliSession, CliTurns, Unshown};
 pub(super) use codex::TOO_OLD;
 pub use files::Files;
 pub(super) use fork::COPIED;

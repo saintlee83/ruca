@@ -276,6 +276,8 @@ fn continue_in_cli_reuses_the_same_group_pane_and_never_submits_on_switch() -> i
     assert!(h.query_all_by_label("Ask @\"Parser\"").next().is_some());
     assert!(h.query_by_label_contains("[Ruca ").is_none());
     assert!(view.live.contains("live output"));
+    // Codex says when it asks something, but not in which conversation.
+    h.get_by_label_contains("Codex does not say which conversation it has open.");
     let pos = h.ctx.read_response(pane.input_id()).unwrap().rect.center() - egui::vec2(0., 120.);
     h.input_mut().events.extend([
         egui::Event::PointerMoved(pos),

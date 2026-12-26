@@ -17,8 +17,10 @@ const MESSAGES: usize = 30;
 /// A message or part of more bytes is left out of the preview.
 const PART: usize = 1024 * 1024;
 const TEXT: usize = 16 * 1024;
-/// The newest messages looked through for a chat. An answer has one for each of its steps.
+/// The newest messages read for a chat. An answer has one for each of its steps.
 const CHAT: usize = 400;
+/// The most text of them.
+const TOTAL: usize = 16 * PART;
 
 /// The size and time of the database, and the size of its write-ahead log.
 type State = (u64, SystemTime, u64);
@@ -68,14 +70,11 @@ pub(crate) fn written(path: &Path) -> io::Result<(u64, Option<SystemTime>)> {
     Ok((meta.len() + log.0, meta.modified().ok().max(log.1)))
 }
 
-/// The newest `count` prompts of a session of OpenCode 1, each with what the agent said to it.
-// shortcut: what the user took back with /undo stays until the next prompt, and of a very long
-// answer only the end is read. Follow the session's `revert` and page when someone misses it.
-pub(crate) fn exchanges(
-    path: &Path,
-    id: String,
-    count: usize,
-) -> io::Result<Vec<(String, String)>> {
+/// The messages of a session of OpenCode 1 with their parts, from the newest `count` prompts on,
+/// and whether these are too many or too long to read them all.
+// shortcut: what the user took back with /undo stays until the next prompt. Follow the session's
+// `revert` when someone misses it.
+pub(crate) fn messages(path: &Path, id: String, count: usize) -> io::Result<(Vec<Value>, bool)> {
     let database = Rc::new(Database::open(path)?);
     let found = database
         .sqlite
@@ -94,10 +93,24 @@ pub(crate) fn exchanges(
         created: 0,
         updated: 0,
     };
-    let read = session.read(false, CHAT, usize::MAX, usize::MAX);
-    let said = read.map_err(io::Error::other)?;
+    let (mut messages, mut prompts, mut size) = (Vec::new(), 0, 0);
+    let long = |part: &Value| {
+        let texts = [&part["text"], &part["state"]["output"]];
+        texts.map(|text| text.as_str().map_or(0, str::len))
+    };
+    let parts = "'text', 'tool', 'compaction'";
+    let read = session.each(false, CHAT, parts, |user, message| {
+        prompts += usize::from(user);
+        let parts = message["content"].as_array().into_iter().flatten();
+        size += parts.flat_map(long).sum::<usize>();
+        messages.push(message);
+        prompts < count && size < TOTAL
+    });
+    read.map_err(io::Error::other)?;
     session.database.check()?;
-    Ok(parse::paired(said.into_iter().rev(), count))
+    messages.reverse();
+    let cut = prompts < count && (messages.len() == CHAT || size >= TOTAL);
+    Ok((messages, cut))
 }
 
 fn state(path: &Path) -> io::Result<State> {
@@ -283,6 +296,27 @@ impl Stored {
         count: usize,
         length: usize,
     ) -> rusqlite::Result<Vec<(bool, String)>> {
+        let mut said = Vec::new();
+        self.each(start, limit, "'text'", |user, message| {
+            // The rule of the import, which refuses what it does not know.
+            let text = opencode_text(&message, usize::MAX).unwrap_or_default();
+            if !text.trim().is_empty() {
+                said.push((user, text.chars().take(length).collect()));
+            }
+            said.len() < count
+        })?;
+        Ok(said)
+    }
+
+    /// Hands over up to `limit` messages with their parts of these `types`, and whether the user
+    /// wrote each, until `take` has enough.
+    fn each(
+        &self,
+        start: bool,
+        limit: usize,
+        types: &str,
+        mut take: impl FnMut(bool, Value) -> bool,
+    ) -> rusqlite::Result<()> {
         let order = if start { "ASC" } else { "DESC" };
         // Neither a huge nor a broken value is parsed.
         let json = "CASE WHEN octet_length(data) <= ?2 AND json_valid(data) THEN data END";
@@ -297,7 +331,7 @@ impl Stored {
                 self.database.has("session_part", "ordinal")?.then(|| {
                     format!(
                         "SELECT {json} FROM session_part
-                        WHERE message_id = ?1 AND type = 'text' ORDER BY ordinal"
+                        WHERE message_id = ?1 AND type IN ({types}) ORDER BY ordinal"
                     )
                 }),
             )
@@ -312,7 +346,7 @@ impl Stored {
                 ),
                 Some(format!(
                     "SELECT data FROM (SELECT id, {json} AS data FROM part WHERE message_id = ?1)
-                    WHERE json_extract(data, '$.type') = 'text' ORDER BY id"
+                    WHERE json_extract(data, '$.type') IN ({types}) ORDER BY id"
                 )),
             )
         };
@@ -322,13 +356,10 @@ impl Stored {
             sqlite.prepare_cached(&messages),
             parts.map(|sql| sqlite.prepare_cached(&sql)).transpose(),
         ) else {
-            return Ok(vec![]);
+            return Ok(());
         };
         let mut rows = messages.query((&self.id, PART))?;
-        let mut said = Vec::new();
-        while let Some(row) = rows.next()?
-            && said.len() < count
-        {
+        while let Some(row) = rows.next()? {
             let user = match text(row, 1).as_deref() {
                 Some("user") => true,
                 Some("assistant") => false,
@@ -356,12 +387,10 @@ impl Stored {
                 }
                 message["content"] = content.into();
             }
-            // The rule of the import, which refuses what it does not know.
-            let text = opencode_text(&message, usize::MAX).unwrap_or_default();
-            if !text.trim().is_empty() {
-                said.push((user, text.chars().take(length).collect()));
+            if !take(user, message) {
+                break;
             }
         }
-        Ok(said)
+        Ok(())
     }
 }
