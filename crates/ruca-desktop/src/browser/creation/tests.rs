@@ -187,7 +187,7 @@ fn split_preserves_stacked_and_beside_layouts_and_never_leaves_an_empty_group() 
     for before in [false, true] {
         let mut tabs = Tabs::new(vec![Tab::Chat, Tab::Browser], 0);
         tabs.move_to_group(1, true, true, before);
-        tabs.new_browser_split_right();
+        tabs.new_browser_split_right("");
         let (first, second) = tabs.group_fronts().unwrap();
         assert_eq!(tabs.front, first);
         assert!(matches!(tabs.list[second], Tab::Browser));
@@ -197,11 +197,11 @@ fn split_preserves_stacked_and_beside_layouts_and_never_leaves_an_empty_group() 
     }
     let mut tabs = Tabs::new(vec![Tab::Chat, Tab::Browser], 0);
     tabs.show_beside(1);
-    tabs.new_browser_split_right();
+    tabs.new_browser_split_right("");
     assert_eq!(tabs.group_fronts(), Some((0, 2)));
     assert_eq!(tabs.group_indices(true), [1, 2]);
     let mut tabs = Tabs::default();
-    tabs.new_browser_split_right();
+    tabs.new_browser_split_right("");
     assert!(tabs.group.is_none());
     assert_eq!(tabs.list.len(), 1);
 }

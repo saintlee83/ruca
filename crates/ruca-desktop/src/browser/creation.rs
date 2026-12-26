@@ -27,7 +27,8 @@ impl Tabs {
         self.reveal(Tab::BrowserPage(id));
     }
 
-    pub(crate) fn new_browser_split_right(&mut self) {
+    pub(crate) fn new_browser_split_right(&mut self, home: &str) {
+        let tab = self.new_browser(home);
         // Preserve a Show Beside pair when upgrading it to two full strips.
         if self.group.is_none()
             && let Some(beside) = self.beside()
@@ -42,9 +43,9 @@ impl Tabs {
             } else {
                 !group.before
             };
-            self.insert_in_group(Tab::new_browser(), second, None);
+            self.insert_in_group(tab, second, None);
         } else {
-            let added = self.insert_in_group(Tab::new_browser(), false, None);
+            let added = self.insert_in_group(tab, false, None);
             // An empty workspace starts with a single page, with no empty split.
             if self.list.len() > 1 {
                 self.move_to_group(added, true, false, false);

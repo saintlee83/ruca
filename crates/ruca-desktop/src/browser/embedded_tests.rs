@@ -350,8 +350,11 @@ fn a_failed_page_retries_the_attempted_address_and_replaces_a_dead_view() -> io:
     let root = tempfile::tempdir()?;
     let mut h = window(root.path())?;
     let (path, id, tx) = page(&mut h, "https://example.org/original");
-    tx.send(Told::Provisional(Some("https://example.org/next".into())))
-        .unwrap();
+    tx.send(Told::Provisional(
+        Some("https://example.org/next".into()),
+        false,
+    ))
+    .unwrap();
     tx.send(Told::Failed {
         url: Some("https://example.org/next".into()),
         domain: "NSURLErrorDomain".into(),
@@ -408,8 +411,11 @@ fn narrow_find_bar_reserves_native_bounds_and_a_browser_menu_can_open_it() -> io
     let place = browser(&h, &path, id).page.place.unwrap();
     assert!(close.left() > field.right());
     assert!(close.right() <= place.right() + 1., "{close:?} {place:?}");
-    tx.send(Told::Provisional(Some("https://example.org/next".into())))
-        .unwrap();
+    tx.send(Told::Provisional(
+        Some("https://example.org/next".into()),
+        false,
+    ))
+    .unwrap();
     h.run_steps(3);
     let loading = browser(&h, &path, id).page.place.unwrap();
     h.get_by_label("Stop");

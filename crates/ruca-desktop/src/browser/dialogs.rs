@@ -168,6 +168,11 @@ impl Dialogs {
         self.left = Some(Instant::now());
     }
 
+    /// The user stays after all, and what the page asks is heard again.
+    pub fn stay(&mut self) {
+        self.left = None;
+    }
+
     pub fn show(&mut self, ctx: &egui::Context, id: egui::Id, place: egui::Rect, focused: bool) {
         let Some(open) = &mut self.open else {
             return;

@@ -14,7 +14,7 @@ use objc2_foundation::{NSObject, NSObjectProtocol, NSString, NSURL};
 use objc2_web_kit::{
     WKNavigationAction, WKNavigationActionPolicy, WKNavigationDelegate, WKWebView,
 };
-use std::rc::Rc;
+use std::{cell::Cell, rc::Rc};
 use wry::WebViewExtMacOS;
 
 /// Orca's list of what never goes to another app: what a browser shows itself, scripts, folders
@@ -66,6 +66,8 @@ pub(super) struct Host {
     pub local: bool,
     /// The page is in a window of its own, without tabs.
     pub alone: bool,
+    /// Whether what the page asked for last sends a form.
+    pub form: Cell<bool>,
 }
 
 #[derive(Debug, PartialEq)]
@@ -197,7 +199,12 @@ define_class!(
             // SAFETY: Side-effect-free getters of the live action, and the call passed on as
             // WebKit made it.
             unsafe {
-                let framed = action.targetFrame().is_some_and(|frame| !frame.isMainFrame());
+                let frame = action.targetFrame();
+                let framed = frame.as_ref().is_some_and(|frame| !frame.isMainFrame());
+                if frame.is_some() && !framed {
+                    let method = action.request().HTTPMethod();
+                    host.form.set(method.is_none_or(|method| method.to_string() != "GET"));
+                }
                 let way = target(action)
                     .filter(|_| !saves(action))
                     .map_or(Way::Usual, |target| way(&target, host.local, framed));

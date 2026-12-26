@@ -1,6 +1,8 @@
 //! Browser-local commands are eligible only while a browser owns the active
 //! tab and no other editor, overlay or composition owns the keyboard.
-use super::{Browser, Told, address, egui, native, open_external, page_menu::Choice, suggest};
+use super::{
+    Browser, Told, address, egui, native, open_external, page_menu::Choice, slow, suggest,
+};
 use crate::{Desktop, Tab, shortcuts};
 use egui::{Context, Event, Key, Modifiers};
 use std::path::Path;
@@ -150,6 +152,10 @@ impl Browser {
             Back | Forward | Reload | HardReload | Stop => {
                 self.page.dialogs.leave();
                 if action == Stop {
+                    if self.pending.is_some() {
+                        // The page before it stays in use.
+                        self.page.dialogs.stay();
+                    }
                     self.loading = false;
                     self.page.wanted = None;
                 }
@@ -184,9 +190,14 @@ impl Browser {
     ) -> (bool, Option<(Url, bool)>) {
         let eligible =
             owner.is_some() && self.page.owner.as_deref() == owner && self.page.shown.is_some();
-        let editing = self
+        let field = self
             .address_input
-            .is_some_and(|id| ctx.memory(|m| m.has_focus(id)));
+            .filter(|id| ctx.memory(|m| m.has_focus(*id)));
+        // An address that is only selected, as in a new tab at its home page, follows the page.
+        let kept =
+            field.filter(|_| self.address() == Some(self.url.as_str()) && !self.suggest.open());
+        let editing = field.is_some() && kept.is_none();
+        let before = kept.map(|_| self.url.clone());
         let mut activate = false;
         let mut popup = None;
         while let Some(event) = self.page.told.as_ref().and_then(|rx| rx.try_recv().ok()) {
@@ -234,13 +245,22 @@ impl Browser {
                 Told::Tracked(turn, answer) => {
                     self.annotate.moved(&self.page, turn, answer.as_deref());
                 }
-                Told::Provisional(url) => {
+                Told::Provisional(url, form) => {
                     self.page.hover.clear();
                     self.loading = true;
                     self.failure = None;
                     self.find.changed_page();
                     self.annotate.stop();
-                    self.pending = url.and_then(|s| self.reported_url(&s));
+                    self.pending = url
+                        .and_then(|s| self.reported_url(&s))
+                        .map(|url| slow::Pending::new(url, form));
+                }
+                Told::Redirected(url, form) => {
+                    if let Some(url) = url.and_then(|s| self.reported_url(&s))
+                        && let Some(pending) = &mut self.pending
+                    {
+                        pending.redirected(url, form);
+                    }
                 }
                 Told::Started(url) | Told::Finished(url) => {
                     self.page.hover.clear();
@@ -309,6 +329,11 @@ impl Browser {
                     break;
                 }
             }
+        }
+        if let Some(field) = kept
+            && before.as_ref() != Some(&self.url)
+        {
+            suggest::select(ctx, field, 0, &self.url);
         }
         self.icon.poll(ctx);
         self.page.uploads.poll(ctx);

@@ -200,6 +200,8 @@ pub struct Settings {
     pub hidden_bots: Vec<String>,
     /// Orca's Default search engine for the browser's address bar.
     pub search_engine: String,
+    /// Orca's Default home page, which new browser tabs open; empty for an empty tab.
+    pub browser_home_page: String,
     /// Orca's Default zoom, in percent, for the embedded macOS pages.
     pub browser_default_zoom: u16,
     /// Optional idle interval for releasing untouched, hidden macOS pages.
@@ -584,6 +586,7 @@ impl Default for Settings {
             onboarding_step: 0,
             checklist_hidden: false,
             search_engine: "google".to_owned(),
+            browser_home_page: String::new(),
             browser_default_zoom: 100,
             browser_idle_hours: None,
             bots_folded: false,

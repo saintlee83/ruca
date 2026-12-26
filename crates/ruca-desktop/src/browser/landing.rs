@@ -194,7 +194,8 @@ impl Desktop {
             }
         }
         if settings {
-            self.open_settings(ui.ctx(), Some(crate::settings::Pane::General));
+            let general = crate::settings::Pane::General;
+            self.open_setting(ui.ctx(), general, super::home::LABEL);
         }
         #[cfg(target_os = "macos")]
         if let Some(target) = ask {

@@ -378,7 +378,7 @@ pub(super) struct Suggest {
 }
 
 impl Suggest {
-    fn open(&self) -> bool {
+    pub(super) fn open(&self) -> bool {
         !self.rows.is_empty()
     }
 
@@ -577,7 +577,7 @@ impl Suggest {
 }
 
 /// Selects the end of a field's text from the character `from`, or puts the caret there.
-fn select(ctx: &Context, field: Id, from: usize, text: &str) {
+pub(super) fn select(ctx: &Context, field: Id, from: usize, text: &str) {
     use egui::text::{CCursor, CCursorRange};
     let end = text.chars().count();
     let mut state = TextEdit::load_state(ctx, field).unwrap_or_default();
