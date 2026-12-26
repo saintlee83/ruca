@@ -53,11 +53,11 @@ const fn claude(
 }
 
 const CLAUDE_EVENTS: &[Event] = &[
-    // Not after a compaction, which happens in the middle of a turn.
+    // Not after a compaction, which happens in the middle of a turn. `/branch` is a fork.
     claude(
         "SessionStart",
         (1, 0, 62),
-        Some("startup|resume|clear"),
+        Some("startup|resume|clear|fork"),
         State::Idle,
     ),
     claude("UserPromptSubmit", (1, 0, 53), None, State::Working),

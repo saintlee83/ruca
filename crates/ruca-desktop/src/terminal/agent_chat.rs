@@ -249,8 +249,10 @@ impl Terminal {
     /// `/resume`. A message sent from here would end up there. Call it right after `poll`, as
     /// the title follows that report only once a second.
     fn check_not_left(&self) -> io::Result<()> {
-        let told = self.told_conversation();
-        let left = |source: TerminalChat| told.is_some_and(|told| told != source.thread());
+        let told = self.told_chat();
+        let left = |source: TerminalChat| {
+            told.is_some_and(|(_, told, _)| told.parse() != Ok(source.thread()))
+        };
         if self.chat_source().is_some_and(left) {
             return Err(io::Error::other(ELSEWHERE));
         }
@@ -325,7 +327,7 @@ impl Terminal {
     /// conversation, and what to know before the next message.
     fn look_at_agent(&mut self, ctx: &egui::Context) {
         let told = self.told_chat();
-        let occupied = self.occupied().is_some();
+        let occupied = self.occupied();
         let waits = !self.ended && self.last_word() == Some(State::Waiting);
         let Some(view) = self.linked_chat.as_mut() else {
             return;
@@ -335,7 +337,7 @@ impl Terminal {
             .is_some_and(|(agent, id, _)| (*agent, id) == (view.provider, &view.thread));
         let elsewhere = told.is_some() && !here;
         view.told |= here;
-        view.works = here && occupied;
+        view.works = here && occupied.is_some();
         view.waits = waits && !elsewhere;
         if view.told
             && let Some(read) = view
@@ -349,8 +351,11 @@ impl Terminal {
             view.note = if elsewhere {
                 Some((ELSEWHERE, true))
             } else {
-                waits.then_some((ASKS, true))
+                // The hooks tell of no request that was turned down, unlike Codex.
+                waits.then(|| (occupied.unwrap_or(ASKS), true))
             };
+            // The first key or Enter of a message can allow what the agent asks for.
+            view.blocked = view.waits;
         }
     }
 

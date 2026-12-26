@@ -470,15 +470,20 @@ fn a_chat_continued_in_claude_shows_claude_s_own_history_once_it_names_it() -> i
     assert!(shows(&h, "cargo test"));
     assert!(shows(&h, "Working"));
 
-    // Sending is as it was: only the view says that it asks.
+    // The first key or Enter of a message could allow what it asks for.
     text(&mut h, "Go on");
+    assert!(can_send(&h));
     pane.says(&mut h, "claude", "waiting", thread);
     assert!(shows(&h, "Waiting for your answer in the terminal"));
     assert!(shows(
         &h,
-        "The agent asked you something. Answer it in the terminal."
+        "The agent asked you something. Answer it in the terminal. If you turned it down"
     ));
-    assert!(can_send(&h));
+    assert!(!can_send(&h));
+    h.key_press(Key::Enter);
+    h.run_steps(3);
+    assert!(pane.input().is_empty());
+    assert_eq!(pane.view(&mut h).draft, "Go on");
 
     // It stays with its own conversation.
     pane.says(&mut h, "claude", "done", other);
@@ -494,6 +499,22 @@ fn a_chat_continued_in_claude_shows_claude_s_own_history_once_it_names_it() -> i
 }
 
 #[test]
+fn a_chat_continued_in_copilot_sends_nothing_into_another_conversation() -> io::Result<()> {
+    let temp = tempfile::tempdir()?;
+    let root = temp.path().canonicalize()?;
+    let (pane, mut h, thread) = ByHand::managed(&root, Provider::Copilot)?;
+    click(&mut h, "Continue in chat");
+    text(&mut h, "Go on");
+    pane.says(&mut h, "copilot", "done", Uuid::new_v4());
+    click(&mut h, "Send");
+    assert!(pane.input().is_empty() && pane.view(&mut h).error.is_some());
+    pane.says(&mut h, "copilot", "done", thread);
+    click(&mut h, "Send");
+    assert_eq!(pane.input()[0].0, b"Go on");
+    Ok(())
+}
+
+#[test]
 fn a_question_of_codex_is_told_in_the_chat_and_the_way_to_it_works() -> io::Result<()> {
     let temp = tempfile::tempdir()?;
     let root = temp.path().canonicalize()?;
@@ -501,11 +522,21 @@ fn a_question_of_codex_is_told_in_the_chat_and_the_way_to_it_works() -> io::Resu
     click(&mut h, "Continue in chat");
     let asks = "The agent asked you something. Answer it in the terminal.";
     assert!(!shows(&h, asks));
-    let terminal = pane.pane(&mut h);
-    terminal
-        .session
-        .feed_find_fixture("\x1b]7501;state=blocked:app=codex\x1b\\");
+    text(&mut h, "p");
+    let says = |h: &mut Window, state: &str| {
+        let said = format!("\x1b]7501;state={state}:app=codex\x1b\\");
+        pane.pane(h).session.feed_find_fixture(&said);
+        h.run_steps(3);
+    };
+    // Its dialog takes a letter for an answer.
+    says(&mut h, "blocked");
+    assert!(!can_send(&h));
+    h.key_press(Key::Enter);
     h.run_steps(3);
+    assert!(pane.input().is_empty());
+    says(&mut h, "working");
+    assert!(can_send(&h) && !shows(&h, asks));
+    says(&mut h, "blocked");
     let note = h.get_by_label(asks).rect();
     let ways = h.query_all_by_label("Continue in terminal");
     let way = ways.max_by(|a, b| a.rect().top().total_cmp(&b.rect().top()));
