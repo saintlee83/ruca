@@ -51,6 +51,11 @@ pub(super) fn marks(ctx: &egui::Context, path: &Path, rev: &Revision) -> Arc<Mut
 }
 
 impl Marks {
+    #[cfg(test)]
+    pub(super) fn reading(&self) -> bool {
+        self.reading.is_some()
+    }
+
     /// Collects finished work and reads the state of comments not asked for yet. `fresh`
     /// reads everything again, for a page that was itself just read.
     pub fn poll<'a>(

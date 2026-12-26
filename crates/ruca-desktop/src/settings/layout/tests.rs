@@ -359,7 +359,7 @@ fn the_git_name_the_totals_and_imported_themes_are_read_off_the_ui_thread() -> i
         while match pane {
             Pane::Stats => h.query_by_label("Agents spawned").is_none(),
             Pane::Git => h.state().git_username.is_none(),
-            _ => false,
+            _ => h.state().importing_themes.is_some(),
         } {
             assert!(std::time::Instant::now() < deadline, "{}", pane.title());
             std::thread::sleep(std::time::Duration::from_millis(20));
