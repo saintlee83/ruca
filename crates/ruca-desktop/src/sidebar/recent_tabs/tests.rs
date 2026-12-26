@@ -77,9 +77,17 @@ fn a_blank_palette_expands_six_recent_tabs_without_expanding_workspaces_and_rese
         h.state_mut().palette = Some(String::new());
         h.run_steps(4);
         h.get_by_label("Recent Chats & Terminals");
+        // The mark is on the last row, and goes to the first of the new ones.
+        h.key_press(egui::Key::ArrowUp);
+        h.run_steps(2);
+        let mark = |h: &Window| {
+            let mark = egui::Id::new("jump-palette");
+            h.ctx.data(|d| d.get_temp::<usize>(mark)).unwrap()
+        };
+        assert!(mark(&h) > 6);
         h.get_by_label("See more tabs").click();
         h.run_steps(4);
-        assert!(!h.state().palette_more);
+        assert_eq!(mark(&h), 6);
         assert!(h.state().palette.is_some());
         assert!(h.query_by_label("See more tabs").is_none());
         h.key_press(egui::Key::Escape);

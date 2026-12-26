@@ -229,6 +229,10 @@ impl ClosedTabs {
         }
     }
 
+    pub fn is_empty(&self) -> bool {
+        self.entries.is_empty()
+    }
+
     pub fn pop(&mut self) -> Option<ClosedTab> {
         let (tab, position) = self.entries.pop()?;
         self.reopening = position;

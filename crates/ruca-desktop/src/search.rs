@@ -1186,6 +1186,7 @@ impl Desktop {
             },
             None,
             query,
+            |ui, field| ui.add(field),
             |query| {
                 if let Some(place) = go_to_line::row(text, query) {
                     return place.into_iter().collect();
