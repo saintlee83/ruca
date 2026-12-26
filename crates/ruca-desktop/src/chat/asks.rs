@@ -280,6 +280,8 @@ impl Asks {
             ui.ctx().request_repaint_after(rest);
         }
         let ready = age >= SETTLE && self.work.is_none();
+        let sending = (self.work.as_ref()).is_some_and(|(item, _)| *item == card.item)
+            && card.drafts.iter().any(|draft| !draft.files.is_empty());
         let p = appearance::palette(ui);
         let mut answer = None;
         let frame = Frame::new()
@@ -293,7 +295,8 @@ impl Asks {
                 // The composer's ink would hide a primary button's words.
                 ui.visuals_mut().override_text_color = None;
                 ui.spacing_mut().scroll = egui::style::ScrollStyle::solid();
-                answer = match &mut card.shown {
+                // Files take a while, and what is changed meanwhile would not go with them.
+                let shown = ui.add_enabled_ui(!sending, |ui| match &mut card.shown {
                     Shown::Tool(tool) => {
                         about_tool(ui, tool, card.subagent);
                         tool_answer(ui, tool, agent, &mut card.instead, ready)
@@ -308,8 +311,9 @@ impl Asks {
                     }
                     Shown::Form(form) => form.show(ui, card.subagent, ready),
                     Shown::Page(page) => form::page(ui, page, card.subagent, ready),
-                };
-                if self.work.is_some() && card.drafts.iter().any(|draft| !draft.files.is_empty()) {
+                });
+                answer = shown.inner;
+                if sending {
                     ui.weak("Sending your answer with its files…");
                 }
                 if more > 1 {
@@ -678,6 +682,8 @@ fn questions(
             }
         } else {
             let any = drafts.iter().any(Draft::answered);
+            // Those of the questions before are not shown now.
+            drafts.iter_mut().for_each(|draft| draft.files.poll());
             waits = drafts.iter().position(|draft| !draft.files.ready());
             if controls::primary_button(ui, ready && any && waits.is_none(), "Submit").clicked() {
                 let picked = drafts.iter().zip(asked).map(|(draft, q)| draft.picked(q));

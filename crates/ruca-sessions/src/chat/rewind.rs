@@ -131,7 +131,7 @@ pub struct Rewind {
     pub later: u64,
     /// Pictures of those.
     pub pictures: u64,
-    /// Files of those.
+    /// Files of those, and of the user's answers to the agent, this turn's too.
     pub files: u64,
     /// Where the agent goes on from. None when the next message starts a new session.
     from: Option<Point>,

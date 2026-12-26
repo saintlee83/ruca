@@ -3,6 +3,7 @@ use super::super::tests::{Fixture, Window, press, says, until, write};
 use crate::{
     chat::{asks::Asks, documents::tests as desktop},
     image_decode::fixtures::raster,
+    job::Job,
     terminal::image_paste,
 };
 use eframe::egui::{self, Event, ImeEvent, accesskit::Role};
@@ -14,6 +15,7 @@ use serde_json::{Value, json};
 use std::{
     fs, io,
     path::{Path, PathBuf},
+    sync::mpsc,
 };
 
 const FIELD: &str = "Type your answer";
@@ -204,6 +206,9 @@ fn a_file_that_cannot_go_is_told_and_an_answer_that_failed_keeps_all() -> io::Re
         says(h, "An answer takes up to 10 files.") && says(h, "9.txt · 4 B")
     });
     assert!(!says(&h, "10.txt · 4 B"));
+    // Nor is one too many left out in silence when one that is there comes after it.
+    drop(&mut h, &[&paths[10], &paths[9]]);
+    assert!(says(&h, "An answer takes up to 10 files."));
     h.get_by_label("Remove 0.txt from the answer")
         .scroll_to_me();
     press(&mut h, "Remove 0.txt from the answer");
@@ -296,6 +301,74 @@ fn a_picture_is_pasted_beside_words_that_are_still_composed() -> io::Result<()> 
     until(&mut h, "the answer", |_| f.answer(&item).is_some());
     let answer = f.answer(&item).unwrap();
     assert_eq!(brought(&answer, 0, &[&png])?, "이 그림");
+    Ok(())
+}
+
+#[test]
+fn a_card_is_not_changed_while_its_files_are_sent() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let f = Fixture::new(root.path())?;
+    let question = |text: &str| json!({"question":text,"options":[{"label":"A"},{"label":"B"}]});
+    let asked = json!({"questions":[question("First?"),question("Then?")]});
+    let item = f.ask("AskUserQuestion", asked);
+    let mut h = f.window(root.path());
+    image_paste::install_image_paste(&h.ctx);
+    until(&mut h, "the card", |h| says(h, "First?"));
+    write(&mut h, FIELD, "Look");
+    let (go, wait) = mpsc::channel();
+    image_paste::inject(
+        &h.ctx,
+        Box::new(move || wait.recv().map_err(io::Error::other)),
+    );
+    let marker = clipboard::paste_event(&h.ctx, None, false);
+    h.input_mut()
+        .events
+        .push(marker.expect("the answer's field takes a picture"));
+    h.run_steps(2);
+    press(&mut h, "Next");
+    assert!(says(&h, "Question 1 has a file that is not ready."));
+    // It gets ready while another question is shown.
+    go.send(raster(ImageFormat::Png, 13, 17)).unwrap();
+    until(&mut h, "Submit", |h| {
+        !h.get_by_label("Submit").accesskit_node().is_disabled()
+    });
+    press(&mut h, "Back");
+
+    // An answer on its way.
+    let (done, wait) = mpsc::channel();
+    let job = Job::start(&h.ctx, move || wait.recv().map_err(io::Error::other));
+    asks(&mut h).work = Some((item.parse().unwrap(), job));
+    h.run_steps(2);
+    assert!(says(&h, "Sending your answer with its files…"));
+    let remove = "Remove Pasted image.png from the answer";
+    for label in ["A", FIELD, CLIP, remove, "Next", "Dismiss"] {
+        let node = h.get_by_label(label).accesskit_node();
+        assert!(node.is_disabled(), "{label}");
+    }
+    done.send(false).unwrap();
+    until(&mut h, "the notice", |h| says(h, ENDED) && says(h, "Look"));
+    press(&mut h, remove);
+    assert!(says(&h, ENDED) && !has(&h, remove));
+    Ok(())
+}
+
+#[cfg(unix)]
+#[test]
+fn a_pipe_with_the_name_of_a_picture_is_refused_and_not_waited_for() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let f = Fixture::new(root.path())?;
+    let pipe = root.path().join("pipe.png");
+    let made = std::process::Command::new("mkfifo").arg(&pipe).status()?;
+    assert!(made.success());
+    let asked = json!({"questions":[{"question":"Why?","options":[{"label":"A"},{"label":"B"}]}]});
+    f.ask("AskUserQuestion", asked);
+    let mut h = f.window(root.path());
+    until(&mut h, "the card", |h| says(h, "Why?"));
+    drop(&mut h, &[&pipe]);
+    until(&mut h, "the reason", |h| {
+        h.query_by_label_contains("pipe.png: Choose a regular")
+            .is_some()
+    });
     Ok(())
 }
 

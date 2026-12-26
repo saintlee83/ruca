@@ -82,22 +82,25 @@ impl Files {
         ready.collect()
     }
 
+    pub fn poll(&mut self) {
+        self.items.iter_mut().for_each(|item| item.load.poll());
+    }
+
     pub fn append(&mut self, mut other: Self) {
         self.items.append(&mut other.items);
     }
 
-    fn put(&mut self, path: Option<PathBuf>, name: String, job: Job<Ready>) {
-        let load = Load::Reading(job);
-        self.full = false;
+    /// Starts to `read` a file only if there is room for it.
+    fn put(&mut self, path: Option<PathBuf>, name: String, read: impl FnOnce() -> Job<Ready>) {
         if let Some(same) = (self.items.iter_mut()).find(|item| path.is_some() && item.path == path)
         {
             // It can have changed since.
-            (same.load, same.fresh) = (load, true);
+            (same.load, same.fresh) = (Load::Reading(read()), true);
         } else if self.items.len() < MAX_FILES {
             self.items.push(Item {
                 path,
                 name,
-                load,
+                load: Load::Reading(read()),
                 fresh: true,
             });
         } else {
@@ -106,11 +109,12 @@ impl Files {
     }
 
     pub fn add(&mut self, ctx: &Context, sessions: &Store, paths: Vec<PathBuf>) {
+        self.full = false;
         for path in paths {
             let name = path.file_name().unwrap_or_default().to_string_lossy();
             let (draw, sessions, from) = (ctx.clone(), sessions.clone(), path.clone());
-            let job = Job::start(ctx, move || load(&draw, &sessions, from));
-            self.put(Some(path.clone()), name.into_owned(), job);
+            let read = || Job::start(ctx, move || load(&draw, &sessions, from));
+            self.put(Some(path.clone()), name.into_owned(), read);
         }
     }
 
@@ -124,12 +128,13 @@ impl Files {
             && let Some(request) = image_paste::chat_request(ctx, field, owner)
             && let Some(read) = pictures::reader(ctx, request)
         {
+            self.full = false;
             let draw = ctx.clone();
-            let job = Job::start(ctx, move || {
+            let load = move || {
                 let (name, bytes) = pictures::pasted_picture(read()?)?;
                 picture(&draw, pictures::File::saved(name, bytes))
-            });
-            self.put(None, "Pasted image".to_owned(), job);
+            };
+            self.put(None, "Pasted image".to_owned(), || Job::start(ctx, load));
         }
         image_paste::arm_chat(ctx, field, owner);
     }
@@ -145,10 +150,10 @@ impl Files {
         if self.is_empty() {
             return false;
         }
+        self.poll();
         let mut remove = None;
         super::scroll(ui, "attached", most, |ui| {
             for (index, item) in self.items.iter_mut().enumerate() {
-                item.load.poll();
                 let row = ui.push_id(index, |ui| ui.horizontal(|ui| item.row(ui)).inner);
                 if mem::take(&mut item.fresh) {
                     row.response.scroll_to_me(None);
