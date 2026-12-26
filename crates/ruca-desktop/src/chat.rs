@@ -29,6 +29,7 @@ mod background;
 pub(crate) use background::Queues;
 pub(crate) mod behavior;
 pub(crate) mod bot_cards;
+pub(crate) mod cli;
 mod commands;
 mod composer;
 mod context_usage;
@@ -48,8 +49,7 @@ mod mcp_tray;
 pub(crate) mod mentions;
 mod message;
 pub(crate) use message::{
-    FileAction, links::external as web_link, links::resolve as file_link,
-    links::resolve_from as file_link_from, open_link,
+    FileAction, links::external as web_link, links::resolve_from as file_link_from, open_link,
 };
 pub(crate) mod claude_choice;
 pub(crate) mod model_choice;
@@ -3850,7 +3850,8 @@ mod tests {
             path: root.path(),
             root: &dir,
         };
-        let at = |url: &str| file_link(url, workspace).map(|source| source.path);
+        let at =
+            |url: &str| file_link_from(url, workspace, workspace.path).map(|source| source.path);
         assert_eq!(at("src/a.rs"), Some(PathBuf::from("src/a.rs")));
         assert_eq!(at("src/a.rs:12"), Some(PathBuf::from("src/a.rs")));
         let full = format!(

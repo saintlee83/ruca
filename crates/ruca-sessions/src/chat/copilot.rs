@@ -397,7 +397,7 @@ fn still_runs(options: &Value, wanted: Option<&str>) -> io::Result<()> {
 }
 
 /// Keeps what a tool call's start or update says in the turn's steps.
-fn tool(kept: &mut Vec<steps::Step>, update: &Value, now: u64) -> bool {
+pub(super) fn tool(kept: &mut Vec<steps::Step>, update: &Value, now: u64) -> bool {
     let Some(id) = update["toolCallId"].as_str() else {
         return false;
     };

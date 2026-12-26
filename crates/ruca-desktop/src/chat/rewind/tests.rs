@@ -682,6 +682,10 @@ fn the_files_are_named_with_what_happens_to_each_before_the_user_agrees() -> io:
     // The turns were over before these were written.
     f.db.execute("UPDATE turns SET finished=2", []).unwrap();
     fs::write(f.workspace().join("a"), "two")?;
+    // Once the chat reads it, each turn gets a line more, which moves the messages.
+    wait(&mut h, |h| {
+        h.query_all_by_label("Worked for 0s").count() == 3
+    });
     asked_with_files(&mut h);
     h.get_by_label_contains("12 files were last changed while this chat was not working");
     // The smallest window has room for the buttons.
