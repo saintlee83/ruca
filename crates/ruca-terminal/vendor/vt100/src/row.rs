@@ -90,6 +90,10 @@ impl Row {
         self.cells.iter()
     }
 
+    pub fn cells_mut(&mut self) -> impl Iterator<Item = &mut crate::Cell> {
+        self.cells.iter_mut()
+    }
+
     pub fn get(&self, col: u16) -> Option<&crate::Cell> {
         self.cells.get(usize::from(col))
     }
@@ -304,8 +308,10 @@ impl Row {
         wrapping: bool,
         prev_pos: Option<crate::grid::Pos>,
         prev_attrs: Option<crate::attrs::Attrs>,
+        links: &mut crate::links::Writer<'_>,
     ) -> (crate::grid::Pos, crate::attrs::Attrs) {
         let mut prev_was_wide = false;
+        let mut prev_link = 0;
 
         let mut prev_pos = prev_pos.unwrap_or_else(|| {
             if wrapping {
@@ -401,12 +407,19 @@ impl Row {
                     }
 
                     prev_pos.col += if cell.is_wide() { 2 } else { 1 };
+                    if prev_link != cell.link() {
+                        prev_link = cell.link();
+                        links.switch(contents, prev_link);
+                    }
                     let cell_contents = cell.contents();
                     contents.push_str(cell_contents);
                 } else if erase.is_none() {
                     erase = Some((pos.col, attrs));
                 }
             }
+        }
+        if prev_link != 0 {
+            contents.push_str(crate::links::END);
         }
         if let Some((prev_col, attrs)) = erase {
             let new_pos = crate::grid::Pos { row, col: prev_col };

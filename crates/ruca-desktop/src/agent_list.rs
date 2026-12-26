@@ -1,13 +1,15 @@
 //! Orca's Agents list: the sessions of a folder, or of every folder, as the session store's
 //! history lists them, newest activity first.
 
+pub(crate) mod keys;
+pub(crate) mod open;
 mod search;
 pub(crate) mod transcripts;
 mod view;
 use crate::job::Job;
 use ruca_sessions::Uuid;
 use serde_json::{Value, json};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::io;
 use std::path::{Component, Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -68,6 +70,8 @@ pub struct Row {
     pub log: Option<PathBuf>,
     /// Only the start and the end of the file were read, or just the start: it holds more messages.
     pub partial: bool,
+    /// How many subagents it has that keep files of their own.
+    pub subagents: usize,
 }
 
 /// The list as last read, the read under way, and Orca's view options.
@@ -81,6 +85,12 @@ pub struct AgentList {
     known: Option<Known>,
     scan: transcripts::Scan,
     making: Option<transcripts::resume::Making>,
+    pub open: open::Open,
+    pub keys: keys::Keys,
+    /// The session's file that the user reads.
+    pub log: Option<transcripts::log::Log>,
+    /// The subagents of the rows that were unfolded, by the row.
+    pub families: HashMap<Uuid, transcripts::subagents::Family>,
     /// How many rows are shown; Show more sessions adds a page.
     pub shown: usize,
     pub results: search::Results,
@@ -106,6 +116,10 @@ impl Default for AgentList {
             known: None,
             scan: Default::default(),
             making: None,
+            open: Default::default(),
+            keys: Default::default(),
+            log: None,
+            families: HashMap::new(),
             shown: PAGE,
             results: Default::default(),
             everywhere: false,
@@ -157,6 +171,7 @@ impl AgentList {
         if self.scan.poll(ctx) {
             self.merge();
         }
+        self.families.values_mut().for_each(|family| family.poll());
         let stale = self
             .read
             .as_ref()
@@ -239,13 +254,17 @@ impl AgentList {
             everywhere: self.everywhere,
             scan: std::mem::take(&mut self.scan),
             making: self.making.take(),
+            open: std::mem::take(&mut self.open),
+            keys: std::mem::take(&mut self.keys),
+            log: self.log.take(),
+            families: std::mem::take(&mut self.families),
             ..Default::default()
         };
     }
 
     pub fn loading(&self) -> bool {
-        let making = self.making.is_some();
-        making || self.job.is_some() || self.scan.loading() || self.results.loading()
+        let asked = self.making.is_some() || self.open.asked();
+        asked || self.job.is_some() || self.scan.loading() || self.results.loading()
     }
 }
 
@@ -315,6 +334,7 @@ fn row(chat: Uuid, item: &Value) -> Row {
         preview,
         log: None,
         partial: false,
+        subagents: 0,
     }
 }
 

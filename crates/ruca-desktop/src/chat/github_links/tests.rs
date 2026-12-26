@@ -181,9 +181,11 @@ fn reads_are_bounded_and_a_failed_one_keeps_the_last_answer() {
     assert_eq!(store.entries.len(), RUNNING);
 
     let mut store = previews(once);
+    let until = Instant::now() + Duration::from_secs(90);
     let settle = |store: &mut Previews, age: Option<Duration>| {
         store.find(&ctx, cwd, &link(1), |_| age);
         loop {
+            assert!(Instant::now() < until, "the link was never read");
             let found = store.find(&ctx, cwd, &link(1), |_| None);
             if store.entries.values().all(|entry| entry.job.is_none()) {
                 return found.unwrap();
@@ -201,6 +203,7 @@ fn reads_are_bounded_and_a_failed_one_keeps_the_last_answer() {
     let mut store = previews(answer);
     for n in 1..=KEPT + 5 {
         while store.known(cwd, &link(n)).is_none() {
+            assert!(Instant::now() < until, "link {n} was never read");
             store.find(&ctx, cwd, &link(n), |_| None);
             std::thread::yield_now();
         }

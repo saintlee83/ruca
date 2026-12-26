@@ -18,6 +18,8 @@ struct Frame {
     target: Option<Target>,
     next: Option<Target>,
     pending: Option<(Target, Claim)>,
+    /// The message box that gets a paste while nothing has the keyboard.
+    idle: Option<Id>,
     #[cfg(test)]
     fixture: Option<Reader>,
 }
@@ -93,7 +95,11 @@ fn focused(ctx: &Context) -> Option<Id> {
     if egui::Popup::is_any_open(ctx) || !ctx.input(|i| i.focused) {
         return None;
     }
-    ctx.memory(|m| m.focused().filter(|_| m.top_modal_layer().is_none()))
+    let idle = state(ctx, |s| s.idle);
+    ctx.memory(|m| {
+        let open = m.top_modal_layer().is_none();
+        m.focused().or(idle).filter(|_| open)
+    })
 }
 
 fn capture(ctx: &Context, probe: impl FnOnce() -> io::Result<Option<Claim>>) -> bool {
@@ -130,8 +136,11 @@ pub(in crate::terminal) fn arm(ctx: &Context, input: Id) {
     state(ctx, |s| s.next = Some(Target { input, draft: None }));
 }
 
+/// `input` has the keyboard, or gets what is typed while nothing has it.
 pub(crate) fn arm_chat(ctx: &Context, input: Id, draft: Id) {
+    let idle = ctx.memory(|m| m.focused().is_none());
     state(ctx, |s| {
+        s.idle = idle.then_some(input);
         s.next = Some(Target {
             input,
             draft: Some(draft),

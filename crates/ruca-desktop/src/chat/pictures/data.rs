@@ -84,11 +84,26 @@ pub(super) fn last_note(prompt: &str) -> usize {
         {
             n = n.max(usize::from(index));
         } else {
-            inside = line.starts_with("Notes on ")
-                && line.ends_with(" (numbered marks in the attached image):");
+            inside = heads_notes(line);
         }
     }
     n
+}
+
+fn heads_notes(line: &str) -> bool {
+    line.starts_with("Notes on ") && line.ends_with(" (numbered marks in the attached image):")
+}
+
+/// A message without the numbered notes on its pictures, which stand at its end.
+pub(in crate::chat) fn without_notes(prompt: &str) -> &str {
+    let mut from = 0;
+    for line in prompt.split_inclusive('\n') {
+        if heads_notes(line.trim_end_matches('\n')) {
+            return prompt[..from].trim_end_matches('\n');
+        }
+        from += line.len();
+    }
+    prompt
 }
 
 // The generated PNG carries only the maximum badge number. It survives

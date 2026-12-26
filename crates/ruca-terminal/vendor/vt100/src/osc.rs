@@ -18,6 +18,8 @@ pub(crate) struct Boundaries {
     len: usize,
     /// Whether the string starts as a clipboard write.
     copy: bool,
+    /// Whether it starts as a link.
+    link: bool,
 }
 
 #[derive(Default)]
@@ -38,8 +40,16 @@ impl Boundaries {
         if let Some(c) = b"52;".get(self.len) {
             self.copy = b == *c && (self.len == 0 || self.copy);
         }
+        if let Some(c) = b"8;".get(self.len) {
+            self.link = b == *c && (self.len == 0 || self.link);
+        }
         self.len += 1;
-        self.len <= if self.copy { MAX_COPY } else { MAX_OSC }
+        self.len
+            <= match (self.copy, self.link) {
+                (true, _) => MAX_COPY,
+                (_, true) => crate::links::MAX_LINK,
+                _ => MAX_OSC,
+            }
     }
 
     pub(crate) fn feed<'a>(&mut self, bytes: &'a [u8]) -> Cow<'a, [u8]> {

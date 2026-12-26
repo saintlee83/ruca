@@ -16,10 +16,6 @@ pub(super) struct AutomationRuns {
 }
 
 impl AutomationRuns {
-    pub fn sent(&self, turn: u64) -> bool {
-        self.runs.iter().any(|run| run.turn == turn)
-    }
-
     pub fn row(&mut self, ui: &mut Ui, turn: &super::Turn, now: &jiff::Zoned) {
         let Some(run) = self.runs.iter().find(|run| run.turn == turn.number) else {
             return;

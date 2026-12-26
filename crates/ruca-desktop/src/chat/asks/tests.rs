@@ -92,16 +92,24 @@ impl Fixture {
     }
 
     pub fn window(&self, root: &Path) -> Window {
+        self.window_of(root, 0.25)
+    }
+
+    /// `frame`: how many seconds each one lasts.
+    pub fn window_of(&self, root: &Path, frame: f32) -> Window {
         let mut chat = Chat::of(self.id);
         chat.providers = Some(vec![Provider::Claude]);
         let (sessions, cwd) = (self.sessions.clone(), root.to_owned());
         let mut width = "comfortable".to_owned();
         Harness::builder()
             .with_size(egui::vec2(900., 860.))
+            .with_step_dt(frame)
             .build_ui_state(
                 move |ui, chat: &mut Chat| {
+                    crate::focus::begin(ui.ctx());
                     chat.show(ui, &sessions, &cwd, &mut width, None);
                     crate::terminal::finish_paste_frame(ui.ctx());
+                    crate::focus::finish(ui.ctx(), false);
                 },
                 chat,
             )
@@ -237,7 +245,6 @@ fn questions_are_stepped_through_and_sent_together() -> io::Result<()> {
     // A choice puts the typed answer aside.
     write(&mut h, "Type your answer", "Green");
     press(&mut h, "Red");
-    press(&mut h, "Next");
     press(&mut h, "Code");
     press(&mut h, "Tests");
     write(&mut h, "Type your answer", "Docs");
@@ -395,7 +402,6 @@ fn an_opencode_card_takes_words_and_only_the_answers_a_question_allows() -> io::
         assert!(h.query_by_label(absent).is_none(), "{absent}");
     }
     press(&mut h, "Two");
-    press(&mut h, "Next");
     press(&mut h, "One");
     write(&mut h, "Type your answer", "A demo");
     press(&mut h, "Submit");

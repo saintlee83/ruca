@@ -40,6 +40,19 @@ impl Session {
         }
         Ok(())
     }
+    /// Whether this is a terminal of its own, and not a turn of a chat. One whose worker did not
+    /// record that counts as a terminal.
+    pub fn is_terminal(&self) -> io::Result<bool> {
+        if !self
+            .db
+            .table_exists(None, "workspace_activity")
+            .map_err(db_err)?
+        {
+            return Ok(true);
+        }
+        let sql = "SELECT NOT EXISTS(SELECT 1 FROM workspace_activity WHERE interactive=0)";
+        self.db.query_row(sql, [], |r| r.get(0)).map_err(db_err)
+    }
     /// How long ago the program last printed something, echoes included. `None` when it never
     /// did or its worker does not record that.
     pub fn quiet_for(&self) -> io::Result<Option<Duration>> {
@@ -421,7 +434,9 @@ mod tests {
         let current = control::open_directory(Path::new("."))?;
         let other = control::open_directory(tmp.path())?;
         assert_eq!(session.activity_binding(&current)?, None);
+        assert!(session.is_terminal()?);
         session.bind_activity(false, None)?;
+        assert!(!session.is_terminal()?);
         assert_eq!(session.activity_binding(&current)?, Some((false, None)));
         assert_eq!(session.activity_binding(&other)?, None);
         assert_eq!(session.launch_directory_matches(&current)?, None);

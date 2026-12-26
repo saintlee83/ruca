@@ -557,16 +557,16 @@ impl State {
         }
     }
 
+    /// `Id::NULL` while nothing has the keyboard: what is typed goes to a field that gets it then.
     // shortcut: egui answers for the window it drew last, use the focus of this one once Ruca has two.
     fn focused_on_mac(&self) -> Option<egui::Id> {
         (self.egui_ctx.os() == egui::os::OperatingSystem::Mac)
-            .then(|| self.egui_ctx.memory(|m| m.focused()))
-            .flatten()
+            .then(|| self.egui_ctx.memory(|m| m.focused()).unwrap_or(egui::Id::NULL))
     }
 
     /// Not a terminal, which draws what is composed itself and gets the events as they were.
     fn is_field(&self, id: egui::Id) -> bool {
-        egui::TextEdit::load_state(&self.egui_ctx, id).is_some()
+        id == egui::Id::NULL || egui::TextEdit::load_state(&self.egui_ctx, id).is_some()
     }
 
     /// Ruca: an input method of macOS is not told of a click, nor that another field got the
@@ -583,7 +583,7 @@ impl State {
         let Some(mut field) = egui::TextEdit::load_state(&self.egui_ctx, owner) else {
             // The first letter typed on a chat message goes on in the message box.
             if !pressed {
-                self.composing = focused;
+                self.composing = focused.filter(|id| *id != egui::Id::NULL);
             }
             return false;
         };

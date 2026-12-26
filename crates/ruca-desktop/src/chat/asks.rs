@@ -10,7 +10,8 @@ use crate::{
     job::Job,
     picker, toast,
 };
-use egui::{Frame, Margin, RichText, ScrollArea, Sense, TextEdit, Ui, vec2};
+use egui::{Frame, Id, Margin, RichText, ScrollArea, Sense, TextEdit, Ui, vec2};
+use keys::Act;
 use ruca_sessions::{
     Store,
     chat::asks::{Answer, Ask, Choice, Picked, Plan, Question, Tool, Wants, form::Page},
@@ -19,9 +20,12 @@ use std::{collections::HashMap, mem, path::PathBuf};
 
 mod attached;
 mod form;
+mod keys;
+pub(super) use keys::{Place, words};
 
 /// A second click meant for the last card must not answer the next one, in seconds.
 const SETTLE: f64 = 0.5;
+const PLAN: &str = "Review proposed plan";
 
 #[derive(Default)]
 pub(super) struct Asks {
@@ -37,6 +41,7 @@ pub(super) struct Asks {
     /// The card of an answer on its way, once its question waits no longer.
     over: Option<Card>,
     left: Left,
+    keys: keys::Keys,
     /// Those of the other chats this window had open, with what was written for them.
     parked: HashMap<Uuid, Asks>,
 }
@@ -67,11 +72,58 @@ struct Card {
     item: Uuid,
     subagent: bool,
     shown: Shown,
-    /// When it was first drawn.
+    /// When it came into view.
     since: Option<f64>,
     instead: String,
     page: usize,
     drafts: Vec<Draft>,
+}
+
+impl Card {
+    fn title(&self) -> String {
+        match &self.shown {
+            Shown::Tool(tool) => title(tool),
+            Shown::Questions(asked) => heard(asked, self.page),
+            Shown::Plan(_) => PLAN.to_owned(),
+            Shown::Form(form) => form.title(),
+            Shown::Page(page) => form::title(page),
+        }
+    }
+
+    /// Its keys in one line. `held`: it has the keyboard. `boxed`: there is a message box below.
+    fn hint(&self, held: bool, boxed: bool) -> String {
+        if !held && boxed {
+            return "Shift+Tab in the message box brings the keyboard here".to_owned();
+        }
+        let mut keys = vec![];
+        if let Shown::Questions(asked) = &self.shown {
+            if !asked[self.page].options.is_empty() {
+                keys.push("1 to 9, or ↑ ↓ and Space, to choose");
+            }
+            if asked.len() > 1 {
+                keys.push("← → for the other questions");
+            }
+            keys.push("Enter to go on");
+        } else {
+            keys.push("Tab to go to the answers");
+        }
+        keys.extend(boxed.then_some("Esc for the message box"));
+        keys.join(" · ")
+    }
+}
+
+/// The question as a screen reader says it.
+fn heard(asked: &[Question], page: usize) -> String {
+    let text = &asked[page].text;
+    match asked.len() {
+        1 => text.clone(),
+        all => format!("Question {} of {all}: {text}", page + 1),
+    }
+}
+
+/// Where the keyboard starts at a question: in its field if there is no choice, or else at the card.
+fn start(question: &Question, field: Id) -> Option<Id> {
+    (question.options.is_empty() && question.other).then_some(field)
 }
 
 /// Texts of the request with their hidden characters written out.
@@ -122,6 +174,17 @@ impl Draft {
                 String::new()
             },
         }
+    }
+
+    /// Chooses an option, or takes the choice back. Whether it is chosen now.
+    fn pick(&mut self, many: bool, option: usize) -> bool {
+        let on = !self.options.contains(&option);
+        self.options.retain(|&other| many && other != option);
+        if on {
+            self.options.push(option);
+            self.typed &= many;
+        }
+        on
     }
 
     fn answered(&self) -> bool {
@@ -182,6 +245,7 @@ impl Asks {
         }
         *self = new.and_then(|new| parked.remove(&new)).unwrap_or_default();
         self.parked = parked;
+        self.keys = Default::default();
         if let Some(card) = &mut self.card {
             card.since = None;
         }
@@ -238,6 +302,12 @@ impl Asks {
         self.card.is_some()
     }
 
+    /// Whether what is typed is still for the field of a card that went away. Called in every
+    /// frame, before anything takes the keys.
+    pub fn trails(&mut self, ctx: &egui::Context) -> bool {
+        self.keys.trails(ctx)
+    }
+
     /// The card that waits. True once an answer was sent and the chat is to be read again.
     pub fn card(
         &mut self,
@@ -246,6 +316,7 @@ impl Asks {
         chat: Option<Uuid>,
         agent: Provider,
         text: &mut Text<'_>,
+        place: &Place,
     ) -> bool {
         let mut sent = false;
         if let Some((item, job)) = &self.work
@@ -270,9 +341,15 @@ impl Asks {
             self.work = None;
         }
         let more = self.all.iter().filter(|ask| ask.waiting.is_some()).count();
+        let hidden = self.keys.hidden(ui.ctx());
         let (Some(card), Some(chat)) = (&mut self.card, chat) else {
+            self.keys.over(ui, place);
             return sent;
         };
+        if hidden {
+            card.since = None;
+        }
+        let new = card.since.is_none();
         let now = ui.input(|i| i.time);
         let age = now - *card.since.get_or_insert(now);
         if age < SETTLE {
@@ -282,15 +359,25 @@ impl Asks {
         let ready = age >= SETTLE && self.work.is_none();
         let sending = (self.work.as_ref()).is_some_and(|(item, _)| *item == card.item)
             && card.drafts.iter().any(|draft| !draft.files.is_empty());
+        let layer = ui.layer_id();
+        let first = (ui.ctx()).viewport(|v| v.this_pass.widgets.get_layer(layer).count());
+        // Its own for each question, as a pasted picture goes to that one alone.
+        let fields = place.scope.with(("answer", card.item));
+        let start = match &card.shown {
+            Shown::Questions(asked) => start(&asked[card.page], fields.with(card.page)),
+            _ => None,
+        };
+        let keys = &mut self.keys;
+        keys.begin(ui, place, (new, start), ready);
         let p = appearance::palette(ui);
         let mut answer = None;
         let frame = Frame::new()
             .fill(p.card)
-            .stroke((1.0, p.border))
+            .stroke((1.0, if keys.held() { p.ring } else { p.border }))
             .corner_radius(8)
             .inner_margin(Margin::same(12));
-        frame.show(ui, |ui| {
-            ui.push_id(("ask", card.item), |ui| {
+        let drawn = frame.show(ui, |ui| {
+            ui.push_id((place.scope, "ask", card.item), |ui| {
                 ui.set_width(ui.available_width());
                 // The composer's ink would hide a primary button's words.
                 ui.visuals_mut().override_text_color = None;
@@ -307,7 +394,7 @@ impl Asks {
                     }
                     Shown::Questions(asked) => {
                         let (page, drafts) = (&mut card.page, &mut card.drafts);
-                        questions(ui, asked, page, drafts, (sessions, ready))
+                        questions(ui, asked, page, drafts, (sessions, ready, fields), keys)
                     }
                     Shown::Form(form) => form.show(ui, card.subagent, ready),
                     Shown::Page(page) => form::page(ui, page, card.subagent, ready),
@@ -323,10 +410,16 @@ impl Asks {
                     let said = format!("The answer was not sent. Try again. {e}");
                     ui.colored_label(p.destructive, said);
                 }
+                let hint = card.hint(keys.held(), place.field.is_some());
+                ui.add(egui::Label::new(RichText::new(&hint).small().weak()).truncate());
+                keys.tell(ui, &card.title(), &hint);
             });
         });
+        let asks = matches!(card.shown, Shown::Questions(_));
+        keys.end(ui, drawn.response.rect, first, asks);
         ui.add_space(8.0);
         if let Some(answer) = answer {
+            keys.sends(ui.ctx());
             let (sessions, item) = (sessions.clone(), card.item);
             self.error = None;
             self.page = match &card.shown {
@@ -474,11 +567,14 @@ fn mono(text: &str) -> egui::Label {
         .selectable(true)
 }
 
+fn title(tool: &Tool) -> String {
+    (tool.title.clone()).unwrap_or_else(|| format!("Allow {}?", tool.name))
+}
+
 fn about_tool(ui: &mut Ui, tool: &Tool, subagent: bool) {
     let most = tall(ui);
     scroll(ui, "request", most, |ui| {
-        let title = format!("Allow {}?", tool.name);
-        ui.label(RichText::new(tool.title.as_ref().unwrap_or(&title)).strong());
+        ui.label(RichText::new(title(tool)).strong());
         if tool.title.is_some() {
             ui.weak(format!("Tool: {}", tool.name));
         }
@@ -538,7 +634,7 @@ fn tool_answer(
 }
 
 fn about_plan(ui: &mut Ui, plan: &Plan, item: Uuid, subagent: bool, text: &mut Text<'_>) {
-    ui.label(RichText::new("Review proposed plan").strong());
+    ui.label(RichText::new(PLAN).strong());
     if subagent {
         ui.weak("Asked by a subagent");
     }
@@ -591,13 +687,17 @@ fn choice(
     };
     ui.horizontal(|ui| {
         let room = (ui.available_width() - 180.0).max(80.0);
+        let id = ui.id().with("instead");
+        let entered = keys::enter(ui, id);
         let field = TextEdit::singleline(instead)
+            .id(id)
+            .return_key(None)
             .hint_text(hint)
             .desired_width(room);
         named(ui.add(field), hint);
         let said = ready && !instead.trim().is_empty();
         let button = egui::Button::new(send);
-        if ui.add_enabled(said, button).clicked() {
+        if ui.add_enabled(said, button).clicked() || said && entered {
             answer = Some(Answer::Deny(Some(instead.trim().to_owned())));
         }
     });
@@ -616,50 +716,77 @@ fn questions(
     asked: &[Question],
     page: &mut usize,
     drafts: &mut [Draft],
-    (sessions, ready): (&Store, bool),
+    (sessions, ready, fields): (&Store, bool, Id),
+    keys: &mut keys::Keys,
 ) -> Option<Answer> {
     let (question, draft) = (&asked[*page], &mut drafts[*page]);
+    let field = fields.with(*page);
+    let moves_on = keys.moves_on(ui.ctx());
+    let late = keys.late(ui.ctx());
+    let chosen = draft.options.first().copied().filter(|_| !question.many);
+    let act = keys.act(ui, field, chosen);
+    let mut picked = match act {
+        Some(Act::Pick(option)) if option < question.options.len() => Some((option, false)),
+        _ => None,
+    };
+    let mut rows = vec![];
     let most = tall(ui);
     scroll(ui, &format!("question {page}"), most, |ui| {
         if asked.len() > 1 {
             ui.weak(format!("Question {} of {}", *page + 1, asked.len()));
         }
         ui.label(RichText::new(&question.text).strong());
-        for (index, option) in question.options.iter().enumerate() {
-            let mut on = draft.options.contains(&index);
-            if question.many {
-                if ui.checkbox(&mut on, &option.label).clicked() {
-                    draft.options.retain(|&other| other != index);
-                    if on {
-                        draft.options.push(index);
+        // Room for the numbers.
+        let left = Margin {
+            left: 16,
+            ..Margin::ZERO
+        };
+        Frame::new().inner_margin(left).show(ui, |ui| {
+            for (index, option) in question.options.iter().enumerate() {
+                let mut on = draft.options.contains(&index);
+                let row = if question.many {
+                    ui.checkbox(&mut on, &option.label)
+                } else {
+                    ui.radio(on, &option.label)
+                };
+                if row.clicked() && !late {
+                    // The second click of a double click does not take the choice back.
+                    let again = row.double_clicked() || row.triple_clicked();
+                    picked = Some((index, again && chosen == Some(index)));
+                }
+                keys::number(ui, &row, index);
+                rows.push(row.id);
+                ui.indent(index, |ui| {
+                    if let Some(about) = &option.description {
+                        ui.weak(about);
                     }
-                }
-            } else if ui.radio(on, &option.label).clicked() {
-                (draft.options, draft.typed) = (vec![index], false);
+                    if let Some(preview) = option.preview.as_ref().filter(|_| !question.many) {
+                        ui.add(mono(preview));
+                    }
+                });
             }
-            ui.indent(index, |ui| {
-                if let Some(about) = &option.description {
-                    ui.weak(about);
-                }
-                if let Some(preview) = option.preview.as_ref().filter(|_| !question.many) {
-                    ui.add(mono(preview));
-                }
-            });
-        }
+        });
     });
+    if let Some((index, again)) = picked.filter(|_| ready) {
+        let on = again || draft.pick(question.many, index);
+        // Previews are there to compare, so the user goes on, as in Orca.
+        let previews = question.options.iter().any(|o| o.preview.is_some());
+        let moves = !question.many && !previews;
+        keys.picks(ui.ctx(), &question.options[index].label, on, moves);
+    }
     const TYPED: &str = "Type your answer";
-    // Its own for each question, as a pasted picture goes to that one alone.
-    let field = ui.id().with(("answer", *page));
     let typed = |ui: &mut Ui| {
         if !question.many
             && !question.options.is_empty()
             && ui.radio(draft.typed, "Other").clicked()
+            && !late
         {
             draft.typed = true;
             draft.options.clear();
         }
         let edit = TextEdit::singleline(&mut draft.other)
             .id(field)
+            .return_key(None)
             .hint_text(TYPED)
             .desired_width((ui.available_width() - 28.0).max(40.0));
         if named(ui.add(edit), TYPED).changed() {
@@ -677,28 +804,40 @@ fn questions(
         }
     };
     if question.other {
+        rows.push(field);
         ui.horizontal(typed);
         draft.files.paste(ui, field, field);
+        if draft.files.loading() {
+            keys.picked = None;
+        }
         if draft.files.show(ui, 96.0) {
             ui.memory_mut(|m| m.request_focus(field));
         }
     }
+    keys.rows = rows;
     ui.add_space(4.0);
     let answered = draft.answered();
+    let go = moves_on && answered || matches!(act, Some(Act::Go { skip }) if skip || answered);
+    let mut to = match act {
+        Some(Act::Page(by)) => page.saturating_add_signed(by).min(asked.len() - 1),
+        _ => *page,
+    };
     let (mut answer, mut waits) = (None, None);
     ui.horizontal_wrapped(|ui| {
-        if *page > 0 && ui.button("Back").clicked() {
-            *page -= 1;
+        if *page > 0 && ui.button("Back").clicked() && !late {
+            to = *page - 1;
         } else if *page + 1 < asked.len() {
-            if ui.button(if answered { "Next" } else { "Skip" }).clicked() {
-                *page += 1;
+            let next = ui.button(if answered { "Next" } else { "Skip" });
+            if next.clicked() && !late || go {
+                to = *page + 1;
             }
         } else {
             let any = drafts.iter().any(Draft::answered);
             // Those of the questions before are not shown now.
             drafts.iter_mut().for_each(|draft| draft.files.poll());
             waits = drafts.iter().position(|draft| !draft.files.ready());
-            if controls::primary_button(ui, ready && any && waits.is_none(), "Submit").clicked() {
+            let can = ready && any && waits.is_none();
+            if controls::primary_button(ui, can, "Submit").clicked() && !late || can && go {
                 let picked = drafts.iter().zip(asked).map(|(draft, q)| draft.picked(q));
                 answer = Some(Answer::Picked(picked.collect()));
             }
@@ -706,6 +845,7 @@ fn questions(
         if ui
             .add_enabled(ready, egui::Button::new("Dismiss"))
             .clicked()
+            && !late
         {
             answer = Some(Answer::Dismiss);
         }
@@ -716,6 +856,10 @@ fn questions(
         } else if !drafts[at].files.loading() {
             ui.weak("Remove the file that cannot be attached.");
         }
+    }
+    if to != *page {
+        *page = to;
+        keys.turned(ui.ctx(), heard(asked, to));
     }
     answer
 }
