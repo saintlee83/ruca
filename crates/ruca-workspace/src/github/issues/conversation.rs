@@ -4,7 +4,11 @@
 use super::{Action, Remote, invalid};
 use crate::{
     accounts::Access,
-    github::{access, remote_slug},
+    github::{
+        access,
+        people::{Change, Item, Part},
+        remote_slug,
+    },
 };
 use serde_json::Value;
 use std::{collections::HashSet, io, path::Path};
@@ -177,6 +181,21 @@ impl Target {
                 },
                 None,
             ),
+            // GitHub documents the text of a pull request at its own address, where its title goes.
+            Operation::EditDescription { before, body } if self.pull => {
+                let change = Change::Edit {
+                    part: Part::Description,
+                    before: before.to_owned(),
+                    after: body.to_owned(),
+                };
+                let base = base.strip_suffix("/issues").unwrap_or(base);
+                return Item::Issue(self.clone(), Remote::Project, None).change_at(
+                    base,
+                    token,
+                    &change,
+                    still_selected,
+                );
+            }
             Operation::EditDescription { before, body } => (
                 Action::Edit {
                     number,
@@ -369,6 +388,45 @@ mod tests {
         let other = Remote::Project.reach(dir.path(), "Team/App").unwrap();
         assert_eq!(other.target.base, "https://api.github.com/repos/team/app");
         assert!(other.token == own.token);
+    }
+
+    #[test]
+    fn the_description_of_a_pull_request_is_sent_to_the_pull_request() {
+        let item = |body: &str| {
+            let mut item = issue();
+            item["pull_request"] = json!({});
+            item["body"] = body.into();
+            item
+        };
+        let save = |steps: Vec<(u16, Value)>| {
+            let steps = steps.into_iter().map(|(at, body)| (at, body.to_string()));
+            serve(steps.collect(), |origin| {
+                let base = format!("{origin}/repos/owner/repo/issues");
+                let operation = Operation::EditDescription {
+                    before: "Before",
+                    body: "After",
+                };
+                let target = Target::read(&item("Before")).unwrap();
+                target.send(&base, Some("fixture"), operation)
+            })
+        };
+        let (result, requests) = save(vec![
+            (200, item("Before")),
+            (200, json!({})),
+            (200, item("After")),
+        ]);
+        // It is still the item as the issues API has it, which the page is made of.
+        assert_eq!(result.unwrap(), item("After"));
+        let sent = &requests[1];
+        assert_eq!(
+            (&*sent.method, &*sent.target),
+            ("PATCH", "/repos/owner/repo/pulls/7")
+        );
+        assert_eq!(sent.payload, json!({"body":"After"}));
+        let (result, requests) = save(vec![(200, item("Changed"))]);
+        let error = result.unwrap_err().to_string();
+        assert!(error.contains("description changed on GitHub"), "{error}");
+        assert_eq!(requests.len(), 1);
     }
 
     #[test]

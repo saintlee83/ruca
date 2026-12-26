@@ -278,6 +278,7 @@ fn a_pull_request_has_the_same_page_without_a_state_to_change() {
             kind: ProjectKind::Git,
         },
         "upstream",
+        false,
     )));
     click(&mut ui, "Start workspace");
     // It is looked for again, by the window.
@@ -290,21 +291,37 @@ fn a_pull_request_has_the_same_page_without_a_state_to_change() {
     assert_eq!((&*review.repo, review.number), ("team/web", 8));
     assert_eq!(review.remote, Some("upstream"));
 
-    // A change made on the page of the pull request, whose answer tells less of the state.
+    // Changes made on the page of the pull request, whose answers tell less of the state.
     let item = opened(&mut ui.state_mut().projects)
         .issue
         .item(Remote::Project)
         .unwrap();
     let (_, reply) = fake(&mut ui);
-    let change = Change::Add(Kind::Label, "docs".into());
-    let path = Path::new("offline");
     let editor = people::editor(&ui.ctx, &item);
-    editor.lock().unwrap().send(&ui.ctx, path, &item, change);
-    let labels = json!({"labels":[{"name":"docs"}],"updated_at":"2026-01-02T08:00:00Z"});
-    reply.send(Ok(answer(8, labels))).unwrap();
-    settle(&mut ui);
-    ui.get_by_label("docs");
-    ui.get_by_label("Draft");
+    let description = Change::Edit {
+        part: Part::Description,
+        before: "It **stops** at once".into(),
+        after: "It runs".into(),
+    };
+    for (change, after) in [
+        (
+            Change::Add(Kind::Label, "docs".into()),
+            json!({"labels":[{"name":"docs"}],"updated_at":"2026-01-02T08:00:00Z"}),
+        ),
+        (
+            description,
+            json!({"labels":[{"name":"docs"}],"body":"It runs",
+                "updated_at":"2026-01-03T08:00:00Z"}),
+        ),
+    ] {
+        let path = Path::new("offline");
+        editor.lock().unwrap().send(&ui.ctx, path, &item, change);
+        reply.send(Ok(answer(8, after))).unwrap();
+        settle(&mut ui);
+        ui.get_by_label("docs");
+        ui.get_by_label("Draft");
+    }
+    ui.get_by_label("It runs");
 }
 
 #[test]
@@ -434,6 +451,11 @@ fn a_workspace_for_an_item_starts_in_the_project_that_has_its_repository() -> io
         assert!(*from_issue && !*full_access);
         // The page the user is on stays.
         assert_eq!(app.project.as_ref().unwrap().name, "api");
+        // Both have it as their upstream, so which one was taken is said.
+        let said = crate::toast::said(&ui.ctx);
+        let folder = project.path.display().to_string();
+        assert_eq!(said.len(), usize::from(remote == "upstream"));
+        assert!(said.iter().all(|text| text.contains(&folder)));
     }
     Ok(())
 }

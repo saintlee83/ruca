@@ -415,6 +415,19 @@ impl Row {
         )
     }
 
+    /// What Orca sorts a cell by whose text begins with a number.
+    fn amount(&self, field: &Field) -> Option<f64> {
+        let content = &self.content;
+        match field.data_type.as_str() {
+            "NUMBER" => &self.value(field)["number"],
+            "PARENT_ISSUE" => &content["parentIssue"]["number"],
+            "SUB_ISSUES_PROGRESS" => &content["subIssuesProgress"]["percentCompleted"],
+            "LINKED_PULL_REQUESTS" => &content["linkedPullRequests"]["pullRequests"][0]["number"],
+            _ => &Value::Null,
+        }
+        .as_f64()
+    }
+
     pub fn cell(&self, field: &Field) -> String {
         let content = &self.content;
         let value = self.value(field);
@@ -483,9 +496,8 @@ fn compare(a: &Row, b: &Row, sort: &Sort) -> Ordering {
                 .unwrap_or(usize::MAX)
         };
         rank(a).cmp(&rank(b))
-    } else if field.data_type == "NUMBER" {
-        let number = |r: &Row| r.value(field)["number"].as_f64().unwrap_or_default();
-        number(a).total_cmp(&number(b))
+    } else if let (Some(left), Some(right)) = (a.amount(field), b.amount(field)) {
+        left.total_cmp(&right)
     } else {
         left.to_lowercase().cmp(&right.to_lowercase())
     };

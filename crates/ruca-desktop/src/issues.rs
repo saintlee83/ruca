@@ -138,7 +138,7 @@ impl Issue {
         Some(people::Item::Issue(self.target.clone()?, remote, access))
     }
 
-    /// Shows a title, label, assignee or state changed here before the issue is read again.
+    /// Shows a text, label, assignee or state changed here before the issue is read again.
     fn apply_people(&mut self, remote: Remote, ctx: &egui::Context) {
         let Some(item) = self.item(remote) else {
             return;
@@ -150,6 +150,11 @@ impl Issue {
             .and_then(Issue::from_item)
         {
             self.title = item.title;
+            // The page saves the description by itself. Its own answer counts if both are from the
+            // same second.
+            if item.updated > self.updated {
+                self.body = item.body;
+            }
             // The state of a pull request is not changed here, and only the issues API has all
             // of it.
             if !self.target.as_ref().is_some_and(|target| target.is_pull()) {

@@ -167,6 +167,39 @@ fn title_sort_ignores_display_numbers_and_orders_drafts_with_issues_and_prs() {
 }
 
 #[test]
+fn cells_that_begin_with_a_number_are_sorted_by_it() {
+    let field = |id: &str, kind: &str| json!({"kind":"field","dataType":kind,"id":id,"name":id});
+    let fields = [
+        field("Parent", "PARENT_ISSUE"),
+        field("Progress", "SUB_ISSUES_PROGRESS"),
+        field("Links", "LINKED_PULL_REQUESTS"),
+    ];
+    let link = |number: u64| json!({"number":number,"title":"Other","url":""});
+    let mut data = reply();
+    // As texts, all three of the first row come before those of the second.
+    for (row, number, completed, percent) in [(0, 10, 10, 83), (1, 9, 3, 30)] {
+        let content = &mut data["data"]["rows"][row]["content"];
+        content["parentIssue"] = link(number);
+        content["subIssuesProgress"] =
+            json!({"completed":completed,"total":12,"percentCompleted":percent});
+        content["linkedPullRequests"] = json!({"totalCount":1,"pullRequests":[link(number)]});
+    }
+    for field in &fields {
+        for (direction, expected) in [
+            ("ASC", ["B", "A", "C", "D"]),
+            ("DESC", ["A", "B", "C", "D"]),
+        ] {
+            let config = &mut data["data"]["selectedView"];
+            config["fields"] = json!(fields);
+            config["sortByFields"] = json!([{"direction":direction,"field":field}]);
+            let table = Table::from_reply(&project(), &view(), data.clone()).unwrap();
+            let order: Vec<_> = table.rows.iter().map(|row| row.id.as_str()).collect();
+            assert_eq!(order, expected, "{field} {direction}");
+        }
+    }
+}
+
+#[test]
 fn board_uses_the_saved_iteration_or_the_status_fallback() {
     let mut data = reply();
     let iteration = json!({"id":"I","name":"Sprint","kind":"iteration","dataType":"ITERATION",

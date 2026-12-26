@@ -11,6 +11,7 @@ use crate::{
     Desktop, Project, controls,
     issues::{Issue, Source, Start, View, details::Details, people},
     job::Job,
+    toast,
 };
 use eframe::egui::{self, RichText, Ui};
 use ruca_workspace::{
@@ -23,8 +24,9 @@ use ruca_workspace::{
 };
 use std::{path::Path, time::Instant};
 
-/// A project of Ruca, and its remote that is the repository of the item.
-type Home = Option<(Project, &'static str)>;
+/// A project of Ruca, its remote that is the repository of the item, and whether another
+/// project has it just the same.
+type Home = Option<(Project, &'static str, bool)>;
 
 #[derive(Default)]
 enum Search {
@@ -163,10 +165,19 @@ impl Open {
         {
             let start = self.start.take();
             match (home, start) {
-                (Some((_, remote)), Some(mut start)) => {
+                (Some((project, remote, others)), Some(mut start)) => {
                     let task = start.task.as_mut();
                     if let Some(review) = task.and_then(|task| task.review.as_mut()) {
                         review.remote = Some(remote);
+                    }
+                    // The form names a project, not its folder.
+                    if *others && let Some(target) = &self.issue.target {
+                        let text = format!(
+                            "More than one project has {}. This workspace begins in {}. To use another project, select it before you open the item.",
+                            target.repository(),
+                            project.path.display()
+                        );
+                        toast::warning(ui.ctx(), text);
                     }
                     outcome.start = Some(start);
                 }
@@ -230,21 +241,25 @@ impl Open {
                 .cloned()
                 .collect::<Vec<_>>();
             self.home = Search::Pending(Job::start(ctx, move || {
-                let mut fork = None;
+                let mut home = None;
                 for project in projects {
                     let Some(remote) = remote_of(&project.path, &repo) else {
                         continue;
                     };
-                    if remote == "origin" || current.as_ref() == Some(&project) {
-                        return Ok(Some((project, remote)));
+                    if current.as_ref() == Some(&project) {
+                        return Ok(Some((project, remote, false)));
                     }
-                    fork = fork.or(Some((project, remote)));
+                    home = match home {
+                        Some((first, at, _)) if at == remote => Some((first, at, true)),
+                        Some(first @ (_, "origin", _)) => Some(first),
+                        _ => Some((project, remote, false)),
+                    };
                 }
-                Ok(fork)
+                Ok(home)
             }));
         }
         match &self.home {
-            Search::Done(Some((project, _))) => Some(project.clone()),
+            Search::Done(Some((project, ..))) => Some(project.clone()),
             _ => None,
         }
     }

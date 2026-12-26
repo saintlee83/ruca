@@ -320,7 +320,7 @@ impl Item {
         }
     }
 
-    fn change_at(
+    pub(super) fn change_at(
         &self,
         base: &str,
         token: Option<&str>,
@@ -466,8 +466,8 @@ impl Item {
                 let mut body = json!({});
                 body[part.field()] = after.as_str().into();
                 let kind = match self {
-                    Self::Pull(..) => "pulls",
-                    _ => "issues",
+                    Self::Issue(target, ..) if !target.is_pull() => "issues",
+                    _ => "pulls",
                 };
                 (Method::PATCH, format!("/{kind}/{number}"), Some(body))
             }
@@ -899,7 +899,7 @@ mod tests {
         let (result, writes) = run(&item, change, steps, true);
         assert_eq!(result.unwrap()["title"], "Mine");
         assert_eq!(writes[0].method, "PATCH");
-        assert_eq!(writes[0].target, "/repos/owner/repo/issues/7");
+        assert_eq!(writes[0].target, "/repos/owner/repo/pulls/7");
         assert_eq!(writes[0].payload, json!({"title":"Mine"}));
         // Its state has its own page, and an issue in its place is another item.
         for (change, now) in [
