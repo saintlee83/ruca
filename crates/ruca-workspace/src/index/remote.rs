@@ -667,15 +667,6 @@ pub fn fork(path: &Path) -> io::Result<Option<Fork>> {
 /// With a `limit` the calls to both servers end within it together. Someone at a terminal can
 /// answer Git's questions there and stop it, and gives none.
 pub fn sync_fork(path: &Path, expected: &str, limit: Option<Duration>) -> io::Result<ForkSync> {
-    let end = limit.map(|limit| Instant::now() + limit);
-    let online = |args: &[&str]| match end {
-        Some(end) => {
-            let left = end.saturating_duration_since(Instant::now());
-            lines_within(path, args, left)
-        }
-        None if args[0] == "ls-remote" => lines(path, args),
-        None => run(path, args).map(|()| String::new()),
-    };
     // Whether the time was up, and what that means at this point.
     let late = |error: &io::Error, told: String| {
         (error.kind() == io::ErrorKind::TimedOut).then(|| {
@@ -688,7 +679,7 @@ pub fn sync_fork(path: &Path, expected: &str, limit: Option<Duration>) -> io::Re
     };
     let unchanged = |remote: &str| {
         format!(
-            "{remote} was still being read, so nothing was pushed and nothing is lost. Try again. If there is much to fetch, run git fetch {remote} in a terminal first."
+            "{remote} was still being read, so nothing was pushed and nothing is lost. Try again. If there is much to fetch, or Git has something to ask you, run git fetch {remote} in a terminal first."
         )
     };
     checkout(path)?;
@@ -722,6 +713,16 @@ pub fn sync_fork(path: &Path, expected: &str, limit: Option<Duration>) -> io::Re
     {
         return Ok(result.blocked("upstream-mismatch"));
     }
+    // Not from the start: another change to the checkout can have been waited for.
+    let end = limit.map(|limit| Instant::now() + limit);
+    let online = |args: &[&str]| match end {
+        Some(end) => {
+            let left = end.saturating_duration_since(Instant::now());
+            lines_within(path, args, left)
+        }
+        None if args[0] == "ls-remote" => lines(path, args),
+        None => run(path, args).map(|()| String::new()),
+    };
     let advertised = online(&["ls-remote", "--symref", "--", "upstream", "HEAD"]);
     if let Err(error) = &advertised
         && let Some(late) = late(error, unchanged("upstream"))
@@ -837,7 +838,7 @@ pub fn sync_fork(path: &Path, expected: &str, limit: Option<Duration>) -> io::Re
     .map_err(|error| {
         // A server moves the branch in one step, and can do so after it has all commits.
         let told = format!(
-            "The push to origin was under way: {branch} there is as it was or has all new commits of upstream, never a part of them, and nothing is lost. Sync again to see which."
+            "The push to origin was under way: {branch} there is as it was or has all new commits of upstream, never a part of them, and nothing is lost. Sync again to see which. If it takes this long each time, run git push origin upstream/{branch}:{branch} in a terminal."
         );
         late(&error, told).unwrap_or(error)
     })?;
@@ -928,13 +929,20 @@ mod limit_tests {
         let stall = ["config", "remote.origin.receivepack", "sleep 300; false"];
         git("repo", &stall);
         // A busy machine takes longer to get as far as the push.
-        let under_way = |said: String| said.contains("The push to origin was under way");
+        let by_hand = "run git push origin upstream/main:main in";
+        let under_way = |said: String| {
+            said.contains("The push to origin was under way") && said.contains(by_hand)
+        };
         assert!([5, 20, 60].into_iter().any(|limit| under_way(late(limit))));
-        assert_eq!((tip("fork.git"), tip("repo")), (old.clone(), old));
+        assert_eq!((tip("fork.git"), tip("repo")), (old.clone(), old.clone()));
 
         // Nothing it left behind stands in the way of the next one.
         git("repo", &["config", "--unset", "remote.origin.receivepack"]);
         assert_eq!(sync(60).unwrap().status, "synced");
+        assert_eq!(tip("fork.git"), new);
+        // The push the text names does the same.
+        git("fork.git", &["update-ref", "refs/heads/main", &old]);
+        git("repo", &["push", "-q", "origin", "upstream/main:main"]);
         assert_eq!(tip("fork.git"), new);
     }
 }
