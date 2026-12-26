@@ -19,7 +19,7 @@ use crate::workbench::{agent_drop::SessionTarget, file_drop};
 use eframe::egui::{
     self, Align, Frame, Layout, Margin, Rect, Sense, Ui, WidgetInfo, WidgetType, pos2, vec2,
 };
-use put_back::{Moved, Trashed, Undo};
+use put_back::{Moved, Undo};
 use std::collections::HashSet;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -275,6 +275,14 @@ pub(super) fn explorer_row_menu(
     ask
 }
 
+/// Why nothing is done for a dialog that asked about another workspace than the open one.
+fn elsewhere(owner: &Path) -> io::Error {
+    io::Error::other(format!(
+        "Another workspace is open now, so nothing was changed. Open {} and try again.",
+        owner.display()
+    ))
+}
+
 impl Desktop {
     pub(crate) fn right_sidebar(&mut self, ctx: &egui::Context) {
         let Some(path) = self.workspace.clone() else {
@@ -489,16 +497,11 @@ impl Desktop {
         result
     }
 
-    fn change_entry_at(
-        &mut self,
-        mut prompt: Prompt,
-        drop_folder: Option<&Path>,
-    ) -> io::Result<()> {
+    fn change_entry_at(&mut self, prompt: Prompt, drop_folder: Option<&Path>) -> io::Result<()> {
         let (Some(workspace), Some(explorer)) = (&self.workspace, &mut self.explorer) else {
             return Ok(());
         };
         let mut undo = None;
-        let mut trashed = vec![];
         let result = match &prompt {
             // The same path can be another file there.
             Prompt::Create {
@@ -509,16 +512,7 @@ impl Desktop {
             }
             | Prompt::Move {
                 workspace: owner, ..
-            }
-            | Prompt::Trash {
-                workspace: owner, ..
-            }
-            | Prompt::TrashMany {
-                workspace: owner, ..
-            } if owner != workspace => Err(io::Error::other(format!(
-                "Another workspace is open now, so nothing was changed. Open {} and try again.",
-                owner.display()
-            ))),
+            } if owner != workspace => Err(elsewhere(owner)),
             Prompt::Create {
                 workspace,
                 second,
@@ -540,13 +534,29 @@ impl Desktop {
                     }
                 }),
             Prompt::Rename { path, .. } | Prompt::Move { path, .. } => {
+                // What an undo asks for is not typed, so spaces around it belong to it.
+                let was = match self.tree_undo.get(workspace) {
+                    Some((_, Undo::Moved(moved))) if moved.now == *path => Some(&moved.was),
+                    _ => None,
+                };
                 let free = self.file_copy.allow_moving(workspace, path);
                 let moved = free.and_then(|()| match &prompt {
                     Prompt::Move { folder, .. } => {
-                        let folder = folder.trim().trim_matches('/');
-                        explorer.move_into(path, drop_folder.unwrap_or(Path::new(folder)))
+                        let was = was.and_then(|was| was.parent());
+                        let was = was.filter(|was| was.to_string_lossy() == *folder);
+                        let folder = Path::new(folder.trim().trim_matches('/'));
+                        explorer.move_into(path, drop_folder.or(was).unwrap_or(folder))
                     }
-                    Prompt::Rename { name, .. } => explorer.rename(path, name.trim()),
+                    Prompt::Rename { name, .. } => match was {
+                        Some(was)
+                            if was.parent() == path.parent()
+                                && was.file_name().unwrap_or_default().to_string_lossy()
+                                    == *name =>
+                        {
+                            explorer.relocate(path, was.clone())
+                        }
+                        _ => explorer.rename(path, name.trim()),
+                    },
                     _ => unreachable!("matched above"),
                 });
                 moved.map(|to| {
@@ -591,35 +601,8 @@ impl Desktop {
                     }
                 })
             }
-            // Each in turn; the first that cannot go stops the rest. What lies in a folder
-            // picked with it goes with the folder.
-            Prompt::Trash { .. } | Prompt::TrashMany { .. } => {
-                let paths = match &prompt {
-                    Prompt::TrashMany { paths, .. } => paths.as_slice(),
-                    Prompt::Trash { path, .. } => std::slice::from_ref(path),
-                    _ => unreachable!("matched above"),
-                };
-                let picked: HashSet<&Path> = paths.iter().map(PathBuf::as_path).collect();
-                paths.iter().try_for_each(|path| {
-                    if path.ancestors().skip(1).any(|a| picked.contains(a)) {
-                        return Ok(());
-                    }
-                    self.file_copy.allow_moving(workspace, path)?;
-                    explorer.removable(path)?;
-                    trashed.push(Trashed::throw(&self.bin, &explorer.root, workspace, path)?);
-                    explorer.removed(path);
-                    Ok(())
-                })
-            }
             _ => Ok(()),
         };
-        // The next try is for what is still there: what went would stop it again.
-        if result.is_err()
-            && let Prompt::TrashMany { workspace, paths } = &mut prompt
-            && self.workspace.as_ref() == Some(workspace)
-        {
-            paths.retain(|path| explorer.root.symlink_metadata(path).is_ok());
-        }
         if let Some((to, from)) = undo {
             // The selection follows what moved.
             for picked in self
@@ -639,15 +622,6 @@ impl Desktop {
             });
             self.tree_undo
                 .insert(workspace.clone(), (explorer.id, moved));
-        }
-        if !trashed.is_empty() {
-            // Command-Z works right after, also for an item deleted from its menu.
-            self.tree_keys = true;
-            self.tree_undo
-                .insert(workspace.clone(), (explorer.id, Undo::Trashed(trashed)));
-        }
-        if matches!(prompt, Prompt::TrashMany { .. }) && result.is_ok() {
-            self.tree_selection.clear();
         }
         if result.is_err() {
             self.prompt = Some(prompt);

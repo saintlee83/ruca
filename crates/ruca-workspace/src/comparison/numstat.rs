@@ -161,7 +161,7 @@ pub fn changed(
     };
     let filters = filters::off(&path, true)?;
     // A file that only the repository's own filter could tell to be unchanged would count.
-    if filters.filter {
+    if !filters.filters.is_empty() {
         return Ok(None);
     }
     let mut git = command(&path);

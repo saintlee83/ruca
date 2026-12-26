@@ -579,9 +579,13 @@ fn stage_all_and_a_rebase_act_on_the_files_and_the_base_the_panel_shows() -> io:
     git(&path, &["remote", "set-head", "origin", "release"]);
     git(&writer, &["push", "-q", "origin", ":release"]);
     for _ in 0..2 {
-        assert_eq!(base_commit(&path, None)?.0, "origin/main");
+        assert_eq!(
+            base_commit(&path, None, &Online::default())?.0,
+            "origin/main"
+        );
     }
-    let gone = base_commit(&path, Some("refs/remotes/origin/release".into())).unwrap_err();
+    let pinned = Some("refs/remotes/origin/release".into());
+    let gone = base_commit(&path, pinned, &Online::default()).unwrap_err();
     assert!(gone.to_string().contains("Change Base Ref"), "{gone}");
     Ok(())
 }

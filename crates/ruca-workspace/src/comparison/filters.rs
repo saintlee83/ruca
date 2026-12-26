@@ -9,7 +9,7 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     env,
     ffi::OsStr,
-    io,
+    io::{self, Seek, Write},
     path::{Path, PathBuf},
     time::Duration,
 };
@@ -21,8 +21,9 @@ const LIMIT: Duration = Duration::from_secs(30);
 pub struct Off {
     /// Options for Git, before its command.
     pub options: Vec<String>,
-    /// A filter does not run, so a file that only it could tell to be unchanged counts as changed.
-    pub filter: bool,
+    /// The filters that do not run. A file that only one of them could tell to be unchanged counts
+    /// as changed.
+    pub filters: BTreeSet<String>,
 }
 
 /// What turns off the filters which the repository's own configuration names, with `nested` also
@@ -43,11 +44,39 @@ pub fn off(path: &Path, nested: bool) -> io::Result<Off> {
         true => git::root(path)?,
         false => None,
     };
-    let search = env::var_os("PATH").unwrap_or_default();
+    let search = git::search_path(path).or_else(|| env::var_os("PATH"));
+    let search = search.unwrap_or_default();
     filters.off(|program| {
         let root = root.as_deref();
         root.is_some_and(|root| installed(program, &search, root))
     })
+}
+
+/// Which of `paths` have a filter that does not run. A discard takes from such a file also what the
+/// filter removes, though Git, which runs it, may not call the file changed.
+pub fn unfiltered(path: &Path, paths: &[PathBuf]) -> io::Result<Vec<PathBuf>> {
+    let off = off(path, false)?.filters;
+    if off.is_empty() || paths.is_empty() {
+        return Ok(vec![]);
+    }
+    let mut names = tempfile::tempfile()?;
+    for path in paths {
+        names.write_all(path.as_os_str().as_encoded_bytes())?;
+        names.write_all(b"\0")?;
+    }
+    names.rewind()?;
+    let mut git = command(path);
+    git.args(["check-attr", "--stdin", "-z", "filter"])
+        .stdin(names);
+    let said = git::checked(git::output_within(&mut git, LIMIT)?)?;
+    // For each path in turn: the path, the name of the attribute and its value.
+    let values = said.split(|b| *b == 0).skip(2).step_by(3);
+    Ok(paths
+        .iter()
+        .zip(values)
+        .filter(|(_, value)| std::str::from_utf8(value).is_ok_and(|name| off.contains(name)))
+        .map(|(path, _)| path.clone())
+        .collect())
 }
 
 /// The program that `git lfs install --local` or git-crypt sets up with this value. These start
@@ -143,7 +172,7 @@ impl Filters {
             });
         }
         let runs = |program: &str| !(self.extended && program == "git-lfs") && installed(program);
-        let (mut options, mut off) = (BTreeMap::new(), false);
+        let (mut options, mut off) = (BTreeMap::new(), BTreeSet::new());
         for (name, program) in &self.own {
             let Some((filter, part)) = name.rsplit_once('.') else {
                 continue;
@@ -163,7 +192,9 @@ impl Filters {
                 // Git would fail for the lack of the program.
                 options.insert(format!("{filter}.required"), "false".to_owned());
                 // Nothing that compares files smudges them.
-                off |= part != "smudge";
+                if part != "smudge" {
+                    off.extend(filter.strip_prefix("filter.").map(str::to_owned));
+                }
             }
         }
         let hooks = ("core.hooksPath".to_owned(), "/dev/null".to_owned());
@@ -174,7 +205,7 @@ impl Filters {
                 .chain([hooks])
                 .flat_map(option)
                 .collect(),
-            filter: off,
+            filters: off,
         })
     }
 }

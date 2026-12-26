@@ -626,7 +626,8 @@ impl Explorer {
         self.relocate(from, folder.join(name))
     }
 
-    fn relocate(&mut self, from: &Path, to: PathBuf) -> io::Result<PathBuf> {
+    /// Moves an entry to a path that is known to be one of the workspace, as an old one of its own.
+    pub fn relocate(&mut self, from: &Path, to: PathBuf) -> io::Result<PathBuf> {
         // shortcut: an entry created at `to` between this check and the move is replaced; use a
         // no-replace rename to lift it.
         // A deleted file can still own the destination in an unsaved editor.
@@ -713,8 +714,8 @@ impl Explorer {
         Ok(to)
     }
 
-    /// Whether the entry may be removed: it lies inside the workspace, and no document open
-    /// at or under it has unsaved edits.
+    /// Whether an entry may be removed: it lies inside the workspace, and no document open
+    /// at or under it has unsaved edits. It need not be there.
     pub fn removable(&mut self, path: &Path) -> io::Result<()> {
         let plain = path.components().next().is_some()
             && path.components().all(|c| matches!(c, Component::Normal(_)));
@@ -733,14 +734,18 @@ impl Explorer {
         if cfg!(windows) {
             self.end_read();
         }
-        self.root.symlink_metadata(path).map(drop)
+        Ok(())
     }
 
-    /// Forgets an entry that was removed: its documents close and its folders leave the tree.
-    pub fn removed(&mut self, path: &Path) {
-        self.documents.retain(|d| !d.path.starts_with(path));
+    /// Forgets entries that were removed: their documents close and their folders leave the tree.
+    /// One that has unsaved edits by now stays open.
+    pub fn removed<'a>(&mut self, paths: impl IntoIterator<Item = &'a Path>) {
+        for path in paths {
+            let kept = |d: &Document| d.dirty() || !d.path.starts_with(path);
+            self.documents.retain(kept);
+            self.take_out(path);
+        }
         self.active = self.active.min(self.documents.len().saturating_sub(1));
-        self.take_out(path);
         self.refresh();
     }
 
@@ -1178,10 +1183,9 @@ mod tests {
         // The workspace itself and paths outside it are never removable.
         assert!(e.removable(Path::new("")).is_err());
         assert!(e.removable(Path::new("..")).is_err());
-        assert!(e.removable(Path::new("gone")).is_err());
         e.removable(&lib)?;
         fs::remove_dir_all(root.join("lib"))?;
-        e.removed(&lib);
+        e.removed([&*lib]);
         e.settle()?;
         assert!(e.documents.is_empty());
         assert!(e.listed() && e.rows().is_empty());

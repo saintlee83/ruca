@@ -1,6 +1,9 @@
 //! A force push the user agreed to. It is planned against the remote as it is now, shown with
 //! the commits it replaces, and goes out only while both sides are still what was shown.
-use super::{check_oid, checkout, lines, push_target, run, set_upstream, validate_remote};
+use super::{
+    Online, check_oid, checkout, lines, push_stopped, push_target, run_with, set_upstream,
+    validate_remote,
+};
 use crate::{git, invalid, lineage::branch::plain};
 use std::{io, path::Path};
 
@@ -66,8 +69,8 @@ pub fn offered(path: &Path) -> io::Result<bool> {
 }
 
 /// Asks the remote where its branch is. A plan is refused where that is not what was last
-/// fetched, so that what it replaces can be looked at first.
-pub fn plan(path: &Path) -> io::Result<Plan> {
+/// fetched, so that what it replaces can be looked at first. `online` can stop the question.
+pub fn plan(path: &Path, online: &Online) -> io::Result<Plan> {
     checkout(path)?;
     let (branch, remote, target) = push_target(path)?;
     let address = push_address(path, &remote)?;
@@ -81,11 +84,8 @@ pub fn plan(path: &Path) -> io::Result<Plan> {
         ))
     })?;
     let destination = format!("refs/heads/{target}");
-    let listed = lines(
-        path,
-        &["ls-remote", "--symref", "--", asked, "HEAD", &destination],
-    )
-    .map_err(|_| {
+    let args = ["ls-remote", "--symref", "--", asked, "HEAD", &destination];
+    let listed = online.lines(path, &args).map_err(|_| {
         io::Error::other(format!(
             "Could not ask {remote} for its branches. Check the network and your access."
         ))
@@ -186,8 +186,9 @@ impl Plan {
     }
 
     /// Pushes the branch, with what was committed on it since. The remote refuses where its
-    /// branch is not at the commit that was shown.
-    pub fn send(&self, path: &Path) -> io::Result<()> {
+    /// branch is not at the commit that was shown. As for [`super::transfer_online`], an error of
+    /// the kind `Interrupted` says how things are after `online` stopped it.
+    pub fn send(&self, path: &Path, online: &Online) -> io::Result<()> {
         checkout(path)?;
         let _mutation = super::super::activity::begin(path)?;
         self.check_address(path)?;
@@ -202,7 +203,7 @@ impl Plan {
         #[cfg(test)]
         tests::BEFORE_PUSH.with_borrow(|race| race.iter().for_each(|race| race()));
         let destination = format!("refs/heads/{}", self.target);
-        run(
+        run_with(
             path,
             &[
                 "push",
@@ -214,12 +215,16 @@ impl Plan {
                 // By its ID: the branch can move again right after it was looked at.
                 &format!("{ours}:{destination}"),
             ],
+            Some(online),
         )
-        .map_err(|error| {
-            io::Error::other(format!(
+        .map_err(|error| match error.kind() {
+            kind @ io::ErrorKind::Interrupted => {
+                io::Error::new(kind, push_stopped(&self.target, &self.remote))
+            }
+            _ => io::Error::other(format!(
                 "{error} {0}/{1} is only replaced while it is where it was shown. If it moved, choose Fetch and look at it first.",
                 self.remote, self.target
-            ))
+            )),
         })?;
         set_upstream(path, &self.branch, &self.remote, &destination);
         Ok(())

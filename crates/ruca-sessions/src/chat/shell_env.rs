@@ -124,6 +124,7 @@ pub fn read(done: impl FnOnce() + Send + 'static) {
             Ok(variables) => {
                 let own = env::var_os("PATH").unwrap_or_default();
                 if let Some(path) = variables.get("PATH").and_then(|path| joined(path, &own)) {
+                    ruca_workspace::set_git_search_path(path.clone());
                     ruca_terminal::agents::set_search_path(path);
                     shell.fresh = true;
                 }
@@ -138,7 +139,7 @@ pub fn read(done: impl FnOnce() + Send + 'static) {
     });
 }
 
-/// Whether agents may be found that were not before. True once after each reading.
+/// Whether agents, and helpers of Git, may be found that were not before. True once after each reading.
 pub fn take_fresh() -> bool {
     std::mem::take(&mut shell().fresh)
 }

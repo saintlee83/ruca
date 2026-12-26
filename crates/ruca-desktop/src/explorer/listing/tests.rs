@@ -69,7 +69,7 @@ fn a_late_answer_never_brings_back_what_ruca_changed_since() -> io::Result<()> {
     let go = hold(&mut tree);
     // Each shows at once, though the folders were not read again.
     fs::remove_file(root.join("notes"))?;
-    tree.removed(Path::new("notes"));
+    tree.removed([Path::new("notes")]);
     tree.rename(Path::new("src"), "lib")?;
     tree.move_into(Path::new("docs/guide"), Path::new(""))?;
     let now = ["docs", "lib", "guide"];

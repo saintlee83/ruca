@@ -369,6 +369,7 @@ fn discard_all_takes_the_files_and_leaves_a_submodule_beside_them() -> io::Resul
     wait(&mut h, "Expand unstaged submodule");
     h.get_by_label("Discard all").click();
     h.run_steps(3);
+    crate::review::wait_for_discard(&mut h);
     h.get_by_label("Discard").click();
     let until = Instant::now() + Duration::from_secs(20);
     while parent.join("scratch").exists() {
@@ -435,6 +436,7 @@ fn discard_all_names_the_repositories_it_leaves_and_takes_the_rest() -> io::Resu
     h.get_by_label("Discard all").click();
     h.run_steps(3);
     h.get_by_label_contains("repositories of their own: clone, stale.");
+    crate::review::wait_for_discard(&mut h);
     h.get_by_label("Discard").click();
     let until = Instant::now() + Duration::from_secs(20);
     while parent.join("scratch").exists() {
@@ -454,5 +456,46 @@ fn discard_all_names_the_repositories_it_leaves_and_takes_the_rest() -> io::Resu
     modules.poll(&h.ctx, &parent, 2, &status);
     let discard = modules.discard(status.unstaged.iter());
     assert_eq!(discard.paths, [PathBuf::from("scratch")]);
+    Ok(())
+}
+
+#[test]
+fn a_file_in_the_place_of_a_submodule_can_be_discarded() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let (parent, child) = repo(root.path())?;
+    fs::rename(&child, root.path().join("away"))?;
+    fs::write(&child, "in its place\n")?;
+    let store = Store::new(root.path().join("state"));
+    store.add(&parent)?;
+    let mut app = Desktop::new(store)?;
+    app.right_sidebar_open = true;
+    app.activity = Activity::SourceControl;
+    let mut h = Harness::builder()
+        .with_size(egui::vec2(1440., 1000.))
+        .build_state(|ctx, app: &mut Desktop| app.show(ctx), app);
+    crate::configure_style(&h.ctx);
+    // The staged commit of the submodule is still one, the file beside it is not.
+    wait(&mut h, "Expand staged submodule");
+    assert!(
+        h.query_by_label_contains("Expand unstaged submodule")
+            .is_none()
+    );
+    h.get_all_by_label(SUB)
+        .min_by(|a, b| a.rect().top().total_cmp(&b.rect().top()))
+        .unwrap()
+        .hover();
+    h.run_steps(3);
+    h.get_by_label(&format!("Discard {SUB}")).click();
+    h.run_steps(3);
+    crate::review::wait_for_discard(&mut h);
+    h.get_by_label("Discard").click();
+    let until = Instant::now() + Duration::from_secs(20);
+    while !child.is_dir() {
+        assert!(Instant::now() < until, "the file was not discarded");
+        std::thread::sleep(Duration::from_millis(12));
+        h.run_steps(2);
+    }
+    // Git makes the empty folder of a submodule that is not checked out.
+    assert_eq!(fs::read_dir(&child)?.count(), 0);
     Ok(())
 }

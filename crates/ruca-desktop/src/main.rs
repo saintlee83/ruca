@@ -497,10 +497,16 @@ fn preset_editor(
             "New sparse preset"
         };
         ui.label(egui::RichText::new(title).strong());
-        ui.add(egui::TextEdit::singleline(name).hint_text("Preset"));
+        // Undo stays with the fields of this preset.
+        ui.add(
+            egui::TextEdit::singleline(name)
+                .id(id.with("name"))
+                .hint_text("Preset"),
+        );
         ui.label(egui::RichText::new("Directories").size(12.0).weak());
         ui.add(
             egui::TextEdit::multiline(dirs)
+                .id(id.with("directories"))
                 .font(egui::TextStyle::Monospace)
                 .hint_text("src\ndocs")
                 .desired_rows(3)
@@ -1111,6 +1117,7 @@ struct Desktop {
     tree_undo: HashMap<PathBuf, (explorer::copy::Identity, right_sidebar::put_back::Undo)>,
     bin: right_sidebar::put_back::Bin,
     putting_back: Option<right_sidebar::put_back::Pending>,
+    trashing: Option<right_sidebar::put_back::Trashing>,
     /// A file the editor refused, and why: Orca's Retry, Open with default app and Open
     /// anyway ask what next.
     open_failed: Option<navigation::FailedOpen>,
@@ -1451,6 +1458,7 @@ impl Desktop {
             tree_undo: HashMap::new(),
             bin: right_sidebar::put_back::system(),
             putting_back: None,
+            trashing: None,
             deleting_group: None,
             nested: None,
             preset_edit: None,
@@ -3637,12 +3645,16 @@ impl Desktop {
             self.review.invalidate_worktree(path);
         }
         if workspace_changed {
-            self.review.invalidate();
-            self.blame.again();
-            self.refresh_pictures(ctx);
-            if let Some(explorer) = &mut self.explorer {
-                explorer.refresh();
-            }
+            self.read_again(ctx);
+        }
+    }
+
+    fn read_again(&mut self, ctx: &egui::Context) {
+        self.review.invalidate();
+        self.blame.again();
+        self.refresh_pictures(ctx);
+        if let Some(explorer) = &mut self.explorer {
+            explorer.refresh();
         }
     }
 
@@ -3791,6 +3803,8 @@ impl Desktop {
         self.sync_agent_hooks(ctx);
         if ruca_sessions::chat::shell_env::take_fresh() {
             self.find_agents();
+            // Git may have failed for the lack of a helper that it finds now.
+            self.read_again(ctx);
         }
         self.poll_sessions(ctx);
         self.poll_transcript_chat(ctx);
@@ -4005,6 +4019,7 @@ impl Desktop {
         self.sync_dock_badge();
         self.file_copy.finish_frame(ctx);
         self.finish_put_back();
+        self.finish_trash();
         focus::finish(ctx, self.app_menu.is_open(ctx));
         // At most once a second: a sidebar drag changes the state on every frame. A window
         // about to close has no later frame to save in.
@@ -7803,6 +7818,7 @@ mod tests {
         harness.get_by_label("Discard reverted").click();
         harness.run_steps(2);
         assert_eq!(std::fs::read_to_string(repo.join("reverted"))?, "two\n");
+        review::wait_for_discard(&mut harness);
         harness.get_by_label("Discard").click();
         for _ in 0..200 {
             harness.run_steps(2);

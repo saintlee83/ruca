@@ -26,7 +26,7 @@ use ruca_sessions::Uuid;
 use ruca_workspace::comparison::{self, Revision, Scope, history, numstat::Against};
 use ruca_workspace::folders::{AttachedWorktree, FolderRegistration};
 use ruca_workspace::index::conflict::Resolution;
-use ruca_workspace::index::remote::{Operation, transfer};
+use ruca_workspace::index::remote::{Online, Operation, transfer_online};
 use ruca_workspace::index::{
     BranchAction, GitInspect, SequenceOperation, change_branch, inspect_git,
 };
@@ -599,7 +599,7 @@ pub(crate) fn switch_blocker(path: &Path, chosen: bool) -> io::Result<Option<(St
     }
     let status = if chosen {
         comparison::file::filtered_status(path)?
-    } else if comparison::filters::off(path, true)?.filter {
+    } else if !comparison::filters::off(path, true)?.filters.is_empty() {
         // Only a filter that is not to start yet can tell.
         return Ok(None);
     } else {
@@ -712,12 +712,21 @@ struct Discard {
     paths: Vec<PathBuf>,
     /// Other repositories among the files, which stay as they are.
     kept: std::collections::BTreeSet<String>,
+    /// The files that go back to what Git has, and which of them have a filter that did not run.
+    modified: Vec<PathBuf>,
+    asking: Option<Job<Vec<PathBuf>>>,
+    unfiltered: Option<Result<Vec<PathBuf>, String>>,
 }
 
 /// Why the list can name more files than `git status`.
 const FILTER_OFF: &str = "This repository's configuration sets up a Git filter. Ruca does not start \
     it to look for changes, so files that use it can be listed here without a change. Discarding \
     one still writes it again. To use the filter, set it up with git config --global.";
+
+/// What a discard also does to the files named below it.
+const FILTER_LOSS: &str = "The repository sets up a Git filter for the files below, which Ruca does \
+    not start. They may be listed only because of that. Discarding writes them again without what \
+    the filter removes, for example the outputs of a notebook:";
 
 /// Lines added and deleted, by path and whether staged.
 type LineCounts = std::collections::HashMap<(String, bool), (u32, u32)>;
@@ -747,7 +756,7 @@ fn line_counts(worktree: &Path) -> io::Result<(LineCounts, bool)> {
             }
         }
     }
-    Ok((counts, off.filter))
+    Ok((counts, !off.filters.is_empty()))
 }
 
 /// What a row of the Commits section asked for.
@@ -872,7 +881,12 @@ impl Review {
 }
 
 /// Runs remote operations in turn and says what each did; the first that fails stops the rest.
-fn remote(path: &Path, operations: &[Operation], committed: Option<String>) -> recovery::Outcome {
+fn remote(
+    path: &Path,
+    operations: &[Operation],
+    committed: Option<String>,
+    online: &Online,
+) -> recovery::Outcome {
     let mut said = committed.into_iter().collect::<Vec<_>>();
     for operation in operations {
         let verb = match operation {
@@ -880,9 +894,12 @@ fn remote(path: &Path, operations: &[Operation], committed: Option<String>) -> r
             Operation::Pull { .. } => "Pulled",
             Operation::Push { .. } => "Pushed",
         };
-        let target = transfer(path, *operation, None, None);
+        let target = transfer_online(path, *operation, None, None, Some(online));
         let target = match target {
             Ok(target) => target,
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => {
+                return recovery::Outcome::Stopped(error.to_string());
+            }
             Err(error) => return recovery::Outcome::RemoteError(*operation, error.to_string()),
         };
         said.push(match target.branch {
@@ -894,9 +911,13 @@ fn remote(path: &Path, operations: &[Operation], committed: Option<String>) -> r
 }
 
 /// The branch to rebase onto, by name, and the commit it points at once its remote was fetched.
-fn base_commit(path: &Path, pinned: Option<String>) -> io::Result<(String, String)> {
+fn base_commit(
+    path: &Path,
+    pinned: Option<String>,
+    online: &Online,
+) -> io::Result<(String, String)> {
     let git = |args: &[&str]| -> Option<String> {
-        let out = std::process::Command::new("git")
+        let out = ruca_workspace::git_program(path)
             .arg("-C")
             .arg(path)
             .args(args)
@@ -933,7 +954,7 @@ fn base_commit(path: &Path, pinned: Option<String>) -> io::Result<(String, Strin
         remotes.lines().filter(owns).max_by_key(|r| r.len())
     });
     if let Some(remote) = remote {
-        transfer(path, Operation::Fetch, Some(remote), None)?;
+        transfer_online(path, Operation::Fetch, Some(remote), None, Some(online))?;
         // The fetch drops a default branch that was renamed since the last one.
         if !chosen {
             name = automatic()?;
@@ -1452,6 +1473,7 @@ impl Review {
         );
         let resolve = target.for_action();
         let store = store.clone();
+        let online = context.online.clone();
         let message = self.actions.message.clone();
         let job = Job::start(ctx, move || {
             let path = resolve(&store)?;
@@ -1473,14 +1495,19 @@ impl Review {
                 Op::Commit => commit_staged(&path, &message),
                 Op::CommitThen(then) => {
                     let committed = commit_staged(&path, &message)?;
-                    return Ok(remote(&path, &then, Some(committed)));
+                    return Ok(remote(&path, &then, Some(committed), &online));
                 }
-                Op::Remote(operations) => return Ok(remote(&path, &operations, None)),
+                Op::Remote(operations) => return Ok(remote(&path, &operations, None, &online)),
                 Op::ForcePush(plan, staged) => {
-                    return force_push::run(&path, &plan, staged.as_deref(), &message);
+                    return force_push::run(&path, &plan, staged.as_deref(), &message, &online);
                 }
                 Op::RebaseFromBase(pinned) => {
-                    let base = base_commit(&path, pinned)?;
+                    let base = match base_commit(&path, pinned, &online) {
+                        Err(e) if e.kind() == io::ErrorKind::Interrupted => {
+                            return Ok(recovery::Outcome::Stopped(e.to_string()));
+                        }
+                        base => base?,
+                    };
                     change_branch(&path, BranchAction::Rebase { base: &base.1 })
                         .map(|_| format!("Rebased onto {}.", base.0))
                 }
@@ -1519,9 +1546,23 @@ impl Review {
 
     /// Asks before changes are thrown away.
     fn discard_dialog(&mut self, ctx: &egui::Context, target: PanelTarget<'_>, store: &Store) {
-        let Some(Discard { paths, kept }) = &self.discarding else {
+        let Some(Discard {
+            paths,
+            kept,
+            modified,
+            asking,
+            unfiltered,
+        }) = &mut self.discarding
+        else {
             return;
         };
+        if unfiltered.is_none() {
+            let asked = asking.get_or_insert_with(|| {
+                let (path, files) = (target.path().to_owned(), std::mem::take(modified));
+                Job::start(ctx, move || comparison::filters::unfiltered(&path, &files))
+            });
+            *unfiltered = asked.poll().map(|read| read.map_err(|e| e.to_string()));
+        }
         let p = theme::palette(ctx);
         let mut confirmed = false;
         let modal = egui::Modal::new("discard-changes".into())
@@ -1553,14 +1594,34 @@ impl Review {
                         names.join(", ")
                     ));
                 }
+                match unfiltered {
+                    Some(Ok(files)) if !files.is_empty() => {
+                        ui.push_id("unfiltered", |ui| {
+                            ui.label(FILTER_LOSS);
+                            controls::path_list(ui, files);
+                        });
+                    }
+                    Some(Err(why)) => {
+                        ui.label(format!(
+                            "Ruca could not find out whether a Git filter that the repository \
+                             sets up is for one of these files. Discarding also takes out what \
+                             such a filter removes, for example the outputs of a notebook. {why}"
+                        ));
+                    }
+                    _ => {}
+                }
                 ui.add_space(8.0);
                 ui.allocate_ui_with_layout(
                     vec2(ui.available_width(), 28.0),
                     Layout::right_to_left(Align::Center),
                     |ui| {
-                        confirmed = controls::destructive_button(ui, true, "Discard").clicked();
+                        let known = unfiltered.is_some();
+                        confirmed = controls::destructive_button(ui, known, "Discard").clicked();
                         if controls::ghost_button(ui, true, "Cancel").clicked() {
                             ui.close();
+                        }
+                        if !known {
+                            ui.spinner();
                         }
                     },
                 );
@@ -1940,6 +2001,7 @@ impl Review {
                         }
                     });
                 });
+                self.actions.stop_offer(ui);
                 ask_pull = self.pull_offer(ui, worktree, !working);
                 if let Some((name, kind)) = self.stopped {
                     // Orca's operation row: what is under way, its conflicts, and the way on.
@@ -2652,7 +2714,7 @@ impl Review {
                                         if discard.clicked() {
                                             self.discarding = Some(Discard {
                                                 paths: vec![target],
-                                                ..Default::default()
+                                                ..self.submodules.discard(std::iter::once(entry))
                                             });
                                         }
                                     }
@@ -3529,6 +3591,18 @@ esac
     }
 }
 
+/// Waits until the question about a discard can be answered.
+#[cfg(test)]
+pub(crate) fn wait_for_discard<S>(h: &mut egui_kittest::Harness<'_, S>) {
+    use egui_kittest::kittest::{NodeT, Queryable};
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(90);
+    while h.get_by_label("Discard").accesskit_node().is_disabled() {
+        assert!(std::time::Instant::now() < until, "Discard stays disabled");
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        h.run_steps(1);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -3610,6 +3684,14 @@ mod tests {
             h.query_by_label(FILTER_OFF).is_some()
         };
         assert!(settled(&mut h));
+        // The discard names it before it takes the file.
+        h.get_by_label("Discard all").click();
+        h.run_steps(3);
+        wait_for_discard(&mut h);
+        h.get_by_label(FILTER_LOSS);
+        assert_eq!(h.query_all_by_label("a").count(), 3);
+        h.get_by_label("Cancel").click();
+        h.run_steps(3);
         assert!(!ran.exists());
         // With no such file in the list there is nothing to explain.
         std::fs::write(path.join("b"), "new\n")?;
