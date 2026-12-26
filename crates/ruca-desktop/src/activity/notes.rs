@@ -23,6 +23,7 @@ impl Notes {
         let field = ui
             .add(
                 egui::TextEdit::multiline(&mut self.text)
+                    .id_salt(("workspace-notes", &self.workspace.path))
                     .desired_width(f32::INFINITY)
                     .desired_rows(6),
             )

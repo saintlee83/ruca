@@ -74,7 +74,7 @@ pub fn contents(worktree: &Path, base: &str, commit: &str) -> io::Result<Content
         )));
     }
     let changes = |names: bool| {
-        let mut git = diff(&path);
+        let mut git = diff(&path, false)?;
         if names {
             git.arg("--name-status");
         }

@@ -549,6 +549,40 @@ fn create_clone_and_group_operations_use_the_shared_catalog() {
     assert!(r.join("sources/second/.git").exists());
 }
 #[test]
+fn new_worktrees_go_into_the_folder_chosen_for_their_project() {
+    let t = tempfile::tempdir().unwrap();
+    let r = &ruca_workspace::canonical_path(t.path()).unwrap();
+    ok(r, &["repo", "create", "--path", "main"]);
+    let folder = |args: &[&str]| {
+        let mut all = vec!["repo", "settings", "--repo", "main", "worktree-folder"];
+        all.extend(args);
+        run(r, &all)
+    };
+    let chosen = |out: Output| {
+        assert!(out.status.success());
+        serde_json::from_slice::<Value>(&out.stdout).unwrap()["result"]["worktreeFolder"].clone()
+    };
+    assert_eq!(chosen(folder(&[])), Value::Null);
+    // Relative to the project, wherever the command runs.
+    assert_eq!(chosen(folder(&["../trees"])), "../trees");
+    let settings = ok(r, &["repo", "settings", "--repo", "main", "show"]);
+    assert_eq!(settings["settings"]["worktreeFolder"], "../trees");
+    let create = |name: &[&str]| {
+        let mut all = vec!["worktree", "create", "--repo", "main"];
+        all.extend(name);
+        Path::new(ok(r, &all)["worktree"]["path"].as_str().unwrap()).to_owned()
+    };
+    let place = r.join("trees").join("main");
+    assert_eq!(create(&["--name", "fix"]), place.join("fix"));
+    assert_eq!(create(&[]).parent(), Some(place.as_path()));
+    assert_eq!(create(&["--name", "own", "--path", "own"]), r.join("own"));
+    assert!(!folder(&["."]).status.success());
+    assert_eq!(chosen(folder(&[])), "../trees");
+    assert_eq!(chosen(folder(&["--clear"])), Value::Null);
+    assert!(!create(&["--name", "later"]).starts_with(r.join("trees")));
+    assert!(place.join("fix/.git").exists());
+}
+#[test]
 fn sparse_worktrees_use_a_pinned_base_and_keep_other_projects_unchanged() {
     let t = tempfile::tempdir().unwrap();
     let r = t.path();

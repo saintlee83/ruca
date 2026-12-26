@@ -243,6 +243,19 @@ fn reopening_ready_and_disabling_auto_merge_send_their_own_change() {
 }
 
 #[test]
+fn a_stacked_pull_request_leaves_auto_merge_to_github() {
+    let blocked = Status {
+        auto_methods: vec![MergeStrategy::Squash],
+        ..status(MergeState::Blocked)
+    };
+    let (mut ui, ..) = window(header(&[("stack", json!({"number":3}))]), blocked);
+    let button = ui.get_by_label("Enable auto-merge");
+    assert!(button.accesskit_node().is_disabled());
+    click(&mut ui, "Enable auto-merge");
+    assert!(ui.query_by_label("Enable auto-merge for PR #7?").is_none());
+}
+
+#[test]
 fn auto_merge_offers_the_allowed_methods_and_sends_the_chosen_one() {
     let blocked = Status {
         auto_methods: vec![MergeStrategy::Rebase, MergeStrategy::Squash],

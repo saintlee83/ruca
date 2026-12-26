@@ -7,9 +7,12 @@ use crate::{
     issues::people::{self, editor},
 };
 use eframe::egui::{self, Ui};
-use ruca_workspace::github::{
-    people::{self as github, Change, Item, Kind, has, names},
-    pull_details::{Header, Revision},
+use ruca_workspace::{
+    accounts::Access,
+    github::{
+        people::{self as github, Change, Item, Kind, has, names},
+        pull_details::{Header, Revision},
+    },
 };
 use serde_json::Value;
 use std::{path::Path, time::Instant};
@@ -49,9 +52,9 @@ pub(super) struct Listed {
 }
 
 impl Listed {
-    pub(super) fn from_item(item: &Value) -> Option<Self> {
+    pub(super) fn from_item(item: &Value, access: &Option<Box<Access>>) -> Option<Self> {
         Some(Self {
-            item: Item::Listed(github::Listed::from_item(item)?),
+            item: Item::Listed(github::Listed::from_item(item)?, access.clone()),
             loaded: Instant::now(),
             labels: names(item, Kind::Label),
             assignees: names(item, Kind::Assignee),

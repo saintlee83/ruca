@@ -82,10 +82,14 @@ pub(super) fn folder(root: &Dir, path: &Path) -> io::Result<Dir> {
     Ok(dir)
 }
 
+/// The entry at `path`, be it a link.
+pub(crate) fn entry(root: &Dir, path: &Path) -> io::Result<Identity> {
+    Ok(Identity::of(&root.symlink_metadata(path)?))
+}
+
 /// Whether both paths find one and the same entry, be it a link.
 pub(super) fn same_entry(root: &Dir, one: &Path, other: &Path) -> io::Result<bool> {
-    let id = |path| io::Result::Ok(Identity::of(&root.symlink_metadata(path)?));
-    Ok(id(one)? == id(other)?)
+    Ok(entry(root, one)? == entry(root, other)?)
 }
 
 fn split<'a>(root: &Dir, path: &'a Path) -> io::Result<(Dir, &'a OsStr)> {

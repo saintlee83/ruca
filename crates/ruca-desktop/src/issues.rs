@@ -18,9 +18,12 @@ use crate::job::Job;
 use crate::pulls::Pulls;
 use crate::theme;
 use eframe::egui::{self, Margin, pos2};
-use ruca_workspace::github::{
-    issues::Remote,
-    work_items::tasks::{Kind, Page},
+use ruca_workspace::{
+    accounts::Access,
+    github::{
+        issues::Remote,
+        work_items::tasks::{Kind, Page},
+    },
 };
 use search::Search;
 use serde_json::Value;
@@ -43,6 +46,8 @@ struct Issue {
     assignees: Vec<String>,
     comments: u64,
     loaded: Instant,
+    /// The account that read it, which is the one that may change it from here.
+    access: Option<Box<Access>>,
 }
 
 fn issue_state(item: &Value) -> &'static str {
@@ -84,7 +89,15 @@ impl Issue {
             assignees: names(&item["assignees"], "login"),
             comments: item["comments"].as_u64().unwrap_or_default(),
             loaded: Instant::now(),
+            access: None,
         })
+    }
+
+    fn read_by(self, access: &Option<Box<Access>>) -> Self {
+        Self {
+            access: access.clone(),
+            ..self
+        }
     }
 
     /// Puts what is shown here into the item it was made from, for a list that keeps that.
@@ -115,7 +128,8 @@ impl Issue {
     }
 
     fn item(&self, remote: Remote) -> Option<people::Item> {
-        Some(people::Item::Issue(self.target.clone()?, remote))
+        let access = self.access.clone();
+        Some(people::Item::Issue(self.target.clone()?, remote, access))
     }
 
     /// Shows a label, assignee or state changed here before the issue is read again.
@@ -690,7 +704,8 @@ impl Issues {
                 Ok((repo, page)) => {
                     self.repository = Some(repo);
                     self.search.loaded(&page);
-                    self.rows = parse(&page.rows);
+                    let rows = parse(&page.rows).into_iter();
+                    self.rows = rows.map(|issue| issue.read_by(&page.access)).collect();
                 }
                 Err(e) => {
                     self.repository = None;
@@ -1090,6 +1105,7 @@ mod tests {
             assignees: vec![],
             comments: 0,
             loaded: Instant::now(),
+            access: None,
         };
         assert!(start(&long).prompt.len() <= PROMPT_LIMIT);
     }

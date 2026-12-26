@@ -704,7 +704,9 @@ impl Editor {
         let p = theme::palette(ctx);
         let mut save = false;
         let editing = self.original.is_some();
-        let modal = egui::Modal::new(egui::Id::new("automation-editor"))
+        // Undo stays with the fields of this automation.
+        let original = self.original.as_ref().map(|schedule| schedule.id);
+        let modal = egui::Modal::new(egui::Id::new(("automation-editor", original)))
             .frame(controls::dialog_frame(ctx))
             .show(ctx, |ui| {
                 ui.set_width((ctx.screen_rect().width() - 64.).clamp(310., 520.));

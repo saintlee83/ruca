@@ -183,22 +183,27 @@ pub fn import(workspace: &Path, source: &Path, folder: &Path) -> io::Result<Path
     Ok(folder.join(name))
 }
 
+/// The longest that Git may take for the marks: a large repository can need a while.
+const MARKS_LIMIT: Duration = Duration::from_secs(60);
+
 /// Git's marks of the workspace's changed, untracked and ignored paths. Best effort: outside
-/// a repository, or without Git, there are none.
-fn git_marks(workspace: &Path) -> BTreeMap<PathBuf, char> {
-    let out = sparse::command(workspace)
-        .args([
+/// a repository, or without Git, there are none. An error only when Git took longer than `limit`.
+fn git_marks(workspace: &Path, limit: Duration) -> io::Result<BTreeMap<PathBuf, char>> {
+    let out = sparse::comparing(workspace).and_then(|mut git| {
+        git.args([
             "status",
             "--porcelain=v1",
             "-z",
             "--ignored=matching",
             "--untracked-files=normal",
-        ])
-        .output();
-    let Some(out) = out.ok().filter(|out| out.status.success()) else {
-        return BTreeMap::new();
-    };
-    marks_of(&String::from_utf8_lossy(&out.stdout))
+        ]);
+        ruca_workspace::output_within(&mut git, limit)
+    });
+    match out {
+        Ok(out) if out.status.success() => Ok(marks_of(&String::from_utf8_lossy(&out.stdout))),
+        Err(e) if e.kind() == io::ErrorKind::TimedOut => Err(e),
+        _ => Ok(BTreeMap::new()),
+    }
 }
 
 /// Reads `git status --porcelain=v1 -z` into a mark per path.
@@ -438,16 +443,18 @@ impl Explorer {
 
     /// Reads Git's marks again after the tree was read, on a worker: in a large repository Git
     /// takes a second, and the tree is read after every change on disk. The last marks stay
-    /// until the new ones come.
+    /// until the new ones come, and longer when Git gives none in time.
     fn read_marks(&mut self, ctx: &eframe::egui::Context) {
         if let Some(result) = self.marking.as_ref().and_then(Job::poll) {
             self.marking = None;
-            self.marks = result.unwrap_or_default();
+            if let Ok(marks) = result {
+                self.marks = marks;
+            }
         }
         if self.marks_due && self.marking.is_none() {
             self.marks_due = false;
             let path = self.path.clone();
-            self.marking = Some(Job::start(ctx, move || Ok(git_marks(&path))));
+            self.marking = Some(Job::start(ctx, move || git_marks(&path, MARKS_LIMIT)));
         }
     }
 

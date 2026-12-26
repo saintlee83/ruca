@@ -208,6 +208,9 @@ struct ApiPull {
     merged_at: Option<String>,
     head: Branch,
     base: Branch,
+    /// Its place in a GitHub stack, as GitHub sent it.
+    #[serde(default)]
+    stack: Value,
 }
 #[derive(Deserialize)]
 struct Branch {
@@ -473,20 +476,25 @@ pub enum MergeStrategy {
 }
 
 impl PullAction<'_> {
-    fn send(&self, base_url: &str, token: Option<&str>) -> io::Result<Value> {
-        let number = match self {
+    fn number(&self) -> Option<u64> {
+        match self {
             Self::Show(n) | Self::Edit { number: n, .. } | Self::Merge { number: n, .. } => {
                 Some(*n)
             }
             Self::Create { .. } => None,
-        };
+        }
+    }
+
+    /// The request, or why it cannot be sent as it is. Contacts nobody.
+    fn payload(&self) -> io::Result<(Method, String, Option<Value>)> {
+        let number = self.number();
         if number == Some(0) {
             return Err(invalid("Expected a positive pull request number"));
         }
         let suffix = number.map(|n| format!("/{n}")).unwrap_or_default();
         let valid_title =
             |v: &str| !v.trim().is_empty() && v.len() <= 1024 && !v.chars().any(char::is_control);
-        let (method, suffix, body) = match *self {
+        Ok(match *self {
             Self::Show(_) => (Method::GET, suffix, None),
             Self::Create {
                 head,
@@ -541,7 +549,12 @@ impl PullAction<'_> {
                     Some(json!({"sha":commit,"merge_method":strategy})),
                 )
             }
-        };
+        })
+    }
+
+    fn send(&self, base_url: &str, token: Option<&str>) -> io::Result<Value> {
+        let number = self.number();
+        let (method, suffix, body) = self.payload()?;
         let result: Value = read_json(request(
             method,
             base_url,

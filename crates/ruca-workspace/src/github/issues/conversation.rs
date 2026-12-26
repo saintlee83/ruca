@@ -2,7 +2,10 @@
 //! read and user-submitted change to the repository and issue originally selected.
 
 use super::{Action, Remote, invalid};
-use crate::github::remote_slug;
+use crate::{
+    accounts::Access,
+    github::{access, people::changed, remote_slug},
+};
 use serde_json::Value;
 use std::{collections::HashSet, io, path::Path};
 
@@ -83,16 +86,15 @@ impl Target {
         Ok(())
     }
 
-    pub fn run(&self, path: &Path, operation: Operation<'_>) -> io::Result<Value> {
-        self.run_from(path, Remote::Origin, operation)
-    }
-
+    /// Also gives the account that did it. A change is only sent if that is `reviewed`, the one
+    /// that read the page.
     pub fn run_from(
         &self,
         path: &Path,
         remote: Remote,
+        reviewed: Option<&Access>,
         operation: Operation<'_>,
-    ) -> io::Result<Value> {
+    ) -> io::Result<(Value, Access)> {
         let selected = remote.selection(path)?;
         if !selected.target.slug.eq_ignore_ascii_case(&self.repo) {
             return Err(invalid(format!(
@@ -106,6 +108,10 @@ impl Target {
                 .is_ok_and(|latest| latest == selected)
         };
         let reading = matches!(operation, Operation::Conversation(_));
+        let access = access(path)?;
+        if !reading && reviewed != Some(&access) {
+            return Err(changed());
+        }
         let value = self.send_checked(
             &format!("{}/issues", selected.target.base),
             selected.token.as_deref(),
@@ -117,7 +123,7 @@ impl Target {
                 "The selected GitHub repository or account changed. Refresh the issue.",
             ));
         }
-        Ok(value)
+        Ok((value, access))
     }
 
     #[cfg(test)]
@@ -281,6 +287,30 @@ mod tests {
         assert!(target().check_comments(&[wrong]).is_err());
         assert!(target().check_comments(&[comment(), comment()]).is_err());
     }
+
+    #[test]
+    fn another_account_than_the_page_had_sends_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        for args in [
+            &["init", "-q"][..],
+            &["remote", "add", "origin", "https://github.com/owner/repo"],
+        ] {
+            let done = crate::git::git(dir.path()).args(args).output().unwrap();
+            crate::git::checked(done).unwrap();
+        }
+        for operation in [
+            Operation::Comment("Keep local"),
+            Operation::EditDescription {
+                before: "Before",
+                body: "New text",
+            },
+        ] {
+            // This page has no account, so no selection can match it.
+            let sent = target().run_from(dir.path(), Remote::Origin, None, operation);
+            assert_eq!(sent.unwrap_err().to_string(), changed().to_string());
+        }
+    }
+
     #[test]
     fn a_changed_remote_or_account_during_read_never_posts_the_draft() {
         for operation in [

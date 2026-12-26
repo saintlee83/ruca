@@ -46,6 +46,15 @@ enum Action {
         base: String,
     },
     ResetBase,
+    /// Show, choose or clear the folder this project's new worktrees go in. Existing ones stay.
+    WorktreeFolder {
+        /// A relative one starts at the project, not at the current directory.
+        #[arg(conflicts_with = "clear")]
+        folder: Option<PathBuf>,
+        /// Use the managed directory of the profile again.
+        #[arg(long)]
+        clear: bool,
+    },
     /// Replace the owner-configured untracked symlinks excluded from whole-worktree staging.
     SharedLinks {
         #[arg(
@@ -164,6 +173,21 @@ impl Options {
             }
             Action::SharedLinks { paths, .. } => store.set_shared_links(path, &paths)?,
             Action::Show => store.repo_settings(path)?,
+            Action::WorktreeFolder { folder, clear } => {
+                if clear || folder.is_some() {
+                    store.set_worktree_folder(path, folder.as_deref())?;
+                }
+                let folder = store.repo_settings(path)?.worktree_folder;
+                if let Some(folder) = &folder
+                    && let Some(risk) = ruca_workspace::worktree_risk(
+                        &ruca_workspace::worktree_place(&store.get(path)?.path, folder)?,
+                    )
+                {
+                    eprintln!("ruca: {risk}");
+                }
+                let rows = folder.iter().map(|f| f.display());
+                return super::print(json, "worktreeFolder", &folder, rows);
+            }
             Action::SetBase { base } => store.set_base(path, Some(&base))?,
             Action::ResetBase => store.set_base(path, None)?,
             Action::SavePreset { name, directories } => {
@@ -183,6 +207,12 @@ impl Options {
             "Base: {}",
             settings.base_ref.as_deref().unwrap_or("HEAD")
         )];
+        rows.extend(
+            settings
+                .worktree_folder
+                .iter()
+                .map(|f| format!("Worktree folder: {}", f.display())),
+        );
         rows.extend(
             settings
                 .symlink_paths

@@ -4,7 +4,7 @@ use cap_std::fs::Dir;
 use std::{
     collections::{BTreeMap, BTreeSet},
     ffi::OsStr,
-    io::{self, Read, Seek, Write},
+    io::{self, Seek, Write},
     path::{Path, PathBuf},
     sync::Arc,
     time::{Duration, Instant},
@@ -143,35 +143,22 @@ fn git_ignored(
         input.extend_from_slice(path.as_os_str().as_encoded_bytes());
         input.push(0);
     }
-    // Files, not pipes: Git can then be waited for, and ended, without reading along.
-    let (mut asked, mut said) = (tempfile::tempfile().ok()?, tempfile::tempfile().ok()?);
+    let mut asked = tempfile::tempfile().ok()?;
     asked.write_all(&input).ok()?;
     asked.rewind().ok()?;
-    let mut child = sparse::command(workspace)
-        // An answer for every path, also for one that no pattern matches.
-        .args([
-            "check-ignore",
-            "--stdin",
-            "-z",
-            "--verbose",
-            "--non-matching",
-        ])
-        .stdin(asked)
-        .stdout(said.try_clone().ok()?)
-        .spawn()
-        .ok()?;
-    while child.try_wait().ok()?.is_none() {
-        if Instant::now() >= until {
-            let _ = child.kill();
-            let _ = child.wait();
-            return None;
-        }
-        std::thread::sleep(Duration::from_millis(1));
-    }
-    let mut out = Vec::new();
-    said.rewind().ok()?;
-    said.read_to_end(&mut out).ok()?;
-    let fields: Vec<&[u8]> = out.split(|b| *b == 0).collect();
+    let mut git = sparse::command(workspace);
+    // An answer for every path, also for one that no pattern matches.
+    git.args([
+        "check-ignore",
+        "--stdin",
+        "-z",
+        "--verbose",
+        "--non-matching",
+    ])
+    .stdin(asked);
+    let left = until.saturating_duration_since(Instant::now());
+    let said = ruca_workspace::output_within(&mut git, left).ok()?.stdout;
+    let fields: Vec<&[u8]> = said.split(|b| *b == 0).collect();
     // Each answer is the pattern's file, its line, the pattern and the path.
     let mut answers = fields.chunks_exact(4).map(|answer| {
         // A pattern that starts with `!` takes the path back in.

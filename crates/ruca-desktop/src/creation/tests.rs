@@ -67,6 +67,7 @@ fn asked(app: &Desktop, name: &str) -> NewWorktree {
         sparse: None,
         note: "Task note".into(),
         name: "Review 7".into(),
+        made_up: false,
         existing: false,
     }
 }
@@ -464,12 +465,30 @@ fn a_workspace_goes_into_a_directory_that_is_not_there_yet() -> io::Result<()> {
     let mut app = fixture(temp.path())?;
     app.settings.workspace_directory = temp.path().join("workspaces").display().to_string();
     let ctx = egui::Context::default();
-    let mut request = asked(&app, "topic");
-    request.path = crate::workspace_destination(&app.settings, &request.project, "topic");
+    let request = asked(&app, "topic");
     app.start_creation(&ctx, request);
     finish(&mut app, &ctx);
     assert_eq!(app.creation_error, None);
     assert!(temp.path().join("workspaces/repo/topic/notes").exists());
+
+    // The project's own folder comes before it, and a typed destination before both.
+    let project = app.project.clone().unwrap();
+    let own = temp.path().join("own");
+    app.store.set_worktree_folder(&project.path, Some(&own))?;
+    // Nothing opens what was made, which the next one waits for.
+    app.next = None;
+    let request = asked(&app, "second");
+    app.start_creation(&ctx, request);
+    finish(&mut app, &ctx);
+    assert_eq!(app.creation_error, None);
+    assert!(own.join("repo/second/notes").exists());
+    app.next = None;
+    let mut request = asked(&app, "third");
+    request.path = Some(temp.path().join("typed"));
+    app.start_creation(&ctx, request);
+    finish(&mut app, &ctx);
+    assert_eq!(app.creation_error, None);
+    assert!(temp.path().join("typed/notes").exists());
     Ok(())
 }
 
@@ -499,6 +518,44 @@ fn a_failed_checkout_reopens_the_draft_on_a_short_screen_without_replaying_it() 
 }
 
 #[test]
+fn a_workspace_for_a_pull_request_shows_its_checks_unless_the_branch_has_one() -> io::Result<()> {
+    let temp = tempfile::tempdir()?;
+    let mut app = fixture(temp.path())?;
+    let ctx = egui::Context::default();
+    let project = app.project.clone().unwrap();
+    let origin = "https://github.com/acme/app.git";
+    git(&project.path, &["remote", "add", "origin", origin])?;
+    git(&project.path, &["branch", "owned"])?;
+    let reviews = ruca_workspace::github::sidebar::Reviews {
+        repo: Some("acme/app".into()),
+        open: vec![ruca_workspace::github::PullRequest {
+            number: 8,
+            title: "Its own".into(),
+            head_ref_name: "owned".into(),
+            base_ref_name: "main".into(),
+            is_draft: false,
+        }],
+        ..Default::default()
+    };
+    app.listings.entry(project.path.clone()).or_default().pulls = reviews.into();
+    for (branch, existing, shown) in [("pr-7", false, Some(7)), ("owned", true, None)] {
+        let mut request = asked(&app, branch);
+        request.existing = existing;
+        request.source.task.as_mut().unwrap().url = "https://github.com/acme/app/pull/7".into();
+        app.start_creation(&ctx, request);
+        finish(&mut app, &ctx);
+        let Some(Navigation::Created(made)) = app.next.take() else {
+            panic!("{:?}", app.creation_error)
+        };
+        let path = made.workspace.path;
+        assert_eq!(app.store.references(&project.path, &path)?.len(), 1);
+        let linked = app.pull_link(&path).and_then(|link| link.linked(None));
+        assert_eq!(linked, shown, "{branch}");
+    }
+    Ok(())
+}
+
+#[test]
 fn opting_out_of_a_link_does_not_discard_the_source_or_create_a_reference() -> io::Result<()> {
     let temp = tempfile::tempdir()?;
     let app = fixture(temp.path())?;
@@ -509,7 +566,7 @@ fn opting_out_of_a_link_does_not_discard_the_source_or_create_a_reference() -> i
         .create_worktree(&request.project, &request.branch, None)?;
     request
         .source
-        .link(&app.store, &request.project, &w, None)?;
+        .link(&app.store, &request.project, &w, None, true)?;
     assert!(request.source.task.is_some());
     assert!(
         app.store

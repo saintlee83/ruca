@@ -219,12 +219,21 @@ impl Desktop {
     }
 }
 
+pub(crate) const SCREEN: &str = "Keep the screen on";
+
 /// Orca's keep-awake modes with their words.
 const AWAKE: [(&str, &str, &str); 3] = [
     ("on", "On", "Keep this computer awake continuously"),
     ("auto", "Agent", "Stay awake while an agent is working"),
     ("off", "Off", "Allow normal system sleep behavior"),
 ];
+
+impl crate::state::Settings {
+    /// Whether the computer is ever kept awake.
+    pub(crate) fn keeps_awake(&self) -> bool {
+        matches!(self.keep_awake.as_str(), "on" | "auto")
+    }
+}
 
 impl Desktop {
     /// Orca's coffee cup: the keep-awake mode, and whether it holds now.
@@ -263,6 +272,15 @@ impl Desktop {
                 }
                 ui.label(RichText::new(about).size(11.0).color(p.muted_foreground));
             }
+            ui.separator();
+            let kept = self.settings.keeps_awake();
+            let mut screen = kept && self.settings.keep_screen_on;
+            let screen_on = egui::Checkbox::new(&mut screen, SCREEN);
+            if ui.add_enabled(kept, screen_on).changed() {
+                self.settings.keep_screen_on = screen;
+            }
+            let about = "Don’t let the screen turn off";
+            ui.label(RichText::new(about).size(11.0).color(p.muted_foreground));
         });
     }
 
@@ -275,7 +293,8 @@ impl Desktop {
         }
     }
 
-    /// Holds system sleep off with macOS's caffeinate while `wanted`, and lets it go after.
+    /// Holds system sleep off with macOS's caffeinate while `wanted`, and the screen's too if the
+    /// settings say so, and lets it go after.
     pub(crate) fn hold_awake(&mut self, wanted: bool) {
         if !cfg!(target_os = "macos") {
             return;
@@ -286,20 +305,23 @@ impl Desktop {
         } else {
             "/usr/bin/caffeinate"
         };
-        match (&mut self.awake, wanted) {
-            (None, true) => {
-                // Bound to this process, so the hold ends with the app even if it is killed.
-                self.awake = std::process::Command::new(program)
-                    .args(["-i", "-s", "-w", &std::process::id().to_string()])
-                    .spawn()
-                    .ok();
-            }
-            (Some(child), false) => {
-                let _ = child.kill();
-                let _ = child.wait();
-                self.awake = None;
-            }
-            _ => {}
+        let wanted = wanted.then_some(self.settings.keep_screen_on);
+        if self.awake.as_ref().map(|(_, screen)| *screen) == wanted {
+            return;
+        }
+        // What it holds is fixed when it starts.
+        if let Some((mut child, _)) = self.awake.take() {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+        if let Some(screen) = wanted {
+            // Bound to this process, so the hold ends with the app even if it is killed.
+            self.awake = std::process::Command::new(program)
+                .args([if screen { "-dis" } else { "-is" }, "-w"])
+                .arg(std::process::id().to_string())
+                .spawn()
+                .ok()
+                .map(|child| (child, screen));
         }
     }
 }
@@ -362,9 +384,46 @@ mod tests {
             .build_state(|ctx, app: &mut crate::Desktop| app.show(ctx), app);
         crate::configure_style(&h.ctx);
         h.run_steps(2);
-        assert!(h.state().awake.is_some());
+        let held = |app: &crate::Desktop| app.awake.as_ref().map(|(child, on)| (child.id(), *on));
+        let (first, screen) = held(h.state()).unwrap();
+        assert!(!screen);
+        // What is held is fixed when it starts, so another one takes over, once.
+        h.state_mut().settings.keep_screen_on = true;
+        h.run_steps(1);
+        let both = held(h.state());
+        assert!(both.is_some_and(|(next, screen)| screen && next != first));
+        h.run_steps(2);
+        assert_eq!(held(h.state()), both);
         h.state_mut().settings.keep_awake = "off".into();
         h.run_steps(2);
+        assert_eq!(held(h.state()), None);
+        Ok(())
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn the_screen_is_kept_on_only_while_the_computer_is_kept_awake() -> std::io::Result<()> {
+        use egui_kittest::kittest::{NodeT, Queryable};
+        let root = tempfile::tempdir()?;
+        let app = crate::Desktop::new(ruca_workspace::Store::new(root.path().to_owned()))?;
+        assert!(!app.settings.keep_screen_on);
+        let mut h = egui_kittest::Harness::builder()
+            .build_state(|ctx, app: &mut crate::Desktop| app.show(ctx), app);
+        crate::configure_style(&h.ctx);
+        h.run_steps(2);
+        h.get_by_label("Keep computer awake: Off").click();
+        h.run_steps(3);
+        assert!(h.get_by_label(super::SCREEN).accesskit_node().is_disabled());
+        // A choice closes the menu.
+        h.get_by_label("Agent").click();
+        h.run_steps(3);
+        h.get_by_label("Keep computer awake: Idle").click();
+        h.run_steps(3);
+        h.get_by_label(super::SCREEN).click();
+        h.run_steps(3);
+        let settings = &h.state().settings;
+        assert!(settings.keep_screen_on && settings.keep_awake == "auto");
+        // No agent works, so nothing is held.
         assert!(h.state().awake.is_none());
         Ok(())
     }

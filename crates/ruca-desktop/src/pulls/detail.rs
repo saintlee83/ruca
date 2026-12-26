@@ -10,6 +10,7 @@ use super::{
     merge::Merge,
     people,
     runs::Runs,
+    stack::Stack,
 };
 use crate::{controls, icons::Icon, job::Job, theme, toast};
 use eframe::egui::{self, RichText, Ui};
@@ -35,6 +36,7 @@ pub(super) struct Detail {
     runs: Runs,
     pub merge: Merge,
     pub lifecycle: Lifecycle,
+    pub stack: Stack,
     loaded: Instant,
 }
 
@@ -57,6 +59,7 @@ impl Detail {
             runs: Runs::default(),
             merge: Merge::default(),
             lifecycle: Lifecycle::default(),
+            stack: Stack::default(),
             loaded: Instant::now(),
         }
     }
@@ -94,6 +97,7 @@ impl Detail {
             self.lifecycle
                 .on_return(&updated.header, same_revision, &mut updated.merge);
         updated.conversation = self.conversation.again();
+        updated.stack = self.stack.again();
         updated
     }
 
@@ -117,6 +121,8 @@ impl Detail {
     /// The merge state and the changes to it in the Checks panel.
     pub(super) fn sidebar_actions(&mut self, ui: &mut Ui, path: &Path) {
         people::apply(ui.ctx(), &mut self.header, self.loaded);
+        // What is below keeps its identity as the stack is read.
+        ui.push_id("stack", |ui| self.stack.show(ui, path, &self.header, true));
         self.lifecycle
             .show(ui, path, &self.header, &mut self.merge, true);
         self.merge.show(ui, &self.header);
@@ -234,6 +240,7 @@ impl Detail {
                         ui.colored_label(p.git_deleted, format!("−{n}"));
                     }
                 });
+                self.stack.show(ui, path, &self.header, false);
             });
         controls::toolbar(ui, p.card, |ui| {
             if let Some(tab) = controls::segmented(
@@ -529,6 +536,7 @@ pub(super) mod tests {
             runs,
             merge: Merge::default(),
             lifecycle: Lifecycle::default(),
+            stack: Stack::default(),
             loaded: Instant::now(),
         }
     }

@@ -17,7 +17,7 @@ use std::{
 };
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 
 const ROOT: &str = "Repository root";
 const MAX_ROOTS: usize = 512;
@@ -78,7 +78,7 @@ impl Scope {
 
 /// Git for reading at `path`: the repository there cannot name a program for it to start as its
 /// file monitor.
-pub(super) fn command(path: &Path) -> Command {
+pub(crate) fn command(path: &Path) -> Command {
     let mut command = Command::new("git");
     command
         .arg("-C")
@@ -110,11 +110,23 @@ pub(super) fn command(path: &Path) -> Command {
     command
 }
 
+/// [`command`] for what compares the files of the workspace: nor can the repository name one as
+/// a filter.
+pub(crate) fn comparing(path: &Path) -> io::Result<Command> {
+    let mut command = command(path);
+    command.args(ruca_workspace::comparison::filters::off(path, true)?.options);
+    Ok(command)
+}
+
 /// Git exposes presets for future worktrees separately from the actual sparse
 /// list of this checkout. Only read the latter. The installed Git can lack -z
 /// for sparse-checkout list, so omit quoted paths instead of guessing escapes.
 pub(crate) fn git(path: &Path, args: &[&str]) -> io::Result<(bool, Vec<u8>)> {
-    let mut child = command(path).args(args).spawn()?;
+    read(command(path).args(args))
+}
+
+pub(crate) fn read(command: &mut Command) -> io::Result<(bool, Vec<u8>)> {
+    let mut child = command.spawn()?;
     let mut bytes = Vec::new();
     let read = child
         .stdout

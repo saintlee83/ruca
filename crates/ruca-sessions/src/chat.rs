@@ -1067,7 +1067,12 @@ impl Chats {
         }) {
             Ok(session) => Ok(session.worker),
             Err(err) => {
-                self.db.execute("UPDATE turns SET state='failed', error=? WHERE session=? AND state='queued'",params![err.to_string(),sid.to_string()]).map_err(db_err)?;
+                self.db
+                    .execute(
+                        "UPDATE turns SET state=?, error=? WHERE session=? AND state='queued'",
+                        params![crate::not_started(&err), err.to_string(), sid.to_string()],
+                    )
+                    .map_err(db_err)?;
                 Err(err)
             }
         }

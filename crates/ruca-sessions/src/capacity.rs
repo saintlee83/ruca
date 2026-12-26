@@ -24,6 +24,10 @@ impl std::fmt::Display for Full {
 
 impl std::error::Error for Full {}
 
+pub(super) fn full(e: &io::Error) -> bool {
+    e.get_ref().is_some_and(|e| e.is::<Full>())
+}
+
 impl Store {
     pub(super) fn capacity_db(&self) -> io::Result<Connection> {
         let db = connect(&self.root.join("capacity.sqlite3"), true)?;

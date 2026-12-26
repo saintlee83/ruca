@@ -62,8 +62,10 @@ mod setup_imports;
 pub mod skill_copy;
 mod themes;
 pub mod workspace_meta;
+mod worktree_folder;
 pub mod worktree_order;
 pub use themes::{Appearance, Theme, ThemePack};
+pub use worktree_folder::{worktree_place, worktree_risk};
 
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -78,7 +80,7 @@ use serde::{Deserialize, Serialize};
 use tempfile::NamedTempFile;
 
 pub use changes::{ChangeView, Changes, read_changes, read_changes_against};
-pub use git::{checkouts, create_worktree, workspaces};
+pub use git::{checkouts, create_worktree, output_within, workspaces};
 pub use import::{ImportReport, ProfileReport};
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -396,14 +398,18 @@ impl Store {
         self.add_worktree(project, branch, destination, None, preset, None, true)
     }
 
-    /// Where a new worktree goes when no destination is chosen, unless that name is taken.
+    /// Where a new worktree goes when no destination is chosen, unless that name is taken: in
+    /// the project's own folder, or without one in this profile.
     pub fn default_worktree_path(&self, project: &Path, branch: &str) -> io::Result<PathBuf> {
-        let directory =
-            self.directory
+        let directory = match self.repo_settings(project)?.worktree_folder {
+            Some(folder) => worktree_place(project, &folder)?,
+            None => self
+                .directory
                 .join("worktrees")
                 .join(project.file_name().ok_or_else(|| {
                     invalid("A filesystem-root checkout needs an explicit destination")
-                })?);
+                })?),
+        };
         let leaf = branch.replace('/', "-");
         if Path::new(&leaf).file_name() != Some(std::ffi::OsStr::new(&leaf)) {
             return Err(invalid(
@@ -452,8 +458,11 @@ impl Store {
             if project.kind != ProjectKind::Git {
                 return Err(invalid("Worktree creation requires a Git project"));
             }
-            let path = self.default_worktree_path(&project.path, branch)?;
-            fs::create_dir_all(path.parent().expect("a directory for worktrees"))?;
+            let mut path = self.default_worktree_path(&project.path, branch)?;
+            match self.own_worktree_root(project)? {
+                Some(root) => path = root.join(path.file_name().expect("a worktree name")),
+                None => fs::create_dir_all(path.parent().expect("a directory for worktrees"))?,
+            }
             git::add_worktree(
                 self.profile_dir(),
                 project,

@@ -201,7 +201,9 @@ impl NewBot {
         };
         let saving = self.import.as_ref().is_some_and(import::Taken::saving);
         let (mut save, mut delete) = (false, false);
-        let modal = egui::Modal::new(egui::Id::new("new-bot"))
+        // Undo stays with the fields of this bot.
+        let bot = self.edit.as_ref().map(|(bot, _)| bot.id);
+        let modal = egui::Modal::new(egui::Id::new(("new-bot", bot)))
             .frame(controls::dialog_frame(ctx))
             .show(ctx, |ui| {
                 ui.set_width((ctx.screen_rect().width() - 68.).clamp(286., 510.));

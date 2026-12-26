@@ -25,6 +25,31 @@ fn git(path: &Path, args: &[&str]) -> io::Result<Vec<u8>> {
     Ok(result.stdout)
 }
 
+/// Makes `root` a repository that names programs for Git to start, with `a` changed in it. The
+/// file that each of them writes.
+#[cfg(unix)]
+pub(crate) fn spied(root: &Path) -> io::Result<PathBuf> {
+    git(root, &["init", "-q", "-b", "main"])?;
+    fs::write(root.join(".gitattributes"), "a filter=spy\n")?;
+    fs::write(root.join("a"), "one\n")?;
+    git(root, &["add", "."])?;
+    git(root, &["commit", "-qm", "Example"])?;
+    // As long as before: Git has to compare what is in it.
+    fs::write(root.join("a"), "two\n")?;
+    let ran = root.join(".git/ran");
+    let filter = format!("echo >'{}'; cat", ran.display());
+    let monitor = format!("echo >'{}'; printf 'token\\0'", ran.display());
+    for (setting, program, asked) in [
+        ("filter.spy.clean", filter, "status"),
+        ("core.fsmonitor", monitor, "ls-files"),
+    ] {
+        git(root, &["config", setting, &program])?;
+        git(root, &[asked])?;
+        fs::remove_file(&ran)?;
+    }
+    Ok(ran)
+}
+
 fn repository(root: &Path, dirs: &[&str]) -> io::Result<PathBuf> {
     let repo = root.join("repo");
     fs::create_dir(&repo)?;
