@@ -15,8 +15,8 @@ use uuid::Uuid;
 
 /// The most memory a packed file can ask for. Codex packs with 2 MiB.
 const WINDOW: u64 = 8 * 1024 * 1024;
-/// No thread is in more files, unless they name each other in a circle.
-const PARTS: usize = 4096;
+/// The most that is read of a packed file: a small one can unpack to any size.
+const UNPACKED: u64 = 1024 * 1024 * 1024;
 
 /// A file, and how much of it belongs to the thread if that is not all.
 type Part = (PathBuf, Option<u64>);
@@ -58,13 +58,28 @@ fn files(home: &Path) -> HashMap<Uuid, (Uuid, PathBuf)> {
     found
 }
 
+/// Ends with an error where there is more, as part of a session would pass for all of it.
+struct AtMost<R>(R, u64);
+
+impl<R: Read> Read for AtMost<R> {
+    fn read(&mut self, into: &mut [u8]) -> io::Result<usize> {
+        let read = self.0.read(into)?;
+        let left = self.1.checked_sub(read as u64);
+        self.1 = left.ok_or_else(|| io::Error::other("Codex's file of it is too large."))?;
+        Ok(read)
+    }
+}
+
 fn open(path: &Path) -> io::Result<Box<dyn Read>> {
     let file = File::open(path)?;
     if path.extension().is_none_or(|kind| kind != "zst") {
         return Ok(Box::new(file));
     }
     let unpacked = StreamingDecoder::new_with_max_window_size(BufReader::new(file), WINDOW);
-    Ok(Box::new(unpacked.map_err(io::Error::other)?))
+    Ok(Box::new(AtMost(
+        unpacked.map_err(io::Error::other)?,
+        UNPACKED,
+    )))
 }
 
 /// Where the file goes on from, as its first record says.
@@ -106,19 +121,19 @@ pub(in crate::chat) fn whole(home: &Path, thread: &str, forks: bool) -> io::Resu
     let Ok(thread) = thread.parse::<Uuid>() else {
         return Ok(None);
     };
-    let files = files(home);
+    let mut files = files(home);
     // The IDs start with the time.
     let newest = files.iter().filter(|(_, (of, _))| *of == thread);
     let Some(mut part) = newest.map(|(part, _)| *part).max() else {
         return Ok(None);
     };
     let (mut parts, mut until, mut begins_before) = (Vec::<Part>::new(), None, true);
-    while let Some((of, path)) = files.get(&part)
-        && (forks || *of == thread)
-        && parts.len() < PARTS
+    // Each file only once, so that some that name each other in a circle come to an end.
+    while let Some((of, path)) = files.remove(&part)
+        && (forks || of == thread)
     {
-        let base = base(path)?;
-        parts.push((path.clone(), until));
+        let base = base(&path)?;
+        parts.push((path, until));
         if base.is_null() {
             begins_before = false;
             break;
@@ -214,14 +229,19 @@ mod tests {
     fn files_that_name_each_other_end() {
         let temp = tempfile::tempdir().unwrap();
         let second = format!("{THREAD}_{SECOND}");
-        part(temp.path(), "26", THREAD, Some((SECOND, 9000)), "");
-        part(temp.path(), "26", &second, Some((THREAD, 9000)), "");
-        assert!(
-            whole(temp.path(), THREAD, true)
-                .unwrap()
-                .unwrap()
-                .begins_before
-        );
+        part(temp.path(), "26", THREAD, Some((SECOND, 9000)), "one\n");
+        part(temp.path(), "26", &second, Some((THREAD, 9000)), "two\n");
+        let shown = vec!["one".to_owned(), "two".to_owned()];
+        assert_eq!(said(temp.path(), THREAD, true), (shown, true));
+    }
+
+    #[test]
+    fn a_file_that_unpacks_to_too_much_is_not_taken_for_a_whole_one() {
+        let mut read = Vec::new();
+        AtMost(&b"four"[..], 4).read_to_end(&mut read).unwrap();
+        assert_eq!(read, b"four");
+        let error = AtMost(&b"four"[..], 3).read_to_end(&mut read).unwrap_err();
+        assert_eq!(error.to_string(), "Codex's file of it is too large.");
     }
 
     #[test]

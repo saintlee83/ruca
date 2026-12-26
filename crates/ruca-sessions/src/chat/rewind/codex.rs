@@ -1,10 +1,10 @@
 //! Where the turns of a Codex chat are in Codex's session file, and the fork its next turn needs.
-use super::{Chats, Point, Provider, Uuid, db_err, gone, invalid, params};
+use super::{Chats, Point, Provider, Uuid, cli_session::lines, db_err, gone, invalid, params};
 use crate::chat::{Conversation, codex_rollout, codex_server, copilot, delegation};
 use rusqlite::OptionalExtension;
 use serde_json::{Value, json};
 use std::{
-    io::{self, BufRead},
+    io::{self, BufReader},
     ops::Range,
     path::{Path, PathBuf},
     process::Command,
@@ -26,12 +26,11 @@ struct Turn {
 /// which are only read if `forks` is set.
 fn turns(home: &Path, thread: &str, forks: bool) -> io::Result<Vec<Turn>> {
     let mut turns: Vec<Turn> = Vec::new();
-    let Some(mut file) = codex_rollout::whole(home, thread, forks)?.map(io::BufReader::new) else {
+    let Some(whole) = codex_rollout::whole(home, thread, forks)? else {
         return Ok(turns);
     };
-    let mut line = Vec::new();
-    while file.read_until(b'\n', &mut line)? > 0 {
-        let text = String::from_utf8_lossy(&line);
+    lines(BufReader::new(whole), |line| {
+        let text = String::from_utf8_lossy(line);
         let told = [
             "task_",
             "turn_aborted",
@@ -40,13 +39,12 @@ fn turns(home: &Path, thread: &str, forks: bool) -> io::Result<Vec<Turn>> {
             "thread_rolled_back",
         ];
         let record: Value = if told.iter().any(|word| text.contains(word)) {
-            serde_json::from_slice(&line).unwrap_or_default()
+            serde_json::from_slice(line).unwrap_or_default()
         } else {
             Value::Null
         };
-        line.clear();
         if record["type"] != "event_msg" {
-            continue;
+            return Ok(());
         }
         let told = &record["payload"];
         match told["type"].as_str() {
@@ -85,7 +83,8 @@ fn turns(home: &Path, thread: &str, forks: bool) -> io::Result<Vec<Turn>> {
             }
             _ => {}
         }
-    }
+        Ok(())
+    })?;
     Ok(turns)
 }
 
@@ -296,6 +295,8 @@ impl Chats {
                 "Codex could not fork its conversation for this chat, so nothing was sent. Send this message again to retry. Codex said: {e}"
             ))
         })?;
+        // A turn that runs on elsewhere can have got more while Codex started.
+        self.check_cli_session(chat.id, &thread, &last, &home)?;
         self.db
             .execute(
                 "UPDATE chats SET thread=? WHERE id=?",

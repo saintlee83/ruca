@@ -236,12 +236,14 @@ fn a_summary_and_what_is_missing_are_told_of() -> io::Result<()> {
         earlier,
         summarized,
     };
-    assert_eq!((talk.unshown, talk.plan), (unshown(false, true), true));
+    // The turn tells of its summary, as long as the chat has that turn.
+    assert_eq!((talk.unshown, talk.plan), (unshown(false, false), true));
     // A copy that Claude made of the session can begin with the summary.
     all.drain(..2);
     let talk = read(&lines_of(&all))?;
-    assert_eq!(talk.unshown, unshown(true, true));
+    assert_eq!(talk.unshown, unshown(true, false));
     assert_eq!(said(&talk), [("", ""), ("two", "2")]);
+    assert_eq!(talk.turns[0].steps[0].action, steps::COMPACTED);
 
     let mut all = vec![user(1, 0, "x".repeat(PROMPT_LIMIT + 9))];
     for n in 2..=MOST_TURNS as u64 + 1 {
@@ -257,6 +259,17 @@ fn a_summary_and_what_is_missing_are_told_of() -> io::Result<()> {
         (talk.turns.len(), &*talk.turns[0].prompt),
         (MOST_TURNS, "turn 2")
     );
+    // The summary is in the turn that the chat has no room for.
+    let summary = json!({"subtype":"compact_boundary","logicalParentUuid":id(1)});
+    all[1] = record(2, 0, "system", summary);
+    all.push(user(MOST_TURNS as u64 + 2, MOST_TURNS as u64 + 1, "last"));
+    assert_eq!(read(&lines_of(&all))?.unshown, unshown(true, true));
+
+    let mut talk = Talk::default();
+    for _ in 0..=MOST_STEPS {
+        talk.steer("and this", 1);
+    }
+    assert_eq!(talk.turns[0].steps.len(), MOST_STEPS);
     Ok(())
 }
 
@@ -333,8 +346,8 @@ fn a_session_of_codex_is_shown_as_the_messages_of_its_turns() -> io::Result<()> 
     );
     let ends: Vec<_> = talk.turns.iter().map(|t| (&*t.end, t.over)).collect();
     assert_eq!(ends, [("b", true), ("c", true), ("d", false)]);
-    assert!(talk.unshown.summarized && !talk.unshown.earlier);
-    assert_eq!(talk.size, None);
+    assert_eq!(talk.turns[1].steps[0].action, steps::COMPACTED);
+    assert_eq!((talk.unshown, talk.size), (Unshown::default(), None));
 
     // One that has not ended can still get more, and is known by how much there was.
     told.truncate(told.len() - 1);
@@ -363,6 +376,8 @@ fn a_session_of_codex_is_shown_as_the_messages_of_its_turns() -> io::Result<()> 
     rollout(home.path(), SESSION, &told);
     let talk = codex::read(home.path(), SESSION)?;
     assert_eq!(said(&talk), [("a", "yes"), ("d", "")]);
+    // The summary was taken back too.
+    assert!(!talk.unshown.summarized && talk.turns.iter().all(|t| t.steps.is_empty()));
 
     // A still earlier one said nothing of its turns, so nothing can go on from them.
     told.retain(|told| told["turn_id"].is_null() && told["num_turns"].is_null());
@@ -524,6 +539,115 @@ fn a_chat_that_no_longer_knows_the_session_is_not_the_one_for_it() -> io::Result
     let third = s.resume()?;
     assert!(![cleared, back].contains(&third));
     assert_eq!(s.prompts(back)?, ["one"]);
+    Ok(())
+}
+
+#[test]
+fn what_the_user_wrote_can_be_brought_back_whatever_the_session_does() -> io::Result<()> {
+    let s = Session::new()?;
+    let chats = &s.f.chats;
+    let mut all = vec![
+        user(1, 0, "one"),
+        reply(2, 1, "1"),
+        user(3, 2, "two"),
+        reply(4, 3, "2"),
+    ];
+    s.write(&all);
+    let chat = s.resume()?;
+    let two = chats.history(chat, None, 1)?[0].number;
+    // The first message goes to a fork of the session.
+    let own = s.f.turn(chat, "mine", &[])?.0;
+    let later = s.f.turn(chat, "later", &[])?.0;
+    s.f.sql("DELETE FROM chat_rewinds WHERE chat=?", [chat.to_string()]);
+    let thread = "UPDATE chats SET thread='fork' WHERE id=?";
+    s.f.sql(thread, [chat.to_string()]);
+
+    chats.rewind(&chats.review_rewind(chat, own)?)?;
+    let undo = chats.rewind_undo(chat)?.unwrap();
+    assert_eq!(s.prompts(chat)?, ["one", "two"]);
+    all.extend([user(5, 4, "three"), reply(6, 5, "3")]);
+    s.write(&all);
+    let next = s.resume()?;
+    assert_ne!(next, chat);
+    assert_eq!(s.prompts(next)?, ["one", "two", "three"]);
+    chats.undo_rewind(&undo, None)?;
+    assert_eq!(s.prompts(chat)?, ["one", "two", "mine", "later"]);
+
+    // Claude went back to its start in the terminal, and no longer finds what the chat shows.
+    let shown = chats.review_rewind(chat, own)?;
+    all.push(user(7, 0, "from the start"));
+    s.write(&all);
+    let before = s.f.dump();
+    let refused = |done: io::Result<()>| {
+        let said = done.unwrap_err().to_string();
+        assert!(said.contains("The session went on since"), "{said}");
+        assert_eq!(s.f.dump(), before);
+    };
+    refused(chats.rewind(&shown).map(drop));
+    for turn in [two, own] {
+        refused(chats.review_rewind(chat, turn).map(drop));
+    }
+    refused(chats.fork(chat, two).map(drop));
+    // The chat's own messages are in the fork.
+    chats.review_rewind(chat, later)?;
+    chats.fork(chat, own)?;
+    Ok(())
+}
+
+#[test]
+fn an_unused_chat_does_no_more_than_a_new_one_could() -> io::Result<()> {
+    let s = Session::new()?;
+    let chats = &s.f.chats;
+    let mut all = vec![user(1, 0, "one"), reply(2, 1, "1")];
+    s.write(&all);
+    let chat = s.resume()?;
+    let mode = || -> io::Result<_> {
+        let permission = chats.stored_options(chat)?.permission.unwrap();
+        Ok((permission, chats.plan_mode(chat)?.unwrap()))
+    };
+    let resume = |permission: &str| s.resume_as(Provider::Claude, s.f.root.path(), permission);
+    assert_eq!(mode()?, ("full-access".into(), false));
+    // The user has another mode for new chats by now.
+    assert_eq!(resume("accept-edits")?, chat);
+    assert_eq!(mode()?, ("accept-edits".into(), false));
+    let plan = json!({"permissionMode":"plan","message":{"content":"two"}});
+    all.push(record(3, 2, "user", plan));
+    s.write(&all);
+    assert_eq!(resume("full-access")?, chat);
+    assert_eq!(s.prompts(chat)?, ["one", "two"]);
+    assert_eq!(mode()?, ("accept-edits".into(), true));
+    // One that has a message keeps what the user chose there.
+    chats.set_permission(chat, Some("full-access"))?;
+    chats.queue_add(chat, "mine".to_owned())?;
+    assert_eq!(resume("ask")?, chat);
+    assert_eq!(mode()?, ("full-access".into(), true));
+    Ok(())
+}
+
+#[test]
+fn a_summary_is_told_of_only_while_the_agent_has_it() -> io::Result<()> {
+    let s = Session::new()?;
+    let summary = json!({"subtype":"compact_boundary","logicalParentUuid":id(4)});
+    s.write(&[
+        user(1, 0, "one"),
+        reply(2, 1, "1"),
+        user(3, 2, "two"),
+        reply(4, 3, "2"),
+        record(5, 0, "system", summary),
+        user(6, 5, "three"),
+    ]);
+    let chat = s.resume()?;
+    let told = || s.f.chats.forked_from(chat).unwrap().unwrap().terminal;
+    let unshown = |summarized| {
+        Some(Unshown {
+            earlier: false,
+            summarized,
+        })
+    };
+    assert_eq!(told(), unshown(true));
+    // As after a rewind to before it, which Codex can do.
+    s.f.sql("UPDATE chat_forks SET through=through-2", []);
+    assert_eq!(told(), unshown(false));
     Ok(())
 }
 

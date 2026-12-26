@@ -24,9 +24,9 @@ mod claude;
 mod codex;
 
 /// `chat_cli_sessions`: the session `source` a chat was made from, the place in it where the chat
-/// goes on, how many records it had if its last turn was not over, and what the chat does not
-/// show of it. `chat_forks` has which turns came along. A fork of that chat at that place has
-/// the same, with the chat as the source there.
+/// goes on, how many records it had if its last turn was not over, whether it has turns before
+/// those of the chat, and whether it was summarized there. `chat_forks` has which turns came
+/// along. A fork of that chat at that place has the same, with the chat as the source there.
 pub(super) const TABLE: &str = "CREATE TABLE IF NOT EXISTS chat_cli_sessions(
         chat TEXT PRIMARY KEY,source TEXT NOT NULL,message TEXT NOT NULL,size INTEGER,
         earlier INTEGER NOT NULL,summarized INTEGER NOT NULL);";
@@ -34,6 +34,14 @@ pub(super) const TABLE: &str = "CREATE TABLE IF NOT EXISTS chat_cli_sessions(
 /// The most a chat takes along of a session: the newest of it.
 const MOST_TURNS: usize = 2000;
 const MOST_TEXT: usize = 16 * 1024 * 1024;
+/// Nobody sends as many messages into one turn. Only a made-up file has more.
+const MOST_STEPS: usize = 2000;
+
+/// Nobody has written in chat `c` of `s` and `f`, nor can an undo bring back what somebody did.
+const UNUSED: &str = "c.thread IS NULL
+    AND NOT EXISTS(SELECT 1 FROM chat_prompts q WHERE q.chat=c.id)
+    AND NOT EXISTS(SELECT 1 FROM turns t WHERE t.chat=c.id AND t.number>f.through)
+    AND NOT EXISTS(SELECT 1 FROM chat_rewind_undos u WHERE u.of_chat=c.id)";
 
 /// A session as Ruca finds it among an agent's own files.
 pub struct CliSession<'a> {
@@ -53,7 +61,8 @@ pub struct CliSession<'a> {
 pub struct Unshown {
     /// The session has messages before the first one in the chat.
     pub earlier: bool,
-    /// The agent has summarized the conversation, and knows what was before only so.
+    /// The agent has summarized the conversation, and knows what was before only so. Of a session
+    /// that is read, whether it did before the first turn that is shown.
     pub summarized: bool,
 }
 
@@ -124,33 +133,43 @@ impl Talk {
         };
         let mut text: usize = self.turns.iter().map(size).sum();
         while self.turns.len() > MOST_TURNS || (text > MOST_TEXT && self.turns.len() > 1) {
-            text -= self.turns.pop_front().as_ref().map_or(0, size);
+            let Some(gone) = self.turns.pop_front() else {
+                break;
+            };
+            text -= size(&gone);
             self.unshown.earlier = true;
+            self.unshown.summarized |= gone.steps.iter().any(|s| s.action == steps::COMPACTED);
+        }
+    }
+
+    fn step(&mut self, step: Step, at: u64) {
+        let turn = self.turn(at);
+        if turn.steps.len() < MOST_STEPS {
+            turn.steps.push(step);
         }
     }
 
     /// A message the user sent while the agent worked.
     fn steer(&mut self, message: &str, at: u64) {
-        let turn = self.turn(at);
+        let after = self.turn(at).answer.len();
         let mut target = String::new();
         add(&mut target, message, PROMPT_LIMIT);
-        turn.steps.push(Step {
+        let step = Step {
             action: steps::STEERED.to_owned(),
             target,
             started_ms: Some(at),
             ended_ms: Some(at),
             steer: Some(Steer {
                 images: vec![],
-                after: turn.answer.len(),
+                after,
             }),
             ..Step::default()
-        });
+        };
+        self.step(step, at);
     }
 
     fn compacted(&mut self, sizes: &str, at: u64) {
-        self.unshown.summarized = true;
-        let step = steps::step(steps::COMPACTED, sizes);
-        self.turn(at).steps.push(step);
+        self.step(steps::step(steps::COMPACTED, sizes), at);
     }
 
     /// Ends the last turn. One that nobody asked for goes on with the turn before it, and of one
@@ -192,7 +211,10 @@ impl Talk {
 }
 
 /// Hands over each line that is read. In place of one that no agent writes, an empty one.
-fn lines(mut from: impl BufRead, mut each: impl FnMut(&[u8]) -> io::Result<()>) -> io::Result<()> {
+pub(super) fn lines(
+    mut from: impl BufRead,
+    mut each: impl FnMut(&[u8]) -> io::Result<()>,
+) -> io::Result<()> {
     let mut line = Vec::new();
     loop {
         line.clear();
@@ -219,7 +241,7 @@ fn missing(agent: Provider) -> io::Error {
 
 fn went_on() -> io::Error {
     invalid(
-        "The session went on since this chat was made, so nothing was sent. Choose Resume in New Chat for it again in Agents, then send your message there.",
+        "The session went on since this chat was made, and no longer fits what the chat shows. Nothing was sent or changed. Choose Resume in New Chat for it again in Agents, then send your message there.",
     )
 }
 
@@ -296,17 +318,41 @@ impl Chats {
             ),
             params![source, message, talk.size, from.agent.name()],
         )?;
+        let run = |sql: &str, values: &[&dyn rusqlite::ToSql]| {
+            tx.execute(sql, values).map(drop).map_err(db_err)
+        };
+        // One that nobody has written in may do no more than a new one could by now.
+        let hold = |id: &str| {
+            let modes = options::permissions(from.agent).iter();
+            let wider: Vec<_> = modes.skip_while(|mode| **mode != permission).collect();
+            run(
+                "UPDATE chat_options SET permission=?
+                 WHERE chat=? AND permission IN (SELECT value FROM json_each(?))",
+                params![permission, id, serde_json::to_string(&wider)?],
+            )?;
+            if talk.plan {
+                plans::set(&tx, id, true)?;
+            }
+            Ok::<_, io::Error>(())
+        };
         if let Some(id) = made {
+            let unused = format!(
+                "SELECT c.id FROM chats c JOIN chat_forks f ON f.chat=c.id WHERE c.id=? AND {UNUSED}"
+            );
+            if found(&unused, &[&id])?.is_some() {
+                hold(&id)?;
+                tx.commit().map_err(db_err)?;
+            }
             return id.parse().map_err(io::Error::other);
         }
         let unused = found(
-            "SELECT s.chat FROM chat_cli_sessions s JOIN chats c ON c.id=s.chat
-                JOIN chat_forks f ON f.chat=s.chat AND f.source=s.source
-                JOIN chat_rewinds r ON r.chat=s.chat AND r.thread=s.source AND r.message=s.message
-             WHERE s.source=? AND c.provider=? AND c.thread IS NULL
-                AND NOT EXISTS(SELECT 1 FROM chat_prompts q WHERE q.chat=s.chat)
-                AND NOT EXISTS(SELECT 1 FROM turns t WHERE t.chat=s.chat AND t.number>f.through)
-             ORDER BY c.rowid DESC LIMIT 1",
+            &format!(
+                "SELECT s.chat FROM chat_cli_sessions s JOIN chats c ON c.id=s.chat
+                    JOIN chat_forks f ON f.chat=s.chat AND f.source=s.source
+                    JOIN chat_rewinds r ON r.chat=s.chat AND r.thread=s.source AND r.message=s.message
+                 WHERE s.source=? AND c.provider=? AND {UNUSED}
+                 ORDER BY c.rowid DESC LIMIT 1"
+            ),
             params![source, from.agent.name()],
         )?;
         let old: Option<u64> = match &unused {
@@ -318,10 +364,9 @@ impl Chats {
             None => None,
         };
         let id = unused.clone().unwrap_or_else(|| Uuid::new_v4().to_string());
-        let run = |sql: &str, values: &[&dyn rusqlite::ToSql]| {
-            tx.execute(sql, values).map(drop).map_err(db_err)
-        };
-        if unused.is_none() {
+        if unused.is_some() {
+            hold(&id)?;
+        } else {
             run(
                 "INSERT INTO chats(id,cwd,provider,created) VALUES(?,?,?,?)",
                 params![
@@ -413,8 +458,13 @@ impl Chats {
     pub(super) fn unshown(&self, chat: Uuid) -> io::Result<Option<Unshown>> {
         self.db
             .query_row(
-                "SELECT earlier,summarized FROM chat_cli_sessions WHERE chat=?",
-                [chat.to_string()],
+                "SELECT earlier,summarized OR EXISTS(SELECT 1 FROM turns t JOIN chat_forks f ON f.chat=t.chat
+                    WHERE t.chat=s.chat AND t.number<=f.through AND instr(t.steps,?2))
+                 FROM chat_cli_sessions s WHERE chat=?1",
+                params![
+                    chat.to_string(),
+                    format!("\"action\":\"{}\"", steps::COMPACTED)
+                ],
                 |r| {
                     Ok(Unshown {
                         earlier: r.get(0)?,
@@ -427,7 +477,8 @@ impl Chats {
     }
 
     /// Whether the session a chat was made from still stands so that a fork of it knows what the
-    /// chat shows and no more. Any other chat's first turn finds that out by itself.
+    /// chat shows and no more. Claude also finds only the places on the branch it goes on with.
+    /// Any other chat's first turn finds that out by itself.
     pub(super) fn check_cli_session(
         &self,
         chat: Uuid,
@@ -439,7 +490,7 @@ impl Chats {
             .db
             .query_row(
                 "SELECT (SELECT provider FROM chats WHERE id=chat),size FROM chat_cli_sessions
-                 WHERE chat=? AND source=? AND message=?",
+                 WHERE chat=? AND source=? AND (message=? OR size IS NULL)",
                 params![chat.to_string(), thread, message],
                 |r| Ok((r.get(0)?, r.get(1)?)),
             )

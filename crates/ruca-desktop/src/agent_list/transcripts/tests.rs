@@ -789,6 +789,8 @@ fn a_session_goes_on_in_one_chat_that_says_what_it_shows() {
     let mode = "Permission: Full access. Never asks before edits or commands.";
     let waits = |h: &Panel| h.query_by_label_contains(mode).is_some();
     assert!(waits(&h));
+    // Claude starts a copy with its usual effort.
+    h.get_by_label_contains("another here, but not its effort");
     assert_eq!(
         chats.options(id, None, None).unwrap().permission.as_deref(),
         Some("full-access")
@@ -796,16 +798,27 @@ fn a_session_goes_on_in_one_chat_that_says_what_it_shows() {
     assert!(h.query_by_label_contains("earlier messages").is_none());
     let db = h.state().store.profile_dir().join("sessions/chats.sqlite3");
     let db = rusqlite::Connection::open(db).unwrap();
+    let until = |h: &mut Panel, done: &dyn Fn(&Panel) -> bool| {
+        let deadline = Instant::now() + Duration::from_secs(30);
+        while !done(h) {
+            assert!(Instant::now() < deadline, "the chat was not read again");
+            std::thread::sleep(Duration::from_millis(20));
+            h.run_steps(2);
+        }
+    };
+    // Back to its second own message, after which the next one goes to a copy of the chat.
+    let own = "INSERT INTO turns(chat,session,prompt,answer,state,created) VALUES(?,?,'Mine','Yes','completed',1)";
+    db.execute(own, [id.to_string(), B.to_owned()]).unwrap();
+    until(&mut h, &|h| !waits(h));
+    h.get_by_label("From a session of Claude");
+    db.execute("DELETE FROM turns WHERE prompt='Mine'", [])
+        .unwrap();
+    until(&mut h, &waits);
     db.execute_batch(
         "UPDATE chats SET thread='x'; UPDATE chat_cli_sessions SET earlier=1,summarized=1",
     )
     .unwrap();
-    let deadline = Instant::now() + Duration::from_secs(30);
-    while waits(&h) {
-        assert!(Instant::now() < deadline, "the chat was not read again");
-        std::thread::sleep(Duration::from_millis(20));
-        h.run_steps(2);
-    }
+    until(&mut h, &|h| !waits(h));
     h.get_by_label_contains("earlier messages that are not shown");
     h.get_by_label_contains("only from the summary");
 

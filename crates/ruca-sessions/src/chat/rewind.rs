@@ -175,7 +175,8 @@ fn went_on() -> io::Error {
 }
 
 /// Makes sure that the agent's session still has the place, and that Claude has not summarized it
-/// since: a fork can start from a summary, which would tell the agent what came later.
+/// since: a fork can start from a summary, which would tell the agent what came later. For a chat
+/// that can be of a session of the agent's own, see `Chats::check_place`.
 fn check_session(agent: Provider, point: &Point) -> io::Result<()> {
     if agent == Provider::Codex {
         return codex::check_session(point);
@@ -295,6 +296,12 @@ impl Chats {
             message,
             "--fork-session".into(),
         ])
+    }
+
+    /// Makes sure that the agent can go on from there, before anything is taken back or copied.
+    fn check_place(&self, chat: Uuid, agent: Provider, point: &Point) -> io::Result<()> {
+        check_session(agent, point)?;
+        self.check_cli_session(chat, &point.thread, &point.message, &point.home)
     }
 
     /// Whether this kind of chat can go back at all.
@@ -473,7 +480,7 @@ impl Chats {
         let rewind = self.rewind_in_snapshot(chat, turn)?;
         tx.commit().map_err(db_err)?;
         if let Some(from) = &rewind.from {
-            check_session(rewind.agent, from)?;
+            self.check_place(chat, rewind.agent, from)?;
             if rewind.agent == Provider::Codex {
                 codex::check_version()?;
             }
@@ -490,7 +497,7 @@ impl Chats {
     fn go_back(&self, shown: &Rewind, files: Option<Uuid>) -> io::Result<()> {
         self.reconcile(shown.chat)?;
         if let Some(from) = &shown.from {
-            check_session(shown.agent, from)?;
+            self.check_place(shown.chat, shown.agent, from)?;
         }
         // No terminal takes the conversation up meanwhile.
         self.store.with_starts_paused(|| {

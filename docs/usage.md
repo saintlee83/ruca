@@ -516,10 +516,10 @@ The list also has the sessions of Claude, Codex, Gemini, Copilot and OpenCode th
 
 - The chat shows what you and the agent said in the session so far. Tool calls, pictures, files and subagents are not shown, but the agent still knows what it knew of them. A line under these messages says so, and also says when the session has earlier messages that are left out: a chat takes the newest 2,000 turns with up to 16 MB of text.
 - The chat goes on in a copy of the session. The session itself stays as it is, and can be open in a terminal, another window or the agent's own app meanwhile.
-- No agent starts before you send a message. Until then, the line under the messages names the permission mode, which is the one for new chats in Settings. The copy keeps the session's model and effort unless you choose others, and a session of Claude keeps its Plan mode.
+- No agent starts before you send a message. Until then, the line under the messages names the permission mode, which is the one for new chats in Settings. The copy keeps the session's model unless you choose another. A copy of a Codex session keeps its effort too, and one of a Claude session its Plan mode.
 - The chat works in the folder of the session. If that is not the open workspace, Ruca opens the folder first. If it is gone, no chat is made.
-- Choosing the command again leads to the same chat. If the session went on since, a chat you have not written in yet takes in the new messages, and otherwise you get another chat.
-- Your first message is refused, with the reason, if the session no longer fits what the chat shows: messages were taken back or summarized meanwhile, or Codex was in the middle of a turn that went on. Choose **Resume in New Chat** again.
+- Choosing the command again leads to the same chat. A chat you have not written in yet takes in what the session got since, and its permission mode then allows no more than the one for new chats. Otherwise you get another chat if the session went on.
+- Your first message is refused, with the reason, if the session no longer fits what the chat shows: messages were taken back or summarized meanwhile, or Codex was in the middle of a turn that went on. Choose **Resume in New Chat** again. In such a chat you also can't rewind or fork to the places in the session that the agent would no longer find.
 
 Codex must be 0.180.0 or later. Archives that you imported yourself stay read-only.
 

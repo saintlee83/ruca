@@ -4,8 +4,7 @@
 //! It is made as if the chat had been taken back to just after that reply, so its first turn
 //! forks the agent's session as after a rewind. The old chat and its session are only read.
 use super::{
-    Chats, Point, Provider, Unshown, Uuid, accounts, check_session, codex, db_err, inbox, invalid,
-    params,
+    Chats, Point, Provider, Unshown, Uuid, accounts, codex, db_err, inbox, invalid, params,
 };
 use crate::chat::{
     attachments, files::DIRECTORY, idle_compaction::COMMAND, now, outputs, steps::COMPACTING,
@@ -204,7 +203,7 @@ impl Chats {
             self.find_codex_reply(chat, turn)?;
         }
         let from = self.fork_point(chat, turn)?;
-        check_session(from.0, &from.1)?;
+        self.check_place(chat, from.0, &from.1)?;
         let end = if from.0 == Provider::Codex {
             codex::check_version()?;
             self.codex_reply_end(chat, turn, &from.1)?

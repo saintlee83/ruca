@@ -95,8 +95,13 @@ fn session(ui: &mut Ui, agent: Provider, unshown: Unshown, waits: Option<Option<
             ("Agent settings", "The agent's own settings decide"),
             |(_, label, about)| (*label, *about),
         );
+        // Claude starts a copy with its usual effort.
+        let keeps = match agent {
+            Provider::Codex => "model and effort unless you choose others here",
+            _ => "model unless you choose another here, but not its effort",
+        };
         lines.push(format!(
-            "Nothing runs yet. Your first message goes to a copy of the session, which itself stays as it is. The copy keeps the session's model and effort unless you choose others here. Permission: {label}. {about}."
+            "Nothing runs yet. Your first message goes to a copy of the session, which itself stays as it is. The copy keeps the session's {keeps}. Permission: {label}. {about}."
         ));
     }
     for line in lines {

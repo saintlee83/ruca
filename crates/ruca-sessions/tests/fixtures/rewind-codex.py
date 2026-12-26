@@ -95,6 +95,8 @@ if "exec" in sys.argv:
 def fork(params):
     if Path("no-fork").exists():
         return None, "the disk is full"
+    if Path("goes-on").exists():
+        keep(params["threadId"], "response_item")
     rows = history(params["threadId"])
     starts = {row["turn_id"]: n for n, row in enumerate(rows) if row.get("type") == "task_started"}
     end = len(rows)

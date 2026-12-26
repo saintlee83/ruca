@@ -159,6 +159,15 @@ fn the_first_message_forks_codex_s_session_even_in_the_middle_of_a_turn() -> io:
                 assert!(Instant::now() < end, "Codex did not start");
                 thread::sleep(Duration::from_millis(20));
             }
+            // It gets more just as Codex forks it.
+            fs::write(chat.dir.join("goes-on"), "")?;
+            let own = resume()?;
+            let refused = own.send("early")?;
+            let error = refused.error.unwrap();
+            assert!(error.contains("The session went on since"), "{error}");
+            assert_eq!(own.thread()?, None);
+            fs::remove_file(chat.dir.join("goes-on"))?;
+
             let own = resume()?;
             assert_eq!(own.said()?, ["one", "wait"]);
             assert_eq!(own.send("two")?.answer, "one wait two");

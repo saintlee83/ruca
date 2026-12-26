@@ -2774,7 +2774,8 @@ impl Chat {
                                     previews: self.behavior.link_previews,
                                 };
                                 self.asks.after(ui, t.number, &mut text);
-                                let waits = self.rewind.fork.then_some(self.permission.as_deref());
+                                let waits = self.rewind.fork && last == Some(t.number);
+                                let waits = waits.then_some(self.permission.as_deref());
                                 open_original |= self.fork.after(ui, t.number, agent, waits);
                                 if t.context_cleared {
                                     transcript::divider(ui, "Context cleared");
