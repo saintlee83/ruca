@@ -151,6 +151,7 @@ Terminal fidelity and terminal settings; UI-only except vt100 callbacks — 11 t
 - ✓ [M] Apply scrollback limits to open and new panes alongside word separators and Option as Alt — `settings/scrollback.rs, terminal_session.rs`.
 - ✓ [M] Save pasted or dropped images and show them as pane chips — `terminal/image_paste.rs` — Image-only paste works on macOS, Windows and X11. Wayland support depends on the available clipboard protocol or bridge.
 - ✓ [L] Blink the cursor and read OSC 9;4 progress — `terminal.rs, terminal_session.rs`
+- ◐ [L] Hear what terminal programs say and ask — `terminal/links/given.rs`, `terminal/cursor.rs`, `ruca-terminal view.rs` — OSC 8 links open like printed ones and show their target. Programs set the cursor shape and get focus reports, colors and theme changes, but never the pane's own shell. Shift+click extends a selection. Open: pictures in the terminal, and focus, colors and the automatic cursor reset on Windows.
 
 ### 8. New workspace dialog
 
