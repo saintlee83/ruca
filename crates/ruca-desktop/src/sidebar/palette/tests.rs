@@ -208,11 +208,25 @@ fn a_web_address_is_offered_by_the_rules_of_the_address_bar() -> io::Result<()> 
     ] {
         assert_eq!(address(&app, typed), None, "{typed}");
     }
+    // Letters that look alike and a number for an address: the row names the site that opens.
+    for (typed, site) in [
+        ("example.com/a", "https://example.com"),
+        ("https://\u{430}pple.com/a", "https://xn--pple-43d.com"),
+        ("http://0x7f.1:3000", "http://127.0.0.1:3000"),
+    ] {
+        let rows = found(&app, typed, &[]);
+        assert_eq!(rows[0].1.title, format!("Go to {typed}"));
+        let detail = format!("Open {site} in a new browser tab");
+        assert_eq!(rows[0].1.detail, detail);
+    }
     // What goes by the name of a place is that place, and the page can still be chosen.
     let listing = app.listings.get_mut(Path::new("/projects/shop")).unwrap();
     listing.workspaces[2].branch = Some("notes.app".into());
     assert!(address(&app, "notes.app").unwrap().0 > 0);
     assert!(address(&app, "notes.ap").unwrap().0 > 0);
+    // Also a project whose workspaces are not read yet.
+    app.listings.remove(Path::new("/projects/example.org"));
+    assert!(address(&app, "example.org").unwrap().0 > 0);
     assert_eq!(address(&app, "https://notes.app").unwrap().0, 0);
     Ok(())
 }
@@ -367,6 +381,81 @@ fn the_key_that_ends_a_syllable_opens_nothing_and_the_next_opens_the_workspace()
     let open = h.state().workspace.clone().unwrap();
     assert_eq!(open.file_name().unwrap().to_str(), Some(name.as_str()));
     assert!(h.state().palette.is_none());
+    Ok(())
+}
+
+#[test]
+fn a_tab_that_ends_a_syllable_keeps_it_and_opens_no_filter() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let (mut h, _) = two(root.path())?;
+    open(&mut h, "");
+    for ime in [ImeEvent::Enabled, ImeEvent::Preedit("한".into())] {
+        h.input_mut().events.push(Event::Ime(ime));
+    }
+    h.run_steps(2);
+    let commit = ImeEvent::Commit("한".into());
+    h.input_mut().events.push(Event::Ime(commit));
+    press(&mut h, Key::Tab);
+    assert_eq!(h.state().palette.as_deref(), Some("한"));
+    assert!(!egui::Popup::is_any_open(&h.ctx));
+    let field = Id::new(ID).with("query");
+    assert_eq!(h.ctx.memory(|m| m.focused()), Some(field));
+    press(&mut h, Key::Tab);
+    assert!(egui::Popup::is_any_open(&h.ctx));
+    // The field has the keyboard back at once: the next letter can come in the next frame.
+    h.key_press(Key::Escape);
+    h.run_steps(1);
+    assert_eq!(h.ctx.memory(|m| m.focused()), Some(field));
+    // The filter ends with the last project but one, as nothing could end it then.
+    let app = h.state_mut();
+    let kept = app.projects[0].path.clone();
+    app.jump.filter.on.insert(kept);
+    app.projects.truncate(1);
+    h.run_steps(2);
+    assert!(h.state().jump.filter.on.is_empty());
+    Ok(())
+}
+
+#[test]
+fn what_is_found_later_takes_the_mark_from_create_worktree_unless_it_was_chosen() -> io::Result<()>
+{
+    let root = tempfile::tempdir()?;
+    let tools: Listed = ("tools", &[("main", "Payment tools", "main")]);
+    for chosen in [false, true] {
+        let mut app = app(root.path(), &[SHOP, tools])?;
+        app.project = app.projects.first().cloned();
+        let shop = app.listings.remove(Path::new("/projects/shop")).unwrap();
+        if chosen {
+            app.workspaces = shop.workspaces.clone();
+            app.metadata = shop.metadata.clone();
+        }
+        let tools = app.listings.remove(Path::new("/projects/tools")).unwrap();
+        // No command or setting of any system has this word.
+        app.palette = Some("payment".into());
+        let mut h = Harness::builder()
+            .with_size(egui::vec2(1280., 840.))
+            .build_state(|ctx, app: &mut Desktop| app.jump_palette(ctx), app);
+        crate::configure_style(&h.ctx);
+        h.run_steps(4);
+        if chosen {
+            press(&mut h, Key::ArrowUp);
+        }
+        // The list of the other project is read as Enter is pressed.
+        let app = h.state_mut();
+        app.listings.insert("/projects/tools".into(), tools);
+        press(&mut h, Key::Enter);
+        if chosen {
+            assert!(matches!(h.state().form, Some(Form::Worktree { .. })));
+            continue;
+        }
+        let app = h.state();
+        assert!(app.palette.is_some() && app.form.is_none() && app.next.is_none());
+        h.get_by_label("Payment tools");
+        press(&mut h, Key::Enter);
+        let app = h.state();
+        assert!(app.palette.is_none() && app.form.is_none());
+        assert!(matches!(&app.next, Some(Navigation::Open(project, _)) if project.name == "tools"));
+    }
     Ok(())
 }
 

@@ -30,7 +30,8 @@ impl Filter {
         projects: &[Project],
     ) -> egui::Response {
         // A project can be removed meanwhile, and nobody could take back its choice.
-        self.on.retain(|on| projects.iter().any(|p| p.path == *on));
+        self.on
+            .retain(|on| projects.len() > 1 && projects.iter().any(|p| p.path == *on));
         if projects.len() < 2 {
             return ui.add(field);
         }
@@ -61,7 +62,8 @@ impl Filter {
         if tab {
             Popup::open_id(ctx, id);
         }
-        if !Popup::is_id_open(ctx, id) {
+        let open = Popup::is_id_open(ctx, id);
+        if !open {
             self.search.clear();
             self.composing = false;
         }
@@ -110,6 +112,10 @@ impl Filter {
                     }
                 });
             });
+        if open && !Popup::is_id_open(ctx, id) {
+            // Now, not once egui sees that its search is gone: a letter typed till then is lost.
+            ctx.memory_mut(|m| m.request_focus(field_id));
+        }
     }
 
     fn chosen(&mut self, ui: &mut Ui, projects: &[Project]) {
@@ -124,7 +130,9 @@ impl Filter {
                 ui.horizontal(|ui| {
                     for project in projects.iter().filter(|p| self.on.contains(&p.path)) {
                         ui.push_id(&project.path, |ui| {
-                            ui.label(egui::RichText::new(&project.name).size(12.0));
+                            // Two projects can have one name.
+                            ui.label(egui::RichText::new(&project.name).size(12.0))
+                                .on_hover_text(project.path.display().to_string());
                             let label = format!("Remove filter {}", project.name);
                             if controls::small_icon_button(ui, Icon::Close, &label).clicked() {
                                 removed = Some(project.path.clone());

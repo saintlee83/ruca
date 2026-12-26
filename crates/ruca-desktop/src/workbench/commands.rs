@@ -152,17 +152,17 @@ impl Desktop {
             Command::NextPane | Command::PreviousPane | Command::ExpandPane => several,
             Command::ToggleChangesView => self.changes_file().is_some(),
             Command::GoToLine => matches!(tab, Some(Tab::File(_))),
-            Command::Find => match tab {
-                Some(Tab::Terminal(split)) => !split.focused().chat_visible(),
+            Command::Find => matches!(
+                tab,
                 Some(
-                    Tab::File(_)
-                    | Tab::Draft(_)
-                    | Tab::Chat
-                    | Tab::Conversation(..)
-                    | Tab::Room(..),
-                ) => true,
-                _ => false,
-            },
+                    Tab::Terminal(_)
+                        | Tab::File(_)
+                        | Tab::Draft(_)
+                        | Tab::Chat
+                        | Tab::Conversation(..)
+                        | Tab::Room(..)
+                )
+            ),
             Command::ClearTerminal
             | Command::EqualizePanes
             | Command::SetPaneTitle

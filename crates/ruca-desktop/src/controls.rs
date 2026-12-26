@@ -47,7 +47,7 @@ pub(crate) fn keep_ime_focus(field: &Response, composing: bool) {
                     escape: true,
                     horizontal_arrows: true,
                     vertical_arrows: true,
-                    tab: false,
+                    tab: true,
                 },
             )
         });
@@ -1080,12 +1080,14 @@ pub fn palette(
             let ime = ime_navigation(ui, &mut composing, owns);
             if ime && owns {
                 ui.input_mut(|i| {
-                    for key in [egui::Key::ArrowUp, egui::Key::ArrowDown] {
+                    for key in [egui::Key::ArrowUp, egui::Key::ArrowDown, egui::Key::Tab] {
                         i.consume_key(egui::Modifiers::NONE, key);
                     }
                 });
             }
             if opening {
+                // A menu of the page below would keep the arrow keys and Enter.
+                egui::Popup::close_all(ui.ctx());
                 // The cursor behind a query to begin with, not where the last one left it.
                 let mut state = egui::text_edit::TextEditState::default();
                 let end = egui::text::CCursor::new(query.chars().count());
@@ -1130,12 +1132,14 @@ pub fn palette(
             // on, wherever that is now: the rows can change without the user, and Enter opens
             // nothing that took the place of a row.
             let mark = palette_mark(id);
-            let (marked, gone) = ui.data_mut(|data| {
+            let (marked, moved, gone) = ui.data_mut(|data| {
                 let held = data.get_temp::<Id>(mark);
                 let at = held.map(|held| keys.iter().position(|key| *key == held));
                 let marked = data.get_temp_mut_or_default::<usize>(id);
+                let before = *marked;
+                let fresh = opening || field.changed();
                 *marked = match at {
-                    _ if opening || field.changed() || rows.is_empty() => 0,
+                    _ if fresh || rows.is_empty() => 0,
                     Some(at) => (at.unwrap_or(0) + step) % rows.len(),
                     None => (*marked + step) % rows.len(),
                 };
@@ -1144,7 +1148,11 @@ pub fn palette(
                     Some(key) => data.insert_temp(mark, *key),
                     None => data.remove::<Id>(mark),
                 }
-                (marked, at == Some(None) && !opening && !field.changed())
+                (
+                    marked,
+                    !fresh && marked != before,
+                    !fresh && at == Some(None),
+                )
             });
             let enter =
                 owns && !ime && !aside && !gone && ui.input(|i| i.key_pressed(egui::Key::Enter));
@@ -1197,7 +1205,7 @@ pub fn palette(
                         let (_, rect) = ui.allocate_space(vec2(ui.available_width(), 30.0));
                         let state = [index == marked, true];
                         let response = row_at(ui, keys[index], rect, state, fill, title);
-                        if index == marked && step > 0 {
+                        if index == marked && moved {
                             response.scroll_to_me(None);
                         }
                         if response.clicked() || (enter && index == marked) {
@@ -1559,7 +1567,7 @@ mod tests {
                 Event::Ime(ImeEvent::Preedit("ㅎ".into())),
             ]);
             h.run_steps(2);
-            for key in [Key::ArrowDown, Key::ArrowUp, Key::Escape] {
+            for key in [Key::ArrowDown, Key::ArrowUp, Key::Escape, Key::Tab] {
                 h.key_press(key);
                 h.run_steps(2);
                 assert_eq!(h.ctx.data(|d| d.get_temp::<usize>(selected())), Some(0));
@@ -1638,6 +1646,46 @@ mod tests {
         }
         h.run_steps(2);
         assert_eq!(h.state().1, Some("three"));
+        // Pushed far down, the marked row comes along into view.
+        h.key_press(Key::ArrowDown);
+        h.run_steps(2);
+        let rows = [vec!["more"; 40], vec!["three", "one"]].concat();
+        h.state_mut().0 = rows;
+        h.run_steps(8);
+        assert!(h.get_by_label("one").rect().bottom() < 540.0);
+    }
+
+    #[test]
+    fn a_menu_left_open_closes_as_a_palette_opens_and_keeps_no_keys_from_it() {
+        use super::{PaletteRow, palette};
+        use eframe::egui::{self, Key, LayerId, Popup, pos2, vec2};
+        let menu = egui::Id::new("menu");
+        let frame = move |ctx: &egui::Context, s: &mut (bool, Option<usize>)| {
+            Popup::new(menu, ctx.clone(), pos2(9., 9.), LayerId::background())
+                .open_memory(None)
+                .show(|ui| ui.label("Menu"));
+            if s.0 && s.1.is_none() {
+                let field = |ui: &mut egui::Ui, field: egui::TextEdit<'_>| ui.add(field);
+                let mut query = String::new();
+                (s.1, _) = palette(ctx, "p", "", "None", None, &mut query, field, |_| {
+                    vec![PaletteRow::new("one", ""), PaletteRow::new("two", "")]
+                });
+            }
+        };
+        let mut h = egui_kittest::Harness::builder()
+            .with_size(vec2(900., 580.))
+            .build_state(frame, (false, None));
+        Popup::open_id(&h.ctx, menu);
+        h.run_steps(3);
+        assert!(Popup::is_id_open(&h.ctx, menu));
+        h.state_mut().0 = true;
+        h.run_steps(3);
+        assert!(!Popup::is_id_open(&h.ctx, menu));
+        for key in [Key::ArrowDown, Key::Enter] {
+            h.key_press(key);
+            h.run_steps(2);
+        }
+        assert_eq!(h.state().1, Some(1));
     }
 
     #[test]

@@ -184,7 +184,7 @@ The sidebar’s **Search** opens the jump palette (Command+K on macOS, Ctrl+K el
 
 - Type words in any order. Each has to be in the name of the project, the workspace or its branch, so `shop login` and `login shop` find the same workspace. The best match comes first, and of equal ones the workspace used last.
 - Single settings are listed with their page, such as **Font size** under **Settings: Terminal**. Choosing one opens the page at that setting.
-- A web address you type is offered as **Go to**, by the rules of the address bar, and opens in a new browser tab once you choose it. Without `https://`, words such as `fix/login` or `setup.py` are not taken for an address.
+- A web address you type is offered as **Go to**, by the rules of the address bar, and opens in a new browser tab once you choose it. The row names the site that opens. A name with other than plain letters shows as `xn--...`, so that a look-alike stands out. Without `https://`, words such as `fix/login` or `setup.py` are not taken for an address.
 - With more than one project, **Filter** beside the field, or Tab, shows only the projects you select. Commands and settings stay. The filter ends when the palette closes.
 - A command is listed if it can do something now. One that belongs to the workspace, such as **New terminal tab**, goes there first if you are on another page.
 

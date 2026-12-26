@@ -37,6 +37,8 @@ pub(crate) struct State {
     filter: Filter,
     /// The rows See more added to a section, for the text it was chosen at.
     more: (String, BTreeMap<&'static str, usize>),
+    /// Nothing was found so far: Create worktree is the only row.
+    only_create: bool,
 }
 
 /// What a row goes to.
@@ -157,6 +159,7 @@ impl Desktop {
             mut index,
             filter,
             mut more,
+            mut only_create,
         } = std::mem::take(&mut self.jump);
         index.refresh(&self.projects, |project| self.listed(project));
         // Orca's skeleton stands in while the projects' worktree lists are first read: till
@@ -187,26 +190,36 @@ impl Desktop {
                 let rows = self.palette_rows(ctx, text, &mut index, &filter.on, &mut more);
                 let (found, rows) = rows.into_iter().unzip();
                 jumps = found;
+                // Nobody chose Create worktree while nothing else was there. As in Orca, what is
+                // found later takes the mark from it, but not the Enter of this frame.
+                let create = matches!(jumps.first(), Some(Jump::Create(..)));
+                if std::mem::replace(&mut only_create, create) && !create {
+                    ctx.data_mut(|d| d.insert_temp(controls::palette_mark(id), Id::NULL));
+                }
                 rows
             },
         );
-        let chosen = chosen.map(|at| jumps.swap_remove(at));
-        if let Some(Jump::More(section)) = chosen {
+        let chosen = chosen.map(|at| (at, jumps.swap_remove(at)));
+        if let Some((at, Jump::More(section))) = chosen {
             *more.1.entry(section).or_default() += MORE;
-            // The first of the new rows takes the place of this one, and its mark.
-            ctx.data_mut(|d| d.remove::<Id>(controls::palette_mark(id)));
+            // The first of the new rows takes the place of this one, and gets the mark.
+            ctx.data_mut(|d| {
+                d.insert_temp(id, at);
+                d.remove::<Id>(controls::palette_mark(id));
+            });
             ctx.request_repaint();
         }
-        if !closed && matches!(chosen, None | Some(Jump::More(_))) {
+        if !closed && matches!(chosen, None | Some((_, Jump::More(_)))) {
             self.palette = Some(query);
             self.jump = State {
                 index,
                 filter: filter.into_inner(),
                 more,
+                only_create,
             };
             return;
         }
-        if let Some(jump) = chosen {
+        if let Some((_, jump)) = chosen {
             self.follow(ctx, jump);
         }
     }
@@ -347,11 +360,14 @@ impl Desktop {
             .and_then(|_| crate::browser::typed_address(typed));
         let mut order = vec![];
         if let Some(url) = address {
+            // The site as it is opened: letters can look alike, and a number can be an address.
+            let site = &url[..url::Position::AfterPort];
             let row = PaletteRow::new(
                 format!("Go to {}", typed.trim()),
-                "Open in a new browser tab",
+                format!("Open {site} in a new browser tab"),
             );
-            let named = [&workspaces, &tabs, &bots].iter().any(|s| !s.best.1);
+            let places = [&workspaces, &tabs, &bots, &projects];
+            let named = places.iter().any(|s| !s.best.1);
             if !named && (entity == NONE || typed.contains("://")) {
                 order.push((Jump::Address(url), row));
             } else {
