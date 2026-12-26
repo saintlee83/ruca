@@ -5,7 +5,7 @@ use super::{find::Body, transcript};
 use crate::{focus, markdown::search_text};
 use eframe::egui::{
     self, Align, Context, Event, EventFilter, Id, ImeEvent, Key, Modifiers, Popup, Rect, Response,
-    Sense, TextEdit, Ui, WidgetRect, accesskit,
+    Sense, TextEdit, Ui, WidgetRect, accesskit, os::OperatingSystem,
 };
 
 /// A message by its turn and its part in it, as Find names them, so that it stays the same one
@@ -32,6 +32,10 @@ pub(super) struct Walk {
     /// The composer of the conversation shown, and whether it can be written in.
     field: Option<Id>,
     editable: bool,
+    /// Whether the composer gets what is typed while nothing has the keyboard, and whether the
+    /// digits are then for a question that waits.
+    idle: bool,
+    asked: bool,
     /// As last drawn, and where.
     messages: Vec<Drawn>,
     view: Option<Rect>,
@@ -76,7 +80,9 @@ impl Walk {
     }
 
     /// Reads the keys. Called just before the composer is drawn, whose stops of Tab follow.
-    pub fn begin(&mut self, ui: &Ui, field: Id, editable: bool) {
+    /// `idle`: the composer gets what is typed while nothing has the keyboard. `asked`: a question
+    /// is open, whose answers go by number.
+    pub fn begin(&mut self, ui: &Ui, field: Id, editable: bool, idle: bool, asked: bool) {
         let ctx = ui.ctx();
         if self.field != Some(field) {
             if self.marked.is_some() && editable {
@@ -93,7 +99,10 @@ impl Walk {
             ctx.input_mut(|i| drop(i.events.splice(0..0, typed)));
         }
         // Menus and dialogs have the keys to themselves, and give them back to the message.
-        if Popup::is_any_open(ctx) || ctx.memory(|m| m.top_modal_layer().is_some()) {
+        let over = Popup::is_any_open(ctx) || ctx.memory(|m| m.top_modal_layer().is_some());
+        self.idle = editable && idle && !over && !focus::claimed(ctx);
+        self.asked = asked;
+        if over {
             self.moved = None;
         } else if self.follow(ui) {
             // Tab has left their last control, for the composer and not for their stop.
@@ -108,6 +117,11 @@ impl Walk {
             // Tab goes by the order in which widgets are made.
             self.place(ui, message);
         }
+    }
+
+    /// Whether what is typed goes into the composer: it has the keyboard, or nothing has.
+    pub fn types(&self, ctx: &Context) -> bool {
+        ctx.memory(|m| m.focused().map_or(self.idle, |id| Some(id) == self.field))
     }
 
     /// Makes the message a widget where it was last drawn. One out of view is not scrolled to.
@@ -167,6 +181,7 @@ impl Walk {
                 }
             }
             self.moved = None;
+            self.unfocused(ui);
             return false;
         };
         // egui sends the focus along with an arrow that comes before its filter below.
@@ -194,21 +209,66 @@ impl Walk {
         }
     }
 
+    /// The first letter typed outside of the composer is composed as well, for the composer.
+    fn compose(&self, ui: &Ui) {
+        if self.editable {
+            let view = self.view.unwrap_or_else(|| ui.max_rect());
+            let cursor_rect = Rect::from_min_size(view.left_bottom(), egui::vec2(1., 16.));
+            let ime = egui::output::IMEOutput {
+                rect: view,
+                cursor_rect,
+            };
+            ui.output_mut(|o| o.ime = Some(ime));
+        }
+    }
+
+    /// Typing and pasting while nothing has the keyboard is for the composer, as in Orca.
+    fn unfocused(&mut self, ui: &Ui) {
+        let ctx = ui.ctx();
+        if !self.idle || ctx.memory(|m| m.focused().is_some()) {
+            return;
+        }
+        self.compose(ui);
+        // Alt writes other characters on a Mac. Elsewhere it is for menus.
+        let alt = ctx.os() != OperatingSystem::Mac && ctx.input(|i| i.modifiers.alt);
+        let asked = self.asked;
+        let answers = |text: &str| asked && text.chars().all(|c| c.is_ascii_digit());
+        let typed = |event: &Event| match event {
+            Event::Text(text) => !(alt || answers(text)),
+            event => written(event),
+        };
+        // Before the first letter these only go to the text, whose cursor was out of sight.
+        let deletes = |event: &Event| {
+            matches!(event, Event::Key { key: Key::Backspace | Key::Delete, pressed: true, modifiers, .. }
+                if modifiers.is_none())
+        };
+        let deleted = ctx.input_mut(|i| {
+            let (all, mut begun) = (i.events.len(), false);
+            i.events.retain(|event| {
+                begun |= typed(event);
+                begun || !deletes(event)
+            });
+            i.events.len() < all
+        });
+        // A picture is pasted in this very frame, or its marker has expired.
+        let picture = |event: &Event| matches!(event, Event::Paste(text) if text.is_empty());
+        if ctx.input(|i| i.events.iter().any(picture)) {
+            self.write(ctx);
+        } else {
+            self.hand_over(ctx, typed);
+            if deleted {
+                self.write(ctx);
+            }
+        }
+    }
+
     fn keys(&mut self, ui: &Ui, marked: Id, held: Id) -> bool {
         let ctx = ui.ctx();
         let stop = self.id(marked);
         let field = TextEdit::load_state(ctx, held).is_some();
         if !field {
             focus::no_field(ctx, held);
-            if let Some(view) = self.view.filter(|_| self.editable) {
-                // The first letter typed here is composed as well, for the message box below.
-                let cursor_rect = Rect::from_min_size(view.left_bottom(), egui::vec2(1., 16.));
-                let ime = egui::output::IMEOutput {
-                    rect: view,
-                    cursor_rect,
-                };
-                ctx.output_mut(|o| o.ime = Some(ime));
-            }
+            self.compose(ui);
         }
         let action = self.actions.iter().position(|id| *id == held);
         let tab = ctx.input_mut(|i| {
@@ -307,11 +367,15 @@ impl Walk {
             // A control can have a menu of its own.
             space && i.consume_key(Modifiers::SHIFT, Key::F10)
         });
-        let typed = |event: &Event| match event {
+        self.hand_over(ctx, |event| match event {
             Event::Text(text) => text != " ",
-            Event::Ime(ImeEvent::Preedit(text) | ImeEvent::Commit(text)) => !text.is_empty(),
-            event => matches!(event, Event::Paste(_)),
-        };
+            event => written(event),
+        });
+        false
+    }
+
+    /// Moves the keyboard to the composer, with all that was typed, if any of it is `typed`.
+    fn hand_over(&mut self, ctx: &Context, typed: impl Fn(&Event) -> bool) {
         if self.editable && ctx.input(|i| i.events.iter().any(typed)) {
             self.marked = None;
             self.write(ctx);
@@ -339,7 +403,6 @@ impl Walk {
             }
             ctx.request_repaint();
         }
-        false
     }
 
     fn widgets(ui: &Ui) -> usize {
@@ -516,6 +579,14 @@ impl Walk {
         {
             ctx.memory_mut(|m| m.request_focus(stop));
         }
+    }
+}
+
+/// Whether the event writes something, but for a plain letter.
+fn written(event: &Event) -> bool {
+    match event {
+        Event::Ime(ImeEvent::Preedit(text) | ImeEvent::Commit(text)) => !text.is_empty(),
+        event => matches!(event, Event::Paste(_)),
     }
 }
 

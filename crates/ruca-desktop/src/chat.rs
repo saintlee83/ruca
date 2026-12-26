@@ -57,6 +57,7 @@ pub(crate) mod model_lists;
 pub(crate) mod naming;
 mod notices;
 mod outputs;
+mod picker;
 mod pictures;
 pub(crate) use pictures::pasted_picture;
 #[cfg(target_os = "macos")]
@@ -64,6 +65,7 @@ pub(crate) use pictures::picked_picture;
 mod plan;
 mod queue;
 mod rail;
+mod recall;
 mod reply;
 pub(crate) mod rewind;
 pub(crate) mod room;
@@ -252,12 +254,8 @@ pub(super) struct Chat {
     goal_mode: bool,
     plan: plan::Plan,
     mcp: mcp_tray::Tray,
-    /// The @ picker: whether a mention is being written, the file chosen in its list, and
-    /// the workspace's files as Git lists them.
-    mentioning: bool,
-    dismissed_picker: Option<String>,
-    mention_at: usize,
-    files: Option<FileList>,
+    picker: picker::Picker,
+    recall: recall::Recall,
     mentions: mentions::Mentions,
     /// What the model picker is searched for.
     model_query: String,
@@ -453,42 +451,6 @@ impl Chat {
         }
     }
 
-    /// The workspace's files for the @ picker, read off the window's thread.
-    fn files(&mut self, cwd: &Path, ctx: &egui::Context) -> &[String] {
-        if self.files.as_ref().is_none_or(|(root, _, _)| root != cwd) {
-            let root = cwd.to_owned();
-            let job = Job::start(ctx, move || {
-                let out = crate::explorer::sparse::command(&root)
-                    .args([
-                        "ls-files",
-                        "-z",
-                        "--cached",
-                        "--others",
-                        "--exclude-standard",
-                    ])
-                    .output()?;
-                let names = out.stdout.split(|byte| *byte == 0);
-                let names = names.filter_map(|name| std::str::from_utf8(name).ok());
-                // A name can hold a line break or hidden text, and it goes into the prompt.
-                let shown = names.filter(|name| {
-                    !name.is_empty()
-                        && !name.contains(char::is_control)
-                        && hidden::strip(name, None, None).1.is_none()
-                });
-                Ok(shown.take(50_000).map(str::to_owned).collect())
-            });
-            self.files = Some((cwd.to_owned(), Some(job), vec![]));
-        }
-        let Some((_, job, list)) = self.files.as_mut() else {
-            return &[];
-        };
-        if let Some(result) = job.as_ref().and_then(Job::poll) {
-            *list = result.unwrap_or_default();
-            *job = None;
-        }
-        list
-    }
-
     /// The names of the skills found for the workspace, read again every so often off the
     /// window's thread.
     fn skills(&mut self, cwd: &Path, ctx: &egui::Context) -> &[String] {
@@ -610,10 +572,8 @@ impl Default for Chat {
             goal_mode: false,
             plan: Default::default(),
             mcp: Default::default(),
-            mentioning: false,
-            dismissed_picker: None,
-            mention_at: 0,
-            files: None,
+            picker: Default::default(),
+            recall: Default::default(),
             mentions: Default::default(),
             model_query: String::new(),
             skill_names: None,
@@ -658,7 +618,7 @@ impl Chat {
         self.pictures.switch(previous, self.current);
         self.documents.switch(previous, self.current);
         self.replies.leave();
-        self.dismissed_picker = None;
+        self.picker.leave();
         self.older_active = None;
         self.queued.clear();
         self.queue_state = Default::default();
@@ -1400,7 +1360,10 @@ impl Chat {
         if paused && crate::bots::enabled(ui.ctx()) {
             self.paused_banner(ui, p);
         }
-        self.walk.begin(ui, field_id, editable);
+        let asked = self.asks.waiting();
+        // While a queued message is edited in its row, typing beside it is not for another one.
+        let idle = workspace.active && self.editing.is_none();
+        self.walk.begin(ui, field_id, editable, idle, asked);
         // The composer stays at the bottom edge; the conversation scrolls above it.
         egui::TopBottomPanel::bottom(ui.id().with("chat-composer"))
             .frame(Frame::new().fill(p.background).inner_margin(Margin {
@@ -1593,175 +1556,23 @@ impl Chat {
                             );
                             if restored {
                                 self.restore_plan_mode(sessions);
-                                self.dismissed_picker = Some(self.prompt.clone());
+                                self.picker.quiet = Some(self.prompt.clone());
                             }
                             let can_paste = editable && ui.is_enabled() && self.editing.is_none();
                             let image_paste = can_paste && !composing && paste_owner
                                 .is_some_and(|owner| self.pictures.paste(ui, field_id, owner));
-                            // Orca's @ picker: the workspace's files matching what follows the @.
-                            let query = if self.dismissed_picker.as_ref() == Some(&self.prompt) {
-                                ""
-                            } else {
-                                self.prompt.as_str()
+                            let here = picker::Here {
+                                agent,
+                                busy: active || submitting,
+                                submitting,
+                                replyable,
+                                editable,
+                                composing,
                             };
-                            let mention = mention_query(query).map(str::to_lowercase);
-                            if mention.is_some() && !self.mentioning {
-                                // Each mention reads the files afresh.
-                                self.files = None;
-                            }
-                            self.mentioning = mention.is_some();
-                            // Orca's / picker: the commands this chat can run, then the skills
-                            // found for this workspace, while the prompt is a command being typed.
-                            let slash = slash_query(query).map(str::to_lowercase);
-                            if self.prompt.is_empty() {
-                                self.commands.skill = None;
-                            }
-                            let commands = slash.as_ref().map_or_else(Vec::new, |query| {
-                                let mut rows = self.commands(agent, active || submitting, replyable);
-                                rows.retain(|row| row.name.starts_with(query.as_str()));
-                                rows
-                            });
-                            let mut picks: Vec<String> = match (&slash, &mention) {
-                                (Some(query), _) => self
-                                    .skills(cwd, ui.ctx())
-                                    .iter()
-                                    .filter(|name| name.to_lowercase().contains(query.as_str()))
-                                    .take(8)
-                                    .cloned()
-                                    .collect(),
-                                (None, Some(query)) => self
-                                    .files(cwd, ui.ctx())
-                                    .iter()
-                                    .filter(|file| file.to_lowercase().contains(query.as_str()))
-                                    .take(8)
-                                    .cloned()
-                                    .collect(),
-                                (None, None) => vec![],
-                            };
-                            // A bot is a recipient, not a file. Show it only on an unattached
-                            // new draft in its own folder, never while replying in another chat.
-                            let mut bot_picks=Vec::new();
-                            if let Some(query)=&mention && slash.is_none()
-                                && self.current.is_none() && editable && !submitting
-                                && self.loaded_workspace.as_deref()==Some(cwd)
-                                && !self.goal_mode && self.pictures.is_empty() && !self.documents.has_files()
-                                && crate::bots::enabled(ui.ctx())
-                            {
-                                for bot in self.bots.iter().filter(|bot|bot.role.name.to_lowercase().contains(query)).take(3) {
-                                    bot_picks.push((bot.id,format!("Bot · {}",bot.role.name)));
-                                }
-                            }
-                            picks.truncate(8-bot_picks.len());
-                            let bot_start=picks.len();
-                            picks.extend(bot_picks.iter().map(|(_,label)|label.clone()));
-                            let peers = match &mention {
-                                Some(query) if slash.is_none() => mentions::rows(workspace.peers, self.current, query),
-                                _ => vec![],
-                            };
-                            let peer_start = picks.len();
-                            picks.extend(peers.iter().map(|(_, label)| label.clone()));
-                            picks.splice(0..0, commands.iter().map(|row| row.name.to_owned()));
-                            if slash.is_some() && picks.is_empty() {
-                                ui.label(RichText::new("No matching commands or skills").size(12.5).weak());
-                            }
-                            if self.dismissed_picker.as_ref() != Some(&self.prompt) {
-                                self.dismissed_picker = None;
-                            }
-                            if !picks.is_empty() && !composing && !self.find.open
-                                && ui.memory(|m| m.has_focus(field_id))
-                                && !egui::Popup::is_any_open(ui.ctx())
-                                && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape))
-                            {
-                                self.dismissed_picker = Some(self.prompt.clone());
-                            }
-                            if self.dismissed_picker.is_some() || !editable {
-                                picks.clear();
-                            }
-                            // A mention selection may arrive before its file list.
-                            if mention.is_some() && self.dismissed_picker.is_none() && !composing
-                                && self.files.as_ref().is_some_and(|(_,job,_)|job.is_some())
-                                && ui.memory(|m|m.has_focus(field_id))
-                            {
-                                ui.input_mut(|i| i.modifiers.is_none() && i.consume_key(egui::Modifiers::NONE, egui::Key::Enter));
-                            }
-                            let mut picked = None;
-                            if !picks.is_empty() && !composing && ui.memory(|m| m.has_focus(field_id)) {
-                                let count = picks.len();
-                                self.mention_at = self.mention_at.min(count - 1);
-                                ui.input_mut(|i| {
-                                    if i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowDown) {
-                                        self.mention_at = (self.mention_at + 1) % count;
-                                    }
-                                    if i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowUp) {
-                                        self.mention_at = (self.mention_at + count - 1) % count;
-                                    }
-                                    if i.modifiers.is_none() && (i.consume_key(egui::Modifiers::NONE, egui::Key::Enter)
-                                        || i.consume_key(egui::Modifiers::NONE, egui::Key::Tab))
-                                    {
-                                        picked = Some(self.mention_at);
-                                    }
-                                });
-                            }
-                            let moved = ui.data_mut(|d| {
-                                let shown = d.get_temp_mut_or(field_id.with("picked-row"), 0);
-                                std::mem::replace(shown, self.mention_at) != self.mention_at
-                            });
-                            egui::ScrollArea::vertical()
-                                .id_salt("composer-picker")
-                                .max_height(240.0)
-                                .auto_shrink([false, true])
-                                .show(ui, |ui| {
-                                    for (index, file) in picks.iter().enumerate() {
-                                        let shown: egui::WidgetText = match commands.get(index) {
-                                            Some(command) => Self::command_label(ui, command).into(),
-                                            None if slash.is_some() => RichText::new(format!("Skill: {file}")).size(13.0).into(),
-                                            None => RichText::new(file).size(13.0).into(),
-                                        };
-                                        let on = index == self.mention_at;
-                                        let row = ui.selectable_label(on, shown);
-                                        if on && moved {
-                                            row.scroll_to_me(None);
-                                        }
-                                        if row.clicked() {
-                                            picked = Some(index);
-                                        }
-                                    }
-                                });
-                            if let Some((index,file)) = picked.and_then(|index| Some((index,picks.get(index)?))) {
-                                if let Some((id,_))=index.checked_sub(bot_start).and_then(|index|bot_picks.get(index)) {
-                                    if let Some(mention)=mention_query(&self.prompt) {
-                                        self.prompt.truncate(self.prompt.len()-mention.len()-1);
-                                    }
-                                    self.start_with_bot(*id);
-                                } else if let Some((peer, _)) = index.checked_sub(peer_start).and_then(|index| peers.get(index)) {
-                                    if let Some(token) = self.mentions.pick(self.current, &self.prompt, peer) {
-                                        take_mention(&mut self.prompt, &token);
-                                    }
-                                } else if slash.is_some() {
-                                    self.commands.skill = (index >= commands.len()).then(|| file.to_lowercase());
-                                    self.prompt = format!("/{file} ");
-                                } else {
-                                    take_mention(&mut self.prompt, &file_mention(file));
-                                }
-                                if index < commands.len() && editable {
-                                    self.run_command(ui.ctx(), sessions, agent, active || submitting, replyable);
-                                }
-                                if !self.prompt.is_empty() {
-                                    self.recovery.injected();
-                                }
-                                self.mention_at = 0;
-                                // The cursor goes after the file, the field keeps the keys.
-                                if let Some(mut state) =
-                                    egui::TextEdit::load_state(ui.ctx(), field_id)
-                                {
-                                    let end = egui::text::CCursor::new(self.prompt.chars().count());
-                                    state
-                                        .cursor
-                                        .set_char_range(Some(egui::text::CCursorRange::one(end)));
-                                    state.store(ui.ctx(), field_id);
-                                }
-                                ui.memory_mut(|m| m.request_focus(field_id));
-                            }
+                            // In a scope of its own, so that a list that closes does not take the menu it
+                            // opened below along: egui names the widgets after it by their number.
+                            let list = ui.scope(|ui| self.picker(ui, field_id, sessions, workspace, &here)).inner;
+                            self.recall(ui, field_id, sessions, &here, list);
                             let focused = ui.memory(|m| m.has_focus(field_id));
                             // Cancel a reply before Esc can interrupt a running turn.
                             if !viewing && (active || self.replies.selected(self.current))
@@ -1787,7 +1598,10 @@ impl Chat {
                             // Orca takes the hidden characters out of a paste, judged against
                             // the draft either side of where it goes.
                             let mut replaced = None;
-                            if editable && focused {
+                            let pasted = |i: &egui::InputState| {
+                                i.events.iter().any(|event| matches!(event, egui::Event::Paste(_)))
+                            };
+                            if editable && focused && ui.input(pasted) {
                                 let end = self.prompt.chars().count();
                                 let selection = egui::TextEdit::load_state(ui.ctx(), field_id)
                                     .and_then(|state| state.cursor.char_range());
@@ -1824,7 +1638,7 @@ impl Chat {
                             let field = composer::Field::Message {
                                 pane: pane_height,
                                 images: !self.pictures.is_empty(),
-                                picker: !picks.is_empty(),
+                                picker: list,
                                 command: workspace.active && !self.find.open && self.editing.is_none(),
                             };
                             // As in Orca, a held key does not go on to the queue once it sent the text.
@@ -1842,7 +1656,7 @@ impl Chat {
                             );
                             self.recovery.edited(ui, field_id, &self.prompt);
                             if can_paste && let Some(owner)=paste_owner
-                                && ui.memory(|m| m.has_focus(field_id))
+                                && self.walk.types(ui.ctx())
                                 && !composer::has_preedit(ui, field_id)
                             {
                                 crate::terminal::image_paste::arm_chat(ui.ctx(), field_id, owner);
@@ -3419,39 +3233,11 @@ fn step_line(
     });
 }
 
-/// What follows an @ that ends the prompt: the mention being written.
-fn mention_query(prompt: &str) -> Option<&str> {
-    prompt.rsplit(char::is_whitespace).next()?.strip_prefix('@')
-}
-
-/// What follows the / of a prompt that is a command being typed: no space yet.
-fn slash_query(prompt: &str) -> Option<&str> {
-    let rest = prompt.strip_prefix('/')?;
-    (!rest.contains(char::is_whitespace)).then_some(rest)
-}
-
 /// What was added to `draft`, by another pane, while `typed` of it was sent.
 fn unsent(draft: &str, typed: &str) -> String {
     let added = draft.strip_prefix(typed).unwrap_or_default();
     added.strip_prefix("\n\n").unwrap_or(added).to_owned()
 }
-
-fn file_mention(file: &str) -> String {
-    documents::mention(Path::new(file)).unwrap_or_else(|| format!("@{file}"))
-}
-
-/// The mention being written, replaced by the one chosen for it.
-fn take_mention(prompt: &mut String, mention: &str) {
-    if let Some(query) = mention_query(prompt) {
-        let cut = prompt.len() - query.len() - 1;
-        prompt.truncate(cut);
-        prompt.push_str(mention);
-        prompt.push(' ');
-    }
-}
-
-/// The workspace a file list was read for, the read still under way, and the files.
-type FileList = (PathBuf, Option<Job<Vec<String>>>, Vec<String>);
 
 /// A selection quoted as Orca adds one to the composer, for the agent to read as context.
 /// Every line break counts, so a Unicode paragraph separator cannot carry text out of it.
@@ -3752,71 +3538,6 @@ mod tests {
         harness.state_mut().prompt.clear();
         harness.run_steps(2);
         assert!(harness.query_by_label(warning).is_none());
-        Ok(())
-    }
-
-    #[test]
-    fn a_slash_command_is_picked_while_it_is_typed() {
-        assert_eq!(slash_query("/pd"), Some("pd"));
-        assert_eq!(slash_query("/"), Some(""));
-        assert_eq!(slash_query("/pdf read this"), None);
-        assert_eq!(slash_query("look /pd"), None);
-    }
-
-    #[test]
-    fn a_mention_is_completed_with_the_file_chosen() {
-        assert_eq!(mention_query("look at @src/ma"), Some("src/ma"));
-        assert_eq!(mention_query("look at @src/main.rs "), None);
-        assert_eq!(mention_query("mail me@"), None);
-        let mut prompt = "look at @ma".to_owned();
-        take_mention(&mut prompt, &file_mention("src/main.rs"));
-        assert_eq!(prompt, "look at @src/main.rs ");
-    }
-
-    #[test]
-    fn a_file_with_any_name_can_be_mentioned() -> io::Result<()> {
-        let root = tempfile::tempdir()?;
-        let name = "문서/release notes.md";
-        std::fs::create_dir(root.path().join("문서"))?;
-        std::fs::write(root.path().join(name), "")?;
-        #[cfg(unix)]
-        for name in ["two\nlines.md", "turned\u{202e}dm.exe"] {
-            std::fs::write(root.path().join(name), "")?;
-        }
-        let git = std::process::Command::new("git")
-            .arg("-C")
-            .arg(root.path())
-            .args(["init", "-q"])
-            .status()?;
-        assert!(git.success());
-        let ctx = egui::Context::default();
-        let mut chat = Chat::default();
-        let until = Instant::now() + Duration::from_secs(30);
-        while chat.files(root.path(), &ctx).is_empty() {
-            assert!(Instant::now() < until);
-            std::thread::sleep(Duration::from_millis(10));
-        }
-        assert_eq!(chat.files(root.path(), &ctx), [name]);
-        let mut prompt = "read @rel".to_owned();
-        take_mention(&mut prompt, &file_mention(name));
-        assert_eq!(prompt, format!("read @\"{name}\" "));
-        assert_eq!(mention_query(&prompt), None);
-        Ok(())
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn the_files_to_mention_are_listed_without_a_program_of_the_repository() -> io::Result<()> {
-        let root = tempfile::tempdir()?;
-        let ran = crate::explorer::sparse::tests::spied(root.path())?;
-        let ctx = egui::Context::default();
-        let mut chat = Chat::default();
-        let until = Instant::now() + Duration::from_secs(90);
-        while chat.files(root.path(), &ctx).is_empty() {
-            assert!(Instant::now() < until);
-            std::thread::sleep(Duration::from_millis(10));
-        }
-        assert!(!ran.exists());
         Ok(())
     }
 

@@ -68,6 +68,21 @@ fn state_id() -> Id {
     Id::new("ruca-focus")
 }
 
+fn claim_id() -> Id {
+    Id::new("ruca-keys-claimed")
+}
+
+/// Called in each frame in which a list has the keys without a focus of its own, before a
+/// conversation is drawn: what is typed is then not for its message box.
+pub fn claim(ctx: &Context) {
+    let frame = ctx.cumulative_frame_nr();
+    ctx.data_mut(|d| d.insert_temp(claim_id(), frame));
+}
+
+pub fn claimed(ctx: &Context) -> bool {
+    ctx.data(|d| d.get_temp(claim_id())) == Some(ctx.cumulative_frame_nr())
+}
+
 /// Sees whether the keys are in use, before anything takes them, and scrolls to what took the
 /// focus out of sight. Called before anything is drawn.
 pub fn begin(ctx: &Context) {

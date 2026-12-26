@@ -673,3 +673,55 @@ fn the_right_click_menu_pastes_an_image_and_cleans_pasted_text() -> io::Result<(
     assert_eq!(h.ctx.memory(|m| m.focused()), Some(field));
     Ok(())
 }
+
+#[test]
+fn what_is_typed_or_pasted_with_nothing_focused_goes_to_the_new_chat_in_front() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let (mut h, _) = window(root.path(), true)?;
+    let leave = |h: &mut Window| {
+        h.ctx.memory_mut(|m| {
+            if let Some(focused) = m.focused() {
+                m.surrender_focus(focused);
+            }
+        });
+        h.run_steps(3);
+        assert_eq!(h.ctx.memory(|m| m.focused()), None);
+    };
+    focus(&mut h, 0);
+    focus(&mut h, 1);
+    leave(&mut h);
+    h.input_mut().events.push(Event::Text("Second".into()));
+    h.run_steps(3);
+    assert_eq!(draft(&h, 1).composer(), "Second");
+    leave(&mut h);
+    let image = marker(&h, Box::new(|| Ok(png())));
+    h.input_mut().events.push(image);
+    wait(&mut h, |h| {
+        !draft(h, 1).pictures.is_empty() && draft(h, 1).pictures.ready()
+    });
+    assert!(draft(&h, 0).composer().is_empty() && draft(&h, 0).pictures.is_empty());
+
+    // Lists that have the keys without a focus keep them.
+    leave(&mut h);
+    h.state_mut().right_sidebar_open = true;
+    h.state_mut().activity = crate::right_sidebar::Activity::Explorer;
+    crate::tests::tree_read(&mut h);
+    let typed = |h: &mut Window| {
+        h.input_mut().events.push(Event::Text("x".into()));
+        h.run_steps(4);
+        draft(h, 1).composer().to_owned()
+    };
+    h.state_mut().tree_keys = true;
+    h.run_steps(2);
+    assert_eq!(typed(&mut h), "Second");
+    h.state_mut().tree_keys = false;
+    h.state_mut().sidebar_open = true;
+    h.run_steps(3);
+    let card = h.state().card_order[0].clone();
+    h.state_mut().list_cursor = Some(card.clone());
+    assert_eq!(typed(&mut h), "Second");
+    assert_eq!(h.state().list_cursor, Some(card));
+    h.state_mut().list_cursor = None;
+    assert_eq!(typed(&mut h), "Secondx");
+    Ok(())
+}

@@ -604,7 +604,7 @@ fn restoring_a_mention_does_not_open_the_picker_or_submit_on_enter() -> io::Resu
     assert!(current(&h).pending.is_none());
     flush(&mut h);
     assert_eq!(current(&h).composer(), "read @notes");
-    assert!(current(&h).files.is_none());
+    assert!(current(&h).picker.quiet.is_some());
     assert!(h.state().sessions.chats()?.list()?.is_empty());
     type_text(&mut h, " now");
     assert_eq!(current(&h).composer(), "read @notes now");

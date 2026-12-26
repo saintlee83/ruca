@@ -716,3 +716,142 @@ fn the_first_letter_can_be_taken_back_on_macos() -> io::Result<()> {
     assert_eq!(h.state().composer(), "한글 ");
     Ok(())
 }
+
+/// Takes the keyboard away from the message box, as a click beside it does.
+fn leave(h: &mut Window) {
+    let field = h.state().composer_input.unwrap();
+    h.ctx.memory_mut(|m| m.surrender_focus(field));
+    h.run_steps(3);
+    assert_eq!(h.ctx.memory(|m| m.focused()), None);
+}
+
+#[test]
+fn typing_while_nothing_has_the_keyboard_goes_into_the_message_box() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let (_, mut h) = window(root.path())?;
+    let mut said = String::new();
+    for event in [
+        Event::Text("h".into()),
+        Event::Text(" ".into()),
+        Event::Text("1".into()),
+        Event::Paste(" two words".into()),
+    ] {
+        leave(&mut h);
+        // An input method is ready for the first letter.
+        assert!(h.output().platform_output.ime.is_some());
+        let (Event::Text(text) | Event::Paste(text)) = &event else {
+            unreachable!()
+        };
+        said += text;
+        send(&mut h, [event.clone()]);
+        h.run_steps(3);
+        assert_eq!(h.state().composer(), said);
+        assert!(writing(&h));
+    }
+    // Backspace only goes there: the cursor could not be seen.
+    leave(&mut h);
+    press(&mut h, Modifiers::NONE, Key::Backspace);
+    assert!(writing(&h));
+    assert_eq!(h.state().composer(), said);
+    // Behind a letter of the same frame it is for that letter.
+    leave(&mut h);
+    let delete = Event::Key {
+        key: Key::Backspace,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers: Modifiers::NONE,
+    };
+    let quick = [
+        delete.clone(),
+        Event::Text("a".into()),
+        delete,
+        Event::Text("b".into()),
+    ];
+    send(&mut h, quick);
+    h.run_steps(3);
+    said += "b";
+    assert_eq!(h.state().composer(), said);
+    // Alt with a letter is for a menu, but writes on a Mac, and an arrow is for nobody.
+    leave(&mut h);
+    press(&mut h, Modifiers::NONE, Key::ArrowDown);
+    h.input_mut().modifiers = Modifiers::ALT;
+    send(&mut h, [Event::Text("a".into())]);
+    h.input_mut().modifiers = Modifiers::NONE;
+    h.run_steps(3);
+    assert!(!writing(&h));
+    assert_eq!(h.state().composer(), said);
+    // A menu that is open has the keys.
+    h.get_by_label("Chat model").click();
+    h.run_steps(4);
+    assert!(egui::Popup::is_any_open(&h.ctx));
+    send(&mut h, [Event::Text("x".into())]);
+    h.run_steps(3);
+    assert_eq!(h.state().composer(), said);
+    Ok(())
+}
+
+#[test]
+fn a_syllable_begun_while_nothing_has_the_keyboard_arrives_whole() -> io::Result<()> {
+    use crate::input_method_tests::{Mac, korean};
+    let root = tempfile::tempdir()?;
+    let (_, mut h) = window(root.path())?;
+    let ime = |events: &[ImeEvent]| events.iter().cloned().map(Event::Ime).collect::<Vec<_>>();
+    leave(&mut h);
+    send(
+        &mut h,
+        ime(&[ImeEvent::Enabled, ImeEvent::Preedit("ㅎ".into())]),
+    );
+    send(&mut h, ime(&[ImeEvent::Preedit("한".into())]));
+    let end = [ImeEvent::Commit("한".into()), ImeEvent::Disabled];
+    send(&mut h, ime(&end));
+    h.run_steps(3);
+    assert_eq!(h.state().composer(), "한");
+    h.state_mut().prompt.clear();
+
+    let mut mac = Mac::new(&h.ctx);
+    for (keys, said) in [("ㅎ⌫", ""), ("한글 ", "한글 "), ("가", "가")] {
+        for at_once in [1, 9] {
+            leave(&mut h);
+            mac.types(&mut h, &korean(keys), at_once);
+            assert!(writing(&h));
+            assert_eq!(h.state().composer(), said, "{keys:?}, {at_once}");
+            // What is still composed ends with a click elsewhere.
+            let beside = h.get_by_label("Third answer").rect().right_center();
+            assert!(!mac.click(&mut h, beside) || keys != "가");
+            h.state_mut().prompt.clear();
+            h.run_steps(2);
+            h.get_by_role(egui::accesskit::Role::MultilineTextInput)
+                .focus();
+            h.run_steps(2);
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn a_question_that_waits_keeps_the_digits_and_a_claim_all_keys() {
+    let field = egui::Id::new("box");
+    let mut h = Harness::builder().build_ui_state(
+        |ui, (walk, text, claimed): &mut (super::Walk, String, bool)| {
+            if *claimed {
+                crate::focus::claim(ui.ctx());
+            }
+            walk.begin(ui, field, true, true, true);
+            ui.add(egui::TextEdit::singleline(text).id(field));
+        },
+        (super::Walk::default(), String::new(), true),
+    );
+    let type_in = |h: &mut Harness<'_, (super::Walk, String, bool)>, text: &str| {
+        h.input_mut().events.push(Event::Text(text.into()));
+        h.run_steps(3);
+        h.state().1.clone()
+    };
+    h.run_steps(2);
+    assert_eq!(type_in(&mut h, "a"), "");
+    h.state_mut().2 = false;
+    h.run_steps(1);
+    assert_eq!(type_in(&mut h, "2"), "");
+    assert_eq!(type_in(&mut h, "a"), "a");
+    assert_eq!(type_in(&mut h, "2"), "a2");
+}

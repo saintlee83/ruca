@@ -317,6 +317,65 @@ fn a_picked_bot_is_mentioned_by_its_whole_name() -> io::Result<()> {
 }
 
 #[test]
+fn the_list_of_a_room_goes_by_the_keys_and_its_box_gets_what_is_typed() -> io::Result<()> {
+    use egui::{Event, Key};
+    let mut f = fixture(false)?;
+    f.chats.rename_bot(f.bots[1], "Ivy Bot")?;
+    f.refresh();
+    f.write("Hi @");
+    let row = |name| f.h.get_by_label(name).rect().top();
+    assert!(row("@Ivy Bot").max(row("@Sage")) < row("@everyone"));
+    // The members stand by their ids, which are new in each run.
+    let mut names = ["@Ivy Bot", "@Sage"];
+    names.sort_by(|a, b| row(a).total_cmp(&row(b)));
+    f.h.key_press(Key::ArrowDown);
+    f.h.key_press(Key::Enter);
+    f.h.run_steps(3);
+    assert_eq!(f.h.state().room.draft, format!("Hi {} ", names[1]));
+    assert!(f.h.query_by_label("@everyone").is_none());
+    // The name goes on behind its space, and ends with it.
+    f.write("and @ivy b");
+    f.h.key_press(Key::Tab);
+    f.h.run_steps(3);
+    let said = format!("Hi {} and @Ivy Bot ", names[1]);
+    assert_eq!(f.h.state().room.draft, said);
+    let field = f.h.state().room.field();
+    assert_eq!(f.h.ctx.memory(|m| m.focused()), Some(field));
+    // As in Orca a room does not bring back what was posted.
+    f.h.state_mut().room.draft.clear();
+    f.post("Posted", &[])?;
+    f.refresh();
+    f.h.key_press(Key::ArrowUp);
+    f.h.run_steps(3);
+    assert_eq!(f.h.state().room.draft, "");
+
+    f.h.ctx.memory_mut(|m| m.surrender_focus(field));
+    f.h.run_steps(3);
+    f.h.input_mut().events.push(Event::Text("Go".into()));
+    f.h.run_steps(3);
+    assert_eq!(f.h.state().room.draft, "Go");
+    assert!(f.h.state().room.sending.is_none());
+
+    // A list that is open does not keep Shift+Tab, which leads to the messages.
+    f.write(" @");
+    f.h.get_by_label("@everyone");
+    f.h.key_press_modifiers(egui::Modifiers::SHIFT, Key::Tab);
+    f.h.run_steps(3);
+    assert_ne!(f.h.ctx.memory(|m| m.focused()), Some(field));
+    // Reply names the bot in front of the words, which go on at their end.
+    f.h.state_mut().room.draft = "Go".into();
+    f.post("Asked", &[(f.bots[0], "completed", "Answered", None)])?;
+    f.refresh();
+    f.h.get_by_label("Reply to Sage").click();
+    f.h.run_steps(3);
+    assert!(f.h.query_by_label("@everyone").is_none());
+    f.h.input_mut().events.push(Event::Text(" on".into()));
+    f.h.run_steps(3);
+    assert_eq!(f.h.state().room.draft, "@Sage Go on");
+    Ok(())
+}
+
+#[test]
 fn a_note_is_posted_once_names_its_thread_and_a_changed_group_refuses_it() -> io::Result<()> {
     let mut f = fixture(true)?;
     let room = f.h.state().room.room;

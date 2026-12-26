@@ -1,0 +1,404 @@
+//! The lists in a real message box, over a small repository. No agent is started.
+use super::*;
+use egui::{
+    ImeEvent, Modifiers, TextEdit,
+    text::{CCursor, CCursorRange},
+};
+use egui_kittest::{
+    Harness,
+    kittest::{NodeT, Queryable},
+};
+use std::{
+    fs, io,
+    path::Path,
+    time::{Duration, Instant},
+};
+
+type Window<'a> = Harness<'a, Chat>;
+
+const FILES: [&str; 5] = [
+    "docs/main/notes.md",
+    "src/domain.rs",
+    "src/main.rs",
+    "src/chat/room.rs",
+    "문서/회의록.md",
+];
+
+/// Puts `text` in the box as if it had been typed, with the cursor behind it.
+pub(in crate::chat) fn write(h: &mut Window<'_>, text: &str) {
+    write_at(h, text, text.chars().count());
+}
+
+fn write_at(h: &mut Window<'_>, text: &str, cursor: usize) {
+    h.state_mut().prompt = text.to_owned();
+    place(h, cursor, cursor);
+}
+
+fn place(h: &mut Window<'_>, from: usize, to: usize) {
+    let field = h.state().composer_input.unwrap();
+    let mut state = TextEdit::load_state(&h.ctx, field).unwrap_or_default();
+    let range = CCursorRange::two(CCursor::new(from), CCursor::new(to));
+    state.cursor.set_char_range(Some(range));
+    state.store(&h.ctx, field);
+    h.run_steps(3);
+}
+
+/// The characters before the cursor, when nothing is selected.
+pub(in crate::chat) fn cursor(h: &Window<'_>) -> usize {
+    let field = h.state().composer_input.unwrap();
+    let state = TextEdit::load_state(&h.ctx, field).unwrap();
+    let range = state.cursor.char_range().unwrap();
+    assert!(range.is_empty(), "{range:?}");
+    range.primary.index
+}
+
+pub(in crate::chat) fn writing(h: &Window<'_>) -> bool {
+    let field = h.state().composer_input;
+    field.is_some() && h.ctx.memory(|m| m.focused()) == field
+}
+
+fn send(h: &mut Window<'_>, events: impl IntoIterator<Item = Event>) {
+    h.input_mut().events.extend(events);
+    h.run_steps(3);
+}
+
+fn text(text: &str) -> Event {
+    Event::Text(text.into())
+}
+
+fn key(key: Key) -> Event {
+    Event::Key {
+        key,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers: Modifiers::NONE,
+    }
+}
+
+fn press(h: &mut Window<'_>, pressed: Key) {
+    send(h, [key(pressed)]);
+}
+
+#[track_caller]
+fn wait(h: &mut Window<'_>, ready: impl Fn(&Window<'_>) -> bool) {
+    let until = Instant::now() + Duration::from_secs(90);
+    while !ready(h) {
+        assert!(Instant::now() < until, "timed out");
+        h.run_steps(2);
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+/// The rows of the list that hold `part`, from the top.
+fn rows(h: &Window<'_>, part: &str) -> Vec<String> {
+    let mut rows: Vec<_> = h
+        .query_all_by_label_contains(part)
+        .map(|node| (node.rect().top(), node.accesskit_node().label()))
+        .collect();
+    rows.sort_by(|a, b| a.0.total_cmp(&b.0));
+    rows.into_iter().filter_map(|(_, label)| label).collect()
+}
+
+/// A new chat with `agent` in a repository of [`FILES`] and two skills.
+fn window(root: &Path, agent: Provider) -> io::Result<Window<'static>> {
+    let work = root.join("work");
+    for file in FILES {
+        let file = work.join(file);
+        fs::create_dir_all(file.parent().unwrap())?;
+        fs::write(file, "")?;
+    }
+    for skill in ["zz-release", "zz-plan-release"] {
+        let folder = work.join(".claude/skills").join(skill);
+        fs::create_dir_all(&folder)?;
+        let head = format!("---\nname: {skill}\ndescription: Made for a test\n---\n");
+        fs::write(folder.join("SKILL.md"), head)?;
+    }
+    let git = std::process::Command::new("git")
+        .arg("-C")
+        .arg(&work)
+        .args(["init", "-q"])
+        .status()?;
+    assert!(git.success());
+    let store = Store::at(&root.join("profile"))?;
+    let id = store.chats()?.create(&work, agent)?;
+    let mut chat = Chat::of(id);
+    chat.providers = Some(vec![agent]);
+    chat.focus_composer = true;
+    let mut width = "comfortable".to_owned();
+    let mut h = Harness::builder()
+        .with_size(egui::vec2(820., 760.))
+        .build_ui_state(
+            move |ui, chat: &mut Chat| chat.show(ui, &store, &work, &mut width, None),
+            chat,
+        );
+    crate::configure_style(&h.ctx);
+    h.run_steps(4);
+    assert!(writing(&h));
+    Ok(h)
+}
+
+/// The text of the word that ends `before`, with its sign.
+fn word(before: &str) -> Option<&str> {
+    Word::at(before, true).map(|word| &before[word.start..])
+}
+
+#[test]
+fn the_word_at_the_cursor_opens_a_list() {
+    for (before, found) in [
+        ("@", Some("@")),
+        ("look at @src/ma", Some("@src/ma")),
+        ("look at\n@", Some("@")),
+        // An address is no mention, but scripts without spaces have one behind any letter.
+        ("mail me@home", None),
+        ("me@home @x", Some("@x")),
+        ("문서@회의", Some("@회의")),
+        ("资料（@a", Some("@a")),
+        ("(@a", None),
+        ("@src/main.rs ", None),
+        ("a@b@c", None),
+        // A command stands at the start, a skill also within a message.
+        ("/", Some("/")),
+        ("/pd", Some("/pd")),
+        ("/pdf read this", None),
+        ("look /pd", Some("/pd")),
+        ("look\n/", Some("/")),
+        ("and/or", None),
+        ("see /usr/bin", None),
+        ("see /skill:a/b", Some("/skill:a/b")),
+        (" /new", Some("/new")),
+        ("", None),
+    ] {
+        assert_eq!(word(before), found, "{before:?}");
+    }
+    assert_eq!(Word::at("look /pd", false), None);
+    assert!(Word::at("look @pd", false).is_some());
+    // What is that long is no name, and is not looked for in every frame.
+    assert_eq!(word(&format!("@{}", "a".repeat(LONGEST + 1))), None);
+}
+
+#[test]
+fn a_member_of_a_room_can_have_spaces_in_the_name() {
+    let names = ["ivy bot", "sage", "sage two", "everyone"].map(str::to_owned);
+    for (before, found) in [
+        ("Hi @iv", Some("@iv")),
+        ("Hi @Ivy B", Some("@Ivy B")),
+        // By its second word, and until the name is complete.
+        ("Hi @bot", Some("@bot")),
+        ("Hi @Ivy Bot ", None),
+        ("Hi @sage t", None),
+        ("Hi @ivy\nbot", None),
+        ("Hi @nobody is here", None),
+        ("/x", None),
+        ("mail me@ivy b", None),
+    ] {
+        let word = Word::member(before, &names).map(|word| &before[word.start..]);
+        assert_eq!(word, found, "{before:?}");
+    }
+    let order = |query| names.each_ref().map(|name| member_rank(name, query));
+    assert_eq!(order("sage"), [None, Some(0), Some(1), None]);
+    assert_eq!(order("bot"), [Some(2), None, None, None]);
+}
+
+#[test]
+fn a_file_or_folder_takes_the_place_of_the_word_at_the_cursor() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let mut h = window(root.path(), Provider::Claude)?;
+    write_at(&mut h, "Compare @main with the rest", 13);
+    wait(&mut h, |h| h.query_by_label("src/main.rs").is_some());
+    let found = [
+        "src/main.rs",
+        "docs/main/",
+        "src/domain.rs",
+        "docs/main/notes.md",
+    ];
+    assert_eq!(rows(&h, "main"), found);
+    press(&mut h, Key::Enter);
+    assert_eq!(h.state().composer(), "Compare @src/main.rs with the rest");
+    assert_eq!(cursor(&h), "Compare @src/main.rs ".chars().count());
+    assert!(writing(&h) && rows(&h, "main").is_empty());
+
+    // One Undo has the message as it was, and typing goes on at the word.
+    h.key_press_modifiers(Modifiers::COMMAND, Key::Z);
+    h.run_steps(3);
+    assert_eq!(h.state().composer(), "Compare @main with the rest");
+    assert_eq!(cursor(&h), 13);
+
+    // Tab chooses too and stays in the box, here a folder further down.
+    wait(&mut h, |h| h.query_by_label("docs/main/").is_some());
+    press(&mut h, Key::ArrowDown);
+    press(&mut h, Key::Tab);
+    assert_eq!(h.state().composer(), "Compare @docs/main/ with the rest");
+    assert!(writing(&h));
+
+    // Behind a letter of a script without spaces it gets one, and a click is as good.
+    write_at(&mut h, "이것@회의를 봐", 5);
+    wait(&mut h, |h| h.query_by_label("문서/회의록.md").is_some());
+    h.get_by_label("문서/회의록.md").click();
+    h.run_steps(3);
+    assert_eq!(h.state().composer(), "이것 @문서/회의록.md 를 봐");
+    assert!(writing(&h));
+    Ok(())
+}
+
+#[test]
+fn escape_closes_the_list_for_that_word_and_a_selection_opens_none() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let mut h = window(root.path(), Provider::Claude)?;
+    write(&mut h, "See @ma");
+    wait(&mut h, |h| h.query_by_label("src/main.rs").is_some());
+    press(&mut h, Key::Escape);
+    assert!(writing(&h) && rows(&h, "main").is_empty());
+    send(&mut h, [text("i")]);
+    assert_eq!(h.state().composer(), "See @mai");
+    assert!(rows(&h, "main").is_empty());
+    // The next word has a list again.
+    send(&mut h, [text(" @ma")]);
+    wait(&mut h, |h| h.query_by_label("src/main.rs").is_some());
+    let end = h.state().composer().chars().count();
+    place(&mut h, 0, end);
+    assert!(rows(&h, "main").is_empty());
+    Ok(())
+}
+
+#[test]
+fn tab_leaves_the_box_backwards_and_from_a_list_without_a_row() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let mut h = window(root.path(), Provider::Claude)?;
+    let field = h.state().composer_input.unwrap();
+    write(&mut h, "See @ma");
+    wait(&mut h, |h| h.query_by_label("src/main.rs").is_some());
+    h.key_press_modifiers(Modifiers::SHIFT, Key::Tab);
+    h.run_steps(3);
+    assert!(!writing(&h));
+    assert_eq!(h.state().composer(), "See @ma");
+    h.ctx.memory_mut(|m| m.request_focus(field));
+    write(&mut h, "/no-such-thing");
+    h.get_by_label("No matching commands or skills");
+    assert!(writing(&h));
+    press(&mut h, Key::Tab);
+    assert!(!writing(&h));
+    assert_eq!(h.state().composer(), "/no-such-thing");
+    Ok(())
+}
+
+#[test]
+fn a_key_right_behind_a_letter_is_for_the_finished_word() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let mut h = window(root.path(), Provider::Claude)?;
+    write(&mut h, "See @");
+    wait(&mut h, |h| h.query_by_label("src/main.rs").is_some());
+    // All of it in one frame, as after a hitch.
+    send(&mut h, [text("chat/ro"), key(Key::Enter), text("too")]);
+    assert_eq!(h.state().composer(), "See @src/chat/room.rs too");
+    assert!(h.state().pending.is_none());
+    // The list of a word begun in that frame is not there yet: the key waits for it as well.
+    h.state_mut().prompt.clear();
+    h.run_steps(2);
+    send(&mut h, [text("@domain"), key(Key::Enter)]);
+    h.run_steps(3);
+    assert!(h.state().pending.is_none());
+    if h.state().composer() == "@domain" {
+        wait(&mut h, |h| h.query_by_label("src/domain.rs").is_some());
+        press(&mut h, Key::Enter);
+    }
+    assert_eq!(h.state().composer(), "@src/domain.rs ");
+    Ok(())
+}
+
+#[test]
+fn a_word_is_composed_without_losing_a_syllable_to_the_list() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let mut h = window(root.path(), Provider::Claude)?;
+    let preedit = |text: &str| Event::Ime(ImeEvent::Preedit(text.into()));
+    write_at(&mut h, "봐  줘", 2);
+    send(&mut h, [text("@")]);
+    send(&mut h, [Event::Ime(ImeEvent::Enabled), preedit("회")]);
+    assert_eq!(h.state().composer(), "봐 @회 줘");
+    wait(&mut h, |h| h.query_by_label("문서/회의록.md").is_some());
+    // The keys belong to the input method.
+    for pressed in [Key::Enter, Key::Tab, Key::ArrowDown] {
+        send(&mut h, [preedit("회"), key(pressed)]);
+        assert_eq!(h.state().composer(), "봐 @회 줘", "{pressed:?}");
+    }
+    let end = Event::Ime(ImeEvent::Commit("회".into()));
+    send(&mut h, [end, Event::Ime(ImeEvent::Disabled)]);
+    assert_eq!(h.state().composer(), "봐 @회 줘");
+    press(&mut h, Key::Enter);
+    assert_eq!(h.state().composer(), "봐 @문서/회의록.md 줘");
+    assert!(h.state().pending.is_none());
+
+    // Korean on a Mac, where Enter first ends the syllable.
+    use crate::input_method_tests::{Mac, korean};
+    let mut mac = Mac::new(&h.ctx);
+    write(&mut h, "봐 @");
+    mac.types(&mut h, &korean("회의\n"), 1);
+    assert_eq!(h.state().composer(), "봐 @회의");
+    wait(&mut h, |h| h.query_by_label("문서/회의록.md").is_some());
+    mac.types(&mut h, &korean("\n가."), 1);
+    assert_eq!(h.state().composer(), "봐 @문서/회의록.md 가.");
+    // The end of a syllable is not the end of the word: a closed list stays closed.
+    write(&mut h, "봐 @");
+    assert!(!rows(&h, "회의록").is_empty());
+    press(&mut h, Key::Escape);
+    mac.types(&mut h, &korean("회의"), 1);
+    assert_eq!(h.state().composer(), "봐 @회의");
+    assert!(rows(&h, "회의록").is_empty());
+    Ok(())
+}
+
+#[test]
+fn the_best_command_or_skill_is_marked_and_the_rest_of_the_message_stays() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let mut h = window(root.path(), Provider::Claude)?;
+    write(&mut h, "/zz-rel");
+    wait(&mut h, |h| h.query_by_label("Skill: zz-release").is_some());
+    let found = ["Skill: zz-release", "Skill: zz-plan-release"];
+    assert_eq!(rows(&h, "Skill: zz-"), found);
+    // Also from within the name, which goes with it.
+    write_at(&mut h, "/zz-release now", 6);
+    press(&mut h, Key::Enter);
+    assert_eq!(h.state().composer(), "/zz-release now");
+    assert_eq!(h.state().commands.skill.as_deref(), Some("zz-release"));
+    assert_eq!(cursor(&h), "/zz-release ".len());
+
+    // Within a message there are skills only.
+    write_at(&mut h, "Then do /release please", 16);
+    assert_eq!(rows(&h, "Skill: zz-").len(), 2);
+    assert!(rows(&h, "/review ").is_empty());
+    press(&mut h, Key::ArrowDown);
+    press(&mut h, Key::Enter);
+    assert_eq!(h.state().composer(), "Then do /zz-release please");
+
+    // A command is found by its name before its description, and is not run into the text that
+    // stands behind it. Tab never runs one.
+    write(&mut h, "/effort");
+    let found = rows(&h, "/");
+    assert_eq!(found[0], "/effort Choose reasoning effort");
+    assert_eq!(found[1], "/model Choose the model and reasoning effort");
+    write_at(&mut h, "/perm fix this", 5);
+    press(&mut h, Key::Enter);
+    assert_eq!(h.state().composer(), "/permissions fix this");
+    assert!(h.query_by_label("Accept edits").is_none());
+    write(&mut h, "/perm");
+    press(&mut h, Key::Tab);
+    assert_eq!(h.state().composer(), "/permissions ");
+    assert!(writing(&h) && h.query_by_label("Accept edits").is_none());
+    write(&mut h, "/perm");
+    press(&mut h, Key::Enter);
+    h.run_steps(3);
+    assert_eq!(h.state().composer(), "");
+    h.get_by_label("Accept edits");
+    Ok(())
+}
+
+#[test]
+fn gemini_has_no_skills_within_a_message() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let mut h = window(root.path(), Provider::Gemini)?;
+    write(&mut h, "/zz-");
+    wait(&mut h, |h| h.query_by_label("Skill: zz-release").is_some());
+    write(&mut h, "Do /zz-");
+    assert!(rows(&h, "Skill: ").is_empty());
+    Ok(())
+}
