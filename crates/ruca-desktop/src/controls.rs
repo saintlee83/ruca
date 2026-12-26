@@ -672,6 +672,26 @@ pub fn path_list(ui: &mut Ui, paths: &[std::path::PathBuf]) {
     }
 }
 
+/// A scrolling list of one button per row. There can be thousands: what is out of sight is only
+/// drawn when it is needed.
+pub fn button_rows<T>(
+    ui: &mut Ui,
+    area: egui::ScrollArea,
+    rows: &[T],
+    mut row: impl FnMut(&mut Ui, &T),
+) {
+    if all_needed(ui.ctx()) {
+        area.show(ui, |ui| rows.iter().for_each(|of| row(ui, of)));
+        return;
+    }
+    let text = ui.text_style_height(&egui::TextStyle::Button);
+    let height = text + 2.0 * ui.spacing().button_padding.y;
+    let height = height.max(ui.spacing().interact_size.y);
+    area.show_rows(ui, height, rows.len(), |ui, seen| {
+        rows[seen].iter().for_each(|of| row(ui, of));
+    });
+}
+
 #[derive(Clone, Copy)]
 pub struct RowFill {
     pub hover: Color32,

@@ -41,9 +41,12 @@ fn literal_path(path: &Path) -> bool {
 }
 
 pub enum GitInspect<'a> {
-    /// The local branches and the remote ones, as `git branch --all` lists them.
+    /// The local branches and the remote ones, a line for each: `*` if it is checked out here,
+    /// `+` if in any worktree, its commit, its ref, and what that points at if it is symbolic.
     AllBranches,
     Branches,
+    /// The names of the remotes.
+    Remotes,
     History {
         limit: u16,
         skip: u32,
@@ -95,13 +98,24 @@ pub fn inspect_git(worktree: &Path, view: GitInspect<'_>) -> io::Result<crate::C
         cmd.args(crate::comparison::filters::off(worktree, false)?.options);
     }
     let path = match view {
-        GitInspect::Branches => {
-            cmd.args(["branch", "--list", "--verbose", "--no-abbrev"]);
-            None
-        }
-        GitInspect::AllBranches => {
-            cmd.args(["branch", "--list", "--verbose", "--no-abbrev", "--all"]);
-            None
+        GitInspect::Branches | GitInspect::AllBranches | GitInspect::Remotes => {
+            cmd.args(match view {
+                GitInspect::Branches => &["branch", "--list", "--verbose", "--no-abbrev"][..],
+                // Without --verbose, which compares every branch with its upstream.
+                GitInspect::AllBranches => &[
+                    "branch",
+                    "--list",
+                    "--all",
+                    "--format=%(HEAD)%(if)%(worktreepath)%(then)+%(else)-%(end)%(objectname) %(refname) %(symref)",
+                ],
+                _ => &["remote"],
+            });
+            // Each of them can be the one that is looked for, so none is cut off.
+            let text = git::checked(cmd.output()?)?;
+            return Ok(crate::Changes {
+                text: String::from_utf8_lossy(&text).into_owned(),
+                truncated: false,
+            });
         }
         GitInspect::History { limit, skip, path } => {
             if !(1..=1000).contains(&limit) {

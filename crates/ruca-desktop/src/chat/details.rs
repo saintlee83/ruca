@@ -9,6 +9,7 @@ use crate::{
 use eframe::egui::{self, Color32, RichText, Ui};
 use std::{
     cell::RefCell,
+    collections::HashSet,
     io,
     path::{Path, PathBuf},
     rc::Rc,
@@ -43,6 +44,7 @@ pub(crate) struct Shared {
 }
 
 struct Listing {
+    /// Without a remote's branch that has its local one listed.
     branches: Vec<Branch>,
     /// Why Git may not switch now, and whether uncommitted changes are the only reason.
     blocker: Option<(String, bool)>,
@@ -96,8 +98,13 @@ impl Shared {
         self.query.clear();
         let path = path.to_owned();
         self.reading = Some(Job::start(ctx, move || {
+            let mut branches = review::branches(&path)?;
+            let local: HashSet<_> = (branches.iter().filter(|b| !b.remote))
+                .map(|b| b.name.clone())
+                .collect();
+            branches.retain(|b| !(b.remote && local.contains(b.local_name())));
             Ok(Listing {
-                branches: review::branches(&path)?,
+                branches,
                 blocker: review::switch_blocker(&path, false)?,
             })
         }));
@@ -165,48 +172,46 @@ impl Shared {
         let name = self.query.trim();
         let wanted = name.to_lowercase();
         let branches = &listing.branches;
-        let local = |name: &str| branches.iter().any(|b| !b.remote && b.name == name);
         let mut chosen = None;
-        egui::ScrollArea::vertical()
+        ui.horizontal(|ui| {
+            ui.add(icons::widget(Icon::Check, 12.0, p.muted_foreground));
+            ui.add(egui::Label::new(current).truncate());
+            if controls::small_icon_button(ui, Icon::Copy, "Copy branch name").clicked() {
+                toast::copy(ui.ctx(), current, "branch name");
+            }
+        });
+        let rows: Vec<_> = branches
+            .iter()
+            .filter(|b| {
+                b.name != current && !b.elsewhere && b.name.to_lowercase().contains(&wanted)
+            })
+            .collect();
+        let area = egui::ScrollArea::vertical()
             .max_height(280.0)
-            .min_scrolled_height(280.0)
-            .show(ui, |ui| {
-                ui.horizontal(|ui| {
-                    ui.add(icons::widget(Icon::Check, 12.0, p.muted_foreground));
-                    ui.add(egui::Label::new(current).truncate());
-                    if controls::small_icon_button(ui, Icon::Copy, "Copy branch name").clicked() {
-                        toast::copy(ui.ctx(), current, "branch name");
-                    }
-                });
-                for branch in branches.iter().filter(|b| {
-                    b.name != current
-                        && !b.elsewhere
-                        && !(b.remote && local(b.local_name()))
-                        && b.name.to_lowercase().contains(&wanted)
-                }) {
-                    let row = egui::Button::new(&branch.name).truncate();
-                    let row = if branch.remote {
-                        row.shortcut_text("remote")
-                    } else {
-                        row
-                    };
-                    if ui.add_enabled(free, row).clicked() {
-                        chosen = Some(branch.target(branches));
-                    }
-                }
-                let taken = local(name) || branches.iter().any(|b| b.local_name() == name);
-                if !name.is_empty() && !name.contains(char::is_whitespace) && !taken {
-                    // A new branch starts here, so uncommitted changes stay as they are.
-                    let free = wait.is_none() && blocker.is_none_or(|(_, dirty)| *dirty);
-                    let label = format!("Create branch {name} from {current}");
-                    if ui
-                        .add_enabled(free, egui::Button::new(label).truncate())
-                        .clicked()
-                    {
-                        chosen = Some(SwitchTo::New(name.to_owned()));
-                    }
-                }
-            });
+            .min_scrolled_height(280.0);
+        controls::button_rows(ui, area, &rows, |ui, branch| {
+            let row = egui::Button::new(&branch.name).truncate();
+            let row = if branch.remote {
+                row.shortcut_text("remote")
+            } else {
+                row
+            };
+            if ui.add_enabled(free, row).clicked() {
+                chosen = Some(branch.target(branches));
+            }
+        });
+        let taken = branches.iter().any(|b| b.local_name() == name);
+        if !name.is_empty() && !name.contains(char::is_whitespace) && !taken {
+            // A new branch starts here, so uncommitted changes stay as they are.
+            let free = wait.is_none() && blocker.is_none_or(|(_, dirty)| *dirty);
+            let label = format!("Create branch {name} from {current}");
+            if ui
+                .add_enabled(free, egui::Button::new(label).truncate())
+                .clicked()
+            {
+                chosen = Some(SwitchTo::New(name.to_owned()));
+            }
+        }
         if let Some(target) = chosen {
             self.switch(ui.ctx(), target);
             ui.close();

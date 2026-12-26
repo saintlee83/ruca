@@ -1,4 +1,5 @@
 mod base_ref;
+mod branch_list;
 mod commit_scope;
 mod create_pull;
 pub(crate) mod custom_command;
@@ -20,6 +21,7 @@ use crate::pulls::Pulls;
 use crate::theme::{self, Palette};
 pub(crate) use base_ref::Selection;
 use base_ref::Target;
+pub(crate) use branch_list::{Branch, branches};
 use eframe::egui::{self, Align, Color32, Layout, Margin, Rect, Ui, pos2, vec2};
 pub(crate) use recovery::clean;
 use ruca_sessions::Uuid;
@@ -636,64 +638,6 @@ fn sequence(name: &str) -> Option<(&'static str, SequenceOperation)> {
         "revert" => Some(("Revert", SequenceOperation::Revert)),
         _ => None,
     }
-}
-
-#[derive(Debug, PartialEq)]
-pub(crate) struct Branch {
-    pub name: String,
-    /// The commit the branch points at.
-    head: String,
-    pub current: bool,
-    /// Checked out in another worktree, where Git refuses a second checkout.
-    pub elsewhere: bool,
-    /// A remote's branch, named with its remote, such as `origin/main`.
-    pub remote: bool,
-}
-
-impl Branch {
-    /// Its local name: a remote's branch becomes a local one.
-    pub(crate) fn local_name(&self) -> &str {
-        match self.name.split_once('/') {
-            Some((_, short)) if self.remote => short,
-            _ => &self.name,
-        }
-    }
-
-    pub(crate) fn target(&self, branches: &[Self]) -> SwitchTo {
-        let name = self.local_name();
-        if self.remote && !branches.iter().any(|b| !b.remote && b.name == name) {
-            SwitchTo::Track(name.to_owned(), self.head.clone())
-        } else {
-            SwitchTo::Local(name.to_owned())
-        }
-    }
-}
-
-pub(crate) fn branches(path: &Path) -> io::Result<Vec<Branch>> {
-    inspect_git(path, GitInspect::AllBranches).map(|data| parse_branches(&data.text))
-}
-
-/// Reads `git branch --list --verbose`. A detached HEAD is not a branch.
-fn parse_branches(text: &str) -> Vec<Branch> {
-    text.lines()
-        .filter_map(|line| {
-            let (mark, rest) = (line.get(..1)?, line.get(2..)?);
-            let mut fields = rest.split_whitespace();
-            let (name, head) = (fields.next()?, fields.next()?);
-            // A remote's HEAD only points at one of its branches.
-            if head == "->" {
-                return None;
-            }
-            let remote = name.strip_prefix("remotes/");
-            (!name.starts_with('(')).then(|| Branch {
-                name: remote.unwrap_or(name).to_owned(),
-                head: head.to_owned(),
-                current: mark == "*",
-                elsewhere: mark == "+",
-                remote: remote.is_some(),
-            })
-        })
-        .collect()
 }
 
 #[derive(Debug, Default, PartialEq)]
@@ -2192,21 +2136,7 @@ impl Review {
                                         return;
                                     }
                                 };
-                                // A menu sizes itself from the frame before, so the list says
-                                // how tall it may get before it scrolls.
-                                egui::ScrollArea::vertical()
-                                    .max_height(280.0)
-                                    .min_scrolled_height(280.0)
-                                    .show(ui, |ui| {
-                                        let shown = branches
-                                            .iter()
-                                            .filter(|b| wanted.is_empty() || b.name.to_lowercase().contains(&wanted));
-                                        let mut remote_heading = false;
-                                        for branch in shown {
-                                            if branch.remote && !remote_heading {
-                                                remote_heading = true;
-                                                ui.label(egui::RichText::new("Remote").size(11.0).weak());
-                                            }
+                                branch_list::rows(ui, branches, &wanted, |ui, branch| {
                                             // Only a switch needs the branch to be free:
                                             // Git refuses a second checkout of it.
                                             let taken =
@@ -2230,8 +2160,7 @@ impl Review {
                                                 self.pick = Pick::Switch;
                                                 ui.close();
                                             }
-                                        }
-                                    });
+                                });
                             });
                         let mut x = rect.left() + 8.0;
                         icons::paint(
@@ -3884,43 +3813,11 @@ mod tests {
     }
 
     #[test]
-    fn the_branch_list_marks_the_current_branch_and_skips_a_detached_head() {
-        let branches = parse_branches(
-            &[
-                "* (HEAD detached at 1a2b3c4) 1a2b3c4d5e6f init",
-                "  feature/x 1a2b3c4d5e6f [ahead 1] work",
-                "* main      1a2b3c4d5e6f init",
-                "+ other     1a2b3c4d5e6f (/tmp/other) init",
-                "  remotes/origin/HEAD -> origin/main",
-                "  remotes/origin/main 1a2b3c4d5e6f init",
-            ]
-            .join("\n"),
-        );
-        // A remote's branch is named with its remote, and its HEAD is no branch.
-        let remote: Vec<_> = branches
-            .iter()
-            .filter(|b| b.remote)
-            .map(|b| b.name.as_str())
-            .collect();
-        assert_eq!(remote, ["origin/main"]);
-        let branches: Vec<_> = branches.into_iter().filter(|b| !b.remote).collect();
-        assert!(branches.iter().all(|b| b.head == "1a2b3c4d5e6f"));
+    fn only_a_known_operation_is_named() {
         assert!(sequence("unknown").is_none());
         assert_eq!(
             sequence("cherry-pick").map(|(name, _)| name),
             Some("Cherry-pick")
-        );
-        let seen: Vec<_> = branches
-            .iter()
-            .map(|b| (b.name.as_str(), b.current, b.elsewhere))
-            .collect();
-        assert_eq!(
-            seen,
-            [
-                ("feature/x", false, false),
-                ("main", true, false),
-                ("other", false, true),
-            ]
         );
     }
 }
