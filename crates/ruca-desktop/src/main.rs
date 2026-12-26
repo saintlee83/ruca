@@ -5706,12 +5706,18 @@ mod tests {
         );
         let tabs = &harness.state().benches[harness.state().workspace.as_ref().unwrap()];
         assert!(tabs.front < tabs.pinned);
-        // The bot's panel names it too; this test follows its sidebar row.
-        harness.state_mut().right_sidebar_open = false;
-        wait_for(&mut harness, "Code reviewer");
         assert_eq!(made.len(), 1);
-        harness.get_by_label("Code reviewer").click_secondary();
-        harness.run_steps(2);
+        // The bot's panel names it too, but only its sidebar row is a button. That one moves while
+        // the rows above it are still being read.
+        let button = egui::accesskit::Role::Button;
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(60);
+        while harness.query_by_label("Rename…").is_none() {
+            assert!(std::time::Instant::now() < until, "its menu never opened");
+            if let Some(row) = harness.query_by_role_and_label(button, "Code reviewer") {
+                row.click_secondary();
+            }
+            harness.run_steps(3);
+        }
         harness.get_by_label("Rename…").click();
         harness.run_steps(2);
         harness.state_mut().renaming_bot.as_mut().unwrap().1 = "Reviewer".into();
@@ -5721,7 +5727,7 @@ mod tests {
             harness.state().sessions.chats()?.bot(made[0].id)?.role.name,
             "Reviewer"
         );
-        harness.get_by_label("Reviewer");
+        harness.get_by_role_and_label(button, "Reviewer");
         Ok(())
     }
 
