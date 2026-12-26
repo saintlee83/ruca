@@ -90,10 +90,10 @@ Cards are the main list content; all items reuse existing metadata, lineage and 
 
 Default-visible navigation surfaces that only read data the desktop already holds — 9 tasks (S 1 · M 8 · L 0)
 
-- ✓ [M] Rank palette matches, show Recent Workspaces, status and See more rows — `sidebar.rs jump_palette, controls.rs palette`
+- ✓ [M] Rank palette matches, show Recent Workspaces, status and See more rows — `sidebar/palette.rs, sidebar/palette/, controls.rs palette` — Words match in any order across project, workspace and branch. Single settings, typed web addresses and a project filter are included, and only commands that do something are listed. Without Orca's typo tolerance, highlighting and list of site endings.
 - ✓ [M] Add Current Tab, Open Tabs and Recent Chats & Terminals sections — `sidebar/recent_tabs.rs` — The jump palette shows six recent tabs, expands the list and resolves a tab by workspace and key.
 - ✓ [M] Add the Actions & Settings section — `sidebar.rs, shortcuts.rs, settings.rs`
-- ✓ [S] Add Create worktree "query" and Go to project rows — `sidebar.rs jump_palette`
+- ✓ [S] Add Create worktree "query" and Go to project rows — `sidebar/palette.rs`
 - ✓ [M] Complete Go to file: recents first, more-matches note, loading and 50,000-file notes, key hints, absolute paths — `search.rs QuickOpen` — Accepts `name.rs:42` and `name.rs:42:7`, also with a path. A file name with a colon goes first.
 - ✓ [M] Show a Switch Tab overlay on Ctrl+Tab with a Tab order setting — `tabs.rs recent, shortcuts.rs, settings.rs`
 - ✓ [M] Open the workspace board as a sidebar drawer with status lanes and counts — `board.rs, sidebar.rs`
