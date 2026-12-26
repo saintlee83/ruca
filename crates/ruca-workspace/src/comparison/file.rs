@@ -1,5 +1,5 @@
 //! Read one exact Git change. The stored target is untrusted on session restore.
-//! Git's pathspec parser is disabled and the raw record must still name exactly
+//! Its paths reach Git as literal ones, and the raw record must still name exactly
 //! the requested file before its patch can be returned to the viewer.
 use super::{Revision, command, files_command, name, root};
 use crate::{
@@ -190,9 +190,15 @@ impl Target {
     }
 }
 
+/// macOS would compose the names given to Git, which then misses a file whose name was committed
+/// decomposed.
+pub(super) const AS_NAMED: &str = "core.precomposeunicode=false";
+
 /// The patch of one file, after the record that says which file it is.
-const PATCH: [&str; 13] = [
-    "--literal-pathspecs",
+const PATCH: [&str; 15] = [
+    "--no-literal-pathspecs",
+    "-c",
+    AS_NAMED,
     "diff",
     "--no-ext-diff",
     "--no-textconv",
@@ -211,14 +217,30 @@ const PATCH: [&str; 13] = [
 
 /// Runs a command that still lacks its paths, and takes only the patch of exactly these.
 fn verified(mut git: Command, path: &str, old_path: Option<&str>) -> io::Result<Changes> {
-    git.arg(path).args(old_path);
+    let names = || [Some(path), old_path].into_iter().flatten();
+    for name in names() {
+        git.arg(format!(":(literal){name}"));
+        let folder = format!("{name}/");
+        // Of a file that became a folder, or was one, only its own change.
+        if !names().any(|other| other.starts_with(&folder)) {
+            let mut inside = String::new();
+            for c in folder.chars() {
+                match c {
+                    // Git for Windows would take a backslash in front for a separator.
+                    '*' | '?' | '[' => inside.extend(['[', c, ']']),
+                    '\\' => inside.push_str(r"[\\]"),
+                    c => inside.push(c),
+                }
+            }
+            git.arg(format!(":(exclude,glob){inside}**"));
+        }
+    }
     let result = complete_patch(git)?;
     if result.text.is_empty() {
         return Ok(result);
     }
     let (raw, text) = result.text.split_once("\0\0").ok_or_else(outdated)?;
-    // A literal directory still matches its descendants. A stale pair of
-    // rename paths can now describe two independent changes.
+    // A stale pair of rename paths can now describe two independent changes.
     let (record, paths) = raw.split_once('\0').ok_or_else(outdated)?;
     let renamed = record
         .split_whitespace()
@@ -252,13 +274,15 @@ pub(super) fn since(
 /// A file with conflicts against both of its sides.
 pub(super) fn conflict(worktree: &Path, path: &str) -> io::Result<Changes> {
     let mut git = files_command(worktree)?;
-    git.arg("--literal-pathspecs").args(super::DIFF);
-    git.args(["--full-index", "--", path]);
+    git.args(["--literal-pathspecs", "-c", AS_NAMED]);
+    git.args(super::DIFF).args(["--full-index", "--", path]);
     let result = complete_patch(git)?;
     // Git prints no record before such a patch, so the index has to say whose it is.
     let mut git = command(worktree);
     git.args([
         "--literal-pathspecs",
+        "-c",
+        AS_NAMED,
         "ls-files",
         "--unmerged",
         "-z",
@@ -313,6 +337,11 @@ fn read_status(mut git: Command) -> io::Result<Changes> {
     output_up_to(&mut git, 1024 * 1024)
 }
 
+/// Whether Git takes a file for a binary one. It looks no further for a zero byte.
+pub(super) fn binary(bytes: &[u8]) -> bool {
+    bytes[..bytes.len().min(8000)].contains(&0)
+}
+
 /// Opens a regular file relative to a capability: no link leads out of the workspace.
 pub(super) fn regular(worktree: &Path, path: &str) -> io::Result<cap_std::fs::File> {
     let dir = Dir::open_ambient_dir(worktree, cap_std::ambient_authority())?;
@@ -346,13 +375,20 @@ fn untracked(worktree: &Path, path: &str) -> io::Result<Changes> {
     // directories and is not restricted to a workspace. Cap both input and
     // displayed bytes.
     const LIMIT: usize = 256 * 1024;
-    let mut bytes = vec![];
-    regular(worktree, path)?
-        .take(LIMIT as u64 + 1)
-        .read_to_end(&mut bytes)?;
-    let mut text = format!("diff --git a/{path} b/{path}\nnew file\n");
+    let dir = Dir::open_ambient_dir(worktree, cap_std::ambient_authority())?;
+    let (mut bytes, mut mode) = (vec![], "");
+    if dir.symlink_metadata(path)?.is_symlink() {
+        // What a link names is its content to Git. Nobody follows it.
+        bytes = (dir.read_link_contents(path)?.into_os_string()).into_encoded_bytes();
+        mode = " mode 120000";
+    } else {
+        regular(worktree, path)?
+            .take(LIMIT as u64 + 1)
+            .read_to_end(&mut bytes)?;
+    }
+    let mut text = format!("diff --git a/{path} b/{path}\nnew file{mode}\n");
     let mut truncated = bytes.len() > LIMIT;
-    if bytes.contains(&0) {
+    if binary(&bytes) {
         text.push_str(&format!("Binary files /dev/null and b/{path} differ\n"));
     } else if !bytes.is_empty() {
         let content = String::from_utf8_lossy(&bytes);

@@ -3,6 +3,7 @@ use crate::diff::{
     begin_frame,
     fold_tests::{A, B, C},
     preference_tests::{MIXED, SPACE},
+    ranges,
 };
 use crate::state::Settings;
 use egui::{Event, Modifiers, PointerButton};
@@ -114,6 +115,27 @@ fn lines(name: &str, count: usize) -> String {
     (1..=count).map(|n| format!("{name} line {n}\n")).collect()
 }
 
+fn note_on(path: &str, line: u32) -> Note {
+    Note {
+        path: path.into(),
+        source: None,
+        line,
+        start_line: None,
+        selected_text: None,
+        text: "why".into(),
+        sent: false,
+    }
+}
+
+/// The line of a patch that is at the top of the view.
+fn top_line(h: &Window) -> String {
+    let stack = &h.state().stack;
+    let i = stack.section_at(stack.offset);
+    let (line, _) = stack.line_at(i, stack.offset - stack.tops[i]).unwrap();
+    let view = stack.sections[i].view.as_ref().unwrap();
+    view.text.lines().nth(line).unwrap().to_owned()
+}
+
 /// Forty changed files, every other one new, with thirty lines each.
 fn repo() -> (tempfile::TempDir, PathBuf) {
     let tmp = tempfile::tempdir().unwrap();
@@ -218,15 +240,7 @@ fn a_refresh_takes_the_mark_of_a_file_that_changed_and_keeps_a_note_whose_file_i
     // Out of view the marked files are read again all the same.
     assert!(h.state_mut().stack.reveal("f30"));
     finish(&mut h, |_| {});
-    let note = Note {
-        path: "f30".into(),
-        source: None,
-        line: 3,
-        start_line: None,
-        selected_text: None,
-        text: "why".into(),
-        sent: false,
-    };
+    let note = note_on("f30", 3);
     let page = &mut h.state_mut().stack;
     let view = page.sections[30].view.as_mut().unwrap();
     view.comments.begin(note.clone());
@@ -265,22 +279,29 @@ fn large_and_generated_files_wait_for_a_click_and_a_failed_read_can_be_tried_aga
     // Steps stop there, as there is something to see.
     press(&mut h, Modifiers::NONE);
     assert_eq!(h.state().stack.at, Some((0, 0)));
-    let buttons: Vec<_> = h.get_all_by_label("Load diff").collect();
+    let buttons: Vec<_> = h.get_all_by_label_contains("Load diff: ").collect();
     assert_eq!(buttons.len(), 3);
-    buttons[1].click();
     drop(buttons);
-    h.run_steps(2);
+    // A note on its header outlasts the click.
+    fn comments(h: &mut Window) -> &mut ranges::State {
+        let section = &mut h.state_mut().stack.sections[2];
+        &mut section.view.as_mut().unwrap().comments
+    }
+    comments(&mut h).begin(note_on("yarn.lock", 0));
+    click(&mut h, "Load diff: yarn.lock");
     finish(&mut h, |_| {});
     h.get_by_label_contains("+locked");
     assert_eq!(read(&h), 1);
+    let note = h.state().stack.unfinished();
+    assert_eq!(note, Some(note_on("yarn.lock", 0)));
+    *comments(&mut h) = Default::default();
 
     let lock = path.join("yarn.lock");
     h.state_mut().stack.outdate();
     fs::remove_file(&lock).unwrap();
     finish(&mut h, |_| {});
-    h.get_by_label("Retry");
     fs::write(&lock, "again\n").unwrap();
-    click(&mut h, "Retry");
+    click(&mut h, "Retry: yarn.lock");
     finish(&mut h, |_| {});
     h.get_by_label_contains("+again");
 }
@@ -347,6 +368,181 @@ fn text_far_from_the_view_is_let_go_and_its_marks_stay() {
     assert!(stack.sections[0].read() && !stack.sections[23].read());
     assert_eq!(stack.viewed, [23].into());
     assert!(stack.folded.contains(&23) && stack.sections[23].height.is_some());
+    // The mark is for that text only.
+    let read = |name: &str| {
+        let text = patch.lines().skip(23 * 8).map(|line| format!("{line}\n"));
+        let text = text.collect::<String>().replace("+changed n23", name);
+        let view = Box::new(DiffView::section(text, "n23"));
+        let truncated = false;
+        Ok(Read { view, truncated })
+    };
+    let stack = &mut h.state_mut().stack;
+    stack.take(23, read("+changed n23"));
+    assert_eq!(stack.viewed, [23].into());
+    stack.tidy(&(0..2), 0);
+    assert!(!stack.sections[23].read());
+    stack.take(23, read("+changed again"));
+    assert!(stack.viewed.is_empty());
+    stack.viewed.insert(23);
+    stack.take(23, Err(io::Error::other("gone")));
+    assert!(stack.viewed.is_empty());
+}
+
+/// Two files with conflicts, one of them settled for this side.
+fn conflicts() -> (tempfile::TempDir, PathBuf) {
+    let (tmp, path) = repo();
+    let write = |text: &str| {
+        for name in ["f00", "f02"] {
+            fs::write(path.join(name), text).unwrap();
+        }
+    };
+    git(&path, &["checkout", "-q", "."]);
+    git(&path, &["clean", "-qfd"]);
+    git(&path, &["switch", "-qc", "other"]);
+    write("their line\n");
+    git(&path, &["commit", "-qam", "theirs"]);
+    git(&path, &["switch", "-q", "main"]);
+    write("ours\n");
+    git(&path, &["commit", "-qam", "ours"]);
+    git(&path, &["read-tree", "-m", "main~", "main", "other"]);
+    let both = "<<<<<<<\nours\n=======\ntheir line\n>>>>>>>\n";
+    fs::write(path.join("f02"), both).unwrap();
+    (tmp, path)
+}
+
+#[test]
+fn a_mark_goes_with_a_change_that_the_patch_does_not_show() {
+    let (_tmp, path) = conflicts();
+    let write = |name: &str, bytes: &[u8]| fs::write(path.join(name), bytes).unwrap();
+    write("picture", b"a\0b");
+    write("text", b"text\n");
+    let mut h = window(Stack::new(&path, listed(&path)));
+    finish(&mut h, |_| {});
+    for name in ["f00", "picture", "text"] {
+        click(&mut h, &format!("Mark {name} as viewed"));
+    }
+    assert_eq!(h.state().stack.viewed, [0, 2, 3].into());
+    // Settled for the other side, of which the patch says as little as before.
+    write("f00", b"their line\n");
+    write("picture", b"a\0bc");
+    write("text", b"text\n");
+    h.state_mut().stack.refresh(listed(&path));
+    finish(&mut h, |_| {});
+    assert_eq!(h.state().stack.viewed, [3].into());
+}
+
+#[test]
+fn a_header_and_the_tree_count_the_lines_of_a_conflict_alike() {
+    let (_tmp, path) = conflicts();
+    let mut h = window(Stack::new(&path, listed(&path)));
+    finish(&mut h, |_| {});
+    let stack = &h.state().stack;
+    let header = &stack.sections[1].view.as_ref().unwrap().files[0];
+    let tree = &stack.files[1];
+    assert_eq!((&*tree.1, tree.2, tree.3), ("f02", 4, 0));
+    assert_eq!((header.2, header.3), (4, 0));
+}
+
+/// Side by side, drags over the two line numbers of the first of three files, and on to `down`.
+fn drag_split(down: Option<f32>) -> Window {
+    let mut h = page(&format!("{A}{}{}", added("two"), added("three")), true);
+    let line = |n| h.get_by_label(&format!("Add note on one:{n}")).rect();
+    let (from, mut to) = (line(1).center(), line(2).center());
+    to.y = down.unwrap_or(to.y);
+    drag(&mut h, from, to, 12);
+    h
+}
+
+#[test]
+fn a_drag_side_by_side_does_not_move_the_page_at_the_end_of_a_file() {
+    let mut h = drag_split(None);
+    assert_eq!(h.state().stack.offset, 0.0);
+    h.run_steps(2);
+    h.get_by_label("one:1-2");
+}
+
+#[test]
+fn a_drag_side_by_side_moves_the_page_at_its_edge_and_keeps_its_lines() {
+    let mut h = drag_split(Some(595.0));
+    assert!(h.state().stack.offset > 40.0);
+    // The file is out of view by now.
+    h.run_steps(2);
+    h.get_by_label("one:1-2");
+}
+
+/// The same with lines that are wrapped.
+fn long(name: &str) -> String {
+    added(name).replace("\n+", &(" and more".repeat(40) + "\n+"))
+}
+
+#[test]
+fn another_layout_keeps_the_line_at_the_top() {
+    let mut h = page(&(long("one") + &long("two")), false);
+    scroll(&mut h, 300.0);
+    let line = top_line(&h);
+    assert!(line.starts_with("+one"), "{line}");
+    for (wrap, split) in [(true, false), (false, false), (false, true), (true, false)] {
+        crate::diff::set_wrap(&h.ctx, wrap);
+        h.state_mut().stack.split = split;
+        h.run_steps(3);
+        assert_eq!(top_line(&h), line, "{wrap} {split}");
+    }
+}
+
+#[test]
+fn a_file_above_the_view_has_another_height_in_another_layout() {
+    let mut h = page(&(long("one") + &long("two") + &long("three")), false);
+    assert!(h.state_mut().stack.reveal("two"));
+    h.run_steps(3);
+    crate::diff::set_wrap(&h.ctx, true);
+    h.run_steps(3);
+    let top = header(&h, "two");
+    scroll(&mut h, -100.0);
+    let now = header(&h, "two");
+    assert!((now - top - 100.0).abs() < 1.5, "{top} to {now}");
+}
+
+#[test]
+fn the_line_at_the_top_stays_when_its_file_changes_above_it() {
+    let (_tmp, path) = repo();
+    let mut h = window(Stack::new(&path, listed(&path)));
+    assert!(h.state_mut().stack.reveal("f20"));
+    finish(&mut h, |_| {});
+    scroll(&mut h, 200.0);
+    let line = top_line(&h);
+    assert!(line.starts_with("+f20 line"), "{line}");
+    let text = lines("new", 5) + &lines("f20", 30);
+    fs::write(path.join("f20"), text).unwrap();
+    h.state_mut().stack.refresh(listed(&path));
+    finish(&mut h, |h| assert_eq!(top_line(h), line));
+    let view = h.state().stack.sections[20].view.as_ref().unwrap();
+    assert!(view.text.contains("+new line 5\n"));
+}
+
+fn copied(h: &mut Window) -> Option<String> {
+    h.input_mut().events.push(Event::Copy);
+    h.step();
+    let commands = &h.output().platform_output.commands;
+    commands.iter().find_map(|command| match command {
+        egui::OutputCommand::CopyText(text) => Some(text.clone()),
+        _ => None,
+    })
+}
+
+#[test]
+fn selected_text_stays_when_a_file_is_added_above_it() {
+    let (_tmp, path) = repo();
+    let mut h = window(Stack::new(&path, listed(&path)));
+    finish(&mut h, |_| {});
+    let line = h.get_by_label_contains("+f00 line 1\n").rect();
+    let from = egui::pos2(line.left() + 1.0, line.center().y);
+    drag(&mut h, from, from + vec2(60.0, 30.0), 1);
+    let text = copied(&mut h).expect("some lines are selected");
+    fs::write(path.join("above"), "new\n").unwrap();
+    h.state_mut().stack.refresh(listed(&path));
+    finish(&mut h, |_| {});
+    h.get_by_label("Mark above as viewed");
+    assert_eq!(copied(&mut h), Some(text));
 }
 
 #[test]
@@ -356,15 +552,6 @@ fn selected_text_can_still_be_copied_after_it_was_scrolled_away() {
     let row = line.height() / 64.0;
     let at = |n: f32| egui::pos2(line.left() + 1.0, line.top() + (n + 0.5) * row);
     drag(&mut h, at(4.0), at(6.0), 1);
-    let copied = |h: &mut Window| {
-        h.input_mut().events.push(Event::Copy);
-        h.step();
-        let commands = &h.output().platform_output.commands;
-        commands.iter().find_map(|command| match command {
-            egui::OutputCommand::CopyText(text) => Some(text.clone()),
-            _ => None,
-        })
-    };
     let text = copied(&mut h).expect("two lines are selected");
     assert!(text.starts_with("+one 01\n+one 02"), "{text}");
     scroll(&mut h, 1e6);

@@ -3,7 +3,7 @@
 use super::{DiffView, File, Note, pointer_held, preferences, step_pressed, tree::Tree};
 use crate::{controls, job::Job, theme};
 use eframe::egui::{
-    self, Align, Context, Id, Layout, Rect, Ui, UiBuilder, Vec2,
+    self, Align, Context, Id, Layout, Rect, Ui, UiBuilder, Vec2, WidgetInfo, WidgetType,
     scroll_area::{ScrollArea, State},
     text_selection::LabelSelectionState,
     vec2,
@@ -92,6 +92,8 @@ struct Section {
     body: f32,
     /// The frame it was last laid out in.
     fitted: Option<u64>,
+    /// The text that was let go, to know it again.
+    left: Option<Id>,
 }
 
 impl Section {
@@ -105,11 +107,24 @@ impl Section {
             height: None,
             body: 0.0,
             fitted: None,
+            left: None,
         }
     }
 
     fn read(&self) -> bool {
         matches!(self.patch, Patch::Read { .. })
+    }
+
+    /// Whether its patch becomes another one whenever the file does. Git names the object of a
+    /// tracked file there, but not of the others.
+    fn tells(&self) -> bool {
+        let whole = |view: &DiffView| view.text.contains("\n@@") && !view.text.contains('\u{fffd}');
+        self.read()
+            && match self.file.kind {
+                Kind::Conflict => false,
+                Kind::Untracked => self.view.as_deref().is_some_and(whole),
+                _ => true,
+            }
     }
 
     /// Whether it is going to be read once it comes near.
@@ -123,6 +138,8 @@ enum Place {
     /// How far the section's start is above the view, or below it if negative.
     Distance(f64),
     Line(usize),
+    /// So far below the start of a line, or that distance while the line is not shown.
+    Below(usize, f64, f64),
 }
 
 /// The top of the view, by what is there.
@@ -307,15 +324,18 @@ impl Stack {
             }
         }
         let to = |i: &usize| moved.get(*i).copied().flatten();
-        // Marked without its patch: nothing can tell whether that is still the same.
-        let unsure = |i: &usize| {
-            let read = to(i).is_some_and(|i| self.sections[i].read());
-            changed.contains(i) && !read && self.viewed.contains(i)
-        };
-        let keep = |marks: &BTreeSet<usize>| -> BTreeSet<usize> {
-            marks.iter().filter(|i| !unsure(i)).filter_map(to).collect()
-        };
+        let keep = |marks: &BTreeSet<usize>| marks.iter().filter_map(to).collect();
         (self.folded, self.viewed) = (keep(&self.folded), keep(&self.viewed));
+        for i in changed.iter().filter_map(to) {
+            // Marked, and nothing can tell whether what was marked is still the same.
+            if self.viewed.contains(&i) && !self.sections[i].tells() {
+                self.viewed.remove(&i);
+                self.fold(i, false);
+                if let Some(view) = &mut self.sections[i].view {
+                    view.viewed.clear();
+                }
+            }
+        }
         let reading = std::mem::take(&mut self.reading).into_iter();
         self.reading = reading
             .filter(|(i, _)| !changed.contains(i))
@@ -361,7 +381,7 @@ impl Stack {
     fn looked_at(&self) -> Option<Goal> {
         let laid = self.tops.len() == self.sections.len() + 1;
         let away = laid && self.offset >= 1.0;
-        self.goal.or_else(|| away.then(|| self.anchor(0.0)))
+        self.goal.or_else(|| away.then(|| self.anchor(0.0, 0)))
     }
 
     fn go(&mut self, section: usize, line: usize, top: usize) {
@@ -531,17 +551,20 @@ impl Stack {
     }
 
     /// What stays in place while the heights around it change.
-    fn anchor(&self, height: f64) -> Goal {
+    fn anchor(&self, height: f64, frame: u64) -> Goal {
         let mut section = self.section_at(self.offset);
-        let next = section + 1;
-        // Of a file whose height is only guessed the end is in the wrong place, so rather the
-        // header after it, unless its own is still in view.
-        if self.sections[section].height.is_none()
-            && self.offset > self.tops[section] + f64::from(self.row)
-            && next < self.sections.len()
-            && self.tops[next] < self.offset + height
-        {
-            section = next;
+        let known = |i: &usize| {
+            let section = &self.sections[*i];
+            section.height.is_some() && section.fitted.is_some_and(|last| last + 1 >= frame)
+        };
+        // Of a file whose height is only guessed, or from an earlier layout, the end is in the
+        // wrong place, so rather a header after it, unless its own is still in view.
+        if !known(&section) && self.offset > self.tops[section] + f64::from(self.row) {
+            let bottom = self.offset + height;
+            let mut after =
+                (section + 1..self.sections.len()).take_while(|i| self.tops[*i] < bottom);
+            let next = after.clone().find(known).or_else(|| after.next());
+            section = next.unwrap_or(section);
         }
         Goal {
             section,
@@ -579,13 +602,28 @@ impl Stack {
         if self.tops.len() != self.sections.len() + 1 {
             self.stack_up();
         }
-        let Goal { section, place } = self.goal.unwrap_or_else(|| self.anchor(height));
-        self.fit(ui, section, size.x);
+        let frame = ui.ctx().cumulative_pass_nr();
+        let Goal { section, place } = self.goal.unwrap_or_else(|| self.anchor(height, frame));
+        let line = |stack: &Self, line| {
+            let view = stack.sections[section].view.as_ref()?;
+            view.place(line).map(f64::from)
+        };
         let distance = match place {
-            Place::Distance(distance) => distance,
-            Place::Line(line) => {
-                let view = self.sections[section].view.as_ref();
-                view.map_or(0.0, |view| f64::from(view.place(line)))
+            Place::Distance(distance) => {
+                // The same line, should the lines now be laid out in another way.
+                let looked = self.line_at(section, distance);
+                let changed = self.fit(ui, section, size.x);
+                let looked = looked.filter(|_| changed);
+                let now = looked.and_then(|(at, below)| Some(line(self, at)? + below.min(row)));
+                now.unwrap_or(distance)
+            }
+            Place::Line(at) => {
+                self.fit(ui, section, size.x);
+                line(self, at).unwrap_or(0.0)
+            }
+            Place::Below(at, below, distance) => {
+                self.fit(ui, section, size.x);
+                line(self, at).map_or(distance, |top| top + below)
             }
         };
         let view = loop {
@@ -606,6 +644,15 @@ impl Stack {
             self.goal = None;
         }
         view
+    }
+
+    /// The line of the patch so far below a section's start, past its header, and how far
+    /// below that line's own start.
+    fn line_at(&self, section: usize, distance: f64) -> Option<(usize, f64)> {
+        let view = self.sections[section].view.as_ref();
+        let view = view.filter(|_| distance > f64::from(self.row))?;
+        let (line, top) = view.line_at(distance as f32)?;
+        Some((line, distance - f64::from(top)))
     }
 
     /// The sections in view, and those that would lose something if they were left out.
@@ -700,14 +747,21 @@ impl Stack {
     }
 
     fn take(&mut self, i: usize, result: io::Result<Read>) {
+        let looked = self.looked_at().filter(|goal| goal.section == i);
+        let looked = looked.and_then(|goal| match goal.place {
+            Place::Distance(distance) => Some((self.line_at(i, distance)?, distance)),
+            _ => None,
+        });
         let section = &mut self.sections[i];
-        let drawn = section.fitted.take().is_some();
+        let drawn = section.fitted.is_some();
         let old = section.view.take();
         let mut read = match result {
             Ok(read) => read,
             Err(error) => {
                 section.patch = Patch::Failed(error.to_string());
                 section.height = None;
+                // The next patch may be another one.
+                self.viewed.remove(&i);
                 if let Some(old) = old.filter(|old| old.noting()) {
                     self.stray = Some(old);
                 }
@@ -727,12 +781,23 @@ impl Stack {
                     if !drawn {
                         section.height = None;
                     }
+                    // What changed above the line that is looked at does not move it.
+                    if let Some(((line, below), distance)) = looked
+                        && let Some(line) = read.view.moved_line(&old, line)
+                    {
+                        let place = Place::Below(line, below, distance);
+                        self.goal = Some(Goal { section: i, place });
+                    }
                     read.view.restore_sections(&old, truncated, read.truncated);
                     read.view.keep_pictures(&mut old);
                     read.view
                 }
             }
             (_, old) => {
+                let left = section.left.take();
+                if left.is_some_and(|left| left != Id::new(&read.view.text)) {
+                    self.viewed.remove(&i);
+                }
                 let marks = (self.folded.contains(&i), self.viewed.contains(&i));
                 read.view.mark(marks);
                 if let Some(old) = old {
@@ -750,10 +815,11 @@ impl Stack {
                 self.stray = Some(stray);
             }
         }
-        if section.file.lines.is_none()
-            && let Some(file) = view.files.first()
-        {
-            (self.files[i].2, self.files[i].3) = (file.2, file.3);
+        if let Some(file) = view.files.first_mut() {
+            // Everywhere the numbers Git counts, which are not always the lines of the patch.
+            let lines = section.file.lines.unwrap_or((file.2, file.3));
+            (file.2, file.3) = lines;
+            (self.files[i].2, self.files[i].3) = lines;
         }
         section.view = Some(view);
         self.sync_marks(i);
@@ -872,6 +938,7 @@ impl Stack {
         {
             let section = &mut self.sections[i];
             text -= view_size(section);
+            section.left = section.view.as_ref().map(|view| Id::new(&view.text));
             (section.view, section.patch) = (None, Patch::Unread);
         }
     }
@@ -919,7 +986,7 @@ impl Stack {
         let view = self.settle(ui, content.size());
         let given = self.offset as f32;
         self.seen = Some(given);
-        let Goal { section, place } = self.anchor(0.0);
+        let Goal { section, place } = self.anchor(0.0, 0);
         if let Place::Distance(distance) = place {
             let left = Left(self.files[section].1.clone(), distance);
             ctx.data_mut(|data| data.insert_temp(id, left));
@@ -953,6 +1020,8 @@ impl Stack {
         let mut note = None;
         let mut next = 0;
         for i in self.drawn(view) {
+            let file = &self.sections[i].file;
+            let salt = Id::new((&file.path, file.kind)).value() as usize;
             let top = content.top() + (self.tops[i] - self.offset) as f32;
             let size = vec2(content.width(), self.height(i) as f32);
             let mut rect = Rect::from_min_size(egui::pos2(content.left(), top), size);
@@ -961,9 +1030,9 @@ impl Stack {
             if away {
                 rect = rect.translate(vec2(-1e5, 0.0));
             }
-            // The same IDs whichever sections are drawn before it.
-            ui.skip_ahead_auto_ids(i - next);
-            next = i + 1;
+            // The same IDs whichever sections are before it.
+            ui.skip_ahead_auto_ids(salt.wrapping_sub(next));
+            next = salt.wrapping_add(1);
             let mut child = ui.new_child(UiBuilder::new().max_rect(rect));
             if away {
                 child.set_clip_rect(rect);
@@ -1003,6 +1072,8 @@ impl Stack {
             let ui = &mut ui.new_child(builder.id_salt((&file.path, file.kind, "foot")));
             clicked = button.is_some_and(|label| {
                 let button = controls::ghost_button(ui, true, label);
+                let name = || format!("{label}: {}", file.path);
+                button.widget_info(|| WidgetInfo::labeled(WidgetType::Button, true, name()));
                 button.on_hover_text(&file.path).clicked()
             });
             let text = egui::RichText::new(text).size(12.0);
@@ -1015,8 +1086,8 @@ impl Stack {
         }
         if clicked {
             let section = &mut self.sections[i];
-            (section.bar, section.patch) = (None, Patch::Unread);
-            (section.view, section.height) = (None, None);
+            // Its header stays, with a note that is being written there.
+            (section.bar, section.patch, section.height) = (None, Patch::Unread, None);
             ui.ctx().request_repaint();
         }
         if self.sync_marks(i) {
@@ -1128,28 +1199,65 @@ impl DiffView {
     }
 
     /// How far down a line of the patch was laid out.
-    fn place(&self, line: usize) -> f32 {
-        let place = || {
-            let raw = &self.shown.as_ref()?.raw;
-            let mut line = raw.iter().position(|raw| *raw == line)?;
-            let galley = if self.split {
-                let (sides, old, _) = self.sides.as_ref()?;
-                line = *sides.rows.get(line)?;
-                old
-            } else {
-                &self.galley
-            };
-            // A wrapped line has several rows.
-            let mut ends = 0;
-            let mut rows = galley.as_ref()?.3.rows.iter();
-            let row = rows.find(|row| {
-                let found = ends == line;
-                ends += usize::from(row.row.ends_with_newline);
-                found
-            })?;
-            Some(row.pos.y)
+    fn place(&self, line: usize) -> Option<f32> {
+        let raw = &self.shown.as_ref()?.raw;
+        let mut line = raw.iter().position(|raw| *raw == line)?;
+        let galley = if self.split {
+            let (sides, old, _) = self.sides.as_ref()?;
+            line = *sides.rows.get(line)?;
+            old
+        } else {
+            &self.galley
         };
-        place().unwrap_or(0.0)
+        // A wrapped line has several rows.
+        let mut ends = 0;
+        let mut rows = galley.as_ref()?.3.rows.iter();
+        let row = rows.find(|row| {
+            let found = ends == line;
+            ends += usize::from(row.row.ends_with_newline);
+            found
+        })?;
+        Some(row.pos.y)
+    }
+
+    /// The line of the patch that was laid out so far down, and where it starts.
+    fn line_at(&self, height: f32) -> Option<(usize, f32)> {
+        let raw = &self.shown.as_ref()?.raw;
+        let galley = if self.split {
+            &self.sides.as_ref()?.1
+        } else {
+            &self.galley
+        };
+        let rows = &galley.as_ref()?.3.rows;
+        let within = rows.partition_point(|row| row.pos.y <= height);
+        let (mut line, mut top) = (0, 0.0);
+        for pair in rows.get(..within)?.windows(2) {
+            if pair[0].row.ends_with_newline {
+                (line, top) = (line + 1, pair[1].pos.y);
+            }
+        }
+        if self.split {
+            let sides = &self.sides.as_ref()?.0;
+            let side = |lines: &[Option<usize>]| lines.get(line).copied().flatten();
+            line = side(&sides.modified).or_else(|| side(&sides.removed))?;
+        }
+        Some((*raw.get(line)?, top))
+    }
+
+    /// Where a line of the patch before is in this one, unless lines changed on both sides of it.
+    fn moved_line(&self, old: &Self, line: usize) -> Option<usize> {
+        let before: Vec<_> = old.text.lines().collect();
+        let now: Vec<_> = self.text.lines().collect();
+        // Both name what changed elsewhere in the file.
+        let same = |(a, b): (&&str, &&str)| {
+            a == b || (["index ", "@@"].iter()).any(|s| a.starts_with(s) && b.starts_with(s))
+        };
+        if line < now.len() && before.iter().zip(&now).take(line + 1).all(same) {
+            return Some(line);
+        }
+        let below = before.len().checked_sub(line)?;
+        let mut after = before.iter().rev().zip(now.iter().rev()).take(below);
+        (below <= now.len() && after.all(same)).then(|| now.len() - below)
     }
 
     /// Whether something would end if this was not drawn: a note, a selection or a large picture.

@@ -103,10 +103,13 @@ fn parse(text: &str) -> Vec<File> {
         let old_path = renamed.then(|| fields.next().unwrap_or_default().to_owned());
         let path = fields.next().unwrap_or_default();
         if let Some(&at) = places.get(path) {
-            // The file of a conflict, beside the record of the conflict.
             let file: &mut File = &mut files[at];
-            file.record.push_str(record);
-            continue;
+            // The file of a conflict, beside the record of the conflict. Any other two only look
+            // the same because their names are no UTF-8.
+            if file.kind == Kind::Conflict {
+                file.record.push_str(record);
+                continue;
+            }
         }
         places.insert(path, files.len());
         files.push(File {

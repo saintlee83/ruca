@@ -209,9 +209,7 @@ fn untracked_lines(root: &Path, name: &str, counted: &mut Counted) -> io::Result
     file::regular(root, name)?
         .take(LIMIT)
         .read_to_end(&mut bytes)?;
-    // Git looks this far for a zero byte too.
-    let binary = bytes[..bytes.len().min(8000)].contains(&0);
-    let lines = if binary {
+    let lines = if file::binary(&bytes) {
         0
     } else {
         let ends = bytes.iter().filter(|byte| **byte == b'\n').count();

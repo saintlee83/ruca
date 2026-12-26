@@ -609,16 +609,18 @@ impl State {
                 }
             }
             if let Some(drag) = self.drag {
-                if let Some(pos) = released.map(|pair| pair.0).or(pointer)
-                    && let Some((at, zero)) = surface.endpoint(pos)
-                {
-                    self.selected = drag.span(at, zero, &self.points);
+                if let Some(pos) = released.map(|pair| pair.0).or(pointer) {
+                    // Once its file is scrolled away, the lines are those chosen until then.
+                    let end = surface.endpoint(pos);
+                    if let Some((at, zero)) = end {
+                        self.selected = drag.span(at, zero, &self.points);
+                    }
                     if released.is_some()
                         && drag.gutter
                         && let Some(span) = self.selected
                     {
-                        request = Some((span, surface.clip.clamp(pos)));
-                    } else if down && drag.gutter {
+                        request = Some((span, end.map_or(pos, |_| surface.clip.clamp(pos))));
+                    } else if down && drag.gutter && end.is_some() {
                         surface.auto_scroll(ui, pos);
                     }
                 }

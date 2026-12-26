@@ -769,16 +769,13 @@ fn line_counts(worktree: &Path) -> io::Result<(LineCounts, bool)> {
         }
         let out = git
             .args(["diff", "--no-ext-diff", "--no-textconv"])
-            .args(["--numstat", "--no-renames"])
+            .args(["--numstat", "-z", "--find-renames"])
             .args(staged.then_some("--cached"))
             .output();
         let Ok(out) = out else { continue };
-        for line in String::from_utf8_lossy(&out.stdout).lines() {
-            let mut fields = line.splitn(3, '\t');
-            if let (Some(a), Some(d), Some(path)) = (fields.next(), fields.next(), fields.next())
-                && let (Ok(a), Ok(d)) = (a.parse(), d.parse())
-            {
-                counts.insert((path.to_owned(), staged), (a, d));
+        for file in comparison::numstat::files(&String::from_utf8_lossy(&out.stdout)) {
+            if let Some(lines) = file.lines {
+                counts.insert((file.path.to_owned(), staged), lines);
             }
         }
     }
@@ -3650,6 +3647,28 @@ mod tests {
         assert_eq!(new.switch(&path)?, "Created new.");
         assert_eq!(track.switch(&path)?, "Switched to tracked.");
         assert_eq!(git(&["branch", "--show-current"]).1, "tracked\n");
+        Ok(())
+    }
+
+    #[test]
+    fn the_lines_of_a_renamed_file_are_counted_as_on_the_page() -> io::Result<()> {
+        let root = tempfile::tempdir()?;
+        let path = ruca_workspace::canonical_path(root.path())?;
+        let git = |args: &[&str]| {
+            let who = ["-c", "user.name=t", "-c", "user.email=t@example.invalid"];
+            let mut git = std::process::Command::new("git");
+            let out = git.current_dir(&path).args(who).args(args).output();
+            assert!(out.unwrap().status.success(), "{args:?}");
+        };
+        git(&["init", "-q", "-b", "main"]);
+        std::fs::write(path.join("old"), "line\n".repeat(20))?;
+        git(&["add", "."]);
+        git(&["commit", "-qm", "base"]);
+        git(&["mv", "old", "한글"]);
+        std::fs::write(path.join("한글"), "line\n".repeat(21))?;
+        git(&["add", "."]);
+        let (counts, _) = line_counts(&path)?;
+        assert_eq!(counts, [(("한글".into(), true), (1, 0))].into());
         Ok(())
     }
 

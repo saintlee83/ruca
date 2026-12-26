@@ -325,6 +325,10 @@ pub fn snapshot(worktree: &Path, base: &Base, scope: Scope) -> io::Result<(Revis
     let mut git = diff(&path, scope == Scope::WorkingTree)?;
     range(&mut git, &target, scope);
     git.arg("--");
-    // Some fifteen thousand files.
-    Ok((target, output_up_to(&mut git, 1024 * 1024)?))
+    let limit = match scope {
+        // Some fifteen thousand files.
+        Scope::CommittedFiles => 1024 * 1024,
+        _ => 256 * 1024,
+    };
+    Ok((target, output_up_to(&mut git, limit)?))
 }

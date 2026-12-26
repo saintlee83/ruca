@@ -248,3 +248,172 @@ fn a_changed_file_differs_from_its_listing_and_an_unchanged_one_does_not() -> io
     assert!(error.contains("name has characters"), "{error}");
     Ok(())
 }
+
+#[test]
+fn two_names_that_only_look_the_same_are_two_files() {
+    let head = "100644 100644 aa bb M";
+    let files = parse(&format!(":{head}\0a\u{fffd}\0:{head}\0a\u{fffd}\0"));
+    assert_eq!(files.len(), 2);
+}
+
+/// The files' own patches, one after the other, are what Git shows of everything.
+fn same_as_git(path: &Path, list: &List, args: &[&str]) -> io::Result<()> {
+    let mut whole = git::git(path);
+    whole
+        .env("GIT_DIFF_OPTS", "--unified=1000000")
+        .args(["-c", "core.quotePath=false", "diff"])
+        .args(["--no-ext-diff", "--no-textconv", "--no-color"])
+        .args(["--full-index", "--find-renames", "--submodule=short"])
+        .args(args);
+    let whole = String::from_utf8(git::checked(whole.output()?)?).unwrap();
+    let mut own = String::new();
+    for file in &list.files {
+        if matches!(file.kind, Kind::Untracked | Kind::Repository) {
+            continue;
+        }
+        let patch = list.whole.read(path, file)?;
+        assert!(!patch.truncated);
+        if let Some((added, removed)) = file.lines {
+            let body = patch.text.split_once("\n@@").map_or("", |(_, body)| body);
+            let count = |sign| body.lines().filter(|l| l.starts_with(sign)).count() as u32;
+            // Git counts no lines of a dirty submodule, though its patch has them.
+            if file.kind == Kind::Tracked && !patch.text.contains("\ndiff --git") {
+                assert_eq!((count('+'), count('-')), (added, removed), "{}", file.path);
+            }
+        }
+        own += &patch.text;
+    }
+    assert!(!whole.is_empty());
+    assert_eq!(own, whole, "{args:?}");
+    Ok(())
+}
+
+#[test]
+fn the_patches_of_all_files_together_are_git_s_own_diff() -> io::Result<()> {
+    let (dir, path) = repo();
+    let lib = dir.path().join("lib");
+    fs::create_dir(&lib)?;
+    git(&lib, &["init", "-q", "-b", "main"]);
+    for text in ["one\n", "two\n"] {
+        fs::write(lib.join("inside"), text)?;
+        commit_all(&lib);
+    }
+    let write = |name: &str, bytes: &[u8]| {
+        let file = path.join(name);
+        fs::create_dir_all(file.parent().unwrap()).unwrap();
+        fs::write(file, bytes).unwrap();
+    };
+    for name in [
+        "edited",
+        "gone",
+        "moved",
+        "swap",
+        "pack/in",
+        "pack/more",
+        "a [1]",
+        "a 1",
+        "한글",
+    ] {
+        write(name, lines(name).as_bytes());
+    }
+    write("picture", b"a\0b");
+    write("emptied", b"text\n");
+    write("ends", b"one\ntwo");
+    write("windows", b"one\r\ntwo\r\n");
+    write("locked", b"one\n");
+    write(".gitattributes", b"locked -diff\n");
+    git(&path, &["submodule", "--quiet", "add", "../lib", "sub"]);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::symlink;
+        write("typed", b"text\n");
+        write("script", b"run\n");
+        write("\"quoted\"\t*?\\/x", b"text\n");
+        write(":(glob)**", b"text\n");
+        symlink("edited", path.join("link"))?;
+        symlink("edited", path.join("unlinked"))?;
+    }
+    commit_all(&path);
+    let first = git(&path, &["rev-parse", "HEAD"]);
+    git(&path, &["switch", "-qc", "topic"]);
+
+    write("edited", (lines("edited") + "more\n").as_bytes());
+    fs::remove_file(path.join("gone"))?;
+    fs::remove_file(path.join("moved"))?;
+    write("there/moved", (lines("moved") + "more\n").as_bytes());
+    // A file becomes a folder, and a folder a file.
+    fs::remove_file(path.join("swap"))?;
+    write("swap/in", b"in\n");
+    write("swap/more", b"more\n");
+    fs::remove_dir_all(path.join("pack"))?;
+    write("pack", b"packed\n");
+    write("a [1]", b"text\n");
+    write("a 1", b"text\n");
+    write("한글", b"text\n");
+    write("picture", b"a\0c");
+    write("emptied", b"");
+    write("empty", b"");
+    write("ends", b"one\ntwo\n");
+    write("windows", b"one\ntwo\r\n");
+    write("locked", b"two\n");
+    git(&path.join("sub"), &["checkout", "-q", "HEAD^"]);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::{PermissionsExt, symlink};
+        fs::remove_file(path.join("typed"))?;
+        symlink("edited", path.join("typed"))?;
+        fs::set_permissions(path.join("script"), fs::Permissions::from_mode(0o755))?;
+        fs::remove_file(path.join("unlinked"))?;
+        write("unlinked", b"text\n");
+        fs::remove_file(path.join("link"))?;
+        symlink("elsewhere", path.join("link"))?;
+        fs::remove_dir_all(path.join("\"quoted\"\t*?\\"))?;
+        write("\"quoted\"\t*?\\", b"a file\n");
+        write(":(glob)**", b"more\n");
+    }
+    let unstaged = view(&path, ChangeView::Unstaged, Scope::WorkingTree);
+    same_as_git(&path, &unstaged, &[])?;
+    // Listed without their content.
+    git(&path, &["add", "-N", "there/moved", "swap/in"]);
+    let unstaged = view(&path, ChangeView::Unstaged, Scope::WorkingTree);
+    same_as_git(&path, &unstaged, &[])?;
+
+    git(&path, &["add", "-A"]);
+    let staged = view(&path, ChangeView::Staged, Scope::WorkingTree);
+    same_as_git(&path, &staged, &["--cached"])?;
+    let since = view(&path, ChangeView::Branch, Scope::WorkingTree);
+    same_as_git(&path, &since, &[&first])?;
+    commit_all(&path);
+    let committed = view(&path, ChangeView::Branch, Scope::Committed);
+    let topic = git(&path, &["rev-parse", "HEAD"]);
+    same_as_git(&path, &committed, &[&first, &topic])?;
+    same_as_git(&path, &commit(&path, &topic)?, &[&first, &topic])?;
+
+    // A merge is compared with its first parent.
+    git(&path, &["switch", "-q", "main"]);
+    write("own", b"own\n");
+    commit_all(&path);
+    git(&path, &["merge", "-q", "--no-ff", "-m", "merge", "topic"]);
+    let merge = git(&path, &["rev-parse", "HEAD"]);
+    same_as_git(&path, &commit(&path, &merge)?, &["HEAD^1", "HEAD"])?;
+    Ok(())
+}
+
+/// macOS keeps such a name as it was given, but Git composes the one it is asked for.
+#[cfg(target_os = "macos")]
+#[test]
+fn a_name_that_was_committed_decomposed_has_its_patch() -> io::Result<()> {
+    let (_dir, path) = repo();
+    let name = "e\u{301}";
+    fs::write(path.join(name), "one\n")?;
+    git(&path, &["-c", "core.precomposeunicode=false", "add", "-A"]);
+    git(&path, &["commit", "-qm", "commit"]);
+    git(&path, &["config", "core.precomposeunicode", "true"]);
+    fs::write(path.join(name), "two\n")?;
+    let unstaged = view(&path, ChangeView::Unstaged, Scope::WorkingTree);
+    assert!(patch(&path, &unstaged, name)?.contains("+two"));
+    let head = git(&path, &["rev-parse", "HEAD"]);
+    let one = commit(&path, &head)?;
+    assert!(patch(&path, &one, name)?.contains("+one"));
+    Ok(())
+}

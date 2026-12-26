@@ -289,13 +289,23 @@ fn untracked_files_are_individual_additions_and_do_not_follow_links_or_directory
             .text
             .contains("Binary files")
     );
+    // Git looks for a zero byte in the first 8000 bytes only.
+    fs::write(path.join("late"), "x".repeat(8000) + "\0")?;
+    let late = target("late", Source::Untracked).read(path)?.text;
+    assert!(late.contains("@@ -0,0 +1,1 @@\n+xxx"));
     fs::write(path.join("large"), "한".repeat(150_000))?;
     let large = target("large", Source::Untracked).read(path)?;
     assert!(large.truncated && large.text.len() <= 256 * 1024);
     #[cfg(unix)]
     {
-        std::os::unix::fs::symlink("file", path.join("link"))?;
-        assert!(target("link", Source::Untracked).read(path).is_err());
+        fs::write(path.join("secret"), "not shown\n")?;
+        std::os::unix::fs::symlink("secret", path.join("link"))?;
+        let link = target("link", Source::Untracked).read(path)?.text;
+        git(path, &["add", "-N", "link"]);
+        let git_s_own = target("link", Source::Unstaged).read(path)?.text;
+        let shown = |patch: &str| patch[patch.find("--- ").unwrap()..].replace("+1,1 ", "+1 ");
+        assert_eq!(shown(&link), shown(&git_s_own));
+        assert!(link.contains("+secret\n") && !link.contains("not shown"));
     }
     git(path, &["add", name]);
     assert!(file.read(path).is_err());
@@ -309,7 +319,8 @@ fn invalid_saved_diff_targets_and_directory_or_glob_pathspecs_never_expand() -> 
     fs::create_dir(path.join("dir"))?;
     fs::write(path.join("dir/one"), "private\n")?;
     git(path, &["add", "."]);
-    assert!(target("dir", Source::Staged).read(path).is_err());
+    let folder = target("dir", Source::Staged).read(path)?.text;
+    assert!(folder.is_empty(), "{folder}");
     #[cfg(unix)]
     assert!(
         target(":(glob)**", Source::Staged)
@@ -576,6 +587,10 @@ fn viewer_patches_hold_whole_files_until_those_are_too_large() -> io::Result<()>
         assert!(text.contains("@@ -47,7 +47,7 @@"));
         assert!(!text.contains("\n line 200\n"));
     }
+    // One patch of everything ends where the CLI says it does, unlike a list of the files.
+    let main = Base::Primary;
+    let (_, everything) = comparison::read(path, &main, Scope::Committed)?;
+    assert!(everything.truncated && everything.text.len() <= 256 * 1024);
     Ok(())
 }
 

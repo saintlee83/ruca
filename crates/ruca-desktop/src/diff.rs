@@ -983,6 +983,8 @@ impl DiffView {
             ui.set_clip_rect(ui.clip_rect().intersect(content));
             ui.add_space(margin);
             let width = (ui.available_width() / 2.0).floor();
+            // The areas of the columns take what a file above asked of the page.
+            let asked = section.then(|| ui.ctx().viewport(|v| v.this_pass.scroll_delta.0.y));
             ui.horizontal_top(|ui| {
                 ui.spacing_mut().item_spacing.x = 0.0;
                 for (side, galley) in columns.into_iter().enumerate() {
@@ -1014,7 +1016,11 @@ impl DiffView {
                                             origin_y = origin.y;
                                         }
                                         let mut surface = marked.then(|| {
-                                            ranges::Surface::new(clip.intersect(column), origin.x)
+                                            // Its height is the page's, whose edges scroll.
+                                            let width =
+                                                clip.x_range().intersection(column.x_range());
+                                            let clip = Rect::from_x_y_ranges(width, clip.y_range());
+                                            ranges::Surface::new(clip, origin.x)
                                         });
                                         let lines = [&sides.removed, &sides.modified][side];
                                         let mut shapes = Vec::new();
@@ -1057,6 +1063,7 @@ impl DiffView {
                 ui.painter()
                     .vline(drawn.left() + width, drawn.y_range(), (1.0, p.border));
             });
+            ui.scroll_with_delta(egui::vec2(0.0, asked.unwrap_or(0.0)));
             let clip = ui.clip_rect();
             let band_for = |row: usize| {
                 let placed = first.rows.get(row)?;
