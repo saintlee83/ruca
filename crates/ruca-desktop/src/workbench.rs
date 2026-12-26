@@ -34,7 +34,7 @@ mod terminal_chat;
 mod terminal_launch;
 mod terminal_reopen;
 mod text_layout;
-mod typing;
+pub(crate) mod typing;
 mod word_wrap;
 pub(crate) use tab_closing::{ClosingTabs, ReturnInput};
 pub(crate) use tab_input::QueuedSwitch;
@@ -2701,10 +2701,12 @@ impl Desktop {
         // A place in the source waits, so the rendered view gives way to it.
         toggle |= focused
             && preview
-            && ui.data(|d| {
-                d.get_temp::<crate::terminal::SourcePosition>(id.with("terminal-position"))
-                    .is_some()
-            });
+            && (self.search.waits_for(&doc.path)
+                || matches!(&self.reveal_line, Some((path, _)) if *path == doc.path)
+                || ui.data(|d| {
+                    d.get_temp::<crate::terminal::SourcePosition>(id.with("terminal-position"))
+                        .is_some()
+                }));
         let full = self
             .workspace
             .as_ref()
@@ -3230,7 +3232,7 @@ impl Desktop {
             reveal = Some(marker);
             focus = true;
         }
-        // A line asked for from a search result, once its file is the one shown.
+        // A line asked for, once its file is the one shown.
         if focused
             && self
                 .reveal_line
@@ -3249,6 +3251,10 @@ impl Desktop {
         {
             let at = position.byte(&doc.text);
             reveal = Some(at..at);
+            focus = true;
+        }
+        if focused && let Some(found) = self.search.take_place(&doc.path, &doc.text) {
+            reveal = Some(found);
             focus = true;
         }
         let mut display = self.workspace.as_deref().and_then(|root| {
@@ -4245,13 +4251,7 @@ impl Desktop {
                 }
                 return;
             }
-            Command::Search => {
-                // Orca's Find: the Explorer's field takes the keyboard, and the text of what
-                // it holds is searched.
-                self.right_sidebar_open = true;
-                self.activity = Activity::Explorer;
-                self.search.find();
-            }
+            Command::Search => self.find_in_files(ctx),
             _ => {}
         }
         let Some(workspace) = self.workspace.clone() else {

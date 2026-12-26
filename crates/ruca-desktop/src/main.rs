@@ -3949,6 +3949,11 @@ impl Desktop {
         self.follow_bot_chat(ctx);
         if self.right_sidebar_open && self.workspace.is_some() && self.page == Page::Workbench {
             self.right_sidebar(ctx);
+            if self.activity != right_sidebar::Activity::Explorer {
+                self.search.out_of_sight();
+            }
+        } else {
+            self.search.out_of_sight();
         }
         terminal::claude_panel::begin_frame(ctx, self.settings.claude_diff_panel_notice_seen);
         self.creation_panel(ctx);
@@ -9177,7 +9182,7 @@ mod tests {
         assert_eq!(harness.query_all_by_label("log.txt").count(), 2);
 
         // No name holds the text, so once the names are in, Enter asks for the text, and a
-        // line found opens its file with the cursor on it.
+        // line found opens its file with the match selected: the cursor is behind it.
         harness.key_press_modifiers(
             egui::Modifiers::COMMAND | egui::Modifiers::SHIFT,
             egui::Key::F,
@@ -9191,7 +9196,7 @@ mod tests {
         harness.run_steps(4);
         harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::F);
         harness.run_steps(3);
-        assert_eq!(harness.state().find.as_ref().unwrap().cursor, 8);
+        assert_eq!(harness.state().find.as_ref().unwrap().cursor, 14);
         assert_eq!(harness.state().error, None);
         Ok(())
     }
