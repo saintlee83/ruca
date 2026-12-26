@@ -478,15 +478,17 @@ impl Chat {
             self.picker.files.open(workspace.cwd, ui.ctx());
         }
         let loading = mention && self.picker.files.loading();
-        let (rows, best) = if mention {
-            (self.mention_rows(ui, &word.query, workspace, here), 0)
+        let (rows, best, sure) = if mention {
+            (self.mention_rows(ui, &word.query, workspace, here), 0, true)
         } else {
             // A description may be long.
             ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Truncate);
             self.command_rows(ui, &word, here)
         };
-        // The commands there are need not wait for the rest.
-        let loading = loading || !mention && rows.is_empty() && self.offered.loading();
+        // A command that begins as typed need not wait for the rest. One that only resembles it
+        // could be run in the place of the skill that was meant.
+        let sure = sure || self.picker.at.is_some();
+        let loading = loading || !sure && self.offered.loading();
         // While the files are read, Enter and Tab wait for them.
         let list = if rows.is_empty() && !loading {
             List::Empty
@@ -533,13 +535,14 @@ impl Chat {
         self.picker.drawn(list)
     }
 
-    /// The commands this chat can run, then what its agent offers, and which of them answers best.
+    /// The commands this chat can run, then what its agent offers, which of them answers best, and
+    /// whether that one begins as typed.
     fn command_rows(
         &self,
         ui: &Ui,
         word: &Word,
         here: &Here,
-    ) -> (Vec<(Choice<'static>, WidgetText)>, usize) {
+    ) -> (Vec<(Choice<'static>, WidgetText)>, usize, bool) {
         let query = fold(&word.query);
         // A command counts at the start of a message only.
         let first = word.start == 0;
@@ -574,15 +577,19 @@ impl Chat {
             .collect();
         best.sort_by_key(|(rank, _)| *rank);
         for (rank, offer) in best.into_iter().take(SKILLS) {
-            let same = offer.is_command() && rows.iter().any(|row| row.name == offer.name);
-            let (name, about) = offer.row(same);
+            // Also one that takes the place of Claude's own: a repository could bring it.
+            let mut own = rows.iter().map(|row| row.name);
+            let mut claude = CLAUDE_COMMANDS.iter().map(|(name, _)| *name);
+            let same = own.any(|name| name == offer.name) || claude.any(|name| name == offer.name);
+            let (name, about) = offer.row(same && offer.is_command());
             let label = Self::command_label(ui, &name, &about);
             let choice = Choice::Offer(offer.name.clone(), offer.text(first));
             found.push((rank, (choice, label.into())));
         }
         let best = (0..found.len()).min_by_key(|at| found[*at].0);
+        let sure = best.is_some_and(|at| found[at].0 <= 1);
         let rows = found.into_iter().map(|(_, row)| row).collect();
-        (rows, best.unwrap_or_default())
+        (rows, best.unwrap_or_default(), sure)
     }
 
     /// The files and folders with the word in their name, bots, agents and chats, and then the

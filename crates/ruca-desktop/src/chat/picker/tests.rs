@@ -512,9 +512,10 @@ fn the_user_s_claude_commands_are_there_as_soon_as_the_list_opens_again() -> io:
     assert_eq!(h.state().composer(), "/zz-ops:deploy ");
     assert!(writing(&h) && h.state().pending.is_none() && h.state().error.is_none());
 
-    // Claude runs this one instead of its own.
+    // Claude runs this one instead of its own, and anyone can have put it there.
     write(&mut h, "/review");
-    assert_eq!(rows(&h, "/review "), ["/review Command · Our review"]);
+    let ours = "/review Command in .claude/commands/review.md · Our review";
+    assert_eq!(rows(&h, "/review "), [ours]);
     // Ruca's is another one, so it is told which is which.
     write(&mut h, "/plan");
     let ours = "/plan Command in .claude/commands/plan.md · Our plan";
@@ -622,6 +623,23 @@ fn enter_waits_for_the_first_look_but_not_with_a_command_of_ruca() -> io::Result
     wait(&mut h, |h| rows(h, "/zz-late").len() == 1);
     press(&mut h, Key::Enter);
     assert_eq!(h.state().composer(), "/zz-late ");
+
+    // The history is no more than like it, and must not open in the place of a skill.
+    let gate = h.state_mut().offered.stall(&ctx, "history");
+    write(&mut h, "/history");
+    assert_eq!(rows(&h, "/resume ").len(), 1);
+    press(&mut h, Key::Enter);
+    assert_eq!(h.state().composer(), "/history");
+    drop(gate);
+    wait(&mut h, |h| rows(h, "/history ").len() == 1);
+    press(&mut h, Key::Enter);
+    assert_eq!(h.state().composer(), "/history ");
+    // Unless it was gone to.
+    let _gate = h.state_mut().offered.stall(&ctx, "history");
+    write(&mut h, "/history");
+    press(&mut h, Key::ArrowDown);
+    press(&mut h, Key::Tab);
+    assert_eq!(h.state().composer(), "/resume ");
 
     let _gate = h.state_mut().offered.stall(&ctx, "zz-late");
     write(&mut h, "/perm");

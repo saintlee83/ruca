@@ -277,6 +277,12 @@ fn below(root: &Root, deep: usize, wanted: fn(&str) -> bool) -> Vec<(PathBuf, Ve
         within.then_some(real)
     };
     let (mut found, mut seen, mut looked) = (vec![], BTreeSet::new(), 0);
+    // The manifest of a plugin can name a single file.
+    let name = root.folder.file_name().and_then(|name| name.to_str());
+    if let Some(name) = name.filter(|name| wanted(name) && root.folder.is_file()) {
+        let file = allowed(&root.folder).map(|real| (real, vec![name.to_owned()]));
+        return file.into_iter().collect();
+    }
     let mut waiting = VecDeque::from([(root.folder.clone(), vec![])]);
     while let Some((folder, names)) = waiting.pop_front() {
         // A link can lead back to a folder above it.
@@ -332,28 +338,35 @@ struct Head {
     name: Option<String>,
     /// The first words below the front matter.
     begins: Option<String>,
+    /// Claude knows such a skill only once it works on a file that its `paths` name.
+    later: bool,
 }
 
 fn read(file: PathBuf, skill: bool) -> Option<Head> {
     let (text, _) = start_of(&file).ok()??;
     let (front, body) = crate::markdown::split_front_matter(&text);
     let of = |key| front.and_then(|front| field(front, key));
-    let says = |key, value: &str| {
-        let word = of(key);
-        let word = word.as_deref().and_then(|it| it.split_whitespace().next());
-        word.is_some_and(|word| word.eq_ignore_ascii_case(value))
+    // Claude takes any word but these for a no.
+    let says = |key| {
+        let text = of(key)?;
+        let word = text.split_whitespace().next()?;
+        let yes = ["true", "yes", "on", "1"];
+        Some(yes.iter().any(|yes| yes.eq_ignore_ascii_case(word)))
     };
+    let paths = of("paths").unwrap_or_default();
+    let mut paths = paths.split([' ', ',', '"', '\'', '[', ']']);
     let mut lines = body.lines().map(|line| line.trim_start_matches(['#', ' ']));
     let begins = lines.find(|line| line.contains(char::is_alphanumeric));
     Some(Head {
         name: of("name"),
         begins: begins.and_then(|text| line(text, ABOUT)),
+        later: paths.any(|path| !["", "-", "**", "/**"].contains(&path)),
         found: Found {
             skill,
             about: of("description").and_then(|text| line(&text, ABOUT)),
             hint: of("argument-hint").and_then(|text| line(&text, HINT)),
-            off: says("user-invocable", "false"),
-            asked_only: says("disable-model-invocation", "true"),
+            off: says("user-invocable") == Some(false),
+            asked_only: says("disable-model-invocation") == Some(true),
             file,
             name: String::new(),
         },
@@ -415,10 +428,19 @@ fn claude_files(root: &Root, skills: bool, plugin: Option<&str>) -> Vec<Found> {
         let Some(head) = read(file, skills) else {
             continue;
         };
+        if head.later && skills && plugin.is_none() {
+            continue;
+        }
         let name = if skills {
-            // Claude knows a skill by its folder too, also when it does not take the name.
-            let given = head.name.filter(|name| sayable(name));
-            given.or_else(|| folder_name(&root.folder, &names))
+            // Claude goes by the folder first, and also knows a skill by the name it gives itself.
+            let folder = above.last().filter(|name| sayable(name)).cloned();
+            let given = folder.or(head.name);
+            // The folder of a plugin that is a skill itself is only named after its version.
+            let whole = plugin.filter(|_| root.inside.contains(&root.folder));
+            given.or_else(|| match whole {
+                Some(plugin) => Some(plugin.to_owned()),
+                None => folder_name(&root.folder, &names),
+            })
         } else {
             let file = last.strip_suffix(".md").filter(|_| !is_skill(last));
             let parts: Vec<_> = above.iter().map(String::as_str).chain(file).collect();
@@ -446,10 +468,12 @@ fn claude(homes: &Homes, project: &Project, workspace: &Path) -> Vec<Found> {
         let folder = format!(".claude/{kind}");
         let mut roots: Vec<_> = homes.own(kind).into_iter().collect();
         roots.extend(project.roots(&[&folder], true));
-        // A linked worktree without the folder has that of the main checkout.
+        // A linked worktree without the folder has that of the main checkout, which a bare
+        // repository does not have.
         let top = project.top().filter(|top| !top.join(&folder).exists());
         roots.extend(
             top.and_then(|top| codex_plugins::main_checkout(top))
+                .filter(|main| main.join(".git").is_dir())
                 .map(|main| Root {
                     folder: main.join(&folder),
                     inside: vec![main],
@@ -460,6 +484,16 @@ fn claude(homes: &Homes, project: &Project, workspace: &Path) -> Vec<Found> {
         }
     }
     let Some(own) = &homes.own else { return found };
+    // It says nothing of what a plugin brings.
+    let settings = plugin_sources::settings(own, Some(workspace));
+    for this in &mut found {
+        let mut set = settings.iter().rev();
+        match set.find_map(|of| of["skillOverrides"][&this.name].as_str()) {
+            Some("off") => this.off = true,
+            Some("user-invocable-only") => this.asked_only = true,
+            _ => {}
+        }
+    }
     for (id, root) in plugin_sources::plugins(own, Some(workspace)) {
         let manifest = plugin_sources::json(&root.join(".claude-plugin/plugin.json"));
         let name = manifest["name"].as_str().unwrap_or(&id);
@@ -470,15 +504,13 @@ fn claude(homes: &Homes, project: &Project, workspace: &Path) -> Vec<Found> {
             folder,
             inside: vec![root.clone()],
         };
+        // Unlike the user's own, its commands come before its skills.
+        for place in plugin_sources::commands(&root) {
+            found.extend(claude_files(&at(place), false, Some(name)));
+        }
         for folder in plugin_sources::skill_folders(&root) {
             found.extend(claude_files(&at(folder), true, Some(name)));
         }
-        found.extend(claude_files(&at(root.join("commands")), false, Some(name)));
-    }
-    let settings = plugin_sources::settings(own, Some(workspace));
-    for this in &mut found {
-        let set = |of: &Value| Some(of["skillOverrides"][&this.name].as_str()? == "off");
-        this.off |= settings.iter().rev().find_map(set) == Some(true);
     }
     found
 }

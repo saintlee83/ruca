@@ -70,8 +70,9 @@ fn field(front: &str, key: &str) -> Option<String> {
         Some(rest) if rest.chars().all(|c| "+-0123456789".contains(c)) => "",
         _ => first,
     };
-    // A value goes on over the indented lines after it.
-    let more = lines.take_while(|l| l.trim().is_empty() || l.starts_with([' ', '\t']));
+    // A value goes on over the indented lines after it, and a list need not be indented.
+    let more = lines
+        .take_while(|l| l.trim().is_empty() || l.starts_with([' ', '\t']) || l.starts_with("- "));
     let joined = |text: &str| text.split_whitespace().collect::<Vec<_>>().join(" ");
     let value = joined(
         &std::iter::once(first)

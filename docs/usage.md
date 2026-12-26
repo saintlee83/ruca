@@ -424,15 +424,15 @@ The `/` list shows what the agent of the chat finds itself, from the project's f
 
 | Agent | In the list | Written as |
 | --- | --- | --- |
-| Claude | Skills, your commands in `.claude/commands` of the project and of your home folder, and those of enabled plugins | `/name`; a command in a subfolder is `/folder:name` |
+| Claude | Skills, your commands in `.claude/commands` of the project and of your home folder, and those of enabled plugins | `/name`, for a skill the name of its folder; a command in a subfolder is `/folder:name` |
 | Codex | Skills | `$name`, or `[$name](file)` if several skills have the name or Codex does not take it as it is |
 | Copilot | Skills | `/name` |
 | OpenCode | Skills | In words, as in "Use the name skill": in a chat OpenCode loads a skill that it is asked for, and reads a `/` command as text |
 | Gemini | None, as Gemini runs no skill by name here | |
 
-The hint a command gives for its argument stands behind its name. If two have the same name, the list says which file you get. With Claude yours in the home folder comes before the project's, and a skill before a command; a command named like one of Claude's own, such as `/review`, takes its place. One named like a command of Ruca's, such as `/plan`, is a row of its own: choose that row to send it to Claude. What is switched off, or not meant for you to call, is left out, and so is a file behind a link that leads out of the repository or your home folder.
+The hint a command gives for its argument stands behind its name. If two have the same name, the list says which file you get. With Claude yours in the home folder comes before the project's, and a skill before a command; a skill or command named like one of Claude's own, such as `/review`, takes its place, and the list says which file that is. One named like a command of Ruca's, such as `/plan`, is a row of its own: choose that row to send it to Claude. What is switched off, or not meant for you to call, is left out. So is a Claude skill with `paths`, which Claude knows only once it works on such a file, and a file behind a link that leads out of the repository or your home folder.
 
-A message that begins with a command reaches the agent as one, also in a chat with a **Goal** and as the first message to a Claude bot. Claude is told the goal as well, except with `/compact`, `/context`, `/init` and `/review`. Copilot and Gemini are not told it with that message.
+A message that begins with a command reaches the agent as one, also in a chat with a **Goal** and as the first message to a Claude bot. Claude is told the goal as well, except with `/compact`, `/context`, `/init` and `/review`. Copilot and Gemini are not told it with a message that begins with `/` and a word, also if that is no command, as in `/tmp is full`. If you **Steer** a message with a `$name` into a turn of Codex, Codex does not load the skill first: it is left to the agent to open it.
 
 #### Side chats
 

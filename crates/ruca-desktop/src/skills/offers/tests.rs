@@ -82,10 +82,14 @@ fn claude_s_commands_have_the_names_and_the_words_claude_gives_them() -> io::Res
     f.write(&format!("{commands}/pack/SKILL.md"), "Packs")?;
     f.write(&format!("{commands}/pack/parts.md"), "")?;
     f.write(&format!("{commands}/pack/more/in.md"), "")?;
-    // Nothing Claude would run.
+    // Nothing Claude would run. Whatever is no yes is a no to it.
+    for (at, no) in ["\"false\"", "no", "off", "0"].iter().enumerate() {
+        let head = format!("---\nuser-invocable: {no}\n---\n");
+        f.write(&format!("{commands}/quiet{at}.md"), &head)?;
+    }
     f.write(
-        &format!("{commands}/quiet.md"),
-        "---\nuser-invocable: \"false\"\n---\n",
+        &format!("{commands}/told.md"),
+        "---\nuser-invocable: Yes # by hand\n---\n",
     )?;
     for name in ["two words.md", "BIG.MD", "notes.txt", ".hidden.md"] {
         f.write(&format!("{commands}/{name}"), "")?;
@@ -99,6 +103,7 @@ fn claude_s_commands_have_the_names_and_the_words_claude_gives_them() -> io::Res
             "/open Command · name: x",
             "/pack Command · Packs",
             "/pack:more:in Command",
+            "/told Command",
             "/한글 Command · 두 줄",
         ]
     );
@@ -146,6 +151,73 @@ fn the_one_claude_runs_is_offered_with_where_it_is_from() -> io::Result<()> {
 }
 
 #[test]
+fn claude_goes_by_the_folder_of_a_skill_and_not_by_the_name_in_it() -> io::Result<()> {
+    let f = Folders::new()?;
+    // `/ship` is the second one, whatever the first one says.
+    f.skill("home/.claude/skills/one", "ship")?;
+    f.skill("repo/.claude/skills/ship", "other")?;
+    f.skill("repo/.claude/skills/two words", "words")?;
+    f.skill("repo/.claude/skills/off", "on")?;
+    f.write(
+        "home/.claude/settings.json",
+        r#"{"skillOverrides":{"off":"off","ship":"user-invocable-only","words":"name-only"}}"#,
+    )?;
+    let found = f.offers(Provider::Claude, "repo");
+    assert_eq!(
+        rows(&found),
+        [
+            "/one Skill · About ship",
+            "/ship Skill · About other",
+            "/words Skill · About words",
+        ]
+    );
+    // Only the user can call this one, so within a text it is none.
+    assert!(found[0].inner && !found[1].inner);
+    Ok(())
+}
+
+#[test]
+fn a_skill_that_waits_for_its_files_is_none_yet() -> io::Result<()> {
+    let f = Folders::new()?;
+    let waits = [
+        "src/**",
+        "\n- \"src/**\"",
+        "\n  - '**'\n  - src/**",
+        "[src/*.rs]",
+    ];
+    let paths = ["\"**\"", "[]", "\n- '**'"];
+    for (at, paths) in waits.iter().chain(&paths).enumerate() {
+        let head = format!("---\ndescription: x\npaths: {paths}\n---\n");
+        f.write(&format!("repo/.claude/skills/s{at}/SKILL.md"), &head)?;
+        // It leaves its name to another one until then.
+        f.write(&format!("repo/.claude/commands/s{at}.md"), &head)?;
+    }
+    let found = f.offers(Provider::Claude, "repo");
+    let skills: Vec<_> = found.iter().map(|offer| offer.skill).collect();
+    assert_eq!(skills, [false, false, false, false, true, true, true]);
+    Ok(())
+}
+
+#[test]
+fn a_bare_repository_has_no_main_checkout_beside_it() -> io::Result<()> {
+    let f = Folders::new()?;
+    for (bare, tree) in [("bare/foo.git", "bare/tree"), ("proj/.bare", "proj/tree")] {
+        let own = f.root.join(bare).join("worktrees/tree");
+        f.write(&format!("{bare}/worktrees/tree/commondir"), "../..\n")?;
+        f.write(
+            &format!("{tree}/.git"),
+            &format!("gitdir: {}\n", own.display()),
+        )?;
+    }
+    f.write("proj/.git", "gitdir: ./.bare\n")?;
+    f.write("bare/.claude/commands/beside.md", "")?;
+    f.write("proj/.claude/commands/beside.md", "")?;
+    assert!(f.texts(Provider::Claude, "bare/tree").is_empty());
+    assert!(f.texts(Provider::Claude, "proj/tree").is_empty());
+    Ok(())
+}
+
+#[test]
 fn a_linked_worktree_without_commands_has_those_of_the_main_checkout() -> io::Result<()> {
     let f = Folders::new()?;
     f.write("repo/.claude/commands/ship.md", "")?;
@@ -183,6 +255,53 @@ fn a_claude_plugin_puts_its_name_in_front() -> io::Result<()> {
     )?;
     let found = ["/papers:make:index", "/papers:pdf"];
     assert_eq!(f.texts(Provider::Claude, "repo"), found);
+
+    // What its manifest names takes the place of the usual folder of commands.
+    f.write(
+        &format!("{at}/.claude-plugin/plugin.json"),
+        r#"{"name":"papers","commands":["./extra.md","./more","../outside","./gone"]}"#,
+    )?;
+    f.write(&format!("{at}/extra.md"), "Extra")?;
+    f.write(&format!("{at}/more/pdf.md"), "Made")?;
+    f.write("home/.claude/plugins/cache/outside/x.md", "")?;
+    // The settings for skills are for the user's own, and here a command comes first.
+    f.write(
+        "home/.claude/settings.json",
+        r#"{"enabledPlugins":{"docs@market":true},"skillOverrides":{"papers:extra":"off"}}"#,
+    )?;
+    let place = "~/.claude/plugins/cache/docs/more/pdf.md";
+    assert_eq!(
+        rows(&f.offers(Provider::Claude, "repo")),
+        [
+            "/papers:extra Command · Extra".to_owned(),
+            format!("/papers:pdf Command in {place} · Made"),
+        ]
+    );
+    Ok(())
+}
+
+#[test]
+fn a_claude_plugin_that_is_a_skill_has_its_own_name_twice() -> io::Result<()> {
+    let f = Folders::new()?;
+    let at = "home/.claude/plugins/cache/lone/1.2.3";
+    f.write(
+        &format!("{at}/.claude-plugin/plugin.json"),
+        r#"{"name":"lone"}"#,
+    )?;
+    f.write(&format!("{at}/SKILL.md"), "Does it")?;
+    let installed = serde_json::json!({"plugins": {
+        "lone@market": [{"scope": "user", "installPath": f.root.join(at)}]}});
+    f.write(
+        "home/.claude/plugins/installed_plugins.json",
+        &installed.to_string(),
+    )?;
+    f.write(
+        "home/.claude/settings.json",
+        r#"{"enabledPlugins":{"lone@market":true}}"#,
+    )?;
+    assert_eq!(f.texts(Provider::Claude, "repo"), ["/lone:lone"]);
+    f.skill(at, "alone")?;
+    assert_eq!(f.texts(Provider::Claude, "repo"), ["/lone:alone"]);
     Ok(())
 }
 

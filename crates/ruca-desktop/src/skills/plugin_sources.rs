@@ -31,18 +31,35 @@ pub(super) fn skill_folders(root: &Path) -> Vec<PathBuf> {
     if declared.is_null() && !usual.exists() && root.join("SKILL.md").is_file() {
         return vec![root.to_owned()];
     }
+    let added = inside(root, declared);
+    std::iter::once(usual).chain(added).collect()
+}
+
+/// Where the plugin at `root` keeps commands: the files and folders its manifest names, else its
+/// `commands` folder.
+// shortcut: commands that a manifest or a marketplace describes itself are not known here, read
+// them when a plugin that is in use has some.
+pub(super) fn commands(root: &Path) -> Vec<PathBuf> {
+    match &json(&root.join(".claude-plugin/plugin.json"))["commands"] {
+        Value::Null => vec![root.join("commands")],
+        declared => inside(root, declared),
+    }
+}
+
+/// The places inside `root` that a manifest names, one or a list of them.
+fn inside(root: &Path, declared: &Value) -> Vec<PathBuf> {
     let paths = match declared {
         Value::Array(paths) => &paths[..],
         path => std::slice::from_ref(path),
     };
-    let added = paths.iter().filter_map(|path| {
-        let folder = match path.as_str()? {
+    let places = paths.iter().filter_map(|path| {
+        let place = match path.as_str()? {
             "." | "./" => root.to_owned(),
             path => root.join(path.strip_prefix("./")?),
         };
-        within(root, &folder).then_some(folder)
+        within(root, &place).then_some(place)
     });
-    std::iter::once(usual).chain(added).collect()
+    places.collect()
 }
 
 /// Each enabled plugin's name and skills folders, as Claude resolves them for `workspace`.
