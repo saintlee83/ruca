@@ -1,5 +1,8 @@
 use super::*;
-use crate::pulls::detail::{Detail, Tab, tests::sample};
+use crate::pulls::{
+    detail::{Detail, Tab, tests::sample},
+    marks,
+};
 use egui_kittest::{Harness, kittest::Queryable};
 use ruca_workspace::github::{
     MergeStrategy,
@@ -45,11 +48,16 @@ fn window(detail: Detail) -> Window {
             panel,
         );
     ui.run_steps(4);
-    // The merge status is read too. That fails here, and its error moves what is below it,
-    // which must not happen between the press and the release of a click.
+    // The merge status and the comments' reactions are read too. That fails here, and the errors
+    // move what is below them, which must not happen between the press and the release of a click.
     let deadline = Instant::now() + Duration::from_secs(10);
-    while let Some(detail) = &ui.state().pulls.detail
-        && detail.lifecycle.reading()
+    while let pulls = &ui.state().pulls
+        && let Some(detail) = &pulls.detail
+        && (detail.lifecycle.reading()
+            || marks::marks(&ui.ctx, &pulls.path, detail.revision())
+                .lock()
+                .unwrap()
+                .reading())
     {
         assert!(Instant::now() < deadline, "the read never finished");
         std::thread::sleep(Duration::from_millis(5));
