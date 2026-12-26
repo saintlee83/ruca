@@ -292,9 +292,9 @@ fn a_folder_in_a_linked_worktree_opens_that_worktree() -> io::Result<()> {
     let ctx = eframe::egui::Context::default();
     let add = |app: &mut Desktop, path: &str| {
         app.add_project(&ctx, base.join(path));
-        while !app.adding.is_empty() {
+        while !app.adding.jobs.is_empty() {
             thread::sleep(Duration::from_millis(5));
-            app.finish_adding();
+            app.finish_adding(&ctx);
         }
     };
     add(&mut app, "main");

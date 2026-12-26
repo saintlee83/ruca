@@ -163,7 +163,7 @@ pub(super) fn admin_name(p: &Project, path: &Path) -> io::Result<String> {
     let admin = PathBuf::from(line(
         command(path).args(["rev-parse", "--absolute-git-dir"]),
     )?);
-    if admin.parent() != Some(p.path.join(".git/worktrees").as_path()) {
+    if admin.parent() != Some(git::git_folder(&p.path).join("worktrees").as_path()) {
         return Err(invalid("Unexpected linked Git administration directory"));
     }
     admin

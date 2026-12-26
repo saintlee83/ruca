@@ -23,10 +23,12 @@ pub(super) struct Place {
     project: Project,
     workspace: PathBuf,
     label: String,
+    /// A bare repository: new runs get worktrees of it, and nothing runs in its own folder.
+    bare: bool,
 }
 
 impl Place {
-    /// New run makes its worktrees from a Git project's main checkout.
+    /// New run makes its worktrees from a Git project's main checkout or bare repository.
     fn new_run_project(&self) -> bool {
         self.project.kind == ProjectKind::Git && self.workspace == self.project.path
     }
@@ -55,6 +57,14 @@ impl Desktop {
         let mut places = Vec::new();
         for project in &self.projects {
             let (workspaces, metadata) = self.listed(project);
+            if (self.listings.get(&project.path)).is_some_and(|l| l.bare.is_some()) {
+                places.push(Place {
+                    project: project.clone(),
+                    workspace: project.path.clone(),
+                    label: project.name.clone(),
+                    bare: true,
+                });
+            }
             for workspace in workspaces {
                 let title = sidebar::card_title(workspace, metadata.get(&workspace.path));
                 let label = if title == project.name {
@@ -66,6 +76,7 @@ impl Desktop {
                     project: project.clone(),
                     workspace: workspace.path.clone(),
                     label,
+                    bare: false,
                 });
             }
         }
@@ -197,12 +208,15 @@ impl Editor {
         }
         let chosen = selected(places, path).ok_or_else(gone)?;
         let owner = store.get(&chosen.project.path)?;
+        // New runs make their own worktrees, so a bare repository needs none.
+        let bare_run = self.new_run && self.bot.is_none() && owner.is_bare();
         if owner.kind != chosen.project.kind
             || owner.path != chosen.project.path
-            || !store
-                .workspaces(&owner, false)?
-                .iter()
-                .any(|w| w.path == chosen.workspace)
+            || !(bare_run
+                || store
+                    .workspaces(&owner, false)?
+                    .iter()
+                    .any(|w| w.path == chosen.workspace))
             || ruca_workspace::canonical_path(path)? != simplified_path(path)
         {
             return Err(gone());
@@ -525,7 +539,7 @@ impl Editor {
                 .width(300.)
                 .truncate()
                 .show_ui(ui, |ui| {
-                    for choice in places {
+                    for choice in places.iter().filter(|p| !p.bare) {
                         ui.selectable_value(
                             &mut self.workspace,
                             choice.workspace.clone(),
@@ -549,6 +563,13 @@ impl Editor {
             self.base.clear();
             self.base_picker = Default::default();
             self.setup = Default::default();
+            if let Some(bare) = selected(places, &self.workspace).filter(|p| p.bare) {
+                let worktrees = || places.iter().filter(|p| !p.bare);
+                let own = worktrees().find(|p| p.project.path == bare.project.path);
+                if let Some(place) = own.or_else(|| worktrees().next()) {
+                    self.workspace.clone_from(&place.workspace);
+                }
+            }
             return;
         }
         let projects = || places.iter().filter(|p| p.new_run_project());
@@ -760,9 +781,12 @@ impl Editor {
                     });
                 ui.add_space(8.);
                 let (folder, provider) = self.destination();
-                let available = selected(places, folder)
-                    .is_some_and(|p| self.bot.is_some() || !self.new_run || p.new_run_project())
-                    && providers.contains(&provider)
+                let available = selected(places, folder).is_some_and(|p| {
+                    match self.new_run && self.bot.is_none() {
+                        true => p.new_run_project(),
+                        false => !p.bare,
+                    }
+                }) && providers.contains(&provider)
                     && self
                         .bot
                         .as_ref()
@@ -897,6 +921,7 @@ mod tests {
                 },
                 workspace: "/w".into(),
                 label: "app".into(),
+                bare: false,
             }];
             let mut h = egui_kittest::Harness::builder()
                 .with_size(egui::vec2(900., 1200.))
@@ -1283,6 +1308,46 @@ mod tests {
         h.get_by_label(
             "\"--print\" isn't allowed in extra arguments for Claude. Allowed: --model, --effort, --add-dir.",
         );
+        Ok(())
+    }
+
+    #[test]
+    fn a_bare_repository_is_offered_for_new_runs_only() -> io::Result<()> {
+        let root = tempfile::tempdir()?;
+        let folder = crate::provision::adding::tests::bare(root.path())?;
+        let mut h = window(root.path())?;
+        let store = h.state().store.clone();
+        let project = store.add(&folder)?;
+        let worktree = store.create_worktree(&project, "feature", None)?;
+        h.state_mut().projects = store.list()?;
+        h.state_mut().listings_stale = true;
+        crate::provision::tests::until(&mut h, |app| {
+            app.listings.contains_key(&project.path) && app.listings_job.is_none()
+        });
+        let app = h.state();
+        let places = app.automation_places();
+        let chats = app.sessions.chats()?;
+        let provider = Provider::Codex;
+        let mut editor = Editor::new(&worktree.path, provider, None, None);
+        editor.name = "Audit".into();
+        editor.prompt = "Audit".into();
+        editor.start_paused = true;
+        // New run changes to the repository and leaves it again.
+        editor.set_new_run(true, &places);
+        assert_eq!(editor.workspace, project.path);
+        editor.base = "main".into();
+        editor.set_new_run(false, &places);
+        assert_eq!(editor.workspace, worktree.path);
+        // Without that nothing is to run in its own folder.
+        editor.workspace.clone_from(&project.path);
+        assert!(editor.save(&chats, &store, &places, &[provider]).is_err());
+        assert!(chats.schedules(None)?.is_empty());
+        editor.set_new_run(true, &places);
+        let saved = editor.save(&chats, &store, &places, &[provider])?;
+        assert!(saved.new_run.is_some());
+        assert_eq!(chats.bot(saved.bot)?.cwd, project.path);
+        let (rows, _) = super::super::read(&chats)?;
+        assert!(editor_for(&rows[0]).new_run);
         Ok(())
     }
 

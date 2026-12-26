@@ -198,8 +198,10 @@ pub(super) fn guard_paused(
     crate::files::check_root(&pin.share)?;
     let repo = pin.repository()?;
     let actual = ruca_workspace::canonical_path(repo.path()).map_err(|_| DENIED)?;
+    let metadata = ruca_workspace::git_folder(&project.path);
     for entry in store.list().map_err(|_| DENIED)? {
-        if entry.path.starts_with(project.path.join(".git")) {
+        // A bare repository is its own data.
+        if entry.path != project.path && entry.path.starts_with(&metadata) {
             return Err(DENIED);
         }
     }

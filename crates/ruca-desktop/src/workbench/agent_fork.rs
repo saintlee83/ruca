@@ -156,15 +156,9 @@ impl AgentFork {
         }
         // An in-repository workspace directory would write untracked files
         // inside the source. Preview the independent profile location instead.
-        app.store
-            .profile_dir()
-            .join("worktrees")
-            .join(
-                project
-                    .path
-                    .file_name()
-                    .unwrap_or_else(|| std::ffi::OsStr::new("project")),
-            )
+        let managed = app.store.retirement_root(project);
+        managed
+            .unwrap_or_else(|_| app.store.profile_dir().join("worktrees").join("project"))
             .join(branch.replace(['/', '\\'], "-"))
     }
 
@@ -532,5 +526,39 @@ mod tests {
             assert!(value.len() <= 128 * 1024);
         }
         assert!(prompt("\u{200b}", "tab", id, Provider::Codex).is_none());
+    }
+
+    #[test]
+    fn a_fork_in_a_bare_project_goes_where_its_other_worktrees_are() -> io::Result<()> {
+        let root = tempfile::tempdir()?;
+        let around = root.path().join("team");
+        std::fs::create_dir(&around)?;
+        let made = crate::provision::adding::tests::bare(root.path())?;
+        std::fs::rename(made, around.join(".git"))?;
+        let mut app = Desktop::new(crate::Store::new(root.path().join("state")))?;
+        let project = app.store.add(&around)?;
+        let workspace = app.store.create_worktree(&project, "source", None)?;
+        let fork = AgentFork {
+            origin: Origin {
+                checkout: Checkout::read(&project.path, &workspace.path)?,
+                project,
+                workspace,
+                tab: String::new(),
+                pane: Uuid::nil(),
+                link: None,
+                provider: Provider::Codex,
+            },
+            name: String::new(),
+            branch: "topic/fork".into(),
+            draft: String::new(),
+            problem: None,
+            creation: None,
+            folder: None,
+        };
+        let beside = fork.origin.workspace.path.with_file_name("topic-fork");
+        assert_eq!(fork.destination(&app), beside);
+        app.settings.workspace_directory = ".ruca/trees".into();
+        assert_eq!(fork.destination(&app), beside);
+        Ok(())
     }
 }

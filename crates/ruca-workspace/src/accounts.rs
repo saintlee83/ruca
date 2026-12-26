@@ -401,6 +401,10 @@ impl Accounts {
             return Ok(None);
         }
         let path = crate::canonical_path(path)?;
+        // A bare repository is no checkout of its own to look for.
+        if let Some(bare) = projects.iter().find(|p| p.path == path && p.is_bare()) {
+            return Ok(self.repositories.get(&bare.path));
+        }
         let Some(root) = git::root(&path)? else {
             return Ok(None);
         };

@@ -252,14 +252,15 @@ impl BranchWrites {
         let common = Dir::from_std_file(pin.common.as_file().try_clone().map_err(|_| DENIED)?);
         let mut parts: Vec<_> = full.split('/').collect();
         let leaf = parts.pop().ok_or(INVALID)?;
-        let metadata = pin.share.project.join(".git");
+        let metadata = ruca_workspace::git_folder(&pin.share.project);
         let target_path = metadata.join(&full);
         let log_path = metadata.join("logs").join(&full);
         let recheck = || {
             registered()?;
             pin.share.active(store)?;
             if store.list().map_err(|_| DENIED)?.iter().any(|p| {
-                p.path.starts_with(&metadata)
+                p.path != pin.share.project
+                    && p.path.starts_with(&metadata)
                     && (target_path.starts_with(&p.path) || (logs && log_path.starts_with(&p.path)))
             }) {
                 return Err(DENIED);

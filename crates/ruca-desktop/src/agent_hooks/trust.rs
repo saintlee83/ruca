@@ -81,7 +81,7 @@ pub(crate) fn before_start(
 
 struct Place {
     folder: PathBuf,
-    /// The main checkout of a worktree, else the folder itself.
+    /// The main checkout of a worktree or its bare repository, else the folder itself.
     main: PathBuf,
 }
 
@@ -103,10 +103,16 @@ fn main_checkout(store: &Store, folder: &Path) -> io::Result<Option<PathBuf>> {
     let checkouts = store.workspaces(&here, false)?;
     // A checkout only claims to be of a project until that project lists it too.
     let listed = checkouts.iter().any(|w| w.path == folder);
-    let main = checkouts.into_iter().find(|w| w.is_main);
-    Ok(main
-        .map(|main| main.path)
-        .filter(|main| listed && added(main).is_some()))
+    let Some(main) = checkouts.into_iter().find(|w| w.is_main) else {
+        // A bare repository has no main checkout. The project stands for it.
+        let owner = projects.iter().find(|project| {
+            project.is_bare()
+                && (store.workspaces(project, false))
+                    .is_ok_and(|rows| rows.iter().any(|w| w.path == folder))
+        });
+        return Ok(owner.map(|project| project.path.clone()));
+    };
+    Ok(Some(main.path).filter(|main| listed && added(main).is_some()))
 }
 
 fn grant(agent: &str, argv: &[OsString], place: &Place) -> io::Result<()> {

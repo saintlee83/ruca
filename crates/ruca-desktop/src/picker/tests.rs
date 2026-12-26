@@ -25,13 +25,37 @@ fn browse(h: &mut Harness<'_, Desktop>, step: AddStep) {
     h.run_steps(2);
     assert!(h.state().project_picker.is_some());
     assert!(h.state().native_picker.is_none());
-    assert!(slot(&h.ctx, |s| matches!(
-        s,
-        Slot::Requested(Request {
-            kind: Kind::Folder,
-            ..
-        })
-    )));
+    // Only projects can be several at once.
+    let several = slot(&h.ctx, |s| match s {
+        Slot::Requested(Request { kind, .. }) => Some(matches!(kind, Kind::Folders)),
+        _ => None,
+    });
+    assert_eq!(several, Some(step == AddStep::Start));
+}
+
+#[test]
+fn several_chosen_folders_close_the_dialog_and_are_all_added() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let mut h = window(root.path())?;
+    let folders = ["one", "two"].map(|name| root.path().join(name));
+    for folder in &folders {
+        let made = std::process::Command::new("git")
+            .args(["init", "-q"])
+            .arg(folder)
+            .status()?;
+        assert!(made.success());
+    }
+    browse(&mut h, AddStep::Start);
+    start(&mut h).send(folders.into()).unwrap();
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(60);
+    while h.state().projects.len() < 3 {
+        assert!(std::time::Instant::now() < until);
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        h.step();
+    }
+    assert!(h.state().form.is_none() && h.state().project_picker.is_none());
+    assert_eq!(h.state().error, None);
+    Ok(())
 }
 
 #[test]
@@ -72,7 +96,7 @@ fn a_pending_sheet_keeps_rendering_and_consumes_native_drag_and_cancel_events() 
     browse(&mut h, AddStep::Start);
     let tx = start(&mut h);
     assert!(
-        project(&h.ctx).is_none(),
+        project(&h.ctx, false).is_none(),
         "only one sheet belongs to this window"
     );
     h.input_mut().dropped_files.push(egui::DroppedFile {

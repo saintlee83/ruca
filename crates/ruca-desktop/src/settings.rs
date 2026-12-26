@@ -732,7 +732,11 @@ impl Desktop {
         // Orca reads the configs of the open workspace if it is one of the project's.
         let open_here = self.project.as_ref().map(|p| &p.path) == Some(&page.project.path);
         let workspace = self.workspace.as_ref().filter(|_| open_here);
-        let mcp_root = workspace.unwrap_or(&page.project.path).clone();
+        let mcp_root = match workspace {
+            // Configs are never read from or written into a bare repository.
+            None if page.bare => None,
+            workspace => Some(workspace.unwrap_or(&page.project.path).clone()),
+        };
         let field = |ui: &mut Ui, label: &str, text: &mut String, hint: &str| {
             let label = ui.label(RichText::new(label).size(14.0));
             ui.add(
@@ -759,7 +763,11 @@ impl Desktop {
             );
             quiet(
                 ui,
-                &format!("Type: {}", if git { "Git repository" } else { "Folder" }),
+                match (git, page.bare) {
+                    (true, true) => "Type: Bare Git repository. It has worktrees only.",
+                    (true, false) => "Type: Git repository",
+                    (false, _) => "Type: Folder",
+                },
             );
             if !git {
                 quiet(
@@ -837,7 +845,7 @@ impl Desktop {
         }
         // Orca's Worktree shared paths, saved as each is added or removed.
         let mut shared = None;
-        if git {
+        if git && !page.bare {
             group(ui, "Worktree shared paths", |ui| {
                 quiet(
                     ui,
@@ -937,7 +945,7 @@ impl Desktop {
                 page.setup.show(ui, &self.store, &page.project);
             });
         }
-        let config = page.mcp.show(ui, &mcp_root);
+        let config = mcp_root.and_then(|root| page.mcp.show(ui, &root));
         #[cfg(unix)]
         let mut trust = None;
         #[cfg(unix)]

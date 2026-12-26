@@ -227,6 +227,30 @@ fn the_agent_starts_in_the_worktree_its_script_set_up() -> io::Result<()> {
 }
 
 #[test]
+fn a_run_of_a_bare_repository_is_set_up_from_the_commit_it_starts_from() -> io::Result<()> {
+    let mut f = fixture()?;
+    let script = r#"printf "%s %s" "$ORCA_ROOT_PATH" "$ORCA_WORKTREE_PATH" > "$TEST_ROOT/given""#;
+    f.commit(script);
+    git(&f.root, &["clone", "-q", "--bare", "app", "store.git"]);
+    f.project = f.root.join("store.git");
+    ruca_workspace::Store::new(f.root.join("profile")).add(&f.project)?;
+    let job = f.save(script, Provider::Claude, Options::default())?;
+    let out = f.scheduler(&job, &["--once"]).output()?;
+    assert!(out.status.success(), "{out:?}");
+    wait("the run did not finish", || {
+        f.latest(&job).state == "completed"
+    });
+    let made = f.latest(&job).workspace;
+    let given = format!("{} {}", f.project.display(), made.display());
+    assert_eq!(f.read("given"), given);
+    assert_eq!(
+        (f.read("agent").as_str(), f.worktrees()),
+        ("orca.yaml\n", 1)
+    );
+    Ok(())
+}
+
+#[test]
 fn a_run_in_a_terminal_waits_for_the_script_too() -> io::Result<()> {
     let f = fixture()?;
     f.commit("touch prepared");

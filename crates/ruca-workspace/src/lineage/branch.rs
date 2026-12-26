@@ -103,6 +103,8 @@ impl Store {
             "refs/remotes/",
         ];
         let aliased = ask(repo, &aliased)?.unwrap_or_default();
+        // The main checkout has it checked out. A bare repository only starts worktrees from it.
+        let main = ask(repo, &["symbolic-ref", "--quiet", "HEAD"])?;
         let default = ["main", "master"]
             .into_iter()
             .chain(configured.as_deref())
@@ -110,6 +112,7 @@ impl Store {
             || aliased
                 .lines()
                 .chain([&*target.reference])
+                .chain(main.as_deref())
                 .any(|reference| copies(reference, name));
         let free = match local_base::usage(repo, &full)? {
             local_base::Use::Free => own.is_none(),

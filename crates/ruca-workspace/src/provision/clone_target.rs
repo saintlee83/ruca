@@ -1,10 +1,13 @@
-use super::{INTERRUPTED, Occupancy, clone_source, occupancy, resolved_target, saved_clone};
+use super::{
+    CloneProgress, INTERRUPTED, Occupancy, clone_source, occupancy, resolved_target, saved_clone,
+};
 use crate::{Project, ProjectKind, Store, invalid};
 use serde::Serialize;
 use std::{
     ffi::{OsStr, OsString},
     io,
     path::{Path, PathBuf},
+    sync::atomic::AtomicBool,
 };
 
 #[derive(Serialize)]
@@ -140,12 +143,25 @@ impl Store {
         parent: &Path,
         folder: Option<&str>,
     ) -> io::Result<crate::Project> {
+        self.clone_until(url, parent, folder, &INTERRUPTED, &mut |_| {})
+    }
+
+    /// The same, until `stop` is set, which ends only this one. `progress` hears how far it is.
+    pub fn clone_until(
+        &self,
+        url: &str,
+        parent: &Path,
+        folder: Option<&str>,
+        stop: &AtomicBool,
+        progress: &mut dyn FnMut(CloneProgress),
+    ) -> io::Result<crate::Project> {
         let destination = Destination::new(url, parent, folder)?;
         self.provision_from(
             &destination.path,
             ProjectKind::Git,
             Some(destination.source),
-            &INTERRUPTED,
+            stop,
+            progress,
         )
     }
 
