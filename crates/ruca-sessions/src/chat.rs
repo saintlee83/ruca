@@ -1426,7 +1426,8 @@ impl Chats {
         let (mut child, pipes, served) = match served {
             Some(opened) => {
                 let served = ((opened.thread, opened.asks), opened.early);
-                (opened.child, Some(opened.pipes), Some(served))
+                let pipes = (opened.pipes, opened.stderr);
+                (opened.child, Some(pipes), Some(served))
             }
             None if info.account.is_some() => {
                 let child = self.spawn_with_account(info.id, provider, &mut cmd)?;
@@ -1439,31 +1440,14 @@ impl Chats {
             .then(|| rewind::claude_home(&cmd, &info.cwd))
             .flatten();
         let put = outputs::folder(provider, &cmd, &info.cwd);
+        let (pipes, stderr) = pipes.unzip();
         let (mut input, events) = pipes.unwrap_or_else(|| {
             (
                 child.stdin.take().unwrap(),
                 BufReader::new(child.stdout.take().unwrap()),
             )
         });
-        let mut stderr = child.stderr.take().unwrap();
-        let diagnostics = thread::spawn(move || {
-            let mut tail = Vec::new();
-            let mut tmp = [0u8; 4096];
-            loop {
-                match stderr.read(&mut tmp) {
-                    Ok(0) => break,
-                    Ok(n) => {
-                        tail.extend_from_slice(&tmp[..n]);
-                        if tail.len() > 8192 {
-                            tail.drain(..tail.len() - 8192);
-                        }
-                    }
-                    Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
-                    Err(_) => break,
-                }
-            }
-            plain_transcript(&tail)
-        });
+        let diagnostics = stderr.unwrap_or_else(|| last_words(child.stderr.take().unwrap()));
         if let Some(version) = copilot {
             let turn = self.copilot_turn(
                 &info,
@@ -1605,6 +1589,17 @@ impl Chats {
                     break;
                 }
                 if line.len() > most {
+                    if server.is_some()
+                        && let Some(ended) = codex_server::step_ended(&line)
+                    {
+                        if !line.ends_with(b"\n") {
+                            events.skip_until(b'\n')?;
+                        }
+                        if ended {
+                            let _ = self.note((info.id, sid), codex_server::TOO_LONG);
+                        }
+                        continue;
+                    }
                     let most = most / (1024 * 1024);
                     return Err(invalid(&format!("provider event exceeds {most} MiB")));
                 }
@@ -1835,6 +1830,29 @@ impl Chats {
         let _ = token_usage.save(&self.db, sid);
         Ok(())
     }
+}
+
+/// Reads what an agent prints beside its events, so that it never waits at a full pipe, and gives
+/// the end of it.
+fn last_words(mut stderr: std::process::ChildStderr) -> thread::JoinHandle<String> {
+    thread::spawn(move || {
+        let mut tail = Vec::new();
+        let mut tmp = [0u8; 4096];
+        loop {
+            match stderr.read(&mut tmp) {
+                Ok(0) => break,
+                Ok(n) => {
+                    tail.extend_from_slice(&tmp[..n]);
+                    if tail.len() > 8192 {
+                        tail.drain(..tail.len() - 8192);
+                    }
+                }
+                Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+                Err(_) => break,
+            }
+        }
+        plain_transcript(&tail)
+    })
 }
 
 /// What Claude says in a message of the main thread. The ones the CLI writes itself, for an error

@@ -158,6 +158,31 @@ fn a_codex_that_cannot_do_the_same_runs_over_exec_without_a_word() -> io::Result
 }
 
 #[test]
+fn a_long_log_a_huge_file_and_an_early_end_do_not_hold_it_up() -> io::Result<()> {
+    alone(
+        "full_access::a_long_log_a_huge_file_and_an_early_end_do_not_hold_it_up",
+        |f| {
+            f.chats()?.set_permission(f.id, Some("full-access"))?;
+            fs::write(f.dir.join("log"), "")?;
+            f.send("huge")?;
+            let turn = f.settled()?;
+            assert_eq!((&*turn.state, turn.error.as_deref()), ("completed", None));
+            assert_eq!(turn.answer, "done");
+            assert_eq!(edits(&turn), [("/work/a", "@@ -0,0 +1,1 @@\n+one\n", 1, 0)]);
+            let said = f.said()?;
+            assert_eq!(said.len(), 1);
+            assert!(said[0].contains("too long to show"), "{said:?}");
+            f.send("early-end")?;
+            let turn = f.settled()?;
+            assert_eq!((&*turn.state, &*turn.answer), ("completed", "done"));
+            let ran = f.lines("ran");
+            assert!(ran.len() == 2 && ran.iter().all(|run| run[0] == "server"));
+            Ok(())
+        },
+    )
+}
+
+#[test]
 fn it_works_at_a_goal_for_as_many_turns_as_exec_does() -> io::Result<()> {
     alone(
         "full_access::it_works_at_a_goal_for_as_many_turns_as_exec_does",

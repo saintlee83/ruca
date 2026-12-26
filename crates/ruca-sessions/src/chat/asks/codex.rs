@@ -266,7 +266,7 @@ fn questions(asked: &Value) -> Result<Wants, &'static str> {
 }
 
 /// What Codex is told instead of a yes. It goes on with the turn. In Full access it asks nothing
-/// of what a mode decides, and gets this at once for anything else, as `exec` answers it.
+/// of what a mode decides, and gets this at once for anything else, as `exec` waits for nobody too.
 pub(super) fn refusal(request: &Value) -> Value {
     match request["method"].as_str() {
         Some(COMMAND | FILES) => json!({"decision":"decline"}),

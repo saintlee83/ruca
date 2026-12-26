@@ -11,7 +11,7 @@ use super::{
     BufReader, Chats, Command, Conversation, Provider, Stdio, Store, Uuid,
     asks::codex::Asker,
     copilot::read_version,
-    invalid,
+    invalid, last_words,
     subagents::{self, State},
 };
 use serde_json::{Value, json};
@@ -29,6 +29,9 @@ use std::{
 pub(super) const OLDEST: super::copilot::Version = (0, 180, 0);
 /// A diff or an image comes in one line.
 pub(super) const FRAME_LIMIT: usize = 32 * 1024 * 1024;
+/// Of a longer one that tells of a step.
+pub(super) const TOO_LONG: &str =
+    "Codex did something here that is too long to show, such as deleting a very large file";
 const OPENING: Duration = Duration::from_secs(60);
 const CLOSING: Duration = Duration::from_secs(10);
 /// The id of the request that starts the turn.
@@ -63,6 +66,8 @@ type Pipes = (ChildStdin, BufReader<ChildStdout>);
 pub(super) struct Opened {
     pub child: Child,
     pub pipes: Pipes,
+    /// The end of what it prints beside its answers.
+    pub stderr: JoinHandle<String>,
     pub thread: String,
     /// Whether the turn may ask the user.
     pub asks: bool,
@@ -175,6 +180,8 @@ pub(super) fn open(
         return Ok(None);
     }
     let (mut child, mut pipes) = spawn(chats, chat, exec, config)?;
+    // With RUST_LOG set, its log fills the pipe before the thread is open.
+    let stderr = last_words(child.stderr.take().unwrap());
     let policy = if asks { "on-request" } else { "never" };
     let mut params = json!({"model":model,"sandbox":sandbox,"approvalPolicy":policy});
     if asks {
@@ -207,6 +214,7 @@ pub(super) fn open(
         Ok(Some((thread, early, pipes))) => Ok(Some(Opened {
             child,
             pipes,
+            stderr,
             thread,
             asks,
             early,
@@ -217,6 +225,14 @@ pub(super) fn open(
             refused.map(|_| None)
         }
     }
+}
+
+/// Whether a line over the limit tells that a step ended, or None if it is not about a step and
+/// cannot be left out. Codex tells all of a file that it deleted.
+pub(super) fn step_ended(line: &[u8]) -> Option<bool> {
+    let tells = |method: &str| line.starts_with(format!("{{\"method\":\"{method}\"").as_bytes());
+    let ended = tells("item/completed");
+    (ended || tells("item/started")).then_some(ended)
 }
 
 /// Whether the turn has a key of its own, with which `exec` would run it.
@@ -350,6 +366,8 @@ pub(super) struct Server {
     /// Codex's turn with the user's message, and the one that runs now.
     first: Value,
     turn: Value,
+    /// The end of a turn, told before Codex said which one has the message.
+    ended: Value,
     goal: Goal,
     pub over: bool,
 }
@@ -392,6 +410,7 @@ impl Server {
             spent: Value::Null,
             first: Value::Null,
             turn: Value::Null,
+            ended: Value::Null,
             goal: Goal::default(),
             over: false,
         };
@@ -409,6 +428,10 @@ impl Server {
             if frame["id"] == TURN {
                 self.first = frame["result"]["turn"]["id"].clone();
                 self.turn = self.first.clone();
+                let ended = self.ended.take();
+                if !self.first.is_null() && ended["params"]["turn"]["id"] == self.first {
+                    return self.event(&ended);
+                }
             }
             return match frame["error"]["message"].as_str() {
                 Some(said) if frame["id"] == TURN => Err(io::Error::other(said)),
@@ -470,8 +493,12 @@ impl Server {
                 let said = said(&params["error"]).unwrap_or_default();
                 Some(json!({"type":"error","message":said}))
             }
-            // One for the goal, which Codex began before it had the message.
-            "turn/completed" if params["turn"]["id"] != self.turn => None,
+            // One for the goal, which Codex began before it had the message, or one that ended
+            // before the answer to its start came.
+            "turn/completed" if params["turn"]["id"] != self.turn => {
+                self.ended = frame.clone();
+                None
+            }
             "turn/completed" if params["turn"]["status"] == "completed" => {
                 // The modes that ask take one turn at a time, also for a goal.
                 self.goal.rests = !self.asks && self.goal.goes_on(&self.turn);

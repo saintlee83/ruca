@@ -70,6 +70,49 @@ fn its_items_become_the_steps_that_exec_would_give() {
 }
 
 #[test]
+fn a_step_that_ends_keeps_all_that_its_start_told() {
+    let command = "make one\nmake two";
+    let ran = |status: &str, exit: Value, output: Value| {
+        json!({"type":"commandExecution","id":"c","command":command,"cwd":"/w/sub",
+            "status":status,"exitCode":exit,"aggregatedOutput":output})
+    };
+    let edited = |status: &str| {
+        json!({"type":"fileChange","id":"e","status":status,
+            "changes":[{"path":"/w/a","kind":{"type":"add"},"diff":"one\n"}]})
+    };
+    let mut kept = Vec::new();
+    for (now, ty, told) in [
+        (
+            1,
+            "item.started",
+            ran("inProgress", json!(null), json!(null)),
+        ),
+        (
+            2,
+            "item.completed",
+            ran("completed", json!(0), json!("built")),
+        ),
+        (3, "item.started", edited("inProgress")),
+        (4, "item.completed", edited("completed")),
+    ] {
+        let event = json!({"type":ty,"item":item(&told).unwrap()});
+        steps::observe(&mut kept, Provider::Codex, &event, now);
+    }
+    let [ran, edited] = &kept[..] else {
+        panic!("{kept:?}")
+    };
+    assert_eq!(
+        (ran.told(), ran.place()),
+        ((command, false), Some("/w/sub"))
+    );
+    assert_eq!((ran.output.as_deref(), ran.exit), (Some("built"), Some(0)));
+    assert_eq!((ran.started_ms, ran.ended_ms), (Some(1), Some(2)));
+    let edit = edited.edit.as_ref().unwrap();
+    assert_eq!((&*edit.path, edit.added), ("/w/a", 1));
+    assert_eq!((edited.started_ms, edited.ended_ms), (Some(3), Some(4)));
+}
+
+#[test]
 fn a_change_has_its_diff_and_the_place_the_file_is_at() {
     // As Codex 0.180.0 tells of them.
     let changes = json!([

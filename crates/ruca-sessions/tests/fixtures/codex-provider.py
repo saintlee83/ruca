@@ -13,7 +13,7 @@ HELPER = "01a2a54d-0fdc-7303-a8c5-720a6d808d1f"
 
 
 def emit(value):
-    print(json.dumps(value, ensure_ascii=False), flush=True)
+    print(json.dumps(value, ensure_ascii=False, separators=(",", ":")), flush=True)
 
 
 def note(name, value):
@@ -69,6 +69,10 @@ assert ("cwd" in given) == (opening["method"] == "thread/resume"), given
 note("opened", opening)
 if Path("silent").exists():
     sys.exit(1)
+if Path("log").exists():
+    # What RUST_LOG brings before the thread is open.
+    sys.stderr.write("INFO a line of the log\n" * 20000)
+    sys.stderr.flush()
 emit({"method": "thread/started", "params": {"thread": {"id": THREAD}}})
 emit({"method": "mcpServer/startupStatus/updated", "params": {
     "threadId": THREAD, "name": "early", "status": "ready", "error": None, "failureReason": None}})
@@ -85,6 +89,15 @@ if mode == "goal-before":
     for method, status in (("turn/started", "inProgress"), ("turn/completed", "completed")):
         emit({"method": method, "params": {"threadId": THREAD, "turn": {
             "id": "g", "rootTurnId": "g", "status": status, "error": None}}})
+if mode == "early-end":
+    # The answer to the start can come after all of a turn that is short.
+    params = {"threadId": THREAD, "turnId": "t"}
+    emit({"method": "item/completed", "params": {
+        **params, "item": {"type": "agentMessage", "id": "m", "text": "done"}}})
+    emit({"method": "turn/completed", "params": {**params, "turn": {
+        "id": "t", "rootTurnId": "t", "status": "completed", "error": None}}})
+    emit({"id": start["id"], "result": {"turn": {"id": "t"}}})
+    receive()
 if mode == "refused start":
     emit({"id": start["id"], "error": {"code": -32600, "message": "The model is gone"}})
     receive()
@@ -402,6 +415,13 @@ elif mode == "edit":
                 "diff": "@@ -1,2 +1,2 @@\n x\n-y\n+z\n\n\nMoved to: /work/c"}]
     for method, status in (("item/started", "inProgress"), ("item/completed", "completed")):
         tell(method, item={"type": "fileChange", "id": "e", "changes": changes, "status": status})
+elif mode == "huge":
+    # All of a deleted file comes in one line, twice.
+    gone = [{"path": "/work/big", "kind": {"type": "delete"}, "diff": "0123456\n" * (5 << 20)}]
+    kept = [{"path": "/work/a", "kind": {"type": "add"}, "diff": "one\n"}]
+    for id, changes in (("e0", gone), ("e1", kept)):
+        for method, status in (("item/started", "inProgress"), ("item/completed", "completed")):
+            tell(method, item={"type": "fileChange", "id": id, "changes": changes, "status": status})
 elif mode == "reviewed":
     tell("item/autoApprovalReview/started", review={})
 elif mode == "limit":
