@@ -1274,9 +1274,10 @@ impl Desktop {
         }
     }
 
-    fn invalidate_explorer_search(&mut self) {
+    pub(super) fn invalidate_explorer_search(&mut self) {
         self.plus_files = None;
         self.search.invalidate();
+        self.note_index.changed();
     }
 
     pub(super) fn explorer_action(&mut self, ctx: &egui::Context, workspace: &Path, ask: RowAsk) {

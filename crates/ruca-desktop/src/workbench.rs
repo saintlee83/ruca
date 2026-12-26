@@ -17,6 +17,8 @@ pub(crate) mod file_drop;
 mod folding;
 pub(crate) mod go_to_line;
 mod markdown_notes;
+pub(crate) mod note_links;
+pub(crate) mod note_pictures;
 mod preview_find;
 mod quick;
 mod tab_closing;
@@ -76,6 +78,11 @@ pub(crate) fn is_picture(path: &Path) -> bool {
         .iter()
         .any(|known| e.eq_ignore_ascii_case(known))
     })
+}
+
+fn is_markdown(path: &Path) -> bool {
+    let kind = path.extension();
+    kind.is_some_and(|e| e.eq_ignore_ascii_case("md") || e.eq_ignore_ascii_case("markdown"))
 }
 
 /// What a row of the empty workbench's landing starts.
@@ -2653,10 +2660,7 @@ impl Desktop {
             .as_deref()
             .and_then(|tabs| tabs.untitled.get(&doc.path))
             .is_some_and(|note| note.owns(doc));
-        let markdown = doc
-            .path
-            .extension()
-            .is_some_and(|e| e.eq_ignore_ascii_case("md") || e.eq_ignore_ascii_case("markdown"));
+        let markdown = is_markdown(&doc.path);
         let allowed = git
             && self
                 .workspace
@@ -2919,6 +2923,8 @@ impl Desktop {
                     });
                     let state = if doc.read_only {
                         Some("Read-only")
+                    } else if self.note_pictures.saving_into(&doc.path) {
+                        Some("Saving picture…")
                     } else {
                         doc.dirty().then_some("Unsaved")
                     };
@@ -3102,6 +3108,10 @@ impl Desktop {
                         Some((explorer.picture(picture).ok()?, revision))
                     },
                 );
+                let notes = shown
+                    .contains("[[")
+                    .then(|| self.note_index.get(ui.ctx(), &root));
+                crate::markdown::notes::share(ui.ctx(), notes.flatten());
                 let scroll_to = view.md_scroll_to.take();
                 let cache = &mut self.markdown;
                 let content = preview_find::Content {
@@ -3193,7 +3203,10 @@ impl Desktop {
                     find.replace_all(&mut doc.text);
                     edited = true;
                 }
-                Some(Step::Close) => closed = true,
+                Some(Step::Close) => {
+                    let list = typing::lists(ui.ctx(), id.with("source"));
+                    closed = !(list && ui.input(|i| i.key_pressed(egui::Key::Escape)));
+                }
                 None => {}
             }
             // A search through a large file is slow: not twice for the same question.
@@ -3281,6 +3294,7 @@ impl Desktop {
         } else {
             "source-scroll"
         });
+        let pane = ui.available_rect_before_wrap();
         let mut wrap = word_wrap::WordWrap::new(ui, scroll_id, wrap, left_width, gutter);
         // Orca's inline blame of the cursor line, once it has been read.
         let inline = self
@@ -3381,6 +3395,18 @@ impl Desktop {
                 if typed {
                     // As after an edit of its own.
                     output.response.mark_changed();
+                }
+                if markdown
+                    && focused
+                    && !doc.read_only
+                    && let Some(root) = &self.workspace
+                {
+                    typing::offer(ui, &output, &doc.text, |anew| {
+                        if anew {
+                            self.note_index.changed();
+                        }
+                        self.note_index.get(ui.ctx(), root)
+                    });
                 }
                 ui.ctx().accesskit_node_builder(output.response.id, |node| {
                     node.set_description("To leave the editor, press Escape, then Tab.");
@@ -3681,13 +3707,29 @@ impl Desktop {
         if edited {
             self.edited_at = Some(std::time::Instant::now());
         }
+        // Lines of a file with edits no longer match the ones Git would blame.
+        let blamed = (!changes && !doc.dirty()).then(|| doc.path.clone());
+        if markdown && !doc.read_only {
+            let (note, field) = (doc.path.clone(), id.with("source"));
+            if focused && let Some(read) = crate::terminal::image_paste::pasted(ui, field, field) {
+                let pasted = vec![note_pictures::Picture::Pasted(read)];
+                // What an input method composes is selected too, but not for this.
+                let replaced = !typing::composing(ui.ctx(), field);
+                self.give_pictures(ui.ctx(), &note, field, pasted, replaced);
+            }
+            let dropped = crate::chat::attach::dropped(ui, pane).into_iter();
+            let dropped = dropped.filter(|path| note_pictures::accepts(path));
+            let dropped: Vec<_> = dropped.map(note_pictures::Picture::File).collect();
+            if !dropped.is_empty() {
+                self.give_pictures(ui.ctx(), &note, field, dropped, false);
+            }
+        }
         if !focused {
             return;
         }
-        // Lines of a file with edits no longer match the ones Git would blame.
-        self.caret = cursor
-            .filter(|_| !changes && !doc.dirty())
-            .map(|cursor| (doc.path.clone(), cursor.line as u32));
+        self.caret = blamed
+            .zip(cursor)
+            .map(|(path, cursor)| (path, cursor.line as u32));
         save |= ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::S));
         if save {
             self.save_file(ui.ctx());
@@ -3733,6 +3775,28 @@ impl Desktop {
             ctx.data_mut(|d| d.insert_temp(at, name.to_owned()));
             ctx.request_repaint();
         };
+        if let Some(target) = crate::markdown::notes::target(&href) {
+            let Some(notes) = self.note_index.get(ctx, workspace) else {
+                crate::toast::info(ctx, "Ruca is still looking for the notes here. Try again.");
+                return;
+            };
+            match notes.find(target) {
+                Ok((note, heading)) => {
+                    if let Some(heading) = heading
+                        && let Some(tabs) = self.benches.get(workspace)
+                    {
+                        let name = crate::markdown::anchor(heading);
+                        want(tabs.editor_id(workspace, &note.path), &name);
+                    }
+                    self.request_terminal_file(crate::terminal::Source {
+                        path: note.path.clone(),
+                        position: None,
+                    });
+                }
+                Err(why) => self.error = Some(format!("[[{target}]]: {why}")),
+            }
+            return;
+        }
         let (target, name) = href.split_once('#').unwrap_or((&href, ""));
         if target.is_empty() && !name.starts_with("orca-native-chat-file") {
             want(id, name);

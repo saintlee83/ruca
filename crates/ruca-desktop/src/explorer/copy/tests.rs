@@ -234,3 +234,67 @@ fn rollback_keeps_a_replaced_file_and_never_removes_unowned_children() -> io::Re
     assert_eq!(fs::read_to_string(root.join("folder/foreign"))?, "keep");
     Ok(())
 }
+
+#[test]
+fn saved_bytes_take_a_free_name_inside_the_folder_and_nothing_else() -> io::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path().join("project");
+    fs::create_dir_all(root.join("notes"))?;
+    fs::write(root.join("notes/a.png"), "first")?;
+    fs::write(root.join("notes/draft copy.md"), "")?;
+    let mut explorer = Explorer::open(&root)?;
+    explorer.preview("notes/draft copy.md".into())?;
+    // Its text is still in the window.
+    fs::remove_file(root.join("notes/draft copy.md"))?;
+    fs::write(root.join("notes/draft.md"), "")?;
+    let to = Destination::new(&explorer, Path::new("notes"))?;
+    assert_eq!(to.save("a.png", b"second")?, "a copy.png");
+    assert_eq!(to.save("b.png", b"new")?, "b.png");
+    assert_eq!(to.save("draft.md", b"new")?, "draft copy 2.md");
+    assert_eq!(fs::read(root.join("notes/a.png"))?, b"first");
+    assert_eq!(fs::read(root.join("notes/a copy.png"))?, b"second");
+    for name in ["", "..", "../c.png", "x/c.png", ".git"] {
+        assert!(to.save(name, b"no").is_err(), "{name}");
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::symlink;
+        // A link that leads nowhere yet is a taken name, not a way out.
+        symlink("../../out.png", root.join("notes/c.png"))?;
+        assert_eq!(to.save("c.png", b"in")?, "c copy.png");
+        assert!(!dir.path().join("out.png").exists());
+        symlink(dir.path(), root.join("up"))?;
+        assert!(Destination::new(&explorer, Path::new("up")).is_err());
+    }
+    let count = fs::read_dir(root.join("notes"))?.count();
+    fs::rename(root.join("notes"), root.join("moved"))?;
+    fs::create_dir(root.join("notes"))?;
+    assert!(to.save("late.png", b"no").is_err());
+    assert_eq!(fs::read_dir(root.join("moved"))?.count(), count);
+    assert_eq!(fs::read_dir(root.join("notes"))?.count(), 0);
+    Ok(())
+}
+
+#[test]
+fn a_saved_file_has_its_name_only_once_it_is_whole() -> io::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let explorer = Explorer::open(dir.path())?;
+    let to = Destination::new(&explorer, Path::new(""))?;
+    let bytes = vec![7; 64 * 1024 * 1024];
+    let at = dir.path().join("large.png");
+    std::thread::scope(|scope| {
+        let save = scope.spawn(|| to.save("large.png", &bytes));
+        while !save.is_finished() {
+            if let Ok(file) = fs::metadata(&at) {
+                assert_eq!(file.len(), bytes.len() as u64);
+            }
+        }
+        save.join().unwrap()
+    })?;
+    // Too long for a name, so it is known only when all is written.
+    let long = format!("{}.png", "x".repeat(300));
+    assert!(to.save(&long, b"no").is_err());
+    let names = fs::read_dir(dir.path())?.map(|file| Ok(file?.file_name()));
+    assert_eq!(names.collect::<io::Result<Vec<_>>>()?, ["large.png"]);
+    Ok(())
+}

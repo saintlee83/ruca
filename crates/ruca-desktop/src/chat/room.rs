@@ -650,7 +650,7 @@ impl Room {
             toast::info(ui.ctx(), removed.notice());
         }
         if self.editable() && !viewing && self.current.is_some() {
-            let paths = attach::dropped(ui);
+            let paths = attach::dropped(ui, ui.max_rect());
             if !paths.is_empty() {
                 let (pictures, documents) = (&mut self.pictures, &mut self.documents);
                 let taken = attach::paths(ui.ctx(), Some(to), paths, pictures, documents);

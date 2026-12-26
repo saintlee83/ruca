@@ -4,7 +4,7 @@
 use crate::{
     chat::pasted_picture, controls, icons::Icon, job::Job, picker, terminal::image_paste, theme,
 };
-use eframe::egui::{Event, Id, Ui};
+use eframe::egui::{Id, Ui};
 use std::{
     io,
     path::{Path, PathBuf},
@@ -76,7 +76,7 @@ impl Images {
         if !idle {
             return;
         }
-        let pasted = || pasted(ui, field?, draft).map(Picture::Pasted);
+        let pasted = || image_paste::pasted(ui, field?, draft).map(Picture::Pasted);
         let Some(picture) = chosen.map(Picture::File).or_else(pasted) else {
             return;
         };
@@ -93,28 +93,6 @@ impl Images {
                 github,
             )
         }));
-    }
-}
-
-/// The picture that a paste into the focused `field` stands for.
-fn pasted(ui: &Ui, field: Id, draft: Id) -> Option<image_paste::Reader> {
-    if !ui.memory(|m| m.has_focus(field)) {
-        return None;
-    }
-    image_paste::arm_chat(ui.ctx(), field, draft);
-    // A clipboard that holds a picture and no text arrives as an empty paste.
-    let empty = |event: &Event| matches!(event, Event::Paste(text) if text.is_empty());
-    if !ui.input(|i| i.events.iter().any(empty)) {
-        return None;
-    }
-    match image_paste::chat_request(ui.ctx(), field, draft)?() {
-        Ok(Some(read)) => Some(read),
-        Ok(None) => Some(Box::new(|| {
-            Err(io::Error::other(
-                "The clipboard changed. Paste the image again.",
-            ))
-        })),
-        Err(error) => Some(Box::new(move || Err(error))),
     }
 }
 

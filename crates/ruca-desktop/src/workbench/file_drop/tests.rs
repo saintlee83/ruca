@@ -195,6 +195,99 @@ fn selected_files_open_in_drop_order_in_the_background_group_and_reuse_the_origi
 }
 
 #[test]
+fn a_picture_dropped_on_a_note_is_linked_and_other_files_open() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let (mut h, workspace) = fixture(root.path(), false)?;
+    let to = editor(&h, "right.md");
+    drop_to(&mut h, "picture.png", to);
+    let until = Instant::now() + Duration::from_secs(10);
+    while h.state().note_pictures.saving() {
+        assert!(Instant::now() < until, "the picture was never found");
+        h.step();
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    h.run_steps(3);
+    let text = |h: &Panel| {
+        let explorer = h.state().explorer.as_ref().unwrap();
+        explorer.documents[1].text.clone()
+    };
+    assert_eq!(text(&h), "body of right.md![](picture.png)");
+    assert_eq!(tabs(&h).list.len(), 2);
+    assert_eq!(tabs(&h).front, 1);
+    let field = tabs(&h).editor_id(&workspace, Path::new("right.md"));
+    assert_eq!(h.ctx.memory(|m| m.focused()), Some(field.with("source")));
+
+    select(&mut h, "alpha.txt");
+    select(&mut h, "picture.png");
+    drop_to(&mut h, "picture.png", to);
+    h.run_steps(3);
+    assert_eq!(tabs(&h).list.len(), 3);
+    assert_eq!(tabs(&h).list[2].title(), "alpha.txt");
+
+    // A rendered note is not being edited.
+    h.state_mut().previews.insert("left.md".into());
+    h.run_steps(3);
+    let to = to - vec2(400., 0.);
+    drop_to(&mut h, "picture.png", to);
+    assert!(matches!(tabs(&h).front(), Some(Tab::Image(_))));
+    Ok(())
+}
+
+#[test]
+fn files_of_another_app_go_to_the_note_or_the_chat_they_are_dropped_on() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let (mut h, workspace) = fixture(root.path(), false)?;
+    let away = root.path().join("away");
+    fs::create_dir(&away)?;
+    fs::write(away.join("table.csv"), "a,b")?;
+    let png = include_bytes!("../../../assets/ruca.png");
+    fs::write(away.join("shot.png"), png)?;
+    let draft = Uuid::new_v4();
+    let files = vec![Tab::File("left.md".into()), Tab::Draft(draft)];
+    let mut group = Tabs::new(files, 0);
+    group.move_to_group(1, true, true, false);
+    group.focus(0);
+    h.state_mut().benches.insert(workspace.clone(), group);
+    h.run_steps(6);
+    let input = tabs(&h).chat_drafts[&draft].composer_input.unwrap();
+    let chat = h.ctx.read_response(input).unwrap().interact_rect.center();
+    let note = editor(&h, "left.md");
+    let counts = |h: &Panel| {
+        ["Remove file table.csv", "Remove the image"]
+            .map(|label| h.query_all_by_label(label).count())
+    };
+    let text = |h: &Panel| {
+        h.state().explorer.as_ref().unwrap().documents[0]
+            .text
+            .clone()
+    };
+    for (at, chat, expected) in [
+        (chat, [1, 1], "body of left.md"),
+        (note, [1, 1], "body of left.md![](shot.png)"),
+    ] {
+        h.input_mut().events.push(Event::PointerMoved(at));
+        for name in ["table.csv", "shot.png"] {
+            h.input_mut().dropped_files.push(egui::DroppedFile {
+                path: Some(away.join(name)),
+                ..Default::default()
+            });
+        }
+        let until = Instant::now() + Duration::from_secs(10);
+        h.run_steps(2);
+        while h.state().note_pictures.saving() || counts(&h) != chat {
+            assert!(Instant::now() < until, "{:?}", counts(&h));
+            std::thread::sleep(Duration::from_millis(5));
+            h.step();
+        }
+        h.run_steps(3);
+        assert_eq!((counts(&h), text(&h).as_str()), (chat, expected));
+        assert_eq!(workspace.join("shot.png").exists(), at == note);
+        assert!(!workspace.join("table.csv").exists());
+    }
+    Ok(())
+}
+
+#[test]
 fn explorer_move_uses_the_snapshot_and_never_moves_a_selected_child_twice() -> io::Result<()> {
     let temp = tempfile::tempdir()?;
     let (mut h, workspace) = fixture(temp.path(), false)?;

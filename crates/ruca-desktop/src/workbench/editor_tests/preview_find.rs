@@ -560,6 +560,37 @@ fn preview_find_table_cells_join_their_own_inline_runs_only() -> io::Result<()> 
 }
 
 #[test]
+fn preview_find_reads_a_link_to_a_note_as_it_is_shown() -> io::Result<()> {
+    let temp = tempfile::tempdir()?;
+    let body = "# On [[guide|the]] plan\n\nSee [[left#Part|the]] plan, `[[guide]]` and [[guide]].\n\n\
+                | a |\n|---|\n| [[guide\\|the]] plan |\n";
+    let mut h = split(
+        temp.path(),
+        [("left.txt", "other"), ("guide.md", body)],
+        false,
+    )?;
+    click_source(&mut h, "guide.md");
+    toggle(&mut h);
+    text_query(&mut h, "the plan");
+    h.get_by_label("1/3");
+    for current in 2..=3 {
+        enter(&mut h, false);
+        h.get_by_label(&format!("{current}/3"));
+        assert!(selected(&h).len() >= 2);
+    }
+    for (query, status) in [
+        ("guide", "1/2"),
+        ("[[guide]]", "1/1"),
+        ("#Part", "No results"),
+        ("ruca-note", "No results"),
+    ] {
+        text_query(&mut h, query);
+        h.get_by_label(status);
+    }
+    Ok(())
+}
+
+#[test]
 fn preview_find_keeps_reference_links_in_both_directions_across_headings() -> io::Result<()> {
     let temp = tempfile::tempdir()?;
     let body = "See [guide][g].\n\nTitle\n=====\n\n[g]: https://example.org\n\n[before]: https://before.invalid\n\n## Later\n\n[back][BEFORE]\n\n```md\n[guide][g]\n[bogus]: https://code.invalid\n```\n\n[plain][bogus]\n";
