@@ -612,17 +612,21 @@ impl Desktop {
         };
         let results = rows.iter().filter_map(result).collect();
         self.mark_results(ctx, results, read);
-        self.mark_items(rows, read);
+        self.mark(rows, read, native::Feed::read_shown);
     }
 
     pub(crate) fn mark_items(&mut self, panes: &[ThreadKey], read: bool) {
+        self.mark(panes, read, native::Feed::read);
+    }
+
+    fn mark(&mut self, panes: &[ThreadKey], read: bool, seen: fn(&mut native::Feed, Uuid)) {
         // A visible terminal drops its automatic unread flag on every paint.
         // An explicit Activity mark lasts until the user reads or opens that row.
         let panes: std::collections::HashSet<_> = panes.iter().copied().collect();
         if read {
             for key in &panes {
                 if let ThreadKey::Chat(chat) = key {
-                    self.inbox.native.read(*chat);
+                    seen(&mut self.inbox.native, *chat);
                 }
             }
             self.inbox

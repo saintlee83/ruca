@@ -860,14 +860,11 @@ impl Desktop {
                 }
                 controls::rule(ui);
                 ui.horizontal_wrapped(|ui| {
-                    let field = named(
-                        ui.add(
-                            egui::TextEdit::singleline(&mut page.adding)
-                                .hint_text("Type a path (e.g. .env or node_modules)…")
-                                .desired_width(320.0),
-                        ),
-                        "Shared path",
-                    );
+                    let field = egui::TextEdit::singleline(&mut page.adding)
+                        .hint_text("Type a path (e.g. .env or node_modules)…")
+                        .desired_width(320.0);
+                    let field = ui.add(controls::name_edit("shared-path", field));
+                    let field = named(field, "Shared path");
                     let typed = page.adding.trim();
                     let entered =
                         field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));

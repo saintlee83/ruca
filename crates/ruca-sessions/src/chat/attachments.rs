@@ -300,6 +300,21 @@ impl Chats {
         }
     }
 
+    /// For the files of a message that goes out now. Ruca can have stored them long ago, as when the
+    /// computer slept since, and what is a day old without a message is cleaned up.
+    pub fn renew_attachments(&self, chat: Uuid, ids: &[Uuid]) -> io::Result<()> {
+        if ids.is_empty() {
+            return Ok(());
+        }
+        let sql = "UPDATE chat_attachments SET updated=? WHERE chat=?
+            AND id IN (SELECT value FROM json_each(?))";
+        let place = params![now(), chat.to_string(), serde_json::to_string(ids)?];
+        if self.db.execute(sql, place).map_err(db_err)? != ids.len() {
+            return Err(invalid("An attached file is no longer stored. Try again."));
+        }
+        Ok(())
+    }
+
     fn start(
         &self,
         chat: Uuid,

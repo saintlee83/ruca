@@ -4,7 +4,7 @@
 
 use super::{Chats, Command, Provider, Uuid, attachments, db_err, invalid, now};
 use crate::private;
-use rusqlite::{Transaction, TransactionBehavior};
+use rusqlite::{Transaction, TransactionBehavior, params};
 use serde_json::{Map, Value, json};
 use std::{
     collections::{HashMap, HashSet},
@@ -204,7 +204,7 @@ impl Chats {
         })
     }
 
-    /// Says whether it is gone. What a draft took in is not.
+    /// Says whether it is gone. What a draft took in is not, nor what is about to be sent.
     fn forget_unsent(&self, chat: &str, id: &str) -> io::Result<bool> {
         let parse = |id: &str| Uuid::parse_str(id).map_err(io::Error::other);
         let (chat, id) = (parse(chat)?, parse(id)?);
@@ -214,11 +214,13 @@ impl Chats {
         }
         let tx =
             Transaction::new_unchecked(&self.db, TransactionBehavior::Immediate).map_err(db_err)?;
-        let drafted = "SELECT EXISTS(SELECT 1 FROM chat_unsent_files WHERE id=? AND drafted)";
-        let drafted: bool = tx
-            .query_row(drafted, [id.to_string()], |r| r.get(0))
+        let kept = "SELECT EXISTS(SELECT 1 FROM chat_attachments a
+            LEFT JOIN chat_unsent_files u ON u.id=a.id
+            WHERE a.id=? AND (a.updated>=? OR u.drafted))";
+        let kept: bool = tx
+            .query_row(kept, params![id.to_string(), day_ago()], |r| r.get(0))
             .map_err(db_err)?;
-        let gone = !drafted && attachments::forget(&tx, chat, id, true)?;
+        let gone = !kept && attachments::forget(&tx, chat, id, true)?;
         tx.commit().map_err(db_err)?;
         Ok(gone)
     }

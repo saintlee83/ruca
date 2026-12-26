@@ -15,8 +15,8 @@ use std::{
 pub(super) type Window = Harness<'static, Chat>;
 
 pub(super) struct Fixture {
-    sessions: Store,
-    id: Uuid,
+    pub sessions: Store,
+    pub id: Uuid,
     session: Uuid,
     pub db: rusqlite::Connection,
 }

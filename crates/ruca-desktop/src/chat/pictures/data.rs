@@ -413,6 +413,7 @@ pub(in crate::chat) fn deliver(
         for file in files {
             ids.push(file.upload(chats, chat)?);
         }
+        chats.renew_attachments(chat, &[&kept[..], &ids].concat())?;
         if queue {
             return chats.queue_add_with_images(chat, text, &ids).map(Some);
         }

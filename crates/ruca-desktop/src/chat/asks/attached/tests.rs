@@ -513,6 +513,33 @@ fn the_button_attaches_to_the_question_shown_and_the_keyboard_takes_files_off() 
 }
 
 #[test]
+fn an_answer_names_no_file_that_was_cleaned_up_while_the_computer_slept() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let f = Fixture::new(root.path())?;
+    let asked = json!({"questions":[{"question":"Why?","options":[{"label":"A"},{"label":"B"}]}]});
+    let item = f.ask("AskUserQuestion", asked);
+    let chats = f.sessions.chats()?;
+    let copies = ["one", "two"]
+        .map(|name| super::Copy::held(super::pictures::File::saved(name.into(), b"text".to_vec())));
+    let send = || {
+        let of = (f.id, item.parse().unwrap());
+        super::answer(&chats, of, vec![Default::default()], &[copies.to_vec()])
+    };
+    // Days go by once the first one is stored.
+    let slept = "CREATE TRIGGER slept AFTER INSERT ON chat_attachments
+        BEGIN UPDATE chat_attachments SET updated=1 WHERE id!=NEW.id; END";
+    f.db.execute_batch(slept).unwrap();
+    assert!(send().is_err() && f.answer(&item).is_none());
+    f.db.execute_batch("DROP TRIGGER slept").unwrap();
+    assert!(send()?);
+    assert_eq!(
+        brought(&f.answer(&item).unwrap(), 0, &[b"text", b"text"])?,
+        ""
+    );
+    Ok(())
+}
+
+#[test]
 fn ten_files_leave_room_for_the_buttons_of_a_narrow_chat() -> io::Result<()> {
     let root = tempfile::tempdir()?;
     let f = Fixture::new(root.path())?;

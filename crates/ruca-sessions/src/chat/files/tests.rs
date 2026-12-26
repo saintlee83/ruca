@@ -199,8 +199,27 @@ fn the_file_of_an_answer_is_found_without_going_through_the_turns() {
     // Whoever goes through the steps fails at these.
     let sql = "UPDATE turns SET steps='{' WHERE number=?";
     chats.db.execute(sql, [turn]).unwrap();
+    let old = "UPDATE chat_attachments SET updated=1";
+    chats.db.execute(old, []).unwrap();
     let (chat, id) = (chat.to_string(), answered.id.to_string());
     assert!(!chats.forget_unsent(&chat, &id).unwrap());
+}
+
+#[test]
+fn what_was_stored_before_the_computer_slept_can_still_be_sent() {
+    let root = tempfile::tempdir().unwrap();
+    let (chats, chat) = chats(root.path());
+    let [sent, gone] = ["sent", "gone"].map(|name| file(&chats, chat, name));
+    let old = "UPDATE chat_attachments SET updated=1";
+    chats.db.execute(old, []).unwrap();
+    chats.renew_attachments(chat, &[sent.id]).unwrap();
+    // A clean-up that found it old just before.
+    let forget = |file: &Attached| chats.forget_unsent(&chat.to_string(), &file.id.to_string());
+    assert!(!forget(&sent).unwrap() && forget(&gone).unwrap());
+    assert_eq!(stored(&chats, chat), [sent.id]);
+    // A message must not name a file that is not there.
+    let both = [sent.id, gone.id];
+    assert!(chats.renew_attachments(chat, &both).is_err());
 }
 
 #[test]

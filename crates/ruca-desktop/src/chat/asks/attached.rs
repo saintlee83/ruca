@@ -237,6 +237,7 @@ pub(super) fn answer(
             }
             picked.other += &files::notes(&laid);
         }
+        chats.renew_attachments(chat, &kept)?;
         chats.answer_ask(chat, item, &Answer::Picked(mem::take(&mut picked)))
     })();
     if !matches!(result, Ok(true)) {
