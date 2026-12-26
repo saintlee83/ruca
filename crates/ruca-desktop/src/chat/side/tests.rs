@@ -2,6 +2,7 @@ use super::*;
 use crate::chat::{
     drafts::tests::{body, restart, toggle},
     fork::tests::desktop,
+    picker::Offered,
     rewind::tests::{Fixture, Window, wait},
 };
 use crate::shortcuts::Command;
@@ -245,17 +246,19 @@ fn the_picker_writes_the_command_and_only_sending_runs_it() -> io::Result<()> {
 #[test]
 fn a_skill_of_that_name_is_the_agent_s_when_it_was_picked() {
     let mut chat = Chat::of(Uuid::new_v4());
-    let (claude, gemini) = (Provider::Claude, Provider::Gemini);
+    let (claude, copilot) = (Provider::Claude, Provider::Copilot);
     chat.prompt = "/btw Why?".into();
-    chat.skill_names = Some((Instant::now(), PathBuf::new(), vec!["btw".into()]));
+    chat.offered = Offered::commands(claude, &["btw"]);
     assert!(chat.side_question(claude).is_some());
+    assert!(chat.side_question(copilot).is_some());
     // It is all this agent has.
-    assert!(chat.side_question(gemini).is_none());
+    chat.offered = Offered::commands(copilot, &["btw"]);
+    assert!(chat.side_question(copilot).is_none());
     chat.commands.skill = Some("btw".into());
     assert!(chat.side_question(claude).is_none());
     chat.prompt = "/side Why?".into();
     assert!(chat.side_question(claude).is_some());
-    assert!(chat.side_question(gemini).is_some());
+    assert!(chat.side_question(copilot).is_some());
 }
 
 #[test]

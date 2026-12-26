@@ -1,5 +1,6 @@
 //! What a Claude turn is started with, through the real worker and an offline stand-in.
 #![cfg(unix)]
+use image::{ExtendedColorType, ImageEncoder, codecs::png::PngEncoder};
 use ruca_sessions::{
     Store, Uuid,
     chat::{
@@ -109,6 +110,67 @@ fn an_effort_and_the_fast_mode_apply_from_the_next_turn_and_an_older_claude_stil
     let other = sent("2.1.358")?;
     assert_eq!(value(&other, "--effort"), None);
     assert_eq!(value(&other, "--settings"), None);
+    Ok(())
+}
+
+#[test]
+fn a_command_behind_a_goal_or_a_role_still_begins_a_text() -> io::Result<()> {
+    let f = Fixture::new()?;
+    let chat = f.chats.create(&f.cwd, Provider::Claude)?;
+    f.chats.options(chat, None, Some(Some("Ship it".into())))?;
+    let chat = chat.to_string();
+    // What Claude was sent, and whether as a line of JSON.
+    let said = |args: &[&str]| -> io::Result<(bool, Vec<String>)> {
+        let args = f.run("2.1.358", args)?;
+        let input = fs::read_to_string(f.cwd.join("prompt"))?;
+        if value(&args, "--input-format").as_deref() != Some("stream-json") {
+            return Ok((false, vec![input]));
+        }
+        let line: serde_json::Value = serde_json::from_str(&input)?;
+        let texts = line["message"]["content"].as_array().unwrap().iter();
+        let texts = texts.map(|it| it["text"].as_str().unwrap_or("a picture").to_owned());
+        Ok((true, texts.collect()))
+    };
+    let send = |text| said(&["chat", "send", &chat, "--prompt", text, "--wait"]);
+    let front = "Conversation goal:\nShip it\n\nMessage:";
+    let deploy = "/deploy:now 지금\n\nand /tell me";
+    assert_eq!(send(deploy)?, (true, vec![front.into(), deploy.into()]));
+    assert_eq!(send("Go")?, (false, vec![format!("{front}\nGo")]));
+    assert_eq!(send("/compact")?, (false, vec!["/compact".into()]));
+
+    let mut png = vec![];
+    PngEncoder::new(&mut png)
+        .write_image(&[240, 20, 40], 1, 1, ExtendedColorType::Rgb8)
+        .unwrap();
+    let id = chat.parse().unwrap();
+    let size = png.len() as u64;
+    let picture = f.chats.attachment_start(id, "photo.png", size, None)?.id;
+    f.chats.attachment_append(id, picture, 0, &png)?;
+    f.chats.attachment_commit(id, picture)?;
+    let picture = picture.to_string();
+    let with = ["--attach-image", &picture, "--wait"];
+    let args = [&["chat", "send", &chat, "--prompt", "/look"], &with[..]].concat();
+    let texts = vec!["a picture".into(), front.into(), "/look".into()];
+    assert_eq!(said(&args)?, (true, texts));
+
+    let role = Role {
+        name: "Writer".into(),
+        purpose: "Write".into(),
+        watches: None,
+        does: None,
+        reports: None,
+    };
+    let bot = f.chats.register_bot(&f.cwd, Provider::Claude, role)?;
+    let (_, texts) = said(&[
+        "bot",
+        "run",
+        &bot.to_string(),
+        "--prompt",
+        "/notes",
+        "--wait",
+    ])?;
+    assert_eq!(texts.last().unwrap(), "/notes");
+    assert!(texts.len() == 2 && texts[0].starts_with("Your name is Writer."));
     Ok(())
 }
 

@@ -127,8 +127,8 @@ impl Chat {
         let (name, question) = question(&self.prompt)?;
         let picked = self.commands.skill.as_deref() == Some(name);
         let skill = || {
-            let names = self.skill_names.as_ref().map(|(_, _, names)| names);
-            names.is_some_and(|all| all.iter().any(|skill| skill.eq_ignore_ascii_case(name)))
+            let mut offers = self.offered.list(agent).iter();
+            offers.any(|offer| offer.is_command() && offer.name.eq_ignore_ascii_case(name))
         };
         (!picked && (forks(agent) || !skill())).then_some(question)
     }

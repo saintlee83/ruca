@@ -25,39 +25,71 @@ pub(super) fn within(root: &Path, path: &Path) -> bool {
 
 /// Where the plugin at `root` keeps skills: its `skills` folder and the ones its manifest adds,
 /// which must be inside it, or the plugin itself when it is a single skill.
-fn skill_folders(root: &Path) -> Vec<PathBuf> {
+pub(super) fn skill_folders(root: &Path) -> Vec<PathBuf> {
     let declared = &json(&root.join(".claude-plugin/plugin.json"))["skills"];
     let usual = root.join("skills");
     if declared.is_null() && !usual.exists() && root.join("SKILL.md").is_file() {
         return vec![root.to_owned()];
     }
+    let added = inside(root, declared);
+    std::iter::once(usual).chain(added).collect()
+}
+
+/// Where the plugin at `root` keeps commands: the files and folders its manifest names, else its
+/// `commands` folder.
+// shortcut: commands that a manifest or a marketplace describes itself are not known here, read
+// them when a plugin that is in use has some.
+pub(super) fn commands(root: &Path) -> Vec<PathBuf> {
+    match &json(&root.join(".claude-plugin/plugin.json"))["commands"] {
+        Value::Null => vec![root.join("commands")],
+        declared => inside(root, declared),
+    }
+}
+
+/// The places inside `root` that a manifest names, one or a list of them.
+fn inside(root: &Path, declared: &Value) -> Vec<PathBuf> {
     let paths = match declared {
         Value::Array(paths) => &paths[..],
         path => std::slice::from_ref(path),
     };
-    let added = paths.iter().filter_map(|path| {
-        let folder = match path.as_str()? {
+    let places = paths.iter().filter_map(|path| {
+        let place = match path.as_str()? {
             "." | "./" => root.to_owned(),
             path => root.join(path.strip_prefix("./")?),
         };
-        within(root, &folder).then_some(folder)
+        within(root, &place).then_some(place)
     });
-    std::iter::once(usual).chain(added).collect()
+    places.collect()
 }
 
 /// Each enabled plugin's name and skills folders, as Claude resolves them for `workspace`.
 pub(super) fn folders(home: &Path, workspace: Option<&Path>) -> Vec<(String, PathBuf)> {
-    let claude = home.join(".claude");
-    // Later settings win: the user's, the project's, then the project's local ones.
-    let settings: Vec<Value> = [Some(claude.join("settings.json"))]
-        .into_iter()
-        .chain(
-            ["settings.json", "settings.local.json"]
-                .map(|file| workspace.map(|w| w.join(".claude").join(file))),
-        )
+    let mut found: Vec<(String, PathBuf)> = vec![];
+    for (name, root) in plugins(&home.join(".claude"), workspace) {
+        for folder in skill_folders(&root) {
+            if !found.iter().any(|(_, known)| *known == folder) {
+                found.push((name.clone(), folder));
+            }
+        }
+    }
+    found
+}
+
+/// Claude's settings, of which later ones win: the user's in the folder `claude`, the project's,
+/// then the project's local ones.
+pub(super) fn settings(claude: &Path, workspace: Option<&Path>) -> Vec<Value> {
+    let project = ["settings.json", "settings.local.json"]
+        .map(|file| workspace.map(|w| w.join(".claude").join(file)));
+    std::iter::once(Some(claude.join("settings.json")))
+        .chain(project)
         .flatten()
         .map(|path| json(&path))
-        .collect();
+        .collect()
+}
+
+/// Each enabled plugin's name and own folder, for the user's Claude folder `claude`.
+pub(super) fn plugins(claude: &Path, workspace: Option<&Path>) -> Vec<(String, PathBuf)> {
+    let settings = settings(claude, workspace);
     let on = |id: &str| {
         settings
             .iter()
@@ -98,11 +130,9 @@ pub(super) fn folders(home: &Path, workspace: Option<&Path>) -> Vec<(String, Pat
                     .then_some(((rank, project.len(), at), path))
             })
             .max_by_key(|(order, _)| *order);
-        for folder in active.map_or_else(Vec::new, |(_, root)| skill_folders(root)) {
-            if !found.iter().any(|(_, known)| *known == folder) {
-                let name = id.split('@').next().unwrap_or(id);
-                found.push((name.to_owned(), folder));
-            }
+        if let Some((_, root)) = active {
+            let name = id.split('@').next().unwrap_or(id);
+            found.push((name.to_owned(), root.to_owned()));
         }
     }
     found

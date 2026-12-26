@@ -247,12 +247,24 @@ pub(super) fn user_message(content: Value) -> String {
     format!("{message}\n")
 }
 
+/// What is said to Claude. It runs a command only where a text begins with one, so the one at
+/// `command` gets a text of its own.
+pub(super) fn texts(prompt: &str, command: usize) -> Vec<Value> {
+    let (front, said) = prompt.split_at(command);
+    let front = Some(front.trim_end()).filter(|front| !front.is_empty());
+    let texts = front.into_iter().chain([said]);
+    texts
+        .map(|text| json!({"type":"text","text":text}))
+        .collect()
+}
+
+/// `prompt`: what the agent is told, and where in it a command for Claude begins, or 0.
 pub(super) fn input(
     db: &Connection,
     chat: Uuid,
     provider: Provider,
     ids: &[Uuid],
-    prompt: String,
+    (prompt, command): (String, usize),
     session_dir: &Path,
 ) -> io::Result<(Message, Option<ImageFiles>)> {
     if ids.is_empty() {
@@ -303,7 +315,7 @@ pub(super) fn input(
     if files.is_some() {
         Ok((Message::Stdin(prompt), files))
     } else {
-        blocks.push(json!({"type":"text","text":prompt}));
+        blocks.extend(texts(&prompt, command));
         if matches!(provider, Provider::Gemini | Provider::Copilot) {
             return Ok((Message::Gemini(blocks), None));
         }

@@ -90,8 +90,8 @@ pub const GEMINI_MODELS: &[(&str, &str)] = &[
     ("gemini-2.5-pro", "Gemini 2.5 Pro"),
     ("gemini-3.5-flash-lite", "Gemini 3.5 Flash Lite"),
 ];
-/// The slash commands `claude --print` carries out, with Orca's words for them. The other
-/// providers' one-shot runs read a command as text.
+/// The slash commands of its own that `claude --print` carries out, with Orca's words for them.
+/// The runs of Codex and OpenCode read any command as text.
 pub const CLAUDE_COMMANDS: &[(&str, &str)] = &[
     ("compact", "Summarize and compact the conversation"),
     ("init", "Initialize a CLAUDE.md"),
@@ -99,16 +99,27 @@ pub const CLAUDE_COMMANDS: &[(&str, &str)] = &[
     ("context", "Show context usage"),
 ];
 
+/// Whether the message is a command that goes without the goal: of Claude's own, or any where the
+/// goal could only stand in front of it, so that the agent would read it as text.
 fn runs_command(provider: Provider, prompt: &str) -> bool {
-    let name = prompt
-        .split_whitespace()
-        .next()
-        .and_then(|word| word.strip_prefix('/'));
-    provider == Provider::Claude
-        && prompt.starts_with('/')
-        && CLAUDE_COMMANDS
-            .iter()
-            .any(|(known, _)| Some(*known) == name)
+    let Some(rest) = prompt.strip_prefix('/') else {
+        return false;
+    };
+    let name = rest.split(char::is_whitespace).next().unwrap_or_default();
+    match provider {
+        Provider::Claude => CLAUDE_COMMANDS.iter().any(|(known, _)| *known == name),
+        // With another `/` it is a path.
+        Provider::Copilot | Provider::Gemini => !name.is_empty() && !name.contains('/'),
+        _ => false,
+    }
+}
+
+/// Where a command for Claude begins in `prompt`, when something was put in front of the `message`
+/// it begins, or 0.
+fn command_at(provider: Provider, prompt: &str, message: &str) -> usize {
+    let command = provider == Provider::Claude && message.starts_with('/');
+    let front = prompt.strip_suffix(message).filter(|_| command);
+    front.map_or(0, str::len)
 }
 
 const PROMPT_LIMIT: usize = 128 * 1024;
@@ -1188,6 +1199,7 @@ impl Chats {
             [sid.to_string()], |r| Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?))
         ).map_err(db_err)?;
         let info = self.info(id.parse().map_err(io::Error::other)?)?;
+        let message = prompt.clone();
         let prompt = if previous.is_none() {
             self.bot_context(&id, prompt)?
         } else {
@@ -1205,7 +1217,7 @@ impl Chats {
             &options,
             &image_ids,
         )?;
-        // Claude runs a command only when it starts the message.
+        // An agent runs a command only when it starts the message.
         let goal = options
             .goal
             .as_ref()
@@ -1216,6 +1228,7 @@ impl Chats {
             prompt
         };
         let provider = info.provider;
+        let command = command_at(provider, &prompt, &message);
         let mut extra = self.run_extra_args(&id, provider)?;
         // A setting the owner chose for this conversation wins. Codex refuses a repeated one.
         extra.retain(|arg| match arg.kind {
@@ -1252,7 +1265,8 @@ impl Chats {
             claude::apply(&mut cmd, &options, plan, agent.command());
         }
         if self.turn_questions_enabled(sid)? {
-            return self.claude_question_turn(&info, sid, previous.as_deref(), prompt, cmd);
+            let texts = images::texts(&prompt, command);
+            return self.claude_question_turn(&info, sid, previous.as_deref(), texts, cmd);
         }
         let asks = self.asks_enabled(sid)?;
         let (prompt, files) = images::input(
@@ -1260,7 +1274,7 @@ impl Chats {
             info.id,
             provider,
             &image_ids,
-            prompt,
+            (prompt, command),
             &self.store.root.join(sid.to_string()),
         )?;
         let previous = match previous {
@@ -1355,7 +1369,7 @@ impl Chats {
                 // What subagents say between their steps. An older Claude ignores the variable,
                 // where the flag for it would end the turn.
                 cmd.env("CLAUDE_CODE_FORWARD_SUBAGENT_TEXT", "1");
-                if asks || !image_ids.is_empty() {
+                if asks || !image_ids.is_empty() || command > 0 {
                     cmd.args(["--input-format", "stream-json"]);
                 }
                 if asks {
@@ -1518,6 +1532,11 @@ impl Chats {
             Box::new(events)
         };
         let mut server = None;
+        // With pictures it is a line already.
+        let streamed = |prompt: String| match image_ids.is_empty() {
+            true => images::user_message(images::texts(&prompt, command).into()),
+            false => prompt,
+        };
         let (asker, writing) = if let Some((thread, early)) = served {
             let (mut started, writing) = codex_server::Server::start(
                 self.store.clone(),
@@ -1536,11 +1555,7 @@ impl Chats {
             server = Some(started);
             (None, writing)
         } else if asks && provider == Provider::Claude {
-            let prompt = if image_ids.is_empty() {
-                images::user_message(serde_json::json!([{"type":"text","text":prompt}]))
-            } else {
-                prompt
-            };
+            let prompt = streamed(prompt);
             let full_access = options.permission.as_deref() == Some("full-access");
             let turn = (info.id, sid);
             let (asker, writing) =
@@ -1549,6 +1564,11 @@ impl Chats {
         } else if open_code_server.is_some() {
             (None, thread::spawn(|| Ok(())))
         } else {
+            let prompt = if command > 0 {
+                streamed(prompt)
+            } else {
+                prompt
+            };
             let writing = thread::spawn(move || input.write_all(prompt.as_bytes()));
             (None, writing)
         };
@@ -1918,6 +1938,37 @@ mod schema_tests {
         for prompt in ["/compaction", "/src/init", " /compact", "compact", "/", ""] {
             assert!(!runs_command(Provider::Claude, prompt), "{prompt}");
         }
+        // Any command of these could only stand behind the goal.
+        for agent in [Provider::Copilot, Provider::Gemini] {
+            assert!(runs_command(agent, "/ship it\n"));
+            for prompt in ["/src/init is slow", " /ship", "Do /ship", "/ now", "/", ""] {
+                assert!(!runs_command(agent, prompt), "{prompt}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_command_for_claude_begins_a_text_of_its_own() {
+        let (claude, message) = (Provider::Claude, "/ship 지금");
+        let behind = format!("Conversation goal:\n/ship\n\nMessage:\n{message}");
+        let at = command_at(claude, &behind, message);
+        let texts = |prompt, at| -> Vec<String> {
+            let texts = images::texts(prompt, at).into_iter();
+            texts
+                .map(|it| it["text"].as_str().unwrap().into())
+                .collect()
+        };
+        let front = "Conversation goal:\n/ship\n\nMessage:";
+        assert_eq!(texts(&behind, at), [front, message]);
+        assert_eq!(texts("go on", 0), ["go on"]);
+        let whole = |prompt: &str, message: &str, provider| {
+            assert_eq!(command_at(provider, prompt, message), 0, "{prompt}");
+        };
+        whole(message, message, claude);
+        whole(&behind, message, Provider::Codex);
+        whole("Message:\ngo on", "go on", claude);
+        // What was put behind it as well is no part of the user's command.
+        whole("Role\n\n/ship\n\nOnly read.", "/ship", claude);
     }
 
     #[test]
