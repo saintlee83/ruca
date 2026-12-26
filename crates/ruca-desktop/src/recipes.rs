@@ -52,10 +52,14 @@ pub(crate) fn resolve_conflicts(
 ) -> String {
     let continue_command = match operation {
         "merge" | "rebase" | "cherry-pick" | "revert" => format!("git {operation} --continue"),
+        "git am" => "git am --continue".to_owned(),
         _ => "the appropriate git --continue command for the active operation".to_owned(),
     };
-    let skip =
-        matches!(operation, "rebase" | "cherry-pick").then(|| format!("git {operation} --skip"));
+    let skip = match operation {
+        "rebase" | "cherry-pick" => Some(format!("git {operation} --skip")),
+        "git am" => Some("git am --skip".to_owned()),
+        _ => None,
+    };
     let mut lines = vec![
         format!(
             "Resolve the current {operation} conflicts and complete the current git operation in this worktree."
@@ -241,6 +245,9 @@ mod tests {
         assert!(prompt.contains("- \"src/a.rs\" (Both modified)"));
         assert!(prompt.contains("Skip command: git rebase --skip"));
         assert!(!resolve_conflicts("/w", "merge", &files).contains("Skip command"));
+        let am = resolve_conflicts("/w", "git am", &files);
+        assert!(am.contains("Continue command: git am --continue"));
+        assert!(am.contains("Skip command: git am --skip"));
         let commit = fix_commit("/w", "Add it", &files, "Commit failed.", "hook failed");
         assert!(commit.contains("Failure output JSON string: \"hook failed\""));
         assert!(fix_push("/w", "", &[], "Push failed.", "rejected").contains("\"current branch\""));

@@ -21,7 +21,8 @@ pub(super) fn page(session: &Terminal, state: &State, after: Option<u64>) -> Res
     let running = matches!(state, State::Starting | State::Running);
     if let Some(after) = after {
         let (start, bytes, end) = session.output_page(after, PAGE).map_err(|_| UNAVAILABLE)?;
-        if start == after {
+        // What was cleared is dropped on the other side, too, with a new screen.
+        if start == after && after >= session.cleared_at().map_err(|_| UNAVAILABLE)? {
             let final_page = !running && after.saturating_add(bytes.len() as u64) >= end;
             let mut used = bytes.len();
             // Incomplete UTF-8 at a read boundary is consumed with the next journal page.
@@ -43,6 +44,7 @@ pub(super) fn page(session: &Terminal, state: &State, after: Option<u64>) -> Res
     }
     let screen = session.screen().map_err(|_| UNAVAILABLE)?;
     let start = screen.position.saturating_sub(PAGE as u64);
+    let start = start.max(screen.cleared_at.unwrap_or(0));
     let (retained, bytes) = session
         .output_between(start, screen.position)
         .map_err(|_| UNAVAILABLE)?;

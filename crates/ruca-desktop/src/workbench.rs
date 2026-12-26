@@ -816,7 +816,7 @@ impl Desktop {
                 let rows = self.settings.scrollback_rows;
                 let owner = workspace.to_owned();
                 return self.reopen_terminal(ctx, workspace, snapshot, move |store, cwd, argv| {
-                    Terminal::open(store, &owner, cwd, argv, rows)
+                    Terminal::open(store, &owner, cwd, argv, &[], rows)
                 });
             }
             Some(ClosedTab::Tool(tab)) => *tab,

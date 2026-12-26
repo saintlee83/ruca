@@ -225,6 +225,8 @@ pub fn commit_staged(worktree: &Path, message: &str) -> io::Result<String> {
     file.write_all(message.as_bytes())?;
     let mut cmd = checkout(worktree)?;
     let _mutation = activity::begin(worktree)?;
+    // Git would take it, without the author and message of the patch.
+    activity::no_am(worktree, "committing")?;
     commit_output::run(cmd.args(["commit", "--file"]).arg(file.path()))
 }
 
@@ -266,6 +268,7 @@ pub enum SequenceOperation {
     Revert,
     Merge,
     Rebase,
+    Am,
 }
 
 pub enum BranchAction<'a> {
@@ -314,6 +317,7 @@ pub fn sequence_command(
         SequenceOperation::Revert => ("revert", Some("REVERT_HEAD")),
         SequenceOperation::Merge => ("merge", Some("MERGE_HEAD")),
         SequenceOperation::Rebase => ("rebase", None),
+        SequenceOperation::Am => ("am", Some("rebase-apply/applying")),
     };
     let mut cmd = checkout(worktree)?;
     if let Some(marker) = expected {

@@ -205,6 +205,7 @@ enum Operation {
     Revert,
     Merge,
     Rebase,
+    Am,
 }
 #[derive(Clone, clap::ValueEnum)]
 enum Step {
@@ -386,6 +387,7 @@ impl Git {
                     Operation::Revert => ws::SequenceOperation::Revert,
                     Operation::Merge => ws::SequenceOperation::Merge,
                     Operation::Rebase => ws::SequenceOperation::Rebase,
+                    Operation::Am => ws::SequenceOperation::Am,
                 };
                 change(match step {
                     Step::Continue => BranchAction::Continue(kind),

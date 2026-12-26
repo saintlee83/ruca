@@ -49,6 +49,31 @@ pub fn reset_input_modes<C: vt100::Callbacks + Clone>(parser: &mut vt100::Parser
     parser.process(b"\x1b(B\x1b)B\x0f\x1b[?1l\x1b>\x1b[?25h\x1b[0 q\x1b[0m\x1b7");
 }
 
+/// Drops the output on the screen and above it. As in Orca, the line of the cursor moves to the
+/// top: a shell does not print its prompt again.
+pub fn clear<C: vt100::Callbacks>(parser: &mut vt100::Parser<C>) {
+    let screen = parser.screen_mut();
+    screen.set_scrollback(0);
+    let (row, column) = screen.cursor_position();
+    // Wider than the row, so that it is written as one that does not go on from another.
+    let line = screen.rows_formatted(0, u16::MAX).nth(row.into());
+    let bytes = format!(
+        "\x1b[m\x1b[H\x1b[2J\x1b[3J{}\x1b[1;{}H{}",
+        line.unwrap_or_default(),
+        column + 1,
+        screen.attributes_formatted()
+    );
+    parser.process_snapshot(bytes.as_bytes());
+}
+
+/// What [`PtySession::with_screen_state`] does to the screen before it is captured.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Change {
+    ResetInputModes,
+    /// Not while a full-screen program shows its own screen, which is not output to drop.
+    Clear,
+}
+
 #[derive(Clone)]
 struct Replies {
     input: SyncSender<Vec<u8>>,
@@ -299,21 +324,25 @@ impl PtySession {
 
     /// Reset the emulator and read its resulting grid under the output lock.
     pub fn reset_input_modes<T>(&self, capture: impl FnOnce(&vt100::Screen) -> T) -> T {
-        self.with_screen_state(true, |screen, _| capture(screen))
+        self.with_screen_state(Some(Change::ResetInputModes), |screen, _| capture(screen))
     }
 
     /// Capture the screen, keyboard flags and output offset under one lock.
     pub fn with_screen_state<T>(
         &self,
-        reset: bool,
+        change: Option<Change>,
         capture: impl FnOnce(&vt100::Screen, Option<u8>) -> T,
     ) -> T {
         let mut parser = self.screen.lock().unwrap();
-        if reset {
-            reset_input_modes(&mut parser);
-            if let Some(modes) = &mut parser.callbacks_mut().keyboard {
-                *modes = KeyboardModes::default();
+        match change {
+            Some(Change::ResetInputModes) => {
+                reset_input_modes(&mut parser);
+                if let Some(modes) = &mut parser.callbacks_mut().keyboard {
+                    *modes = KeyboardModes::default();
+                }
             }
+            Some(Change::Clear) if !parser.screen().alternate_screen() => clear(&mut parser),
+            _ => (),
         }
         let keyboard = parser
             .callbacks()

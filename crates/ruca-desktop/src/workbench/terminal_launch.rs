@@ -12,11 +12,15 @@ pub(crate) enum LaunchTarget {
     Split { pane: Uuid, down: bool },
 }
 
+/// What a command finds in its environment beside the usual.
+type Variables = Vec<(OsString, OsString)>;
+
 struct Placement {
     workspace: PathBuf,
     directory: StartDirectory,
     beside: Option<(Uuid, bool)>,
     second: bool,
+    variables: Variables,
 }
 
 enum StartDirectory {
@@ -88,6 +92,7 @@ impl Desktop {
                 directory: StartDirectory::Exact(cwd),
                 beside: None,
                 second,
+                variables: vec![],
             },
             vec![],
             None,
@@ -131,6 +136,7 @@ impl Desktop {
         ctx: &egui::Context,
         workspace: PathBuf,
         script: String,
+        variables: Variables,
     ) -> std::sync::mpsc::Receiver<Uuid> {
         let sessions = self.sessions.clone();
         let owner = workspace.clone();
@@ -138,7 +144,7 @@ impl Desktop {
         let (tx, rx) = std::sync::mpsc::channel();
         let result = Job::start(ctx, move || {
             let argv = ["/bin/sh".into(), "-c".into(), script.into()];
-            let terminal = Terminal::open(&sessions, &owner, &owner, &argv, rows)?;
+            let terminal = Terminal::open(&sessions, &owner, &owner, &argv, &variables, rows)?;
             let _ = tx.send(terminal.id());
             Ok(terminal)
         });
@@ -158,6 +164,24 @@ impl Desktop {
     ) {
         let second = self.active_group(&workspace);
         self.start_terminal_in_group(ctx, workspace, argv, beside, second, None);
+    }
+
+    /// The first terminal of a new workspace, whose command runs the setup script first.
+    pub(crate) fn start_after_setup(
+        &mut self,
+        ctx: &egui::Context,
+        workspace: PathBuf,
+        argv: Vec<OsString>,
+        variables: Variables,
+    ) {
+        let place = Placement {
+            directory: StartDirectory::Exact(workspace.clone()),
+            beside: None,
+            second: self.active_group(&workspace),
+            variables,
+            workspace,
+        };
+        self.launch_terminal(ctx, place, argv, None);
     }
 
     pub(super) fn configured_shell(&self) -> Result<Vec<OsString>, String> {
@@ -200,6 +224,7 @@ impl Desktop {
                 directory,
                 beside,
                 second,
+                variables: vec![],
             },
             argv,
             source,
@@ -222,6 +247,7 @@ impl Desktop {
                 directory: StartDirectory::Exact(cwd),
                 beside: None,
                 second,
+                variables: vec![],
             },
             argv,
             None,
@@ -240,6 +266,7 @@ impl Desktop {
             directory,
             beside,
             second,
+            variables,
         } = place;
         if let Some(tabs) = self.benches.get_mut(&workspace) {
             tabs.initial_shell = false;
@@ -286,7 +313,7 @@ impl Desktop {
                         sessions.start_chat_terminal(&cwd, source, &std::env::current_exe()?)?;
                     Terminal::attach_with_scrollback(session, rows)
                 } else {
-                    Terminal::open(&sessions, &owner, &cwd, &argv, rows)
+                    Terminal::open(&sessions, &owner, &cwd, &argv, &variables, rows)
                 }
             }),
         );

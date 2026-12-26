@@ -260,12 +260,19 @@ impl Terminal {
         workspace: &Path,
         cwd: &Path,
         argv: &[OsString],
+        variables: &[(OsString, OsString)],
         scrollback: usize,
     ) -> io::Result<Self> {
         let named = session_title::with_id(argv);
         let launch = named.as_deref().unwrap_or(argv);
         let mut terminal = Self::attach_with_scrollback(
-            sessions.start_for_desktop(workspace, cwd, launch, &std::env::current_exe()?)?,
+            sessions.start_for_desktop(
+                workspace,
+                cwd,
+                launch,
+                variables,
+                &std::env::current_exe()?,
+            )?,
             scrollback,
         )?;
         // Started again, it is a new conversation and needs another ID.
@@ -472,10 +479,11 @@ impl Terminal {
         self.selection = None;
         self.found = None;
         self.find_at = None;
-        self.session.clear();
-        if self.redraws()
-            && let Err(err) = self.session.send(b"\x0c")
-        {
+        let mut done = self.session.clear();
+        if self.redraws() {
+            done = done.and(self.session.send(b"\x0c"));
+        }
+        if let Err(err) = done {
             self.error = Some(err.to_string());
         }
     }

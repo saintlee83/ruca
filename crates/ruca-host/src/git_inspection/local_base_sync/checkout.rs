@@ -119,7 +119,12 @@ fn free(
             return Err(CHECKED_OUT);
         }
         for folder in ["rebase-merge", "rebase-apply"] {
-            if let Some(rebase) = refs::subdir(dir, folder).map_err(|_| UNVERIFIABLE)? {
+            if let Some(rebase) = refs::subdir(dir, folder).map_err(|_| UNVERIFIABLE)?
+                // A `git am` stays on its branch, which HEAD names, and holds no other.
+                && refs::ref_file(&rebase, "applying", 2048)
+                    .map_err(|_| UNVERIFIABLE)?
+                    .is_none()
+            {
                 let head = refs::ref_file(&rebase, "head-name", 2048)
                     .map_err(|_| UNVERIFIABLE)?
                     .ok_or(UNVERIFIABLE)?;

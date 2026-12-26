@@ -15,9 +15,10 @@ use std::{
 };
 
 /// Git's files for an operation that was started and not finished, per worktree.
-pub(super) const UNFINISHED: [(&str, &str); 6] = [
+pub(super) const UNFINISHED: [(&str, &str); 7] = [
     ("rebase-merge", "rebase"),
-    ("rebase-apply", "rebase or patch series"),
+    ("rebase-apply/applying", "git am"),
+    ("rebase-apply", "rebase"),
     ("MERGE_HEAD", "merge"),
     ("CHERRY_PICK_HEAD", "cherry-pick"),
     ("REVERT_HEAD", "revert"),

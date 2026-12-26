@@ -4725,6 +4725,32 @@ mod tests {
             "main\nfeature\nbase\n"
         );
         assert_eq!(std::fs::read_to_string(&file)?, "both\n");
+
+        // A `git am` that stopped is named, and aborted, as what it is.
+        git(
+            &repo,
+            &["format-patch", "-q", "-1", "-o", "../patches", "feature"],
+        )?;
+        let am = std::process::Command::new("git")
+            .current_dir(&repo)
+            .args(["am", "-3", "../patches/0001-feature.patch"])
+            .output()?;
+        assert!(!am.status.success());
+        harness.state_mut().review.invalidate();
+        wait_for(&mut harness, "Applying patches");
+        assert!(harness.query_by_label("Rebasing").is_none());
+        harness.get_by_label("Abort git am").click();
+        harness.run_steps(2);
+        harness.get_by_label("Select again to abort").click();
+        for _ in 0..200 {
+            harness.run_steps(2);
+            if harness.query_by_label("Applying patches").is_none() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        assert_eq!(std::fs::read_to_string(&file)?, "both\n");
+        assert!(!repo.join(".git/rebase-apply").exists());
         Ok(())
     }
 

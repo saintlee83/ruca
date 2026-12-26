@@ -196,6 +196,14 @@ fn an_unfinished_merge_is_reported() -> io::Result<()> {
     )?;
     git(&f.path, &["merge", "-q", "--no-ff", "--no-commit", "main"])?;
     assert_eq!(f.show()?.unfinished, Some("merge"));
+    git(&f.path, &["merge", "--abort"])?;
+    // Both keep their state in one folder.
+    let state = f.project.path.join(".git/worktrees/topic/rebase-apply");
+    fs::create_dir(&state)?;
+    fs::write(state.join("applying"), "")?;
+    assert_eq!(f.show()?.unfinished, Some("git am"));
+    fs::rename(state.join("applying"), state.join("rebasing"))?;
+    assert_eq!(f.show()?.unfinished, Some("rebase"));
     Ok(())
 }
 

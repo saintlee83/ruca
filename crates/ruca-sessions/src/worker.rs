@@ -1,5 +1,5 @@
 use super::*;
-use ruca_terminal::PtySession;
+use ruca_terminal::{Change, PtySession, Screen};
 use rusqlite::Transaction;
 use std::sync::{
     Arc, Mutex,
@@ -140,9 +140,15 @@ fn host(session: &mut Session, boot: &Bootstrap) -> io::Result<()> {
         }
         _ => None,
     };
-    // Only a compatible interactive owner opts in. The column remains NULL for
+    // Only a compatible interactive owner opts in. The columns remain NULL for
     // background chats and when an older worker starts against the new schema.
-    let (start, control) = if session.has_mode_reset && boot.interactive_workspace {
+    let clears = session.has_clear && boot.interactive_workspace;
+    let (start, control) = if clears {
+        (
+            "UPDATE session SET state='running',reset_pending=0,clear_requests=0 WHERE state='starting' AND stop=0",
+            "SELECT stop,reset_pending FROM session",
+        )
+    } else if session.has_mode_reset && boot.interactive_workspace {
         (
             "UPDATE session SET state='running',reset_pending=0 WHERE state='starting' AND stop=0",
             "SELECT stop,reset_pending FROM session",
@@ -190,8 +196,7 @@ fn host(session: &mut Session, boot: &Bootstrap) -> io::Result<()> {
     // No write before this, once one has failed.
     let mut hold = Instant::now();
     let mut published = hold;
-    // Where the input modes were reset, until that is saved.
-    let mut reset_at = None;
+    let mut marks = Marks::default();
     let (state, code) = loop {
         let (stop, reset): (bool, bool) = db
             .query_row(control, [], |r| Ok((r.get(0)?, r.get(1)?)))
@@ -212,7 +217,10 @@ fn host(session: &mut Session, boot: &Bootstrap) -> io::Result<()> {
             let done = db
                 .execute("UPDATE session SET reset_pending=0", [])
                 .map_err(db_err)
-                .and_then(|_| snapshot(db, &pty, &position, &unsaved, true, &mut reset_at));
+                .and_then(|_| {
+                    let reset = Some(Change::ResetInputModes);
+                    snapshot(db, &pty, &position, &unsaved, reset, &mut marks)
+                });
             if done.is_err() {
                 dirty.store(true, Ordering::Release);
                 hold = Instant::now() + RETRY;
@@ -257,6 +265,28 @@ fn host(session: &mut Session, boot: &Bootstrap) -> io::Result<()> {
                 })
                 .optional()
                 .map_err(db_err)?;
+            // Only now, so that what was sent after a request reaches the program after it: its
+            // answer to Control+L is not cleared away. It waits for a full-screen program.
+            if clears && Instant::now() >= hold {
+                marks.requested = db
+                    .query_row("SELECT clear_requests FROM session", [], |r| r.get(0))
+                    .map_err(db_err)?;
+                if marks.requested != marks.cleared
+                    && !pty.with_screen(Screen::alternate_screen)
+                    && snapshot(
+                        db,
+                        &pty,
+                        &position,
+                        &unsaved,
+                        Some(Change::Clear),
+                        &mut marks,
+                    )
+                    .is_err()
+                {
+                    dirty.store(true, Ordering::Release);
+                    hold = Instant::now() + RETRY;
+                }
+            }
             let Some((id, bytes, remote, new_size, chat_enter, chat_body, reader)) = input else {
                 break;
             };
@@ -362,14 +392,14 @@ fn host(session: &mut Session, boot: &Bootstrap) -> io::Result<()> {
                 || published.elapsed() > RETRY && unsaved.lock().unwrap().is_some())
         {
             published = Instant::now();
-            if snapshot(db, &pty, &position, &unsaved, false, &mut reset_at).is_err() {
+            if snapshot(db, &pty, &position, &unsaved, None, &mut marks).is_err() {
                 dirty.store(true, Ordering::Release);
                 hold = Instant::now() + RETRY;
             }
         }
         thread::sleep(Duration::from_millis(35));
     };
-    let last = snapshot(db, &pty, &position, &unsaved, false, &mut reset_at);
+    let last = snapshot(db, &pty, &position, &unsaved, None, &mut marks);
     #[cfg(any(target_os = "macos", target_os = "linux"))]
     if let Some(tree) = &mut tree {
         // Once the agent is gone its children no longer say whose they are.
@@ -509,15 +539,30 @@ fn name_gap(
     None
 }
 
+/// What was done to the screen on request.
+#[derive(Default)]
+struct Marks {
+    /// Where the input modes were reset and the output was cleared, until that is saved.
+    reset_at: Option<u64>,
+    cleared_at: Option<u64>,
+    /// The number of requests to clear, and at the last clear.
+    requested: i64,
+    cleared: i64,
+}
+
 fn snapshot(
     db: &Connection,
     pty: &PtySession,
     position: &AtomicU64,
     unsaved: &Unsaved,
-    reset: bool,
-    reset_at: &mut Option<u64>,
+    change: Option<Change>,
+    marks: &mut Marks,
 ) -> io::Result<()> {
-    let (rows, cols, bytes, position, error, flags) = pty.with_screen_state(reset, |s, flags| {
+    let (rows, cols, bytes, position, error, flags) = pty.with_screen_state(change, |s, flags| {
+        if change == Some(Change::Clear) && !s.alternate_screen() {
+            marks.cleared_at = Some(position.load(Ordering::Acquire));
+            marks.cleared = marks.requested;
+        }
         let (rows, cols) = s.size();
         let bytes = s.state_formatted().into_bytes();
         // No output comes in between, as this holds the screen.
@@ -531,8 +576,8 @@ fn snapshot(
             flags,
         )
     });
-    if reset {
-        *reset_at = Some(position);
+    if change == Some(Change::ResetInputModes) {
+        marks.reset_at = Some(position);
     }
     let mut sql =
         "UPDATE session SET rows=?,cols=?,screen=?,position=?,error=?,revision=revision+1"
@@ -544,12 +589,17 @@ fn snapshot(
         sql += ",keyboard_flags=?";
         values.push(&flags);
     }
-    if reset_at.is_some() {
+    if marks.reset_at.is_some() {
         sql += ",reset_at=?";
-        values.push(&*reset_at);
+        values.push(&marks.reset_at);
+    }
+    if marks.cleared_at.is_some() {
+        sql += ",cleared_at=?";
+        values.push(&marks.cleared_at);
     }
     db.execute(&sql, &values[..]).map_err(db_err)?;
-    *reset_at = None;
+    marks.reset_at = None;
+    marks.cleared_at = None;
     Ok(())
 }
 
