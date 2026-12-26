@@ -21,7 +21,7 @@ use std::{collections::HashMap, mem, path::PathBuf};
 mod attached;
 mod form;
 mod keys;
-pub(super) use keys::Place;
+pub(super) use keys::{Place, words};
 
 /// A second click meant for the last card must not answer the next one, in seconds.
 const SETTLE: f64 = 0.5;
@@ -300,6 +300,12 @@ impl Asks {
 
     pub fn waiting(&self) -> bool {
         self.card.is_some()
+    }
+
+    /// Whether what is typed is still for the field of a card that went away. Called in every
+    /// frame, before anything takes the keys.
+    pub fn trails(&mut self, ctx: &egui::Context) -> bool {
+        self.keys.trails(ctx)
     }
 
     /// The card that waits. True once an answer was sent and the chat is to be read again.

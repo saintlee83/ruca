@@ -2,7 +2,7 @@
 //! composer: from there the arrows go from message to message, and Tab through what a message
 //! offers. The ring around the focus and the keys within an open menu come from [`focus`].
 use super::{find::Body, transcript};
-use crate::{focus, markdown::search_text};
+use crate::{chat::asks, focus, markdown::search_text};
 use eframe::egui::{
     self, Align, Context, Event, EventFilter, Id, ImeEvent, Key, Modifiers, Popup, Rect, Response,
     Sense, TextEdit, Ui, WidgetRect, accesskit, os::OperatingSystem,
@@ -120,6 +120,11 @@ impl Walk {
         }
     }
 
+    /// Whether the composer gets what was just typed elsewhere.
+    pub fn hands_over(&self) -> bool {
+        !self.typed.1.is_empty()
+    }
+
     /// Whether what is typed goes into the composer: it has the keyboard, or nothing has.
     pub fn types(&self, ctx: &Context) -> bool {
         ctx.memory(|m| m.focused().map_or(self.idle, |id| Some(id) == self.field))
@@ -235,10 +240,9 @@ impl Walk {
         }
         // Alt writes other characters on a Mac. Elsewhere it is for menus.
         let alt = ctx.os() != OperatingSystem::Mac && ctx.input(|i| i.modifiers.alt);
-        let asked = self.asked;
-        let answers = |text: &str| asked && text.chars().all(|c| c.is_ascii_digit());
+        let answers = self.asked && !asks::words(ctx);
         let typed = |event: &Event| match event {
-            Event::Text(text) => !(alt || answers(text)),
+            Event::Text(_) => !(alt || answers),
             event => written(event),
         };
         // Before the first letter these only go to the text, whose cursor was out of sight.

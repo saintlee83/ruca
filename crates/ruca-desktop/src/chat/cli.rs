@@ -106,7 +106,10 @@ impl View {
         let viewing = self
             .pictures
             .begin(ui, scope(place, chat), turns, false, None);
-        self.walk.begin(ui, composer, writable && !viewing);
+        // What is typed while nothing has the keyboard is not for a program in a terminal.
+        let (idle, asked) = (false, false);
+        self.walk
+            .begin(ui, composer, writable && !viewing, idle, asked);
         viewing
     }
 

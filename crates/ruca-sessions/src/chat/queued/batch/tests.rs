@@ -54,8 +54,9 @@ fn the_messages_of_a_batch_come_back_as_they_were_written() -> io::Result<()> {
     let (_root, chats, chat) = fixture()?;
     let cards = chats.queue_list(chat)?;
     reserve(&chats, chat, Uuid::new_v4())?;
-    let said = chats.said(chat)?;
-    assert!(said.iter().eq(cards.iter().map(|card| &card.prompt)));
+    let said = chats.said(chat, Default::default())?.said;
+    let said = said.iter().map(|said| &said.text);
+    assert!(said.eq(cards.iter().map(|card| &card.prompt)));
     Ok(())
 }
 

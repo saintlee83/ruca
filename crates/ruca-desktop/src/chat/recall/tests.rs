@@ -174,7 +174,7 @@ fn only_the_words_come_back() {
     ];
     let named = format!("Ask @\"Parser\"{notes}");
     let said = ["Plain", "Mine", "Read it", "Move it", &named, "/compact"];
-    assert_eq!(written(&sent), said);
+    assert_eq!(written(sent.iter().map(|sent| &**sent)), said);
 
     // The chat it names is mentioned again when this is sent.
     let mut mentions = crate::chat::mentions::Mentions::default();

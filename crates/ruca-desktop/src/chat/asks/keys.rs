@@ -40,6 +40,8 @@ pub(in crate::chat) struct Place {
     pub active: bool,
     /// Its message box, if it can be written in.
     pub field: Option<Id>,
+    /// Whether that gets what was just typed elsewhere.
+    pub begun: bool,
 }
 
 /// What a key does to the question shown.
@@ -72,6 +74,10 @@ pub(super) struct Keys {
     /// When Enter was pressed, or a choice moved on by itself, if no other key came since.
     entered: Option<f64>,
     gone: Option<f64>,
+    /// When something was last typed for a field that went away with its card.
+    trailed: Option<f64>,
+    /// The same for the message box, if it got the keyboard by that and not from the user.
+    begun: Option<f64>,
     /// Whether the user moves the keyboard in this frame, and whether with an arrow.
     moving: bool,
     arrow: bool,
@@ -101,7 +107,7 @@ fn covered(ctx: &Context) -> bool {
 }
 
 /// Whether words are typed in this frame: more than the digits and spaces that a card has keys for.
-fn words(ctx: &Context) -> bool {
+pub(in crate::chat) fn words(ctx: &Context) -> bool {
     ctx.input(|i| {
         // Some keyboards write other characters with the keys of the digits.
         let digit = |event: &Event| {
@@ -115,6 +121,24 @@ fn words(ctx: &Context) -> bool {
             _ => false,
         })
     })
+}
+
+/// Whether anything but Enter is typed in this frame.
+fn typed(ctx: &Context) -> bool {
+    let typed = |event: &Event| match event {
+        Event::Key { key, pressed, .. } => *pressed && *key != Key::Enter,
+        event => matches!(event, Event::Text(_) | Event::Ime(_)),
+    };
+    ctx.input(|i| i.events.iter().any(typed))
+}
+
+/// Takes every Enter that sends out of the frame.
+fn drop_enter(ctx: &Context) {
+    let enter = |event: &Event| {
+        matches!(event, Event::Key { key: Key::Enter, pressed: true, modifiers, .. }
+            if !modifiers.shift)
+    };
+    ctx.input_mut(|i| i.events.retain(|event| !enter(event)));
 }
 
 fn later(ctx: &Context, seconds: f64) {
@@ -139,22 +163,22 @@ fn leave(ctx: &Context, field: Option<Id>) {
         Some(field) => m.request_focus(field),
         None => m.stop_text_input(),
     });
-    let enter = |event: &Event| {
-        matches!(
-            event,
-            Event::Key {
-                key: Key::Enter,
-                pressed: true,
-                ..
-            }
-        )
-    };
-    ctx.input_mut(|i| i.events.retain(|event| !enter(event)));
+    drop_enter(ctx);
 }
 
 impl Keys {
     pub fn held(&self) -> bool {
         self.held.is_some()
+    }
+
+    /// Until a pause, what is typed goes on with what went into the field of the last card.
+    pub fn trails(&mut self, ctx: &Context) -> bool {
+        let now = now(ctx);
+        self.trailed = self.trailed.filter(|at| now - at < SETTLE);
+        if self.trailed.is_some() && typed(ctx) {
+            self.trailed = Some(now);
+        }
+        self.trailed.is_some()
     }
 
     fn send(&mut self, ctx: &Context, id: Id) {
@@ -181,6 +205,14 @@ impl Keys {
         let stop = *self.stop.insert(place.scope.with("ask-keys"));
         let start = start.unwrap_or(stop);
         self.gone = None;
+        // Who writes without a look at where it goes may mean the card with the Enter at the end.
+        self.begun = self.begun.filter(|at| now - at < SETTLE);
+        if place.begun || self.begun.is_some() && typed(ctx) {
+            self.begun = Some(now);
+        }
+        if self.begun.is_some() {
+            drop_enter(ctx);
+        }
         self.arrow = ctx.input(|i| {
             [
                 Key::ArrowUp,
@@ -270,6 +302,7 @@ impl Keys {
             if settled {
                 // The message box gets them and what follows, as from a message of the chat.
                 (self.held, self.picked) = (None, None);
+                self.begun = Some(now);
                 leave(ctx, place.field);
             } else {
                 // Begun before the card had the keyboard, so the rest is for neither.
@@ -280,11 +313,7 @@ impl Keys {
             self.sent = self.held;
         }
         if let Some(held) = self.held {
-            let other = |event: &Event| match event {
-                Event::Key { key, pressed, .. } => *pressed && *key != Key::Enter,
-                event => matches!(event, Event::Text(_) | Event::Ime(_)),
-            };
-            if ctx.input(|i| i.events.iter().any(other)) {
+            if typed(ctx) {
                 self.entered = None;
             }
             // The second one of a double press, or one that confirms a choice that has moved on
@@ -490,11 +519,15 @@ impl Keys {
             && focused.is_none_or(ours)
             && !covered(ctx)
             && !ctx.input(|i| i.pointer.any_pressed());
+        let now = now(ctx);
         let Some(stop) = self.stop.filter(|_| kept) else {
-            *self = Self::default();
+            let wrote = self.held.is_some_and(|held| typing(ctx, held));
+            *self = Self {
+                trailed: wrote.then_some(now).or(self.trailed),
+                ..Self::default()
+            };
             return;
         };
-        let now = now(ctx);
         let rest = SETTLE - (now - *self.gone.get_or_insert(now));
         let enter = ctx.input(|i| i.key_down(Key::Enter) || i.key_pressed(Key::Enter));
         if rest > 0. && !words(ctx) || enter {

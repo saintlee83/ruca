@@ -9,7 +9,10 @@ use super::{
     pictures,
 };
 use eframe::egui::{self, Id, Key, Ui};
-use ruca_sessions::chat::mentions::{notes, split};
+use ruca_sessions::chat::{
+    mentions::{notes, split},
+    said::Reach,
+};
 
 #[derive(Default)]
 pub(super) struct Recall {
@@ -27,9 +30,8 @@ struct Back {
 }
 
 /// The words of messages as they were sent, an equal one only once in a row.
-fn written(sent: &[String]) -> Vec<String> {
+fn written<'a>(sent: impl Iterator<Item = &'a str>) -> Vec<String> {
     let mut said: Vec<_> = sent
-        .iter()
         .filter_map(|sent| {
             let (text, mut mentions) = split(sent);
             let text = pictures::without_notes(documents::authored(text));
@@ -81,7 +83,10 @@ impl Chat {
         let Some(back) = back else {
             if empty && pressed(Key::ArrowUp) && self.recall.reading.is_none() {
                 let sessions = sessions.clone();
-                let read = move || Ok(written(&sessions.chats()?.said(chat)?));
+                let read = move || {
+                    let read = sessions.chats()?.said(chat, Reach::default())?;
+                    Ok(written(read.said.iter().map(|said| &*said.text)))
+                };
                 self.recall.reading = Some((chat, Job::start(ui.ctx(), read)));
             }
             return;

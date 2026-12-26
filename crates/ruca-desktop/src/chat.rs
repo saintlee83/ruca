@@ -1362,7 +1362,7 @@ impl Chat {
         }
         let asked = self.asks.waiting();
         // While a queued message is edited in its row, typing beside it is not for another one.
-        let idle = workspace.active && self.editing.is_none();
+        let idle = workspace.active && self.editing.is_none() && !self.asks.trails(ui.ctx());
         self.walk.begin(ui, field_id, editable, idle, asked);
         // The composer stays at the bottom edge; the conversation scrolls above it.
         egui::TopBottomPanel::bottom(ui.id().with("chat-composer"))
@@ -1403,6 +1403,7 @@ impl Chat {
                         scope: self.composer_scope,
                         active: workspace.active && !viewing,
                         field: self.composer_input,
+                        begun: self.walk.hands_over(),
                     };
                     if self.asks.card(ui, sessions, self.current, agent, &mut text, &place) {
                         self.updated = None;
@@ -2513,6 +2514,7 @@ impl Chat {
                                         if t.steps.iter().any(|step| step.id == id) {
                                             continue;
                                         }
+                                        to(ui, pieces.len() + index);
                                         open_find |= steers::Bubble {
                                             id: id.as_deref(),
                                             turn: t,
