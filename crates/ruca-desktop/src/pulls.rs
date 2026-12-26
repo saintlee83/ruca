@@ -3,7 +3,7 @@ mod badges;
 mod conversation;
 mod create;
 mod detail;
-mod edit;
+pub(crate) mod edit;
 mod files;
 mod lifecycle;
 mod line_comment;

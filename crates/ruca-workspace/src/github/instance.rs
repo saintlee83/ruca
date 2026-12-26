@@ -1,7 +1,7 @@
 //! Select a GitHub API destination only after the HTTPS authority in the selected account matches the checkout.
 use super::remote::{addresses, name_on};
 use crate::{
-    accounts::{References, Service},
+    accounts::{Access, References, Service},
     api::https_authority,
     canonical_path, git, invalid,
 };
@@ -49,6 +49,12 @@ impl Selection {
             token,
             account: None,
         }
+    }
+    /// Whether this was made with the account and token of `access`.
+    pub(super) fn used(&self, access: &Access) -> bool {
+        let named =
+            |(name, refs): &(String, References)| (name.clone(), Credential::from_refs(refs));
+        self.account == access.account.as_ref().map(named) && self.token == access.token
     }
     pub(super) fn same_named_account(&self, other: &Self) -> bool {
         self.account.is_some()
@@ -197,6 +203,27 @@ mod tests {
         let public = Target::from_origin("git@github.com:Owner/Test.git", None).unwrap();
         assert_eq!(public.base, "https://api.github.com/repos/owner/test");
         assert!(public.blob.is_none());
+    }
+    #[test]
+    fn a_selection_is_only_used_by_the_account_and_token_it_was_made_with() {
+        let refs = |key: &str| -> References {
+            serde_json::from_value(serde_json::json!({"tokenEnv":key})).unwrap()
+        };
+        let mut selected = Selection::public(String::new(), String::new(), Some("one".into()));
+        selected.account = Some(("work".into(), Credential::from_refs(&refs("GH_WORK"))));
+        let access = |name: &str, key: &str, token: &str| Access {
+            account: Some((name.into(), refs(key))),
+            token: Some(token.into()),
+        };
+        assert!(selected.used(&access("work", "GH_WORK", "one")));
+        for other in [
+            access("home", "GH_WORK", "one"),
+            access("work", "GH_HOME", "one"),
+            access("work", "GH_WORK", "two"),
+            Access::default(),
+        ] {
+            assert!(!selected.used(&other));
+        }
     }
     #[test]
     fn remote_selection_uses_the_exact_configured_alias_without_falling_back_to_origin()

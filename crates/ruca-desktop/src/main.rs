@@ -1530,6 +1530,7 @@ impl Desktop {
             .restore_panels(app.saved.bot_panels_closed.clone());
         app.open_selected();
         app.tasks.queries.clone_from(&app.saved.task_queries);
+        app.tasks.table_columns.clone_from(&app.saved.task_columns);
         app.project_tasks.restore(
             &app.projects,
             &app.saved.task_projects,
@@ -2366,6 +2367,7 @@ impl Desktop {
             task_view: self.tasks.view,
             task_queries,
             task_projects,
+            task_columns: self.tasks.table_columns.clone(),
             task_source: self.tasks.source,
             collapsed: self
                 .collapsed

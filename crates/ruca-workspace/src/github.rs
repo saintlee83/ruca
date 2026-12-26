@@ -82,6 +82,15 @@ pub fn origin_matches(path: &Path, repo: &str) -> bool {
         .is_ok_and(|url| url.eq_ignore_ascii_case(&format!("https://api.github.com/repos/{repo}")))
 }
 
+/// The remote of a checkout that is `repo`, without contacting GitHub or reading credentials.
+pub fn remote_of(path: &Path, repo: &str) -> Option<&'static str> {
+    let repo = format!("https://api.github.com/repos/{repo}");
+    let is = |remote: &&str| {
+        remote_repository(path, remote).is_ok_and(|url| url.eq_ignore_ascii_case(&repo))
+    };
+    ["origin", "upstream"].into_iter().find(is)
+}
+
 fn remote_repository(path: &Path, remote: &str) -> io::Result<String> {
     let path = canonical_path(path)?;
     let origin = git::git(&path)
@@ -645,6 +654,23 @@ pub fn pull_action(path: &Path, action: PullAction<'_>) -> io::Result<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_repository_is_found_as_the_origin_or_the_upstream_of_a_checkout() {
+        let dir = tempfile::tempdir().unwrap();
+        for args in [
+            &["init", "-q"][..],
+            &["remote", "add", "origin", "https://github.com/lee/App.git"],
+            &["remote", "add", "upstream", "git@github.com:team/app.git"],
+            &["remote", "add", "other", "https://github.com/other/app"],
+        ] {
+            git::checked(git::git(dir.path()).args(args).output().unwrap()).unwrap();
+        }
+        assert_eq!(remote_of(dir.path(), "Lee/app"), Some("origin"));
+        assert_eq!(remote_of(dir.path(), "Team/App"), Some("upstream"));
+        assert_eq!(remote_of(dir.path(), "other/app"), None);
+        assert_eq!(remote_of(&dir.path().join("gone"), "lee/app"), None);
+    }
 
     #[test]
     fn every_page_of_open_pull_requests_is_listed_once() {

@@ -528,7 +528,7 @@ pub(crate) fn required(key: &str) -> io::Result<String> {
 /// with the one behind the page the user reviewed.
 #[derive(Clone, Default, PartialEq, Eq)]
 pub struct Access {
-    account: Option<(String, References)>,
+    pub(crate) account: Option<(String, References)>,
     pub(crate) token: Option<String>,
 }
 

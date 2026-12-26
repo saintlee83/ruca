@@ -1036,7 +1036,7 @@ impl Desktop {
     }
 
     /// The selected task source for the open workspace.
-    fn tasks_page(&mut self, ui: &mut Ui, path: PathBuf) {
+    pub(crate) fn tasks_page(&mut self, ui: &mut Ui, path: PathBuf) {
         if self.project_tasks.active() {
             use crate::issues::scope::Action;
             match self.selected_tasks(ui) {
@@ -1058,8 +1058,16 @@ impl Desktop {
             }
             return;
         }
-        self.tasks.links = self.task_links();
+        let project = self.task_project(ui.ctx());
+        self.tasks.links = project
+            .as_ref()
+            .map(|project| self.task_links_for(project))
+            .unwrap_or_default();
         let (start, page) = self.tasks.show(ui, &path, &mut self.markdown);
+        if std::mem::take(&mut self.tasks.add_project) {
+            self.open_project_form();
+            return;
+        }
         if let Some(help) = self.tasks.links.help.take()
             && let Some(project) = self.project.clone()
         {
@@ -1067,7 +1075,7 @@ impl Desktop {
             return;
         }
         if let Some(target) = self.tasks.links.open.take()
-            && let Some(project) = self.project.clone()
+            && let Some(project) = project.clone()
         {
             self.open_task_target(ui.ctx(), project, target);
             return;
@@ -1078,7 +1086,7 @@ impl Desktop {
             self.error = Some(e.to_string());
         }
         if let Some(start) = start {
-            self.start_task_in(ui.ctx(), self.project.clone(), start);
+            self.start_task_in(ui.ctx(), project, start);
         }
     }
 

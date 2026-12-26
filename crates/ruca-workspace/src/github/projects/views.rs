@@ -6,10 +6,12 @@ pub mod table;
 #[cfg(test)]
 mod tests;
 use super::super::{
+    access,
     instance::{Selection, Target},
     invalid,
     manage::{GraphFailure, graph_operation, node_id},
 };
+use crate::accounts::Access;
 pub use cell::CellEdit;
 pub use request::Request;
 use serde_json::{Value, json};
@@ -23,7 +25,26 @@ use std::{
 
 /// The account and the repository with which a table was read.
 #[derive(Clone)]
-pub struct Reader(Arc<Selection>);
+pub struct Reader {
+    selection: Arc<Selection>,
+    access: Option<Box<Access>>,
+}
+
+impl Reader {
+    fn new(path: &Path, selection: Selection) -> Self {
+        let access = access(path).ok().filter(|access| selection.used(access));
+        Self {
+            selection: Arc::new(selection),
+            access: access.map(Box::new),
+        }
+    }
+
+    /// The account, for the issues and pull requests in the table. None on an Enterprise
+    /// server, and when another one was selected while the table was read.
+    pub fn access(&self) -> Option<Box<Access>> {
+        self.access.clone()
+    }
+}
 
 const QUERY: &str = "query RucaProjectViews($owner:String!,$number:Int!,$list:Boolean!,$after:String){viewer{id} repositoryOwner(login:$owner){__typename id login ... on ProjectV2Owner{projectV2(number:$number){id number title views(first:20,after:$after) @include(if:$list){pageInfo{hasNextPage endCursor} nodes{id number name layout}}}}}}";
 
