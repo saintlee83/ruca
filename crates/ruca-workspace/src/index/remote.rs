@@ -3,6 +3,7 @@ mod failure;
 pub mod force;
 
 pub use failure::{Failure, brief, sentence, why};
+pub(crate) use failure::{listen, rest};
 
 use super::{check_oid, checkout, repository};
 use crate::{git, invalid};

@@ -1,8 +1,11 @@
 use crate::{controls, egui, theme};
-use ruca_workspace::lineage::Checkout;
+use ruca_workspace::{CloneProgress, lineage::Checkout};
 use std::{
     io,
-    sync::{Arc, Mutex},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
+    },
 };
 
 #[derive(Default, Clone, Copy, PartialEq, Eq, Debug)]
@@ -36,20 +39,39 @@ impl Phase {
 #[derive(Default)]
 struct State {
     phase: Phase,
+    /// How far Git is with the files.
+    files: Option<CloneProgress>,
+    /// All files are there, so the checkout stays from now on.
+    written: bool,
     cancelled: bool,
     checkout: Option<Checkout>,
 }
 
+impl State {
+    /// Whether Cancel leaves nothing of the workspace.
+    fn can_undo(&self) -> bool {
+        self.phase.before_checkout() || self.phase == Phase::CheckingOut && !self.written
+    }
+}
+
+#[derive(Default)]
+struct Shared {
+    state: Mutex<State>,
+    /// Stops Git while it writes the files.
+    stop: AtomicBool,
+}
+
 #[derive(Clone, Default)]
-pub(crate) struct Progress(Arc<Mutex<State>>);
+pub(crate) struct Progress(Arc<Shared>);
 
 impl Progress {
     fn state(&self) -> std::sync::MutexGuard<'_, State> {
-        self.0.lock().unwrap_or_else(|error| error.into_inner())
+        let state = &self.0.state;
+        state.lock().unwrap_or_else(|error| error.into_inner())
     }
 
     /// Transition to CheckingOut and decide whether to cancel under one
-    /// lock. Once Git starts, never remove its branch or partial files.
+    /// lock.
     pub(super) fn begin(&self, phase: Phase, ctx: &egui::Context) -> io::Result<()> {
         let mut state = self.state();
         if state.cancelled && state.phase.before_checkout() {
@@ -62,6 +84,25 @@ impl Progress {
         drop(state);
         ctx.request_repaint();
         Ok(())
+    }
+
+    /// Runs `make`, which creates the worktree, and shows how far its files are.
+    pub(super) fn watching<T>(
+        &self,
+        ctx: &egui::Context,
+        make: impl FnOnce(&ruca_workspace::Watch<'_>) -> T,
+    ) -> T {
+        make(&ruca_workspace::Watch {
+            stop: &self.0.stop,
+            progress: &|files| {
+                self.state().files = Some(files);
+                ctx.request_repaint();
+            },
+            written: &|| {
+                self.state().written = true;
+                ctx.request_repaint();
+            },
+        })
     }
 
     pub(super) fn created(&self, checkout: Checkout) {
@@ -80,19 +121,33 @@ impl Progress {
         self.state().phase.before_checkout()
     }
 
+    /// Nothing is launched. A checkout that Git has begun goes on.
     pub(super) fn cancel(&self) {
         self.state().cancelled = true;
     }
 
+    /// [`Self::cancel`], and nothing of the workspace stays while that can still be had.
+    fn undo(&self) {
+        let mut state = self.state();
+        state.cancelled = true;
+        if state.can_undo() {
+            self.0.stop.store(true, Ordering::Relaxed);
+        }
+    }
+
+    fn undoing(&self) -> bool {
+        self.0.stop.load(Ordering::Relaxed)
+    }
+
     pub(crate) fn cancel_button(&self, ui: &mut egui::Ui, compact: bool) {
-        let before = self.before_checkout();
-        let label = if before {
+        let undo = self.state().can_undo();
+        let label = if undo {
             "Cancel creation"
         } else {
             "Cancel launch"
         };
-        let hint = if before {
-            "Cancel before Git starts creating the worktree."
+        let hint = if undo {
+            "Stop, and keep no files and no new branch."
         } else {
             "Let Git finish and keep the checkout. Skip setup and agent launch."
         };
@@ -104,21 +159,25 @@ impl Progress {
                 .clicked()
         };
         if clicked {
-            self.cancel();
+            self.undo();
         }
     }
 
     pub(super) fn header(&self, ui: &mut egui::Ui, branch: &str) {
-        let (phase, cancelled) = {
+        let (phase, cancelled, undo, files) = {
             let state = self.state();
-            (state.phase, state.cancelled)
+            let files = state.files.filter(|_| state.phase == Phase::CheckingOut);
+            (state.phase, state.cancelled, state.can_undo(), files)
         };
-        let label = if cancelled && phase.before_checkout() {
-            "Cancelling creation…"
+        let label = if cancelled && undo && (phase.before_checkout() || self.undoing()) {
+            "Cancelling creation…".to_owned()
         } else if cancelled {
-            "Finishing checkout without launching…"
+            "Finishing checkout without launching…".to_owned()
         } else {
-            phase.label()
+            match files {
+                Some(files) => format!("{} {}%", files.phase, files.percent),
+                None => phase.label().to_owned(),
+            }
         };
         ui.horizontal(|ui| {
             ui.add(egui::Spinner::new().size(14.));
@@ -142,7 +201,7 @@ impl Progress {
         let fraction = match phase {
             Phase::Preparing => 0.08,
             Phase::Fetching => 0.2,
-            Phase::CheckingOut => 0.45,
+            Phase::CheckingOut => 0.25 + files.map_or(0., |f| f32::from(f.percent) * 0.0045),
             Phase::Saving => 0.7,
             Phase::Updating => 0.86,
             Phase::Opening => 1.,
@@ -164,7 +223,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn cancelling_a_fetch_prevents_checkout_and_cancelling_an_add_only_stops_the_launch() {
+    fn cancelling_a_fetch_prevents_checkout_and_closing_during_an_add_only_stops_the_launch() {
         let ctx = egui::Context::default();
         let progress = Progress::default();
         progress.begin(Phase::Fetching, &ctx).unwrap();
@@ -178,6 +237,25 @@ mod tests {
         progress.begin(Phase::CheckingOut, &ctx).unwrap();
         progress.cancel();
         progress.begin(Phase::Saving, &ctx).unwrap();
-        assert!(!progress.before_checkout() && progress.cancelled());
+        assert!(!progress.before_checkout() && progress.cancelled() && !progress.undoing());
+    }
+
+    #[test]
+    fn git_is_stopped_only_while_it_writes_the_files() {
+        let ctx = egui::Context::default();
+        let progress = Progress::default();
+        progress.begin(Phase::CheckingOut, &ctx).unwrap();
+        progress.watching(&ctx, |watch| {
+            (watch.written)();
+            progress.undo();
+            assert!(!watch.stop.load(Ordering::Relaxed));
+        });
+        assert!(progress.cancelled());
+        let progress = Progress::default();
+        progress.begin(Phase::CheckingOut, &ctx).unwrap();
+        progress.watching(&ctx, |watch| {
+            progress.undo();
+            assert!(watch.stop.load(Ordering::Relaxed));
+        });
     }
 }

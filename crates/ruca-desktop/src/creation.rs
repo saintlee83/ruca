@@ -153,22 +153,17 @@ impl Desktop {
                         std::io::Error::new(e.kind(), format!("{}: {e}", parent.display()))
                     })?;
                 }
-                let workspace = if existing {
-                    store.create_worktree_on_branch(
-                        &target,
-                        &branch,
-                        path.as_deref(),
-                        sparse.as_deref(),
-                    )?
-                } else {
-                    store.create_worktree_with(
+                let workspace = progress.watching(&notices, |watch| {
+                    store.create_worktree_watched(
                         &target,
                         &branch,
                         path.as_deref(),
                         resolved.as_deref(),
                         sparse.as_deref(),
-                    )?
-                };
+                        existing,
+                        watch,
+                    )
+                })?;
                 progress.begin(Phase::Saving, &notices)?;
                 use ruca_workspace::lineage::{Checkout, CreationSource};
                 if let Err(error) = Checkout::read(&target.path, &workspace.path).and_then(|pin| {
@@ -325,11 +320,12 @@ impl Desktop {
             *prompt = chat.restore();
         }
         self.listings_stale = true;
-        if job.progress.cancelled() && job.progress.before_checkout() {
+        let undone = matches!(&result, Err(e) if e.kind() == std::io::ErrorKind::Interrupted);
+        if job.progress.cancelled() && (job.progress.before_checkout() || undone) {
             toast::action(
                 ctx,
                 "Workspace creation cancelled",
-                "No checkout was started.",
+                "No files were kept, and no new branch.",
                 "Reopen draft",
                 REOPEN_DRAFT,
                 8.,

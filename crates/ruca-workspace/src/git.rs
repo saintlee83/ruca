@@ -12,6 +12,8 @@ use std::{
 use crate::{
     Project, ProjectKind, Workspace, canonical_path, diagnostics::locate, directory, invalid,
 };
+pub(crate) mod adding;
+use adding::Files;
 mod fork;
 pub(crate) mod missing;
 
@@ -461,9 +463,11 @@ pub fn create_worktree(
         false,
         Start::New("HEAD"),
         None,
+        Files::default(),
     )
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(super) fn add_worktree(
     profile: &Path,
     project: &Project,
@@ -472,6 +476,7 @@ pub(super) fn add_worktree(
     choose_available: bool,
     start: Start<'_>,
     parent_plan: Option<&crate::lineage::CreateParent>,
+    files: Files<'_>,
 ) -> io::Result<Workspace> {
     verify_checkout(project)?;
     check_branch(&project.path, branch)?;
@@ -555,6 +560,14 @@ pub(super) fn add_worktree(
             ))
         })?;
     let mut stray_branch = false;
+    let mut stopped = false;
+    let has_branch = || {
+        git(&project.path)
+            .args(["show-ref", "--verify", "--quiet"])
+            .arg(format!("refs/heads/{branch}"))
+            .status()
+            .map(|status| status.code() != Some(1))
+    };
     let result = (|| {
         store.forget_previous(project, &dest)?;
         let _destination_mutation = crate::index::activity::begin_in(profile, &dest)?;
@@ -574,26 +587,41 @@ pub(super) fn add_worktree(
                 .env("GIT_NO_LAZY_FETCH", "1")
                 .env("GIT_TERMINAL_PROMPT", "0");
         }
-        add.args(["worktree", "add"]);
+        // Without it all files are written first, and those outside are deleted again after it.
+        let chosen = files
+            .dirs
+            .and_then(|dirs| adding::chosen(&project.path, head, dirs).ok());
+        if let Some(chosen) = &chosen {
+            add.env("GIT_DIR", chosen.path());
+        }
+        add.args(adding::workers(&project.path))
+            .args(["worktree", "add"]);
         if existing {
             add.arg("--").arg(&dest).arg(branch);
         } else {
             add.args(["-b", branch, "--"])
                 .args([dest.as_os_str(), OsStr::new(head)]);
         }
-        let absent = !existing
-            && git(&project.path)
-                .args(["show-ref", "--verify", "--quiet"])
-                .arg(format!("refs/heads/{branch}"))
-                .status()?
-                .code()
-                == Some(1);
-        let output = add.output()?;
+        let absent = !existing && !has_branch()?;
+        let output = match files.watch {
+            Some(watch) => watch.run(add),
+            None => add.output(),
+        };
+        stopped = files.watch.is_some()
+            && matches!(&output, Err(e) if e.kind() == ErrorKind::Interrupted);
+        if stopped {
+            stray_branch = absent;
+        }
+        let mut output = output?;
         // Git makes the branch first, and ends with 255 when that step is what failed.
         stray_branch = absent && !output.status.success() && output.status.code() != Some(255);
+        output.stderr = crate::provision::progress::without(&output.stderr);
         checked(output)
     })();
     if let Err(error) = result {
+        if stopped {
+            adding::discard(project, &dest);
+        }
         // A failing post-checkout hook can leave a fully populated checkout and branch.
         if let Err(cleanup) = fs::remove_dir(&dest)
             && cleanup.kind() != ErrorKind::NotFound
@@ -605,7 +633,12 @@ pub(super) fn add_worktree(
         }
         if stray_branch {
             // Git took its checkout back but not the branch, which would refuse the next try.
-            drop_branch(project, branch, head);
+            let gone = drop_branch(project, branch, head);
+            if stopped && !gone && has_branch().unwrap_or(true) {
+                return Err(io::Error::other(format!(
+                    "The checkout was stopped and removed, but its new branch {branch} stays. It changed, or Git could not delete it."
+                )));
+            }
         }
         return Err(error);
     }
