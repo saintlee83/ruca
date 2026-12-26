@@ -2,12 +2,11 @@
 //! are read, so a line that does not parse is left out rather than failing the file.
 use super::{super::iso_ms, File, Row, invalid, opencode::Stored, text};
 use crate::terminal::{clean_title, open_regular};
-use ruca_sessions::{Uuid, chat::Provider};
+use ruca_sessions::Uuid;
 use ruzstd::decoding::StreamingDecoder;
 use serde_json::Value;
 use std::{
     collections::{HashMap, VecDeque},
-    fs,
     io::{self, Read, Seek, SeekFrom},
     path::{Component, Path, PathBuf},
     time::UNIX_EPOCH,
@@ -426,59 +425,6 @@ fn copilot_message(record: &Value) -> Option<(bool, &Value)> {
         "assistant.message" => Some((false, &data["content"])),
         _ => None,
     }
-}
-
-/// The newest `count` prompts of a conversation, each with what the agent said to it.
-// shortcut: what the user took back with /rewind is still there, and of a file over 16 MiB only
-// the end is read. Follow `parentUuid` and page backwards when someone misses it.
-pub(crate) fn exchanges(
-    provider: Provider,
-    file: fs::File,
-    count: usize,
-) -> io::Result<Vec<(String, String)>> {
-    const TAIL: u64 = 16 * 1024 * 1024;
-    let mut file = file;
-    let size = file.metadata()?.len();
-    file.seek(SeekFrom::Start(size.saturating_sub(TAIL)))?;
-    let mut bytes = Vec::new();
-    file.take(TAIL).read_to_end(&mut bytes)?;
-    let messages = records(&bytes).filter_map(|record| {
-        let (user, content) = match provider {
-            Provider::Copilot => copilot_message(&record),
-            _ => claude_message(&record),
-        }?;
-        let text = said(content);
-        (!(text.trim().is_empty() || user && is_context(&text))).then_some((user, text))
-    });
-    Ok(paired(messages, count))
-}
-
-/// The newest `count` prompts in what was said, whether by the user or not, each with its answer.
-pub(super) fn paired(
-    said: impl Iterator<Item = (bool, String)>,
-    count: usize,
-) -> Vec<(String, String)> {
-    let mut all: VecDeque<(String, String)> = VecDeque::new();
-    for (user, said) in said {
-        if user || all.is_empty() {
-            all.push_back(Default::default());
-            if all.len() > count {
-                all.pop_front();
-            }
-        }
-        let Some((prompt, answer)) = all.back_mut() else {
-            continue;
-        };
-        if user {
-            *prompt = said;
-        } else {
-            if !answer.is_empty() {
-                answer.push_str("\n\n");
-            }
-            answer.push_str(&said);
-        }
-    }
-    all.into()
 }
 
 /// The one key of a tagged value, or the value itself when it is text.

@@ -120,6 +120,21 @@ fn modifier_clicks_select_cards_and_only_a_plain_click_opens_one() -> io::Result
 }
 
 #[test]
+fn a_list_that_moves_as_a_card_is_pressed_keeps_what_is_selected() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let mut h = list(root.path())?;
+    click(&mut h, "b", Modifiers::COMMAND);
+    let pressed = h.get_by_role_and_label(Role::Button, "a").rect();
+    // A note above the list comes with the very frame of the press.
+    h.state_mut().cards_intro = true;
+    click(&mut h, "a", Modifiers::COMMAND);
+    let first = h.get_by_role_and_label(Role::Button, "repo").rect();
+    assert!(first.top() > pressed.bottom());
+    assert_eq!(picked(&h), ["a", "b"]);
+    Ok(())
+}
+
+#[test]
 fn a_range_starts_and_ends_at_the_card_that_was_clicked_not_at_its_pinned_one() -> io::Result<()> {
     let root = tempfile::tempdir()?;
     let mut h = list(root.path())?;

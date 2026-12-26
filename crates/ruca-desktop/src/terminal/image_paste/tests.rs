@@ -237,6 +237,21 @@ fn a_long_paste_error_stays_inside_the_resized_terminal() -> io::Result<()> {
                             PaneContext {
                                 links: None,
                                 fork_agents: None,
+                                chat: crate::chat::cli::Place {
+                                    sessions: &sessions,
+                                    workspace: crate::chat::Workspace {
+                                        active: true,
+                                        drafts: None,
+                                        changed_files: true,
+                                        behavior: Default::default(),
+                                        cwd: root.path(),
+                                        files: None,
+                                        pictures: None,
+                                        peers: &[],
+                                    },
+                                    width: "comfortable",
+                                    appearance: &Default::default(),
+                                },
                             },
                         );
                     });

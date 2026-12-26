@@ -3,22 +3,21 @@
 //! replays a prompt or advances the chat queue when shown.
 mod history;
 use super::{Instant, Terminal, context, egui, io, paste, request_terminal_repaint, theme};
-use crate::{controls, icons::Icon};
+use crate::{chat::cli, controls, icons::Icon, split::Action};
 use egui::{Align, Key, Layout, Modifiers, RichText, Ui};
 use ruca_sessions::{
     TerminalChat, TypedLine,
-    agent_report::{OPENCODE, Report},
-    chat::Provider,
+    agent_report::{OPENCODE, Report, State},
+    chat::{Provider, Turn},
 };
-use std::path::Path;
+use std::{
+    path::{Path, PathBuf},
+    sync::Arc,
+};
 
 const PAGE: u16 = 25;
-
-struct Turn {
-    prompt: String,
-    answer: String,
-    error: Option<String>,
-}
+const ASKS: &str = "The agent asked you something. Answer it in the terminal.";
+const ELSEWHERE: &str = "The agent has another conversation open. Go back to this one with /resume in the terminal, then try again.";
 
 pub(super) struct LinkedChat {
     /// The conversation of Ruca's that Continue in CLI opened here. An agent that was started by
@@ -26,14 +25,28 @@ pub(super) struct LinkedChat {
     source: Option<TerminalChat>,
     provider: Provider,
     thread: String,
+    /// The folder of the terminal, and the same with its links resolved, as agents tell paths.
+    folder: (PathBuf, PathBuf),
     visible: bool,
-    turns: Vec<Turn>,
-    /// Reads the turns of an agent that was started by hand from its own history.
+    turns: Arc<Vec<Turn>>,
+    /// Reads the turns from the agent's own history.
     history: history::History,
-    /// The last message, until it is known that such an agent got it.
+    /// The agent has said that this conversation is the one it has open, so that history is it.
+    told: bool,
+    /// The turns come from there, and not from what Ruca keeps of its own conversation.
+    own: bool,
+    /// They are not all of them.
+    earlier: bool,
+    works: bool,
+    /// The agent asked something in the terminal.
+    waits: bool,
+    chat: cli::View,
+    /// The last message, until it is known that an agent that was started by hand got it.
     sent: Option<String>,
-    /// Why nothing can be sent now.
-    busy: Option<&'static str>,
+    /// What to know before the next message, and whether it leads to the terminal.
+    note: Option<(&'static str, bool)>,
+    /// Nothing can be sent now, for that reason.
+    blocked: bool,
     live: String,
     revision: Option<u64>,
     draft: String,
@@ -52,14 +65,22 @@ impl LinkedChat {
 
     fn of(source: Option<TerminalChat>, provider: Provider, thread: String) -> Box<Self> {
         Box::new(Self {
-            source,
             provider,
             thread,
+            folder: Default::default(),
             visible: false,
-            turns: vec![],
+            turns: Default::default(),
             history: Default::default(),
+            told: source.is_none(),
+            source,
+            own: false,
+            earlier: false,
+            works: false,
+            waits: false,
+            chat: Default::default(),
             sent: None,
-            busy: None,
+            note: None,
+            blocked: false,
             live: String::new(),
             revision: None,
             draft: String::new(),
@@ -70,7 +91,7 @@ impl LinkedChat {
         })
     }
 
-    fn composer(&mut self, ui: &mut Ui, id: egui::Id, focus: bool) -> bool {
+    fn composer(&mut self, ui: &mut Ui, id: egui::Id, focus: bool, covered: bool) -> bool {
         if focus {
             ui.memory_mut(|m| m.request_focus(id));
         }
@@ -111,7 +132,8 @@ impl LinkedChat {
             let enabled = !ime
                 && !stripped
                 && !self.terminal_input
-                && self.busy.is_none()
+                && !covered
+                && !self.blocked
                 && !self.draft.trim().is_empty();
             let clicked = controls::primary_button(ui, enabled, "Send")
                 .on_hover_text("Send to this terminal's running agent")
@@ -124,42 +146,76 @@ impl LinkedChat {
         send
     }
 
-    fn transcript(&mut self, ui: &mut Ui, id: egui::Id) {
-        let mut area = egui::ScrollArea::vertical()
-            .id_salt(id.with("transcript"))
-            .auto_shrink([false, false])
-            .stick_to_bottom(true);
-        if let Some(offset) = self.scroll {
-            area = area.vertical_scroll_offset(offset);
+    /// Why the turns are not those of the agent's own history, or may be out of date.
+    fn shortfall(&self) -> Option<String> {
+        if let Some(problem) = self.history.problem() {
+            return Some(problem.to_owned());
         }
-        let out = area.show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            let provider = format!("{:?}", self.provider);
-            if let Some(problem) = self.history.problem() {
-                ui.label(problem);
-            }
-            for turn in &self.turns {
-                ui.label(RichText::new("You").small().strong());
-                let prompt = ruca_sessions::chat::mentions::shown(&turn.prompt);
-                ui.add(egui::Label::new(&*prompt).wrap().selectable(true));
-                ui.label(RichText::new(&provider).small().strong());
-                ui.add(egui::Label::new(&turn.answer).wrap().selectable(true));
-                if let Some(error) = &turn.error {
-                    ui.colored_label(ui.visuals().error_fg_color, error);
+        if self.own || self.told {
+            return None;
+        }
+        let agent = self.provider;
+        let why = match agent {
+            _ if self.note.is_some_and(|(note, _)| note == ELSEWHERE) => String::new(),
+            // Only these two can say it of a conversation that Ruca opened.
+            #[cfg(unix)]
+            Provider::Claude | Provider::Copilot => format!(
+                "{agent:?} has not said which conversation it has open, which takes “{}” in Settings. ",
+                crate::agent_hooks::LABEL
+            ),
+            _ => format!("{agent:?} does not say which conversation it has open. "),
+        };
+        Some(format!(
+            "{why}Here is what Ruca has of this one, and what the terminal shows."
+        ))
+    }
+
+    /// Reports the file the user asks for.
+    fn transcript(
+        &mut self,
+        ui: &mut Ui,
+        id: egui::Id,
+        place: cli::Place<'_>,
+        cwd: &Path,
+    ) -> Option<crate::chat::FileAction> {
+        let shortfall = self.shortfall();
+        let shown = cli::Shown {
+            agent: self.provider,
+            turns: &self.turns,
+            chat: self.source.map(TerminalChat::chat),
+            cwd,
+            earlier: self.earlier,
+            works: self.works,
+            waits: self.waits,
+        };
+        let empty = self.turns.is_empty() && shortfall.is_none();
+        let (own, waits, live) = (self.own, self.waits, &self.live);
+        self.chat
+            .show(ui, place, &shown, id, &mut self.scroll, |ui| {
+                if empty {
+                    controls::empty_state(
+                        ui,
+                        if own {
+                            "No messages yet."
+                        } else {
+                            "Loading chat"
+                        },
+                    );
                 }
-                ui.add_space(8.0);
-            }
-            ui.separator();
-            ui.label(RichText::new("Live terminal output").small().strong());
-            ui.add(
-                egui::Label::new(RichText::new(&self.live).monospace())
-                    .wrap()
-                    .selectable(true),
-            );
-        });
-        let offset = out.state.offset.y;
-        self.scroll =
-            (offset + out.inner_rect.height() + 1.0 < out.content_size.y).then_some(offset);
+                if let Some(why) = shortfall {
+                    ui.weak(why);
+                }
+                // What only the terminal has is a click away. It is open where there is nothing
+                // else to go by, or something to answer.
+                let title = RichText::new("Live terminal output").small().strong();
+                egui::CollapsingHeader::new(title)
+                    .id_salt((id, "live", own, waits))
+                    .default_open(!own || waits)
+                    .show(ui, |ui| {
+                        let live = egui::Label::new(RichText::new(live).monospace());
+                        ui.add(live.wrap().selectable(true));
+                    });
+            })
     }
 }
 
@@ -200,12 +256,12 @@ impl Terminal {
     /// `/resume`. A message sent from here would end up there. Call it right after `poll`, as
     /// the title follows that report only once a second.
     fn check_not_left(&self) -> io::Result<()> {
-        let told = self.told_conversation();
-        let left = |source: TerminalChat| told.is_some_and(|told| told != source.thread());
+        let told = self.told_chat();
+        let left = |source: TerminalChat| {
+            told.is_some_and(|(_, told, _)| told.parse() != Ok(source.thread()))
+        };
         if self.chat_source().is_some_and(left) {
-            return Err(io::Error::other(
-                "The agent has another conversation open. Go back to this one with /resume in the terminal, then try again.",
-            ));
+            return Err(io::Error::other(ELSEWHERE));
         }
         Ok(())
     }
@@ -230,17 +286,17 @@ impl Terminal {
                 "This terminal is no longer running in this workspace.",
             ));
         }
-        view.turns = self
+        // One more than is shown, to know that there are more.
+        let mut kept = self
             .session
             .session
-            .terminal_chat_history(source, None, PAGE)?
-            .into_iter()
-            .map(|turn| Turn {
-                prompt: turn.prompt,
-                answer: turn.answer,
-                error: turn.error,
-            })
-            .collect();
+            .terminal_chat_history(source, None, PAGE + 1)?;
+        if !view.own {
+            view.earlier = kept.len() > usize::from(PAGE);
+            kept.drain(..usize::from(view.earlier));
+            view.turns = Arc::new(kept);
+            view.chat.changed();
+        }
         view.terminal_input = self.session.session.terminal_chat_input_pending()?;
         view.revision = None;
         view.visible = true;
@@ -258,9 +314,6 @@ impl Terminal {
             .ok_or_else(|| {
                 io::Error::other("No agent here says which conversation it has open.")
             })?;
-        if let Some(why) = self.occupied() {
-            return Err(io::Error::other(why));
-        }
         let view = self
             .linked_chat
             .get_or_insert_with(|| LinkedChat::of(None, provider, thread.clone()));
@@ -277,16 +330,50 @@ impl Terminal {
         Ok(())
     }
 
-    /// Looks at an agent that was started by hand before its chat is drawn: its report, when it
-    /// can take a message, and otherwise why not.
-    fn look_at_agent(&mut self, ctx: &egui::Context) -> Option<Report> {
+    /// Looks at the agent before its chat is drawn: what it does, what it keeps of the
+    /// conversation, and what to know before the next message.
+    fn look_at_agent(&mut self, ctx: &egui::Context) {
+        let told = self.told_chat();
+        let occupied = self.occupied();
+        let waits = !self.ended && self.last_word() == Some(State::Waiting);
+        let Some(view) = self.linked_chat.as_mut() else {
+            return;
+        };
+        let here = told
+            .as_ref()
+            .is_some_and(|(agent, id, _)| (*agent, id) == (view.provider, &view.thread));
+        let elsewhere = told.is_some() && !here;
+        view.told |= here;
+        view.works = here && occupied.is_some();
+        view.waits = waits && !elsewhere;
+        if view.told
+            && let Some(read) = view
+                .history
+                .follow(ctx, view.provider, &view.thread, view.works)
+        {
+            (view.turns, view.earlier, view.own) = (read.turns, read.earlier, true);
+            view.chat.changed();
+        }
+        if view.source.is_some() {
+            view.note = if elsewhere {
+                Some((ELSEWHERE, true))
+            } else {
+                // The hooks tell of no request that was turned down, unlike Codex.
+                waits.then(|| (occupied.unwrap_or(ASKS), true))
+            };
+            // The first key or Enter of a message can allow what the agent asks for.
+            view.blocked = view.waits;
+        }
+    }
+
+    /// The same for one that was started by hand: its report, when it can take a message, and
+    /// otherwise why not.
+    fn look_at_reader(&mut self) -> Option<Report> {
         let told = self.told_chat();
         let occupied = self.occupied();
         let line = self.session.session.typed_line().ok().flatten();
         let elsewhere = self.running_agent() == Some(OPENCODE);
         let view = self.linked_chat.as_mut()?;
-        view.history
-            .follow(ctx, view.provider, &view.thread, &mut view.turns);
         view.terminal_input = line == Some(TypedLine::Typed);
         if matches!(line, Some(TypedLine::Empty | TypedLine::Typed)) {
             // The agent has it. What is held back later is another window's.
@@ -303,28 +390,30 @@ impl Terminal {
             }
             view.error = Some("Your message was not sent: the agent had just stopped reading this terminal or asked something. Look at the terminal, then send it again.".into());
         }
-        view.busy = match &told {
-            None if elsewhere => {
-                Some("OpenCode has a menu or another page open. Go back to the terminal.")
-            }
-            None => Some("The agent has left. Go back to the terminal."),
+        view.note = match &told {
+            None if elsewhere => Some((
+                "OpenCode has a menu or another page open. Go back to the terminal.",
+                true,
+            )),
+            None => Some(("The agent has left. Go back to the terminal.", true)),
             Some((provider, thread, _)) if (*provider, thread) != (view.provider, &view.thread) => {
-                Some(
+                Some((
                     "The agent has another conversation open. Go back to the terminal, and from there to the chat to see it.",
-                )
+                    true,
+                ))
             }
-            Some(_) if line == Some(TypedLine::Sending) => Some("Sending…"),
-            Some(_) => occupied,
+            Some(_) if line == Some(TypedLine::Sending) => Some(("Sending…", false)),
+            Some(_) => occupied.map(|why| (why, view.waits)),
         };
-        told.filter(|_| view.busy.is_none())
-            .map(|(.., report)| report)
+        view.blocked = view.note.is_some();
+        told.filter(|_| !view.blocked).map(|(.., report)| report)
     }
 
     /// Returns the terminal, and its chat view, to the newest output.
     pub(crate) fn show_latest(&mut self) {
         self.session.scroll(isize::MIN);
         if let Some(view) = self.linked_chat.as_mut() {
-            view.scroll = Some(f32::MAX);
+            view.chat.latest();
         }
     }
 
@@ -333,6 +422,12 @@ impl Terminal {
             view.visible = false;
             view.composing = false;
         }
+    }
+
+    /// Opens Find in the pane's chat. Reports whether that is what the pane shows.
+    pub(crate) fn find_in_chat(&mut self) -> bool {
+        let view = self.linked_chat.as_mut().filter(|view| view.visible);
+        view.map(|view| view.chat.open_find()).is_some()
     }
 
     fn submit(
@@ -362,20 +457,29 @@ impl Terminal {
         Ok(())
     }
 
-    pub(crate) fn draw_chat(&mut self, ui: &mut Ui) -> egui::Response {
+    /// Reports what was asked of the pane in it.
+    pub(crate) fn draw_chat(
+        &mut self,
+        ui: &mut Ui,
+        place: cli::Place<'_>,
+    ) -> (egui::Response, Option<Action>) {
         let id = self.input_id();
         self.poll();
         self.look(ui.ctx());
         let managed = self.chat_source().is_some();
         let current = self.check_not_left();
-        let agent = if managed {
-            None
-        } else {
-            self.look_at_agent(ui.ctx())
-        };
+        self.look_at_agent(ui.ctx());
+        let agent = if managed { None } else { self.look_at_reader() };
+        let folder = self.reported_dir().unwrap_or_else(|| self.cwd.clone());
         let Some(view) = self.linked_chat.as_mut() else {
-            return ui.allocate_response(ui.available_size(), egui::Sense::hover());
+            let nothing = ui.allocate_response(ui.available_size(), egui::Sense::hover());
+            return (nothing, None);
         };
+        if view.folder.0 != folder {
+            let real = ruca_workspace::canonical_path(&folder);
+            view.folder = (folder.clone(), real.unwrap_or(folder));
+        }
+        let cwd = view.folder.1.clone();
         if view.revision != Some(self.session.screen_revision()) {
             view.live = self
                 .session
@@ -396,19 +500,24 @@ impl Terminal {
             request_terminal_repaint(ui.ctx(), self.session.active_at.elapsed());
         }
         let mut sent = String::new();
-        let response = egui::Frame::new()
-            .fill(theme::palette(ui.ctx()).background)
-            .inner_margin(10)
+        let mut asked = None;
+        let response = view
+            .chat
+            .frame(ui.ctx(), place)
             .show(ui, |ui| {
                 ui.set_min_size(ui.available_size());
                 ui.spacing_mut().item_spacing.y = 6.0;
+                let pictures = view.source.map(TerminalChat::chat);
+                let covered =
+                    view.chat
+                        .begin(ui, place, &view.turns, pictures, id, !self.ended);
                 ui.with_layout(Layout::bottom_up(Align::Min), |ui| {
                     if self.ended {
                         ui.label("The CLI has ended. Return to the terminal to view its exit status.");
                         if !view.draft.is_empty() {
                             ui.add(egui::Label::new(&view.draft).wrap().selectable(true));
                         }
-                    } else if view.composer(ui, id, std::mem::take(&mut self.focus)) {
+                    } else if view.composer(ui, id, std::mem::take(&mut self.focus), covered) {
                         let sending = current.and_then(|()| {
                             Self::submit(&mut self.session, view.source, agent, &view.draft)
                         });
@@ -417,7 +526,7 @@ impl Terminal {
                                 sent = std::mem::take(&mut view.draft);
                                 view.sent = (!managed).then(|| sent.clone());
                                 view.error = None;
-                                view.scroll = None;
+                                view.chat.latest();
                             }
                             Err(error) => view.error = Some(error.to_string()),
                         }
@@ -425,14 +534,26 @@ impl Terminal {
                     if view.terminal_input && !self.ended {
                         ui.label("Finish or cancel the current terminal input before sending a chat message.");
                     }
-                    if let Some(why) = view.busy.filter(|_| !self.ended) {
-                        ui.label(why);
+                    if let Some((why, there)) = view.note.filter(|_| !self.ended) {
+                        if there && ui.button("Continue in terminal").clicked() {
+                            asked = Some(Action::SwitchChat);
+                        }
+                        if view.waits {
+                            ui.colored_label(theme::palette(ui.ctx()).status_warning, why);
+                        } else {
+                            ui.label(why);
+                        }
                     }
                     if let Some(error) = &view.error {
                         ui.colored_label(ui.visuals().error_fg_color, error);
                     }
                     ui.separator();
-                    ui.with_layout(Layout::top_down(Align::Min), |ui| view.transcript(ui, id));
+                    let file = ui.with_layout(Layout::top_down(Align::Min), |ui| {
+                        view.transcript(ui, id, place, &cwd)
+                    });
+                    if let Some(file) = file.inner {
+                        asked = Some(Action::File(file, cwd));
+                    }
                 });
             })
             .response;
@@ -447,7 +568,7 @@ impl Terminal {
             self.rung = false;
             self.attention = false;
         }
-        response
+        (response, asked)
     }
 }
 

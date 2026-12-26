@@ -2262,7 +2262,16 @@ impl Desktop {
                 ui,
                 &quick,
                 groups,
-                crate::split::PaneContext { links, fork_agents },
+                crate::split::PaneContext {
+                    links,
+                    fork_agents,
+                    chat: crate::chat::cli::Place {
+                        sessions: &self.sessions,
+                        workspace: chat_workspace,
+                        width: &self.settings.chat_width,
+                        appearance: &self.settings.chat_appearance,
+                    },
+                },
             ) {
                 Some((pane, Action::ForkAgent)) => {
                     self.prepare_agent_fork(ui.ctx(), &path, index, pane)
@@ -2308,6 +2317,9 @@ impl Desktop {
                     }
                 }
                 Some((_, Action::Open(link, click))) => self.open_link(ui.ctx(), link, click),
+                Some((_, Action::File(action, from))) => {
+                    self.chat_file_action(ui.ctx(), &here, index, &from, action);
+                }
                 Some((_, Action::AddToChat(text))) => {
                     self.chat_panes
                         .entry(path.clone())
@@ -2545,7 +2557,7 @@ impl Desktop {
             self.open_bot_card(ui.ctx(), target);
         }
         if let Some(action) = file_action {
-            self.chat_file_action(ui.ctx(), &here, index, action);
+            self.chat_file_action(ui.ctx(), &here, index, &here, action);
         }
         if let Some(opened) = opened {
             self.open_from_chat(here.clone(), index, opened);
@@ -2568,6 +2580,7 @@ impl Desktop {
         ctx: &egui::Context,
         workspace: &Path,
         index: usize,
+        from: &Path,
         action: crate::chat::FileAction,
     ) {
         use crate::chat::FileAction;
@@ -2583,7 +2596,7 @@ impl Desktop {
             path: workspace,
             root: &explorer.root,
         };
-        let Some(file) = crate::chat::file_link(href, scope) else {
+        let Some(file) = crate::chat::file_link_from(href, scope, from) else {
             self.error =
                 Some("This link does not identify a file in the current workspace.".into());
             return;
@@ -4077,7 +4090,11 @@ impl Desktop {
         {
             return;
         }
-        let chat = !self.settings.chat_appearance.match_terminal && self.composer_has_keyboard(ctx);
+        let in_pane = self.page == Page::Workbench
+            && matches!(self.front_tab(), Some(Tab::Terminal(split))
+                if split.focused().focused && split.focused().chat_visible());
+        let chat = !self.settings.chat_appearance.match_terminal
+            && (in_pane || self.composer_has_keyboard(ctx));
         let note = if chat {
             let size = self.settings.chat_appearance.step(step);
             format!("Chat text {size}px")
@@ -4417,7 +4434,7 @@ impl Desktop {
                 if let Some(Tab::Terminal(split)) = tabs.list.get_mut(front) {
                     // Opening takes the keyboard from the terminal so the bar can claim it.
                     let pane = split.focused_mut();
-                    if !pane.chat_visible() {
+                    if !pane.find_in_chat() {
                         pane.open_find();
                         ui_focus_release(ctx);
                     }

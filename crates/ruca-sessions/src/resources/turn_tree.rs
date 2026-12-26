@@ -280,7 +280,15 @@ mod tests {
         fn new(command: &mut Command) -> Self {
             let running = Self(command.spawn().unwrap());
             let end = Instant::now() + Duration::from_secs(30);
-            while start_of_argv(running.0.id()).is_err() {
+            // Linux lets a spawn return a moment before the new program's arguments take the
+            // place of this one's, which can also happen in the middle of reading them.
+            let own = start_of_argv(std::process::id()).unwrap();
+            let read = || {
+                start_of_argv(running.0.id())
+                    .ok()
+                    .filter(|argv| *argv != own)
+            };
+            while read().is_none_or(|argv| read() != Some(argv)) {
                 assert!(Instant::now() < end, "it has no arguments yet");
                 thread::yield_now();
             }

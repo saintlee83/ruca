@@ -36,6 +36,10 @@ fn three(root: &Path) -> io::Result<(Window, [Uuid; 3])> {
 fn button(h: &mut Window, bot: &str, button: PointerButton, modifiers: Modifiers) {
     h.run_steps(2);
     let pos = h.get_by_label(bot).rect().center();
+    press_at(h, pos, button, modifiers);
+}
+
+fn press_at(h: &mut Window, pos: egui::Pos2, button: PointerButton, modifiers: Modifiers) {
     h.input_mut().modifiers = modifiers;
     h.input_mut().events.push(Event::PointerMoved(pos));
     for pressed in [true, false] {
@@ -129,6 +133,23 @@ fn modifier_clicks_pick_bots_and_only_a_plain_click_opens_one() -> io::Result<()
     h.get_by_label("Pause bot");
     assert!(picked(&h).is_empty());
     assert_eq!(h.state().error, None);
+    Ok(())
+}
+
+#[test]
+fn a_list_that_moves_as_a_row_is_pressed_keeps_what_is_picked() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let (mut h, _) = three(root.path())?;
+    // The first chat on a card brings a note above the list. Here the note comes with the very
+    // frame of the press.
+    h.state_mut().settings.cards_introduced = true;
+    click(&mut h, "Middle", Modifiers::NONE);
+    h.run_steps(2);
+    let pos = h.get_by_label("Zebra").rect().center();
+    h.state_mut().cards_intro = true;
+    press_at(&mut h, pos, PointerButton::Primary, Modifiers::COMMAND);
+    assert!(h.get_by_label("Alpine").rect().top() > pos.y);
+    assert_eq!(picked(&h), ["Middle", "Zebra"]);
     Ok(())
 }
 
