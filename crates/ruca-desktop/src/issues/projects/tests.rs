@@ -3,6 +3,64 @@ use crate::issues::{Issues, Source, Tasks, View};
 use egui_kittest::{Harness, kittest::Queryable};
 use serde_json::{Value, json};
 
+/// The page as Tasks draws it, with what Tasks keeps of it.
+#[derive(Default)]
+pub(super) struct Page {
+    pub projects: Projects,
+    pub markdown: CommonMarkCache,
+    pub links: Links,
+    pub columns: grid::Layouts,
+    pub add_project: bool,
+    pub start: Option<Start>,
+    pub opened: Option<String>,
+}
+
+impl Page {
+    /// The path does not exist, so every read fails before it could reach GitHub.
+    pub fn draw(&mut self, ui: &mut Ui) {
+        let shared = Shared {
+            markdown: &mut self.markdown,
+            links: &mut self.links,
+            columns: &mut self.columns,
+            add_project: &mut self.add_project,
+        };
+        let path = Path::new("offline-project-that-does-not-exist");
+        let (start, opened) = self.projects.show(ui, path, shared);
+        self.start = start.or(self.start.take());
+        self.opened = opened.or(self.opened.take());
+    }
+}
+
+pub(super) fn draw(ui: &mut Ui, projects: &mut Projects) {
+    let mut page = Page {
+        projects: std::mem::take(projects),
+        ..Default::default()
+    };
+    page.draw(ui);
+    *projects = page.projects;
+}
+
+/// The page with `table` in it, which has the views of `list`.
+pub(super) fn page(list: ProjectViews, table: Table) -> Harness<'static, Page> {
+    let mut state = Selection::new(Choice::Card(list.project.clone()));
+    state.views = Read::Ready(list);
+    state.select(0);
+    state.table = Read::Ready(table);
+    let page = Page {
+        projects: Projects {
+            selection: Some(Box::new(state)),
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    let mut h = Harness::builder()
+        .with_size(egui::vec2(1150.0, 680.0))
+        .build_ui_state(|ui, page: &mut Page| page.draw(ui), page);
+    crate::configure_style(&h.ctx);
+    h.run_steps(3);
+    h
+}
+
 fn identity() -> Value {
     json!({"id":"P","host":"github.com","owner":"acme","ownerType":"organization","number":12,"title":"Road safety"})
 }
@@ -196,44 +254,19 @@ fn github_mode_opens_a_filterable_picker_with_partial_results() {
     assert!(h.state().projects.input.is_empty());
 }
 
-struct Fixture {
-    mode: Projects,
-    opened: Option<String>,
-}
-
-fn loaded() -> Harness<'static, Fixture> {
-    let mut state = Selection::new(Choice::Card(project()));
-    state.views = Read::Ready(ProjectViews {
+fn loaded() -> Harness<'static, Page> {
+    let list = ProjectViews {
         project: project(),
         views: vec![view()],
-    });
-    state.select(0);
-    state.table = Read::Ready(table());
-    state.draft = "is:open".into();
-    let fixture = Fixture {
-        mode: Projects {
-            catalog: Read::Ready(catalog()),
-            selection: Some(Box::new(state)),
-            ..Default::default()
-        },
-        opened: None,
     };
-    let mut h = Harness::builder()
-        .with_size(egui::vec2(1150.0, 680.0))
-        .build_ui_state(
-            |ui, f: &mut Fixture| {
-                if let Some(url) = f.mode.show(ui, Path::new("unused")) {
-                    f.opened = Some(url);
-                }
-            },
-            fixture,
-        );
-    crate::configure_style(&h.ctx);
-    h.run_steps(3);
+    let mut h = page(list, table());
+    h.state_mut().projects.catalog = Read::Ready(catalog());
+    h.state_mut().projects.selection.as_mut().unwrap().draft = "is:open".into();
+    h.run_steps(1);
     h
 }
 
-fn click(h: &mut Harness<'_, Fixture>, label: &str) {
+fn click(h: &mut Harness<'_, Page>, label: &str) {
     h.get_by_label(label).click();
     h.run_steps(3);
 }
@@ -241,24 +274,25 @@ fn click(h: &mut Harness<'_, Fixture>, label: &str) {
 #[test]
 fn table_and_board_open_the_same_detail_and_links_require_a_click() {
     let mut h = loaded();
-    h.get_by_label("Estimate");
+    h.get_by_label("Sort by Estimate, descending");
     h.get_by_label("Restricted item");
     assert!(h.query_by_label("Hidden").is_none());
     click(&mut h, "#4  Fix crash");
-    h.get_by_label("Back to view");
+    h.get_by_label("Issue #4");
     assert!(h.state().opened.is_none());
-    click(&mut h, "Open item in GitHub");
+    click(&mut h, "Open on GitHub");
     assert_eq!(
         h.state().opened.as_deref(),
         Some("https://github.com/acme/demo/issues/4")
     );
-    click(&mut h, "Back to view");
+    click(&mut h, "Back");
     click(&mut h, "Board");
     h.get_by_label("No Status");
     h.get_by_label("Busy");
     click(&mut h, "#4  Fix crash");
-    h.get_by_label("Back to view");
-    click(&mut h, "Back to view");
+    h.get_by_label("Issue #4");
+    click(&mut h, "Back");
+    h.get_by_label("Busy");
     click(&mut h, "Open view in GitHub");
     assert_eq!(
         h.state().opened.as_deref(),
@@ -274,10 +308,10 @@ fn view_failures_and_empty_results_have_distinct_recovery_states() {
     let mut empty = table();
     empty.total = 0;
     empty.rows.clear();
-    h.state_mut().mode.selection.as_mut().unwrap().table = Read::Ready(empty);
+    h.state_mut().projects.selection.as_mut().unwrap().table = Read::Ready(empty);
     h.run_steps(2);
     h.get_by_label("No items match this view.");
-    h.state_mut().mode.selection.as_mut().unwrap().table =
+    h.state_mut().projects.selection.as_mut().unwrap().table =
         Read::Failed(io::Error::other("Project unavailable"));
     h.run_steps(2);
     h.get_by_label("Project unavailable");
@@ -321,9 +355,9 @@ fn absent_grouping_does_not_offer_an_empty_board() {
     data["data"]["selectedView"]["verticalGroupByFields"] = json!([]);
     let plain = Table::from_reply(&project(), &view(), data).unwrap();
     assert!(plain.board.is_empty());
-    h.state_mut().mode.selection.as_mut().unwrap().table = Read::Ready(plain);
+    h.state_mut().projects.selection.as_mut().unwrap().table = Read::Ready(plain);
     h.run_steps(2);
-    h.get_by_label("Title");
+    h.get_by_label("Sort by Title");
     h.get_by_label("#4  Fix crash");
     assert!(h.query_by_label("Board").is_none());
 }

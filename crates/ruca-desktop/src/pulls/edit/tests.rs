@@ -73,7 +73,8 @@ fn click(ui: &mut Window, name: &str) {
 /// Puts `text` in the open editor of pull request #7.
 fn write(ui: &mut Window, part: Part, text: &str) {
     let shown = header(7, "Parser", "One\r\nTwo", "08:00:00");
-    let draft = shared(&ui.ctx, Path::new("missing-checkout"), &shown, part);
+    let path = Path::new("missing-checkout");
+    let draft = shared(&ui.ctx, path, &Subject::pull(&ui.ctx, path, &shown), part);
     draft.lock().unwrap().as_mut().unwrap().editor.text = text.into();
     ui.run_steps(2);
 }
@@ -238,4 +239,23 @@ fn an_open_text_that_was_not_changed_follows_github() {
     assert!(ui.query_all_by_value("Theirs").next().is_some());
     ui.get_by_label("Save title");
     assert!(sent.lock().unwrap().is_empty());
+}
+
+#[test]
+fn an_answer_to_the_page_of_a_projects_item_leaves_the_reviewers_alone() {
+    let (mut ui, _sent, reply) = window();
+    let mut shown = header(7, "Parser", "One", "08:00:00");
+    shown.item["requested_reviewers"] = json!([{"login":"lin"}]);
+    let path = Path::new("missing-checkout");
+    let on = item(&shown);
+    let change = edit(Part::Title, "Parser", "Mine");
+    let shared = editor(&ui.ctx, &on);
+    shared.lock().unwrap().send(&ui.ctx, path, &on, change);
+    // The issues API does not say who reviews.
+    let answer = json!({"title":"Mine","body":"One","updated_at":"2026-01-01T08:05:00Z"});
+    reply.send(Ok(answer)).unwrap();
+    settle(&mut ui);
+    crate::pulls::people::apply(&ui.ctx, &mut shown, Instant::now());
+    assert_eq!(shown.item["title"], "Mine");
+    assert_eq!(shown.item["requested_reviewers"][0]["login"], "lin");
 }

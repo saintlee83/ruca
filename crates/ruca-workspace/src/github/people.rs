@@ -90,7 +90,7 @@ pub enum Change {
     /// Closes the issue as a duplicate of another issue in its repository.
     Duplicate(u64),
     Reopen,
-    /// New text for a pull request. `before` is the text the user saw while writing it.
+    /// New text for the item. `before` is the text the user saw while writing it.
     Edit {
         part: Part,
         before: String,
@@ -112,7 +112,7 @@ impl Part {
         }
     }
 
-    /// The text of a pull request from the REST API. An empty description is null there.
+    /// The text of an item from the REST API. An empty description is null there.
     pub fn of(self, item: &Value) -> &str {
         item[self.field()].as_str().unwrap_or_default()
     }
@@ -241,7 +241,7 @@ impl Item {
         }
     }
 
-    fn repository(&self) -> &str {
+    pub fn repository(&self) -> &str {
         match self {
             Self::Issue(target, ..) => target.repository(),
             Self::Pull(revision, _) => &revision.repo,
@@ -250,36 +250,43 @@ impl Item {
     }
 
     fn selection(&self, path: &Path) -> io::Result<super::instance::Selection> {
-        let selected = self.remote().selection(path)?;
+        let selected = self.remote().reach(path, self.repository())?;
         if !selected.target.slug.eq_ignore_ascii_case(self.repository()) {
             return Err(changed());
         }
         Ok(selected)
     }
 
+    /// The selected account must be the one that read the item.
+    fn check_account(&self, path: &Path) -> io::Result<()> {
+        let (Self::Issue(.., reviewed) | Self::Pull(_, reviewed) | Self::Listed(_, reviewed)) =
+            self;
+        let unread = matches!(self, Self::Issue(target, ..) if !target.known());
+        if unread || reviewed.as_deref() != Some(&access(path)?) {
+            return Err(self.remote().changed());
+        }
+        Ok(())
+    }
+
     /// Reads the labels or the people that can be chosen for this item.
     pub fn choices(&self, path: &Path, kind: Kind) -> io::Result<Choices> {
         let selected = self.selection(path)?;
+        // The repository may be a private one of the other account.
+        if self.remote() == Remote::Project {
+            self.check_account(path)?;
+        }
         choices_at(&selected.target.base, selected.token.as_deref(), kind)
     }
 
     /// Sends at most one request that writes. Returns the item as it is after the change.
     pub fn change(&self, path: &Path, change: &Change) -> io::Result<Value> {
         let selected = self.selection(path)?;
-        let (Self::Issue(.., reviewed) | Self::Pull(_, reviewed) | Self::Listed(_, reviewed)) =
-            self;
-        if reviewed.as_deref() != Some(&access(path)?) {
-            return Err(changed());
-        }
+        self.check_account(path)?;
         self.change_at(
             &selected.target.base,
             selected.token.as_deref(),
             change,
-            || {
-                self.remote()
-                    .selection(path)
-                    .is_ok_and(|now| now == selected)
-            },
+            || self.selection(path).is_ok_and(|now| now == selected),
         )
     }
 
@@ -388,6 +395,13 @@ impl Item {
                 let body = json!({"reviewers":users,"team_reviewers":teams});
                 (member(add), path, Some(body))
             }
+            (Self::Issue(target, ..), Change::Close(_) | Change::Duplicate(_) | Change::Reopen)
+                if target.is_pull() =>
+            {
+                return Err(invalid(
+                    "Change the state of a pull request on its own page.",
+                ));
+            }
             (Self::Issue(..), Change::Close(_) | Change::Duplicate(_))
                 if before["state"] != "open" =>
             {
@@ -436,7 +450,7 @@ impl Item {
                 (Method::PATCH, format!("/issues/{number}"), Some(body))
             }
             (
-                Self::Pull(..),
+                Self::Pull(..) | Self::Issue(..),
                 Change::Edit {
                     part,
                     before: seen,
@@ -451,7 +465,11 @@ impl Item {
                 }
                 let mut body = json!({});
                 body[part.field()] = after.as_str().into();
-                (Method::PATCH, format!("/pulls/{number}"), Some(body))
+                let kind = match self {
+                    Self::Pull(..) => "pulls",
+                    _ => "issues",
+                };
+                (Method::PATCH, format!("/{kind}/{number}"), Some(body))
             }
             _ => return Err(invalid("This change does not apply to this item.")),
         };
@@ -701,6 +719,16 @@ mod tests {
                 ("PATCH", "/issues/7", json!({"state":"open"})),
             ),
             (
+                on_issue(),
+                edit(Part::Title, "File picker", "Choose files"),
+                vec![
+                    (200, issue(json!({}))),
+                    (200, json!({})),
+                    (200, issue(json!({"title":"Choose files"}))),
+                ],
+                ("PATCH", "/issues/7", json!({"title":"Choose files"})),
+            ),
+            (
                 on_pull(),
                 edit(Part::Title, "Parser", "Adjust the parser"),
                 vec![
@@ -811,6 +839,19 @@ mod tests {
             "https://github.com/owner/repo",
         ]);
         refused();
+        // The item of a project can be anywhere, but not under another account or unread.
+        let account = access(dir.path()).unwrap();
+        let read = Target::from_item(&issue(json!({}))).unwrap();
+        let unread = Target::named("team/app", 7, false).unwrap();
+        for item in [
+            Item::Issue(read, Remote::Project, None),
+            Item::Issue(unread, Remote::Project, Some(Box::new(account))),
+        ] {
+            let error = item.change(dir.path(), &change).unwrap_err();
+            assert!(error.to_string().contains("read this project"), "{error}");
+            let error = item.choices(dir.path(), Kind::Label).err().unwrap();
+            assert!(error.to_string().contains("read this project"), "{error}");
+        }
     }
 
     #[test]
@@ -835,11 +876,40 @@ mod tests {
         assert!(edit(Part::Title, "", &"ü".repeat(256)).check().is_ok());
         let long = "a".repeat(super::super::MAX_REVIEW_BODY + 1);
         assert!(edit(Part::Description, "", &long).check().is_err());
-        // The title of an issue is not edited here.
+    }
+
+    #[test]
+    fn a_pull_request_of_a_project_is_edited_as_the_item_that_was_read() {
+        let read = |changes: Value| {
+            let mut item = issue(json!({"pull_request":{}}));
+            for (key, value) in changes.as_object().unwrap() {
+                item[key] = value.clone();
+            }
+            item
+        };
+        let target = Target::read(&read(json!({}))).unwrap();
+        assert_eq!(target.url(), "https://github.com/owner/repo/pull/7");
+        let item = Item::Issue(target, Remote::Project, None);
         let change = edit(Part::Title, "File picker", "Mine");
-        let steps = vec![(200, issue(json!({})))];
-        let (result, writes) = run(&on_issue(), change, steps, true);
-        assert!(result.is_err() && writes.is_empty());
+        let steps = vec![
+            (200, read(json!({}))),
+            (200, json!({})),
+            (200, read(json!({"title":"Mine"}))),
+        ];
+        let (result, writes) = run(&item, change, steps, true);
+        assert_eq!(result.unwrap()["title"], "Mine");
+        assert_eq!(writes[0].method, "PATCH");
+        assert_eq!(writes[0].target, "/repos/owner/repo/issues/7");
+        assert_eq!(writes[0].payload, json!({"title":"Mine"}));
+        // Its state has its own page, and an issue in its place is another item.
+        for (change, now) in [
+            (Change::Close(Reason::Completed), read(json!({}))),
+            (Change::Reopen, read(json!({"state":"closed"}))),
+            (edit(Part::Title, "File picker", "Mine"), issue(json!({}))),
+        ] {
+            let (result, writes) = run(&item, change, vec![(200, now)], true);
+            assert!(result.is_err() && writes.is_empty());
+        }
     }
 
     #[test]

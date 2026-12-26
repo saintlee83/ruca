@@ -6,7 +6,7 @@ mod jira;
 pub(crate) mod jump;
 mod linear;
 pub(crate) mod pick;
-mod projects;
+pub(crate) mod projects;
 pub(crate) mod scope;
 pub(crate) mod search;
 pub(crate) mod table;
@@ -51,8 +51,14 @@ struct Issue {
 }
 
 fn issue_state(item: &Value) -> &'static str {
+    // The issues API also has the pull requests.
+    let pull = item["pull_request"].as_object();
     if item["state"] != "closed" {
-        return "Open";
+        let draft = pull.is_some() && item["draft"] == true;
+        return if draft { "Draft" } else { "Open" };
+    }
+    if pull.is_some_and(|pull| pull.get("merged_at").is_some_and(Value::is_string)) {
+        return "Merged";
     }
     match item["state_reason"].as_str() {
         Some("completed") => "Completed",
@@ -132,7 +138,7 @@ impl Issue {
         Some(people::Item::Issue(self.target.clone()?, remote, access))
     }
 
-    /// Shows a label, assignee or state changed here before the issue is read again.
+    /// Shows a title, label, assignee or state changed here before the issue is read again.
     fn apply_people(&mut self, remote: Remote, ctx: &egui::Context) {
         let Some(item) = self.item(remote) else {
             return;
@@ -143,7 +149,12 @@ impl Issue {
             .confirmed(ctx, &self.updated, self.loaded)
             .and_then(Issue::from_item)
         {
-            self.state = item.state;
+            self.title = item.title;
+            // The state of a pull request is not changed here, and only the issues API has all
+            // of it.
+            if !self.target.as_ref().is_some_and(|target| target.is_pull()) {
+                self.state = item.state;
+            }
             self.labels = item.labels;
             self.assignees = item.assignees;
             self.updated = item.updated;
@@ -187,6 +198,17 @@ pub(crate) fn github_start(item: &Value, repo: &str) -> std::io::Result<Start> {
 }
 
 fn start(issue: &Issue) -> Start {
+    if let Some(target) = issue.target.as_ref().filter(|target| target.is_pull()) {
+        let review = workspaces::Review {
+            repo: target.repository().to_owned(),
+            number: issue.number,
+            head: None,
+            // The issues API does not tell.
+            fork: true,
+            remote: None,
+        };
+        return review.start(&issue.title);
+    }
     // A fork and its upstream can have an issue with the same number.
     let url = issue.target.as_ref().map(|target| target.url());
     let link = url
@@ -286,6 +308,10 @@ pub(super) struct Tasks {
     drafts: std::collections::HashMap<PathBuf, WorkspaceDrafts>,
     pulls: Option<Pulls>,
     projects: projects::Projects,
+    /// The user wants to add the repository of a project's item to Ruca.
+    pub(crate) add_project: bool,
+    /// How the user left the tables of GitHub projects.
+    pub(crate) table_columns: projects::grid::Layouts,
     /// Searches of the last run that no list has taken over yet.
     pub(crate) queries: search::Queries,
 }
@@ -305,6 +331,8 @@ impl Tasks {
             drafts: Default::default(),
             pulls: None,
             projects: Default::default(),
+            add_project: false,
+            table_columns: Default::default(),
             queries: Default::default(),
         }
     }
@@ -438,7 +466,15 @@ impl Tasks {
             Source::GitHub => {}
         }
         match self.view {
-            View::Projects => (None, self.projects.show(ui, path)),
+            View::Projects => {
+                let shared = projects::Shared {
+                    markdown,
+                    links: &mut self.links,
+                    columns: &mut self.table_columns,
+                    add_project: &mut self.add_project,
+                };
+                self.projects.show(ui, path, shared)
+            }
             View::PRs => {
                 let url = self
                     .pulls
@@ -1064,6 +1100,17 @@ mod tests {
             row["state"] = "open".into();
             assert_eq!(issue_state(&row), "Open");
         }
+        let pull = |state: &str, draft: bool, merged: Value| {
+            let row = serde_json::json!({"state":state,"draft":draft,"pull_request":{"merged_at":merged}});
+            issue_state(&row)
+        };
+        assert_eq!(pull("open", false, Value::Null), "Open");
+        assert_eq!(pull("open", true, Value::Null), "Draft");
+        assert_eq!(pull("closed", true, Value::Null), "Closed");
+        assert_eq!(
+            pull("closed", false, "2026-01-01T08:00:00Z".into()),
+            "Merged"
+        );
     }
 
     #[test]

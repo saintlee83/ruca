@@ -200,7 +200,8 @@ impl Conversation {
                 controls::column(ui, 860.0, |ui| {
                     ui.add_space(10.0);
                     ui.spacing_mut().item_spacing.y = 8.0;
-                    if !edit::description(ui, path, header, &mut self.markdown) {
+                    let subject = edit::Subject::pull(ui.ctx(), path, header);
+                    if !edit::description(ui, path, &subject, &mut self.markdown) {
                         let body = &header.item["body"];
                         if body.as_str().is_none_or(|s| s.trim().is_empty()) {
                             ui.weak("No description.");

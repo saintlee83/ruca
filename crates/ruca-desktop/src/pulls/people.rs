@@ -38,7 +38,10 @@ pub(super) fn apply(ctx: &egui::Context, header: &mut Header, loaded: Instant) {
             "body",
             "updated_at",
         ] {
-            header.item[key] = item[key].clone();
+            // The issues API, which the page of a project's item uses, has no reviewers.
+            if let Some(value) = item.get(key) {
+                header.item[key] = value.clone();
+            }
         }
     }
 }

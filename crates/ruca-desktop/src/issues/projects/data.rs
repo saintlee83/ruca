@@ -2,10 +2,18 @@
 
 use super::Layout;
 use super::roadmap::{Span, Timeline};
-use ruca_workspace::github::projects::{FieldValue, discovery, views};
+use ruca_workspace::github::{
+    issues::Target,
+    projects::{FieldValue, discovery, views},
+};
 use serde::Deserialize;
 use serde_json::{Value, json};
-use std::{cmp::Ordering, io, path::Path};
+use std::{
+    cell::{Ref, RefCell},
+    cmp::Ordering,
+    io,
+    path::Path,
+};
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -179,6 +187,19 @@ pub(super) struct Field {
 }
 
 impl Field {
+    /// Names the column of this field. The two that Ruca adds have no ID.
+    pub fn key(&self) -> &str {
+        if self.id.is_empty() {
+            &self.data_type
+        } else {
+            &self.id
+        }
+    }
+
+    pub fn is_title(&self) -> bool {
+        self.data_type == "TITLE"
+    }
+
     pub fn choices(&self) -> &[Value] {
         if self.kind == "iteration" {
             &self.iterations
@@ -284,20 +305,39 @@ impl Row {
         )
     }
 
+    pub fn number(&self) -> Option<u64> {
+        self.content["number"].as_u64()
+    }
+
+    /// The title as it is on GitHub.
+    pub fn name(&self) -> &str {
+        text(&self.content["title"])
+    }
+
     pub fn title(&self) -> String {
         if self.restricted() {
             return "Restricted item".into();
         }
-        let title = text(&self.content["title"]);
-        let title = if title.is_empty() {
+        let title = if self.name().is_empty() {
             "Untitled item"
         } else {
-            title
+            self.name()
         };
-        match self.content["number"].as_u64() {
+        match self.number() {
             Some(n) => format!("#{n}  {title}"),
             None => title.to_owned(),
         }
+    }
+
+    /// The issue or pull request behind the row. A draft has none, nor has what the account may
+    /// not read.
+    pub fn target(&self) -> Option<Target> {
+        let pull = match self.item_type.as_str() {
+            "ISSUE" => false,
+            "PULL_REQUEST" => true,
+            _ => return None,
+        };
+        Target::named(self.content["repository"].as_str()?, self.number()?, pull)
     }
 
     pub fn kind(&self) -> &'static str {
@@ -427,7 +467,7 @@ fn compare(a: &Row, b: &Row, sort: &Sort) -> Ordering {
     // title together with unnumbered drafts and leave hidden titles last.
     let key = |row: &Row| match field.data_type.as_str() {
         "TITLE" if row.restricted() => String::new(),
-        "TITLE" => text(&row.content["title"]).to_owned(),
+        "TITLE" => row.name().to_owned(),
         _ => row.cell(field),
     };
     let (left, right) = (key(a), key(b));
@@ -535,6 +575,9 @@ struct Snapshot {
     parent_field_dropped: bool,
 }
 
+/// The column that a table is sorted by, and whether it descends.
+pub(super) type Order = Option<(String, bool)>;
+
 pub(super) struct Table {
     /// GitHub's reply, so that a saved cell can sort and group the items again.
     source: Value,
@@ -551,6 +594,10 @@ pub(super) struct Table {
     editable: bool,
     /// Who may change it from here.
     pub reader: Option<views::Reader>,
+    /// What the view on GitHub is sorted by first.
+    pub order: Order,
+    /// The rows of each group by the order asked for last.
+    ordered: RefCell<(Order, Vec<Vec<usize>>)>,
     pub total: usize,
     pub parent_missing: bool,
 }
@@ -593,6 +640,36 @@ impl Table {
             Layout::Roadmap if self.roadmap.is_none() => Layout::Table,
             _ => wanted,
         }
+    }
+
+    /// The rows of each group, or all of them where the view has no groups. `order` is another
+    /// than that of the view on GitHub.
+    pub fn ordered(&self, order: &Order) -> Ref<'_, Vec<Vec<usize>>> {
+        let known = self.ordered.borrow();
+        if known.0 == *order && !known.1.is_empty() {
+            return Ref::map(known, |(_, rows)| rows);
+        }
+        drop(known);
+        let mut groups = if self.groups.is_empty() {
+            vec![(0..self.rows.len()).collect()]
+        } else {
+            (self.groups.iter().map(|group| group.rows.clone())).collect::<Vec<_>>()
+        };
+        let field = order.as_ref().and_then(|(key, descending)| {
+            let field = self.columns.iter().find(|field| field.key() == key)?;
+            Some((field, *descending))
+        });
+        if let Some((field, descending)) = field {
+            let sort = Sort {
+                direction: if descending { "DESC" } else { "ASC" }.into(),
+                field: field.clone(),
+            };
+            for rows in &mut groups {
+                rows.sort_by(|a, b| compare(&self.rows[*a], &self.rows[*b], &sort));
+            }
+        }
+        *self.ordered.borrow_mut() = (order.clone(), groups);
+        Ref::map(self.ordered.borrow(), |(_, rows)| rows)
     }
 
     /// The same table after one cell was saved.
@@ -676,7 +753,7 @@ impl Table {
         let title = config
             .fields
             .iter()
-            .position(|field| field.data_type == "TITLE")
+            .position(Field::is_title)
             .unwrap_or_else(|| {
                 config.fields.insert(0, Field::synthetic("TITLE", "Title"));
                 0
@@ -696,6 +773,9 @@ impl Table {
             column,
             roadmap,
             reader: None,
+            order: (config.sort_by_fields.first())
+                .map(|sort| (sort.field.key().to_owned(), sort.direction == "DESC")),
+            ordered: Default::default(),
             total: data.total_count,
             parent_missing: data.parent_field_dropped,
         })

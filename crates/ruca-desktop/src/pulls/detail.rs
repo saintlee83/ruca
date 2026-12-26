@@ -201,7 +201,8 @@ impl Detail {
         egui::Frame::new()
             .inner_margin(egui::Margin::symmetric(14, 8))
             .show(ui, |ui| {
-                edit::title(ui, path, &self.header);
+                let subject = edit::Subject::pull(ui.ctx(), path, &self.header);
+                edit::title(ui, path, &subject);
                 ui.horizontal_wrapped(|ui| {
                     let (state, color) = if item["merged"] == true || item["merged_at"].is_string()
                     {

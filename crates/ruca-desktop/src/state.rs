@@ -44,6 +44,9 @@ pub struct Saved {
     /// The projects whose GitHub lists Tasks combines, by path.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub task_projects: Vec<String>,
+    /// The widths and hidden columns in the tables of GitHub projects.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub task_columns: crate::issues::projects::grid::Layouts,
     pub task_source: crate::issues::Source,
     /// Projects folded in the sidebar.
     pub collapsed: Vec<String>,

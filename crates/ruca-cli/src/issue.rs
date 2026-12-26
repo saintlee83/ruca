@@ -197,7 +197,7 @@ impl Issues {
             Command::WorkItem(items) => ("workItems", items.read(&ws.path)?),
             Command::UploadAttachment { image, source } => (
                 "attachment",
-                ruca_workspace::github::attachments::upload(&ws.path, source.get(), &image)?,
+                ruca_workspace::github::attachments::upload(&ws.path, source.get(), None, &image)?,
             ),
             Command::Labels { page } => (
                 "labels",
