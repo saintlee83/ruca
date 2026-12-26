@@ -486,6 +486,7 @@ Visible sidebar features waiting on small new records (activity time, origin, hi
 - ✓ [M] Create a worktree on an existing branch — `main.rs`
 - ✓ [M] Delete a worktree with its descendants or detach them — `sidebar.rs prompt_dialog`
 - ✓ [M] Force delete one worktree with local changes, after listing what is lost — `sidebar/force_delete.rs`, `lineage/force.rs`. Confirmed each time, with no saved skip. Child workspaces stay, and the branch unless its box is ticked. Locked, pinned and main checkouts, and worktrees holding other repositories, are refused.
+- ✓ [M] Show a worktree whose folder is missing and drop its registration — `sidebar/missing.rs`, `lineage/registration.rs` — Confirmed each time, after naming what is lost with it and whether its disk seems to be away. The branch stays. Locked ones and those with submodule data are refused.
 - ✓ [M] Run the project's archive script before a workspace is deleted, and offer its merged branch — `sidebar/along.rs`, `ruca-workspace lineage/branch.rs`, `ruca-sessions chat/archive_script.rs` — The script runs only when ticked or trusted as it is; a branch goes only with `git branch -d` and never by default. The dialogs count commits that only a log has, and Delete all takes only the workspaces it listed.
 - ✓ [M] Suggest a local setup script, edit it in the desktop profile and choose a run policy — `settings/setup.rs`. Importing a suggestion never runs it.
 - ✓ [M] Hide projects from the sidebar with a Hidden projects section — `sidebar.rs, settings.rs`
