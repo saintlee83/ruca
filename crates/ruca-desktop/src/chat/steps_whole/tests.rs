@@ -1,6 +1,6 @@
 use crate::chat::{
     edit_cards::tests::{Window, click, drawn, window},
-    egui, file_link,
+    egui, file_link_from,
     outputs::tests::seen,
     steps::Step,
 };
@@ -141,7 +141,7 @@ fn a_file_opens_at_its_line_and_tells_its_path_from_the_workspace() -> io::Resul
         click(&mut h, "a b.rs");
         let link = "#orca-native-chat-file=src/a%20b.rs:3";
         assert_eq!(h.state().asked, [link]);
-        let found = file_link(link, scope).unwrap();
+        let found = file_link_from(link, scope, &folder).unwrap();
         assert_eq!(found.path, Path::new("src/a b.rs"));
         assert_eq!(found.position.unwrap().byte("1\n2\n3\n"), 4);
         assert!(hovering(&mut h, "a b.rs", "src/a b.rs:3"));
@@ -159,7 +159,7 @@ fn a_file_opens_at_its_line_and_tells_its_path_from_the_workspace() -> io::Resul
     assert_eq!(told, Some(format!("{}:3", outside.display())));
     click(&mut h, "a b.rs");
     assert_eq!(h.state().asked.len(), 1);
-    assert!(file_link(&h.state().asked[0], scope).is_none());
+    assert!(file_link_from(&h.state().asked[0], scope, &folder).is_none());
     Ok(())
 }
 

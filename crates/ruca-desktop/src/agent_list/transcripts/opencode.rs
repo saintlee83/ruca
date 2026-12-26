@@ -345,7 +345,9 @@ impl Stored {
                     ORDER BY time_created {order}, id {order}"
                 ),
                 Some(format!(
-                    "SELECT data FROM (SELECT id, {json} AS data FROM part WHERE message_id = ?1)
+                    // Its calls are told apart by the part, which has its ID beside the rest.
+                    "SELECT json_set(data, '$.id', id)
+                    FROM (SELECT id, {json} AS data FROM part WHERE message_id = ?1)
                     WHERE json_extract(data, '$.type') IN ({types}) ORDER BY id"
                 )),
             )

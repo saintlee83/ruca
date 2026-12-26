@@ -257,6 +257,21 @@ fn only_the_newest_turns_are_kept_and_the_rest_is_told_of() {
 }
 
 #[test]
+fn a_turn_of_many_long_commands_keeps_the_newest_ones_whole() {
+    let script = |n: u64| format!("cat <<EOF {n}\n{}EOF", "a line\n".repeat(1100));
+    let mut all = vec![user(1, 0, "Go")];
+    for n in 0..100 {
+        let call = json!([{"type":"tool_use","id":format!("t{n}"),"name":"Bash",
+            "input":{"command":script(n)}}]);
+        all.push(reply(n + 2, n + 1, call, "tool_use".into()));
+    }
+    let steps = of(Provider::Claude, &all).turns(false).remove(0).steps;
+    assert_eq!(steps[99].told(), (&*script(99), false));
+    let (start, cut) = steps[0].told();
+    assert!(cut && start.len() < 2000 && script(0).starts_with(start));
+}
+
+#[test]
 fn a_session_of_copilot_has_its_steps_without_those_of_its_subagents() {
     let event = |kind: &str, data: Value| json!({"type":kind,"data":data});
     let mut inside = event("assistant.message", json!({"content":"inside"}));
@@ -316,6 +331,7 @@ fn a_session_of_copilot_has_its_steps_without_those_of_its_subagents() {
             ("Ran", "make", Some("no make"), true)
         ]
     );
+    assert_eq!(turns[0].steps[0].file(), Some("/w/a.rs"));
     assert_eq!(
         [&*turns[0].state, &*turns[1].state],
         ["completed", "interrupted"]

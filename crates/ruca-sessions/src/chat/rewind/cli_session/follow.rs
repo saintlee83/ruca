@@ -62,18 +62,15 @@ impl CliTurns {
             Provider::OpenCode => self.talk.opencode(&record),
             _ => {}
         }
-        for step in self
-            .talk
-            .turns
-            .back_mut()
-            .into_iter()
-            .flat_map(|t| &mut t.steps)
-        {
-            // A chat keeps these beside its turns.
-            step.all = None;
-            if !mem::take(&mut step.gave).is_empty() {
-                step.withheld = Some(PICTURE.to_owned());
+        if let Some(turn) = self.talk.turns.back_mut() {
+            for step in &mut turn.steps {
+                // A chat keeps these beside its turns.
+                step.all = None;
+                if !mem::take(&mut step.gave).is_empty() {
+                    step.withheld = Some(PICTURE.to_owned());
+                }
             }
+            steps::bound(&mut turn.steps);
         }
         while self.talk.turns.len() > KEPT {
             self.talk.turns.pop_front();

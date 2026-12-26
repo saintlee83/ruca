@@ -589,6 +589,71 @@ fn a_file_named_in_a_terminal_s_chat_opens_from_the_folder_of_its_agent() -> io:
 }
 
 #[test]
+fn a_step_in_a_terminal_s_chat_tells_and_opens_files_from_the_folder_of_its_agent() -> io::Result<()>
+{
+    use serde_json::json;
+    let temp = tempfile::tempdir()?;
+    let root = temp.path().canonicalize()?;
+    let (shell, mut h) = ByHand::window(&root)?;
+    let claude = Claude::at(&root);
+    let folder = shell.path.join("inner");
+    fs::create_dir(&folder)?;
+    for name in ["a.rs", "b.rs"] {
+        fs::write(folder.join(name), "one\ntwo\n")?;
+    }
+    let call = |name: &str, input: serde_json::Value| json!({"type":"tool_use","id":name,"name":name,"input":input});
+    let calls = json!([
+        call("Read", json!({"file_path":folder.join("a.rs"),"offset":2})),
+        call("Grep", json!({"pattern":"one","path":folder})),
+        call("Glob", json!({"pattern":"two","path":"sub"})),
+        call(
+            "Edit",
+            json!({"file_path":folder.join("b.rs"),"old_string":"one","new_string":"1"})
+        ),
+    ]);
+    let done = json!([{"type":"tool_result","tool_use_id":"Edit","content":"ok"}]);
+    let id = Uuid::new_v4();
+    claude.save(
+        id,
+        &[
+            ("user", "Look".into()),
+            ("assistant", calls),
+            ("user", done),
+        ],
+    );
+    // The shell went there through a link, which the agent has resolved.
+    let link = root.join("link");
+    std::os::unix::fs::symlink(&folder, &link)?;
+    shell.pane(&mut h).cwd = link;
+    shell.says(&mut h, "claude", "working", id);
+    click(&mut h, "Continue in chat");
+    let until = Instant::now() + Duration::from_secs(30);
+    while !shows(&h, "b.rs") {
+        assert!(Instant::now() < until, "the steps are not shown");
+        std::thread::sleep(Duration::from_millis(20));
+        h.step();
+    }
+    h.run_steps(3);
+    for (name, told) in [("a.rs", "a.rs:2"), ("b.rs", "b.rs")] {
+        let file = h.get_by_role_and_label(Role::Link, name);
+        assert_eq!(file.accesskit_node().description().as_deref(), Some(told));
+    }
+    // Only the search that was not in the agent's own folder says where.
+    assert_eq!(h.query_all_by_label("in").count(), 1);
+    h.get_by_label("sub");
+    for name in ["a.rs", "b.rs"] {
+        h.get_by_role_and_label(Role::Link, name).click();
+        h.run_steps(3);
+        assert_eq!(h.state().error, None);
+        let file = Path::new("inner").join(name);
+        assert!(matches!(h.state().front_tab(), Some(Tab::File(path)) if *path == file));
+        h.state_mut().benches.get_mut(&shell.path).unwrap().front = 0;
+        h.run_steps(3);
+    }
+    Ok(())
+}
+
+#[test]
 fn the_chat_of_a_terminal_keeps_its_place_and_has_the_window_s_find() -> io::Result<()> {
     let temp = tempfile::tempdir()?;
     let root = temp.path().canonicalize()?;

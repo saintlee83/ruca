@@ -10,7 +10,10 @@ use ruca_sessions::{
     agent_report::{OPENCODE, Report, State},
     chat::{Provider, Turn},
 };
-use std::{path::Path, sync::Arc};
+use std::{
+    path::{Path, PathBuf},
+    sync::Arc,
+};
 
 const PAGE: u16 = 25;
 const ASKS: &str = "The agent asked you something. Answer it in the terminal.";
@@ -22,6 +25,8 @@ pub(super) struct LinkedChat {
     source: Option<TerminalChat>,
     provider: Provider,
     thread: String,
+    /// The folder of the terminal, and the same with its links resolved, as agents tell paths.
+    folder: (PathBuf, PathBuf),
     visible: bool,
     turns: Arc<Vec<Turn>>,
     /// Reads the turns from the agent's own history.
@@ -62,6 +67,7 @@ impl LinkedChat {
         Box::new(Self {
             provider,
             thread,
+            folder: Default::default(),
             visible: false,
             turns: Default::default(),
             history: Default::default(),
@@ -463,11 +469,16 @@ impl Terminal {
         let current = self.check_not_left();
         self.look_at_agent(ui.ctx());
         let agent = if managed { None } else { self.look_at_reader() };
-        let cwd = self.reported_dir().unwrap_or_else(|| self.cwd.clone());
+        let folder = self.reported_dir().unwrap_or_else(|| self.cwd.clone());
         let Some(view) = self.linked_chat.as_mut() else {
             let nothing = ui.allocate_response(ui.available_size(), egui::Sense::hover());
             return (nothing, None);
         };
+        if view.folder.0 != folder {
+            let real = ruca_workspace::canonical_path(&folder);
+            view.folder = (folder.clone(), real.unwrap_or(folder));
+        }
+        let cwd = view.folder.1.clone();
         if view.revision != Some(self.session.screen_revision()) {
             view.live = self
                 .session

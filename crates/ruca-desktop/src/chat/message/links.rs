@@ -94,7 +94,7 @@ pub(crate) fn resolve_from(href: &str, workspace: LinkWorkspace<'_>, cwd: &Path)
     // Decode at most once and never redirect a nested value to a browser.
     if let Some(encoded) = href.strip_prefix("#orca-native-chat-file-path=") {
         let name = decode_uri_path(encoded)?;
-        return workspace.source(workspace.path, &name, None);
+        return workspace.source(cwd, &name, None);
     }
     let (decoded, location) = if let Some(encoded) = href.strip_prefix("#orca-native-chat-file=") {
         (decode_uri_path(encoded)?, None)

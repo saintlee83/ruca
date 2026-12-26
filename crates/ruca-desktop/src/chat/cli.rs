@@ -27,7 +27,8 @@ pub(crate) struct Shown<'a> {
     pub turns: &'a Arc<Vec<Turn>>,
     /// Ruca's own chat that keeps the pictures of these turns.
     pub chat: Option<Uuid>,
-    /// The agent's folder, from which the files it names are looked for.
+    /// The agent's folder as the agent itself tells it, from which the files it names are looked
+    /// for.
     pub cwd: &'a Path,
     /// There is more before these turns.
     pub earlier: bool,
@@ -257,7 +258,7 @@ impl View {
             if open {
                 subagents::Steps {
                     turn: t,
-                    cwd: workspace.cwd,
+                    cwd: shown.cwd,
                     leading,
                     previews,
                     folds: &mut self.folds,
@@ -335,7 +336,7 @@ impl View {
             ui.weak("Later steps are not shown.");
         }
         if !running && workspace.changed_files {
-            let asked = self.cards.rollup(ui, t, workspace.cwd);
+            let asked = self.cards.rollup(ui, t, shown.cwd);
             self.file = asked.or(self.file.take());
         }
         if workspace.behavior.opened_pulls {

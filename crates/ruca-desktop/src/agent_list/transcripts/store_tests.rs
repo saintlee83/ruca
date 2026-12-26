@@ -173,7 +173,8 @@ fn a_chat_gets_the_newest_messages_of_one_opencode_session_with_their_tools() ->
     let temp = tempfile::tempdir()?;
     let (path, store) = store(temp.path());
     let text = |text: &str| json!({"type": "text", "text": text});
-    let tool = json!({"type": "tool", "tool": "bash"});
+    // Some models give each call the same ID.
+    let tool = json!({"type": "tool", "tool": "bash", "callID": "c"});
     for id in ["ses_1", "ses_2"] {
         session(&store, id, id, 1000);
     }
@@ -186,21 +187,22 @@ fn a_chat_gets_the_newest_messages_of_one_opencode_session_with_their_tools() ->
         "ses_1",
         3,
         "assistant",
-        &[step, text(&long), tool.clone()],
+        &[step, text(&long), tool.clone(), tool],
     );
     message(&store, "ses_2", 4, "assistant", &[text("elsewhere")]);
     message(&store, "ses_1", 5, "user", &[text("three")]);
     let (shown, cut) = opencode::messages(&path, "ses_1".into(), 2)?;
     assert!(!cut);
     let parts: Vec<_> = shown.iter().map(|message| &message["content"]).collect();
-    assert_eq!(
-        parts,
-        [
-            &json!([text("two")]),
-            &json!([text(&long), tool]),
-            &json!([text("three")])
-        ]
-    );
+    let said = |at: usize, n: usize| &parts[at][n]["text"];
+    assert_eq!([said(0, 0), said(2, 0)], ["two", "three"]);
+    assert_eq!(parts[1].as_array().unwrap().len(), 3);
+    assert_eq!(*said(1, 0), long);
+    let calls = [1, 2].map(|n| &parts[1][n]);
+    assert_eq!(calls.map(|call| &call["tool"]), ["bash"; 2]);
+    // The part's own ID stands beside it in the database.
+    let ids = calls.map(|call| &call["id"]);
+    assert_eq!(ids, ["msg_ses_1_3_2", "msg_ses_1_3_3"]);
     assert_eq!(opencode::messages(&path, "ses_2".into(), 2)?.0.len(), 1);
     // One answer can have more steps than are read.
     let long = "x".repeat(1_000_000);
