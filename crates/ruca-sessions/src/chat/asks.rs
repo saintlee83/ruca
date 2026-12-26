@@ -5,7 +5,7 @@
 //! of the profile can answer it, also one opened later. Without an answer nothing runs.
 //! [`super::questions`] is the narrower way for remote callers.
 use super::{
-    Admission, Chats, Connection, PROMPT_LIMIT, Provider, Store, Uuid, codex_server, db_err,
+    Chats, Connection, PROMPT_LIMIT, Provider, Store, Uuid, codex_server, db_err,
     files::{self, Attached},
     images, invalid, now, params, plans,
     queued::{Steerable, steers},
@@ -920,17 +920,8 @@ impl Chats {
         self
     }
 
-    /// Whether the turn may ask. A bot's, a group's, a run's and an automation's chat may not:
-    /// they also go on with nobody there.
-    pub(super) fn may_ask(
-        &self,
-        chat: Uuid,
-        provider: Provider,
-        admission: &Admission,
-    ) -> io::Result<bool> {
-        if !self.attended || !matches!(admission, Admission::Manual | Admission::Queued(..)) {
-            return Ok(false);
-        }
+    /// Whether a turn that the user started by hand can ask them.
+    pub(super) fn may_ask(&self, chat: Uuid, provider: Provider) -> io::Result<bool> {
         let able = match provider {
             Provider::Claude => true,
             Provider::Codex => {
@@ -944,7 +935,7 @@ impl Chats {
             Provider::OpenCode => true,
             Provider::Unsupported => false,
         };
-        Ok(able && !self.managed(chat)?)
+        Ok(able && !self.keeps_to_its_run(chat, provider)?)
     }
 
     /// Caller holds the transaction that admits the turn.

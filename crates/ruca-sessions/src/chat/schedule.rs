@@ -1,5 +1,5 @@
 //! Local interval and calendar jobs. Each claimed slot owns one durable chat before dispatch.
-use super::*;
+use super::{bots::by_hand::WAITS, *};
 mod calendar;
 pub mod cancel;
 pub(super) mod extra_args;
@@ -81,7 +81,7 @@ const ZONES_APART_MS: u64 = 26 * 60 * 60 * 1000;
 pub(super) fn added_schema(db: &Connection) -> io::Result<()> {
     let ready = db
         .query_row(
-            "SELECT count(*)=37 FROM sqlite_master WHERE name IN
+            "SELECT count(*)=39 FROM sqlite_master WHERE name IN
              ('ended_unstarted_runs','bot_item_close_guard','schedule_run_turns',
               'bot_group_answers_seen','chat_prompt_cache','bot_look_suggestions',
               'bot_memory_chats','bot_look_seen','bot_settings','bot_look_chats','chat_asks',
@@ -91,7 +91,7 @@ pub(super) fn added_schema(db: &Connection) -> io::Result<()> {
               'turns_finished','schedule_local_zones','chat_forks','chat_options_fast',
               'bot_settings_fast','chat_tool_outputs','chat_turn_retries','chat_rewind_undos',
               'chat_cli_sessions','schedule_run_setups','turns_steered','chat_unsent_files',
-              'chat_unsent_file_gone')",
+              'chat_unsent_file_gone','chat_by_hand','chat_by_hand_reworded')",
             [],
             |r| r.get(0),
         )
@@ -114,6 +114,7 @@ pub(super) fn added_schema(db: &Connection) -> io::Result<()> {
     look_around::schema(&tx)?;
     tidy_up::schema(&tx)?;
     super::bots::made_in::schema(&tx)?;
+    super::bots::by_hand::schema(&tx)?;
     super::asks::schema(&tx)?;
     super::plans::schema(&tx)?;
     super::options::schema(&tx)?;
@@ -479,7 +480,7 @@ impl Chats {
         let state = self
             .db
             .query_row(
-                "SELECT state FROM turns WHERE chat=?1 AND (?2 IS NULL OR number=?2) ORDER BY number DESC LIMIT 1",
+                &format!("SELECT iif({WAITS},'waiting',state) FROM turns WHERE chat=?1 AND (?2 IS NULL OR number=?2) ORDER BY number DESC LIMIT 1"),
                 params![chat, turn.filter(|_| reuse)],
                 |r| r.get::<_, String>(0),
             )

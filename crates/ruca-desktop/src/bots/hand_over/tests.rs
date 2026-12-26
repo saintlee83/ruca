@@ -13,11 +13,13 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 fn stand_in(db: PathBuf, failures: usize) -> (Send, Arc<AtomicUsize>) {
     let count = Arc::new(AtomicUsize::new(0));
     let sent = count.clone();
-    let send: Send = Arc::new(move |_, chat, text| {
+    let send: Send = Arc::new(move |chats, chat, text| {
+        // The ID says whose message it is, as with a real send.
+        let id = chats.queue_add(chat, text.into())?.id;
         let db = Connection::open(&db).map_err(io::Error::other)?;
         db.execute(
             "INSERT INTO turns(chat,session,prompt,answer,state,created) VALUES(?,?,?,'Ready','completed',1)",
-            params![chat.to_string(), Uuid::new_v4().to_string(), text],
+            params![chat.to_string(), id.to_string(), text],
         )
         .map_err(io::Error::other)?;
         if sent.fetch_add(1, Ordering::SeqCst) < failures {
@@ -182,6 +184,10 @@ fn the_dialog_hands_the_workspace_to_the_picked_bot_only_on_the_click() -> io::R
     assert_ne!(chats.bot_of_chat(*chat)?, Some(one));
     let said = &chats.history(*chat, None, 1)?[0].prompt;
     assert!(said.contains(site.to_str().unwrap()), "{said}");
+    // The owner started it by hand, so the bot may ask them there.
+    let marked = "SELECT count(*) FROM turns t JOIN chat_by_hand m ON m.id=t.session";
+    let db = Connection::open(database(&h)).map_err(io::Error::other)?;
+    assert_eq!(db.query_row(marked, [], |r| r.get(0)), Ok(1));
     Ok(())
 }
 

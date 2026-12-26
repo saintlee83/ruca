@@ -23,6 +23,9 @@ pub struct Entry {
     pub finished_ms: Option<u64>,
     pub version: String,
     pub unseen: bool,
+    /// The start of what its running turn asks the owner, as the agent wrote it.
+    #[serde(skip)]
+    pub asks: Option<String>,
 }
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -73,6 +76,7 @@ fn entry(row: &rusqlite::Row<'_>) -> rusqlite::Result<Entry> {
         finished_ms: row.get(6)?,
         version: row.get(7)?,
         unseen: row.get(8)?,
+        asks: row.get(10)?,
     })
 }
 
@@ -118,7 +122,9 @@ impl Chats {
         Ok(format!(
             "{ACTIVITY}, seen AS ({seen})
             SELECT a.chat,a.kind,a.title,a.created,a.number,a.state,a.finished,a.version,
-                   s.version IS NOT a.version AS unseen,coalesce(a.finished,a.started,a.created)
+                   s.version IS NOT a.version AS unseen,coalesce(a.finished,a.started,a.created),
+                   (SELECT substr(q.label,1,200) FROM chat_asks q WHERE q.chat=a.chat AND q.state='pending'
+                    ORDER BY q.rowid LIMIT 1)
             FROM activity a LEFT JOIN seen s ON s.chat=a.chat"
         ))
     }

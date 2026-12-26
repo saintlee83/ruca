@@ -148,7 +148,7 @@ impl Chats {
     /// The newest conversation of this automation that its bot can go on with. Like Orca, one
     /// that is gone, or that belongs to another agent or workspace than the automation now
     /// names, is passed over. So is one started with extra arguments, which Reuse excludes.
-    fn conversation(&self, job: &Schedule) -> io::Result<Option<Uuid>> {
+    pub(in crate::chat) fn conversation(&self, job: &Schedule) -> io::Result<Option<Uuid>> {
         // A terminal run goes on in a terminal, see `continue_terminal`.
         if !job.options.reuse_session || job.options.terminal {
             return Ok(None);

@@ -63,7 +63,7 @@ impl Lease {
 
     fn save(&mut self, message: String) -> io::Result<()> {
         self.maintain()?;
-        self.store.chats()?.queue_edit_held(
+        self.store.chats()?.attended().queue_edit_held(
             self.chat,
             self.item,
             self.revision,
@@ -713,6 +713,33 @@ mod tests {
         assert_eq!(chats.queue_list(id)?[0].revision, 2);
         assert!(chats.queue_holds(id)?.is_empty());
         assert!(sessions.list()?.is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn what_the_owner_rewords_for_their_bot_is_still_theirs() -> io::Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let sessions = Store::at(tmp.path())?;
+        let chats = sessions.chats()?.attended();
+        let role = ruca_sessions::chat::bots::Role {
+            name: "Planner".into(),
+            purpose: "Test".into(),
+            watches: None,
+            does: None,
+            reports: None,
+        };
+        let bot = chats.register_bot(tmp.path(), Provider::Claude, role)?;
+        let home = chats.open_bot_thread(bot, "home")?;
+        chats.queue_add(home, "one".into())?;
+        let mut chat = Chat::of(home);
+        chat.load(&sessions, tmp.path())?;
+        let ctx = egui::Context::default();
+        chat.queue_action(&ctx, &sessions, Action::Edit(0))?;
+        chat.queue_action(&ctx, &sessions, Action::Save)?;
+        assert_eq!(chats.queue_list(home)?[0].revision, 2);
+        let db = rusqlite::Connection::open(tmp.path().join("sessions/chats.sqlite3")).unwrap();
+        let marked = "SELECT count(*) FROM chat_by_hand m JOIN chat_prompts p ON p.id=m.id";
+        assert_eq!(db.query_row(marked, [], |r| r.get(0)), Ok(1));
         Ok(())
     }
 }

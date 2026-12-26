@@ -315,8 +315,10 @@ impl Chats {
             }),
             ..Step::default()
         });
-        tx.execute("DELETE FROM chat_plans WHERE id=?", [id])
-            .map_err(db_err)?;
+        for said in ["chat_plans", "chat_by_hand"] {
+            tx.execute(&format!("DELETE FROM {said} WHERE id=?"), [id])
+                .map_err(db_err)?;
+        }
         // Naming `prompt` has the history search read the turn again.
         tx.execute(
             "UPDATE turns SET prompt=prompt,steps=? WHERE session=?",

@@ -151,6 +151,39 @@ fn a_run_waits_for_the_users_turn_and_other_automations_do_not() -> io::Result<(
 }
 
 #[test]
+fn no_run_waits_for_an_answer_of_its_owner() -> io::Result<()> {
+    let f = Fixture::new()?;
+    let keeps = |chat| f.chats.keeps_to_its_run(chat, Provider::Claude);
+    // A run goes on in this chat, so a turn there never stops to ask.
+    let job = f.save(CREATE, "app", Provider::Claude, reuse())?;
+    let (_, chat, _) = f.run(&job, "completed")?;
+    assert!(keeps(chat)?);
+    f.chats.set_schedule_enabled(job.id, false)?;
+    assert!(!keeps(chat)?);
+
+    let f = Fixture::new()?;
+    let job = f.save(CREATE, "app", Provider::Claude, Options::default())?;
+    let (_, chat, _) = f.run(&job, "completed")?;
+    assert!(!f.chats.keeps_to_its_run(chat, Provider::Claude)?);
+    let due = || -> io::Result<Option<Uuid>> {
+        let next = f.chats.schedule_by_id(job.id)?.next_ms;
+        Ok(f.chats.claim_due(next)?.unwrap().dispatch.chat)
+    };
+    let mine = f.turn(chat, "My question", "running");
+    assert_eq!(due()?, None);
+    f.chats
+        .db
+        .execute(
+            "INSERT INTO chat_asks(item,chat,session,created,label,state)
+             SELECT 'i',chat,session,1,'Bash','pending' FROM turns WHERE number=?",
+            [mine],
+        )
+        .unwrap();
+    assert!(due()?.is_some_and(|run| run != chat));
+    Ok(())
+}
+
+#[test]
 fn a_run_of_its_own_still_working_passes_the_next_slot_over() -> io::Result<()> {
     let f = Fixture::new()?;
     let job = f.save(CREATE, "app", Provider::Claude, reuse())?;

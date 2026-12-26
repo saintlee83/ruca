@@ -70,7 +70,8 @@ fn a_bot_looks_only_once_turned_on_and_its_suggestion_becomes_an_item() -> io::R
     click(&mut h, "Add as item");
     wait(&mut h, |h| h.query_by_label("Suggestions · 1").is_some());
     h.get_by_label("Added to Planned as #1.");
-    h.get_by_label("Planned · 1");
+    // Items and suggestions are read one after the other.
+    wait(&mut h, |h| h.query_by_label("Planned · 1").is_some());
     assert_eq!(chats.item_detail(bot, 1, 0, 5)?.item.title, "Fix the test");
     click(&mut h, "Dismiss");
     wait(&mut h, |h| h.query_by_label("Suggestions · 1").is_none());

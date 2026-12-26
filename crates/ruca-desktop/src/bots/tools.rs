@@ -387,7 +387,7 @@ impl Tools {
                 bot.provider
             ));
         } else if bot.provider != Provider::OpenCode {
-            ui.weak("A bot’s chats cannot stop to ask you. Without Full access its agent may refuse to use a tool that your own settings do not allow.");
+            ui.weak("The bot asks you only while it answers a message you wrote to it. Without Full access its other work may be refused a tool that your own settings do not allow.");
         }
         if let Some(error) = &self.error {
             ui.colored_label(theme::palette(ui.ctx()).destructive, error);

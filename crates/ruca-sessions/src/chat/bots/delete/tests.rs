@@ -198,6 +198,10 @@ fn a_bot_goes_with_all_it_holds_and_leaves_its_chats_and_the_other_bot_alone() -
     let (chats, bot, other) = (&f.chats, f.bot, f.other);
     let home = chats.open_bot_thread(bot, "home")?;
     let review = chats.open_bot_thread(bot, "Review")?;
+    f.sql(
+        "INSERT INTO chat_by_hand(id,chat) VALUES('mine',?)",
+        [review.to_string()],
+    );
     let blank = chats.start_bot_session(bot, Uuid::new_v4())?.session_id;
     let run = f.work(bot, "Nightly")?;
     let never = f.work(bot, "Never ran")?;
@@ -288,6 +292,8 @@ fn a_bot_goes_with_all_it_holds_and_leaves_its_chats_and_the_other_bot_alone() -
         "{left:?}"
     );
     assert_eq!(its(f.naming(&[other.to_string()])), before);
+
+    assert_eq!(f.count("SELECT count(*) FROM chat_by_hand"), 0);
 
     // Its chats are the owner's now, under the names they had, and nothing goes on by itself.
     for (chat, title) in [
