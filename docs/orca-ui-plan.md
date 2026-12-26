@@ -224,8 +224,8 @@ Visible panel; tree data and file ops already exist — 10 tasks (S 2 · M 8 · 
 - ✓ [M] Add the Names filter to the tree — `explorer.rs`
 - ✓ [M] Add Contents mode with case, word, regex and include/exclude globs — `search.rs grep`
 - ✓ [M] Complete the explorer row menu and edit names inline — `explorer/copy.rs, right_sidebar/file_copy.rs` — Local copy and paste, View File and inline renaming are available. Download applies to remote files only.
-- ✓ [M] Add multi-select, keyboard navigation, batch delete and undo — `explorer.rs, right_sidebar.rs, right_sidebar/put_back.rs` — Each workspace keeps its own last change to undo.
-- ✓ [M] Drag rows onto folders and import dropped OS files — `explorer.rs`
+- ✓ [M] Add multi-select, keyboard navigation, batch delete and undo — `right_sidebar/tree.rs, right_sidebar/steps.rs, right_sidebar/put_back.rs` — Undo and Redo cover the last 50 renames, moves and deletions of the open workspace, not new files.
+- ✓ [M] Drag rows onto folders and import dropped OS files — `right_sidebar/tree_drag.rs, workbench/file_drop.rs` — A closed folder opens under a resting drag, the tree scrolls at its edges, and files from outside show where they land.
 - ◐ [M] Group ports, show processes, Stop Process and details as Orca's — `ports.rs` — SSH forwarding is part of the deferred remote work.
 
 ### 13. Editor and Markdown
