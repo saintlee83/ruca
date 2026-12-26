@@ -479,6 +479,9 @@ impl Find {
             return draw(ui);
         }
         let active = self.index.checked_sub(first).filter(|n| *n < count);
+        if let Body::Reply(_, message) = body {
+            message.unfold();
+        }
         let pattern = &self.results.as_ref().unwrap().pattern;
         let bounds = ui.available_rect_before_wrap();
         let response = draw(ui);

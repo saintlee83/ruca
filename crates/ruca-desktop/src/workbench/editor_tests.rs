@@ -261,6 +261,7 @@ mod disk_change;
 mod preview_find;
 mod preview_links;
 mod preview_notes;
+mod preview_sections;
 
 mod folding;
 mod front_matter;
@@ -269,3 +270,5 @@ mod brackets;
 mod go_to_line;
 mod large;
 mod menu_undo;
+mod typing;
+mod word_wrap;

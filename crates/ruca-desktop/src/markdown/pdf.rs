@@ -6,7 +6,7 @@ mod print;
 #[cfg(test)]
 mod tests;
 
-use super::{Event, Parser, Path, PathBuf, Tag, options, resolve, split_front_matter};
+use super::{Event, Parser, Path, PathBuf, Tag, html, options, resolve, split_front_matter};
 use crate::{Desktop, egui, job::Job, toast};
 use base64::{Engine, prelude::BASE64_STANDARD};
 use cap_std::{ambient_authority, fs::Dir};
@@ -38,14 +38,18 @@ impl Source {
         name.to_string_lossy().into_owned()
     }
 
-    /// The whole page. It holds the pictures itself and its policy lets nothing else load;
-    /// HTML in the document stays text, as in the preview.
+    /// The whole page. It holds the pictures itself and its policy lets nothing else load. No
+    /// HTML of the document reaches it but as in the preview, with every section open.
     fn html(&self, picture: impl Fn(&Path) -> Option<Vec<u8>>) -> String {
         let (front, body) = split_front_matter(&self.text);
         let dir = self.path.parent().unwrap_or(Path::new(""));
-        let events = Parser::new_ext(body, options() | Options::ENABLE_GFM).map(|event| {
+        let parser = Parser::new_ext(body, options() | Options::ENABLE_GFM);
+        let events = html::shape(body, &mut parser.into_offset_iter());
+        let events = events.into_iter().map(|(event, _)| {
             let (link_type, dest_url, title, id) = match event {
-                Event::Html(text) | Event::InlineHtml(text) => return Event::Text(text),
+                event if html::section(&event).is_some() => {
+                    return Event::Html("<details open>".into());
+                }
                 Event::Start(Tag::Image {
                     link_type,
                     dest_url,

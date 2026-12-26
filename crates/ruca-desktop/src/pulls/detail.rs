@@ -541,8 +541,21 @@ pub(super) mod tests {
         }
     }
 
+    /// Steps until the comments' reactions were asked for. That fails here, and the error moves
+    /// what is below it, which must not happen between the press and the release of a click.
+    fn settle<S>(ui: &mut Harness<'_, S>) {
+        for _ in 0..2000 {
+            ui.run_steps(1);
+            if (ui.query_by_label_contains("Could not read reactions")).is_some() {
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        panic!("the read never finished");
+    }
+
     fn window() -> Harness<'static, Fixture> {
-        Harness::builder()
+        let mut ui = Harness::builder()
             .with_size(egui::vec2(960.0, 680.0))
             .build_ui_state(
                 |ui, fixture: &mut Fixture| {
@@ -560,7 +573,9 @@ pub(super) mod tests {
                     back: false,
                     url: None,
                 },
-            )
+            );
+        settle(&mut ui);
+        ui
     }
 
     #[test]
@@ -577,7 +592,7 @@ pub(super) mod tests {
                 },
                 crate::issues::workspaces::Links::default(),
             );
-        ui.run_steps(4);
+        settle(&mut ui);
         assert_eq!(ui.get_all_by_label("Address with agent").count(), 1);
         ui.get_by_label("Address with agent").click();
         ui.run_steps(3);

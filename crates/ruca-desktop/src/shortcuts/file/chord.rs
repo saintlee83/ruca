@@ -1,6 +1,6 @@
 //! The on-disk spelling is independent of the keyboard layout and the glyphs
 //! egui uses on keycaps. Use the recorder's admission rules for both inputs.
-use super::super::{Chord, Command, Key, Modifiers, held};
+use super::super::{AGENT_TABS, Chord, Command, Key, Modifiers, held};
 use serde_json::Value;
 
 impl Command {
@@ -55,6 +55,22 @@ impl Command {
             Self::OpenTasks => "view.tasks",
             Self::SendReviewNotes => "sourceControl.sendReviewNotes",
             Self::SwitchInputSource => "terminal.switchInputSource",
+            Self::ClearTerminal => "terminal.clear",
+            Self::EqualizePanes => "terminal.equalizePaneSizes",
+            Self::SetPaneTitle => "terminal.setTitle",
+            Self::ClearPaneTitle => "terminal.clearPaneTitle",
+            Self::CopySessionId => "terminal.copySessionId",
+            Self::SwitchChat => "terminal.toggleNativeChat",
+            Self::QuickCommands => "tab.openQuickCommandsMenu",
+            Self::MoveTabLeft => "tab.moveLeft",
+            Self::MoveTabRight => "tab.moveRight",
+            Self::Checks => "sidebar.checks.toggle",
+            Self::ToggleChildren => "sidebar.childWorkspaces.toggle",
+            Self::DeleteWorkspace => "workspace.delete",
+            Self::OpenPlugins => "view.plugins",
+            Self::ToggleDotfiles => "fileExplorer.toggleDotfiles",
+            Self::BotItemBack => "botItem.back",
+            Self::NewAgentTab(id) => &AGENT_TABS[id].0,
         }
     }
 }

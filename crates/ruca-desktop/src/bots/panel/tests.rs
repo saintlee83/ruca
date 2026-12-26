@@ -5,6 +5,7 @@ use crate::{
         HOME, Visit,
         tests::{Window, needs_item, pressed, setup, wait},
     },
+    shortcuts::Command,
     tabs::Tab,
 };
 use egui::accesskit::Role;
@@ -122,6 +123,13 @@ fn a_failed_reply_stays_with_its_item_and_bot_and_is_saved_once_reloaded() -> io
     assert!(h.query_by_label("Your reply").is_none());
     visit(&mut h, one, &a)?;
     button(&mut h, "Back");
+    button(&mut h, "#1 · Confirm platform · Draft");
+    // The command does what the button does, and has nothing to do in the list.
+    let ctx = h.ctx.clone();
+    assert!(h.state().acts(Command::BotItemBack));
+    h.state_mut().run_command(&ctx, Command::BotItemBack);
+    h.run_steps(3);
+    assert!(!h.state().acts(Command::BotItemBack));
     button(&mut h, "#1 · Confirm platform · Draft");
     h.get_by_label("Item revision changed");
     button(&mut h, "Reload item");

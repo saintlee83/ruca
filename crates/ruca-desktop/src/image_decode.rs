@@ -7,7 +7,7 @@ pub(crate) use embedded::install;
 pub(crate) use files::{Link, Revision};
 pub(crate) use playback::Playback;
 
-use image::{DynamicImage, ImageDecoder, ImageReader, Limits};
+use image::{DynamicImage, ImageDecoder, ImageFormat, ImageReader, Limits, metadata::Orientation};
 use std::io::{self, Cursor};
 
 const MAX_SIDE: u32 = 8192;
@@ -31,19 +31,49 @@ fn dimensions((w, h): (u32, u32)) -> io::Result<()> {
     Ok(())
 }
 
-pub(crate) fn decode(data: &[u8]) -> io::Result<DynamicImage> {
+/// A decoder for a picture whose size is within the limits.
+fn decoder(data: &[u8]) -> io::Result<impl ImageDecoder + '_> {
     let mut reader = ImageReader::new(Cursor::new(data)).with_guessed_format()?;
-    if reader.format() == Some(image::ImageFormat::WebP) {
+    if reader.format() == Some(ImageFormat::WebP) {
         playback::validate_webp(data)?;
     }
     reader.limits(limits());
-    let mut decoder = reader.into_decoder().map_err(io::Error::other)?;
+    let decoder = reader.into_decoder().map_err(io::Error::other)?;
     dimensions(decoder.dimensions())?;
     if decoder.total_bytes() > 64 * 1024 * 1024 {
         return Err(io::Error::other(
             "Image dimensions exceed the preview limit.",
         ));
     }
+    Ok(decoder)
+}
+
+/// The size of a picture from the web once it stands upright. Only what the web itself uses is
+/// taken, by its content: whoever names a picture there can name anything.
+pub(crate) fn web(data: &[u8]) -> io::Result<(u32, u32)> {
+    if !matches!(
+        image::guess_format(data),
+        Ok(ImageFormat::Png | ImageFormat::Jpeg | ImageFormat::Gif | ImageFormat::WebP)
+    ) {
+        return Err(io::Error::other(
+            "It is not a PNG, JPEG, GIF or WebP picture.",
+        ));
+    }
+    let mut decoder = decoder(data)?;
+    let (width, height) = decoder.dimensions();
+    Ok(match decoder.orientation() {
+        Ok(
+            Orientation::Rotate90
+            | Orientation::Rotate270
+            | Orientation::Rotate90FlipH
+            | Orientation::Rotate270FlipH,
+        ) => (height, width),
+        _ => (width, height),
+    })
+}
+
+pub(crate) fn decode(data: &[u8]) -> io::Result<DynamicImage> {
+    let mut decoder = decoder(data)?;
     let orientation = decoder.orientation().ok();
     let mut image = DynamicImage::from_decoder(decoder).map_err(io::Error::other)?;
     if let Some(orientation) = orientation {

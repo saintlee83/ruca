@@ -87,7 +87,9 @@ fn a_turn_names_the_pull_request_it_opened_with_its_checks_and_links_to_it() {
         .with_size(vec2(700.0, 200.0))
         .build_ui(|ui| opened(ui, &turn, Path::new("/w"), 2, true));
     install(&h.ctx, answer);
+    // Each is read on its own.
     wait_for(&mut h, "Opened app#404");
+    wait_for(&mut h, "Opened app#12");
     assert_eq!(h.get_all_by_label("Opened app#12").count(), 1);
     assert_eq!(h.get_all_by_label_contains("Fix the build").count(), 1);
     h.get_by_label("Checks failing");

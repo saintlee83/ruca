@@ -190,11 +190,27 @@ You can also drag files from Explorer or a Source Control row. Drop on an editor
 
 Open UTF-8 or byte-order-marked UTF-16 files in separate tabs. The editor preserves their encoding and supports files up to 4 MiB, with syntax coloring through 256 KiB. Put the caret next to a bracket and press Command+Shift+Backslash on macOS or Ctrl+Shift+Backslash elsewhere to jump to its partner. Matching uses language-specific rules for common comments and strings. Press Ctrl+G, on macOS too, to go to a line, or to a column in it with `12:5`.
 
+Long lines are wrapped at the edge of the pane. To keep each line on one row, turn off **Editor word wrap** under **Settings → Input & Editing**, or **Word Wrap** in the file’s **More actions**. Then scroll sideways with a trackpad, or with Shift and the mouse wheel. The line numbers stay in view, and the cursor is followed. In earlier versions this switch had no effect: if you had turned it off, turn it off once more.
+
+The editor also helps while you type, as Orca’s does:
+
+- **Enter** keeps the indentation of the line. After an opening bracket, a line such as `if a:` in Python, or a `:` at the end of a line in YAML, the next line goes one step further in. Between two brackets, the closing one moves to a line of its own.
+- **Tab** moves the selected lines one step in, and **Shift+Tab** one step out. No selected text is lost. A step is what the file already uses, a tab or some spaces. In Go files and Makefiles it is always a tab.
+- **Command+/** on macOS, or **Ctrl+/** elsewhere, turns the selected lines into comments and back. Nothing happens in a file whose language has no comments.
+- **Brackets and quotes** close themselves. Type the closing one, and the cursor steps over it. Backspace between the two removes both, as long as you have not left them. With text selected, an opening one goes around it. A quote does not close itself inside a word, a string or a comment.
+- **Option+Up** and **Option+Down** move the selected lines, and with Shift they duplicate them. Elsewhere the key is Alt. **Command+Shift+K**, or **Ctrl+Shift+K**, deletes the lines.
+
+Each of these is one step for **Undo**. A command that already has one of these keys under **Settings → Shortcuts** keeps it. Text that you paste, or compose with an input method, is taken as it is. To reach other controls with the keyboard, press Escape first, then Tab.
+
 When another tool changes an edited file, choose **Compare** to see the disk version beside your draft. **Reload from Disk** offers a short **Undo** window. **Keep My Edits** keeps the draft and allows the next save, including autosave, to replace the version you just reviewed. A process that ignores the operating system lock can still write between the final check and replacement.
 
-In a Git workspace, **Changes** compares the current buffer with the committed file, including unsaved edits. Switch between inline and side-by-side views, edit the draft, then choose **Edit** to return to your previous view. You can assign a key to **Toggle changes view** in Shortcuts. The original side is read-only. For a deeply nested submodule, open its own worktree.
+In a Git workspace, **Changes** compares the current buffer with the committed file, including unsaved edits. Switch between inline and side-by-side views, edit the draft, then choose **Edit** to return to your previous view. You can assign a key to **Toggle changes view** in Shortcuts. The original side is read-only. Long lines follow **Diff word wrap**, not the editor’s switch: while it is off, both sides scroll sideways together. For a deeply nested submodule, open its own worktree.
 
-Markdown preview supports Find and a front matter toggle. Select Markdown text to add a review note. On macOS, **More actions → Export as PDF** saves the shown document on A4 pages, with syntax colors chosen for white paper whatever the app’s theme is. The export includes pictures from the workspace. It never downloads pictures from the web. Image previews support PNG, JPEG, GIF, WebP and SVG, with size and playback limits for large images.
+Markdown preview supports Find and a front matter toggle. Select Markdown text to add a review note. On macOS, **More actions → Export as PDF** saves the shown document on A4 pages, with syntax colors chosen for white paper whatever the app’s theme is. The export includes pictures from the workspace. It never downloads pictures from the web, and it prints every section that opens and closes as open. Image previews support PNG, JPEG, GIF, WebP and SVG, with size and playback limits for large images.
+
+Previews, issues, pull requests, skills and replies in chat show the HTML that people use in GitHub’s Markdown: sections that open and close (`<details>`), pictures with the size they ask for, keys, raised and lowered text, line breaks, headings, lists and quotes. A table written in HTML appears as lines of text. Comments (`<!-- … -->`) are hidden, any other tag is shown as text, and nothing in it runs. An agent that you start from an issue or a review still gets what is hidden: Ruca tells you when there is a comment, and you can read and change the prompt before you send it. Point at a link in a preview, a comment or a reply to see where it leads. Find opens closed sections while it searches.
+
+A picture from the web does not load until you choose **Load image** on it, also when it is on GitHub. The line in its place names the host. When you load it, that host and any host it forwards to see your IP address, the time and that Ruca asks, but get no cookie, sign-in or referrer. Ruca loads PNG, JPEG, GIF and WebP files up to 10 MB over HTTPS, only from the public internet and never through a proxy. It keeps them in memory and not on the disk, so after a restart they wait for your click again. Choose **Open in browser** for what Ruca does not show: SVG files, such as most status badges, pictures at `http` addresses, and pictures that GitHub shows only to people who are signed in.
 
 ### Review changes
 
@@ -226,7 +242,7 @@ When your branch contains the last commit of another open pull request in the sa
 
 Comments, texts, labels, people and the state of an issue or pull request are only sent with the account that read the page or list. After you select another account for the project, Ruca refuses them, keeps your text and asks you to refresh.
 
-To add an image to a comment or description of a GitHub issue or pull request, choose **Attach image** or paste it into the text. Ruca uploads it to the same repository right away, with the account selected for the project, and adds its link at the end of your text. PNG, JPEG, GIF, WebP and SVG files up to 10 MiB work. GitHub decides whether your account may upload images. The preview shows a warning sign in place of the image, because Ruca does not load images from the web.
+To add an image to a comment or description of a GitHub issue or pull request, choose **Attach image** or paste it into the text. Ruca uploads it to the same repository right away, with the account selected for the project, and adds its link at the end of your text. PNG, JPEG, GIF, WebP and SVG files up to 10 MiB work. GitHub decides whether your account may upload images. Like every picture from the web, it then appears after you choose **Load image**.
 
 You can read public repositories without signing in. GitHub limits unauthenticated requests to 60 per hour per IP address, and loading a pull request with its checks and reviews takes several requests. For private repositories, configure a GitHub account or provide `GH_TOKEN` or `GITHUB_TOKEN` with read access.
 
@@ -235,6 +251,16 @@ You can read public repositories without signing in. GitHub limits unauthenticat
 On macOS, **Browser** opens HTTP and HTTPS links from terminals, the ports list, and pull requests in a tab with back, forward, and reload controls. The page hides while a menu or dialog covers it. Click elsewhere in the window to return keyboard focus to the IDE.
 
 On an active embedded page, use Command+L for the address, Command+F for Find, Command+R to reload, and Command+Shift+R for a hard reload. Remapped shortcuts take precedence. Find reports whether the text matched. Supported new-window links open another tab in the same group. The New Tab page lists local development servers and links for the current workspace. After a refused loopback connection, a newly detected listener can trigger one retry.
+
+While you type an address, Ruca lists matching pages you have seen since it started, the workspace’s other browser tabs and its local development servers. The first row says what Enter does: open an address or search for the words. Enter always goes to what the field shows.
+
+- <kbd>↑</kbd> and <kbd>↓</kbd> put a row’s address in the field. With the list closed, they open it. In a field that still has the page’s own address, they show the last pages.
+- The start of a site or address you have opened before is completed in the field. Keep typing to replace the added part, or press <kbd>Backspace</kbd> to remove it.
+- <kbd>Esc</kbd> closes the list and brings back what you typed. Press it again to leave the field.
+- Click a row to open it in this tab, or hold a modifier key such as <kbd>⌘</kbd> or <kbd>Ctrl</kbd>, or use the middle button, to open it in a new one.
+- On macOS, a page that is open in another tab of the workspace has **Switch to tab**. Click it, or press <kbd>Tab</kbd> and then <kbd>Enter</kbd>. The page hides while the list is open.
+
+The list needs no network and writes nothing to disk. Ruca forgets the pages when it closes. It leaves out local previews, addresses with a user name or password, and addresses whose path looks like it holds a token. When the part after the path looks like it holds a token, a sign-in code or a signature, only the address up to there is offered. Pages are offered in every project of the window, tabs and servers only in their own workspace. Linux and Windows know the addresses you opened from Ruca, not the pages you went on to in the separate window.
 
 Hover over a top-level link in an embedded macOS page or New Tab to see its destination at the bottom. To open the active HTTP or HTTPS page outside Ruca, use **Open Page In Default Browser** at the bottom of the sidebar. This uses the loaded address even if you are typing a new one.
 
@@ -437,7 +463,7 @@ Double-click a terminal or standalone chat tab to edit its title. Press Enter or
 
 Use **Split terminal right** or **Split terminal down** for multiple shells in one tab. The new pane starts in the directory reported by the shell, when available. Even if that directory is another project's root, the pane stays in its original workspace. Reopening the other project won't add a second copy of the same live session.
 
-Drag a divider to resize panes or tab groups. With the keyboard on a divider or on the right sidebar's edge (Tab reaches them), the arrow keys move it, Shift moves it further, and Home and End take it to its ends. Ruca restores the proportions, active pane and expanded state after a restart. If the window is too small, Ruca limits the size until more space is available. The pane menu can expand a pane, equalize pane sizes, clear the terminal or rename it. **Show Beside** keeps a second tab visible without moving it to a separate group.
+Drag a divider to resize panes or tab groups. With the keyboard on a divider or on the right sidebar's edge (Tab reaches them), the arrow keys move it, Shift moves it further, and Home and End take it to its ends. Ruca restores the proportions, active pane and expanded state after a restart. If the window is too small, Ruca limits the size until more space is available. The pane menu can expand a pane, equalize pane sizes, clear the terminal or rename it. Each of these [can have keys](#settings). **Show Beside** keeps a second tab visible without moving it to a separate group.
 
 When you switch back to a chat, you can continue typing at the previous cursor position. Finish composing a character in the terminal before switching panes if you want to keep it. Ruca cancels unfinished terminal input when the pane loses focus.
 
@@ -550,6 +576,31 @@ This example assigns two shortcuts to Tasks and clears the default new-terminal 
   }
 }
 ```
+
+Buttons and menu entries of tabs, terminal panes and the sidebars can have keys as well. The commands in this table start without any. They run only where there is something to act on: elsewhere the keys go to the terminal or field you are in, and the palette (Command+K on macOS, Ctrl+K elsewhere) leaves the command out.
+
+| Command | What it acts on |
+| :- | :- |
+| `terminal.clear` | The pane with the keyboard. Output and scrollback go, except for the line of the cursor. A full-screen program keeps its screen. The saved output of the session stays: it can return when the pane gets a new size, and does after Ruca restarts. |
+| `terminal.equalizePaneSizes` | The panes of the tab in front, unless one of them fills the tab. |
+| `terminal.setTitle`, `terminal.clearPaneTitle`, `terminal.copySessionId` | The pane with the keyboard. |
+| `tab.openQuickCommandsMenu` | The tab strip of the active group. The same keys close the menu. |
+| `tab.moveLeft`, `tab.moveRight` | The active tab, within its group and its pinned or unpinned tabs. |
+| `sidebar.checks.toggle` | The right sidebar. |
+| `sidebar.childWorkspaces.toggle` | The child workspaces of the open workspace, or of its parent. |
+| `botItem.back` | A bot's **Home** that shows one item. It goes back to the list. |
+| `tab.newAgent.claude` and so on | A new tab with that agent. **Shortcuts** lists the agents you have installed. |
+
+These have usual keys:
+
+| Command | macOS | Linux and Windows | Runs |
+| :- | :- | :- | :- |
+| Switch between Chat UI and terminal | Command+Shift+J | Ctrl+Shift+F11 or Ctrl+Shift+J | In a pane that offers **Continue in chat** or **Continue in terminal** |
+| Delete workspace | Command+Shift+Backspace | Ctrl+Shift+Backspace | While the workspace list has the keyboard. It asks before it deletes. |
+| Toggle dotfiles | Command+Shift+Period | Ctrl+Shift+Period | While the file tree has the keyboard |
+| Open plugins | None | Ctrl+Shift+Y | Anywhere but in a text field other than the chat’s message |
+
+If your `keybindings.json` already uses one of these keys for another command, that command keeps it. If the file gives a command of these two tables keys that another command has, such as `terminal.clear` the palette’s Mod+K, the other command keeps them, too, and **Settings → Shortcuts** shows a warning. Names this version of Ruca does not know, such as those of a newer one, get a warning and stay in the file.
 
 On macOS, **Shortcuts → Conflicts** flags shortcuts captured by Mission Control’s desktop switches. This check uses the current layout’s unmodified digit keys. Remap the shortcut in Ruca or change the corresponding entry in System Settings.
 

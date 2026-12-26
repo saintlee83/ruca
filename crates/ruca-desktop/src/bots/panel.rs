@@ -460,6 +460,22 @@ impl Desktop {
         self.bot_list.panel.bot.is_some()
     }
 
+    /// Whether the Home beside the chat in front shows one item in place of the list.
+    pub(crate) fn bot_item_shown(&self) -> bool {
+        let panel = &self.bot_list.panel;
+        let home = panel.bot.and_then(|bot| panel.homes.get(&bot));
+        self.right_sidebar_open
+            && self.activity == Activity::BotHome
+            && home.is_some_and(|home| home.shown.is_some())
+    }
+
+    pub(crate) fn leave_bot_item(&mut self) {
+        let panel = &mut self.bot_list.panel;
+        if let Some(home) = panel.bot.and_then(|bot| panel.homes.get_mut(&bot)) {
+            home.shown = None;
+        }
+    }
+
     fn shown_bot(&self) -> Option<&Listed> {
         let bot = self.bot_list.panel.bot?;
         self.bot_list.rows.iter().find(|row| row.bot.id == bot)

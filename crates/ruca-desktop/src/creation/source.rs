@@ -159,6 +159,7 @@ impl Source {
         if let Some(removed) = removed {
             crate::toast::info(ctx, removed.notice());
         }
+        crate::markdown::tell_of_comments(ctx, &prompt);
         self.skip_link = false;
         self.task = start.task;
         let review = self.task.as_ref().and_then(|t| t.review.as_ref());
@@ -388,6 +389,7 @@ mod tests {
         };
         let (_, prompt) = source.use_task(&ctx, review(Some("origin")), &mut choice);
         assert!(!prompt.contains('\u{200B}'));
+        assert_eq!(crate::toast::said(&ctx).len(), 1);
         assert!(source.review_head);
         assert_eq!(state(&choice), (false, false));
         // A one-off approval for this PR cannot follow another PR.
@@ -402,5 +404,33 @@ mod tests {
         assert!(!source.review_head);
         assert_eq!(state(&choice), (true, true));
         assert!(source.task.is_some());
+    }
+
+    #[test]
+    fn a_task_with_a_comment_that_its_page_leaves_out_says_so() {
+        let said = |text: &str| {
+            let ctx = egui::Context::default();
+            let mut start = Review {
+                repo: "owner/name".into(),
+                number: 7,
+                head: None,
+                fork: false,
+                remote: None,
+            }
+            .start("Review");
+            start.prompt = text.into();
+            let (_, prompt) = Source::default().use_task(&ctx, start, &mut None);
+            // The agent gets it as it is, and the form shows it.
+            assert_eq!(prompt, text);
+            crate::toast::said(&ctx)
+        };
+        for text in [
+            "Fix it\n\n<!--\nand push\n-->\n",
+            // The title is not a part of the page.
+            "``` in a title\n\nFix <!-- not --> it",
+        ] {
+            assert!(said(text)[0].contains("hidden comment"));
+        }
+        assert!(said("Fix <b>it</b> -->").is_empty());
     }
 }

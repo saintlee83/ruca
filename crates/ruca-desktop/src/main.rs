@@ -1045,6 +1045,8 @@ struct Desktop {
     filter: String,
     /// The workspaces the sidebar listed last frame, in order.
     card_order: Vec<(Project, PathBuf)>,
+    /// Those of them with child workspaces in the list, folded or not.
+    card_parents: std::collections::BTreeSet<PathBuf>,
     /// The card whose title is being renamed in place, and the name typed so far.
     renaming: Option<(PathBuf, bool, String)>,
     /// Orca's in-card notices: a worktree whose deletion failed, and why.
@@ -1399,6 +1401,7 @@ impl Desktop {
             collapsed,
             filter: String::new(),
             card_order: vec![],
+            card_parents: Default::default(),
             renaming: None,
             card_notices: BTreeMap::new(),
             manual_switch: None,
@@ -3927,6 +3930,9 @@ impl Desktop {
         }
         if self.project_sidebar_visible() {
             self.sidebar(ctx);
+        } else {
+            // Out of sight the list keeps no keyboard: Delete workspace would act on its card.
+            self.list_cursor = None;
         }
         if self.page == Page::Workbench {
             self.board_drawer(ctx);
@@ -6518,9 +6524,9 @@ mod tests {
         assert!(harness.state().settings.shortcuts.is_empty());
 
         click(&mut harness, &sidebar);
-        harness.key_press_modifiers(command | shift, Key::Y);
+        harness.key_press_modifiers(command | shift, Key::U);
         harness.run_steps(2);
-        let chosen = shown(&harness, command | shift, Key::Y);
+        let chosen = shown(&harness, command | shift, Key::U);
         harness.get_by_label(&chosen);
         assert!(harness.query_by_label(&sidebar).is_none());
         // The new keys do it from now on, the old ones no more, and the choice is saved.
@@ -6528,7 +6534,7 @@ mod tests {
         harness.key_press_modifiers(command, Key::B);
         harness.run_steps(2);
         assert!(harness.state().sidebar_open);
-        harness.key_press_modifiers(command | shift, Key::Y);
+        harness.key_press_modifiers(command | shift, Key::U);
         harness.run_steps(2);
         assert!(!harness.state().sidebar_open);
         let kept = harness.state().snapshot(&harness.ctx).settings.shortcuts;

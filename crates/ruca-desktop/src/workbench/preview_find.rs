@@ -4,7 +4,10 @@ mod layout;
 mod notes;
 
 use super::{Icon, controls, editor_view, egui, theme};
-use crate::markdown;
+use crate::markdown::{
+    self,
+    page::{Page, Site},
+};
 use egui::{
     Context, Id, Key, Modifiers, TextEdit, Ui, Vec2,
     text::{CCursor, CCursorRange},
@@ -178,6 +181,16 @@ impl Search {
 }
 
 impl Content<'_> {
+    /// The document, whose folded sections all open while it is searched.
+    fn page(&self, id: Id, unfold: bool) -> Page {
+        Page {
+            id,
+            site: Site::Workspace,
+            first: 0,
+            unfold,
+        }
+    }
+
     /// Returns a request to hide the metadata header and any submitted note.
     pub(super) fn show(
         &self,
@@ -231,8 +244,11 @@ impl Content<'_> {
                     .show(ui, |ui| {
                         ui.set_max_width(ui.available_width().min(820.0));
                         let bounds = ui.available_rect_before_wrap();
+                        let unfold = search.as_ref().is_some_and(|s| !s.query.is_empty());
+                        let page = self.page(id, unfold);
                         let geometry = markdown::show(
                             ui,
+                            page,
                             cache,
                             self.text,
                             self.first_line,
@@ -251,7 +267,7 @@ impl Content<'_> {
                             search.highlight(ui, id, cache, self, bounds, &geometry);
                         }
                         let note = if focused {
-                            self.annotate(ui, id, add_note, cache, bounds, &geometry)
+                            self.annotate(ui, page, add_note, cache, bounds, &geometry)
                         } else {
                             None
                         };

@@ -405,7 +405,7 @@ impl Desktop {
     }
 
     /// Whether the tree of files is in view, not its search or another page.
-    pub(super) fn tree_shown(&self) -> bool {
+    pub(crate) fn tree_shown(&self) -> bool {
         self.page == crate::Page::Workbench
             && self.right_sidebar_open
             && self.activity == super::Activity::Explorer

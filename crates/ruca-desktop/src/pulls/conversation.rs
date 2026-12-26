@@ -3,7 +3,7 @@
 use super::{detail::Pages, edit, marks, people, replies};
 use crate::{controls, theme};
 use eframe::egui::{self, RichText, Ui};
-use egui_commonmark::{CommonMarkCache, CommonMarkViewer};
+use egui_commonmark::CommonMarkCache;
 use ruca_workspace::github::pull_details::{Collection, Header, Revision};
 use serde_json::Value;
 use std::{
@@ -100,9 +100,7 @@ fn timeline<'a>(
 
 fn text(ui: &mut Ui, markdown: &mut CommonMarkCache, body: &Value) {
     if let Some(body) = body.as_str().filter(|s| !s.trim().is_empty()) {
-        CommonMarkViewer::new()
-            .explicit_image_uri_scheme(true)
-            .show(ui, markdown, body);
+        crate::markdown::text(ui, markdown, body);
     }
 }
 

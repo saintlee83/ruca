@@ -13,6 +13,8 @@ pub(crate) struct Display {
     original: String,
     version: Id,
     reveal: bool,
+    /// The widest original line seen. What can be scrolled to must not change with those in view.
+    widest: f32,
     plan: Option<Plan>,
 }
 
@@ -130,6 +132,7 @@ impl Display {
         Self {
             version: Id::new(&original),
             reveal,
+            widest: 0.,
             original,
             plan: None,
         }
@@ -187,13 +190,14 @@ impl Display {
     }
 
     /// Both sides share the editor scroll origin. The original is a set
-    /// of selectable labels with no write path to either file.
+    /// of selectable labels with no write path to either file. `edge` is where
+    /// the editor's lines begin while they are not scrolled sideways.
     pub fn paint(
         &mut self,
         ui: &mut Ui,
         output: &egui::text_edit::TextEditOutput,
         left_width: f32,
-        gutter: f32,
+        edge: f32,
         background: &mut Vec<Shape>,
     ) {
         let Some(plan) = &self.plan else { return };
@@ -250,7 +254,7 @@ impl Display {
                     p.git_added.gamma_multiply(0.14),
                 ));
                 ui.painter().with_clip_rect(right).text(
-                    pos2(origin.x - 9., y),
+                    pos2(edge - 9., y),
                     egui::Align2::LEFT_TOP,
                     "+",
                     font.clone(),
@@ -282,14 +286,17 @@ impl Display {
                         vec2(plan.wrap, band.height),
                     )),
             );
-            old.set_clip_rect(rect.intersect(clip));
+            let mut shown = rect.intersect(clip);
+            old.set_clip_rect(shown);
             old.painter().text(
-                pos2(x - 3., y),
+                pos2(edge - left_width - 3., y),
                 egui::Align2::RIGHT_TOP,
                 number,
                 font.clone(),
                 p.muted_foreground,
             );
+            shown.min.x = shown.left().max(edge - left_width - 1.);
+            old.set_clip_rect(shown);
             let text = plan.lines.original(&self.original, band.old);
             let ink = if band.removed {
                 p.git_deleted
@@ -304,8 +311,12 @@ impl Display {
                 label.extend()
             });
             if !plan.wrap.is_finite() {
-                ui.expand_to_include_x(response.rect.right() + left_width + gutter);
+                self.widest = self.widest.max(response.rect.right() - x);
             }
+        }
+        if !plan.wrap.is_finite() {
+            // Scrolled this far, its end is in view in a half of the pane, too.
+            ui.expand_to_include_x(origin.x + self.widest + 24.);
         }
     }
 }

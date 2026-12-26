@@ -3,6 +3,7 @@ use super::{Chords, Command, Key, Modifiers, bindings, held, unshifted};
 
 const COMMAND: Modifiers = Modifiers::COMMAND;
 const SHIFTED: Modifiers = COMMAND.plus(Modifiers::SHIFT);
+const ALT_SHIFT: Modifiers = Modifiers::ALT.plus(Modifiers::SHIFT);
 
 /// What each does, with its usual keys first.
 pub(crate) const FIXED: &[(&str, Modifiers, Key)] = &[
@@ -29,6 +30,20 @@ pub(crate) const FIXED: &[(&str, Modifiers, Key)] = &[
     ("Copy", SHIFTED, Key::C),
     ("Paste", COMMAND, Key::V),
     ("Select all", COMMAND, Key::A),
+    ("Toggle comment in the editor", COMMAND, Key::Slash),
+    ("Move lines up in the editor", Modifiers::ALT, Key::ArrowUp),
+    (
+        "Move lines down in the editor",
+        Modifiers::ALT,
+        Key::ArrowDown,
+    ),
+    ("Duplicate lines up in the editor", ALT_SHIFT, Key::ArrowUp),
+    (
+        "Duplicate lines down in the editor",
+        ALT_SHIFT,
+        Key::ArrowDown,
+    ),
+    ("Delete lines in the editor", SHIFTED, Key::K),
     ("Open the context menu", Modifiers::SHIFT, Key::F10),
 ];
 

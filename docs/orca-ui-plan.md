@@ -190,7 +190,7 @@ Settings chrome and the default-visible sections that need no new backend — 15
 - ✓ [M] List projects in the settings sidebar with a page per project, and word the formatter row — `settings.rs, settings/project.rs, settings/worktree_location.rs, settings/fork_sync.rs, sidebar.rs` — A project's page saves with Save or when it is left. Refused edits come back when it is reopened. It has a folder of its own for new worktrees and, for a fork on GitHub, Sync now. Open: Orca's automatic sync and environment variables.
 - ✓ [S] Move Workspace folder into a sub-page with relative paths — `settings.rs, main.rs workspace_destination`
 - ✓ [S] Add autosave delay, Format on save, final newline and EOL — `settings.rs, main.rs autosave, document.rs`
-- ✓ [M] Add editor font, word wrap default, inline blame and a blame hover card — `settings.rs, workbench.rs, blame.rs`
+- ✓ [M] Add editor font, word wrap default, inline blame and a blame hover card — `settings.rs, workbench.rs, workbench/word_wrap.rs, blame.rs` — Lines are wrapped by default, as in Orca. With Editor word wrap off, each line is one row and the pane scrolls sideways beside the line numbers. The change view follows Diff word wrap.
 - ✓ [M] Add the Diffs settings group — `settings.rs, diff/preferences.rs, diff/unchanged.rs` — Select the layout, wrapping, whitespace handling, default file tree and whether a file's diff folds its unchanged lines. Folded lines open whole or twenty at a time while the files of a patch fit in 2 MiB.
 - ✓ [M] Split Theme into System/Dark/Light with light and dark theme pickers — `settings.rs appearance_settings, theme.rs` — The editor theme can be selected separately.
 - ✓ [M] Configure sidebar tint, card layout, property rows, pinned copies, ignored files and symlink handling — `settings.rs`, `sidebar/display.rs`, `explorer.rs`.
@@ -229,16 +229,17 @@ Visible panel; tree data and file ops already exist — 10 tasks (S 2 · M 8 · 
 
 ### 13. Editor and Markdown
 
-Editor surfaces that are visible by default and UI-only — 11 tasks (S 5 · M 5 · L 1)
+Editor surfaces that are visible by default and UI-only — 12 tasks (S 5 · M 6 · L 1)
 
 - ✓ [L] Add folding, bracket matching and higher limits to the code editor — `workbench/folding.rs, workbench/brackets.rs, workbench/text_layout.rs, workbench/go_to_line.rs, document.rs` — The editor folds indented blocks from the gutter, highlights bracket pairs and jumps between them. The regular edit limit is 4 MiB with syntax coloring through 256 KiB, read on a worker. An edit lays out only the lines it changed, and only the characters in view are painted. Control+G or "Go to line/column" takes a line or `line:column`. Monaco's fold keys belong to tab switching here.
+- ✓ [M] Add typing aids to the source editor — `workbench/typing.rs, workbench/typing/language.rs, shortcuts/fixed.rs` — Enter keeps the indentation and opens blocks, Tab and Shift+Tab move the selected lines, Cmd/Ctrl+/ comments them, brackets and quotes close themselves, and lines are moved, duplicated and deleted with Monaco's keys. Each is one undo step, and composed or pasted text is left alone. Not included: closing `<`, doc comment continuation, indenting again on `}`.
 - ◐ [M] Add the path menu, click-to-rename and File actions menu to the editor header — `workbench.rs, markdown.rs, markdown/pdf.rs` — The file menu controls front matter for Markdown previews and exports the shown document as a PDF on macOS, with syntax colors but without pictures from the web. Linux and Windows have no export yet.
 - ✓ [S] Add case, word, regex and preserve-case to find — `find.rs`
 - ✓ [S] Add Copy Path to Line, relative and remote URL copies — `workbench.rs`
 - ✓ [M] Reload clean files on disk change and show a banner for edited ones — `workbench/disk_change.rs` — Compare, reload with a short undo window, or keep the draft after reviewing an external edit.
 - ✓ [S] Add Retry, Open with default app, Open anyway and non-UTF-8 opening — `document/encoding.rs` — Save preserves UTF-8 and UTF-16 with a byte order mark. Unmarked UTF-16 and UTF-32 are unsupported. A file opened anyway is read-only and follows the disk.
 - ✓ [M] Add a default Markdown view menu and preview to the side — `workbench.rs`
-- ✓ [M] Render front matter, code copy, find, callouts and local images in Markdown — `workbench/preview_find.rs` — Search runs inside a rendered preview, including headings, tables and inline formatting.
+- ✓ [M] Render front matter, code copy, find, callouts and local images in Markdown — `workbench/preview_find.rs`, `markdown/html.rs`, `markdown/pictures.rs` — Search runs inside a rendered preview, including headings, tables and inline formatting. The HTML people use on GitHub is drawn, also in issues, pull requests, skills and chat. A picture from the web loads after a click on it. SVG from the web opens in the browser, and HTML tables appear as lines.
 - ✓ [M] Add the Markdown table of contents panel — `workbench.rs`
 - ✓ [S] Add zoom, pan, actual size, Copy as PNG and more formats to the image viewer — `workbench/picture.rs, image_decode/` — GIF and animated WebP use bounded playback. SVG rerenders at the displayed resolution in the image tab. A changed picture shows Original and Modified in the Changes review, a file's diff, a commit and a pull request whose commits are on this computer, and **Expand image** opens one side large.
 - ✓ [S] Offer Open with default app for audio and video — `workbench.rs`
@@ -357,7 +358,7 @@ Default-visible shell surfaces with existing local backend — 11 tasks (S 4 · 
 
 ### 21. Browser tab basics
 
-Visible in the + menu; needs one wry view per tab (macOS) but no accounts — 13 tasks (S 8 · M 4 · L 1)
+Visible in the + menu; needs one wry view per tab (macOS) but no accounts — 14 tasks (S 8 · M 5 · L 1)
 
 - ✓ [L] Hold one wry page per browser tab so a workspace can have several — `browser.rs, tabs.rs, main.rs` — macOS embeds each page. Linux and Windows use separate browser windows.
 - ◐ [M] Show the page title and a browser tab menu — `browser.rs`, `browser/favicon.rs`, `workbench/tab_menu.rs`. Embedded macOS pages show their icon. Mute Tab remains: WKWebView has no public way to mute a page. WebKitGTK and WebView2 have one, but their pages run in separate windows that wry gives no mute call for.
@@ -372,6 +373,7 @@ Visible in the + menu; needs one wry view per tab (macOS) but no accounts — 13
 - ✓ [S] Open supported new-window links in the same browser tab group on macOS — `browser/native.rs`, `browser/creation.rs`, `browser/links.rs`. A separate macOS window has no tabs and asks before such a link replaces its page. Links of other apps, such as mailto:, open after the user agreed.
 - ✓ [S] Scope browser shortcuts to the active browser and respect remapped keys and composition — `browser/commands.rs`.
 - ✓ [S] Restore browser addresses and optionally release idle pages on macOS — `browser/idle.rs`. Reopening a released page reloads its address.
+- ✓ [M] Suggest addresses while typing in the browser's address bar — `browser/suggest.rs` — Pages of this session, the workspace's other browser tabs and its local servers, ranked as in Orca, with the site completed in the field. Kept in memory only, without what looks like a secret. Switch to tab on macOS, where pages show in their tabs.
 
 ### 22. Browser page tools
 
@@ -627,7 +629,7 @@ A follow-up review identified these app-wide behaviors outside the original feat
 - ✓ [S] Warn about Mission Control conflicts on the current macOS keyboard layout — `shortcuts/mission.rs, shortcuts/mission/macos.rs` — Shortcuts maps the enabled desktop switches to unmodified digits on the active keyboard layout, and refreshes the list after a focus change.
 - ◐ [S] A 'Switch input source / language (native)' shortcut (unbound by default; Shift-only chords such as Shift+Space are allowed) passes the key to macOS so Korean/English switching works while a terminal has focus — Shift-only chords are allowed, and the terminal does not receive the key. Actual input source switching has not been verified.
 - ◐ [S] A shortcut can be a double-tap of a modifier ('Double-tap ⇧'): the recorder records it and keycaps show it — Double-tap bindings can be recorded, shown and run. The Super key is not available outside macOS.
-- ✓ [S] Offer additional commands with no default shortcut — `shortcuts.rs, workbench/changes_mode.rs`
+- ✓ [S] Offer additional commands with no default shortcut — `shortcuts.rs, workbench/commands.rs, workbench/changes_mode.rs` — Clearing a pane, equal pane sizes, pane titles, the session ID, Quick Commands, moving a tab, Checks, child workspaces, a bot's item and a new tab of one agent can have keys. Switching between chat and terminal, deleting the listed workspace, dotfiles and plugins have Orca's usual keys (plugins not on macOS), which give way to the user's.
 - ✓ [S] Reopen the last active page when the app starts — `main.rs, state.rs`
 - ✓ [S] Refresh stale GitHub pull requests and issues when the window becomes visible again — `github_refresh.rs`
 - ✓ [M] Drag Explorer and Source Control files to workbench destinations — `workbench/file_drop.rs, chat/documents.rs, creation/file_drop.rs` — Drop files on an editor group, a specific terminal pane, a chat input, an embedded macOS page or the message held for a new workspace. The **Create workspace** dialog takes files dropped from the system.
