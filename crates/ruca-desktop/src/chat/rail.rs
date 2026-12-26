@@ -16,6 +16,7 @@ const HOVER: usize = 1000;
 
 struct Row {
     turn: u64,
+    part: usize,
     at_ms: u64,
     body: String,
     reply: String,
@@ -30,6 +31,7 @@ impl Row {
         }
         Self {
             turn: said.turn,
+            part: said.part,
             at_ms: said.at_ms,
             body,
             reply: start(&said.reply),
@@ -54,6 +56,8 @@ fn start(reply: &str) -> String {
 }
 
 type Read = (u64, Vec<Row>, Reach);
+/// A turn, and which of the user's messages in it.
+type To = (u64, usize);
 
 #[derive(Default)]
 pub(super) struct Rail {
@@ -69,8 +73,8 @@ pub(super) struct Rail {
     stale: bool,
     work: Option<Job<Read>>,
     error: Option<String>,
-    /// The turn to show once it is loaded.
-    pub to: Option<u64>,
+    /// The message to show once its turn is loaded.
+    pub to: Option<To>,
 }
 
 impl Rail {
@@ -134,8 +138,8 @@ impl Rail {
         }
     }
 
-    /// The list, and the turn of the message that was clicked.
-    pub fn show(&mut self, ui: &mut Ui, sessions: &Store, chat: Option<Uuid>) -> Option<u64> {
+    /// The list, and the message in it that was clicked.
+    pub fn show(&mut self, ui: &mut Ui, sessions: &Store, chat: Option<Uuid>) -> Option<To> {
         self.follow(ui.ctx(), sessions, chat);
         ui.label(RichText::new("Your messages").strong());
         let field = TextEdit::singleline(&mut self.filter)
@@ -166,7 +170,7 @@ impl Rail {
                 for &at in &found[shown] {
                     let row = &rows[at];
                     if ui.push_id(at, |ui| row.show(ui, &now)).inner {
-                        picked = Some(row.turn);
+                        picked = Some((row.turn, row.part));
                     }
                 }
             });

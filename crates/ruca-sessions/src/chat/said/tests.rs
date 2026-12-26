@@ -50,14 +50,14 @@ fn each_message_has_its_time_and_what_the_agent_wrote_next() -> io::Result<()> {
     let said = f.chats.said(f.id, Reach::default())?.said;
     let said: Vec<_> = said
         .iter()
-        .map(|s| (s.turn, s.at_ms, &*s.text, s.pictures, &*s.reply))
+        .map(|s| (s.turn, s.part, s.at_ms, &*s.text, s.pictures, &*s.reply))
         .collect();
     assert_eq!(
         said,
         [
-            (turn, 7, "Go", false, first),
-            (turn, 9, "Wait", false, ""),
-            (turn, 9, "", true, "Done"),
+            (turn, 0, 7, "Go", false, first),
+            (turn, 1, 9, "Wait", false, ""),
+            (turn, 2, 9, "", true, "Done"),
         ]
     );
     Ok(())

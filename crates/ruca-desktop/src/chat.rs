@@ -2182,9 +2182,10 @@ impl Chat {
                 .frame(Frame::new().fill(p.card).inner_margin(8))
                 .show_inside(ui, |ui| picked = self.rail.show(ui, sessions, self.current));
         }
-        if let Some(turn) = picked.or(self.rail.to.take()) {
+        let mut scroll_part = 0;
+        if let Some((turn, part)) = picked.or(self.rail.to.take()) {
             if self.turns.iter().any(|t| t.number == turn) {
-                scroll_target = Some(turn);
+                (scroll_target, scroll_part) = (Some(turn), part);
             } else if picked.is_some() {
                 // The next look brings it, unless it is gone by then.
                 self.rail.to = picked;
@@ -2301,15 +2302,15 @@ impl Chat {
                                 let mut drawn = parent
                                     .new_child(egui::UiBuilder::new().id_salt(("turn", t.number)));
                                 let ui = &mut drawn;
-                                if scroll_target == Some(t.number) {
-                                    ui.scroll_to_rect(
-                                        egui::Rect::from_x_y_ranges(
-                                            ui.max_rect().x_range(),
-                                            top..=top + 20.0,
-                                        ),
-                                        Some(Align::TOP),
-                                    );
-                                }
+                                // To its prompt, or to a message that went into it later.
+                                let to = |ui: &egui::Ui, part: usize| {
+                                    if (scroll_target, scroll_part) == (Some(t.number), part) {
+                                        let (x, top) = (ui.max_rect().x_range(), ui.cursor().top());
+                                        let rect = egui::Rect::from_x_y_ranges(x, top..=top + 20.0);
+                                        ui.scroll_to_rect(rect, Some(Align::TOP));
+                                    }
+                                };
+                                to(ui, 0);
                                 // The prompt sits in a bubble at the trailing edge; the answer is plain text.
                                 // Orca folds a long prompt to its start.
                                 let searching = self.find.expand(t.number, 0);
@@ -2553,6 +2554,7 @@ impl Chat {
                                         steers::Fate::Read(step.started_ms)
                                     };
                                     let images = step.steer.as_ref().map_or(&[][..], |s| &s.images);
+                                    to(ui, index + 1);
                                     open_find |= steers::Bubble {
                                         id: step.id.as_deref(),
                                         turn: t,

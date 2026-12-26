@@ -12,6 +12,8 @@ const SINCE: &str = "SELECT number,created,prompt,image_ids<>'[]',
 #[derive(Clone, Debug, PartialEq)]
 pub struct Said {
     pub turn: u64,
+    /// Its place among the messages of the turn. The first one began it.
+    pub part: usize,
     pub at_ms: u64,
     pub text: String,
     pub pictures: bool,
@@ -85,9 +87,11 @@ impl Chats {
             }
             messages.push((message, answer.get(read..)));
             let skipped = usize::from(runs.contains(&last));
-            for ((at_ms, text, pictures), reply) in messages.into_iter().skip(skipped) {
+            let messages = messages.into_iter().enumerate().skip(skipped);
+            for (part, ((at_ms, text, pictures), reply)) in messages {
                 said.push(Said {
                     turn: last,
+                    part,
                     at_ms,
                     text: text.to_owned(),
                     pictures,

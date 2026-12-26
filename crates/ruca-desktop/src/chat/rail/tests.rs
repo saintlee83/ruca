@@ -137,6 +137,31 @@ fn a_message_far_back_is_found_and_shown() -> io::Result<()> {
 }
 
 #[test]
+fn a_message_that_went_into_a_long_turn_is_shown() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let f = Fixture::new(root.path())?;
+    let half: String = (0..60).map(|n| format!("Line {n}\n\n")).collect();
+    let turn = f.add("Begin", &half.repeat(2));
+    let steps = serde_json::json!([{"action":"Read your message","target":"Turn left",
+        "started_ms":9,"steer":{"images":[],"after":half.len()}}]);
+    let sql = "UPDATE turns SET steps=? WHERE number=?";
+    f.db.execute(sql, params![steps.to_string(), turn]).unwrap();
+    for n in 0..150 {
+        f.add(&format!("Step {n}"), "");
+    }
+    let mut h = f.window(root.path());
+    assert!(h.state().turns.iter().all(|t| t.number != turn));
+    filter(&mut h, "turn left");
+    h.get_by_role_and_label(Role::Button, "Turn left").click();
+    until(&mut h, "the turn", |h| {
+        h.state().turns.iter().any(|t| t.number == turn)
+    });
+    let bubble = h.get_by_role_and_label(Role::Label, "Turn left").rect();
+    assert!((0. ..300.).contains(&bubble.top()), "{bubble:?}");
+    Ok(())
+}
+
+#[test]
 fn the_list_follows_the_chat_and_leaves_with_it() -> io::Result<()> {
     let root = tempfile::tempdir()?;
     let f = Fixture::new(root.path())?;
