@@ -151,17 +151,22 @@ impl std::fmt::Display for HttpFailure {
 }
 impl std::error::Error for HttpFailure {}
 
-/// The words of a refusal, made safe to show.
-fn said(reply: reqwest::blocking::Response) -> String {
+/// The words of a refusal, made safe to show. None if they repeat the sign-in, as they go to
+/// paired devices too.
+fn said(reply: reqwest::blocking::Response, token: Option<&str>) -> String {
     let mut body = Vec::new();
     let _ = reply.take(64 * 1024).read_to_end(&mut body);
     let body: Value = serde_json::from_slice(&body).unwrap_or_default();
     let errors = body["errors"].as_array().into_iter().flatten();
     let errors = errors.filter_map(|error| error["message"].as_str().or(error.as_str()));
     let said = body["message"].as_str().into_iter().chain(errors);
-    let said: Vec<_> = said.map(|part| part.trim_end_matches('.')).collect();
+    let said = said.map(|part| part.trim().trim_end_matches('.'));
+    let said: Vec<_> = said.filter(|part| !part.is_empty()).collect();
     let said = checks::details::excerpt::clean(&said.join(". "));
     let line = said.split_whitespace().collect::<Vec<_>>().join(" ");
+    if token.is_some_and(|token| line.contains(token)) {
+        return String::new();
+    }
     line.chars().take(300).collect()
 }
 
@@ -208,7 +213,10 @@ fn request(
             io::ErrorKind::Other
         };
         let status = response.status().as_u16();
-        return Err(io::Error::new(kind, HttpFailure(status, said(response))));
+        return Err(io::Error::new(
+            kind,
+            HttpFailure(status, said(response, token)),
+        ));
     }
     Ok(response)
 }
@@ -716,6 +724,27 @@ mod tests {
         );
         assert!(action.send(&base, Some("local-test")).is_err());
         server.join().unwrap();
+    }
+
+    #[test]
+    fn a_refusal_is_one_short_line_that_repeats_no_sign_in() {
+        let said = |message: &str, more: Value| {
+            let reply = json!({"message": message, "errors": more}).to_string();
+            let (result, _) = service_test::serve(vec![(422, reply)], |origin| {
+                request(Method::GET, origin, "/x", "*/*", None, Some("s3cret"))
+            });
+            let error = result.unwrap_err();
+            let cause = error.get_ref().unwrap().downcast_ref();
+            let HttpFailure(status, said) = cause.unwrap();
+            assert_eq!(*status, 422);
+            said.clone()
+        };
+        let more = json!([{"message": "Two.\r\n"}, "\u{1b}[31mThree\u{202e}", {"code": "x"}, 4]);
+        assert_eq!(said("One\n\n one.", more), "One one. Two. Three");
+        assert_eq!(said(&"가".repeat(5000), Value::Null), "가".repeat(300));
+        assert_eq!(said("No s3\u{200b}cret here", Value::Null), "");
+        assert_eq!(said("", json!(["Bearer s3cret"])), "");
+        assert_eq!(said("", json!(["Only this."])), "Only this");
     }
 
     #[test]
