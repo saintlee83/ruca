@@ -143,7 +143,7 @@ fn the_first_message_forks_codex_s_session_even_in_the_middle_of_a_turn() -> io:
 
             // One that the user forked in Codex and that has no turn of its own yet.
             let fork = format!("{}{}", &id[..35], if id.ends_with('0') { '1' } else { '0' });
-            let base = json!({"thread_id":id,"end":4,"end_byte_offset":kept.len()});
+            let base = json!({"thread_id":id,"end":5,"end_byte_offset":kept.len()});
             let meta = json!({"type":"session_meta","payload":{"id":fork,"history_base":base}});
             let file = log.with_file_name(format!("{}.jsonl", name.replace(id, &fork)));
             fs::write(&file, format!("{meta}\n"))?;
@@ -192,6 +192,83 @@ fn the_first_message_forks_codex_s_session_even_in_the_middle_of_a_turn() -> io:
             let error = resume().err().unwrap().to_string();
             assert!(error.contains("needs Codex 0.180.0 or later"), "{error}");
             Ok(())
+        },
+    )
+}
+
+/// Side questions beside a chat of the session "one", before and after its own first message.
+fn asked_beside(own: &Chat) -> io::Result<()> {
+    let (side, ended) = aside(own, "aside")?;
+    assert_eq!(ended.answer, "one aside");
+    assert_eq!(side.send("more")?.answer, "one aside more");
+    assert_eq!((own.said()?, own.thread()?), (vec!["one".to_owned()], None));
+    assert_eq!(own.send("two")?.answer, "one two");
+    assert_eq!(aside(own, "again")?.1.answer, "one two again");
+    assert_eq!(own.send("three")?.answer, "one two three");
+    Ok(())
+}
+
+/// The session no longer fits the chat, so there is no side chat either.
+fn refused_beside(own: &Chat) -> io::Result<()> {
+    let all = own.chats()?.list()?.len();
+    let error = aside(own, "late").err().unwrap().to_string();
+    assert!(error.contains("The session went on since"), "{error}");
+    assert_eq!(own.chats()?.list()?.len(), all);
+    Ok(())
+}
+
+#[test]
+fn a_side_question_knows_of_the_session_what_the_chat_shows() -> io::Result<()> {
+    alone(
+        "cli_session::a_side_question_knows_of_the_session_what_the_chat_shows",
+        |chat| {
+            let log = chat.session(SESSION);
+            let resume = || resume_in(chat, Provider::Claude, "kept", SESSION, &log);
+            let mut told = vec![("user", "one")];
+            write(&log, &told)?;
+            let own = resume()?;
+            let why = Err("Available after the first reply.");
+            assert_eq!(own.chats()?.newest_reply(own.id)?, why);
+            told.push(("assistant", "1"));
+            write(&log, &told)?;
+            asked_beside(&resume()?)?;
+
+            told.extend([("user", "two"), ("assistant", "2")]);
+            write(&log, &told)?;
+            let own = resume()?;
+            // The user goes on in the terminal, and then back to before the chat's last reply.
+            told.extend([("user", "later"), ("assistant", "3")]);
+            write(&log, &told)?;
+            assert_eq!(aside(&own, "aside")?.1.answer, "one two aside");
+            let back =
+                json!({"type":"last-prompt","leafUuid":"00000000-0000-4000-8000-000000000002"});
+            fs::write(&log, format!("{}{back}\n", fs::read_to_string(&log)?))?;
+            refused_beside(&own)?;
+
+            assert!(in_terminal(chat, &[], "one")?.0.wait()?.success());
+            let log = codex::session(chat, "rollout-")?;
+            let name = log.file_stem().unwrap().to_str().unwrap();
+            let id = &name[name.len() - 36..];
+            let resume = || resume_in(chat, Provider::Codex, "codex-home", id, &log);
+            asked_beside(&resume()?)?;
+            let terminal = |prompt| in_terminal(chat, &["resume", id], prompt);
+            assert!(terminal("two")?.0.wait()?.success());
+            let own = resume()?;
+            assert!(terminal("later")?.0.wait()?.success());
+            assert_eq!(aside(&own, "aside")?.1.answer, "one two aside");
+
+            // In the middle of a turn, which then gets more.
+            let works = terminal("wait")?;
+            let end = Instant::now() + Duration::from_secs(90);
+            while !fs::read_to_string(&log)?.contains(" wait\"") {
+                assert!(Instant::now() < end, "Codex did not start");
+                thread::sleep(Duration::from_millis(20));
+            }
+            let own = resume()?;
+            drop(works);
+            let mut file = fs::OpenOptions::new().append(true).open(&log)?;
+            writeln!(file, "{}", json!({"type":"response_item","payload":{}}))?;
+            refused_beside(&own)
         },
     )
 }

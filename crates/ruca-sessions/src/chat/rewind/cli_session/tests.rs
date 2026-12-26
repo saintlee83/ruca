@@ -652,6 +652,34 @@ fn a_summary_is_told_of_only_while_the_agent_has_it() -> io::Result<()> {
 }
 
 #[test]
+fn a_side_question_after_a_summary_in_the_terminal_goes_on_from_it() -> io::Result<()> {
+    let s = Session::new()?;
+    let chats = &s.f.chats;
+    let summary = json!({"subtype":"compact_boundary","logicalParentUuid":id(2)});
+    let own = |mark: &str| json!({mark:true,"message":{"content":"from Claude Code"}});
+    s.write(&[
+        user(1, 0, "one"),
+        reply(2, 1, "1"),
+        record(3, 0, "system", summary),
+        record(4, 3, "user", own("isCompactSummary")),
+        record(5, 4, "user", own("isMeta")),
+        user(6, 5, "<command-name>/compact</command-name>"),
+        user(
+            7,
+            6,
+            "<local-command-stdout>Compacted</local-command-stdout>",
+        ),
+    ]);
+    let chat = s.resume()?;
+    assert_eq!(s.prompts(chat)?, ["one", "/compact"]);
+    let turn = chats.newest_reply(chat)?.unwrap();
+    let (side, _) = chats.fork_asking(chat, turn, Some("Why?".into()))?;
+    assert_eq!(s.end(side)?, Some((SESSION.into(), id(5))));
+    assert_eq!(chats.claude_resume(side, None)?.len(), 5);
+    Ok(())
+}
+
+#[test]
 fn a_session_no_chat_can_go_on_with_leaves_none() -> io::Result<()> {
     let s = Session::new()?;
     let count = || s.f.count("SELECT count(*) FROM chats");

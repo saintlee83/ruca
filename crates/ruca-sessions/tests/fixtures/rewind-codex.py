@@ -74,6 +74,8 @@ def run(thread, prompt, say):
             known = [f"[{' '.join(known)}]"]
         elif row.get("item", {}).get("type") == "UserMessage":
             known.append(row["item"]["content"][0]["text"])
+    keep(thread, "event_msg", type="item_completed", turn_id=turn,
+         item={"type": "AgentMessage", "content": [{"type": "Text", "text": " ".join(known)}]})
     say(" ".join(known))
     if prompt == "wait":
         signal.pause()
