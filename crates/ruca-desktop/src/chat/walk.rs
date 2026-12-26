@@ -59,8 +59,8 @@ pub(super) struct Walk {
     moved: Option<Id>,
     /// The mark has stopped the view from following new output.
     paused: bool,
-    /// Typed at a message, for the composer once it has the focus.
-    typed: Vec<Event>,
+    /// Typed at a message, for the composer once it has the focus, and the pass that is.
+    typed: (u64, Vec<Event>),
 }
 
 impl Walk {
@@ -94,8 +94,9 @@ impl Walk {
             };
         }
         self.editable = editable;
-        let typed = std::mem::take(&mut self.typed);
-        if ctx.memory(|m| m.has_focus(field)) {
+        let (due, typed) = std::mem::take(&mut self.typed);
+        // A conversation that was out of sight since does not get it.
+        if due == ctx.cumulative_pass_nr() && ctx.memory(|m| m.has_focus(field)) {
             ctx.input_mut(|i| drop(i.events.splice(0..0, typed)));
         }
         // Menus and dialogs have the keys to themselves, and give them back to the message.
@@ -229,6 +230,9 @@ impl Walk {
             return;
         }
         self.compose(ui);
+        if focus::taken(ctx) {
+            return;
+        }
         // Alt writes other characters on a Mac. Elsewhere it is for menus.
         let alt = ctx.os() != OperatingSystem::Mac && ctx.input(|i| i.modifiers.alt);
         let asked = self.asked;
@@ -386,21 +390,17 @@ impl Walk {
                 text || matches!(event, Event::Key { .. })
             };
             let ime = |event: &Event| matches!(event, Event::Ime(_));
-            self.typed = ctx.input_mut(|i| {
+            let mut typed: Vec<_> = ctx.input_mut(|i| {
                 let (typed, rest) = std::mem::take(&mut i.events).into_iter().partition(keys);
                 i.events = rest;
                 typed
             });
             // It can have been switched on a frame earlier.
             let on = Event::Ime(ImeEvent::Enabled);
-            if let Some(at) = self
-                .typed
-                .iter()
-                .position(ime)
-                .filter(|at| self.typed[*at] != on)
-            {
-                self.typed.insert(at, on);
+            if let Some(at) = typed.iter().position(ime).filter(|at| typed[*at] != on) {
+                typed.insert(at, on);
             }
+            self.typed = (ctx.cumulative_pass_nr() + 1, typed);
             ctx.request_repaint();
         }
     }

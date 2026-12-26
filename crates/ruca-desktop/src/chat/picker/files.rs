@@ -143,6 +143,10 @@ fn entries<'a>(names: impl Iterator<Item = &'a str>) -> Vec<Entry> {
     let mut known = HashSet::new();
     let (mut files, mut folders) = (vec![], vec![]);
     for name in names {
+        // One in a merge conflict is listed up to three times.
+        if !known.insert(name) {
+            continue;
+        }
         files.push(entry(name));
         let mut inner = name;
         while let Some(at) = inner.rfind('/') {
@@ -245,6 +249,7 @@ mod tests {
             "src/domain.rs",
             "src/main_window.rs",
             "src/main.rs",
+            "src/main.rs",
             "src/chat/room.rs",
             "Read Me.md",
             &apart,
@@ -276,7 +281,7 @@ mod tests {
         // What was open lately is ahead of a better name, in its own order.
         let recent = ["src/domain.rs".into(), "docs/main/notes.md".into()];
         let (paths, _) = files.find("main", &recent);
-        assert_eq!(paths[..3], [names[1], names[0], names[3]]);
+        assert_eq!(paths[..3], [names[1], names[0], "src/main.rs"]);
     }
 
     #[test]

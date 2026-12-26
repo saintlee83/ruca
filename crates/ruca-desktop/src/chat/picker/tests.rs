@@ -1,7 +1,7 @@
 //! The lists in a real message box, over a small repository. No agent is started.
 use super::*;
 use egui::{
-    ImeEvent, Modifiers, TextEdit,
+    ImeEvent, Modifiers, TextEdit, accesskit,
     text::{CCursor, CCursorRange},
 };
 use egui_kittest::{
@@ -90,10 +90,11 @@ fn wait(h: &mut Window<'_>, ready: impl Fn(&Window<'_>) -> bool) {
     }
 }
 
-/// The rows of the list that hold `part`, from the top.
+/// The rows of the list that hold `part`, from the top, without what is only said of one.
 fn rows(h: &Window<'_>, part: &str) -> Vec<String> {
     let mut rows: Vec<_> = h
         .query_all_by_label_contains(part)
+        .filter(|node| node.accesskit_node().live() == accesskit::Live::Off)
         .map(|node| (node.rect().top(), node.accesskit_node().label()))
         .collect();
     rows.sort_by(|a, b| a.0.total_cmp(&b.0));
@@ -262,6 +263,27 @@ fn escape_closes_the_list_for_that_word_and_a_selection_opens_none() -> io::Resu
 }
 
 #[test]
+fn escape_stops_a_running_turn_only_while_no_list_is_open() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let mut h = window(root.path(), Provider::Claude)?;
+    let db = rusqlite::Connection::open(root.path().join("profile/sessions/chats.sqlite3"));
+    // One of the past without an agent would count as interrupted.
+    let turn = "INSERT INTO turns(chat,session,prompt,state,created)
+                VALUES(?,?,'Go','running',4102444800000)";
+    let ids = [h.state().current.unwrap(), Uuid::new_v4()].map(|id| id.to_string());
+    db.and_then(|db| db.execute(turn, ids)).unwrap();
+    wait(&mut h, |h| !h.state().turns.is_empty());
+    for text in ["/", "See @ma", "/no-such-thing"] {
+        write(&mut h, text);
+        press(&mut h, Key::Escape);
+        assert!(h.state().stopping.is_none() && writing(&h), "{text}");
+    }
+    press(&mut h, Key::Escape);
+    assert!(h.state().stopping.is_some());
+    Ok(())
+}
+
+#[test]
 fn tab_leaves_the_box_backwards_and_from_a_list_without_a_row() -> io::Result<()> {
     let root = tempfile::tempdir()?;
     let mut h = window(root.path(), Provider::Claude)?;
@@ -339,7 +361,7 @@ fn a_word_is_composed_without_losing_a_syllable_to_the_list() -> io::Result<()> 
     assert_eq!(h.state().composer(), "봐 @문서/회의록.md 가.");
     // The end of a syllable is not the end of the word: a closed list stays closed.
     write(&mut h, "봐 @");
-    assert!(!rows(&h, "회의록").is_empty());
+    wait(&mut h, |h| !rows(h, "회의록").is_empty());
     press(&mut h, Key::Escape);
     mac.types(&mut h, &korean("회의"), 1);
     assert_eq!(h.state().composer(), "봐 @회의");
@@ -389,6 +411,56 @@ fn the_best_command_or_skill_is_marked_and_the_rest_of_the_message_stays() -> io
     h.run_steps(3);
     assert_eq!(h.state().composer(), "");
     h.get_by_label("Accept edits");
+    Ok(())
+}
+
+#[test]
+fn a_command_runs_with_enter_and_a_context_is_not_cleared_for_a_similar_word() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let mut h = window(root.path(), Provider::Claude)?;
+    // A click writes the command out, as Tab does.
+    write(&mut h, "/perm");
+    let row = rows(&h, "/permissions ").remove(0);
+    h.get_by_label(&row).click();
+    h.run_steps(3);
+    assert_eq!(h.state().composer(), "/permissions ");
+    assert!(writing(&h) && h.query_by_label("Accept edits").is_none());
+
+    let db = rusqlite::Connection::open(root.path().join("profile/sessions/chats.sqlite3"));
+    let context = "UPDATE chats SET thread='a context'";
+    db.and_then(|db| db.execute(context, [])).unwrap();
+    write(&mut h, "/car");
+    wait(&mut h, |h| rows(h, "/clear ").len() == 1);
+    press(&mut h, Key::Enter);
+    assert_eq!(h.state().composer(), "/clear ");
+    assert!(h.state().error.is_none());
+    // Its own name does run it, which this chat without a turn refuses.
+    write(&mut h, "/cle");
+    press(&mut h, Key::Enter);
+    assert!(h.state().error.is_some());
+    Ok(())
+}
+
+#[test]
+fn a_screen_reader_is_told_of_the_marked_row() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let mut h = window(root.path(), Provider::Claude)?;
+    let said = |h: &Window<'_>| {
+        let mut nodes = h.root().children_recursive();
+        let live = nodes.find(|node| node.accesskit_node().live() != accesskit::Live::Off);
+        live.and_then(|node| node.accesskit_node().value())
+    };
+    write(&mut h, "/zz-");
+    wait(&mut h, |h| h.query_by_label("Skill: zz-release").is_some());
+    h.run_steps(4);
+    assert_eq!(said(&h).as_deref(), Some("Skill: zz-plan-release, 1 of 2"));
+    h.key_press(Key::ArrowDown);
+    h.step();
+    assert_eq!(said(&h), None, "only once the keys have paused");
+    h.run_steps(4);
+    assert_eq!(said(&h).as_deref(), Some("Skill: zz-release, 2 of 2"));
+    write(&mut h, "/no-such-thing");
+    assert_eq!(said(&h).as_deref(), Some("No matching commands or skills"));
     Ok(())
 }
 

@@ -36,6 +36,35 @@ pub(crate) fn ime_navigation(ui: &Ui, composing: &mut bool, owns_keyboard: bool)
     })
 }
 
+/// Says `text` to a screen reader, once it has stayed the same for a moment.
+pub(crate) fn say(ui: &Ui, id: Id, text: &str) {
+    let now = ui.input(|i| i.time);
+    let since = ui.data_mut(|d| {
+        let said = d.get_temp_mut_or_insert_with(id, || (String::new(), now));
+        if said.0 != text {
+            *said = (text.to_owned(), now);
+        }
+        said.1
+    });
+    let wait = 0.5 - (now - since);
+    if wait > 0. {
+        ui.ctx()
+            .request_repaint_after(std::time::Duration::from_secs_f64(wait));
+    }
+    ui.interact(
+        Rect::from_min_size(ui.cursor().min, vec2(0., 0.)),
+        id,
+        Sense::hover(),
+    );
+    ui.ctx().accesskit_node_builder(id, |node| {
+        node.set_role(egui::accesskit::Role::Label);
+        node.set_live(egui::accesskit::Live::Polite);
+        if wait <= 0. {
+            node.set_value(text);
+        }
+    });
+}
+
 /// egui normally surrenders text focus on Escape before widgets see events.
 /// Keep the pending replacement range intact until the IME commits it.
 pub(crate) fn keep_ime_focus(field: &Response, composing: bool) {

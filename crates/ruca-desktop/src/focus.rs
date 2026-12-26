@@ -62,6 +62,8 @@ struct State {
     step: Option<(bool, u8)>,
     /// The menu whose row Right was pressed on, until it is known to have a submenu or not.
     asked: Option<LayerId>,
+    /// Something had the focus when the frame began.
+    taken: bool,
 }
 
 fn state_id() -> Id {
@@ -83,9 +85,17 @@ pub fn claimed(ctx: &Context) -> bool {
     ctx.data(|d| d.get_temp(claim_id())) == Some(ctx.cumulative_frame_nr())
 }
 
+/// Whether something had the focus when the frame began. What is typed in the frame was then for
+/// that one, also if it has let go of the focus since, as a field does with Enter.
+pub fn taken(ctx: &Context) -> bool {
+    ctx.data(|d| d.get_temp::<State>(state_id()))
+        .is_some_and(|state| state.taken)
+}
+
 /// Sees whether the keys are in use, before anything takes them, and scrolls to what took the
 /// focus out of sight. Called before anything is drawn.
 pub fn begin(ctx: &Context) {
+    let taken = ctx.memory(|m| m.focused().is_some());
     let keys = ctx.input(|i| {
         i.events.iter().rev().find_map(|event| match event {
             egui::Event::Key { pressed: true, .. } | egui::Event::AccessKitActionRequest(_) => {
@@ -100,6 +110,7 @@ pub fn begin(ctx: &Context) {
     let reveal = ctx.data_mut(|d| {
         let state = d.get_temp_mut_or_default::<State>(state_id());
         state.keys = keys.unwrap_or(state.keys);
+        state.taken = taken;
         state.reveal.take()
     });
     if let Some(id) = reveal {

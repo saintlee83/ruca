@@ -675,32 +675,7 @@ fn say_matches(ui: &Ui, found: usize, paused: usize) {
         (Some(found), Some(paused)) => format!("{found}. {paused}"),
         (found, paused) => found.or(paused).unwrap_or("No matches".to_owned()),
     };
-    let id = ui.id().with("bot-search-count");
-    let now = ui.input(|i| i.time);
-    let since = ui.data_mut(|d| {
-        let said = d.get_temp_mut_or_insert_with(id, || (String::new(), now));
-        if said.0 != text {
-            *said = (text.clone(), now);
-        }
-        said.1
-    });
-    let wait = 0.5 - (now - since);
-    if wait > 0. {
-        ui.ctx()
-            .request_repaint_after(std::time::Duration::from_secs_f64(wait));
-    }
-    ui.interact(
-        Rect::from_min_size(ui.cursor().min, vec2(0., 0.)),
-        id,
-        Sense::hover(),
-    );
-    ui.ctx().accesskit_node_builder(id, |node| {
-        node.set_role(egui::accesskit::Role::Label);
-        node.set_live(egui::accesskit::Live::Polite);
-        if wait <= 0. {
-            node.set_value(text);
-        }
-    });
+    controls::say(ui, ui.id().with("bot-search-count"), &text);
 }
 
 pub(super) fn pause_item(paused: bool) -> (Icon, &'static str) {

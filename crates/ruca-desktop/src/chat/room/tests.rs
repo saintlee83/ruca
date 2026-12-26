@@ -770,7 +770,8 @@ fn a_room_s_messages_are_walked_with_the_keyboard() -> io::Result<()> {
     let seen = |f: &Fixture, text| crate::chat::walk::tests::painted(&f.h, text).is_some();
     assert!(seen(&f, "The end") && !seen(&f, "Looks good"));
     // Cancel reply stands before the field.
-    while !press(&mut f, Modifiers::SHIFT, Key::Tab).starts_with("Sage: ") {}
+    let found = (0..5).any(|_| press(&mut f, Modifiers::SHIFT, Key::Tab).starts_with("Sage: "));
+    assert!(found);
     let first = press(&mut f, Modifiers::NONE, Key::Home);
     assert!(first.ends_with(": First"), "{first}");
     assert!(seen(&f, "Looks good") && !seen(&f, "The end"));

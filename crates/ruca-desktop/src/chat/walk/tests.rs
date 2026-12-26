@@ -305,11 +305,12 @@ fn the_context_menu_and_the_actions_work_without_the_pointer() -> io::Result<()>
     assert!(h.state().outgoing().0.contains("Second question"));
     h.state_mut().prompt.clear();
 
-    back(&mut h);
     // Cancel reply and Show the original message stand before the field.
-    while !focused(&h).ends_with(" answer") {
+    let found = (0..5).any(|_| {
         back(&mut h);
-    }
+        focused(&h).ends_with(" answer")
+    });
+    assert!(found);
     at(&h, "Third answer");
     press(&mut h, Modifiers::NONE, Key::Tab);
     press(&mut h, Modifiers::NONE, Key::Tab);
@@ -854,4 +855,74 @@ fn a_question_that_waits_keeps_the_digits_and_a_claim_all_keys() {
     assert_eq!(type_in(&mut h, "2"), "");
     assert_eq!(type_in(&mut h, "a"), "a");
     assert_eq!(type_in(&mut h, "2"), "a2");
+}
+
+/// A field above a message box, which can be out of sight.
+struct Beside {
+    walk: super::Walk,
+    text: String,
+    other: String,
+    shown: bool,
+}
+
+fn beside() -> Harness<'static, Beside> {
+    let new = Beside {
+        walk: super::Walk::default(),
+        text: String::new(),
+        other: String::new(),
+        shown: true,
+    };
+    let (field, other) = (egui::Id::new("box"), egui::Id::new("other"));
+    Harness::builder().build_ui_state(
+        move |ui, state: &mut Beside| {
+            crate::focus::begin(ui.ctx());
+            ui.add(egui::TextEdit::singleline(&mut state.other).id(other));
+            if state.shown {
+                state.walk.begin(ui, field, true, true, false);
+                ui.add(egui::TextEdit::multiline(&mut state.text).id(field));
+            }
+        },
+        new,
+    )
+}
+
+fn typed(text: &str) -> [Event; 2] {
+    let enter = Event::Key {
+        key: Key::Enter,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers: Modifiers::NONE,
+    };
+    [Event::Text(text.into()), enter]
+}
+
+#[test]
+fn what_a_field_took_is_not_for_the_message_box_too() {
+    let mut h = beside();
+    let other = egui::Id::new("other");
+    h.ctx.memory_mut(|m| m.request_focus(other));
+    h.run_steps(2);
+    // Enter leaves the field in the frame that still holds the letter.
+    h.input_mut().events.extend(typed("a"));
+    h.run_steps(3);
+    assert_eq!(h.ctx.memory(|m| m.focused()), None);
+    assert_eq!((&*h.state().other, &*h.state().text), ("a", ""));
+    h.input_mut().events.push(Event::Text("b".into()));
+    h.run_steps(3);
+    assert_eq!((&*h.state().other, &*h.state().text), ("a", "b"));
+}
+
+#[test]
+fn what_was_typed_just_before_a_chat_went_out_of_sight_does_not_come_back_with_it() {
+    let mut h = beside();
+    h.run_steps(2);
+    h.input_mut().events.extend(typed("a"));
+    h.step();
+    h.state_mut().shown = false;
+    h.run_steps(3);
+    h.state_mut().shown = true;
+    h.ctx.memory_mut(|m| m.request_focus(egui::Id::new("box")));
+    h.run_steps(3);
+    assert_eq!(h.state().text, "");
 }

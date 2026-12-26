@@ -6,7 +6,7 @@ use super::{
     composer::{self, List},
     documents, mentions,
 };
-use crate::search::fold;
+use crate::{controls, search::fold};
 use eframe::egui::{self, Event, Id, InputState, Key, RichText, Ui, WidgetText};
 use regex::Regex;
 use std::{
@@ -265,7 +265,7 @@ impl Picker {
     }
 
     /// Draws the rows, of which `best` is marked first. The one that was chosen, and whether that
-    /// was with Tab, which only completes the word.
+    /// only completes the word: with Tab or a click, as in Orca.
     fn list(
         &mut self,
         ui: &mut Ui,
@@ -304,6 +304,11 @@ impl Picker {
             });
         }
         let moved = std::mem::replace(&mut self.shown, at) != at;
+        // The keyboard stays in the message box, so a screen reader is told of the marked row.
+        if let Some(row) = rows.get(at) {
+            let row = format!("{}, {} of {count}", row.text(), at + 1);
+            controls::say(ui, ui.id().with("composer-picked"), &row);
+        }
         egui::ScrollArea::vertical()
             .id_salt("composer-picker")
             .max_height(240.0)
@@ -315,7 +320,7 @@ impl Picker {
                         row.scroll_to_me(None);
                     }
                     if row.clicked() {
-                        chosen = Some((index, false));
+                        chosen = Some((index, true));
                     }
                 }
             });
@@ -467,18 +472,25 @@ impl Chat {
             } else {
                 return List::Closed;
             };
-            ui.label(RichText::new(note).size(12.5).weak());
+            let note = ui.label(RichText::new(note).size(12.5).weak());
+            let live = egui::accesskit::Live::Polite;
+            (ui.ctx()).accesskit_node_builder(note.id, |node| node.set_live(live));
         }
         let (choices, labels): (Vec<_>, Vec<_>) = rows.into_iter().unzip();
         let chosen = self.picker.list(ui, labels, best, loading, keys);
         if let Some((row, tab)) = chosen
             && let Some(choice) = choices.into_iter().nth(row)
         {
+            // What /clear takes away is gone, so a word that only resembles it writes it out first.
+            let runs = match &choice {
+                Choice::Command(name) => *name != "clear" || name.starts_with(&fold(&word.query)),
+                _ => false,
+            };
             self.choose(ui, field, &word, choice);
             // With text behind it a command is only written out: that text is not lost to it.
             let alone = self.prompt[word.start..].split_once(' ');
             let alone = word.start == 0 && alone.is_some_and(|(_, rest)| rest.trim().is_empty());
-            if !mention && alone && !tab && self.commands.skill.is_none() {
+            if runs && alone && !tab {
                 let busy = here.busy;
                 self.run_command(ui.ctx(), sessions, here.agent, busy, here.replyable);
             }

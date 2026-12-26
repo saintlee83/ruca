@@ -204,7 +204,9 @@ fn a_clear_reviewed_before_another_window_s_turn_is_refused() -> io::Result<()> 
     let ctx = egui::Context::default();
     chat.prompt = "/clear".into();
     assert!(chat.run_command(&ctx, &sessions, Provider::Claude, false, true));
+    let until = std::time::Instant::now() + Duration::from_secs(90);
     while chat.commands.clearing() {
+        assert!(std::time::Instant::now() < until, "/clear never ended");
         std::thread::sleep(Duration::from_millis(5));
         chat.poll_clear(&ctx);
     }
