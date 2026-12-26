@@ -270,10 +270,11 @@ impl Desktop {
                 if let Ok(paths) = &result
                     && let Some(first) = paths.first()
                 {
+                    // As in Orca: Undo does not cover it, and must not pass over it.
+                    self.tree_history = Default::default();
                     // A later user selection or a text field owns the keyboard.
                     if unchanged && self.search.tree_focused(ctx) {
                         tree.reveal(first);
-                        self.tree_undo.remove(&pending.workspace);
                         self.tree_selection.clone_from(paths);
                         self.tree_anchor = Some(first.clone());
                         self.tree_scroll = Some(first.clone());

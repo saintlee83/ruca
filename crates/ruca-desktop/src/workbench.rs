@@ -2874,6 +2874,7 @@ impl Desktop {
                         controls::name(&field, "File name");
                         if !field.has_focus() && !field.lost_focus() {
                             field.request_focus();
+                            crate::right_sidebar::tree::select_stem(ui.ctx(), field.id, typed);
                         }
                         if field.lost_focus() {
                             header_renamed = Some(ui.input(|i| i.key_pressed(egui::Key::Enter)));
@@ -4492,7 +4493,9 @@ impl Desktop {
                     .hint_text("Search")
                     .desired_width(f32::INFINITY),
             );
-            if ui.memory(|m| m.focused().is_none()) {
+            // The explorer's keys need no focus, as for Undo once the dialog of a deletion closes.
+            let tree = self.tree_keys && self.tree_shown();
+            if !tree && ui.memory(|m| m.focused().is_none()) {
                 field.request_focus();
             }
             let wanted = self.landing_query.trim().to_lowercase();
