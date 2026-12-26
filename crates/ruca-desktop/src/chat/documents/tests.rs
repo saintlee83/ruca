@@ -18,8 +18,8 @@ use std::{
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
-pub(super) type Window = Harness<'static, Desktop>;
-pub(super) struct Fixture {
+pub(in crate::chat) type Window = Harness<'static, Desktop>;
+pub(in crate::chat) struct Fixture {
     pub path: PathBuf,
     pub id: Uuid,
     pub store: Store,
@@ -97,7 +97,7 @@ impl Fixture {
 }
 
 #[track_caller]
-pub(super) fn wait(h: &mut Window, done: impl Fn(&Window) -> bool) {
+pub(in crate::chat) fn wait(h: &mut Window, done: impl Fn(&Window) -> bool) {
     let until = Instant::now() + Duration::from_secs(8);
     loop {
         h.run_steps(3);

@@ -119,8 +119,8 @@ fn a_copy_is_private_and_goes_with_its_attachment() {
 fn going_back_takes_the_files_of_later_messages_only() {
     let root = tempfile::tempdir().unwrap();
     let (chats, chat) = chats(root.path());
-    let [kept, back, later, steered] =
-        ["kept", "back", "later", "steered"].map(|name| file(&chats, chat, name));
+    let [kept, back, later, steered, answered] =
+        ["kept", "back", "later", "steered", "answered"].map(|name| file(&chats, chat, name));
     let with = |files: &[&Attached]| {
         let files: Vec<_> = files.iter().map(|&file| file.clone()).collect();
         format!("Read{}", notes(&files))
@@ -138,6 +138,11 @@ fn going_back_takes_the_files_of_later_messages_only() {
         .db
         .execute(sql, params![steps.to_string(), three])
         .unwrap();
+    // One went with the answer to a question of the last turn.
+    let sql = "INSERT INTO chat_asks(item,chat,session,created,label,state,said)
+        SELECT 'i',chat,session,1,'Q?','done',? FROM turns WHERE number=?";
+    let said = with(&[&answered]);
+    chats.db.execute(sql, params![said, three]).unwrap();
     // The conversation starts again, as Claude has nothing of it on disk.
     let clear = "INSERT INTO chat_context_clears VALUES('r',?,'v',?)";
     let table = "CREATE TABLE IF NOT EXISTS chat_context_clears(request TEXT PRIMARY KEY,
@@ -149,7 +154,7 @@ fn going_back_takes_the_files_of_later_messages_only() {
         .unwrap();
 
     let shown = chats.review_rewind(chat, two).unwrap();
-    assert_eq!((shown.files, shown.pictures, shown.later), (2, 0, 2));
+    assert_eq!((shown.files, shown.pictures, shown.later), (3, 0, 2));
     chats.rewind(&shown).unwrap();
     assert_eq!(stored(&chats, chat), [kept.id]);
     // The copies wait, also for days, until the rewind can't be undone any more.
@@ -159,8 +164,8 @@ fn going_back_takes_the_files_of_later_messages_only() {
     let undo = chats.rewind_undo(chat).unwrap().unwrap();
     chats.undo_rewind(&undo, None).unwrap();
     chats.tidy_files();
-    assert_eq!(stored(&chats, chat).len(), 4);
-    for back in [&kept, &back, &later, &steered] {
+    assert_eq!(stored(&chats, chat).len(), 5);
+    for back in [&kept, &back, &later, &steered, &answered] {
         assert!(Path::new(&back.path).exists(), "{}", back.name);
     }
     let shown = chats.review_rewind(chat, two).unwrap();
@@ -169,7 +174,7 @@ fn going_back_takes_the_files_of_later_messages_only() {
     chats.tidy_files();
     assert_eq!(stored(&chats, chat), [kept.id]);
     assert!(Path::new(&kept.path).exists());
-    for gone in [back, later, steered] {
+    for gone in [back, later, steered, answered] {
         assert!(!Path::new(&gone.path).exists(), "{}", gone.name);
     }
 }

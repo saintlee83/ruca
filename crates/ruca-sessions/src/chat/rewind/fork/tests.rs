@@ -146,7 +146,7 @@ fn a_fork_has_pictures_and_files_of_its_own() -> io::Result<()> {
         let id = attachments::store(&chats.db, chat, name, b"text")?;
         chats.lay_file(chat, id)
     };
-    let (first, steered) = (file("a.txt")?, file("b.txt")?);
+    let (first, steered, answered) = (file("a.txt")?, file("b.txt")?, file("c.txt")?);
     let note = |file: &files::Attached| files::notes(std::slice::from_ref(file));
     let one = f.turn(chat, &format!("Read{}", note(&first)), &[sent])?;
     let steps = serde_json::json!([
@@ -157,10 +157,19 @@ fn a_fork_has_pictures_and_files_of_its_own() -> io::Result<()> {
         "UPDATE turns SET steps=? WHERE number=?",
         params![steps.to_string(), one.0],
     );
+    let said = format!("You answered: Q? → [c.txt]{}", note(&answered));
+    f.sql(
+        "INSERT INTO chat_asks(item,chat,session,created,label,state,said) VALUES('i',?,?,1,'Q?','done',?)",
+        params![chat.to_string(), one.1.to_string(), said],
+    );
     f.turn(chat, "two", &[later])?;
 
     let fork = chats.fork(chat, one.0)?;
     let turn = chats.history(fork, None, 1)?.remove(0);
+    let answer = chats.asks(fork, Some(turn.number..=turn.number))?.remove(0);
+    let brought = &answer.files[0];
+    assert!(brought.id != answered.id && brought.path.contains(&fork.to_string()));
+    assert_eq!(fs::read(&brought.path)?, b"text");
     let own = files::split(&turn.prompt).1.remove(0);
     let also = files::split(&turn.steps[1].target).1.remove(0);
     assert!(own.id != first.id && also.id != steered.id);
@@ -170,7 +179,8 @@ fn a_fork_has_pictures_and_files_of_its_own() -> io::Result<()> {
     let steer = turn.steps[1].steer.as_ref().unwrap();
     assert_eq!(steer.images, turn.image_attachments);
     let mut has: Vec<_> = chats.attachments(fork)?.into_iter().map(|a| a.id).collect();
-    let mut shown = vec![own.id, also.id, steer.images[0], turn.steps[2].returned[0]];
+    let mut shown = vec![own.id, also.id, brought.id];
+    shown.extend([steer.images[0], turn.steps[2].returned[0]]);
     has.sort();
     shown.sort();
     assert_eq!(has, shown);
@@ -191,6 +201,7 @@ fn a_fork_has_pictures_and_files_of_its_own() -> io::Result<()> {
             rule(folder(&own.path).parent().unwrap()),
             rule(&folder(&first.path)),
             rule(&folder(&steered.path)),
+            rule(&folder(&answered.path)),
         ];
         rules.sort();
         assert_eq!(granted(fork), rules);
@@ -205,7 +216,7 @@ fn a_fork_has_pictures_and_files_of_its_own() -> io::Result<()> {
     assert!(Path::new(&first.path).exists());
     f.back_for_good(fork, turn.number)?;
     assert!(Path::new(&first.path).exists() && !Path::new(&own.path).exists());
-    assert_eq!(granted(again).len(), 3);
+    assert_eq!(granted(again).len(), 4);
     let turn = chats.history(again, None, 1)?[0].number;
     f.back_for_good(again, turn)?;
     assert!(!Path::new(&first.path).exists() && !Path::new(&steered.path).exists());

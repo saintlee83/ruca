@@ -204,8 +204,8 @@ pub(super) fn store(tx: &Connection, chat: Uuid, name: &str, bytes: &[u8]) -> io
     Ok(id)
 }
 
-/// Removes a stored file in the caller's transaction, unless a message has it: with `keep_history`
-/// any message, else one that is queued or running. Says whether it is gone.
+/// Removes a stored file in the caller's transaction, unless a message or an answer has it: with
+/// `keep_history` any, else one that is queued or running. Says whether it is gone.
 pub(super) fn forget(
     tx: &Connection,
     chat: Uuid,
@@ -229,6 +229,8 @@ pub(super) fn forget(
             AND (?3 OR t.state IN ('queued','running')) AND instr(t.steps,?2)
             AND json_extract(s.value,'$.steer') IS NOT NULL
             AND instr(json_extract(s.value,'$.target'),?2)
+            UNION ALL SELECT 1 FROM chat_asks a JOIN turns t ON t.session=a.session WHERE a.chat=?1
+            AND (?3 OR t.state IN ('queued','running')) AND instr(a.said,?2)
             UNION ALL SELECT 1 FROM chat_steers q WHERE q.chat=?1 AND instr(q.prompt,?2)
             UNION ALL SELECT 1 FROM chat_prompts q WHERE q.chat=?1 AND instr(q.prompt,?2))",
             params![chat.to_string(), id.to_string(), keep_history],

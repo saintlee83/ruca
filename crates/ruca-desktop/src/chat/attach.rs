@@ -8,7 +8,17 @@ use super::{
 };
 use crate::{icons::Icon, picker};
 use egui::{Context, Id, Ui};
-use std::{io, path::PathBuf};
+use std::{
+    io,
+    path::{Path, PathBuf},
+};
+
+pub(super) fn is_picture(path: &Path) -> bool {
+    path.extension().is_some_and(|ext| {
+        let mut types = pictures::TYPES.iter();
+        types.any(|suffix| ext.eq_ignore_ascii_case(suffix))
+    })
+}
 
 /// Pictures go beside the message, anything else becomes a file still to be reviewed. So does a
 /// picture too large for that, where the chat can keep a copy of it.
@@ -20,14 +30,11 @@ pub(super) fn paths(
     documents: &mut Documents,
 ) -> io::Result<()> {
     let (images, others): (Vec<_>, Vec<_>) = paths.into_iter().partition(|path| {
-        path.extension().is_some_and(|ext| {
-            pictures::TYPES
-                .iter()
-                .any(|suffix| ext.eq_ignore_ascii_case(suffix))
-        }) && !(to.is_some_and(|to| to.copies)
-            && path
-                .metadata()
-                .is_ok_and(|file| file.len() > pictures::BYTES))
+        is_picture(path)
+            && !(to.is_some_and(|to| to.copies)
+                && path
+                    .metadata()
+                    .is_ok_and(|file| file.len() > pictures::BYTES))
     });
     if let Some(to) = to {
         documents.pick(to, others);

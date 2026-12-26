@@ -659,7 +659,7 @@ impl Chat {
         self.hidden = None;
         self.context = None;
         self.bot_cards = Default::default();
-        self.asks = Default::default();
+        self.asks.switch(previous, self.current);
         self.outputs = Default::default();
         self.retry = None;
         self.owner = None;
@@ -761,7 +761,7 @@ impl Chat {
             self.pictures.check_open_attachment(chats, id);
         } else {
             self.turns.clear();
-            self.asks = Default::default();
+            self.asks.set(vec![]);
             self.owner = None;
             self.queued.clear();
             self.queue_state = Default::default();
@@ -1366,11 +1366,13 @@ impl Chat {
         self.composer_input = editable.then_some(field_id);
         let (mut stop, mut retry) = (false, false);
         let mut exit_goal = false;
-        if editable && supports_images {
-            let paths = attach::dropped(ui);
-            if !paths.is_empty() {
-                self.attach_paths(ui.ctx(), documents, paths);
-            }
+        let paths = attach::dropped(ui);
+        if !paths.is_empty()
+            && (viewing || !self.asks.attach(ui.ctx(), sessions, &paths))
+            && editable
+            && supports_images
+        {
+            self.attach_paths(ui.ctx(), documents, paths);
         }
         let mut chosen_model: Option<Option<String>> = None;
         let mut chosen_effort = None;
@@ -1421,6 +1423,14 @@ impl Chat {
                     };
                     if self.asks.card(ui, sessions, self.current, agent, &mut text) {
                         self.updated = None;
+                    }
+                    let open = editable && documents.is_some() && !self.goal_mode;
+                    if let Some((words, files)) = self.asks.left(ui, open) {
+                        if !words.is_empty() {
+                            self.add_to_composer(&words);
+                        }
+                        self.documents.add(files);
+                        self.focus_composer = true;
                     }
                     // Orca's send failure: its first line, the rest under Details, Copy error,
                     // and Retry once a send failed.
@@ -2778,7 +2788,9 @@ impl Chat {
                                     cwd,
                                     previews: self.behavior.link_previews,
                                 };
-                                self.asks.after(ui, t.number, &mut text);
+                                let (pictures, chat) = (&mut self.pictures, self.current);
+                                self.asks
+                                    .after(ui, t.number, &mut text, pictures, sessions, chat);
                                 open_original |= self.fork.after(ui, t.number);
                                 if t.context_cleared {
                                     transcript::divider(ui, "Context cleared");

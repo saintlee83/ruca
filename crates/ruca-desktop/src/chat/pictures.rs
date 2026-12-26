@@ -6,6 +6,7 @@ mod mark;
 pub(super) mod media;
 mod paste;
 pub(super) use media::Scope;
+pub(super) use paste::{pasted, reader};
 mod viewer;
 
 use super::{Job, Store, Uuid, controls, theme};
@@ -30,14 +31,14 @@ pub(super) const TYPES: &[&str] = &["png", "jpg", "jpeg", "tif", "tiff", "heic",
 #[cfg(not(target_os = "macos"))]
 pub(super) const TYPES: &[&str] = &["png", "jpg", "jpeg", "tif", "tiff"];
 
-enum Load<T> {
+pub(super) enum Load<T> {
     Reading(Job<T>),
     Ready(T),
     Failed(String),
 }
 
 impl<T: Send + 'static> Load<T> {
-    fn poll(&mut self) {
+    pub fn poll(&mut self) {
         if let Self::Reading(job) = self
             && let Some(value) = job.poll()
         {

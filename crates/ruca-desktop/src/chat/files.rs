@@ -2,11 +2,15 @@
 use super::{as_shown, egui, split_mentions};
 use crate::icons::{self, Icon};
 use egui::{RichText, Ui, vec2};
-use ruca_sessions::chat::files::{names, split};
+use ruca_sessions::chat::files::{Attached, names, split};
 use std::borrow::Cow;
 
 pub(super) fn chips(ui: &mut Ui, prompt: &str) {
-    for file in split(prompt).1 {
+    rows(ui, &split(prompt).1);
+}
+
+pub(super) fn rows<'a>(ui: &mut Ui, files: impl IntoIterator<Item = &'a Attached>) {
+    for file in files {
         ui.horizontal(|ui| {
             let (rect, _) = ui.allocate_exact_size(vec2(14., 14.), egui::Sense::hover());
             let ink = ui.visuals().weak_text_color();

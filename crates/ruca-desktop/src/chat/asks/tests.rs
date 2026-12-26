@@ -47,7 +47,7 @@ impl Fixture {
         })
     }
 
-    fn ask(&self, tool: &str, input: Value) -> String {
+    pub fn ask(&self, tool: &str, input: Value) -> String {
         let item = Uuid::new_v4().to_string();
         let request = json!({"subtype":"can_use_tool","tool_name":tool,"tool_use_id":"t","input":input,
             "permission_suggestions":[{"type":"addRules","behavior":"allow",
@@ -99,7 +99,10 @@ impl Fixture {
         Harness::builder()
             .with_size(egui::vec2(900., 860.))
             .build_ui_state(
-                move |ui, chat: &mut Chat| chat.show(ui, &sessions, &cwd, &mut width, None),
+                move |ui, chat: &mut Chat| {
+                    chat.show(ui, &sessions, &cwd, &mut width, None);
+                    crate::terminal::finish_paste_frame(ui.ctx());
+                },
                 chat,
             )
     }
