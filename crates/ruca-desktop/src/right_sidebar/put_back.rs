@@ -1,5 +1,6 @@
 //! Undo for what the explorer moved to the trash: the same item goes back to its old place,
 //! never over what is there now and never another item of that name.
+use super::steps::{Restored, Step, tell};
 use super::*;
 use crate::{explorer::copy, job::Job};
 use cap_fs_ext::DirExt;
@@ -12,18 +13,13 @@ type PutBack = Arc<dyn Fn(&Dir) -> io::Result<()> + Send + Sync>;
 /// only a path. Tests use a temporary folder, never the user's trash.
 pub(crate) type Bin = Arc<dyn Fn(&Dir, &Path) -> io::Result<PutBack> + Send + Sync>;
 
-/// What Command-Z takes back in the explorer.
-#[derive(Clone)]
-pub(crate) enum Undo {
-    Moved(Moved),
-    Trashed(Vec<Trashed>),
-}
-
 /// An entry that was renamed or moved.
 #[derive(Clone)]
 pub(crate) struct Moved {
     pub now: PathBuf,
     pub was: PathBuf,
+    /// The real folder it was in, unless that could not be read.
+    pub folder: Option<PathBuf>,
     /// What stood at its new path right after, unless that could not be read.
     pub entry: Option<copy::Identity>,
 }
@@ -31,7 +27,7 @@ pub(crate) struct Moved {
 #[derive(Clone)]
 pub(crate) struct Trashed {
     /// The path in the workspace.
-    path: PathBuf,
+    pub(super) path: PathBuf,
     /// The real folder it was in, from the workspace's top and without a link on the way.
     folder: PathBuf,
     put_back: PutBack,
@@ -45,12 +41,17 @@ fn open(root: &Dir, folder: &Path) -> io::Result<Dir> {
         .try_fold(root.open_dir(".")?, |dir, name| dir.open_dir_nofollow(name))
 }
 
+/// The real folder that `path` is in, from the workspace's top and without a link on the way.
+pub(super) fn folder_of(root: &Dir, path: &Path) -> io::Result<PathBuf> {
+    match path.parent() {
+        Some(parent) if !parent.as_os_str().is_empty() => root.canonicalize(parent),
+        _ => Ok(PathBuf::new()),
+    }
+}
+
 impl Trashed {
     pub(super) fn throw(bin: &Bin, root: &Dir, workspace: &Path, path: &Path) -> io::Result<Self> {
-        let folder = match path.parent() {
-            Some(parent) if !parent.as_os_str().is_empty() => root.canonicalize(parent)?,
-            _ => PathBuf::new(),
-        };
+        let folder = folder_of(root, path)?;
         // Open until the item is in the trash: Windows then lets nothing replace the folder,
         // and elsewhere the item is known by what is in this folder, not by its path.
         let dir = open(root, &folder)?;
@@ -83,14 +84,25 @@ impl Trashed {
     }
 }
 
-/// The items that did not come back, with why.
-type Failed = Vec<(Trashed, io::Error)>;
+/// What stands at `path`, and when a file was last written. A folder's time changes when it is
+/// looked into.
+pub(super) fn standing(
+    root: &Dir,
+    path: &Path,
+) -> io::Result<(copy::Identity, Option<cap_std::time::SystemTime>)> {
+    let meta = root.symlink_metadata(path)?;
+    let written = (!meta.is_dir()).then(|| meta.modified().ok()).flatten();
+    Ok((copy::entry(root, path)?, written))
+}
+
+/// The items that came back, and those that did not with why.
+type Back = (Vec<Restored>, Vec<(Trashed, io::Error)>);
 
 pub(crate) struct Pending {
     workspace: PathBuf,
     /// The folder that was at the workspace's path.
     root: copy::Identity,
-    job: Job<Failed>,
+    job: Job<Back>,
 }
 
 fn not_thrown(path: &Path, why: &io::Error) -> io::Error {
@@ -202,11 +214,11 @@ impl Desktop {
                 if many && stopped.is_none() {
                     self.tree_selection.clear();
                 }
+                if !trashed.is_empty() {
+                    let step = Step::Trashed(trashed);
+                    self.tree_history.add(&workspace, root, step);
+                }
             }
-        }
-        if !trashed.is_empty() {
-            let undo = Undo::Trashed(trashed);
-            self.tree_undo.insert(workspace, (root, undo));
         }
         // Something else can have closed the dialog or asked another question.
         match (&mut self.prompt, stopped) {
@@ -223,19 +235,32 @@ impl Desktop {
         }
     }
 
-    /// Gives an entry its old name or folder back. Another one that has its new name by now is
-    /// asked about first, and an undo that fails can be tried again.
-    pub(super) fn move_back(&mut self, workspace: PathBuf, made_in: copy::Identity, moved: Moved) {
-        let Some(explorer) = &self.explorer else {
+    /// Gives an entry its old name or folder back, or with `redo` the later one again. Another one
+    /// that has its new name by now is asked about first.
+    pub(super) fn move_back(&mut self, ctx: &egui::Context, moved: Moved, redo: bool) {
+        let (Some(workspace), Some(explorer)) = (self.workspace.clone(), &self.explorer) else {
             return;
         };
-        let found = copy::entry(&explorer.root, &moved.now);
-        // What carries it out takes the exact old path from here.
-        let undo = Undo::Moved(moved.clone());
-        self.tree_undo.insert(workspace.clone(), (made_in, undo));
-        let (path, folder) = (moved.now.clone(), moved.was.parent());
-        let renamed = path.parent() == folder;
-        let folder = folder.unwrap_or(Path::new(""));
+        let folder = moved.was.parent().unwrap_or(Path::new(""));
+        let found = copy::entry(&explorer.root, &moved.now).and_then(|found| {
+            let now = folder_of(&explorer.root, &moved.was).ok();
+            // A link put in its place can lead anywhere.
+            if moved.folder.is_some() && now != moved.folder {
+                let gone = format!("the folder {} is no longer there", folder.display());
+                return Err(io::Error::other(gone));
+            }
+            Ok(found)
+        });
+        let gone = self.tree_history.gone.take();
+        // What carries it out takes the exact path from the history.
+        self.tree_history.asked = Some(redo);
+        let (name, undo, back) = if redo {
+            ("Redo", "redo", "again")
+        } else {
+            ("Undo", "undo", "back")
+        };
+        let path = moved.now.clone();
+        let renamed = path.parent() == moved.was.parent();
         let rename = Prompt::Rename {
             workspace: workspace.clone(),
             path: path.clone(),
@@ -243,84 +268,96 @@ impl Desktop {
                 .map(|name| name.to_string_lossy().into_owned())
                 .unwrap_or_default(),
         };
+        let (from, to) = (moved.now.display(), moved.was.display());
         let why = match found {
             Ok(found) if Some(found) == moved.entry => {
-                let undone = if renamed {
+                let done = if renamed {
                     self.change_entry(rename)
                 } else {
-                    self.move_dragged(workspace.clone(), path, folder)
+                    self.move_dragged(workspace, path, folder)
                 };
                 self.prompt = None;
-                match undone {
+                match done {
                     Ok(()) => {
-                        // The undo is not itself undone by the next Command-Z.
-                        self.tree_undo.remove(&workspace);
+                        let how = if renamed { "renamed" } else { "moved" };
+                        tell(ctx, format!("{name}: {how} {from} to {to}"));
                         return;
                     }
-                    Err(e) => format!("Could not undo: {e}"),
+                    Err(e) => format!("Could not {undo}: {e}"),
                 }
             }
             // Many programs save a file by putting a new one in its place.
             Ok(_) if renamed => {
                 self.prompt = Some(rename);
-                "What has this name now is not what you renamed, or it was saved since. Look at it before you rename it back.".to_owned()
+                format!(
+                    "What has this name now is not what you renamed, or it was saved since. Look at it before you rename it {back}."
+                )
             }
             Ok(_) => {
                 self.prompt = Some(Prompt::Move {
-                    workspace: workspace.clone(),
+                    workspace,
                     path,
                     folder: folder.display().to_string(),
                 });
-                "What is here now is not what you moved, or it was saved since. Look at it before you move it back.".to_owned()
+                format!(
+                    "What is here now is not what you moved, or it was saved since. Look at it before you move it {back}."
+                )
             }
-            Err(e) => format!("Could not undo the change to {}: {e}", path.display()),
+            Err(e) => {
+                let why = format!("Could not {undo} the change to {from}: {e}");
+                // Gone for good, it must not keep the other steps out of reach.
+                if gone.as_ref() == Some(&moved.now) {
+                    self.tree_history.leave_out(redo);
+                    format!("{why}. The next {name} leaves it out.")
+                } else {
+                    self.tree_history.gone = Some(moved.now);
+                    why
+                }
+            }
         };
         self.error = Some(why);
     }
 
-    pub(super) fn put_back(
-        &mut self,
-        ctx: &egui::Context,
-        workspace: PathBuf,
-        made_in: copy::Identity,
-        items: Vec<Trashed>,
-    ) {
-        let later = |items| (made_in, Undo::Trashed(items));
-        if self.putting_back.is_some() {
-            self.tree_undo.insert(workspace, later(items));
+    pub(super) fn put_back(&mut self, ctx: &egui::Context, items: Vec<Trashed>) {
+        let (Some(workspace), Some(explorer)) = (self.workspace.clone(), &self.explorer) else {
             return;
-        }
+        };
         // Not kept with the items, which outlive the explorer.
-        let root = match self.explorer.as_ref().map(|e| e.root.try_clone()) {
-            Some(Ok(root)) => root,
-            Some(Err(e)) => {
+        let root = match explorer.root.try_clone() {
+            Ok(root) => root,
+            Err(e) => {
                 self.error = Some(e.to_string());
-                self.tree_undo.insert(workspace, later(items));
                 return;
             }
-            None => return,
         };
         // A file deleted elsewhere can still own the name in an unsaved editor.
-        if let Some(explorer) = &self.explorer
-            && let Some(item) = items.iter().find(|item| {
-                let mut open = explorer.documents.iter();
-                open.any(|doc| doc.path.starts_with(&item.path))
-            })
-        {
+        if let Some(item) = items.iter().find(|item| {
+            let mut open = explorer.documents.iter();
+            open.any(|doc| doc.path.starts_with(&item.path))
+        }) {
             self.error = Some(format!(
                 "Could not put back {}: an open file has that name now. Close it and undo again.",
                 item.path.display()
             ));
-            self.tree_undo.insert(workspace, later(items));
             return;
         }
+        let made_in = explorer.id;
+        self.tree_history.putting_back();
         let job = Job::start(ctx, move || {
+            let (mut back, mut failed) = (vec![], vec![]);
             // In reverse, so a folder is there again before what was deleted from it.
-            Ok(items
-                .into_iter()
-                .rev()
-                .filter_map(|item| item.restore(&root).err().map(|e| (item, e)))
-                .collect())
+            for item in items.into_iter().rev() {
+                match item.restore(&root) {
+                    Ok(()) => back.push(item.path),
+                    Err(e) => failed.push((item, e)),
+                }
+            }
+            // Only now: what came back into a folder has changed it.
+            let back = back.into_iter().rev().map(|path| {
+                let stands = standing(&root, &path).ok();
+                (path, stands)
+            });
+            Ok((back.collect(), failed))
         });
         self.putting_back = Some(Pending {
             workspace,
@@ -329,7 +366,11 @@ impl Desktop {
         });
     }
 
-    pub(crate) fn finish_put_back(&mut self) {
+    pub(crate) fn finish_put_back(&mut self, ctx: &egui::Context) {
+        // A dialog that was cancelled carries out no step.
+        if self.prompt.is_none() && self.trashing.is_none() {
+            self.tree_history.asked = None;
+        }
         let Some(result) = self.putting_back.as_ref().and_then(|p| p.job.poll()) else {
             return;
         };
@@ -339,32 +380,35 @@ impl Desktop {
         else {
             return;
         };
+        let (restored, mut failed) = result.unwrap_or_else(|e| {
+            self.error = Some(e.to_string());
+            Default::default()
+        });
+        match &restored[..] {
+            [] => {}
+            [(path, _)] => tell(ctx, format!("Undo: put back {}", path.display())),
+            many => tell(ctx, format!("Undo: put back {} items", many.len())),
+        }
+        if let Some((item, error)) = failed.first() {
+            let mut text = format!("Could not put back {}: {error}", item.path.display());
+            if failed.len() > 1 {
+                text.push_str(&format!(" ({} more)", failed.len() - 1));
+            }
+            self.error = Some(text);
+        }
         if self.workspace.as_ref() == Some(&workspace) {
             self.review.invalidate();
             self.invalidate_explorer_search();
+            // Another folder can be at the same path by now.
             if let Some(explorer) = &mut self.explorer {
                 explorer.refresh_by_hand();
-            }
-        }
-        match result {
-            Ok(mut failed) => {
-                let Some((item, error)) = failed.first() else {
-                    return;
-                };
-                let mut text = format!("Could not put back {}: {error}", item.path.display());
-                if failed.len() > 1 {
-                    text.push_str(&format!(" ({} more)", failed.len() - 1));
-                }
-                self.error = Some(text);
-                // Once the name is free, Command-Z can try those still in the trash again.
-                failed.retain(|(_, e)| e.kind() != io::ErrorKind::NotFound);
-                if !failed.is_empty() {
-                    let items = failed.into_iter().rev().map(|(item, _)| item).collect();
-                    let undo = self.tree_undo.entry(workspace);
-                    undo.or_insert((root, Undo::Trashed(items)));
+                if explorer.id == root {
+                    // Once the name is free, Command-Z can try those still in the trash again.
+                    failed.retain(|(_, e)| e.kind() != io::ErrorKind::NotFound);
+                    let left = failed.into_iter().rev().map(|(item, _)| item).collect();
+                    self.tree_history.put_back(restored, left);
                 }
             }
-            Err(e) => self.error = Some(e.to_string()),
         }
     }
 }
@@ -551,4 +595,4 @@ pub(crate) fn system() -> Bin {
 }
 
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;

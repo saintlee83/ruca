@@ -7,7 +7,7 @@ use egui_kittest::{
 use std::fs;
 use std::time::{Duration, Instant};
 
-type Window = Harness<'static, Desktop>;
+pub(in crate::right_sidebar) type Window = Harness<'static, Desktop>;
 
 /// A trash in a folder, which numbers what it holds and takes nothing else back.
 fn bin(folder: PathBuf) -> Bin {
@@ -28,7 +28,7 @@ fn bin(folder: PathBuf) -> Bin {
     })
 }
 
-fn window(root: &Path) -> io::Result<(Window, PathBuf, PathBuf)> {
+pub(in crate::right_sidebar) fn window(root: &Path) -> io::Result<(Window, PathBuf, PathBuf)> {
     let dir = root.join("project");
     let trash = root.join("trash");
     fs::create_dir_all(dir.join("docs"))?;
@@ -50,10 +50,18 @@ fn window(root: &Path) -> io::Result<(Window, PathBuf, PathBuf)> {
     Ok((h, dir, trash))
 }
 
-fn undo(h: &mut Window) {
+pub(in crate::right_sidebar) fn undo(h: &mut Window) {
+    press_z(h, egui::Modifiers::COMMAND);
+}
+
+pub(in crate::right_sidebar) fn redo(h: &mut Window) {
+    press_z(h, egui::Modifiers::COMMAND | egui::Modifiers::SHIFT);
+}
+
+fn press_z(h: &mut Window, held: egui::Modifiers) {
     h.state_mut().error = None;
     h.state_mut().tree_keys = true;
-    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::Z);
+    h.key_press_modifiers(held, egui::Key::Z);
     h.run_steps(2);
     let deadline = Instant::now() + Duration::from_secs(90);
     while h.state().putting_back.is_some() {
@@ -64,7 +72,7 @@ fn undo(h: &mut Window) {
     crate::tests::tree_read(h);
 }
 
-fn throw(h: &mut Window, paths: &[&str]) -> io::Result<()> {
+pub(in crate::right_sidebar) fn throw(h: &mut Window, paths: &[&str]) -> io::Result<()> {
     let paths = paths.iter().map(PathBuf::from).collect();
     let workspace = h.state().workspace.clone().unwrap();
     let ctx = h.ctx.clone();
@@ -76,7 +84,7 @@ fn throw(h: &mut Window, paths: &[&str]) -> io::Result<()> {
     error.map_or(Ok(()), |why| Err(io::Error::other(why)))
 }
 
-fn thrown(h: &mut Window) {
+pub(in crate::right_sidebar) fn thrown(h: &mut Window) {
     let deadline = Instant::now() + Duration::from_secs(90);
     while h.state().trashing.is_some() {
         assert!(Instant::now() < deadline, "the trash was never reached");
@@ -250,17 +258,21 @@ fn the_window_goes_on_while_items_are_on_their_way_to_the_trash() -> io::Result<
     assert!(!h.state().tree_can_undo());
     undo(&mut h);
     assert_eq!(fs::read_to_string(other.join("notes"))?, "other");
+    // Nor is it undone back there: it ended while another workspace was open.
     visit(&mut h, &dir);
-    undo(&mut h);
-    assert_eq!(h.state().error, None);
-    assert_eq!(fs::read_to_string(dir.join("notes"))?, "first");
-    assert!(dir.join("docs/guide.md").exists());
+    assert!(!h.state().tree_can_undo());
 
     // Another folder is at the path by the end. What went is of the one that was asked about.
     #[cfg(unix)]
     {
+        fs::create_dir(dir.join("docs"))?;
+        fs::write(dir.join("docs/guide.md"), "guide")?;
+        fs::write(dir.join("notes"), "first")?;
+        crate::tests::tree_read(&mut h);
         let (here, away) = (dir.clone(), root.path().join("away"));
-        let (bin, moved) = (self::bin(root.path().join("trash")), away.clone());
+        let trash = root.path().join("another");
+        fs::create_dir(&trash)?;
+        let (bin, moved) = (self::bin(trash), away.clone());
         h.state_mut().bin = Arc::new(move |folder, path| {
             let back = bin(folder, path)?;
             fs::rename(&here, &moved)?;
@@ -475,7 +487,7 @@ fn a_file_trashed_through_a_link_put_in_the_folder_s_place_never_comes_in() -> i
 }
 
 #[test]
-fn the_menu_undoes_the_explorer_s_last_change_once_and_only_its_own() -> io::Result<()> {
+fn the_menu_undoes_and_redoes_the_explorer_s_changes_one_at_a_time() -> io::Result<()> {
     use crate::app_menu::{Action, State, choose_for_test};
     let root = tempfile::tempdir()?;
     let (mut h, dir, _) = window(root.path())?;
@@ -503,24 +515,22 @@ fn the_menu_undoes_the_explorer_s_last_change_once_and_only_its_own() -> io::Res
     assert!(!allowed(&h, Action::Undo));
     h.input_mut().focused = true;
     h.run_steps(1);
-    let undos = &mut h.state_mut().tree_undo;
-    let made = undos.remove(&workspace).unwrap();
-    undos.insert("/elsewhere".into(), made.clone());
-    assert!(!allowed(&h, Action::Undo));
-    h.state_mut().tree_undo.insert(workspace.clone(), made);
     // Redo's keys are not Undo.
-    h.key_press_modifiers(
-        egui::Modifiers::COMMAND | egui::Modifiers::SHIFT,
-        egui::Key::Z,
-    );
-    h.run_steps(3);
+    redo(&mut h);
     assert!(dir.join("third").exists() && allowed(&h, Action::Undo));
-    for _ in 0..2 {
-        choose_for_test(h.state_mut(), Action::Undo);
+    for (action, name, undo, redo) in [
+        (Action::Undo, "second", true, true),
+        (Action::Undo, "notes", false, true),
+        (Action::Redo, "second", true, true),
+        (Action::Redo, "third", true, false),
+    ] {
+        choose_for_test(h.state_mut(), action);
         h.run_steps(3);
         assert_eq!(h.state().error, None);
-        assert!(dir.join("second").exists() && !dir.join("third").exists());
-        assert!(!allowed(&h, Action::Undo));
+        assert_eq!(fs::read_dir(&dir)?.count(), 2);
+        assert!(dir.join(name).exists(), "{name}");
+        assert_eq!(allowed(&h, Action::Undo), undo, "{name}");
+        assert_eq!(allowed(&h, Action::Redo), redo, "{name}");
     }
     Ok(())
 }
@@ -689,111 +699,12 @@ fn delete_by_key_asks_about_the_rows_in_the_tree_and_names_each_of_them() -> io:
 }
 
 /// Opens the workspace at `path` as a click on its card does.
-fn visit(h: &mut Window, path: &Path) {
+pub(in crate::right_sidebar) fn visit(h: &mut Window, path: &Path) {
     let project = h.state().projects.iter().find(|p| p.path == path);
     let project = project.cloned().unwrap();
     h.state_mut().next = Some(crate::Navigation::Open(project, path.to_owned()));
     h.run_steps(3);
     assert_eq!(h.state().workspace.as_deref(), Some(path));
-}
-
-#[test]
-fn each_workspace_keeps_its_own_last_change_to_undo() -> io::Result<()> {
-    let root = tempfile::tempdir()?;
-    let other = root.path().join("other");
-    fs::create_dir(&other)?;
-    fs::write(other.join("plan"), "other")?;
-    Store::new(root.path().join("profile")).add(&other)?;
-    let (mut h, _, _) = window(root.path())?;
-    let paths = h.state().projects.iter().map(|p| p.path.clone());
-    let paths: Vec<_> = paths.collect();
-    let find = |name| paths.iter().find(|p| p.ends_with(name)).unwrap().clone();
-    let (dir, other) = (find("project"), find("other"));
-    visit(&mut h, &dir);
-    throw(&mut h, &["notes"])?;
-
-    // The other workspace undoes its own change alone, and once.
-    visit(&mut h, &other);
-    assert!(!h.state().tree_can_undo());
-    undo(&mut h);
-    h.state_mut().change_entry(Prompt::Rename {
-        workspace: other.clone(),
-        path: "plan".into(),
-        name: "renamed".into(),
-    })?;
-    for _ in 0..2 {
-        undo(&mut h);
-        assert_eq!(h.state().error, None);
-        assert!(other.join("plan").is_file() && !h.state().tree_can_undo());
-    }
-    assert!(!dir.join("notes").exists());
-
-    // What cannot come back waits where it was deleted, whatever is open by then.
-    visit(&mut h, &dir);
-    fs::write(dir.join("notes"), "second")?;
-    h.state_mut().tree_keys = true;
-    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::Z);
-    h.step();
-    visit(&mut h, &other);
-    crate::tests::tree_read(&mut h);
-    let deadline = Instant::now() + Duration::from_secs(90);
-    while h.state().putting_back.is_some() {
-        assert!(Instant::now() < deadline, "the undo never finished");
-        std::thread::sleep(Duration::from_millis(5));
-        h.run_steps(1);
-    }
-    assert!(!h.state().tree_can_undo());
-    assert_eq!(fs::read_to_string(dir.join("notes"))?, "second");
-    fs::remove_file(dir.join("notes"))?;
-    visit(&mut h, &dir);
-    undo(&mut h);
-    assert_eq!(h.state().error, None);
-    assert_eq!(fs::read_to_string(dir.join("notes"))?, "first");
-    Ok(())
-}
-
-#[test]
-fn a_change_is_not_undone_in_another_folder_that_took_the_workspace_s_place() -> io::Result<()> {
-    let root = tempfile::tempdir()?;
-    let other = root.path().join("other");
-    fs::create_dir(&other)?;
-    Store::new(root.path().join("profile")).add(&other)?;
-    let (mut h, _, _) = window(root.path())?;
-    let paths = h.state().projects.iter().map(|p| p.path.clone());
-    let paths: Vec<_> = paths.collect();
-    let find = |name| paths.iter().find(|p| p.ends_with(name)).unwrap().clone();
-    let (dir, other) = (find("project"), find("other"));
-    visit(&mut h, &dir);
-    throw(&mut h, &["notes"])?;
-    visit(&mut h, &other);
-    visit(&mut h, &dir);
-    assert!(h.state().tree_can_undo());
-    // Windows moves no folder that is in use.
-    #[cfg(unix)]
-    {
-        visit(&mut h, &other);
-        fs::rename(&dir, root.path().join("before"))?;
-        fs::create_dir(&dir)?;
-        visit(&mut h, &dir);
-        assert!(!h.state().tree_can_undo());
-        undo(&mut h);
-        assert!(!dir.join("notes").exists());
-        // It waits for the folder it was made in.
-        visit(&mut h, &other);
-        fs::remove_dir(&dir)?;
-        fs::rename(root.path().join("before"), &dir)?;
-        visit(&mut h, &dir);
-        undo(&mut h);
-        assert_eq!(h.state().error, None);
-        assert!(dir.join("notes").is_file());
-    }
-    // Nor is it kept for a workspace that Ruca removed.
-    fs::write(dir.join("notes"), "new")?;
-    throw(&mut h, &["notes"])?;
-    assert!(h.state().tree_can_undo());
-    h.state_mut().let_go(&dir);
-    assert!(h.state().tree_undo.is_empty());
-    Ok(())
 }
 
 #[test]

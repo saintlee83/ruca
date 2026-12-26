@@ -155,6 +155,12 @@ fn offer(ui: &Ui, rect: Rect, workspace: &Path, target: Target) {
         ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
         return;
     }
+    mark(ui, area);
+    ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
+}
+
+/// Shows that a drop goes to `area`.
+pub(crate) fn mark(ui: &Ui, area: Rect) {
     let painter = ui.ctx().layer_painter(egui::LayerId::new(
         egui::Order::Foreground,
         ui.id().with("file-drop"),
@@ -167,7 +173,21 @@ fn offer(ui: &Ui, rect: Rect, workspace: &Path, target: Target) {
         (2., ring),
         egui::StrokeKind::Inside,
     );
-    ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
+}
+
+/// Where rows of this workspace's tree are dragged over the list in `ui`.
+pub(crate) fn over_tree(ui: &Ui, workspace: &Path) -> Option<egui::Pos2> {
+    let drag = DragAndDrop::payload::<Drag>(ui.ctx())?;
+    let here = drag.workspace == workspace
+        && drag.panel == Activity::Explorer
+        && active(ui.ctx())
+        && ui.rect_contains_pointer(ui.clip_rect());
+    ui.ctx().pointer_latest_pos().filter(|_| here)
+}
+
+/// Whether `path` is among the rows that are dragged.
+pub(crate) fn drags(ctx: &Context, path: &Path) -> bool {
+    DragAndDrop::payload::<Drag>(ctx).is_some_and(|drag| drag.rows.includes(path))
 }
 
 pub(crate) fn folder(ui: &Ui, rect: Rect, workspace: &Path, folder: &Path) {
