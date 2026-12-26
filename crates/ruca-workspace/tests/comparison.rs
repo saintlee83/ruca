@@ -160,6 +160,38 @@ fn bad_refs_and_disconnected_histories_do_not_silently_fall_back() -> io::Result
 }
 
 #[test]
+fn branches_that_were_merged_into_each_other_are_compared_from_one_base() -> io::Result<()> {
+    use comparison::numstat::{Against, Counted, changed};
+    let tmp = repo()?;
+    let path = tmp.path();
+    git(path, &["switch", "-q", "main"]);
+    fs::write(path.join("theirs"), "theirs\n")?;
+    git(path, &["add", "theirs"]);
+    git(path, &["commit", "-qm", "theirs"]);
+    let theirs = git(path, &["rev-parse", "HEAD"]);
+    git(path, &["merge", "-q", "--no-ff", "-m", "ours in", "topic"]);
+    git(path, &["switch", "-q", "topic"]);
+    git(
+        path,
+        &["merge", "-q", "--no-ff", "-m", "theirs in", &theirs],
+    );
+    let bases = git(path, &["merge-base", "--all", "main", "HEAD"]);
+    assert_eq!(bases.lines().count(), 2);
+    let first = git(path, &["merge-base", "main", "HEAD"]);
+    let main = "refs/heads/main".to_owned();
+    comparison::validate(path, &main)?;
+    let base = Base::Branch(main);
+    for scope in [Scope::Committed, Scope::WorkingTree] {
+        let (revision, patch) = comparison::snapshot(path, &base, scope)?;
+        assert_eq!(revision.merge_base, first);
+        assert_eq!(patch.text.trim_end(), git(path, &["diff", &first, "HEAD"]));
+    }
+    let totals = changed(path, &Against::Base(base), &[], &mut Counted::default())?;
+    assert_eq!(totals.unwrap().all().added, 1);
+    Ok(())
+}
+
+#[test]
 fn exact_matches_survive_the_result_limit_and_shell_metacharacters_are_literal() -> io::Result<()> {
     let tmp = repo()?;
     let path = tmp.path();

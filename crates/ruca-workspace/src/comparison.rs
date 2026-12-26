@@ -275,13 +275,9 @@ fn comparison(path: &Path, base: &Base) -> io::Result<Revision> {
         &["rev-parse", "--verify", "--end-of-options", "HEAD^{commit}"],
     )
     .map_err(|_| invalid("Commit a change before comparing branches."))?;
-    let merge_base = line(path, &["merge-base", "--all", &tip, &head])
+    // Branches that were merged into each other can have several. As Orca, use the first.
+    let merge_base = line(path, &["merge-base", &tip, &head])
         .map_err(|_| invalid("These branches have no common base. Choose another branch."))?;
-    if merge_base.lines().count() != 1 {
-        return Err(invalid(
-            "These branches have multiple merge bases. Choose another branch.",
-        ));
-    }
     Ok(Revision {
         reference,
         merge_base,
