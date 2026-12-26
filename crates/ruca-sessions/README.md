@@ -523,7 +523,7 @@ Opening the chat database upgrades it to schema 8. Older queued text prompts get
 
 | Provider | Image input for initial and resumed turns |
 | --- | --- |
-| Codex CLI | Private files supplied to `codex exec --image` or `codex exec resume --image`. |
+| Codex CLI | Private files supplied to `codex exec --image` or `codex exec resume --image`, or as `localImage` to `codex app-server`. |
 | Claude Code | Structured user message on stdin with ordered base64 image blocks and prompt text. [Claude streaming input](https://code.claude.com/docs/en/agent-sdk/streaming-vs-single-mode) |
 | OpenCode | Private files supplied with repeated `opencode run --file` arguments, or by their path to `opencode serve`. [OpenCode attachment support](https://opencode.ai/docs/attachments) |
 | Gemini CLI | Ordered inline image blocks and prompt text via the CLI’s Agent Client Protocol. The CLI must advertise image support and session loading for resumed turns. |

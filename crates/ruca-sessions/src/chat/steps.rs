@@ -18,8 +18,8 @@ pub(super) mod opencode;
 pub const LIMIT: usize = 200;
 /// The most characters of `Step::target`, before the `…` of one that was cut.
 const LINE: usize = 200;
-/// The most bytes that the whole commands of a turn take together, and the characters that stay
-/// of each one before them.
+/// The most bytes that the whole commands of a turn take together, and again the diffs of its
+/// edits, and the characters that stay of each one before them.
 const WHOLE: usize = 512 * 1024;
 const START: usize = 1024;
 
@@ -141,13 +141,19 @@ impl Step {
     }
 }
 
-/// Leaves the older commands of a turn their start once the newer ones fill the room for whole ones:
-/// the steps are written again with each event, and read with each look at the chat.
+/// Leaves the older commands and diffs of a turn their start once the newer ones fill the room for
+/// whole ones: the steps are written again with each event, and read with each look at the chat.
 pub(super) fn bound(steps: &mut [Step]) {
-    fn from_the_end(steps: &mut [Step], room: &mut usize) {
+    fn from_the_end(steps: &mut [Step], room: &mut usize, diffs: &mut usize) {
         for step in steps.iter_mut().rev() {
             if let Some(agent) = &mut step.agent {
-                from_the_end(&mut agent.steps, room);
+                from_the_end(&mut agent.steps, room, diffs);
+            }
+            if let Some(edit) = &mut step.edit {
+                if edit.patch.len() > *diffs {
+                    edit.cut_at(START);
+                }
+                *diffs = diffs.saturating_sub(edit.patch.len());
             }
             let Some(full) = &mut step.full else {
                 continue;
@@ -161,7 +167,7 @@ pub(super) fn bound(steps: &mut [Step]) {
             *room = room.saturating_sub(full.text.len());
         }
     }
-    from_the_end(steps, &mut { WHOLE });
+    from_the_end(steps, &mut { WHOLE }, &mut { WHOLE });
 }
 
 /// Whether the path of such a call is where it looked or ran, not what it was for.
@@ -606,10 +612,10 @@ pub(super) fn of(provider: Provider, event: &Value) -> Vec<Step> {
                         ..step("Ran", command)
                     }]
                 }
-                // Codex names the files and how each changed, not the lines, and says for all of
-                // them at once whether the patch was applied.
+                // Codex says for all of the files at once whether the patch was applied.
                 "file_change" => {
                     let landed = item["status"].as_str().is_none_or(|s| s == "completed");
+                    let failed = !landed && ty == "item.completed";
                     item["changes"]
                         .as_array()
                         .into_iter()
@@ -622,12 +628,16 @@ pub(super) fn of(provider: Provider, event: &Value) -> Vec<Step> {
                                 _ => ("Edited", edits::Kind::Edited),
                             };
                             let path = change["path"].as_str().unwrap_or("");
+                            let patch = match failed {
+                                true => String::new(),
+                                false => edits::codex(kind, change),
+                            };
                             Step {
                                 id: id.as_ref().map(|id| format!("{id}:{index}")),
-                                failed: !landed && ty == "item.completed",
+                                failed,
                                 edit: Some(Edit {
                                     landed,
-                                    ..Edit::of(path, kind, String::new())
+                                    ..Edit::of(path, kind, patch)
                                 }),
                                 ..step(action, file_name(path))
                             }
@@ -1020,6 +1030,34 @@ mod tests {
             assert_eq!((kept(cut), cut.told().1), (START, true));
         }
         assert_eq!(steps[0].told(), ("ls\npwd", false));
+        let before = steps.clone();
+        bound(&mut steps);
+        assert_eq!(steps, before);
+    }
+
+    #[test]
+    fn the_older_diffs_of_a_turn_give_way_to_the_newer_ones() {
+        let edited = || Step {
+            edit: Some(Edit::of("a", edits::Kind::Edited, "+é\n".repeat(2000))),
+            ..step("Edited", "a")
+        };
+        let mut steps: Vec<_> = (0..70).map(|_| edited()).collect();
+        steps[1].agent = Some(Box::new(Subagent {
+            steps: vec![edited()],
+            ..Subagent::default()
+        }));
+        bound(&mut steps);
+        let kept = |step: &Step| {
+            let edit = step.edit.as_ref().unwrap();
+            assert_eq!(edit.added, 2000);
+            (edit.patch.chars().count(), edit.cut)
+        };
+        // 8 kB each, so that 65 of them have room.
+        assert!(steps[5..].iter().all(|step| kept(step) == (6000, false)));
+        let inside = &steps[1].agent.as_ref().unwrap().steps[0];
+        for cut in steps[..5].iter().chain([inside]) {
+            assert_eq!(kept(cut), (START + 1, true));
+        }
         let before = steps.clone();
         bound(&mut steps);
         assert_eq!(steps, before);

@@ -89,3 +89,32 @@ fn an_answer_the_request_does_not_offer_grants_nothing() {
     assert_eq!(decision(&more, &Answer::Deny(None)), nothing);
     assert_ne!(decision(&more, &Answer::Turn), nothing);
 }
+
+#[test]
+fn the_server_goes_when_codex_begins_no_other_turn_for_its_goal() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let store = Store::at(&root.path().join("profile"))?;
+    let began = || Said::Began(json!({"threadId":"t"}));
+    let run = |frames: Vec<Said>, open: Duration| {
+        let turn = (Uuid::new_v4(), Uuid::new_v4());
+        let mut desk = Desk::new(store.clone(), turn, Provider::Codex, Box::new(io::sink()));
+        let (said, told) = mpsc::channel();
+        for frame in frames {
+            said.send(frame).unwrap();
+        }
+        let start = Instant::now();
+        let held = thread::spawn(move || {
+            thread::sleep(open);
+            drop(said);
+        });
+        desk.run(&told);
+        let took = start.elapsed();
+        held.join().unwrap();
+        took
+    };
+    let long = NEXT * 4;
+    assert!(run(vec![began(), Said::Rests], long) < long);
+    let short = NEXT + NEXT / 2;
+    assert!(run(vec![began(), Said::Rests, began()], short) >= short);
+    Ok(())
+}

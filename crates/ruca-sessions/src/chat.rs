@@ -1223,6 +1223,8 @@ impl Chats {
             schedule::extra_args::Kind::Effort => options.reasoning_effort.is_none(),
             schedule::extra_args::Kind::Directory => look.is_empty(),
         });
+        // The reduced environment of a hand-over cannot be read from `cmd` for an app-server.
+        let plain = extra.is_empty() && look.is_empty() && !handoff;
         let agent = delegation::Agent {
             exe: provider.executable()?,
             handoff,
@@ -1407,7 +1409,9 @@ impl Chats {
         }
         let mut rollout = codex_rollout::Rollout::of(self, &info, previous.as_deref());
         let (permission, model) = (options.permission.as_deref(), options.model.as_deref());
-        let served = if asks && provider == Provider::Codex {
+        // Full access asks nobody, so nobody has to be there.
+        let serves = asks || plain && permission == Some("full-access");
+        let served = if serves && provider == Provider::Codex {
             codex_server::open(
                 self,
                 &info,
@@ -1421,8 +1425,9 @@ impl Chats {
         };
         let (mut child, pipes, served) = match served {
             Some(opened) => {
-                let served = (opened.thread, opened.early);
-                (opened.child, Some(opened.pipes), Some(served))
+                let served = ((opened.thread, opened.asks), opened.early);
+                let pipes = (opened.pipes, opened.stderr);
+                (opened.child, Some(pipes), Some(served))
             }
             None if info.account.is_some() => {
                 let child = self.spawn_with_account(info.id, provider, &mut cmd)?;
@@ -1435,31 +1440,14 @@ impl Chats {
             .then(|| rewind::claude_home(&cmd, &info.cwd))
             .flatten();
         let put = outputs::folder(provider, &cmd, &info.cwd);
+        let (pipes, stderr) = pipes.unzip();
         let (mut input, events) = pipes.unwrap_or_else(|| {
             (
                 child.stdin.take().unwrap(),
                 BufReader::new(child.stdout.take().unwrap()),
             )
         });
-        let mut stderr = child.stderr.take().unwrap();
-        let diagnostics = thread::spawn(move || {
-            let mut tail = Vec::new();
-            let mut tmp = [0u8; 4096];
-            loop {
-                match stderr.read(&mut tmp) {
-                    Ok(0) => break,
-                    Ok(n) => {
-                        tail.extend_from_slice(&tmp[..n]);
-                        if tail.len() > 8192 {
-                            tail.drain(..tail.len() - 8192);
-                        }
-                    }
-                    Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
-                    Err(_) => break,
-                }
-            }
-            plain_transcript(&tail)
-        });
+        let diagnostics = stderr.unwrap_or_else(|| last_words(child.stderr.take().unwrap()));
         if let Some(version) = copilot {
             let turn = self.copilot_turn(
                 &info,
@@ -1579,6 +1567,7 @@ impl Chats {
         let mut failed: Option<String> = None;
         // Where the answer to what came after Claude's last result begins.
         let mut settled = 0;
+        let steers = asks || server.is_some();
         // Whether the agent said all it had to say of the messages it was sent.
         let mut read_out = false;
         let store_answer = |answer: &str| {
@@ -1600,6 +1589,17 @@ impl Chats {
                     break;
                 }
                 if line.len() > most {
+                    if server.is_some()
+                        && let Some(ended) = codex_server::step_ended(&line)
+                    {
+                        if !line.ends_with(b"\n") {
+                            events.skip_until(b'\n')?;
+                        }
+                        if ended {
+                            let _ = self.note((info.id, sid), codex_server::TOO_LONG);
+                        }
+                        continue;
+                    }
                     let most = most / (1024 * 1024);
                     return Err(invalid(&format!("provider event exceeds {most} MiB")));
                 }
@@ -1621,7 +1621,7 @@ impl Chats {
                 {
                     continue;
                 }
-                if asks && e["type"] == "command_lifecycle" {
+                if steers && e["type"] == "command_lifecycle" {
                     if self.steer_reported(sid, &e, &mut taken, answer.len())? {
                         // The reply before it does not answer it.
                         completed = false;
@@ -1657,7 +1657,11 @@ impl Chats {
                         }
                         (session, None)
                     }
-                    (Provider::Codex, "thread.started") => (e["thread_id"].as_str(), None),
+                    (Provider::Codex, "thread.started") => {
+                        // Codex can go on for its goal, and then reads what is sent to it.
+                        (completed, read_out) = (false, false);
+                        (e["thread_id"].as_str(), None)
+                    }
                     (Provider::Codex, "item.completed") if e["item"]["type"] == "agent_message" => {
                         (None, e["item"]["text"].as_str())
                     }
@@ -1787,7 +1791,7 @@ impl Chats {
         let wrote = writing
             .join()
             .map_err(|_| io::Error::other("prompt sender ended"))?;
-        if asks && read_out {
+        if steers && read_out {
             // The turn is over and nothing was said of them, so they were not read.
             self.return_unread_steers(sid)?;
         }
@@ -1826,6 +1830,29 @@ impl Chats {
         let _ = token_usage.save(&self.db, sid);
         Ok(())
     }
+}
+
+/// Reads what an agent prints beside its events, so that it never waits at a full pipe, and gives
+/// the end of it.
+fn last_words(mut stderr: std::process::ChildStderr) -> thread::JoinHandle<String> {
+    thread::spawn(move || {
+        let mut tail = Vec::new();
+        let mut tmp = [0u8; 4096];
+        loop {
+            match stderr.read(&mut tmp) {
+                Ok(0) => break,
+                Ok(n) => {
+                    tail.extend_from_slice(&tmp[..n]);
+                    if tail.len() > 8192 {
+                        tail.drain(..tail.len() - 8192);
+                    }
+                }
+                Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+                Err(_) => break,
+            }
+        }
+        plain_transcript(&tail)
+    })
 }
 
 /// What Claude says in a message of the main thread. The ones the CLI writes itself, for an error
