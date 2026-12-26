@@ -23,7 +23,7 @@ pub struct File<'a> {
 }
 
 /// Every complete record. Git puts an empty file name and then both names for a rename.
-fn records(text: &str) -> Vec<File<'_>> {
+pub(super) fn records(text: &str) -> Vec<File<'_>> {
     let Some((complete, _)) = text.rsplit_once('\0') else {
         return Vec::new();
     };
@@ -104,7 +104,8 @@ impl Totals {
     }
 }
 
-fn is_generated(path: &str) -> bool {
+/// Whether a file is usually written by a program.
+pub fn is_generated(path: &str) -> bool {
     // build, target, out and bin are missing on purpose: they often hold written source.
     static GENERATED: LazyLock<Regex> = LazyLock::new(|| {
         Regex::new(concat!(

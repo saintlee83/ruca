@@ -20,6 +20,8 @@ use projection::{Marks, Projection, Shown};
 mod ranges;
 pub(crate) use ranges::{Draft as NoteDraft, Edit, Editor as NoteEditor};
 mod sections;
+mod stack;
+pub(crate) use stack::Stack;
 mod tree;
 mod unchanged;
 use crate::job::Job;
@@ -439,6 +441,8 @@ pub struct DiffView {
     pub split: bool,
     /// A dedicated file tab has a persistent toolbar of its own.
     file_tab: bool,
+    /// One file of several, which the scroll area around them moves.
+    section: bool,
     /// The two columns, built the first time they are shown.
     sides: Option<(Sides, Option<Laid>, Option<Laid>)>,
     /// The line to bring to the top the next time the diff is drawn.
@@ -468,8 +472,6 @@ pub struct DiffView {
     /// Whether unchanged lines away from a change are folded, and those shown again.
     collapse: bool,
     opened: Vec<std::ops::Range<usize>>,
-    initialized: bool,
-    tree: tree::Tree,
     /// Orca's preview beside the diff, for a diff of the working tree in this folder: offered
     /// for the changed pages and Markdown it still has. The file asked for, as the patch names
     /// it.
@@ -494,11 +496,10 @@ impl DiffView {
             refreshes: 0,
             collapse: false,
             opened: vec![],
-            initialized: false,
-            tree: Default::default(),
             galley: None,
             split: false,
             file_tab: false,
+            section: false,
             sides: None,
             reveal: None,
             at: None,
@@ -571,21 +572,27 @@ impl DiffView {
     pub(crate) fn for_file(text: String, path: &str) -> Self {
         let mut view = Self::new(text);
         view.file_tab = true;
+        view.name(path);
+        if view.reveal(path)
+            // Orca opens a file's diff at its first change.
+            && let Some((_, context)) = view.projection.step(view.at, true)
+        {
+            view.reveal = Some(context);
+        }
+        view
+    }
+
+    /// Takes the whole patch as the one of `path`.
+    fn name(&mut self, path: &str) {
         // Git can emit a deletion and an addition for a single type
         // change. The raw record already identified one path. Index only
         // the first header so folding covers every section and stepping
         // can still visit all hunks in the original patch.
-        if let Some((header, ..)) = view.files.first() {
-            let added = view.files.iter().map(|(_, _, added, _)| added).sum();
-            let removed = view.files.iter().map(|(_, _, _, removed)| removed).sum();
-            view.files = vec![(*header, path.to_owned(), added, removed)];
-            view.reveal(path);
-            // Orca opens a file's diff at its first change.
-            if let Some((_, context)) = view.projection.step(view.at, true) {
-                view.reveal = Some(context);
-            }
+        if let Some((header, ..)) = self.files.first() {
+            let added = self.files.iter().map(|(_, _, added, _)| added).sum();
+            let removed = self.files.iter().map(|(_, _, _, removed)| removed).sum();
+            self.files = vec![(*header, path.to_owned(), added, removed)];
         }
-        view
     }
 
     pub(crate) fn waiting_for_patch(&mut self, ui: &Ui, active: bool) {
@@ -664,42 +671,18 @@ impl DiffView {
 
     pub(crate) fn show_active(&mut self, ui: &mut Ui, active: bool) -> Option<Note> {
         let p = theme::palette(ui.ctx());
-        let tree = self.combined_controls(ui);
-        self.sync_whitespace(ui.ctx());
-        self.sync_marks(ui.ctx());
-        self.sync_unchanged(ui.ctx());
-        // Read here, where a diff is in view, and only while nothing else has the keyboard:
-        // a program in a terminal beside the diff has its own use for the key.
-        let step = active
-            && ui.memory(|memory| memory.focused().is_none())
-            && ui.input(|i| i.key_pressed(egui::Key::F7));
-        if step {
-            self.step(!ui.input(|i| i.modifiers.shift));
+        let width = ui.available_width();
+        // A section is laid out, and its keys are read, before it is known where it stands.
+        if !self.section {
+            if !self.file_tab && !self.lines.is_empty() {
+                ui.horizontal(whitespace_button);
+            }
+            self.sync_whitespace(ui.ctx());
+            if step_pressed(ui, active) {
+                self.step(!ui.input(|i| i.modifiers.shift));
+            }
+            self.prepare(ui, width);
         }
-        if tree
-            && let Some(header) = self.tree.show(
-                ui,
-                &p,
-                &self.files,
-                &self.viewed,
-                self.at,
-                self.reveal.is_some(),
-            )
-        {
-            self.fold(header, false);
-            self.reveal = Some(header);
-            self.at = Some(header);
-        }
-        if self.shown.is_none() {
-            self.shown = Some(self.projection.visible(
-                &self.text,
-                &self.lines,
-                &self.files,
-                &self.folded,
-                self.collapse.then_some(&self.opened),
-            ));
-        }
-        self.fit_pictures(ui.available_width());
         self.pictures.enlarge(ui.ctx());
         if self.split {
             return if !self.file_tab || self.folded.is_empty() {
@@ -708,34 +691,23 @@ impl DiffView {
                 None
             };
         }
-        // Measured here: inside an area that scrolls sideways there is no edge to wrap at.
-        let marked = self.notes || self.picker.is_some();
-        let gutter = if marked { ranges::GUTTER } else { 12.0 };
-        let width = if wraps(ui.ctx()) {
-            (ui.available_width() - gutter - 12.0).max(80.0)
-        } else {
-            f32::INFINITY
-        };
-        let view = self.shown.as_ref().expect("built above");
+        let galley = self.inline(ui, p, width);
+        let (marked, gutter) = (self.marked(), self.gutter());
+        let view = self.shown.as_ref().expect("prepared");
         let Shown {
-            raw: kept,
-            text: shown,
-            kinds,
-            ..
+            raw: kept, kinds, ..
         } = view;
-        let marks = |at: usize| marks_of(&self.marks, kept.get(at));
-        let galley = laid(&mut self.galley, ui, p, shown, kinds, width, marks, |at| {
-            self.pictures.height(kept.get(at))
-        });
         let mut note = None;
         let mut action = None;
-        let content = ui.available_rect_before_wrap();
-        egui::ScrollArea::both()
+        let content = self.room(ui);
+        let margin = if self.section { 0.0 } else { 8.0 };
+        let mut asked = None;
+        egui::ScrollArea::new([true, !self.section])
             .auto_shrink([false, false])
             .show(ui, |ui| {
                 ui.set_clip_rect(ui.clip_rect().intersect(content));
-                ui.add_space(8.0);
-                ui.horizontal(|ui| {
+                ui.add_space(margin);
+                ui.horizontal_top(|ui| {
                     ui.add_space(gutter);
                     // Reserved before the text so the tints paint behind it.
                     let tints = ui.painter().add(Shape::Noop);
@@ -832,26 +804,102 @@ impl DiffView {
                     }
                     ui.add_space(12.0);
                 });
-                ui.add_space(8.0);
+                ui.add_space(margin);
+                if self.section {
+                    asked = ui.ctx().viewport(|viewport| {
+                        let pass = &viewport.this_pass;
+                        Some((pass.scroll_target[1].clone(), pass.scroll_delta.0.y))
+                    });
+                }
             });
+        if let Some((target, delta)) = asked {
+            // That area took what is for the one around the sections, so it is asked again.
+            ui.scroll_with_delta(egui::vec2(0.0, delta));
+            if let Some(target) = target {
+                let rect = Rect::from_x_y_ranges(content.x_range(), target.range);
+                ui.scroll_to_rect_animation(rect, target.align, target.animation);
+            }
+        }
         self.apply(action);
         note
     }
 
-    /// Draws the old side and the new side in two columns that scroll down together. A
-    /// line longer than its column is reached by scrolling that column sideways.
-    fn show_sides(&mut self, ui: &mut Ui, p: Palette, active: bool) -> Option<Note> {
-        let view = self.shown.as_ref().expect("computed before either layout");
+    /// Settles what is shown, before it is laid out `width` wide.
+    fn prepare(&mut self, ui: &Ui, width: f32) {
+        self.sync_whitespace(ui.ctx());
+        self.sync_marks(ui.ctx());
+        self.sync_unchanged(ui.ctx());
+        if self.shown.is_none() {
+            let mut shown = self.projection.visible(
+                &self.text,
+                &self.lines,
+                &self.files,
+                &self.folded,
+                self.collapse.then_some(&self.opened),
+            );
+            if self.section && shown.text.ends_with('\n') {
+                // The next section follows at once.
+                shown.text.pop();
+            }
+            self.shown = Some(shown);
+        }
+        self.fit_pictures(width);
+    }
+
+    /// What the text may be drawn over. A section can reach past the view, never over the tree.
+    fn room(&self, ui: &Ui) -> Rect {
+        if self.section {
+            ui.clip_rect()
+        } else {
+            ui.available_rect_before_wrap()
+        }
+    }
+
+    fn marked(&self) -> bool {
+        self.notes || self.picker.is_some()
+    }
+
+    fn gutter(&self) -> f32 {
+        if self.marked() { ranges::GUTTER } else { 12.0 }
+    }
+
+    fn inline(&mut self, ui: &Ui, p: Palette, width: f32) -> Arc<Galley> {
+        // Measured here: inside an area that scrolls sideways there is no edge to wrap at.
+        let width = if wraps(ui.ctx()) {
+            (width - self.gutter() - 12.0).max(80.0)
+        } else {
+            f32::INFINITY
+        };
+        let Shown {
+            raw: kept,
+            text: shown,
+            kinds,
+            ..
+        } = self.shown.as_ref().expect("prepared");
+        let marks = |at: usize| marks_of(&self.marks, kept.get(at));
+        laid(&mut self.galley, ui, p, shown, kinds, width, marks, |at| {
+            self.pictures.height(kept.get(at))
+        })
+    }
+
+    /// The old side and the new side, as many rows high.
+    fn columns(&mut self, ui: &Ui, p: Palette) -> [Arc<Galley>; 2] {
         let Shown {
             raw: kept,
             text: shown,
             kinds,
             originals,
-            folds,
-        } = view;
-        let (sides, left, right) = self
-            .sides
-            .get_or_insert_with(|| (sides(shown, kinds, originals), None, None));
+            ..
+        } = self.shown.as_ref().expect("prepared");
+        let section = self.section;
+        let (sides, left, right) = self.sides.get_or_insert_with(|| {
+            let mut sides = sides(shown, kinds, originals);
+            if section {
+                sides.left.pop();
+                sides.right.pop();
+            }
+            (sides, None, None)
+        });
         let marks = |lines: &[Option<usize>], row: usize| {
             let at = lines.get(row).copied().flatten();
             marks_of(&self.marks, at.and_then(|at| kept.get(at)))
@@ -861,34 +909,39 @@ impl DiffView {
             let at = sides.modified.get(row).copied().flatten()?;
             self.pictures.height(kept.get(at))
         };
-        let columns = [
-            (
-                laid(
-                    left,
-                    ui,
-                    p,
-                    &sides.left,
-                    &sides.left_kinds,
-                    f32::INFINITY,
-                    |row| marks(&sides.removed, row),
-                    picture,
-                ),
+        [
+            laid(
+                left,
+                ui,
+                p,
+                &sides.left,
                 &sides.left_kinds,
+                f32::INFINITY,
+                |row| marks(&sides.removed, row),
+                picture,
             ),
-            (
-                laid(
-                    right,
-                    ui,
-                    p,
-                    &sides.right,
-                    &sides.right_kinds,
-                    f32::INFINITY,
-                    |row| marks(&sides.modified, row),
-                    picture,
-                ),
+            laid(
+                right,
+                ui,
+                p,
+                &sides.right,
                 &sides.right_kinds,
+                f32::INFINITY,
+                |row| marks(&sides.modified, row),
+                picture,
             ),
-        ];
+        ]
+    }
+
+    /// Draws the old side and the new side in two columns that scroll down together. A
+    /// line longer than its column is reached by scrolling that column sideways.
+    fn show_sides(&mut self, ui: &mut Ui, p: Palette, active: bool) -> Option<Note> {
+        let columns = self.columns(ui, p);
+        let view = self.shown.as_ref().expect("prepared");
+        let Shown {
+            raw: kept, folds, ..
+        } = view;
+        let sides = &self.sides.as_ref().expect("laid out").0;
         // Reveal targets are patch line numbers. Translate through the folds
         // and then through the alignment of old and new lines.
         // Whitespace alignment can reorder old-side rows within one file,
@@ -906,31 +959,34 @@ impl DiffView {
             .iter()
             .filter(|_| !self.file_tab)
             .filter_map(|file| Some((file, row(file.0)?)));
-        let first = columns[0].0.clone();
+        let first = columns[0].clone();
         let mut origin_y = 0.0;
         let mut modified = None;
         let mut note = None;
         let mut action = None;
         // The parent clip still includes the tree panel. A file header
         // must never intercept a click on a tree row at the same height.
-        let content = ui.available_rect_before_wrap();
+        let content = self.room(ui);
+        let margin = if self.section { 0.0 } else { 8.0 };
         let mut vertical = egui::ScrollArea::vertical().auto_shrink([false, false]);
         // Move the shared viewport directly. Neither horizontal scroll area
         // should consume a tree or F7 request before the other column is drawn.
         if let Some(target) = reveal.and_then(|row| first.rows.get(row)) {
             // Past the end it would show for one frame and then jump back.
-            let height = columns[0].0.size().y.max(columns[1].0.size().y);
+            let height = columns[0].size().y.max(columns[1].size().y);
             let content = 8.0 + height + ui.spacing().item_spacing.y + 8.0;
             let end = (content - ui.available_height()).max(0.0);
             vertical = vertical.vertical_scroll_offset(target.pos.y.min(end));
         }
-        vertical.show(ui, |ui| {
+        let section = self.section;
+        let body = |ui: &mut Ui| {
             ui.set_clip_rect(ui.clip_rect().intersect(content));
-            ui.add_space(8.0);
+            ui.add_space(margin);
             let width = (ui.available_width() / 2.0).floor();
             ui.horizontal_top(|ui| {
                 ui.spacing_mut().item_spacing.x = 0.0;
-                for (side, (galley, kinds)) in columns.into_iter().enumerate() {
+                for (side, galley) in columns.into_iter().enumerate() {
+                    let kinds = [&sides.left_kinds, &sides.right_kinds][side];
                     let size = egui::vec2(width, galley.size().y);
                     ui.allocate_ui_with_layout(
                         size,
@@ -947,7 +1003,7 @@ impl DiffView {
                                 .show(ui, |ui| {
                                     let clip = ui.clip_rect();
                                     let tints = ui.painter().add(Shape::Noop);
-                                    ui.horizontal(|ui| {
+                                    ui.horizontal_top(|ui| {
                                         let marked =
                                             self.picker.is_some() || side == 1 && self.notes;
                                         ui.add_space(if marked { ranges::GUTTER } else { 12.0 });
@@ -1054,11 +1110,34 @@ impl DiffView {
                     &self.files,
                 );
             }
-            ui.add_space(8.0);
-        });
+            ui.add_space(margin);
+        };
+        if section {
+            body(ui);
+        } else {
+            vertical.show(ui, body);
+        }
         self.apply(action);
         note
     }
+}
+
+/// Whether the pointer may be dragging over a patch, up to the frame that takes its release.
+/// What waits for the end is drawn in the frame after it.
+pub(crate) fn pointer_held(ctx: &egui::Context) -> bool {
+    let (down, released) = ctx.input(|i| (i.pointer.any_down(), i.pointer.any_released()));
+    if released {
+        ctx.request_repaint();
+    }
+    down || released
+}
+
+/// `editor.nextChange` or its reverse, read where a diff is in view and only while nothing else
+/// has the keyboard: a program in a terminal beside the diff has its own use for the key.
+fn step_pressed(ui: &Ui, active: bool) -> bool {
+    active
+        && ui.memory(|memory| memory.focused().is_none())
+        && ui.input(|i| i.key_pressed(egui::Key::F7))
 }
 
 #[cfg(test)]

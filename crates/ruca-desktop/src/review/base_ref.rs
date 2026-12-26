@@ -28,7 +28,7 @@ impl Selection {
         Target { base, scope }
     }
 
-    pub(super) fn compare_button(&self, ui: &mut Ui, upstream: bool, load: &Load) -> bool {
+    pub(super) fn compare_button<T>(&self, ui: &mut Ui, upstream: bool, load: &Load<T>) -> bool {
         let reference = self.reference.as_deref().or_else(|| {
             load.requested
                 .as_ref()
@@ -353,8 +353,12 @@ impl Review {
     ) -> Option<Activation> {
         let p = theme::palette(ui.ctx());
         let target = selection.target(self.upstream, Scope::CommittedFiles);
+        let read = |path: &Path, _, target: &Target| {
+            let (revision, list) = comparison::snapshot(path, &target.base, target.scope)?;
+            Ok((Some(revision), list))
+        };
         self.branch_scope
-            .poll(ui.ctx(), worktree, ChangeView::Branch, target);
+            .poll(ui.ctx(), worktree, ChangeView::Branch, target, read);
         let mut clicked = None;
         let mut change_base = false;
         egui::Frame::new()
@@ -420,7 +424,7 @@ impl Review {
                         notes,
                     );
                     clicked = row.or(clicked.take());
-                    if patch.truncated || files.len() > MAX_ROWS {
+                    if patch.truncated {
                         ui.weak("Only the first part of the comparison is shown.");
                     }
                 }

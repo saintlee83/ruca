@@ -1,6 +1,6 @@
 use super::*;
-use crate::diff::DiffView;
-use ruca_workspace::comparison::file::Source;
+use crate::diff::Stack;
+use ruca_workspace::comparison::whole;
 
 impl Graph {
     fn references(
@@ -205,8 +205,8 @@ impl Graph {
 /// Only the object ID is restored across a restart.
 pub(crate) struct CommitDiff {
     pub id: String,
-    read: Option<Job<ruca_workspace::Changes>>,
-    view: Option<io::Result<(DiffView, bool)>>,
+    read: Option<Job<whole::List>>,
+    view: Option<io::Result<Stack>>,
 }
 
 impl CommitDiff {
@@ -222,11 +222,7 @@ impl CommitDiff {
         let mut reload = false;
         if let Some(result) = self.read.as_ref().and_then(Job::poll) {
             self.read = None;
-            self.view = Some(result.map(|data| {
-                let mut view = DiffView::new(data.text);
-                view.compare_pictures(path, &Source::Commit(self.id.clone()));
-                (view, data.truncated)
-            }));
+            self.view = Some(result.map(|list| Stack::new(path, list)));
         }
         ui.push_id((path, &self.id), |ui| {
             ui.horizontal_wrapped(|ui| {
@@ -248,22 +244,18 @@ impl CommitDiff {
                     ui.colored_label(ui.visuals().error_fg_color, error.to_string());
                     reload |= ui.button("Retry").clicked();
                 }
-                Some(Ok((patch, truncated))) => {
-                    if *truncated {
-                        ui.weak("Showing the first 256 KiB.");
-                    }
-                    if patch.matches_patch("") {
-                        controls::empty_state(ui, "No files changed.");
-                    } else {
-                        patch.split = *split;
-                        patch.show_active(ui, active);
-                    }
+                Some(Ok(stack)) if stack.is_empty() => {
+                    controls::empty_state(ui, "No files changed.");
+                }
+                Some(Ok(stack)) => {
+                    stack.split = *split;
+                    stack.show(ui, active);
                 }
             }
         });
         if (self.view.is_none() || reload) && self.read.is_none() {
             let (path, id) = (path.to_owned(), self.id.clone());
-            self.read = Some(Job::start(ui.ctx(), move || history::patch(&path, &id)));
+            self.read = Some(Job::start(ui.ctx(), move || whole::commit(&path, &id)));
         }
     }
 }

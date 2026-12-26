@@ -9,12 +9,9 @@ pub mod history;
 pub mod numstat;
 pub mod picture;
 pub mod pull_text;
+pub mod whole;
 
-use crate::{
-    Changes,
-    changes::{bounded_output, complete_patch},
-    git, invalid,
-};
+use crate::{Changes, changes::output_up_to, git, invalid};
 use std::{
     io::{self, BufRead, BufReader},
     path::{Path, PathBuf},
@@ -328,48 +325,6 @@ pub fn snapshot(worktree: &Path, base: &Base, scope: Scope) -> io::Result<(Revis
     let mut git = diff(&path, scope == Scope::WorkingTree)?;
     range(&mut git, &target, scope);
     git.arg("--");
-    Ok((target, bounded_output(git)?))
-}
-
-/// The Changes viewer retains checks only for identical sections. Include
-/// complete blob IDs and stable file boundaries regardless of a user's
-/// abbreviated IDs, display prefixes or submodule log format. The CLI and
-/// commit-message generation keep their usual patch format.
-pub fn review_patch(
-    worktree: &Path,
-    view: crate::ChangeView,
-    base: &Base,
-    scope: Scope,
-) -> io::Result<(Option<Revision>, Changes)> {
-    use crate::ChangeView;
-    if view == ChangeView::Summary {
-        return file::status(worktree).map(|changes| (None, changes));
-    }
-    if view == ChangeView::Branch && scope == Scope::CommittedFiles {
-        return snapshot(worktree, base, scope).map(|(revision, list)| (Some(revision), list));
-    }
-    let path = root(worktree)?;
-    let files = match view {
-        ChangeView::Branch => scope == Scope::WorkingTree,
-        view => view != ChangeView::Staged,
-    };
-    let mut git = diff(&path, files)?;
-    git.args([
-        "--full-index",
-        "--src-prefix=a/",
-        "--dst-prefix=b/",
-        "--submodule=short",
-    ]);
-    let revision = if view == ChangeView::Branch {
-        let target = comparison(&path, base)?;
-        range(&mut git, &target, scope);
-        Some(target)
-    } else {
-        if view == ChangeView::Staged {
-            git.arg("--cached");
-        }
-        None
-    };
-    git.arg("--");
-    Ok((revision, complete_patch(git)?))
+    // Some fifteen thousand files.
+    Ok((target, output_up_to(&mut git, 1024 * 1024)?))
 }

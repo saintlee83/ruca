@@ -4,6 +4,7 @@ use crate::{
     comparison::{
         self, Base, Scope,
         file::{Source, SubmoduleView, Target},
+        whole,
     },
     index::{conflict, submodule},
     inspect_git, read_changes,
@@ -70,14 +71,20 @@ fn no_read_starts_a_program_that_the_repository_or_a_submodule_names() -> io::Re
         staged: false,
         view: SubmoduleView::Working,
     };
-    let patch = |view| {
-        let patch = comparison::review_patch(&top, view, &Base::Primary, Scope::WorkingTree);
-        patch.map(|(_, patch)| patch.text)
+    let listed = |view| whole::list(&top, view, &Base::Primary, Scope::WorkingTree);
+    let list = |view| -> io::Result<String> {
+        let files = listed(view)?.files.into_iter();
+        Ok(files.map(|file| format!("{} ", file.path)).collect())
+    };
+    let patch = |view, path: &str| {
+        let list = listed(view)?;
+        let file = list.files.iter().find(|file| file.path == path).unwrap();
+        list.whole.read(&top, file).map(|patch| patch.text)
     };
     let blame = |view| inspect_git(&top, view).map(|blame| blame.text);
     let (path, lines) = (Path::new("a"), None);
     type Read<'a> = (&'a str, &'a dyn Fn() -> io::Result<String>, &'a str);
-    let reads: [Read; 13] = [
+    let reads: [Read; 17] = [
         (
             "status",
             &|| Ok(comparison::file::status(&top)?.text),
@@ -103,8 +110,23 @@ fn no_read_starts_a_program_that_the_repository_or_a_submodule_names() -> io::Re
             &|| Ok(read_changes(&top, ChangeView::Staged)?.text),
             "",
         ),
-        ("patch", &|| patch(ChangeView::Unstaged), "+two"),
-        ("branch patch", &|| patch(ChangeView::Branch), "+two"),
+        ("list", &|| list(ChangeView::Unstaged), "a sub "),
+        ("branch list", &|| list(ChangeView::Branch), "a sub "),
+        ("list's file", &|| patch(ChangeView::Unstaged, "a"), "+two"),
+        (
+            "list's submodule",
+            &|| patch(ChangeView::Unstaged, "sub"),
+            "-dirty",
+        ),
+        ("branch file", &|| patch(ChangeView::Branch, "a"), "+two"),
+        (
+            "conflict",
+            &|| {
+                let file = comparison::file::conflict(&top, "a");
+                Ok(file.err().unwrap().to_string())
+            },
+            "no longer matches",
+        ),
         (
             "file",
             &|| Ok(target("a", Source::Unstaged).read(&top)?.text),

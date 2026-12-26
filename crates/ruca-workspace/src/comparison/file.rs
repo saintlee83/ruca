@@ -4,7 +4,7 @@
 use super::{Revision, command, files_command, name, root};
 use crate::{
     Changes,
-    changes::{bounded_output, complete_patch},
+    changes::{bounded_output, complete_patch, output_up_to},
     invalid,
 };
 use cap_fs_ext::{FollowSymlinks, OpenOptionsFollowExt};
@@ -70,6 +70,7 @@ impl Target {
                     && matches!(
                         self.source,
                         Source::Staged
+                            | Source::Unstaged
                             | Source::Committed(_)
                             | Source::Commit(_)
                             | Source::Submodule { .. }
@@ -143,7 +144,7 @@ impl Target {
         ) {
             return untracked(path, &self.path);
         }
-        let mut git = if let Source::Commit(id) = &self.source {
+        let git = if let Source::Commit(id) = &self.source {
             super::history::file_patch(path, id)?
         } else {
             let mut git = match self.source {
@@ -154,23 +155,7 @@ impl Target {
                 } => files_command(path)?,
                 _ => command(path),
             };
-            git.args([
-                "--literal-pathspecs",
-                "diff",
-                "--no-ext-diff",
-                "--no-textconv",
-                "--no-color",
-                // The viewer expects a gitlink patch with a diff --git header,
-                // even when the user's usual format is a submodule log or diff.
-                "--submodule=short",
-                "--raw",
-                "--patch",
-                "-z",
-                "--full-index",
-                "--find-renames",
-                "--src-prefix=a/",
-                "--dst-prefix=b/",
-            ]);
+            git.args(PATCH);
             if matches!(self.source, Source::Submodule { .. }) && self.old_path.is_some() {
                 // An edited copy source also produces an M record. Have Git
                 // select only the pair before capping and validating output.
@@ -201,37 +186,102 @@ impl Target {
             git.arg("--");
             git
         };
-        git.arg(&self.path);
-        if let Some(old) = &self.old_path {
-            git.arg(old);
-        }
-        let result = complete_patch(git)?;
-        if result.text.is_empty() {
-            return Ok(result);
-        }
-        let (raw, text) = result.text.split_once("\0\0").ok_or_else(outdated)?;
-        // A literal directory still matches its descendants. A stale pair of
-        // rename paths can now describe two independent changes.
-        let (record, paths) = raw.split_once('\0').ok_or_else(outdated)?;
-        let renamed = record
-            .split_whitespace()
-            .last()
-            .is_some_and(|s| s.starts_with(['R', 'C']));
-        let expected = match &self.old_path {
-            Some(old) => format!("{old}\0{}", self.path),
-            None => self.path.clone(),
-        };
-        if renamed != self.old_path.is_some()
-            || paths != expected
-            || !text.starts_with("diff --git ")
-        {
-            return Err(outdated());
-        }
-        Ok(Changes {
-            text: text.to_owned(),
-            truncated: result.truncated,
-        })
+        verified(git, &self.path, self.old_path.as_deref())
     }
+}
+
+/// The patch of one file, after the record that says which file it is.
+const PATCH: [&str; 13] = [
+    "--literal-pathspecs",
+    "diff",
+    "--no-ext-diff",
+    "--no-textconv",
+    "--no-color",
+    // The viewer expects a gitlink patch with a diff --git header,
+    // even when the user's usual format is a submodule log or diff.
+    "--submodule=short",
+    "--raw",
+    "--patch",
+    "-z",
+    "--full-index",
+    "--find-renames",
+    "--src-prefix=a/",
+    "--dst-prefix=b/",
+];
+
+/// Runs a command that still lacks its paths, and takes only the patch of exactly these.
+fn verified(mut git: Command, path: &str, old_path: Option<&str>) -> io::Result<Changes> {
+    git.arg(path).args(old_path);
+    let result = complete_patch(git)?;
+    if result.text.is_empty() {
+        return Ok(result);
+    }
+    let (raw, text) = result.text.split_once("\0\0").ok_or_else(outdated)?;
+    // A literal directory still matches its descendants. A stale pair of
+    // rename paths can now describe two independent changes.
+    let (record, paths) = raw.split_once('\0').ok_or_else(outdated)?;
+    let renamed = record
+        .split_whitespace()
+        .last()
+        .is_some_and(|s| s.starts_with(['R', 'C']));
+    let expected = match old_path {
+        Some(old) => format!("{old}\0{path}"),
+        None => path.to_owned(),
+    };
+    if renamed != old_path.is_some() || paths != expected || !text.starts_with("diff --git ") {
+        return Err(outdated());
+    }
+    Ok(Changes {
+        text: text.to_owned(),
+        truncated: result.truncated,
+    })
+}
+
+/// A tracked file as it is now against `commit`, a full ID.
+pub(super) fn since(
+    worktree: &Path,
+    commit: &str,
+    path: &str,
+    old_path: Option<&str>,
+) -> io::Result<Changes> {
+    let mut git = files_command(worktree)?;
+    git.args(PATCH).args([commit, "--"]);
+    verified(git, path, old_path)
+}
+
+/// A file with conflicts against both of its sides.
+pub(super) fn conflict(worktree: &Path, path: &str) -> io::Result<Changes> {
+    let mut git = files_command(worktree)?;
+    git.arg("--literal-pathspecs").args(super::DIFF);
+    git.args(["--full-index", "--", path]);
+    let result = complete_patch(git)?;
+    // Git prints no record before such a patch, so the index has to say whose it is.
+    let mut git = command(worktree);
+    git.args([
+        "--literal-pathspecs",
+        "ls-files",
+        "--unmerged",
+        "-z",
+        "--",
+        path,
+    ]);
+    let stages = bounded_output(git)?.text;
+    let mut stages = stages.split_terminator('\0').peekable();
+    let same = |stage: &str| stage.split_once('\t').is_some_and(|(_, name)| name == path);
+    if stages.peek().is_none() || !stages.all(same) {
+        return Err(outdated());
+    }
+    // Where one side deleted the file there are no lines to combine, and Git only says so.
+    let headed = result.text.starts_with("diff --");
+    let header = if headed {
+        String::new()
+    } else {
+        format!("diff --cc {path}\n")
+    };
+    Ok(Changes {
+        text: header + &result.text,
+        truncated: result.truncated,
+    })
 }
 
 fn outdated() -> io::Error {
@@ -259,7 +309,8 @@ fn read_status(mut git: Command) -> io::Result<Changes> {
         "--renames",
         "--untracked-files=all",
     ]);
-    bounded_output(git)
+    // Some twenty thousand files, about as many as a view of all changes lists.
+    output_up_to(&mut git, 1024 * 1024)
 }
 
 /// Opens a regular file relative to a capability: no link leads out of the workspace.

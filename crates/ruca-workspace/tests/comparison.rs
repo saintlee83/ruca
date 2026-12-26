@@ -1,4 +1,4 @@
-use ruca_workspace::comparison::{self, Base, Scope};
+use ruca_workspace::comparison::{self, Base, Scope, whole};
 use std::{fs, io, path::Path, process::Command};
 
 fn git(path: &Path, args: &[&str]) -> String {
@@ -408,7 +408,8 @@ fn review_patches_use_full_object_ids_and_stable_prefixes_without_changing_git_d
     fs::write(path.join("file"), "working\n")?;
     let config = fs::read(path.join(".git/config"))?;
     for area in [ChangeView::Unstaged, ChangeView::Staged, ChangeView::Branch] {
-        let (_, patch) = comparison::review_patch(path, area, &Base::Primary, Scope::WorkingTree)?;
+        let list = whole::list(path, area, &Base::Primary, Scope::WorkingTree)?;
+        let patch = list.whole.read(path, &list.files[0])?;
         assert!(patch.text.starts_with("diff --git a/file b/file\n"));
         let index = patch
             .text
@@ -554,14 +555,16 @@ fn viewer_patches_hold_whole_files_until_those_are_too_large() -> io::Result<()>
         fs::write(path.join("file"), whole("before\n"))?;
         git(path, &["commit", "-qam", "whole"]);
         fs::write(path.join("file"), whole("after\n"))?;
-        let view = ChangeView::Unstaged;
-        let (_, all) = comparison::review_patch(path, view, &Base::Primary, Scope::WorkingTree)?;
         let target = Target {
             path: "file".into(),
             old_path: None,
             source: Source::Unstaged,
         };
         let one = target.read(path)?;
+        // The branch view takes its patch from another command.
+        let head = Base::Branch("refs/heads/topic".into());
+        let list = whole::list(path, ChangeView::Branch, &head, Scope::WorkingTree)?;
+        let all = list.whole.read(path, &list.files[0])?;
         assert!(!all.truncated && !one.truncated);
         Ok([all.text, one.text])
     };

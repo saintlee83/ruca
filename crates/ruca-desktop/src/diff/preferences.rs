@@ -135,78 +135,54 @@ impl DiffView {
             self.marks = Some(marks);
         }
     }
+}
 
-    fn fold_all(&mut self, collapsed: bool) {
-        self.folded.clear();
-        if collapsed {
-            self.folded.extend(self.files.iter().map(|file| file.0));
-        }
-        self.comments.reset();
-        self.invalidate_layout();
-    }
+/// Whether the files of a view opened in this window start folded.
+pub(super) fn starts_collapsed(ctx: &Context) -> bool {
+    ctx.data(|data| data.get_temp(Id::new(COLLAPSED)))
+        .unwrap_or(false)
+}
 
-    pub(super) fn combined_controls(&mut self, ui: &mut Ui) -> bool {
-        if self.file_tab {
-            return false;
+/// The bar above several files, `collapsed` if all of them are folded. Says whether the tree
+/// is shown, and whether all of them are to be folded or unfolded now.
+pub(super) fn combined_controls(
+    ui: &mut Ui,
+    count: usize,
+    truncated: bool,
+    collapsed: bool,
+) -> (bool, Option<bool>) {
+    let mut tree = ui
+        .data(|data| {
+            data.get_temp(Id::new(TREE))
+                .or_else(|| data.get_temp(Id::new(TREE_DEFAULT)))
+        })
+        .unwrap_or(false);
+    let mut fold = None;
+    ui.horizontal_wrapped(|ui| {
+        let label = if tree {
+            "Hide file tree"
+        } else {
+            "Show file tree"
+        };
+        if controls::small_icon_button(ui, Icon::PanelLeft, label).clicked() {
+            tree = !tree;
+            ui.data_mut(|data| data.insert_temp(Id::new(TREE), tree));
         }
-        if self.files.is_empty() {
-            if !self.lines.is_empty() {
-                ui.horizontal(|ui| {
-                    whitespace_button(ui);
-                });
-            }
-            return false;
-        }
-        if !self.initialized {
-            self.initialized = true;
-            if ui
-                .data(|data| data.get_temp(Id::new(COLLAPSED)))
-                .unwrap_or(false)
-            {
-                self.fold_all(true);
-                if let Some(at) = self.at
-                    && let Some(file) = self.files.iter().rev().find(|f| f.0 <= at)
-                {
-                    self.fold(file.0, false);
-                }
-            }
-        }
-        let mut tree = ui
-            .data(|data| {
-                data.get_temp(Id::new(TREE))
-                    .or_else(|| data.get_temp(Id::new(TREE_DEFAULT)))
-            })
-            .unwrap_or(false);
-        ui.horizontal_wrapped(|ui| {
-            let label = if tree {
-                "Hide file tree"
-            } else {
-                "Show file tree"
-            };
-            if controls::small_icon_button(ui, Icon::PanelLeft, label).clicked() {
-                tree = !tree;
-                ui.data_mut(|data| data.insert_temp(Id::new(TREE), tree));
-            }
-            let count = self.files.len();
-            ui.weak(if count == 1 {
-                "1 changed file".to_owned()
-            } else {
-                format!("{count} changed files")
-            });
-            let collapsed = self.folded.len() == count;
-            if ui
-                .button(if collapsed {
-                    "Expand All"
-                } else {
-                    "Collapse All"
-                })
-                .clicked()
-            {
-                self.fold_all(!collapsed);
-                ui.data_mut(|data| data.insert_temp(Id::new(COLLAPSED), !collapsed));
-            }
-            whitespace_button(ui);
+        ui.weak(match count {
+            _ if truncated => format!("Only the first {count} changed files are shown."),
+            1 => "1 changed file".to_owned(),
+            _ => format!("{count} changed files"),
         });
-        tree
-    }
+        let label = if collapsed {
+            "Expand All"
+        } else {
+            "Collapse All"
+        };
+        if ui.button(label).clicked() {
+            fold = Some(!collapsed);
+            ui.data_mut(|data| data.insert_temp(Id::new(COLLAPSED), !collapsed));
+        }
+        whitespace_button(ui);
+    });
+    (tree, fold)
 }

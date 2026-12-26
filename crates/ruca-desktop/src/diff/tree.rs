@@ -66,6 +66,11 @@ pub(super) struct Tree {
 }
 
 impl Tree {
+    /// The files are others now. Closed folders stay closed.
+    pub fn reset(&mut self) {
+        self.nodes.clear();
+    }
+
     pub fn show(
         &mut self,
         ui: &mut Ui,
@@ -148,9 +153,14 @@ impl Tree {
                                         };
                                         let mark =
                                             if viewed.contains(header) { "✔ " } else { "" };
+                                        // Not every change has lines to count.
+                                        let lines = match (added, deleted) {
+                                            (0, 0) => String::new(),
+                                            _ => format!("  +{added} −{deleted}"),
+                                        };
                                         let item = egui::Button::selectable(
                                             current == Some(node.file),
-                                            format!("{mark}{name}  +{added} −{deleted}"),
+                                            format!("{mark}{name}{lines}"),
                                         )
                                         .truncate();
                                         if ui

@@ -12,7 +12,7 @@ mod shared_commit;
 mod submodules;
 mod totals;
 use crate::controls::{self, RowFill};
-use crate::diff::{DiffView, Note, Preview, preview_of};
+use crate::diff::{DiffView, Note, Preview, Stack, pointer_held, preview_of};
 use crate::history::History;
 use crate::icons::{self, Icon};
 use crate::job::Job;
@@ -41,8 +41,23 @@ use std::{
     },
 };
 
-/// Rows painted per section; a larger change set is summarized instead of laid out every frame.
-const MAX_ROWS: usize = 400;
+/// A section with more files than this lays out only the rows in view.
+const MANY_ROWS: usize = 400;
+
+/// Whether to leave out a row of a section with `rows` files, as it is out of view. Its room
+/// stays, and a few rows on either side are drawn for the keyboard to go on to.
+fn out_of_view(ui: &mut Ui, rows: usize, height: f32) -> bool {
+    if rows <= MANY_ROWS {
+        return false;
+    }
+    let size = vec2(ui.available_width(), height);
+    let room = Rect::from_min_size(ui.next_widget_position(), size);
+    let out = !ui.is_rect_visible(room.expand2(vec2(0.0, 4.0 * height)));
+    if out {
+        ui.allocate_space(size);
+    }
+    out
+}
 
 type RequestKey = (PathBuf, ChangeView, Target);
 
@@ -81,42 +96,53 @@ impl<'a> PanelTarget<'a> {
     }
 }
 
-/// Whether the pointer may be dragging over a patch, up to the frame that takes its release.
-/// What waits for the end is drawn in the frame after it.
-fn pointer_held(ctx: &egui::Context) -> bool {
-    let (down, released) = ctx.input(|i| (i.pointer.any_down(), i.pointer.any_released()));
-    if released {
-        ctx.request_repaint();
-    }
-    down || released
-}
-
 struct DisplayedPatch {
     generation: u64,
     request: Option<RequestKey>,
     revision: Option<Revision>,
-    truncated: bool,
-    view: DiffView,
+    stack: Stack,
 }
 
-#[derive(Default)]
-struct Load {
+/// What is read of a comparison: its commits, if it has a base, and the rest.
+type Compared<T> = io::Result<(Option<Revision>, T)>;
+
+struct Load<T> {
     requested: Option<RequestKey>,
-    pending: Option<Job<(Option<Revision>, Changes)>>,
+    pending: Option<Job<(Option<Revision>, T)>>,
     revision: Option<Revision>,
-    result: Option<io::Result<Changes>>,
+    result: Option<io::Result<T>>,
     /// Counts finished reads, so a view built from a result knows when it was replaced.
     generation: u64,
     stale: bool,
 }
 
-impl Load {
+impl<T> Default for Load<T> {
+    fn default() -> Self {
+        Self {
+            requested: None,
+            pending: None,
+            revision: None,
+            result: None,
+            generation: 0,
+            stale: false,
+        }
+    }
+}
+
+impl<T: Send + 'static> Load<T> {
     fn busy(&self) -> bool {
         self.pending.is_some()
     }
 
     /// Include the reference and endpoint when matching in-flight branch reads.
-    fn poll(&mut self, ctx: &egui::Context, worktree: &Path, view: ChangeView, target: Target) {
+    fn poll(
+        &mut self,
+        ctx: &egui::Context,
+        worktree: &Path,
+        view: ChangeView,
+        target: Target,
+        read: fn(&Path, ChangeView, &Target) -> Compared<T>,
+    ) {
         let current = (worktree.to_owned(), view, target);
         let moved = self.requested.as_ref() != Some(&current);
         // A refresh keeps the last result on screen. Another worktree's or view's result
@@ -134,7 +160,7 @@ impl Load {
                 self.revision = resolved;
                 ctx.request_repaint();
             }
-            self.result = Some(result.map(|(_, changes)| changes));
+            self.result = Some(result.map(|(_, data)| data));
             self.pending = None;
             self.generation += 1;
         }
@@ -142,7 +168,7 @@ impl Load {
             self.requested = Some(current.clone());
             self.pending = Some(Job::start(ctx, move || {
                 let (path, view, target) = current;
-                comparison::review_patch(&path, view, &target.base, target.scope)
+                read(&path, view, &target)
             }));
         }
     }
@@ -1111,9 +1137,9 @@ pub struct Review {
     pub(crate) pulls_changed: Option<PathBuf>,
     history: Option<History>,
     view: ChangeView,
-    status: Load,
+    status: Load<Changes>,
     parsed: Option<(u64, Status)>,
-    diff: Load,
+    diff: Load<comparison::whole::List>,
     patch: Option<DisplayedPatch>,
     /// The draft, submission and recovery context belong to a single worktree.
     actions: recovery::Actions,
@@ -1133,7 +1159,7 @@ pub struct Review {
     pub(crate) comparisons: HashMap<PathBuf, Selection>,
     base_picker: Option<base_ref::Picker>,
     committed_only: bool,
-    branch_scope: Load,
+    branch_scope: Load<Changes>,
     /// Invalidate independent file tabs even while they are hidden.
     pub(crate) file_generation: u64,
     /// Orca's line counts by path and whether staged, whether a filter of the repository did not
@@ -1383,20 +1409,21 @@ impl Review {
 
     /// Takes the patch off the page, keeping a note that is being written on it.
     fn leave_note(&mut self) {
-        if let Some(patch) = self.patch.take()
-            && patch.view.noting()
+        if let Some(note) = self.patch.take().and_then(|patch| patch.stack.leave())
             && let Some(owner) = &self.worktree
         {
-            self.noted.insert(owner.clone(), patch.view);
+            self.noted.insert(owner.clone(), *note);
         }
     }
 
     /// The notes being written on the changes, by worktree.
     pub(crate) fn unfinished(&self) -> impl Iterator<Item = (&Path, Note)> {
         let shown = self.worktree.as_ref().zip(self.patch.as_ref());
-        let shown = shown.map(|(worktree, patch)| (worktree, &patch.view));
-        (self.noted.iter().chain(shown))
-            .filter_map(|(worktree, view)| Some((&**worktree, view.unfinished()?)))
+        let shown = shown.and_then(|(path, patch)| Some((path, patch.stack.unfinished()?)));
+        let noted = self.noted.iter();
+        (noted.filter_map(|(path, view)| Some((path, view.unfinished()?))))
+            .chain(shown)
+            .map(|(path, note)| (path.as_path(), note))
     }
 
     /// Drops what is kept of a worktree that is gone.
@@ -2540,12 +2567,16 @@ impl Review {
                                 continue;
                             }
                             let mut last_folder: Option<&str> = None;
-                            for entry in entries.iter().take(MAX_ROWS) {
+                            for entry in entries {
                                 // Orca's tree: a row for each folder ahead of its files.
                                 let folder = entry.path.rsplit_once('/').map_or("", |(d, _)| d);
                                 if *show_tree && !folder.is_empty() && last_folder != Some(folder) {
                                     last_folder = Some(folder);
-                                    let rect = Self::folder_row(ui, folder, fill, &p);
+                                    let rect = if out_of_view(ui, entries.len(), 22.0) {
+                                        Rect::NOTHING
+                                    } else {
+                                        Self::folder_row(ui, folder, fill, &p)
+                                    };
                                     if crate::focus::within(ui, rect) && !working {
                                         let within = format!("{folder}/");
                                         let rows = || entries.iter().filter(|e| e.path.starts_with(&within));
@@ -2576,6 +2607,10 @@ impl Review {
                                             }
                                         }
                                     }
+                                }
+                                let module = self.submodules.key(entry, view);
+                                if module.is_none() && out_of_view(ui, entries.len(), 24.0) {
+                                    continue;
                                 }
                                 // A tracked change has a diff to show even when its file is gone.
                                 let picked = self.picked.iter().any(|(p, v)| *p == entry.path && *v == view);
@@ -2609,7 +2644,6 @@ impl Review {
                                 };
                                 let nested = *show_tree && !directory.is_empty();
                                 let left = rect.left() + 8.0 + if nested { 18.0 } else { 0.0 };
-                                let module = self.submodules.key(entry, view);
                                 let left = if let Some(key) = &module {
                                     self.submodules.disclosure(ui, key, rect, left);
                                     left + 18.0
@@ -2843,16 +2877,6 @@ impl Review {
                                     activation = Some(child);
                                 }
                             }
-                            if entries.len() > MAX_ROWS {
-                                ui.label(
-                                    egui::RichText::new(format!(
-                                        "{} more files. View the diff for the full list.",
-                                        entries.len() - MAX_ROWS
-                                    ))
-                                    .size(12.0)
-                                    .weak(),
-                                );
-                            }
                         }
                     });
                 if self.commit_scope.shown() {
@@ -3082,6 +3106,9 @@ impl Review {
             .and_then(|notes| Self::notes_strip(ui, worktree, notes, terminals, None));
         if refresh {
             self.diff.stale = true;
+            if let Some(patch) = &mut self.patch {
+                patch.stack.outdate();
+            }
         }
         let mut target = Target::default();
         if self.view == ChangeView::Branch {
@@ -3105,9 +3132,18 @@ impl Review {
             };
             target = selection.target(self.upstream, scope);
         }
-        self.diff.poll(ui.ctx(), worktree, self.view, target);
+        self.diff.poll(
+            ui.ctx(),
+            worktree,
+            self.view,
+            target,
+            |path, view, target| {
+                let list = comparison::whole::list(path, view, &target.base, target.scope)?;
+                Ok((list.whole.revision().cloned(), list))
+            },
+        );
         match &self.diff.result {
-            Some(Ok(data)) => {
+            Some(Ok(list)) => {
                 let shown = self.patch.as_ref();
                 let current = shown.is_some_and(|old| old.generation == self.diff.generation);
                 // Lines must not move under a drag, nor a note land on another one.
@@ -3118,62 +3154,35 @@ impl Review {
                     let previous = self.patch.take_if(|old| {
                         old.request == self.diff.requested && old.revision == self.diff.revision
                     });
-                    let left = self.patch.take().map(|old| old.view);
-                    // Background filesystem notifications can refresh the same
-                    // patch while a range note is being written. Preserve its
-                    // composer only if the owner and all bytes still match.
-                    let mut view = match previous {
-                        Some(mut old)
-                            if !old.truncated
-                                && !data.truncated
-                                && old.view.matches_patch(&data.text) =>
-                        {
-                            old.view.reread_pictures();
-                            old.view
+                    let stack = if let Some(mut old) = previous {
+                        old.stack.refresh(list.clone());
+                        old.stack
+                    } else {
+                        let mut stack = Stack::new(worktree, list.clone());
+                        if let Some(old) = self.patch.take() {
+                            stack.follow(old.stack);
                         }
-                        previous => {
-                            let mut view = DiffView::new(data.text.clone());
-                            view.compare_pictures(
-                                worktree,
-                                &match (self.view, &self.diff.revision) {
-                                    (ChangeView::Staged, _) => file::Source::Staged,
-                                    (_, Some(revision)) if self.committed_only => {
-                                        file::Source::Committed(revision.clone())
-                                    }
-                                    _ => file::Source::Unstaged,
-                                },
-                            );
-                            if let Some(mut old) = previous {
-                                view.restore_sections(&old.view, old.truncated, data.truncated);
-                                view.keep_pictures(&mut old.view);
-                            } else if let Some(old) = left
-                                .filter(DiffView::noting)
-                                .or_else(|| self.noted.remove(worktree))
-                            {
-                                view.carry_note(&old);
-                            }
-                            view
+                        if stack.unfinished().is_none() {
+                            stack.carry_note(self.noted.remove(worktree));
                         }
+                        stack.notes = true;
+                        // A local preview would show working edits absent from a HEAD patch.
+                        stack.previews = (!self.committed_only).then(|| worktree.to_owned());
+                        stack
                     };
-                    view.notes = true;
-                    // A local preview would show working edits absent from a HEAD patch.
-                    if !self.committed_only {
-                        view.previews = Some(worktree.to_owned());
-                    }
                     self.patch = Some(DisplayedPatch {
                         generation: self.diff.generation,
                         request: self.diff.requested.clone(),
                         revision: self.diff.revision.clone(),
-                        truncated: data.truncated,
-                        view,
+                        stack,
                     });
                 }
-                // The patch still shown, not the one that waits.
-                let shown = self.patch.as_ref();
-                if shown.is_some_and(|patch| patch.truncated) {
-                    notice(ui, "Showing the first 256 KiB.");
-                }
-                if shown.is_some_and(|patch| patch.view.matches_patch("")) {
+                // The files still shown, not those that wait.
+                if self
+                    .patch
+                    .as_ref()
+                    .is_some_and(|patch| patch.stack.is_empty())
+                {
                     controls::empty_state(
                         ui,
                         match self.view {
@@ -3183,12 +3192,10 @@ impl Review {
                         },
                     );
                 } else if let Some(DisplayedPatch {
-                    view: patch,
-                    revision,
-                    ..
+                    stack, revision, ..
                 }) = &mut self.patch
                 {
-                    patch.split = self.split;
+                    stack.split = self.split;
                     let revision = revision
                         .as_ref()
                         .map(|r| (&r.reference, &r.merge_base, &r.head));
@@ -3198,14 +3205,14 @@ impl Review {
                         self.committed_only,
                         revision,
                     );
-                    let note = ui.push_id(key, |ui| patch.show_active(ui, focused)).inner;
+                    let note = ui.push_id(key, |ui| stack.show(ui, focused)).inner;
                     if let Some(note) = note {
                         self.notes
                             .entry(worktree.to_owned())
                             .or_default()
                             .push(note);
                     }
-                    if let Some(file) = patch.previewed.take() {
+                    if let Some(file) = stack.previewed.take() {
                         sent = sent.or(Some(Ask::Preview(PathBuf::from(file))));
                     }
                 }
@@ -3789,12 +3796,14 @@ mod tests {
             result: Some(Ok(shown)),
             ..Default::default()
         };
+        let read = |path: &Path, _, _: &Target| Ok((None, comparison::file::status(path)?));
         // The same worktree keeps its last result on screen while the refresh runs.
         load.poll(
             &ctx,
             Path::new("/a"),
             ChangeView::Summary,
             Target::default(),
+            read,
         );
         assert!(load.result.is_some());
         // Another one must not: its rows would act on this worktree.
@@ -3803,6 +3812,7 @@ mod tests {
             Path::new("/b"),
             ChangeView::Summary,
             Target::default(),
+            read,
         );
         assert!(load.result.is_none());
         assert_eq!(
@@ -3816,6 +3826,7 @@ mod tests {
                 Path::new("/b"),
                 ChangeView::Summary,
                 Target::default(),
+                read,
             );
             if load.result.is_some() {
                 break;

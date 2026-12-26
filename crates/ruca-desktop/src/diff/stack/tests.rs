@@ -1,0 +1,536 @@
+use super::*;
+use crate::diff::{
+    begin_frame,
+    fold_tests::{A, B, C},
+    preference_tests::{MIXED, SPACE},
+};
+use crate::state::Settings;
+use egui::{Event, Modifiers, PointerButton};
+use egui_kittest::{Harness, kittest::Queryable};
+use ruca_workspace::{
+    ChangeView,
+    comparison::{Base, Scope},
+};
+use std::{
+    fs,
+    time::{Duration, Instant},
+};
+
+struct Page {
+    stack: Stack,
+    saved: Vec<Note>,
+    scroll: Option<Id>,
+}
+
+type Window = Harness<'static, Page>;
+
+fn window(stack: Stack) -> Window {
+    let mut h = Harness::builder()
+        .with_size(vec2(980.0, 600.0))
+        .build_state(
+            |ctx, page: &mut Page| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    page.saved.extend(page.stack.show(ui, true));
+                    page.scroll = Some(ui.make_persistent_id(Id::new("scroll_area")));
+                });
+            },
+            Page {
+                stack,
+                saved: vec![],
+                scroll: None,
+            },
+        );
+    crate::configure_style(&h.ctx);
+    h.run_steps(4);
+    h
+}
+
+/// A page whose files are all read.
+fn page(patch: &str, split: bool) -> Window {
+    let mut stack = Stack::of(patch);
+    (stack.split, stack.notes) = (split, true);
+    window(stack)
+}
+
+fn click(h: &mut Window, label: &str) {
+    h.get_by_label(label).click();
+    h.run_steps(3);
+}
+
+fn press(h: &mut Window, modifiers: Modifiers) {
+    h.key_press_modifiers(modifiers, egui::Key::F7);
+    h.run_steps(3);
+}
+
+#[track_caller]
+fn visible(h: &Window, name: &str, expected: bool) {
+    for line in [format!("-original {name}"), format!("+changed {name}")] {
+        let found = h.query_by_label_contains(&line).is_some();
+        assert_eq!(found, expected, "{line}");
+    }
+}
+
+/// Moves the page as the bar beside it does.
+fn scroll(h: &mut Window, by: f32) {
+    let id = h.state().scroll.unwrap();
+    let mut state = State::load(&h.ctx, id).unwrap();
+    state.offset.y += by;
+    state.store(&h.ctx, id);
+    h.step();
+}
+
+fn header(h: &Window, name: &str) -> f32 {
+    let label = format!("Mark {name} as viewed");
+    h.get_by_label(&label).rect().top()
+}
+
+/// Draws until nothing is read any more, and looks at every frame.
+fn finish(h: &mut Window, mut look: impl FnMut(&mut Window)) {
+    let deadline = Instant::now() + Duration::from_secs(60);
+    loop {
+        h.step();
+        look(h);
+        // One of them is held by the page itself.
+        assert!(Arc::strong_count(&h.state().stack.reads) <= READS + 1);
+        if !h.state().stack.reading() {
+            break;
+        }
+        assert!(Instant::now() < deadline, "the files were never read");
+        std::thread::sleep(Duration::from_millis(3));
+    }
+    h.run_steps(2);
+}
+
+fn git(path: &Path, args: &[&str]) {
+    let who = ["-c", "user.name=Test", "-c", "user.email=t@example.invalid"];
+    let mut git = std::process::Command::new("git");
+    git.current_dir(path).args(who).args(args);
+    let out = git.output().unwrap();
+    let error = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "git {args:?}: {error}");
+}
+
+fn lines(name: &str, count: usize) -> String {
+    (1..=count).map(|n| format!("{name} line {n}\n")).collect()
+}
+
+/// Forty changed files, every other one new, with thirty lines each.
+fn repo() -> (tempfile::TempDir, PathBuf) {
+    let tmp = tempfile::tempdir().unwrap();
+    let path = ruca_workspace::canonical_path(tmp.path()).unwrap();
+    git(&path, &["init", "-q", "-b", "main"]);
+    git(&path, &["config", "core.autocrlf", "false"]);
+    let names: Vec<_> = (0..40).map(|n| format!("f{n:02}")).collect();
+    for name in names.iter().step_by(2) {
+        fs::write(path.join(name), "base\n").unwrap();
+    }
+    git(&path, &["add", "."]);
+    git(&path, &["commit", "-qm", "base"]);
+    for name in &names {
+        fs::write(path.join(name), lines(name, 30)).unwrap();
+    }
+    (tmp, path)
+}
+
+fn listed(path: &Path) -> List {
+    let (base, scope) = (Base::Primary, Scope::WorkingTree);
+    whole::list(path, ChangeView::Unstaged, &base, scope).unwrap()
+}
+
+fn read(h: &Window) -> usize {
+    let sections = h.state().stack.sections.iter();
+    sections.filter(|section| section.read()).count()
+}
+
+#[test]
+fn every_file_is_on_the_page_and_read_once_it_comes_near() {
+    let (_tmp, path) = repo();
+    let mut h = window(Stack::new(&path, listed(&path)));
+    h.get_by_label("40 changed files");
+    finish(&mut h, |_| {});
+    h.get_by_label_contains("+f00 line 1\n");
+    assert!((2..12).contains(&read(&h)), "{} read", read(&h));
+    // A new file as well, and one far below.
+    assert!(h.state_mut().stack.reveal("f39"));
+    finish(&mut h, |_| {});
+    h.get_by_label_contains("+f39 line 30");
+    assert!((4..24).contains(&read(&h)), "{} read", read(&h));
+    // A step into a file that is not read yet waits for it.
+    let mut h = window(Stack::new(&path, listed(&path)));
+    press(&mut h, Modifiers::SHIFT);
+    finish(&mut h, |_| {});
+    assert_eq!(h.state().stack.at.map(|at| at.0), Some(39));
+    h.get_by_label_contains("+f39 line 1\n");
+    press(&mut h, Modifiers::NONE);
+    assert_eq!(h.state().stack.at.map(|at| at.0), Some(0));
+}
+
+#[test]
+fn what_is_looked_at_stays_in_place_while_files_load_and_after_a_refresh() {
+    let (_tmp, path) = repo();
+    let mut h = window(Stack::new(&path, listed(&path)));
+    assert!(h.state_mut().stack.reveal("f20"));
+    h.step();
+    let top = header(&h, "f20");
+    // Into the lines of the file before it, whose height is only guessed here.
+    scroll(&mut h, -100.0);
+    let place = header(&h, "f20");
+    assert!((place - top - 100.0).abs() < 1.5, "{top} to {place}");
+    assert!(h.query_by_label_contains("+f19 line 30").is_none());
+    let still = |h: &mut Window| {
+        let now = header(h, "f20");
+        assert!((now - place).abs() < 1.5, "{place} to {now}");
+    };
+    finish(&mut h, still);
+    h.get_by_label_contains("+f19 line 30");
+
+    h.state_mut().stack.fold(19, true);
+    h.run_steps(3);
+    let place = header(&h, "f20");
+    fs::write(path.join("added"), lines("added", 9)).unwrap();
+    fs::write(path.join("f05"), lines("f05", 90)).unwrap();
+    git(&path, &["checkout", "-q", "f10"]);
+    h.state_mut().stack.refresh(listed(&path));
+    finish(&mut h, |h| {
+        let now = header(h, "f20");
+        assert!((now - place).abs() < 1.5, "{place} to {now}");
+    });
+    h.get_by_label("40 changed files");
+    h.get_by_label("Expand f19");
+    // From the page's start what is new above is seen at once.
+    scroll(&mut h, -1e6);
+    finish(&mut h, |_| {});
+    fs::write(path.join("a"), "a\n").unwrap();
+    h.state_mut().stack.refresh(listed(&path));
+    finish(&mut h, |_| {});
+    h.get_by_label("Mark a as viewed");
+}
+
+#[test]
+fn a_refresh_takes_the_mark_of_a_file_that_changed_and_keeps_a_note_whose_file_is_gone() {
+    let (_tmp, path) = repo();
+    let mut stack = Stack::new(&path, listed(&path));
+    stack.notes = true;
+    let mut h = window(stack);
+    finish(&mut h, |_| {});
+    click(&mut h, "Mark f00 as viewed");
+    click(&mut h, "Mark f01 as viewed");
+    // Out of view the marked files are read again all the same.
+    assert!(h.state_mut().stack.reveal("f30"));
+    finish(&mut h, |_| {});
+    let note = Note {
+        path: "f30".into(),
+        source: None,
+        line: 3,
+        start_line: None,
+        selected_text: None,
+        text: "why".into(),
+        sent: false,
+    };
+    let page = &mut h.state_mut().stack;
+    let view = page.sections[30].view.as_mut().unwrap();
+    view.comments.begin(note.clone());
+    fs::write(path.join("f01"), lines("other", 30)).unwrap();
+    // The same bytes, written again.
+    fs::write(path.join("f00"), lines("f00", 30)).unwrap();
+    git(&path, &["checkout", "-q", "f30"]);
+    page.refresh(listed(&path));
+    finish(&mut h, |_| {});
+    let page = &h.state().stack;
+    assert_eq!((&page.viewed, &page.folded), (&[0].into(), &[0].into()));
+    assert_eq!(page.unfinished(), Some(note.clone()));
+    click(&mut h, "Add note");
+    assert_eq!(h.state().saved, [note]);
+    assert!(h.state().stack.unfinished().is_none());
+}
+
+#[test]
+fn large_and_generated_files_wait_for_a_click_and_a_failed_read_can_be_tried_again() {
+    let (_tmp, path) = repo();
+    git(&path, &["checkout", "-q", "."]);
+    git(&path, &["clean", "-qfd"]);
+    fs::write(path.join("f00"), lines("long", 10_001)).unwrap();
+    fs::write(path.join("yarn.lock"), "locked\n").unwrap();
+    fs::write(path.join("z"), "x".repeat(300 * 1024)).unwrap();
+    fs::create_dir(path.join("nested")).unwrap();
+    git(&path.join("nested"), &["init", "-q"]);
+    fs::write(path.join("nested/own"), "own\n").unwrap();
+    let mut h = window(Stack::new(&path, listed(&path)));
+    finish(&mut h, |_| {});
+    assert_eq!(read(&h), 0);
+    h.get_by_label("Large diffs are not shown by default.");
+    h.get_by_label("Generated files are not shown by default.");
+    h.get_by_label("Large files are not shown by default.");
+    h.get_by_label_contains("a repository of its own");
+    // Steps stop there, as there is something to see.
+    press(&mut h, Modifiers::NONE);
+    assert_eq!(h.state().stack.at, Some((0, 0)));
+    let buttons: Vec<_> = h.get_all_by_label("Load diff").collect();
+    assert_eq!(buttons.len(), 3);
+    buttons[1].click();
+    drop(buttons);
+    h.run_steps(2);
+    finish(&mut h, |_| {});
+    h.get_by_label_contains("+locked");
+    assert_eq!(read(&h), 1);
+
+    let lock = path.join("yarn.lock");
+    h.state_mut().stack.outdate();
+    fs::remove_file(&lock).unwrap();
+    finish(&mut h, |_| {});
+    h.get_by_label("Retry");
+    fs::write(&lock, "again\n").unwrap();
+    click(&mut h, "Retry");
+    finish(&mut h, |_| {});
+    h.get_by_label_contains("+again");
+}
+
+/// The patch of a new file with sixty lines.
+fn added(name: &str) -> String {
+    let body: String = (1..=60).map(|n| format!("+{name} {n:02}\n")).collect();
+    format!("diff --git a/{name} b/{name}\n--- a/{name}\n+++ b/{name}\n@@ -0,0 +1,60 @@\n{body}")
+}
+
+/// Drags the pointer, which rests at `to` for some frames.
+fn drag(h: &mut Window, from: egui::Pos2, to: egui::Pos2, frames: usize) {
+    let button = |pos, pressed| Event::PointerButton {
+        pos,
+        button: PointerButton::Primary,
+        pressed,
+        modifiers: Modifiers::NONE,
+    };
+    let events = [Event::PointerMoved(from), button(from, true)];
+    h.input_mut().events.extend(events);
+    h.step();
+    h.input_mut().events.push(Event::PointerMoved(to));
+    h.run_steps(frames);
+    h.input_mut().events.push(button(to, false));
+    h.step();
+}
+
+#[test]
+fn a_drag_at_the_edge_moves_the_page_and_its_lines_get_the_note() {
+    let mut h = page(&(added("one") + &added("two")), false);
+    let line = h.get_by_label("Add note on one:2").rect().center();
+    drag(&mut h, line, egui::pos2(line.x, 595.0), 12);
+    let scrolled = h.state().stack.offset;
+    assert!(scrolled > 40.0, "{scrolled}");
+    h.run_steps(2);
+    assert!(h.query_by_label_contains("one:2-").is_some());
+    // Its note stays open however far its lines are.
+    scroll(&mut h, 1e6);
+    h.run_steps(3);
+    let section = h.state().stack.sections[0].view.as_ref().unwrap();
+    assert!(section.held());
+}
+
+#[test]
+fn text_far_from_the_view_is_let_go_and_its_marks_stay() {
+    let long = "x".repeat(1024 * 1024);
+    let patch: String = (0..24)
+        .map(|n| {
+            A.replace("one", &format!("n{n:02}"))
+                .replace("+another", &format!("+{long}"))
+        })
+        .collect();
+    let mut stack = Stack::of(&patch);
+    stack.fold_all(true);
+    stack.sections[23].view.as_mut().unwrap().mark((true, true));
+    let before = stack.text().len();
+    let mut h = window(stack);
+    h.run_steps(3);
+    // All of them are in view, folded as they are.
+    assert_eq!(h.state().stack.text().len(), before);
+    h.state_mut().stack.tidy(&(0..2), 0);
+    let stack = &h.state().stack;
+    assert!((1024 * 1024..=TEXT).contains(&stack.text().len()));
+    assert!(stack.sections[0].read() && !stack.sections[23].read());
+    assert_eq!(stack.viewed, [23].into());
+    assert!(stack.folded.contains(&23) && stack.sections[23].height.is_some());
+}
+
+#[test]
+fn selected_text_can_still_be_copied_after_it_was_scrolled_away() {
+    let mut h = page(&(added("one") + &added("two")), false);
+    let line = h.get_by_label_contains("+one 01\n").rect();
+    let row = line.height() / 64.0;
+    let at = |n: f32| egui::pos2(line.left() + 1.0, line.top() + (n + 0.5) * row);
+    drag(&mut h, at(4.0), at(6.0), 1);
+    let copied = |h: &mut Window| {
+        h.input_mut().events.push(Event::Copy);
+        h.step();
+        let commands = &h.output().platform_output.commands;
+        commands.iter().find_map(|command| match command {
+            egui::OutputCommand::CopyText(text) => Some(text.clone()),
+            _ => None,
+        })
+    };
+    let text = copied(&mut h).expect("two lines are selected");
+    assert!(text.starts_with("+one 01\n+one 02"), "{text}");
+    scroll(&mut h, 1e6);
+    h.run_steps(3);
+    assert!(
+        h.query_by_label("Mark one as viewed")
+            .is_none_or(|header| header.rect().left() < 0.0)
+    );
+    assert_eq!(copied(&mut h), Some(text));
+}
+
+/// The setting that shows the tree from the start.
+fn show_tree(h: &mut Window) {
+    let settings = Settings {
+        diff_tree_visible: true,
+        ..Settings::default()
+    };
+    begin_frame(&h.ctx, &settings);
+    h.run_steps(3);
+}
+
+#[test]
+fn split_marking_folds_both_sides_and_tree_navigation_keeps_the_check() {
+    let mut h = page(&format!("{A}{B}"), true);
+    visible(&h, "one", true);
+    visible(&h, "two", true);
+    click(&mut h, "Mark one as viewed");
+    visible(&h, "one", false);
+    visible(&h, "two", true);
+    h.get_by_label("Expand one");
+    h.get_by_label("Unmark one as viewed");
+    click(&mut h, "Show file tree");
+    click(&mut h, "✔ one  +2 −1");
+    visible(&h, "one", true);
+    h.get_by_label("Unmark one as viewed");
+    click(&mut h, "Collapse one");
+    visible(&h, "one", false);
+    click(&mut h, "Unmark one as viewed");
+    visible(&h, "one", true);
+    click(&mut h, "Mark two as viewed");
+    visible(&h, "one", true);
+    visible(&h, "two", false);
+    click(&mut h, "Expand two");
+    visible(&h, "two", true);
+    h.get_by_label("Unmark two as viewed");
+}
+
+#[test]
+fn a_long_section_list_still_routes_overlay_clicks_to_the_right_files() {
+    let text = (0..32)
+        .map(|i| A.replace("one", &format!("part{i:02}")))
+        .collect::<String>();
+    let mut h = page(&text, true);
+    click(&mut h, "Mark part00 as viewed");
+    click(&mut h, "Show file tree");
+    let row = h.get_by_label("part12  +2 −1").rect();
+    assert!(
+        h.ctx.screen_rect().contains(row.center()),
+        "tree row {row:?}"
+    );
+    click(&mut h, "part12  +2 −1");
+    assert_eq!(h.state().stack.at, Some((12, 0)));
+    h.get_by_label("Mark part12 as viewed");
+    assert!(h.state_mut().stack.reveal("part23"));
+    h.run_steps(4);
+    click(&mut h, "Mark part23 as viewed");
+    assert_eq!(h.state().stack.viewed, [0, 23].into());
+    assert!(h.state().stack.folded.contains(&23));
+    visible(&h, "part23", false);
+}
+
+#[test]
+fn repeated_filenames_in_different_directories_have_separate_paths_and_checks() {
+    let source = A.replace("one", "src/shared.rs");
+    let tests = A.replace("one", "tests/shared.rs");
+    let mut h = page(&format!("{source}{tests}"), true);
+    click(&mut h, "Mark tests/shared.rs as viewed");
+    visible(&h, "src/shared.rs", true);
+    visible(&h, "tests/shared.rs", false);
+    click(&mut h, "Show file tree");
+    h.get_by_label("src/shared.rs  +2 −1");
+    click(&mut h, "✔ tests/shared.rs  +2 −1");
+    visible(&h, "tests/shared.rs", true);
+    h.get_by_label("Unmark tests/shared.rs as viewed");
+}
+
+#[test]
+fn f7_opens_the_next_section_after_rows_above_it_were_removed() {
+    let mut h = page(&format!("{A}{B}{C}"), true);
+    click(&mut h, "Mark two as viewed");
+    click(&mut h, "Mark one as viewed");
+    press(&mut h, Modifiers::NONE);
+    visible(&h, "one", true);
+    visible(&h, "two", false);
+    click(&mut h, "Collapse one");
+    press(&mut h, Modifiers::NONE);
+    visible(&h, "one", false);
+    visible(&h, "two", true);
+    h.get_by_label("Unmark two as viewed");
+    assert_eq!(h.state().stack.at, Some((1, 5)));
+}
+
+#[test]
+fn folder_visibility_and_bulk_fold_are_window_choices_not_review_marks() {
+    let patch = format!("{}{MIXED}", SPACE.replace("demo.rs", "first.rs"));
+    for split in [false, true] {
+        let mut h = page(&patch, split);
+        assert!(h.query_by_label("demo.rs  +4 −4").is_none());
+        click(&mut h, "Show file tree");
+        click(&mut h, "Mark first.rs as viewed");
+        click(&mut h, "demo.rs  +4 −4");
+        let selected = h.state().stack.at;
+        assert_eq!(selected, Some((1, 0)));
+        click(&mut h, "Hide file tree");
+        click(&mut h, "Whitespace Off");
+        click(&mut h, "Collapse All");
+        assert_eq!(h.state().stack.folded.len(), 2);
+        assert_eq!(h.state().stack.viewed, [0].into());
+        assert_eq!(h.state().stack.at, selected);
+        click(&mut h, "Show file tree");
+        click(&mut h, "demo.rs  +4 −4");
+        assert_eq!(h.state().stack.folded, [0].into());
+        assert_eq!(h.state().stack.viewed, [0].into());
+        // A newly mounted patch inherits the window choices only.
+        h.state_mut().stack = Stack::of(&patch);
+        h.run_steps(3);
+        assert_eq!(h.state().stack.folded.len(), 2);
+        assert!(h.state().stack.viewed.is_empty());
+        h.get_by_label("Hide file tree");
+        click(&mut h, "Expand All");
+        assert!(h.state().stack.folded.is_empty());
+    }
+    let mut h = page(&patch, false);
+    show_tree(&mut h);
+    h.get_by_label("Hide file tree");
+    h.get_by_label("first.rs  +1 −1");
+    assert!(h.state().stack.folded.is_empty() && h.state().stack.viewed.is_empty());
+}
+
+#[test]
+fn collapsing_a_folder_only_hides_its_tree_rows_and_never_a_similarly_named_sibling() {
+    let text = ["src/main.rs", "src/ui/main.rs", "src.rs", "src2/main.rs"]
+        .map(|path| SPACE.replace("demo.rs", path))
+        .join("");
+    let mut h = page(&text, true);
+    show_tree(&mut h);
+    click(&mut h, "Mark src/ui/main.rs as viewed");
+    click(&mut h, "src2/main.rs  +1 −1");
+    let selected = h.state().stack.at;
+    let viewed = h.state().stack.viewed.clone();
+    let folded = h.state().stack.folded.clone();
+    click(&mut h, "Collapse folder src/ui");
+    click(&mut h, "Collapse folder src");
+    assert!(h.query_by_label("src/main.rs  +1 −1").is_none());
+    h.get_by_label("src.rs  +1 −1");
+    h.get_by_label("src2/main.rs  +1 −1");
+    h.get_by_label("Mark src/main.rs as viewed");
+    click(&mut h, "Hide file tree");
+    click(&mut h, "Show file tree");
+    click(&mut h, "Expand folder src");
+    h.get_by_label("Expand folder src/ui");
+    assert_eq!(h.state().stack.at, selected);
+    assert_eq!(h.state().stack.viewed, viewed);
+    assert_eq!(h.state().stack.folded, folded);
+    click(&mut h, "Expand folder src/ui");
+    click(&mut h, "✔ src/ui/main.rs  +1 −1");
+    h.get_by_label("Collapse src/ui/main.rs");
+    assert_eq!(h.state().stack.viewed, viewed);
+}

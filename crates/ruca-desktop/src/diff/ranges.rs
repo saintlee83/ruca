@@ -675,6 +675,10 @@ impl State {
         if self.draft.is_some() {
             ui.input_mut(|i| i.consume_key(Modifiers::COMMAND | Modifiers::SHIFT, Key::A));
         }
+        self.compose(ui)
+    }
+
+    fn compose(&mut self, ui: &Ui) -> Option<Note> {
         let (open, save) = self.draft.as_mut()?.show(ui);
         if save || !open {
             let draft = self.draft.take()?;
@@ -684,5 +688,19 @@ impl State {
             }
         }
         None
+    }
+
+    /// Goes on with a note whose lines are not here to be drawn.
+    pub fn compose_alone(&mut self, ui: &Ui, active: bool) -> Option<Note> {
+        self.begin_frame(ui, active);
+        if !active || !ui.is_enabled() || ui.memory(|m| m.top_modal_layer().is_some()) {
+            return None;
+        }
+        self.compose(ui)
+    }
+
+    /// Whether a note or a selection of lines would end if this was not drawn.
+    pub fn held(&self) -> bool {
+        self.draft.is_some() || self.drag.is_some() || self.selected.is_some()
     }
 }

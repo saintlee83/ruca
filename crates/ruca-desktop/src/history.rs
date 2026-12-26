@@ -5,14 +5,12 @@ pub(crate) mod page;
 pub(crate) use graph::{CommitDiff, Graph, Open, rows::matches};
 
 use crate::controls::{self, RowFill};
-use crate::diff::DiffView;
+use crate::diff::Stack;
 use crate::job::Job;
 use crate::theme;
 use eframe::egui::{self, Margin, pos2};
-use ruca_workspace::Changes;
-use ruca_workspace::comparison::file::Source;
 use ruca_workspace::comparison::history::{self, Row, Scope};
-use ruca_workspace::index::{GitInspect, inspect_git};
+use ruca_workspace::comparison::whole;
 use std::path::{Path, PathBuf};
 
 /// The commits listed; older ones are a terminal's `git log` away.
@@ -108,13 +106,12 @@ fn lanes(painter: &egui::Painter, left: f32, rect: egui::Rect, [above, line, bel
 
 struct Patch {
     id: String,
-    truncated: bool,
-    view: DiffView,
+    stack: Stack,
 }
 
 enum Reply {
     List(Vec<Row>),
-    Diff(String, Changes),
+    Diff(String, whole::List),
 }
 
 pub(super) struct History {
@@ -176,13 +173,7 @@ impl History {
                 history::list(&path, &Scope::All, LIMIT).map(|page| Reply::List(page.rows))
             }
             None => history::recent(&path, LIMIT).map(Reply::List),
-            Some(id) => {
-                let show = GitInspect::CommitDiff {
-                    commit: &id,
-                    path: None,
-                };
-                inspect_git(&path, show).map(|diff| Reply::Diff(id.clone(), diff))
-            }
+            Some(id) => whole::commit(&path, &id).map(|list| Reply::Diff(id, list)),
         }));
     }
 
@@ -206,14 +197,9 @@ impl History {
             self.pending = None;
             match reply {
                 Ok(Reply::List(rows)) => self.rows = rows,
-                Ok(Reply::Diff(id, patch)) => {
-                    let mut view = DiffView::new(patch.text);
-                    view.compare_pictures(&self.path, &Source::Commit(id.clone()));
-                    self.patch = Some(Patch {
-                        id,
-                        truncated: patch.truncated,
-                        view,
-                    });
+                Ok(Reply::Diff(id, list)) => {
+                    let stack = Stack::new(&self.path, list);
+                    self.patch = Some(Patch { id, stack });
                 }
                 Err(e) => self.error = Some(e.to_string()),
             }
@@ -237,11 +223,11 @@ impl History {
                 }
                 return;
             }
-            if patch.truncated {
-                crate::review::notice(ui, "Showing the first 256 KiB.");
+            if patch.stack.is_empty() {
+                controls::empty_state(ui, "No files changed.");
             }
-            patch.view.split = split;
-            patch.view.show(ui);
+            patch.stack.split = split;
+            ui.push_id(&patch.id, |ui| patch.stack.show(ui, true));
             return;
         }
         if let Some(result) = self.action.as_ref().and_then(Job::poll) {
