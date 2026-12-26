@@ -1,6 +1,6 @@
 //! How many lines changed, by file and in all, with the lines of tests and generated files told
 //! apart by Orca's rules, which look at the path alone.
-use super::{Base, comparison, current_head, diff, file, history, root};
+use super::{Base, DIFF, command, comparison, current_head, file, filters, history, root};
 use crate::{Changes, changes::bounded_bytes, invalid};
 use regex_automata::meta::Regex;
 use std::{
@@ -159,7 +159,13 @@ pub fn changed(
         },
         Against::Base(base) => comparison(&path, base)?.merge_base,
     };
-    let mut git = diff(&path);
+    let filters = filters::off(&path, true)?;
+    // A file that only the repository's own filter could tell to be unchanged would count.
+    if filters.filter {
+        return Ok(None);
+    }
+    let mut git = command(&path);
+    git.args(filters.options).args(DIFF);
     git.args(["--numstat", "-z", "--find-renames", &from, "--"]);
     let text = output(git)?;
     if text.truncated {

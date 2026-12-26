@@ -296,13 +296,15 @@ pub fn read(worktree: &Path, base: &Base, scope: Scope) -> io::Result<(String, C
 }
 
 /// `files` for a diff that reads files of the working tree.
+const DIFF: [&str; 4] = ["diff", "--no-ext-diff", "--no-textconv", "--no-color"];
+
 fn diff(path: &Path, files: bool) -> io::Result<Command> {
     let mut git = if files {
         files_command(path)?
     } else {
         command(path)
     };
-    git.args(["diff", "--no-ext-diff", "--no-textconv", "--no-color"]);
+    git.args(DIFF);
     Ok(git)
 }
 
