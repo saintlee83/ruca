@@ -36,14 +36,51 @@ pub fn delayed_events<'e>(
     }
 }
 
+/// Whether an event begins (1) or ends (-1) a section that opens and closes.
+pub fn details_step(event: &pulldown_cmark::Event<'_>) -> i32 {
+    match event {
+        pulldown_cmark::Event::Html(tag) => match &**tag {
+            "<details>" | "<details open>" => 1,
+            "</details>" => -1,
+            _ => 0,
+        },
+        _ => 0,
+    }
+}
+
+/// The events up to the end of the container whose start was the last event taken. `step` is 1
+/// for an event that starts one of its kind and -1 for one that ends it, which is left out.
+pub fn nested_events<'e>(
+    events: &mut impl Iterator<Item = EventIteratorItem<'e>>,
+    step: impl Fn(&pulldown_cmark::Event<'e>) -> i32,
+) -> Vec<(pulldown_cmark::Event<'e>, Range<usize>)> {
+    let mut depth = 1;
+    let mut inside = Vec::new();
+    for (_, event) in events.by_ref() {
+        depth += step(&event.0);
+        if depth == 0 {
+            break;
+        }
+        inside.push(event);
+    }
+    inside
+}
+
 pub fn delayed_events_list_item<'e>(
     events: &mut impl Iterator<Item = EventIteratorItem<'e>>,
 ) -> Vec<(pulldown_cmark::Event<'e>, Range<usize>)> {
     let mut curr_event = events.next();
     let mut total_events = Vec::new();
+    let mut sections = 0;
     loop {
         if let Some(event) = curr_event.take() {
             total_events.push(event.1.clone());
+            sections += details_step(&event.1.0);
+            if sections > 0 {
+                // The lists in a section are its own.
+                curr_event = events.next();
+                continue;
+            }
             if let (_, (pulldown_cmark::Event::End(pulldown_cmark::TagEnd::Item), _range)) = event {
                 return total_events;
             }

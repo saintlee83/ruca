@@ -1,13 +1,18 @@
 //! View one complete CommonMark document. The widget that the user
 //! clicked owns the URL or code text, even when labels repeat in a reply.
 pub(crate) mod links;
-use crate::{controls, icons::Icon, theme, toast};
+use crate::{
+    controls,
+    icons::Icon,
+    markdown::page::{Page, Site, tell_address},
+    theme, toast,
+};
 use eframe::egui::{self, Align, Id, Layout, RichText, Ui};
 use std::{
     path::{Path, PathBuf},
     sync::{
         Arc, Mutex, OnceLock,
-        atomic::{AtomicUsize, Ordering},
+        atomic::{AtomicBool, AtomicUsize, Ordering},
     },
 };
 
@@ -32,6 +37,8 @@ struct State {
     cwd: PathBuf,
     /// Whether a hovered link may be read for its card.
     previews: bool,
+    /// Whether Find looks through it, sections that are folded included.
+    unfold: AtomicBool,
     leading: f32,
     palette: theme::Palette,
     block: AtomicUsize,
@@ -86,6 +93,7 @@ impl Message {
             id: Id::new(("chat-markdown", turn)),
             cwd: cwd.to_owned(),
             previews,
+            unfold: AtomicBool::new(false),
             leading,
             palette,
             block: AtomicUsize::new(0),
@@ -117,13 +125,21 @@ impl Message {
             .ui_stack_info(info);
         cache.render_link = Some(render_link);
         cache.render_code_block = Some(render_code);
-        let shown = ui.scope_builder(scope, |ui| {
-            egui_commonmark::CommonMarkViewer::new().show(ui, cache, text)
-        });
+        let page = Page {
+            id: self.0.id,
+            site: Site::Chat,
+            first: 0,
+            unfold: self.0.unfold.load(Ordering::Relaxed),
+        };
+        let shown = ui.scope_builder(scope, |ui| page.show(ui, cache, text));
         // The cache also draws other pages, whose links and code would lose their buttons.
         cache.render_link = None;
         cache.render_code_block = None;
         shown.response
+    }
+
+    pub fn unfold(&self) {
+        self.0.unfold.store(true, Ordering::Relaxed);
     }
 
     pub fn scrollers(&self) -> Vec<CodeScroll> {
@@ -188,6 +204,13 @@ pub(super) fn preview_item(ui: &mut Ui, path: &Path) -> bool {
     controls::menu_item(ui, icon, label).clicked()
 }
 
+/// Opens what a link of the reply leads to in the workspace, as a click on it does.
+pub(crate) fn open_link(ui: &Ui, href: &str) {
+    if let Some(message) = Message::current(ui) {
+        let _ = message.0.file.set(FileAction::Open(href.into()));
+    }
+}
+
 fn render_link(ui: &mut Ui, href: &str, label: egui::text::LayoutJob) {
     let Some(message) = Message::current(ui) else {
         ui.label(label);
@@ -203,9 +226,13 @@ fn render_link(ui: &mut Ui, href: &str, label: egui::text::LayoutJob) {
     ui.ctx().accesskit_node_builder(response.id, |node| {
         node.set_role(egui::accesskit::Role::Link)
     });
-    if web && message.0.previews {
-        super::github_links::peek(ui, &response, &message.0.cwd, href);
-    }
+    let carded =
+        web && message.0.previews && super::github_links::peek(ui, &response, &message.0.cwd, href);
+    let response = if web && !carded {
+        tell_address(response, href)
+    } else {
+        response
+    };
     if response.secondary_clicked() {
         let target = if web {
             Target::Web(href.into())

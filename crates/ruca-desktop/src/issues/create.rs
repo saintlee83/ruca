@@ -3,7 +3,7 @@
 
 use crate::{controls, job::Job, theme, toast};
 use eframe::egui::{self, RichText, Ui};
-use egui_commonmark::{CommonMarkCache, CommonMarkViewer};
+use egui_commonmark::CommonMarkCache;
 use ruca_workspace::github::{
     MAX_REVIEW_BODY,
     issues::{
@@ -439,9 +439,7 @@ impl Dialog {
             if self.draft.body.trim().is_empty() {
                 ui.weak("No description.");
             } else {
-                CommonMarkViewer::new()
-                    .explicit_image_uri_scheme(true)
-                    .show(ui, markdown, &self.draft.body);
+                crate::markdown::text(ui, markdown, &self.draft.body);
             }
         } else {
             let label = ui.label("Title");

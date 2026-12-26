@@ -123,19 +123,29 @@ pub struct Style {
     pub strikethrough: bool,
     pub quote: bool,
     pub code: bool,
+    pub underline: bool,
+    pub subscript: bool,
+    pub superscript: bool,
 }
 
 impl Style {
     pub fn to_richtext(&self, ui: &Ui, text: &str) -> RichText {
         let mut text = RichText::new(text);
         // Optional, local to this viewer. egui has no line height in TextStyle.
+        let prose = ui
+            .stack()
+            .iter()
+            .find_map(|frame| {
+                frame
+                    .tags()
+                    .get_downcast::<f32>("commonmark.prose-line-height")
+            })
+            .copied();
         if self.heading.is_none()
             && !self.code
-            && let Some(height) = ui.stack().iter().find_map(|frame| {
-                frame.tags().get_downcast::<f32>("commonmark.prose-line-height")
-            })
+            && let Some(height) = prose
         {
-            text = text.line_height(Some(*height));
+            text = text.line_height(Some(height));
         }
 
         if let Some(level) = self.heading {
@@ -200,6 +210,25 @@ impl Style {
             text = text.code();
         }
 
+        if self.underline {
+            text = text.underline();
+        }
+
+        if self.subscript || self.superscript {
+            // Text starts at the top of its line, which is centered in its row. So small text in a
+            // line as tall as the others is raised, and in a shorter one it is lowered by half of
+            // what is missing.
+            let row = prose.unwrap_or_else(|| ui.text_style_height(&TextStyle::Body));
+            let [body, small] =
+                [TextStyle::Body, TextStyle::Small].map(|style| style.resolve(ui.style()).size);
+            let lowered = if self.superscript {
+                0.0
+            } else {
+                2.0 * (body - small) + 4.0
+            };
+            text = text.size(small).line_height(Some(row - lowered));
+        }
+
         text
     }
 }
@@ -239,6 +268,8 @@ impl Link {
 pub struct Image {
     pub uri: String,
     pub alt_text: Vec<RichText>,
+    /// The width and height the document asks for, as `<width>x<height>`. Each can be empty.
+    pub size: String,
 }
 
 impl Image {
@@ -255,6 +286,7 @@ impl Image {
         Self {
             uri,
             alt_text: Vec::new(),
+            size: String::new(),
         }
     }
 
@@ -425,6 +457,11 @@ fn default_theme(ui: &Ui) -> &str {
     }
 }
 
+/// Draws the line that opens and closes a section, and tells whether it is open. Gets the
+/// section's number in the document, whether the document asks for it open, and its summary:
+/// as plain text, and as something to call once where it is to be drawn.
+pub type RenderDetails = fn(&mut Ui, usize, bool, &str, &mut dyn FnMut(&mut Ui)) -> bool;
+
 /// A cache used for storing content such as images.
 #[derive(Debug)]
 pub struct CommonMarkCache {
@@ -440,6 +477,10 @@ pub struct CommonMarkCache {
     pub render_link: Option<fn(&mut Ui, &str, LayoutJob)>,
     /// Optional replacement for a complete code block before it is laid out.
     pub render_code_block: Option<fn(&mut Ui, Option<&str>, &str, f32)>,
+    /// Optional replacement for a picture. Gets the destination of the link it is in, if any.
+    pub render_image: Option<fn(&mut Ui, &Image, Option<&str>)>,
+    /// Needed for the `<details>` events of `CommonMarkViewer::show_events`.
+    pub render_details: Option<RenderDetails>,
 
     link_hooks: HashMap<String, bool>,
 
@@ -459,6 +500,8 @@ impl Default for CommonMarkCache {
             },
             render_link: None,
             render_code_block: None,
+            render_image: None,
+            render_details: None,
             link_hooks: HashMap::new(),
             scroll: Default::default(),
             has_installed_loaders: false,

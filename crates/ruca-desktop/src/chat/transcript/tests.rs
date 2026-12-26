@@ -453,6 +453,8 @@ struct Quiet<'a> {
     chat: Chat,
     time: f64,
     dialog: bool,
+    /// The middle of each text painted last.
+    places: Vec<(String, egui::Pos2)>,
 }
 
 impl<'a> Quiet<'a> {
@@ -468,6 +470,7 @@ impl<'a> Quiet<'a> {
             chat,
             time: 0.,
             dialog: false,
+            places: vec![],
         }
     }
 
@@ -502,12 +505,34 @@ impl<'a> Quiet<'a> {
                 .shapes
                 .into_iter()
                 .filter_map(|s| match s.shape {
-                    egui::Shape::Text(t) => Some((t.galley.text().to_owned(), t.pos.y)),
+                    egui::Shape::Text(t) => Some((
+                        t.galley.text().to_owned(),
+                        egui::Rect::from_min_size(t.pos, t.galley.size()),
+                    )),
                     _ => None,
                 })
-                .collect();
+                .collect::<Vec<_>>();
         }
-        texts
+        let middle = |(text, rect): &(String, egui::Rect)| (text.clone(), rect.center());
+        self.places = texts.iter().map(middle).collect();
+        let top = |(text, rect): (String, egui::Rect)| (text, rect.top());
+        texts.into_iter().map(top).collect()
+    }
+
+    /// Clicks what is painted as `text`.
+    fn click(&mut self, text: &str) {
+        let found = self.places.iter().find(|(painted, _)| painted == text);
+        let pos = found.unwrap_or_else(|| panic!("no {text}")).1;
+        for pressed in [true, false] {
+            let button = Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: Modifiers::NONE,
+            };
+            self.run(1, vec![Event::PointerMoved(pos), button]);
+        }
+        self.run(3, vec![]);
     }
 
     /// Leaves the end of the chat, as a reader does.
@@ -847,5 +872,63 @@ fn an_earlier_page_of_an_idle_chat_shows_what_was_allowed_in_it() -> io::Result<
     move_to(&mut h, 120.);
     wait(&mut h, |h| page(h) == (7, 56));
     wait(&mut h, |h| h.query_by_label("You allowed Bash").is_some());
+    Ok(())
+}
+
+#[test]
+fn a_section_and_a_picture_change_the_room_of_their_turn_only() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let fixture = Fixture::new(root.path(), 25)?;
+    let answer = "UPDATE turns SET answer=?1 WHERE (number=5)=?2";
+    let lines: String = (0..60).map(|n| format!("line {n}\n\n")).collect();
+    fixture.db.execute(answer, params![lines, false]).unwrap();
+    let inside = "text\n\n".repeat(20);
+    let text = format!(
+        "![shot](https://a.example/1.png)\n\n<details><summary>Log</summary>\n\n{inside}</details>"
+    );
+    fixture.db.execute(answer, params![text, true]).unwrap();
+    let mut h = Quiet::new(&fixture, root.path());
+    crate::image_decode::install(&h.ctx);
+    let (go, gate) = std::sync::mpsc::channel::<()>();
+    let gate = std::sync::Mutex::new(gate);
+    crate::markdown::use_web(
+        &h.ctx,
+        std::sync::Arc::new(move |_| {
+            let wait = Duration::from_secs(60);
+            gate.lock()
+                .unwrap()
+                .recv_timeout(wait)
+                .map_err(io::Error::other)?;
+            let kind = image::ImageFormat::Png;
+            Ok(crate::image_decode::fixtures::raster(kind, 30, 400))
+        }),
+    );
+    h.run(4, vec![]);
+    h.detach();
+    let room = |h: &Quiet<'_>, turn: usize| h.chat.transcript.measured[turn - 1].size.y;
+    let above = |h: &Quiet<'_>, turn: usize| -> f32 { (1..turn).map(|t| room(h, t) + 12.).sum() };
+    h.offset(Some(above(&h, 5)));
+    h.run(4, vec![]);
+    let folded = room(&h, 5);
+    h.click("Load image");
+    h.click("Log");
+    let open = room(&h, 5);
+    assert!(open > folded + 300., "{folded} to {open}");
+
+    // Out of sight again, too far above to be drawn, and only then the picture comes.
+    h.offset(Some(above(&h, 6) + 260.));
+    let texts = h.run(4, vec![]);
+    let inside =
+        |(text, y): &&(String, f32)| text.starts_with("line ") && (200. ..300.).contains(y);
+    let (line, y) = texts.iter().find(inside).unwrap();
+    go.send(()).unwrap();
+    std::thread::sleep(Duration::from_millis(300));
+    assert_eq!(top_of(&h.run(4, vec![]), line), *y);
+    assert_eq!(room(&h, 5), open);
+    // Back in sight it takes its room, and what is read stays where it was.
+    h.offset(Some(h.offset(None) - 100.));
+    let now = top_of(&h.run(4, vec![]), line);
+    assert!(room(&h, 5) > open + 300., "{open} to {}", room(&h, 5));
+    assert!((now - y - 100.).abs() < 2., "from {y} to {now}");
     Ok(())
 }

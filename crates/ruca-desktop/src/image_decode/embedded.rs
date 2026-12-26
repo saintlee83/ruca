@@ -82,7 +82,10 @@ impl TextureLoader for Embedded {
         options: egui::TextureOptions,
         _: SizeHint,
     ) -> TextureLoadResult {
-        if !uri.starts_with("bytes://workspace/") && !uri.starts_with("bytes://dropped/") {
+        if !["bytes://workspace/", "bytes://dropped/", "bytes://web/"]
+            .iter()
+            .any(|kind| uri.starts_with(kind))
+        {
             return Err(LoadError::NotSupported);
         }
         let uri = base(uri);

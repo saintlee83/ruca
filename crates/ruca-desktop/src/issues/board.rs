@@ -611,7 +611,7 @@ impl Pages {
                                     // Jira sends structured documents or plain text, not Markdown.
                                     ui.label(body);
                                 } else {
-                                    egui_commonmark::CommonMarkViewer::new().show(ui, markdown,body);
+                                    crate::markdown::text(ui, markdown, body);
                                 }
                             };
                             if editing {

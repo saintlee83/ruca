@@ -2,7 +2,7 @@ MIT License
 
 Copyright (c) 2026 Lovecast Inc.
 egui-winit portions Copyright (c) 2018-2021 Emil Ernerfeldt <emil.ernerfeldt@gmail.com>
-egui_commonmark_backend portions Copyright (c) 2022-2025 Erlend Walstad
+egui_commonmark and egui_commonmark_backend portions Copyright (c) 2022-2025 Erlend Walstad
 vt100 portions Copyright (c) 2016 Jesse Luehrs
 VS Code default theme portions Copyright (c) 2015 - present Microsoft Corporation
 GitHub theme portions Copyright (c) 2020 Primer

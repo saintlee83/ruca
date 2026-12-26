@@ -1,7 +1,7 @@
 //! egui omits offscreen labels from the visible paint list. Measure on a
 //! discarded, noninteractive layer so identical occurrences keep their own
 //! positions. The actual preview retains its links, selection and code copy.
-use super::{CommonMarkCache, Content, Id, Search, Ui, egui, markdown, theme};
+use super::{CommonMarkCache, Content, Id, Page, Search, Ui, egui, markdown, theme};
 use egui::{Align, Color32, Rect, vec2};
 use regex::{Regex, RegexBuilder};
 
@@ -23,6 +23,7 @@ pub(super) fn measure(
     cache: &mut CommonMarkCache,
     content: &Content<'_>,
     bounds: Rect,
+    page: Page,
 ) -> (markdown::Geometry, egui::layers::PaintList) {
     let layer = egui::LayerId::new(egui::Order::Background, id.with("preview-measure"));
     let mut measure = Ui::new(
@@ -38,6 +39,7 @@ pub(super) fn measure(
     measure.set_clip_rect(Rect::EVERYTHING);
     let layout = markdown::show(
         &mut measure,
+        page,
         cache,
         content.text,
         content.first_line,
@@ -73,7 +75,7 @@ impl Hits {
         bounds: Rect,
         pattern: &Regex,
     ) {
-        let (layout, list) = measure(ui, id, cache, content, bounds);
+        let (layout, list) = measure(ui, id, cache, content, bounds, content.page(id, true));
         let origin = vec2(bounds.left(), layout.body_top);
         // The first pass of a new table/grid is an invisible sizing pass.
         // Its content becomes paintable when egui repeats the layout.

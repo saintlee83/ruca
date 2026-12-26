@@ -1,15 +1,22 @@
 //! Orca's Markdown preview: front matter as a separate block, pictures of the workspace shown,
 //! GitHub's callouts and code copies as egui_commonmark draws them, and sections laid out one
-//! at a time so a table of contents can scroll to each.
+//! at a time so a table of contents can scroll to each. [`page`] draws every other Markdown too.
 
+pub(crate) mod html;
+pub(crate) mod page;
 #[cfg(target_os = "macos")]
 pub(crate) mod pdf;
+mod pictures;
 pub(crate) mod review;
 
 use eframe::egui::{self, Align, RichText, Ui};
 use pulldown_cmark::{Event, LinkType, Options, Parser, Tag, TagEnd};
 use std::path::{Component, Path, PathBuf};
 use std::{borrow::Cow, collections::BTreeMap};
+
+pub(crate) use page::text;
+#[cfg(test)]
+pub(crate) use pictures::tests::use_web;
 
 /// Only matching fences at the start of a file delimit YAML or TOML metadata.
 /// Borrow the inner text and the body; the source, including both fences, stays untouched.
@@ -76,6 +83,23 @@ fn parser(text: &str) -> Parser<'_> {
     Parser::new_ext(text, options())
 }
 
+/// The document as it is drawn: without HTML of its own.
+fn events(text: &str) -> html::Events<'_> {
+    html::shape(text, &mut parser(text).into_offset_iter())
+}
+
+/// Says so if `text` is for an agent and has a comment in HTML: its page leaves that out, and the
+/// agent reads it. One in code counts too, as what stands before it here can differ from the page.
+pub(crate) fn tell_of_comments(ctx: &egui::Context, text: &str) {
+    if text.contains("<!--") {
+        crate::toast::info(
+            ctx,
+            "The prompt has a hidden comment (<!-- … -->), which pages leave out. It can carry \
+             instructions, so read the prompt before you send it.",
+        );
+    }
+}
+
 fn options() -> Options {
     Options::ENABLE_TABLES
         | Options::ENABLE_TASKLISTS
@@ -84,19 +108,25 @@ fn options() -> Options {
         | Options::ENABLE_DEFINITION_LIST
 }
 
-/// Text shown by CommonMark. Emphasis, links and inline code can split one
-/// phrase across widgets. Soft breaks draw a space. Block boundaries and
-/// images break continuity without contributing markup or metadata.
+/// Text shown by CommonMark, with every section open. Emphasis, links and
+/// inline code can split one phrase across widgets. Soft breaks draw a space.
+/// Block boundaries and images break continuity without contributing markup
+/// or metadata.
 pub(crate) fn search_text(body: &str) -> String {
     let inline = |tag| {
         matches!(
             tag,
-            TagEnd::Strong | TagEnd::Emphasis | TagEnd::Strikethrough | TagEnd::Link
+            TagEnd::Strong
+                | TagEnd::Emphasis
+                | TagEnd::Strikethrough
+                | TagEnd::Link
+                | TagEnd::Subscript
+                | TagEnd::Superscript
         )
     };
     let mut images = 0usize;
     let mut text = String::with_capacity(body.len());
-    for event in parser(body) {
+    for (event, _) in events(body) {
         match event {
             Event::Start(Tag::Image { .. }) => images += 1,
             Event::End(TagEnd::Image) => {
@@ -104,9 +134,8 @@ pub(crate) fn search_text(body: &str) -> String {
                 text.push('\n');
             }
             _ if images > 0 => {}
-            Event::Text(run) | Event::Code(run) | Event::Html(run) | Event::InlineHtml(run) => {
-                text.push_str(&run)
-            }
+            Event::Text(run) | Event::Code(run) => text.push_str(&run),
+            Event::InlineHtml(_) => {}
             Event::SoftBreak => text.push(' '),
             Event::Start(tag) if inline(tag.to_end()) => {}
             Event::End(tag) if inline(tag) => {}
@@ -119,6 +148,7 @@ pub(crate) fn search_text(body: &str) -> String {
 
 /// Split on top-level headings only. Let CommonMark distinguish headings
 /// from literal lines inside indented code, nested lists and longer fences.
+/// One in `<details>` belongs to the section around it, as one in a list does.
 pub fn sections(text: &str, first_line: usize) -> Vec<Section<'_>> {
     let mut out = Vec::new();
     let mut section = Section {
@@ -131,8 +161,9 @@ pub fn sections(text: &str, first_line: usize) -> Vec<Section<'_>> {
     let mut start = 0;
     let mut depth = 0;
     let mut heading = false;
-    let mut events = parser(text).into_offset_iter();
-    while let Some((event, span)) = events.next() {
+    let mut source = parser(text).into_offset_iter();
+    for (event, span) in html::shape(text, &mut source) {
+        let step = html::step(&event);
         match event {
             Event::Start(tag) => {
                 if let Tag::Link { link_type, id, .. } | Tag::Image { link_type, id, .. } = &tag
@@ -140,13 +171,14 @@ pub fn sections(text: &str, first_line: usize) -> Vec<Section<'_>> {
                         link_type,
                         LinkType::Reference | LinkType::Collapsed | LinkType::Shortcut
                     )
-                    && let Some(definition) = events.reference_definitions().get(id)
+                    && let Some(definition) = source.reference_definitions().get(id)
                 {
                     let range = definition.span.clone();
                     section.references.insert(range.start, &text[range]);
                 }
                 if depth == 0
-                    && let Tag::Heading { level, .. } = tag
+                    // One of HTML can stand in the middle of a block.
+                    && let Tag::Heading { level, id: None, .. } = tag
                 {
                     let at = span.start;
                     section.text = &text[start..at];
@@ -164,18 +196,13 @@ pub fn sections(text: &str, first_line: usize) -> Vec<Section<'_>> {
                     };
                     heading = true;
                 }
-                depth += 1;
             }
-            Event::End(tag) => {
-                depth -= 1;
-                if matches!(tag, TagEnd::Heading(_)) {
-                    heading = false;
-                }
-            }
+            Event::End(TagEnd::Heading(_)) => heading = false,
             Event::Text(label) | Event::Code(label) if heading => section.title.push_str(&label),
             Event::SoftBreak if heading => section.title.push(' '),
             _ => {}
         }
+        depth += step;
     }
     if start < text.len() {
         section.text = &text[start..];
@@ -195,7 +222,7 @@ pub fn anchored(text: &str, first_line: usize, name: &str) -> Option<(usize, usi
     let sections = sections(text, first_line);
     let (mut index, mut end) = (0, sections.first()?.text.len());
     // The whole text once: what a section renders repeats every definition it refers to.
-    for (event, span) in parser(text).into_offset_iter() {
+    for (event, span) in events(text) {
         match event {
             Event::Start(Tag::Heading { .. }) => {
                 heading = true;
@@ -263,7 +290,7 @@ pub fn with_pictures(
     given: &mut std::collections::HashMap<String, crate::image_decode::Link>,
     read: impl Fn(&Path) -> Option<(Vec<u8>, Option<crate::image_decode::Revision>)>,
 ) -> String {
-    if !text.contains("![") {
+    if !text.contains("![") && !text.contains('<') {
         return text.to_owned();
     }
     let workspace = crate::slash_path(workspace);
@@ -271,18 +298,20 @@ pub fn with_pictures(
     let mut shown = String::with_capacity(text.len());
     let mut copied = 0;
     let mut unread = std::collections::HashSet::new();
-    let mut events = parser(text).into_offset_iter();
+    let mut events = events(text).into_iter();
     // Asked of the parser: an image-looking literal in code is part of the rendered text and
     // must never become a private loader URL.
     while let Some((event, whole)) = events.next() {
         let Event::Start(Tag::Image {
             link_type,
             dest_url,
+            id,
             ..
         }) = event
         else {
             continue;
         };
+        let tag = html::is_tag(link_type, &id);
         let label = whole.start + 2;
         let (mut end, mut depth) = (label, 1);
         for (event, span) in events.by_ref() {
@@ -326,19 +355,25 @@ pub fn with_pictures(
             );
         }
         shown.push_str(&text[copied..whole.start]);
-        // In angle brackets: the workspace's own path can hold spaces and parentheses.
-        shown.push_str(&format!("![{}](<", &text[label..end]));
+        copied = whole.end;
+        let mut address = String::with_capacity(uri.len());
         for c in uri.chars() {
             match c {
                 // They would end the address, or the table's cell it is in.
-                '<' | '>' | '\\' | '&' | '|' | '\n' | '\r' => {
-                    shown.push_str(&format!("&#{};", u32::from(c)));
+                '<' | '>' | '"' | '\\' | '&' | '|' | '\n' | '\r' => {
+                    address.push_str(&format!("&#{};", u32::from(c)));
                 }
-                c => shown.push(c),
+                c => address.push(c),
             }
         }
-        shown.push_str(">)");
-        copied = whole.end;
+        if tag {
+            // The first of two addresses counts.
+            let rest = &text[whole.start + "<img".len()..whole.end];
+            shown.push_str(&format!("<img src=\"{address}\"{rest}"));
+            continue;
+        }
+        // In angle brackets: the workspace's own path can hold spaces and parentheses.
+        shown.push_str(&format!("![{}](<{address}>)", &text[label..end]));
         // The parser leaves the empty brackets of `![name][]` out of the picture.
         if link_type == LinkType::Collapsed && text[copied..].starts_with("[]") {
             copied += 2;
@@ -369,7 +404,7 @@ pub(crate) fn wanted_anchor(id: egui::Id) -> egui::Id {
 /// in the folder Ruca was started in, or open it with whatever claims its scheme.
 fn render_link(ui: &mut Ui, href: &str, label: egui::text::LayoutJob) {
     if crate::chat::web_link(href) {
-        ui.hyperlink_to(label, href);
+        page::tell_address(ui.hyperlink_to(label, href), href);
         return;
     }
     let link = ui.link(label).on_hover_text(href);
@@ -379,9 +414,10 @@ fn render_link(ui: &mut Ui, href: &str, label: egui::text::LayoutJob) {
 }
 
 /// Draws the preview: the front matter's lines, then each section. Scrolls to the section
-/// `scroll_to` names, when one does.
+/// `scroll_to` names, when one does. `page` keeps which parts of the document are unfolded.
 pub fn show(
     ui: &mut Ui,
+    mut page: page::Page,
     cache: &mut egui_commonmark::CommonMarkCache,
     text: &str,
     first_line: usize,
@@ -415,9 +451,9 @@ pub fn show(
     cache.render_link = Some(render_link);
     for (index, section) in sections(text, first_line).iter().enumerate() {
         let top = ui.cursor().top();
-        let rendered =
-            egui_commonmark::CommonMarkViewer::new().show(ui, cache, &section.rendered_source());
-        geometry.sections.push(rendered.response.rect);
+        let (rendered, unfolding) = page.show(ui, cache, &section.rendered_source());
+        page.first += unfolding;
+        geometry.sections.push(rendered.rect);
         if scroll_to == Some(index) {
             let rect = egui::Rect::from_x_y_ranges(ui.max_rect().x_range(), top..=top + 40.0);
             ui.scroll_to_rect(rect, Some(Align::TOP));
@@ -460,6 +496,64 @@ mod tests {
         ] {
             assert_eq!(split_front_matter(text), (None, text));
         }
+    }
+
+    #[test]
+    fn html_is_found_by_its_words_and_a_section_that_folds_is_not_cut() {
+        let text = "# One\n<h2 align=center>Two &amp; more</h2>\n<details>\n<summary>See</summary>\n\n\
+            ## Inside\n\n</details>\n\n## Three\nH<sub>2</sub>O <!-- hidden -->\n";
+        let found = sections(text, 1);
+        let titles: Vec<_> = found.iter().map(|s| (s.title.as_str(), s.line)).collect();
+        assert_eq!(titles, [("One", 1), ("Three", 10)]);
+        assert_eq!(found.iter().map(|s| s.text).collect::<String>(), text);
+        assert_eq!(anchored(text, 1, "two--more"), Some((0, 1)));
+        assert_eq!(anchored(text, 1, "inside"), Some((0, 1)));
+        assert_eq!(anchored(text, 1, "three"), Some((1, 10)));
+        let words = search_text(text);
+        assert!(words.contains("H2O"), "{words}");
+        assert!(words.contains("See\nInside\nThree"), "{words}");
+        assert!(!words.contains("hidden") && !words.contains('<'), "{words}");
+    }
+
+    #[test]
+    fn a_picture_of_the_workspace_can_stand_in_a_tag() {
+        let ctx = egui::Context::default();
+        let asked = std::cell::RefCell::new(vec![]);
+        let shown = with_pictures(
+            &ctx,
+            "<p align=center>\n<IMG width=40 alt='a \"b\"' src='img/a&amp;b.png'>\n</p>\n\n\
+             |x|\n|-|\n|<img src=c.png>|\n\n> <img\n> src=\"../out.png\"> <img src=\"https://x/d.png\">\n",
+            Path::new("/w \"1\""),
+            Path::new("docs"),
+            &mut Default::default(),
+            |path| {
+                asked.borrow_mut().push(path.to_owned());
+                Some((vec![1], None))
+            },
+        );
+        let read: Vec<PathBuf> = asked.into_inner();
+        let expected = ["docs/img/a&b.png", "docs/c.png", "out.png"].map(PathBuf::from);
+        assert_eq!(read, expected);
+        let images: Vec<_> = events(&shown)
+            .into_iter()
+            .filter_map(|(event, _)| match event {
+                Event::Start(Tag::Image { dest_url, id, .. }) => {
+                    Some((dest_url.into_string(), id.into_string()))
+                }
+                _ => None,
+            })
+            .collect();
+        let own =
+            |path: &str, size: &str| (format!("bytes://workspace/w \"1\"/{path}"), size.into());
+        assert_eq!(
+            images,
+            [
+                own("docs/img/a&b.png", "40x"),
+                own("docs/c.png", "x"),
+                own("out.png", "x"),
+                ("https://x/d.png".into(), "x".into()),
+            ]
+        );
     }
 
     #[test]
