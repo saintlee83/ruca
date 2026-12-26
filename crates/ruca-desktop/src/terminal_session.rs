@@ -3,7 +3,7 @@ use crate::job::Job;
 pub(crate) use directory::decode as decode_uri_path;
 use eframe::egui;
 use ruca_sessions::{Info, Session, State, Store, Uuid, agent_report};
-use ruca_terminal::{Callbacks, KeyboardModes, Parser, Screen};
+use ruca_terminal::{Callbacks, KeyboardModes, Parser, Screen, View};
 use std::{
     io,
     num::NonZeroU16,
@@ -29,6 +29,8 @@ pub(super) struct Attachment {
     /// What a running session says about output it cannot save now.
     pub unsaved: Option<String>,
     requested_size: Option<(u16, u16)>,
+    /// What the session was told of how it is shown.
+    told: View,
     /// When the session last printed something that was not the echo of typing.
     pub output_at: Option<Instant>,
     input_at: Option<Instant>,
@@ -59,11 +61,14 @@ struct Titles(
     Option<(u8, u8)>,
     /// OSC 7501: what an agent says it is doing, and whether that is news.
     Option<(agent_report::State, bool)>,
+    /// Whether a program follows the focus (1004) or the colors (2031), or may do so.
+    bool,
 );
 
 impl Callbacks for Titles {
     fn terminal_reset(&mut self, _: &mut Screen) {
         self.4 = KeyboardModes::default();
+        self.8 = false;
     }
 
     fn set_window_title(&mut self, _: &mut Screen, title: &[u8]) {
@@ -114,6 +119,12 @@ impl Callbacks for Titles {
             self.5
                 .extend_from_slice(format!("\x1b[?{flags}u").as_bytes());
         }
+        if prefix == Some(b'?')
+            && matches!(c, 'h' | 'l')
+            && params.iter().any(|mode| matches!(mode, [1004 | 2031]))
+        {
+            self.8 = c == 'h';
+        }
     }
 
     /// OSC 52: text a program copies, in base64.
@@ -136,6 +147,7 @@ fn reset_modes(parser: &mut Parser<Titles>) {
     let state = parser.callbacks_mut();
     state.4 = KeyboardModes::default();
     state.5.clear();
+    state.8 = false;
 }
 
 /// Only old workers and ended sessions need an immediate local reset.
@@ -252,6 +264,7 @@ impl Attachment {
             owner_keyboard: None,
             unsaved: None,
             requested_size: None,
+            told: View::default(),
             output_at: None,
             input_at: None,
             active_at: Instant::now(),
@@ -281,7 +294,8 @@ impl Attachment {
         }
         if first != self.position {
             // Output is missing, and with it perhaps the answer and the rest of a copy.
-            self.parser.callbacks_mut().7 = None;
+            let known = self.parser.callbacks_mut();
+            (known.7, known.8) = (None, true);
             self.parser.drop_partial_sequence();
         }
         let cleared = s.cleared_at.filter(|at| Some(*at) > self.cleared_at);
@@ -353,6 +367,19 @@ impl Attachment {
         }
         Ok(())
     }
+    pub(super) fn tell_view(&mut self, view: View) -> io::Result<()> {
+        if self.told != view {
+            self.session.set_view(&view)?;
+            self.active_at = Instant::now();
+            if self.told != View::default() && self.parser.callbacks().8 {
+                // What the program draws anew for it is not work either. Out of sight that is
+                // seen a second later, at the next look.
+                self.input_at = Some(self.active_at + Duration::from_secs(1));
+            }
+            self.told = view;
+        }
+        Ok(())
+    }
     pub(super) fn with_screen<T>(&self, f: impl FnOnce(&Screen) -> T) -> T {
         f(self.parser.screen())
     }
@@ -410,6 +437,20 @@ impl Attachment {
         self.active_at = Instant::now();
         self.input_at = Some(self.active_at);
         self.session.send(bytes)
+    }
+}
+
+impl Drop for Attachment {
+    /// A program that runs on without a window does not have the keyboard.
+    fn drop(&mut self) {
+        if self.told.focused == Some(true) {
+            let focused = Some(false);
+            // The next window to show the session tells it again.
+            let _ = self.tell_view(View {
+                focused,
+                ..self.told
+            });
+        }
     }
 }
 
@@ -563,23 +604,75 @@ mod tests {
         Ok(())
     }
 
+    /// A session whose worker is the test: it writes to the database, and holds the lock.
+    fn own_session(cwd: &Path) -> io::Result<(Session, rusqlite::Connection, std::fs::File)> {
+        let sessions = Store::at(&cwd.join("profile"))?;
+        assert!(sessions.start(cwd, &[], cwd).is_err());
+        let id = sessions.list()?[0].id;
+        let folder = cwd.join("profile/sessions").join(id.to_string());
+        let db =
+            rusqlite::Connection::open(folder.join("session.sqlite3")).map_err(io::Error::other)?;
+        let owner = std::fs::File::open(folder.join("owner.lock"))?;
+        // Not `try_lock`: a program another test starts right now holds a copy of the worker's for a moment.
+        owner.lock()?;
+        db.execute_batch("UPDATE session SET state='running',stop=0,error=NULL")
+            .map_err(io::Error::other)?;
+        Ok((sessions.open(id)?, db, owner))
+    }
+
+    #[test]
+    fn what_a_program_draws_for_a_new_view_is_no_work() -> io::Result<()> {
+        let temp = tempfile::tempdir()?;
+        let cwd = temp.path().canonicalize()?;
+        let (session, db, _owner) = own_session(&cwd)?;
+        let mut pane = Attachment::new(session, 100, &cwd)?;
+        let view = |focused| View {
+            focused: Some(focused),
+            colors: None,
+        };
+        let print = |text: &str| {
+            db.execute_batch(&format!(
+                "UPDATE session SET position=position+length('{text}'),revision=revision+1;
+                 INSERT INTO output SELECT position,CAST('{text}' AS BLOB) FROM session"
+            ))
+            .map_err(io::Error::other)
+        };
+        // The first word of a new window reaches programs that were at work before.
+        for (mode, focused, work) in [
+            ("\x1b[?1004h", false, true),
+            ("", false, true),
+            ("", true, false),
+            ("", false, false),
+            // Nobody asked for it, so what comes is something else.
+            ("\x1b[?1004l", true, true),
+            ("\x1b[?2031h", false, false),
+        ] {
+            print(&format!("{mode}."))?;
+            pane.status()?;
+            (pane.output_at, pane.input_at) = (None, None);
+            pane.tell_view(view(focused))?;
+            // Out of sight the pane is looked at once a second.
+            let later = Duration::from_millis(1_100);
+            pane.input_at = pane.input_at.and_then(|at| at.checked_sub(later));
+            print("drawn")?;
+            pane.status()?;
+            assert_eq!(pane.output_at.is_some(), work, "{mode:?} {focused}");
+        }
+        Ok(())
+    }
+
     #[test]
     fn a_window_follows_a_session_that_cannot_save_its_output() -> io::Result<()> {
         use egui_kittest::kittest::Queryable;
         let temp = tempfile::tempdir()?;
         let cwd = temp.path().canonicalize()?;
-        let sessions = Store::at(&cwd.join("profile"))?;
-        assert!(sessions.start(&cwd, &[], &cwd).is_err());
-        let id = sessions.list()?[0].id;
-        let folder = cwd.join("profile/sessions").join(id.to_string());
-        let db =
-            rusqlite::Connection::open(folder.join("session.sqlite3")).map_err(io::Error::other)?;
+        let (session, db, _owner) = own_session(&cwd)?;
         let change = |sql: &str| db.execute_batch(sql).map_err(io::Error::other);
-        let owner = std::fs::File::open(folder.join("owner.lock"))?;
-        // Not `try_lock`: a program another test starts right now holds a copy of the worker's for a moment.
-        owner.lock()?;
-        change("UPDATE session SET state='running',stop=0,error=NULL")?;
-        let mut pane = crate::Terminal::attach(sessions.open(id)?)?;
+        // Nor can the window say that the pane got the keyboard.
+        change(
+            "CREATE TRIGGER full BEFORE INSERT ON view BEGIN SELECT RAISE(ABORT,'no room'); END",
+        )?;
+        let mut pane = crate::Terminal::attach(session)?;
         // As the worker does it: the screen goes on while the journal stays where it is.
         change(
             "UPDATE session SET screen=CAST('goes on' AS BLOB),revision=revision+1,error='disk full'",
@@ -595,9 +688,13 @@ mod tests {
         let notice = "disk full. The program goes on. Free some disk space.";
         h.run_steps(2);
         h.get_by_label(notice);
-        change("UPDATE session SET revision=revision+1,error=NULL")?;
+        // The user did nothing that failed.
+        assert!(h.query_by_label("Dismiss").is_none());
+        change("UPDATE session SET revision=revision+1,error=NULL;DROP TRIGGER full")?;
         h.run_steps(2);
         assert!(h.query_by_label(notice).is_none());
+        let shown = db.query_row("SELECT shown FROM view", [], |row| row.get::<_, String>(0));
+        assert!(shown.unwrap().contains("\"focused\":true"));
         Ok(())
     }
 

@@ -64,6 +64,10 @@ fn machine_name() -> io::Result<String> {
             return Ok(name);
         }
     }
+    host_name()
+}
+
+pub(crate) fn host_name() -> io::Result<String> {
     #[cfg(unix)]
     {
         let mut name = [0u8; 256];

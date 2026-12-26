@@ -2,8 +2,8 @@
 //! terminals and its other open chats. The message names one, and what the agent gets with it is
 //! the command that reads it.
 
-use super::{Uuid, hidden};
-use crate::{Desktop, activity, tabs::Tab};
+use super::{Uuid, hidden, picker::rank};
+use crate::{Desktop, activity, search::fold, tabs::Tab};
 use ruca_sessions::chat::mentions::{Mention, Target, parts, split};
 use std::{path::Path, sync::OnceLock};
 
@@ -102,18 +102,23 @@ impl Desktop {
     }
 }
 
-/// The picker's rows for what follows the `@`, in lower case.
+/// The picker's rows for what follows the `@`, folded, the better ones first.
 pub(super) fn rows<'a>(
     peers: &'a [Peer],
     current: Option<Uuid>,
     query: &str,
 ) -> Vec<(&'a Peer, String)> {
-    peers
+    let mut found: Vec<_> = peers
         .iter()
         .filter(|peer| current.is_none_or(|id| peer.target != Target::Chat(id)))
-        .filter(|peer| peer.title.to_lowercase().contains(query) || peer.agent.contains(query))
-        .take(8)
-        .map(|peer| {
+        .map(|peer| (fold(&peer.title), peer))
+        .filter(|(title, peer)| title.contains(query) || peer.agent.contains(query))
+        .collect();
+    // One that is only of that kind of agent comes last.
+    found.sort_by_key(|(title, _)| rank(title, query).unwrap_or(u8::MAX));
+    let found = found.into_iter().take(8);
+    found
+        .map(|(_, peer)| {
             let kind = match peer.target {
                 Target::Chat(_) => "Chat",
                 Target::Terminal(_) => "Agent",

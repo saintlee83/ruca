@@ -1027,7 +1027,8 @@ fn a_message_can_mention_the_agents_and_open_chats_of_its_own_workspace_only() -
     let rows: Vec<_> = ["Agent · ", "Chat · "]
         .iter()
         .flat_map(|kind| h.query_all_by_label_contains(kind))
-        .map(|row| row.accesskit_node().label().unwrap_or_default())
+        // Not what a screen reader is told of the marked one, which is a value.
+        .filter_map(|row| row.accesskit_node().label())
         .collect();
     assert_eq!(rows.len(), 2, "{rows:?}");
     assert!(rows[0].starts_with("Agent · Live · "), "{rows:?}");

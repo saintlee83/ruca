@@ -10,10 +10,11 @@ use super::{
     FileAction, Workspace, appearance, attach, composer,
     documents::{Destination, Documents},
     find::{self, Find},
-    folded, mention_query,
+    folded,
     message::Message,
+    picker::Picker,
     pictures::{self, Pictures},
-    round_button, take_mention, transcript,
+    round_button, transcript,
     walk::{self, Walk},
 };
 use crate::{controls, icons::Icon, job::Job, toast};
@@ -223,6 +224,7 @@ pub(crate) struct Room {
     documents: Documents,
     find: Find,
     walk: Walk,
+    picker: Picker,
     /// Whether the end of the room was in view.
     at_end: bool,
     /// Long posts shown whole.
@@ -265,6 +267,7 @@ impl Room {
             documents: Default::default(),
             find: Default::default(),
             walk: Default::default(),
+            picker: Default::default(),
             at_end: true,
             unfolded: HashSet::new(),
             style: None,
@@ -669,7 +672,8 @@ impl Room {
             });
         });
         let writable = self.editable() && !viewing && self.current.is_some();
-        self.walk.begin(ui, self.field(), writable);
+        self.walk
+            .begin(ui, self.field(), writable, workspace.active, false);
         let dock = egui::TopBottomPanel::bottom(ui.id().with(("room-dock", self.room)))
             .frame(Frame::new().inner_margin(Margin::symmetric(16, 10)))
             .show_separator_line(false);
@@ -950,7 +954,10 @@ impl Room {
             self.reply_to = Some(post);
             let mention = format!("@{name} ");
             if !self.draft.starts_with(&mention) {
-                self.draft.insert_str(0, &mention);
+                // With the cursor behind all of it, where the words go on.
+                let draft = format!("{mention}{}", self.draft);
+                let all = 0..self.draft.len();
+                composer::replace(ui, self.field(), &mut self.draft, all, &draft);
             }
             self.focus = true;
         }
@@ -998,38 +1005,19 @@ impl Room {
             });
         }
         let editable = self.editable() && !viewing;
-        if let Some(query) = mention_query(&self.draft).filter(|_| editable) {
-            let query = query.to_lowercase();
-            let names: Vec<_> = current
-                .members
-                .iter()
-                .map(|(_, name)| name.as_str())
-                .chain(["everyone"])
-                .filter(|name| name.to_lowercase().starts_with(&query))
-                .map(str::to_owned)
-                .collect();
-            let mut picked = None;
-            ui.horizontal_wrapped(|ui| {
-                for name in names {
-                    if ui.small_button(format!("@{name}")).clicked() {
-                        picked = Some(name);
-                    }
-                }
-            });
-            if let Some(name) = picked {
-                take_mention(&mut self.draft, &format!("@{name}"));
-                let mut state = egui::TextEdit::load_state(ui.ctx(), field).unwrap_or_default();
-                let end = egui::text::CCursor::new(self.draft.chars().count());
-                state
-                    .cursor
-                    .set_char_range(Some(egui::text::CCursorRange::one(end)));
-                state.store(ui.ctx(), field);
-                self.focus = true;
-            }
-        }
         if editable && workspace.active && std::mem::take(&mut self.focus) {
             ui.memory_mut(|m| m.request_focus(field));
         }
+        let ime = composer::composing(ui, field);
+        let list = if editable {
+            let names = current.members.iter().map(|(_, name)| name.as_str());
+            let names: Vec<_> = names.chain(["everyone"]).collect();
+            let finding = self.find.open;
+            self.picker
+                .members(ui, field, &mut self.draft, &names, ime, finding)
+        } else {
+            composer::List::Closed
+        };
         let working = self.working().next().is_some();
         let mut send = false;
         let mut stop_all = false;
@@ -1039,7 +1027,6 @@ impl Room {
             .corner_radius(12)
             .inner_margin(8)
             .show(ui, |ui| {
-                let ime = composer::composing(ui, field);
                 let pasted = editable && !ime && self.pictures.paste(ui, field, to.id);
                 self.documents.rows(ui, Some(to), editable);
                 if !self.pictures.is_empty() {
@@ -1050,15 +1037,12 @@ impl Room {
                     field,
                     &mut self.draft,
                     editable,
-                    composer::Field::Room { pane },
+                    composer::Field::Room { pane, picker: list },
                     ime,
                     workspace.behavior.markdown,
                 )
                 .is_some();
-                if editable
-                    && ui.memory(|m| m.has_focus(field))
-                    && !composer::has_preedit(ui, field)
-                {
+                if editable && self.walk.types(ui.ctx()) && !composer::has_preedit(ui, field) {
                     crate::terminal::image_paste::arm_chat(ui.ctx(), field, to.id);
                 }
                 let audience = audience::of(&self.draft, &current.members, replies, true);

@@ -4,11 +4,11 @@ use egui_kittest::{Harness, kittest::Queryable};
 use ruca_sessions::chat::Provider;
 use std::{fs, time::SystemTime};
 
-const A: &str = "11111111-1111-4111-8111-111111111111";
-const B: &str = "22222222-2222-4222-8222-222222222222";
-const C: &str = "33333333-3333-4333-8333-333333333333";
+pub(in crate::agent_list) const A: &str = "11111111-1111-4111-8111-111111111111";
+pub(in crate::agent_list) const B: &str = "22222222-2222-4222-8222-222222222222";
+pub(in crate::agent_list) const C: &str = "33333333-3333-4333-8333-333333333333";
 
-fn write(path: &Path, lines: &[Value]) {
+pub(in crate::agent_list) fn write(path: &Path, lines: &[Value]) {
     fs::create_dir_all(path.parent().unwrap()).unwrap();
     let text: String = lines.iter().map(|line| format!("{line}\n")).collect();
     fs::write(path, text).unwrap();
@@ -23,7 +23,7 @@ fn age(path: &Path, seconds: u64) {
         .unwrap();
 }
 
-fn claude(root: &Path, id: &str, cwd: &Path, prompt: &str) -> PathBuf {
+pub(in crate::agent_list) fn claude(root: &Path, id: &str, cwd: &Path, prompt: &str) -> PathBuf {
     let bucket: String = cwd
         .to_string_lossy()
         .chars()
@@ -369,9 +369,9 @@ fn the_resume_command_is_each_agent_s_own() {
     }
 }
 
-type Panel = Harness<'static, Desktop>;
+pub(in crate::agent_list) type Panel = Harness<'static, Desktop>;
 
-fn settle(h: &mut Panel) {
+pub(in crate::agent_list) fn settle(h: &mut Panel) {
     let deadline = Instant::now() + Duration::from_secs(30);
     loop {
         h.run_steps(3);
@@ -531,8 +531,8 @@ fn a_folder_reached_through_a_link_is_the_workspace_it_leads_to() {
     assert_eq!(app.session_starts[0].workspace, cwd);
     app.request_transcript(&ctx, &cwd, &far);
     assert!(
-        matches!(&app.next, Some(crate::Navigation::ResumeTranscript(owner, folder, _))
-            if *owner == other && *folder == far.cwd)
+        matches!(&app.next, Some(crate::Navigation::AgentSession(owner, resume::Visit::Resume(row, _)))
+            if *owner == other && row.cwd == far.cwd)
     );
     app.next = None;
 }
@@ -566,11 +566,11 @@ fn a_click_resumes_it_once_in_the_workspace_that_holds_its_folder() {
     settle(&mut h);
 
     h.get_by_label("Nearby").click();
-    h.run_steps(2);
+    settle(&mut h);
     assert!(h.state().error.as_ref().unwrap().contains("was not found"));
     h.state_mut().installed_agents = ruca_terminal::agents::installed_on(bin.as_os_str());
     h.get_by_label("Gone").click();
-    h.run_steps(2);
+    settle(&mut h);
     assert!(
         h.state()
             .error
@@ -601,6 +601,9 @@ fn a_click_resumes_it_once_in_the_workspace_that_holds_its_folder() {
     }
     let explorer = app.explorer.as_ref().unwrap();
     assert_eq!(explorer.documents[0].text, "not saved yet");
+    // A second click while it starts goes to its tab too.
+    app.request_open(&ctx, &cwd, &near);
+    assert!(!app.agent_list.open.asked());
     assert_eq!(app.session_starts.len(), 2);
     assert_eq!(app.session_starts[0].workspace, cwd);
     let argv = app.session_starts[0].resumes.clone().unwrap();
@@ -609,8 +612,8 @@ fn a_click_resumes_it_once_in_the_workspace_that_holds_its_folder() {
 
     app.request_transcript(&ctx, &cwd, &far);
     assert!(
-        matches!(&app.next, Some(crate::Navigation::ResumeTranscript(owner, folder, _))
-            if *owner == other && *folder == other)
+        matches!(&app.next, Some(crate::Navigation::AgentSession(owner, resume::Visit::Resume(row, _)))
+            if *owner == other && row.cwd == other)
     );
     app.next = None;
 
@@ -627,7 +630,7 @@ fn a_click_resumes_it_once_in_the_workspace_that_holds_its_folder() {
     ];
     app.benches.insert(cwd.clone(), Tabs::new(tabs, 1));
     ctx.data_mut(|d| d.insert_temp(eframe::egui::Id::new("next-test-shell"), ended));
-    app.request_transcript(&ctx, &cwd, &near);
+    app.request_open(&ctx, &cwd, &near);
     assert!(app.session_starts.is_empty());
     let tabs = app.benches.get_mut(&cwd).unwrap();
     assert!(tabs.front().unwrap().has_session(pane));
@@ -639,7 +642,11 @@ fn a_click_resumes_it_once_in_the_workspace_that_holds_its_folder() {
 }
 
 #[cfg(unix)]
-fn press(h: &mut Panel, at: eframe::egui::Pos2, button: eframe::egui::PointerButton) {
+pub(in crate::agent_list) fn press(
+    h: &mut Panel,
+    at: eframe::egui::Pos2,
+    button: eframe::egui::PointerButton,
+) {
     use eframe::egui::{Event, Modifiers};
     h.input_mut().events.push(Event::PointerMoved(at));
     h.run_steps(1);
@@ -657,7 +664,7 @@ fn press(h: &mut Panel, at: eframe::egui::Pos2, button: eframe::egui::PointerBut
 
 /// Opens a row's menu.
 #[cfg(unix)]
-fn right_click(h: &mut Panel, title: &str) {
+pub(in crate::agent_list) fn right_click(h: &mut Panel, title: &str) {
     let at = h.get_by_label(title).rect().center();
     press(h, at, eframe::egui::PointerButton::Secondary);
 }
@@ -860,4 +867,43 @@ fn a_session_of_another_folder_opens_it_first() {
     );
     let text = &h.state().explorer.as_ref().unwrap().documents[0].text;
     assert_eq!(text, "not saved yet");
+}
+
+#[test]
+fn a_command_tells_which_session_it_goes_on_with() {
+    let id = A;
+    for (agent, words, named, takes_up) in [
+        ("codex", vec!["codex", "resume", id], Some(id), true),
+        ("codex", vec!["codex", "-c", "a=b"], None, false),
+        ("codex", vec!["codex", "resume", "--last"], None, true),
+        ("codex", vec!["codex", "fork", id], None, true),
+        ("gemini", vec!["gemini", "--resume", id], Some(id), true),
+        ("gemini", vec!["gemini", "--resume", "latest"], None, true),
+        ("gemini", vec!["gemini", "--resume", "3"], None, true),
+        ("claude", vec!["claude", "-c"], None, true),
+        (
+            "claude",
+            vec!["claude", "--resume", id, "--fork-session"],
+            None,
+            true,
+        ),
+        ("claude", vec!["claude", "Fix the build"], None, false),
+        (
+            "opencode",
+            vec!["opencode", "--session", "ses_1"],
+            Some("ses_1"),
+            true,
+        ),
+        (
+            "opencode",
+            vec!["opencode", "--session=ses_1"],
+            Some("ses_1"),
+            true,
+        ),
+        ("opencode", vec!["opencode"], None, false),
+    ] {
+        let argv: Vec<_> = words.iter().map(Into::into).collect();
+        assert_eq!(resume::named(agent, &argv).as_deref(), named, "{words:?}");
+        assert_eq!(resume::takes_up(agent, &argv), takes_up, "{words:?}");
+    }
 }

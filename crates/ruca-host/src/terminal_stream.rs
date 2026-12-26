@@ -62,12 +62,25 @@ pub(super) fn page(
     lines.reverse();
     let mut event = json!({"type":"scrollback","lines":lines,"truncated":retained>cleared || text.lines().count()>120 || after.is_some(),"rows":screen.rows,"cols":screen.cols});
     if screen.revision > 0
-        && screen.bytes.len() <= PAGE
-        && let Ok(text) = std::str::from_utf8(&screen.bytes)
+        && let Ok(mut text) = String::from_utf8(screen.bytes)
     {
-        event["serialized"] = json!(text);
+        if text.len() > PAGE {
+            text = without_links(&text);
+        }
+        if text.len() <= PAGE {
+            event["serialized"] = json!(text);
+        }
     }
     Ok(json!({"position":screen.position,"cleared":cleared,"event":event,"end":false}))
+}
+
+/// A formatted screen without the targets of its links, which can be longer than its text.
+fn without_links(screen: &str) -> String {
+    let mut parts = screen.split("\x1b]8;;");
+    let first = parts.next().unwrap_or_default().to_owned();
+    parts.fold(first, |text, part| {
+        text + part.split_once("\x1b\\").map_or(part, |(_, rest)| rest)
+    })
 }
 
 pub(super) fn byte_page(session: &Terminal, state: &State, after: u64) -> Result<Value, Fault> {
@@ -375,5 +388,24 @@ impl Streams {
             self.slots.remove(i);
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_screen_without_its_links_has_the_same_text_and_colors() {
+        let size = std::num::NonZeroU16::new(20).unwrap();
+        let mut parser = ruca_terminal::Parser::new(size, size, 0);
+        parser.process(b"\x1b[31ma\x1b]8;;https://example.org/\x07link\x1b[m\x1b]8;;\x07 end");
+        let screen = parser.screen().state_formatted();
+        let plain = without_links(&screen);
+        assert!(screen.contains("example.org") && !plain.contains("\x1b]8"));
+        let mut other = ruca_terminal::Parser::new(size, size, 0);
+        other.process(plain.as_bytes());
+        assert_eq!(without_links(&other.screen().state_formatted()), plain);
+        assert_eq!(other.screen().contents(), "alink end");
     }
 }

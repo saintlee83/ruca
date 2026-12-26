@@ -313,7 +313,7 @@ impl Desktop {
                 if let Some(source) = source {
                     let session =
                         sessions.start_chat_terminal(&cwd, source, &std::env::current_exe()?)?;
-                    Terminal::attach_with_scrollback(session, rows)
+                    Terminal::attach_with_scrollback(session, rows).map(Terminal::started_with_chat)
                 } else {
                     Terminal::open(&sessions, &owner, &cwd, &argv, &variables, rows)
                 }

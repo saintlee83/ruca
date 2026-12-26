@@ -1,8 +1,12 @@
 //! The cards for what an MCP server asks through its agent: a form to fill in, or a page to open.
 use super::{
-    Answer, RichText, TextEdit, Ui, appearance, controls, egui, hidden, named, scroll, tall,
+    Answer, RichText, TextEdit, Ui, appearance, controls, egui, hidden, keys, named, scroll, tall,
 };
 use ruca_sessions::chat::asks::form::{Entry, Form, Kind, Page};
+use std::mem;
+
+const FORM: &str = "asks for your answer";
+const PAGE: &str = "asks you to open a page";
 
 /// A form with its hidden characters written out, and what the user put in it so far.
 pub(super) struct Filling {
@@ -39,6 +43,10 @@ impl Filling {
         }
     }
 
+    pub fn title(&self) -> String {
+        asks(&self.form.server, FORM)
+    }
+
     pub fn show(&mut self, ui: &mut Ui, subagent: bool, ready: bool) -> Option<Answer> {
         let Self {
             form,
@@ -48,8 +56,10 @@ impl Filling {
         let destructive = appearance::palette(ui).destructive;
         let most = tall(ui);
         let mut wrong = 0;
+        // Enter in a text field goes on to the next field, and submits in the last one.
+        let mut entered = false;
         scroll(ui, "form", most, |ui| {
-            asker(ui, &form.server, "asks for your answer", subagent);
+            asker(ui, &form.server, FORM, subagent);
             if !form.fields.is_empty() {
                 ui.weak("Do not enter passwords, keys or other secrets here.");
             }
@@ -72,16 +82,24 @@ impl Filling {
                     }
                     match (&mut *entry, &field.kind) {
                         (Entry::Typed(typed), _) => {
-                            let width = ui.available_width();
-                            named(
-                                ui.add(TextEdit::singleline(typed).desired_width(width)),
-                                &format!("{}, {need}", field.name()),
-                            );
+                            let id = ui.id().with("typed");
+                            if mem::replace(&mut entered, keys::enter(ui, id)) {
+                                ui.memory_mut(|m| m.request_focus(id));
+                            }
+                            let edit = TextEdit::singleline(typed)
+                                .id(id)
+                                .return_key(None)
+                                .desired_width(ui.available_width());
+                            named(ui.add(edit), &format!("{}, {need}", field.name()));
                         }
                         (Entry::Picked(places), Kind::Many { picks, .. }) => {
                             for (place, pick) in picks.iter().enumerate() {
                                 let mut on = places.contains(&place);
-                                if ui.checkbox(&mut on, &pick.label).clicked() {
+                                let row = ui.checkbox(&mut on, &pick.label);
+                                if mem::take(&mut entered) {
+                                    row.request_focus();
+                                }
+                                if row.clicked() {
                                     places.retain(|&other| other != place);
                                     if on {
                                         places.push(place);
@@ -92,7 +110,11 @@ impl Filling {
                         (Entry::Picked(places), Kind::One(picks)) => {
                             for (place, pick) in picks.iter().enumerate() {
                                 let on = places.contains(&place);
-                                if ui.radio(on, &pick.label).clicked() {
+                                let row = ui.radio(on, &pick.label);
+                                if mem::take(&mut entered) {
+                                    row.request_focus();
+                                }
+                                if row.clicked() {
                                     places.clear();
                                     // An optional choice can be taken back.
                                     if !on || field.required {
@@ -124,7 +146,8 @@ impl Filling {
         } else {
             "Submit"
         };
-        match buttons(ui, submit, ready)? {
+        let pressed = buttons(ui, submit, ready);
+        match pressed.or((entered && ready).then_some(Answer::Once))? {
             Answer::Once => {
                 *tried = true;
                 (wrong == 0).then(|| Answer::Filled(entries.clone()))
@@ -138,7 +161,7 @@ pub(super) fn page(ui: &mut Ui, page: &Page, subagent: bool, ready: bool) -> Opt
     let most = tall(ui);
     scroll(ui, "page", most, |ui| {
         // Its words come last, so that a long message cannot push the address out of sight.
-        asker(ui, &page.server, "asks you to open a page", subagent);
+        asker(ui, &page.server, PAGE, subagent);
         ui.weak("Site");
         ui.add(egui::Label::new(RichText::new(&page.host).strong()).wrap());
         ui.weak("Full address");
@@ -167,9 +190,16 @@ pub(super) fn clean(page: &Page) -> Page {
     }
 }
 
-fn asker(ui: &mut Ui, server: &str, asks: &str, subagent: bool) {
-    let title = format!("The MCP server {server} {asks}");
-    ui.add(egui::Label::new(RichText::new(title).strong()).wrap());
+pub(super) fn title(page: &Page) -> String {
+    asks(&page.server, PAGE)
+}
+
+fn asks(server: &str, what: &str) -> String {
+    format!("The MCP server {server} {what}")
+}
+
+fn asker(ui: &mut Ui, server: &str, what: &str, subagent: bool) {
+    ui.add(egui::Label::new(RichText::new(asks(server, what)).strong()).wrap());
     if subagent {
         ui.weak("Used by a subagent");
     }

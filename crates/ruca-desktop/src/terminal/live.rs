@@ -303,6 +303,258 @@ fn a_drag_past_the_edge_scrolls_and_goes_on_selecting() -> io::Result<()> {
     Ok(())
 }
 
+/// A pane in a window, what was opened in it last, and whether its tab is in front.
+struct Window {
+    pane: Terminal,
+    opened: Option<(Link, LinkClick)>,
+    shown: bool,
+}
+
+/// Every step takes longer than two clicks of a double click are apart.
+fn window(pane: Terminal) -> egui_kittest::Harness<'static, Window> {
+    let mut h = egui_kittest::Harness::builder()
+        .with_size(egui::vec2(820., 240.))
+        .with_step_dt(0.5)
+        .build_ui_state(
+            |ui, window: &mut Window| {
+                if window.shown {
+                    let (opened, _) = window.pane.show(ui);
+                    window.opened = opened.or(window.opened.take());
+                }
+                window.pane.follow_view(ui.ctx());
+            },
+            Window {
+                pane,
+                opened: None,
+                shown: true,
+            },
+        );
+    wait(|| {
+        h.step();
+        let (rows, _) = h.state().pane.session.with_screen(Screen::size);
+        rows.get() < 20
+    });
+    h
+}
+
+/// Clicks a cell of the row that reads `text`.
+fn click(
+    h: &mut egui_kittest::Harness<'_, Window>,
+    text: &str,
+    col: f32,
+    modifiers: Modifiers,
+    times: usize,
+) {
+    let font = theme::terminal_font(&h.ctx);
+    let line_height = theme::terminal_prefs(&h.ctx).line_height.max(0.8);
+    let cell = h
+        .ctx
+        .fonts(|f| egui::vec2(f.glyph_width(&font, 'M'), f.row_height(&font) * line_height));
+    let pane = &h.state().pane;
+    let area = h
+        .ctx
+        .read_response(pane.input_id())
+        .unwrap()
+        .rect
+        .shrink(4.0);
+    let pos = area.min + egui::vec2(col + 0.5, f32::from(row_of(pane, text)) + 0.5) * cell;
+    let input = h.input_mut();
+    input.modifiers = modifiers;
+    input.events.push(Event::PointerMoved(pos));
+    for pressed in [true, false].repeat(times) {
+        input.events.push(Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers,
+        });
+    }
+    h.step();
+    h.input_mut().modifiers = Modifiers::NONE;
+    h.step();
+}
+
+fn press_enter(h: &mut egui_kittest::Harness<'_, Window>, modifiers: Modifiers) {
+    h.input_mut().modifiers = modifiers;
+    h.input_mut().events.push(Event::Key {
+        key: Key::Enter,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers,
+    });
+    h.step();
+    h.input_mut().modifiers = Modifiers::NONE;
+}
+
+#[test]
+fn a_click_with_shift_selects_from_the_click_before() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let (_session, pane) = pane(root.path(), "true")?;
+    let mut h = window(pane);
+    let selected = |h: &egui_kittest::Harness<'_, Window>| h.state().pane.selected_text();
+    click(&mut h, "line 36", 2., Modifiers::NONE, 1);
+    assert_eq!(selected(&h), None);
+    click(&mut h, "line 38", 3., Modifiers::SHIFT, 1);
+    assert_eq!(selected(&h).as_deref(), Some("ne 36\nline 37\nline"));
+    // The start stays where it is, also for an end before it.
+    click(&mut h, "line 35", 5., Modifiers::SHIFT, 1);
+    assert_eq!(selected(&h).as_deref(), Some("35\nlin"));
+    // And moves up with its text.
+    let session = &mut h.state_mut().pane.session;
+    session.feed_find_fixture("\r\nmore\r\nmore");
+    click(&mut h, "line 37", 3., Modifiers::SHIFT, 1);
+    assert_eq!(selected(&h).as_deref(), Some("ne 36\nline"));
+    // All of a word, on either side of it.
+    click(&mut h, "line 37", 6., Modifiers::NONE, 2);
+    assert_eq!(selected(&h).as_deref(), Some("37"));
+    click(&mut h, "line 38", 3., Modifiers::SHIFT, 1);
+    assert_eq!(selected(&h).as_deref(), Some("37\nline"));
+    click(&mut h, "line 36", 5., Modifiers::SHIFT, 1);
+    assert_eq!(selected(&h).as_deref(), Some("36\nline 37"));
+    // Shift+Enter is no click, and leaves alone what was copied elsewhere since.
+    let prefs = theme::TerminalPrefs {
+        copy_on_select: true,
+        ..Default::default()
+    };
+    theme::set_terminal_prefs(&h.ctx, prefs);
+    press_enter(&mut h, Modifiers::SHIFT);
+    let mut commands = h.output().platform_output.commands.iter();
+    assert!(!commands.any(|command| matches!(command, egui::OutputCommand::CopyText(_))));
+
+    // A program with the mouse gets the plain clicks, and Shift keeps the others here.
+    let session = &mut h.state_mut().pane.session;
+    session.feed_find_fixture("\x1b[?1000h\x1b[?1006h");
+    click(&mut h, "line 36", 0., Modifiers::NONE, 1);
+    for (text, col, expected) in [
+        ("line 37", 0., None),
+        ("line 38", 3., Some("line 37\nline")),
+    ] {
+        click(&mut h, text, col, Modifiers::SHIFT, 1);
+        assert_eq!(selected(&h).as_deref(), expected);
+    }
+    click(&mut h, "line 36", 0., Modifiers::SHIFT, 2);
+    assert_eq!(selected(&h).as_deref(), Some("line"));
+
+    // What is typed ends the selection and its start.
+    h.input_mut().events.push(Event::Text("x".into()));
+    h.step();
+    click(&mut h, "line 38", 3., Modifiers::SHIFT, 1);
+    assert_eq!(selected(&h), None);
+    // So does clearing the pane.
+    h.state_mut().pane.clear();
+    click(&mut h, "more", 2., Modifiers::SHIFT, 1);
+    assert_eq!(selected(&h), None);
+    Ok(())
+}
+
+#[test]
+fn a_link_of_a_program_tells_its_target_and_opens_only_an_address() -> io::Result<()> {
+    use egui_kittest::kittest::Queryable;
+    let root = tempfile::tempdir()?;
+    let (_session, pane) = pane(root.path(), "true")?;
+    let mut h = window(pane);
+    let link = |uri: &str, text: &str| format!("\r\n\x1b]8;;{uri}\x1b\\{text}\x1b]8;;\x1b\\");
+    let printed = link("https://real.example/x", "https://bank.example")
+        + &link("javascript:alert(1)", "https://good.example")
+        + "\r\nhttps://plain.example";
+    h.state_mut().pane.session.feed_find_fixture(&printed);
+    for (choice, modifiers, click_with) in [
+        ("open", Modifiers::NONE, LinkClick::Open),
+        ("", Modifiers::COMMAND, LinkClick::Open),
+        (
+            "",
+            Modifiers::COMMAND | Modifiers::SHIFT,
+            LinkClick::Elsewhere,
+        ),
+    ] {
+        let prefs = theme::TerminalPrefs {
+            plain_click: choice.into(),
+            ..Default::default()
+        };
+        theme::set_terminal_prefs(&h.ctx, prefs);
+        for (text, target) in [
+            ("https://bank.example", Some("https://real.example/x")),
+            ("https://good.example", None),
+            ("https://plain.example", Some("https://plain.example")),
+        ] {
+            click(&mut h, text, 3., modifiers, 1);
+            let opened = h.state_mut().opened.take();
+            let expected = target.map(|target| (Link::Url(target.into()), click_with));
+            assert!(opened == expected, "{text} {choice}");
+            let told = h.query_by_value("https://real.example/x").is_some();
+            assert_eq!(told, text == "https://bank.example", "{text}");
+        }
+    }
+    // Shift selects here, and does not open.
+    let prefs = theme::TerminalPrefs {
+        plain_click: "open".into(),
+        ..Default::default()
+    };
+    theme::set_terminal_prefs(&h.ctx, prefs);
+    click(&mut h, "https://bank.example", 3., Modifiers::SHIFT, 1);
+    assert!(h.state().opened.is_none());
+    // Nor does a key, while the pointer rests there.
+    press_enter(&mut h, Modifiers::NONE);
+    assert!(h.state().opened.is_none());
+    Ok(())
+}
+
+#[test]
+fn a_program_follows_the_focus_of_its_pane_and_the_theme() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let script = r"stty raw -echo min 1 time 0
+printf '\033[?1004h\033[?2031hsecond'; dd bs=1 count=30 of=told 2>/dev/null";
+    let (mut session, mut pane) = pane(root.path(), script)?;
+    pane.grab_focus();
+    let mut h = window(pane);
+    let paint = |ctx: &egui::Context, light: bool| {
+        let mut palette = crate::terminal_themes::BUILT_IN[0].palette();
+        (palette.foreground, palette.background) = (0xeeeeee, 0x111111);
+        if light {
+            std::mem::swap(&mut palette.foreground, &mut palette.background);
+        }
+        let prefs = theme::TerminalPrefs {
+            palette: Some(palette),
+            ..Default::default()
+        };
+        theme::set_terminal_prefs(ctx, prefs);
+    };
+    paint(&h.ctx, false);
+    h.step();
+    h.step();
+    session.0.send(b"\r")?;
+    let mut expected = String::new();
+    let mut hears = |h: Option<&mut egui_kittest::Harness<'_, Window>>, news: &str| {
+        expected += news;
+        let mut h = h;
+        wait(|| {
+            if let Some(h) = &mut h {
+                h.step();
+            }
+            std::fs::read(root.path().join("told")).is_ok_and(|told| told == expected.as_bytes())
+        });
+    };
+    hears(Some(&mut h), "\x1b[I");
+    // Another window comes to the front, and goes.
+    h.input_mut().focused = false;
+    hears(Some(&mut h), "\x1b[O");
+    h.input_mut().focused = true;
+    hears(Some(&mut h), "\x1b[I");
+    paint(&h.ctx, true);
+    hears(Some(&mut h), "\x1b[?997;2n");
+    // Another tab does.
+    h.state_mut().shown = false;
+    hears(Some(&mut h), "\x1b[O");
+    h.state_mut().shown = true;
+    h.state_mut().pane.grab_focus();
+    hears(Some(&mut h), "\x1b[I");
+    // Ruca quits, and the program goes on.
+    drop(h);
+    hears(None, "\x1b[O");
+    Ok(())
+}
+
 #[test]
 fn only_a_line_for_the_agent_s_prompt_becomes_the_title() -> io::Result<()> {
     let root = tempfile::tempdir()?;

@@ -249,6 +249,8 @@ pub struct Store {
     /// Sessions that exited or were stopped, as listed: nothing in that record changes any more.
     ended: Arc<Mutex<HashMap<Uuid, Placed>>>,
     closing: Arc<AtomicBool>,
+    /// The colors that new terminals are shown in.
+    colors: Arc<Mutex<Option<ruca_terminal::ViewColors>>>,
 }
 struct WorkerProcess {
     pid: u32,
@@ -391,7 +393,13 @@ impl Store {
             root,
             ended: Default::default(),
             closing: Default::default(),
+            colors: Default::default(),
         })
+    }
+    /// The colors of the window's terminals, for this store and its copies: a program can ask
+    /// for them before the window shows its session for the first time.
+    pub fn set_view_colors(&self, colors: ruca_terminal::ViewColors) {
+        *self.colors.lock().unwrap_or_else(|e| e.into_inner()) = Some(colors);
     }
     /// To set when this process is about to end, for this store and its copies: nothing further
     /// starts by itself, and what waits for room under the terminal limit gives up. Ending it
@@ -676,7 +684,19 @@ impl Store {
                     );
                 END;
                 CREATE TABLE input(id INTEGER PRIMARY KEY, data BLOB NOT NULL);
-                CREATE TABLE size(id INTEGER PRIMARY KEY CHECK(id=1), rows INTEGER NOT NULL, cols INTEGER NOT NULL);").map_err(db_err)?;
+                CREATE TABLE size(id INTEGER PRIMARY KEY CHECK(id=1), rows INTEGER NOT NULL, cols INTEGER NOT NULL);
+                CREATE TABLE view(id INTEGER PRIMARY KEY CHECK(id=1), shown TEXT NOT NULL);").map_err(db_err)?;
+            if interactive_workspace {
+                let view = ruca_terminal::View {
+                    focused: None,
+                    colors: *self.colors.lock().unwrap_or_else(|e| e.into_inner()),
+                };
+                db.execute(
+                    "INSERT INTO view VALUES(1,?)",
+                    [serde_json::to_string(&view)?],
+                )
+                .map_err(db_err)?;
+            }
             let workspace = match purpose {
                 Some(Purpose::Desktop(root, _) | Purpose::Automation(root, ..)) => {
                     Some(serde_json::to_vec(root.as_os_str())?)
@@ -1189,6 +1209,19 @@ impl Session {
     }
     pub fn resize(&self, rows: u16, cols: u16) -> io::Result<()> {
         self.db.execute("INSERT OR REPLACE INTO size SELECT 1,?1,?2 WHERE (SELECT state='running' FROM session)",params![rows.clamp(1,200),cols.clamp(1,400)]).map_err(db_err)?;
+        Ok(())
+    }
+    /// Tells the session how its window shows it, for the programs that ask.
+    pub fn set_view(&self, view: &ruca_terminal::View) -> io::Result<()> {
+        // A session of an earlier version tells nobody.
+        if self.db.table_exists(None, "view").map_err(db_err)? {
+            self.db
+                .execute(
+                    "INSERT OR REPLACE INTO view SELECT 1,?1 WHERE (SELECT state='running' FROM session)",
+                    [serde_json::to_string(view)?],
+                )
+                .map_err(db_err)?;
+        }
         Ok(())
     }
     pub fn wait_stopped(&self, deadline: Instant) -> io::Result<()> {

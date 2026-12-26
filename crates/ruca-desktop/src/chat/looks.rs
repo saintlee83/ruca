@@ -63,8 +63,10 @@ impl Chat {
             // The tab strip names the chat before its next read.
             self.list.retain(|c| Some(c.id) == self.current);
             self.list.shrink_to_fit();
-            self.files = None;
+            self.picker.release();
+            self.recall = Default::default();
             self.edit_cards.release();
+            self.rail.release();
             self.outputs = Default::default();
             self.updated = None;
         }

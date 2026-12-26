@@ -1,7 +1,7 @@
 use unicode_width::{UnicodeWidthChar as _, UnicodeWidthStr as _};
 
 // chosen to make the size of the cell struct 32 bytes
-const CONTENT_BYTES: usize = 22;
+const CONTENT_BYTES: usize = 20;
 
 const IS_WIDE: u8 = 0b1000_0000;
 const IS_WIDE_CONTINUATION: u8 = 0b0100_0000;
@@ -13,6 +13,8 @@ pub struct Cell {
     contents: [u8; CONTENT_BYTES],
     len: u8,
     attrs: crate::attrs::Attrs,
+    /// The number of its target in the screen's table, or zero.
+    link: u16,
 }
 const _: () = assert!(core::mem::size_of::<Cell>() == 32);
 
@@ -37,6 +39,7 @@ impl Cell {
             contents: [0; CONTENT_BYTES],
             len: 0,
             attrs: crate::attrs::Attrs::new(),
+            link: 0,
         }
     }
 
@@ -51,11 +54,13 @@ impl Cell {
         // character to determine the cell width
         self.set_wide(c.width().unwrap_or(1) > 1);
         self.attrs = a;
+        self.link = 0;
     }
 
     pub(crate) fn append(&mut self, c: char) {
         let len = self.len();
-        if len >= CONTENT_BYTES - 4 {
+        // An empty cell gets a space before it.
+        if len.max(1) + c.len_utf8() > CONTENT_BYTES {
             return;
         }
         if len == 0 {
@@ -94,6 +99,7 @@ impl Cell {
     pub(crate) fn clear(&mut self, attrs: crate::attrs::Attrs) {
         self.len = 0;
         self.attrs = attrs;
+        self.link = 0;
     }
 
     /// Returns the text contents of the cell.
@@ -142,6 +148,14 @@ impl Cell {
         } else {
             self.len &= !IS_WIDE_CONTINUATION;
         }
+    }
+
+    pub(crate) fn link(&self) -> u16 {
+        self.link
+    }
+
+    pub(crate) fn set_link(&mut self, link: u16) {
+        self.link = link;
     }
 
     pub(crate) fn attrs(&self) -> &crate::attrs::Attrs {

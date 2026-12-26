@@ -43,8 +43,9 @@ no commit after it, and the field kept that letter: it now gets the empty
 composition. A click, or a change of focus, is not told to the input method,
 which went on with the same syllable in the new place: it now has to forget
 it, and the text stays and is no longer selected. This needs one message to
-winit's view, hence objc2, which arboard already brings in. All of it is
-limited to a focused TextEdit on macOS. A terminal, Windows and Linux get
+winit's view, hence objc2, which arboard already brings in. What was begun
+while nothing had the focus is taken to go on in the field that gets it. All
+of it is limited to macOS, and there to a focused TextEdit or no focus at all. A terminal, Windows and Linux get
 the events of the original. winit also swallows Enter, Tab and the arrow
 keys that end a syllable, and leaves nothing here that would tell them from
 the Enter that only confirms Japanese or Chinese text.

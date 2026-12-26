@@ -1,6 +1,7 @@
 //! What a pane's agent says it is doing, in place of a guess from what it prints.
 
 use super::Terminal;
+use crate::agent_list::transcripts::resume;
 use ruca_sessions::{
     Uuid,
     agent_report::{OPENCODE, Report, Reports, State, TERMINAL_AGENT},
@@ -14,6 +15,40 @@ use std::time::{Duration, Instant};
 const LAPSE: Duration = Duration::from_secs(120);
 /// After a key it is soon plain whether that interrupted it, which no hook tells.
 const INTERRUPTED: Duration = Duration::from_secs(5);
+
+/// What is known of the session of its own that a terminal's agent has open.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct AgentSession {
+    pub agent: &'static str,
+    /// The agent's ID for it. Without one it can be any session the agent finds in its folder.
+    pub id: Option<String>,
+    /// Then it is none from before this time: the agent was started on a new one.
+    since_ms: u64,
+}
+
+impl AgentSession {
+    /// By what the agent itself said last. Gemini says that it went to another session only with
+    /// the next prompt, so its word counts only while `kept`: it was started by the window, and no
+    /// line typed since sent it to another one.
+    pub(crate) fn told(agent: &'static str, report: Option<&Report>, kept: bool) -> Self {
+        let report = report.filter(|_| kept || agent != "gemini");
+        Self {
+            agent,
+            id: report.and_then(|report| report.conversation.clone()),
+            since_ms: 0,
+        }
+    }
+
+    pub(crate) fn is(&self, agent: &str, id: &str) -> bool {
+        self.agent == agent && self.id.as_deref() == Some(id)
+    }
+
+    /// Whether it is not known which one it is, and it can be one that began at this time.
+    pub(crate) fn may_be(&self, agent: &str, created_ms: u64) -> bool {
+        // Not every history says when it began.
+        self.agent == agent && self.id.is_none() && (created_ms == 0 || created_ms >= self.since_ms)
+    }
+}
 
 pub(super) struct Reported {
     reports: Reports,
@@ -99,7 +134,8 @@ impl Terminal {
         }
         let known = self.reported.by_hand;
         if known.is_none_or(|(pid, born)| resources::birth(pid) != Some(born)) {
-            self.reported.by_hand = resources::find_program(&self.session.session, TERMINAL_AGENT);
+            let found = resources::find_programs(&self.session.session, TERMINAL_AGENT);
+            self.reported.by_hand = found.first().copied();
             if self.reported.by_hand.is_none() {
                 self.session.forget_said();
             }
@@ -153,6 +189,28 @@ impl Terminal {
         self.agent()
             .or(by_hand.map(|_| TERMINAL_AGENT))
             .or(reported.map(|report| report.agent))
+    }
+
+    /// The session its agent has open, by its own word or else by the command it was started
+    /// with. None while no agent is known to run here.
+    pub(crate) fn agent_session(&self) -> Option<AgentSession> {
+        let agent = self.running_agent().filter(|_| !self.ended)?;
+        let report = self.reported.reports.current();
+        let report = report.filter(|report| self.reported.on && report.agent == agent);
+        let kept = self.conversation && self.agent().is_some();
+        let mut open = AgentSession::told(agent, report.as_ref(), kept);
+        // OpenCode that reports without naming one shows its start page or a menu.
+        if open.id.is_none() && kept && (agent != OPENCODE || report.is_none()) {
+            let argv = self.argv.as_deref().unwrap_or_default();
+            let followed = self.session_title.as_ref().map(|follow| follow.id());
+            open.id = (self.provider_session.or(followed))
+                .map(|id| id.to_string())
+                .or_else(|| resume::named(agent, argv));
+            if !resume::takes_up(agent, argv) {
+                open.since_ms = self.created_ms;
+            }
+        }
+        Some(open)
     }
 
     /// The conversation Claude Code says it has open here.

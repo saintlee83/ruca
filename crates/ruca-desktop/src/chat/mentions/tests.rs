@@ -1,5 +1,5 @@
 use super::*;
-use crate::chat::{Chat, Provider, Quote, Store, Workspace, split_mentions};
+use crate::chat::{Chat, Provider, Quote, Store, Workspace, picker::tests::write, split_mentions};
 use eframe::egui;
 use egui_kittest::{Harness, kittest::Queryable};
 use ruca_sessions::chat::{
@@ -82,11 +82,6 @@ fn terminal(title: &str) -> Peer {
         "claude",
         "Needs attention",
     )
-}
-
-fn write(h: &mut Window, prompt: &str) {
-    h.state_mut().prompt = prompt.to_owned();
-    h.run_steps(3);
 }
 
 fn wait(h: &mut Window, ready: impl Fn(&Window) -> bool) {

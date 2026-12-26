@@ -1,14 +1,16 @@
 //! Conversations that agents wrote on their own, in any terminal, read from the agents' own
 //! history files. Read only, bounded, and never copied into a log or an API, nor into the profile
 //! unless the user asks for a chat that goes on with one.
+pub(crate) mod log;
 pub(crate) mod opencode;
 mod parse;
 mod places;
 pub(crate) mod resume;
 #[cfg(test)]
 mod store_tests;
+pub(crate) mod subagents;
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;
 
 use super::Row;
 use crate::{job::Job, terminal::home_folder};
@@ -230,6 +232,12 @@ impl Cache {
         more |= self.1.look(folders);
         for row in &mut rows {
             row.place = self.1.of(&row.cwd);
+            // At each scan: a subagent starts without a word in the file of its session.
+            if row.agent == "claude"
+                && let Some(log) = &row.log
+            {
+                row.subagents = subagents::count(log);
+            }
         }
         (rows, more)
     }

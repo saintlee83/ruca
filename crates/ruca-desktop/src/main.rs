@@ -2488,6 +2488,7 @@ impl Desktop {
                     terminal.follow_agent(self.settings.agent_status_hooks);
                     let finished = terminal.poll();
                     terminal.follow_title(ctx);
+                    terminal.follow_view(ctx);
                     if let Some(output) = terminal.last_output()
                         && output > since_output
                     {
@@ -3860,6 +3861,8 @@ impl Desktop {
         if let Some(explorer) = &mut self.explorer {
             explorer.set_options(!s.show_git_ignored, s.follow_symlinks, !s.show_dotfiles);
         }
+        let palette = self.terminal_palette(ctx);
+        self.sessions.set_view_colors(palette.told());
         theme::set_terminal_prefs(
             ctx,
             theme::TerminalPrefs {
@@ -3883,7 +3886,7 @@ impl Desktop {
                 ),
                 cursor_blink: self.settings.cursor_blink,
                 feel: self.settings.terminal_feel.bounded(),
-                palette: Some(self.terminal_palette(ctx)),
+                palette: Some(palette),
             },
         );
         // Outermost first: the status bar spans the window, the sidebars span the height above
@@ -3980,6 +3983,7 @@ impl Desktop {
         self.jump_palette(ctx);
         self.quick_open(ctx);
         self.terminal_preview(ctx);
+        self.agent_session_dialogs(ctx);
         self.finish_file_drop(ctx);
         self.finish_navigation(ctx);
         self.finish_chat_drafts(ctx);

@@ -2,14 +2,14 @@ use super::*;
 use crate::terminal::{LinkClick, cells::sample};
 use std::{fs, io};
 
-fn file(path: &str, line: usize, column: usize) -> Link {
+pub(super) fn file(path: &str, line: usize, column: usize) -> Link {
     Link::File(Source {
         path: path.into(),
         position: (line != 0).then_some(Position { line, column }),
     })
 }
 
-fn workspace(files: &[&str], check: impl FnOnce(Workspace<'_>)) -> io::Result<()> {
+pub(super) fn workspace(files: &[&str], check: impl FnOnce(Workspace<'_>)) -> io::Result<()> {
     let dir = tempfile::tempdir()?;
     let path = dir.path().canonicalize()?;
     for file in files {
