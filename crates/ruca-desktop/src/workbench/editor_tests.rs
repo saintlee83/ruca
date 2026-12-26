@@ -269,3 +269,4 @@ mod brackets;
 mod go_to_line;
 mod large;
 mod menu_undo;
+mod word_wrap;

@@ -1,11 +1,11 @@
 //! Paints the characters in view in place of the text field's own layout, which has none.
 use super::{Kept, egui};
 use egui::{
-    Color32, Galley, Rect, Shape, Ui,
+    Color32, Galley, Rangef, Rect, Shape, Ui,
     emath::GuiRounding as _,
     epaint::{
         Mesh, TextShape, Vertex,
-        text::{PlacedRow, Row, RowVisuals},
+        text::{Glyph, PlacedRow, Row, RowVisuals},
     },
     layers::ShapeIdx,
     pos2,
@@ -20,6 +20,14 @@ pub(in crate::workbench) fn rows_in_view(output: &TextEditOutput, clip: Rect) ->
     let first = rows.partition_point(|row| row.max_y() < clip.top());
     // A pane too small to show anything has a clip rectangle turned inside out.
     let end = rows.partition_point(|row| row.min_y() <= clip.bottom());
+    first..end.max(first)
+}
+
+/// The characters of a row between two places in it, and a few more whose ink may reach there.
+pub(in crate::workbench) fn columns_in_view(row: &Row, view: Rangef) -> Range<usize> {
+    let view = view.expand(row.height());
+    let first = row.glyphs.partition_point(|g| g.max_x() < view.min);
+    let end = row.glyphs.partition_point(|g| g.pos.x <= view.max);
     first..end.max(first)
 }
 
@@ -46,13 +54,19 @@ impl Kept {
             .rows
             .get(shown.start)
             .map_or(0., |row| row.pos.y);
+        // Far to the right a place has no fractions left: the triangles are kept close to it.
+        let view = painter.clip_rect().translate(-output.galley_pos.to_vec2());
+        let left = view.left().max(0.).floor();
         let mut mesh = Mesh::default();
         for index in shown.clone() {
             let row = &output.galley.rows[index];
             // A row inside a fold has no height.
             if row.height() > 0. {
-                let offset = egui::vec2(row.pos.x, row.pos.y - top);
-                self.row(&mut mesh, row, layout.start(index).byte, offset, ui);
+                let offset = egui::vec2(row.pos.x - left, row.pos.y - top);
+                let columns = columns_in_view(row, view.x_range());
+                let first = layout.start(index).char + columns.start;
+                let glyphs = &row.glyphs[columns];
+                self.glyphs(&mut mesh, glyphs, layout.place(first).byte, offset, ui);
             }
         }
         // egui makes no row but by laying a text out.
@@ -68,7 +82,7 @@ impl Kept {
         // What is selected is painted in the rows, below the text.
         galley.rows = output.galley.rows[shown].to_vec();
         galley.rows.push(PlacedRow {
-            pos: pos2(0., top),
+            pos: pos2(left, top),
             row: Arc::new(text),
         });
         galley.rect = output.galley.rect;
@@ -80,12 +94,19 @@ impl Kept {
         );
     }
 
-    /// The triangles egui paints the row's characters with. The first one is at `byte`.
-    fn row(&self, mesh: &mut Mesh, row: &Row, mut byte: usize, offset: egui::Vec2, ui: &Ui) {
+    /// The triangles egui paints a row's characters with. The first one is at `byte`.
+    fn glyphs(
+        &self,
+        mesh: &mut Mesh,
+        glyphs: &[Glyph],
+        mut byte: usize,
+        offset: egui::Vec2,
+        ui: &Ui,
+    ) {
         let pixels_per_point = ui.ctx().pixels_per_point();
         let mut formats = self.colors.at(byte);
         let (mut end, mut format) = formats.next().unwrap_or((usize::MAX, None));
-        for glyph in &row.glyphs {
+        for glyph in glyphs {
             while byte >= end {
                 (end, format) = formats.next().unwrap_or((usize::MAX, None));
             }

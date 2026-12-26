@@ -95,7 +95,10 @@ pub struct Settings {
     pub parallel_setup: BTreeSet<String>,
     /// Edited files are saved a moment after the last edit.
     pub autosave: bool,
-    /// The editor breaks a long line at the pane's edge instead of scrolling sideways.
+    /// The editor breaks a long line at the pane's edge instead of scrolling sideways. It did
+    /// so whatever was set while this was saved as `word_wrap`, so a value of that name, which
+    /// is in every older profile, says nothing of what the user wants.
+    #[serde(rename = "editor_word_wrap")]
     pub word_wrap: bool,
     /// A terminal that goes quiet out of sight is announced while the window is in the
     /// background.
@@ -496,7 +499,7 @@ impl Default for Settings {
             skip_setup: BTreeSet::new(),
             parallel_setup: BTreeSet::new(),
             autosave: false,
-            word_wrap: false,
+            word_wrap: true,
             notifications: true,
             agent_arguments: BTreeMap::new(),
             agent_paths: BTreeMap::new(),
@@ -1189,6 +1192,26 @@ mod tests {
         )?;
         let chosen = settings(profile.path());
         assert!(!chosen.composer_details && chosen.rail_auto_hide);
+        Ok(())
+    }
+
+    #[test]
+    fn a_profile_whose_switch_had_no_effect_keeps_its_lines_wrapped() -> io::Result<()> {
+        let profile = tempfile::tempdir()?;
+        let load = || Saved::load(profile.path()).0;
+        // Orca's default for a new profile.
+        assert!(load().settings.word_wrap);
+        for old in ["true", "false"] {
+            let old = format!(r#"{{"settings":{{"word_wrap":{old}}}}}"#);
+            std::fs::write(profile.path().join(FILE), old)?;
+            assert!(load().settings.word_wrap);
+        }
+        // From now on it is as it was set, and an older Ruca still finds its own value.
+        let mut saved = load();
+        saved.settings.word_wrap = false;
+        saved.store(profile.path())?;
+        assert!(!load().settings.word_wrap);
+        assert_eq!(load().settings.newer["word_wrap"], false);
         Ok(())
     }
 

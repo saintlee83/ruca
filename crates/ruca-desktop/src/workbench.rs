@@ -31,6 +31,7 @@ mod terminal_chat;
 mod terminal_launch;
 mod terminal_reopen;
 mod text_layout;
+mod word_wrap;
 pub(crate) use tab_closing::{ClosingTabs, ReturnInput};
 pub(crate) use tab_input::QueuedSwitch;
 pub(crate) use tab_menu::reference as tab_reference;
@@ -3263,18 +3264,17 @@ impl Desktop {
             .and_then(|e| e.to_str())
             .filter(|_| doc.text.len() <= HIGHLIGHT_LIMIT)
             .map(str::to_owned);
-        // Wrapped, the text is as wide as the pane; otherwise as wide as its lines. Measured
-        // here: inside an area that scrolls sideways there is no edge to wrap at.
         let wrap = if changes {
             self.settings.diff_word_wrap
         } else {
             self.settings.word_wrap
         };
-        let width = if wrap {
-            (ui.available_width() - left_width).max(24.)
+        let scroll_id = id.with(if changes {
+            "changes-scroll"
         } else {
-            f32::INFINITY
-        };
+            "source-scroll"
+        });
+        let mut wrap = word_wrap::WordWrap::new(ui, scroll_id, wrap, left_width, gutter);
         // Orca's inline blame of the cursor line, once it has been read.
         let inline = self
             .blame
@@ -3306,13 +3306,11 @@ impl Desktop {
         }
         let cursor = editor_view::scroll(
             ui,
-            id.with(if changes {
-                "changes-scroll"
-            } else {
-                "source-scroll"
-            }),
+            // `wrap` scrolls it further by this name.
+            scroll_id,
             egui::ScrollArea::both(),
             |parent| {
+                wrap.clip_pane(parent);
                 let mut rect = parent.available_rect_before_wrap();
                 rect.min.x += left_width;
                 let mut child = parent.new_child(egui::UiBuilder::new().max_rect(rect));
@@ -3322,19 +3320,18 @@ impl Desktop {
                     clip.min.x = (clip.left() + left_width).min(clip.right());
                     ui.set_clip_rect(clip);
                 }
+                let clip = ui.clip_rect();
+                let text_clip = wrap.clip(clip);
+                ui.set_clip_rect(text_clip);
                 let comparison = parent.painter().add(egui::Shape::Noop);
-                let laid = &mut kept.layout;
+                let (laid, wrapped) = (&mut kept.layout, wrap.on);
                 let mut layouter = |ui: &Ui, text: &dyn egui::TextBuffer, wrap_width: f32| {
                     let text = text.as_str();
+                    let wrap_width = if wrapped { wrap_width } else { f32::INFINITY };
                     let now = text_layout::Layout::of(ui, laid.as_ref(), text, wrap_width);
                     let galley = laid.insert(now).galley.clone();
                     if let Some(view) = display.as_mut() {
-                        view.layout(
-                            ui,
-                            galley,
-                            split,
-                            if wrap { wrap_width } else { f32::INFINITY },
-                        )
+                        view.layout(ui, galley, split, wrap_width)
                     } else {
                         folds.layout(ui, galley)
                     }
@@ -3366,13 +3363,8 @@ impl Desktop {
                     .id(id.with("source"))
                     .code_editor()
                     .frame(false)
-                    .margin(Margin {
-                        left: (12.0 + gutter) as i8,
-                        right: 12,
-                        top: 8,
-                        bottom: 8,
-                    })
-                    .desired_width(width)
+                    .margin(wrap.margin)
+                    .desired_width(f32::INFINITY)
                     .desired_rows(rows)
                     .layouter(&mut layouter)
                     .show(ui);
@@ -3381,9 +3373,10 @@ impl Desktop {
                 };
                 kept.colors
                     .update(ui, &laid.galley.job, language.as_deref());
-                let clip = ui.clip_rect();
                 let shown = text_layout::rows_in_view(&output, clip);
                 kept.paint(ui, marks, &output, shown.clone());
+                ui.set_clip_rect(clip);
+                wrap.drawn(ui, &mut output, laid);
                 crate::text_menu::drawn(&output, markdown);
                 if doc.read_only {
                     // Once the file can be edited, undo must not bring back what could not be read.
@@ -3392,20 +3385,21 @@ impl Desktop {
                 parent.expand_to_include_rect(ui.min_rect());
                 if let Some(view) = display.as_mut() {
                     let mut backdrop = vec![];
-                    view.paint(parent, &output, left_width, gutter_width, &mut backdrop);
+                    view.paint(parent, &output, left_width, wrap.edge, &mut backdrop);
                     parent.painter().set(comparison, egui::Shape::Vec(backdrop));
                 }
                 if folding {
                     folds.step_over(ui, &mut output, caret);
                 }
-                let pair = if focused && reveal.is_none() && !focus {
+                let (pair, jumped) = if focused && reveal.is_none() && !focus {
                     brackets::interact(ui, &mut output, &doc.path)
                 } else {
-                    None
+                    (None, false)
                 };
                 if folding {
                     folds.uncover(ui, &output);
                 }
+                wrap.follow(parent, &output, caret, folds.follow() || jumped);
                 let response = output.response.labelled_by(title);
                 if focused && response.changed() {
                     edited = true;
@@ -3420,20 +3414,25 @@ impl Desktop {
                 }
                 let text = doc.text.as_str();
                 let origin = output.galley_pos.to_vec2();
-                if folds.follow()
-                    && let Some(range) = output.state.cursor.char_range()
-                {
-                    let at = output.galley.pos_from_cursor(range.primary);
-                    ui.scroll_to_rect(at.translate(origin).expand(4.), None);
-                }
                 let over_gutter = ui.rect_contains_pointer(Rect::from_x_y_ranges(
-                    output.galley_pos.x - gutter_width - 12.0..=output.galley_pos.x,
+                    wrap.edge - gutter_width - 12.0..=wrap.edge,
                     clip.y_range(),
                 ));
                 let mut toggled = None;
                 let highlight = Color32::from_rgb(0xfa, 0xcc, 0x15);
                 let mut shapes = vec![];
                 let rows = &output.galley.rows;
+                let seen = text_clip.translate(-origin).x_range();
+                if let Some((line, said, _)) = &inline
+                    && !wrap.on
+                {
+                    // Wherever its row is: what is as wide as this must not change with that.
+                    let end = rows[laid.last_row(*line)].rect().right() + origin.x;
+                    let said =
+                        ui.painter()
+                            .layout_no_wrap(said.clone(), font.clone(), p.muted_foreground);
+                    parent.expand_to_include_x(end + said.size().x + 60.0);
+                }
                 for index in shown {
                     let row = &rows[index];
                     let (start, end) = (laid.start(index), laid.start(index + 1).byte);
@@ -3447,7 +3446,7 @@ impl Desktop {
                     if shown {
                         if numbered {
                             ui.painter().text(
-                                pos2(output.galley_pos.x - 12.0, rect.center().y),
+                                pos2(wrap.edge - 12.0, rect.center().y),
                                 egui::Align2::RIGHT_CENTER,
                                 line,
                                 font.clone(),
@@ -3455,7 +3454,7 @@ impl Desktop {
                             );
                             // Orca's gutter menu on the line's number.
                             let gutter = egui::Rect::from_x_y_ranges(
-                                output.galley_pos.x - gutter_width..=output.galley_pos.x - 4.0,
+                                wrap.edge - gutter_width..=wrap.edge - 4.0,
                                 rect.y_range(),
                             );
                             ui.interact(
@@ -3476,15 +3475,14 @@ impl Desktop {
                                     }
                                 }
                             });
-                            let lane = Rect::from_x_y_ranges(
-                                output.galley_pos.x - 12.0..=output.galley_pos.x,
-                                rect.y_range(),
-                            );
+                            let lane =
+                                Rect::from_x_y_ranges(wrap.edge - 12.0..=wrap.edge, rect.y_range());
                             let rest = &text[start.byte..];
                             if folding && folds.chevron(ui, line, rest, lane, over_gutter) {
                                 toggled = Some(line);
                             }
                         }
+                        ui.set_clip_rect(text_clip);
                         if folded && folds.marker(ui, line, rect) {
                             toggled = Some(line);
                         }
@@ -3510,9 +3508,11 @@ impl Desktop {
                                 }
                             }
                         }
+                        // A long line may be out of view for the most part.
+                        let columns = text_layout::columns_in_view(row, seen);
                         // Orca's Show Whitespace: a dot for a space, an arrow for a tab.
                         if show_whitespace {
-                            for glyph in &row.glyphs {
+                            for glyph in &row.glyphs[columns.clone()] {
                                 let mark = match glyph.chr {
                                     ' ' => "·",
                                     '\t' => "→",
@@ -3531,14 +3531,20 @@ impl Desktop {
                             }
                         }
                         // The galley counts characters, the matches bytes.
-                        let (mut byte, mut column) = (start.byte, 0);
+                        let first = laid.place(start.char + columns.start).byte;
+                        let end = if columns.end < row.glyphs.len() {
+                            laid.place(start.char + columns.end).byte
+                        } else {
+                            end
+                        };
+                        let (mut byte, mut column) = (first, columns.start);
                         let mut edge = |at: usize| {
                             let at = at.clamp(byte, end);
                             column += text[byte..at].chars().count();
                             byte = at;
                             rect.left() + row.x_offset(column)
                         };
-                        let first = found.partition_point(|m| m.end <= start.byte);
+                        let first = found.partition_point(|m| m.end <= first);
                         for m in found[first..].iter().take_while(|m| m.start < end) {
                             let mark =
                                 Rect::from_x_y_ranges(edge(m.start)..=edge(m.end), rect.y_range());
@@ -3578,8 +3584,10 @@ impl Desktop {
                         ui.interact(shown, ui.id().with("inline-blame"), egui::Sense::hover())
                             .on_hover_ui(|ui| crate::blame::card(ui, blame));
                     }
+                    ui.set_clip_rect(clip);
                 }
-                ui.painter().set(marks, egui::Shape::Vec(shapes));
+                let painter = ui.painter_at(text_clip);
+                painter.set(marks, egui::Shape::Vec(shapes));
                 if let Some(line) = toggled {
                     folds.toggle(line, &output.galley, &mut output.state);
                     output.state.clone().store(ui.ctx(), response.id);
@@ -3598,8 +3606,11 @@ impl Desktop {
                         CCursor::new(to),
                     )));
                     state.store(ui.ctx(), response.id);
-                    let at = output.galley.pos_from_cursor(CCursor::new(from));
-                    ui.scroll_to_rect(at.translate(origin), Some(Align::Center));
+                    let [from, to] = [from, to].map(|at| {
+                        let at = output.galley.pos_from_cursor(CCursor::new(at));
+                        at.translate(origin)
+                    });
+                    wrap.reveal(parent, from, to);
                 }
                 // egui's field collapses the selection on a right press: the one from before
                 // is put back, for the menu to act on.
@@ -3633,10 +3644,7 @@ impl Desktop {
                         text,
                         range: from.byte..to.byte,
                         lines: [from.line, to.line],
-                        at: pos2(
-                            output.galley_pos.x - gutter_width,
-                            output.galley_pos.y + end.top(),
-                        ),
+                        at: pos2(wrap.edge - gutter_width, output.galley_pos.y + end.top()),
                         enabled: can_note,
                         shortcut: note_key,
                     }
@@ -3647,6 +3655,7 @@ impl Desktop {
                 Some(laid.place(caret.primary.index))
             },
         );
+        wrap.finish(ui);
         kept.store(ui.ctx(), id);
         ui.data_mut(|d| d.insert_temp(folds_id, folds));
         if let (Some(find), Some(cursor)) = (&mut view.find, cursor) {

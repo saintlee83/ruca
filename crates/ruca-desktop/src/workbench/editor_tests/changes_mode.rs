@@ -4,7 +4,7 @@ use super::*;
 use crate::shortcuts::Chord;
 use std::time::{Duration, Instant};
 
-fn git(root: &Path, args: &[&str]) -> String {
+pub(super) fn git(root: &Path, args: &[&str]) -> String {
     let output = std::process::Command::new("git")
         .current_dir(root)
         .env("GIT_OPTIONAL_LOCKS", "0")
@@ -199,6 +199,106 @@ fn changes_mode_tracks_matching_brackets_in_the_live_draft_after_removed_lines()
         let end = draft.chars().count() - 1;
         assert_eq!(selection(&h, "right.txt"), end..end);
         assert_eq!(texts(&h), ["# Header\n", draft]);
+    }
+    Ok(())
+}
+
+#[test]
+fn changes_mode_scrolls_both_sides_beside_their_numbers_unless_diffs_are_wrapped() -> io::Result<()>
+{
+    let painted = |h: &Window, text: &str| {
+        let shapes = h.output().shapes.iter().filter(|shape| {
+            matches!(&shape.shape, egui::Shape::Text(t) if t.galley.text() == text)
+                && shape.clip_rect.right() > 800.
+        });
+        let places = shapes.map(|shape| (shape.shape.visual_bounding_rect(), shape.clip_rect));
+        places.collect::<Vec<_>>()
+    };
+    for side in [false, true] {
+        let temp = tempfile::tempdir()?;
+        let mut h = fixture(temp.path())?;
+        let root = h.state().workspace.clone().unwrap();
+        let old = format!("{}end", "before ".repeat(90));
+        let shared = "shared\n".repeat(90);
+        fs::write(root.join("right.txt"), format!("{old}\n{shared}"))?;
+        git(&root, &["add", "right.txt"]);
+        git(&root, &["commit", "-qm", "long"]);
+        h.state_mut().review.invalidate();
+        h.state_mut().settings.split_diff = side;
+        click_source(&mut h, "right.txt");
+        command(&mut h, Key::A);
+        let new = "after ".repeat(60);
+        type_text(&mut h, &format!("{new}\n{shared}"));
+        // The editor's own switch does not count here.
+        h.state_mut().settings.word_wrap = true;
+        toggle(&mut h);
+        // The first change is shown at the top, although the cursor is at the end.
+        wait(&mut h, &old);
+        super::brackets::select(&mut h, "right.txt", 0, 0);
+        let id = editor_view::id(&root, Path::new("right.txt"));
+        let rows = |h: &Window| {
+            let kept = crate::workbench::text_layout::Kept::load(&h.ctx, id);
+            kept.layout.unwrap().galley.rows.len()
+        };
+        let offset = |h: &Window| {
+            let at = h
+                .ctx
+                .data(|d| d.get_temp::<egui::Vec2>(id.with("changes-scroll")));
+            at.unwrap()
+        };
+        assert_eq!(rows(&h), 92);
+        assert_eq!(offset(&h).x, 0.);
+        let beside = [painted(&h, "1 −"), painted(&h, "+"), painted(&h, "2")];
+        assert!(beside.iter().all(|found| found.len() == 1), "{beside:?}");
+        let label = h.get_by_label(&old).rect();
+
+        // To the end of the longer line, which is not in the editor's own text.
+        let over = source(&h, "right.txt").interact_rect.center();
+        let wheel = |h: &mut Window, delta: egui::Vec2| {
+            h.input_mut().events.extend([
+                Event::PointerMoved(over),
+                Event::MouseWheel {
+                    unit: egui::MouseWheelUnit::Point,
+                    delta,
+                    modifiers: Default::default(),
+                },
+            ]);
+            h.run_steps(16);
+        };
+        wheel(&mut h, vec2(-20_000., 0.));
+        let far = offset(&h).x;
+        assert!(far > 1000., "{far}");
+        // Nor does the view move while the longer line is out of it.
+        wheel(&mut h, vec2(0., -400.));
+        assert!(h.query_by_label(&old).is_none());
+        assert_eq!(offset(&h).x, far);
+        wheel(&mut h, vec2(0., 500.));
+        assert_eq!(
+            [painted(&h, "1 −"), painted(&h, "+"), painted(&h, "2")],
+            beside
+        );
+        let now = h.get_by_label(&old).rect();
+        assert!((label.left() - now.left() - far).abs() < 1.);
+        let (place, clip) = painted(&h, &old)[0];
+        assert!(clip.left() > beside[0][0].0.right() - 1.);
+        assert!(place.right() < clip.right(), "{place:?} in {clip:?}");
+        if side {
+            assert!(clip.right() < source(&h, "right.txt").interact_rect.left());
+        }
+
+        // The cursor is found in its own half.
+        for (key, left) in [(Key::End, false), (Key::Home, true)] {
+            h.key_press(key);
+            h.run_steps(4);
+            assert_eq!(offset(&h).x == 0., left, "{key:?}");
+            let cursor = h.output().platform_output.ime.unwrap().cursor_rect;
+            let pane = source(&h, "right.txt").interact_rect.expand(1.);
+            assert!(pane.contains_rect(cursor), "{cursor:?} in {pane:?}");
+        }
+        h.state_mut().settings.diff_word_wrap = true;
+        h.run_steps(3);
+        assert!(rows(&h) > 92);
+        assert_eq!(offset(&h).x, 0.);
     }
     Ok(())
 }

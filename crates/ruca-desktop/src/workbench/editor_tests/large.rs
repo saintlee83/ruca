@@ -116,16 +116,22 @@ impl Frames {
 #[ignore = "prints frame times and checks nothing"]
 fn frame_times() -> io::Result<()> {
     eprintln!("milliseconds of a frame + of its triangles (how many)");
-    for (size, count) in [
+    let sizes = [
         (10 << 10, 12),
         (250 << 10, 8),
         (1 << 20, 6),
         (4090 << 10, 4),
-    ] {
+    ];
+    for ((size, count), wrap) in sizes
+        .iter()
+        .flat_map(|size| [(*size, true), (*size, false)])
+    {
         for (name, text) in [("short.rs", code(size)), ("long.json", line(size))] {
             let dir = tempfile::tempdir()?;
             let mut f = Frames::open(dir.path(), name, &text)?;
-            eprint!("\n{:>5} KB {name:<9}", size >> 10);
+            f.app.settings.word_wrap = wrap;
+            let wrapped = if wrap { "wrapped" } else { "" };
+            eprint!("\n{:>5} KB {name:<9} {wrapped:<7}", size >> 10);
             f.best("open", 1, Vec::new);
             f.ctx.memory_mut(|m| m.request_focus(f.field));
             f.frame(vec![]);
@@ -144,6 +150,8 @@ fn frame_times() -> io::Result<()> {
                 }]
             });
             f.best("type", count, || vec![Event::Text("x".into())]);
+            f.select([chars / 2, chars / 2 + 9]);
+            f.best("a word selected", count, Vec::new);
             f.width = 1100.;
             f.best("another width", 1, Vec::new);
             f.select([0, chars]);

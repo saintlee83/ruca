@@ -13,7 +13,7 @@ use egui::{
     emath::GuiRounding as _,
     epaint::text::{LayoutJob, PlacedRow, Row, TextFormat, layout},
 };
-pub(super) use paint::rows_in_view;
+pub(super) use paint::{columns_in_view, rows_in_view};
 use std::{collections::HashMap, ops::Range, sync::Arc};
 
 /// egui adds triangles to each character of what it lays out at once, more than twice the
@@ -188,15 +188,22 @@ impl Layout {
     /// The place of the character at `index`, or the end of the text.
     pub fn place(&self, index: usize) -> Place {
         let start = self.starts[self.starts.partition_point(|s| s.char <= index) - 1];
-        let mut rest = self.text()[start.byte..].char_indices();
-        match rest.nth(index - start.char) {
-            Some((byte, _)) => Place {
-                byte: start.byte + byte,
-                char: index,
-                ..start
-            },
-            None => self.end(),
+        // Not `char_indices`, which goes through a long line one character at a time.
+        let mut rest = self.text()[start.byte..].chars();
+        if index > start.char && rest.nth(index - start.char - 1).is_none() {
+            return self.end();
         }
+        Place {
+            byte: self.text().len() - rest.as_str().len(),
+            char: index,
+            ..start
+        }
+    }
+
+    /// The last row of a line, or of the text when it has fewer lines.
+    pub fn last_row(&self, line: usize) -> usize {
+        let rows = &self.starts[..self.starts.len() - 1];
+        rows.partition_point(|start| start.line <= line).max(1) - 1
     }
 }
 
