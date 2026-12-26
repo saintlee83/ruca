@@ -4,7 +4,7 @@ use super::put_back::{Moved, Trashed, standing};
 use super::{Desktop, Path, PathBuf, Prompt};
 use crate::explorer::copy::Identity;
 use crate::toast;
-use cap_std::time::SystemTime;
+use cap_std::{fs::Dir, time::SystemTime};
 use eframe::egui;
 
 /// Orca's `MAX_STEPS`.
@@ -69,15 +69,22 @@ impl History {
         }
     }
 
-    /// Whether the open dialog is Redo's and a folder is among what it deletes. Only a file is
-    /// known to be as Undo put it back.
-    pub(crate) fn deletes_a_folder_again(&self) -> bool {
+    /// What the open dialog deletes if it is Redo's.
+    pub(super) fn deletes_again(&self) -> &[Restored] {
         let next = self
             .asked
             .filter(|redo| *redo)
             .and_then(|_| self.next(true));
+        match next {
+            Some(Step::Restored(rows)) => rows,
+            _ => &[],
+        }
+    }
+
+    /// Whether a folder is among that. Only a file is known to be as Undo put it back.
+    pub(crate) fn deletes_a_folder_again(&self) -> bool {
         let folder = |(_, stood): &Restored| matches!(stood, Some((_, None)));
-        matches!(next, Some(Step::Restored(rows)) if rows.iter().any(folder))
+        self.deletes_again().iter().any(folder)
     }
 
     /// Adds a change that was made. One that carried out the next step goes to the other side,
@@ -175,14 +182,11 @@ impl Desktop {
         let (Some(workspace), Some(explorer)) = (&self.workspace, &self.explorer) else {
             return;
         };
-        let changed = rows
+        let kept = rows
             .iter()
-            .find(|(path, stood)| stood.is_none() || standing(&explorer.root, path).ok() != *stood);
-        if let Some((path, _)) = changed {
-            self.error = Some(format!(
-                "Redo does not delete {}: it changed after Undo put it back. Delete it yourself if it should go.",
-                path.display()
-            ));
+            .find_map(|(path, _)| changed(&explorer.root, &rows, path));
+        if kept.is_some() {
+            self.error = kept;
             self.tree_history.leave_out(true);
             return;
         }
@@ -190,6 +194,18 @@ impl Desktop {
         self.prompt = trash_prompt(workspace, paths);
         self.tree_history.asked = Some(true);
     }
+}
+
+/// Why Redo leaves `path` alone if it is no longer as Undo put it back.
+pub(super) fn changed(root: &Dir, restored: &[Restored], path: &Path) -> Option<String> {
+    let (_, stood) = restored.iter().find(|(at, _)| at == path)?;
+    let same = stood.is_some() && standing(root, path).ok() == *stood;
+    (!same).then(|| {
+        format!(
+            "Redo does not delete {}: it changed after Undo put it back. Delete it yourself if it should go.",
+            path.display()
+        )
+    })
 }
 
 /// Says what a step did, in the place of what the one before it did.

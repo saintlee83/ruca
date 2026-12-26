@@ -174,6 +174,40 @@ fn a_batch_is_done_again_as_one_and_a_change_since_keeps_it() -> io::Result<()> 
 }
 
 #[test]
+fn a_change_while_the_dialog_is_open_keeps_the_file_and_ends_the_redo() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let (mut h, dir, trash) = window(root.path())?;
+    let write = |text: &str| fs::write(dir.join("notes"), text);
+    throw(&mut h, &["notes"])?;
+    undo(&mut h);
+    redo(&mut h);
+    write("written while the dialog was open")?;
+    confirm(&mut h);
+    let refused = |h: &Window| {
+        let told = error(h).contains("Redo does not delete notes");
+        told && h.state().prompt.is_none()
+    };
+    assert!(refused(&h), "{}", error(&h));
+    assert_eq!((paths(&dir).len(), can(&h)), (3, (false, false)));
+    assert_eq!(fs::read_dir(&trash)?.count(), 0);
+
+    // What went before it stays gone, and Undo has that.
+    throw(&mut h, &["docs", "notes"])?;
+    undo(&mut h);
+    redo(&mut h);
+    write("and once more, longer")?;
+    confirm(&mut h);
+    assert!(refused(&h), "{}", error(&h));
+    assert_eq!(
+        (paths(&dir), can(&h)),
+        (vec!["notes".into()], (true, false))
+    );
+    undo(&mut h);
+    assert_eq!((paths(&dir).len(), error(&h)), (3, ""));
+    Ok(())
+}
+
+#[test]
 fn a_dialog_that_undo_opened_counts_as_the_undo_only_if_it_is_confirmed() -> io::Result<()> {
     let root = tempfile::tempdir()?;
     let (mut h, dir, _) = window(root.path())?;

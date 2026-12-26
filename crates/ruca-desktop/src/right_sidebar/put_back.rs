@@ -1,6 +1,6 @@
 //! Undo for what the explorer moved to the trash: the same item goes back to its old place,
 //! never over what is there now and never another item of that name.
-use super::steps::{Restored, Step, tell};
+use super::steps::{Restored, Step, changed, tell};
 use super::*;
 use crate::{explorer::copy, job::Job};
 use cap_fs_ext::DirExt;
@@ -122,6 +122,8 @@ struct Thrown {
     trashed: Vec<Trashed>,
     /// Why one did not go, and what is still there of all that was asked for.
     stopped: Option<(String, Vec<PathBuf>)>,
+    /// That one is no longer what Undo put back, so Redo ends there.
+    changed: bool,
 }
 
 impl Trashing {
@@ -158,6 +160,7 @@ impl Desktop {
         }
         let (bin, root, id) = (self.bin.clone(), explorer.root.clone(), explorer.id);
         let top = workspace.clone();
+        let restored = self.tree_history.deletes_again().to_vec();
         let job = Job::start(ctx, move || {
             let picked: HashSet<&Path> = paths.iter().map(PathBuf::as_path).collect();
             let mut trashed = vec![];
@@ -166,6 +169,14 @@ impl Desktop {
                 // What lies in a folder picked with it goes with the folder.
                 if path.ancestors().skip(1).any(|a| picked.contains(a)) {
                     continue;
+                }
+                // The dialog can have been open for long.
+                if let Some(why) = changed(&root, &restored, path) {
+                    return Ok(Thrown {
+                        trashed,
+                        stopped: Some((why, vec![])),
+                        changed: true,
+                    });
                 }
                 match Trashed::throw(&bin, &root, &top, path) {
                     Ok(item) => trashed.push(item),
@@ -178,7 +189,11 @@ impl Desktop {
                     }
                 }
             }
-            Ok(Thrown { trashed, stopped })
+            Ok(Thrown {
+                trashed,
+                stopped,
+                changed: false,
+            })
         });
         self.trashing = Some(Trashing {
             workspace,
@@ -198,9 +213,9 @@ impl Desktop {
         else {
             return;
         };
-        let (trashed, stopped) = match result {
-            Ok(thrown) => (thrown.trashed, thrown.stopped),
-            Err(e) => (vec![], Some((e.to_string(), vec![]))),
+        let (trashed, stopped, changed) = match result {
+            Ok(thrown) => (thrown.trashed, thrown.stopped, thrown.changed),
+            Err(e) => (vec![], Some((e.to_string(), vec![])), false),
         };
         let many = matches!(self.prompt, Some(Prompt::TrashMany { .. }));
         if self.workspace.as_ref() == Some(&workspace) {
@@ -218,6 +233,18 @@ impl Desktop {
                     let step = Step::Trashed(trashed);
                     self.tree_history.add(&workspace, root, step);
                 }
+            }
+        }
+        // Neither the step nor its dialog may delete the rest.
+        if changed {
+            if self.tree_history.asked.take() == Some(true) {
+                self.tree_history.leave_out(true);
+            }
+            if matches!(
+                self.prompt,
+                Some(Prompt::Trash { .. } | Prompt::TrashMany { .. })
+            ) {
+                self.prompt = None;
             }
         }
         // Something else can have closed the dialog or asked another question.
