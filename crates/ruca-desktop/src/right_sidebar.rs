@@ -694,6 +694,7 @@ impl Desktop {
         if !self.tree_takes_keys(ui.ctx()) {
             return;
         }
+        crate::focus::claim(ui.ctx());
         use egui::{Key, Modifiers};
         let pressed = |ui: &mut Ui, m: Modifiers, k: Key| ui.input_mut(|i| i.consume_key(m, k));
         let cursor = self.tree_anchor.clone();

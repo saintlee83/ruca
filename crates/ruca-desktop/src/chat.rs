@@ -1428,7 +1428,12 @@ impl Chat {
                         cwd,
                         previews: self.behavior.link_previews,
                     };
-                    if self.asks.card(ui, sessions, self.current, agent, &mut text) {
+                    let place = asks::Place {
+                        scope: self.composer_scope,
+                        active: workspace.active && !viewing,
+                        field: self.composer_input,
+                    };
+                    if self.asks.card(ui, sessions, self.current, agent, &mut text, &place) {
                         self.updated = None;
                     }
                     let open = editable && documents.is_some() && !self.goal_mode;
