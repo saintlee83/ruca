@@ -1,11 +1,15 @@
 //! Cards answered with the keys, and all that must not answer them.
-use super::super::tests::{Fixture, Window, says, until, write};
+use super::{
+    super::tests::{Fixture, Window, says, until, write},
+    Keys, Place,
+};
 use crate::chat::{Chat, Provider};
-use eframe::egui::{self, Event, ImeEvent, Key, Modifiers, PointerButton, Pos2};
+use eframe::egui::{self, Event, Id, ImeEvent, Key, Modifiers, PointerButton, Pos2};
 use egui_kittest::{
     Harness,
     kittest::{NodeT, Queryable},
 };
+use ruca_sessions::chat::asks::Answer;
 use serde_json::json;
 use std::{io, path::Path};
 
@@ -35,6 +39,60 @@ fn at_card(f: &Fixture, root: &Path, title: &str) -> Window {
     h.run_steps(10);
     assert_eq!(focused(&h), title);
     h
+}
+
+/// Short frames, for what happens within half a second.
+fn quick(f: &Fixture, root: &Path, title: &str) -> Window {
+    let mut h = f.window_of(root, 0.04);
+    until(&mut h, title, |h| focused(h) == title);
+    h
+}
+
+fn rest(h: &mut Window) {
+    h.run_steps(20);
+}
+
+/// Types as a keyboard does, each character in a frame of its own.
+fn types(h: &mut Window, text: &str) {
+    for c in text.chars() {
+        let key = match c {
+            '\n' => Some(Key::Enter),
+            '\t' => Some(Key::Tab),
+            ' ' => Some(Key::Space),
+            c => Key::from_name(&c.to_uppercase().to_string()),
+        };
+        send(h, key, Modifiers::NONE, c);
+        h.step();
+    }
+}
+
+fn send(h: &mut Window, key: Option<Key>, modifiers: Modifiers, c: char) {
+    let events = &mut h.input_mut().events;
+    for pressed in [true, false] {
+        events.extend(key.map(|key| Event::Key {
+            key,
+            physical_key: None,
+            pressed,
+            repeat: false,
+            modifiers,
+        }));
+    }
+    if !c.is_control() {
+        events.push(Event::Text(c.into()));
+    }
+}
+
+fn click(h: &mut Window, at: Pos2) {
+    h.input_mut().events.push(Event::PointerMoved(at));
+    for pressed in [true, false] {
+        h.input_mut().events.push(Event::PointerButton {
+            pos: at,
+            button: PointerButton::Primary,
+            pressed,
+            modifiers: Modifiers::NONE,
+        });
+    }
+    h.step();
 }
 
 fn stays(h: &mut Window, f: &Fixture, item: &str) {
@@ -229,6 +287,231 @@ fn nothing_is_allowed_before_the_user_moved_to_the_button() -> io::Result<()> {
 }
 
 #[test]
+fn words_are_for_the_message_box_and_never_for_a_button() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let f = Fixture::new(root.path())?;
+    let item = f.ask("Bash", json!({"command":"ls"}));
+    let mut h = quick(&f, root.path(), "Allow Bash?");
+    // The rest of a command for a terminal, begun before the card had the keyboard.
+    types(&mut h, "argo test --workspace\t\n ");
+    assert_eq!(focused(&h), "Allow Bash?");
+    stays(&mut h, &f, &item);
+    assert_eq!(h.state().composer(), "");
+
+    rest(&mut h);
+    types(&mut h, "\t");
+    assert_eq!(focused(&h), "Allow");
+    types(&mut h, "yes please");
+    stays(&mut h, &f, &item);
+    assert!(writing(&h));
+    assert_eq!(h.state().composer(), "yes please");
+
+    // An Enter that comes in the same frame does not send the draft.
+    h.key_press_modifiers(Modifiers::SHIFT, Key::Tab);
+    rest(&mut h);
+    assert_eq!(focused(&h), "Allow Bash?");
+    send(&mut h, Some(Key::Num2), Modifiers::SHIFT, '@');
+    send(&mut h, Some(Key::Enter), Modifiers::NONE, '\n');
+    rest(&mut h);
+    stays(&mut h, &f, &item);
+    assert_eq!(h.state().composer(), "yes please@");
+    Ok(())
+}
+
+#[test]
+fn a_button_does_not_get_the_keyboard_unseen() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let f = Fixture::new(root.path())?;
+    let item = f.ask("Bash", json!({"command":"ls"}));
+    let mut h = quick(&f, root.path(), "Allow Bash?");
+    // The card has just come.
+    types(&mut h, "\t");
+    rest(&mut h);
+    assert_eq!(focused(&h), "Allow Bash?");
+    types(&mut h, "\n");
+    stays(&mut h, &f, &item);
+
+    // The user comes back to the window, on time or later.
+    for wait in [0, 20] {
+        rest(&mut h);
+        types(&mut h, "\t");
+        assert_eq!(focused(&h), "Allow");
+        h.input_mut().events.push(Event::WindowFocused(true));
+        h.run_steps(1 + wait);
+        assert_eq!(focused(&h), "Allow Bash?");
+        types(&mut h, "\n");
+        stays(&mut h, &f, &item);
+    }
+    write(&mut h, INSTEAD, "No");
+    h.input_mut().events.push(Event::WindowFocused(true));
+    types(&mut h, "\n");
+    rest(&mut h);
+    stays(&mut h, &f, &item);
+    types(&mut h, "\n");
+    until(&mut h, "the answer", |_| f.answer(&item).is_some());
+    assert_eq!(f.answer(&item), Some(json!({"deny":"No"})));
+    Ok(())
+}
+
+#[test]
+fn what_is_written_in_a_field_goes_nowhere_else_when_its_card_ends() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let f = Fixture::new(root.path())?;
+    let first = f.ask("Bash", json!({"command":"ls"}));
+    let asked = json!({"questions":[{"question":"Why?","options":[]}]});
+    let second = f.ask("AskUserQuestion", asked);
+    let mut h = quick(&f, root.path(), "Allow Bash?");
+    h.state_mut().add_to_composer("My draft");
+    let ends = |h: &mut Window, item: &str, answer: Answer, next: bool| -> io::Result<()> {
+        let chats = f.sessions.chats()?;
+        assert!(chats.answer_ask(f.id, item.parse().unwrap(), &answer)?);
+        h.state_mut().updated = None;
+        while h
+            .state()
+            .asks
+            .card
+            .as_ref()
+            .map(|card| card.item.to_string())
+            != next.then(|| second.clone())
+        {
+            types(h, "a");
+        }
+        types(h, " nd so on, to the end\n");
+        rest(h);
+        assert_eq!(h.state().composer(), "My draft");
+        assert!(!writing(h));
+        Ok(())
+    };
+    write(&mut h, INSTEAD, "Use the wiki");
+    ends(&mut h, &first, Answer::Deny(None), true)?;
+    stays(&mut h, &f, &second);
+    let field = h.get_by_label(FIELD).accesskit_node().value();
+    assert_eq!(field.unwrap_or_default(), "");
+
+    write(&mut h, FIELD, "So");
+    ends(&mut h, &second, Answer::Dismiss, false)?;
+    Ok(())
+}
+
+#[test]
+fn a_second_enter_does_not_skip_the_next_question() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let f = Fixture::new(root.path())?;
+    let item = f.ask(
+        "AskUserQuestion",
+        json!({"questions":[
+            {"question":"Which?","options":[{"label":"A"},{"label":"B"}]},
+            {"question":"Why?","options":[]},
+            {"question":"How?","options":[]}]}),
+    );
+    let mut h = quick(&f, root.path(), "Question 1 of 3: Which?");
+    rest(&mut h);
+    // Enter to confirm a choice that has moved on by itself.
+    types(&mut h, "1");
+    while !says(&h, "Question 2 of 3: Why?") {
+        h.step();
+    }
+    types(&mut h, "\n");
+    h.run_steps(4);
+    assert!(says(&h, "Question 2 of 3: Why?"));
+    types(&mut h, "So\n\n");
+    h.run_steps(4);
+    assert!(says(&h, "Question 3 of 3: How?"));
+    stays(&mut h, &f, &item);
+    // Whoever writes fast is not held up.
+    types(&mut h, "Now\n");
+    until(&mut h, "the answer", |_| f.answer(&item).is_some());
+    assert_eq!(
+        f.answer(&item).unwrap()["picked"],
+        json!([{"options":[0],"other":""},{"options":[],"other":"So"},{"options":[],"other":"Now"}])
+    );
+    Ok(())
+}
+
+#[test]
+fn escape_keeps_a_choice_from_being_sent() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let f = Fixture::new(root.path())?;
+    let asked = json!({"questions":[{"question":"Why?","options":[{"label":"A"},{"label":"B"}]}]});
+    let item = f.ask("AskUserQuestion", asked);
+    let mut h = quick(&f, root.path(), "Why?");
+    rest(&mut h);
+    types(&mut h, "1");
+    assert!(says(&h, "A, chosen"));
+    send(&mut h, Some(Key::Escape), Modifiers::NONE, '\u{1b}');
+    rest(&mut h);
+    assert!(writing(&h));
+    stays(&mut h, &f, &item);
+    Ok(())
+}
+
+/// A card and the message box below it.
+struct Stage {
+    keys: Keys,
+    card: bool,
+    active: bool,
+    menu: bool,
+    text: String,
+}
+
+#[test]
+fn the_message_box_gets_the_keyboard_only_where_the_user_is() {
+    let (scope, field) = (Id::new("pane"), Id::new("message"));
+    for (active, menu, text) in [
+        (true, false, ""),
+        (true, false, "h"),
+        (false, false, ""),
+        (true, true, ""),
+    ] {
+        let stage = Stage {
+            keys: Keys::default(),
+            card: true,
+            active: true,
+            menu: false,
+            text: String::new(),
+        };
+        let mut h = Harness::builder().with_step_dt(0.1).build_ui_state(
+            |ui, s: &mut Stage| {
+                let place = Place {
+                    scope,
+                    active: s.active,
+                    field: Some(field),
+                };
+                if s.card {
+                    s.keys
+                        .begin(ui, &place, (s.keys.stop.is_none(), None), true);
+                    s.keys.end(ui, ui.min_rect(), 0, false);
+                } else {
+                    s.keys.over(ui, &place);
+                }
+                if s.menu {
+                    let at = egui::pos2(9., 9.);
+                    egui::Popup::new(Id::new("menu"), ui.ctx().clone(), at, ui.layer_id())
+                        .open_memory(egui::SetOpenCommand::Bool(true))
+                        .show(|ui| ui.button("Copy"));
+                }
+                ui.add(egui::TextEdit::singleline(&mut s.text).id(field));
+            },
+            stage,
+        );
+        h.run_steps(10);
+        assert!(h.state().keys.held());
+        let s = h.state_mut();
+        (s.card, s.active, s.menu) = (false, active, menu);
+        h.step();
+        // Nothing written is lost, though the box waits half a second for a second Enter.
+        if !text.is_empty() {
+            h.input_mut().events.push(Event::Text(text.into()));
+        }
+        h.step();
+        assert_eq!(h.state().text, text);
+        h.run_steps(10);
+        let writes = h.ctx.memory(|m| m.has_focus(field));
+        assert_eq!(writes, active && !menu, "{active} {menu}");
+    }
+}
+
+#[test]
 fn escape_goes_to_the_message_box_and_does_not_stop_the_turn() -> io::Result<()> {
     let root = tempfile::tempdir()?;
     let f = Fixture::new(root.path())?;
@@ -296,18 +579,6 @@ fn a_double_click_answers_one_question_only() -> io::Result<()> {
     let mut h = f.window_of(root.path(), 0.04);
     until(&mut h, "the card", |h| says(h, "First?"));
     h.run_steps(20);
-    let click = |h: &mut Window, at: Pos2| {
-        h.input_mut().events.push(Event::PointerMoved(at));
-        for pressed in [true, false] {
-            h.input_mut().events.push(Event::PointerButton {
-                pos: at,
-                button: PointerButton::Primary,
-                pressed,
-                modifiers: Modifiers::NONE,
-            });
-        }
-        h.step();
-    };
     let drafts = |h: &Window| {
         let card = h.state().asks.card.as_ref().unwrap();
         let options = card.drafts.iter().map(|draft| draft.options.clone());
@@ -341,6 +612,41 @@ fn a_double_click_answers_one_question_only() -> io::Result<()> {
         f.answer(&item).unwrap()["picked"],
         json!([picked(&[0]), picked(&[0]), picked(&[0, 1])])
     );
+    Ok(())
+}
+
+#[test]
+fn a_late_click_does_not_dismiss_the_next_question() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let f = Fixture::new(root.path())?;
+    let question = |text| json!({"question":text,"options":[{"label":"A"},{"label":"B"}]});
+    let asked = json!({"questions":[question("First?"),question("Then?")]});
+    let item = f.ask("AskUserQuestion", asked);
+    let mut h = quick(&f, root.path(), "Question 1 of 2: First?");
+    rest(&mut h);
+    for label in ["Other", "Dismiss"] {
+        let at = h.get_by_label("A").rect().center();
+        click(&mut h, at);
+        while !says(&h, "Question 2 of 2: Then?") {
+            h.step();
+        }
+        h.step();
+        let at = h.get_by_label(label).rect().center();
+        click(&mut h, at);
+        stays(&mut h, &f, &item);
+        let card = h.state().asks.card.as_ref().unwrap();
+        assert!(!card.drafts[1].typed);
+        rest(&mut h);
+        if label == "Other" {
+            h.get_by_label("Back").click();
+            rest(&mut h);
+            // Takes the choice back.
+            h.get_by_label("A").click();
+            rest(&mut h);
+        }
+    }
+    h.get_by_label("Dismiss").click();
+    until(&mut h, "the answer", |_| f.answer(&item).is_some());
     Ok(())
 }
 
@@ -401,7 +707,11 @@ fn enter_goes_through_the_fields_of_a_form() -> io::Result<()> {
             "c":{"type":"string","title":"Place"}}}}}));
     let mut h = at_card(&f, root.path(), "The MCP server docs asks for your answer");
     write(&mut h, "Name, required", "Al");
-    key(&mut h, Key::Enter);
+    // The second one of a double press does not pick what comes next.
+    for _ in 0..2 {
+        send(&mut h, Some(Key::Enter), Modifiers::NONE, '\n');
+        h.step();
+    }
     assert_eq!(focused(&h), "r");
     stays(&mut h, &f, &item);
     write(&mut h, "Place, optional", "Oslo");

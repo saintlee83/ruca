@@ -337,7 +337,7 @@ impl Asks {
         let more = self.all.iter().filter(|ask| ask.waiting.is_some()).count();
         let hidden = self.keys.hidden(ui.ctx());
         let (Some(card), Some(chat)) = (&mut self.card, chat) else {
-            self.keys.over(ui, place.field);
+            self.keys.over(ui, place);
             return sent;
         };
         if hidden {
@@ -773,6 +773,7 @@ fn questions(
         if !question.many
             && !question.options.is_empty()
             && ui.radio(draft.typed, "Other").clicked()
+            && !late
         {
             draft.typed = true;
             draft.options.clear();
@@ -838,6 +839,7 @@ fn questions(
         if ui
             .add_enabled(ready, egui::Button::new("Dismiss"))
             .clicked()
+            && !late
         {
             answer = Some(Answer::Dismiss);
         }
