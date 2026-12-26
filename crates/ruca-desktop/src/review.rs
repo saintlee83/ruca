@@ -626,7 +626,7 @@ enum Pick {
     Rebase,
 }
 
-/// The merge, rebase, cherry-pick or revert Git stopped in the middle of, as
+/// The merge, rebase, cherry-pick, revert or `git am` Git stopped in the middle of, as
 /// `conflict_operation` names it.
 fn sequence(name: &str) -> Option<(&'static str, SequenceOperation)> {
     match name {
@@ -634,6 +634,7 @@ fn sequence(name: &str) -> Option<(&'static str, SequenceOperation)> {
         "rebase" => Some(("Rebase", SequenceOperation::Rebase)),
         "cherry-pick" => Some(("Cherry-pick", SequenceOperation::CherryPick)),
         "revert" => Some(("Revert", SequenceOperation::Revert)),
+        "git am" => Some(("Git am", SequenceOperation::Am)),
         _ => None,
     }
 }
@@ -2010,6 +2011,7 @@ impl Review {
                         "Rebase" => "Rebasing",
                         "Cherry-pick" => "Cherry-picking",
                         "Revert" => "Reverting",
+                        "Git am" => "Applying patches",
                         other => other,
                     };
                     let conflicted: Vec<(String, String)> = self

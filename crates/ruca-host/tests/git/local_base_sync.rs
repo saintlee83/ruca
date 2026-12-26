@@ -181,6 +181,10 @@ async fn sync_backs_up_only_the_approved_ref_and_reconciles_lost_receipts() -> R
         fs::write(&trap, "#!/bin/sh\nexit 97\n")?;
         use std::os::unix::fs::PermissionsExt;
         fs::set_permissions(&trap, fs::Permissions::from_mode(0o700))?;
+        // A stopped `git am` in the project holds its own branch, and not the base.
+        let am = f.project.join(".git/rebase-apply");
+        fs::create_dir(&am)?;
+        fs::write(am.join("applying"), "")?;
         let (host, link) = f.start("identity", "first")?;
         assert_eq!(
             f.call(&link, Action::Status).await?["result"],

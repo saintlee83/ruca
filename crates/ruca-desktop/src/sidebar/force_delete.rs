@@ -123,7 +123,7 @@ pub(super) fn stop_first(
     Ok(())
 }
 
-fn names(files: &[String]) -> String {
+pub(super) fn names(files: &[String]) -> String {
     let named = files[..files.len().min(NAMED)].join(", ");
     match files.len().saturating_sub(NAMED) {
         0 => named,
@@ -184,11 +184,27 @@ pub(super) fn own_log(commits: u64) -> Option<String> {
     (commits > 0).then(|| format!("{what} only in its own log, which goes with it. {how}."))
 }
 
+/// The command stays on screen until it is closed, as the dialog that showed it is gone.
+pub(super) fn tell_rescue(ctx: &egui::Context, title: &str, commits: u64, command: &str) {
+    crate::toast::card(
+        ctx,
+        TOAST,
+        title,
+        format!(
+            "{} on no branch. To keep them, run in the repository: {command}",
+            plural(commits as usize, "commit is", "commits are")
+        ),
+        None,
+        Default::default(),
+        f64::INFINITY,
+    );
+}
+
 /// Commits that no branch keeps.
-pub(super) fn loose(plan: &ForcePlan) -> String {
+pub(super) fn loose(commits: u64) -> String {
     format!(
         "{} on no branch, and Git removes such commits after a while.",
-        plural(plan.only_here as usize, "commit is", "commits are")
+        plural(commits as usize, "commit is", "commits are")
     )
 }
 
@@ -294,18 +310,7 @@ impl ForceDelete {
             Step::Deleting(job, plan, _) => match job.poll() {
                 Some(Ok((why, branch))) => {
                     if let Some(command) = rescue(plan) {
-                        crate::toast::card(
-                            ctx,
-                            TOAST,
-                            "Worktree deleted",
-                            format!(
-                                "{} on no branch. To keep them, run in the repository: {command}",
-                                plural(plan.only_here as usize, "commit is", "commits are")
-                            ),
-                            None,
-                            Default::default(),
-                            f64::INFINITY,
-                        );
+                        tell_rescue(ctx, "Worktree deleted", plan.only_here, &command);
                     }
                     let why = why.map(|why| unrecorded(&plan.path, &why));
                     return Some(Ok((why, branch)));
@@ -413,7 +418,10 @@ impl ForceDelete {
         if let Some(command) = rescue(plan) {
             ui.colored_label(
                 p.destructive,
-                format!("{} To keep them, run this in the repository:", loose(plan)),
+                format!(
+                    "{} To keep them, run this in the repository:",
+                    loose(plan.only_here)
+                ),
             );
             ui.add(Label::new(RichText::new(&command).monospace().size(12.0)).wrap());
             if ui.button("Copy command").clicked() {

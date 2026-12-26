@@ -251,7 +251,9 @@ impl Store {
             base.or(settings.base_ref.as_deref()).unwrap_or("HEAD"),
         )?;
         let mut unavailable = BTreeSet::new();
-        let missing = git::missing::missing(p)?.into_iter().map(|row| row.path);
+        let missing = git::missing::missing(p)?
+            .into_iter()
+            .map(|row| row.workspace.path);
         for path in git::workspaces(p)?
             .into_iter()
             .map(|w| w.path)

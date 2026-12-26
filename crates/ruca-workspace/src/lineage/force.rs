@@ -15,9 +15,10 @@ use std::{
 };
 
 /// Git's files for an operation that was started and not finished, per worktree.
-pub(super) const UNFINISHED: [(&str, &str); 6] = [
+pub(super) const UNFINISHED: [(&str, &str); 7] = [
     ("rebase-merge", "rebase"),
-    ("rebase-apply", "rebase or patch series"),
+    ("rebase-apply/applying", "git am"),
+    ("rebase-apply", "rebase"),
     ("MERGE_HEAD", "merge"),
     ("CHERRY_PICK_HEAD", "cherry-pick"),
     ("REVERT_HEAD", "revert"),
@@ -426,7 +427,7 @@ impl Store {
         Ok(ForcePlan {
             path: path.to_owned(),
             only_here: only_here(&p.path, &head, plan.workspace.branch.as_deref())?,
-            only_logged: branch::only_in_own_log(&p.path, path, &head)?,
+            only_logged: branch::only_in_own_log(&p.path, path, Some(&head))?,
             branch: plan.workspace.branch,
             head,
             lost: lost(path, &index)?,
@@ -492,7 +493,7 @@ impl Store {
     }
 
     /// Its children are those of now: one may have got another parent while the files went.
-    fn record_removed(&self, p: &Project, path: &Path) -> io::Result<()> {
+    pub(super) fn record_removed(&self, p: &Project, path: &Path) -> io::Result<()> {
         self.change_catalog(|c| {
             for (child, meta) in c.metadata.get_mut(&p.path).into_iter().flatten() {
                 if meta.parent.as_deref() != Some(path) {

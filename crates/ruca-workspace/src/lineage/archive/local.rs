@@ -89,7 +89,7 @@ impl Store {
                 ));
             }
             clean(&path)?;
-            match super::super::branch::only_in_own_log(&p.path, &path, expected)? {
+            match super::super::branch::only_in_own_log(&p.path, &path, Some(expected))? {
                 0 => (),
                 n => return Err(invalid(super::super::only_logged(&path, n))),
             }

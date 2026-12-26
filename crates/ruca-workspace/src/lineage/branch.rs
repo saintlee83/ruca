@@ -37,7 +37,7 @@ pub(crate) fn plain(repo: &Path) -> Command {
 }
 
 /// What Git printed, or None when it ended with 1, its answer for "no" or "nothing".
-fn ask(repo: &Path, args: &[&str]) -> io::Result<Option<String>> {
+pub(super) fn ask(repo: &Path, args: &[&str]) -> io::Result<Option<String>> {
     let out = plain(repo).args(args).output()?;
     if out.status.code() == Some(1) {
         return Ok(None);
@@ -48,14 +48,13 @@ fn ask(repo: &Path, args: &[&str]) -> io::Result<Option<String>> {
 }
 
 /// How many commits only the log of the worktree at `path` has, which goes with it: as after work
-/// on a detached HEAD that was left again. The logs of branches and of the stash stay.
-pub(super) fn only_in_own_log(repo: &Path, path: &Path, head: &str) -> io::Result<u64> {
+/// on a detached HEAD that was left again. The logs of branches and of the stash stay. `path` can
+/// also be Git's own folder for the worktree.
+pub(super) fn only_in_own_log(repo: &Path, path: &Path, head: Option<&str>) -> io::Result<u64> {
     // Seen from `repo`, the logs are those of all refs and of its own HEAD.
-    only_logged(
-        (path, "HEAD"),
-        repo,
-        &["--single-worktree", "--reflog", head],
-    )
+    let mut others = vec!["--single-worktree", "--reflog"];
+    others.extend(head);
+    only_logged((path, "HEAD"), repo, &others)
 }
 
 /// How many commits the log of a name, as it is in a checkout, has that no ref and none of

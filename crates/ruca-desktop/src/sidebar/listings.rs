@@ -133,7 +133,7 @@ impl Desktop {
                 Ok(projects
                     .into_iter()
                     .map(|project| {
-                        let ((workspaces, archived, unnamed), failed) =
+                        let ((workspaces, archived, left_out), failed) =
                             match store.checkouts(&project) {
                                 Ok(rows) => (rows, None),
                                 Err(error) => (Default::default(), Some(error.to_string())),
@@ -150,7 +150,7 @@ impl Desktop {
                                 metadata,
                                 details,
                                 failed,
-                                unnamed,
+                                left_out,
                                 ..Default::default()
                             },
                         )

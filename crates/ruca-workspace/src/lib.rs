@@ -82,7 +82,9 @@ use tempfile::NamedTempFile;
 
 pub use changes::{ChangeView, Changes, read_changes, read_changes_against};
 pub use git::{
-    checkouts, create_worktree, git_program, output_within, set_git_search_path, workspaces,
+    checkouts, create_worktree, git_program,
+    missing::{Missing, Place},
+    output_within, set_git_search_path, workspaces,
 };
 pub use import::{ImportReport, ProfileReport};
 
@@ -106,6 +108,14 @@ pub struct Workspace {
     pub branch: Option<String>,
     pub head: Option<String>,
     pub is_main: bool,
+}
+
+/// The worktrees of a project that nothing can be opened in.
+#[derive(Default)]
+pub struct LeftOut {
+    /// Their path is not UTF-8, so the catalog and the clients cannot name it exactly.
+    pub unnamed: Vec<PathBuf>,
+    pub missing: Vec<Missing>,
 }
 
 #[derive(Clone, Debug)]
@@ -568,18 +578,30 @@ impl Store {
     }
 
     pub fn workspaces(&self, project: &Project, archived: bool) -> io::Result<Vec<Workspace>> {
-        let (active, hidden, _) = self.checkouts(project)?;
+        let (active, hidden) = self.partition_workspaces(project)?;
         Ok(if archived { hidden } else { active })
     }
 
-    /// The active workspaces, the archived ones, and the worktrees that [`checkouts`] cannot name.
+    /// The active workspaces, the archived ones, and what is no workspace.
     pub fn checkouts(
         &self,
         project: &Project,
-    ) -> io::Result<(Vec<Workspace>, Vec<Workspace>, Vec<PathBuf>)> {
-        let (rows, unnamed) = checkouts(project)?;
+    ) -> io::Result<(Vec<Workspace>, Vec<Workspace>, LeftOut)> {
+        let (rows, unnamed, absent) = checkouts(project)?;
         let (active, hidden) = Self::partition_rows(&self.catalog()?, project, rows);
-        Ok((active, hidden, unnamed))
+        let mut missing = vec![];
+        if absent {
+            missing = git::missing::missing(project)?;
+            // Ruca itself took away the folder of these, and can put it back. If that cannot be
+            // read, they are listed, and to drop one is refused with the reason.
+            let returning = git::missing::returning(self, project).unwrap_or_default();
+            missing.retain(|row| {
+                let path = &row.workspace.path;
+                // One that cannot be looked at can still be there.
+                !returning.contains(path) && matches!(path.join(".git").try_exists(), Ok(false))
+            });
+        }
+        Ok((active, hidden, LeftOut { unnamed, missing }))
     }
 
     pub fn partition_workspaces(

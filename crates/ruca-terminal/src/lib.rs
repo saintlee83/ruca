@@ -15,7 +15,7 @@ pub use paste::paste;
 #[cfg(feature = "pty")]
 mod pty;
 #[cfg(feature = "pty")]
-pub use pty::{PtySession, reset_input_modes};
+pub use pty::{Change, PtySession, clear, reset_input_modes};
 #[cfg(feature = "pty")]
 pub use vt100::{
     Callbacks, Color, MouseProtocolEncoding, MouseProtocolMode, Parser, Screen,

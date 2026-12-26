@@ -590,6 +590,7 @@ pub(crate) fn push_commit(path: &Path, commit: &str, branch: &str) -> io::Result
     check_oid(commit)?;
     git::check_branch(path, branch)?;
     let _mutation = super::activity::begin(path)?;
+    super::activity::no_am(path, "pushing")?;
     validate_remote(path, "origin", true)?;
     let destination = format!("refs/heads/{branch}");
     run(
@@ -669,6 +670,7 @@ pub fn transfer_online(
     let current =
         current.map_err(|_| invalid("Select a local branch before pulling or pushing"))?;
     let push = matches!(op, Operation::Push { .. });
+    super::activity::no_am(path, if push { "pushing" } else { "pulling" })?;
     let (remote, dest, local_tracking) =
         destination(path, &current, push, selected, selected_branch)?;
     let (remote, dest) = (remote.as_str(), dest.as_str());

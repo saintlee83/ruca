@@ -21,13 +21,14 @@ fn desktop_placement_and_the_actual_start_directory_survive_independently() -> i
     fs::write(folder.join("where.txt"), "actual-folder\n")?;
     let store = Store::at(&home)?;
     #[cfg(unix)]
-    let args = ["/bin/cat", "where.txt"].map(OsString::from);
+    let args = ["/bin/sh", "-c", "cat where.txt; echo $GIVEN"].map(OsString::from);
     #[cfg(windows)]
-    let args = ["cmd.exe", "/D", "/Q", "/C", "type", "where.txt"].map(OsString::from);
+    let args = ["cmd.exe", "/D", "/Q", "/C", "type where.txt & echo %GIVEN%"].map(OsString::from);
     let session = store.start_for_desktop(
         &workspace,
         &folder,
         &args,
+        &[("GIVEN".into(), "for-the-command".into())],
         Path::new(env!("CARGO_BIN_EXE_ruca-session")),
     )?;
     if let Err(error) = session.wait_stopped(Instant::now() + Duration::from_secs(20)) {
@@ -39,6 +40,7 @@ fn desktop_placement_and_the_actual_start_directory_survive_independently() -> i
     assert_eq!(info.exit_code, Some(0));
     let text = ruca_sessions::plain_transcript(&session.transcript()?);
     assert!(text.contains("actual-folder"), "{text:?}");
+    assert!(text.contains("for-the-command"), "{text:?}");
     assert!(!text.contains("owner-only"));
     drop(session);
     let reopened = Store::at(&home)?;

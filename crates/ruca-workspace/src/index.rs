@@ -225,6 +225,8 @@ pub fn commit_staged(worktree: &Path, message: &str) -> io::Result<String> {
     file.write_all(message.as_bytes())?;
     let mut cmd = checkout(worktree)?;
     let _mutation = activity::begin(worktree)?;
+    // Git would take it, without the author and message of the patch.
+    activity::no_am(worktree, "committing")?;
     commit_output::run(cmd.args(["commit", "--file"]).arg(file.path()))
 }
 
@@ -266,6 +268,7 @@ pub enum SequenceOperation {
     Revert,
     Merge,
     Rebase,
+    Am,
 }
 
 pub enum BranchAction<'a> {
@@ -314,6 +317,7 @@ pub fn sequence_command(
         SequenceOperation::Revert => ("revert", Some("REVERT_HEAD")),
         SequenceOperation::Merge => ("merge", Some("MERGE_HEAD")),
         SequenceOperation::Rebase => ("rebase", None),
+        SequenceOperation::Am => ("am", Some("rebase-apply/applying")),
     };
     let mut cmd = checkout(worktree)?;
     if let Some(marker) = expected {
@@ -339,6 +343,14 @@ pub fn sequence_command(
 pub fn change_branch(worktree: &Path, action: BranchAction<'_>) -> io::Result<String> {
     let mut cmd = checkout(worktree)?;
     let mut result_ref = String::from("HEAD");
+    if let BranchAction::FastForward { .. }
+    | BranchAction::CherryPick { .. }
+    | BranchAction::Revert { .. }
+    | BranchAction::Merge { .. } = action
+    {
+        // Git would do these, and then an abort could not take the patches off the branch again.
+        activity::no_am(worktree, "adding other commits")?;
+    }
     match action {
         BranchAction::Create { name, start } | BranchAction::CreateAndSwitch { name, start } => {
             git::check_branch(worktree, name)?;

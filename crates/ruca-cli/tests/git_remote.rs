@@ -684,6 +684,33 @@ fn conflict_operation_reads_the_selected_linked_checkout() {
         git(&linked, &[cmd, "--abort"]);
         assert_eq!(query(&linked), "unknown");
     }
+    // A stopped `git am` stays on its branch, so Git would push and pull a part of the patches.
+    let patch = repo.root.join("main.patch");
+    fs::write(
+        &patch,
+        git(&repo.local, &["format-patch", "-1", "--stdout", &tip]) + "\n",
+    )
+    .unwrap();
+    let am = Command::new("git")
+        .arg("-C")
+        .arg(&linked)
+        .args(["am", "-3"])
+        .arg(&patch)
+        .output()
+        .unwrap();
+    assert!(!am.status.success());
+    assert_eq!(query(&linked), "git am");
+    assert_eq!(query(&repo.local), "unknown");
+    for command in [&["push"][..], &["pull"], &["commit", "-m", "mine"]] {
+        let out = repo.run(&[&["--worktree", linked.to_str().unwrap()][..], command].concat());
+        let error = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            error.contains("Finish or abort the git am in progress before"),
+            "{command:?}: {error}"
+        );
+    }
+    git(&linked, &["am", "--abort"]);
+    assert_eq!(query(&linked), "unknown");
 }
 
 #[test]

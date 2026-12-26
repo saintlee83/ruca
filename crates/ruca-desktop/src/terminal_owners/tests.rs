@@ -26,7 +26,7 @@ impl Running {
     fn record(app: &Desktop, cwd: &Path, workspace: Option<&Path>) -> io::Result<Self> {
         let before = app.sessions.list()?;
         let start = match workspace {
-            Some(root) => app.sessions.start_for_desktop(root, cwd, &[], cwd),
+            Some(root) => app.sessions.start_for_desktop(root, cwd, &[], &[], cwd),
             None => app.sessions.start(cwd, &[], cwd),
         };
         assert!(start.is_err());
@@ -346,7 +346,11 @@ fn a_redirected_workspace_cannot_publish_a_pane_under_its_replacement() -> io::R
     let mut app = Desktop::new(Store::new(root.join("desktop")))?;
     fs::rename(&a, root.join("moved"))?;
     std::os::unix::fs::symlink(&b, &a)?;
-    assert!(app.sessions.start_for_desktop(&a, &cwd, &[], &cwd).is_err());
+    assert!(
+        app.sessions
+            .start_for_desktop(&a, &cwd, &[], &[], &cwd)
+            .is_err()
+    );
     assert!(app.sessions.list()?.is_empty());
     let original = Running::start(&app, &b)?;
     assert!(app.restore_sessions(&a).is_err());
