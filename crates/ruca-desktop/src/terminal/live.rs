@@ -308,7 +308,15 @@ fn only_a_line_for_the_agent_s_prompt_becomes_the_title() -> io::Result<()> {
     let root = tempfile::tempdir()?;
     let store = Store::at(&root.path().join("profile"))?;
     let agent = root.path().join("codex");
+    #[cfg(not(target_os = "linux"))]
     std::os::unix::fs::symlink("/bin/sh", &agent)?;
+    // Nobody can read this one, so Linux does not show what it has open, as with a hardened agent.
+    #[cfg(target_os = "linux")]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::copy("/bin/sh", &agent)?;
+        std::fs::set_permissions(&agent, PermissionsExt::from_mode(0o111))?;
+    }
     let setup = "printf ' answer'; read -r _
         stty -echo; printf ' passphrase'; read -r _
         stty -icanon; printf ' menu'; read -r _

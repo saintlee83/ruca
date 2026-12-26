@@ -32,11 +32,10 @@ fn look(session: &Session) -> io::Result<bool> {
     Ok(mode.c_lflag & (libc::ICANON | libc::ECHO) == 0)
 }
 
-/// Whether it is a shell that runs a script from its arguments, as a setup script before an agent
-/// is. One that runs a file can be the agent's own launcher.
+/// Whether it is the shell that runs a setup script before an agent. One that runs a file can be
+/// the agent's own launcher, and an agent can have `-c` and a name that ends as a shell's does.
 fn runs_script(called: &[u8], first: &[u8]) -> bool {
-    let options = first.strip_prefix(b"-").unwrap_or_default();
-    called.ends_with(b"sh") && !options.starts_with(b"-") && options.contains(&b'c')
+    called == b"/bin/sh" && first == b"-c"
 }
 
 fn open(path: &str) -> io::Result<File> {
@@ -54,10 +53,13 @@ fn terminal(pid: u32, group: u32) -> io::Result<Option<File>> {
     let stat = String::from_utf8_lossy(&stat);
     // Its name comes before the last bracket and can have any character.
     let fields = stat.rsplit(')').next().unwrap_or_default();
-    if fields.split_ascii_whitespace().nth(5) != Some(&group.to_string()) {
+    let mut fields = fields.split_ascii_whitespace().skip(4);
+    let device = fields.next().and_then(|n| n.parse::<u32>().ok());
+    let Some(device) = device.filter(|_| fields.next() == Some(&group.to_string())) else {
         return Ok(None);
-    }
-    open(&format!("/proc/{pid}/fd/0")).map(Some)
+    };
+    // Not its `fd/0`: Linux keeps that from others where a program is hardened or not readable.
+    open(&format!("/dev/pts/{}", libc::minor(device.into()))).map(Some)
 }
 
 #[cfg(target_os = "macos")]
@@ -100,15 +102,13 @@ mod tests {
 
     #[test]
     fn a_script_before_the_agent_is_told_from_the_agent_s_launcher() {
-        for (called, first) in [("/bin/sh", "-c"), ("bash", "-lc")] {
-            assert!(runs_script(called.as_bytes(), first.as_bytes()), "{called}");
-        }
+        assert!(runs_script(b"/bin/sh", b"-c"));
         for (called, first) in [
             ("claude", "-c"),
             ("node", "/usr/bin/codex"),
             ("/bin/sh", "/usr/bin/goose"),
-            ("/bin/bash", "-e"),
-            ("dsh", "--config"),
+            // Its folder.
+            ("/opt/bin/crush", "-c"),
         ] {
             assert!(
                 !runs_script(called.as_bytes(), first.as_bytes()),
