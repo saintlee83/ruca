@@ -31,15 +31,24 @@ pub fn set_git_search_path(path: OsString) {
 }
 
 /// The PATH for a Git that works in `path`. A folder of its repository could hold any program, and
-/// a relative one leads there.
+/// a relative one leads there. None before one was set, and for a repository that holds them all.
 pub(crate) fn search_path(path: &Path) -> Option<OsString> {
     let set = SEARCH_PATH.read().unwrap_or_else(PoisonError::into_inner);
     let set = set.clone()?;
     let path = canonical_path(path).unwrap_or_else(|_| path.to_owned());
     let root = path.ancestors().find(|dir| dir.join(".git").exists());
     let root = root.unwrap_or(&path);
-    let outside = |dir: &Path| canonical_path(dir).is_ok_and(|dir| !dir.starts_with(root));
-    env::join_paths(env::split_paths(&set).filter(|dir| dir.is_absolute() && outside(dir))).ok()
+    // In a linked worktree and a submodule this file leads to the checkout they belong to.
+    let owner = fs::read_to_string(root.join(".git")).ok().and_then(|text| {
+        let data = root.join(text.strip_prefix("gitdir: ")?.trim_end());
+        let data = data.ancestors().find(|dir| dir.ends_with(".git"))?;
+        canonical_path(data.parent()?).ok()
+    });
+    let inside =
+        |dir: &Path| dir.starts_with(root) || owner.as_ref().is_some_and(|o| dir.starts_with(o));
+    let outside = |dir: &Path| canonical_path(dir).is_ok_and(|dir| !inside(&dir));
+    let dirs = env::split_paths(&set).filter(|dir| dir.is_absolute() && outside(dir));
+    env::join_paths(dirs).ok().filter(|dirs| !dirs.is_empty())
 }
 
 /// Git, to work in `path`. What it starts itself is looked for on the PATH that was set.
@@ -53,10 +62,15 @@ pub fn git_program(path: &Path) -> Command {
 }
 
 pub(super) fn git(path: &Path) -> Command {
+    git_at(path, path)
+}
+
+/// [`git`] for what is at `path`, which it finds at `seen` once it runs.
+pub(super) fn git_at(path: &Path, seen: &Path) -> Command {
     let mut command = git_program(path);
     command
         .arg("-C")
-        .arg(path)
+        .arg(seen)
         .env("LC_ALL", "C")
         .stdin(Stdio::null());
     // A fork started from a Git hook must operate on the selected checkout.

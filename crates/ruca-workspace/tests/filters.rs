@@ -105,7 +105,7 @@ fn a_filter_of_the_user_s_own_works_and_the_repository_cannot_put_another_in_its
 /// As with Homebrew's `git-lfs` in an app that was started from the Finder.
 #[cfg(unix)]
 fn a_filter_on_the_path_of_the_login_shell_works(root: &Path) -> io::Result<()> {
-    use ruca_workspace::set_git_search_path;
+    use ruca_workspace::{git_program, set_git_search_path};
     use std::os::unix::fs::PermissionsExt;
     let (repo, bin) = (root.join("shell"), root.join("shell-bin"));
     let planted = repo.join("bin");
@@ -138,12 +138,30 @@ fn a_filter_on_the_path_of_the_login_shell_works(root: &Path) -> io::Result<()> 
         let dirs = first.iter().map(|dir| dir.to_path_buf());
         std::env::join_paths(dirs.chain(std::env::split_paths(&own))).unwrap()
     };
+    // Git itself is still found where the repository holds every folder, as one at `/` does.
+    set_git_search_path(planted.clone().into());
+    let version = git_program(&repo).arg("--version").output()?;
+    assert!(version.status.success());
     // Neither a folder of the repository nor a relative one counts.
     set_git_search_path(with(&[&planted, Path::new("bin"), Path::new("")]));
     assert!(read().is_err());
     set_git_search_path(with(&[&planted, Path::new("bin"), &bin]));
     assert_eq!(read()?, "## main\0?? bin/ruca-test-helper\0");
+    // Nor does one of the checkout that a linked worktree belongs to.
+    let linked = root.join("shell-linked");
+    let add = ["worktree", "add", "-q", "--no-checkout"];
+    git(&repo, &[&add[..], &[linked.to_str().unwrap()]].concat());
+    git(&linked, &["reset", "-q"]);
+    fs::write(linked.join(".gitattributes"), "*.up filter=up\n")?;
+    fs::write(linked.join("a.up"), "text\n")?;
+    assert_eq!(status(&linked)?.text, "## shell-linked\0");
     assert!(!ran.exists());
+    // Started from the Finder, Ruca itself is at the top of the disk, and its own PATH can lack Git.
+    std::env::set_current_dir("/")?;
+    // SAFETY: as above.
+    unsafe { std::env::set_var("PATH", &planted) };
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(90);
+    ruca_workspace::file_snapshots::Snapshots::open(&root.join("profile"), &repo, until)?;
     Ok(())
 }
 
