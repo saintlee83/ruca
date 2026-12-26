@@ -583,28 +583,49 @@ fn a_branch_of_a_worktree_that_is_not_there_is_refused_by_name() -> io::Result<(
     let (store, project) = project_with_a_file(temp.path())?;
     let root = canonical_path(temp.path())?;
     let make = |branch: &str| store.create_worktree(&project, branch, Some(&root.join(branch)));
-    for branch in ["gone", "interrupted"] {
-        make(branch)?;
-        fs::remove_dir_all(root.join(branch))?;
+    for branch in ["gone", "locked", "taken", "interrupted"] {
+        let folder = make(branch)?.path;
+        if branch == "locked" {
+            git(&folder, &["worktree", "lock", "."]);
+        }
+        fs::remove_dir_all(folder)?;
     }
+    // As when a program that still ran wrote there once more.
+    fs::create_dir_all(root.join("taken/target"))?;
     let record = temp.path().join("profile/worktree-removals/one");
     fs::create_dir_all(&record)?;
     let working = serde_json::json!({"working": root.join("interrupted")});
     fs::write(record.join("record.json"), working.to_string())?;
     let again = |branch: &str| store.create_worktree_on_branch(&project, branch, None, None);
-    let refused = again("gone").unwrap_err().to_string();
-    assert!(refused.contains("connect the disk"), "{refused}");
     // Ruca still needs that one itself.
     let refused = again("interrupted").unwrap_err().to_string();
     assert!(refused.contains("can still come back"), "{refused}");
     assert!(!refused.contains("git worktree remove"), "{refused}");
-    // As the text says.
-    let gone = root.join("gone");
-    git(
-        &project.path,
-        &["worktree", "remove", gone.to_str().unwrap()],
-    );
-    assert_eq!(again("gone")?.branch.as_deref(), Some("gone"));
+    for branch in ["gone", "locked", "taken"] {
+        let refused = again(branch).unwrap_err().to_string();
+        assert!(refused.contains("connect the disk"), "{refused}");
+        // What the text says to do is all there is to do.
+        let steps = refused.split_once("gone for good, ").unwrap().1;
+        let moved = steps.strip_prefix("move away what is there now, then ");
+        if moved.is_some() {
+            fs::rename(root.join(branch), root.join("moved"))?;
+        }
+        let steps = moved
+            .unwrap_or(steps)
+            .split_once(" in the project")
+            .unwrap()
+            .0;
+        for step in steps.strip_prefix("run ").unwrap().split(" and then ") {
+            let (step, path) = step.split_once(" \"").unwrap();
+            let step = step.strip_prefix("git worktree ").unwrap();
+            git(
+                &project.path,
+                &["worktree", step, path.strip_suffix('"').unwrap()],
+            );
+        }
+        assert_eq!(again(branch)?.branch.as_deref(), Some(branch));
+    }
+    assert!(root.join("moved/target").exists());
     Ok(())
 }
 

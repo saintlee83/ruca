@@ -8,6 +8,7 @@ use crate::Store;
 pub(crate) struct Missing {
     pub path: PathBuf,
     branch: Option<String>,
+    locked: bool,
 }
 
 /// The worktrees of the project that Git has registered and whose folder is not there.
@@ -31,7 +32,12 @@ pub(crate) fn missing(project: &Project) -> io::Result<Vec<Missing>> {
             let head = fs::read_to_string(admin.join("HEAD")).unwrap_or_default();
             let branch = head.trim_end().strip_prefix("ref: refs/heads/");
             let branch = branch.map(str::to_owned);
-            found.push(Missing { path, branch });
+            let locked = admin.join("locked").exists();
+            found.push(Missing {
+                path,
+                branch,
+                locked,
+            });
         }
     }
     Ok(found)
@@ -50,15 +56,27 @@ impl Missing {
                 "The workspace {path} was archived, or its removal was interrupted, and it can still come back there."
             )
         } else {
+            // Git removes neither a locked one nor one with something else in its place.
+            let (there, first) = if self.path.symlink_metadata().is_ok() {
+                (
+                    "what is there now is not that worktree",
+                    "move away what is there now, then ",
+                )
+            } else {
+                ("the folder is not there", "")
+            };
+            let unlock = if self.locked {
+                format!("git worktree unlock \"{path}\" and then ")
+            } else {
+                String::new()
+            };
             format!(
-                "Git still has a worktree at {path}, but it is not there. If it is on a disk that is away, connect the disk. If the folder is gone for good, run git worktree remove \"{path}\" in the project, which also drops what Git still has of it."
+                "Git still has a worktree at {path}, but {there}. If it is on a disk that is away, connect the disk. If it is gone for good, {first}run {unlock}git worktree remove \"{path}\" in the project. That also drops what was staged there and commits that are on no branch."
             )
         };
         Ok(io::Error::new(
             ErrorKind::AlreadyExists,
-            format!(
-                "{why} Nothing was made or changed. You can also choose another name or folder."
-            ),
+            format!("{why} No worktree was made. You can choose another name or folder instead."),
         ))
     }
 }

@@ -518,6 +518,31 @@ fn a_failed_checkout_reopens_the_draft_on_a_short_screen_without_replaying_it() 
 }
 
 #[test]
+fn what_to_do_about_a_worktree_that_is_not_there_can_be_read_and_copied() -> io::Result<()> {
+    let temp = tempfile::tempdir()?;
+    let mut app = fixture(temp.path())?;
+    let ctx = egui::Context::default();
+    let project = app.project.clone().unwrap();
+    let place = temp.path().canonicalize()?.join("place");
+    app.store.create_worktree(&project, "away", Some(&place))?;
+    fs::remove_dir_all(&place)?;
+    app.open_worktree_form();
+    app.last_draft = app.form.take();
+    let mut request = asked(&app, "topic");
+    request.path = Some(place);
+    app.start_creation(&ctx, request);
+    finish(&mut app, &ctx);
+    let mut h = preview(app);
+    let text = h.get_by_label_contains("git worktree remove").rect();
+    assert!(text.height() > 40. && text.width() < 840., "{text:?}");
+    // The buttons are still there.
+    h.get_by_label("Review and retry").click();
+    h.run_steps(4);
+    assert!(h.state().form.is_some());
+    Ok(())
+}
+
+#[test]
 fn a_workspace_for_a_pull_request_shows_its_checks_unless_the_branch_has_one() -> io::Result<()> {
     let temp = tempfile::tempdir()?;
     let mut app = fixture(temp.path())?;
