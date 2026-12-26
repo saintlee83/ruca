@@ -29,6 +29,7 @@ enum Target {
 #[derive(Clone, Copy)]
 enum Kind {
     Folder,
+    Folders,
     File,
     Files,
     #[cfg(target_os = "macos")]
@@ -84,13 +85,13 @@ fn queue(ctx: &Context, target: Target, kind: Kind, dialog: rfd::AsyncFileDialog
     accepted
 }
 
-pub(crate) fn project(ctx: &Context) -> Option<Id> {
+pub(crate) fn project(ctx: &Context, several: bool) -> Option<Id> {
     // Reopening even the same step creates a different form.
     let id = Id::new(ruca_sessions::Uuid::new_v4());
     queue(
         ctx,
         Target::Field(id),
-        Kind::Folder,
+        if several { Kind::Folders } else { Kind::Folder },
         rfd::AsyncFileDialog::new(),
     )
     .then_some(id)
@@ -251,22 +252,20 @@ fn open(
         Kind::File => one(dialog.pick_file()),
         #[cfg(target_os = "macos")]
         Kind::Save => one(dialog.save_file()),
-        Kind::Files => {
-            let future = dialog.pick_files();
-            Box::pin(async move {
-                future
-                    .await
-                    .unwrap_or_default()
-                    .into_iter()
-                    .map(|f| f.path().to_owned())
-                    .collect()
-            })
-        }
+        Kind::Files => all(dialog.pick_files()),
+        Kind::Folders => all(dialog.pick_folders()),
     })
 }
 
 fn one(f: impl Future<Output = Option<rfd::FileHandle>> + Send + 'static) -> Selection {
     Box::pin(async move { f.await.into_iter().map(|f| f.path().to_owned()).collect() })
+}
+
+fn all(f: impl Future<Output = Option<Vec<rfd::FileHandle>>> + Send + 'static) -> Selection {
+    Box::pin(async move {
+        let files = f.await.unwrap_or_default();
+        files.into_iter().map(|f| f.path().to_owned()).collect()
+    })
 }
 
 impl Desktop {

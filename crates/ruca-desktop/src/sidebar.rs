@@ -2276,15 +2276,19 @@ impl Desktop {
             );
         }
         if over
-            && let Some(folder) = ui.input(|i| {
-                i.raw
-                    .dropped_files
-                    .iter()
-                    .filter_map(|file| file.path.clone())
-                    .find(|path| path.is_dir())
+            && let mut folders = ui.input(|i| {
+                let dropped = i.raw.dropped_files.iter();
+                let folders = dropped.filter_map(|file| file.path.clone());
+                folders.filter(|path| path.is_dir()).collect::<Vec<_>>()
             })
+            && let Some(folder) = folders.pop()
         {
-            self.next = Some(Navigation::AddProject(folder));
+            if folders.is_empty() {
+                self.next = Some(Navigation::AddProject(folder));
+            } else {
+                folders.push(folder);
+                self.add_projects(ui.ctx(), folders);
+            }
         }
         let fill = RowFill {
             hover: theme::mix(p.foreground, 0.08, p.worktree_sidebar),
@@ -2475,6 +2479,7 @@ impl Desktop {
     /// Orca's add project dialog, at one of its steps.
     pub(crate) fn open_project_step(&mut self, step: crate::AddStep) {
         self.project_picker = None;
+        self.clone_folder = None;
         self.error = None;
         self.form = Some(Form::Project {
             step,

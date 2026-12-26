@@ -10,7 +10,7 @@ From the repository root, use Rust 1.95, Cargo, and a system linker. Git worktre
 cargo run --locked -p ruca-desktop
 ```
 
-1. Choose **Add project** to open a folder, clone a Git repository, or initialize a repository at a new path. You can also drop a folder onto the sidebar.
+1. Choose **Add project** to open a folder, clone a Git repository, or initialize a repository at a new path. You can also drop folders onto the sidebar. [More on adding projects](#add-projects)
 2. Select a workspace in the left sidebar. Open a file from **Explorer** on the right, or choose **New workspace** to work on a separate branch.
 3. A first visit to an empty workspace opens one shell. Use <kbd>+</kbd> in either group to open a terminal, installed agent, chat, browser or Markdown note there. Ruca restores the last workspace and its selected tabs, panes and open files. A workspace you left empty stays empty.
 
@@ -19,6 +19,16 @@ On macOS, closing the main window leaves Ruca in the Dock. Click the Dock icon t
 Open **Getting started** from the sidebar, **Settings → General** or **Help** in the application menu. Choose a step to open its settings or start a project, workspace or browser tab. **Review setup** reopens the first-launch wizard. The optional Tasks step reports GitHub CLI status and checks the local Linear account configuration. Use Tasks to verify Linear access.
 
 When you reopen Ruca, it checks the previous window bounds against the connected displays. If a monitor was removed, the operating system chooses a new position. Wayland controls window placement and Ruca restores only the size.
+
+### Add projects
+
+**Browse folder…** takes several folders at once, and so does a drop on the sidebar. Ruca adds each one on its own and opens the first new one. If one was in the list already or could not be added, a dialog names every folder and says why. A folder without Git is left out of such a batch, because Ruca asks before it opens one. Add it on its own.
+
+While a repository is cloned, the dialog shows Git's own progress. **Cancel** and **Back** stop the clone. The clone runs in a hidden folder named `.ruca-project-…` beside its destination and moves into place only when it is complete, so a clone that fails or is cancelled leaves nothing behind, and a folder that was there before is never touched. If Ruca itself is killed during a clone, that hidden folder can stay. Delete it yourself.
+
+If the folder that a clone would get is taken, the dialog shows **Folder name** with a free name. Change it if you like, then choose **Clone** again.
+
+Ruca leaves a user name, password or token in a clone address out of its messages. Git itself stores the address in the clone's configuration, as it does on the command line.
 
 ### Application menu
 

@@ -295,8 +295,8 @@ mod tests {
         let deadline = Instant::now() + std::time::Duration::from_secs(60);
         loop {
             app.load_rows(ctx);
-            app.finish_adding();
-            if app.rows_job.is_none() && app.adding.is_empty() && !app.rows_stale {
+            app.finish_adding(ctx);
+            if app.rows_job.is_none() && app.adding.jobs.is_empty() && !app.rows_stale {
                 return;
             }
             assert!(Instant::now() < deadline);

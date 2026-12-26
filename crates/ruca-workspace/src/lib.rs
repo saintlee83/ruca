@@ -50,7 +50,9 @@ pub mod plugin;
 #[cfg(feature = "ports")]
 pub mod ports;
 mod provision;
-pub use provision::{CloneTargetCheck, CloneTargetNames, INTERRUPTED, PreparedProject, rename_new};
+pub use provision::{
+    CloneProgress, CloneTargetCheck, CloneTargetNames, INTERRUPTED, PreparedProject, rename_new,
+};
 #[cfg(unix)]
 pub use provision::{rename_into, rename_out};
 pub mod references;
@@ -353,12 +355,22 @@ impl Store {
     }
 
     pub fn add(&self, path: &Path) -> io::Result<Project> {
+        self.add_new(path).map(|(project, _)| project)
+    }
+
+    /// The same, and whether the project was not in the list before.
+    pub fn add_new(&self, path: &Path) -> io::Result<(Project, bool)> {
         let path = directory(path)?;
         let project = match git::root(&path)? {
             Some(root) => Project::local(git::primary_root(root)?, ProjectKind::Git)?,
             None => Project::local(path, ProjectKind::Folder)?,
         };
-        self.change_catalog(|c| c.register(project))
+        self.change_catalog_if(|c| {
+            let known = c.projects.len();
+            let project = c.register(project)?;
+            let new = c.projects.len() > known;
+            Ok(((project, new), new))
+        })
     }
 
     pub fn add_as(&self, path: &Path, kind: ProjectKind) -> io::Result<Project> {

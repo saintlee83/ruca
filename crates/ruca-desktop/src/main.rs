@@ -850,9 +850,6 @@ fn env_name(name: &str) -> bool {
         && chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
 }
 
-/// A folder's project, its worktrees, and the one of them to open.
-type Added = (Project, sidebar::Rows, Option<PathBuf>);
-
 struct Creation {
     /// Workspaces open here whose folder was gone when this began.
     gone: Vec<PathBuf>,
@@ -1041,8 +1038,7 @@ struct Desktop {
     rows_stale: bool,
     /// What the worktree chosen for deletion holds, looked up before the dialog asks.
     removal: Option<(Project, job::Job<sidebar::Look>)>,
-    /// The folders being added, in order, with the workspace that was open then.
-    adding: std::collections::VecDeque<(Option<PathBuf>, job::Job<Added>)>,
+    adding: provision::adding::Adding,
     /// The branch search of the new worktree form that runs, and the project and text it is for.
     base_search: Option<(PathBuf, String, job::Job<Vec<String>>)>,
     /// The catalog change being written and those that wait for it, in order.
@@ -1242,6 +1238,7 @@ struct Desktop {
     kept_branch: Option<sidebar::KeptBranch>,
     /// A repository being cloned or created.
     provision: Option<provision::Provision>,
+    clone_folder: Option<provision::CloneFolder>,
     catalog_recovery: catalog_recovery::Recovery,
     error: Option<String>,
 }
@@ -1524,6 +1521,7 @@ impl Desktop {
             deletion: None,
             kept_branch: None,
             provision: None,
+            clone_folder: None,
             catalog_recovery: Default::default(),
             error: None,
         };
@@ -2389,52 +2387,6 @@ impl Desktop {
         }
     }
 
-    fn add_project(&mut self, ctx: &egui::Context, path: PathBuf) {
-        let store = self.store.clone();
-        let job = job::Job::start(ctx, move || {
-            let project = store.add(&path)?;
-            let rows = store.partition_workspaces(&project)?;
-            // A folder inside a linked worktree opens that worktree, not the main one.
-            let inside = ruca_workspace::canonical_path(&path).ok().and_then(|path| {
-                rows.0
-                    .iter()
-                    .map(|w| &w.path)
-                    .filter(|root| path.starts_with(root))
-                    .max_by_key(|root| root.components().count())
-                    .cloned()
-            });
-            Ok((project, rows, inside))
-        });
-        self.adding.push_back((self.workspace.clone(), job));
-    }
-
-    fn finish_adding(&mut self) {
-        let Some(result) = self.adding.front().and_then(|(_, job)| job.poll()) else {
-            return;
-        };
-        let open = self.adding.pop_front().and_then(|(open, _)| open);
-        let (project, rows, inside) = match result {
-            Ok(added) => added,
-            Err(e) => {
-                self.error = Some(e.to_string());
-                return;
-            }
-        };
-        match self.store.list() {
-            Ok(projects) => self.projects = projects,
-            Err(e) => self.error = Some(e.to_string()),
-        }
-        self.groups = self.store.groups().unwrap_or_default();
-        self.listings_stale = true;
-        let listing = self.listings.entry(project.path.clone()).or_default();
-        (listing.workspaces, listing.archived) = rows;
-        // Whoever went elsewhere, typed or has a dialog open meanwhile stays there: the project is
-        // in the list. Of several folders the last one opens.
-        if self.adding.is_empty() && self.workspace == open && !self.asking() && !self.has_edits() {
-            self.select_project(Some(project), inside);
-        }
-    }
-
     /// Reads the theme selection once, and again after a pack is installed.
     fn load_appearance(&mut self) {
         if self.appearance.is_some() {
@@ -2684,12 +2636,17 @@ impl Desktop {
             && let Some(mut folders) = picker::take(ctx, id)
         {
             self.project_picker = None;
+            if folders.len() > 1 {
+                self.form = None;
+                self.add_projects(ctx, folders);
+                return;
+            }
             if let (Some(folder), Some(Form::Project { step, path, .. })) =
                 (folders.pop(), &mut self.form)
             {
                 *path = folder.display().to_string();
                 if *step == AddStep::Start {
-                    if folder.join(".git").exists() {
+                    if provision::is_repository(&folder) {
                         add = Some(folder);
                     } else {
                         *step = AddStep::Folder;
@@ -2793,9 +2750,15 @@ impl Desktop {
                                     source.request_focus();
                                 }
                                 let field = parent(ui, path);
+                                let folder = self.clone_folder.as_mut();
+                                let folder = folder.filter(|f| f.is_for(url, path));
+                                let (named, left) = folder.map_or((true, false), |folder| {
+                                    let label = field_label(ui, "Folder name");
+                                    folder.show(ui, label.id)
+                                });
                                 (
-                                    clone_name(url).is_some(),
-                                    source.lost_focus() || field.lost_focus(),
+                                    clone_name(url).is_some() && named,
+                                    source.lost_focus() || field.lost_focus() || left,
                                 )
                             }
                             AddStep::Create => {
@@ -3368,6 +3331,9 @@ impl Desktop {
                 }) {
                     ctx.request_discard("workspace form height changed");
                 }
+                if let Some(provision) = self.provision.as_ref().filter(|_| busy) {
+                    provision.show_progress(ui);
+                }
                 if let Some(error) = &self.error {
                     ui.colored_label(ui.visuals().error_fg_color, error);
                 }
@@ -3422,7 +3388,7 @@ impl Desktop {
                                             // A folder without Git is asked about first.
                                             Ok(folder)
                                                 if *step == AddStep::Start
-                                                    && !folder.join(".git").exists()
+                                                    && !provision::is_repository(&folder)
                                                     && folder.is_dir() =>
                                             {
                                                 *step = AddStep::Folder;
@@ -3432,8 +3398,14 @@ impl Desktop {
                                         }
                                     }
                                     AddStep::Clone => {
-                                        provision =
-                                            Some((path.clone(), String::new(), url.clone()));
+                                        let folder = self.clone_folder.as_ref();
+                                        let folder = folder.filter(|f| f.is_for(url, path));
+                                        let name = folder.map(|f| f.name.clone());
+                                        provision = Some((
+                                            path.clone(),
+                                            name.unwrap_or_default(),
+                                            url.clone(),
+                                        ));
                                     }
                                     AddStep::Create => {
                                         provision =
@@ -3540,7 +3512,14 @@ impl Desktop {
                 );
             });
         if browse && self.project_picker.is_none() {
-            self.project_picker = picker::project(ctx);
+            let several = matches!(
+                &self.form,
+                Some(Form::Project {
+                    step: AddStep::Start,
+                    ..
+                })
+            );
+            self.project_picker = picker::project(ctx, several);
         }
         if self.project_picker.is_some() {
             return;
@@ -3818,7 +3797,7 @@ impl Desktop {
         }
         self.unshallow(ctx);
         self.finish_provision(ctx);
-        self.finish_adding();
+        self.finish_adding(ctx);
         self.finish_saves(ctx);
         self.poll_plugins(ctx);
         self.load_appearance();
@@ -3977,6 +3956,7 @@ impl Desktop {
         self.link_dialogs(ctx);
         self.zoom_overlay(ctx);
         self.nested_import_dialog(ctx);
+        self.adding_dialog(ctx);
         self.agent_launch_dialog(ctx);
         self.agent_fork_dialog(ctx);
         self.review_recovery_dialog(ctx);

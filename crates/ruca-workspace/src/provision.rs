@@ -1,6 +1,8 @@
 mod clone_target;
 mod prepared;
+mod progress;
 pub use prepared::PreparedProject;
+pub use progress::CloneProgress;
 mod saved_clone;
 use crate::{Project, ProjectKind, Store, canonical_path, directory, git, invalid, project_index};
 pub use clone_target::{CloneTargetCheck, CloneTargetNames};
@@ -29,12 +31,34 @@ fn uninterrupted(stop: &AtomicBool) -> io::Result<()> {
 
 /// Runs Git to its end, or until `stop` is set.
 fn run(git: &mut Command, stop: &AtomicBool) -> io::Result<Vec<u8>> {
+    watch(git, stop, &mut |_| {}).and_then(git::checked)
+}
+
+/// The same for any end of it. `heard` gets what Git said last on standard error whenever there is
+/// more of it.
+fn watch(git: &mut Command, stop: &AtomicBool, heard: &mut dyn FnMut(&[u8])) -> io::Result<Output> {
+    // A server can send any amount of text along.
+    const KEPT: usize = 64 * 1024;
     // Files, so that a helper that outlives Git cannot hold up the end as it would with pipes.
-    let (mut stdout, mut stderr) = (tempfile::tempfile()?, tempfile::tempfile()?);
+    let mut stdout = tempfile::tempfile()?;
+    let said = tempfile::NamedTempFile::new()?;
+    // Opened again, to read from a place of its own.
+    let mut reader = said.reopen()?;
     let mut child = git
         .stdout(stdout.try_clone()?)
-        .stderr(stderr.try_clone()?)
+        // This takes its name away: Git can say an address with a login in it.
+        .stderr(said.into_file())
         .spawn()?;
+    let mut stderr = Vec::new();
+    let mut listen = || {
+        let known = stderr.len();
+        let read = reader.read_to_end(&mut stderr);
+        if stderr.len() > known {
+            stderr.drain(..stderr.len().saturating_sub(KEPT));
+            heard(&stderr);
+        }
+        read
+    };
     let status = loop {
         if let Some(status) = child.try_wait()? {
             break status;
@@ -42,20 +66,20 @@ fn run(git: &mut Command, stop: &AtomicBool) -> io::Result<Vec<u8>> {
         if stop.load(Ordering::Relaxed) {
             break end(&mut child)?;
         }
+        // One that fails is said below, once Git has ended.
+        let _ = listen();
         std::thread::sleep(POLL);
     };
+    listen()?;
     // Ctrl+C reaches Git as well, which can end first.
     uninterrupted(stop)?;
-    let read = |file: &mut fs::File| -> io::Result<Vec<u8>> {
-        let mut bytes = Vec::new();
-        file.rewind()?;
-        file.read_to_end(&mut bytes)?;
-        Ok(bytes)
-    };
-    git::checked(Output {
+    let mut said = Vec::new();
+    stdout.rewind()?;
+    stdout.read_to_end(&mut said)?;
+    Ok(Output {
         status,
-        stdout: read(&mut stdout)?,
-        stderr: read(&mut stderr)?,
+        stdout: said,
+        stderr,
     })
 }
 
@@ -182,7 +206,7 @@ impl Store {
         stop: &AtomicBool,
     ) -> io::Result<Project> {
         let source = source.map(|s| clone_source(s, kind)).transpose()?;
-        self.provision_from(target, kind, source, stop)
+        self.provision_from(target, kind, source, stop, &mut |_| {})
     }
 
     fn provision_from(
@@ -191,6 +215,7 @@ impl Store {
         kind: ProjectKind,
         source: Option<OsString>,
         stop: &AtomicBool,
+        progress: &mut dyn FnMut(CloneProgress),
     ) -> io::Result<Project> {
         let (target, saved) = self.plan_project_target(target, source.as_deref())?;
         if let Some(project) = saved {
@@ -201,16 +226,7 @@ impl Store {
             .prefix(".ruca-project-")
             .tempdir_in(parent)?;
         let prepared = if let Some(source) = &source {
-            run(
-                git::git(parent)
-                    .env("GIT_ALLOW_PROTOCOL", "https:ssh:file")
-                    .env("GIT_TERMINAL_PROMPT", "0")
-                    .args(["clone", "--no-local", "--"])
-                    .arg(source)
-                    .arg(temp.path()),
-                stop,
-            )
-            .map(drop)
+            progress::clone(parent, source, temp.path(), stop, progress)
         } else if kind == ProjectKind::Git {
             initialize_git(temp.path(), false, stop)
         } else {
@@ -231,6 +247,10 @@ impl Store {
             rename_new(temp.path(), &target)?;
             let _ = temp.keep();
             published = true;
+            // The disk can spell a name in another way than it was typed, such as a Hangul one.
+            let project = canonical_path(&target)
+                .and_then(|path| Project::local(path, kind))
+                .unwrap_or(project);
             catalog.register(project.clone())?;
             Ok((project,true))
         })
@@ -297,10 +317,16 @@ enum Occupancy<'a> {
 }
 
 fn occupancy<'a>(target: &Path, projects: &'a [Project]) -> io::Result<Occupancy<'a>> {
-    if let Some(project) = projects.iter().find(|p| p.path == target) {
+    let registered = |path: &Path| projects.iter().find(|p| p.path == path);
+    if let Some(project) = registered(target) {
         return Ok(Occupancy::Registered(project));
     }
     match fs::symlink_metadata(target) {
+        // The disk can spell its name in another way than it was typed.
+        Ok(there) if !there.is_symlink() => Ok(canonical_path(target)
+            .ok()
+            .and_then(|path| registered(&path))
+            .map_or(Occupancy::Exists, Occupancy::Registered)),
         Ok(_) => Ok(Occupancy::Exists),
         Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(Occupancy::Missing),
         Err(e) => Err(e),
