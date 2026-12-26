@@ -272,19 +272,27 @@ async fn editing_the_owner_schedule_keeps_its_id_but_revokes_old_definition_gran
 
 #[cfg(unix)]
 #[tokio::test]
-async fn run_now_creates_the_worktree_of_a_new_run() -> Result<()> {
+async fn run_now_creates_the_worktree_of_a_new_run_and_sets_it_up_first() -> Result<()> {
     use ruca_sessions::chat::{
         Provider,
-        schedule::local::{Save, Target, Timing},
+        schedule::{
+            Options, Setup,
+            local::{Save, Target, Timing},
+        },
     };
     use std::os::unix::fs::PermissionsExt;
     let temp = tempdir()?;
     let work = temp.path().canonicalize()?.join("work");
     let profile = temp.path().join("profile");
     fs::create_dir(&work)?;
+    fs::write(
+        work.join("orca.yaml"),
+        "scripts:\n  setup: touch prepared\n",
+    )?;
     for args in [
         &["init", "-q", "-b", "main"][..],
-        &["commit", "-q", "--allow-empty", "-m", "initial"],
+        &["add", "."],
+        &["commit", "-q", "-m", "initial"],
     ] {
         let status = Command::new("git")
             .current_dir(&work)
@@ -301,7 +309,7 @@ async fn run_now_creates_the_worktree_of_a_new_run() -> Result<()> {
     let catalog = Store::new(profile.clone());
     let project = catalog.add(&work)?;
     let chats = ruca_sessions::Store::at(&profile)?.chats()?;
-    let job = chats.save_local_schedule(
+    let job = chats.save_schedule(
         Save::Create { enabled: true },
         Target::NewRun {
             project: &work,
@@ -311,14 +319,28 @@ async fn run_now_creates_the_worktree_of_a_new_run() -> Result<()> {
         "Audit",
         "PRIVATE_INSTRUCTIONS",
         Timing::Interval(3600),
+        Some(Options {
+            setup: Some(Setup {
+                project: work.clone(),
+                script: "touch prepared".into(),
+            }),
+            ..Default::default()
+        }),
     )?;
     let bin = temp.path().join("bin");
     fs::create_dir(&bin)?;
     fs::set_permissions(&bin, fs::Permissions::from_mode(0o700))?;
     let worker = bin.join("ruca-session");
-    fs::copy(std::env::current_exe()?, &worker)?;
+    // This test's binary can be the worker of a chat, but not the one of a setup script.
+    fs::write(
+        &worker,
+        "#!/bin/sh\nif [ \"$1\" = --ruca-setup-worker ]; then exec touch prepared; fi\nexec \"$RUCA_TEST_SESSION\" \"$@\"\n",
+    )?;
     let agent = bin.join("claude");
-    fs::write(&agent, "#!/bin/sh\ncat >/dev/null\nexit 7\n")?;
+    fs::write(
+        &agent,
+        "#!/bin/sh\ncat >/dev/null\ntest -e prepared && touch started\nexit 7\n",
+    )?;
     for file in [&worker, &agent] {
         fs::set_permissions(file, fs::Permissions::from_mode(0o700))?;
     }
@@ -331,6 +353,7 @@ async fn run_now_creates_the_worktree_of_a_new_run() -> Result<()> {
                     .chain(std::env::split_paths(&std::env::var_os("PATH").unwrap())),
             )?,
         )
+        .env("RUCA_TEST_SESSION", std::env::current_exe()?)
         .arg("--run-schedule")
         .arg(job.id.to_string())
         .arg("--schedule-worker")
@@ -345,5 +368,25 @@ async fn run_now_creates_the_worktree_of_a_new_run() -> Result<()> {
     assert_eq!(made.len(), 2);
     let chat = first["chat"].as_str().unwrap().parse()?;
     assert_eq!(chats.info(chat)?.cwd, made[1].path);
+    // This host has no scheduler, and starts the agent itself once the script ended.
+    let made = |name| made[1].path.join(name).exists();
+    let until = Instant::now() + Duration::from_secs(90);
+    while !made("prepared") {
+        anyhow::ensure!(Instant::now() < until, "the setup did not start");
+        tokio::time::sleep(Duration::from_millis(40)).await;
+    }
+    assert!(!made("started"));
+    // Also when the database was busy for longer than one try waits.
+    let db = rusqlite::Connection::open(profile.join("sessions/chats.sqlite3"))?;
+    db.busy_timeout(Duration::from_secs(10))?;
+    db.execute_batch("BEGIN IMMEDIATE")?;
+    let ended = db.execute("UPDATE schedule_run_setups SET state='passed'", [])?;
+    assert_eq!(ended, 1);
+    tokio::time::sleep(Duration::from_secs(6)).await;
+    db.execute_batch("COMMIT")?;
+    while !made("started") {
+        anyhow::ensure!(Instant::now() < until, "no agent started after the setup");
+        tokio::time::sleep(Duration::from_millis(40)).await;
+    }
     Ok(())
 }

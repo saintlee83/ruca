@@ -1,5 +1,6 @@
 //! Conversations that agents wrote on their own, in any terminal, read from the agents' own
-//! history files. Read only, bounded, and never copied into the profile, a log or an API.
+//! history files. Read only, bounded, and never copied into a log or an API, nor into the profile
+//! unless the user asks for a chat that goes on with one.
 pub(crate) mod opencode;
 mod parse;
 pub(crate) use parse::exchanges;

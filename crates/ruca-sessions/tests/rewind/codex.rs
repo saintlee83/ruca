@@ -17,7 +17,7 @@ fn forks(chat: &Chat) -> io::Result<Vec<Value>> {
         .collect())
 }
 
-fn session(chat: &Chat, thread: &str) -> io::Result<PathBuf> {
+pub fn session(chat: &Chat, thread: &str) -> io::Result<PathBuf> {
     let mut folders = vec![chat.dir.join("codex-home/sessions")];
     while let Some(folder) = folders.pop() {
         for entry in fs::read_dir(folder)? {

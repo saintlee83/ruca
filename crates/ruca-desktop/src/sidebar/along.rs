@@ -6,7 +6,6 @@ use crate::{state::Settings, toast};
 use ruca_sessions::chat::archive_script::{self, Failed};
 use ruca_workspace::lineage::{branch::MergedBranch, force::ForcePlan};
 use std::{
-    ffi::OsString,
     sync::{
         Arc,
         atomic::{AtomicBool, Ordering::Relaxed},
@@ -103,24 +102,6 @@ fn monospaced(ui: &mut Ui, id: impl std::hash::Hash, text: &str) {
         });
 }
 
-/// What Orca gives the script, also under the names an imported Conductor script reads.
-fn variables(project: &Project, path: &Path) -> [(&'static str, OsString); 9] {
-    let (root, here) = (&project.path, path);
-    let name = path.file_name().unwrap_or_default();
-    let id = format!("{}::{}", project.runtime_id(), path.display());
-    [
-        ("ORCA_ROOT_PATH", root.into()),
-        ("ORCA_WORKTREE_PATH", here.into()),
-        ("ORCA_WORKSPACE_NAME", name.into()),
-        ("ORCA_WORKSPACE_ID", id.clone().into()),
-        ("ORCA_WORKTREE_ID", id.into()),
-        ("CONDUCTOR_ROOT_PATH", root.into()),
-        ("CONDUCTOR_WORKSPACE_PATH", here.into()),
-        ("CONDUCTOR_WORKSPACE_NAME", name.into()),
-        ("GHOSTX_ROOT_PATH", root.into()),
-    ]
-}
-
 /// What the window and a worker that may run a script tell each other.
 #[derive(Default)]
 pub(crate) struct Watch {
@@ -146,7 +127,7 @@ impl Watch {
     pub fn run(&self, script: &str, project: &Project, path: &Path) -> io::Result<()> {
         self.running.store(true, Relaxed);
         self.ctx.request_repaint();
-        let given = variables(project, path);
+        let given = project.script_variables(path);
         let ended = archive_script::run(script, path, &given, archive_script::LIMIT, &self.stop);
         self.running.store(false, Relaxed);
         self.ctx.request_repaint();

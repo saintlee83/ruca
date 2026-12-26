@@ -5,7 +5,7 @@ use crate::job::Job;
 use eframe::egui::{self, RichText, Ui};
 use ruca_sessions::{
     Store,
-    chat::{Provider, Turn},
+    chat::{Provider, Turn, schedule::RunSetup},
 };
 use std::io;
 
@@ -15,6 +15,17 @@ struct Content {
     provider: Provider,
     turn: Option<Turn>,
     precheck: Option<String>,
+    setup: Option<RunSetup>,
+}
+
+fn printed(ui: &mut Ui, title: &str, output: &str) {
+    ui.add_space(10.);
+    ui.label(RichText::new(title).strong());
+    ui.add(
+        egui::Label::new(RichText::new(output).text_style(super::output()))
+            .wrap()
+            .selectable(true),
+    );
 }
 
 pub(super) struct Detail {
@@ -41,10 +52,9 @@ impl Detail {
     fn load(&mut self, ui: &Ui, sessions: &Store, run: &Run, refresh: Refresh) {
         let current = (run.turn, run.state.clone());
         let reload = self.observed.as_ref() != Some(&current) || refresh == Refresh::Manual;
-        // Streaming text can change within one turn. Keep the previous text
-        // visible while the next history sample loads, with one job at a time.
+        // Streaming text can change within one turn, and a setup script starts and ends before
+        // it. Keep the previous text visible while the next history sample loads, with one job at a time.
         let streaming = refresh == Refresh::History
-            && run.turn.is_some()
             && Status::of(run) == Status::Running
             && self.pending.is_none();
         if reload || streaming {
@@ -83,6 +93,7 @@ impl Detail {
                     } else {
                         None
                     },
+                    setup: chats.run_setup_of(key)?,
                     turn,
                 })
             }));
@@ -205,17 +216,25 @@ impl Detail {
                     }
                 };
                 ui.weak(format!("Agent  {:?}", data.provider));
+                let setup = data.setup.as_ref();
+                let setup_output = setup.and_then(|setup| setup.output.as_ref());
                 let Some(turn) = &data.turn else {
                     if let Some(output) = &data.precheck {
-                        ui.add_space(10.);
-                        ui.label(RichText::new("Precheck output").strong());
-                        ui.add(
-                            egui::Label::new(RichText::new(output).text_style(super::output()))
-                                .wrap()
-                                .selectable(true),
-                        );
+                        printed(ui, "Precheck output", output);
+                    }
+                    if let Some(output) = setup_output {
+                        printed(ui, "Setup output", output);
                     }
                     if Status::of(run).skipped() {
+                        return;
+                    }
+                    if Status::of(run) == Status::Running && setup.is_some_and(|setup| setup.active)
+                    {
+                        ui.add_space(10.);
+                        ui.label("The setup script runs in this worktree. The agent starts once it has ended without an error.");
+                        if ui.button("Stop this run").clicked() {
+                            action = Some(Ask::StopSetup(run.id));
+                        }
                         return;
                     }
                     ui.weak(match (run.in_terminal, run.session) {
@@ -271,6 +290,9 @@ impl Detail {
                             .selectable(true),
                         );
                     });
+                if let Some(output) = setup_output {
+                    printed(ui, "Setup output", output);
+                }
             });
         (false, action)
     }

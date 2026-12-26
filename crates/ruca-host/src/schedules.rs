@@ -15,6 +15,8 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     io,
     path::{Path, PathBuf},
+    sync::Arc,
+    time::Duration,
 };
 use uuid::Uuid;
 
@@ -49,7 +51,7 @@ pub(super) struct Grants {
     selected: BTreeMap<Uuid, Schedule>,
     cancellations: BTreeMap<(Uuid, Uuid), cancel::Review>,
     plans: BTreeMap<(Uuid, String), String>,
-    worker: Option<Executable>,
+    worker: Option<Arc<Executable>>,
 }
 
 const FAILED: Fault = ("schedule_unavailable", "Could not verify this schedule");
@@ -63,6 +65,37 @@ fn fault(e: io::Error) -> Fault {
         io::ErrorKind::NotFound | io::ErrorKind::PermissionDenied => DENIED,
         _ => FAILED,
     }
+}
+
+/// Starts the agent of this run once its setup script ended well. This host has no scheduler
+/// that would, and the script ends with the process that started it.
+fn start_after_setup(profile: PathBuf, run: Uuid, worker: Arc<Executable>) {
+    std::thread::spawn(move || {
+        let failed = |why: &dyn std::fmt::Display| {
+            eprintln!("ruca-host: could not start an automation after its setup: {why}");
+        };
+        let next = |worker: &Path| -> io::Result<bool> {
+            let chats = ruca_sessions::Store::at(&profile)?.chats()?;
+            chats.dispatch_checked(worker)?;
+            Ok(chats.run_setup_of(run)?.is_some_and(|setup| setup.active))
+        };
+        loop {
+            std::thread::sleep(Duration::from_secs(1));
+            let worker = match worker.check() {
+                Ok(worker) => worker,
+                Err((_, why)) => return failed(&why),
+            };
+            match next(worker) {
+                Ok(true) => {}
+                Ok(false) => return,
+                // As the scheduler does: a busy database is no reason to leave the run waiting.
+                Err(e) => {
+                    failed(&e);
+                    std::thread::sleep(Duration::from_secs(4));
+                }
+            }
+        }
+    });
 }
 
 pub(super) fn handles(method: &str) -> bool {
@@ -140,7 +173,7 @@ impl Grants {
         let worker = options
             .schedule_worker
             .as_ref()
-            .map(|p| Executable::open(p, paths.iter().map(|p| p.as_path()), writes))
+            .map(|p| Executable::open(p, paths.iter().map(|p| p.as_path()), writes).map(Arc::new))
             .transpose()?;
         let targets = Grant::capture(
             store,
@@ -292,7 +325,8 @@ impl Grants {
                 Ok(json!({"removed":id}))
             }
             RunNow { request_id, .. } if self.options.run_schedule.contains(&id) => {
-                let worker = self.worker.as_ref().ok_or(DENIED)?.check()?;
+                let program = self.worker.as_ref().ok_or(DENIED)?;
+                let worker = program.check()?;
                 // Creating the run's worktree writes the catalog this guard holds. The run
                 // looks its project up again.
                 if job.new_run.is_some() {
@@ -301,6 +335,9 @@ impl Grants {
                 let run = chats
                     .run_schedule_once(&job, request_id, worker)
                     .map_err(fault)?;
+                if job.options.setup.is_some() {
+                    start_after_setup(store.profile_dir().to_owned(), run, program.clone());
+                }
                 let chat = chats.run_chat(run).map_err(fault)?;
                 Ok(json!({"chat":chat,"runId":run,"automationId":id}))
             }

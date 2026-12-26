@@ -1,7 +1,7 @@
 //! The editor owns the reviewed schedule and bot snapshots. Nothing is
 //! written while typing, changing targets, or previewing a template.
 use super::{
-    PRESETS, Preset, Row, Schedule, TEMPLATES, WEEKDAYS, controls, grace_words, place, theme,
+    PRESETS, Preset, Row, Schedule, TEMPLATES, WEEKDAYS, controls, grace_words, place, setup, theme,
 };
 use crate::{Desktop, settings::worktree_base, sidebar};
 use eframe::egui::{self, RichText, Ui};
@@ -9,7 +9,7 @@ use ruca_sessions::agent_report;
 use ruca_sessions::chat::{
     Chats, Provider,
     schedule::{
-        Options, Precheck, check_extra_args,
+        Options, Precheck, Setup, check_extra_args,
         local::{BotTarget, Save, Target, Timing},
     },
 };
@@ -90,6 +90,7 @@ pub(super) struct Editor {
     new_run: bool,
     base: String,
     pub(super) base_picker: worktree_base::Picker,
+    pub(super) setup: setup::Setup,
     pub(super) preset: Preset,
     hour: u8,
     minute: u8,
@@ -125,6 +126,7 @@ impl Editor {
             new_run: false,
             base: String::new(),
             base_picker: Default::default(),
+            setup: Default::default(),
             preset: Preset::Daily,
             hour: 9,
             minute: 0,
@@ -258,6 +260,15 @@ impl Editor {
             extra_args: filled(&self.extra_args),
             reuse_session: self.reuse_session && !self.new_run,
             terminal: self.in_terminal(),
+            setup: self
+                .setup
+                .allowed
+                .clone()
+                .filter(|_| self.new_run && self.bot.is_none())
+                .map(|script| Setup {
+                    project: path.to_owned(),
+                    script,
+                }),
         };
         chats.save_schedule(
             action,
@@ -537,6 +548,7 @@ impl Editor {
             // Another workspace may be chosen next, and its project has other branches.
             self.base.clear();
             self.base_picker = Default::default();
+            self.setup = Default::default();
             return;
         }
         let projects = || places.iter().filter(|p| p.new_run_project());
@@ -567,9 +579,10 @@ impl Editor {
                         && !on
                     {
                         self.workspace.clone_from(&choice.workspace);
-                        // A branch of one project means nothing in another.
+                        // A branch of one project means nothing in another, nor does its script.
                         self.base.clear();
                         self.base_picker = Default::default();
+                        self.setup = Default::default();
                     }
                 }
             });
@@ -597,6 +610,7 @@ impl Editor {
             }
         });
         ui.end_row();
+        self.setup.show(ui, store, project, &self.base);
     }
 
     fn timing_controls(&mut self, ui: &mut Ui) {
@@ -810,6 +824,11 @@ pub(super) fn editor_for(row: &Row) -> Editor {
     if let Some(new_run) = &row.schedule.new_run {
         editor.new_run = true;
         editor.base = new_run.base.clone().unwrap_or_default();
+        // Allowed for one project only, which an earlier Ruca may have changed.
+        let setup = options.setup.as_ref();
+        editor.setup.allowed = setup
+            .filter(|setup| setup.project == row.workspace)
+            .map(|setup| setup.script.clone());
     }
     if let Some(seconds) = row.schedule.every_seconds {
         editor.preset = Preset::Interval;
@@ -1165,6 +1184,7 @@ mod tests {
             extra_args: Some("--model opus".into()),
             reuse_session: false,
             terminal: false,
+            setup: None,
         };
         assert_eq!(saved.options, expected);
         let reopen = || {
@@ -1193,6 +1213,7 @@ mod tests {
                 extra_args: None,
                 reuse_session: true,
                 terminal: false,
+                setup: None,
             }
         );
         assert!(reopen().reuse_session);

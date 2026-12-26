@@ -345,6 +345,13 @@ fn work_under_way_or_in_other_hands_keeps_the_bot() -> io::Result<()> {
         "UPDATE schedule_run_options SET state='skipped_precheck'",
         [],
     );
+    f.sql(
+        "INSERT INTO schedule_run_setups(chat,schedule,project,script,state,since) VALUES(?,'s',x'','','running',?)",
+        params![run.to_string(), now()],
+    );
+    assert!(why().contains("setup script"), "{}", why());
+    // Its worker is gone and said nothing, so the bot does not wait for it.
+    f.sql("UPDATE schedule_run_setups SET since=1", []);
 
     let child = f.work(other, "Handed over")?;
     let (turn, _) = f.turn(child, "running");

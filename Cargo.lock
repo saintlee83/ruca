@@ -5419,6 +5419,7 @@ dependencies = [
  "ruca-workspace",
  "rusqlite",
  "rustls",
+ "ruzstd",
  "serde",
  "serde_json",
  "signal-hook",

@@ -3771,6 +3771,7 @@ impl Desktop {
             self.find_agents();
         }
         self.poll_sessions(ctx);
+        self.poll_transcript_chat(ctx);
         // After the look at the terminals, which tells whether one is at work.
         self.cli_requests(ctx);
         self.poll_chat_activity(ctx);
