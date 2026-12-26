@@ -1658,6 +1658,7 @@ dependencies = [
  "bytemuck",
  "egui",
  "log",
+ "objc2 0.6.5",
  "profiling",
  "raw-window-handle",
  "smithay-clipboard",

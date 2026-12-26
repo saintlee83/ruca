@@ -140,12 +140,15 @@ pub(super) fn keys(ui: &mut Ui, id: Id, path: &Path, text: &mut String) -> bool 
     let mut events = events.into_iter();
     while let Some(mut event) = events.next() {
         // macOS commits a Korean syllable together with the character typed after it, in two
-        // pieces. The second one is that character, and egui would lose it.
+        // pieces. The second one is that character, which may close a bracket here.
         if committed
             && state.composed == Composed::Nothing
             && let Event::Ime(ImeEvent::Commit(text)) = &mut event
         {
             event = Event::Text(std::mem::take(text));
+            // The input method came on for that piece alone. Left on, egui would take what is
+            // composed next before the character.
+            left.pop_if(|event| *event == Event::Ime(ImeEvent::Enabled));
         }
         if let Event::Ime(ime) = &event {
             state.composed = match ime {

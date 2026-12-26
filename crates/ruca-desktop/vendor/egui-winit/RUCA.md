@@ -35,7 +35,22 @@ the first frame. Other windows keep their normal initialization.
 The Menu key of Windows and Linux keyboards has no egui key. In a focused
 text field it arrives as Shift+F10, which opens the field's menu.
 
-The local edits are in src/clipboard.rs, src/lib.rs and the license paths in
-Cargo.toml. Cargo excludes this dependency from the workspace. The hooks
-can be retired when upstream exposes ordered non-text pastes, the keys
-behind clipboard commands and access to window placement before display.
+On macOS winit reports three things about an input method in a way that a
+text field of egui 0.32 gets wrong. The space or full stop that ends a
+Korean syllable comes as a second commit, which the field drops: it is now
+announced first. Backspace on the last letter empties the composition with
+no commit after it, and the field kept that letter: it now gets the empty
+composition. A click, or a change of focus, is not told to the input method,
+which went on with the same syllable in the new place: it now has to forget
+it, and the text stays as it is. This needs one message to winit's view,
+hence objc2, which arboard already brings in. All of it is limited to a
+focused TextEdit on macOS. A terminal, Windows and Linux get the events of
+the original. winit also swallows Enter, Tab and the arrow keys that end a
+syllable, and leaves nothing here that would tell them from the Enter that
+only confirms Japanese or Chinese text.
+
+The local edits are in src/clipboard.rs, src/lib.rs, and the license paths
+and objc2 in Cargo.toml. Cargo excludes this dependency from the workspace.
+The hooks can be retired when upstream exposes ordered non-text pastes, the
+keys behind clipboard commands and access to window placement before display,
+and the input method part when egui takes commits that follow no composition.

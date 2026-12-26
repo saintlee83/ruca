@@ -101,6 +101,12 @@ pub struct State {
     /// track ime state
     has_sent_ime_enabled: bool,
 
+    /// Ruca: the widget with the keyboard that shows what an input method of macOS composes.
+    composing: Option<egui::Id>,
+
+    /// Ruca: whether the input method committed something since it last composed.
+    has_committed: bool,
+
     #[cfg(feature = "accesskit")]
     accesskit: Option<accesskit_winit::Adapter>,
 
@@ -143,6 +149,8 @@ impl State {
             pointer_touch_id: None,
 
             has_sent_ime_enabled: false,
+            composing: None,
+            has_committed: false,
 
             #[cfg(feature = "accesskit")]
             accesskit: None,
@@ -292,6 +300,9 @@ impl State {
                 }
             }
             WindowEvent::MouseInput { state, button, .. } => {
+                if *state == ElementState::Pressed && self.leave_composition(true) {
+                    forget_composition(window);
+                }
                 self.on_mouse_button_input(*state, *button);
                 EventResponse {
                     repaint: true,
@@ -336,46 +347,7 @@ impl State {
             }
 
             WindowEvent::Ime(ime) => {
-                // on Mac even Cmd-C is pressed during ime, a `c` is pushed to Preedit.
-                // So no need to check is_mac_cmd.
-                //
-                // How winit produce `Ime::Enabled` and `Ime::Disabled` differs in MacOS
-                // and Windows.
-                //
-                // - On Windows, before and after each Commit will produce an Enable/Disabled
-                // event.
-                // - On MacOS, only when user explicit enable/disable ime. No Disabled
-                // after Commit.
-                //
-                // We use input_method_editor_started to manually insert CompositionStart
-                // between Commits.
-                match ime {
-                    winit::event::Ime::Enabled => {
-                        if cfg!(target_os = "linux") {
-                            // This event means different things in X11 and Wayland, but we can just
-                            // ignore it and enable IME on the preedit event.
-                            // See <https://github.com/rust-windowing/winit/issues/2498>
-                        } else {
-                            self.ime_event_enable();
-                        }
-                    }
-                    winit::event::Ime::Preedit(text, Some(_cursor)) => {
-                        self.ime_event_enable();
-                        self.egui_input
-                            .events
-                            .push(egui::Event::Ime(egui::ImeEvent::Preedit(text.clone())));
-                    }
-                    winit::event::Ime::Commit(text) => {
-                        self.egui_input
-                            .events
-                            .push(egui::Event::Ime(egui::ImeEvent::Commit(text.clone())));
-                        self.ime_event_disable();
-                    }
-                    winit::event::Ime::Disabled | winit::event::Ime::Preedit(_, None) => {
-                        self.ime_event_disable();
-                    }
-                };
-
+                self.on_ime(ime);
                 EventResponse {
                     repaint: true,
                     consumed: self.egui_ctx.wants_keyboard_input(),
@@ -511,6 +483,113 @@ impl State {
                 }
             }
         }
+    }
+
+    /// Ruca: apart from [`Self::on_window_event`], so that tests can do without a window.
+    pub fn on_ime(&mut self, ime: &winit::event::Ime) {
+        use egui::{Event, ImeEvent};
+        let field = self.focused_on_mac().filter(|id| self.is_field(*id));
+
+        // on Mac even Cmd-C is pressed during ime, a `c` is pushed to Preedit.
+        // So no need to check is_mac_cmd.
+        //
+        // How winit produce `Ime::Enabled` and `Ime::Disabled` differs in MacOS
+        // and Windows.
+        //
+        // - On Windows, before and after each Commit will produce an Enable/Disabled
+        // event.
+        // - On MacOS, only when user explicit enable/disable ime. No Disabled
+        // after Commit.
+        //
+        // We use input_method_editor_started to manually insert CompositionStart
+        // between Commits.
+        match ime {
+            winit::event::Ime::Enabled => {
+                if cfg!(target_os = "linux") {
+                    // This event means different things in X11 and Wayland, but we can just
+                    // ignore it and enable IME on the preedit event.
+                    // See <https://github.com/rust-windowing/winit/issues/2498>
+                } else {
+                    self.ime_event_enable();
+                }
+            }
+            winit::event::Ime::Preedit(text, Some(_cursor)) => {
+                self.ime_event_enable();
+                self.egui_input
+                    .events
+                    .push(Event::Ime(ImeEvent::Preedit(text.clone())));
+                self.composing = self.focused_on_mac();
+                self.has_committed = false;
+            }
+            winit::event::Ime::Commit(text) => {
+                if field.is_some() && self.has_committed {
+                    // Ruca: macOS commits the space or full stop that ends a syllable on its own,
+                    // after the syllable. A field drops what it did not see composed or begun.
+                    self.ime_event_enable();
+                } else if field.is_some() {
+                    // Ruca: it was emptied just now for this text, which replaces it in one step.
+                    let events = &mut self.egui_input.events;
+                    let emptied = Event::Ime(ImeEvent::Preedit(String::new()));
+                    if let Some(at) = events.len().checked_sub(2)
+                        && events[at] == emptied
+                    {
+                        events.remove(at);
+                    }
+                }
+                self.egui_input
+                    .events
+                    .push(Event::Ime(ImeEvent::Commit(text.clone())));
+                self.ime_event_disable();
+                self.composing = None;
+                self.has_committed = true;
+            }
+            winit::event::Ime::Disabled => self.ime_event_disable(),
+            winit::event::Ime::Preedit(_, None) => {
+                // Ruca: a commit follows, or Backspace took the last letter away, which the field
+                // still shows. It empties its selection, so that has to be the composition.
+                if self.composing.take() == field && field.is_some() {
+                    self.egui_input
+                        .events
+                        .push(Event::Ime(ImeEvent::Preedit(String::new())));
+                }
+                self.ime_event_disable();
+            }
+        }
+    }
+
+    // shortcut: egui answers for the window it drew last, use the focus of this one once Ruca has two.
+    fn focused_on_mac(&self) -> Option<egui::Id> {
+        (self.egui_ctx.os() == egui::os::OperatingSystem::Mac)
+            .then(|| self.egui_ctx.memory(|m| m.focused()))
+            .flatten()
+    }
+
+    /// Not a terminal, which draws what is composed itself and gets the events as they were.
+    fn is_field(&self, id: egui::Id) -> bool {
+        egui::TextEdit::load_state(&self.egui_ctx, id).is_some()
+    }
+
+    /// Ruca: an input method of macOS is not told of a click, nor that another field got the
+    /// keyboard, and would go on there with what it composed. As in other apps the text stays
+    /// where it is and is finished. True if the input method has to forget it.
+    pub fn leave_composition(&mut self, pressed: bool) -> bool {
+        let Some(owner) = self.composing else {
+            return false;
+        };
+        let focused = self.focused_on_mac();
+        if focused == Some(owner) && !pressed {
+            return false;
+        }
+        if !self.is_field(owner) {
+            // The first letter typed on a chat message goes on in the message box.
+            if !pressed {
+                self.composing = focused;
+            }
+            return false;
+        }
+        self.composing = None;
+        self.ime_event_disable();
+        true
     }
 
     pub fn ime_event_enable(&mut self) {
@@ -895,6 +974,10 @@ impl State {
 
         if !copied_text.is_empty() {
             self.clipboard.set_text(copied_text);
+        }
+
+        if self.leave_composition(false) {
+            forget_composition(window);
         }
 
         let allow_ime = ime.is_some();
@@ -1803,6 +1886,21 @@ fn to_winit_icon(icon: &egui::IconData) -> Option<winit::window::Icon> {
                 None
             }
         }
+    }
+}
+
+/// Ruca: winit has no call for this. Its view answers the one of AppKit by dropping its own copy
+/// of the text before it tells the input method, whose last commit it then ignores.
+fn forget_composition(_window: &Window) {
+    #[cfg(target_os = "macos")]
+    if let Ok(handle) = raw_window_handle::HasWindowHandle::window_handle(_window)
+        && let raw_window_handle::RawWindowHandle::AppKit(handle) = handle.as_raw()
+    {
+        let view = handle.ns_view.cast::<objc2::runtime::AnyObject>();
+        // SAFETY: the handle is only given out on the main thread, for the view of a window that
+        // is borrowed here. The view is winit's, an `NSTextInputClient`.
+        #[expect(unsafe_code)]
+        let () = unsafe { objc2::msg_send![view.as_ref(), unmarkText] };
     }
 }
 

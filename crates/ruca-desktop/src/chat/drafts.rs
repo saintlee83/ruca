@@ -315,10 +315,14 @@ impl Slot {
             return;
         }
         let active = self.preedit.take();
+        // On macOS egui-winit finishes what is composed on a click, and the text stays.
+        let clicked = ui.ctx().os() == egui::os::OperatingSystem::Mac
+            && ui.input(|i| i.pointer.any_pressed());
         if active.unwrap_or(before) == now {
             return;
         }
         if active.is_some()
+            && !clicked
             && !ui.input(|i| {
                 i.events
                     .iter()
