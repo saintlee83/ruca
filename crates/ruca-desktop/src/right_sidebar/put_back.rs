@@ -18,6 +18,8 @@ pub(crate) type Bin = Arc<dyn Fn(&Dir, &Path) -> io::Result<PutBack> + Send + Sy
 pub(crate) struct Moved {
     pub now: PathBuf,
     pub was: PathBuf,
+    /// The real folder it was in, unless that could not be read.
+    pub folder: Option<PathBuf>,
     /// What stood at its new path right after, unless that could not be read.
     pub entry: Option<copy::Identity>,
 }
@@ -39,12 +41,17 @@ fn open(root: &Dir, folder: &Path) -> io::Result<Dir> {
         .try_fold(root.open_dir(".")?, |dir, name| dir.open_dir_nofollow(name))
 }
 
+/// The real folder that `path` is in, from the workspace's top and without a link on the way.
+pub(super) fn folder_of(root: &Dir, path: &Path) -> io::Result<PathBuf> {
+    match path.parent() {
+        Some(parent) if !parent.as_os_str().is_empty() => root.canonicalize(parent),
+        _ => Ok(PathBuf::new()),
+    }
+}
+
 impl Trashed {
     pub(super) fn throw(bin: &Bin, root: &Dir, workspace: &Path, path: &Path) -> io::Result<Self> {
-        let folder = match path.parent() {
-            Some(parent) if !parent.as_os_str().is_empty() => root.canonicalize(parent)?,
-            _ => PathBuf::new(),
-        };
+        let folder = folder_of(root, path)?;
         // Open until the item is in the trash: Windows then lets nothing replace the folder,
         // and elsewhere the item is known by what is in this folder, not by its path.
         let dir = open(root, &folder)?;
@@ -234,7 +241,16 @@ impl Desktop {
         let (Some(workspace), Some(explorer)) = (self.workspace.clone(), &self.explorer) else {
             return;
         };
-        let found = copy::entry(&explorer.root, &moved.now);
+        let folder = moved.was.parent().unwrap_or(Path::new(""));
+        let found = copy::entry(&explorer.root, &moved.now).and_then(|found| {
+            let now = folder_of(&explorer.root, &moved.was).ok();
+            // A link put in its place can lead anywhere.
+            if moved.folder.is_some() && now != moved.folder {
+                let gone = format!("the folder {} is no longer there", folder.display());
+                return Err(io::Error::other(gone));
+            }
+            Ok(found)
+        });
         let gone = self.tree_history.gone.take();
         // What carries it out takes the exact path from the history.
         self.tree_history.asked = Some(redo);
@@ -243,9 +259,8 @@ impl Desktop {
         } else {
             ("Undo", "undo", "back")
         };
-        let (path, folder) = (moved.now.clone(), moved.was.parent());
-        let renamed = path.parent() == folder;
-        let folder = folder.unwrap_or(Path::new(""));
+        let path = moved.now.clone();
+        let renamed = path.parent() == moved.was.parent();
         let rename = Prompt::Rename {
             workspace: workspace.clone(),
             path: path.clone(),

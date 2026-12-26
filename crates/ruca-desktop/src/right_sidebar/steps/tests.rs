@@ -136,12 +136,26 @@ fn a_batch_is_done_again_as_one_and_a_change_since_keeps_it() -> io::Result<()> 
         matches!(&h.state().prompt, Some(Prompt::TrashMany { paths, .. })
         if paths == &["docs", "notes"].map(PathBuf::from))
     );
+    // Only a file is known to be as it was, so the dialog says what goes with a folder.
+    let warned = |h: &mut Window| {
+        h.run_steps(2);
+        h.query_by_label_contains("what was added after Undo")
+            .is_some()
+    };
+    assert!(warned(&mut h));
     confirm(&mut h);
     assert!(paths(&dir).is_empty());
     undo(&mut h);
     assert_eq!((paths(&dir).len(), can(&h)), (3, (false, true)));
 
     // Written since, by the same name or by a new file in its place, it is not what was deleted.
+    for path in ["docs", "notes"] {
+        let workspace = h.state().workspace.clone().unwrap();
+        h.state_mut().prompt = trash_prompt(&workspace, vec![path.into()]);
+        assert!(!warned(&mut h), "{path}");
+        h.state_mut().prompt = None;
+        h.run_steps(8);
+    }
     let past = std::time::SystemTime::now() + std::time::Duration::from_secs(5);
     fs::File::options()
         .write(true)
@@ -222,6 +236,42 @@ fn a_file_that_stays_away_does_not_keep_the_other_steps_out_of_reach() -> io::Re
     undo(&mut h);
     assert_eq!(error(&h), "");
     assert!(dir.join("docs").exists());
+    Ok(())
+}
+
+#[test]
+fn a_move_goes_back_only_to_its_own_folder_which_does_not_block_the_others() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let (mut h, dir, _) = window(root.path())?;
+    rename(&mut h, "notes", "plan")?;
+    into(&mut h, "docs/guide.md", "")?;
+    fs::remove_dir(dir.join("docs"))?;
+    undo(&mut h);
+    let gone = "the folder docs is no longer there";
+    assert!(error(&h).contains(gone), "{}", error(&h));
+    // One made again under its name will do.
+    fs::create_dir(dir.join("docs"))?;
+    undo(&mut h);
+    assert_eq!(error(&h), "");
+    assert!(dir.join("docs/guide.md").is_file());
+    redo(&mut h);
+    assert!(dir.join("guide.md").is_file());
+    fs::remove_dir(dir.join("docs"))?;
+    // A link in its place leads elsewhere.
+    #[cfg(unix)]
+    {
+        fs::create_dir(dir.join("other"))?;
+        std::os::unix::fs::symlink("other", dir.join("docs"))?;
+    }
+    for leaves in [false, true] {
+        undo(&mut h);
+        assert!(error(&h).contains(gone), "{}", error(&h));
+        assert_eq!(error(&h).contains("leaves it out"), leaves);
+    }
+    assert!(dir.join("guide.md").is_file());
+    undo(&mut h);
+    assert_eq!(error(&h), "");
+    assert!(dir.join("notes").is_file());
     Ok(())
 }
 

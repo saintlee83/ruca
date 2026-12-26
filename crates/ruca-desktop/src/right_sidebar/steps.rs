@@ -69,6 +69,17 @@ impl History {
         }
     }
 
+    /// Whether the open dialog is Redo's and a folder is among what it deletes. Only a file is
+    /// known to be as Undo put it back.
+    pub(crate) fn deletes_a_folder_again(&self) -> bool {
+        let next = self
+            .asked
+            .filter(|redo| *redo)
+            .and_then(|_| self.next(true));
+        let folder = |(_, stood): &Restored| matches!(stood, Some((_, None)));
+        matches!(next, Some(Step::Restored(rows)) if rows.iter().any(folder))
+    }
+
     /// Adds a change that was made. One that carried out the next step goes to the other side,
     /// and after any other there is nothing to redo.
     pub(crate) fn add(&mut self, workspace: &Path, root: Identity, step: Step) {

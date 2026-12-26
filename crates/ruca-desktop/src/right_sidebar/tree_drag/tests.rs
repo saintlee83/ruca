@@ -240,7 +240,20 @@ fn files_from_outside_land_where_the_tree_marks() -> io::Result<()> {
     let_go(&mut h, &file);
     assert!(dir.join("two").is_file());
 
+    // A row that comes in above between the last mark and the drop does not lead them elsewhere.
+    let file = bring("late")?;
+    let long = row(&h, "long").unwrap().center();
+    hold(&mut h, &file, long);
+    fs::create_dir(dir.join("above"))?;
+    let explorer = h.state_mut().explorer.as_mut().unwrap();
+    explorer.refresh();
+    explorer.settle()?;
+    let_go(&mut h, &file);
+    assert!(row(&h, "long").unwrap().top() > long.y);
+    assert!(dir.join("long/late").is_file(), "{:?}", h.state().error);
+
     // Beside the tree and behind a dialog it takes nothing and marks nothing.
+    let docs = row(&h, "docs").unwrap();
     let file = bring("three")?;
     hold(&mut h, &file, egui::pos2(600., 400.));
     assert!(marked(&h).iter().all(|rect| rect.left() < 900.));
@@ -255,6 +268,26 @@ fn files_from_outside_land_where_the_tree_marks() -> io::Result<()> {
     assert!(marked(&h).is_empty());
     let_go(&mut h, &file);
     assert!(!dir.join("three").exists() && !dir.join("docs/three").exists());
+    // Nor does the sidebar behind it, which adds a folder as a project.
+    let folder = root.path().join("folder");
+    fs::create_dir(&folder)?;
+    let sidebar = egui::pos2(100., 400.);
+    for (behind, projects) in [(true, 1), (false, 2)] {
+        if !behind {
+            h.state_mut().prompt = None;
+            h.run_steps(8);
+        }
+        hold(&mut h, &folder, sidebar);
+        let_go(&mut h, &folder);
+        let until = Instant::now() + Duration::from_secs(90);
+        while h.state().busy() {
+            assert!(Instant::now() < until, "the project was never added");
+            std::thread::sleep(Duration::from_millis(5));
+            h.step();
+        }
+        h.run_steps(2);
+        assert_eq!(h.state().projects.len(), projects);
+    }
     Ok(())
 }
 
@@ -263,8 +296,8 @@ fn files_from_outside_land_where_the_tree_marks() -> io::Result<()> {
 fn the_pointer_is_followed_only_while_files_from_the_finder_are_held() {
     use egui::{RawInput, pos2};
     let ctx = Context::default();
-    let at = pos2(30., 40.);
-    let events = |held: bool, dropped: bool| {
+    let (at, on) = (pos2(30., 40.), pos2(90., 40.));
+    let events = |held: bool, dropped: bool, now: egui::Pos2| {
         let mut raw = RawInput::default();
         if held {
             raw.hovered_files.push(HoveredFile::default());
@@ -272,19 +305,21 @@ fn the_pointer_is_followed_only_while_files_from_the_finder_are_held() {
         if dropped {
             raw.dropped_files.push(egui::DroppedFile::default());
         }
-        finder::follow(&ctx, &mut raw, || Some(at));
+        finder::follow(&ctx, &mut raw, || Some(now));
         raw.events
     };
-    let moved = [Event::PointerMoved(at)];
-    assert!(events(false, false).is_empty());
-    assert_eq!(events(true, false), moved);
-    assert_eq!(events(true, false), moved);
-    // Dropped, the pointer is still there; taken away again, it is not.
-    assert_eq!(events(false, true), moved);
-    assert!(events(false, false).is_empty());
-    assert_eq!(events(true, false), moved);
-    assert_eq!(events(false, false), [Event::PointerGone]);
-    assert!(events(false, false).is_empty());
+    let moved = |to| [Event::PointerMoved(to)];
+    assert!(events(false, false, at).is_empty());
+    assert_eq!(events(true, false, on), moved(on));
+    assert_eq!(events(true, false, at), moved(at));
+    // They land where they were marked, though the pointer has gone on by the next frame.
+    assert_eq!(events(false, true, on), moved(at));
+    assert!(events(false, false, on).is_empty());
+    // Taken away again, the pointer is nowhere. Dropped at once, it is where AppKit says.
+    assert_eq!(events(true, false, at), moved(at));
+    assert_eq!(events(false, false, at), [Event::PointerGone]);
+    assert!(events(false, false, at).is_empty());
+    assert_eq!(events(false, true, on), moved(on));
 }
 
 #[test]

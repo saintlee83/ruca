@@ -2247,11 +2247,8 @@ impl Desktop {
     fn sidebar_body(&mut self, ui: &mut Ui) {
         let p = theme::palette(ui.ctx());
         // A folder dropped on the sidebar is added as a project, through the guard that asks
-        // about unsaved files first.
-        let over = ui
-            .ctx()
-            .pointer_latest_pos()
-            .is_some_and(|pos| ui.max_rect().contains(pos));
+        // about unsaved files first. One dropped on a dialog over it is not.
+        let over = ui.rect_contains_pointer(ui.max_rect());
         // Orca's drop overlay while something is dragged over the sidebar.
         let hovering = ui.input(|i| !i.raw.hovered_files.is_empty());
         if over && hovering {
@@ -4276,6 +4273,11 @@ impl Desktop {
             }
             _ => (false, false, false),
         };
+        let since = if self.tree_history.deletes_a_folder_again() {
+            "A folder goes with all that is in it now, also what was added after Undo put it back. "
+        } else {
+            ""
+        };
         let mut forced = false;
         let mut confirmed = false;
         // Orca's choice for a worktree with children: delete them too, or keep them detached.
@@ -4476,15 +4478,15 @@ impl Desktop {
                     Prompt::TrashMany { paths, .. } => {
                         ui.heading(format!("Move {} items to trash?", paths.len()));
                         controls::path_list(ui, paths);
-                        let back = "They can be put back from the system trash.";
-                        quiet(ui, if busy { THROWING } else { back }.into());
+                        let back = format!("{since}They can be put back from the system trash.");
+                        quiet(ui, if busy { THROWING.into() } else { back });
                         (Some("Move to trash"), true)
                     }
                     Prompt::Trash { path, .. } => {
                         ui.heading("Move to trash?");
                         ui.monospace(path.display().to_string());
-                        let back = "It can be put back from the system trash.";
-                        quiet(ui, if busy { THROWING } else { back }.into());
+                        let back = format!("{since}It can be put back from the system trash.");
+                        quiet(ui, if busy { THROWING.into() } else { back });
                         (Some("Move to trash"), true)
                     }
                     Prompt::DeleteQuickCommand(command) => {

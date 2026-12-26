@@ -615,6 +615,7 @@ fn a_drawing_is_copied_with_its_marks_and_can_be_had_back_once_discarded() -> io
     let moved = Step::Moved(Moved {
         now: "moved".into(),
         was: "notes".into(),
+        folder: None,
         entry: None,
     });
     let folder = app.explorer.as_ref().unwrap().id;

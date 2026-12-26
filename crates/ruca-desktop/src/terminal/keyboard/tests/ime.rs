@@ -775,3 +775,33 @@ fn undo_in_a_terminal_is_the_program_s_key_and_not_the_menu_s() -> io::Result<()
     assert_eq!(left.bytes(), [0x1a]);
     Ok(())
 }
+
+#[test]
+fn a_file_from_outside_goes_to_the_shell_under_it_but_not_behind_a_dialog() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let (mut h, left, right) = window(root.path(), true)?;
+    let drop = |h: &mut Window| {
+        let at = h.ctx.read_response(right.input).unwrap().rect.center();
+        h.input_mut().events.push(Event::PointerMoved(at));
+        h.input_mut().dropped_files.push(egui::DroppedFile {
+            path: Some("dropped".into()),
+            ..Default::default()
+        });
+        h.run_steps(2);
+    };
+    let workspace = h.state().workspace.clone().unwrap();
+    h.state_mut().prompt = Some(crate::sidebar::Prompt::Rename {
+        workspace,
+        path: "one".into(),
+        name: "one".into(),
+    });
+    h.run_steps(3);
+    drop(&mut h);
+    assert!(right.bytes().is_empty());
+    h.state_mut().prompt = None;
+    h.run_steps(3);
+    drop(&mut h);
+    assert!(left.bytes().is_empty());
+    assert!(String::from_utf8_lossy(&right.bytes()).contains("dropped"));
+    Ok(())
+}

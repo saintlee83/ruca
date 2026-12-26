@@ -620,9 +620,11 @@ impl Desktop {
                 }
             }
             let entry = crate::explorer::copy::entry(&explorer.root, &to).ok();
+            let folder = put_back::folder_of(&explorer.root, &from).ok();
             let moved = Step::Moved(Moved {
                 now: to,
                 was: from,
+                folder,
                 entry,
             });
             self.tree_history.add(workspace, explorer.id, moved);
@@ -1053,6 +1055,7 @@ impl Desktop {
                             file_drop::mark(ui, area.intersect(view));
                             landing = Some(into);
                         }
+                        landing = tree_drag::landing(ui.ctx(), landing.take());
                     });
             });
         let rows = rows.into_iter();

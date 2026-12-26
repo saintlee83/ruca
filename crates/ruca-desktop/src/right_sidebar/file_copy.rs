@@ -13,13 +13,16 @@ struct Preparing {
     worker: JoinHandle<io::Result<Selection>>,
 }
 
+/// What was copied in, and why the rest was not.
+type Copied = (Vec<PathBuf>, io::Result<()>);
+
 struct Pending {
     workspace: PathBuf,
     selection: Vec<PathBuf>,
     anchor: Option<PathBuf>,
     /// The folder files dropped from the system are copied into, by its path.
     importing: Option<PathBuf>,
-    worker: JoinHandle<io::Result<Vec<PathBuf>>>,
+    worker: JoinHandle<Copied>,
 }
 
 #[derive(Default)]
@@ -161,7 +164,10 @@ impl Desktop {
         let dest = Destination::new(explorer, folder)?;
         let worker = std::thread::Builder::new()
             .name("explorer-paste".into())
-            .spawn(move || source.paste(dest))?;
+            .spawn(move || match source.paste(dest) {
+                Ok(paths) => (paths, Ok(())),
+                Err(e) => (vec![], Err(e)),
+            })?;
         self.file_copy.pending = Some(Pending {
             workspace: workspace.clone(),
             selection: self.tree_selection.clone(),
@@ -199,7 +205,7 @@ impl Desktop {
                         Err(e) => failed = Err(e),
                     }
                 }
-                failed.map(|()| copied)
+                (copied, failed)
             })?;
         self.file_copy.pending = Some(Pending {
             workspace: workspace.to_owned(),
@@ -255,10 +261,10 @@ impl Desktop {
         let Some(pending) = self.file_copy.pending.take() else {
             return;
         };
-        let result = pending
-            .worker
-            .join()
-            .unwrap_or_else(|_| Err(io::Error::other("Could not finish pasting the files.")));
+        let (paths, done) = pending.worker.join().unwrap_or_else(|_| {
+            let why = io::Error::other("Could not finish pasting the files.");
+            (vec![], Err(why))
+        });
         let here = self.workspace.as_ref() == Some(&pending.workspace);
         let unchanged =
             self.tree_selection == pending.selection && self.tree_anchor == pending.anchor;
@@ -267,26 +273,24 @@ impl Desktop {
             self.invalidate_explorer_search();
             if let Some(tree) = &mut self.explorer {
                 tree.refresh();
-                if let Ok(paths) = &result
-                    && let Some(first) = paths.first()
-                {
+                if let Some(first) = paths.first() {
                     // As in Orca: Undo does not cover it, and must not pass over it.
                     self.tree_history = Default::default();
                     // A later user selection or a text field owns the keyboard.
                     if unchanged && self.search.tree_focused(ctx) {
                         tree.reveal(first);
-                        self.tree_selection.clone_from(paths);
+                        self.tree_selection.clone_from(&paths);
                         self.tree_anchor = Some(first.clone());
                         self.tree_scroll = Some(first.clone());
                     }
                 }
             }
         }
-        match result {
-            Ok(paths) if paths.len() == 1 => {
+        match done {
+            Ok(()) if paths.len() == 1 => {
                 crate::toast::info(ctx, format!("Pasted {}", paths[0].display()))
             }
-            Ok(paths) => crate::toast::info(ctx, format!("Pasted {} items", paths.len())),
+            Ok(()) => crate::toast::info(ctx, format!("Pasted {} items", paths.len())),
             Err(e) => self.error = Some(e.to_string()),
         }
     }

@@ -92,6 +92,22 @@ pub(super) fn target(
     (folder, shown)
 }
 
+/// Where files from outside go that are dropped now: into the folder that the last frame marked,
+/// though the rows can have moved from `under` the pointer since.
+pub(super) fn landing(ctx: &Context, under: Option<PathBuf>) -> Option<PathBuf> {
+    let id = Id::new("explorer-files-land");
+    let held = ctx.input(|i| !i.raw.hovered_files.is_empty());
+    ctx.data_mut(|d| {
+        let marked = d.remove_temp::<PathBuf>(id);
+        let under = under?;
+        if held {
+            d.insert_temp(id, under.clone());
+            return Some(under);
+        }
+        marked.or(Some(under))
+    })
+}
+
 /// winit tells nothing of the pointer while files from another program are over the window, so
 /// AppKit is asked where it is.
 #[cfg(target_os = "macos")]
@@ -127,20 +143,19 @@ pub(crate) mod finder {
             return;
         }
         let id = Id::new("files-from-outside");
-        let held = !raw.hovered_files.is_empty();
-        let was = ctx.data_mut(|d| {
-            let was = d.get_temp::<bool>(id) == Some(true);
-            d.insert_temp(id, held);
-            was
-        });
-        if held || !raw.dropped_files.is_empty() {
-            raw.events.extend(pointer().map(Event::PointerMoved));
-        } else if was {
-            raw.events.push(Event::PointerGone);
-        }
-        if held {
+        let last = ctx.data_mut(|d| d.remove_temp::<Option<Pos2>>(id));
+        if !raw.hovered_files.is_empty() {
+            let at = pointer();
+            ctx.data_mut(|d| d.insert_temp(id, at));
+            raw.events.extend(at.map(Event::PointerMoved));
             // Nothing tells when it moves.
             ctx.request_repaint_after(Duration::from_millis(33));
+        } else if !raw.dropped_files.is_empty() {
+            // They land where the last frame marked it. The pointer can have gone on since.
+            let at = last.flatten().or_else(pointer);
+            raw.events.extend(at.map(Event::PointerMoved));
+        } else if last.is_some() {
+            raw.events.push(Event::PointerGone);
         }
     }
 }
