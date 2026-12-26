@@ -219,6 +219,13 @@ fn between(range: &Range<usize>) -> CCursorRange {
     CCursorRange::two(CCursor::new(range.start), CCursor::new(range.end))
 }
 
+/// Whether the field takes in a change of the menu's in this pass, which nobody typed.
+pub(crate) fn changes(ctx: &Context, id: Id) -> bool {
+    State::load(ctx)
+        .select
+        .is_some_and(|(field, _)| field == id)
+}
+
 fn selection(ctx: &Context, id: Id) -> Option<CCursorRange> {
     TextEdit::load_state(ctx, id)?.cursor.char_range()
 }

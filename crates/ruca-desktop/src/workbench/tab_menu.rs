@@ -248,8 +248,13 @@ fn file_actions(ui: &mut Ui, workspace: &Path, path: &Path) -> Option<Action> {
     action
 }
 
-fn moves(ui: &mut Ui, tabs: &Tabs, strip: &[usize], place: usize) -> Option<Action> {
-    let index = strip[place];
+fn moves(
+    ui: &mut Ui,
+    tabs: &Tabs,
+    strip: &[usize],
+    index: usize,
+    chords: &Chords,
+) -> Option<Action> {
     let mut action = None;
     if tabs.group.is_none() {
         let beside = tabs.beside() == Some(index);
@@ -265,17 +270,12 @@ fn moves(ui: &mut Ui, tabs: &Tabs, strip: &[usize], place: usize) -> Option<Acti
             action = Some(Action::Beside(!beside));
         }
     }
-    for (icon, label, to) in [
-        (Icon::ArrowLeft, "Move Left", place.checked_sub(1)),
-        (Icon::ArrowRight, "Move Right", Some(place + 1)),
+    for (icon, label, binding, right) in [
+        (Icon::ArrowLeft, "Move Left", Command::MoveTabLeft, false),
+        (Icon::ArrowRight, "Move Right", Command::MoveTabRight, true),
     ] {
-        let to = to
-            .and_then(|i| strip.get(i))
-            .copied()
-            .filter(|at| (*at < tabs.pinned) == (index < tabs.pinned));
-        if ui
-            .add_enabled(to.is_some(), menu_row(ui, icon, label))
-            .clicked()
+        let to = tabs.neighbor(index, right);
+        if command(ui, chords, icon, label, binding, to.is_some())
             && let Some(to) = to
         {
             action = Some(Action::Move(to));
@@ -444,7 +444,7 @@ pub(super) fn show(
                     action = Some(Action::RegenerateName);
                 }
                 ui.separator();
-                action = moves(ui, tabs, strip, place).or(action);
+                action = moves(ui, tabs, strip, index, chords).or(action);
                 ui.separator();
                 action = colors(ui, tabs.colors.get(&key).map(String::as_str)).or(action);
                 if action.is_some() {

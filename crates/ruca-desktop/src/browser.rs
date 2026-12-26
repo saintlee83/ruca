@@ -33,6 +33,7 @@ mod page_menu;
 mod printing;
 #[cfg(target_os = "macos")]
 mod recovery;
+mod suggest;
 #[cfg(target_os = "macos")]
 mod upload;
 #[cfg(target_os = "macos")]
@@ -780,9 +781,10 @@ pub struct Browser {
     reveal: bool,
     /// Orca's Default search engine, for words typed in the address bar.
     pub(crate) engine: String,
-    /// The ports the workspace serves, for the New Tab page.
-    #[cfg(target_os = "macos")]
+    /// The ports the workspace serves, for the New Tab page and the address bar.
     pub(crate) servers: Vec<u16>,
+    suggest: suggest::Suggest,
+    address_composing: bool,
     /// Browser Settings… was chosen from the menu.
     pub(crate) wants_settings: bool,
     #[cfg(target_os = "macos")]
@@ -801,8 +803,6 @@ pub struct Browser {
     pending: Option<Url>,
     #[cfg(target_os = "macos")]
     explicit: Option<Url>,
-    #[cfg(target_os = "macos")]
-    address_composing: bool,
     /// The page is loading.
     #[cfg(target_os = "macos")]
     loading: bool,
@@ -830,6 +830,7 @@ impl Browser {
             let _ = child.wait();
             return Err(err);
         }
+        suggest::remember(&ctx, &url, None);
         #[cfg(not(target_os = "macos"))]
         {
             self.url = url.to_string();
@@ -907,6 +908,7 @@ impl Browser {
 
     fn navigate(&mut self, url: Url) {
         self.url = url.to_string();
+        self.suggest = Default::default();
         #[cfg(target_os = "macos")]
         {
             self.explicit = Some(url.clone());
@@ -1077,6 +1079,12 @@ impl Browser {
             .address_input
             .is_some_and(|id| ui.memory(|m| m.has_focus(id)));
         let composing = controls::ime_navigation(ui, &mut self.address_composing, owns_address);
+        if owns_address
+            && !composing
+            && let Some(id) = self.address_input
+        {
+            self.suggest.keys(ui, id, &mut self.url);
+        }
         // Orca's E′ browser toolbar takes the tab strip's tint inside the pane card: the app
         // canvas, rounded with the card's top corners, over a strip-border line.
         let (canvas, line, field_fill) = p.strip_toolbar();
@@ -1279,6 +1287,7 @@ impl Browser {
                     node.set_label("Search or enter address")
                 });
                 controls::keep_ime_focus(&field, self.address_composing);
+                self.suggest.follow(&field, &self.url, composing);
                 if focused && std::mem::take(&mut self.focus_address) {
                     select_all(ui.ctx(), &field, &self.url);
                 }
@@ -1416,6 +1425,7 @@ impl Browser {
         focused: bool,
         landing: &mut landing::Landing,
     ) {
+        use crate::controls;
         self.settle_windows();
         egui::Frame::new().inner_margin(24).show(ui, |ui| {
             // Clamped: a bare maximum would widen the pane past the space it has.
@@ -1430,6 +1440,14 @@ impl Browser {
             let label = ui.add(
                 egui::Label::new(egui::RichText::new("Web address").size(13.0)).selectable(false),
             );
+            let owned = self
+                .address_input
+                .filter(|id| ui.memory(|m| m.has_focus(*id)));
+            let composing =
+                controls::ime_navigation(ui, &mut self.address_composing, owned.is_some());
+            if let Some(id) = owned.filter(|_| !composing) {
+                self.suggest.keys(ui, id, &mut self.url);
+            }
             let field = ui
                 .add(
                     egui::TextEdit::singleline(&mut self.url)
@@ -1438,11 +1456,14 @@ impl Browser {
                 )
                 .labelled_by(label.id);
             self.address_input = Some(field.id);
+            controls::keep_ime_focus(&field, self.address_composing);
+            self.suggest.follow(&field, &self.url, composing);
             if focused && std::mem::take(&mut self.focus_address) {
                 select_all(ui.ctx(), &field, &self.url);
             }
-            let enter = field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-            let open = crate::controls::primary_button(ui, true, "Open browser window").clicked();
+            let enter =
+                !composing && field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+            let open = controls::primary_button(ui, true, "Open browser window").clicked();
             if enter || open {
                 self.error = typed(&self.url, &self.engine)
                     .and_then(|url| self.launch(url, ui.ctx().clone()))

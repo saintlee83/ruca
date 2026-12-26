@@ -1353,6 +1353,16 @@ impl Desktop {
                 )
             } else if command == Command::GoToLine {
                 ("Editor only", "Runs in a text editor.")
+            } else if command == Command::DeleteWorkspace {
+                (
+                    "Workspace list only",
+                    "Runs while the workspace list has keyboard focus.",
+                )
+            } else if command == Command::ToggleDotfiles {
+                (
+                    "Explorer only",
+                    "Runs while the file tree has keyboard focus.",
+                )
             } else if command == Command::SwitchInputSource {
                 ("Terminal", "Runs from terminal panes.")
             } else if command.in_terminal() {
@@ -1425,9 +1435,21 @@ impl Desktop {
             {
                 change = Some(ShortcutChange::Reset(command));
             }
-            // Whole on the next line when there is no room left on this one.
+            if keys.is_empty() {
+                return;
+            }
+            // Whole on the next line when there is no room left on this one, which the button's
+            // own scope does not see to.
             ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
-            if !keys.is_empty() && controls::ghost_button(ui, true, "Disable shortcut").clicked() {
+            let label = "Disable shortcut";
+            let font = egui::TextStyle::Button.resolve(ui.style());
+            let ink = egui::Color32::PLACEHOLDER;
+            let text = controls::truncated(ui, label, font, ink, f32::INFINITY);
+            let width = text.size().x + 2.0 * ui.spacing().button_padding.x;
+            if width > ui.available_size_before_wrap().x {
+                ui.end_row();
+            }
+            if controls::ghost_button(ui, true, label).clicked() {
                 change = Some(ShortcutChange::Disable(command));
             }
         });

@@ -26,6 +26,75 @@ fn keys_ruca_uses_for_something_else_are_taken_with_a_warning() {
     assert!(doc.warnings[0].contains("Save file"), "{:?}", doc.warnings);
 }
 #[test]
+fn keys_a_file_had_before_a_command_came_stay_and_names_of_a_newer_ruca_survive() {
+    // Every usual key of the commands that came later, each on another command.
+    let file = serde_json::json!({"version": 1, "keybindings": {
+        "view.tasks": "Mod+Shift+J",
+        "workspace.openBoard": ["Mod+Shift+F11", "Mod+Shift+Y"],
+        "sidebar.sleepingWorkspaces.toggle": "Mod+Shift+Period",
+        "sourceControl.sendReviewNotes": "Mod+Shift+Backspace",
+        "terminal.clear": "F6",
+        "tab.newAgent.claude": "F2",
+        // Of a newer Ruca, one on a key that is taken here.
+        "terminal.futureThing": "Mod+B",
+        "tab.newAgent.future": {"keys": 1}
+    }});
+    let doc = Document::parse(file.to_string().as_bytes()).unwrap();
+    assert_eq!(doc.warnings.len(), 2, "{:?}", doc.warnings);
+    assert_eq!(current(&doc.chords, Command::OpenTasks)[0].key, "J");
+    assert_eq!(current(&doc.chords, Command::ToggleBoard).len(), 2);
+    assert_eq!(current(&doc.chords, Command::ClearTerminal)[0].key, "F6");
+    let claude = Command::NewAgentTab("claude");
+    assert_eq!(current(&doc.chords, claude)[0].key, "F2");
+    for command in [
+        Command::SwitchChat,
+        Command::DeleteWorkspace,
+        Command::ToggleDotfiles,
+        Command::OpenPlugins,
+    ] {
+        assert!(current(&doc.chords, command).is_empty(), "{command:?}");
+    }
+    // A change made here leaves the names it does not know where they are.
+    let keys = [Chord::of(claude, Modifiers::NONE, Key::F8).unwrap()];
+    let edited = doc.edited(Some((claude, Some(&keys)))).unwrap();
+    let tree: serde_json::Value = serde_json::from_slice(&edited).unwrap();
+    assert_eq!(tree["keybindings"], file["keybindings"]);
+    let here = &tree["platforms"][document::PLATFORM];
+    assert_eq!(here["tab.newAgent.claude"], serde_json::json!(["F8"]));
+}
+#[test]
+fn what_a_file_had_for_a_command_before_it_came_never_costs_the_rest_of_the_file() {
+    let file = serde_json::json!({
+        "view.tasks": ["F6", "Mod+Shift+J"],
+        // Taken: by a chosen key, by the usual one of Jump, and by another of these.
+        "terminal.toggleNativeChat": ["Mod+Shift+J", "F9"],
+        "terminal.clear": "Mod+K",
+        "tab.moveLeft": "F8",
+        "tab.moveRight": "F8",
+        // Not keys at all.
+        "workspace.delete": {"keys": "F2"},
+        "tab.newAgent.claude": "Mod+Nonsense"
+    });
+    let doc = Document::parse(file.to_string().as_bytes()).unwrap();
+    let keys = |command| {
+        let keys = current(&doc.chords, command);
+        keys.into_iter().map(|chord| chord.key).collect::<Vec<_>>()
+    };
+    assert_eq!(keys(Command::OpenTasks), ["J", "F6"]);
+    assert_eq!(keys(Command::JumpPalette), ["K"]);
+    assert_eq!(keys(Command::SwitchChat), ["F9"]);
+    assert!(keys(Command::ClearTerminal).is_empty());
+    assert_eq!(keys(Command::MoveTabLeft), ["F8"]);
+    assert!(keys(Command::MoveTabRight).is_empty());
+    assert_eq!(keys(Command::DeleteWorkspace), ["Backspace"]);
+    assert_eq!(doc.warnings.len(), 5, "{:?}", doc.warnings);
+    let clear = |w: &String| w.contains("worktree.palette, so terminal.clear");
+    assert!(doc.warnings.iter().any(clear), "{:?}", doc.warnings);
+    // Between two that were there before, it is still an error.
+    let both = br#"{"view.tasks":"F6","tab.newTerminal":"F6"}"#;
+    assert!(Document::parse(both).is_err());
+}
+#[test]
 fn initial_writes_restore_on_startup() -> io::Result<()> {
     let temp = tempfile::tempdir()?;
     let cmd = Command::OpenTasks;

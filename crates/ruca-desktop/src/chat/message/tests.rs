@@ -175,6 +175,10 @@ fn rejected_local_targets_never_escape_to_browser_and_web_links_still_open() -> 
         temp.path(),
         "[outside](../no) [missing](src/missing.rs:7) [remote](file://other/hidden) [scheme](javascript:malicious) [web](https://example.invalid/docs)",
     )?;
+    // The text of a link can name another address than it opens.
+    h.get_by_role_and_label(Role::Link, "web").hover();
+    h.run_steps(8);
+    h.get_by_label("https://example.invalid/docs");
     for name in ["outside", "missing", "remote", "scheme"] {
         h.get_by_role_and_label(Role::Link, name).click();
         h.run_steps(1);
@@ -319,5 +323,53 @@ fn explicit_workspace_previews_from_chat_stay_in_the_originating_group() -> io::
     assert!(tabs.in_group(tabs.front));
     assert!(matches!(tabs.front(),Some(Tab::File(file)) if file==Path::new("guide.md")));
     assert!(h.state().previews.contains(Path::new("guide.md")));
+    Ok(())
+}
+
+#[test]
+fn find_opens_a_folded_section_and_a_picture_waits_for_its_button() -> io::Result<()> {
+    let temp = tempfile::tempdir()?;
+    let text = "<details><summary>Log</summary>\n\na needle\n\n</details>\n\n\
+        ![shot](https://a.example/1.png) ![local](out/a.png)";
+    // No fake web: asking for a picture would end the test.
+    let (mut h, path, _) = window(temp.path(), text)?;
+    let drawn = |h: &Window, wanted: &str| {
+        h.output()
+            .shapes
+            .iter()
+            .any(|shape| matches!(&shape.shape, egui::Shape::Text(t) if t.galley.text() == wanted))
+    };
+    assert!(!drawn(&h, "a needle"));
+    h.get_by_label("Load image: shot");
+    h.get_by_label("Find in chat").click();
+    h.run_steps(3);
+    h.input_mut()
+        .events
+        .push(egui::Event::Text("needle".into()));
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    while h.query_by_label("1/1").is_none() {
+        h.run_steps(2);
+        assert!(
+            std::time::Instant::now() < deadline,
+            "no hit in the section"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    h.run_steps(4);
+    assert!(drawn(&h, "a needle"));
+    let warning = theme::palette(&h.ctx).status_warning;
+    assert!(h.output().shapes.iter().any(|shape| matches!(&shape.shape,
+        egui::Shape::Rect(rect) if rect.stroke.color == warning && rect.stroke.width == 1.5)));
+    h.key_press(egui::Key::Escape);
+    h.run_steps(4);
+    assert!(!drawn(&h, "a needle"));
+
+    // A file that the reply names as a picture opens as a link to it does.
+    fs::create_dir(path.join("out"))?;
+    fs::write(path.join("out/a.png"), "")?;
+    h.get_by_role_and_label(Role::Link, "local").click();
+    h.run_steps(5);
+    let front = h.state().benches[&path].front();
+    assert!(matches!(front, Some(Tab::Image(file)) if file == Path::new("out/a.png")));
     Ok(())
 }

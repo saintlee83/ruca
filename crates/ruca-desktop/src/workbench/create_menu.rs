@@ -2,7 +2,8 @@
 //! the menu does not select the group. Each action carries its destination.
 
 use super::{
-    Desktop, Icon, Navigation, Page, Path, PathBuf, Tab, Ui, controls, egui, icons, shortcuts,
+    Command, Desktop, Icon, Navigation, Page, Path, PathBuf, Tab, Ui, controls, egui, icons,
+    shortcuts,
 };
 use egui::{Key, Modifiers, Popup, Response};
 
@@ -272,7 +273,9 @@ impl Desktop {
             let mark = icons::agent_widget(agent.id, 14., ink)
                 .unwrap_or_else(|| icons::widget(Icon::Terminal, 14., ink));
             let active = state.row == at + 2;
-            let button = ui.add(egui::Button::image_and_text(mark, agent.id).selected(active));
+            let row = egui::Button::image_and_text(mark, agent.id).selected(active);
+            let command = Command::NewAgentTab(agent.id);
+            let button = shortcuts::menu_row(ui, row, agent.id, command, true);
             if button.clicked() || (active && enter) {
                 match crate::agent_argv(agent, &self.settings, None) {
                     Ok(argv) => picked = Some(Action::Launch(argv)),

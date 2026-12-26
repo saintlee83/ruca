@@ -171,6 +171,9 @@ impl Desktop {
             ui.menu_button("Copy command ID", |ui| {
                 egui::ScrollArea::vertical().max_height(280.).show(ui, |ui| {
                     for (command, _) in shortcuts::listed(&self.settings.shortcuts) {
+                        if !self.startable(command) {
+                            continue;
+                        }
                         let title = format!("{}   ·   {}", command.title(), command.action());
                         if ui.button(title).clicked() {
                             toast::copy(ui.ctx(), command.action(), "command ID");

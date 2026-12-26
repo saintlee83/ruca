@@ -785,8 +785,10 @@ impl Desktop {
                             .iter()
                             .any(|word| word.contains(&wanted)))
                     || said.into_iter().any(|k| k.contains(&wanted));
-                // Orca lists the board's toggle only where there is a board.
-                let offered = *command != Command::ToggleBoard || self.settings.workspace_board;
+                // Orca lists the board's toggle only where there is a board. Of the agents'
+                // commands, those of the installed ones, and any that still has keys.
+                let offered = (*command != Command::ToggleBoard || self.settings.workspace_board)
+                    && (self.startable(*command) || !keys.is_empty());
                 found
                     && offered
                     && match self.shortcut_filter {
@@ -808,8 +810,13 @@ impl Desktop {
             "Global",
             "Tabs",
             "Tab Navigation",
+            "Quick Commands",
             "Terminal Panes",
+            "Chat",
             "Editors",
+            "File Explorer",
+            "Bots",
+            "Agents",
         ] {
             let mine: Vec<_> = rows.iter().filter(|(c, _)| c.group() == name).collect();
             if mine.is_empty() {

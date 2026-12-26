@@ -21,7 +21,7 @@ fn settings<'a>(profile: &std::path::Path, width: f32) -> io::Result<Harness<'a,
     }
     crate::configure_style(&h.ctx);
     // Tall enough for every row of a page to be in view.
-    h.set_size(vec2(width, 6000.0));
+    h.set_size(vec2(width, 8000.0));
     let app = h.state_mut();
     app.installed_agents = ruca_terminal::agents::installed_on(bin.as_os_str());
     assert_eq!(app.installed_agents.len(), 2);
@@ -137,7 +137,7 @@ fn a_narrow_window_cuts_no_row_off() -> io::Result<()> {
                 continue;
             };
             assert!(
-                rect.x1 <= 744.0 || rect.x0 < 280.0 || rect.y0 > 5960.0,
+                rect.x1 <= 744.0 || rect.x0 < 280.0 || rect.y0 > 7960.0,
                 "{page}: {:?} {:?} reaches {rect:?}",
                 access.label(),
                 access.value(),

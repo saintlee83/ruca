@@ -13,6 +13,21 @@ use index::Index;
 use lex::Syntax;
 use std::sync::{Arc, OnceLock, Weak};
 
+/// Whether what is typed at a byte of the text is code, not part of a string or a comment.
+/// Nobody knows in other languages, nor in a text too large to be read again for one key.
+pub(super) fn is_code(path: &Path, text: &str, at: usize) -> Option<bool> {
+    let syntax = Syntax::for_file(path);
+    if syntax == Syntax::Plain || text.len() > super::HIGHLIGHT_LIMIT {
+        return None;
+    }
+    let place = text[..at].chars().count() as u32;
+    let mut code = false;
+    syntax.scan(&format!("{}({}", &text[..at], &text[at..]), |at, _| {
+        code |= at == place;
+    });
+    Some(code)
+}
+
 #[derive(Default)]
 struct Cache {
     used: bool,
@@ -105,15 +120,22 @@ struct CursorMatch {
     target: Option<usize>,
 }
 
-pub(super) fn interact(ui: &Ui, output: &mut TextEditOutput, path: &Path) -> Option<[usize; 2]> {
+/// The brackets to mark, and whether the cursor has to be shown for a jump.
+pub(super) fn interact(
+    ui: &Ui,
+    output: &mut TextEditOutput,
+    path: &Path,
+) -> (Option<[usize; 2]>, bool) {
     let response = &output.response;
     if !response.has_focus()
         || ui.memory(|m| m.top_modal_layer().is_some())
         || egui::Popup::is_any_open(ui.ctx())
     {
-        return None;
+        return (None, false);
     }
-    let range = output.state.cursor.char_range()?;
+    let Some(range) = output.state.cursor.char_range() else {
+        return (None, false);
+    };
     let ime = ui.input(|input| {
         input.events.iter().rev().find_map(|event| match event {
             Event::Ime(egui::ImeEvent::Preedit(text)) => Some(!text.is_empty()),
@@ -189,14 +211,9 @@ pub(super) fn interact(ui: &Ui, output: &mut TextEditOutput, path: &Path) -> Opt
             .cursor
             .set_char_range(Some(CCursorRange::one(at)));
         output.state.clone().store(ctx, owner);
-        let location = output
-            .galley
-            .pos_from_cursor(at)
-            .translate(output.galley_pos.to_vec2());
-        ui.scroll_to_rect(location.expand(4.), None);
         ctx.request_repaint();
     }
-    result.pair
+    (result.pair, result.target.is_some())
 }
 
 #[cfg(test)]

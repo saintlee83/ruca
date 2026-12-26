@@ -3,6 +3,7 @@ members = ["crates/*"]
 exclude = [
     "crates/ruca-terminal/vendor/vt100",
     "crates/ruca-desktop/vendor/egui-winit",
+    "crates/ruca-desktop/vendor/egui_commonmark",
     "crates/ruca-desktop/vendor/egui_commonmark_backend",
 ]
 default-members = ["crates/ruca-cli"]
@@ -25,4 +26,5 @@ rusqlite = { version = "0.37", features = ["bundled"] }
 
 [patch.crates-io]
 egui-winit = { path = "crates/ruca-desktop/vendor/egui-winit" }
+egui_commonmark = { path = "crates/ruca-desktop/vendor/egui_commonmark" }
 egui_commonmark_backend = { path = "crates/ruca-desktop/vendor/egui_commonmark_backend" }

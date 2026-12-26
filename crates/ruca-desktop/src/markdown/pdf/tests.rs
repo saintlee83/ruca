@@ -33,6 +33,33 @@ fn the_page_holds_its_pictures_and_keeps_html_as_text() {
 }
 
 #[test]
+fn the_html_of_the_document_prints_as_the_preview_shows_it_with_every_section_open() {
+    let text = "<details onclick=\"alert(1)\"><summary>More</summary>\n\ninside <kbd>K</kbd>\n\n</details>\n\n\
+        <img src=\"img/a.png\" width=20 onerror=\"alert(1)\"> <!-- hidden --> <iframe src=\"x\">\n";
+    let page = source(text, true).html(|path| {
+        assert_eq!(path, Path::new("docs/img/a.png"));
+        Some(b"\x89PNG\r\n\x1a\n".to_vec())
+    });
+    assert!(
+        page.contains("<details open><summary>More</summary>"),
+        "{page}"
+    );
+    assert!(page.contains("inside <code>K</code>"), "{page}");
+    assert!(
+        page.contains("<img decoding=\"sync\" src=\"data:image/png;"),
+        "{page}"
+    );
+    assert!(
+        page.contains("&lt;iframe") && !page.contains("<iframe"),
+        "{page}"
+    );
+    assert!(
+        !page.contains("alert(") && !page.contains("hidden"),
+        "{page}"
+    );
+}
+
+#[test]
 fn code_has_the_colors_of_its_language_and_stays_text() {
     let page = |text: &str| source(text, false).html(|_| None);
     let block = |text: &str| {

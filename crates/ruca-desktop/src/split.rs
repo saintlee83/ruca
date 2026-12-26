@@ -9,7 +9,7 @@ use crate::shortcuts::{self, Command};
 use crate::state::QuickCommand;
 use crate::terminal::{Link, LinkClick, LinkWorkspace, Terminal};
 use crate::theme;
-use eframe::egui::{self, Align, Frame, Label, Layout, RichText, Ui};
+use eframe::egui::{self, Align, Event, Frame, Key, Label, Layout, RichText, Ui};
 use ruca_sessions::Uuid;
 
 #[derive(Clone, PartialEq, serde::Serialize, serde::Deserialize)]
@@ -140,7 +140,7 @@ impl<T> Split<T> {
 
     /// `terminal.equalizePaneSizes`: forgets where the dividers were dragged to. They fall
     /// back to their defaults, which give the panes of a row or a column the same size.
-    fn equalize(&mut self) {
+    pub fn equalize(&mut self) {
         if let Self::Branch {
             first,
             second,
@@ -305,6 +305,12 @@ impl Split<Terminal> {
 
     pub fn focused(&self) -> &Terminal {
         self.leaves()[self.active_index()]
+    }
+
+    /// Whether there are sizes to equalize: a pane that fills the tab hides them.
+    pub fn can_equalize(&self) -> bool {
+        let panes = self.leaves();
+        panes.len() > 1 && panes.iter().all(|pane| !pane.expanded)
     }
 
     /// Moves the keyboard to the next or the previous pane, wrapping at the ends.
@@ -530,11 +536,15 @@ fn pane_body(
     // others are chromeless, their controls over the terminal's top while the pointer is there.
     let titled = terminal.name.is_some() || terminal.naming.is_some();
     let headed = (split && !terminal.expanded) || titled || terminal.chat_visible();
+    let grabbed = terminal.grabs_focus();
     if headed {
         header(ui, terminal, commands, split, workspace, &mut action);
     }
     if !terminal.chat_visible() && terminal.find.is_some() {
         find_bar(ui, terminal);
+    }
+    if terminal.grabs_focus() && !grabbed {
+        ui.input_mut(|i| drop_ending_key(&mut i.events));
     }
     // The window's padding around the text, and Orca's dimming of a pane out of focus.
     let prefs = theme::terminal_prefs(ui.ctx());
@@ -707,6 +717,35 @@ fn pane_body(
     action.map(|action| (terminal.id(), action))
 }
 
+/// A field, a menu, a tab or a button above a terminal gives it the keyboard in the frame of the
+/// key that ends it. That key and what was typed before it are not for the program: Enter would
+/// run what stands at its prompt, and an agent would stop its work on Escape.
+pub(crate) fn drop_ending_key(events: &mut Vec<Event>) {
+    let press = |wanted: &[Key]| {
+        events.iter().position(
+            |e| matches!(e, Event::Key { key, pressed: true, .. } if wanted.contains(key)),
+        )
+    };
+    let Some(end) = press(&[Key::Enter, Key::Escape]).or_else(|| press(&[Key::Space])) else {
+        return;
+    };
+    // Space on a button types one, too.
+    let space = matches!(events.get(end + 1), Some(Event::Text(text)) if text == " ");
+    let mut at = 0..;
+    events.retain(|event| {
+        at.next() > Some(end + usize::from(space))
+            || !matches!(
+                event,
+                Event::Key { .. }
+                    | Event::Text(_)
+                    | Event::Ime(_)
+                    | Event::Paste(_)
+                    | Event::Copy
+                    | Event::Cut
+            )
+    });
+}
+
 /// Where the window says whether Terminal attention is on.
 pub(crate) const ATTENTION: &str = "ruca-terminal-attention";
 
@@ -731,18 +770,25 @@ fn context_items(
     }
 }
 
+fn command_row(ui: &mut Ui, icon: Icon, label: &str, command: Command, enabled: bool) -> bool {
+    let row = menu_row(ui, icon, label);
+    shortcuts::menu_row(ui, row, label, command, enabled).clicked()
+}
+
 /// Shared by a pane's header and its terminal's context menu.
 fn pane_menu(ui: &mut Ui, terminal: &mut Terminal, split: bool, action: &mut Option<Action>) {
     let ctx = ui.ctx().clone();
     let keys = |command| shortcuts::shared_keys(&ctx, command);
     if let Some((icon, label)) = terminal.switch_action()
-        && controls::menu_item(ui, icon, label).clicked()
+        && command_row(ui, icon, label, Command::SwitchChat, true)
     {
         *action = Some(Action::SwitchChat);
         ui.close();
     }
     if split {
-        if controls::menu_item(ui, Icon::named("PanelsTopLeft"), "Equalize Pane Sizes").clicked() {
+        let icon = Icon::named("PanelsTopLeft");
+        let equalize = Command::EqualizePanes;
+        if command_row(ui, icon, "Equalize Pane Sizes", equalize, true) {
             *action = Some(Action::Equalize);
             ui.close();
         }
@@ -759,18 +805,21 @@ fn pane_menu(ui: &mut Ui, terminal: &mut Terminal, split: bool, action: &mut Opt
         }
         ui.separator();
     }
-    if controls::menu_item(ui, Icon::Pencil, "Set Title…").clicked() {
-        terminal.naming = Some(terminal.header().0);
+    if command_row(ui, Icon::Pencil, "Set Title…", Command::SetPaneTitle, true) {
+        terminal.edit_title();
         ui.close();
     }
-    if terminal.name.is_some() && controls::menu_item(ui, Icon::Close, "Clear Pane Title").clicked()
+    let clear_title = Command::ClearPaneTitle;
+    if terminal.name.is_some()
+        && command_row(ui, Icon::Close, "Clear Pane Title", clear_title, true)
     {
         terminal.name = None;
         terminal.grab_focus();
         ui.close();
     }
+    let copy_id = Command::CopySessionId;
     if let Some(id) = terminal.provider_session
-        && controls::menu_item(ui, Icon::Copy, "Copy Session ID").clicked()
+        && command_row(ui, Icon::Copy, "Copy Session ID", copy_id, true)
     {
         ctx.copy_text(id.to_string());
         crate::toast::info(&ctx, "Session ID copied");
@@ -803,8 +852,8 @@ fn pane_menu(ui: &mut Ui, terminal: &mut Terminal, split: bool, action: &mut Opt
         return;
     }
     ui.separator();
-    let clear = menu_row(ui, Icon::named("Eraser"), "Clear Screen");
-    if ui.add_enabled(!terminal.ended, clear).clicked() {
+    let (icon, able) = (Icon::named("Eraser"), terminal.can_clear());
+    if command_row(ui, icon, "Clear Screen", Command::ClearTerminal, able) {
         terminal.clear();
         terminal.grab_focus();
         ui.close();
@@ -992,7 +1041,8 @@ fn pane_buttons(
         *action = Some(Action::Split { down: false });
     }
     if let Some((icon, label)) = terminal.switch_action()
-        && controls::small_icon_button(ui, icon, label).clicked()
+        && let tip = shortcuts::shared_tip(ui.ctx(), label, Command::SwitchChat)
+        && controls::small_icon_button_tip(ui, icon, label, &tip).clicked()
     {
         *action = Some(Action::SwitchChat);
     }
@@ -1103,6 +1153,36 @@ fn find_bar(ui: &mut Ui, terminal: &mut Terminal) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_terminal_gets_only_what_was_typed_after_the_key_that_gave_it_the_keyboard() {
+        let press = |key| Event::Key {
+            key,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        };
+        let typed = |text: &str| Event::Text(text.into());
+        let composed = Event::Ime(egui::ImeEvent::Commit("한".into()));
+        let (space, enter) = (press(Key::Space), press(Key::Enter));
+        for (mut events, left) in [
+            (vec![composed, enter.clone(), typed("l")], vec![typed("l")]),
+            // A space belongs to the title, unless it is what pressed a button.
+            (vec![space.clone(), typed(" "), enter], vec![]),
+            (vec![space, typed(" "), typed("l")], vec![typed("l")]),
+            (vec![typed("a"), press(Key::Escape)], vec![]),
+            // A click ends nothing that was typed.
+            (vec![typed("l")], vec![typed("l")]),
+            (
+                vec![Event::PointerGone, press(Key::Enter)],
+                vec![Event::PointerGone],
+            ),
+        ] {
+            drop_ending_key(&mut events);
+            assert_eq!(events, left);
+        }
+    }
 
     fn shape(split: &Split<u8>) -> String {
         match split {

@@ -11,7 +11,7 @@ use crate::controls::{self, RowFill};
 use crate::icons::{self, Icon};
 use crate::navigation::Navigation;
 use crate::review::Activation;
-use crate::shortcuts::Command;
+use crate::shortcuts::{self, Command};
 use crate::sidebar::Prompt;
 use crate::tabs::Tab;
 use crate::theme::{self, HEADER_HEIGHT};
@@ -104,7 +104,13 @@ fn items(git: bool) -> Vec<Item> {
             Some(Command::SourceControl),
             "source-control",
         ));
-        items.push((Activity::Checks, Icon::ListChecks, "Checks", None, "checks"));
+        items.push((
+            Activity::Checks,
+            Icon::ListChecks,
+            "Checks",
+            Some(Command::Checks),
+            "checks",
+        ));
     }
     items.push((
         Activity::Ports,
@@ -775,8 +781,9 @@ impl Desktop {
             self.tree_keys = false;
             return;
         }
+        // With Shift the last one is Delete workspace's.
         if (pressed(ui, Modifiers::NONE, Key::Delete)
-            || pressed(ui, Modifiers::COMMAND, Key::Backspace))
+            || !shift && pressed(ui, Modifiers::COMMAND, Key::Backspace))
             && let Some(workspace) = self.workspace.clone()
         {
             let mut paths = self.picked_rows(order);
@@ -862,7 +869,14 @@ impl Desktop {
                 egui::Popup::menu(&more)
                     .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
                     .show(|ui| {
-                        ui.checkbox(&mut settings.show_dotfiles, "Show Dotfiles");
+                        let tip = shortcuts::tip(
+                            ui.ctx(),
+                            &settings.shortcuts,
+                            "Files and folders whose name starts with a dot.",
+                            Command::ToggleDotfiles,
+                        );
+                        ui.checkbox(&mut settings.show_dotfiles, "Show Dotfiles")
+                            .on_hover_text(tip);
                         ui.checkbox(&mut settings.show_git_ignored, "Show Git Ignored Files");
                     });
                 let refresh =

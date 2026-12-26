@@ -1001,6 +1001,15 @@ impl Tabs {
         }
     }
 
+    /// The tab beside `index` in its strip, on the right or on the left, that it can trade
+    /// places with: a pinned tab stays among the pinned ones, and no tab goes past an end.
+    pub fn neighbor(&self, index: usize, right: bool) -> Option<usize> {
+        let strip = self.group_indices(self.in_group(index));
+        let at = strip.iter().position(|i| *i == index)?;
+        let to = *strip.get(if right { at + 1 } else { at.checked_sub(1)? })?;
+        ((to < self.pinned) == (index < self.pinned)).then_some(to)
+    }
+
     /// Reorder only the slots drawn by the source strip in the same pin run.
     /// A one-slot move across a hidden sibling reaches the next visible tab.
     pub fn move_tab(&mut self, from: usize, to: usize) {

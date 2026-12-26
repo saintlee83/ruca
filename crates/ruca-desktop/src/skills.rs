@@ -878,7 +878,7 @@ fn details(
                     }
                     Some(Ok((text, more))) => {
                         let (_, body) = crate::markdown::split_front_matter(text);
-                        egui_commonmark::CommonMarkViewer::new().show(ui, markdown, body);
+                        crate::markdown::text(ui, markdown, body);
                         if *more {
                             ui.weak("Only the start is shown. Reveal the file to read the rest.");
                         }

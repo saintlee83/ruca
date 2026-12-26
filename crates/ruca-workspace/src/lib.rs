@@ -61,6 +61,7 @@ pub mod retired_names;
 mod setup_imports;
 pub mod skill_copy;
 mod themes;
+pub mod web_picture;
 pub mod workspace_meta;
 mod worktree_folder;
 pub mod worktree_order;

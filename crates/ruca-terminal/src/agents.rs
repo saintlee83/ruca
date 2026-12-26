@@ -329,6 +329,11 @@ pub fn agent_id(program: &OsStr) -> Option<&'static str> {
         .map(|s| s.id)
 }
 
+/// Every agent of the catalog, installed or not.
+pub fn ids() -> impl Iterator<Item = &'static str> {
+    CATALOG.iter().map(|agent| agent.id)
+}
+
 pub fn supported(id: &str) -> bool {
     PICK_ORDER.contains(&id)
 }

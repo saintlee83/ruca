@@ -11,6 +11,38 @@ pub(super) struct Button {
     width: f32,
 }
 
+/// Whether the strip of this group has a menu of them. The second has it only for commands to
+/// run; in the first one they can be added, too.
+pub(super) fn offered(app: &Desktop, second: bool) -> bool {
+    !second || !actions(app).is_empty()
+}
+
+fn asked(workspace: &Path, second: bool) -> egui::Id {
+    egui::Id::new(("quick-commands-key", workspace, second))
+}
+
+/// Opens or closes the menu in the strip of this group, as it is drawn next.
+pub(super) fn toggle(ctx: &egui::Context, workspace: &Path, second: bool) {
+    ctx.data_mut(|d| d.insert_temp(asked(workspace, second), true));
+}
+
+/// Does what [`toggle`] asked for, to the menu of `button`.
+fn answer(button: &egui::Response, workspace: &Path, second: bool) {
+    let ctx = &button.ctx;
+    let id = asked(workspace, second);
+    if ctx.data_mut(|d| d.remove_temp::<bool>(id)).is_none() {
+        return;
+    }
+    let menu = egui::Popup::default_response_id(button);
+    if egui::Popup::is_id_open(ctx, menu) {
+        egui::Popup::close_id(ctx, menu);
+    } else {
+        // A terminal or a field would keep the keys from the menu.
+        button.request_focus();
+        egui::Popup::open_id(ctx, menu);
+    }
+}
+
 fn actions(app: &Desktop) -> Vec<(usize, &QuickCommand)> {
     let project = app.project.as_ref().map(|p| p.path.to_string_lossy());
     let mut list: Vec<_> = app
@@ -88,7 +120,10 @@ impl Button {
                     .max_rect(rect)
                     .layout(Layout::centered_and_justified(egui::Direction::LeftToRight)),
             );
-            let actions = controls::icon_button(&mut button, Icon::Ellipsis, "Pane Actions");
+            let label = "Pane Actions";
+            let tip = shortcuts::shared_tip(ui.ctx(), label, Command::QuickCommands);
+            let actions = controls::icon_button_tip(&mut button, Icon::Ellipsis, label, &tip);
+            answer(&actions, workspace, second);
             egui::Popup::menu(&actions).show(|ui| {
                 if controls::menu_item(ui, Icon::Plus, "Add command…").clicked() {
                     app.quick_edit = Some((None, QuickCommand::default()));
@@ -164,17 +199,18 @@ impl Button {
         {
             app.quick_in_group(ui.ctx(), workspace, second, command);
         }
-        let menu = menu.on_hover_text("More quick commands");
+        let label = "More quick commands";
+        let menu = menu.on_hover_text(shortcuts::shared_tip(
+            ui.ctx(),
+            label,
+            Command::QuickCommands,
+        ));
         let popup = egui::Popup::default_response_id(&menu);
         let opening = !egui::Popup::is_id_open(ui.ctx(), popup);
+        answer(&menu, workspace, second);
         egui::Popup::menu(&menu)
             .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
             .show(|ui| app.quick_commands_menu(ui, workspace, second, opening));
-        let closed = !opening && !egui::Popup::is_id_open(ui.ctx(), popup);
-        if closed && ui.input(|i| i.key_pressed(egui::Key::Escape)) {
-            // Its search had the keyboard.
-            menu.request_focus();
-        }
     }
 }
 

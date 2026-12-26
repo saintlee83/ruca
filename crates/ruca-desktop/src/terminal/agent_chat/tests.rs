@@ -666,6 +666,7 @@ fn raw_and_chat_clients_cannot_insert_between_the_input_check_and_submission() -
 mod by_hand;
 mod fork;
 mod image_paste;
+mod switch_key;
 
 #[test]
 fn workspace_card_continues_a_verified_native_thread_without_sending_the_draft() -> io::Result<()> {
