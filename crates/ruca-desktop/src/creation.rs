@@ -286,8 +286,11 @@ impl Desktop {
                         }
                     });
                     if self.last_draft.is_some() {
-                        ui.add(egui::Label::new(error).truncate())
-                            .on_hover_text(error);
+                        // Whole, as it can say what to do, with a command to copy.
+                        egui::ScrollArea::vertical()
+                            .id_salt("creation-error")
+                            .max_height(72.)
+                            .show(ui, |ui| ui.label(error));
                     } else {
                         self.creation_error = None;
                     }

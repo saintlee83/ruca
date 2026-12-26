@@ -441,6 +441,7 @@ impl Api<'_> {
             }
             (Write::Merge { head }, TargetKind::Pull(_)) => {
                 check_head(head)?;
+                github::check_no_stack(&item, github::STACK_MERGE)?;
                 (
                     Method::PUT,
                     format!("/pulls/{number}/merge"),

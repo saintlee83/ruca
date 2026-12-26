@@ -140,10 +140,11 @@ pub fn failure(reason: &'static str, code: &'static str) -> Value {
     };
     json!({"ok":false,"reason":reason,"code":code,"error":message})
 }
+fn http(e: &io::Error) -> Option<&github::HttpFailure> {
+    e.get_ref()?.downcast_ref()
+}
 fn status(e: &io::Error) -> Option<u16> {
-    e.get_ref()?
-        .downcast_ref::<github::HttpFailure>()
-        .map(|s| s.0)
+    http(e).map(|s| s.0)
 }
 fn stack_failure(e: io::Error, created: bool) -> Value {
     if let Some(m) = e
@@ -152,12 +153,16 @@ fn stack_failure(e: io::Error, created: bool) -> Value {
     {
         return failure(m.0, "validation");
     }
-    match (status(&e), created) {
+    let mut failure = match (status(&e), created) {
         (Some(404), false) => failure("stacks_unavailable", "validation"),
         (Some(404), true) => failure("stack_registration_unavailable", "validation"),
         (_, true) => failure("stack_registration_failed", "unknown"),
         _ => failure("stack_parent_unverified", "unknown"),
+    };
+    if let Some(http) = http(&e).filter(|http| !http.1.is_empty()) {
+        failure["githubMessage"] = json!(http.1);
     }
+    failure
 }
 impl Grant {
     fn lookup(&self, p: &Pair, id: RepoId, parent: bool) -> Result<Option<Review>, Value> {

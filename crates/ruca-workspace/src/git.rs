@@ -9,7 +9,7 @@ use std::{
 
 use crate::{Project, ProjectKind, Workspace, canonical_path, directory, invalid};
 mod fork;
-mod missing;
+pub(crate) mod missing;
 
 #[derive(Clone, Copy)]
 pub(super) enum Start<'a> {
@@ -367,9 +367,22 @@ pub(super) fn add_worktree(
     let base = dest.file_name().unwrap().to_owned();
     let mut dest = dest;
     let _project_mutation = crate::index::activity::begin_in(profile, &project.path)?;
+    let store = crate::Store::new(profile.to_owned());
+    let missing = missing::missing(project)?;
+    if existing && let Some(there) = missing.iter().find(|row| row.has(branch)) {
+        return Err(there.refusal(&store, project)?);
+    }
     let mut suffix = 1u64;
     loop {
-        match fs::create_dir(&dest) {
+        let there = missing.iter().find(|row| row.path == dest);
+        if let Some(there) = there.filter(|_| !choose_available) {
+            return Err(there.refusal(&store, project)?);
+        }
+        let made = match there {
+            Some(_) => Err(ErrorKind::AlreadyExists.into()),
+            None => fs::create_dir(&dest),
+        };
+        match made {
             Ok(()) => break,
             Err(e) if e.kind() == ErrorKind::AlreadyExists && choose_available => {
                 suffix += 1;
@@ -391,13 +404,11 @@ pub(super) fn add_worktree(
         })?;
     let mut stray_branch = false;
     let result = (|| {
-        let store = crate::Store::new(profile.to_owned());
         store.forget_previous(project, &dest)?;
         let _destination_mutation = crate::index::activity::begin_in(profile, &dest)?;
         let mut add = git(&project.path);
         let _one_add =
             crate::index::activity::serialize_worktree_add(profile, &project.path, &mut add)?;
-        missing::drop_registration(&store, project, &dest)?;
         if let Start::Fork(source, identity) = start {
             // The source may have changed while another add held the gate.
             fork::verify(&store, project, source, identity)?;
@@ -453,7 +464,7 @@ pub(super) fn add_worktree(
         is_main: false,
     };
     if let Some((plan, root)) = parent_plan.zip(child_root.as_ref()) {
-        plan.record(&crate::Store::new(profile.to_owned()), project,&workspace,root).map_err(|e|io::Error::other(format!("Git created branch {branch} at {}, but its parent was not recorded: {e}. Inspect this existing checkout and confirm its parent with worktree set-parent.",workspace.path.display())))?;
+        plan.record(&store, project,&workspace,root).map_err(|e|io::Error::other(format!("Git created branch {branch} at {}, but its parent was not recorded: {e}. Inspect this existing checkout and confirm its parent with worktree set-parent.",workspace.path.display())))?;
     }
     Ok(workspace)
 }

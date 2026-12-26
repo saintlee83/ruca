@@ -1,7 +1,8 @@
 //! GitHub.com pull-request review management. Numeric selectors are scoped to the checkout.
 //! GraphQL node selectors are resolved against that pull request before a thread or reaction write.
 use super::{
-    MergeStrategy, PullAction, check_commit, invalid, read_json, repository_url, request, token,
+    MergeStrategy, PullAction, STACK_AUTO_MERGE, check_commit, check_no_stack, invalid, read_json,
+    repository_url, request, token,
 };
 use reqwest::Method;
 use serde_json::{Value, json};
@@ -349,6 +350,7 @@ pub(super) fn change_selected(
                     "PR head differs from the expected auto-merge commit",
                 ));
             }
+            check_no_stack(pull, STACK_AUTO_MERGE)?;
             vars["sha"] = commit.into();
             vars["method"] = match method {
                 MergeStrategy::Merge => "MERGE",

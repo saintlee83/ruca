@@ -299,6 +299,10 @@ fn add(
         }
         _ => answer["error"].as_str().unwrap_or_default().to_owned(),
     };
+    let text = match answer["githubMessage"].as_str() {
+        Some(said) => format!("GitHub answered “{said}”. {text}"),
+        None => text,
+    };
     Ok(match answer["createdReview"]["number"].as_u64() {
         Some(number) => Ok(Submitted::Unstacked(number, text)),
         None => Err(Refusal { reason, text }),

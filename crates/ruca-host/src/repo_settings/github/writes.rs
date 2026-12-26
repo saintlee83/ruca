@@ -6,7 +6,7 @@ use ruca_remote::github_change::Command::{self, *};
 use ruca_remote::github_change::Strategy;
 use ruca_sessions::gitlab_issues::Attempt;
 use ruca_workspace::github::checks::details::{TargetKind, Write, WriteTarget};
-use ruca_workspace::github::{MergeStrategy, manage::Change};
+use ruca_workspace::github::{MergeStrategy, STACK_AUTO_MERGE, STACK_MERGE, manage::Change};
 use serde_json::json;
 use std::collections::BTreeMap;
 use uuid::Uuid;
@@ -19,6 +19,18 @@ const CHANGED: Fault = (
     "github_item_changed",
     "Check the selected GitHub project, item, author and reviewed revision",
 );
+
+/// Why nothing was sent, or what became of it once it was.
+fn fault(error: &std::io::Error, attempted: bool, right: Right) -> Fault {
+    match (attempted, error.kind()) {
+        (true, _) => UNCONFIRMED,
+        (_, std::io::ErrorKind::Unsupported) if right == Right::Merge => {
+            ("github_pull_stacked", STACK_MERGE)
+        }
+        (_, std::io::ErrorKind::Unsupported) => ("github_pull_stacked", STACK_AUTO_MERGE),
+        _ => CHANGED,
+    }
+}
 
 #[derive(PartialEq, Clone, Copy, Debug, Eq, PartialOrd, Ord)]
 enum Right {
@@ -600,7 +612,7 @@ impl Writes {
                         attempted |= active;
                         active
                     })
-                    .map_err(|_| if attempted { UNCONFIRMED } else { CHANGED })?;
+                    .map_err(|error| fault(&error, attempted, right))?;
                 claim
                     .confirm(result.object, result.number)
                     .map_err(|_| UNCONFIRMED)?;
@@ -613,5 +625,20 @@ impl Writes {
         Ok(
             json!({"requestId":request,"repository":pin.slug(),"objectId":object,"number":number,"replayed":replayed}),
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_stack_is_named_only_while_nothing_was_sent() {
+        let stacked = std::io::Error::from(std::io::ErrorKind::Unsupported);
+        let other = std::io::Error::from(std::io::ErrorKind::InvalidInput);
+        assert_eq!(fault(&stacked, false, Right::Merge).1, STACK_MERGE);
+        assert_eq!(fault(&stacked, false, Right::Automatic).1, STACK_AUTO_MERGE);
+        assert_eq!(fault(&stacked, true, Right::Merge), UNCONFIRMED);
+        assert_eq!(fault(&other, false, Right::Merge), CHANGED);
     }
 }
