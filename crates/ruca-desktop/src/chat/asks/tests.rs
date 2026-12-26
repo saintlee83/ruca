@@ -412,3 +412,23 @@ fn an_opencode_card_takes_words_and_only_the_answers_a_question_allows() -> io::
     );
     Ok(())
 }
+
+#[test]
+fn a_plan_that_waits_for_an_answer_can_be_quoted() -> io::Result<()> {
+    use crate::chat::selection::tests::{add, places, select};
+    let root = tempfile::tempdir()?;
+    let f = Fixture::new(root.path())?;
+    f.ask(
+        "ExitPlanMode",
+        json!({"plan": "First we look.\n\nThen we leap."}),
+    );
+    let mut h = f.window(root.path());
+    until(&mut h, "the plan", |h| {
+        !places(h, "Then we leap.").is_empty()
+    });
+    h.run_steps(6);
+    select(&mut h, "we look", "we leap");
+    add(&mut h);
+    assert_eq!(h.state().prompt, "> we look.\n> \n> Then we leap\n\n");
+    Ok(())
+}

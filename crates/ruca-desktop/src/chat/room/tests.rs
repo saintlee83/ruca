@@ -785,3 +785,35 @@ fn a_room_s_messages_are_walked_with_the_keyboard() -> io::Result<()> {
     assert!(f.h.state().room.at_end);
     Ok(())
 }
+
+#[test]
+fn selected_text_of_a_room_is_quoted_behind_what_is_written() -> io::Result<()> {
+    use crate::chat::selection::tests::{add, select};
+    let mut f = fixture(false)?;
+    let sage = f.bots[0];
+    f.post(
+        "Which way?",
+        &[(sage, "completed", "Ask\u{200B} @Ivy first", None)],
+    )?;
+    f.h.state_mut().room.invalidate();
+    wait(&mut f.h, |h| !shown(h, "first").is_empty());
+    f.h.state_mut().room.draft = "Hm.".into();
+    select(&mut f.h, "Which", "first");
+    add(&mut f.h);
+    let draft = f.h.state().room.draft().to_owned();
+    assert!(draft.starts_with("Hm.\n\n> Which way?\n"), "{draft}");
+    assert!(draft.ends_with("> Ask @Ivy first\n\n"), "{draft}");
+    assert!(toast::said(&f.h.ctx)[0].starts_with("1 hidden character removed"));
+    // It stands in the box, and names nobody for an answer.
+    assert!(f.h.state().room.sending.is_none());
+    f.h.input_mut().events.push(egui::Event::Text("So?".into()));
+    f.h.run_steps(2);
+    assert_eq!(f.h.state().room.draft(), format!("{draft}So?"));
+    // With the quote first, an answer to a bot still goes to that bot only.
+    f.h.state_mut().room.draft = "> Ask @Ivy first\n\n".into();
+    f.h.get_by_label("Reply to Sage").click();
+    f.h.run_steps(3);
+    assert_eq!(f.h.state().room.draft(), "@Sage \n> Ask @Ivy first\n\n");
+    f.h.get_by_label("Replies: Sage");
+    Ok(())
+}

@@ -23,6 +23,8 @@ enum Target {
     Markdown(PathBuf, bool),
     #[cfg(target_os = "macos")]
     Pdf(Box<crate::markdown::pdf::Source>),
+    /// The bytes of a picture that goes into a file.
+    Picture(Arc<[u8]>),
     Discard,
 }
 
@@ -31,7 +33,6 @@ enum Kind {
     Folder,
     File,
     Files,
-    #[cfg(target_os = "macos")]
     Save,
 }
 
@@ -146,6 +147,14 @@ pub(crate) fn pdf(ctx: &Context, source: crate::markdown::pdf::Source) {
     queue(ctx, Target::Pdf(Box::new(source)), Kind::Save, dialog);
 }
 
+/// Asks where a picture goes that has one of these endings.
+pub(crate) fn picture(ctx: &Context, name: String, endings: &[&str], bytes: Arc<[u8]>) {
+    let dialog = rfd::AsyncFileDialog::new()
+        .set_file_name(name)
+        .add_filter("Image", endings);
+    queue(ctx, Target::Picture(bytes), Kind::Save, dialog);
+}
+
 pub(crate) fn folder(button: &Response, salt: impl Hash, start: Option<&Path>) -> Option<PathBuf> {
     let id = Id::new(("folder", salt));
     if button.clicked() {
@@ -249,7 +258,6 @@ fn open(
     Ok(match kind {
         Kind::Folder => one(dialog.pick_folder()),
         Kind::File => one(dialog.pick_file()),
-        #[cfg(target_os = "macos")]
         Kind::Save => one(dialog.save_file()),
         Kind::Files => {
             let future = dialog.pick_files();
@@ -269,6 +277,12 @@ fn one(f: impl Future<Output = Option<rfd::FileHandle>> + Send + 'static) -> Sel
     Box::pin(async move { f.await.into_iter().map(|f| f.path().to_owned()).collect() })
 }
 
+/// Whether a dialog is to open next.
+#[cfg(test)]
+pub(crate) fn asked(ctx: &Context) -> bool {
+    slot(ctx, |slot| matches!(slot, Slot::Requested(_)))
+}
+
 impl Desktop {
     pub(crate) fn present_picker(&mut self, ctx: &Context, frame: &eframe::Frame) {
         self.start_picker(ctx, |kind, dialog| open(frame, kind, dialog));
@@ -277,7 +291,7 @@ impl Desktop {
     #[cfg(test)]
     pub(crate) fn mock_selected_files(&mut self, ctx: &Context, paths: Paths) {
         self.start_picker(ctx, move |kind, _| {
-            assert!(matches!(kind, Kind::Files));
+            assert!(matches!(kind, Kind::Files | Kind::Save));
             Ok(Box::pin(std::future::ready(paths)))
         });
         assert!(self.native_picker.is_some());
@@ -343,9 +357,10 @@ impl Desktop {
             // Import belongs to the project sidebar, also present on other
             // pages when the app rail is off. Its menu closes on selection.
             Target::Import => !sidebar_visible,
-            // It holds the text it exports.
+            // They hold what they write.
             #[cfg(target_os = "macos")]
             Target::Pdf(_) => false,
+            Target::Picture(_) => false,
             Target::Discard => true,
         };
         if stale {
@@ -382,6 +397,9 @@ impl Desktop {
             }
             #[cfg(target_os = "macos")]
             Target::Pdf(source) if let Some(to) = paths.pop() => self.export_pdf(ctx, *source, to),
+            Target::Picture(bytes) if let Some(to) = paths.pop() => {
+                crate::chat::picture_out::save(ctx, bytes, to)
+            }
             _ => {}
         }
         ctx.request_repaint();

@@ -631,3 +631,155 @@ fn pictures_of_tools_and_subagents_stand_below_their_steps() -> io::Result<()> {
     wait(&mut h, |h| h.query_by_label_contains("33 × 16").is_some());
     Ok(())
 }
+
+/// Runs until something is on the clipboard, or has gone wrong.
+#[track_caller]
+fn copied(h: &mut Window) -> Result<egui::ColorImage, String> {
+    let until = Instant::now() + Duration::from_secs(10);
+    let before = toast::said(&h.ctx).len();
+    loop {
+        h.step();
+        for command in &h.output().platform_output.commands {
+            if let OutputCommand::CopyImage(image) = command {
+                assert!(toast::said(&h.ctx).contains(&"Image copied".to_owned()));
+                return Ok(image.clone());
+            }
+        }
+        if let Some(why) = toast::said(&h.ctx).get(before) {
+            return Err(why.clone());
+        }
+        assert!(Instant::now() < until, "nothing was copied");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+fn choose(h: &mut Window, picture: &str, what: &str) {
+    h.get_by_label(picture).click_secondary();
+    h.run_steps(3);
+    h.get_by_label(what).click();
+}
+
+#[test]
+fn a_picture_is_copied_as_it_is_from_its_tile_and_from_the_viewer() -> io::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let (mut h, f) = Fixture::new(dir.path())?;
+    let clear = [200, 100, 50, 128];
+    let mut png = io::Cursor::new(vec![]);
+    image::RgbaImage::from_pixel(3, 2, image::Rgba(clear))
+        .write_to(&mut png, image::ImageFormat::Png)
+        .unwrap();
+    let still = f.store(f.owner, "still.png", &png.into_inner())?;
+    let moving = f.store(f.owner, "moving.gif", &crate::image_decode::fixtures::gif())?;
+    f.add("question", "answer", &[still, moving]);
+    f.mount(&mut h, false);
+    wait(&mut h, |h| f.pictures(h).media.visible.len() == 2);
+
+    choose(&mut h, "Open image 1", "Copy Image");
+    // The menu is the picture's, not that of the message.
+    let image = copied(&mut h).unwrap();
+    assert_eq!((image.size, image.pixels[5].to_array()), ([3, 2], clear));
+    h.run_steps(3);
+    // Of one that moves it is the first frame.
+    choose(&mut h, "Open image 2", "Copy Image");
+    let image = copied(&mut h).unwrap();
+    assert_eq!(
+        image.pixels[0].to_array(),
+        crate::image_decode::fixtures::RED
+    );
+    h.run_steps(3);
+
+    h.get_by_label("Open image 1").click();
+    wait(&mut h, |h| {
+        h.query_by_label_contains("still.png   ·").is_some()
+    });
+    h.get_by_label("Copy Image").click();
+    assert_eq!(copied(&mut h).unwrap().pixels[0].to_array(), clear);
+    h.run_steps(3);
+    // The keys are the menu's while it is open: Escape closes only that.
+    h.get_by_label("Image preview").click_secondary();
+    h.run_steps(3);
+    assert_eq!(h.query_all_by_label("Copy Image").count(), 2);
+    h.key_press(Key::ArrowRight);
+    h.key_press(Key::Escape);
+    h.run_steps(3);
+    h.get_by_label("Image 1 of 2");
+    assert_eq!(h.query_all_by_label("Copy Image").count(), 1);
+    h.key_press(Key::Escape);
+    h.run_steps(3);
+    assert!(f.pictures(&h).viewer.is_none());
+    // The focus is back on the tile, whose menu the keys open too.
+    h.key_press_modifiers(egui::Modifiers::SHIFT, Key::F10);
+    h.run_steps(3);
+    h.get_by_label("Copy Image").click();
+    assert_eq!(copied(&mut h).unwrap().size, [3, 2]);
+    Ok(())
+}
+
+#[test]
+fn a_picture_is_saved_whole_where_the_user_says_also_once_its_chat_is_left() -> io::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let (mut h, f) = Fixture::new(dir.path())?;
+    let bytes = crate::image_decode::fixtures::gif();
+    let id = f.store(f.owner, "moving.gif", &bytes)?;
+    f.add("question", "answer", &[id]);
+    f.mount(&mut h, false);
+    wait(&mut h, |h| f.pictures(h).media.visible.len() == 1);
+    let to = dir.path().join("mine.gif");
+    for path in [None, Some(to.clone())] {
+        choose(&mut h, "Open image 1", "Save Image As…");
+        // The dialog opens a moment after the click, when nothing else is drawn of the chat.
+        let ctx = h.ctx.clone();
+        let until = Instant::now() + Duration::from_secs(10);
+        while h.state().native_picker.is_none() {
+            assert!(Instant::now() < until);
+            std::thread::sleep(Duration::from_millis(5));
+            h.step();
+            let chosen = path.clone().into_iter().collect();
+            if crate::picker::asked(&ctx) {
+                h.state_mut().mock_selected_files(&ctx, chosen);
+            }
+        }
+        h.state_mut().benches.get_mut(&f.path).unwrap().focus(1);
+        h.run_steps(3);
+        if path.is_none() {
+            h.run_steps(20);
+            assert!(!to.exists() && toast::said(&ctx).is_empty());
+            h.state_mut().benches.get_mut(&f.path).unwrap().focus(0);
+            wait(&mut h, |h| f.pictures(h).media.visible.len() == 1);
+        }
+    }
+    wait(&mut h, |h| !toast::said(&h.ctx).is_empty());
+    assert_eq!(toast::said(&h.ctx), [format!("Saved to {}", to.display())]);
+    assert_eq!(fs::read(to)?, bytes);
+    Ok(())
+}
+
+#[test]
+fn a_picture_of_the_workspace_is_the_one_that_is_shown_or_none() -> io::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let (mut h, f) = Fixture::new(dir.path())?;
+    let path = f.path.join("local.png");
+    fs::write(&path, raster(image::ImageFormat::Png, 31, 17))?;
+    f.add("question", "@local.png", &[]);
+    f.mount(&mut h, false);
+    wait(&mut h, |h| f.pictures(h).media.visible.len() == 1);
+    let tile = "Open image local.png";
+    choose(&mut h, tile, "Copy Image");
+    assert_eq!(copied(&mut h).unwrap().size, [31, 17]);
+    h.run_steps(3);
+    // Another picture has its place, or none.
+    fs::write(&path, raster(image::ImageFormat::Png, 20, 64))?;
+    choose(&mut h, tile, "Copy Image");
+    let why = copied(&mut h).unwrap_err();
+    assert!(
+        why.starts_with("Couldn't copy image. The image changed."),
+        "{why}"
+    );
+    h.run_steps(3);
+    fs::remove_file(&path)?;
+    choose(&mut h, tile, "Save Image As…");
+    let why = copied(&mut h).unwrap_err();
+    assert!(why.starts_with("Couldn't save image. "), "{why}");
+    assert!(h.state().native_picker.is_none());
+    Ok(())
+}

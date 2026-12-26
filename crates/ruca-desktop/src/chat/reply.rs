@@ -352,6 +352,7 @@ pub(super) fn menu(
         .at_pointer_fixed()
         .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
         .show(|ui| {
+            super::selection::rows(ui);
             if let Some(message) = message {
                 message.menu(ui, target_id, files);
             }

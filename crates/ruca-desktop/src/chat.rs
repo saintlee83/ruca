@@ -59,9 +59,9 @@ mod notices;
 mod outputs;
 mod picker;
 mod pictures;
-pub(crate) use pictures::pasted_picture;
 #[cfg(target_os = "macos")]
 pub(crate) use pictures::picked_picture;
+pub(crate) use pictures::{out as picture_out, pasted_picture};
 mod plan;
 mod queue;
 mod rail;
@@ -69,6 +69,7 @@ mod recall;
 mod reply;
 pub(crate) mod rewind;
 pub(crate) mod room;
+mod selection;
 mod sending;
 pub(crate) mod shell_variables;
 mod side;
@@ -276,7 +277,7 @@ impl Chat {
     /// Text added to the composer, waiting to be sent.
     pub(crate) fn add_to_composer(&mut self, text: &str) {
         let text = self.strip_added(text, None, None);
-        if !self.prompt.trim().is_empty() {
+        if !self.prompt.trim().is_empty() && !self.prompt.ends_with("\n\n") {
             self.prompt.push_str("\n\n");
         }
         self.prompt.push_str(&text);
@@ -1364,6 +1365,9 @@ impl Chat {
         // While a queued message is edited in its row, typing beside it is not for another one.
         let idle = workspace.active && self.editing.is_none() && !self.asks.trails(ui.ctx());
         self.walk.begin(ui, field_id, editable, idle, asked);
+        // Not only while it is editable: what is added while a message goes out stays behind.
+        let takes = replyable && !viewing && !self.rewind.returns_to(self.current);
+        let region = selection::begin(ui, field_id, takes);
         // The composer stays at the bottom edge; the conversation scrolls above it.
         egui::TopBottomPanel::bottom(ui.id().with("chat-composer"))
             .frame(Frame::new().fill(p.background).inner_margin(Margin {
@@ -2049,7 +2053,8 @@ impl Chat {
                 if jump {
                     self.walk.go_to_end();
                 }
-                let follows = self.walk.follows(self.transcript.follows());
+                let follows = self.walk.follows(self.transcript.follows())
+                    && !selection::live(ui.ctx(), field_id);
                 let scrolls = self.walk.scrolls();
                 let salt = ("conversation-history", self.current, self.before);
                 let mut area = egui::ScrollArea::vertical()
@@ -2666,6 +2671,13 @@ impl Chat {
         }
 
         self.pictures.finish(ui);
+        if let Some(quote) = selection::end(ui, region) {
+            let end = self.prompt.len();
+            self.add_to_composer(&quote);
+            let added = self.prompt.split_off(end);
+            composer::replace(ui, field_id, &mut self.prompt, end..end, &added);
+            self.replies.focus = true;
+        }
 
         // Handle both Continue and its own Retry before draft submission
         // and automatic queue dispatch. Never borrow the text or attachments.
