@@ -9,15 +9,20 @@ use super::{
 use crate::{controls, search::fold};
 use eframe::egui::{self, Event, Id, InputState, Key, RichText, Ui, WidgetText};
 use regex::Regex;
+use ruca_sessions::chat::CLAUDE_COMMANDS;
 use std::{
     ops::Range,
     path::{Path, PathBuf},
     sync::LazyLock,
+    time::Duration,
 };
 
 mod files;
+mod offered;
 #[cfg(test)]
 pub(super) mod tests;
+
+pub(super) use offered::Offered;
 
 /// Files above the agents and chats, which stand below them.
 const ABOVE: usize = 8;
@@ -129,7 +134,7 @@ impl Word {
     /// cursor, and one space.
     fn command(&self, text: &str, name: &str) -> Range<usize> {
         let mut end = self.end();
-        let of_name = |c: char| c.is_ascii_alphanumeric() || "_:-".contains(c);
+        let of_name = |c: char| c.is_alphanumeric() || "_:-".contains(c);
         let rest = &text[end..];
         let more = end + rest.find(|c| !of_name(c)).unwrap_or(rest.len());
         if !self.query.is_empty() && fold(name).contains(&fold(&text[self.start + 1..more])) {
@@ -398,7 +403,8 @@ fn file_mention(file: &str) -> String {
 
 enum Choice<'a> {
     Command(&'static str),
-    Skill(String),
+    /// One of the agent's: its name, and what is written for it.
+    Offer(String, String),
     File(String),
     Bot(Uuid),
     Peer(&'a mentions::Peer),
@@ -444,7 +450,26 @@ impl Chat {
             None
         };
         let other = self.picker.follow(word);
-        let Some(word) = self.picker.open() else {
+        let open = self.picker.open();
+        let slash = open.as_ref().is_some_and(|word| word.sign == '/');
+        if slash || self.prompt.starts_with('/') {
+            let chat = self.list.iter().find(|chat| Some(chat.id) == self.current);
+            let account = chat.and_then(|chat| chat.account.as_ref());
+            let of = offered::Of {
+                agent: here.agent,
+                workspace: workspace.cwd.to_owned(),
+                account: account.map(|account| account.name.clone()),
+            };
+            // Each list reads them afresh. A command that was pasted is known from one look.
+            let age = match slash {
+                true if other => Duration::ZERO,
+                true => offered::FRESH,
+                false => Duration::MAX,
+            };
+            let still = slash && self.picker.at.is_some();
+            self.offered.look(ui.ctx(), sessions, of, age, still);
+        }
+        let Some(word) = open else {
             return List::Closed;
         };
         let mention = word.sign == '@';
@@ -456,8 +481,12 @@ impl Chat {
         let (rows, best) = if mention {
             (self.mention_rows(ui, &word.query, workspace, here), 0)
         } else {
-            self.command_rows(ui, &word, workspace, here)
+            // A description may be long.
+            ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Truncate);
+            self.command_rows(ui, &word, here)
         };
+        // The commands there are need not wait for the rest.
+        let loading = loading || !mention && rows.is_empty() && self.offered.loading();
         // While the files are read, Enter and Tab wait for them.
         let list = if rows.is_empty() && !loading {
             List::Empty
@@ -465,8 +494,10 @@ impl Chat {
             List::Open
         };
         if rows.is_empty() {
-            let note = if loading {
+            let note = if loading && mention {
                 "Loading files…"
+            } else if loading && word.start == 0 {
+                "Loading commands and skills…"
             } else if !mention && word.start == 0 {
                 "No matching commands or skills"
             } else {
@@ -502,41 +533,53 @@ impl Chat {
         self.picker.drawn(list)
     }
 
-    /// The commands this chat can run, then the skills found for the workspace, and which of them
-    /// answers best.
-    fn command_rows<'a>(
-        &mut self,
+    /// The commands this chat can run, then what its agent offers, and which of them answers best.
+    fn command_rows(
+        &self,
         ui: &Ui,
         word: &Word,
-        workspace: Workspace<'a>,
         here: &Here,
-    ) -> (Vec<(Choice<'a>, WidgetText)>, usize) {
+    ) -> (Vec<(Choice<'static>, WidgetText)>, usize) {
         let query = fold(&word.query);
-        let mut found = vec![];
         // A command counts at the start of a message only.
-        if word.start == 0 {
-            for row in self.commands(here.agent, here.busy, here.replyable) {
-                let Row { name, about } = &row;
-                let told = || fold(about).contains(&query).then_some(4);
-                if let Some(rank) = rank(name, &query).or_else(told) {
-                    let label = Self::command_label(ui, &row).into();
-                    found.push((rank, (Choice::Command(row.name), label)));
-                }
-            }
-            found.sort_by_key(|(rank, _)| *rank);
-        }
-        let commands = found.len();
-        for name in self.skills(workspace.cwd, ui.ctx()) {
-            if let Some(rank) = rank(&fold(name), &query) {
-                let row = (
-                    Choice::Skill(name.clone()),
-                    label(&format!("Skill: {name}")),
-                );
-                found.push((rank, row));
+        let first = word.start == 0;
+        let offers = self.offered.list(here.agent);
+        let mut rows = match first {
+            true => self.commands(here.agent, here.busy, here.replyable),
+            false => vec![],
+        };
+        // Claude runs one of the user's in the place of its own.
+        for (name, _) in CLAUDE_COMMANDS {
+            if offers.iter().any(|offer| offer.name == *name) {
+                rows.retain(|row| row.name != *name);
             }
         }
-        found[commands..].sort_by_key(|(rank, _)| *rank);
-        found.truncate(commands + SKILLS);
+        let mut found = vec![];
+        for Row { name, about } in &rows {
+            let told = || fold(about).contains(&query).then_some(4);
+            if let Some(rank) = rank(name, &query).or_else(told) {
+                let label = Self::command_label(ui, &format!("/{name}"), about);
+                found.push((rank, (Choice::Command(name), label.into())));
+            }
+        }
+        found.sort_by_key(|(rank, _)| *rank);
+        // Behind other words a description would open the list for too many of them.
+        let mut best: Vec<_> = offers
+            .iter()
+            .filter(|offer| first || offer.inner)
+            .filter_map(|offer| {
+                let told = || (first && offer.told.contains(&query)).then_some(4);
+                Some((rank(&offer.key, &query).or_else(told)?, offer))
+            })
+            .collect();
+        best.sort_by_key(|(rank, _)| *rank);
+        for (rank, offer) in best.into_iter().take(SKILLS) {
+            let same = offer.is_command() && rows.iter().any(|row| row.name == offer.name);
+            let (name, about) = offer.row(same);
+            let label = Self::command_label(ui, &name, &about);
+            let choice = Choice::Offer(offer.name.clone(), offer.text(first));
+            found.push((rank, (choice, label.into())));
+        }
         let best = (0..found.len()).min_by_key(|at| found[*at].0);
         let rows = found.into_iter().map(|(_, row)| row).collect();
         (rows, best.unwrap_or_default())
@@ -593,18 +636,18 @@ impl Chat {
     /// Writes `choice` in the place of `word`.
     fn choose(&mut self, ui: &Ui, field: Id, word: &Word, choice: Choice<'_>) {
         let prompt = &mut self.prompt;
-        let mut command = |name: &str| {
+        let mut command = |name: &str, text: &str| {
             let at = word.command(prompt, name);
-            composer::replace(ui, field, prompt, at, &format!("/{name} "));
+            composer::replace(ui, field, prompt, at, &format!("{text} "));
         };
         match choice {
             Choice::Command(name) => {
-                command(name);
+                command(name, &format!("/{name}"));
                 self.commands.skill = None;
             }
-            Choice::Skill(name) => {
-                command(&name);
-                if word.start == 0 {
+            Choice::Offer(name, text) => {
+                command(&name, &text);
+                if word.start == 0 && text.starts_with('/') {
                     self.commands.skill = Some(name.to_lowercase());
                 }
             }

@@ -212,7 +212,14 @@ impl Chats {
     /// The message as a line of Claude's input, with the id Claude reports it by.
     pub(in crate::chat) fn steer_line(&self, chat: Uuid, message: &Queued) -> io::Result<String> {
         let (ids, prompt) = (&message.image_attachments, message.prompt.clone());
-        let input = images::input(&self.db, chat, Provider::Claude, ids, prompt, Path::new(""))?;
+        let input = images::input(
+            &self.db,
+            chat,
+            Provider::Claude,
+            ids,
+            (prompt, 0),
+            Path::new(""),
+        )?;
         let mut line: Value = match input.0 {
             images::Message::Stdin(line) if !ids.is_empty() => serde_json::from_str(&line)?,
             _ => serde_json::from_str(&images::user_message(
@@ -241,7 +248,7 @@ impl Chats {
             }
         }
         let prompt = message.prompt.clone();
-        let (_, files) = images::input(&self.db, chat, Provider::Codex, ids, prompt, &dir)?;
+        let (_, files) = images::input(&self.db, chat, Provider::Codex, ids, (prompt, 0), &dir)?;
         let paths = files.as_ref().map_or(&[][..], images::ImageFiles::paths);
         Ok((codex_server::input(&message.prompt, paths), files))
     }

@@ -328,7 +328,7 @@ What you type or paste while nothing has the keyboard goes into the message box 
 
 In an empty message box, the up arrow brings back your last message in this chat, and pressing it again goes to earlier ones, also those that are not loaded. The down arrow goes on to newer ones, and after the newest the box is empty again. In a message of several lines the arrows first move the cursor to its first or last line. Nothing is sent. The box counts as empty only without pictures, files and text, so a message you have begun is never replaced; once you edit a message that came back, it stays as well. Only your words come back: attach pictures and files again, and choose **Reply** again for a quote. A chat you mentioned is mentioned again, and a command stands in the box and runs once you press Enter. Messages that an automation, a bot or another agent sent are left out. A group's message box does not bring messages back.
 
-Type `/` at the start of a message to see the commands for this chat, such as `/new`, `/model`, `/effort`, `/permissions`, `/clear`, `/goal` and `/resume`. In a Claude or Codex chat, `/fork` forks it from its latest reply. `/btw` with a question [asks it in a side chat](#side-chats). In a Claude chat, `/plan` switches to Plan mode: Claude shows a plan and changes nothing until you approve it. The list also has the skills Ruca finds for the workspace. Except with Gemini, a `/` after other words lists the skills alone. The best match is marked: Enter chooses it and runs a command that stands alone, Tab and a click only write it out. So does Enter with Claude's own commands, such as `/compact`, and with `/clear` unless you typed the beginning of its name: press it again to go on. Escape closes the list until you begin another word.
+Type `/` at the start of a message to see the commands for this chat, such as `/new`, `/model`, `/effort`, `/permissions`, `/clear`, `/goal` and `/resume`. In a Claude or Codex chat, `/fork` forks it from its latest reply. `/btw` with a question [asks it in a side chat](#side-chats). In a Claude chat, `/plan` switches to Plan mode: Claude shows a plan and changes nothing until you approve it. The list also has what the chat's agent itself can be asked for in this workspace, [see below](#skills-and-your-own-commands). A `/` after other words lists the skills alone. The best match is marked: Enter chooses it and runs a command that stands alone, Tab and a click only write it out. So does Enter with Claude's own commands, such as `/compact`, and with `/clear` unless you typed the beginning of its name: press it again to go on. Escape closes the list until you begin another word.
 
 While Claude is working on a message from the desktop, **Steer** puts another one into the same turn. Codex takes one in **Ask for approval** and **Accept edits** when the message came from the desktop, and in **Full access** whoever started the turn. The agent reads it after the tool that is running, or after its reply. One it did not read returns to the queue. In **Full access** this needs Codex 0.180.0 or later. With an earlier one, in a chat with **Agent settings**, in the chat of an automation with extra arguments, and if Codex signs in with `CODEX_API_KEY`, a message waits for the end of the turn.
 
@@ -417,6 +417,22 @@ To try something else without losing where you are, choose **Fork from this resp
 The new chat has the same model, effort, fast mode, permission mode, account and Plan mode, but no goal. If the context was cleared before that reply, the new chat starts after that. It has its own copies of the pictures and files in its messages, so they stay when you rewind the original, and forking needs room for them on the disk. There are no file snapshots for the turns that came along, so rewinding one of those takes back only the chat. Files in the workspace are not copied: both chats work in the same folder.
 
 Forking has the same limits as **Rewind to here**: Claude must not have summarized the conversation after that reply or be doing so, also not before you send the first message in the new chat, and Codex must be 0.180.0 or later. If a reply can't be forked, Ruca says why and makes no chat. Chats with other agents, imported ones, and those of bots, groups, automations and agent runs can't be forked.
+
+#### Skills and your own commands
+
+The `/` list shows what the agent of the chat finds itself, from the project's folders and your own, with its description. It is read again each time the list opens. Choosing one only writes it into the message; you send it. The form is the one that agent understands:
+
+| Agent | In the list | Written as |
+| --- | --- | --- |
+| Claude | Skills, your commands in `.claude/commands` of the project and of your home folder, and those of enabled plugins | `/name`; a command in a subfolder is `/folder:name` |
+| Codex | Skills | `$name`, or `[$name](file)` if several skills have the name or Codex does not take it as it is |
+| Copilot | Skills | `/name` |
+| OpenCode | Skills | In words, as in "Use the name skill": in a chat OpenCode loads a skill that it is asked for, and reads a `/` command as text |
+| Gemini | None, as Gemini runs no skill by name here | |
+
+The hint a command gives for its argument stands behind its name. If two have the same name, the list says which file you get. With Claude yours in the home folder comes before the project's, and a skill before a command; a command named like one of Claude's own, such as `/review`, takes its place. One named like a command of Ruca's, such as `/plan`, is a row of its own: choose that row to send it to Claude. What is switched off, or not meant for you to call, is left out, and so is a file behind a link that leads out of the repository or your home folder.
+
+A message that begins with a command reaches the agent as one, also in a chat with a **Goal** and as the first message to a Claude bot. Claude is told the goal as well, except with `/compact`, `/context`, `/init` and `/review`. Copilot and Gemini are not told it with that message.
 
 #### Side chats
 

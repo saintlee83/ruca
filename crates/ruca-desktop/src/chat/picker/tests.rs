@@ -16,6 +16,9 @@ use std::{
 
 type Window<'a> = Harness<'a, Chat>;
 
+/// Behind the name of each skill of the repository.
+const TOLD: &str = "Skill · Made for a test";
+
 const FILES: [&str; 5] = [
     "docs/main/notes.md",
     "src/domain.rs",
@@ -374,9 +377,9 @@ fn the_best_command_or_skill_is_marked_and_the_rest_of_the_message_stays() -> io
     let root = tempfile::tempdir()?;
     let mut h = window(root.path(), Provider::Claude)?;
     write(&mut h, "/zz-rel");
-    wait(&mut h, |h| h.query_by_label("Skill: zz-release").is_some());
-    let found = ["Skill: zz-release", "Skill: zz-plan-release"];
-    assert_eq!(rows(&h, "Skill: zz-"), found);
+    wait(&mut h, |h| rows(h, "zz-").len() == 2);
+    let found = ["release", "plan-release"].map(|name| format!("/zz-{name} {TOLD}"));
+    assert_eq!(rows(&h, "zz-"), found);
     // Also from within the name, which goes with it.
     write_at(&mut h, "/zz-release now", 6);
     press(&mut h, Key::Enter);
@@ -386,7 +389,7 @@ fn the_best_command_or_skill_is_marked_and_the_rest_of_the_message_stays() -> io
 
     // Within a message there are skills only.
     write_at(&mut h, "Then do /release please", 16);
-    assert_eq!(rows(&h, "Skill: zz-").len(), 2);
+    assert_eq!(rows(&h, "zz-").len(), 2);
     assert!(rows(&h, "/review ").is_empty());
     press(&mut h, Key::ArrowDown);
     press(&mut h, Key::Enter);
@@ -451,26 +454,178 @@ fn a_screen_reader_is_told_of_the_marked_row() -> io::Result<()> {
         live.and_then(|node| node.accesskit_node().value())
     };
     write(&mut h, "/zz-");
-    wait(&mut h, |h| h.query_by_label("Skill: zz-release").is_some());
+    wait(&mut h, |h| rows(h, "zz-").len() == 2);
     h.run_steps(4);
-    assert_eq!(said(&h).as_deref(), Some("Skill: zz-plan-release, 1 of 2"));
+    let row = |name: &str, at: u8| Some(format!("/zz-{name} {TOLD}, {at} of 2"));
+    assert_eq!(said(&h), row("plan-release", 1));
     h.key_press(Key::ArrowDown);
     h.step();
     assert_eq!(said(&h), None, "only once the keys have paused");
     h.run_steps(4);
-    assert_eq!(said(&h).as_deref(), Some("Skill: zz-release, 2 of 2"));
+    assert_eq!(said(&h), row("release", 2));
     write(&mut h, "/no-such-thing");
     assert_eq!(said(&h).as_deref(), Some("No matching commands or skills"));
     Ok(())
 }
 
+/// A file of the repository the window works in.
+fn put(root: &Path, path: &str, text: &str) -> io::Result<()> {
+    let path = root.join("work").join(path);
+    fs::create_dir_all(path.parent().unwrap())?;
+    fs::write(path, text)
+}
+
 #[test]
-fn gemini_has_no_skills_within_a_message() -> io::Result<()> {
+fn gemini_is_offered_nothing_it_would_read_as_text() -> io::Result<()> {
     let root = tempfile::tempdir()?;
     let mut h = window(root.path(), Provider::Gemini)?;
+    put(root.path(), ".claude/commands/zz-mine.md", "Mine")?;
     write(&mut h, "/zz-");
-    wait(&mut h, |h| h.query_by_label("Skill: zz-release").is_some());
+    wait(&mut h, |h| {
+        h.query_by_label("No matching commands or skills").is_some()
+    });
     write(&mut h, "Do /zz-");
-    assert!(rows(&h, "Skill: ").is_empty());
+    assert!(rows(&h, "zz-").is_empty());
+    Ok(())
+}
+
+#[test]
+fn the_user_s_claude_commands_are_there_as_soon_as_the_list_opens_again() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let mut h = window(root.path(), Provider::Claude)?;
+    write(&mut h, "/zz-");
+    wait(&mut h, |h| rows(h, "zz-").len() == 2);
+    let long = "Deploys the application. ".repeat(20);
+    let head = format!("---\ndescription: {long}\nargument-hint: <stage>\n---\n");
+    put(root.path(), ".claude/commands/zz-ops/deploy.md", &head)?;
+    put(root.path(), ".claude/commands/review.md", "Our review")?;
+    put(root.path(), ".claude/commands/plan.md", "Our plan")?;
+    write(&mut h, "");
+    write(&mut h, "/zz-ops:de");
+    wait(&mut h, |h| rows(h, "/zz-ops:deploy").len() == 1);
+    let row = rows(&h, "/zz-ops:deploy").remove(0);
+    assert!(row.starts_with("/zz-ops:deploy <stage> Command · Deploys the"));
+    // On one line, however long it is.
+    assert!(h.get_by_label(&row).rect().height() < 30.);
+    // It is only written out, for its argument, and is the agent's.
+    press(&mut h, Key::Enter);
+    assert_eq!(h.state().composer(), "/zz-ops:deploy ");
+    assert!(writing(&h) && h.state().pending.is_none() && h.state().error.is_none());
+
+    // Claude runs this one instead of its own.
+    write(&mut h, "/review");
+    assert_eq!(rows(&h, "/review "), ["/review Command · Our review"]);
+    // Ruca's is another one, so it is told which is which.
+    write(&mut h, "/plan");
+    let ours = "/plan Command in .claude/commands/plan.md · Our plan";
+    assert_eq!(rows(&h, "/plan "), ["/plan Switch to Plan mode", ours]);
+    press(&mut h, Key::ArrowDown);
+    press(&mut h, Key::Enter);
+    assert_eq!(h.state().composer(), "/plan ");
+    assert_eq!(h.state().commands.skill.as_deref(), Some("plan"));
+    // Found by what it does, too, but behind other words a command is none.
+    write(&mut h, "/application");
+    assert_eq!(rows(&h, "/zz-ops:deploy").len(), 1);
+    write(&mut h, "See /application");
+    assert!(rows(&h, "zz-").is_empty());
+    write(&mut h, "See /zz-ops");
+    assert!(rows(&h, "zz-").is_empty());
+    Ok(())
+}
+
+#[test]
+fn what_is_written_is_what_the_agent_understands() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    for (agent, first, inner) in [
+        (Provider::Codex, "$zz-pack ", "Then $zz-pack go"),
+        (Provider::Copilot, "/zz-pack ", "Then /zz-pack go"),
+        (
+            Provider::OpenCode,
+            "Use the zz-pack skill ",
+            "Then the zz-pack skill go",
+        ),
+    ] {
+        let root = root.path().join(format!("{agent:?}"));
+        put(
+            &root,
+            ".agents/skills/zz-pack/SKILL.md",
+            "---\nname: zz-pack\ndescription: Packs\n---\n",
+        )?;
+        let mut h = window(&root, agent)?;
+        write(&mut h, "/zz-pa");
+        wait(&mut h, |h| rows(h, "zz-pack Skill · Packs").len() == 1);
+        press(&mut h, Key::Enter);
+        assert_eq!(h.state().composer(), first);
+        assert_eq!(cursor(&h), first.len());
+        assert!(h.state().pending.is_none());
+        write_at(&mut h, "Then /zz-pack go", 9);
+        wait(&mut h, |h| rows(h, "zz-pack Skill").len() == 1);
+        press(&mut h, Key::Tab);
+        assert_eq!(h.state().composer(), inner);
+    }
+    Ok(())
+}
+
+#[test]
+fn a_hangul_name_is_found_as_typed_and_written_as_claude_knows_it() -> io::Result<()> {
+    use unicode_normalization::UnicodeNormalization;
+    let root = tempfile::tempdir()?;
+    let apart: String = "배포".nfd().collect();
+    put(
+        root.path(),
+        &format!(".claude/commands/{apart}.md"),
+        "올린다",
+    )?;
+    let mut h = window(root.path(), Provider::Claude)?;
+    write_at(&mut h, "/배포 지금", 2);
+    wait(&mut h, |h| rows(h, "올린다").len() == 1);
+    press(&mut h, Key::Enter);
+    let written = h.state().composer().to_owned();
+    assert_eq!(written.nfc().collect::<String>(), "/배포 지금");
+    let name = &written[1..written.find(' ').unwrap()];
+    let file = root.path().join("work/.claude/commands");
+    let names = fs::read_dir(file)?.map(|it| it.unwrap().file_name());
+    assert_eq!(names.collect::<Vec<_>>(), [format!("{name}.md").as_str()]);
+    Ok(())
+}
+
+#[test]
+fn a_command_that_was_pasted_is_known_as_one() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    put(root.path(), ".claude/commands/zz-ship.md", "")?;
+    let mut h = window(root.path(), Provider::Claude)?;
+    write(&mut h, "/zz-ship it now");
+    assert!(rows(&h, "zz-").is_empty());
+    let known = |h: &Window<'_>| !h.state().offered.list(Provider::Claude).is_empty();
+    wait(&mut h, known);
+    let offers = h.state().offered.list(Provider::Claude);
+    let command = |text| super::super::reply::command(Provider::Claude, text, offers);
+    assert!(command("/zz-ship it now") && !command("/zz-shipped"));
+    Ok(())
+}
+
+#[test]
+fn enter_waits_for_the_first_look_but_not_with_a_command_of_ruca() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let mut h = window(root.path(), Provider::Claude)?;
+    write(&mut h, "/zz-");
+    wait(&mut h, |h| rows(h, "zz-").len() == 2);
+    write(&mut h, "");
+    let ctx = h.ctx.clone();
+    let gate = h.state_mut().offered.stall(&ctx, "zz-late");
+    write(&mut h, "/zz-l");
+    h.get_by_label("Loading commands and skills…");
+    press(&mut h, Key::Enter);
+    assert_eq!(h.state().composer(), "/zz-l");
+    assert!(h.state().pending.is_none());
+    drop(gate);
+    wait(&mut h, |h| rows(h, "/zz-late").len() == 1);
+    press(&mut h, Key::Enter);
+    assert_eq!(h.state().composer(), "/zz-late ");
+
+    let _gate = h.state_mut().offered.stall(&ctx, "zz-late");
+    write(&mut h, "/perm");
+    press(&mut h, Key::Enter);
+    assert_eq!(h.state().composer(), "");
     Ok(())
 }
