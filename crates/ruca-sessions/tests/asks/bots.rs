@@ -123,10 +123,25 @@ fn who_wrote_a_message_decides_also_after_a_wait_or_a_cut() -> io::Result<()> {
                 there.continue_interrupted(&cut, worker)?.unwrap();
                 home.asked()
             };
-            assert!(go_on()? && go_on()?);
+            // As a usage limit leaves it, once it is over.
+            let after_limit = || -> io::Result<bool> {
+                let db = home.dir.join("profile/sessions/chats.sqlite3");
+                let db = rusqlite::Connection::open(db).unwrap();
+                db.execute_batch(
+                    "CREATE TABLE IF NOT EXISTS chat_usage_limits(session TEXT PRIMARY KEY,resets INTEGER,auto INTEGER NOT NULL DEFAULT 0);
+                     INSERT INTO chat_usage_limits(session,resets) SELECT session,1 FROM turns ORDER BY number DESC LIMIT 1;
+                     UPDATE turns SET state='failed' WHERE number=(SELECT max(number) FROM turns);",
+                )
+                .unwrap();
+                let limit = there.usage_limit(chat)?.unwrap();
+                there.continue_after_limit(&limit, worker)?.unwrap();
+                home.asked()
+            };
+            assert!(go_on()? && go_on()? && after_limit()?);
             away.send(chat, "tool", worker)?;
             assert!(!home.asked()?);
             assert!(!go_on()? && !go_on()?);
+            assert!(!after_limit()?);
             Ok(())
         },
     )
