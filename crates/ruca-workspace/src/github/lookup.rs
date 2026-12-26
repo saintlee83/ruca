@@ -1,5 +1,7 @@
 //! Repository and account metadata, branch-specific pulls and commit-pinned PR file contents.
-use super::{PullAction, check_commit, invalid, read_json, repository_url, request, slug, token};
+use super::{
+    PullAction, check_commit, invalid, read_json, remote_slug, repository_url, request, token,
+};
 use reqwest::{Method, Url};
 use serde_json::{Value, json};
 use std::{
@@ -283,8 +285,7 @@ fn pr_file(
                 .as_str()
                 .ok_or_else(|| invalid("Missing head repository identity"))?,
         };
-        let canonical = format!("https://github.com/{head_repo}");
-        if slug(&canonical) != Some(head_repo) {
+        if remote_slug(head_repo) != Some(head_repo) {
             return Err(invalid("Invalid GitHub head repository"));
         }
         raw(&format!("{origin}/repos/{head_repo}"), path, head, token)?

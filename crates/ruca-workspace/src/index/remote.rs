@@ -780,7 +780,7 @@ pub fn fork(path: &Path) -> io::Result<Option<Fork>> {
         return Ok(None);
     }
     let url = lines(path, &["remote", "get-url", "upstream"])?;
-    let Some(("github.com", upstream)) = super::hosted::parse(&url) else {
+    let Some(upstream) = crate::github::repository_name(&url) else {
         return Ok(None);
     };
     let url = lines(path, &["remote", "get-url", "--push", "origin"])?;
@@ -846,8 +846,8 @@ pub fn sync_fork(path: &Path, expected: &str, limit: Option<Duration>) -> io::Re
     }
     validate_remote(path, "origin", true)?;
     let actual = lines(path, &["remote", "get-url", "upstream"])?;
-    if !super::hosted::parse(&actual)
-        .is_some_and(|(host, slug)| host == "github.com" && slug.eq_ignore_ascii_case(expected))
+    if !crate::github::repository_name(&actual)
+        .is_some_and(|name| name.eq_ignore_ascii_case(expected))
     {
         return Ok(result.blocked("upstream-mismatch"));
     }

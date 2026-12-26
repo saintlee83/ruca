@@ -23,6 +23,9 @@ pub(super) fn github_slug(project: &str) -> Option<&str> {
 }
 pub(super) fn parse(input: &str) -> Option<(&'static str, String)> {
     let input = input.strip_prefix("git+").unwrap_or(input);
+    if let Some(name) = crate::github::repository_name(input) {
+        return Some(("github.com", name));
+    }
     if input.chars().any(char::is_control) {
         return None;
     }
@@ -41,7 +44,6 @@ pub(super) fn parse(input: &str) -> Option<(&'static str, String)> {
     } else {
         let (server, slug) = input.split_once(':')?;
         let host = match server.to_ascii_lowercase().as_str() {
-            "github" => "github.com",
             "gitlab" => "gitlab.com",
             "bitbucket" => "bitbucket.org",
             _ => server.rsplit('@').next()?,
@@ -49,7 +51,6 @@ pub(super) fn parse(input: &str) -> Option<(&'static str, String)> {
         (host.to_lowercase(), slug.to_owned())
     };
     let host = match hostname.to_ascii_lowercase().as_str() {
-        "github.com" | "ssh.github.com" => "github.com",
         "gitlab.com" | "altssh.gitlab.com" => "gitlab.com",
         "bitbucket.org" | "ssh.bitbucket.org" => "bitbucket.org",
         _ => return None,
@@ -452,6 +453,24 @@ pub fn file_url_with_target(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_github_link_is_only_made_for_a_host_that_is_github() {
+        let github = Some(("github.com", "a/b".to_owned()));
+        for address in [
+            "https://me:x@github.com/a/b.git",
+            "git+ssh://git@github.com/a/b",
+        ] {
+            assert_eq!(parse(address), github, "{address}");
+        }
+        for address in [
+            "https://github.com:8443/a/b",
+            "https://ssh.github.com/a/b",
+            "https://me@github.com@evil.example/a/b",
+        ] {
+            assert_eq!(parse(address), None, "{address}");
+        }
+    }
 
     #[test]
     fn a_commit_opens_where_a_fetched_branch_holds_it() -> io::Result<()> {

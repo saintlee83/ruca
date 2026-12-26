@@ -99,22 +99,14 @@ impl GhLogin {
         if self.path.starts_with(root) {
             return Err(invalid("Select an installed gh outside the shared project"));
         }
-        let git = crate::git::git(root)
-            .args([
-                "config",
-                "--local",
-                "--no-includes",
-                "--get-all",
-                "remote.origin.url",
-            ])
-            .output()?;
-        let origin = std::str::from_utf8(&git.stdout)
-            .ok()
-            .filter(|_| git.status.success())
-            .ok_or_else(|| invalid("Choose a checkout with a direct GitHub origin"))?
-            .trim_end_matches(['\r', '\n']);
-        crate::github::binding_repository(&self.host, origin)?;
-        Ok(())
+        let mut bound = Err(invalid("Choose a checkout with a direct GitHub origin"));
+        for origin in crate::github::addresses(root, "origin")? {
+            bound = crate::github::binding_repository(&self.host, &origin);
+            if bound.is_ok() {
+                break;
+            }
+        }
+        bound.map(drop)
     }
     pub(super) fn confirm(&self) -> io::Result<()> {
         let help = self.run(&["auth", "token", "--help"], 64 * 1024)?;
