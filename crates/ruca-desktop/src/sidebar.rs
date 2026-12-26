@@ -3429,7 +3429,7 @@ impl Desktop {
         }
         let placement = drag.finish(ui, p, self);
         let mut picked = self.picked.clone();
-        if picked::left(ui, ui.clip_rect()) {
+        if picked::left(ui, "workspace-list-area", ui.clip_rect()) {
             picked.clear();
         }
         picked.follow(&shown, pick);
