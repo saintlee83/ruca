@@ -211,11 +211,6 @@ impl Button {
         egui::Popup::menu(&menu)
             .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
             .show(|ui| app.quick_commands_menu(ui, workspace, second, opening));
-        let closed = !opening && !egui::Popup::is_id_open(ui.ctx(), popup);
-        if closed && ui.input(|i| i.key_pressed(egui::Key::Escape)) {
-            // Its search had the keyboard.
-            menu.request_focus();
-        }
     }
 }
 

@@ -780,8 +780,9 @@ impl Desktop {
             self.tree_keys = false;
             return;
         }
+        // With Shift the last one is Delete workspace's.
         if (pressed(ui, Modifiers::NONE, Key::Delete)
-            || pressed(ui, Modifiers::COMMAND, Key::Backspace))
+            || !shift && pressed(ui, Modifiers::COMMAND, Key::Backspace))
             && let Some(workspace) = self.workspace.clone()
         {
             let mut paths = self.picked_rows(order);

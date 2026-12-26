@@ -233,6 +233,11 @@ fn the_menu_s_search_runs_the_row_the_keys_are_on_and_never_the_press_that_opene
     // Escape gives the keyboard back, and the next visit starts over.
     h.key_press(egui::Key::Escape);
     h.run_steps(3);
+    let button = h
+        .get_all_by_label("More quick commands")
+        .min_by(|a, b| a.rect().left().total_cmp(&b.rect().left()))
+        .unwrap();
+    assert!(button.is_focused());
     assert!(h.query_by_label("Search quick commands").is_none());
     menu(&mut h);
     h.get_by_label("Preview");
