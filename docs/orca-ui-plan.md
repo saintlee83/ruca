@@ -290,7 +290,8 @@ Native chat is visible by default; these are UI-only or read existing turn data 
 - ✓ [S] Add Copy message and Scroll to top hover actions — `chat.rs`
 - ✓ [M] Add Fork from this response — `chat/fork.rs`, `ruca-sessions chat/rewind/fork.rs` — A new chat beside this one knows a Claude or Codex chat up to and including a reply; the old chat stays as it is. Also `/fork` for the latest reply. A Claude reply from before a summary can't be forked.
 - ✓ [M] Add Find in chat — `chat/find.rs` — Match and highlight individual occurrences across formatted text.
-- ✓ [M] Add the Your messages rail — `chat.rs`
+- ✓ [M] Add the Your messages rail — `chat/rail.rs`, `chat/said.rs` — The whole chat with the time and the start of each reply. What an automation sent is left out.
+- ✓ [M] Answer an agent's cards from the keyboard — `chat/asks/keys.rs` — 1 to 9, arrows, Space and Enter; a single choice moves on by itself. The message box stays, so a card takes the keyboard only when nothing else has it, and words typed then go to the message box, not to a button.
 - ✓ [S] Add Jump to latest, the New marker and prepend older turns on scroll — `chat/transcript.rs` — A sliding window of up to 100 turns preserves the reading position while older pages arrive.
 - ✓ [S] Show a live Working for clock and Failed/Interrupted wording — `chat.rs worked`
 - ✓ [S] Offer Continue after an interrupted turn — `chat/continuation.rs` — Continue targets the latest eligible interrupted thread and preserves the draft, quote, goal and attachments.
