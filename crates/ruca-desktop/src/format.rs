@@ -227,6 +227,9 @@ mod tests {
             let path = folder.path().join(name);
             std::fs::write(&path, format!("#!/bin/sh\n{script}\n"))?;
             std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755))?;
+            // macOS looks at a program before its first start, for seconds while it has many to
+            // look at. The limit is for what the program does.
+            Command::new(&path).stdin(Stdio::null()).output()?;
             Ok(path)
         };
         let workspace = folder.path().join("w");
