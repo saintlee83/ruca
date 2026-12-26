@@ -1,4 +1,5 @@
-use crate::{KeyboardModes, foreground_command};
+use crate::view::{Reader, Watch};
+use crate::{KeyboardModes, View, foreground_command};
 use portable_pty::PtySize;
 #[cfg(unix)]
 use portable_pty::{Child, CommandBuilder, MasterPty, native_pty_system};
@@ -46,13 +47,26 @@ pub fn reset_input_modes<C: vt100::Callbacks + Clone>(parser: &mut vt100::Parser
     parser.process(b"\x1b7\x1b[?1049l\x1b[?9;1000;1002;1003;1005;1006l");
     // Reset only the emulator. The shell still expects the paste framing
     // it last requested. Keep that state until the child changes mode 2004.
-    parser.process(b"\x1b(B\x1b)B\x0f\x1b[?1l\x1b>\x1b[?25h\x1b[0 q\x1b[0m\x1b7");
+    parser.process(b"\x1b(B\x1b)B\x0f\x1b[?1l\x1b>\x1b[?25h\x1b[0 q\x1b]8;;\x1b\\\x1b[0m\x1b7");
 }
 
 #[derive(Clone)]
 struct Replies {
-    input: SyncSender<Vec<u8>>,
+    /// The answers to one read of output, in order. They go out together: a program may ask for
+    /// every color at once, and only a few inputs can wait.
+    answer: Vec<u8>,
     keyboard: Option<KeyboardModes>,
+    watch: Watch,
+}
+
+impl Replies {
+    fn new(keyboard: bool, view: View, reader: Reader) -> Self {
+        Self {
+            answer: Vec::new(),
+            keyboard: keyboard.then(KeyboardModes::default),
+            watch: Watch::new(view, reader),
+        }
+    }
 }
 
 impl vt100::Callbacks for Replies {
@@ -60,6 +74,11 @@ impl vt100::Callbacks for Replies {
         if let Some(modes) = &mut self.keyboard {
             *modes = KeyboardModes::default();
         }
+        self.watch.forget();
+    }
+
+    fn unhandled_osc(&mut self, _: &mut vt100::Screen, params: &[&[u8]]) {
+        self.answer.extend(self.watch.osc(params).bytes());
     }
 
     fn unhandled_csi(
@@ -76,8 +95,13 @@ impl vt100::Callbacks for Replies {
             if let Some(keyboard) = &mut self.keyboard
                 && let Some(flags) = keyboard.command(screen.alternate_screen(), prefix, params)
             {
-                let _ = self.input.try_send(format!("\x1b[?{flags}u").into_bytes());
+                self.answer.extend(format!("\x1b[?{flags}u").bytes());
             }
+            return;
+        }
+        if prefix == Some(b'?') {
+            self.answer
+                .extend(self.watch.csi(second, params, op).bytes());
             return;
         }
         let param = params.first().and_then(|p| p.first()).copied().unwrap_or(0);
@@ -90,7 +114,7 @@ impl vt100::Callbacks for Replies {
             (None, 0, 'c') => b"\x1b[?1;2c".to_vec(),
             _ => return,
         };
-        let _ = self.input.try_send(reply);
+        self.answer.extend(reply);
     }
 }
 
@@ -128,14 +152,16 @@ impl PtySession {
         record: impl FnMut(&[u8]) -> io::Result<()> + Send + 'static,
         updated: impl Fn() + Send + Sync + 'static,
     ) -> io::Result<Self> {
-        Self::open_recording_with_keyboard(cwd, argv, false, record, updated)
+        Self::open_recording_with_keyboard(cwd, argv, false, View::default(), record, updated)
     }
 
-    /// Only owners that also publish the negotiated flags should answer probes.
+    /// Only owners that also publish the negotiated flags should answer probes. A program may
+    /// ask for the `view` with its first output.
     pub fn open_recording_with_keyboard(
         cwd: &Path,
         argv: &[OsString],
         keyboard: bool,
+        view: View,
         mut record: impl FnMut(&[u8]) -> io::Result<()> + Send + 'static,
         updated: impl Fn() + Send + Sync + 'static,
     ) -> io::Result<Self> {
@@ -146,8 +172,11 @@ impl PtySession {
         let closing = Arc::new(AtomicBool::new(false));
         #[cfg(windows)]
         let (master, child, mut reader, mut writer) = windows::open(&command, size)?;
+        // shortcut: a Windows console does not tell who reads it, so nobody hears of the view.
+        #[cfg(windows)]
+        let keys: Reader = Arc::new(|| None);
         #[cfg(unix)]
-        let (master, child, mut reader, mut writer) = {
+        let (master, child, mut reader, mut writer, keys) = {
             let cwd = command.get_current_dir().unwrap_or(cwd);
             let mut builder = {
                 // portable-pty falls back to HOME if cwd disappears. Fail closed in the child.
@@ -179,23 +208,21 @@ impl PtySession {
             let pair = native_pty_system()
                 .openpty(size)
                 .map_err(io::Error::other)?;
-            let (reader, writer) = unix::streams(&*pair.master, &closing)?;
+            let (reader, writer, keys) = unix::streams(&*pair.master, &closing)?;
             let child = pair
                 .slave
                 .spawn_command(builder)
                 .map_err(io::Error::other)?;
-            (pair.master, child, reader, writer)
+            (pair.master, child, reader, writer, keys)
         };
         let (input, rx) = mpsc::sync_channel::<Vec<u8>>(16);
         let parser = vt100::Parser::new_with_callbacks(
             NonZeroU16::new(size.rows).unwrap(),
             NonZeroU16::new(size.cols).unwrap(),
             500,
-            Replies {
-                input: input.clone(),
-                keyboard: keyboard.then(KeyboardModes::default),
-            },
+            Replies::new(keyboard, view, keys),
         );
+        let answers = input.clone();
         let screen = Arc::new(Mutex::new(parser));
         let io_error = Arc::new(Mutex::new(None));
         let output_finished = Arc::new(AtomicBool::new(false));
@@ -238,8 +265,30 @@ impl PtySession {
                         Ok(0) => break,
                         Ok(n) => {
                             let mut parser = screen.lock().unwrap();
-                            parser.process(&buf[..n]);
-                            if let Err(err) = record(&buf[..n]) {
+                            let mut bytes = &buf[..n];
+                            let reset;
+                            let cursor = &mut parser.callbacks_mut().watch.cursor;
+                            if cursor.is_some_and(ended)
+                                && let Some(with) = with_own_cursor(bytes)
+                            {
+                                *cursor = None;
+                                reset = with;
+                                bytes = &reset;
+                            }
+                            let style = parser.screen().cursor_style();
+                            parser.process(bytes);
+                            let now = parser.screen().cursor_style();
+                            let replies = parser.callbacks_mut();
+                            if now != style {
+                                let set = now != vt100::CursorStyle::Default;
+                                replies.watch.cursor =
+                                    set.then(|| (replies.watch.reader)()).flatten();
+                            }
+                            let answer = std::mem::take(&mut replies.answer);
+                            if !answer.is_empty() {
+                                let _ = answers.try_send(answer);
+                            }
+                            if let Err(err) = record(bytes) {
                                 *io_error.lock().unwrap() = Some(err.to_string());
                                 break;
                             }
@@ -277,6 +326,19 @@ impl PtySession {
             })
     }
 
+    /// Takes over how the terminal is shown now, and tells a program that follows it. Where the
+    /// program does not read its input, nothing changes and this can be tried again.
+    pub fn set_view(&self, view: View) -> io::Result<()> {
+        let mut parser = self.screen.lock().unwrap();
+        let watch = &mut parser.callbacks_mut().watch;
+        let news = watch.news(&view);
+        if !news.is_empty() {
+            self.send(news.as_bytes())?;
+        }
+        watch.view = view;
+        Ok(())
+    }
+
     pub fn resize(&mut self, rows: u16, cols: u16) -> io::Result<()> {
         let rows = NonZeroU16::new(rows.clamp(1, 200)).unwrap();
         let cols = NonZeroU16::new(cols.clamp(1, 400)).unwrap();
@@ -311,9 +373,11 @@ impl PtySession {
         let mut parser = self.screen.lock().unwrap();
         if reset {
             reset_input_modes(&mut parser);
-            if let Some(modes) = &mut parser.callbacks_mut().keyboard {
+            let replies = parser.callbacks_mut();
+            if let Some(modes) = &mut replies.keyboard {
                 *modes = KeyboardModes::default();
             }
+            replies.watch.forget();
         }
         let keyboard = parser
             .callbacks()
@@ -340,6 +404,27 @@ impl PtySession {
     pub fn output_finished(&self) -> bool {
         self.output_finished.load(Ordering::Acquire)
     }
+}
+
+/// The output with the user's own cursor back in it. The shell that goes on after a killed editor
+/// does not reset it, but may give it a shape of its own, which has to come later. What the
+/// program was cut off in ends at the first control character, or is not over yet.
+fn with_own_cursor(output: &[u8]) -> Option<Vec<u8>> {
+    let at = output.iter().position(|byte| *byte < b' ')?;
+    Some([&output[..at], b"\x1b[0 q", &output[at..]].concat())
+}
+
+/// Whether nothing is left of a process group.
+#[cfg(unix)]
+fn ended(group: i32) -> bool {
+    // SAFETY: without a signal this only looks the group up.
+    let found = unsafe { libc::kill(-group, 0) } == 0;
+    !found && io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH)
+}
+
+#[cfg(windows)]
+fn ended(_: i32) -> bool {
+    false
 }
 
 impl Drop for PtySession {
@@ -377,7 +462,8 @@ impl Drop for PtySession {
 mod unix {
     use super::*;
     use std::fs::File;
-    use std::os::fd::{AsRawFd, BorrowedFd};
+    use std::mem::MaybeUninit;
+    use std::os::fd::{AsRawFd, BorrowedFd, OwnedFd};
 
     pub(super) struct Stream {
         file: File,
@@ -387,7 +473,7 @@ mod unix {
     pub(super) fn streams(
         master: &dyn MasterPty,
         closing: &Arc<AtomicBool>,
-    ) -> io::Result<(Stream, Stream)> {
+    ) -> io::Result<(Stream, Stream, Reader)> {
         let fd = master
             .as_raw_fd()
             .ok_or_else(|| io::Error::other("PTY master file descriptor unavailable"))?;
@@ -406,7 +492,24 @@ mod unix {
                 closing: closing.clone(),
             })
         };
-        Ok((stream()?, stream()?))
+        let terminal = fd.try_clone_to_owned()?;
+        let keys: Reader = Arc::new(move || reads_keys(&terminal));
+        Ok((stream()?, stream()?, keys))
+    }
+
+    /// The process group in the foreground of the terminal, if it reads it key by key.
+    fn reads_keys(terminal: &OwnedFd) -> Option<i32> {
+        let mut mode = MaybeUninit::<libc::termios>::uninit();
+        // SAFETY: the descriptor is open, and the settings are read only if they were written.
+        let mode = unsafe {
+            if libc::tcgetattr(terminal.as_raw_fd(), mode.as_mut_ptr()) != 0 {
+                return None;
+            }
+            mode.assume_init()
+        };
+        // SAFETY: the descriptor is open.
+        let group = unsafe { libc::tcgetpgrp(terminal.as_raw_fd()) };
+        (mode.c_lflag & libc::ICANON == 0 && group > 1).then_some(group)
     }
 
     impl Stream {
@@ -461,37 +564,27 @@ mod unix {
 fn a_keyboard_reply_echoed_by_the_child_is_not_another_query() {
     let bytes = b"\x1b[?u\x1b[?0u\x1b[>3u\x1b[?00u\x1b[?u\x1b[?3u\x1b[c";
     for chunk in 1..=bytes.len() {
-        let (input, received) = mpsc::sync_channel(16);
         let mut parser = vt100::Parser::new_with_callbacks(
             NonZeroU16::MIN,
             NonZeroU16::MIN,
             0,
-            Replies {
-                input,
-                keyboard: Some(KeyboardModes::default()),
-            },
+            Replies::new(true, View::default(), Arc::new(|| None)),
         );
         for part in bytes.chunks(chunk) {
             parser.process(part);
         }
-        assert_eq!(received.try_recv().unwrap(), b"\x1b[?0u");
-        assert_eq!(received.try_recv().unwrap(), b"\x1b[?3u");
-        assert_eq!(received.try_recv().unwrap(), b"\x1b[?1;2c");
-        assert!(received.try_recv().is_err());
+        let answer = String::from_utf8_lossy(&parser.callbacks().answer);
+        assert_eq!(answer, "\x1b[?0u\x1b[?3u\x1b[?1;2c");
     }
 }
 
 #[test]
 fn keyboard_queries_keep_control_and_text_boundaries_across_reads() {
-    let (input, received) = mpsc::sync_channel(8);
     let mut parser = vt100::Parser::new_with_callbacks(
         NonZeroU16::MIN,
         NonZeroU16::new(20).unwrap(),
         0,
-        Replies {
-            input,
-            keyboard: Some(KeyboardModes::default()),
-        },
+        Replies::new(true, View::default(), Arc::new(|| None)),
     );
     // Ordinary text and an OSC title can also contain "?u". Only VTE
     // dispatches a query. NUL inside a CSI does not end its parameter.
@@ -499,9 +592,20 @@ fn keyboard_queries_keep_control_and_text_boundaries_across_reads() {
         parser.process(&[byte]);
     }
     assert_eq!(parser.screen().contents(), "한?u끝");
-    assert_eq!(received.try_recv().unwrap(), b"\x1b[?0u");
-    assert_eq!(received.try_recv().unwrap(), b"\x1b[?8u");
-    assert!(received.try_recv().is_err());
+    assert_eq!(parser.callbacks().answer, b"\x1b[?0u\x1b[?8u");
+}
+
+#[test]
+fn the_user_s_cursor_comes_back_between_two_sequences() {
+    for (output, expected) in [
+        ("\x1b[5 q$ ", Some("\x1b[0 q\x1b[5 q$ ")),
+        // The first read ended in a color.
+        ("1mred\r\n$ ", Some("1mred\x1b[0 q\r\n$ ")),
+        ("한", None),
+    ] {
+        let expected = expected.map(|text| text.as_bytes().to_vec());
+        assert_eq!(with_own_cursor(output.as_bytes()), expected);
+    }
 }
 
 #[cfg(all(test, unix))]
