@@ -84,3 +84,10 @@ fn only_an_unmistakable_one_time_option_can_be_chosen() {
     assert!(read(&foreign).is_err());
     assert_eq!(decision(&foreign, &Answer::Once), cancelled());
 }
+
+#[test]
+fn a_card_names_the_server_of_a_tool_of_gemini() {
+    let look = tool(json!({"title":"look(q: x)","kind":"other",
+        "_meta":{"gemini-cli":{"mcp":{"server_name":"my-probe","tool_name":"look"}}}}));
+    assert_eq!(look.input, [("server".to_owned(), "my-probe".to_owned())]);
+}

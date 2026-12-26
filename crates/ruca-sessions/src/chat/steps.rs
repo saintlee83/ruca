@@ -324,6 +324,13 @@ pub(super) fn results(provider: Provider, event: &Value) -> Vec<Answer> {
         .collect()
 }
 
+/// The server in the name of an MCP tool, `mcp_server_tool`, which Gemini itself parts at the first
+/// underscore.
+pub(super) fn gemini_server(name: &str) -> Option<String> {
+    let (server, tool) = name.strip_prefix("mcp_")?.split_once('_')?;
+    (!server.is_empty() && !tool.is_empty()).then(|| server.to_owned())
+}
+
 /// Adds the steps found while there is room, a step with the id of one already kept taking its
 /// place, and a compaction's outcome the place of the step that said it was running, past the
 /// limit too. Reports whether anything changed.
@@ -544,14 +551,10 @@ pub(super) fn of(provider: Provider, event: &Value) -> Vec<Step> {
         }
         (Provider::Gemini, "tool_use") => {
             let name = event["tool_name"].as_str().unwrap_or("Tool");
-            // `mcp_server_tool`: Gemini itself parts such a name at the first underscore.
-            let mcp = name.strip_prefix("mcp_").and_then(|n| n.split_once('_'));
             vec![Step {
                 id: event["tool_id"].as_str().map(str::to_owned),
                 edit: edits::asked(name, &event["parameters"]),
-                server: mcp
-                    .filter(|(server, tool)| !server.is_empty() && !tool.is_empty())
-                    .map(|(server, _)| server.to_owned()),
+                server: gemini_server(name),
                 ..tool(name, &event["parameters"])
             }]
         }

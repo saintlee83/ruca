@@ -305,3 +305,72 @@ printf '{"type":"result","subtype":"success","is_error":false,"session_id":"%s",
         "called\ncalled\ncalled\n"
     );
 }
+
+#[test]
+fn a_task_handed_to_gemini_does_not_get_the_whole_environment() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    for dir in ["bin", "home", "sender", "target"] {
+        fs::create_dir(root.join(dir)).unwrap();
+    }
+    let cli = root.join("bin/gemini");
+    fs::write(&cli, include_bytes!("fixtures/gemini.py")).unwrap();
+    fs::set_permissions(&cli, fs::Permissions::from_mode(0o700)).unwrap();
+    let path = std::env::join_paths(
+        std::iter::once(root.join("bin"))
+            .chain(std::env::split_paths(&std::env::var_os("PATH").unwrap())),
+    )
+    .unwrap();
+    let run = |args: &[&str]| {
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_ruca-session"));
+        cmd.current_dir(root)
+            .env("HOME", root.join("home"))
+            .env("PATH", &path)
+            .env("RUCA_HOME", root.join("home/profile"))
+            .env("ANTHROPIC_API_KEY", "synthetic-key")
+            .args(args);
+        check(cmd.output().unwrap(), true)
+    };
+    let register = |name: &str| {
+        run(&[
+            "bot",
+            "register",
+            "--name",
+            name,
+            "--purpose",
+            "Work.",
+            "--cwd",
+            name,
+            "--provider",
+            "gemini",
+        ])
+    };
+    let (from, to) = (register("sender"), register("target"));
+    let task: Value =
+        serde_json::from_str(&run(&["bot", "run", &from, "--prompt", "Go", "--wait"])).unwrap();
+    let parent = task["chat"].as_str().unwrap();
+    run(&[
+        "bot",
+        "save-prompt",
+        &to,
+        "--name",
+        "brief",
+        "--prompt",
+        "Go",
+    ]);
+    run(&["bot", "allow-handoff", "--from", &from, "--to", &to]);
+    let key = Uuid::new_v4().to_string();
+    let mut send = handoff(&from, &to, parent, "brief", &key);
+    send.push("--wait");
+    let receipt: Value = serde_json::from_str(&run(&send)).unwrap();
+    assert_eq!(receipt["answer"], "new answer", "{receipt}");
+    for (bot, secret) in [
+        ("sender", Value::from("synthetic-key")),
+        ("target", Value::Null),
+    ] {
+        let started = fs::read_to_string(root.join(bot).join("started")).unwrap();
+        let started: Value = serde_json::from_str(started.trim()).unwrap();
+        assert_eq!(started["args"][0], "--acp");
+        assert_eq!(started["secret"], secret, "{bot}");
+    }
+}
