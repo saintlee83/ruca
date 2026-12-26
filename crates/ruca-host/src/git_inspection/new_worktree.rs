@@ -34,6 +34,10 @@ const PARTIAL: Fault = (
     "worktree_create_partial",
     "Inspect the approved branch, checkout directory and Git worktree registration on the owner host before retrying",
 );
+const MOVED: Fault = (
+    "worktree_folder_changed",
+    "The folder for new worktrees of this project changed. Restart the host with this grant to use it",
+);
 const LOCAL: Fault = (
     "worktree_create_unsupported",
     "Use the owner CLI for this checkout, platform or create option",
@@ -48,6 +52,8 @@ pub(crate) struct Grant {
     supplied_project: PathBuf,
     parent_dir: PathBuf,
     parent_id: Handle,
+    /// The project's own folder for new worktrees when the grant was given.
+    folder: Option<PathBuf>,
 }
 fn absent(dir: &Dir, leaf: &str) -> Result<(), Fault> {
     match dir.symlink_metadata(leaf) {
@@ -118,15 +124,21 @@ impl Grant {
             id.to_string() == *commit && repo.find_commit(id).is_ok(),
             "Choose a local commit at startup"
         );
-        let managed = ruca_sessions::owner_directory(&profile.join("worktrees"))?;
-        let parent_dir = ruca_sessions::owner_directory(
-            &managed.join(
-                project
-                    .path
-                    .file_name()
-                    .context("Expected a repository basename")?,
-            ),
-        )?;
+        let folder = store.repo_settings(&project.path)?.worktree_folder;
+        let parent_dir = match store.own_worktree_root(&project)? {
+            Some(root) => root,
+            None => {
+                let managed = ruca_sessions::owner_directory(&profile.join("worktrees"))?;
+                ruca_sessions::owner_directory(
+                    &managed.join(
+                        project
+                            .path
+                            .file_name()
+                            .context("Expected a repository basename")?,
+                    ),
+                )?
+            }
+        };
         let parent_id = dir_id(
             &pinned_dir(&parent_dir)
                 .map_err(|_| anyhow::anyhow!("Invalid managed checkout directory"))?,
@@ -139,6 +151,7 @@ impl Grant {
             commit: commit.clone(),
             parent_dir,
             parent_id,
+            folder,
             profile,
             supplied_project,
         }))
@@ -242,6 +255,12 @@ impl Grant {
         let (pin, project, _) = self.writes.get(store, selector)?;
         let verify = || {
             self.writes.get(store, selector)?;
+            let now = store
+                .repo_settings(&self.project.path)
+                .map_err(|_| DENIED)?;
+            if now.worktree_folder != self.folder {
+                return Err(MOVED);
+            }
             if ruca_workspace::canonical_path(store.profile_dir()).map_err(|_| DENIED)?
                 != self.profile
             {
@@ -293,10 +312,14 @@ impl Grant {
                 }
             }
         }
-        let stage = tempfile::Builder::new()
-            .prefix(".ruca-worktree-")
-            .tempdir_in(&self.profile)
-            .map_err(|_| BAD)?;
+        let stage_in = |parent: &Path| {
+            tempfile::Builder::new()
+                .prefix(".ruca-worktree-")
+                .tempdir_in(parent)
+                .map_err(|_| BAD)
+        };
+        #[cfg_attr(not(unix), allow(unused_mut))]
+        let mut stage = stage_in(&self.profile)?;
         #[cfg(unix)]
         {
             use cap_fs_ext::MetadataExt;
@@ -306,7 +329,8 @@ impl Grant {
                 .dev()
                 != dest.dir_metadata().map_err(|_| DENIED)?.dev()
             {
-                return Err(LOCAL);
+                // The project's own folder can be on another disk, where a rename has to start.
+                stage = stage_in(&self.parent_dir)?;
             }
         }
         let checkout = stage.path().join("checkout");

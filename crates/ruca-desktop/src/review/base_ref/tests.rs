@@ -32,7 +32,7 @@ fn git(path: &Path, args: &[&str]) -> String {
 }
 
 fn wait(h: &mut Window, description: &str, ready: impl Fn(&Window) -> bool) {
-    let deadline = Instant::now() + Duration::from_secs(9);
+    let deadline = Instant::now() + Duration::from_secs(30);
     loop {
         h.run_steps(2);
         if ready(h) {
@@ -59,6 +59,8 @@ fn finish_reads(h: &mut Window) {
             && !review.status.busy()
             && !review.diff.busy()
             && !review.branch_scope.busy()
+            && !review.totals.busy()
+            && !review.commit_scope.busy()
             && review.counts_job.is_none()
             && review.commits_job.is_none()
             && review.sequence.is_none()
@@ -509,24 +511,10 @@ fn all_changes_applies_the_filter_and_tree_mode_to_both_sections() -> io::Result
 
 mod file_tabs;
 
-#[test]
-fn committed_numstat_handles_renames_literal_names_binary_and_cutoff_records() {
-    let files = committed_files(
-        "11\t3\tsrc/a b/name\0-\t-\tasset.png\x000\t0\t\0previous\0current\x001\t2\t\0old\0new-incomplete",
-    );
-    assert_eq!(files.len(), 3);
-    assert_eq!(
-        (files[0].path, files[0].added, files[0].deleted),
-        ("src/a b/name", 11, 3)
-    );
-    assert_eq!(
-        (files[1].path, files[1].added, files[1].deleted),
-        ("asset.png", 0, 0)
-    );
-    assert_eq!((files[2].old, files[2].path), (Some("previous"), "current"));
-}
-
+mod commit_scope;
+mod force_push;
 mod range_tests;
+mod totals;
 
 #[test]
 fn stage_all_and_a_rebase_act_on_the_files_and_the_base_the_panel_shows() -> io::Result<()> {

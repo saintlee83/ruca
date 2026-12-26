@@ -52,18 +52,17 @@ impl Seen {
     fn look(root: &Path, shown: Vec<PathBuf>) -> Self {
         let (at, started) = (SystemTime::now(), Instant::now());
         // shortcut: a list over 1 MiB counts as empty, read it as a stream if that ever matters.
-        let git = sparse::git(
-            root,
-            &[
+        let git = sparse::comparing(root).and_then(|mut git| {
+            sparse::read(git.args([
                 "status",
                 "--porcelain=v2",
                 "--branch",
                 "--no-renames",
                 "--untracked-files=normal",
                 "-z",
-            ],
-        )
-        .map_or_else(|_| vec![], |(ok, list)| if ok { list } else { vec![] });
+            ]))
+        });
+        let git = git.map_or_else(|_| vec![], |(ok, list)| if ok { list } else { vec![] });
         // A file that Git lists as changed can change again without a change in the list.
         let changed = git.split(|b| *b == 0).filter_map(|row| {
             let fields = match *row.first()? {
@@ -297,6 +296,17 @@ mod tests {
         assert!(watch.looking.is_none());
         watch.next_look = Instant::now() + Duration::from_secs(3600);
         assert!(looked(&ctx, &mut watch, &shown), "a new file");
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_look_starts_no_program_of_the_repository() -> std::io::Result<()> {
+        let root = tempfile::tempdir()?;
+        let ran = sparse::tests::spied(root.path())?;
+        let seen = Seen::look(root.path(), vec![]);
+        assert!(seen.files.contains_key(&root.path().join("a")));
+        assert!(!ran.exists());
         Ok(())
     }
 

@@ -478,6 +478,7 @@ fn questions(
             draft.options.clear();
         }
         let field = TextEdit::singleline(&mut draft.other)
+            .id_salt(("answer", *page))
             .hint_text(TYPED)
             .desired_width(ui.available_width());
         if named(ui.add(field), TYPED).changed() {

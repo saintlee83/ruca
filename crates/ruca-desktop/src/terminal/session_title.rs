@@ -128,6 +128,8 @@ fn history_root(provider: Provider) -> Option<PathBuf> {
 thread_local! {
     /// The home folder of the test on this thread, when it has one.
     pub(crate) static TEST_HOME: std::cell::RefCell<Option<PathBuf>> = const { std::cell::RefCell::new(None) };
+    /// The panes of the test on this thread have no program, and stand for agents at their prompt.
+    pub(crate) static TEST_PROMPT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 /// The folder a variable names, or `folder` in the home folder. Tests never read the
@@ -384,8 +386,9 @@ pub(super) struct Follow {
 /// The line being typed, to notice a prompt and a command that changes the conversation.
 #[derive(Default)]
 pub(super) struct Typed {
-    line: String,
-    /// A key moved the cursor or let the agent complete the line: it may read differently.
+    pub(super) line: String,
+    /// A key moved the cursor or let the agent complete the line, so that it may read
+    /// differently, or a part of it went elsewhere.
     unsure: bool,
 }
 
@@ -555,6 +558,20 @@ impl Terminal {
         follow.title.as_deref()
     }
 
+    /// Whether the keys go to the prompt of the program this pane was opened for, and not to a
+    /// setup script, a shell or what asks for a password.
+    fn keys_reach_a_prompt(&self) -> bool {
+        #[cfg(test)]
+        if TEST_PROMPT.get() {
+            return true;
+        }
+        // shortcut: Windows cannot tell; it needs the console mode of the program there.
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
+        return ruca_sessions::resources::reads_keys(&self.session.session);
+        #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+        true
+    }
+
     pub(crate) fn note_input(&mut self, bytes: &[u8]) {
         let agent = self.agent().is_some();
         // A shell's lines are not followed: they can hold a password.
@@ -562,7 +579,12 @@ impl Terminal {
         if !agent && !self.conversation && !titled {
             return;
         }
+        let read = self.keys_reach_a_prompt();
         for (line, sure) in self.typed.submitted(bytes) {
+            let sure = sure && read;
+            if agent {
+                self.typed_work(&line, sure);
+            }
             if switches(&line) {
                 // One that says where it went is still there until then.
                 if self.told.is_none() {
@@ -570,9 +592,16 @@ impl Terminal {
                 }
                 self.conversation = false;
                 self.prompt = None;
-            } else if agent && sure && self.prompt.is_none() {
+            } else if agent && sure && self.prompt.is_none() && self.may_take_a_prompt() {
                 self.prompt = prompt_title::typed(&line);
             }
+        }
+        if !read && !self.typed.line.is_empty() {
+            // Not even until Enter is a password kept.
+            self.typed = Typed {
+                line: String::new(),
+                unsure: true,
+            };
         }
     }
 }

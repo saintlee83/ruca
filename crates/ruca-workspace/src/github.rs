@@ -135,8 +135,9 @@ fn api_request(
     }
 }
 
+/// The status, and what GitHub said about it: one line to show, empty if it said nothing.
 #[derive(Debug)]
-pub(crate) struct HttpFailure(pub u16);
+pub(crate) struct HttpFailure(pub u16, pub String);
 impl std::fmt::Display for HttpFailure {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         let hint = match self.0 {
@@ -149,6 +150,26 @@ impl std::fmt::Display for HttpFailure {
     }
 }
 impl std::error::Error for HttpFailure {}
+
+/// The words of a refusal, made safe to show. None if they repeat the sign-in, as they go to
+/// paired devices too.
+fn said(reply: reqwest::blocking::Response, token: Option<&str>) -> String {
+    let mut body = Vec::new();
+    let _ = reply.take(64 * 1024).read_to_end(&mut body);
+    let body: Value = serde_json::from_slice(&body).unwrap_or_default();
+    let errors = body["errors"].as_array().into_iter().flatten();
+    let errors = errors.filter_map(|error| error["message"].as_str().or(error.as_str()));
+    let said = body["message"].as_str().into_iter().chain(errors);
+    let said = said.map(|part| part.trim().trim_end_matches('.'));
+    let said: Vec<_> = said.filter(|part| !part.is_empty()).collect();
+    let said = checks::details::excerpt::clean(&said.join(". "));
+    let line = said.split_whitespace().collect::<Vec<_>>().join(" ");
+    if token.is_some_and(|token| line.contains(token)) {
+        return String::new();
+    }
+    line.chars().take(300).collect()
+}
+
 fn request(
     method: Method,
     base: &str,
@@ -191,9 +212,10 @@ fn request(
         } else {
             io::ErrorKind::Other
         };
+        let status = response.status().as_u16();
         return Err(io::Error::new(
             kind,
-            HttpFailure(response.status().as_u16()),
+            HttpFailure(status, said(response, token)),
         ));
     }
     Ok(response)
@@ -208,6 +230,9 @@ struct ApiPull {
     merged_at: Option<String>,
     head: Branch,
     base: Branch,
+    /// Its place in a GitHub stack, as GitHub sent it.
+    #[serde(default)]
+    stack: Value,
 }
 #[derive(Deserialize)]
 struct Branch {
@@ -473,20 +498,25 @@ pub enum MergeStrategy {
 }
 
 impl PullAction<'_> {
-    fn send(&self, base_url: &str, token: Option<&str>) -> io::Result<Value> {
-        let number = match self {
+    fn number(&self) -> Option<u64> {
+        match self {
             Self::Show(n) | Self::Edit { number: n, .. } | Self::Merge { number: n, .. } => {
                 Some(*n)
             }
             Self::Create { .. } => None,
-        };
+        }
+    }
+
+    /// The request, or why it cannot be sent as it is. Contacts nobody.
+    fn payload(&self) -> io::Result<(Method, String, Option<Value>)> {
+        let number = self.number();
         if number == Some(0) {
             return Err(invalid("Expected a positive pull request number"));
         }
         let suffix = number.map(|n| format!("/{n}")).unwrap_or_default();
         let valid_title =
             |v: &str| !v.trim().is_empty() && v.len() <= 1024 && !v.chars().any(char::is_control);
-        let (method, suffix, body) = match *self {
+        Ok(match *self {
             Self::Show(_) => (Method::GET, suffix, None),
             Self::Create {
                 head,
@@ -541,7 +571,12 @@ impl PullAction<'_> {
                     Some(json!({"sha":commit,"merge_method":strategy})),
                 )
             }
-        };
+        })
+    }
+
+    fn send(&self, base_url: &str, token: Option<&str>) -> io::Result<Value> {
+        let number = self.number();
+        let (method, suffix, body) = self.payload()?;
         let result: Value = read_json(request(
             method,
             base_url,
@@ -566,9 +601,46 @@ impl PullAction<'_> {
         }
         Ok(result)
     }
+
+    /// Only a merge that GitHub forbids is followed by a look at whether that is for a stack.
+    fn send_or_explain(&self, base_url: &str, token: Option<&str>) -> io::Result<Value> {
+        self.send(base_url, token).map_err(|error| {
+            let forbidden = error
+                .get_ref()
+                .and_then(|cause| cause.downcast_ref())
+                .is_some_and(|HttpFailure(status, _)| *status == 403);
+            match self {
+                Self::Merge { number, .. } if forbidden => Self::Show(*number)
+                    .send(base_url, token)
+                    .and_then(|pull| {
+                        check_no_stack(
+                            &pull,
+                            "This pull request is in a stack, which Ruca cannot merge. GitHub refused it and merged nothing. Merge it on GitHub, together with any open pull requests below it.",
+                        )
+                    })
+                    .err()
+                    .filter(|told| told.kind() == io::ErrorKind::Unsupported)
+                    .unwrap_or(error),
+                _ => error,
+            }
+        })
+    }
 }
+
+/// GitHub's requests to merge one pull request, now or later, do not take one of a stack.
+pub const STACK_MERGE: &str = "This pull request is in a stack, which Ruca cannot merge. Nothing was sent. Merge it on GitHub, together with any open pull requests below it.";
+pub const STACK_AUTO_MERGE: &str = "This pull request is in a stack, for which only GitHub's page can enable auto-merge. Nothing was sent.";
+
+/// Refuses it with one of the texts above. The kind of the error tells it from other refusals.
+fn check_no_stack(pull: &Value, refusal: &'static str) -> io::Result<()> {
+    if pull["stack"].is_object() {
+        return Err(io::Error::new(io::ErrorKind::Unsupported, refusal));
+    }
+    Ok(())
+}
+
 pub fn pull_action(path: &Path, action: PullAction<'_>) -> io::Result<Value> {
-    action.send(&repository(path)?, token(path)?.as_deref())
+    action.send_or_explain(&repository(path)?, token(path)?.as_deref())
 }
 
 #[cfg(test)]
@@ -652,6 +724,70 @@ mod tests {
         );
         assert!(action.send(&base, Some("local-test")).is_err());
         server.join().unwrap();
+    }
+
+    #[test]
+    fn a_refusal_is_one_short_line_that_repeats_no_sign_in() {
+        let said = |message: &str, more: Value| {
+            let reply = json!({"message": message, "errors": more}).to_string();
+            let (result, _) = service_test::serve(vec![(422, reply)], |origin| {
+                request(Method::GET, origin, "/x", "*/*", None, Some("s3cret"))
+            });
+            let error = result.unwrap_err();
+            let cause = error.get_ref().unwrap().downcast_ref();
+            let HttpFailure(status, said) = cause.unwrap();
+            assert_eq!(*status, 422);
+            said.clone()
+        };
+        let more = json!([{"message": "Two.\r\n"}, "\u{1b}[31mThree\u{202e}", {"code": "x"}, 4]);
+        assert_eq!(said("One\n\n one.", more), "One one. Two. Three");
+        assert_eq!(said(&"가".repeat(5000), Value::Null), "가".repeat(300));
+        assert_eq!(said("No s3\u{200b}cret here", Value::Null), "");
+        assert_eq!(said("", json!(["Bearer s3cret"])), "");
+        assert_eq!(said("", json!(["Only this."])), "Only this");
+    }
+
+    #[test]
+    fn a_merge_github_forbids_for_a_stack_says_so_and_others_send_one_request() {
+        let commit = "3".repeat(40);
+        let merge = |replies: Vec<(u16, Value)>| {
+            let steps = replies
+                .into_iter()
+                .map(|(status, v)| (status, v.to_string()));
+            let action = PullAction::Merge {
+                number: 23,
+                commit: &commit,
+                strategy: MergeStrategy::Merge,
+            };
+            let (result, requests) = service_test::serve(steps.collect(), |origin| {
+                action.send_or_explain(&format!("{origin}/repos/acme/repo/pulls"), Some("test"))
+            });
+            let sent: Vec<_> = requests.into_iter().map(|r| r.method).collect();
+            (result.map_err(|e| e.to_string()), sent)
+        };
+        let forbidden = json!({"message":"Merging stacked PRs via this endpoint is not supported"});
+        let (stacked, sent) = merge(vec![
+            (403, forbidden.clone()),
+            (200, json!({"number":23,"stack":{"number":5}})),
+        ]);
+        let stacked = stacked.unwrap_err();
+        assert!(
+            stacked.starts_with("This pull request is in a stack"),
+            "{stacked}"
+        );
+        assert!(stacked.contains("merged nothing"), "{stacked}");
+        assert_eq!(sent, ["PUT", "GET"]);
+        // Not in one, or it cannot be told: what GitHub answered stays.
+        for look in [(200, json!({"number":23,"stack":null})), (502, json!({}))] {
+            let (refused, _) = merge(vec![(403, forbidden.clone()), look]);
+            assert!(refused.unwrap_err().contains("HTTP 403"));
+        }
+        let (refused, sent) = merge(vec![(409, json!({}))]);
+        assert!(refused.unwrap_err().contains("HTTP 409"));
+        assert_eq!(sent, ["PUT"]);
+        let (merged, sent) = merge(vec![(200, json!({"merged":true,"sha":commit}))]);
+        assert!(merged.is_ok());
+        assert_eq!(sent, ["PUT"]);
     }
 
     #[test]

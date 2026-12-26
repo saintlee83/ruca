@@ -235,7 +235,7 @@ fn the_pull_request_linked_in_checks_is_listed_and_unlinked_like_the_others() ->
     let link = PullLink {
         repo: "team/app".into(),
         number: 7,
-        hidden: false,
+        ..Default::default()
     };
     let store = h.state().store.clone();
     store.set_pull_link(&project, &topic, link.clone())?;

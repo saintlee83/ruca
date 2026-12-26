@@ -1,9 +1,12 @@
 //! Read-only branch comparisons. Only fully qualified local and remote-tracking
 //! branch names from the picker can become overrides. Resolve to immutable
 //! object IDs before diffing so abbreviated names cannot select a same-named tag.
+pub mod branch;
 pub mod editor;
 pub mod file;
+pub mod filters;
 pub mod history;
+pub mod numstat;
 pub mod picture;
 pub mod pull_text;
 
@@ -56,6 +59,13 @@ pub(crate) fn command(path: &Path) -> Command {
             "core.quotePath=false",
         ]);
     cmd
+}
+
+/// [`command`] for what reads files of the working tree.
+pub(crate) fn files_command(path: &Path) -> io::Result<Command> {
+    let mut cmd = command(path);
+    cmd.args(filters::off(path, true)?.options);
+    Ok(cmd)
 }
 
 pub(crate) fn current_head(path: &Path) -> io::Result<Option<String>> {
@@ -285,10 +295,17 @@ pub fn read(worktree: &Path, base: &Base, scope: Scope) -> io::Result<(String, C
     snapshot(worktree, base, scope).map(|(revision, changes)| (revision.reference, changes))
 }
 
-fn diff(path: &Path) -> Command {
-    let mut git = command(path);
-    git.args(["diff", "--no-ext-diff", "--no-textconv", "--no-color"]);
-    git
+/// `files` for a diff that reads files of the working tree.
+const DIFF: [&str; 4] = ["diff", "--no-ext-diff", "--no-textconv", "--no-color"];
+
+fn diff(path: &Path, files: bool) -> io::Result<Command> {
+    let mut git = if files {
+        files_command(path)?
+    } else {
+        command(path)
+    };
+    git.args(DIFF);
+    Ok(git)
 }
 
 fn range(git: &mut Command, target: &Revision, scope: Scope) {
@@ -304,7 +321,7 @@ fn range(git: &mut Command, target: &Revision, scope: Scope) {
 pub fn snapshot(worktree: &Path, base: &Base, scope: Scope) -> io::Result<(Revision, Changes)> {
     let path = root(worktree)?;
     let target = comparison(&path, base)?;
-    let mut git = diff(&path);
+    let mut git = diff(&path, scope == Scope::WorkingTree)?;
     range(&mut git, &target, scope);
     git.arg("--");
     Ok((target, bounded_output(git)?))
@@ -328,7 +345,11 @@ pub fn review_patch(
         return snapshot(worktree, base, scope).map(|(revision, list)| (Some(revision), list));
     }
     let path = root(worktree)?;
-    let mut git = diff(&path);
+    let files = match view {
+        ChangeView::Branch => scope == Scope::WorkingTree,
+        view => view != ChangeView::Staged,
+    };
+    let mut git = diff(&path, files)?;
     git.args([
         "--full-index",
         "--src-prefix=a/",

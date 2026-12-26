@@ -85,10 +85,7 @@ pub(super) fn clean(path: &Path) -> io::Result<()> {
     Ok(())
 }
 pub(super) fn check_project(store: &Store, p: &Project, path: &Path) -> io::Result<()> {
-    if p.kind != ProjectKind::Git
-        || path.parent() != Some(store.retirement_root(p)?.as_path())
-        || path == p.path
-    {
+    if p.kind != ProjectKind::Git || !store.manages_worktree(p, path)? || path == p.path {
         return Err(invalid(
             "Select a direct managed linked checkout of this Git project",
         ));

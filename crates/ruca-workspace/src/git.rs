@@ -1,14 +1,15 @@
 use std::{
     ffi::OsStr,
     fs,
-    io::{self, ErrorKind},
+    io::{self, ErrorKind, Read, Seek},
     path::{Path, PathBuf},
     process::{Command, Output, Stdio},
+    time::Duration,
 };
 
 use crate::{Project, ProjectKind, Workspace, canonical_path, directory, invalid};
 mod fork;
-mod missing;
+pub(crate) mod missing;
 
 #[derive(Clone, Copy)]
 pub(super) enum Start<'a> {
@@ -43,6 +44,35 @@ pub(super) fn git(path: &Path) -> Command {
         command.creation_flags(0x08000000); // CREATE_NO_WINDOW
     }
     command
+}
+
+/// What the Git of `command` says, unless it has not ended within `limit`: then it is stopped.
+pub fn output_within(command: &mut Command, limit: Duration) -> io::Result<Output> {
+    use crate::index::remote::{ended_within, stop};
+    // Files, not pipes: Git can then be waited for, and stopped, without reading along.
+    let (mut out, mut err) = (tempfile::tempfile()?, tempfile::tempfile()?);
+    command.stdout(out.try_clone()?).stderr(err.try_clone()?);
+    // Whatever it starts is stopped with it.
+    #[cfg(unix)]
+    std::os::unix::process::CommandExt::process_group(command, 0);
+    let mut child = command.spawn()?;
+    let Some(status) = ended_within(&mut child, limit)? else {
+        stop(&mut child);
+        return Err(io::Error::new(
+            ErrorKind::TimedOut,
+            format!("Git did not answer within {limit:?}."),
+        ));
+    };
+    let read = |file: &mut fs::File| -> io::Result<Vec<u8>> {
+        let mut bytes = vec![];
+        file.rewind()?;
+        file.read_to_end(&mut bytes).map(|_| bytes)
+    };
+    Ok(Output {
+        status,
+        stdout: read(&mut out)?,
+        stderr: read(&mut err)?,
+    })
 }
 
 pub(super) fn checked(output: Output) -> io::Result<Vec<u8>> {
@@ -131,6 +161,13 @@ pub(crate) fn primary_root(checkout: PathBuf) -> io::Result<PathBuf> {
     ))
 }
 
+pub(crate) fn inside_git_dir(path: &Path) -> io::Result<bool> {
+    let out = git(path)
+        .args(["rev-parse", "--is-inside-git-dir"])
+        .output()?;
+    Ok(out.status.success() && git_line(&out.stdout)? == "true")
+}
+
 fn verify_checkout(project: &Project) -> io::Result<()> {
     if project.kind != ProjectKind::Git || root(&project.path)?.as_ref() != Some(&project.path) {
         return Err(invalid(format!(
@@ -142,12 +179,12 @@ fn verify_checkout(project: &Project) -> io::Result<()> {
 }
 
 #[cfg(unix)]
-fn git_path(bytes: &[u8]) -> PathBuf {
+pub(super) fn git_path(bytes: &[u8]) -> PathBuf {
     use std::os::unix::ffi::OsStrExt;
     OsStr::from_bytes(bytes).into()
 }
 #[cfg(not(unix))]
-fn git_path(bytes: &[u8]) -> PathBuf {
+pub(super) fn git_path(bytes: &[u8]) -> PathBuf {
     String::from_utf8_lossy(bytes).into_owned().into()
 }
 
@@ -306,10 +343,7 @@ pub(super) fn add_worktree(
     {
         return Err(invalid("A worktree cannot be placed inside Git metadata"));
     }
-    let in_git_dir = git(&parent)
-        .args(["rev-parse", "--is-inside-git-dir"])
-        .output()?;
-    if in_git_dir.status.success() && git_line(&in_git_dir.stdout)? == "true" {
+    if inside_git_dir(&parent)? {
         return Err(invalid("A worktree cannot be placed inside Git metadata"));
     }
     let resolved = match start {
@@ -333,9 +367,22 @@ pub(super) fn add_worktree(
     let base = dest.file_name().unwrap().to_owned();
     let mut dest = dest;
     let _project_mutation = crate::index::activity::begin_in(profile, &project.path)?;
+    let store = crate::Store::new(profile.to_owned());
+    let missing = missing::missing(project)?;
+    if existing && let Some(there) = missing.iter().find(|row| row.has(branch)) {
+        return Err(there.refusal(&store, project)?);
+    }
     let mut suffix = 1u64;
     loop {
-        match fs::create_dir(&dest) {
+        let there = missing.iter().find(|row| row.path == dest);
+        if let Some(there) = there.filter(|_| !choose_available) {
+            return Err(there.refusal(&store, project)?);
+        }
+        let made = match there {
+            Some(_) => Err(ErrorKind::AlreadyExists.into()),
+            None => fs::create_dir(&dest),
+        };
+        match made {
             Ok(()) => break,
             Err(e) if e.kind() == ErrorKind::AlreadyExists && choose_available => {
                 suffix += 1;
@@ -357,13 +404,11 @@ pub(super) fn add_worktree(
         })?;
     let mut stray_branch = false;
     let result = (|| {
-        let store = crate::Store::new(profile.to_owned());
         store.forget_previous(project, &dest)?;
         let _destination_mutation = crate::index::activity::begin_in(profile, &dest)?;
         let mut add = git(&project.path);
         let _one_add =
             crate::index::activity::serialize_worktree_add(profile, &project.path, &mut add)?;
-        missing::drop_registration(&store, project, &dest)?;
         if let Start::Fork(source, identity) = start {
             // The source may have changed while another add held the gate.
             fork::verify(&store, project, source, identity)?;
@@ -419,7 +464,7 @@ pub(super) fn add_worktree(
         is_main: false,
     };
     if let Some((plan, root)) = parent_plan.zip(child_root.as_ref()) {
-        plan.record(&crate::Store::new(profile.to_owned()), project,&workspace,root).map_err(|e|io::Error::other(format!("Git created branch {branch} at {}, but its parent was not recorded: {e}. Inspect this existing checkout and confirm its parent with worktree set-parent.",workspace.path.display())))?;
+        plan.record(&store, project,&workspace,root).map_err(|e|io::Error::other(format!("Git created branch {branch} at {}, but its parent was not recorded: {e}. Inspect this existing checkout and confirm its parent with worktree set-parent.",workspace.path.display())))?;
     }
     Ok(workspace)
 }

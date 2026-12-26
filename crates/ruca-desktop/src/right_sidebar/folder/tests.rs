@@ -1,4 +1,7 @@
 use super::*;
+
+mod shared_commit;
+
 use crate::{Form, configure_style, state::Settings};
 use egui::accesskit::Role;
 use egui_kittest::{Harness, kittest::Queryable};

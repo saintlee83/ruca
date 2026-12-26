@@ -480,6 +480,7 @@ fn chosen(number: u64, hidden: bool) -> Option<PullLink> {
         repo: "example/demo".into(),
         number,
         hidden,
+        ..Default::default()
     })
 }
 
@@ -533,6 +534,16 @@ fn the_panel_unlinks_from_its_menu_and_offers_the_link_again() {
     h.get_by_label("Link PR #23").click();
     h.run_steps(1);
     assert_eq!(h.state_mut().checks.chosen.take(), chosen(23, false));
+    // So is one that was unlinked before it.
+    let mut next = branch();
+    next.link = chosen(23, true);
+    let before = ("example/demo".to_owned(), 22);
+    next.link.as_mut().unwrap().also_hidden.push(before);
+    h.state_mut().checks.branch = Some(next);
+    h.run_steps(3);
+    h.get_by_label("Link PR #22").click();
+    h.run_steps(1);
+    assert_eq!(h.state_mut().checks.chosen.take(), chosen(22, false));
     // A link whose pull request cannot be read can still be taken away.
     let mut next = branch();
     next.link = chosen(23, false);

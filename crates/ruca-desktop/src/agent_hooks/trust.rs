@@ -61,7 +61,7 @@ pub(crate) fn before_start(
     cwd: &Path,
     argv: &[OsString],
 ) {
-    let argv = after_setup(argv).to_vec();
+    let argv = crate::without_setup(argv).to_vec();
     let agent = agents::program(&argv).and_then(agents::agent_id);
     let Some(agent @ ("claude" | "codex")) = agent else {
         return;
@@ -77,14 +77,6 @@ pub(crate) fn before_start(
         _ => Ok(()),
     });
     trust.settle(LIMIT);
-}
-
-/// The agent's own command when [`crate::after_setup`] runs a setup script before it.
-fn after_setup(argv: &[OsString]) -> &[OsString] {
-    match argv {
-        [sh, c, _, name, agent @ ..] if sh == "/bin/sh" && c == "-c" && name == "sh" => agent,
-        _ => argv,
-    }
 }
 
 struct Place {

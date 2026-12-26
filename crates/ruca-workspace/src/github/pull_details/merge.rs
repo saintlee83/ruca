@@ -3,7 +3,7 @@
 
 use super::{Header, PullAction, Revision, access, invalid};
 use crate::accounts::Access;
-use crate::github::{HttpFailure, MergeStrategy};
+use crate::github::{HttpFailure, MergeStrategy, STACK_MERGE, check_no_stack};
 use std::{io, path::Path};
 
 /// What the user confirms: one revision, its branches and the account that read it.
@@ -83,6 +83,8 @@ impl Reviewed {
         if current.revision != self.revision || current.base != self.base {
             return Err(changed());
         }
+        // GitHub's request for one merge does not take a stack. The one that does merges others too.
+        check_no_stack(&now.item, STACK_MERGE)?;
         let action = PullAction::Merge {
             number,
             commit: &self.revision.head,
@@ -263,6 +265,7 @@ mod tests {
             ("/base/repo/full_name", json!("other/repo")),
             ("/state", json!("closed")),
             ("/draft", json!(true)),
+            ("/stack", json!({"number":3})),
         ] {
             let (result, requests) = run(vec![(200, with(&[(pointer, value)]))]);
             let error = result.unwrap_err().to_string();

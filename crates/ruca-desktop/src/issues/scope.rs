@@ -284,6 +284,7 @@ impl Batch {
                 pages,
                 rows: vec![],
                 total: None,
+                access: None,
             });
         }
     }
@@ -519,8 +520,9 @@ impl Batch {
         if let Some(at) = picked {
             let row = &rows[at];
             let project = row.project.clone();
+            let page = self.results.get(&project.path)?.as_ref().ok()?;
             let detail = if self.kind == Kind::Issue {
-                let issue = Issue::from_item(row.item)?;
+                let issue = Issue::from_item(row.item)?.read_by(&page.access);
                 let panel =
                     details::Details::open(0, &issue, &project.path, ui.ctx(), Remote::Origin);
                 Detail::Issue(Box::new(issue), Box::new(panel))
@@ -528,6 +530,7 @@ impl Batch {
                 Detail::Pull(Box::new(Pulls::selected_task(
                     &project.path,
                     row.item,
+                    &page.access,
                     ui.ctx(),
                 )?))
             };
@@ -685,6 +688,7 @@ mod tests {
             })],
             pages: 1,
             total: Some(1),
+            access: Some(Default::default()),
         }
     }
     fn loaded(app: &mut Desktop) {

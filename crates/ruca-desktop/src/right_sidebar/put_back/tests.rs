@@ -1,6 +1,6 @@
 use super::*;
 use crate::{Store, configure_style};
-use egui_kittest::Harness;
+use egui_kittest::{Harness, kittest::Queryable};
 use std::fs;
 use std::time::{Duration, Instant};
 
@@ -408,6 +408,125 @@ fn the_menu_undoes_the_explorer_s_last_change_once_and_only_its_own() -> io::Res
         assert!(dir.join("second").exists() && !dir.join("third").exists());
         assert!(!allowed(&h, Action::Undo));
     }
+    Ok(())
+}
+
+#[test]
+fn an_undone_rename_or_move_takes_only_what_was_moved_and_can_be_tried_again() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let (mut h, dir, _) = window(root.path())?;
+    let workspace = h.state().workspace.clone().unwrap();
+    let said = |h: &Window, text: &str| {
+        let error = h.state().error.clone().unwrap_or_default();
+        assert!(error.contains(text) && h.state().tree_can_undo(), "{error}");
+    };
+    let text = |name: &str| fs::read_to_string(dir.join(name));
+    h.state_mut().change_entry(Prompt::Rename {
+        workspace: workspace.clone(),
+        path: "notes".into(),
+        name: "second".into(),
+    })?;
+    fs::write(dir.join("notes"), "new")?;
+    undo(&mut h);
+    said(&h, "That name is taken");
+    assert!(h.state().prompt.is_none());
+    fs::remove_file(dir.join("notes"))?;
+
+    // Another file has the name by now. The user decides about that one.
+    fs::rename(dir.join("second"), dir.join("third"))?;
+    undo(&mut h);
+    said(&h, "Could not undo the change to second");
+    fs::write(dir.join("second"), "other")?;
+    undo(&mut h);
+    said(&h, "not what you renamed");
+    let asked = h.state_mut().prompt.take();
+    assert!(matches!(asked, Some(Prompt::Rename { path, name, .. })
+        if path == Path::new("second") && name == "notes"));
+    assert_eq!(text("second")?, "other");
+    assert!(!dir.join("notes").exists());
+    fs::remove_file(dir.join("second"))?;
+    fs::rename(dir.join("third"), dir.join("second"))?;
+    undo(&mut h);
+    assert_eq!(h.state().error, None);
+    assert_eq!(text("notes")?, "first");
+    assert!(!h.state().tree_can_undo());
+
+    h.state_mut().change_entry(Prompt::Move {
+        workspace,
+        path: "notes".into(),
+        folder: "docs".into(),
+    })?;
+    fs::rename(dir.join("docs/notes"), dir.join("docs/kept"))?;
+    fs::write(dir.join("docs/notes"), "other")?;
+    undo(&mut h);
+    said(&h, "not what you moved");
+    let asked = h.state_mut().prompt.take();
+    assert!(matches!(asked, Some(Prompt::Move { path, folder, .. })
+        if path == Path::new("docs/notes") && folder.is_empty()));
+    assert_eq!(text("docs/notes")?, "other");
+    fs::rename(dir.join("docs/kept"), dir.join("docs/notes"))?;
+    undo(&mut h);
+    assert_eq!(h.state().error, None);
+    assert_eq!(text("notes")?, "first");
+    Ok(())
+}
+
+#[test]
+fn delete_by_key_asks_about_the_rows_in_the_tree_and_names_each_of_them() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let (mut h, dir, _) = window(root.path())?;
+    let names: Vec<_> = (0..12).map(|n| format!("file {n:02}")).collect();
+    for name in &names {
+        fs::write(dir.join(name), "")?;
+    }
+    let tree = h.state_mut().explorer.as_mut().unwrap();
+    tree.refresh_by_hand();
+    tree.toggle(Path::new("docs"));
+    crate::tests::tree_read(&mut h);
+    let delete = |h: &mut Window, picked: &[&str]| {
+        let app = h.state_mut();
+        app.tree_selection = picked.iter().map(PathBuf::from).collect();
+        app.tree_anchor = app.tree_selection.last().cloned();
+        app.tree_keys = true;
+        h.key_press(egui::Key::Delete);
+        h.run_steps(2);
+    };
+    let asked = |h: &mut Window| {
+        let asked = match h.state_mut().prompt.take() {
+            Some(Prompt::Trash { path, .. }) => vec![path],
+            Some(Prompt::TrashMany { paths, .. }) => paths,
+            _ => vec![],
+        };
+        // The tree gets the keyboard back from the dialog.
+        h.run_steps(8);
+        asked
+    };
+    delete(&mut h, &["docs/guide.md", "notes"]);
+    assert_eq!(asked(&mut h), ["docs/guide.md", "notes"].map(PathBuf::from));
+
+    // What is folded away is no longer among the rows, nor is it what the keys are at.
+    h.state_mut().explorer.as_mut().unwrap().collapse_all();
+    h.run_steps(2);
+    delete(&mut h, &["docs/guide.md", "notes"]);
+    assert_eq!(asked(&mut h), [PathBuf::from("notes")]);
+    delete(&mut h, &["notes", "docs/guide.md"]);
+    assert_eq!(asked(&mut h), [PathBuf::from("notes")]);
+    delete(&mut h, &["docs/guide.md"]);
+    assert!(asked(&mut h).is_empty());
+    // A row that was only just taken out of the selection is not the one meant.
+    delete(&mut h, &["notes"]);
+    asked(&mut h);
+    h.state_mut().tree_anchor = Some("docs".into());
+    h.key_press(egui::Key::Delete);
+    h.run_steps(2);
+    assert_eq!(asked(&mut h), [PathBuf::from("notes")]);
+
+    let picked: Vec<_> = names.iter().map(String::as_str).collect();
+    delete(&mut h, &picked);
+    for name in &names {
+        assert!(h.query_all_by_value(name).next().is_some(), "{name}");
+    }
+    assert_eq!(asked(&mut h).len(), names.len());
     Ok(())
 }
 

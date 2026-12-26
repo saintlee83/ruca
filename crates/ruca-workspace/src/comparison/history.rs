@@ -35,7 +35,7 @@ pub struct Reference {
     pub id: String,
 }
 
-#[derive(Debug, Default)]
+#[derive(Clone, Debug, Default)]
 pub struct Row {
     /// Empty for a connector between two graph lanes.
     pub id: String,
@@ -72,7 +72,7 @@ pub fn valid_id(id: &str) -> bool {
     matches!(id.len(), 40 | 64) && id.bytes().all(|b| b.is_ascii_hexdigit())
 }
 
-fn git(path: &Path) -> Command {
+pub(super) fn git(path: &Path) -> Command {
     let mut git = command(path);
     git.env("GIT_NO_REPLACE_OBJECTS", "1")
         .stderr(Stdio::null())
@@ -113,10 +113,15 @@ fn commit(line: &str) -> Option<Row> {
 /// would read all of a large history first.
 pub fn recent(worktree: &Path, limit: usize) -> io::Result<Vec<Row>> {
     let path = root(worktree)?;
-    if current_head(&path)?.is_none() {
+    let Some(head) = current_head(&path)? else {
         return Ok(vec![]);
-    }
-    let mut log = git(&path);
+    };
+    log(&path, limit, &[&head]).map(|(rows, _)| rows)
+}
+
+/// The latest commits of `range`, given by full IDs, and whether their text was cut off.
+pub(super) fn log(path: &Path, limit: usize, range: &[&str]) -> io::Result<(Vec<Row>, bool)> {
+    let mut log = git(path);
     log.args([
         "log",
         "--no-show-signature",
@@ -125,9 +130,11 @@ pub fn recent(worktree: &Path, limit: usize) -> io::Result<Vec<Row>> {
         "--format=%H%x00%aI%x00%x00%an%x00%s",
     ])
     .arg(format!("--max-count={limit}"))
+    .args(range)
     .arg("--");
     let text = bounded_output(log)?;
-    Ok(complete_lines(&text).filter_map(commit).collect())
+    let rows = complete_lines(&text).filter_map(commit).collect();
+    Ok((rows, text.truncated))
 }
 
 /// Values passed to log are full object IDs from the live local ref list.
@@ -234,7 +241,7 @@ fn missing() -> io::Error {
     invalid("This commit is no longer available. Refresh the graph or select another commit.")
 }
 
-fn metadata(path: &Path, id: &str) -> io::Result<Details> {
+pub(super) fn metadata(path: &Path, id: &str) -> io::Result<Details> {
     if !valid_id(id) {
         return Err(missing());
     }
@@ -280,7 +287,7 @@ fn metadata(path: &Path, id: &str) -> io::Result<Details> {
 
 /// File summaries, whole-commit patches and file tabs must compare the same
 /// two trees. A root commit is compared to the empty tree.
-fn diff(path: &Path, commit: &Details, options: &[&str]) -> Command {
+pub(super) fn diff(path: &Path, commit: &Details, options: &[&str]) -> Command {
     let mut git = git(path);
     git.args([
         "diff-tree",

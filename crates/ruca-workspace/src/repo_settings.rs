@@ -17,6 +17,9 @@ pub struct Settings {
     pub sparse_presets: BTreeMap<String, Vec<String>>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub symlink_paths: Vec<String>,
+    /// Where new worktrees go instead of the place they share with those of other projects.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub worktree_folder: Option<PathBuf>,
 }
 impl Settings {
     /// Where a new worktree starts when `base` or nothing is asked for.
@@ -45,6 +48,9 @@ pub(super) struct StoredSettings {
     pub(super) shared_issue_only: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     agents_ask_trust: bool,
+    /// Every folder the project's own `worktree_folder` ever led to.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub(super) worktree_roots: BTreeSet<PathBuf>,
 }
 #[derive(Clone, Serialize, Deserialize)]
 struct PresetMetadata {

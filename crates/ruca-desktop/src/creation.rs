@@ -2,6 +2,7 @@
 mod composer;
 pub(crate) mod file_drop;
 mod lookup;
+pub(crate) mod naming;
 pub(crate) use lookup::Lookup;
 pub(crate) use lookup::pull_number;
 mod setup;
@@ -87,6 +88,7 @@ impl Desktop {
             sparse,
             note,
             name,
+            made_up,
             existing,
         } = asked;
         // A board lane's New workspace gives the worktree that lane's status.
@@ -103,7 +105,11 @@ impl Desktop {
         let suggest = !self.settings.refresh_local_base
             && !self.settings.local_base_suggestion_dismissed
             && !existing;
+        // As in the workspace's details: a branch with a pull request of its own keeps showing it.
+        let reviews = self.listings.get(&project.path).map(|l| &*l.pulls);
+        let adopt_pull = crate::sidebar::workspace_pull(reviews, Some(&branch), None).is_none();
         let store = self.store.clone();
+        let shared = crate::workspace_destination(&self.settings, &project, &branch);
         let target = project.clone();
         let notices = ctx.clone();
         let progress = Progress::default();
@@ -129,6 +135,12 @@ impl Desktop {
                     source.resolve(&store, &target, base.as_deref(), refresh, &notices)?
                 };
                 progress.begin(Phase::CheckingOut, &notices)?;
+                // The project's own folder, as it is chosen by now, comes before the workspace
+                // directory. The store places what goes there.
+                let path = match path {
+                    None if store.repo_settings(&target.path)?.worktree_folder.is_none() => shared,
+                    path => path,
+                };
                 // The workspace directory of the settings, or the project's folder in it, may
                 // not be there yet.
                 if let Some(parent) = path.as_deref().and_then(std::path::Path::parent) {
@@ -156,6 +168,9 @@ impl Desktop {
                 use ruca_workspace::lineage::{Checkout, CreationSource};
                 if let Err(error) = Checkout::read(&target.path, &workspace.path).and_then(|pin| {
                     progress.created(pin.clone());
+                    if made_up {
+                        store.remember_made_up_name(&target, &workspace, &pin)?;
+                    }
                     store.record_workspace_creation(
                         &target,
                         &workspace,
@@ -180,8 +195,9 @@ impl Desktop {
                         format!("Created worktree. Folder attachment failed: {error}"),
                     );
                 }
+                let pin = progress.checkout();
                 if let Err(error) =
-                    source.link(&store, &target, &workspace, progress.checkout().as_ref())
+                    source.link(&store, &target, &workspace, pin.as_ref(), adopt_pull)
                 {
                     crate::toast::warning(
                         &notices,
@@ -270,8 +286,11 @@ impl Desktop {
                         }
                     });
                     if self.last_draft.is_some() {
-                        ui.add(egui::Label::new(error).truncate())
-                            .on_hover_text(error);
+                        // Whole, as it can say what to do, with a command to copy.
+                        egui::ScrollArea::vertical()
+                            .id_salt("creation-error")
+                            .max_height(72.)
+                            .show(ui, |ui| ui.label(error));
                     } else {
                         self.creation_error = None;
                     }

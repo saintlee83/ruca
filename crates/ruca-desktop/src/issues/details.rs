@@ -5,10 +5,13 @@ use super::{Issue, Job, Start, controls, images::Images, people, start, theme};
 use crate::{icons::Icon, toast};
 use eframe::egui::{self, RichText, Ui};
 use egui_commonmark::{CommonMarkCache, CommonMarkViewer};
-use ruca_workspace::github::{
-    MAX_REVIEW_BODY,
-    issues::{COMMENTS_PER_PAGE, Operation, Remote},
-    people::Kind,
+use ruca_workspace::{
+    accounts::Access,
+    github::{
+        MAX_REVIEW_BODY,
+        issues::{COMMENTS_PER_PAGE, Operation, Remote},
+        people::Kind,
+    },
 };
 use serde_json::Value;
 use std::{io, path::Path};
@@ -26,6 +29,9 @@ enum Action {
     Save,
     Post,
 }
+
+/// What GitHub said, and to which account.
+type Reply = (Value, Access);
 
 #[derive(Default)]
 pub(crate) struct Editor {
@@ -105,7 +111,7 @@ pub(super) struct Details {
     comment: Editor,
     leaving: bool,
     refresh_on_resume: bool,
-    pending: Option<(Action, Job<Value>)>,
+    pending: Option<(Action, Job<Reply>)>,
     error: Option<(Action, io::Error)>,
 }
 
@@ -192,10 +198,12 @@ impl Details {
         };
         let path = path.to_owned();
         let remote = self.remote;
+        let access = issue.access.clone();
+        let run = move |operation: Operation<'_>| {
+            target.run_from(&path, remote, access.as_deref(), operation)
+        };
         let job = match action {
-            Action::Read(page) => Job::start(ctx, move || {
-                target.run_from(&path, remote, Operation::Conversation(page))
-            }),
+            Action::Read(page) => Job::start(ctx, move || run(Operation::Conversation(page))),
             Action::Save => {
                 let Some(edit) = &self.edit else { return };
                 if !edit.can_save(issue) {
@@ -204,14 +212,10 @@ impl Details {
                 let before = edit.original.clone();
                 let body = edit.editor.text.clone();
                 Job::start(ctx, move || {
-                    target.run_from(
-                        &path,
-                        remote,
-                        Operation::EditDescription {
-                            before: &before,
-                            body: &body,
-                        },
-                    )
+                    run(Operation::EditDescription {
+                        before: &before,
+                        body: &body,
+                    })
                 })
             }
             Action::Post => {
@@ -219,9 +223,7 @@ impl Details {
                     return;
                 }
                 let body = self.comment.text.clone();
-                Job::start(ctx, move || {
-                    target.run_from(&path, remote, Operation::Comment(&body))
-                })
+                Job::start(ctx, move || run(Operation::Comment(&body)))
             }
         };
         self.error = None;
@@ -271,7 +273,12 @@ impl Details {
         let Some(result) = job.poll() else { return };
         let action = *action;
         self.pending = None;
-        match result.and_then(|value| self.accept(action, value, issue)) {
+        let accepted = result.and_then(|(value, access)| {
+            self.accept(action, value, issue)?;
+            issue.access = Some(Box::new(access));
+            Ok(())
+        });
+        match accepted {
             Ok(()) => match action {
                 Action::Save => toast::info(ctx, "Description saved"),
                 Action::Post => toast::info(ctx, "Comment posted"),
@@ -809,7 +816,7 @@ mod tests {
             },
         });
         draft.comment.text = "My reply".into();
-        draft.pending = Some((Action::Read(1), Job::start(&ctx, || Ok(Value::Null))));
+        draft.pending = Some((Action::Read(1), Job::start(&ctx, || Ok(Default::default()))));
         let mut draft = draft.park().unwrap();
         assert_eq!(draft.at, 0);
         assert!(draft.comments.is_empty() && draft.posted.is_empty() && !draft.busy());
@@ -817,7 +824,10 @@ mod tests {
         assert!(edit.can_save(&Issue::from_item(&item("Original")).unwrap()));
         assert!(!edit.can_save(&Issue::from_item(&item("Updated elsewhere")).unwrap()));
         assert_eq!(draft.comment.text, "My reply");
-        draft.pending = Some((Action::Post, Job::start(&ctx, || Ok(comment(8)))));
+        draft.pending = Some((
+            Action::Post,
+            Job::start(&ctx, || Ok((comment(8), Access::default()))),
+        ));
         let mut draft = draft.park().unwrap();
         assert!(draft.writing());
         let mut issue = Issue::from_item(&item("Original")).unwrap();
@@ -907,6 +917,66 @@ mod tests {
                     outcome: Outcome::default(),
                 },
             )
+    }
+
+    #[test]
+    fn an_issue_is_only_changed_by_the_account_that_read_it() {
+        let root = tempfile::tempdir().unwrap();
+        for args in [
+            &["init", "-q"][..],
+            &["remote", "add", "origin", "https://github.com/owner/repo"],
+        ] {
+            let mut git = std::process::Command::new("git");
+            let done = git.arg("-C").arg(root.path()).args(args).status();
+            assert!(done.unwrap().success());
+        }
+        // This page has no account, so no selection can match it.
+        let mut issue = Issue::from_item(&item("Original")).unwrap();
+        let ctx = egui::Context::default();
+        let mut detail = Details::new(0);
+        detail.comment.text = "My reply".into();
+        detail.edit = Some(Edit {
+            original: "Original".into(),
+            editor: Editor {
+                text: "My edit".into(),
+                ..Default::default()
+            },
+        });
+        let settle = |detail: &mut Details, issue: &mut Issue| {
+            let until = std::time::Instant::now() + std::time::Duration::from_secs(90);
+            while detail.busy() {
+                detail.poll(issue, &ctx);
+                assert!(std::time::Instant::now() < until);
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+        };
+        for action in [Action::Post, Action::Save] {
+            detail.submit(action, &issue, root.path(), &ctx);
+            settle(&mut detail, &mut issue);
+            let (failed, error) = detail.error.take().unwrap();
+            assert_eq!(failed, action);
+            assert!(error.to_string().contains("account changed"), "{error}");
+        }
+        assert_eq!(detail.comment.text, "My reply");
+        assert_eq!(detail.edit.as_ref().unwrap().editor.text, "My edit");
+
+        // What is read tells who may change it, also after a change.
+        let read = |issue: &Issue| match issue.item(Remote::Origin) {
+            Some(people::Item::Issue(.., access)) => access.is_some(),
+            _ => false,
+        };
+        assert!(!read(&issue));
+        let page = json!({"issue": item("Original"), "items": []});
+        for (action, value) in [
+            (Action::Read(1), page),
+            (Action::Post, comment(3)),
+            (Action::Save, item("My edit")),
+        ] {
+            let job = Job::start(&ctx, || Ok((value, Access::default())));
+            detail.pending = Some((action, job));
+            settle(&mut detail, &mut issue);
+            assert!(detail.error.is_none() && read(&issue), "{action:?}");
+        }
     }
 
     #[test]
@@ -1119,7 +1189,8 @@ mod tests {
         let (tx, rx) = mpsc::channel();
         let job = Job::start(&h.ctx, move || {
             let _ = rx.recv_timeout(Duration::from_secs(10));
-            Ok(json!({"issue":item("Refreshed"),"items":[comment(1),comment(2)]}))
+            let page = json!({"issue":item("Refreshed"),"items":[comment(1),comment(2)]});
+            Ok((page, Access::default()))
         });
         h.state_mut().detail.pending = Some((Action::Read(1), job));
         h.run_steps(3);

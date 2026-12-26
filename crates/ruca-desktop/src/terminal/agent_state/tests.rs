@@ -18,6 +18,7 @@ struct Fixture {
 
 impl Fixture {
     fn new(root: &Path) -> io::Result<Self> {
+        crate::terminal::session_title::TEST_PROMPT.set(true);
         let store = Store::new(root.join("profile"));
         let folder = root.join("project");
         fs::create_dir(&folder)?;
@@ -471,5 +472,144 @@ fn a_bell_and_the_end_of_its_turn_are_one_notification() -> io::Result<()> {
         matches!(&said[..], [one] if one.ends_with("needs your input.")),
         "{said:?}"
     );
+    Ok(())
+}
+
+#[test]
+fn a_first_prompt_counts_only_where_an_agent_that_was_started_here_reads_it() -> io::Result<()> {
+    let temp = tempfile::tempdir()?;
+    let mut f = Fixture::new(&temp.path().canonicalize()?)?;
+    let prompt = b"Fix the login page\r";
+    let own = Some(("Fix the login page".to_owned(), true));
+    let next = |f: &mut Fixture, state: &str| {
+        // Two reports in one tick of the file system's clock would be one.
+        std::thread::sleep(Duration::from_millis(20));
+        f.says(state);
+        f.pane().poll();
+        f.pane().take_work()
+    };
+    let starts = |f: &mut Fixture, argv: &[&str]| {
+        let argv: Vec<_> = argv.iter().map(Into::into).collect();
+        f.pane().started_with(&argv);
+        f.pane().title = "claude".into();
+    };
+    // A shell's line, and one kept from an earlier run of Ruca in the middle of a conversation.
+    assert_eq!(next(&mut f, "idle"), None);
+    f.pane().note_input(prompt);
+    f.pane().title = "claude".into();
+    f.pane().note_input(prompt);
+    assert_eq!(next(&mut f, "working"), None);
+
+    // What was typed first where the agent has not said a word can be a password.
+    fs::remove_file(&f.report)?;
+    f.pane().reported = Default::default();
+    let setup = ["/bin/sh", "-c", "./setup\nexec \"$@\"", "sh", "claude"];
+    starts(&mut f, &setup);
+    f.pane().note_input(b"correct horse battery\r");
+    assert_eq!(next(&mut f, "idle"), None);
+    // Nor is it a prompt when the agent does not set to work.
+    for other in [&b"claude opus\r"[..], b"/add-dir ~/my files\r", b"/init\r"] {
+        f.pane().note_input(other);
+        assert_eq!(next(&mut f, "idle"), None);
+    }
+    f.pane().note_input(b"/init\r");
+    assert_eq!(next(&mut f, "working"), None);
+    // An answer, whatever the pane made of the question once a key was pressed.
+    assert_eq!(next(&mut f, "waiting"), None);
+    f.pane().note_input(b"1\r");
+    assert_eq!(next(&mut f, "done"), None);
+    f.pane().note_input(prompt);
+    // Too short a turn to be seen working.
+    assert_eq!(next(&mut f, "done"), own);
+    f.pane().note_input(b"And the other page\r");
+    assert_eq!(next(&mut f, "working"), None);
+
+    // The agent got something first that cannot be told.
+    for missed in [&b"Fix the login\x1b[D page\r"[..], b"Use my password\r"] {
+        assert_eq!(next(&mut f, "idle"), None);
+        starts(&mut f, &["claude"]);
+        if missed.starts_with(b"Use") {
+            assert_eq!(next(&mut f, "waiting"), None);
+        }
+        f.pane().note_input(missed);
+        assert_eq!(next(&mut f, "working"), None);
+        assert_eq!(next(&mut f, "done"), None);
+        f.pane().note_input(b"And the other page\r");
+        assert_eq!(next(&mut f, "working"), None);
+    }
+
+    starts(&mut f, &["claude", "--", "Fix the login page"]);
+    assert_eq!(f.pane().take_work(), own);
+    // Behind a setup script the agent gets it later, whatever the script asks for.
+    starts(
+        &mut f,
+        &[&setup[..], &["--", "Fix the login page"]].concat(),
+    );
+    f.pane().note_input(b"correct horse battery\r");
+    assert_eq!(f.pane().take_work(), None);
+    assert_eq!(next(&mut f, "idle"), None);
+    assert_eq!(next(&mut f, "working"), own);
+
+    starts(&mut f, &["claude"]);
+    assert_eq!(next(&mut f, "idle"), None);
+    let _ = f.pane().type_from_cli("Fix the login page", true, false);
+    let theirs = own.clone().map(|(text, _)| (text, false));
+    assert_eq!(next(&mut f, "working"), theirs);
+
+    // Without the setting nothing is kept, not even for when it is turned on again.
+    starts(&mut f, &["claude"]);
+    assert_eq!(next(&mut f, "idle"), None);
+    f.pane().note_input(prompt);
+    let ctx = egui::Context::default();
+    for on in [false, true] {
+        f.app.settings.workspace_auto_name = on;
+        f.app.name_workspaces(&ctx, &[]);
+    }
+    assert_eq!(next(&mut f, "working"), None);
+    Ok(())
+}
+
+#[test]
+fn an_answer_to_the_agent_s_question_is_not_its_title() -> io::Result<()> {
+    let temp = tempfile::tempdir()?;
+    let mut f = Fixture::new(&temp.path().canonicalize()?)?;
+    let types = |f: &mut Fixture, line: &[u8]| {
+        f.pane().poll();
+        f.pane().note_input(line);
+        f.pane().label().to_owned()
+    };
+    for (agent, answer, prompt) in [("gemini", "waiting", "idle"), ("claude", "working", "done")] {
+        f.pane().started_with(&[agent.into()]);
+        f.pane().title = agent.into();
+        f.agent_says(agent, answer);
+        assert_eq!(types(&mut f, b"correct horse battery\r"), agent);
+        std::thread::sleep(Duration::from_millis(20));
+        f.agent_says(agent, prompt);
+        assert_eq!(types(&mut f, b"Fix the login page\r"), "Fix the login page");
+    }
+    // One that never says a word.
+    fs::remove_file(&f.report)?;
+    f.pane().reported = Default::default();
+    f.pane().started_with(&["goose".into()]);
+    assert_eq!(types(&mut f, b"Write the docs\r"), "Write the docs");
+    Ok(())
+}
+
+/// Codex says its state to the terminal.
+#[test]
+fn a_first_prompt_typed_to_codex_counts_too() -> io::Result<()> {
+    let temp = tempfile::tempdir()?;
+    let mut f = Fixture::new(&temp.path().canonicalize()?)?;
+    f.pane().started_with(&["codex".into()]);
+    let mut turn = |state: &str| {
+        f.pane().note_input("로그인 페이지를 고쳐줘\r".as_bytes());
+        f.prints(&codex(state));
+        f.pane().poll();
+        f.pane().take_work()
+    };
+    // It was not ready, as while it asks to sign in.
+    assert_eq!(turn("idle"), None);
+    let own = ("로그인 페이지를 고쳐줘".to_owned(), true);
+    assert_eq!(turn("working"), Some(own));
     Ok(())
 }

@@ -12,6 +12,9 @@ use std::io;
 
 pub struct Grant(pub(super) Forge);
 impl Grant {
+    pub(crate) fn github_com(api: github::ReviewStackApi) -> Self {
+        Self(Forge::Github(api))
+    }
     pub fn pin(store: &Store, project: &Project, origin: &str) -> io::Result<Self> {
         let scope = Self(Forge::Github(github::ReviewStackApi::pinned(
             store, project, origin,
@@ -137,10 +140,11 @@ pub fn failure(reason: &'static str, code: &'static str) -> Value {
     };
     json!({"ok":false,"reason":reason,"code":code,"error":message})
 }
+fn http(e: &io::Error) -> Option<&github::HttpFailure> {
+    e.get_ref()?.downcast_ref()
+}
 fn status(e: &io::Error) -> Option<u16> {
-    e.get_ref()?
-        .downcast_ref::<github::HttpFailure>()
-        .map(|s| s.0)
+    http(e).map(|s| s.0)
 }
 fn stack_failure(e: io::Error, created: bool) -> Value {
     if let Some(m) = e
@@ -149,12 +153,16 @@ fn stack_failure(e: io::Error, created: bool) -> Value {
     {
         return failure(m.0, "validation");
     }
-    match (status(&e), created) {
+    let mut failure = match (status(&e), created) {
         (Some(404), false) => failure("stacks_unavailable", "validation"),
         (Some(404), true) => failure("stack_registration_unavailable", "validation"),
         (_, true) => failure("stack_registration_failed", "unknown"),
         _ => failure("stack_parent_unverified", "unknown"),
+    };
+    if let Some(http) = http(&e).filter(|http| !http.1.is_empty()) {
+        failure["githubMessage"] = json!(http.1);
     }
+    failure
 }
 impl Grant {
     fn lookup(&self, p: &Pair, id: RepoId, parent: bool) -> Result<Option<Review>, Value> {
@@ -165,26 +173,26 @@ impl Grant {
         match values.as_array().map(Vec::as_slice) {
             Some([]) => Ok(None),
             Some([v]) => {
+                let mut found = p.clone();
+                // GitHub keeps the base commit a pull request was opened with when that branch
+                // moves on, so it does not say whether this is the pair.
                 if !parent
-                    && v["base"]["ref"] != p.base
                     && let (Some(base), Some(tip)) =
                         (v["base"]["ref"].as_str(), v["base"]["sha"].as_str())
                 {
-                    let mut other = p.clone();
-                    other.base = base.to_owned();
-                    other.base_oid = tip.to_owned();
-                    let review = self
-                        .0
-                        .review(v, &other, id, false)
-                        .map_err(|_| failure("stack_parent_unverified", "unknown"))?;
+                    found.base = base.to_owned();
+                    found.base_oid = tip.to_owned();
+                }
+                let review = self
+                    .0
+                    .review(v, &found, id, parent)
+                    .map_err(|_| failure("stack_parent_unverified", "unknown"))?;
+                if found.base != p.base {
                     let mut err = failure("stack_existing_review_other_base", "validation");
                     err["createdReview"] = json!(review);
                     return Err(err);
                 }
-                self.0
-                    .review(v, p, id, parent)
-                    .map(Some)
-                    .map_err(|_| failure("stack_parent_unverified", "unknown"))
+                Ok(Some(review))
             }
             Some(_) => {
                 let mut e = if parent {
@@ -203,10 +211,13 @@ impl Grant {
         }
     }
 
+    /// `chosen` is the parent the user saw. Another pull request found in its place is refused.
+    #[allow(clippy::too_many_arguments)]
     pub fn add_child(
         &self,
         p: &Pair,
         id: RepoId,
+        chosen: Option<u64>,
         mut child: Layer,
         check: impl Fn() -> io::Result<()>,
         prepare: impl Fn(&mut Layer) -> io::Result<Option<&'static str>>,
@@ -249,6 +260,9 @@ impl Grant {
                 e["base"] = json!(p.base);
                 e
             })?;
+            if chosen.is_some_and(|number| number != parent.number) {
+                return Err(failure("stack_parent_unverified", "unknown"));
+            }
             let existing = self.lookup(p, id, false)?;
             let a = self.github();
             membership::registration(a, parent.number, existing.as_ref().map(|r| r.number))

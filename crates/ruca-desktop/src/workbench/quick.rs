@@ -165,21 +165,122 @@ impl Button {
             app.quick_in_group(ui.ctx(), workspace, second, command);
         }
         let menu = menu.on_hover_text("More quick commands");
+        let popup = egui::Popup::default_response_id(&menu);
+        let opening = !egui::Popup::is_id_open(ui.ctx(), popup);
         egui::Popup::menu(&menu)
             .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
-            .show(|ui| app.quick_commands_menu(ui, workspace, second));
+            .show(|ui| app.quick_commands_menu(ui, workspace, second, opening));
+        let closed = !opening && !egui::Popup::is_id_open(ui.ctx(), popup);
+        if closed && ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+            // Its search had the keyboard.
+            menu.request_focus();
+        }
+    }
+}
+
+/// Orca's search in the menu, and the place of the command that the arrow keys chose.
+#[derive(Clone, Default)]
+struct Search {
+    query: String,
+    chosen: Option<usize>,
+    composing: bool,
+}
+
+/// The commands the menu lists, each with its place in the settings.
+struct Found<'a> {
+    commands: Vec<(usize, &'a QuickCommand)>,
+    /// The row that Enter runs. None without a search.
+    row: Option<usize>,
+    /// The arrow keys moved there just now.
+    moved: bool,
+    enter: bool,
+}
+
+impl Search {
+    /// Draws the field over what it finds among `commands`.
+    fn show<'a>(
+        &mut self,
+        ui: &mut Ui,
+        opening: bool,
+        mut commands: Vec<(usize, &'a QuickCommand)>,
+        recent: Option<&QuickCommand>,
+    ) -> Found<'a> {
+        let id = ui.id().with("quick-search");
+        let owns = opening || ui.memory(|m| m.has_focus(id));
+        let composing = controls::ime_navigation(ui, &mut self.composing, owns);
+        let owns = owns && !composing;
+        let enter = owns && create_menu::take_enter(ui, opening);
+        let take = |key| owns && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, key));
+        let (up, down) = (take(egui::Key::ArrowUp), take(egui::Key::ArrowDown));
+        let field = ui.add(
+            egui::TextEdit::singleline(&mut self.query)
+                .id(id)
+                .hint_text("Search quick commands...")
+                .desired_width(f32::INFINITY),
+        );
+        controls::name(&field, "Search quick commands");
+        controls::keep_ime_focus(&field, self.composing);
+        if opening || ui.memory(|m| m.focused().is_none()) {
+            field.request_focus();
+        }
+        if field.changed() {
+            self.chosen = None;
+        }
+        commands.retain(|(_, command)| command.rank(&self.query).is_some());
+        commands.sort_by_key(|(_, command)| (command.project.is_none(), command.rank(&self.query)));
+        if commands.is_empty() {
+            ui.weak("No commands match");
+        }
+        // The one the strip's button runs, until something is typed.
+        let recent = recent.filter(|_| self.query.trim().is_empty());
+        let chosen = commands.iter().position(|(at, _)| self.chosen == Some(*at));
+        let usual = || commands.iter().position(|(_, c)| Some(*c) == recent);
+        let mut row = chosen.or_else(usual).unwrap_or(0);
+        let moved = (up || down) && !commands.is_empty();
+        if moved {
+            let step = if down { 1 } else { commands.len() - 1 };
+            row = (row + step) % commands.len();
+            self.chosen = Some(commands[row].0);
+        }
+        Found {
+            commands,
+            row: Some(row),
+            moved,
+            // What was typed or moved to with the same frame's keys has not been seen yet.
+            enter: enter && !moved && !field.changed(),
+        }
     }
 }
 
 impl Desktop {
-    fn quick_commands_menu(&mut self, ui: &mut Ui, workspace: &Path, second: bool) {
+    fn quick_commands_menu(&mut self, ui: &mut Ui, workspace: &Path, second: bool, opening: bool) {
         ui.set_width(288.0);
         let (mut run, mut edit, mut remove) = (None, None, None);
+        let mut found = Found {
+            commands: actions(self),
+            row: None,
+            moved: false,
+            enter: false,
+        };
+        if found.commands.len() > 1 {
+            let id = ui.id().with("search");
+            let mut search = match opening {
+                true => Search::default(),
+                false => ui.data(|d| d.get_temp(id)).unwrap_or_default(),
+            };
+            let recent = (self.benches.get(workspace))
+                .and_then(|tabs| tabs.recent_quick[usize::from(second)].as_deref());
+            found = search.show(ui, opening, found.commands, recent);
+            if let Some(row) = found.row.filter(|_| found.enter) {
+                run = found.commands.get(row).map(|(_, c)| (*c).clone());
+            }
+            ui.data_mut(|d| d.insert_temp(id, search));
+        }
         let mut heading = None;
         egui::ScrollArea::vertical()
             .max_height((ui.ctx().screen_rect().height() * 0.6).max(60.))
             .show(ui, |ui| {
-                for (at, command) in actions(self) {
+                for (row, (at, command)) in found.commands.into_iter().enumerate() {
                     let local = command.project.is_some();
                     if heading != Some(local) {
                         ui.weak(if local { "Project" } else { "Global" });
@@ -198,14 +299,15 @@ impl Desktop {
                             {
                                 run = Some(command.clone());
                             }
-                            let text = egui::Label::new(command.name())
-                                .truncate()
-                                .sense(Sense::click());
-                            if ui
-                                .add_sized(vec2(154., 24.), text)
-                                .on_hover_text(&command.text)
-                                .clicked()
-                            {
+                            let current = found.row == Some(row);
+                            let text = egui::Button::new(command.name())
+                                .selected(current)
+                                .truncate();
+                            let text = ui.add_sized(vec2(154., 24.), text);
+                            if current && found.moved {
+                                text.scroll_to_me(None);
+                            }
+                            if text.on_hover_text(&command.text).clicked() {
                                 run = Some(command.clone());
                             }
                             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {

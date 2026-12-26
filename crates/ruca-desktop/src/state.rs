@@ -218,6 +218,8 @@ pub struct Settings {
     pub jira_uppercase_key: bool,
     /// Orca's Source control group order: Staged changes first rather than Changes.
     pub staged_first: bool,
+    /// Orca's Automatically rename branches and worktrees. Off, as it asks an agent once more.
+    pub workspace_auto_name: bool,
     /// Orca's Keep local main up to date, off as in Orca: a workspace made from a remote
     /// branch such as `origin/main` fetches it and moves the local branch of that name up to it.
     pub refresh_local_base: bool,
@@ -247,6 +249,8 @@ pub struct Settings {
     pub line_endings: String,
     /// Orca's keep computer awake: `on`, `auto` while an agent works, or `off`.
     pub keep_awake: String,
+    /// Orca's Keep the screen on, while the computer is kept awake.
+    pub keep_screen_on: bool,
     /// Orca's appearance: `system`, `light` or `dark`.
     pub appearance: String,
     /// The rows each terminal pane keeps above its screen, 1,000 to 50,000 as in Orca.
@@ -269,6 +273,8 @@ pub struct Settings {
     pub notify_suppress_focused: bool,
     /// Orca's Notify about hidden workspaces: those of projects hidden from the sidebar.
     pub notify_hidden: bool,
+    /// Orca's Unread count on Dock icon, on macOS.
+    pub dock_unread_badge: bool,
     /// Orca's notification sound: `system`, `none`, or a sound file's path, and its volume
     /// out of 100.
     pub notify_sound: String,
@@ -423,6 +429,33 @@ impl QuickCommand {
             &self.label
         }
     }
+
+    /// Where a search finds it, the best place first: in the name before the text, and there the
+    /// whole, its start, the start of a word, then anywhere. None where it does not.
+    pub fn rank(&self, query: &str) -> Option<(usize, u8, usize)> {
+        let plain = |text: &str| {
+            let words: Vec<_> = text.split_whitespace().collect();
+            words.join(" ").to_lowercase()
+        };
+        let query = plain(query);
+        if query.is_empty() {
+            return Some((0, 0, 0));
+        }
+        let mut texts = [self.name(), self.text.as_str()].into_iter().enumerate();
+        texts.find_map(|(field, text)| {
+            let text = plain(text);
+            let (kind, at) = if text == query {
+                (0, 0)
+            } else if text.starts_with(&query) {
+                (1, 0)
+            } else if let Some(at) = text.find(&format!(" {query}")) {
+                (2, at)
+            } else {
+                (3, text.find(&query)?)
+            };
+            Some((field, kind, at))
+        })
+    }
 }
 
 /// A quick command as settings keep it: a bare command, as earlier versions saved them, or
@@ -566,6 +599,7 @@ impl Default for Settings {
             pull_as_draft: false,
             open_created_pull: false,
             staged_first: false,
+            workspace_auto_name: false,
             refresh_local_base: false,
             local_base_suggestion_dismissed: false,
             show_git_ignored: true,
@@ -574,6 +608,7 @@ impl Default for Settings {
             final_newline: false,
             line_endings: "auto".to_owned(),
             keep_awake: "off".to_owned(),
+            keep_screen_on: false,
             appearance: "system".to_owned(),
             scrollback_rows: crate::terminal_session::DEFAULT_SCROLLBACK,
             notify_complete: true,
@@ -584,6 +619,7 @@ impl Default for Settings {
             notify_bell: false,
             notify_suppress_focused: true,
             notify_hidden: false,
+            dock_unread_badge: false,
             notify_sound: "system".to_owned(),
             notify_volume: 100,
             disk_space_notices: true,
@@ -941,6 +977,34 @@ fn known_page<'de, D: serde::Deserializer<'de>>(page: D) -> Result<crate::Page, 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_search_ranks_a_command_s_name_before_its_text_and_its_start_before_the_middle() {
+        let rank = |label: &str, text: &str, query: &str| {
+            let command = QuickCommand {
+                label: label.into(),
+                text: text.into(),
+                ..Default::default()
+            };
+            command.rank(query)
+        };
+        let order = [
+            rank("Test", "x", "test"),
+            rank("Test all", "x", "test"),
+            rank("Run  Tests", "x", "test"),
+            rank("Attest", "x", "test"),
+            rank("Check", "test", "TEST "),
+            rank("", "npm test", "npm  test"),
+            rank("Check", "npm test", "test"),
+        ];
+        assert!(order.iter().all(Option::is_some), "{order:?}");
+        // Without a name its text is one.
+        assert_eq!(order[5], order[0]);
+        assert!(order[..5].is_sorted_by(|a, b| a < b), "{order:?}");
+        assert!(order[4] < order[6]);
+        assert_eq!(rank("Check", "npm test", "lint"), None);
+        assert_eq!(rank("", "", " "), rank("Check", "npm test", ""));
+    }
 
     #[test]
     fn quick_commands_saved_bare_come_back_as_commands_that_run() {

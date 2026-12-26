@@ -766,6 +766,16 @@ impl Checks {
                                                 ..link.clone()
                                             }));
                                         }
+                                        for (repo, number) in &link.also_hidden {
+                                            let again = format!("Link PR #{number}");
+                                            if controls::ghost_button(ui, true, &again).clicked() {
+                                                choice = Some(Choice::Store(PullLink {
+                                                    repo: repo.clone(),
+                                                    number: *number,
+                                                    ..Default::default()
+                                                }));
+                                            }
+                                        }
                                     }
                                     None => controls::empty_state(ui, "No pull request found for this branch."),
                                 }
@@ -793,7 +803,8 @@ impl Checks {
                                 let pane = self.pane.as_mut().map(|(_, pane)| &mut **pane);
                                 choice = pull_header(ui, branch, pull, pane, &mut open);
                                 if let Some((_, pane)) = &mut self.pane {
-                                    ui.push_id(pull.number, |ui| pane.sidebar_actions(ui));
+                                    let page = ui.push_id(pull.number, |ui| pane.sidebar_actions(ui));
+                                    open = page.inner.or(open.take());
                                 }
                                 match result {
                                     Err(error) => refresh |= error_state(ui, error, loading),
@@ -939,6 +950,7 @@ fn pull_header(
                         repo: pull.repo.clone(),
                         number: pull.number,
                         hidden: true,
+                        ..Default::default()
                     }));
                 }
                 if let Some(pane) = pane {

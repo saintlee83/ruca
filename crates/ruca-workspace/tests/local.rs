@@ -508,55 +508,124 @@ fn a_bare_repository_is_refused_plainly() -> io::Result<()> {
 }
 
 #[test]
-fn a_worktree_goes_where_one_was_deleted_by_hand() -> io::Result<()> {
+fn a_worktree_that_is_not_there_keeps_its_place_and_what_git_has_of_it() -> io::Result<()> {
     let temp = tempdir()?;
     let (store, project) = project_with_a_file(temp.path())?;
     let root = canonical_path(temp.path())?;
-    let make = |branch: &str, folder: &str| {
-        store.create_worktree(&project, branch, Some(&root.join(folder)))
-    };
-    let registered = |folder: &str| {
-        let out = Command::new("git")
-            .arg("-C")
-            .arg(&project.path)
-            .args(["worktree", "list", "--porcelain"])
-            .output()
-            .unwrap();
-        String::from_utf8(out.stdout)
-            .unwrap()
-            .lines()
-            .filter(|line| line.starts_with("worktree ") && line.ends_with(&format!("/{folder}")))
-            .count()
-    };
-    for folder in ["gone", "other", "locked", "modules", "interrupted"] {
-        make(folder, folder)?;
+    // The folder of the project's own, and the usual one.
+    let disk = root.join("disk");
+    store.set_worktree_folder(&project.path, Some(&disk))?;
+    for _ in 0..2 {
+        let tree = store.create_worktree(&project, "fix", None)?.path;
+        let place = tree.parent().unwrap().to_owned();
+        let mount = place.parent().unwrap();
+        // What only the registration leads back to: a commit without a branch, and a staged file.
+        git(&tree, &["switch", "-q", "--detach"]);
+        git(&tree, &["commit", "-q", "--allow-empty", "-m", "detached"]);
+        fs::write(tree.join("staged"), "work")?;
+        git(&tree, &["add", "staged"]);
+        let state = || {
+            let mut status = Command::new("git");
+            status.arg("-C").arg(&tree);
+            status.args(["status", "--porcelain=v2", "--branch"]);
+            String::from_utf8(status.output().unwrap().stdout).unwrap()
+        };
+        let before = state();
+        assert!(before.contains("branch.head (detached)") && before.contains(" staged"));
+
+        // The disk is away, and its mount point stays as an empty folder.
+        fs::rename(mount, root.join("away"))?;
+        fs::create_dir(mount)?;
+        git(&project.path, &["branch", "-D", "fix"]);
+        let next = store.create_worktree(&project, "fix", None)?;
+        assert_eq!(next.path, place.join("fix-2"));
+        for refused in [
+            store.create_worktree(&project, "other", Some(&tree)),
+            store.create_worktree_on_branch(&project, "main", Some(&tree), None),
+        ] {
+            let refused = refused.unwrap_err().to_string();
+            let named = format!("Git still has a worktree at {}", tree.display());
+            assert!(refused.starts_with(&named), "{refused}");
+            assert!(refused.contains("git worktree remove"), "{refused}");
+        }
+        assert!(!tree.exists());
+
+        fs::remove_dir_all(mount)?;
+        fs::rename(root.join("away"), mount)?;
+        assert_eq!(state(), before);
+        git(&project.path, &["worktree", "prune"]);
+        git(&project.path, &["branch", "-D", "fix"]);
+        store.set_worktree_folder(&project.path, None)?;
     }
-    git(
-        &project.path,
-        &["worktree", "lock", root.join("locked").to_str().unwrap()],
-    );
-    fs::create_dir(project.path.join(".git/worktrees/modules/modules"))?;
+    Ok(())
+}
+
+#[test]
+fn an_automatic_name_is_not_that_of_a_worktree_that_is_not_there() -> io::Result<()> {
+    let temp = tempdir()?;
+    let (store, project) = project_with_a_file(temp.path())?;
+    let pool = include_str!("../src/retired_names/pool.txt");
+    let mut names: std::collections::BTreeSet<_> = pool.lines().map(str::to_owned).collect();
+    let name = names.pop_first().unwrap();
+    let away = store.create_worktree(&project, &name, None)?.path;
+    // As when a workspace is named after its first prompt: the folder keeps the first name.
+    git(&away, &["branch", "-m", "after-the-prompt"]);
+    fs::remove_dir_all(&away)?;
+    // That name is the only one left of the first round.
+    let next = store.create_named_automatically(&project, None, None, &names)?;
+    assert_ne!(next.path, away);
+    Ok(())
+}
+
+#[test]
+fn a_branch_of_a_worktree_that_is_not_there_is_refused_by_name() -> io::Result<()> {
+    let temp = tempdir()?;
+    let (store, project) = project_with_a_file(temp.path())?;
+    let root = canonical_path(temp.path())?;
+    let make = |branch: &str| store.create_worktree(&project, branch, Some(&root.join(branch)));
+    for branch in ["gone", "locked", "taken", "interrupted"] {
+        let folder = make(branch)?.path;
+        if branch == "locked" {
+            git(&folder, &["worktree", "lock", "."]);
+        }
+        fs::remove_dir_all(folder)?;
+    }
+    // As when a program that still ran wrote there once more.
+    fs::create_dir_all(root.join("taken/target"))?;
     let record = temp.path().join("profile/worktree-removals/one");
     fs::create_dir_all(&record)?;
     let working = serde_json::json!({"working": root.join("interrupted")});
     fs::write(record.join("record.json"), working.to_string())?;
-    for folder in ["gone", "other", "locked", "modules", "interrupted"] {
-        fs::remove_dir_all(root.join(folder))?;
+    let again = |branch: &str| store.create_worktree_on_branch(&project, branch, None, None);
+    // Ruca still needs that one itself.
+    let refused = again("interrupted").unwrap_err().to_string();
+    assert!(refused.contains("can still come back"), "{refused}");
+    assert!(!refused.contains("git worktree remove"), "{refused}");
+    for branch in ["gone", "locked", "taken"] {
+        let refused = again(branch).unwrap_err().to_string();
+        assert!(refused.contains("connect the disk"), "{refused}");
+        // What the text says to do is all there is to do.
+        let steps = refused.split_once("gone for good, ").unwrap().1;
+        let moved = steps.strip_prefix("move away what is there now, then ");
+        if moved.is_some() {
+            fs::rename(root.join(branch), root.join("moved"))?;
+        }
+        let steps = moved
+            .unwrap_or(steps)
+            .split_once(" in the project")
+            .unwrap()
+            .0;
+        for step in steps.strip_prefix("run ").unwrap().split(" and then ") {
+            let (step, path) = step.split_once(" \"").unwrap();
+            let step = step.strip_prefix("git worktree ").unwrap();
+            git(
+                &project.path,
+                &["worktree", step, path.strip_suffix('"').unwrap()],
+            );
+        }
+        assert_eq!(again(branch)?.branch.as_deref(), Some(branch));
     }
-
-    // With a new branch, and with the one the missing folder had checked out.
-    make("again", "gone")?;
-    assert!(root.join("gone/file").exists());
-    fs::remove_dir_all(root.join("gone"))?;
-    store.create_worktree_on_branch(&project, "again", Some(&root.join("gone")), None)?;
-    assert_eq!((registered("gone"), registered("other")), (1, 1));
-
-    for folder in ["locked", "modules", "interrupted"] {
-        let error = make(&format!("{folder}-again"), folder).unwrap_err();
-        assert!(error.to_string().contains("is a missing but"), "{error}");
-        assert_eq!(registered(folder), 1);
-        assert!(!root.join(folder).exists());
-    }
+    assert!(root.join("moved/target").exists());
     Ok(())
 }
 

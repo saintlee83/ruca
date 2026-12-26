@@ -4,7 +4,10 @@ use crate::{
     right_sidebar::Activity,
     tabs::{Tab, Tabs},
 };
-use egui_kittest::{Harness, kittest::Queryable};
+use egui_kittest::{
+    Harness,
+    kittest::{NodeT, Queryable},
+};
 use ruca_workspace::comparison::file::{Source, SubmoduleView, Target};
 use std::{
     fs,
@@ -402,6 +405,33 @@ fn discard_all_names_the_repositories_it_leaves_and_takes_the_rest() -> io::Resu
         .build_state(|ctx, app: &mut Desktop| app.show(ctx), app);
     crate::configure_style(&h.ctx);
     wait(&mut h, "Expand unstaged submodule");
+    // A row offers only what the worker would not refuse, and says why.
+    for (row, why) in [
+        ("deps/lib one", Some("This is a submodule.")),
+        ("stale/work", Some("a Git repository of its own")),
+        ("scratch", None),
+    ] {
+        // The submodule has a staged row too, further down.
+        h.get_all_by_label(row)
+            .min_by(|a, b| a.rect().top().total_cmp(&b.rect().top()))
+            .unwrap()
+            .hover();
+        h.run_steps(3);
+        let label = format!("Discard {row}");
+        let discard = h.get_by_label(&label);
+        assert_eq!(
+            discard.accesskit_node().is_disabled(),
+            why.is_some(),
+            "{row}"
+        );
+        discard.hover();
+        h.run_steps(60);
+        let said = why.unwrap_or("Discard scratch");
+        assert!(
+            h.query_all_by_label_contains(said).next().is_some(),
+            "{row}"
+        );
+    }
     h.get_by_label("Discard all").click();
     h.run_steps(3);
     h.get_by_label_contains("repositories of their own: clone, stale.");

@@ -18,12 +18,22 @@ use std::{
     process::Command,
 };
 
-fn checkout(path: &Path) -> io::Result<Command> {
+fn checkout_root(path: &Path) -> io::Result<PathBuf> {
     let root = canonical_path(path)?;
     if git::root(&root)?.as_deref() != Some(&root) {
         return Err(invalid("Select the root of a Git worktree"));
     }
-    Ok(git::git(&root))
+    Ok(root)
+}
+
+fn checkout(path: &Path) -> io::Result<Command> {
+    checkout_root(path).map(|root| git::git(&root))
+}
+
+/// [`checkout`] for reading what the user did not ask for: the repository's configuration names
+/// no program for it.
+fn reader(path: &Path) -> io::Result<Command> {
+    checkout_root(path).map(|root| crate::comparison::command(&root))
 }
 
 fn literal_path(path: &Path) -> bool {
@@ -65,7 +75,25 @@ pub fn inspect_git(worktree: &Path, view: GitInspect<'_>) -> io::Result<crate::C
         "color.ui=false",
         "-c",
         "core.quotePath=false",
+        "-c",
+        "core.fsmonitor=false",
     ]);
+    if !matches!(
+        view,
+        GitInspect::CommitDiff { .. }
+            | GitInspect::Blame { .. }
+            | GitInspect::History { path: Some(_), .. }
+    ) {
+        // Asked by the window itself, as the line's blame that follows the cursor. A partial
+        // clone fetches nothing for that.
+        cmd.env("GIT_NO_LAZY_FETCH", "1");
+    }
+    if matches!(
+        view,
+        GitInspect::Blame { .. } | GitInspect::BlameLine { .. }
+    ) {
+        cmd.args(crate::comparison::filters::off(worktree, false)?.options);
+    }
     let path = match view {
         GitInspect::Branches => {
             cmd.args(["branch", "--list", "--verbose", "--no-abbrev"]);
@@ -181,6 +209,14 @@ pub fn validate_commit_message(message: &str) -> io::Result<()> {
         ));
     }
     Ok(())
+}
+
+/// Every staged change with the full IDs of its contents, to tell whether it is still the same.
+/// Takes no lock.
+pub fn staged_changes(worktree: &Path) -> io::Result<Vec<u8>> {
+    let raw = ["diff", "--cached", "--raw", "-z", "--no-abbrev"];
+    let whole = ["--no-renames", "--ignore-submodules=none", "--"];
+    git::checked(checkout(worktree)?.args(raw).args(whole).output()?)
 }
 
 pub fn commit_staged(worktree: &Path, message: &str) -> io::Result<String> {

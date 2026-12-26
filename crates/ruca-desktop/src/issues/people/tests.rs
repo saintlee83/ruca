@@ -211,6 +211,7 @@ fn a_pull_request_row_changes_its_people_but_not_its_state() {
         ui.run_steps(3);
         let item = Item::Listed(
             ruca_workspace::github::people::Listed::from_item(&row(json!({}))).unwrap(),
+            None,
         );
         let (sent, reply) = fake(&ui.ctx, &item);
         assert!(ui.query_by_label_contains("Status of").is_none());

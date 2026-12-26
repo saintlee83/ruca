@@ -146,31 +146,51 @@ fn nothing_in_the_composer_s_row_stands_on_the_pickers() -> io::Result<()> {
         fast: true,
     };
     chats.pick_codex(Some(id), &longest)?;
-    chats.set_permission(id, Some("accept-edits"))?;
+    chats.set_permission(id, Some("ask"))?;
     let mut h = window(&sessions, dir.path(), Chat::of(id))?;
     h.state_mut().restarts = true;
     let mut noted = 0;
-    for width in (450..=900).step_by(30) {
+    let mut lines = std::collections::BTreeSet::new();
+    for width in 200..=900 {
+        h.state_mut().context = Some(ruca_sessions::chat::context_usage::ContextUsage {
+            used: 50_000,
+            window: 200_000,
+        });
         h.set_size(egui::vec2(width as f32, 680.));
-        h.run_steps(4);
+        h.run_steps(3);
         let picker = |name: &'static str| h.query_by_role_and_label(Role::ComboBox, name);
         let note = h.query_by_label("Changed: restarts on next message");
         noted += note.iter().count();
-        // From the left, and at some widths without the note or the effort.
+        // At some widths without the note or the effort.
         let row = [
+            h.query_by_label("Attach images"),
+            h.query_by_label("Ask for approval"),
+            h.query_by_label("Goal"),
             h.query_by_label("Plan"),
             note,
             picker("Chat model"),
             picker("Reasoning effort"),
+            Some(h.get_by_label_contains("% used")),
             h.query_by_label("Send"),
         ];
         let row: Vec<_> = row.into_iter().flatten().map(|node| node.rect()).collect();
-        assert!(
-            row.windows(2).all(|two| two[0].right() <= two[1].left()),
-            "{width}: {row:?}"
-        );
+        assert!(row.len() > 6, "{width}: {row:?}");
+        // From side to side of the card, as the text.
+        let mut card = h.ctx.screen_rect();
+        let text = h.get_by_role(Role::MultilineTextInput).rect();
+        card.set_left(text.left() - 0.5);
+        card.set_right(text.right() + 0.5);
+        for (at, rect) in row.iter().enumerate() {
+            let alone = row[..at]
+                .iter()
+                .all(|other| !other.shrink(0.5).intersects(*rect));
+            assert!(alone && card.contains_rect(*rect), "{width}: {row:?}");
+        }
+        let (first, last) = (row[0].center().y, row[row.len() - 1].center().y);
+        lines.insert(last > first + 20.0);
     }
-    assert!(noted > 3);
+    // On one line where there is room.
+    assert!(noted > 3 && lines.len() == 2);
     Ok(())
 }
 
@@ -229,7 +249,7 @@ fn a_chat_keeps_both_and_a_fast_mode_no_longer_offered_can_be_turned_off() -> io
     chats.pick_codex(Some(id), &pick)?;
     let mut h = window(&sessions, dir.path(), Chat::of(id))?;
     // A narrow composer has it in the model's menu.
-    h.set_size(egui::vec2(380., 680.));
+    h.set_size(egui::vec2(300., 680.));
     h.run_steps(3);
     assert!(
         h.query_by_role_and_label(Role::ComboBox, "Reasoning effort")

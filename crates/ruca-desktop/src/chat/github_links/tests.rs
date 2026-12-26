@@ -181,8 +181,13 @@ fn reads_are_bounded_and_a_failed_one_keeps_the_last_answer() {
     let mut store = previews(once);
     let settle = |store: &mut Previews, age: Option<Duration>| {
         store.find(&ctx, cwd, &link(1), |_| age);
-        std::thread::sleep(Duration::from_millis(100));
-        store.find(&ctx, cwd, &link(1), |_| None).unwrap()
+        loop {
+            let found = store.find(&ctx, cwd, &link(1), |_| None);
+            if store.entries.values().all(|entry| entry.job.is_none()) {
+                return found.unwrap();
+            }
+            std::thread::yield_now();
+        }
     };
     let first = settle(&mut store, None);
     assert_eq!(settle(&mut store, None), first);

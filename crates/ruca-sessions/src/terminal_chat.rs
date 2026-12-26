@@ -177,6 +177,7 @@ impl Session {
         let chats = Store {
             root: root.to_owned(),
             ended: Default::default(),
+            closing: Default::default(),
         }
         .chats()?;
         source.verify(&chats, &info.cwd)?;

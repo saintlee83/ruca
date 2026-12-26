@@ -83,9 +83,16 @@ impl Grant {
             )
             .map_err(|(_, s)| anyhow::anyhow!(s))?;
         ensure!(
-            path.parent() == Some(store.retirement_root(p)?.as_path()) && path != p.path,
+            store.manages_worktree(p, &path)? && path != p.path,
             "Choose a direct managed linked checkout"
         );
+        {
+            use std::os::unix::fs::MetadataExt;
+            ensure!(
+                fs::metadata(&path)?.dev() == fs::metadata(store.profile_dir())?.dev(),
+                "The checkout is on another disk than the host profile, which has to keep its recovery copy"
+            );
+        }
         let (w, nested) = pin
             .share
             .active(store)

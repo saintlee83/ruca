@@ -152,6 +152,29 @@ fn a_restart_before_or_after_creation_never_claims_or_creates_again() -> io::Res
 }
 
 #[test]
+fn a_run_goes_into_the_project_s_own_folder_or_says_that_it_is_away() -> io::Result<()> {
+    let f = fixture()?;
+    let trees = f.project.parent().unwrap().join("trees");
+    f.store.set_worktree_folder(&f.project, Some(&trees))?;
+    let chats = f.chats();
+    let job = f.save(&chats)?;
+    let claim = chats.claim_due(job.next_ms)?.unwrap();
+    let (chat, planned) = (claim.dispatch.chat.unwrap(), claim.worktree.unwrap());
+    let place = trees.join(f.project.file_name().unwrap());
+    assert_eq!(planned.path, place.join(&planned.branch));
+    fs::rename(&trees, trees.with_extension("away"))?;
+    let refused = chats.create_run_worktree(chat, &planned).unwrap_err();
+    assert!(refused.to_string().contains("is not there"), "{refused}");
+    assert!(!trees.exists());
+    fs::rename(trees.with_extension("away"), &trees)?;
+    chats.create_run_worktree(chat, &planned)?;
+    let made = place.canonicalize()?.join(&planned.branch);
+    assert_eq!(chats.info(chat)?.cwd, made);
+    assert!(made.join(".git").exists());
+    Ok(())
+}
+
+#[test]
 fn the_base_is_read_from_the_project_when_the_run_starts() -> io::Result<()> {
     let f = fixture()?;
     git(&f.project, &["branch", "release"]);

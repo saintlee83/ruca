@@ -1138,14 +1138,21 @@ impl Desktop {
     /// Ruca is closing. A run cut off while it starts would look like a crash, and pause every
     /// automation until someone resumes them.
     pub(crate) fn finish_automation_starts(&self) {
-        let end = Instant::now() + Duration::from_secs(5);
-        let left = || end.saturating_duration_since(Instant::now());
-        if let Some(job) = &self.dispatching {
-            job.settle(left());
-        }
-        for job in &self.automations.starting {
-            job.settle(left());
-        }
+        let settle = |seconds| {
+            let end = Instant::now() + Duration::from_secs(seconds);
+            let left = || end.saturating_duration_since(Instant::now());
+            if let Some(job) = &self.dispatching {
+                job.settle(left());
+            }
+            for job in &self.automations.starting {
+                job.settle(left());
+            }
+        };
+        settle(3);
+        // One that waits for a terminal to end could go on for longer than anyone waits here.
+        let closing = self.sessions.closing();
+        closing.store(true, std::sync::atomic::Ordering::Relaxed);
+        settle(2);
     }
 
     /// Starts the automations that are due, about every half minute, while the app runs.
@@ -1293,8 +1300,19 @@ mod tests {
             count();
             Err(io::Error::other("nothing ran"))
         }));
+        // Such as one that waits for room under the terminal limit.
+        let (closing, waited) = (app.sessions.clone().closing(), done.clone());
+        app.automations
+            .starting
+            .push(crate::job::Job::start(&ctx, move || {
+                while !closing.load(std::sync::atomic::Ordering::Relaxed) {
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+                waited.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                Ok(())
+            }));
         eframe::App::on_exit(app, None);
-        assert_eq!(done.load(std::sync::atomic::Ordering::SeqCst), 2);
+        assert_eq!(done.load(std::sync::atomic::Ordering::SeqCst), 3);
         Ok(())
     }
 

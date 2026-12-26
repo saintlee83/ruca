@@ -219,6 +219,38 @@ impl Chats {
         }
         Ok(Some((first_prompt(&self.db, id, 4000)?, title.revision)))
     }
+    /// The message just sent to this chat, if it is the first that says what the work is: its
+    /// last one, or the one its queue starts with. None in a chat too long to be looked through.
+    pub fn work_prompt(
+        &self,
+        id: Uuid,
+        tells: impl Fn(&str) -> bool,
+    ) -> io::Result<Option<String>> {
+        const MOST: usize = 16;
+        let read = |sql: &str, most: usize| -> io::Result<Vec<String>> {
+            let mut q = self.db.prepare(sql).map_err(db_err)?;
+            let rows = q
+                .query_map(params![id.to_string(), most], |r| r.get(0))
+                .map_err(db_err)?;
+            rows.collect::<Result<_, _>>().map_err(db_err)
+        };
+        let mut said = read(
+            "SELECT substr(prompt,1,65536) FROM turns WHERE chat=?1 ORDER BY number LIMIT ?2",
+            MOST + 1,
+        )?;
+        if said.is_empty() {
+            said = read(
+                "SELECT substr(prompt,1,65536) FROM chat_prompts WHERE chat=?1 ORDER BY created,id LIMIT ?2",
+                1,
+            )?;
+        }
+        if said.len() > MOST {
+            return Ok(None);
+        }
+        let telling = |text: String| vault_titles::display_text(&text, 4000).filter(|t| tells(t));
+        let last = said.pop().and_then(telling);
+        Ok(last.filter(|_| !said.into_iter().any(|text| telling(text).is_some())))
+    }
     pub fn change_title(&self, id: Uuid, expected: u64, change: Change) -> io::Result<Title> {
         let tx =
             Transaction::new_unchecked(&self.db, TransactionBehavior::Immediate).map_err(db_err)?;

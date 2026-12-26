@@ -311,6 +311,7 @@ impl Memory {
             return;
         };
         let field = egui::TextEdit::multiline(&mut edit.text)
+            .id_salt(("fact", &edit.fact))
             .desired_rows(2)
             .desired_width(f32::INFINITY);
         let caption = ui.weak("Reword this fact");

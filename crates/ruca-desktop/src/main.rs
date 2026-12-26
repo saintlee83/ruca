@@ -20,6 +20,8 @@ mod conflicts;
 mod controls;
 mod creation;
 mod diff;
+#[cfg(target_os = "macos")]
+mod dock_badge;
 mod document;
 mod explorer;
 mod file_icons;
@@ -647,7 +649,7 @@ struct NewWorktree {
     project: Project,
     source: creation::Source,
     branch: String,
-    /// Where it goes; none leaves the place to the store.
+    /// Where it goes, if that was typed.
     path: Option<PathBuf>,
     /// The ref it starts from; none is the project's base.
     base: Option<String>,
@@ -660,6 +662,8 @@ struct NewWorktree {
     /// The note it is made with, and the name it goes by in the sidebar.
     note: String,
     name: String,
+    /// Ruca made the branch's name up, and may replace it after the first prompt.
+    made_up: bool,
     /// It checks out a branch the repository already has, instead of a new one.
     existing: bool,
 }
@@ -703,6 +707,14 @@ fn after_setup(script: &str, argv: Vec<std::ffi::OsString>) -> Vec<std::ffi::OsS
         ["/bin/sh", "-c", &script, "sh"].map(Into::into).into();
     command.extend(argv);
     command
+}
+
+/// The agent's own command when [`after_setup`] runs a setup script before it.
+fn without_setup(argv: &[std::ffi::OsString]) -> &[std::ffi::OsString] {
+    match argv {
+        [sh, c, _, name, agent @ ..] if sh == "/bin/sh" && c == "-c" && name == "sh" => agent,
+        _ => argv,
+    }
 }
 
 /// Address and search syntax use slashes even when the filesystem uses backslashes.
@@ -990,6 +1002,7 @@ struct Desktop {
     file_launched: Option<job::Job<Navigation>>,
     chat_panes: HashMap<PathBuf, chat::Chat>,
     chat_naming: chat::naming::Naming,
+    workspace_naming: creation::naming::Naming,
     chat_text: chat::drafts::Window,
     history: terminal_session::History,
     session_starts: Vec<Launch>,
@@ -1079,6 +1092,7 @@ struct Desktop {
     /// The pages that were left with something that could not be saved, for when they reopen.
     unsaved_projects: Vec<sidebar::ProjectPage>,
     saving_projects: Vec<settings::project::Saving>,
+    running_fork_syncs: settings::fork_sync::Running,
     /// The single setting a settings search result landed on, by name, and when it was lit.
     settings_target: Option<(String, Option<f64>)>,
     /// Orca's tree selection: the rows picked, the last one picked or moved to, a row to
@@ -1146,8 +1160,8 @@ struct Desktop {
     integrations: settings::Integrations,
     /// The text the settings sections are narrowed to.
     settings_search: String,
-    /// macOS's caffeinate while it holds system sleep off.
-    awake: Option<std::process::Child>,
+    /// macOS's caffeinate while it holds system sleep off, and whether the screen's too.
+    awake: Option<(std::process::Child, bool)>,
     /// Whether Git and the GitHub CLI run, asked once, and whether their warnings were dismissed.
     tools_run: Option<[bool; 2]>,
     trying_tools: Option<job::Job<[bool; 2]>>,
@@ -1197,6 +1211,9 @@ struct Desktop {
     /// and whether it shows only the unread ones.
     activity_view: bool,
     inbox: activity::Inbox,
+    /// What the Dock icon's badge says.
+    #[cfg(target_os = "macos")]
+    dock_badge: String,
     /// Orca's Agents list of the open workspace.
     agent_list: agent_list::AgentList,
     creation: Option<Creation>,
@@ -1351,6 +1368,7 @@ impl Desktop {
             file_launched: None,
             chat_panes: HashMap::new(),
             chat_naming: Default::default(),
+            workspace_naming: Default::default(),
             chat_text: Default::default(),
             history: terminal_session::History::default(),
             session_starts: Vec::new(),
@@ -1402,6 +1420,7 @@ impl Desktop {
             settings_project: None,
             unsaved_projects: vec![],
             saving_projects: vec![],
+            running_fork_syncs: Default::default(),
             graphs: HashMap::new(),
             kept_selection: None,
             conversations: HashMap::new(),
@@ -1472,6 +1491,8 @@ impl Desktop {
             new_bot: None,
             renaming_bot: None,
             inbox: Default::default(),
+            #[cfg(target_os = "macos")]
+            dock_badge: String::new(),
             agent_search: String::new(),
             clearing_search: false,
             automations: Default::default(),
@@ -3131,10 +3152,9 @@ impl Desktop {
                                 if let Some(choice) = setup {
                                     creation::setup_rows(ui, choice, source.review_head, agent.is_some());
                                 }
-                                let presets: BTreeMap<String, Vec<String>> = Some(&*form_project)
-                                    .and_then(|p| self.store.repo_settings(&p.path).ok())
-                                    .map(|s| s.sparse_presets)
-                                    .unwrap_or_default();
+                                let saved = self.store.repo_settings(&form_project.path).unwrap_or_default();
+                                let usual = settings::worktree_location::usual(&self.settings, saved.worktree_folder.as_deref());
+                                let presets = saved.sparse_presets;
                                 if more.0 {
                                     // The project's worktrees, field by field: the form is borrowed.
                                     let (listed, listed_metadata) = match self
@@ -3217,7 +3237,7 @@ impl Desktop {
                                         ui.add(
                                             egui::TextEdit::singleline(path)
                                                 .id_salt(("new-worktree-destination", &form_project.path))
-                                                .hint_text("Ruca's data directory")
+                                                .hint_text(usual)
                                                 .font(theme::sans(12.5))
                                                 .desired_width(f32::INFINITY),
                                         )
@@ -3440,6 +3460,9 @@ impl Desktop {
                                     let stamp = std::time::SystemTime::now()
                                         .duration_since(std::time::UNIX_EPOCH)
                                         .map_or(0, |d| d.as_secs());
+                                    let made_up = self.settings.workspace_auto_name
+                                        && !*existing_branch
+                                        && creation::naming::unnamed(name, branch, &prefix);
                                     let branch = &branch_for(
                                         name,
                                         branch,
@@ -3482,14 +3505,7 @@ impl Desktop {
                                                 source: source.clone(),
                                                 project: project.clone(),
                                                 branch: branch.clone(),
-                                                path: provision::typed_destination(project, path)
-                                                    .or_else(|| {
-                                                        workspace_destination(
-                                                            &self.settings,
-                                                            project,
-                                                            branch,
-                                                        )
-                                                    }),
+                                                path: provision::typed_destination(project, path),
                                                 base: (!base.trim().is_empty())
                                                     .then(|| base.trim().to_owned()),
                                                 argv,
@@ -3498,6 +3514,7 @@ impl Desktop {
                                                 sparse: sparse.clone(),
                                                 note: note.clone(),
                                                 name: name.clone(),
+                                                made_up,
                                                 existing: *existing_branch,
                                             })
                                         }
@@ -3942,6 +3959,7 @@ impl Desktop {
         );
         self.tab_switcher(ctx);
         self.quick_command_dialog(ctx);
+        history::page::open_asked(ctx);
         self.link_dialogs(ctx);
         self.zoom_overlay(ctx);
         self.nested_import_dialog(ctx);
@@ -3974,6 +3992,8 @@ impl Desktop {
         self.finish_terminal_keys(ctx);
         self.stop_hidden_tidy_ups();
         self.sync_window_title(ctx);
+        #[cfg(target_os = "macos")]
+        self.sync_dock_badge();
         self.file_copy.finish_frame(ctx);
         self.finish_put_back();
         focus::finish(ctx, self.app_menu.is_open(ctx));
@@ -3997,6 +4017,7 @@ impl eframe::App for Desktop {
         self.finish_tidy_ups();
         self.agent_runs.finish();
         self.end_side_chats();
+        self.workspace_naming.finish();
         self.chat_text.finish();
         self.file_copy.finish_writes();
         self.finish_deletion();
@@ -5688,12 +5709,18 @@ mod tests {
         );
         let tabs = &harness.state().benches[harness.state().workspace.as_ref().unwrap()];
         assert!(tabs.front < tabs.pinned);
-        // The bot's panel names it too; this test follows its sidebar row.
-        harness.state_mut().right_sidebar_open = false;
-        wait_for(&mut harness, "Code reviewer");
         assert_eq!(made.len(), 1);
-        harness.get_by_label("Code reviewer").click_secondary();
-        harness.run_steps(2);
+        // The bot's panel names it too, but only its sidebar row is a button. That one moves while
+        // the rows above it are still being read.
+        let button = egui::accesskit::Role::Button;
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(60);
+        while harness.query_by_label("Rename…").is_none() {
+            assert!(std::time::Instant::now() < until, "its menu never opened");
+            if let Some(row) = harness.query_by_role_and_label(button, "Code reviewer") {
+                row.click_secondary();
+            }
+            harness.run_steps(3);
+        }
         harness.get_by_label("Rename…").click();
         harness.run_steps(2);
         harness.state_mut().renaming_bot.as_mut().unwrap().1 = "Reviewer".into();
@@ -5703,7 +5730,7 @@ mod tests {
             harness.state().sessions.chats()?.bot(made[0].id)?.role.name,
             "Reviewer"
         );
-        harness.get_by_label("Reviewer");
+        harness.get_by_role_and_label(button, "Reviewer");
         Ok(())
     }
 
@@ -6356,6 +6383,9 @@ mod tests {
                 presets: vec![],
                 shared: vec![],
                 adding: String::new(),
+                check: Default::default(),
+                location: String::new(),
+                fork: Default::default(),
                 saved: None,
                 #[cfg(unix)]
                 agents_ask_trust: false,
@@ -6416,8 +6446,15 @@ mod tests {
             said.starts_with("Saved notes without formatting: "),
             "{said}"
         );
-        let chosen = harness.state().store.formatter(&project.path)?.unwrap();
-        assert!(sidebar::FormatterFields::of(chosen).changed);
+        let page = harness.state().project_page(project.clone());
+        harness.state_mut().page = Page::Settings;
+        harness.state_mut().settings_project = Some(page);
+        wait_for(
+            &mut harness,
+            "The program is not the one that was chosen. Saving chooses it as it is now.",
+        );
+        harness.state_mut().page = Page::Workbench;
+        harness.run_steps(2);
 
         // One saved just before the window closes is formatted still.
         std::fs::write(&program, "#!/bin/sh\ntr a-z A-Z\n")?;
@@ -8783,6 +8820,9 @@ mod tests {
                 presets: vec![],
                 shared: vec![],
                 adding: String::new(),
+                check: Default::default(),
+                location: String::new(),
+                fork: Default::default(),
                 saved: None,
                 #[cfg(unix)]
                 agents_ask_trust: false,

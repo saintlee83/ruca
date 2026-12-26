@@ -36,6 +36,20 @@ impl Credential {
     }
 }
 impl Selection {
+    /// A GitHub.com repository whose address and token were read already.
+    pub(super) fn public(base: String, slug: String, token: Option<String>) -> Self {
+        let target = Target {
+            base,
+            web: PUBLIC.into(),
+            slug,
+            blob: None,
+        };
+        Self {
+            target,
+            token,
+            account: None,
+        }
+    }
     pub(super) fn same_named_account(&self, other: &Self) -> bool {
         self.account.is_some()
             && self.account == other.account
