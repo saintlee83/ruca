@@ -22,7 +22,12 @@ fn older_profiles_and_noninteractive_workers_can_still_be_read()
             )?;
         }
         let client = store.open(id)?;
-        assert!(!client.request_input_mode_reset()?);
+        assert!(!client.request_input_mode_reset()? && !client.request_clear()?);
+        assert_eq!(
+            (client.screen()?.cleared_at, client.cleared_at()?),
+            (None, 0)
+        );
+        assert_eq!(client.transcript()?, b"ab");
         let snapshot = client.screen()?;
         assert_eq!(snapshot.reset_at, None);
         assert_eq!(snapshot.bytes, b"ab");
@@ -134,6 +139,66 @@ IFS= read -r _
         let trimmed = view.replay_since(u64::MAX, 0, None)?.unwrap();
         assert_eq!(trimmed.first, marks[1]);
         assert_eq!(trimmed.resets, marks[1..]);
+        Ok(())
+    }
+
+    #[test]
+    fn a_clear_drops_what_was_printed_but_waits_for_a_full_screen_program() -> io::Result<()> {
+        let root = tempfile::tempdir()?;
+        let store = Store::at(&root.path().join("profile"))?;
+        let exe = Path::new(env!("CARGO_BIN_EXE_ruca-session"));
+        let script = r#"stty -echo
+printf 'old one\nold two\n$ kept'
+IFS= read -r _
+printf '\033[H\033[2Jtop\n$ \033[?1049hTUI'
+IFS= read -r _
+printf '\033[?1049lafter'
+IFS= read -r _
+"#;
+        let argv = ["/bin/sh".into(), "-c".into(), script.into()];
+        let mut owner = store.start(root.path(), &argv, exe)?;
+        let id = owner.id();
+        let shows = |text: &str| {
+            let screen = store.open(id).unwrap().screen().unwrap();
+            let mut parser = Parser::new(NonZeroU16::MIN, NonZeroU16::MIN, 0);
+            parser.set_size(
+                NonZeroU16::new(screen.rows).unwrap(),
+                NonZeroU16::new(screen.cols).unwrap(),
+            );
+            parser.process(&screen.bytes);
+            parser.screen().contents().trim() == text
+        };
+        wait(|| shows("old one\nold two\n$ kept"));
+        let before = owner.screen()?;
+        assert!(owner.request_clear()?);
+        wait(|| shows("$ kept"));
+        assert_eq!(owner.screen()?.cleared_at, Some(before.position));
+        assert_eq!(owner.transcript()?, b"");
+        // The bytes stay for what they set, such as the title of the window.
+        let replay = owner.replay_since(u64::MAX, 0, None)?.unwrap();
+        assert_eq!(replay.bytes.len() as u64, before.position);
+
+        // The answer to a key that was sent after the request is not dropped.
+        assert!(owner.request_clear()?);
+        owner.send(b"\r")?;
+        wait(|| shows("TUI"));
+        let (missing, bytes, completed) = owner.transcript_with_cursor()?;
+        assert_eq!((missing, completed), (0, Some(3)));
+        let printed = ruca_sessions::plain_transcript(&bytes);
+        assert!(printed.contains("top") && !printed.contains("old"));
+
+        let cleared = owner.screen()?.cleared_at;
+        assert!(owner.request_clear()?);
+        owner.resize(28, 90)?;
+        wait(|| owner.screen().unwrap().cols == 90);
+        assert!(shows("TUI"));
+        assert_eq!(owner.screen()?.cleared_at, cleared);
+        owner.send(b"\r")?;
+        wait(|| shows("$ after"));
+        assert!(owner.screen()?.cleared_at > cleared);
+        owner.send(b"\r")?;
+        wait(|| owner.info().unwrap().state == State::Exited);
+        assert!(!owner.request_clear()?);
         Ok(())
     }
 

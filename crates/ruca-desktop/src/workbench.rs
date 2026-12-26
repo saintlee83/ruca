@@ -816,7 +816,7 @@ impl Desktop {
                 let rows = self.settings.scrollback_rows;
                 let owner = workspace.to_owned();
                 return self.reopen_terminal(ctx, workspace, snapshot, move |store, cwd, argv| {
-                    Terminal::open(store, &owner, cwd, argv, rows)
+                    Terminal::open(store, &owner, cwd, argv, &[], rows)
                 });
             }
             Some(ClosedTab::Tool(tab)) => *tab,
@@ -1036,7 +1036,7 @@ impl Desktop {
     }
 
     /// The selected task source for the open workspace.
-    fn tasks_page(&mut self, ui: &mut Ui, path: PathBuf) {
+    pub(crate) fn tasks_page(&mut self, ui: &mut Ui, path: PathBuf) {
         if self.project_tasks.active() {
             use crate::issues::scope::Action;
             match self.selected_tasks(ui) {
@@ -1058,8 +1058,16 @@ impl Desktop {
             }
             return;
         }
-        self.tasks.links = self.task_links();
+        let project = self.task_project(ui.ctx());
+        self.tasks.links = project
+            .as_ref()
+            .map(|project| self.task_links_for(project))
+            .unwrap_or_default();
         let (start, page) = self.tasks.show(ui, &path, &mut self.markdown);
+        if std::mem::take(&mut self.tasks.add_project) {
+            self.open_project_form();
+            return;
+        }
         if let Some(help) = self.tasks.links.help.take()
             && let Some(project) = self.project.clone()
         {
@@ -1067,7 +1075,7 @@ impl Desktop {
             return;
         }
         if let Some(target) = self.tasks.links.open.take()
-            && let Some(project) = self.project.clone()
+            && let Some(project) = project.clone()
         {
             self.open_task_target(ui.ctx(), project, target);
             return;
@@ -1078,7 +1086,7 @@ impl Desktop {
             self.error = Some(e.to_string());
         }
         if let Some(start) = start {
-            self.start_task_in(ui.ctx(), self.project.clone(), start);
+            self.start_task_in(ui.ctx(), project, start);
         }
     }
 
@@ -4721,26 +4729,25 @@ fn remote_url(workspace: &Path, file: &str, line: usize) -> Option<String> {
 /// A remote's address as its web page: `git@host:owner/repo.git` and
 /// `https://host/owner/repo.git` both give `https://host/owner/repo`.
 fn web_url(remote: &str) -> Option<String> {
+    match ruca_workspace::github::repository_name(remote) {
+        Some(name) => Some(format!("https://github.com/{name}")),
+        None => page_at_server(remote),
+    }
+}
+
+fn page_at_server(remote: &str) -> Option<String> {
     let remote = remote.trim().trim_end_matches('/').trim_end_matches(".git");
-    if let Some(rest) = remote.strip_prefix("git@") {
-        let (host, path) = rest.split_once(':')?;
-        return Some(format!("https://{host}/{path}"));
+    let ssh = remote.strip_prefix("ssh://");
+    let (server, path) = match ssh.or(remote.strip_prefix("https://")) {
+        Some(rest) => rest.split_once('/')?,
+        None => remote.strip_prefix("git@")?.split_once(':')?,
+    };
+    // Credentials in the address stay out of the link.
+    let mut host = server.rsplit('@').next()?;
+    if ssh.is_some() {
+        host = host.split(':').next()?;
     }
-    if let Some(rest) = remote.strip_prefix("ssh://") {
-        let rest = rest.split_once('@').map_or(rest, |(_, r)| r);
-        let (host, path) = rest.split_once('/')?;
-        let host = host.split(':').next()?;
-        return Some(format!("https://{host}/{path}"));
-    }
-    remote.starts_with("https://").then(|| {
-        // Credentials in the address stay out of the link.
-        match remote["https://".len()..].split_once('@') {
-            Some((_, rest)) if !rest.contains('/') || rest.find('/') > Some(0) => {
-                format!("https://{rest}")
-            }
-            _ => remote.to_owned(),
-        }
-    })
+    Some(format!("https://{host}/{path}"))
 }
 
 #[cfg(test)]
@@ -4838,6 +4845,20 @@ mod tests {
             web_url("https://token@github.com/owner/repo").as_deref(),
             Some(page)
         );
+        assert_eq!(
+            web_url("ssh://git@ssh.github.com:443/owner/repo.git").as_deref(),
+            Some(page)
+        );
+        // No part of a password that has an @ in it is left over.
+        for address in [
+            "https://me:se@cret@git.example.invalid/owner/repo.git",
+            "ssh://me:se@cret@git.example.invalid:2222/owner/repo.git",
+        ] {
+            assert_eq!(
+                page_at_server(address).as_deref(),
+                Some("https://git.example.invalid/owner/repo")
+            );
+        }
         assert_eq!(web_url("/local/path"), None);
     }
 

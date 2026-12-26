@@ -14,7 +14,6 @@ use serde::Deserialize;
 use std::{
     collections::BTreeSet,
     path::Path,
-    sync::Arc,
     time::{Duration, Instant},
 };
 
@@ -562,5 +561,5 @@ pub fn run(
         )
     })();
     let reply = result.unwrap_or_else(failure);
-    Ok((reply, Reader(Arc::new(sel))))
+    Ok((reply, Reader::new(path, sel)))
 }

@@ -29,7 +29,7 @@ impl Stand {
             .map(|info| info.id)
             .collect();
         // A folder as the worker starts nothing.
-        let start = (app.sessions).start_for_desktop(workspace, workspace, &[], workspace);
+        let start = (app.sessions).start_for_desktop(workspace, workspace, &[], &[], workspace);
         assert!(start.is_err());
         let list = app.sessions.list().unwrap();
         let id = list.iter().find(|i| !known.contains(&i.id)).unwrap().id;

@@ -192,7 +192,7 @@ impl Recovery {
     }
 
     pub(super) fn common(&self) -> io::Result<Dir> {
-        let d = crate::index::scoped::root(&self.project)?.open_dir_nofollow(".git")?;
+        let d = crate::index::scoped::root(&git::git_folder(&self.project))?;
         if !self.checkout.matches_dir(&d, Part::Common)? {
             return Err(invalid("Git administration identity changed"));
         }

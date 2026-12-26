@@ -1,19 +1,20 @@
-//! GitHub issue conversation. Only the two submit buttons can queue a write.
+//! GitHub issue conversation, which an item of a GitHub project that is a pull request has too.
+//! Only the two submit buttons can queue a write.
 //! Reading another page or refreshing an issue leaves unsent text alone.
 
 use super::{Issue, Job, Start, controls, images::Images, people, start, theme};
-use crate::{icons::Icon, toast};
+use crate::{icons::Icon, pulls::edit, toast};
 use eframe::egui::{self, RichText, Ui};
 use egui_commonmark::CommonMarkCache;
 use ruca_workspace::{
     accounts::Access,
     github::{
         MAX_REVIEW_BODY,
-        issues::{COMMENTS_PER_PAGE, Operation, Remote},
-        people::Kind,
+        issues::{COMMENTS_PER_PAGE, Operation, Remote, Target},
+        people::{Change, Kind},
     },
 };
-use serde_json::Value;
+use serde_json::{Value, json};
 use std::{io, path::Path};
 
 #[derive(Default)]
@@ -101,6 +102,8 @@ struct Edit {
 pub(super) struct Details {
     pub at: usize,
     remote: Remote,
+    /// The name and value of what the item has besides, as a GitHub project does.
+    pub fields: Vec<(String, String)>,
     page: u32,
     next: Option<u32>,
     comments: Vec<Value>,
@@ -135,6 +138,7 @@ impl Details {
         Self {
             at,
             remote: Remote::Origin,
+            fields: vec![],
             page: 1,
             next: None,
             comments: vec![],
@@ -233,8 +237,7 @@ impl Details {
     fn accept(&mut self, action: Action, mut value: Value, issue: &mut Issue) -> io::Result<()> {
         match action {
             Action::Read(page) => {
-                let refreshed = Issue::from_item(&value["issue"])
-                    .ok_or_else(|| io::Error::other("Missing issue."))?;
+                let refreshed = answered(&value["issue"])?;
                 let items = value["items"]
                     .as_array_mut()
                     .ok_or_else(|| io::Error::other("Missing issue comments."))?;
@@ -248,8 +251,7 @@ impl Details {
                 *issue = refreshed;
             }
             Action::Save => {
-                *issue = Issue::from_item(&value)
-                    .ok_or_else(|| io::Error::other("Missing updated issue."))?;
+                *issue = answered(&value)?;
                 self.edit = None;
             }
             Action::Post => {
@@ -264,6 +266,19 @@ impl Details {
             }
         }
         Ok(())
+    }
+
+    /// What a read would bring.
+    #[cfg(test)]
+    pub(super) fn answer(&mut self, issue: &mut Issue, item: Value, comments: Value) {
+        (self.pending, self.error) = (None, None);
+        let page = json!({"issue":item,"items":comments,"nextPage":null});
+        self.accept(Action::Read(1), page, issue).unwrap();
+    }
+
+    #[cfg(test)]
+    pub(super) fn write_comment(&mut self, text: &str) {
+        self.comment.text = text.into();
     }
 
     fn poll(&mut self, issue: &mut Issue, ctx: &egui::Context) {
@@ -361,8 +376,20 @@ impl Details {
         let p = theme::palette(ui.ctx());
         let mut outcome = Outcome::default();
         let writing = self.writing();
+        let item = issue.item(self.remote);
+        let editor = item.as_ref().map(|item| people::editor(ui.ctx(), item));
+        // The table behind an item of a project does not follow a change that is on its way.
+        let waiting = self.remote == Remote::Project
+            && (editor.as_ref()).is_some_and(|editor| editor.lock().unwrap().sending());
+        let target = issue.target.as_ref();
+        let (kind, number) = if target.is_some_and(Target::is_pull) {
+            ("pull request", "Pull request")
+        } else {
+            ("issue", "Issue")
+        };
+        let known = target.is_none_or(Target::known);
         controls::toolbar(ui, p.card, |ui| {
-            if controls::ghost_button(ui, !writing, "Back").clicked() {
+            if controls::ghost_button(ui, !writing && !waiting, "Back").clicked() {
                 self.leaving = self.dirty();
                 outcome.back = !self.leaving;
             }
@@ -384,7 +411,7 @@ impl Details {
                 .on_hover_text(repo);
             }
             ui.label(
-                RichText::new(format!("Issue #{}", issue.number))
+                RichText::new(format!("{number} #{}", issue.number))
                     .monospace()
                     .size(12.0),
             );
@@ -392,7 +419,7 @@ impl Details {
                 if links.button(
                     ui,
                     issue.target.as_ref().map(|target| target.url()).as_deref(),
-                    !writing,
+                    !writing && known,
                 ) {
                     outcome.start = Some(start(issue));
                 }
@@ -408,7 +435,7 @@ impl Details {
         });
         if self.leaving {
             ui.horizontal_wrapped(|ui| {
-                ui.label("Discard unsent changes to this issue?");
+                ui.label(format!("Discard unsent changes to this {kind}?"));
                 if controls::ghost_button(ui, true, "Keep editing").clicked() {
                     self.leaving = false;
                 }
@@ -431,11 +458,6 @@ impl Details {
                 });
             }
         }
-        let item = issue.item(self.remote);
-        let editor = item.as_ref().map(|item| people::editor(ui.ctx(), item));
-        let mut editing = item
-            .as_ref()
-            .zip(editor.as_ref().map(|editor| editor.lock().unwrap()));
         let repo = issue.target.as_ref().map(|t| t.repository());
         ui.push_id(("github-issue", path, repo, issue.number), |ui| {
             egui::ScrollArea::vertical()
@@ -444,20 +466,47 @@ impl Details {
                     controls::column(ui, 820.0, |ui| {
                         ui.spacing_mut().item_spacing.y = 8.0;
                         ui.add_space(12.0);
-                        ui.heading(&issue.title);
+                        if !known {
+                            ui.heading(&issue.title);
+                            facts(ui, &self.fields);
+                            if self.busy() {
+                                ui.horizontal(|ui| {
+                                    ui.spinner();
+                                    ui.weak(format!("Loading {kind}…"));
+                                });
+                            }
+                            return;
+                        }
+                        match item.clone() {
+                            Some(item) => {
+                                let shown = json!({"title": issue.title});
+                                let subject = edit::Subject {
+                                    item,
+                                    shown: &shown,
+                                    may_edit: true,
+                                };
+                                edit::title(ui, path, &subject);
+                            }
+                            None => drop(ui.heading(&issue.title)),
+                        }
+                        let mut editing = item
+                            .as_ref()
+                            .zip(editor.as_ref().map(|editor| editor.lock().unwrap()));
                         ui.horizontal_wrapped(|ui| {
                             let color = if issue.state == "Open" {
                                 p.status_success
                             } else {
                                 p.muted_foreground
                             };
-                            if let Some((item, editor)) = &mut editing {
+                            if let Some((item, editor)) =
+                                editing.as_mut().filter(|_| kind == "issue")
+                            {
                                 editor.state(ui, path, item, issue.state, color);
                             } else {
                                 ui.label(RichText::new(issue.state).color(color).size(12.0));
                             }
                             if !issue.author.is_empty() {
-                                ui.label(format!("@{} opened this issue", issue.author));
+                                ui.label(format!("@{} opened this {kind}", issue.author));
                             }
                             if !issue.updated.is_empty() {
                                 ui.weak(format!("Updated {}", timestamp(&issue.updated)));
@@ -466,7 +515,8 @@ impl Details {
                         if let Some((item, editor)) = &mut editing {
                             editor.field(ui, path, item, Kind::Label, &issue.labels);
                             editor.field(ui, path, item, Kind::Assignee, &issue.assignees);
-                            editor.problem(ui, |_| true);
+                            // One about the title stands beside its text.
+                            editor.problem(ui, |change| !matches!(change, Change::Edit { .. }));
                         } else {
                             for names in [&issue.labels, &issue.assignees] {
                                 if !names.is_empty() {
@@ -474,6 +524,7 @@ impl Details {
                                 }
                             }
                         }
+                        facts(ui, &self.fields);
                         ui.separator();
                         if self.description(ui, path, issue, markdown) {
                             action = Some(Action::Save);
@@ -532,8 +583,13 @@ impl Details {
             );
             ui.collapsing("Latest description", |ui| render(ui, markdown, &issue.body));
         }
+        let label = if issue.target.as_ref().is_some_and(Target::is_pull) {
+            "Pull request description"
+        } else {
+            "Issue description"
+        };
         let field = ui.push_id("description", |ui| {
-            edit.editor.show(ui, markdown, busy, "Issue description")
+            edit.editor.show(ui, markdown, busy, label)
         });
         let (save, cancel) = ui
             .horizontal_wrapped(|ui| {
@@ -543,6 +599,7 @@ impl Details {
                 let cancel = controls::ghost_button(ui, !busy, "Cancel edit").clicked();
                 if let Some(target) = &issue.target {
                     let repo = target.repository();
+                    edit.editor.images.account = uploader(self.remote, issue);
                     edit.editor.attach(ui, path, repo, field.inner, !busy);
                 }
                 destination(ui, issue);
@@ -630,11 +687,36 @@ impl Details {
             self.comment.mention(ui, !busy, users);
             if let Some(target) = &issue.target {
                 let repo = target.repository();
+                self.comment.images.account = uploader(self.remote, issue);
                 self.comment.attach(ui, path, repo, field.inner, !writing);
             }
             destination(ui, issue);
         });
         action
+    }
+}
+
+/// GitHub's answer about the item on the page, which can be a pull request.
+fn answered(item: &Value) -> io::Result<Issue> {
+    let issue = Issue::from_item(item);
+    let issue = issue.ok_or_else(|| io::Error::other("Missing issue."))?;
+    Ok(Issue {
+        target: Target::read(item),
+        ..issue
+    })
+}
+
+/// An item of a project takes nothing from another account than the one that read the project.
+fn uploader(remote: Remote, issue: &Issue) -> Option<Box<Access>> {
+    issue.access.clone().filter(|_| remote == Remote::Project)
+}
+
+fn facts(ui: &mut Ui, fields: &[(String, String)]) {
+    for (name, value) in fields {
+        ui.horizontal_wrapped(|ui| {
+            ui.weak(name);
+            ui.label(value);
+        });
     }
 }
 

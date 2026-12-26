@@ -383,7 +383,8 @@ pub fn scan_nested(path: &Path) -> io::Result<Scan> {
         {
             continue;
         }
-        if git::root(p)?.as_deref() == Some(p) {
+        // One whose `.git` file leads to a bare repository has no files of it.
+        if git::bare_around(p)?.is_none() && git::root(p)?.as_deref() == Some(p) {
             if scan.repositories.len() == 100 {
                 scan.truncated = true;
                 break;

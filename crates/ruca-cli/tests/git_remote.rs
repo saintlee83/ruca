@@ -154,19 +154,23 @@ fn registered_remote_fetch_pull_publish_lease_and_literal_arguments() {
     git(&other, &["checkout", "--detach", "FETCH_HEAD"]);
     let newer = commit(&other, "foreign update");
     git(&other, &["push", "origin", "HEAD:refs/heads/feature/one"]);
-    assert!(
-        !repo
-            .run(&[
-                "push",
-                "--remote",
-                "origin",
-                "--branch",
-                "feature/one",
-                "--force-with-lease"
-            ])
-            .status
-            .success()
-    );
+    let topic = ["push", "--remote", "origin", "--branch", "feature/one"];
+    for (args, sentence, git) in [
+        (&topic[..], "so the push was rejected.", "(fetch first)"),
+        (
+            &[&topic[..], &["--force-with-lease"]].concat(),
+            "so nothing was replaced.",
+            "(stale info)",
+        ),
+    ] {
+        let refused = repo.run(args);
+        assert!(!refused.status.success());
+        let refused = String::from_utf8_lossy(&refused.stderr);
+        assert!(
+            refused.contains(sentence) && refused.contains(git),
+            "{refused}"
+        );
+    }
     assert_eq!(git(&repo.origin, &["rev-parse", "feature/one"]), newer);
     repo.result(&["fetch", "--remote", "origin"]);
     repo.result(&[
@@ -684,6 +688,33 @@ fn conflict_operation_reads_the_selected_linked_checkout() {
         git(&linked, &[cmd, "--abort"]);
         assert_eq!(query(&linked), "unknown");
     }
+    // A stopped `git am` stays on its branch, so Git would push and pull a part of the patches.
+    let patch = repo.root.join("main.patch");
+    fs::write(
+        &patch,
+        git(&repo.local, &["format-patch", "-1", "--stdout", &tip]) + "\n",
+    )
+    .unwrap();
+    let am = Command::new("git")
+        .arg("-C")
+        .arg(&linked)
+        .args(["am", "-3"])
+        .arg(&patch)
+        .output()
+        .unwrap();
+    assert!(!am.status.success());
+    assert_eq!(query(&linked), "git am");
+    assert_eq!(query(&repo.local), "unknown");
+    for command in [&["push"][..], &["pull"], &["commit", "-m", "mine"]] {
+        let out = repo.run(&[&["--worktree", linked.to_str().unwrap()][..], command].concat());
+        let error = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            error.contains("Finish or abort the git am in progress before"),
+            "{command:?}: {error}"
+        );
+    }
+    git(&linked, &["am", "--abort"]);
+    assert_eq!(query(&linked), "unknown");
 }
 
 #[test]

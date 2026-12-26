@@ -37,7 +37,7 @@ impl CellEdit {
                 "The selected GitHub host changed, so nothing was sent. Choose the project again.",
             ));
         }
-        let read = self.reader.as_ref().map(|reader| &*reader.0);
+        let read = self.reader.as_ref().map(|reader| &*reader.selection);
         if read != Some(&now) {
             return Err(changed());
         }

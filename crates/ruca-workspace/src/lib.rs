@@ -50,9 +50,12 @@ pub mod plugin;
 #[cfg(feature = "ports")]
 pub mod ports;
 mod provision;
-pub use provision::{CloneTargetCheck, CloneTargetNames, INTERRUPTED, PreparedProject, rename_new};
+pub use provision::{
+    CloneProgress, CloneTargetCheck, CloneTargetNames, INTERRUPTED, PreparedProject, rename_new,
+};
 #[cfg(unix)]
 pub use provision::{rename_into, rename_out};
+pub mod redact;
 pub mod references;
 pub mod repo_hooks;
 pub mod repo_registration;
@@ -82,7 +85,9 @@ use tempfile::NamedTempFile;
 
 pub use changes::{ChangeView, Changes, read_changes, read_changes_against};
 pub use git::{
-    checkouts, create_worktree, git_program, output_within, set_git_search_path, workspaces,
+    checkouts, create_worktree, git_folder, git_program, is_bare,
+    missing::{Missing, Place},
+    output_within, set_git_search_path, workspaces,
 };
 pub use import::{ImportReport, ProfileReport};
 
@@ -106,6 +111,14 @@ pub struct Workspace {
     pub branch: Option<String>,
     pub head: Option<String>,
     pub is_main: bool,
+}
+
+/// The worktrees of a project that nothing can be opened in.
+#[derive(Default)]
+pub struct LeftOut {
+    /// Their path is not UTF-8, so the catalog and the clients cannot name it exactly.
+    pub unnamed: Vec<PathBuf>,
+    pub missing: Vec<Missing>,
 }
 
 #[derive(Clone, Debug)]
@@ -343,12 +356,22 @@ impl Store {
     }
 
     pub fn add(&self, path: &Path) -> io::Result<Project> {
+        self.add_new(path).map(|(project, _)| project)
+    }
+
+    /// The same, and whether the project was not in the list before.
+    pub fn add_new(&self, path: &Path) -> io::Result<(Project, bool)> {
         let path = directory(path)?;
-        let project = match git::root(&path)? {
-            Some(root) => Project::local(git::primary_root(root)?, ProjectKind::Git)?,
+        let project = match git::project_root(&path)? {
+            Some(root) => Project::local(root, ProjectKind::Git)?,
             None => Project::local(path, ProjectKind::Folder)?,
         };
-        self.change_catalog(|c| c.register(project))
+        self.change_catalog_if(|c| {
+            let known = c.projects.len();
+            let project = c.register(project)?;
+            let new = c.projects.len() > known;
+            Ok(((project, new), new))
+        })
     }
 
     pub fn add_as(&self, path: &Path, kind: ProjectKind) -> io::Result<Project> {
@@ -409,7 +432,7 @@ impl Store {
             None => self
                 .directory
                 .join("worktrees")
-                .join(project.file_name().ok_or_else(|| {
+                .join(git::folder_name(project).ok_or_else(|| {
                     invalid("A filesystem-root checkout needs an explicit destination")
                 })?),
         };
@@ -568,18 +591,30 @@ impl Store {
     }
 
     pub fn workspaces(&self, project: &Project, archived: bool) -> io::Result<Vec<Workspace>> {
-        let (active, hidden, _) = self.checkouts(project)?;
+        let (active, hidden) = self.partition_workspaces(project)?;
         Ok(if archived { hidden } else { active })
     }
 
-    /// The active workspaces, the archived ones, and the worktrees that [`checkouts`] cannot name.
+    /// The active workspaces, the archived ones, and what is no workspace.
     pub fn checkouts(
         &self,
         project: &Project,
-    ) -> io::Result<(Vec<Workspace>, Vec<Workspace>, Vec<PathBuf>)> {
-        let (rows, unnamed) = checkouts(project)?;
+    ) -> io::Result<(Vec<Workspace>, Vec<Workspace>, LeftOut)> {
+        let (rows, unnamed, absent) = checkouts(project)?;
         let (active, hidden) = Self::partition_rows(&self.catalog()?, project, rows);
-        Ok((active, hidden, unnamed))
+        let mut missing = vec![];
+        if absent {
+            missing = git::missing::missing(project)?;
+            // Ruca itself took away the folder of these, and can put it back. If that cannot be
+            // read, they are listed, and to drop one is refused with the reason.
+            let returning = git::missing::returning(self, project).unwrap_or_default();
+            missing.retain(|row| {
+                let path = &row.workspace.path;
+                // One that cannot be looked at can still be there.
+                !returning.contains(path) && matches!(path.join(".git").try_exists(), Ok(false))
+            });
+        }
+        Ok((active, hidden, LeftOut { unnamed, missing }))
     }
 
     pub fn partition_workspaces(
@@ -741,6 +776,12 @@ impl Store {
 }
 
 impl Project {
+    /// Whether it is a bare repository. It can have worktrees, but no main checkout, and nothing
+    /// is to be written into its folder as if it were one.
+    pub fn is_bare(&self) -> bool {
+        self.kind == ProjectKind::Git && is_bare(&self.path)
+    }
+
     /// Stable catalog identifier used by paired runtime clients.
     pub fn runtime_id(&self) -> String {
         use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
@@ -771,10 +812,8 @@ impl Project {
     fn from_path(path: &Path, kind: ProjectKind) -> io::Result<Self> {
         let path = directory(path)?;
         let path = match kind {
-            ProjectKind::Git => git::primary_root(
-                git::root(&path)?
-                    .ok_or_else(|| invalid(format!("Not a Git checkout: {}", path.display())))?,
-            )?,
+            ProjectKind::Git => git::project_root(&path)?
+                .ok_or_else(|| invalid(format!("Not a Git checkout: {}", path.display())))?,
             ProjectKind::Folder => path,
         };
         Self::local(path, kind)
@@ -784,11 +823,15 @@ impl Project {
         let full_path = path
             .to_str()
             .ok_or_else(|| invalid("Project paths must be valid UTF-8"))?;
-        let name = path
-            .file_name()
-            .and_then(|s| s.to_str())
-            .unwrap_or(full_path)
-            .to_owned();
+        let name = git::folder_name(&path).and_then(|s| s.to_str());
+        let name = name.unwrap_or(full_path);
+        let name = if kind == ProjectKind::Git && is_bare(&path) {
+            let short = name.strip_suffix(".git");
+            short.filter(|name| !name.is_empty()).unwrap_or(name)
+        } else {
+            name
+        };
+        let name = name.to_owned();
         Ok(Self { path, name, kind })
     }
 }

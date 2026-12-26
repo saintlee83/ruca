@@ -193,6 +193,8 @@ pub fn conflict_operation(worktree: &Path) -> io::Result<&'static str> {
     };
     if exists("rebase-merge", true)? || exists("rebase-apply/rebasing", false)? {
         Ok("rebase")
+    } else if exists("rebase-apply/applying", false)? {
+        Ok("git am")
     } else if exists("rebase-apply", true)? {
         Ok("unknown")
     } else if exists("MERGE_HEAD", false)? {
@@ -203,6 +205,17 @@ pub fn conflict_operation(worktree: &Path) -> io::Result<&'static str> {
         Ok("cherry-pick")
     } else {
         Ok("unknown")
+    }
+}
+
+/// Refuses while a `git am` is stopped in the checkout. Its branch then holds a part of the
+/// patches only, and Git itself would let it be committed on, pushed and pulled.
+pub(super) fn no_am(worktree: &Path, before: &str) -> io::Result<()> {
+    match conflict_operation(worktree)? {
+        "git am" => Err(crate::invalid(format!(
+            "Finish or abort the git am in progress before {before}."
+        ))),
+        _ => Ok(()),
     }
 }
 

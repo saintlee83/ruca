@@ -98,8 +98,10 @@ fn a_dirty_fast_forward_reports_a_regular_failure_and_a_clean_one_advances() -> 
     for pull in PULLS {
         fs::write(path.join("file"), "editing\n")?;
         let error = pull(path).err().unwrap().to_string();
-        assert_ne!(error, PULL_DIVERGED);
-        assert!(!error.contains("file\n") && !error.contains("editing"));
+        let first =
+            "Files with uncommitted changes are in the way. Commit or discard them first.\n\n";
+        assert!(error.starts_with(first), "{error}");
+        assert!(error.contains("\n\tfile\n") && !error.contains("editing"));
         assert_eq!(fs::read_to_string(path.join("file"))?, "editing\n");
         // Restore the exact checkout and index stat data, including Git's
         // configured line-ending conversion, before testing the clean pull.

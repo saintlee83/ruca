@@ -230,6 +230,37 @@ async fn forge_rejects_ambiguous_and_mapped_urls_and_does_not_guess_private_host
     Ok(())
 }
 
+// Windows does not take the home folder from the environment.
+#[cfg(unix)]
+#[tokio::test]
+async fn forge_knows_github_by_a_name_in_the_owners_ssh_configuration() -> Result<()> {
+    let f = Fixture::new()?;
+    let ssh = f.home.path().join(".ssh");
+    fs::create_dir(&ssh)?;
+    fs::write(
+        ssh.join("config"),
+        "Host github-work\n HostName github.com\n",
+    )?;
+    let project = |name: &str| {
+        f.project(
+            name,
+            &format!("[remote \"origin\"]\n\turl = git@{name}:Team/App.git\n"),
+        )
+    };
+    let (known, unknown) = (project("github-work")?, project("github-home")?);
+    let roots: [&Path; 2] = [&known.path, &unknown.path];
+    let _host = f.start(&roots, &roots)?;
+    for (project, provider, owner) in [
+        (&known, "github", json!("Team")),
+        (&unknown, "unsupported", Value::Null),
+    ] {
+        let params = json!({"repo":project.runtime_id()});
+        assert_eq!(f.raw(PROVIDER, params.clone()).await?["result"], provider);
+        assert_eq!(f.raw(SOURCE, params).await?["result"]["owner"], owner);
+    }
+    Ok(())
+}
+
 #[tokio::test]
 async fn forge_rechecks_the_primary_checkout_and_worktree_overrides() -> Result<()> {
     let f = Fixture::new()?;

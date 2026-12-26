@@ -3,8 +3,12 @@
 use super::{Entry, Icon, Job, Op, Operation, Status, Ui, Uuid, controls, egui};
 use crate::{Desktop, Page, right_sidebar::Activity};
 use regex::Regex;
-use ruca_workspace::index::remote::Online;
+use ruca_workspace::{
+    index::remote::{self, Online},
+    redact,
+};
 use std::{
+    io,
     path::Path,
     sync::{Arc, LazyLock},
 };
@@ -75,7 +79,7 @@ impl Context {
 /// Only a failed push may use the push-recovery recipe.
 pub(super) enum Outcome {
     Done(String),
-    RemoteError(Operation, String),
+    RemoteError(Operation, io::Error),
     /// The user stopped it, which is no failure to fix.
     Stopped(String),
 }
@@ -129,7 +133,8 @@ impl Actions {
     /// A commit with `message` failed that was not started from here.
     pub fn commit_failed(&mut self, message: String, staged: Files, error: &str) {
         self.forget_failure();
-        self.failure = Some(Failure::new(Attempt::Commit(message, staged), error, false));
+        let attempt = Attempt::Commit(message, staged);
+        self.failure = Some(Failure::new(attempt, error, None, false));
     }
 
     pub fn finish_resolving(&self) {
@@ -190,14 +195,15 @@ impl Actions {
                 let push = matches!(op, Operation::Push { .. });
                 (context.push.take().filter(|_| push), error)
             }
-            Err(error) => (context.commit.take(), error.to_string()),
+            Err(error) => (context.commit.take(), error),
         };
         context.branch = None;
+        let (text, why) = (error.to_string(), remote::why(&error));
         if let Some(attempt) = attempt {
-            self.failure = Some(Failure::new(attempt, &error, committed));
+            self.failure = Some(Failure::new(attempt, &text, why, committed));
         } else {
             self.committed_before_error = committed;
-            self.latest = Some(Err(error));
+            self.latest = Some(Err(text));
         }
         Some(context)
     }
@@ -232,15 +238,10 @@ impl Actions {
             Some(Ok(text)) if !text.is_empty() => {
                 ui.label(egui::RichText::new(text).size(12.0).weak());
             }
-            Some(Err(error)) if error == ruca_workspace::index::remote::PULL_DIVERGED => {
+            Some(Err(error)) if error == remote::PULL_DIVERGED => {
                 super::pull_policy::show(ui, worktree);
             }
-            Some(Err(error)) => {
-                ui.colored_label(
-                    ui.visuals().error_fg_color,
-                    egui::RichText::new(error).size(12.0),
-                );
-            }
+            Some(Err(error)) => said(ui, error),
             _ => {}
         }
         let Some(failure) = &self.failure else { return };
@@ -287,6 +288,22 @@ struct Failure {
     committed: bool,
 }
 
+/// An error, and in an area of its own what Git said, which can be long.
+pub(crate) fn said(ui: &mut Ui, error: &str) {
+    let (error, output) = error.split_once("\n\n").unwrap_or((error, ""));
+    let color = ui.visuals().error_fg_color;
+    ui.colored_label(color, egui::RichText::new(error).size(12.0));
+    if !output.is_empty() {
+        egui::ScrollArea::vertical()
+            .id_salt("git-said")
+            .max_height(120.0)
+            .show(ui, |ui| {
+                let output = egui::RichText::new(output).monospace().size(12.0);
+                ui.add(egui::Label::new(output).wrap().selectable(true));
+            });
+    }
+}
+
 /// What a command wrote, without colors and other control characters.
 pub(crate) fn clean(raw: &str) -> String {
     static ANSI: LazyLock<Regex> = LazyLock::new(|| {
@@ -305,15 +322,17 @@ pub(crate) fn clean(raw: &str) -> String {
 }
 
 impl Failure {
-    fn new(attempt: Attempt, raw: &str, committed: bool) -> Self {
+    /// The words of a failed commit hint at a hook. For a push Git's own say `why`.
+    fn new(attempt: Attempt, raw: &str, why: Option<&remote::Failure>, committed: bool) -> Self {
         static LINT: LazyLock<Regex> =
             LazyLock::new(|| Regex::new(r"(?i)\b(?:eslint|oxlint|lint-staged|lint)\b").unwrap());
         static HOOK: LazyLock<Regex> = LazyLock::new(|| {
             Regex::new(r"(?i)\b(?:pre-commit|precommit|pre-push|husky)\b").unwrap()
         });
-        let output = clean(raw);
+        let output = why.map_or_else(|| redact::shown(raw), |why| why.output.clone());
         let commit = matches!(attempt, Attempt::Commit(..));
-        let (summary, kind) = if LINT.is_match(&output) {
+        let hook = why.is_some_and(remote::Failure::hook);
+        let (summary, kind) = if (commit || hook) && LINT.is_match(&output) {
             (
                 if commit {
                     "Lint failed during commit."
@@ -323,7 +342,7 @@ impl Failure {
                 .to_owned(),
                 Some("Lint"),
             )
-        } else if HOOK.is_match(&output) {
+        } else if hook || commit && HOOK.is_match(&output) {
             (
                 if commit {
                     "Pre-commit hook failed."
@@ -333,6 +352,8 @@ impl Failure {
                 .to_owned(),
                 Some("Hook"),
             )
+        } else if let Some(why) = why {
+            (why.sentence.clone(), None)
         } else {
             let first = output.lines().next().unwrap_or(if commit {
                 "Commit failed."

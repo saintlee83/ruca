@@ -89,7 +89,7 @@ impl Store {
                 ));
             }
             clean(&path)?;
-            match super::super::branch::only_in_own_log(&p.path, &path, expected)? {
+            match super::super::branch::only_in_own_log(&p.path, &path, Some(expected))? {
                 0 => (),
                 n => return Err(invalid(super::super::only_logged(&path, n))),
             }
@@ -192,7 +192,7 @@ impl Store {
                         "The checkout disappeared before its removal was verified",
                     ));
                 }
-                let common = root(&p.path)?.open_dir_nofollow(".git")?;
+                let common = root(&git::git_folder(&p.path))?;
                 if let Some(admins) = nullable(common.open_dir_nofollow("worktrees"))?
                     && let Some(old) = nullable(admins.open_dir_nofollow(&r.original_admin))?
                     && r.original.matches_dir(&old, Part::Admin)?
@@ -241,9 +241,7 @@ impl Store {
                 "The retained checkout is a different physical directory",
             ));
         }
-        let admins = root(&p.path)?
-            .open_dir_nofollow(".git")?
-            .open_dir_nofollow("worktrees")?;
+        let admins = root(&git::git_folder(&p.path))?.open_dir_nofollow("worktrees")?;
         let admin = admins.open_dir_nofollow(&r.original_admin)?;
         if !r.original.matches_dir(&admin, Part::Admin)? {
             return Err(invalid("The original Git administration changed"));

@@ -1,5 +1,6 @@
 //! Upload an image to the selected GitHub repository for use in an issue or pull request.
-use super::{invalid, read_json, request, token, work_items::Source};
+use super::{access, invalid, issues::Remote, read_json, request, work_items::Source};
+use crate::accounts::Access;
 use reqwest::{Method, Url};
 use serde_json::{Value, json};
 use std::{
@@ -30,7 +31,13 @@ fn media_type(name: &str) -> io::Result<&'static str> {
     })
 }
 
-pub fn upload(checkout: &Path, source: Source<'_>, image: &Path) -> io::Result<Value> {
+/// Only uploads with the account `reader`, if one is given.
+pub fn upload(
+    checkout: &Path,
+    source: Source<'_>,
+    reader: Option<&Access>,
+    image: &Path,
+) -> io::Result<Value> {
     let name = image
         .file_name()
         .and_then(|v| v.to_str())
@@ -53,13 +60,14 @@ pub fn upload(checkout: &Path, source: Source<'_>, image: &Path) -> io::Result<V
     }
     let mut bytes = Vec::new();
     file.take(LIMIT + 1).read_to_end(&mut bytes)?;
-    upload_bytes(checkout, source, name, bytes)
+    upload_bytes(checkout, source, reader, name, bytes)
 }
 
 /// Uploads an image that is not a file, such as one from the clipboard. `name` tells its type.
 pub fn upload_bytes(
     checkout: &Path,
     source: Source<'_>,
+    reader: Option<&Access>,
     name: &str,
     bytes: Vec<u8>,
 ) -> io::Result<Value> {
@@ -68,7 +76,11 @@ pub fn upload_bytes(
         return Err(invalid("Expected a nonempty image of at most 10 MiB"));
     }
     let (repository, _) = source.resolve(checkout)?;
-    let credential = token(checkout)?.ok_or_else(|| {
+    let selected = access(checkout)?;
+    if reader.is_some_and(|reader| *reader != selected) {
+        return Err(Remote::Project.changed());
+    }
+    let credential = selected.token.ok_or_else(|| {
         io::Error::new(
             io::ErrorKind::PermissionDenied,
             "Select a GitHub account before uploading an image",
@@ -173,16 +185,34 @@ mod tests {
         let file = File::create(&image).unwrap();
         for size in [0, LIMIT + 1] {
             file.set_len(size).unwrap();
-            let error = upload(dir.path(), Source::Origin, &image).unwrap_err();
+            let error = upload(dir.path(), Source::Origin, None, &image).unwrap_err();
             assert!(error.to_string().contains("10 MiB"));
         }
-        let error = upload(dir.path(), Source::Origin, &dir.path().join("image.exe")).unwrap_err();
+        let error = upload(
+            dir.path(),
+            Source::Origin,
+            None,
+            &dir.path().join("image.exe"),
+        )
+        .unwrap_err();
         assert!(error.to_string().contains("PNG"));
         for (name, bytes) in [("image.exe", 1), ("a/b.png", 1), ("image.png", 0)] {
             let source = Source::Repository("owner/repo");
-            let error = upload_bytes(dir.path(), source, name, vec![0; bytes]).unwrap_err();
+            let error = upload_bytes(dir.path(), source, None, name, vec![0; bytes]).unwrap_err();
             assert_eq!(error.kind(), io::ErrorKind::InvalidInput, "{error}");
         }
+    }
+    #[test]
+    fn another_account_than_the_page_had_uploads_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let source = Source::Repository("owner/repo");
+        let other = Access {
+            account: None,
+            token: Some("another account".into()),
+        };
+        let sent = upload_bytes(dir.path(), source, Some(&other), "a.png", vec![0]);
+        let error = sent.unwrap_err().to_string();
+        assert!(error.contains("nothing was sent"), "{error}");
     }
     #[test]
     fn attachment_is_binary_repository_scoped_and_never_retried() {

@@ -8,19 +8,22 @@ use reqwest::{Method, header::LINK};
 use serde_json::{Value, json};
 use std::{io, path::Path};
 
-/// GitHub Tasks only accepts these two configured Git remotes. An issue
-/// source must never be inferred from a title, URL in a body or a PR.
+/// GitHub Tasks only accepts these sources. One must never be inferred from a
+/// title, URL in a body or a PR.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum Remote {
     #[default]
     Origin,
     Upstream,
+    /// The repository of an item in a GitHub project, which need not be a remote of the
+    /// checkout. The origin only selects the account.
+    Project,
 }
 
 impl Remote {
     fn name(self) -> &'static str {
         match self {
-            Self::Origin => "origin",
+            Self::Origin | Self::Project => "origin",
             Self::Upstream => "upstream",
         }
     }
@@ -34,6 +37,26 @@ impl Remote {
             )));
         }
         Ok(result)
+    }
+
+    /// The selected account at `repo`, or at the remote where that is another repository.
+    pub(super) fn reach(self, path: &Path, repo: &str) -> io::Result<super::instance::Selection> {
+        let mut result = self.selection(path)?;
+        if self == Self::Project {
+            let slug = repo.to_ascii_lowercase();
+            result.target.base = format!("https://api.github.com/repos/{slug}");
+            result.target.slug = slug;
+        }
+        Ok(result)
+    }
+
+    pub(super) fn changed(self) -> io::Error {
+        match self {
+            Self::Project => invalid(
+                "Another GitHub account is selected than the one that read this project, so nothing was sent. Go back and refresh the project.",
+            ),
+            _ => super::people::changed(),
+        }
     }
 }
 
@@ -168,12 +191,9 @@ impl Action<'_> {
             return Err(invalid("Supply a positive issue number"));
         }
         let path = number.map(|n| format!("/{n}")).unwrap_or_default();
-        let checked = |value| {
-            let issue = check_issue(value, number)?;
-            if let Some(target) = target {
-                target.check_issue(&issue)?;
-            }
-            Ok::<_, io::Error>(issue)
+        let checked = |value| match target {
+            Some(target) => target.check_issue(&value).map(|()| value),
+            None => check_issue(value, number),
         };
         let current = || checked(read_json(api(Method::GET, &path, None)?)?);
         match self {

@@ -179,7 +179,9 @@ fn links_are_changed_with_the_name_and_reach_the_card_once_saved() -> io::Result
     assert_eq!(meta.status.as_deref(), Some("review"));
     // Tasks opens this workspace for the issue from now on.
     wait(&mut h, |h| {
-        h.state().task_links().label(Some(SECOND)) == "Open" && h.query_by_label("ENG-2").is_some()
+        let app = h.state();
+        let links = app.task_links_for(app.project.as_ref().unwrap());
+        links.label(Some(SECOND)) == "Open" && h.query_by_label("ENG-2").is_some()
     });
     Ok(())
 }

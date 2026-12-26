@@ -4,7 +4,11 @@
 use super::{Action, Remote, invalid};
 use crate::{
     accounts::Access,
-    github::{access, people::changed, remote_slug},
+    github::{
+        access,
+        people::{Change, Item, Part},
+        remote_slug,
+    },
 };
 use serde_json::Value;
 use std::{collections::HashSet, io, path::Path};
@@ -15,7 +19,9 @@ pub const COMMENTS_PER_PAGE: u16 = 30;
 pub struct Target {
     repo: String,
     pub(in crate::github) number: u64,
-    id: u64,
+    /// None until it was read.
+    id: Option<u64>,
+    pull: bool,
 }
 
 pub enum Operation<'a> {
@@ -26,17 +32,41 @@ pub enum Operation<'a> {
 
 impl Target {
     pub fn from_item(item: &Value) -> Option<Self> {
+        Self::read(item).filter(|target| !target.pull)
+    }
+
+    /// What a row of a GitHub project names. It can be changed once it was read.
+    pub fn named(repo: &str, number: u64, pull: bool) -> Option<Self> {
+        (remote_slug(repo)? == repo && number > 0).then(|| Self {
+            repo: repo.to_owned(),
+            number,
+            id: None,
+            pull,
+        })
+    }
+
+    /// The issue or the pull request in an answer of GitHub's issues API, which serves both.
+    pub fn read(item: &Value) -> Option<Self> {
         let repo = item["repository_url"]
             .as_str()?
             .strip_prefix("https://api.github.com/repos/")?;
-        if remote_slug(repo)? != repo || item.get("pull_request").is_some() {
+        if remote_slug(repo)? != repo {
             return None;
         }
         Some(Self {
             repo: repo.to_owned(),
             number: item["number"].as_u64().filter(|n| *n > 0)?,
-            id: item["id"].as_u64().filter(|n| *n > 0)?,
+            id: Some(item["id"].as_u64().filter(|n| *n > 0)?),
+            pull: item.get("pull_request").is_some(),
         })
+    }
+
+    pub fn known(&self) -> bool {
+        self.id.is_some()
+    }
+
+    pub fn is_pull(&self) -> bool {
+        self.pull
     }
 
     pub fn repository(&self) -> &str {
@@ -44,12 +74,14 @@ impl Target {
     }
 
     pub fn url(&self) -> String {
-        format!("https://github.com/{}/issues/{}", self.repo, self.number)
+        let kind = if self.pull { "pull" } else { "issues" };
+        format!("https://github.com/{}/{kind}/{}", self.repo, self.number)
     }
 
     pub(in crate::github) fn check_issue(&self, item: &Value) -> io::Result<()> {
-        if !Self::from_item(item).is_some_and(|other| {
-            self.id == other.id
+        if !Self::read(item).is_some_and(|other| {
+            self.id.is_none_or(|id| other.id == Some(id))
+                && self.pull == other.pull
                 && self.number == other.number
                 && self.repo.eq_ignore_ascii_case(&other.repo)
         }) || !item["title"].is_string()
@@ -87,7 +119,7 @@ impl Target {
     }
 
     /// Also gives the account that did it. A change is only sent if that is `reviewed`, the one
-    /// that read the page.
+    /// that read the page. An item of a project is not even read with another one.
     pub fn run_from(
         &self,
         path: &Path,
@@ -95,7 +127,7 @@ impl Target {
         reviewed: Option<&Access>,
         operation: Operation<'_>,
     ) -> io::Result<(Value, Access)> {
-        let selected = remote.selection(path)?;
+        let selected = remote.reach(path, &self.repo)?;
         if !selected.target.slug.eq_ignore_ascii_case(&self.repo) {
             return Err(invalid(format!(
                 "The GitHub {} remote changed. Refresh the Tasks list.",
@@ -104,13 +136,14 @@ impl Target {
         }
         let still_selected = || {
             remote
-                .selection(path)
+                .reach(path, &self.repo)
                 .is_ok_and(|latest| latest == selected)
         };
         let reading = matches!(operation, Operation::Conversation(_));
         let access = access(path)?;
-        if !reading && reviewed != Some(&access) {
-            return Err(changed());
+        let bound = !reading || remote == Remote::Project;
+        if bound && reviewed != Some(&access) || !reading && !self.known() {
+            return Err(remote.changed());
         }
         let value = self.send_checked(
             &format!("{}/issues", selected.target.base),
@@ -148,6 +181,21 @@ impl Target {
                 },
                 None,
             ),
+            // GitHub documents the text of a pull request at its own address, where its title goes.
+            Operation::EditDescription { before, body } if self.pull => {
+                let change = Change::Edit {
+                    part: Part::Description,
+                    before: before.to_owned(),
+                    after: body.to_owned(),
+                };
+                let base = base.strip_suffix("/issues").unwrap_or(base);
+                return Item::Issue(self.clone(), Remote::Project, None).change_at(
+                    base,
+                    token,
+                    &change,
+                    still_selected,
+                );
+            }
             Operation::EditDescription { before, body } => (
                 Action::Edit {
                     number,
@@ -166,7 +214,10 @@ impl Target {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::github::service_test::{serve, serve_raw};
+    use crate::github::{
+        people::changed,
+        service_test::{serve, serve_raw},
+    };
     use serde_json::json;
 
     fn issue() -> Value {
@@ -288,8 +339,7 @@ mod tests {
         assert!(target().check_comments(&[comment(), comment()]).is_err());
     }
 
-    #[test]
-    fn another_account_than_the_page_had_sends_nothing() {
+    fn checkout() -> tempfile::TempDir {
         let dir = tempfile::tempdir().unwrap();
         for args in [
             &["init", "-q"][..],
@@ -298,6 +348,132 @@ mod tests {
             let done = crate::git::git(dir.path()).args(args).output().unwrap();
             crate::git::checked(done).unwrap();
         }
+        dir
+    }
+
+    #[test]
+    fn an_item_of_a_project_is_read_at_its_own_repository_and_only_as_what_the_row_named() {
+        let pull = || {
+            let mut item = issue();
+            item["pull_request"] = json!({});
+            item
+        };
+        let row = Target::named("owner/repo", 7, true).unwrap();
+        assert!(!row.known());
+        let read = |found: Value| {
+            let steps = vec![
+                (200, found.to_string()),
+                (200, json!([comment()]).to_string()),
+            ];
+            let row = row.clone();
+            serve(steps, move |origin| {
+                let base = format!("{origin}/repos/owner/repo/issues");
+                row.send(&base, None, Operation::Conversation(1))
+            })
+        };
+        let found = read(pull()).0.unwrap();
+        let target = Target::read(&found["issue"]).unwrap();
+        assert!(target.known() && target.is_pull());
+        assert_eq!(target.url(), "https://github.com/owner/repo/pull/7");
+        // The lists of issues still leave pull requests out.
+        assert!(Target::from_item(&pull()).is_none());
+        for name in ["owner", "owner/repo/x", "../repo", "owner/re po", ""] {
+            assert!(Target::named(name, 7, false).is_none(), "{name}");
+        }
+        assert!(Target::named("owner/repo", 0, false).is_none());
+
+        let dir = checkout();
+        let own = Remote::Origin.reach(dir.path(), "team/app").unwrap();
+        assert_eq!(own.target.slug, "owner/repo");
+        let other = Remote::Project.reach(dir.path(), "Team/App").unwrap();
+        assert_eq!(other.target.base, "https://api.github.com/repos/team/app");
+        assert!(other.token == own.token);
+    }
+
+    #[test]
+    fn the_description_of_a_pull_request_is_sent_to_the_pull_request() {
+        let item = |body: &str| {
+            let mut item = issue();
+            item["pull_request"] = json!({});
+            item["body"] = body.into();
+            item
+        };
+        let save = |steps: Vec<(u16, Value)>| {
+            let steps = steps.into_iter().map(|(at, body)| (at, body.to_string()));
+            serve(steps.collect(), |origin| {
+                let base = format!("{origin}/repos/owner/repo/issues");
+                let operation = Operation::EditDescription {
+                    before: "Before",
+                    body: "After",
+                };
+                let target = Target::read(&item("Before")).unwrap();
+                target.send(&base, Some("fixture"), operation)
+            })
+        };
+        let (result, requests) = save(vec![
+            (200, item("Before")),
+            (200, json!({})),
+            (200, item("After")),
+        ]);
+        // It is still the item as the issues API has it, which the page is made of.
+        assert_eq!(result.unwrap(), item("After"));
+        let sent = &requests[1];
+        assert_eq!(
+            (&*sent.method, &*sent.target),
+            ("PATCH", "/repos/owner/repo/pulls/7")
+        );
+        assert_eq!(sent.payload, json!({"body":"After"}));
+        let (result, requests) = save(vec![(200, item("Changed"))]);
+        let error = result.unwrap_err().to_string();
+        assert!(error.contains("description changed on GitHub"), "{error}");
+        assert_eq!(requests.len(), 1);
+    }
+
+    #[test]
+    fn an_issue_in_the_place_of_a_pull_request_is_not_shown_as_it() {
+        let (result, requests) = serve(vec![(200, issue().to_string())], |origin| {
+            Target::named("owner/repo", 7, true).unwrap().send(
+                &format!("{origin}/repos/owner/repo/issues"),
+                None,
+                Operation::Conversation(1),
+            )
+        });
+        let error = result.unwrap_err().to_string();
+        assert!(
+            error.contains("did not return the selected issue"),
+            "{error}"
+        );
+        assert_eq!(requests.len(), 1);
+    }
+
+    #[test]
+    fn an_item_of_a_project_is_not_even_read_with_another_account_than_its_table() {
+        let dir = checkout();
+        let item = Target::named("team/app", 7, false).unwrap();
+        // This table has no account, so no selection can match it.
+        let read = item.run_from(
+            dir.path(),
+            Remote::Project,
+            None,
+            Operation::Conversation(1),
+        );
+        let error = read.unwrap_err().to_string();
+        assert!(error.contains("read this project"), "{error}");
+        // What was not read cannot be changed, also with the right account.
+        let account = access(dir.path()).unwrap();
+        let sent = item.run_from(
+            dir.path(),
+            Remote::Project,
+            Some(&account),
+            Operation::Comment("Hello"),
+        );
+        let error = sent.unwrap_err().to_string();
+        assert!(error.contains("nothing was sent"), "{error}");
+    }
+
+    #[test]
+    fn another_account_than_the_page_had_sends_nothing() {
+        let dir = checkout();
         for operation in [
             Operation::Comment("Keep local"),
             Operation::EditDescription {

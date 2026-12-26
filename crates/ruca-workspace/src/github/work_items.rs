@@ -1,7 +1,9 @@
 //! Work items share checkout-scoped credentials. Each kind retains its own pagination, count and errors.
 pub mod tasks;
 
-use super::{HttpFailure, PullAction, invalid, read_json, remote_repository, request, slug, token};
+use super::{
+    HttpFailure, PullAction, invalid, read_json, remote_repository, remote_slug, request, token,
+};
 use reqwest::{Method, Url};
 use serde_json::{Value, json};
 use std::{collections::HashSet, io, path::Path};
@@ -34,7 +36,7 @@ impl Source<'_> {
             Source::Origin => (remote_repository(path, "origin")?, "origin"),
             Source::Upstream => (remote_repository(path, "upstream")?, "upstream"),
             Source::Repository(s) => {
-                if slug(&format!("https://github.com/{s}")) != Some(s) {
+                if remote_slug(s) != Some(s) {
                     return Err(invalid("Expected an exact GitHub.com OWNER/REPO"));
                 }
                 (format!("https://api.github.com/repos/{s}"), "explicit")

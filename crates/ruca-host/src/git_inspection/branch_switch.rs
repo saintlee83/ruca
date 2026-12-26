@@ -109,6 +109,10 @@ fn free_in_other(admin: &Dir, own: &Handle, name: &str) -> Result<(), Fault> {
     }
     for sequencer in ["rebase-merge", "rebase-apply"] {
         if let Some(dir) = refs::subdir(admin, sequencer).map_err(|_| DENIED)?
+            // A `git am` stays on its branch, which HEAD names, and holds no other.
+            && refs::ref_file(&dir, "applying", 2048)
+                .map_err(|_| DENIED)?
+                .is_none()
             && refs::ref_file(&dir, "head-name", 2048)
                 .map_err(|_| DENIED)?
                 .is_none_or(|s| s.trim_end() == name)
@@ -194,8 +198,10 @@ pub(super) fn guard_paused(
     crate::files::check_root(&pin.share)?;
     let repo = pin.repository()?;
     let actual = ruca_workspace::canonical_path(repo.path()).map_err(|_| DENIED)?;
+    let metadata = ruca_workspace::git_folder(&project.path);
     for entry in store.list().map_err(|_| DENIED)? {
-        if entry.path.starts_with(project.path.join(".git")) {
+        // A bare repository is its own data.
+        if entry.path != project.path && entry.path.starts_with(&metadata) {
             return Err(DENIED);
         }
     }

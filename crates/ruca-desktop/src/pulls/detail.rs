@@ -125,7 +125,7 @@ impl Detail {
         ui.push_id("stack", |ui| self.stack.show(ui, path, &self.header, true));
         self.lifecycle
             .show(ui, path, &self.header, &mut self.merge, true);
-        self.merge.show(ui, &self.header);
+        (self.merge).show(ui, &self.header, self.lifecycle.methods());
     }
 
     pub(super) fn sidebar_comments(
@@ -201,7 +201,8 @@ impl Detail {
         egui::Frame::new()
             .inner_margin(egui::Margin::symmetric(14, 8))
             .show(ui, |ui| {
-                edit::title(ui, path, &self.header);
+                let subject = edit::Subject::pull(ui.ctx(), path, &self.header);
+                edit::title(ui, path, &subject);
                 ui.horizontal_wrapped(|ui| {
                     let (state, color) = if item["merged"] == true || item["merged_at"].is_string()
                     {
@@ -257,7 +258,7 @@ impl Detail {
         });
         self.lifecycle
             .show(ui, path, &self.header, &mut self.merge, false);
-        self.merge.show(ui, &self.header);
+        (self.merge).show(ui, &self.header, self.lifecycle.methods());
         ui.push_id(rev, |ui| match self.tab {
             Tab::Conversation => {
                 if let Some((file, _)) = self.conversation.show(ui, path, &self.header, links) {

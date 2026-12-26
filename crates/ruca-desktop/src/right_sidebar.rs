@@ -219,7 +219,7 @@ pub(super) fn explorer_row_menu(
         ask = Some(action);
     }
     if let Some(expanded) = folder {
-        if full.join(".git").exists() && ui.button("Add as Project...").clicked() {
+        if crate::provision::is_repository(&full) && ui.button("Add as Project...").clicked() {
             ask = Some(RowAsk::AddProject(full.clone()));
         }
         if ui.button("Open in Terminal").clicked() {

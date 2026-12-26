@@ -66,6 +66,8 @@ struct Slot {
     client: Option<Client>,
     input: Option<Uuid>,
     position: Option<u64>,
+    /// The last clear it was told of.
+    cleared: u64,
     outstanding: u64,
     credit: bool,
     pause_supported: bool,
@@ -268,6 +270,7 @@ impl Mux {
             client: q.client,
             input: q.input_session_id,
             position: None,
+            cleared: 0,
             outstanding: 0,
             credit: q.capabilities["ackOutput"] == 1,
             pause_supported: q.capabilities["outputPause"] == 1,
@@ -451,7 +454,7 @@ impl Mux {
             }
             let worker = host.clone();
             let terminal = slot.terminal.clone();
-            let after = slot.position;
+            let after = slot.position.map(|at| (at, slot.cleared));
             let page = tokio::task::spawn_blocking(move || {
                 worker.active_terminals.with_session(
                     &worker.store,
@@ -474,6 +477,7 @@ impl Mux {
             };
             let event = &result["event"];
             slot.position = result["position"].as_u64();
+            slot.cleared = result["cleared"].as_u64().unwrap_or(0);
             if event["type"] == "scrollback" {
                 let rows = &event["rows"];
                 let cols = &event["cols"];

@@ -27,8 +27,11 @@ pub(crate) fn uploading(ctx: &Context) -> (Images, mpsc::Sender<io::Result<Strin
     let sending = Some(Job::start(ctx, move || {
         result.recv().unwrap_or_else(|e| Err(io::Error::other(e)))
     }));
-    let problem = None;
-    (Images { sending, problem }, answer)
+    let images = Images {
+        sending,
+        ..Default::default()
+    };
+    (images, answer)
 }
 
 struct Page {

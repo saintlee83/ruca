@@ -337,6 +337,46 @@ fn auto_merge_is_offered_only_where_the_repository_and_the_state_allow_it() {
 }
 
 #[test]
+fn the_allowed_merge_methods_are_known_in_every_state_with_the_default_first() {
+    use MergeStrategy::{Merge, Rebase, Squash};
+    let rules = |rules: Value| ("/pullRequest/baseRef/rules/nodes", rules);
+    let linear = json!([{"type":"REQUIRED_LINEAR_HISTORY","parameters":null}]);
+    let only = |methods: Value| json!([{"type":"PULL_REQUEST","parameters":{"allowedMergeMethods":methods}}]);
+    for (changes, expected) in [
+        (vec![], Some(vec![Rebase, Squash, Merge])),
+        (
+            vec![("/viewerDefaultMergeMethod", json!("MERGE"))],
+            Some(vec![Merge, Squash, Rebase]),
+        ),
+        (
+            vec![
+                ("/rebaseMergeAllowed", json!(false)),
+                ("/mergeCommitAllowed", json!(false)),
+            ],
+            Some(vec![Squash]),
+        ),
+        (vec![rules(linear)], Some(vec![Rebase, Squash])),
+        (vec![rules(only(json!(["MERGE"])))], Some(vec![Merge])),
+        (
+            vec![
+                rules(only(json!(["MERGE"]))),
+                ("/mergeCommitAllowed", json!(false)),
+            ],
+            Some(vec![]),
+        ),
+        // One that GitHub does not tell about is not one it forbids.
+        (vec![("/squashMergeAllowed", Value::Null)], None),
+    ] {
+        for state in ["CLEAN", "BLOCKED", "UNKNOWN"] {
+            let mut changes = changes.clone();
+            changes.push((MERGE, json!(state)));
+            let status = Status::from_repository(&repo(&changes));
+            assert_eq!(status.methods, expected, "{changes:?}");
+        }
+    }
+}
+
+#[test]
 fn an_unfinished_merge_state_is_read_again_a_bounded_number_of_times() {
     let read = |replies: Vec<Value>| {
         let steps = replies

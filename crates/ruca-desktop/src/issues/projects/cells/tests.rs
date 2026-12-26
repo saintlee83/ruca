@@ -76,9 +76,7 @@ fn window() -> (Window, Sent, mpsc::Sender<io::Result<()>>) {
     let mut ui = Harness::builder()
         .with_size(egui::vec2(1400.0, 600.0))
         .build_ui_state(
-            |ui, projects: &mut Projects| {
-                projects.show(ui, Path::new("offline-project-that-does-not-exist"));
-            },
+            |ui, projects: &mut Projects| super::super::tests::draw(ui, projects),
             projects,
         );
     crate::configure_style(&ui.ctx);
@@ -244,7 +242,7 @@ fn clicking_away_saves_text_and_an_empty_field_clears_it() {
     let (mut ui, sent, reply) = window();
     click(&mut ui, "Note: first");
     enter(&mut ui, " second ");
-    click(&mut ui, "Title");
+    click(&mut ui, "Sort by Title");
     reply.send(Ok(())).unwrap();
     settled(&mut ui);
     click(&mut ui, "Note: second");

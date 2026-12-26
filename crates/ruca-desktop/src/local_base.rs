@@ -230,9 +230,14 @@ impl crate::Desktop {
                 open.clone()
             }
             _ => {
+                // A bare repository has no main checkout, so its first worktree opens.
+                let listing = self.listings.get(&repo).filter(|l| l.bare.is_some());
+                let first = listing.and_then(|listing| listing.workspaces.first());
+                let place = first.map_or_else(|| repo.clone(), |worktree| worktree.path.clone());
                 match self.store.get(&repo) {
                     Ok(project) if self.next.is_none() => {
-                        self.next = Some(crate::navigation::Navigation::Open(project, repo.clone()))
+                        let next = crate::navigation::Navigation::Open(project, place.clone());
+                        self.next = Some(next)
                     }
                     Ok(_) => {}
                     Err(e) => {
@@ -240,7 +245,7 @@ impl crate::Desktop {
                         return;
                     }
                 }
-                repo
+                place
             }
         };
         let argv = ["git", "fetch", "--unshallow", &remote].map(Into::into);

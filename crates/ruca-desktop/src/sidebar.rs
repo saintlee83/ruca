@@ -25,6 +25,7 @@ mod force_delete;
 mod lineage;
 mod listings;
 pub(crate) mod marks;
+mod missing;
 pub(crate) mod project_badges;
 mod recent_tabs;
 mod saves;
@@ -53,6 +54,7 @@ use eframe::egui::{
 use ruca_workspace::formatter::Formatter;
 use ruca_workspace::github::PullRequest;
 use ruca_workspace::lineage::Removal;
+use ruca_workspace::repo_hooks::Hooks;
 use ruca_workspace::workspace_meta::Metadata;
 use ruca_workspace::workspace_meta::Patch;
 use ruca_workspace::workspace_meta::PullLink;
@@ -69,6 +71,8 @@ pub(crate) struct ProjectPage {
     pub setup: crate::settings::setup::Editor,
     pub mcp: crate::settings::mcp::Configs,
     pub project: Project,
+    /// It has worktrees only, and nothing goes into its own folder.
+    pub bare: bool,
     pub name: String,
     pub base: String,
     pub base_picker: crate::settings::worktree_base::Picker,
@@ -147,6 +151,8 @@ pub(crate) enum Prompt {
         Option<Box<force_delete::ForceDelete>>,
         Box<along::Along>,
     ),
+    /// A worktree whose folder is not there, for Git to forget.
+    Missing(Box<missing::Forget>),
     RemoveProject(Project),
     DeleteQuickCommand(crate::state::QuickCommand),
     /// A file or a folder to create in `directory` of `workspace`. A file for the plus menu
@@ -412,6 +418,9 @@ pub(crate) type Rows = (Vec<Workspace>, Vec<Workspace>);
 pub(crate) struct Listing {
     pub(crate) workspaces: Vec<Workspace>,
     pub(crate) archived: Vec<Workspace>,
+    /// Set for a bare repository, which has no main checkout: what its `orca.yaml` says, as only
+    /// Git can read it there.
+    pub(crate) bare: Option<Result<Hooks, String>>,
     pub(crate) metadata: BTreeMap<PathBuf, Metadata>,
     /// The open pull requests of the project's GitHub repository and when they were read.
     /// A project without one, or one that could not be asked, has none.
@@ -422,8 +431,7 @@ pub(crate) struct Listing {
     pulls_job: Option<Job<ruca_workspace::github::sidebar::Reviews>>,
     /// Why the project's worktrees could not be read, when they could not.
     failed: Option<String>,
-    /// The worktrees the list leaves out, because their path is not UTF-8.
-    unnamed: Vec<PathBuf>,
+    left_out: ruca_workspace::LeftOut,
 }
 
 /// The open pull request that offers `branch`. One from a fork's branch of the same name as
@@ -919,6 +927,7 @@ impl Listing {
             return Some(("failed", "Couldn't scan worktrees", failed.clone()));
         }
         let lines: Vec<_> = self
+            .left_out
             .unnamed
             .iter()
             .map(|path| {
@@ -2231,15 +2240,19 @@ impl Desktop {
             );
         }
         if over
-            && let Some(folder) = ui.input(|i| {
-                i.raw
-                    .dropped_files
-                    .iter()
-                    .filter_map(|file| file.path.clone())
-                    .find(|path| path.is_dir())
+            && let mut folders = ui.input(|i| {
+                let dropped = i.raw.dropped_files.iter();
+                let folders = dropped.filter_map(|file| file.path.clone());
+                folders.filter(|path| path.is_dir()).collect::<Vec<_>>()
             })
+            && let Some(folder) = folders.pop()
         {
-            self.next = Some(Navigation::AddProject(folder));
+            if folders.is_empty() {
+                self.next = Some(Navigation::AddProject(folder));
+            } else {
+                folders.push(folder);
+                self.add_projects(ui.ctx(), folders);
+            }
         }
         let fill = RowFill {
             hover: theme::mix(p.foreground, 0.08, p.worktree_sidebar),
@@ -2430,6 +2443,7 @@ impl Desktop {
     /// Orca's add project dialog, at one of its steps.
     pub(crate) fn open_project_step(&mut self, step: crate::AddStep) {
         self.project_picker = None;
+        self.clone_folder = None;
         self.error = None;
         self.form = Some(Form::Project {
             step,
@@ -2522,6 +2536,7 @@ impl Desktop {
         let mut mute_change: Option<(String, bool)> = None;
         let mut leave_page = false;
         let mut archive_change = None;
+        let mut forget = None;
         let mut meta_change = None;
         let mut request = None;
         // Orca's keyboard in the list: arrows, Home and End move between cards, Enter opens
@@ -3376,7 +3391,9 @@ impl Desktop {
                 });
             }
             if let Lane::Project(index) = lane {
-                self.sidebar_extras(ui, p, fill, &self.projects[index], &mut archive_change);
+                let project = &self.projects[index];
+                self.sidebar_extras(ui, p, fill, project, &mut archive_change);
+                self.missing_rows(ui, p, fill, project, &mut forget);
             }
         }
         if self.settings.view.group != Group::Project
@@ -3384,6 +3401,13 @@ impl Desktop {
             && !excluded.iter().any(|path| Path::new(path) == project.path)
         {
             self.sidebar_extras(ui, p, fill, project, &mut archive_change);
+        }
+        if self.settings.view.group != Group::Project {
+            for project in &self.projects {
+                if !excluded.iter().any(|path| Path::new(path) == project.path) {
+                    self.missing_rows(ui, p, fill, project, &mut forget);
+                }
+            }
         }
         let placement = drag.finish(ui, p, self);
         let mut picked = self.picked.clone();
@@ -3587,6 +3611,9 @@ impl Desktop {
             }
             None => {}
         }
+        if let Some((project, row)) = forget {
+            self.ask_forget(ui.ctx(), project, row);
+        }
         if wake {
             self.wake_workspace(ui.ctx());
         }
@@ -3773,9 +3800,7 @@ impl Desktop {
             .filter(|agent| Some(agent.id) == default);
         // A setup script is a shell script, read here so that what runs is what was shown.
         let setup = has_sh
-            .then(|| {
-                crate::settings::setup::Editor::read(&self.store, &self.settings, &target).choice()
-            })
+            .then(|| self.setup_editor(&target).choice())
             .flatten();
         self.form = Some(Form::Worktree {
             project: target.clone(),
@@ -3878,6 +3903,19 @@ impl Desktop {
                 return;
             }
         }
+        if let Some(Prompt::Missing(missing)) = &mut self.prompt
+            && let Some(error) = missing.poll(ctx)
+        {
+            let (project, path) = (missing.project.clone(), missing.path().to_owned());
+            self.prompt = None;
+            self.error = error;
+            self.card_notices.remove(&path);
+            self.let_go(&path);
+            // Its children have no parent now.
+            self.reload_metadata(&project);
+            (self.listings_stale, self.rows_stale) = (true, true);
+            return;
+        }
         let Some(prompt) = &mut self.prompt else {
             return;
         };
@@ -3885,6 +3923,7 @@ impl Desktop {
         // While one is busy, its dialog waits for the end.
         let (force_offered, force_ready, busy) = match prompt {
             Prompt::Delete(_, Some(force), _) => (force.offered(), force.ready(), force.deleting()),
+            Prompt::Missing(missing) => (missing.offered(), missing.ready(), missing.forgetting()),
             Prompt::Details(draft) => (false, false, draft.saving),
             Prompt::Trash { .. } | Prompt::TrashMany { .. } => {
                 (false, false, self.trashing.is_some())
@@ -3895,6 +3934,10 @@ impl Desktop {
             "A folder goes with all that is in it now, also what was added after Undo put it back. "
         } else {
             ""
+        };
+        let force_label = match prompt {
+            Prompt::Missing(_) => "Drop registration",
+            _ => "Force delete",
         };
         let mut forced = false;
         let mut confirmed = false;
@@ -4113,6 +4156,10 @@ impl Desktop {
                         quiet(ui, gone.into());
                         (Some("Delete"), true)
                     }
+                    Prompt::Missing(missing) => {
+                        missing.show(ui);
+                        (None, false)
+                    }
                     Prompt::RemoveProject(project) => {
                         ui.heading(format!("Remove {}?", project.name));
                         ui.monospace(project.path.display().to_string());
@@ -4145,7 +4192,7 @@ impl Desktop {
                         }
                         if force_offered {
                             // Enter on the focused button is not a confirmation of this one.
-                            forced = controls::destructive_button(ui, force_ready, "Force delete")
+                            forced = controls::destructive_button(ui, force_ready, force_label)
                                 .clicked()
                                 && !ui.input(|i| i.key_pressed(egui::Key::Enter));
                         }
@@ -4165,6 +4212,11 @@ impl Desktop {
         if modal.should_close() {
             self.prompt = None;
             self.error = None;
+            return;
+        }
+        if forced && let Some(Prompt::Missing(missing)) = &mut self.prompt {
+            self.error = None;
+            missing.confirm(ctx);
             return;
         }
         if forced && let Some(Prompt::Delete(_, Some(force), along)) = &mut self.prompt {
@@ -4268,7 +4320,7 @@ impl Desktop {
             .unwrap_or_default();
         let mut page = ProjectPage {
             icon: marks::Editor::read(&self.settings, &project),
-            setup: crate::settings::setup::Editor::read(&self.store, &self.settings, &project),
+            setup: self.setup_editor(&project),
             mcp: Default::default(),
             shared: base
                 .as_ref()
@@ -4292,6 +4344,7 @@ impl Desktop {
                 .store
                 .agents_ask_trust(&project.path)
                 .unwrap_or_default(),
+            bare: project.is_bare(),
             project,
             saved: None,
         };
@@ -4384,6 +4437,8 @@ impl Desktop {
         for listing in self.listings.values_mut() {
             listing.workspaces.retain(|w| w.path != path);
             listing.archived.retain(|w| w.path != path);
+            let missing = &mut listing.left_out.missing;
+            missing.retain(|row| row.workspace.path != path);
         }
         // A read that began before still has it.
         self.rows_stale |= self.rows_job.is_some();
