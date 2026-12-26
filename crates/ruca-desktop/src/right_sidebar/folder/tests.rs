@@ -454,6 +454,7 @@ fn a_discard_names_its_repository_and_leaves_the_same_path_elsewhere() -> io::Re
     h.get_by_label("Discard changes?");
     h.get_by_label("web · main");
     assert!(h.query_by_label("api · main").is_none());
+    crate::review::wait_for_discard(&mut h);
     click_nth(&mut h, "Discard", 0);
     wait(&mut h, "web · main, No changes");
     assert!(!folder.join("web/both.txt").exists());

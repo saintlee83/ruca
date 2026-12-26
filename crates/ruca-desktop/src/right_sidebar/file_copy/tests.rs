@@ -664,8 +664,13 @@ fn a_folder_stays_while_dropped_files_are_copied_into_it() -> io::Result<()> {
         workspace: workspace.clone(),
         path: "target".into(),
     };
-    for prompt in [rename("target", "moved"), trash] {
-        let refused = h.state_mut().change_entry(prompt).unwrap_err().to_string();
+    let ctx = h.ctx.clone();
+    let refused = [
+        h.state_mut().change_entry(rename("target", "moved")),
+        h.state_mut().throw_away(&ctx, trash),
+    ];
+    for refused in refused {
+        let refused = refused.unwrap_err().to_string();
         assert!(refused.contains("still being copied"), "{refused}");
     }
     assert!(dir.join("target").is_dir());

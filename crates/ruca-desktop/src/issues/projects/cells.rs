@@ -380,6 +380,7 @@ fn edit(
         field: field.id.clone(),
         seen: row.raw(field),
         value,
+        reader: place.table.reader.clone(),
     }
 }
 

@@ -49,18 +49,11 @@ fn no_read_starts_a_program_that_the_repository_or_a_submodule_names() -> io::Re
     let named = format!("[filter \"spy\"]\n\tclean = \"{command}\"\n\trequired\n");
     fs::write(top.join(".git/named"), named)?;
     for path in [&top, &sub] {
-        // As long as before: Git has to compare what is in it.
-        // Windows once saw no filter: the time of the file may not differ yet, or the file that
-        // tells of it may still be open elsewhere.
-        for tries in 0.. {
-            fs::write(path.join("a"), "two\n")?;
-            git(path, &["status"]);
-            if started() {
-                break;
-            }
-            assert!(tries < 20, "Git took no filter from the settings");
-            std::thread::sleep(std::time::Duration::from_millis(200));
-        }
+        // As long as it was checked out, on Windows with CRLF: Git has to compare what is in it.
+        let changed = fs::read_to_string(path.join("a"))?.replace("one", "two");
+        fs::write(path.join("a"), changed)?;
+        git(path, &["status"]);
+        assert!(started(), "Git took no filter from the settings");
         let monitor = format!("echo >'{shown}'; printf 'token\\0'");
         git(path, &["config", "core.fsmonitor", &monitor]);
     }
@@ -200,11 +193,11 @@ fn a_filter_counts_as_the_user_s_only_where_git_says_so() -> io::Result<()> {
         ]
     );
     // To compare a file, Git does not smudge it.
-    assert!(!off_now.filter);
+    assert!(off_now.filters.is_empty());
     // An old Git does not tell.
     let off_now = read("filter.own.clean\ntr a b\0", false)?.off(|_| true)?;
     assert_eq!(off_now.options, off("own"));
-    assert!(off_now.filter);
+    assert_eq!(off_now.filters, ["own".to_owned()].into());
     Ok(())
 }
 
@@ -216,7 +209,7 @@ fn only_the_usual_commands_of_an_installed_program_run_for_a_repository() -> io:
             let listed = format!("local\0filter.lfs.clean\n{value}\0{also}");
             filters.add(listed.as_bytes(), true)?;
         }
-        filters.off(|_| installed).map(|off| !off.filter)
+        filters.off(|_| installed).map(|off| off.filters.is_empty())
     };
     let usual = [
         "git-lfs clean -- %f",
@@ -262,7 +255,7 @@ fn only_the_usual_commands_of_an_installed_program_run_for_a_repository() -> io:
         let extension = extension.replace("local", scope);
         filters.add(format!("{mine}{extension}").as_bytes(), true)?;
         let now = filters.off(|_| true)?;
-        assert_eq!(now.filter, !runs, "{scope}");
+        assert_eq!(now.filters.is_empty(), runs, "{scope}");
         assert_eq!(now.options == off("lfs"), !runs, "{scope}");
     }
     Ok(())
@@ -319,6 +312,22 @@ fn a_diff_that_refreshes_the_index_runs_no_hook_of_the_repository() -> io::Resul
     assert!(fs::remove_file(&ran).is_ok(), "Git ran no hook");
     again(2_000_000)?;
     assert_eq!(read_changes(&top, ChangeView::Unstaged)?.text, "");
+    assert!(!ran.exists());
+    Ok(())
+}
+
+#[test]
+fn the_files_of_a_filter_that_does_not_run_are_named() -> io::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let top = canonical_path(dir.path())?.join("top");
+    repository(&top, "outputs");
+    let paths = ["a", " bé\n", "plain", "none"].map(PathBuf::from);
+    let attributes = "* filter=outputs\nplain filter=other\nnone -filter\n";
+    fs::write(top.join(".gitattributes"), attributes)?;
+    assert!(unfiltered(&top, &paths)?.is_empty());
+    let ran = top.join("ran");
+    git(&top, &["config", "filter.outputs.clean", "echo > ran"]);
+    assert_eq!(unfiltered(&top, &paths)?, paths[..2]);
     assert!(!ran.exists());
     Ok(())
 }

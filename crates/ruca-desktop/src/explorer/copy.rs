@@ -6,10 +6,12 @@ use cap_std::{
     fs::{Dir, File, Metadata, OpenOptions},
     time::SystemTime,
 };
+use ruca_sessions::Uuid;
+use ruca_workspace::file_import::publish::move_new;
 use std::{
     collections::HashSet,
     ffi::{OsStr, OsString},
-    io::{self, Read},
+    io::{self, Read, Write},
     path::{Component, Path, PathBuf},
     sync::OnceLock,
 };
@@ -408,6 +410,68 @@ impl Destination {
         }
         Ok(id)
     }
+
+    /// Lets `create` make an entry under the first of the names for a copy that is free.
+    fn free<T>(
+        &self,
+        name: &str,
+        create: impl Fn(&OsStr) -> io::Result<T>,
+    ) -> io::Result<(OsString, T)> {
+        for number in 0..10_000 {
+            let to = OsString::from(candidate(name, number));
+            if self.reserved.contains(&reserved_name(&to)) || self.dir.symlink_metadata(&to).is_ok()
+            {
+                continue;
+            }
+            match create(&to) {
+                Ok(entry) => return Ok((to, entry)),
+                Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
+                Err(e) => return Err(e),
+            }
+        }
+        Err(io::Error::other("Too many copies with the same name."))
+    }
+
+    /// Writes a new file and tells its name, which is another one if `name` is taken. Only a
+    /// whole file gets that name, so a crash leaves none cut short under it.
+    pub fn save(&self, name: &str, bytes: &[u8]) -> io::Result<String> {
+        valid_name(OsStr::new(name))?;
+        self.check()?;
+        let stage = format!(".ruca-save-{}", Uuid::new_v4());
+        let mut options = OpenOptions::new();
+        only_new(&mut options);
+        #[cfg(windows)]
+        {
+            use cap_std::fs::OpenOptionsExt;
+            use windows_sys::Win32::Storage::FileSystem::{
+                DELETE, FILE_GENERIC_WRITE, FILE_READ_ATTRIBUTES,
+            };
+            // Without `DELETE` it could not be renamed.
+            options.access_mode(FILE_GENERIC_WRITE | FILE_READ_ATTRIBUTES | DELETE);
+        }
+        let mut file = self.dir.open_with(&stage, &options)?.into_std();
+        let mut write = || {
+            file.write_all(bytes)?;
+            file.sync_all()?;
+            self.check()?;
+            self.free(name, |to| {
+                move_new(&file, &self.dir, &stage, &self.dir, &to.to_string_lossy())
+            })
+        };
+        let saved = write();
+        if saved.is_err()
+            && let Ok(meta) = Metadata::from_file(&file)
+        {
+            let written = Written {
+                path: PathBuf::from(&stage),
+                revision: Revision::of(&meta),
+            };
+            drop(file);
+            // Why it was not saved is what counts.
+            let _ = written.remove(&self.dir);
+        }
+        Ok(saved?.0.to_string_lossy().into_owned())
+    }
 }
 
 /// Match Orca's "name copy.ext", "name copy 2.ext" and so on. Retain a
@@ -432,6 +496,14 @@ fn candidate(name: &str, number: usize) -> String {
     }
 }
 
+/// Never opens what is there already, be it a link that leads nowhere.
+fn only_new(options: &mut OpenOptions) {
+    options
+        .write(true)
+        .create_new(true)
+        .follow(FollowSymlinks::No);
+}
+
 fn exclusive(parent: &Dir, name: &OsStr, source: &Entry) -> io::Result<Entry> {
     match source {
         Entry::Folder(_) => {
@@ -440,10 +512,7 @@ fn exclusive(parent: &Dir, name: &OsStr, source: &Entry) -> io::Result<Entry> {
         }
         Entry::File(_) => {
             let mut options = OpenOptions::new();
-            options
-                .write(true)
-                .create_new(true)
-                .follow(FollowSymlinks::No);
+            only_new(&mut options);
             #[cfg(unix)]
             {
                 use cap_std::fs::{OpenOptionsExt, PermissionsExt};
@@ -554,24 +623,7 @@ impl Selection {
                 .name
                 .to_str()
                 .ok_or_else(|| io::Error::other("Unreadable name."))?;
-            let mut number = 0;
-            let (to, entry) = loop {
-                if number >= 10_000 {
-                    return Err(io::Error::other("Too many copies with the same name."));
-                }
-                let to = OsString::from(candidate(name, number));
-                number += 1;
-                if target.reserved.contains(&reserved_name(&to))
-                    || target.dir.symlink_metadata(&to).is_ok()
-                {
-                    continue;
-                }
-                match exclusive(&target.dir, &to, &original) {
-                    Ok(entry) => break (to, entry),
-                    Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
-                    Err(e) => return Err(e),
-                }
-            };
+            let (to, entry) = target.free(name, |to| exclusive(&target.dir, to, &original))?;
             write_entry(node, original, entry, PathBuf::from(&to), written)?;
             pasted.push(target.path.join(to));
         }

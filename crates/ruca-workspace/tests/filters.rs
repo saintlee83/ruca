@@ -97,6 +97,71 @@ fn a_filter_of_the_user_s_own_works_and_the_repository_cannot_put_another_in_its
     assert_eq!(stored.stdout, b"MORE\n");
     #[cfg(unix)]
     a_local_git_lfs_works(root.path())?;
+    #[cfg(unix)]
+    a_filter_on_the_path_of_the_login_shell_works(root.path())?;
+    Ok(())
+}
+
+/// As with Homebrew's `git-lfs` in an app that was started from the Finder.
+#[cfg(unix)]
+fn a_filter_on_the_path_of_the_login_shell_works(root: &Path) -> io::Result<()> {
+    use ruca_workspace::{git_program, set_git_search_path};
+    use std::os::unix::fs::PermissionsExt;
+    let (repo, bin) = (root.join("shell"), root.join("shell-bin"));
+    let planted = repo.join("bin");
+    let helper = |dir: &Path, text: &str| -> io::Result<()> {
+        let helper = dir.join("ruca-test-helper");
+        fs::write(&helper, format!("#!/bin/sh\n{text}\n"))?;
+        fs::set_permissions(helper, fs::Permissions::from_mode(0o755))
+    };
+    for dir in [&repo, &bin, &planted] {
+        fs::create_dir(dir)?;
+    }
+    git(&repo, &["init", "-q", "-b", "main"]);
+    fs::write(repo.join(".gitattributes"), "*.up filter=up\n")?;
+    fs::write(repo.join("a.up"), "TEXT\n")?;
+    git(&repo, &["add", ".gitattributes", "a.up"]);
+    git(&repo, &["commit", "-qm", "first"]);
+    let set = |name: &str, value| git(&repo, &["config", "--global", name, value]);
+    set("filter.up.clean", "ruca-test-helper %f");
+    set("filter.up.required", "true");
+    let ran = root.join("planted-ran");
+    helper(&planted, &format!("echo >'{}'; cat", ran.display()))?;
+    helper(&bin, "tr a-z A-Z")?;
+    let read = || -> io::Result<String> {
+        fs::write(repo.join("a.up"), "text\n")?;
+        Ok(status(&repo)?.text)
+    };
+    assert!(read().is_err());
+    let own = std::env::var_os("PATH").unwrap_or_default();
+    let with = |first: &[&Path]| {
+        let dirs = first.iter().map(|dir| dir.to_path_buf());
+        std::env::join_paths(dirs.chain(std::env::split_paths(&own))).unwrap()
+    };
+    // Git itself is still found where the repository holds every folder, as one at `/` does.
+    set_git_search_path(planted.clone().into());
+    let version = git_program(&repo).arg("--version").output()?;
+    assert!(version.status.success());
+    // Neither a folder of the repository nor a relative one counts.
+    set_git_search_path(with(&[&planted, Path::new("bin"), Path::new("")]));
+    assert!(read().is_err());
+    set_git_search_path(with(&[&planted, Path::new("bin"), &bin]));
+    assert_eq!(read()?, "## main\0?? bin/ruca-test-helper\0");
+    // Nor does one of the checkout that a linked worktree belongs to.
+    let linked = root.join("shell-linked");
+    let add = ["worktree", "add", "-q", "--no-checkout"];
+    git(&repo, &[&add[..], &[linked.to_str().unwrap()]].concat());
+    git(&linked, &["reset", "-q"]);
+    fs::write(linked.join(".gitattributes"), "*.up filter=up\n")?;
+    fs::write(linked.join("a.up"), "text\n")?;
+    assert_eq!(status(&linked)?.text, "## shell-linked\0");
+    assert!(!ran.exists());
+    // Started from the Finder, Ruca itself is at the top of the disk, and its own PATH can lack Git.
+    std::env::set_current_dir("/")?;
+    // SAFETY: as above.
+    unsafe { std::env::set_var("PATH", &planted) };
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(90);
+    ruca_workspace::file_snapshots::Snapshots::open(&root.join("profile"), &repo, until)?;
     Ok(())
 }
 

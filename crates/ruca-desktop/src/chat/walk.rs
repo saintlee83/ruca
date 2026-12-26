@@ -531,7 +531,7 @@ fn spoken(who: &str, at: Option<u64>, body: Body<'_>) -> String {
     let start = &raw[..end];
     let text = match body {
         Body::Prompt(_) => start.to_owned(),
-        Body::Reply(..) => search_text(start),
+        Body::Reply(..) => search_text(start, false),
     };
     let mut words = text.split_whitespace().collect::<Vec<_>>().join(" ");
     let cut = words.char_indices().nth(SPOKEN).map(|c| c.0);
