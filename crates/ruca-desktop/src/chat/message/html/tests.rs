@@ -1,4 +1,7 @@
-use super::super::tests::{Window, copied, window};
+use super::{
+    super::tests::{Window, copied, window},
+    Document,
+};
 use eframe::egui::{Event, OutputCommand, accesskit::Role};
 use egui_kittest::kittest::{NodeT, Queryable};
 use std::{
@@ -19,6 +22,20 @@ fn says(h: &Window, text: &str) -> bool {
     h.query_all_by_value(text).next().is_some()
 }
 
+/// Waits for the preview, and gives the longest that one frame took.
+fn read(h: &mut Window, text: &str) -> Duration {
+    let end = Instant::now() + Duration::from_secs(60);
+    let mut longest = Duration::ZERO;
+    while !says(h, text) {
+        let start = Instant::now();
+        assert!(start < end, "still waiting for the preview");
+        h.step();
+        longest = longest.max(start.elapsed());
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    longest
+}
+
 #[test]
 fn a_page_is_shown_as_labels_and_nothing_in_it_can_be_opened() -> io::Result<()> {
     let root = tempfile::tempdir()?;
@@ -30,7 +47,8 @@ fn a_page_is_shown_as_labels_and_nothing_in_it_can_be_opened() -> io::Result<()>
     assert_eq!(h.get_all_by_label("Wrap lines").count(), 2);
     assert!(!says(&h, "월간 보고서"));
     switch.click();
-    h.run_steps(4);
+    read(&mut h, "월간 보고서");
+    h.run_steps(2);
     for text in [
         "월간 보고서",
         "Read the details & answer.",
@@ -68,6 +86,22 @@ fn a_page_is_shown_as_labels_and_nothing_in_it_can_be_opened() -> io::Result<()>
     h.get_by_label("Code").click();
     h.run_steps(4);
     assert!(says(&h, PAGE) && !says(&h, "월간 보고서"));
+    Ok(())
+}
+
+#[test]
+fn a_page_that_takes_long_to_read_does_not_hold_the_window() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    // Each is compared with all before it.
+    let many: String = (0..12_000).map(|n| format!(" a{n}")).collect();
+    let page = format!("<html><p{many}>Late</p></html>");
+    let start = Instant::now();
+    Document::parse(page.clone(), false);
+    let alone = start.elapsed();
+    let (mut h, ..) = window(root.path(), &format!("```html\n{page}\n```\n"))?;
+    h.get_by_label("Preview").click();
+    let longest = read(&mut h, "Late");
+    assert!(longest < alone / 2, "{longest:?} of {alone:?}");
     Ok(())
 }
 
