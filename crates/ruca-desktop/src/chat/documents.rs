@@ -24,7 +24,7 @@ const PASTE_TOO_LONG: &str = "This paste puts your message over the 128 KiB limi
 pub(super) const EXPLANATION: &str = "Choosing Include contents sends this text with your next message and saves it in chat history. Check for sensitive information first.";
 pub(super) const LIMIT_NOTICE: &str = "Only complete UTF-8 documents up to 64 KiB can be included.";
 const COPIES: &str = "Attach a copy: this chat keeps a copy of the file as it is when you send, and the agent can open that copy.";
-pub(super) use source::{eligible, mention};
+pub(super) use source::{Copy, eligible, mention};
 
 pub(super) fn identity(chat: &Conversation) -> Id {
     let account = chat.account.as_ref().map(|a| a.name.as_str());
@@ -94,6 +94,18 @@ enum Action {
     Reference,
     Copy,
     Review,
+}
+
+impl From<Copy> for Pick {
+    fn from(copy: Copy) -> Self {
+        let (source, permission) = copy.agreed();
+        Self {
+            id: Uuid::new_v4(),
+            source,
+            approved: Some(permission),
+            checking: None,
+        }
+    }
 }
 
 impl Pick {
@@ -384,23 +396,16 @@ impl Documents {
             self.parked.entry(chat).or_default()
         };
         to.items.extend(files.into_iter().map(|file| {
-            let id = Uuid::new_v4();
-            given.push(id);
-            Pick {
-                id,
-                approved: Some(Permission::Copy {
-                    size: file.bytes.len() as u64,
-                    stamp: None,
-                }),
-                source: Source::Kept {
-                    id,
-                    name: file.name,
-                    bytes: file.bytes,
-                },
-                checking: None,
-            }
+            let pick = Pick::from(Copy::held(file));
+            given.push(pick.id);
+            pick
         }));
         given
+    }
+
+    /// Those of an answer that the user wants in the message after all.
+    pub fn add(&mut self, copies: Vec<Copy>) {
+        self.active.items.extend(copies.into_iter().map(Pick::from));
     }
 
     /// Takes out those that `give_back` put in.
@@ -725,4 +730,4 @@ impl Delivery {
 #[cfg(test)]
 mod copy_tests;
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;

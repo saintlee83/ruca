@@ -22,6 +22,29 @@ impl Drop for Reservation {
     }
 }
 
+/// Whether this frame has the marker of a paste that is no text.
+pub(in crate::chat) fn pasted(ui: &Ui) -> bool {
+    ui.input(|i| {
+        let mut events = i.events.iter();
+        events.any(|e| matches!(e, egui::Event::Paste(s) if s.is_empty()))
+    })
+}
+
+/// What reads the picture of an accepted paste. A failure is told by reading it.
+pub(in crate::chat) fn reader(
+    ctx: &egui::Context,
+    request: impl FnOnce() -> io::Result<Option<image_paste::Reader>>,
+) -> Option<image_paste::Reader> {
+    match request() {
+        Ok(Some(read)) => Some(read),
+        Ok(None) => {
+            toast::info(ctx, "The clipboard changed. Paste the image again.");
+            None
+        }
+        Err(error) => Some(Box::new(move || Err(error))),
+    }
+}
+
 impl Pictures {
     pub fn renew_blank(&mut self) {
         self.keep_pastes(None);
@@ -95,13 +118,7 @@ impl Pictures {
     /// request is rejected before any bytes are transferred.
     pub fn paste(&mut self, ui: &Ui, field: Id, owner: Id) -> bool {
         let ctx = ui.ctx();
-        if !ui.memory(|m| m.has_focus(field))
-            || !ui.input(|i| {
-                i.events
-                    .iter()
-                    .any(|e| matches!(e,egui::Event::Paste(s) if s.is_empty()))
-            })
-        {
+        if !ui.memory(|m| m.has_focus(field)) || !pasted(ui) {
             return false;
         }
         let Some(request) = image_paste::chat_request(ctx, field, owner) else {
@@ -112,13 +129,8 @@ impl Pictures {
             toast::info(ctx, "A message can include at most four images.");
             return true;
         }
-        let read = match request() {
-            Ok(Some(read)) => read,
-            Ok(None) => {
-                toast::info(ctx, "The clipboard changed. Paste the image again.");
-                return true;
-            }
-            Err(error) => Box::new(move || Err(error)),
+        let Some(read) = reader(ctx, request) else {
+            return true;
         };
         let cancelled = Arc::new(AtomicBool::new(false));
         let slot = Reservation {

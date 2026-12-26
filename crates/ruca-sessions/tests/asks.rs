@@ -6,6 +6,7 @@ use ruca_sessions::{
     chat::{
         Chats, Provider, Turn,
         asks::{Answer, Ask, Picked, Wants},
+        files::notes,
     },
 };
 use serde_json::{Value, json};
@@ -277,6 +278,55 @@ fn several_questions_take_picks_words_and_skips() -> io::Result<()> {
         assert_eq!(f.said()?.len(), 1);
         Ok(())
     })
+}
+
+#[test]
+fn the_files_of_an_answer_reach_claude_and_stay_with_the_chat() -> io::Result<()> {
+    alone(
+        "the_files_of_an_answer_reach_claude_and_stay_with_the_chat",
+        |f| {
+            let chats = f.chats()?;
+            let file = |name: &str| {
+                let id = chats.attachment_start(f.id, name, 4, None)?.id;
+                chats.attachment_append(f.id, id, 0, b"text")?;
+                chats.attachment_commit(f.id, id)?;
+                chats.lay_file(f.id, id)
+            };
+            f.send("questions")?;
+            let ask = f.waiting()?;
+            let files = [file("notes.txt")?, file("shot.png")?];
+            let late = file("late.txt")?;
+            let answer = |files: &[_]| {
+                let none = Picked::default();
+                let other = format!("See this{}", notes(files));
+                let options = vec![];
+                Answer::Picked(vec![none.clone(), Picked { options, other }, none])
+            };
+            assert!(chats.answer_ask(f.id, ask.item, &answer(&files))?);
+            // Another window's answer comes too late, and what it brought can be let go of.
+            let second = answer(std::slice::from_ref(&late));
+            assert!(!chats.answer_ask(f.id, ask.item, &second)?);
+            for file in files.iter().chain([&late]) {
+                chats.discard_unused_attachment(f.id, file.id)?;
+            }
+            assert!(!Path::new(&late.path).exists());
+            assert_eq!(f.settled()?.state, "completed");
+            let told = &f.replies()?[0]["response"]["updatedInput"]["answers"];
+            let told = told["Which parts?"].as_str().unwrap();
+            for file in &files {
+                assert!(told.contains(&file.path), "{told}");
+                assert_eq!(fs::read(&file.path)?, b"text");
+            }
+            let ask = chats.asks(f.id, Some(1..=u64::MAX >> 1))?.remove(0);
+            assert_eq!(
+                ask.said,
+                "You answered: Which parts? → See this [notes.txt, shot.png]"
+            );
+            assert_eq!(ask.files, files);
+            assert_eq!(ask.pictures, [files[1].id]);
+            Ok(())
+        },
+    )
 }
 
 #[test]

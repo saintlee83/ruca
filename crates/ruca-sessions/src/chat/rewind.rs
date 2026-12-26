@@ -94,7 +94,8 @@ const PICTURES: &str = "(WITH used(number,id) AS (
         UNION SELECT t.number,i.value FROM turns t,json_each(t.steps) s,
             json_each(s.value,'$.steer.images') i WHERE t.chat=?1)
     SELECT id FROM used WHERE number>=?2 EXCEPT SELECT id FROM used WHERE number<?2)";
-/// The files of those turns that no earlier one has too, by the lines about them.
+/// The files of those turns that no earlier one has too, by the lines about them. An answer to the
+/// agent's questions can have some.
 const FILES: &str = "(WITH used(number,id) AS (
         SELECT t.number,a.id FROM turns t JOIN chat_attachments a
             ON a.chat=t.chat AND instr(t.prompt,a.id)
@@ -102,7 +103,10 @@ const FILES: &str = "(WITH used(number,id) AS (
         UNION SELECT t.number,a.id FROM turns t,json_each(t.steps) s JOIN chat_attachments a
             ON a.chat=t.chat AND instr(json_extract(s.value,'$.target'),a.id)
         WHERE t.chat=?1 AND instr(t.steps,'chat-files')
-            AND json_extract(s.value,'$.steer') IS NOT NULL)
+            AND json_extract(s.value,'$.steer') IS NOT NULL
+        UNION SELECT t.number,a.id FROM turns t JOIN chat_asks q ON q.session=t.session
+            JOIN chat_attachments a ON a.chat=t.chat AND instr(q.said,a.id)
+        WHERE t.chat=?1 AND instr(q.said,'chat-files'))
     SELECT id FROM used WHERE number>=?2 EXCEPT SELECT id FROM used WHERE number<?2)";
 /// The pictures the agent and its tools made in those turns, those of its subagents among them.
 const MADE: &str = "(SELECT s.atom FROM turns t,json_tree(t.steps) s
@@ -130,7 +134,7 @@ pub struct Rewind {
     pub later: u64,
     /// Pictures of those.
     pub pictures: u64,
-    /// Files of those.
+    /// Files of those, and of the user's answers to the agent, this turn's too.
     pub files: u64,
     /// Where the agent goes on from. None when the next message starts a new session.
     from: Option<Point>,

@@ -1,11 +1,13 @@
 //! Only image IDs explicitly selected for a manual turn are delivered to its provider.
 use super::{
-    Provider, Uuid, attachments, db_err, invalid,
+    Provider, Uuid, attachments, db_err,
+    files::Attached,
+    invalid,
     steps::{self, Step},
 };
 use base64::{Engine, engine::general_purpose::STANDARD};
 use image::{ImageFormat, ImageReader, Limits};
-use rusqlite::{Connection, Transaction, TransactionBehavior};
+use rusqlite::{Connection, Transaction, TransactionBehavior, params};
 use serde_json::{Value, json};
 use std::{
     collections::HashSet,
@@ -67,6 +69,27 @@ impl super::Chats {
         verify_pixels(&image)?;
         Ok((image.name, image.format.to_mime_type(), image.bytes))
     }
+}
+
+/// Those of the `files` that a preview can be made of.
+pub(super) fn shown(db: &Connection, chat: Uuid, files: &[Attached]) -> io::Result<Vec<Uuid>> {
+    let picture = |file: &&Attached| {
+        let kind = Path::new(&file.name).extension().unwrap_or_default();
+        ["png", "jpg", "jpeg"]
+            .iter()
+            .any(|suffix| kind.eq_ignore_ascii_case(suffix))
+    };
+    let mut ids = vec![];
+    for file in files.iter().filter(picture) {
+        // One can be gone from the chat, and is only named then.
+        let fits = "SELECT EXISTS(SELECT 1 FROM chat_attachments
+            WHERE id=? AND chat=? AND ready=1 AND size<=?)";
+        let values = params![file.id.to_string(), chat.to_string(), IMAGE_BYTES];
+        if db.query_row(fits, values, |r| r.get(0)).map_err(db_err)? {
+            ids.push(file.id);
+        }
+    }
+    Ok(ids)
 }
 
 pub(super) fn validate(db: &Connection, chat: Uuid, ids: &[Uuid]) -> io::Result<()> {

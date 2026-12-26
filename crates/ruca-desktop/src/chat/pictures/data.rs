@@ -133,10 +133,11 @@ fn with_number(bytes: &[u8], number: usize) -> io::Result<Vec<u8>> {
 }
 
 fn read(path: &Path) -> io::Result<Vec<u8>> {
-    let file = fs::File::open(path)?;
-    if !file.metadata()?.is_file() {
+    // Looked at before it is opened: a pipe would wait for its writer without end.
+    if !path.metadata()?.is_file() {
         return Err(io::Error::other("Choose a regular image file."));
     }
+    let file = fs::File::open(path)?;
     let mut data = Vec::new();
     file.take(BYTES + 1).read_to_end(&mut data)?;
     if data.len() as u64 > BYTES {

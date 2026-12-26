@@ -6,7 +6,7 @@ mod rows;
 use crate::{Desktop, controls, icons::Icon, job::Job, theme, toast};
 use base64::Engine;
 use eframe::egui::{self, RichText, Ui};
-use preview::Document;
+pub(crate) use preview::Document;
 pub(crate) use reader::Reader;
 use ruca_artifacts::{Artifacts, MAX_BYTES, MAX_CHUNK, Metadata};
 use ruca_sessions::chat::files::size;

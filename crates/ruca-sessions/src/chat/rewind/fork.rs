@@ -53,6 +53,8 @@ struct CopiedTurn {
     prompt: String,
     images: String,
     steps: String,
+    /// What it asked, and what the user said to it.
+    asks: Vec<(String, Option<String>)>,
 }
 
 /// The attachments of the old chat, with the ID that the new one's own copy of each has.
@@ -71,7 +73,7 @@ impl Attached {
         }
     }
 
-    /// The files of a message, by the lines about them.
+    /// The files of a message or an answer, by the lines about them.
     fn in_message(&mut self, text: &mut String) {
         if !text.contains(DIRECTORY) {
             return;
@@ -131,16 +133,12 @@ fn copy_turn(tx: &Transaction, turn: CopiedTurn, id: &str) -> io::Result<()> {
         )
         .map_err(db_err)?;
     }
-    let asks: Vec<String> = tx
-        .prepare("SELECT item FROM chat_asks WHERE session=? ORDER BY rowid")
-        .and_then(|mut q| q.query_map([&turn.old], |r| r.get(0))?.collect())
-        .map_err(db_err)?;
-    for ask in asks {
+    for (ask, said) in turn.asks {
         let item = Uuid::new_v4().to_string();
         tx.execute(
             "INSERT INTO chat_asks(item,chat,session,created,label,state,said)
-             SELECT ?1,?2,?3,created,label,state,said FROM chat_asks WHERE item=?4",
-            [&item, id, &session, &ask],
+             SELECT ?1,?2,?3,created,label,state,?5 FROM chat_asks WHERE item=?4",
+            params![item, id, session, ask, said],
         )
         .map_err(db_err)?;
         tx.execute(
@@ -317,6 +315,7 @@ impl Chats {
                         prompt: r.get(1)?,
                         images: r.get(2)?,
                         steps: r.get(3)?,
+                        asks: vec![],
                     })
                 })?
                 .collect()
@@ -331,9 +330,22 @@ impl Chats {
                 .collect(),
             used: HashMap::new(),
         };
+        for turn in &mut turns {
+            turn.asks = self
+                .db
+                .prepare_cached("SELECT item,said FROM chat_asks WHERE session=? ORDER BY rowid")
+                .and_then(|mut q| {
+                    q.query_map([&turn.old], |r| Ok((r.get(0)?, r.get(1)?)))?
+                        .collect()
+                })
+                .map_err(db_err)?;
+        }
         if !attached.ids.is_empty() {
             for turn in &mut turns {
                 attached.in_message(&mut turn.prompt);
+                for said in turn.asks.iter_mut().filter_map(|(_, said)| said.as_mut()) {
+                    attached.in_message(said);
+                }
                 for json in [&mut turn.images, &mut turn.steps] {
                     let mut value = serde_json::from_str(json)?;
                     attached.in_steps(&mut value);

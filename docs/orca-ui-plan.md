@@ -276,7 +276,7 @@ Review surfaces; only the notes store is new local backend — 7 tasks (S 0 · M
 
 ### 16. Chat transcript
 
-Native chat is visible by default; these are UI-only or read existing turn data — 13 tasks (S 6 · M 7 · L 0)
+Native chat is visible by default; these are UI-only or read existing turn data — 14 tasks (S 7 · M 7 · L 0)
 
 - ✓ [M] Open each chat in its own tab named after the chat — `chat.rs, tabs.rs, main.rs chat_panes`
 - ✓ [M] Add the chat settings gear with Width and the Chat appearance settings — `chat/appearance.rs` — Choose fonts, size, code size, contrast, line height, width and terminal theme matching.
@@ -291,11 +291,12 @@ Native chat is visible by default; these are UI-only or read existing turn data 
 - ✓ [S] Add Jump to latest, the New marker and prepend older turns on scroll — `chat/transcript.rs` — A sliding window of up to 100 turns preserves the reading position while older pages arrive.
 - ✓ [S] Show a live Working for clock and Failed/Interrupted wording — `chat.rs worked`
 - ✓ [S] Offer Continue after an interrupted turn — `chat/continuation.rs` — Continue targets the latest eligible interrupted thread and preserves the draft, quote, goal and attachments.
+- ✓ [S] Preview an HTML page in a chat's code block — `chat/message/html.rs` — Text and structure only, without CSS, pictures or form fields. Orca renders the page in a sandboxed frame.
 - ◐ [M] Show reply images, a gallery and text attachment previews — `chat/pictures/media.rs` — The gallery groups available message images and the images Codex generates, which are kept with the chat. Images that Codex, Claude, OpenCode or Gemini open in the workspace show below the turn's steps. Images that tools return, such as an MCP server's screenshot, show below the tool's step, and a subagent's unfolded row shows its own. Preview text and stored images on demand. Gemini reports tool images only in turns sent with images.
 
 ### 17. Chat composer
 
-Composer behaviour on top of existing queue, attachment and options APIs — 11 tasks (S 5 · M 6 · L 0)
+Composer behaviour on top of existing queue, attachment and options APIs — 12 tasks (S 5 · M 7 · L 0)
 
 - ✓ [S] Send on Enter, steer/queue hint, Esc stops, Stop the agent label — `chat.rs`
 - ✓ [M] Build the queue panel with Send now, inline edit, Clear all and Retry — `chat/queue.rs`, `chat/background.rs`, `chat/queued/delivery.rs`, `chat/queued/background.rs`, `chat/queue/order.rs`, `chat/sending.rs`. Any row can go next. Pause and edit holds apply across windows. The queue also goes on while its chat is not on screen, after each turn that completed. After a failure, a usage limit, a stop, a killed agent or a restart it waits, on screen or not, and says why. Resume queue, Send now or the next turn has it go on. Orca also delivers mail from other agents after a failure; in Ruca it waits with the queue. Rows are put into another order by dragging their handle or with the Up and Down keys on it. With Gemini, OpenCode and Copilot, Cmd/Ctrl+Enter is Interrupt & send: it stops the turn and sends the new message before the queue. Orca also does this with the first queued message from an empty box; Ruca does not.
@@ -308,6 +309,7 @@ Composer behaviour on top of existing queue, attachment and options APIs — 11 
 - ✓ [S] Keep a saved draft per chat — `chat/drafts.rs, settings.rs` — An opt-in local store restores user-typed and pasted text by workspace, account and conversation or unsent tab. Attachments and generated prompts are excluded.
 - ✓ [S] Show send failures with Details, Copy error and resend — `chat.rs`
 - ✓ [M] Ask a side question with `/btw` or `/side` — `chat/side.rs`, `ruca-sessions chat/rewind/fork.rs` — A fork of a Claude or Codex chat from its newest finished reply opens beside it and gets the question. The chat goes on, also in the middle of a turn, and learns nothing of it. Text only. With other agents Ruca says why it can't.
+- ✓ [M] Attach files and pictures to the answer of an agent's question — `chat/asks/attached.rs` — Paper clip, drop and pasted pictures, up to ten for each question. Questions that only offer choices, and MCP forms, take none.
 
 ### 18. Agent sessions, history and hand-off
 
