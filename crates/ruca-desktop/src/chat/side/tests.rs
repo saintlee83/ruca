@@ -4,6 +4,7 @@ use crate::chat::{
     fork::tests::desktop,
     rewind::tests::{Fixture, Window, wait},
 };
+use crate::shortcuts::Command;
 use egui::{Event, ImeEvent, Key};
 use egui_kittest::{
     Harness,
@@ -309,15 +310,36 @@ fn opened(h: &mut App, path: &Path, before: usize) -> Uuid {
         std::thread::sleep(Duration::from_millis(5));
         h.run_steps(1);
     }
-    // The first chat hears no key from this moment on.
-    assert_eq!(h.ctx.memory(|m| m.focused()), None);
-    h.run_steps(3);
+    let field = h.ctx.memory(|m| m.focused());
     let tabs = h.state().benches[path].list.iter();
     let last = tabs.filter_map(|tab| match tab {
         Tab::Conversation(id, title) if title.starts_with("Fork · ") => Some(*id),
         _ => None,
     });
-    last.last().unwrap()
+    let side = last.last().unwrap();
+    // The first chat hears no key from the moment on in which this one comes to the front.
+    if front(h, path) == key(side) {
+        assert_eq!(field, None);
+    }
+    h.run_steps(3);
+    side
+}
+
+fn key(id: Uuid) -> String {
+    Tab::Conversation(id, String::new()).key()
+}
+
+fn front(h: &App, path: &Path) -> String {
+    h.state().benches[path].front().unwrap().key()
+}
+
+/// The side chat is on screen, and the keyboard stays with the chat it is from.
+fn beside(h: &App, path: &Path, chat: Uuid, side: Uuid) {
+    let tabs = &h.state().benches[path];
+    let (left, right) = tabs.group_fronts().unwrap();
+    let shown = (tabs.list[left].key(), tabs.list[right].key());
+    assert_eq!(shown, (key(chat), key(side)));
+    assert_eq!(front(h, path), key(chat));
 }
 
 /// The queued messages that were sent because the user asked for it.
@@ -404,6 +426,29 @@ fn a_side_chat_waits_behind_the_tab_the_user_went_to() -> io::Result<()> {
 }
 
 #[test]
+fn a_side_chat_takes_no_key_from_a_palette() -> io::Result<()> {
+    let (mut h, f, path) = desktop()?;
+    let before = h.state().benches[&path].list.len();
+    f.db.execute_batch("BEGIN IMMEDIATE").unwrap();
+    ask(&mut h, f.id, "/btw Why?");
+    let ctx = h.ctx.clone();
+    h.state_mut().run_command(&ctx, Command::JumpPalette);
+    h.run_steps(4);
+    let write = |h: &mut App, text: &str| {
+        h.input_mut().events.push(Event::Text(text.into()));
+        h.run_steps(2);
+    };
+    write(&mut h, "ruca");
+    f.db.execute_batch("COMMIT").unwrap();
+    let side = opened(&mut h, &path, before);
+    write(&mut h, " docs");
+    assert_eq!(h.state().palette.as_deref(), Some("ruca docs"));
+    beside(&h, &path, f.id, side);
+    assert_eq!(h.state().conversations[&f.id].composer(), "");
+    Ok(())
+}
+
+#[test]
 fn the_saved_draft_goes_with_the_question_and_never_with_a_later_one() -> io::Result<()> {
     let (mut h, f, path) = desktop()?;
     toggle(&mut h);
@@ -426,7 +471,12 @@ fn the_saved_draft_goes_with_the_question_and_never_with_a_later_one() -> io::Re
     h.run_steps(2);
     write(&mut h, " And how?");
     f.db.execute_batch("COMMIT").unwrap();
-    opened(&mut h, &path, before);
+    // Who writes on does so in the same place, whatever opens beside.
+    let side = opened(&mut h, &path, before);
+    beside(&h, &path, f.id, side);
+    let field = h.state().conversations[&f.id].composer_input;
+    assert!(field.is_some());
+    assert_eq!(h.ctx.memory(|m| m.focused()), field);
     write(&mut h, "");
     assert_eq!(body(&h).as_deref(), Some("/btw Why? And how?"));
 

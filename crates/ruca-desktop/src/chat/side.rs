@@ -274,8 +274,8 @@ impl Chat {
 
 impl Desktop {
     /// Opens the side chats that are made beside the chat each is from, as Orca does: in the other
-    /// group of tabs, or a new one at the right, with the keyboard. If the user went somewhere
-    /// else since, the tab waits behind the ones on screen.
+    /// group of tabs, or a new one at the right, with the keyboard unless the user types by now.
+    /// If they went somewhere else since, the tab waits behind the ones on screen.
     pub(crate) fn open_side_chats(&mut self, ctx: &egui::Context) {
         self.place_side_chats(ctx, Duration::ZERO);
     }
@@ -293,10 +293,15 @@ impl Desktop {
         for (tab, chat) in chats.chain(own) {
             chat.poll_side(ctx, wait);
             if let Some(made) = chat.side.made.take() {
-                opened.push((tab, chat.current == Some(made.from), made));
+                let field = ctx.memory(|m| m.focused());
+                // Neither what is written here since the question nor another field, as the one
+                // of a palette, loses the keyboard in the middle of a word.
+                let free =
+                    chat.prompt.is_empty() && (field.is_none() || field == chat.composer_input);
+                opened.push((tab, chat.current == Some(made.from), free, made));
             }
         }
-        for (source, shown, made) in opened {
+        for (source, shown, free, made) in opened {
             let chat = self.conversations.entry(made.id);
             let chat = chat.or_insert_with(|| Chat::of(made.id));
             if let Some(tabs) = self.benches.get_mut(&made.workspace) {
@@ -307,14 +312,18 @@ impl Desktop {
                 let tab = tabs.insert_behind(Tab::Conversation(made.id, made.title));
                 if shown && in_front && self.workspace.as_ref() == Some(&made.workspace) {
                     tabs.move_to_group(tab, !second, false, false);
-                    chat.focus_composer = true;
-                    // It takes the keyboard once its question is on the way. What is typed until
-                    // then is not for the first chat.
-                    ctx.memory_mut(|m| {
-                        if let Some(field) = m.focused() {
-                            m.surrender_focus(field);
-                        }
-                    });
+                    if free {
+                        chat.focus_composer = true;
+                        // It takes the keyboard once its question is on the way. What is typed
+                        // until then is not for the first chat.
+                        ctx.memory_mut(|m| {
+                            if let Some(field) = m.focused() {
+                                m.surrender_focus(field);
+                            }
+                        });
+                    } else if let Some(source) = tabs.index_of(&source.key()) {
+                        tabs.focus(source);
+                    }
                 }
             }
             if let Some(sending) = made.sending {

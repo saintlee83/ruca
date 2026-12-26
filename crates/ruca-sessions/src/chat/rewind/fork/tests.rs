@@ -542,3 +542,31 @@ fn a_side_question_waits_in_its_fork_or_there_is_no_fork() -> io::Result<()> {
     assert_eq!(chats.newest_reply(chat)?, Ok(one.0));
     Ok(())
 }
+
+#[test]
+fn a_side_question_after_a_summary_goes_on_from_it() -> io::Result<()> {
+    use std::io::Write;
+    let f = Fixture::new()?;
+    let (chats, chat) = (&f.chats, f.chat);
+    let one = f.turn(chat, "one", &[])?;
+    let log = fs::read_dir(f.root.path().join("claude/projects/here"))?.next();
+    let mut log = fs::OpenOptions::new()
+        .append(true)
+        .open(log.unwrap()?.path())?;
+    writeln!(log, "{{\"subtype\":\"compact_boundary\"}}")?;
+    // Claude says nothing after it, as when Ruca compacts an idle chat by itself.
+    let summary = f.turn(chat, "/compact", &[])?;
+    f.sql("UPDATE turns SET answer='' WHERE number=?", [summary.0]);
+    f.refused(chat, one.0, "has summarized");
+    assert_eq!(chats.newest_reply(chat)?, Ok(summary.0));
+    let (side, _) = chats.fork_asking(chat, summary.0, Some("Why?".into()))?;
+    assert_eq!(f.said(side)?, ["one", "/compact"]);
+    assert_eq!(chats.claude_resume(side, None)?.len(), 5);
+    // One that did not get that far left the conversation as it was.
+    f.sql(
+        "UPDATE turns SET state='failed' WHERE number=?",
+        [summary.0],
+    );
+    assert_eq!(chats.newest_reply(chat)?, Ok(one.0));
+    Ok(())
+}

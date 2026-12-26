@@ -248,19 +248,23 @@ impl Chats {
     }
 
     /// The reply a side question goes on from, the newest that is finished, or why there is none.
+    /// The summary of `/compact` counts too: Claude can't go back behind it.
     pub fn newest_reply(&self, chat: Uuid) -> io::Result<Result<u64, &'static str>> {
         let from = chat.to_string();
         let since = self.last_clear(&from, i64::MAX as u64)?;
         let find = |which: &str| {
             let sql = format!(
-                "SELECT number FROM turns WHERE chat=? AND number>? AND {which}
+                "SELECT number FROM turns t WHERE chat=? AND number>? AND {which}
                  ORDER BY number DESC LIMIT 1"
             );
             let found = self.db.query_row(&sql, params![from, since], |r| r.get(0));
             found.optional().map_err(db_err)
         };
         let blank = "char(9,10,13,32)";
-        let said = format!("state NOT IN ('queued','running') AND trim(answer,{blank})<>''");
+        let said = format!(
+            "state NOT IN ('queued','running') AND (trim(answer,{blank})<>'' OR
+                state='completed' AND {COMMAND} AND session IN (SELECT session FROM chat_turn_ends))"
+        );
         Ok(match find(&said)? {
             Some(turn) => Ok(turn),
             None if find("state IN ('queued','running')")?.is_some() => {
