@@ -20,7 +20,7 @@ fn flush(h: &mut App) {
     h.run_steps(2);
 }
 
-fn toggle(h: &mut App) {
+pub(in crate::chat) fn toggle(h: &mut App) {
     let ctx = h.ctx.clone();
     h.state_mut().open_settings(&ctx, None);
     h.run_steps(3);
@@ -32,7 +32,7 @@ fn toggle(h: &mut App) {
     h.run_steps(3);
 }
 
-fn restart(h: App) -> io::Result<App> {
+pub(in crate::chat) fn restart(h: App) -> io::Result<App> {
     let profile = h.state().store.profile_dir().to_owned();
     h.state().snapshot(&h.ctx).store(&profile)?;
     drop(h);

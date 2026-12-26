@@ -71,7 +71,7 @@ pub(super) fn schema(db: &Connection) -> io::Result<()> {
         CREATE INDEX IF NOT EXISTS chat_prompts_order ON chat_prompts(chat,created,id);
         CREATE TRIGGER IF NOT EXISTS consume_saved_chat_prompt AFTER INSERT ON turns BEGIN DELETE FROM chat_prompts WHERE id=NEW.session AND chat=NEW.chat; END;").map_err(db_err)
 }
-fn validate(s: &str) -> io::Result<()> {
+pub(super) fn validate(s: &str) -> io::Result<()> {
     if s.trim().is_empty() || s.len() > PROMPT_LIMIT {
         return Err(invalid("Queue a nonempty prompt up to 128 KiB"));
     }
@@ -145,10 +145,21 @@ impl Chats {
             rusqlite::TransactionBehavior::Immediate,
         )
         .map_err(db_err)?;
-        let mut queued = self.insert_queued(chat, prompt, images)?;
-        super::plans::set(&tx, &queued.id.to_string(), true)?;
-        queued.plan = true;
+        let queued = self.insert_planned(chat, prompt, images)?;
         tx.commit().map_err(db_err)?;
+        Ok(queued)
+    }
+
+    /// A message that is sent in Plan mode. Caller holds the transaction.
+    pub(super) fn insert_planned(
+        &self,
+        chat: Uuid,
+        prompt: String,
+        images: &[Uuid],
+    ) -> io::Result<Queued> {
+        let mut queued = self.insert_queued(chat, prompt, images)?;
+        super::plans::set(&self.db, &queued.id.to_string(), true)?;
+        queued.plan = true;
         Ok(queued)
     }
 
@@ -215,7 +226,12 @@ impl Chats {
         Ok(id)
     }
 
-    fn insert_queued(&self, chat: Uuid, prompt: String, images: &[Uuid]) -> io::Result<Queued> {
+    pub(super) fn insert_queued(
+        &self,
+        chat: Uuid,
+        prompt: String,
+        images: &[Uuid],
+    ) -> io::Result<Queued> {
         let id = Uuid::new_v4();
         let stored = serde_json::to_string(images)?;
         // After those on their way into the running turn too: what it does not read comes back.
