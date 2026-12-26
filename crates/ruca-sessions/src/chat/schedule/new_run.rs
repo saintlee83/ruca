@@ -77,7 +77,7 @@ fn branch_name(name: &str, slot: u64) -> String {
 }
 
 impl Chats {
-    fn catalog(&self) -> io::Result<ruca_workspace::Store> {
+    pub(super) fn catalog(&self) -> io::Result<ruca_workspace::Store> {
         let profile = self
             .store
             .root
@@ -150,7 +150,8 @@ impl Chats {
         Ok((chat, planned))
     }
 
-    /// Start a claimed run once. A worktree that cannot be created fails the run.
+    /// Start a claimed run once. A worktree that cannot be created fails the run. One with a
+    /// setup script gets its agent with a later claim, once the script ended well.
     pub(super) fn start_run(
         &self,
         chat: Uuid,
@@ -162,6 +163,9 @@ impl Chats {
         if let Err(e) = self.check_terminal(chat) {
             self.record_task_failure(chat, &e, None)?;
             return Err(e);
+        }
+        if let Some(planned) = &worktree {
+            self.check_setup(chat, planned)?;
         }
         if let Some(planned) = worktree
             && let Err(e) = self
@@ -177,10 +181,13 @@ impl Chats {
             self.record_task_failure(chat, &e, None)?;
             return Err(e);
         }
+        if self.start_setup(chat, worker)? {
+            return Ok(0);
+        }
         self.submit_task(chat, prompt, worker, Some(reservation))
     }
 
-    fn create_run_worktree(&self, chat: Uuid, planned: &Planned) -> io::Result<()> {
+    pub(super) fn create_run_worktree(&self, chat: Uuid, planned: &Planned) -> io::Result<()> {
         let store = self.catalog()?;
         let project = store
             .get(&planned.project)
@@ -218,15 +225,14 @@ impl Chats {
 
     pub(in crate::chat) fn store_enabled(&self, id: &str, enabled: bool) -> io::Result<()> {
         self.cancel_prechecks(id)?;
-        let guarded = self
-            .db
-            .execute(
-                "UPDATE schedule_options SET enabled=? WHERE schedule=? AND enabled IS NOT NULL",
-                params![enabled, id],
-            )
-            .map_err(db_err)?;
-        if guarded != 0 {
-            return Ok(());
+        for sql in [
+            "UPDATE schedule_setups SET enabled=? WHERE schedule=?",
+            "UPDATE schedule_options SET enabled=? WHERE schedule=? AND enabled IS NOT NULL",
+        ] {
+            let guarded = self.db.execute(sql, params![enabled, id]).map_err(db_err)?;
+            if guarded != 0 {
+                return Ok(());
+            }
         }
         let new_run = self
             .db

@@ -699,3 +699,20 @@ fn a_waiting_message_keeps_the_mark_when_it_is_read() -> io::Result<()> {
     assert_eq!(focused(&h), "You: Do this");
     Ok(())
 }
+
+#[test]
+fn the_first_letter_can_be_taken_back_on_macos() -> io::Result<()> {
+    use crate::input_method_tests::{Mac, korean};
+    let root = tempfile::tempdir()?;
+    let (_, mut h) = window(root.path())?;
+    let mut mac = Mac::new(&h.ctx);
+    back(&mut h);
+    assert!(!writing(&h));
+    mac.types(&mut h, &korean("ㅎ⌫"), 1);
+    assert!(writing(&h));
+    assert_eq!(h.state().composer(), "");
+    back(&mut h);
+    mac.types(&mut h, &korean("한글 "), 1);
+    assert_eq!(h.state().composer(), "한글 ");
+    Ok(())
+}

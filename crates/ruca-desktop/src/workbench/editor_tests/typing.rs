@@ -523,8 +523,8 @@ fn composed_and_pasted_text_is_taken_as_it_is() -> io::Result<()> {
     assert_eq!(shown(&h, "code.rs"), "()|");
     frame(&mut h, &[Event::Ime(ImeEvent::Disabled)]);
 
-    // macOS ends a composition that Backspace left empty without a word, and egui keeps the
-    // text. The next character replaces it, and does not go around it.
+    // An input method can end a composition without a word, and egui keeps the text. The next
+    // character replaces it, and does not go around it.
     set(&mut h, "code.rs", "|");
     frame(&mut h, &[Event::Ime(ImeEvent::Enabled), preedit("ㅎ")]);
     frame(&mut h, &[Event::Ime(ImeEvent::Disabled)]);
@@ -551,14 +551,17 @@ fn end_syllable(syllable: &str, key: &Event) -> [Vec<Event>; 2] {
     let ime = |event| Event::Ime(event);
     let commit = |text: &str| {
         let commit = ime(ImeEvent::Commit(text.into()));
-        [ime(ImeEvent::Disabled), commit, ime(ImeEvent::Disabled)]
+        vec![ime(ImeEvent::Disabled), commit, ime(ImeEvent::Disabled)]
     };
-    let mut mac = commit(syllable).to_vec();
+    let mut mac = commit(syllable);
     match key {
-        Event::Text(text) => mac.extend(commit(text)),
+        Event::Text(text) => {
+            mac.extend([ime(ImeEvent::Disabled), ime(ImeEvent::Enabled)]);
+            mac.extend(commit(text).split_off(1));
+        }
         key => mac.push(key.clone()),
     }
-    let mut other = commit(syllable).to_vec();
+    let mut other = commit(syllable);
     other.extend([ime(ImeEvent::Disabled), key.clone()]);
     [mac, other]
 }
@@ -651,6 +654,29 @@ fn hangul_between_brackets_comes_out_as_it_was_typed() -> io::Result<()> {
         }
         h.run_steps(30);
         assert_eq!(shown(&h, "code.ts"), format!("{typed}|"), "{round}");
+    }
+    Ok(())
+}
+
+#[test]
+fn korean_on_macos_closes_brackets_and_leaves_no_letter_behind() -> io::Result<()> {
+    use crate::input_method_tests::{Mac, korean};
+    let dir = tempfile::tempdir()?;
+    let mut h = open(dir.path(), "code.ts", "")?;
+    let mut mac = Mac::new(&h.ctx);
+    for (typed, after) in [
+        ("f(한글)", "f(한글)|"),
+        ("[가(나)] 다.", "[가(나)] 다.|"),
+        ("ㅎ⌫(가", "(^가|)"),
+        ("한 ㄱ.", "한 ㄱ.|"),
+        ("가ㅎ⌫)", "가)|"),
+    ] {
+        for at_once in 1..=3 {
+            set(&mut h, "code.ts", "|");
+            mac.types(&mut h, &korean(typed), at_once);
+            assert_eq!(shown(&h, "code.ts"), after, "{at_once}");
+            mac.types(&mut h, &korean("\n"), 1);
+        }
     }
     Ok(())
 }

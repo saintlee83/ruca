@@ -452,40 +452,58 @@ impl Chat {
         asked: bool,
     ) {
         let Some(chat) = self.current else { return };
-        // A test's worker would be the test binary, so a test only sees what would be sent.
-        let refused = || super::sending::not_in_cli(&sessions.chats()?, chat);
-        if cfg!(test) && refused().is_ok() {
-            ctx.data_mut(|d| {
-                d.get_temp_mut_or_default::<Vec<(Uuid, bool)>>("sent-queued".into())
-                    .push((item.id, asked))
-            });
-            return;
+        let since = (!asked).then_some(self.behavior.since);
+        if let Some(request) = send(ctx, sessions, chat, item, since) {
+            self.sends(chat, request);
         }
-        let (sessions, since) = (sessions.clone(), self.behavior.since);
+    }
+
+    /// A message of the open chat's queue is on its way.
+    pub(super) fn sends(&mut self, chat: Uuid, request: Job<Uuid>) {
         self.pending = Some(Pending {
             conversation: Some(chat),
             typed: None,
             reply: None,
-            request: Job::start(ctx, move || {
-                let worker = std::env::current_exe()?;
-                let chats = sessions.chats()?.attended();
-                super::sending::not_in_cli(&chats, chat)?;
-                let sent = if asked {
-                    chats
-                        .queue_send(chat, item.id, item.revision, &worker)
-                        .map(Some)
-                } else {
-                    chats.queue_send_upcoming(chat, &item, since, &worker)
-                };
-                match sent {
-                    // Another sender was first, or somebody pauses or edits it: look again.
-                    Err(e) if e.kind() == io::ErrorKind::WouldBlock => {}
-                    sent => _ = sent?,
-                }
-                Ok(chat)
-            }),
+            request,
         });
     }
+}
+
+/// Sends a message of a chat's queue. With `since`, when this Ruca started, only if the message is
+/// to go by itself. A test's worker would be the test binary, so a test only sees what would go.
+pub(super) fn send(
+    ctx: &egui::Context,
+    sessions: &Store,
+    chat: Uuid,
+    item: BatchItem,
+    since: Option<u64>,
+) -> Option<Job<Uuid>> {
+    let refused = || super::sending::not_in_cli(&sessions.chats()?, chat);
+    if cfg!(test) && refused().is_ok() {
+        ctx.data_mut(|d| {
+            d.get_temp_mut_or_default::<Vec<(Uuid, bool)>>("sent-queued".into())
+                .push((item.id, since.is_none()))
+        });
+        return None;
+    }
+    let sessions = sessions.clone();
+    Some(Job::start(ctx, move || {
+        let worker = std::env::current_exe()?;
+        let chats = sessions.chats()?.attended();
+        super::sending::not_in_cli(&chats, chat)?;
+        let sent = match since {
+            None => chats
+                .queue_send(chat, item.id, item.revision, &worker)
+                .map(Some),
+            Some(since) => chats.queue_send_upcoming(chat, &item, since, &worker),
+        };
+        match sent {
+            // Another sender was first, or somebody pauses or edits it: look again.
+            Err(e) if e.kind() == io::ErrorKind::WouldBlock => {}
+            sent => _ = sent?,
+        }
+        Ok(chat)
+    }))
 }
 
 #[cfg(test)]

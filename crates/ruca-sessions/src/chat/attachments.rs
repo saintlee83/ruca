@@ -204,8 +204,8 @@ pub(super) fn store(tx: &Connection, chat: Uuid, name: &str, bytes: &[u8]) -> io
     Ok(id)
 }
 
-/// Removes a stored file in the caller's transaction, unless a message has it: with `keep_history`
-/// any message, else one that is queued or running. Says whether it is gone.
+/// Removes a stored file in the caller's transaction, unless a message or an answer has it: with
+/// `keep_history` any, else one that is queued or running. Says whether it is gone.
 pub(super) fn forget(
     tx: &Connection,
     chat: Uuid,
@@ -215,7 +215,10 @@ pub(super) fn forget(
     get(tx, chat, id)?;
     let in_use: bool = tx
         .query_row(
-            "SELECT EXISTS(SELECT 1 FROM turns t WHERE t.chat=?1
+            // The answers first: a chat has few, and to go through its turns takes a while.
+            "SELECT EXISTS(SELECT 1 FROM chat_asks a JOIN turns t ON t.session=a.session
+            WHERE a.chat=?1 AND (?3 OR t.state IN ('queued','running')) AND instr(a.said,?2)
+            UNION ALL SELECT 1 FROM turns t WHERE t.chat=?1
             AND (?3 OR t.state IN ('queued','running')) AND instr(t.prompt,?2)
             UNION ALL SELECT 1 FROM turns t,json_each(t.image_ids) i
             WHERE t.chat=?1 AND (?3 OR t.state IN ('queued','running')) AND i.value=?2

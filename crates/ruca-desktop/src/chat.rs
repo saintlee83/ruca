@@ -66,6 +66,7 @@ pub(crate) mod rewind;
 pub(crate) mod room;
 mod sending;
 pub(crate) mod shell_variables;
+mod side;
 mod steers;
 pub(crate) mod stopped;
 mod subagents;
@@ -222,6 +223,7 @@ pub(super) struct Chat {
     /// The conversation asked to open in a tab of its own, with its title.
     open_tab: Option<tabs::Open>,
     fork: fork::State,
+    side: side::State,
     /// The new tab gets the keyboard as its launch menu closes.
     focus_composer: bool,
     /// A tab handoff is valid only for this paint. A pending send can
@@ -590,6 +592,7 @@ impl Default for Chat {
             pinned: false,
             open_tab: None,
             fork: Default::default(),
+            side: Default::default(),
             focus_composer: false,
             activation_pass: None,
             composer_scope: egui::Id::new(Uuid::new_v4()),
@@ -659,7 +662,7 @@ impl Chat {
         self.hidden = None;
         self.context = None;
         self.bot_cards = Default::default();
-        self.asks = Default::default();
+        self.asks.switch(previous, self.current);
         self.outputs = Default::default();
         self.retry = None;
         self.owner = None;
@@ -761,7 +764,7 @@ impl Chat {
             self.pictures.check_open_attachment(chats, id);
         } else {
             self.turns.clear();
-            self.asks = Default::default();
+            self.asks.set(vec![]);
             self.owner = None;
             self.queued.clear();
             self.queue_state = Default::default();
@@ -780,6 +783,7 @@ impl Chat {
             self.plan.chat = chats.plan_mode(id)?;
             self.thread = chats.thread(id)?;
             self.rewind.offered = chats.rewinds(id)?;
+            self.side.refusal = side::reply(chats, id)?.err();
             self.rewind.fork = chats.pending_fork(id)?.is_some();
             self.rewind.undo.offer(chats.rewind_undo(id)?);
             self.fork.from = chats.forked_from(id)?;
@@ -1056,6 +1060,7 @@ impl Chat {
         self.poll_clear(ui.ctx());
         self.show_rewind(ui.ctx(), sessions);
         self.poll_fork(ui.ctx());
+        self.poll_side(ui.ctx(), Duration::ZERO);
         let continuing = self.continuation.waiting()
             || self.limit.waiting()
             || self.commands.clearing()
@@ -1366,11 +1371,13 @@ impl Chat {
         self.composer_input = editable.then_some(field_id);
         let (mut stop, mut retry) = (false, false);
         let mut exit_goal = false;
-        if editable && supports_images {
-            let paths = attach::dropped(ui);
-            if !paths.is_empty() {
-                self.attach_paths(ui.ctx(), documents, paths);
-            }
+        let paths = attach::dropped(ui);
+        if !paths.is_empty()
+            && (viewing || !self.asks.attach(ui.ctx(), sessions, &paths))
+            && editable
+            && supports_images
+        {
+            self.attach_paths(ui.ctx(), documents, paths);
         }
         let mut chosen_model: Option<Option<String>> = None;
         let mut chosen_effort = None;
@@ -1421,6 +1428,14 @@ impl Chat {
                     };
                     if self.asks.card(ui, sessions, self.current, agent, &mut text) {
                         self.updated = None;
+                    }
+                    let open = editable && documents.is_some() && !self.goal_mode;
+                    if let Some((words, files)) = self.asks.left(ui, open) {
+                        if !words.is_empty() {
+                            self.add_to_composer(&words);
+                        }
+                        self.documents.add(files);
+                        self.focus_composer = true;
                     }
                     // Orca's send failure: its first line, the rest under Details, Copy error,
                     // and Retry once a send failed.
@@ -1547,6 +1562,7 @@ impl Chat {
                             bottom: 8,
                         })
                         .show(ui, |ui| {
+                            self.side_strip(ui, agent);
                             jump_to_reply = self.replies.composer(ui, self.current);
                             let activating = self.activation_pass.take() == Some(ui.ctx().cumulative_pass_nr());
                             if workspace.active && editable && (std::mem::take(&mut self.replies.focus)
@@ -1826,7 +1842,8 @@ impl Chat {
                                 && self.documents.ready()
                                 && (self.pictures.is_empty() || supports_images)
                                 && (has_text || attachments_only);
-                            let ready = editable && sendable;
+                            let aside = self.side_question(agent).is_some();
+                            let ready = editable && sendable && !self.side_sent();
                             send = ready && submit.is_some();
                             let chord = submit == Some(composer::Submit::Chord);
                             steer &= chord == self.behavior.queue_follow_ups;
@@ -1962,6 +1979,7 @@ impl Chat {
                                         } else {
                                             let holds = self.behavior.queue_follow_ups;
                                             let (label, enter, chord) = match (queues, steers) {
+                                                _ if aside => ("Ask in a side chat", "ask in a side chat", "ask in a side chat"),
                                                 (false, _) => ("Send", "send", "send"),
                                                 _ if interrupts => ("Queue", "queue", "interrupt & send"),
                                                 (true, false) => ("Queue", "queue", "queue"),
@@ -1969,7 +1987,7 @@ impl Chat {
                                                 _ => ("Steer", "steer", "queue"),
                                             };
                                             // Orca's button while the key is held: a click does what Enter would.
-                                            let held = interrupts && ready
+                                            let held = interrupts && ready && !aside
                                                 && sending::chord_held(ui, field_id, workspace.active);
                                             let (icon, label, hint) = if held {
                                                 let icon = Icon::named("CircleStop");
@@ -2778,8 +2796,12 @@ impl Chat {
                                     cwd,
                                     previews: self.behavior.link_previews,
                                 };
-                                self.asks.after(ui, t.number, &mut text);
-                                open_original |= self.fork.after(ui, t.number);
+                                let (pictures, chat) = (&mut self.pictures, self.current);
+                                self.asks
+                                    .after(ui, t.number, &mut text, pictures, sessions, chat);
+                                let waits = self.rewind.fork && last == Some(t.number);
+                                let waits = waits.then_some(self.permission.as_deref());
+                                open_original |= self.fork.after(ui, t.number, agent, waits);
                                 if t.context_cleared {
                                     transcript::divider(ui, "Context cleared");
                                 }
@@ -2927,6 +2949,9 @@ impl Chat {
         {
             self.error = Some(error.to_string());
             self.updated = None;
+            return;
+        }
+        if send && self.ask_beside(ui.ctx(), sessions, cwd, agent) {
             return;
         }
         if send && self.run_command(ui.ctx(), sessions, agent, active, replyable) {

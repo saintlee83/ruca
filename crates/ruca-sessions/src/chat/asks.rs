@@ -6,7 +6,8 @@
 //! [`super::questions`] is the narrower way for remote callers.
 use super::{
     Admission, Chats, Connection, PROMPT_LIMIT, Provider, Store, Uuid, codex_server, db_err,
-    invalid, now, params, plans,
+    files::{self, Attached},
+    images, invalid, now, params, plans,
     queued::{Steerable, steers},
     subagents::stops,
 };
@@ -73,6 +74,16 @@ pub struct Choice {
     pub preview: Option<String>,
 }
 
+impl Choice {
+    /// A pick goes back with its description, so the agent knows what it meant.
+    pub fn in_words(&self) -> String {
+        match &self.description {
+            Some(about) => format!("{} — {about}", self.label),
+            None => self.label.clone(),
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct Question {
     pub text: String,
@@ -134,6 +145,8 @@ pub struct Plan {
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Picked {
     pub options: Vec<usize>,
+    /// Their own words, with [`files::notes`] about what they attached at the end. No agent's
+    /// reply carries a file. Of one pick and files, the pick stands here too, in its own words.
     pub other: String,
 }
 
@@ -165,7 +178,14 @@ pub struct Ask {
     pub plan: Option<String>,
     /// What became of it.
     pub said: String,
+    /// What the user attached to the answer, and which of it are pictures that can be shown.
+    pub files: Vec<Attached>,
+    pub pictures: Vec<Uuid>,
 }
+
+const ANSWERED: &str = "You answered: ";
+/// How many files the answer to one question takes, as in Orca.
+pub const MAX_FILES: usize = 10;
 
 fn text(value: &Value) -> Option<String> {
     value
@@ -303,12 +323,31 @@ impl Wants {
                 format!("You asked Claude to keep planning: {words}")
             }
             (Self::Questions(asked), Answer::Picked(picked)) => {
-                let answers = answers(asked, picked)?;
+                answers(asked, picked)?;
+                let mut attached = vec![];
+                let named = picked.iter().map(|picked| {
+                    let (typed, files) = files::split(picked.other.trim());
+                    let mut other = typed.to_owned();
+                    if !files.is_empty() {
+                        let names: Vec<_> = files.iter().map(|file| file.name.as_str()).collect();
+                        let gap = if typed.is_empty() { "" } else { " " };
+                        other += &format!("{gap}[{}]", names.join(", "));
+                    }
+                    attached.extend(files);
+                    let options = picked.options.clone();
+                    Picked { options, other }
+                });
+                let answers = answers(asked, &named.collect::<Vec<_>>())?;
                 let said = asked.iter().filter_map(|q| {
                     let answer = answers.get(&q.text)?.as_str()?;
                     Some(format!("{} → {answer}", q.text))
                 });
-                format!("You answered: {}", said.collect::<Vec<_>>().join("\n"))
+                let mut said = format!("{ANSWERED}{}", said.collect::<Vec<_>>().join("\n"));
+                if attached.is_empty() && !files::split(&said).1.is_empty() {
+                    // An agent's own words of a choice must not pass for the user's files.
+                    said.push('.');
+                }
+                said + &files::notes(&attached)
             }
             (Self::Questions(_), Answer::Dismiss) => format!("You dismissed: {}", self.label()),
             _ => return form::said(self, answer),
@@ -360,16 +399,16 @@ fn answers(asked: &[Question], picked: &[Picked]) -> Option<Map<String, Value>> 
             .into_iter()
             .map(|&index| {
                 let choice = question.options.get(index)?;
-                Some(match &choice.description {
-                    // A pick goes back with its description, so the agent knows what it meant.
-                    Some(about) if !question.many => format!("{} — {about}", choice.label),
-                    _ => choice.label.clone(),
+                Some(if question.many {
+                    choice.label.clone()
+                } else {
+                    choice.in_words()
                 })
             })
             .collect::<Option<Vec<_>>>()?;
         let other = picked.other.trim();
         if !other.is_empty() {
-            if !question.other {
+            if !question.other || files::split(other).1.len() > MAX_FILES {
                 return None;
             }
             said.push(other.to_owned());
@@ -1068,6 +1107,13 @@ impl Chats {
             let request: Option<String> = row.get(4).map_err(db_err)?;
             let request = request.filter(|_| state == "pending");
             let request: Value = request.map_or(Ok(Value::Null), |r| serde_json::from_str(&r))?;
+            let (said, files) = match &said {
+                Some(said) if said.starts_with(ANSWERED) => {
+                    let (said, files) = files::split(said);
+                    (Some(said), files)
+                }
+                said => (said.as_deref(), vec![]),
+            };
             asks.push(Ask {
                 item: (row.get::<_, String>(0).map_err(db_err)?)
                     .parse()
@@ -1081,9 +1127,11 @@ impl Chats {
                     Some(said) if state == "closed" => {
                         format!("{said} · The turn ended before the agent got this answer")
                     }
-                    Some(said) => said,
+                    Some(said) => said.to_owned(),
                     None => format!("Ended without an answer: {label}"),
                 },
+                pictures: images::shown(&self.db, chat, &files)?,
+                files,
             });
         }
         Ok(asks)

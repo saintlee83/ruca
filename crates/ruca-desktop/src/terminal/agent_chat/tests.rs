@@ -841,7 +841,8 @@ fn shortcut_to_a_linked_composer_cannot_redirect_a_terminal_candidate() -> io::R
 
 #[test]
 fn agent_tabs_follow_their_own_conversation_title_until_it_is_left() -> io::Result<()> {
-    use crate::terminal::session_title::Follow;
+    use crate::terminal::session_title::{Follow, TEST_PROMPT};
+    TEST_PROMPT.set(true);
     let root = tempfile::tempdir()?;
     let (mut app, path) = window(root.path())?;
     let history = root.path().join("codex");

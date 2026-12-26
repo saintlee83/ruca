@@ -175,7 +175,7 @@ impl Chats {
 
     /// Whether a run whose precheck passed, or could not start yet, can go on now. While its bot is paused or the user's
     /// turn runs in its conversation it is deferred, which keeps the precheck's answer, until its
-    /// grace is over.
+    /// grace is over. That also counts for one that is `late` for another reason.
     /// Caller holds the transaction.
     pub(super) fn ready_to_continue(
         &self,
@@ -183,6 +183,7 @@ impl Chats {
         run: &str,
         slot: u64,
         at: u64,
+        late: bool,
     ) -> io::Result<bool> {
         let deferred = self.deferred(run)?;
         let busy = self.bot(job.bot)?.paused
@@ -190,7 +191,7 @@ impl Chats {
                 Err(e) if e.kind() == io::ErrorKind::WouldBlock => true,
                 other => other.map(|_| false)?,
             };
-        if !busy && !deferred {
+        if !busy && !deferred && !late {
             return Ok(true);
         }
         if job.options.missed(slot, at) {

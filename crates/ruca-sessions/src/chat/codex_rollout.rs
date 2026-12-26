@@ -20,6 +20,9 @@ use std::{
 use url::Url;
 use uuid::Uuid;
 
+mod whole;
+pub(super) use whole::whole;
+
 /// A longer record is passed over. A picture the agent made is in one record.
 const RECORD_LIMIT: usize = super::codex_server::FRAME_LIMIT;
 

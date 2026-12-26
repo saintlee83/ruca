@@ -1,12 +1,22 @@
-use crate::{Project, ProjectKind, Store, canonical_path, invalid, project_index, workspaces};
+use crate::{
+    Project, ProjectKind, Store, canonical_path, changes::bounded_bytes, git, invalid,
+    project_index, repo_settings::resolve_base, workspaces,
+};
 use cap_fs_ext::{DirExt, FollowSymlinks, OpenOptionsFollowExt};
 use cap_std::fs::{Dir, OpenOptions};
 use serde::{Deserialize, Serialize};
 use std::{
+    collections::{BTreeMap, BTreeSet},
+    fs,
     io::{self, Read},
-    path::Path,
+    path::{Path, PathBuf},
 };
 
+#[cfg(test)]
+mod tests;
+
+const CONFIG: &str = "orca.yaml";
+const CONFIG_BYTES: usize = 1024 * 1024;
 const FIELD_BYTES: usize = 64 * 1024;
 #[derive(Default, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
@@ -86,14 +96,55 @@ pub(crate) fn read_config(
     }
     Ok(Some(text))
 }
-fn config(dir: &Dir) -> io::Result<Config> {
-    let Some(text) = read(dir, "orca.yaml", 1024 * 1024)? else {
-        return Ok(Config::default());
-    };
+fn parsed(text: &str) -> io::Result<Config> {
     if text.trim().is_empty() {
         return Ok(Config::default());
     }
-    serde_yaml_ng::from_str(&text).map_err(|e| invalid(format!("Invalid orca.yaml: {e}")))
+    serde_yaml_ng::from_str(text).map_err(|e| invalid(format!("Invalid orca.yaml: {e}")))
+}
+fn config(dir: &Dir) -> io::Result<Config> {
+    read(dir, CONFIG, CONFIG_BYTES)?.map_or_else(|| Ok(Config::default()), |text| parsed(&text))
+}
+/// As `config` finds it in a checkout of this commit, where a link is no configuration either.
+fn config_at(project: &Project, commit: &str) -> io::Result<Config> {
+    let mut list = git::git(&project.path);
+    list.args(["ls-tree", "-z", "--full-tree", commit, "--", CONFIG]);
+    let (entry, _) = bounded_bytes(&mut list, 4096)?;
+    if entry.is_empty() {
+        return Ok(Config::default());
+    }
+    let entry = String::from_utf8_lossy(&entry);
+    let mut fields = entry.split_whitespace();
+    let blob = match (fields.next(), fields.next(), fields.next()) {
+        (Some("100644" | "100755"), Some("blob"), Some(id)) => id,
+        _ => return Err(invalid("Expected a bounded regular file: orca.yaml")),
+    };
+    let mut show = git::git(&project.path);
+    let (bytes, cut) = bounded_bytes(show.args(["cat-file", "blob", blob]), CONFIG_BYTES)?;
+    if cut {
+        return Err(invalid("Configuration exceeds its size limit"));
+    }
+    parsed(std::str::from_utf8(&bytes).map_err(|_| invalid("orca.yaml is not UTF-8 text"))?)
+}
+fn worktree_of(project: &Project, target: &Path) -> io::Result<PathBuf> {
+    let target = canonical_path(target)?;
+    if !workspaces(project)?.iter().any(|w| w.path == target) {
+        return Err(invalid("Choose a worktree belonging to this project"));
+    }
+    Ok(target)
+}
+
+/// The part of the desktop's own settings that decides about a project's setup script.
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct Desktop {
+    settings: DesktopSetup,
+}
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct DesktopSetup {
+    local_setup: BTreeMap<String, String>,
+    skip_setup: BTreeSet<String>,
 }
 fn command(source: &'static str, value: Option<String>) -> io::Result<Option<CommandText>> {
     let Some(text) = value else { return Ok(None) };
@@ -143,10 +194,7 @@ impl Store {
         let setup = match target {
             None => source.scripts.setup,
             Some(target) => {
-                let target = canonical_path(target)?;
-                if !workspaces(project)?.iter().any(|w| w.path == target) {
-                    return Err(invalid("Choose a worktree belonging to this project"));
-                }
+                let target = worktree_of(project, target)?;
                 config(&Dir::open_ambient_dir(
                     target,
                     cap_std::ambient_authority(),
@@ -160,6 +208,53 @@ impl Store {
             setup: command("orca.yaml", setup)?,
             archive: command("orca.yaml", source.scripts.archive)?,
             issue_command,
+        })
+    }
+    /// What sets up a new worktree of the project: the desktop's local script or the one in the
+    /// worktree's `orca.yaml`, and nothing for a project whose setup is Never.
+    fn setup_script(
+        &self,
+        project: &Project,
+        shared: impl FnOnce() -> io::Result<Config>,
+    ) -> io::Result<Option<CommandText>> {
+        let mut desktop = match fs::read(self.profile_dir().join("desktop.json")) {
+            Ok(saved) => serde_json::from_slice::<Desktop>(&saved)?.settings,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => DesktopSetup::default(),
+            Err(e) => return Err(e),
+        };
+        let key = project.path.to_string_lossy();
+        if desktop.skip_setup.contains(key.as_ref()) {
+            return Ok(None);
+        }
+        match desktop.local_setup.remove(key.as_ref()) {
+            Some(local) => command("local settings", Some(local)),
+            None => command(CONFIG, shared()?.scripts.setup),
+        }
+    }
+    /// The setup script of a worktree of this project.
+    pub fn worktree_setup(
+        &self,
+        project: &Project,
+        worktree: &Path,
+    ) -> io::Result<Option<CommandText>> {
+        let worktree = worktree_of(project, worktree)?;
+        self.setup_script(project, || {
+            config(&Dir::open_ambient_dir(
+                worktree,
+                cap_std::ambient_authority(),
+            )?)
+        })
+    }
+    /// The setup script of a worktree that would be made from `base` now, or from the project's
+    /// own base without one.
+    pub fn new_worktree_setup(
+        &self,
+        project: &Project,
+        base: Option<&str>,
+    ) -> io::Result<Option<CommandText>> {
+        let settings = self.repo_settings(&project.path)?;
+        self.setup_script(project, || {
+            config_at(project, &resolve_base(project, settings.start(base))?)
         })
     }
     pub fn repo_issue_command(&self, project: &Project) -> io::Result<Option<CommandText>> {

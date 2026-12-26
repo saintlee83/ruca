@@ -1,5 +1,6 @@
 //! View one complete CommonMark document. The widget that the user
 //! clicked owns the URL or code text, even when labels repeat in a reply.
+mod html;
 pub(crate) mod links;
 use crate::{
     controls,
@@ -270,6 +271,9 @@ fn render_code(ui: &mut Ui, lang: Option<&str>, code: &str, max_width: f32) {
     let text = code.strip_suffix('\n').unwrap_or(code);
     let wrapped = ui.data(|d| d.get_temp::<bool>(key).unwrap_or_default());
     let p = message.0.palette;
+    let page = html::is_page(language, text);
+    // Find marks what the code says.
+    let preview = page && html::previewing(ui, key) && !message.0.unfold.load(Ordering::Relaxed);
     let block = ui
         .allocate_ui_with_layout(egui::vec2(width, 0.), Layout::top_down(Align::Min), |ui| {
             egui::Frame::new()
@@ -282,12 +286,13 @@ fn render_code(ui: &mut Ui, lang: Option<&str>, code: &str, max_width: f32) {
                     ui.spacing_mut().item_spacing = egui::vec2(3., 5.);
                     ui.horizontal(|ui| {
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                            if !code.is_empty() {
-                                if controls::small_icon_button(ui, Icon::Copy, "Copy code")
+                            if !code.is_empty()
+                                && controls::small_icon_button(ui, Icon::Copy, "Copy code")
                                     .clicked()
-                                {
-                                    copy_code(ui.ctx(), code);
-                                }
+                            {
+                                copy_code(ui.ctx(), code);
+                            }
+                            if !code.is_empty() && !preview {
                                 let label = if wrapped {
                                     "Disable line wrap"
                                 } else {
@@ -316,7 +321,11 @@ fn render_code(ui: &mut Ui, lang: Option<&str>, code: &str, max_width: f32) {
                                 }
                             }
                             // The language label is decoration, never a Find target.
-                            if !language.is_empty() && ui.is_enabled() {
+                            if page {
+                                ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                                    html::switch(ui, key, preview);
+                                });
+                            } else if !language.is_empty() && ui.is_enabled() {
                                 ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
                                     ui.add(
                                         egui::Label::new(RichText::new(language).size(11.).weak())
@@ -326,6 +335,10 @@ fn render_code(ui: &mut Ui, lang: Option<&str>, code: &str, max_width: f32) {
                             }
                         });
                     });
+                    if preview {
+                        html::show(ui, key, text);
+                        return;
+                    }
                     let mut job = egui_extras::syntax_highlighting::highlight(
                         ui.ctx(),
                         ui.style(),

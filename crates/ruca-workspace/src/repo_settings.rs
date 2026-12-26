@@ -21,6 +21,12 @@ pub struct Settings {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub worktree_folder: Option<PathBuf>,
 }
+impl Settings {
+    /// Where a new worktree starts when `base` or nothing is asked for.
+    pub(crate) fn start<'a>(&'a self, base: Option<&'a str>) -> &'a str {
+        base.or(self.base_ref.as_deref()).unwrap_or("HEAD")
+    }
+}
 /// Disk-only additions keep the original owner settings output and pre-existing profiles compatible.
 #[derive(Default, Clone, Serialize, Deserialize)]
 pub(super) struct StoredSettings {

@@ -5,6 +5,7 @@
 
 mod editor;
 mod runs;
+mod setup;
 use editor::{Editor, editor_for};
 
 use crate::Desktop;
@@ -176,7 +177,7 @@ pub(crate) struct Automations {
 /// What one pass over the due automations did.
 pub(crate) struct Pass {
     started: bool,
-    /// A precheck still decides whether its run starts.
+    /// A precheck or a setup script still decides whether its run goes on.
     checking: bool,
     waiting: Vec<WaitingRun>,
 }
@@ -296,6 +297,8 @@ enum Ask {
     Inspect(runs::Key),
     History(Uuid),
     Automation(Uuid),
+    /// Ends the setup script of this run, whose agent then does not start.
+    StopSetup(Uuid),
     /// The run's folder, its chat and the bot that ran it.
     /// Its folder, chat, bot and, when it works in one, its terminal.
     OpenRun(PathBuf, Uuid, Uuid, Option<Uuid>),
@@ -556,6 +559,13 @@ impl Desktop {
                             if let Some(new_run) = &row.schedule.new_run {
                                 let base = new_run.base.as_deref().map_or("Project default", short);
                                 detail(ui, "New run", format!("New worktree from {base}"));
+                                match &row.schedule.options.setup {
+                                    Some(setup) => {
+                                        detail(ui, "Setup", "Runs before the agent".into())
+                                            .on_hover_text(&setup.script)
+                                    }
+                                    None => detail(ui, "Setup", "None".into()),
+                                };
                             }
                             detail(ui, "Agent", format!("{:?}", row.provider));
                             detail(ui, "Next run", next_run(row, now));
@@ -884,6 +894,7 @@ impl Desktop {
         let mut toggle = None;
         let mut run_now = None;
         let mut open_run = None;
+        let mut stop_setup = None;
         match asked {
             Some(Ask::Delete(schedule)) => {
                 if self
@@ -911,6 +922,7 @@ impl Desktop {
                 page.selected = Some(id);
                 page.view = View::Automations;
             }
+            Some(Ask::StopSetup(run)) => stop_setup = Some(run),
             Some(Ask::OpenRun(place, chat, bot, terminal)) => {
                 open_run = Some((place, chat, bot, terminal));
             }
@@ -953,12 +965,16 @@ impl Desktop {
                         .map(drop)
                 }));
         }
-        let changed = saved || resume || toggle.is_some() || delete.is_some();
+        let changed =
+            saved || resume || toggle.is_some() || delete.is_some() || stop_setup.is_some();
         let result = (|| -> io::Result<()> {
             if resume {
                 chats.resume_scheduler_state()?;
                 // What is due starts now, not at the next pass.
                 self.dispatched_at = None;
+            }
+            if let Some(run) = stop_setup {
+                chats.stop_setup(run)?;
             }
             if let Some(schedule) = toggle {
                 chats.set_reviewed_schedule_enabled(&schedule, !schedule.enabled)?;
@@ -1154,7 +1170,7 @@ impl Desktop {
             match result {
                 Ok(pass) => {
                     if pass.checking {
-                        // Look again soon: the agent starts once its precheck passed.
+                        // Look again soon: the agent starts once its precheck or setup ended well.
                         let soon = Duration::from_secs(3);
                         self.dispatched_at = Instant::now().checked_sub(PASS_EVERY - soon);
                         ctx.request_repaint_after(soon);

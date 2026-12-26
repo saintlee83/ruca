@@ -20,10 +20,12 @@ use std::{
     process::Command,
 };
 
+mod cli_session;
 mod codex;
 mod files;
 mod fork;
 mod undo;
+pub use cli_session::{CliSession, Unshown};
 pub(super) use codex::TOO_OLD;
 pub use files::Files;
 pub(super) use fork::COPIED;
@@ -51,6 +53,7 @@ pub(super) fn schema(db: &Connection) -> io::Result<()> {
     .and_then(|()| db.execute_batch(files::TABLE))
     .and_then(|()| db.execute_batch(fork::TABLES))
     .and_then(|()| db.execute_batch(undo::TABLE))
+    .and_then(|()| db.execute_batch(cli_session::TABLE))
     .map_err(db_err)
 }
 
@@ -91,7 +94,8 @@ const PICTURES: &str = "(WITH used(number,id) AS (
         UNION SELECT t.number,i.value FROM turns t,json_each(t.steps) s,
             json_each(s.value,'$.steer.images') i WHERE t.chat=?1)
     SELECT id FROM used WHERE number>=?2 EXCEPT SELECT id FROM used WHERE number<?2)";
-/// The files of those turns that no earlier one has too, by the lines about them.
+/// The files of those turns that no earlier one has too, by the lines about them. An answer to the
+/// agent's questions can have some.
 const FILES: &str = "(WITH used(number,id) AS (
         SELECT t.number,a.id FROM turns t JOIN chat_attachments a
             ON a.chat=t.chat AND instr(t.prompt,a.id)
@@ -99,7 +103,10 @@ const FILES: &str = "(WITH used(number,id) AS (
         UNION SELECT t.number,a.id FROM turns t,json_each(t.steps) s JOIN chat_attachments a
             ON a.chat=t.chat AND instr(json_extract(s.value,'$.target'),a.id)
         WHERE t.chat=?1 AND instr(t.steps,'chat-files')
-            AND json_extract(s.value,'$.steer') IS NOT NULL)
+            AND json_extract(s.value,'$.steer') IS NOT NULL
+        UNION SELECT t.number,a.id FROM turns t JOIN chat_asks q ON q.session=t.session
+            JOIN chat_attachments a ON a.chat=t.chat AND instr(q.said,a.id)
+        WHERE t.chat=?1 AND instr(q.said,'chat-files'))
     SELECT id FROM used WHERE number>=?2 EXCEPT SELECT id FROM used WHERE number<?2)";
 /// The pictures the agent and its tools made in those turns, those of its subagents among them.
 const MADE: &str = "(SELECT s.atom FROM turns t,json_tree(t.steps) s
@@ -127,7 +134,7 @@ pub struct Rewind {
     pub later: u64,
     /// Pictures of those.
     pub pictures: u64,
-    /// Files of those.
+    /// Files of those, and of the user's answers to the agent, this turn's too.
     pub files: u64,
     /// Where the agent goes on from. None when the next message starts a new session.
     from: Option<Point>,
@@ -172,7 +179,8 @@ fn went_on() -> io::Error {
 }
 
 /// Makes sure that the agent's session still has the place, and that Claude has not summarized it
-/// since: a fork can start from a summary, which would tell the agent what came later.
+/// since: a fork can start from a summary, which would tell the agent what came later. For a chat
+/// that can be of a session of the agent's own, see `Chats::check_place`.
 fn check_session(agent: Provider, point: &Point) -> io::Result<()> {
     if agent == Provider::Codex {
         return codex::check_session(point);
@@ -282,6 +290,7 @@ impl Chats {
         if let Some(session) = session
             && let Some(point) = self.turn_end(&session)?
         {
+            self.check_cli_session(chat, &thread, &message, &point.home)?;
             check_session(Provider::Claude, &point)?;
         }
         Ok(vec![
@@ -291,6 +300,12 @@ impl Chats {
             message,
             "--fork-session".into(),
         ])
+    }
+
+    /// Makes sure that the agent can go on from there, before anything is taken back or copied.
+    fn check_place(&self, chat: Uuid, agent: Provider, point: &Point) -> io::Result<()> {
+        check_session(agent, point)?;
+        self.check_cli_session(chat, &point.thread, &point.message, &point.home)
     }
 
     /// Whether this kind of chat can go back at all.
@@ -469,7 +484,7 @@ impl Chats {
         let rewind = self.rewind_in_snapshot(chat, turn)?;
         tx.commit().map_err(db_err)?;
         if let Some(from) = &rewind.from {
-            check_session(rewind.agent, from)?;
+            self.check_place(chat, rewind.agent, from)?;
             if rewind.agent == Provider::Codex {
                 codex::check_version()?;
             }
@@ -486,7 +501,7 @@ impl Chats {
     fn go_back(&self, shown: &Rewind, files: Option<Uuid>) -> io::Result<()> {
         self.reconcile(shown.chat)?;
         if let Some(from) = &shown.from {
-            check_session(shown.agent, from)?;
+            self.check_place(shown.chat, shown.agent, from)?;
         }
         // No terminal takes the conversation up meanwhile.
         self.store.with_starts_paused(|| {

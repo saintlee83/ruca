@@ -32,6 +32,8 @@ dirs = "6"
 indexmap = "2"
 jiff = { version = "0.2", features = ["tzdb-bundle-always"] }
 rusqlite = { workspace = true, features = ["limits"] }
+# Codex packs its older session files. Pure Rust, without its checksum feature.
+ruzstd = { version = "0.9", default-features = false, features = ["std"] }
 serde.workspace = true
 serde_json.workspace = true
 strip-ansi-escapes = "0.2"

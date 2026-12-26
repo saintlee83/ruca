@@ -12,6 +12,8 @@ mod tests;
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Contents {
     role: String,
+    /// Its name when it was read, for the question.
+    pub name: String,
     /// Conversations with messages. They stay as ordinary chats.
     pub chats: u64,
     /// Messages still waiting to be sent in those.
@@ -42,6 +44,7 @@ const GOES: &[(&str, &str, &str)] = &[
     ("scheduled_work", "chat", CHATS),
     ("scheduled_work", "schedule", REMOVED_RUNS),
     ("schedule_run_options", "chat", CHATS),
+    ("schedule_run_setups", "chat", CHATS),
     ("schedule_run_turns", "run", CHATS),
     ("schedule_terminal_runs", "run", CHATS),
     ("manual_schedule_runs", "chat", CHATS),
@@ -96,6 +99,7 @@ fn contents(db: &Connection, bot: &Bot, skills: u64) -> io::Result<Contents> {
     let count = |sql: &str| count(db, sql, &key);
     Ok(Contents {
         role: bot.role.revision()?,
+        name: bot.role.name.clone(),
         chats: count(
             "SELECT count(*) FROM (SELECT chat FROM bot_threads WHERE bot=?1 UNION SELECT chat FROM bot_work WHERE bot=?1) c
              WHERE EXISTS(SELECT 1 FROM turns WHERE chat=c.chat)",
@@ -140,6 +144,15 @@ pub(super) fn working(db: &Connection, key: &str, then: &str) -> io::Result<()> 
     {
         return Err(invalid(&format!(
             "An automation of this bot is being checked before it runs. Wait until that is done, then {then}."
+        )));
+    }
+    if inbox::has(db, "schedule_run_setups")?
+        && active(format!(
+            "SELECT count(*) FROM schedule_run_setups WHERE state IN ('waiting','running') AND chat IN {CHATS}"
+        ))?
+    {
+        return Err(invalid(&format!(
+            "The setup script of an automation of this bot is running. Stop that run or wait until it is done, then {then}."
         )));
     }
     Ok(())
@@ -253,8 +266,9 @@ pub(in crate::chat) fn release(
 }
 
 impl Chats {
-    /// Settles the turns whose worker is gone, so that only live ones count as running.
+    /// Settles the turns and setups whose worker is gone, so that only live ones count as running.
     pub(in crate::chat) fn settle(&self, chats: &str, key: &str) -> io::Result<()> {
+        self.settle_setups()?;
         for chat in groups::ids(
             &self.db,
             &format!(
@@ -292,7 +306,7 @@ impl Chats {
         refuse(&tx, &key)?;
         if contents(&tx, &bot, self.count_bot_skills(id)?)? != *shown {
             return Err(invalid(
-                "This bot changed since you were asked. Nothing was deleted. Check it again.",
+                "This bot changed since you were asked and was not deleted. Check it again.",
             ));
         }
         super::lifecycle::fence(&tx)?;

@@ -1,11 +1,16 @@
 mod base_ref;
+mod commit_scope;
 mod create_pull;
 pub(crate) mod custom_command;
 pub(crate) mod file;
+mod file_rows;
+mod force_push;
 mod pull_policy;
 mod recovery;
 pub(crate) mod sections;
+mod shared_commit;
 mod submodules;
+mod totals;
 use crate::controls::{self, RowFill};
 use crate::diff::{DiffView, Note, Preview, preview_of};
 use crate::history::History;
@@ -18,7 +23,7 @@ use base_ref::Target;
 use eframe::egui::{self, Align, Color32, Layout, Margin, Rect, Ui, pos2, vec2};
 pub(crate) use recovery::clean;
 use ruca_sessions::Uuid;
-use ruca_workspace::comparison::{self, Revision, Scope, history};
+use ruca_workspace::comparison::{self, Revision, Scope, history, numstat::Against};
 use ruca_workspace::folders::{AttachedWorktree, FolderRegistration};
 use ruca_workspace::index::conflict::Resolution;
 use ruca_workspace::index::remote::{Operation, transfer};
@@ -526,6 +531,11 @@ enum Op {
     CommitThen(Vec<Operation>),
     /// Orca's one remote action, which may take two operations, as Sync does.
     Remote(Vec<Operation>),
+    /// A force push as it was shown and agreed to, and what is staged to be committed first.
+    ForcePush(
+        Box<ruca_workspace::index::remote::force::Plan>,
+        Option<Vec<u8>>,
+    ),
     /// Orca's Rebase from Base: onto the base chosen for the workspace, or without one the
     /// remote's default branch.
     RebaseFromBase(Option<String>),
@@ -960,6 +970,11 @@ fn tracking_of(tracking: &str) -> (Option<&str>, usize, usize) {
     )
 }
 
+/// The records of a status. A capped read may end partway through a pathname.
+fn complete(text: &str) -> &str {
+    text.rsplit_once('\0').map_or("", |(complete, _)| complete)
+}
+
 /// Reads `git status --short --branch`.
 /// Parse Git porcelain v1 -z. A rename lists the new name first and the old
 /// one as an extra record. Only the staged half of an RM uses that old name.
@@ -1107,6 +1122,11 @@ pub struct Review {
     counts_job: Option<Job<(LineCounts, bool)>>,
     counts_for: Option<u64>,
     submodules: submodules::Modules,
+    commit_scope: commit_scope::CommitScope,
+    totals: totals::Counting,
+    force_push: force_push::ForcePush,
+    /// The commits all repositories of a folder workspace share, by the folder's ID.
+    shared: HashMap<String, shared_commit::Shared>,
     /// Orca's multi-select: the changes picked, by path and section, and the last one picked.
     picked: Vec<(String, ChangeView)>,
     picked_anchor: Option<(String, ChangeView)>,
@@ -1274,6 +1294,10 @@ impl Default for Review {
             counts_job: None,
             counts_for: None,
             submodules: Default::default(),
+            commit_scope: Default::default(),
+            totals: Default::default(),
+            force_push: Default::default(),
+            shared: HashMap::new(),
             picked_anchor: None,
             commits_job: None,
             commits_for: None,
@@ -1396,7 +1420,10 @@ impl Review {
     /// Takes in what finished for this worktree, and the branch it was moved to.
     fn settle(&mut self, ctx: &egui::Context, worktree: &Path) -> Option<Activation> {
         let mut switched = None;
-        self.actions.poll_draft();
+        // The message to commit with stays the one on screen while a force push is asked about.
+        if !self.force_push.asks() {
+            self.actions.poll_draft();
+        }
         if let Some(done) = self.actions.poll() {
             if let Some(branch) = done.branch {
                 self.new_branch.clear();
@@ -1404,6 +1431,7 @@ impl Review {
             }
             self.outdate();
         }
+        self.settle_shared();
         self.poll_pull(ctx, worktree);
         switched
     }
@@ -1411,7 +1439,10 @@ impl Review {
     /// The right sidebar panel: branch, pull requests and the changed files.
     /// Starts a change to the repository on a worker thread.
     fn start(&mut self, ctx: &egui::Context, target: PanelTarget<'_>, store: &Store, op: Op) {
-        if self.actions.busy() || self.worktree.as_deref() != Some(target.path()) {
+        if self.actions.busy()
+            || self.shares_commit(target.path())
+            || self.worktree.as_deref() != Some(target.path())
+        {
             return;
         }
         let context = recovery::Context::capture(
@@ -1445,6 +1476,9 @@ impl Review {
                     return Ok(remote(&path, &then, Some(committed)));
                 }
                 Op::Remote(operations) => return Ok(remote(&path, &operations, None)),
+                Op::ForcePush(plan, staged) => {
+                    return force_push::run(&path, &plan, staged.as_deref(), &message);
+                }
                 Op::RebaseFromBase(pinned) => {
                     let base = base_commit(&path, pinned)?;
                     change_branch(&path, BranchAction::Rebase { base: &base.1 })
@@ -1473,6 +1507,7 @@ impl Review {
 
     /// Lets a conflict that is being settled in any repository end when the window closes.
     pub(crate) fn finish_resolving(&self) {
+        self.shared.values().for_each(shared_commit::Shared::stop);
         self.actions.finish_resolving();
         self.parked
             .values()
@@ -1554,12 +1589,7 @@ impl Review {
         };
         let generation = self.status.generation;
         if self.parsed.as_ref().map(|(at, _)| *at) != Some(generation) {
-            // A capped read may end partway through a pathname.
-            let text = data
-                .text
-                .rsplit_once('\0')
-                .map_or("", |(complete, _)| complete);
-            self.parsed = Some((generation, parse_status(text)));
+            self.parsed = Some((generation, parse_status(complete(&data.text))));
             // A status that changed may mean a merge or a rebase stopped, or went on.
             let path = worktree.to_owned();
             self.sequence = Some(Job::start(ctx, move || {
@@ -1607,7 +1637,10 @@ impl Review {
         let mut committed_all = false;
         let mut open_view = None;
         let switched = self.settle(ui.ctx(), worktree);
-        let working = self.actions.busy() || self.submitting_pull(worktree);
+        let working =
+            self.actions.busy() || self.submitting_pull(worktree) || self.shares_commit(worktree);
+        // A force push asks first; whether it commits before.
+        let mut force = None;
         let mut ask_pull = None;
         let mut request = None;
         let mut draft = false;
@@ -1795,6 +1828,20 @@ impl Review {
                                     ui.close();
                                 }
                             }
+                            // Orca's Commit & Force Push, where the remote has commits that
+                            // the branch dropped or rewrote.
+                            let generation = self.status.generation;
+                            if push
+                                && behind > 0
+                                && self.force_push.offered(ui.ctx(), worktree, generation)
+                            {
+                                let item = egui::Button::new("Commit & Force Push…")
+                                    .wrap_mode(egui::TextWrapMode::Extend);
+                                if ui.add_enabled(blocked.is_none(), item).clicked() {
+                                    force = Some(true);
+                                    ui.close();
+                                }
+                            }
                         });
                         // Orca's one remote action, picked by where the branch stands.
                         let (label, operation, why) = if detached {
@@ -1860,7 +1907,7 @@ impl Review {
                                     }],
                                 ),
                                 (
-                                    "Force Push",
+                                    "Force Push…",
                                     vec![Operation::Push {
                                         force_with_lease: true,
                                     }],
@@ -1993,7 +2040,7 @@ impl Review {
                         ui.spacing_mut().item_spacing.y = 1.0;
                         let status = match (&self.status.result, &self.parsed) {
                             (Some(Ok(data)), Some((_, status))) => {
-                                if data.truncated {
+                                if data.truncated && !self.commit_scope.shown() {
                                     // Orca's banner for a status too long to read whole.
                                     let shown = status.staged.len() + status.unstaged.len();
                                     ui.label(
@@ -2197,8 +2244,35 @@ impl Review {
                         // Orca's scope: the uncommitted changes, or all changes since the branch
                         // left its base.
                         ui.add_space(6.0);
-                        let scopes = [(false, "Uncommitted"), (true, "All changes")];
-                        if let Some(all) = controls::segmented(ui, selection.all_changes, &scopes) {
+                        let scopes = [(Some(false), "Uncommitted"), (Some(true), "All changes")];
+                        let base = selection.target(self.upstream, Scope::CommittedFiles).base;
+                        let truncated = matches!(&self.status.result, Some(Ok(data)) if data.truncated);
+                        let generation = self.status.generation;
+                        let current = (!self.commit_scope.shown()).then_some(selection.all_changes);
+                        let chosen = controls::segmented(ui, current, &scopes).flatten();
+                        ui.horizontal(|ui| {
+                            if self.commit_scope.button(ui, worktree, generation, &status.branch, &base) {
+                                activation = Some(Activation::Graph);
+                            }
+                            let totals = if self.commit_scope.shown() {
+                                self.commit_scope.totals()
+                            } else if truncated {
+                                // Files that are not listed would be missing from the count.
+                                None
+                            } else {
+                                let against = if selection.all_changes {
+                                    Against::Base(base)
+                                } else {
+                                    Against::Head
+                                };
+                                self.totals.poll(ui.ctx(), worktree, (generation, status), against)
+                            };
+                            if let Some(totals) = totals {
+                                totals::chip(ui, totals);
+                            }
+                        });
+                        if let Some(all) = chosen {
+                            self.commit_scope.leave();
                             selection.all_changes = all;
                             self.comparisons
                                 .entry(worktree.to_owned())
@@ -2210,11 +2284,13 @@ impl Review {
                             self.picked.clear();
                             self.picked_anchor = None;
                         }
-                        if selection.compare_button(ui, self.upstream, &self.branch_scope) {
+                        let one_commit = self.commit_scope.shown();
+                        self.commit_scope.heading(ui);
+                        if !one_commit && selection.compare_button(ui, self.upstream, &self.branch_scope) {
                             choose_base = true;
                         }
                         let clean = status.staged.is_empty() && status.unstaged.is_empty();
-                        if clean && !selection.all_changes {
+                        if clean && !selection.all_changes && !one_commit {
                             controls::empty_state(ui, "No uncommitted changes.");
                             return;
                         }
@@ -2231,7 +2307,8 @@ impl Review {
                                 self.filter.clear();
                             }
                         });
-                        if clean {
+                        // One commit has files of its own, and nothing to stage or discard.
+                        if clean || one_commit {
                             return;
                         }
                         // Orca's Conflicts lead; the files in them leave the other sections.
@@ -2716,7 +2793,16 @@ impl Review {
                             }
                         }
                     });
-                if selection.all_changes
+                if self.commit_scope.shown() {
+                    match self.commit_files(ui, worktree, *show_tree, active_file) {
+                        Some(commit_scope::Ask::Commit(id)) => {
+                            self.history = Some(History::open_at(worktree, &id, ui.ctx()));
+                            commit_open = true;
+                        }
+                        Some(commit_scope::Ask::Row(row)) => activation = Some(row),
+                        None => {}
+                    }
+                } else if selection.all_changes
                     && self.parsed.is_some()
                     && let Some(row) = self.committed_section(
                         ui,
@@ -2776,8 +2862,21 @@ impl Review {
         if retry {
             self.outdate();
         }
+        if let Some(Op::Remote(operations)) = &request
+            && let [
+                Operation::Push {
+                    force_with_lease: true,
+                },
+            ] = operations[..]
+        {
+            request = None;
+            force = Some(false);
+        }
         if let Some(op) = request {
             self.start(ui.ctx(), target, store, op);
+        }
+        if let Some(commits) = force {
+            self.ask_force_push(ui.ctx(), target, store, commits);
         }
         if draft
             && !self.actions.busy()
@@ -2791,6 +2890,7 @@ impl Review {
             ));
         }
         self.discard_dialog(ui.ctx(), target, store);
+        self.force_push_dialog(ui.ctx(), target, store);
         // Orca's Clear Notes, asked first.
         if self.clearing_notes {
             let count = self.notes.get(worktree).map_or(0, Vec::len);

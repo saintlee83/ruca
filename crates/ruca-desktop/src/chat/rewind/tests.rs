@@ -510,6 +510,21 @@ fn a_message_returns_with_its_files() -> io::Result<()> {
     Ok(())
 }
 
+#[test]
+fn the_files_of_an_answer_in_the_last_turn_are_told_of() -> io::Result<()> {
+    use ruca_sessions::chat::files::notes;
+    let f = Fixture::new(Provider::Claude)?;
+    let said = format!("You answered: Q? → [a.pdf]{}", notes(&[f.attach("a.pdf")?]));
+    let insert = "INSERT INTO chat_asks(item,chat,session,created,label,state,said)
+        SELECT ?,chat,session,1,'Q?','done',? FROM turns WHERE prompt='Third question'";
+    let item = Uuid::new_v4().to_string();
+    f.db.execute(insert, [item, said]).unwrap();
+    let mut h = f.window();
+    ask(&mut h, "Third question");
+    h.get_by_label("What you attached to your answers in this turn leaves the chat too: 1 file.");
+    Ok(())
+}
+
 const UNDO: &str = "Undo rewind";
 
 fn rewind(h: &mut Window, message: &str) {

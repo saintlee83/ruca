@@ -148,6 +148,20 @@ fn a_room_brings_its_groups_members_items_and_threads_beside_it() -> io::Result<
     wait(&mut h, |h| h.query_by_label("Your reply").is_some());
     pressed(&mut h, "Back");
     h.get_by_label(&notes);
+    // By what waits for the owner, and by bot.
+    pressed(&mut h, "Needs you only · 1");
+    h.get_by_label(&elsewhere);
+    assert!(h.query_by_label(&notes).is_none());
+    pressed(&mut h, "All bots");
+    pressed(&mut h, "Alpine · 1");
+    h.key_press(egui::Key::Escape);
+    h.run_steps(3);
+    h.get_by_label("1 bot");
+    h.get_by_label("No items match.");
+    pressed(&mut h, "Clear filters");
+    h.get_by_label("All bots");
+    h.get_by_label(&elsewhere);
+    h.get_by_label(&notes);
 
     pressed(&mut h, "Chats");
     assert!(h.state().activity == Activity::BotChats);

@@ -1,11 +1,15 @@
 //! Read only live PTY trees whose launch-directory identity matches a selected worktree.
 pub(crate) mod children;
 mod native;
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+mod reader;
 #[cfg(all(test, unix))]
 mod sampling_tests;
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 pub(crate) mod turn_tree;
 use super::*;
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+pub use reader::reads_keys;
 use std::collections::{BTreeMap, HashSet};
 
 const MAX_PIDS: usize = 8192;

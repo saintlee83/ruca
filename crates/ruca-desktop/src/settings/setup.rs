@@ -276,13 +276,17 @@ impl Editor {
     }
 }
 
-fn script_preview(ui: &mut egui::Ui, id: &str, script: &str) {
-    egui::ScrollArea::vertical()
+/// The script as it has to be read before it may run: a character that hides something shows its
+/// code. Whether there is more of it than the box shows at once.
+pub(crate) fn script_preview(ui: &mut egui::Ui, id: &str, script: &str) -> bool {
+    let script = crate::chat::hidden::reveal(script);
+    let area = egui::ScrollArea::vertical()
         .id_salt(id)
         .max_height(120.)
         .show(ui, |ui| {
             ui.add(egui::Label::new(egui::RichText::new(script).font(theme::mono(12.))).wrap());
         });
+    area.content_size.y > area.inner_rect.height()
 }
 
 #[cfg(test)]

@@ -462,6 +462,48 @@ fn reviewer_edits_verify_membership_and_graph_writes_stay_on_the_matching_pull()
 }
 
 #[test]
+fn a_pull_request_in_a_stack_is_told_so_before_anything_is_sent() {
+    use crate::github::{MergeStrategy, STACK_AUTO_MERGE, STACK_MERGE, manage::Change};
+    let automatic = Change::AutoMerge {
+        commit: HEAD,
+        method: MergeStrategy::Merge,
+    };
+    for (write, why) in [
+        (Write::Merge { head: HEAD }, STACK_MERGE),
+        (
+            Write::Manage {
+                head: HEAD,
+                change: automatic,
+            },
+            STACK_AUTO_MERGE,
+        ),
+    ] {
+        let mut stacked = pull();
+        stacked["stack"] = json!({"number":5,"position":2,"size":2});
+        let steps = [
+            json!({"id":79,"login":"octocat"}),
+            json!({"id":31,"full_name":"Owner/Project"}),
+            stacked,
+        ];
+        let (result, requests) = serve_at(
+            |_| steps.map(reply).into(),
+            |host| {
+                let base = format!("{host}/api/v3/repos/owner/project");
+                Api::open(&base, Some("fixture-only"), Duration::from_secs(4))
+                    .unwrap()
+                    .write_item(&approved(TargetKind::Pull(7)), write, || {
+                        panic!("it is not to be sent")
+                    })
+            },
+        );
+        let refused = result.unwrap_err();
+        assert_eq!(refused.to_string(), why);
+        assert_eq!(refused.kind(), io::ErrorKind::Unsupported);
+        assert!(requests.iter().all(|r| r.method == "GET"));
+    }
+}
+
+#[test]
 fn rerun_uses_only_failed_checks_for_the_selected_head_and_rechecks_before_submission() {
     let change = || Write::Rerun {
         head: HEAD,

@@ -106,6 +106,7 @@ fn a_fork_has_the_turns_up_to_the_reply_and_the_chat_stays() -> io::Result<()> {
         Some(Forked {
             source: Some((chat, Some(name.to_owned()))),
             through: Some(through),
+            terminal: None,
         })
     };
     assert_eq!(chats.forked_from(fork)?, from(chat, "one", turns[1].number));
@@ -146,7 +147,7 @@ fn a_fork_has_pictures_and_files_of_its_own() -> io::Result<()> {
         let id = attachments::store(&chats.db, chat, name, b"text")?;
         chats.lay_file(chat, id)
     };
-    let (first, steered) = (file("a.txt")?, file("b.txt")?);
+    let (first, steered, answered) = (file("a.txt")?, file("b.txt")?, file("c.txt")?);
     let note = |file: &files::Attached| files::notes(std::slice::from_ref(file));
     let one = f.turn(chat, &format!("Read{}", note(&first)), &[sent])?;
     let steps = serde_json::json!([
@@ -157,10 +158,19 @@ fn a_fork_has_pictures_and_files_of_its_own() -> io::Result<()> {
         "UPDATE turns SET steps=? WHERE number=?",
         params![steps.to_string(), one.0],
     );
+    let said = format!("You answered: Q? → [c.txt]{}", note(&answered));
+    f.sql(
+        "INSERT INTO chat_asks(item,chat,session,created,label,state,said) VALUES('i',?,?,1,'Q?','done',?)",
+        params![chat.to_string(), one.1.to_string(), said],
+    );
     f.turn(chat, "two", &[later])?;
 
     let fork = chats.fork(chat, one.0)?;
     let turn = chats.history(fork, None, 1)?.remove(0);
+    let answer = chats.asks(fork, Some(turn.number..=turn.number))?.remove(0);
+    let brought = &answer.files[0];
+    assert!(brought.id != answered.id && brought.path.contains(&fork.to_string()));
+    assert_eq!(fs::read(&brought.path)?, b"text");
     let own = files::split(&turn.prompt).1.remove(0);
     let also = files::split(&turn.steps[1].target).1.remove(0);
     assert!(own.id != first.id && also.id != steered.id);
@@ -170,7 +180,8 @@ fn a_fork_has_pictures_and_files_of_its_own() -> io::Result<()> {
     let steer = turn.steps[1].steer.as_ref().unwrap();
     assert_eq!(steer.images, turn.image_attachments);
     let mut has: Vec<_> = chats.attachments(fork)?.into_iter().map(|a| a.id).collect();
-    let mut shown = vec![own.id, also.id, steer.images[0], turn.steps[2].returned[0]];
+    let mut shown = vec![own.id, also.id, brought.id];
+    shown.extend([steer.images[0], turn.steps[2].returned[0]]);
     has.sort();
     shown.sort();
     assert_eq!(has, shown);
@@ -191,6 +202,7 @@ fn a_fork_has_pictures_and_files_of_its_own() -> io::Result<()> {
             rule(folder(&own.path).parent().unwrap()),
             rule(&folder(&first.path)),
             rule(&folder(&steered.path)),
+            rule(&folder(&answered.path)),
         ];
         rules.sort();
         assert_eq!(granted(fork), rules);
@@ -205,7 +217,7 @@ fn a_fork_has_pictures_and_files_of_its_own() -> io::Result<()> {
     assert!(Path::new(&first.path).exists());
     f.back_for_good(fork, turn.number)?;
     assert!(Path::new(&first.path).exists() && !Path::new(&own.path).exists());
-    assert_eq!(granted(again).len(), 3);
+    assert_eq!(granted(again).len(), 4);
     let turn = chats.history(again, None, 1)?[0].number;
     f.back_for_good(again, turn)?;
     assert!(!Path::new(&first.path).exists() && !Path::new(&steered.path).exists());
@@ -472,5 +484,101 @@ fn a_new_message_is_not_taken_for_one_that_came_along() -> io::Result<()> {
     assert_eq!(chats.forked_from(fork)?.unwrap().through, None);
     let copies = format!("SELECT count(*) FROM turns t WHERE {COPIED}");
     assert_eq!(f.count(&copies), 0);
+    Ok(())
+}
+
+#[test]
+fn a_side_question_waits_in_its_fork_or_there_is_no_fork() -> io::Result<()> {
+    let f = Fixture::new()?;
+    let (chats, chat) = (&f.chats, f.chat);
+    let set = |state: &str| {
+        let sql = "UPDATE turns SET state=?,created=? WHERE prompt='two'";
+        f.sql(sql, params![state, now()]);
+    };
+    assert_eq!(
+        chats.newest_reply(chat)?,
+        Err("Available after the first reply.")
+    );
+    let one = f.turn(chat, "one", &[])?;
+    f.turn(chat, "two", &[])?;
+    set("running");
+    assert_eq!(chats.newest_reply(chat)?, Ok(one.0));
+    let clear = "INSERT INTO chat_context_clears VALUES('a',?,'v',?)";
+    f.sql(clear, params![chat.to_string(), one.0]);
+    let why = "Available when this reply finishes.";
+    assert_eq!(chats.newest_reply(chat)?, Err(why));
+    f.sql("DELETE FROM chat_context_clears", []);
+
+    chats.queue_add(chat, "later".into())?;
+    crate::chat::plans::set(&chats.db, &chat.to_string(), true)?;
+    let kept = |chat| Ok::<_, io::Error>(serde_json::to_string(&chats.history(chat, None, 9)?)?);
+    let before = kept(chat)?;
+    let (side, asked) = chats.fork_asking(chat, one.0, Some("왜?".into()))?;
+    let (asked, waits) = (asked.unwrap(), chats.queue_list(side)?);
+    assert_eq!((waits.len(), waits[0].prompt.as_str()), (1, "왜?"));
+    assert_eq!((waits[0].id, waits[0].revision), (asked.id, asked.revision));
+    // It is asked in the mode the chat is in.
+    assert!(waits[0].plan);
+    assert_eq!(f.said(side)?, ["one"]);
+    assert_eq!(kept(chat)?, before);
+    let queued = chats.queue_list(chat)?;
+    assert_eq!((queued.len(), queued[0].prompt.as_str()), (1, "later"));
+    // If Ruca closes before it is sent, it waits there for the user.
+    let later = chats.queue_upcoming(side, now() + 1000)?;
+    assert!(later.next.is_none() && later.held.unwrap().contains("closed before"));
+    crate::chat::plans::set(&chats.db, &chat.to_string(), false)?;
+    let (side, _) = chats.fork_asking(chat, one.0, Some("Why?".into()))?;
+    assert!(!chats.queue_list(side)?[0].plan);
+    let (side, asked) = chats.fork_asking(chat, one.0, None)?;
+    assert!(asked.is_none() && chats.queue_list(side)?.is_empty());
+
+    let made = || f.count("SELECT count(*) FROM chats");
+    let all = made();
+    let refused = |question: String| {
+        let refused = chats.fork_asking(chat, one.0, Some(question));
+        refused.unwrap_err().to_string()
+    };
+    assert!(refused("a".repeat(128 * 1024 + 1)).contains("128 KiB"));
+    let full =
+        "CREATE TRIGGER full BEFORE INSERT ON chat_prompts BEGIN SELECT RAISE(ABORT,'full'); END";
+    chats.db.execute_batch(full).unwrap();
+    assert!(refused("Why?".into()).contains("full"));
+    assert_eq!(made(), all);
+
+    // A turn that said nothing is no reply to go on from.
+    set("failed");
+    f.sql(
+        "UPDATE turns SET answer=char(10)||' ' WHERE prompt='two' AND chat=?",
+        [chat.to_string()],
+    );
+    assert_eq!(chats.newest_reply(chat)?, Ok(one.0));
+    Ok(())
+}
+
+#[test]
+fn a_side_question_after_a_summary_goes_on_from_it() -> io::Result<()> {
+    use std::io::Write;
+    let f = Fixture::new()?;
+    let (chats, chat) = (&f.chats, f.chat);
+    let one = f.turn(chat, "one", &[])?;
+    let log = fs::read_dir(f.root.path().join("claude/projects/here"))?.next();
+    let mut log = fs::OpenOptions::new()
+        .append(true)
+        .open(log.unwrap()?.path())?;
+    writeln!(log, "{{\"subtype\":\"compact_boundary\"}}")?;
+    // Claude says nothing after it, as when Ruca compacts an idle chat by itself.
+    let summary = f.turn(chat, "/compact", &[])?;
+    f.sql("UPDATE turns SET answer='' WHERE number=?", [summary.0]);
+    f.refused(chat, one.0, "has summarized");
+    assert_eq!(chats.newest_reply(chat)?, Ok(summary.0));
+    let (side, _) = chats.fork_asking(chat, summary.0, Some("Why?".into()))?;
+    assert_eq!(f.said(side)?, ["one", "/compact"]);
+    assert_eq!(chats.claude_resume(side, None)?.len(), 5);
+    // One that did not get that far left the conversation as it was.
+    f.sql(
+        "UPDATE turns SET state='failed' WHERE number=?",
+        [summary.0],
+    );
+    assert_eq!(chats.newest_reply(chat)?, Ok(one.0));
     Ok(())
 }

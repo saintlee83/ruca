@@ -434,7 +434,7 @@ impl Desktop {
         if delete && let Some(id) = draft.edit.as_ref().map(|(bot, _)| bot.id) {
             // Kept below the question, so that Cancel loses no typed change.
             self.new_bot = Some(draft);
-            self.bot_action(ctx, super::Ask::Delete(id));
+            self.bot_action(ctx, super::Ask::Delete(vec![id]));
             return;
         }
         let imported = draft.import.as_mut().and_then(import::Taken::saved);

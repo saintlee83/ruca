@@ -247,7 +247,7 @@ impl Chats {
                  WHERE run=?1 AND session IS NULL AND NOT EXISTS(
                     SELECT 1 FROM schedule_terminal_runs WHERE session=?2 AND finished IS NULL)
                  AND EXISTS(
-                    SELECT 1 FROM scheduled_work sw JOIN schedule_settings s ON s.id=sw.schedule
+                    SELECT 1 FROM scheduled_work sw JOIN schedule_definitions s ON s.id=sw.schedule
                     JOIN bot_work w ON w.chat=sw.chat
                     WHERE sw.chat=?1 AND s.id=?4 AND s.enabled=1 AND s.bot NOT IN (SELECT bot FROM paused_bots)
                       AND s.bot=w.bot AND s.name=w.title AND s.prompt=?5

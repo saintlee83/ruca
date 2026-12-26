@@ -963,7 +963,7 @@ impl Chats {
                 SELECT 1 FROM chat_attachments a WHERE a.id=i.value AND a.chat=?1 AND a.ready=1))
             AND NOT EXISTS(SELECT 1 FROM turns WHERE chat=?1 AND state IN ('queued','running'))
             AND (?7 IS NULL OR EXISTS(SELECT 1 FROM chat_prompts WHERE id=?2 AND chat=?1 AND revision=?7 AND prompt=?3 AND image_ids=?8))
-            AND (?5 IS NULL OR EXISTS(SELECT 1 FROM scheduled_work sw JOIN schedule_settings s ON s.id=sw.schedule
+            AND (?5 IS NULL OR EXISTS(SELECT 1 FROM scheduled_work sw JOIN schedule_definitions s ON s.id=sw.schedule
                  JOIN bot_work w ON w.chat=sw.chat
                  WHERE sw.chat=?9 AND s.id=?5 AND s.enabled=1 AND s.bot NOT IN (SELECT bot FROM paused_bots) AND s.bot=w.bot AND s.name=w.title AND s.prompt=?3
                    AND sw.rowid=(SELECT max(rowid) FROM scheduled_work WHERE schedule=?5)))

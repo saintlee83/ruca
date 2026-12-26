@@ -11,8 +11,8 @@ use std::{
     path::{Path, PathBuf},
 };
 
-type Window = Harness<'static, Desktop>;
-fn window(root: &Path, answer: &str) -> io::Result<(Window, PathBuf, Uuid)> {
+pub(super) type Window = Harness<'static, Desktop>;
+pub(super) fn window(root: &Path, answer: &str) -> io::Result<(Window, PathBuf, Uuid)> {
     let mut h = crate::tests::window(root)?;
     let app = h.state_mut();
     let path = app.workspace.clone().unwrap();
@@ -37,7 +37,7 @@ fn window(root: &Path, answer: &str) -> io::Result<(Window, PathBuf, Uuid)> {
     Ok((h, path, id))
 }
 
-fn copied(h: &mut Window, expected: &str) {
+pub(super) fn copied(h: &mut Window, expected: &str) {
     h.run_steps(1);
     assert!(
         h.output()

@@ -4,10 +4,11 @@ use crate::bots::{
     groups::tests::secondary,
     tests::{Window, pressed, setup, wait},
 };
+use egui::accesskit::Role;
 use egui_kittest::kittest::{By, Queryable};
 use std::{io, path::Path};
 
-fn turn(root: &Path, chat: Uuid, state: &str) -> io::Result<()> {
+pub(in crate::bots) fn turn(root: &Path, chat: Uuid, state: &str) -> io::Result<()> {
     let db = rusqlite::Connection::open(root.join("profile/sessions/chats.sqlite3"))
         .map_err(io::Error::other)?;
     db.execute(
@@ -23,7 +24,7 @@ fn turn(root: &Path, chat: Uuid, state: &str) -> io::Result<()> {
     Ok(())
 }
 
-fn says(h: &Window, text: &'static str) -> bool {
+pub(in crate::bots) fn says(h: &Window, text: &'static str) -> bool {
     h.query_all(
         By::new().predicate(move |node| node.value().is_some_and(|value| value.contains(text))),
     )
@@ -84,7 +85,7 @@ fn a_bot_is_deleted_from_its_row_after_one_question_and_its_open_chat_goes_on() 
     chats.edit_memory(zebra, None, Some("Likes docs"), None)?;
     pressed(&mut h, "Delete bot");
     wait(&mut h, |h| {
-        says(h, "Nothing was deleted") && says(h, "2 memories")
+        says(h, "was not deleted") && says(h, "2 memories")
     });
     chats.bot(zebra)?;
     pressed(&mut h, "Delete bot");
@@ -127,6 +128,186 @@ fn a_bot_at_work_is_kept_and_the_dialog_says_why() -> io::Result<()> {
     );
     pressed(&mut h, "Cancel");
     chats.bot(zebra)?;
+    Ok(())
+}
+
+#[test]
+fn several_bots_go_after_a_question_that_names_each_and_one_that_changed_stays() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let (mut h, a, _, zebra, alpine) = setup(root.path())?;
+    let chats = h.state().sessions.chats()?;
+    let role = |name: &str| ruca_sessions::chat::bots::Role {
+        name: name.into(),
+        purpose: "Review".into(),
+        watches: None,
+        does: None,
+        reports: None,
+    };
+    let codex = ruca_sessions::chat::Provider::Codex;
+    let middle = chats.register_bot(&a, codex, role("Middle"))?;
+    let busy = chats.register_bot(&a, codex, role("Busy"))?;
+    chats.edit_memory(zebra, None, Some("Likes tests"), None)?;
+    let home = chats.open_bot_thread(middle, HOME)?;
+    turn(root.path(), chats.open_bot_thread(busy, HOME)?, "running")?;
+    h.state_mut().bot_list.invalidate();
+    wait(&mut h, |h| h.state().bot_list.rows.len() == 4);
+    let ctx = h.ctx.clone();
+    h.state_mut().bot_action(
+        &ctx,
+        crate::bots::Ask::Delete(vec![zebra, middle, alpine, busy]),
+    );
+    // The name it has when it is looked at counts, not the one the list still shows.
+    chats.rename_bot(alpine, "Alp")?;
+    h.state_mut().bot_list.deleting.as_mut().unwrap().look(
+        &ctx,
+        &ruca_sessions::Store::at(&root.path().join("profile"))?,
+    );
+    wait(&mut h, |h| says(h, "This bot is working."));
+    for text in [
+        "Delete 4 bots?",
+        "Zebra",
+        "Middle",
+        "Alp",
+        "Busy",
+        "This deletes its settings and 1 memory.",
+        "The files in its folder are not touched.",
+    ] {
+        assert!(says(&h, text), "{text}");
+    }
+    assert_eq!(chats.bots()?.len(), 5);
+
+    // One starts to work between the question and the answer.
+    turn(root.path(), home, "running")?;
+    pressed(&mut h, "Delete 3 bots");
+    wait(&mut h, |h| says(h, "Deleted Zebra and Alp."));
+    assert!(chats.bot(zebra).is_err() && chats.bot(alpine).is_err());
+    chats.bot(middle)?;
+    chats.bot(busy)?;
+    assert!(says(&h, "Delete 2 bots?"));
+    wait(&mut h, |h| {
+        // The runs of its text repeat what a label says.
+        let working = By::new().role(Role::Label).predicate(|node| {
+            node.value()
+                .is_some_and(|value| value.starts_with("This bot is working."))
+        });
+        h.query_all(working).count() == 2
+    });
+    pressed(&mut h, "Delete bots");
+    assert!(
+        h.state()
+            .bot_list
+            .deleting
+            .as_ref()
+            .unwrap()
+            .delete
+            .is_none()
+    );
+
+    // It is asked about again as it is now, and what cannot go is told once more.
+    let db = rusqlite::Connection::open(root.path().join("profile/sessions/chats.sqlite3"))
+        .map_err(io::Error::other)?;
+    let ends = "UPDATE turns SET state='completed',finished=9 WHERE chat=?";
+    db.execute(ends, [home.to_string()])
+        .map_err(io::Error::other)?;
+    pressed(&mut h, "Close");
+    assert!(h.state().bot_list.deleting.is_none());
+    h.state_mut()
+        .bot_action(&ctx, crate::bots::Ask::Delete(vec![middle, busy]));
+    wait(&mut h, |h| says(h, "Its 1 chat stays as an ordinary chat."));
+    pressed(&mut h, "Delete 1 bot");
+    // Busy was said to stay, and nothing that was agreed to failed.
+    wait(&mut h, |h| h.state().bot_list.deleting.is_none());
+    assert!(chats.bot(middle).is_err());
+    chats.bot(busy)?;
+    assert_eq!(chats.history(home, None, 9)?.len(), 1);
+    assert_eq!(h.state().error, None);
+    Ok(())
+}
+
+#[test]
+fn a_group_keeps_the_last_of_its_bots_and_the_question_says_so() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let (mut h, _, _, zebra, alpine) = setup(root.path())?;
+    let chats = h.state().sessions.chats()?;
+    let team: Uuid = chats
+        .create_group("Team", &[zebra, alpine])?
+        .id
+        .parse()
+        .unwrap();
+    let ctx = h.ctx.clone();
+    h.state_mut()
+        .bot_action(&ctx, crate::bots::Ask::Delete(vec![zebra, alpine]));
+    wait(&mut h, |h| {
+        says(h, "Without it, the group “Team” would have no bot left.")
+    });
+    pressed(&mut h, "Delete 1 bot");
+    wait(&mut h, |h| h.state().bot_list.deleting.is_none());
+    assert!(chats.bot(zebra).is_err());
+    assert_eq!(chats.group(team)?.members, [alpine.to_string()]);
+    Ok(())
+}
+
+#[test]
+fn only_the_bot_a_group_would_be_empty_without_is_told_to_stay() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let (h, a, _, zebra, alpine) = setup(root.path())?;
+    let chats = h.state().sessions.chats()?;
+    let role = ruca_sessions::chat::bots::Role {
+        name: "Middle".into(),
+        purpose: "Review".into(),
+        watches: None,
+        does: None,
+        reports: None,
+    };
+    let middle = chats.register_bot(&a, ruca_sessions::chat::Provider::Codex, role)?;
+    // The group of the last two comes first.
+    let last = chats.create_group("Last", &[middle, alpine])?;
+    chats.reorder_group(last.id.parse().unwrap(), last.revision, 0)?;
+    chats.create_group("First", &[zebra, middle])?;
+    let ids = [zebra, middle, alpine];
+    let review = |id: &Uuid| chats.review_bot_deletion(*id).map(Contents::Bot);
+    let reviews: io::Result<Vec<_>> = ids.iter().map(review).collect();
+    let mut found: Vec<_> = reviews?.into_iter().map(Ok).collect();
+    last_of_groups(&chats, &ids, &mut found);
+    // As the store has it when they are deleted one after another.
+    for (id, found) in ids.iter().zip(&found) {
+        let shown = chats.review_bot_deletion(*id);
+        let gone = shown.and_then(|shown| chats.delete_bot(*id, &shown));
+        assert_eq!(gone.is_err(), *id == middle);
+        assert_eq!(found.is_err(), *id == middle);
+    }
+    let Err(why) = &found[1] else {
+        unreachable!();
+    };
+    assert!(why.contains("“First”"), "{why}");
+    Ok(())
+}
+
+#[test]
+fn a_deletion_that_was_agreed_to_ends_before_ruca_quits() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let (mut h, _, _, zebra, alpine) = setup(root.path())?;
+    let chats = h.state().sessions.chats()?;
+    h.state_mut().settings.bots.order = vec![zebra, alpine];
+    let (ctx, store) = (h.ctx.clone(), h.state().sessions.clone());
+    h.state_mut()
+        .bot_action(&ctx, crate::bots::Ask::Delete(vec![zebra, alpine]));
+    wait(&mut h, |h| h.query_by_label("Delete 2 bots").is_some());
+    // Another writer keeps it waiting for a while.
+    let db = rusqlite::Connection::open(root.path().join("profile/sessions/chats.sqlite3"))
+        .map_err(io::Error::other)?;
+    db.execute_batch("BEGIN IMMEDIATE")
+        .map_err(io::Error::other)?;
+    let deleting = h.state_mut().bot_list.deleting.as_mut().unwrap();
+    deleting.start(&ctx, &store);
+    let other = std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(400));
+        db.execute_batch("COMMIT").unwrap();
+    });
+    eframe::App::on_exit(h.state_mut(), None);
+    assert!(chats.bot(zebra).is_err() && chats.bot(alpine).is_err());
+    assert!(h.state().settings.bots.order.is_empty());
+    other.join().unwrap();
     Ok(())
 }
 

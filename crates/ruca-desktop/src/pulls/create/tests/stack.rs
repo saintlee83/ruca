@@ -85,9 +85,11 @@ fn a_pull_request_that_missed_its_stack_is_added_without_creating_another() {
     }
     let mut f = Fixture::on_parser();
     f.choose_stack();
-    f.github.lock().unwrap().refuse_stack = true;
+    let why = "This stack\n\u{202e}is \u{1b}[31mfull.";
+    let refusal = json!({"message": why, "errors": [{"message": "At most 100."}]});
+    f.github.lock().unwrap().refuse_stack = Some((422, refusal));
     f.confirm(PUSH, 1);
-    f.wait("PR #7 is open, but could not be confirmed in the stack of #12.");
+    f.wait("PR #7 is open, but could not be confirmed in the stack of #12. GitHub answered “This stack is full. At most 100”. Try again, ");
     f.window.get_by_label("Open PR #7");
     // Nothing is said to be pushed or created any more.
     f.window

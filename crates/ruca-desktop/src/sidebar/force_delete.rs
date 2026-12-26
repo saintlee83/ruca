@@ -74,6 +74,11 @@ pub(super) fn check_runs(
             "an agent or terminal outside its terminal tabs is still running in it. Stop that first",
         ));
     }
+    if sessions.chats()?.sets_up_in(path)? {
+        return Err(io::Error::other(
+            "the setup script of an automation is still running in it. Stop its run in Automations first",
+        ));
+    }
     Ok(())
 }
 

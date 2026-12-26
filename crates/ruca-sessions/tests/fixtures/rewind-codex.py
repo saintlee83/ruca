@@ -74,6 +74,8 @@ def run(thread, prompt, say):
             known = [f"[{' '.join(known)}]"]
         elif row.get("item", {}).get("type") == "UserMessage":
             known.append(row["item"]["content"][0]["text"])
+    keep(thread, "event_msg", type="item_completed", turn_id=turn,
+         item={"type": "AgentMessage", "content": [{"type": "Text", "text": " ".join(known)}]})
     say(" ".join(known))
     if prompt == "wait":
         signal.pause()
@@ -95,6 +97,8 @@ if "exec" in sys.argv:
 def fork(params):
     if Path("no-fork").exists():
         return None, "the disk is full"
+    if Path("goes-on").exists():
+        keep(params["threadId"], "response_item")
     rows = history(params["threadId"])
     starts = {row["turn_id"]: n for n, row in enumerate(rows) if row.get("type") == "task_started"}
     end = len(rows)
@@ -106,7 +110,10 @@ def fork(params):
         end = min((n for n in starts.values() if n > starts[turn]), default=end)
     elif turn := params.get("beforeTurnId"):
         end = starts[turn]
-    return start({"thread_id": params["threadId"], "end": end}, params["model"]), None
+    own = open(path(params["threadId"]), "rb").readlines()
+    taken = own[:max(end - len(rows) + len(own), 0)]
+    base = {"thread_id": params["threadId"], "end": end, "end_byte_offset": len(b"".join(taken))}
+    return start(base, params["model"]), None
 
 
 for line in sys.stdin:

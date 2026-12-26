@@ -168,7 +168,13 @@ pub(super) fn fork(db: &Connection, source: Uuid, id: Uuid) -> io::Result<()> {
         return Ok(());
     };
     let name = format!("{MARK}{}", name.strip_prefix(MARK).unwrap_or(&name));
-    if let Some(name) = vault_titles::display_title(&name) {
+    found(db, id, &name)
+}
+
+/// Gives a new chat the name of what it was made from. An agent may name it later.
+/// Caller holds the transaction.
+pub(super) fn found(db: &Connection, id: Uuid, name: &str) -> io::Result<()> {
+    if let Some(name) = vault_titles::display_title(name) {
         write(db, id, Some(&name), 1)?;
         mark_generated(db, id, 1)?;
         relisted(db)?;

@@ -138,16 +138,21 @@ fn told(shown: &Rewind, with_files: bool, before: bool) -> Vec<String> {
         "Discard this message and everything after it. The message returns to the composer so you can edit and resend it."
             .to_owned(),
     ];
+    let had = [(shown.pictures, "picture"), (shown.files, "file")];
+    let had = had.into_iter().filter(|(n, _)| *n > 0);
+    let had: Vec<_> = had.map(|(n, one)| count(n, one)).collect();
     if shown.later > 0 {
         let mut gone = count(shown.later, "later message");
-        let had = [(shown.pictures, "picture"), (shown.files, "file")];
-        let had = had.into_iter().filter(|(n, _)| *n > 0);
-        let had: Vec<_> = had.map(|(n, one)| count(n, one)).collect();
         if !had.is_empty() {
             gone += &format!(" with {}", had.join(" and "));
         }
         lines.push(format!(
             "{gone} and the agent's work shown with them leave this chat."
+        ));
+    } else if !had.is_empty() {
+        lines.push(format!(
+            "What you attached to your answers in this turn leaves the chat too: {}.",
+            had.join(" and ")
         ));
     }
     lines.push(if shown.starts_over() {

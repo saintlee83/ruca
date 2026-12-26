@@ -15,6 +15,8 @@ use std::{
     time::{Duration, Instant},
 };
 
+#[path = "rewind/cli_session.rs"]
+mod cli_session;
 #[path = "rewind/codex.rs"]
 mod codex;
 #[path = "rewind/files.rs"]
@@ -322,6 +324,58 @@ fn a_fork_knows_the_reply_and_no_more_while_its_chat_goes_on() -> io::Result<()>
             Ok(())
         },
     )
+}
+
+/// Asks in a side chat, as `/btw` does, and waits for the answer.
+fn aside(chat: &Chat, question: &str) -> io::Result<(Chat, Turn)> {
+    let chats = chat.chats()?.attended();
+    let turn = chats.newest_reply(chat.id)?.unwrap();
+    let (id, asked) = chats.fork_asking(chat.id, turn, Some(question.into()))?;
+    let asked = asked.unwrap();
+    let worker = Path::new(env!("CARGO_BIN_EXE_ruca-session"));
+    let send = || chats.queue_send(id, asked.id, asked.revision, worker);
+    // As if another window sent it too.
+    assert_eq!(send()?, send()?);
+    assert!(chats.queue_list(id)?.is_empty());
+    let dir = chat.dir.clone();
+    let side = Chat { dir, id };
+    let ended = side.until(|turn| !["queued", "running"].contains(&&*turn.state))?;
+    Ok((side, ended))
+}
+
+/// Side questions beside a chat that works, whichever agent it is.
+fn asked_beside(chat: &Chat) -> io::Result<()> {
+    chat.send("one")?;
+    chat.send("two")?;
+    let thread = chat.thread()?;
+    chat.start("wait")?;
+    chat.until(|turn| turn.answer.ends_with("wait"))?;
+    let (side, ended) = aside(chat, "aside")?;
+    assert_eq!(ended.answer, "one two aside");
+    assert_eq!(side.said()?, ["one", "two", "aside"]);
+    assert_eq!(side.send("more")?.answer, "one two aside more");
+
+    // One the agent could not start with is told of in the side chat, which can go on.
+    fs::write(chat.dir.join("broken"), "")?;
+    let (side, ended) = aside(chat, "again")?;
+    assert_eq!((&*ended.state, &*ended.prompt), ("failed", "again"));
+    fs::remove_file(chat.dir.join("broken"))?;
+    assert_eq!(side.send("again")?.answer, "one two again");
+
+    // The chat worked all the time, in its own session, and knows nothing of all that.
+    assert_eq!(chat.until(|_| true)?.state, "running");
+    assert_eq!(chat.said()?, ["one", "two", "wait"]);
+    chat.chats()?.cancel(chat.id)?;
+    chat.until(|turn| turn.state != "running")?;
+    assert_eq!(chat.send("four")?.answer, "one two wait four");
+    assert_eq!(chat.thread()?, thread);
+    Ok(())
+}
+
+#[test]
+fn side_questions_are_asked_once_and_their_chat_learns_nothing() -> io::Result<()> {
+    let name = "side_questions_are_asked_once_and_their_chat_learns_nothing";
+    alone(name, asked_beside)
 }
 
 #[test]

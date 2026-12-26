@@ -17,7 +17,7 @@ fn forks(chat: &Chat) -> io::Result<Vec<Value>> {
         .collect())
 }
 
-fn session(chat: &Chat, thread: &str) -> io::Result<PathBuf> {
+pub fn session(chat: &Chat, thread: &str) -> io::Result<PathBuf> {
     let mut folders = vec![chat.dir.join("codex-home/sessions")];
     while let Some(folder) = folders.pop() {
         for entry in fs::read_dir(folder)? {
@@ -190,6 +190,12 @@ fn a_chat_forked_from_a_reply_goes_on_from_there() -> io::Result<()> {
             Ok(())
         },
     )
+}
+
+#[test]
+fn side_questions_are_asked_once_and_their_chat_learns_nothing() -> io::Result<()> {
+    let name = "codex::side_questions_are_asked_once_and_their_chat_learns_nothing";
+    alone(name, asked_beside)
 }
 
 #[test]

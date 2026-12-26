@@ -65,6 +65,64 @@ pub(super) enum Permission {
     },
 }
 
+/// What the chat is to keep a copy of, agreed to by choosing it.
+#[derive(Clone)]
+pub(in crate::chat) struct Copy {
+    source: Source,
+    size: u64,
+    stamp: Option<Arc<Revision>>,
+}
+
+impl Copy {
+    /// Looks at the file only, also at one of the workspace, which is copied like any other.
+    pub fn chosen(path: PathBuf, room: u64) -> io::Result<Self> {
+        let source = Source::chosen(&path.join("no workspace"), path)?;
+        let Permission::Copy { size, stamp } = source.copy(room)? else {
+            return Err(refused());
+        };
+        Ok(Self {
+            source,
+            size,
+            stamp,
+        })
+    }
+
+    pub fn held(file: pictures::File) -> Self {
+        Self {
+            size: file.bytes.len() as u64,
+            source: Source::Kept {
+                id: Uuid::new_v4(),
+                name: file.name,
+                bytes: file.bytes,
+            },
+            stamp: None,
+        }
+    }
+
+    pub fn name(&self) -> &str {
+        self.source.name()
+    }
+
+    pub fn size(&self) -> u64 {
+        self.size
+    }
+
+    pub fn read(&self) -> io::Result<pictures::File> {
+        self.source
+            .copied(self.size, self.stamp.as_deref())
+            .map_err(|e| io::Error::other(format!("{}: {e}", self.name())))
+    }
+
+    pub(super) fn agreed(self) -> (Source, Permission) {
+        let Self {
+            source,
+            size,
+            stamp,
+        } = self;
+        (source, Permission::Copy { size, stamp })
+    }
+}
+
 /// Whether the disk takes `size` more bytes of files.
 pub(super) fn fits(size: u64, room: u64) -> io::Result<()> {
     if size > room {

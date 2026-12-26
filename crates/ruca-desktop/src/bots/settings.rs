@@ -126,7 +126,7 @@ impl Desktop {
                         }
                         let (_, label) = super::sidebar::pause_item(bot.paused);
                         if controls::ghost_button(ui, true, label).clicked() {
-                            action = Some(Ask::Pause(bot.id, !bot.paused));
+                            action = Some(Ask::Pause(vec![bot.id], !bot.paused));
                         }
                         if controls::ghost_button(ui, true, "Bot picture…").clicked() {
                             action = Some(Ask::Picture(bot.id));
@@ -178,7 +178,7 @@ impl Desktop {
                             });
                         }
                         if controls::ghost_button(ui, true, "Delete bot…").clicked() {
-                            action = Some(Ask::Delete(bot.id));
+                            action = Some(Ask::Delete(vec![bot.id]));
                         }
                         if controls::small_icon_button(ui, Icon::FolderOpen, "Show bot folder")
                             .clicked()

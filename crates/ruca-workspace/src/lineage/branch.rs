@@ -28,7 +28,7 @@ fn copies(reference: &str, branch: &str) -> bool {
 }
 
 /// Git that sees the commits as they are: one that is replaced or grafted can look merged.
-fn plain(repo: &Path) -> Command {
+pub(crate) fn plain(repo: &Path) -> Command {
     let mut command = comparison::command(repo);
     command
         .env("GIT_NO_REPLACE_OBJECTS", "1")

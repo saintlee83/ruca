@@ -1,4 +1,5 @@
 use crate::{
+    Desktop,
     chat::{
         Provider, Uuid,
         rewind::tests::{Fixture, Window, click, press, wait},
@@ -7,9 +8,13 @@ use crate::{
     tabs::Tab,
 };
 use eframe::egui::{Event, Key, PointerButton};
-use egui_kittest::kittest::{NodeT, Queryable};
+use egui_kittest::{
+    Harness,
+    kittest::{NodeT, Queryable},
+};
 use std::{
     fs, io,
+    path::PathBuf,
     time::{Duration, Instant},
 };
 
@@ -143,8 +148,8 @@ fn a_fork_that_fails_says_why_and_leaves_no_chat() -> io::Result<()> {
     Ok(())
 }
 
-#[test]
-fn a_fork_opens_beside_its_chat_and_gets_the_keyboard() -> io::Result<()> {
+/// The whole window with a Claude chat in front, which has one turn.
+pub(in crate::chat) fn desktop() -> io::Result<(Harness<'static, Desktop>, Fixture, PathBuf)> {
     let root = tempfile::tempdir()?;
     let mut h = crate::tests::window(root.path())?;
     let (path, sessions) = (
@@ -165,8 +170,17 @@ fn a_fork_opens_beside_its_chat_and_gets_the_keyboard() -> io::Result<()> {
     let ended = "UPDATE turns SET finished=?";
     f.db.execute(ended, [crate::sidebar::now_ms()]).unwrap();
     let tabs = h.state_mut().benches.get_mut(&path).unwrap();
+    tabs.insert_in_group(Tab::Conversation(id, "Chat".into()), false, None);
+    h.run_steps(4);
+    Ok((h, f, path))
+}
+
+#[test]
+fn a_fork_opens_beside_its_chat_and_gets_the_keyboard() -> io::Result<()> {
+    let (mut h, _f, path) = desktop()?;
+    let tabs = h.state_mut().benches.get_mut(&path).unwrap();
     let of = |id: Uuid| Tab::Conversation(id, "Chat".into());
-    let first = tabs.insert_in_group(of(id), false, None);
+    let first = tabs.front;
     tabs.insert_in_group(of(Uuid::new_v4()), false, None);
     tabs.focus(first);
     h.run_steps(4);

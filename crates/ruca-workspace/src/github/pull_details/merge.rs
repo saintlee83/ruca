@@ -3,7 +3,7 @@
 
 use super::{Header, PullAction, Revision, access, invalid};
 use crate::accounts::Access;
-use crate::github::{HttpFailure, MergeStrategy};
+use crate::github::{HttpFailure, MergeStrategy, STACK_MERGE, check_no_stack};
 use std::{io, path::Path};
 
 /// What the user confirms: one revision, its branches and the account that read it.
@@ -84,11 +84,7 @@ impl Reviewed {
             return Err(changed());
         }
         // GitHub's request for one merge does not take a stack. The one that does merges others too.
-        if now.stacked() {
-            return Err(invalid(
-                "This pull request is in a stack, which Ruca cannot merge. Nothing was sent. Merge it on GitHub, together with any open pull requests below it.",
-            ));
-        }
+        check_no_stack(&now.item, STACK_MERGE)?;
         let action = PullAction::Merge {
             number,
             commit: &self.revision.head,

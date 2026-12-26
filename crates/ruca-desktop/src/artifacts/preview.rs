@@ -13,7 +13,7 @@ const PREVIEW_BYTES: usize = 512 * 1024;
 const MAX_BLOCKS: usize = 2048;
 const SOURCE_CHUNK: usize = 32 * 1024;
 
-pub(super) struct Document {
+pub(crate) struct Document {
     pub source: String,
     blocks: Vec<Block>,
     clipped: bool,
@@ -88,7 +88,7 @@ impl Document {
         } else {
             ui.weak("Static preview · Scripts, links and external resources are disabled.");
             if self.clipped {
-                ui.weak("Preview shortened. Source contains the full document.");
+                ui.weak("Preview shortened. The source has the full document.");
             }
         }
         egui::ScrollArea::vertical()
@@ -104,7 +104,7 @@ impl Document {
                             .selectable(true),
                     );
                 } else if self.blocks.is_empty() {
-                    ui.weak("No static text to preview. Choose Source to inspect this document.");
+                    ui.weak("No static text to preview. The source shows what this document has.");
                 } else {
                     for block in &self.blocks {
                         block.show(ui);

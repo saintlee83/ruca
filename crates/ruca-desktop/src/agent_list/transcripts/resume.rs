@@ -1,11 +1,42 @@
-//! Resume a conversation from an agent's own files in a terminal of its folder.
+//! Resume a conversation from an agent's own files in a terminal of its folder, or as a chat.
 use super::Row;
-use crate::{Desktop, Navigation, sidebar, terminal::shell_word, toast};
+use crate::{
+    Desktop, Navigation, Page, job::Job, sidebar, terminal::shell_word, toast,
+    workbench::agent_drop::SessionTarget,
+};
 use eframe::egui::{Button, Context, Ui};
+use ruca_sessions::{
+    Uuid,
+    chat::{Provider, rewind::CliSession},
+};
 use std::{
     ffi::OsString,
+    io,
     path::{Path, PathBuf},
 };
+
+/// Where a conversation goes on.
+#[derive(Clone, Copy)]
+pub(crate) enum Way {
+    Terminal,
+    Chat,
+}
+
+/// The chat on its way that goes on with a conversation, with its name, and the workspace that
+/// was open when the user asked for it.
+pub(in crate::agent_list) struct Making {
+    workspace: PathBuf,
+    job: Job<(Uuid, String)>,
+}
+
+/// The agents whose conversation a chat can go on with.
+fn chats(agent: &str) -> Option<Provider> {
+    match agent {
+        "claude" => Some(Provider::Claude),
+        "codex" => Some(Provider::Codex),
+        _ => None,
+    }
+}
 
 /// The arguments that make the agent continue a session.
 fn arguments(agent: &str, session: &str) -> Vec<String> {
@@ -32,13 +63,31 @@ pub(super) fn command(row: &Row) -> Option<String> {
     Some(format!("{cd} {} && {resume}", shell_word(&row.cwd)?))
 }
 
-/// Orca's session row menu for such a conversation; says whether to resume it.
-pub(crate) fn menu(ui: &mut Ui, row: &Row) -> bool {
+/// Orca's session row menu for such a conversation; says whether to resume it, and where.
+pub(crate) fn menu(ui: &mut Ui, row: &Row) -> Option<Way> {
+    const NO_FOLDER: &str = "Its history does not name a folder.";
     let named = !row.cwd.as_os_str().is_empty();
-    let resume = ui
+    let mut resume = None;
+    if ui
         .add_enabled(named, Button::new("Resume in Terminal"))
-        .on_disabled_hover_text("Its history does not name a folder.")
-        .clicked();
+        .on_disabled_hover_text(NO_FOLDER)
+        .clicked()
+    {
+        resume = Some(Way::Terminal);
+    }
+    let can_chat = chats(&row.agent).is_some();
+    if ui
+        .add_enabled(named && can_chat, Button::new("Resume in New Chat"))
+        .on_hover_text("The chat goes on in a copy of the session, which itself stays as it is.")
+        .on_disabled_hover_text(if can_chat {
+            NO_FOLDER
+        } else {
+            "A chat can go on with sessions of Claude and Codex. Resume this one in a terminal."
+        })
+        .clicked()
+    {
+        resume = Some(Way::Chat);
+    }
     let line = command(row);
     if ui
         .add_enabled(line.is_some(), Button::new("Copy Resume Command"))
@@ -59,33 +108,40 @@ pub(crate) fn menu(ui: &mut Ui, row: &Row) -> bool {
         toast::copy(ui.ctx(), row.session.clone(), "session ID");
         ui.close();
     }
-    if resume {
+    if resume.is_some() {
         ui.close();
     }
     resume
 }
 
 impl Desktop {
-    pub(crate) fn request_transcript(&mut self, ctx: &Context, workspace: &Path, row: &Row) {
+    /// The agent's command, or says why the session cannot go on.
+    fn resumes(&mut self, row: &Row) -> Option<Vec<OsString>> {
         if row.cwd.as_os_str().is_empty() {
             self.error = Some(
                 "This session’s history does not name its folder. Copy the resume command and run it in the folder the session was started in."
                     .into(),
             );
-            return;
+            return None;
         }
         if !row.cwd.is_dir() {
             self.error = Some("The session’s original folder is unavailable.".into());
-            return;
+            return None;
         }
         let Some(agent) = self.installed_agents.iter().find(|a| a.id == row.agent) else {
             self.error = Some(format!(
                 "{} was not found. Install it, then resume the session.",
                 super::super::view::agent_name(&row.agent)
             ));
+            return None;
+        };
+        Some(agent.command())
+    }
+
+    pub(crate) fn request_transcript(&mut self, ctx: &Context, workspace: &Path, row: &Row) {
+        let Some(mut argv) = self.resumes(row) else {
             return;
         };
-        let mut argv = agent.command();
         argv.extend(
             arguments(&row.agent, &row.session)
                 .into_iter()
@@ -97,6 +153,78 @@ impl Desktop {
         } else {
             // Ordinary navigation settles edits in the open workspace first.
             self.next = Some(Navigation::ResumeTranscript(owner, row.cwd.clone(), argv));
+        }
+    }
+
+    /// Makes the chat, which starts no agent.
+    pub(crate) fn request_transcript_chat(&mut self, ctx: &Context, workspace: &Path, row: &Row) {
+        if self.resumes(row).is_none() {
+            return;
+        }
+        if self.agent_list.making.is_some() {
+            return toast::info(
+                ctx,
+                "Another chat is still being made. Wait for it, then try again.",
+            );
+        }
+        let roots = &self.agent_list.scan.roots;
+        let root = roots.iter().find(|(agent, _)| *agent == row.agent);
+        let home = root.and_then(|(_, sessions)| sessions.parent());
+        let (Some(agent), Some(home), Some(log)) = (chats(&row.agent), home, &row.log) else {
+            return;
+        };
+        let (sessions, home, log) = (self.sessions.clone(), home.to_owned(), log.clone());
+        let permission = self.settings.chat_behavior.permission.mode();
+        let row = row.clone();
+        let job = Job::start(ctx, move || {
+            let chats = sessions.chats()?;
+            let session = CliSession {
+                agent,
+                id: &row.session,
+                home: &home,
+                log: &log,
+                cwd: &row.cwd,
+                title: &row.title,
+            };
+            let chat = chats
+                .continue_cli_session(&session, permission)
+                .map_err(|e| {
+                    io::Error::other(format!(
+                        "{agent:?}'s session couldn't be resumed in a chat. It stays as it was. {e}"
+                    ))
+                })?;
+            Ok((chat, chats.info(chat)?.title.unwrap_or_default()))
+        });
+        self.agent_list.making = Some(Making {
+            workspace: workspace.to_owned(),
+            job,
+        });
+    }
+
+    /// Opens a chat that is made, unless the user went elsewhere meanwhile.
+    pub(crate) fn poll_transcript_chat(&mut self, ctx: &Context) {
+        let making = self.agent_list.making.as_ref();
+        let Some(made) = making.and_then(|making| making.job.poll()) else {
+            return;
+        };
+        let from = self.agent_list.making.take().map(|making| making.workspace);
+        self.agent_list.read = None;
+        match made {
+            Ok((id, title))
+                if self.workspace == from
+                    && self.page == Page::Workbench
+                    && self.next.is_none() =>
+            {
+                let from = from.unwrap_or_default();
+                self.request_session(&from, id, SessionTarget::NewTab(title));
+            }
+            Ok((_, title)) => {
+                toast::info(
+                    ctx,
+                    format!("The chat “{title}” is ready. Open it in Agents."),
+                );
+            }
+            Err(error) => self.error = Some(error.to_string()),
         }
     }
 

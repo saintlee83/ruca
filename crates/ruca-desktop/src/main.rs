@@ -32,6 +32,8 @@ mod github_refresh;
 mod history;
 mod icons;
 mod image_decode;
+#[cfg(test)]
+mod input_method_tests;
 mod issues;
 mod job;
 mod launch;
@@ -3791,6 +3793,7 @@ impl Desktop {
             self.find_agents();
         }
         self.poll_sessions(ctx);
+        self.poll_transcript_chat(ctx);
         // After the look at the terminals, which tells whether one is at work.
         self.cli_requests(ctx);
         self.poll_chat_activity(ctx);
@@ -3907,6 +3910,7 @@ impl Desktop {
         self.onboarding_dialog(ctx);
         self.new_bot_dialog(ctx);
         self.delete_dialog(ctx);
+        self.follow_bot_change(std::time::Duration::ZERO);
         // Pull requests are read whether or not the sidebar shows: Checks needs them too.
         self.load_listings(ctx);
         self.refresh_sleeping_filter(ctx);
@@ -3991,6 +3995,7 @@ impl Desktop {
         self.finish_file_drop(ctx);
         self.finish_navigation(ctx);
         self.finish_chat_drafts(ctx);
+        self.open_side_chats(ctx);
         self.name_chats(ctx);
         self.follow_pointer(ctx);
         self.finish_terminal_keys(ctx);
@@ -4019,7 +4024,11 @@ impl eframe::App for Desktop {
         self.poll_formatting(format::LIMIT);
         self.finish_automation_starts();
         self.finish_tidy_ups();
+        // A bot that was paused just before Ruca quits stays paused.
+        self.follow_bot_change(std::time::Duration::from_secs(5));
+        self.finish_bot_deletion();
         self.agent_runs.finish();
+        self.end_side_chats();
         self.workspace_naming.finish();
         self.chat_text.finish();
         self.file_copy.finish_writes();

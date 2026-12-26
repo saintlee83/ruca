@@ -1,5 +1,12 @@
 //! A program of its own, because it gives Git another configuration of the user.
-use ruca_workspace::{commit_staged, comparison::file::status, stage_paths};
+use ruca_workspace::{
+    commit_staged,
+    comparison::{
+        file::status,
+        numstat::{Against, Counted, changed as changed_lines},
+    },
+    stage_paths,
+};
 use std::{
     fs, io,
     path::Path,
@@ -64,6 +71,9 @@ fn a_filter_of_the_user_s_own_works_and_the_repository_cannot_put_another_in_its
     let shown = ran.display().to_string().replace('\\', "/");
     set("--local", "mine.clean", &format!("echo >'{shown}'; cat"));
     set("--local", "mine.process", &format!("echo >'{shown}'; cat"));
+    // Line totals would count the file too, so there are none.
+    let totals = || changed_lines(&repo, &Against::Head, &[], &mut Counted::default());
+    assert!(totals()?.is_none());
     // Without a program of the user under that name, none is started.
     assert_eq!(changed()?, [" M a.mine", " M a.own"]);
     git(&repo, &["config", "--unset", "filter.mine.process"]);
@@ -118,5 +128,9 @@ fn a_local_git_lfs_works(root: &Path) -> io::Result<()> {
     assert_eq!(status(&repo)?.text, "## main\0");
     fs::write(repo.join("a.bin"), "next\n")?;
     assert_eq!(status(&repo)?.text, "## main\0 M a.bin\0");
+    let totals = changed_lines(&repo, &Against::Head, &[], &mut Counted::default())?
+        .unwrap()
+        .all();
+    assert_eq!((totals.added, totals.removed), (1, 1));
     Ok(())
 }

@@ -111,6 +111,16 @@ fn a_switch_off_keeps_that_news_of_the_bots_chats_runs_and_group_answers_quiet()
         }
         assert!(end(app, plain, state) && end(app, other, state), "{state}");
     }
+    // Muted, none of its news does, and its switches are as they were once it is not.
+    let set = Notifications {
+        muted: true,
+        ..Default::default()
+    };
+    app.settings.bots.set_notifications(zebra, set);
+    for news in ["completed", "failed", "asking"] {
+        assert!(!end(app, home, news), "{news}");
+        assert!(end(app, other, news), "{news}");
+    }
     // The switch for every agent wins over the bot's own.
     app.settings
         .bots
