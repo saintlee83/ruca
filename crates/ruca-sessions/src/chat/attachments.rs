@@ -215,7 +215,10 @@ pub(super) fn forget(
     get(tx, chat, id)?;
     let in_use: bool = tx
         .query_row(
-            "SELECT EXISTS(SELECT 1 FROM turns t WHERE t.chat=?1
+            // The answers first: a chat has few, and to go through its turns takes a while.
+            "SELECT EXISTS(SELECT 1 FROM chat_asks a JOIN turns t ON t.session=a.session
+            WHERE a.chat=?1 AND (?3 OR t.state IN ('queued','running')) AND instr(a.said,?2)
+            UNION ALL SELECT 1 FROM turns t WHERE t.chat=?1
             AND (?3 OR t.state IN ('queued','running')) AND instr(t.prompt,?2)
             UNION ALL SELECT 1 FROM turns t,json_each(t.image_ids) i
             WHERE t.chat=?1 AND (?3 OR t.state IN ('queued','running')) AND i.value=?2
@@ -229,8 +232,6 @@ pub(super) fn forget(
             AND (?3 OR t.state IN ('queued','running')) AND instr(t.steps,?2)
             AND json_extract(s.value,'$.steer') IS NOT NULL
             AND instr(json_extract(s.value,'$.target'),?2)
-            UNION ALL SELECT 1 FROM chat_asks a JOIN turns t ON t.session=a.session WHERE a.chat=?1
-            AND (?3 OR t.state IN ('queued','running')) AND instr(a.said,?2)
             UNION ALL SELECT 1 FROM chat_steers q WHERE q.chat=?1 AND instr(q.prompt,?2)
             UNION ALL SELECT 1 FROM chat_prompts q WHERE q.chat=?1 AND instr(q.prompt,?2))",
             params![chat.to_string(), id.to_string(), keep_history],

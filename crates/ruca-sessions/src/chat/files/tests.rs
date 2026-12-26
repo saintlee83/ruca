@@ -180,6 +180,23 @@ fn going_back_takes_the_files_of_later_messages_only() {
 }
 
 #[test]
+fn the_file_of_an_answer_is_found_without_going_through_the_turns() {
+    let root = tempfile::tempdir().unwrap();
+    let (chats, chat) = chats(root.path());
+    let answered = file(&chats, chat, "a.pdf");
+    let turn = asked(&chats, chat, "Go on");
+    let sql = "INSERT INTO chat_asks(item,chat,session,created,label,state,said)
+        SELECT 'i',chat,session,1,'Q?','done',? FROM turns WHERE number=?";
+    let said = notes(std::slice::from_ref(&answered));
+    chats.db.execute(sql, params![said, turn]).unwrap();
+    // Whoever goes through the steps fails at these.
+    let sql = "UPDATE turns SET steps='{' WHERE number=?";
+    chats.db.execute(sql, [turn]).unwrap();
+    let (chat, id) = (chat.to_string(), answered.id.to_string());
+    assert!(!chats.forget_unsent(&chat, &id).unwrap());
+}
+
+#[test]
 fn each_agent_gets_the_folder_of_the_chat_and_no_other() {
     let root = tempfile::tempdir().unwrap();
     let (chats, chat) = chats(root.path());
