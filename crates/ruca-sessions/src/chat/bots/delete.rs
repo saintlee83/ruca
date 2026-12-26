@@ -12,6 +12,8 @@ mod tests;
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Contents {
     role: String,
+    /// Its name when it was read, for the question.
+    pub name: String,
     /// Conversations with messages. They stay as ordinary chats.
     pub chats: u64,
     /// Messages still waiting to be sent in those.
@@ -97,6 +99,7 @@ fn contents(db: &Connection, bot: &Bot, skills: u64) -> io::Result<Contents> {
     let count = |sql: &str| count(db, sql, &key);
     Ok(Contents {
         role: bot.role.revision()?,
+        name: bot.role.name.clone(),
         chats: count(
             "SELECT count(*) FROM (SELECT chat FROM bot_threads WHERE bot=?1 UNION SELECT chat FROM bot_work WHERE bot=?1) c
              WHERE EXISTS(SELECT 1 FROM turns WHERE chat=c.chat)",
@@ -303,7 +306,7 @@ impl Chats {
         refuse(&tx, &key)?;
         if contents(&tx, &bot, self.count_bot_skills(id)?)? != *shown {
             return Err(invalid(
-                "This bot changed since you were asked. Nothing was deleted. Check it again.",
+                "This bot changed since you were asked and was not deleted. Check it again.",
             ));
         }
         super::lifecycle::fence(&tx)?;

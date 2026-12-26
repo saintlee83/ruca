@@ -1,5 +1,6 @@
-//! Which news of one bot raises a notification: Orca's three switches. They only take away from
-//! what Settings › Notifications allows, and leave unread marks and the bot's status alone.
+//! Which news of one bot raises a notification: Orca's three switches and its mute. They only
+//! take away from what Settings › Notifications allows, and leave unread marks and the bot's
+//! status alone.
 use super::Preferences;
 use crate::controls;
 use eframe::egui::{Label, RichText, Ui};
@@ -12,6 +13,8 @@ mod tests;
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub(super) struct Notifications {
+    /// Orca's Mute Notifications, which leaves the three switches as they are.
+    pub(super) muted: bool,
     needs_permission: bool,
     task_complete: bool,
     could_not_finish: bool,
@@ -20,6 +23,7 @@ pub(super) struct Notifications {
 impl Default for Notifications {
     fn default() -> Self {
         Self {
+            muted: false,
             needs_permission: true,
             task_complete: true,
             could_not_finish: true,
@@ -30,6 +34,11 @@ impl Default for Notifications {
 impl Notifications {
     pub(super) fn rows(&mut self, ui: &mut Ui) {
         for (on, title, about) in [
+            (
+                &mut self.muted,
+                "Mute notifications",
+                "None of the news below notifies while this is on.",
+            ),
             (
                 &mut self.needs_permission,
                 "Needs permission",
@@ -77,11 +86,12 @@ impl Preferences {
             .flatten();
         bot.is_none_or(|bot| {
             let set = self.notifications(bot);
-            match state {
+            let wanted = match state {
                 "asking" => set.needs_permission,
                 "failed" => set.could_not_finish,
                 _ => set.task_complete,
-            }
+            };
+            wanted && !set.muted
         })
     }
 }

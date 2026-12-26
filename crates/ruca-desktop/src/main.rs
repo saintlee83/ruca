@@ -3908,6 +3908,7 @@ impl Desktop {
         self.onboarding_dialog(ctx);
         self.new_bot_dialog(ctx);
         self.delete_dialog(ctx);
+        self.follow_bot_change(std::time::Duration::ZERO);
         // Pull requests are read whether or not the sidebar shows: Checks needs them too.
         self.load_listings(ctx);
         self.refresh_sleeping_filter(ctx);
@@ -4021,6 +4022,9 @@ impl eframe::App for Desktop {
         self.poll_formatting(format::LIMIT);
         self.finish_automation_starts();
         self.finish_tidy_ups();
+        // A bot that was paused just before Ruca quits stays paused.
+        self.follow_bot_change(std::time::Duration::from_secs(5));
+        self.finish_bot_deletion();
         self.agent_runs.finish();
         self.end_side_chats();
         self.workspace_naming.finish();

@@ -1,7 +1,13 @@
 //! The right sidebar's Home and Chats tabs beside a group's room: its members, the items they
 //! work on and its threads. An item opened here is the one on its bot's own Home, so a
 //! half-typed reply stays with it.
-use super::{super::panel::Home, *};
+use super::{
+    super::{
+        manage::{self, Row as Item},
+        panel::{Home, no_match},
+    },
+    *,
+};
 use std::collections::HashMap;
 
 /// What a group's Home shows; each starts on the group's own items.
@@ -11,6 +17,10 @@ pub(in crate::bots) struct Views(HashMap<Uuid, View>);
 #[derive(Default)]
 struct View {
     everywhere: bool,
+    /// Lists only the items that wait for the owner.
+    needs_only: bool,
+    /// The members whose items are listed, all of them when none is picked.
+    bots: BTreeSet<Uuid>,
     /// The member whose open item is on show.
     item: Option<Uuid>,
 }
@@ -115,6 +125,55 @@ impl Desktop {
                     ui.selectable_value(&mut view.everywhere, true, "Everywhere")
                         .on_hover_text("Everything its bots work on, from any chat");
                 });
+                view.bots
+                    .retain(|id| members.iter().any(|bot| bot.bot.id == *id));
+                let View {
+                    everywhere,
+                    needs_only,
+                    bots: only,
+                    ..
+                } = view;
+                let homes = &panel.homes;
+                // What the group works on, before the filters by bot and by need.
+                let items = |bot: &Listed| {
+                    let items = homes[&bot.bot.id]
+                        .items()
+                        .ok()
+                        .flatten()
+                        .unwrap_or_default();
+                    let here = |item: &&Item| *everywhere || row.chats.contains(&item.chat);
+                    items.iter().filter(here).collect::<Vec<_>>()
+                };
+                let filtering = *needs_only || !only.is_empty();
+                if filtering || members.iter().any(|bot| !items(bot).is_empty()) {
+                    ui.horizontal_wrapped(|ui| {
+                        let label = match only.len() {
+                            0 => "All bots".to_owned(),
+                            1 => "1 bot".to_owned(),
+                            bots => format!("{bots} bots"),
+                        };
+                        let button = ui.button(label).on_hover_text("Whose items are listed");
+                        egui::Popup::menu(&button)
+                            .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+                            .show(|ui| {
+                                for bot in &members {
+                                    let id = bot.bot.id;
+                                    let mut on = only.contains(&id);
+                                    let label =
+                                        format!("{} · {}", bot.bot.role.name, items(bot).len());
+                                    if ui.checkbox(&mut on, label).changed() && !only.remove(&id) {
+                                        only.insert(id);
+                                    }
+                                }
+                            });
+                        let of = members
+                            .iter()
+                            .filter(|bot| only.is_empty() || only.contains(&bot.bot.id));
+                        let more = of.clone().any(|bot| homes[&bot.bot.id].more_open());
+                        let of = of.flat_map(|bot| items(bot));
+                        manage::needs_only(ui, needs_only, of, more);
+                    });
+                }
                 let mut any = false;
                 let mut loading = false;
                 for bot in &members {
@@ -131,11 +190,10 @@ impl Desktop {
                 for (status, start) in super::super::panel::GROUPS {
                     let items: Vec<_> = members
                         .iter()
-                        .filter_map(|bot| Some((*bot, panel.homes[&bot.bot.id].items().ok()??)))
-                        .flat_map(|(bot, items)| items.iter().map(move |item| (bot, item)))
+                        .filter(|bot| only.is_empty() || only.contains(&bot.bot.id))
+                        .flat_map(|bot| items(bot).into_iter().map(move |item| (*bot, item)))
                         .filter(|(_, item)| {
-                            item.group == status
-                                && (view.everywhere || row.chats.contains(&item.chat))
+                            item.group == status && (!*needs_only || item.needs_owner())
                         })
                         .collect();
                     if items.is_empty() {
@@ -158,6 +216,16 @@ impl Desktop {
                 }
                 if !any && loading {
                     ui.spinner();
+                } else if !any && filtering {
+                    let more = members
+                        .iter()
+                        .filter(|bot| only.is_empty() || only.contains(&bot.bot.id))
+                        .map(|bot| &homes[&bot.bot.id])
+                        .any(|home| home.more_open() || !*needs_only && home.has_more());
+                    if no_match(ui, more) {
+                        *needs_only = false;
+                        only.clear();
+                    }
                 } else if !any && view.everywhere {
                     ui.weak("No items yet.");
                 } else if !any && !members.is_empty() {

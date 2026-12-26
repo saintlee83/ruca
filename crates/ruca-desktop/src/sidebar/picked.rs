@@ -43,7 +43,7 @@ impl Shown<'_> {
 }
 
 #[derive(Clone, Copy, PartialEq)]
-pub(super) enum Gesture {
+pub(crate) enum Gesture {
     /// Without a modifier: nothing stays picked.
     Plain,
     Toggle,
@@ -136,12 +136,12 @@ impl Picked {
     }
 }
 
-/// Whether the pointer went down in the window beside the list, where Orca's selection ends.
+/// Whether the pointer went down in the window beside `list`, where Orca's selection ends.
 /// A menu or a dialog over it is not beside it.
-pub(super) fn left(ui: &Ui) -> bool {
+pub(crate) fn left(ui: &Ui, list: Rect) -> bool {
     ui.input(|i| i.pointer.any_pressed())
         && ui.ctx().pointer_interact_pos().is_some_and(|pos| {
-            !ui.clip_rect().contains(pos) && ui.ctx().layer_id_at(pos) == Some(ui.layer_id())
+            !list.contains(pos) && ui.ctx().layer_id_at(pos) == Some(ui.layer_id())
         })
 }
 

@@ -18,6 +18,7 @@ use std::{
     path::Path,
     time::{Duration, Instant},
 };
+use unicode_normalization::{UnicodeNormalization, char::is_combining_mark};
 
 pub(super) const POLL: Duration = Duration::from_secs(5);
 const PREVIEW_LIMIT: usize = 100;
@@ -62,13 +63,16 @@ pub(super) fn working(row: &Entry) -> bool {
     matches!(row.state.as_str(), "running" | "queued")
 }
 
+/// Whether its latest turn is over. A newly created, empty thread is not a new result.
+pub(super) fn ended(row: &Entry) -> bool {
+    !matches!(
+        row.state.as_str(),
+        "idle" | "pending" | "queued" | "running"
+    )
+}
+
 pub(super) fn unread(row: &Entry) -> bool {
-    // A newly created, empty thread is not a new result.
-    row.unseen
-        && !matches!(
-            row.state.as_str(),
-            "idle" | "pending" | "queued" | "running"
-        )
+    row.unseen && ended(row)
 }
 
 pub(super) fn requires_attention(row: &Entry) -> bool {
@@ -90,6 +94,7 @@ struct Older {
     working: bool,
     unread: bool,
     attention: bool,
+    open: Vec<Uuid>,
 }
 
 fn preview(chats: &Chats, bot: Uuid) -> io::Result<(Vec<Entry>, bool, Older)> {
@@ -118,6 +123,9 @@ fn preview(chats: &Chats, bot: Uuid) -> io::Result<(Vec<Entry>, bool, Older)> {
             older.working |= working(&hidden);
             older.unread |= unread(&hidden);
             older.attention |= requires_attention(&hidden);
+            if !ended(&hidden) {
+                older.open.push(hidden.session_id);
+            }
         }
     })?;
     if let Some((key, row)) = home {
@@ -132,6 +140,8 @@ pub(crate) struct Listed {
     pub(super) error: Option<String>,
     pub(super) more: bool,
     older: Older,
+    /// What the search looks through, its name first. Folded once, when it is read.
+    words: Vec<String>,
     pub(super) needs: u64,
     /// Look around suggestions the owner has not seen.
     pub(super) suggested: u64,
@@ -173,6 +183,18 @@ impl Listed {
         }
     }
 
+    /// Whether a chat of it can be marked as unread.
+    pub(super) fn has_ended(&self) -> bool {
+        self.entries.iter().any(ended)
+    }
+
+    /// The chats that had not ended when it was read. What comes of them has not been seen.
+    pub(super) fn open(&self) -> Vec<Uuid> {
+        let open = self.entries.iter().filter(|row| !ended(row));
+        let open = open.map(|row| row.session_id);
+        open.chain(self.older.open.iter().copied()).collect()
+    }
+
     pub(super) fn recent(&self) -> impl Iterator<Item = &Entry> {
         self.entries
             .iter()
@@ -191,19 +213,62 @@ impl Listed {
         format!("{:?} · {}", self.bot.provider, self.bot.cwd.display())
     }
 
-    pub(super) fn text_matches(&self, needle: &str) -> bool {
-        needle.is_empty()
-            || [
-                self.bot.role.name.as_str(),
-                self.bot.role.purpose.as_str(),
-                &self.description(),
-            ]
-            .into_iter()
-            .any(|text| text.to_lowercase().contains(needle))
-            || self
-                .recent()
-                .any(|entry| entry.title.to_lowercase().contains(needle))
+    pub(super) fn fold(&mut self) {
+        let (role, description) = (&self.bot.role, self.description());
+        let own = [role.name.as_str(), role.purpose.as_str(), &description];
+        let titles = self.recent().map(|entry| entry.title.as_str());
+        self.words = own.into_iter().chain(titles).map(folded).collect();
     }
+
+    pub(super) fn text_matches(&self, query: &Query) -> bool {
+        self.words.iter().any(|text| query.within(text))
+    }
+
+    pub(super) fn name_matches(&self, query: &Query) -> bool {
+        self.words.first().is_some_and(|name| query.within(name))
+    }
+}
+
+/// What is typed in the search, matched as in Orca: the phrase anywhere, or each of its words at
+/// the start of one, in any order. Case and accents do not count.
+pub(super) struct Query(String);
+
+impl Query {
+    pub(super) fn new(typed: Option<&str>) -> Self {
+        Self(folded(typed.unwrap_or_default()).trim().to_owned())
+    }
+
+    pub(super) fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    pub(super) fn finds(&self, text: &str) -> bool {
+        self.within(&folded(text))
+    }
+
+    /// The same for a text that is folded already.
+    fn within(&self, text: &str) -> bool {
+        let starts = |word: &str| {
+            text.match_indices(word)
+                .any(|(at, _)| !text[..at].ends_with(char::is_alphanumeric))
+        };
+        text.contains(&self.0)
+            || self.0.contains(char::is_whitespace) && self.0.split_whitespace().all(starts)
+    }
+}
+
+fn folded(text: &str) -> String {
+    if text.is_ascii() {
+        return text.to_ascii_lowercase();
+    }
+    // The compatibility form also makes the first consonant of a syllable that is still being
+    // typed the one a Hangul syllable starts with.
+    text.nfkd()
+        .filter(|c| !is_combining_mark(*c))
+        .flat_map(char::to_lowercase)
+        // The one letter that is written differently at the end of a word.
+        .map(|c| if c == 'ς' { 'σ' } else { c })
+        .collect()
 }
 
 pub(super) fn read(store: &Store) -> io::Result<Vec<Listed>> {
@@ -232,15 +297,18 @@ pub(super) fn read(store: &Store) -> io::Result<Vec<Listed>> {
                 error.get_or_insert_with(|| failure.to_string());
                 0
             });
-        rows.push(Listed {
+        let mut row = Listed {
             bot,
             needs,
             suggested,
             entries,
             more,
             older,
+            words: vec![],
             error,
-        });
+        };
+        row.fold();
+        rows.push(row);
     }
     Ok(rows)
 }
@@ -255,6 +323,8 @@ pub(crate) struct Catalog {
     pending: Option<Job<Loaded>>,
     pub(super) error: Option<String>,
     pub(super) search: Option<String>,
+    /// Whether an input method is at a syllable or word in the search.
+    pub(super) composing: bool,
     pub(super) expanded: HashSet<Uuid>,
     pub(crate) pictures: RefCell<super::picture::Pictures>,
     pub(super) history: Option<super::history::History>,
@@ -262,6 +332,9 @@ pub(crate) struct Catalog {
     pub(super) needs: Option<super::needs::Needs>,
     pub(super) import: Option<super::editor::Find>,
     pub(super) deleting: Option<super::delete::Deleting>,
+    pub(super) several: super::several::Several,
+    /// The changes of one or several bots under way.
+    pub(super) change: Option<super::several::Changing>,
     pub(super) panel: super::panel::Panel,
     pub(super) groups: super::groups::Groups,
     /// The nightly tidy-up under way in this window.
@@ -335,12 +408,7 @@ impl Catalog {
         hidden: &[String],
         workspace: Option<&Path>,
     ) -> Vec<usize> {
-        let needle = self
-            .search
-            .as_deref()
-            .unwrap_or_default()
-            .trim()
-            .to_lowercase();
+        let query = Query::new(self.search.as_deref());
         let mut shown: Vec<_> = self
             .rows
             .iter()
@@ -354,7 +422,7 @@ impl Catalog {
                             ruca_workspace::simplified_path(p)
                                 == ruca_workspace::simplified_path(&row.bot.cwd)
                         }))
-                    && row.text_matches(&needle)
+                    && row.text_matches(&query)
             })
             .map(|(index, _)| index)
             .collect();
@@ -374,6 +442,10 @@ impl Catalog {
             }),
             Sort::Manual => prefs.manual_sort(&self.rows, &mut shown),
             Sort::Created => {}
+        }
+        if !query.is_empty() {
+            // Orca's results: first those whose name says it.
+            shown.sort_by_cached_key(|i| !self.rows[*i].name_matches(&query));
         }
         shown
     }
