@@ -752,6 +752,7 @@ pub(super) fn activity_line(
 ) -> bool {
     let kind = if row.kind == "thread" { "Chat" } else { "Run" };
     let state = match row.state.as_str() {
+        _ if row.asks.is_some() => "Needs you",
         "running" | "queued" => "Working",
         "completed" => "Done",
         "interrupted" => "Interrupted",

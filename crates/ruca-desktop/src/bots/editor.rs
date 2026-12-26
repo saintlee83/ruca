@@ -387,10 +387,16 @@ impl Desktop {
     pub(crate) fn new_bot_dialog(&mut self, ctx: &egui::Context) {
         ctx.data_mut(|d| d.insert_temp(egui::Id::new(super::ENABLED), self.settings.bots.enabled));
         if let Some(needs) = &mut self.bot_list.needs {
-            if needs.show(ctx, &self.sessions) {
+            let bot = needs.bot();
+            let listed = self.bot_list.rows.iter().find(|row| row.bot.id == bot);
+            let (close, visit) = needs.show(ctx, &self.sessions, listed);
+            if close {
                 self.bot_list.needs = None;
                 self.bot_list.invalidate();
                 ctx.request_repaint();
+            }
+            if let Some(visit) = visit {
+                self.request_bot(visit);
             }
             return;
         }

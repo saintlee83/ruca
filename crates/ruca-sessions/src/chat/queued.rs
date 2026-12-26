@@ -137,15 +137,21 @@ impl Chats {
             return Err(invalid("Imported chats are read-only"));
         }
         super::images::validate(&self.db, chat, images)?;
-        if !self.attended || self.plan_mode(chat)? != Some(true) {
+        if !self.attended {
             return self.insert_queued(chat, prompt, images);
         }
+        let plan = self.plan_mode(chat)? == Some(true);
         let tx = rusqlite::Transaction::new_unchecked(
             &self.db,
             rusqlite::TransactionBehavior::Immediate,
         )
         .map_err(db_err)?;
-        let queued = self.insert_planned(chat, prompt, images)?;
+        let queued = if plan {
+            self.insert_planned(chat, prompt, images)?
+        } else {
+            self.insert_queued(chat, prompt, images)?
+        };
+        super::bots::by_hand::mark(&tx, chat, queued.id)?;
         tx.commit().map_err(db_err)?;
         Ok(queued)
     }
@@ -424,6 +430,11 @@ impl Chats {
         }
         let changed=if let Some(text)=prompt{
             validate(&text)?;
+            if !self.attended {
+                // Its words are no longer only the owner's.
+                self.db.execute("DELETE FROM chat_by_hand WHERE id=?2 AND EXISTS(
+                    SELECT 1 FROM chat_prompts WHERE chat=?1 AND id=?2 AND revision=?3)",which).map_err(db_err)?;
+            }
             self.db.execute("UPDATE chat_prompts SET prompt=?1,revision=revision+1 WHERE chat=?2 AND id=?3 AND revision=?4",params![text,chat.to_string(),id.to_string(),revision])
         }else{
             self.db.execute("DELETE FROM chat_prompts WHERE chat=?1 AND id=?2 AND revision=?3",which)

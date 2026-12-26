@@ -10,7 +10,7 @@ use super::{
     look_around::Looking,
     manage::{Bulk, Row, needs_only},
     memory::Memory,
-    needs::Selected,
+    needs::{self, Selected},
     skills::Skills,
     theme,
     tools::Tools,
@@ -400,7 +400,13 @@ impl Home {
             let only = self.needs_only;
             let items = board.items.iter();
             let items = items.filter(|i| i.group == group && (!only || i.needs_owner()));
-            let count = items.clone().count();
+            let needs_you = group == "Needs you";
+            let asking = if needs_you {
+                listed.asking().count()
+            } else {
+                0
+            };
+            let count = asking + items.clone().count();
             if count == 0 {
                 continue;
             }
@@ -410,6 +416,9 @@ impl Home {
                 .id_salt((bot, group))
                 .default_open(start)
                 .show_unindented(ui, |ui| {
+                    if needs_you && let Some(visit) = needs::questions(ui, listed) {
+                        asked = Some(Ask::Visit(visit));
+                    }
                     for item in items {
                         let draft = self.opened.contains_key(&item.number);
                         let draft = if draft { " · Draft" } else { "" };

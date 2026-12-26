@@ -86,6 +86,7 @@ const GOES: &[(&str, &str, &str)] = &[
     ("bot_unstarted_runs", "bot", "(?1)"),
     // The same file can be imported again.
     ("bot_profile_imports", "bot", "(?1)"),
+    ("chat_by_hand", "chat", CHATS),
     ("bot_threads", "bot", "(?1)"),
     ("bot_work", "bot", "(?1)"),
 ];

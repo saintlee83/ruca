@@ -6,7 +6,10 @@ use super::{
     *,
 };
 use crate::{Page, Store, navigation::Navigation, tabs::Tab};
-use egui_kittest::{Harness, kittest::Queryable};
+use egui_kittest::{
+    Harness,
+    kittest::{NodeT, Queryable},
+};
 use ruca_sessions::chat::bots::{
     Role,
     inbox::{Entry, Filter},
@@ -170,6 +173,7 @@ fn activity_sort_search_and_filters_have_one_source_and_keep_project_order() -> 
         finished_ms: None,
         version: "1".into(),
         unseen: true,
+        asks: None,
     };
     let app = h.state_mut();
     for row in &mut app.bot_list.rows {
@@ -304,6 +308,26 @@ fn sidebar_activity_includes_an_old_home_and_omitted_results_after_one_hundred_c
     for show in [Show::Attention, Show::Unread, Show::Awake] {
         assert_eq!(visible(&view, show, Sort::Activity), [bot]);
     }
+
+    // So must a question that has been open since before all of those.
+    db.execute(
+        "UPDATE bot_threads SET created=?1 WHERE chat NOT IN (?2,?3)",
+        rusqlite::params![at + 10, home.to_string(), old.to_string()],
+    )?;
+    let asks = Uuid::new_v4().to_string();
+    db.execute(
+        "INSERT INTO turns(chat,session,prompt,state,created) VALUES(?,?,'private','running',?)",
+        rusqlite::params![old.to_string(), asks, at],
+    )?;
+    db.execute(
+        "INSERT INTO chat_asks(item,chat,session,created,label,state) VALUES('i',?,?,1,'Bash','pending')",
+        [old.to_string(), asks],
+    )?;
+    view.rows = catalog::read(&store)?;
+    let row = view.rows.iter().find(|row| row.bot.id == bot).unwrap();
+    assert!(!row.entries.iter().any(|e| e.session_id == old));
+    let asking: Vec<_> = row.asking().map(|e| e.session_id).collect();
+    assert_eq!((row.needs, asking), (1, vec![old]));
     assert!(store.list()?.is_empty());
     Ok(())
 }
@@ -627,6 +651,69 @@ pub(super) fn needs_item(
         },
     )?;
     Ok(ask)
+}
+
+#[test]
+fn a_question_shows_wherever_the_owner_looks_until_it_is_answered() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let (mut h, _, _, one, _) = setup(root.path())?;
+    let chats = h.state().sessions.chats()?;
+    let ship = chats.open_bot_thread(one, "Ship it")?;
+    needs_item(&chats, one)?;
+    let db = rusqlite::Connection::open(root.path().join("profile/sessions/chats.sqlite3"))
+        .map_err(io::Error::other)?;
+    let asks = Uuid::new_v4().to_string();
+    // Keep it within the missing-worker startup grace on slow CI.
+    db.execute(
+        "INSERT INTO turns(chat,session,prompt,state,created) VALUES(?,?,'Go','running',?)",
+        rusqlite::params![ship.to_string(), asks, crate::sidebar::now_ms() + 60_000],
+    )
+    .map_err(io::Error::other)?;
+    db.execute(
+        "INSERT INTO chat_asks(item,chat,session,created,label,state) VALUES('i',?,?,1,?,'pending')",
+        rusqlite::params![ship.to_string(), asks, "Which\n\u{202e}platform?"],
+    )
+    .map_err(io::Error::other)?;
+    h.state_mut().bot_list.invalidate();
+    // The item and the question.
+    wait(&mut h, |h| h.query_by_label("Needs you · 2").is_some());
+    assert_eq!(
+        h.state()
+            .bot_list
+            .rows
+            .iter()
+            .find(|row| row.bot.id == one)
+            .unwrap()
+            .status(),
+        Some("Needs attention")
+    );
+    let line = h.get_by_label("Chat · Ship it");
+    let said = line.accesskit_node().description().unwrap();
+    assert!(said.starts_with("Needs you"), "{said}");
+    h.get_by_label("Activity").click();
+    h.run_steps(3);
+    h.get_by_label("Zebra · 2").click();
+    // Its words stay on one line, and what hides in them is seen.
+    let label = "Ship it waits for you · Which ⟨U+202E⟩platform?";
+    wait(&mut h, |h| {
+        h.query_by_label("#1 · Confirm platform").is_some() && h.query_by_label(label).is_some()
+    });
+    pressed(&mut h, label);
+    wait(
+        &mut h,
+        |h| matches!(h.state().front_tab(), Some(Tab::Conversation(id, _)) if *id == ship),
+    );
+    assert!(h.state().bot_list.needs.is_none());
+    // Beside the chat, on the bot's Home.
+    h.state_mut().right_sidebar_open = true;
+    h.state_mut().activity = crate::right_sidebar::Activity::BotHome;
+    wait(&mut h, |h| h.query_by_label(label).is_some());
+    db.execute("UPDATE chat_asks SET state='answered'", [])
+        .map_err(io::Error::other)?;
+    h.state_mut().bot_list.invalidate();
+    wait(&mut h, |h| h.query_by_label("Zebra · 1").is_some());
+    assert!(h.query_by_label(label).is_none());
+    Ok(())
 }
 
 #[test]

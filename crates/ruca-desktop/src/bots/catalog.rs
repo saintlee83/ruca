@@ -95,6 +95,7 @@ struct Older {
     unread: bool,
     attention: bool,
     open: Vec<Uuid>,
+    asking: Vec<Entry>,
 }
 
 fn preview(chats: &Chats, bot: Uuid) -> io::Result<(Vec<Entry>, bool, Older)> {
@@ -126,6 +127,9 @@ fn preview(chats: &Chats, bot: Uuid) -> io::Result<(Vec<Entry>, bool, Older)> {
             if !ended(&hidden) {
                 older.open.push(hidden.session_id);
             }
+            if hidden.asks.is_some() {
+                older.asking.push(hidden);
+            }
         }
     })?;
     if let Some((key, row)) = home {
@@ -142,6 +146,7 @@ pub(crate) struct Listed {
     older: Older,
     /// What the search looks through, its name first. Folded once, when it is read.
     words: Vec<String>,
+    /// The items and the chats that wait for the owner.
     pub(super) needs: u64,
     /// Look around suggestions the owner has not seen.
     pub(super) suggested: u64,
@@ -181,6 +186,12 @@ impl Listed {
                 .or(self.bot.paused.then_some("Paused"))
                 .or_else(|| first(&[Show::Unread]))
         }
+    }
+
+    /// The chats whose running turn asks the owner something.
+    pub(super) fn asking(&self) -> impl Iterator<Item = &Entry> {
+        let shown = self.entries.iter().filter(|row| row.asks.is_some());
+        shown.chain(&self.older.asking)
     }
 
     /// Whether a chat of it can be marked as unread.
@@ -307,6 +318,7 @@ pub(super) fn read(store: &Store) -> io::Result<Vec<Listed>> {
             words: vec![],
             error,
         };
+        row.needs += row.asking().count() as u64;
         row.fold();
         rows.push(row);
     }

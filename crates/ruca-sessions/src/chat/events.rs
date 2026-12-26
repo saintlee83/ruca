@@ -1,6 +1,6 @@
 //! Local admission of normalized Orca events. Only the owner's saved prompt is executed.
 use super::*;
-use crate::chat::{external::ExternalScope, schedule::Dispatch};
+use crate::chat::{bots::by_hand::WAITS, external::ExternalScope, schedule::Dispatch};
 
 const GITHUB: &[&str] = &[
     "issue_opened",
@@ -328,8 +328,8 @@ impl Chats {
                 params![trigger,subject,scope],|r|r.get::<_,String>(0)).optional().map_err(db_err)?;
             if let Some(chat) = latest {
                 self.reconcile(chat.parse().map_err(io::Error::other)?)?;
-                let live:bool=tx.query_row("SELECT EXISTS(SELECT 1 FROM bot_event_queue WHERE chat=?1)
-                     OR EXISTS(SELECT 1 FROM turns WHERE chat=?1 AND state IN ('queued','running'))",
+                let live:bool=tx.query_row(&format!("SELECT EXISTS(SELECT 1 FROM bot_event_queue WHERE chat=?1)
+                     OR EXISTS(SELECT 1 FROM turns WHERE chat=?1 AND state IN ('queued','running') AND NOT {WAITS})"),
                     [&chat],|r|r.get(0)).map_err(db_err)?;
                 if live {
                     active = Some(chat);

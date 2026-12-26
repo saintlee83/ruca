@@ -1,13 +1,16 @@
 use super::*;
+use crate::chat::Admission;
 
 #[test]
-fn only_the_users_own_messages_to_an_unmanaged_chat_may_ask() -> io::Result<()> {
+fn only_the_users_own_messages_may_ask() -> io::Result<()> {
     let temp = tempfile::tempdir()?;
     let store = Store::at(&temp.path().join("profile"))?;
     let chats = store.chats()?.attended();
     let claude = |chats: &Chats| chats.create(temp.path(), Provider::Claude);
     let own = claude(&chats)?;
-    let may = |chats: &Chats, chat, admission| chats.may_ask(chat, Provider::Claude, &admission);
+    let may = |chats: &Chats, chat, admission| -> io::Result<bool> {
+        Ok(chats.by_hand(chat, &admission)? && chats.may_ask(chat, Provider::Claude)?)
+    };
     assert!(may(&chats, own, Admission::Manual)?);
     assert!(may(&chats, own, Admission::Queued(Uuid::new_v4(), 1))?);
     assert!(!may(&store.chats()?, own, Admission::Manual)?);
@@ -26,7 +29,7 @@ fn only_the_users_own_messages_to_an_unmanaged_chat_may_ask() -> io::Result<()> 
     ] {
         let chat = chats.create(temp.path(), provider)?;
         chats.set_permission(chat, mode)?;
-        let may = chats.may_ask(chat, provider, &Admission::Manual)?;
+        let may = chats.may_ask(chat, provider)?;
         assert_eq!(may, asks, "{provider:?} {mode:?}");
     }
     let run = Admission::Schedule {
@@ -40,17 +43,6 @@ fn only_the_users_own_messages_to_an_unmanaged_chat_may_ask() -> io::Result<()> 
         Admission::InteractiveApprovals,
     ] {
         assert!(!may(&chats, own, admission)?);
-    }
-    for managed in [
-        "INSERT INTO bot_work(chat,bot,title,created) VALUES(?,'b','t',1)",
-        "INSERT INTO scheduled_work(schedule,slot,chat) VALUES('s',1,?)",
-    ] {
-        let chat = claude(&chats)?;
-        chats
-            .db
-            .execute(managed, [chat.to_string()])
-            .map_err(db_err)?;
-        assert!(!may(&chats, chat, Admission::Manual)?, "{managed}");
     }
     Ok(())
 }

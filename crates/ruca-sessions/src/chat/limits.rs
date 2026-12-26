@@ -410,7 +410,7 @@ impl Chats {
             limit.chat,
             MESSAGE,
             worker,
-            Admission::Manual,
+            Admission::Continues(limit.session),
             &[],
             Some(&current),
         )

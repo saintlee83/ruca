@@ -119,7 +119,7 @@ impl Chats {
             cut.chat,
             MESSAGE,
             worker_exe,
-            Admission::Manual,
+            Admission::Continues(cut.session),
             &[],
             Some(&|db| cut.current(db)),
         )

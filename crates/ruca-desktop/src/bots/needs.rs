@@ -2,11 +2,13 @@
 //! event using the revision on display. The bot panel shares the item detail
 //! and adds moving, snoozing and editing. It never starts a bot or posts to a connector.
 use super::{
-    Ask, Desktop, controls,
+    Ask, Desktop, HOME, HOME_TITLE, Visit,
+    catalog::Listed,
+    controls,
     manage::{self, Edit},
     theme,
 };
-use crate::job::Job;
+use crate::{chat::hidden, job::Job};
 use eframe::egui::{self, Context, Pos2, RichText, Ui};
 use ruca_sessions::{
     Store, Uuid,
@@ -411,10 +413,35 @@ impl Selected {
     }
 }
 
+/// The bot's chats that wait for an answer, which is given in the chat itself, as in Orca. Returns
+/// the one to open.
+pub(super) fn questions(ui: &mut Ui, listed: &Listed) -> Option<Visit> {
+    let mut visit = None;
+    for row in listed.asking() {
+        let title = match row.title.as_str() {
+            HOME if row.kind == "thread" => HOME_TITLE,
+            title => title,
+        };
+        // The agent's own words, on one line.
+        let asks = row.asks.as_deref().unwrap_or_default();
+        let asks = asks.split_whitespace().collect::<Vec<_>>().join(" ");
+        let label = format!("{title} waits for you · {}", hidden::reveal(&asks));
+        let button = egui::Button::new(&label).frame(false).truncate();
+        if ui.add(button).on_hover_text(label).clicked() {
+            visit = Some(Visit::existing(listed.bot.id, &listed.bot.cwd, row));
+        }
+    }
+    visit
+}
+
 impl Needs {
     #[cfg(test)]
     pub(super) fn failure(&self) -> Option<&str> {
         self.selected.as_ref()?.error.as_deref()
+    }
+
+    pub(super) fn bot(&self) -> Uuid {
+        self.bot
     }
 
     pub(super) fn open(bot: Uuid, name: String, at: Pos2, ctx: &Context, sessions: &Store) -> Self {
@@ -442,11 +469,13 @@ impl Needs {
         }));
     }
 
-    fn list(&mut self, ui: &mut Ui, sessions: &Store) {
+    fn list(&mut self, ui: &mut Ui, sessions: &Store, listed: Option<&Listed>) -> Option<Visit> {
         let mut next = None;
+        let asking = listed.is_some_and(|row| row.asking().next().is_some());
+        let visit = listed.and_then(|row| questions(ui, row));
         match &self.page {
             Some(Ok(page)) => {
-                if page.items.is_empty() {
+                if page.items.is_empty() && !asking {
                     ui.weak("No items need you.");
                 }
                 for item in &page.items {
@@ -492,9 +521,16 @@ impl Needs {
                 }
             });
         }
+        visit
     }
 
-    pub(super) fn show(&mut self, ctx: &Context, sessions: &Store) -> bool {
+    /// Whether it closes, and the chat to open then. `listed` is the bot as the sidebar has it.
+    pub(super) fn show(
+        &mut self,
+        ctx: &Context,
+        sessions: &Store,
+        listed: Option<&Listed>,
+    ) -> (bool, Option<Visit>) {
         if let Some(result) = self.loading.as_ref().and_then(Job::poll) {
             self.loading = None;
             self.page = Some(result);
@@ -504,7 +540,7 @@ impl Needs {
             && selected.poll(ctx)
         {
             crate::toast::info(ctx, "Reply saved on the bot item.");
-            return true;
+            return (true, None);
         }
         let id = egui::Id::new(("bot-needs", self.bot));
         let area = egui::Area::new(id)
@@ -514,6 +550,7 @@ impl Needs {
             .constrain(true)
             .sense(egui::Sense::hover());
         let mut explicit = false;
+        let mut visit = None;
         let modal = egui::Modal::new(id)
             .area(area)
             .backdrop_color(egui::Color32::from_black_alpha(36))
@@ -534,7 +571,7 @@ impl Needs {
                         .max_height((ctx.screen_rect().height() - 175.).clamp(120., 530.))
                         .show(ui, |ui| {
                             ui.set_width(ui.available_width());
-                            self.list(ui, sessions);
+                            visit = self.list(ui, sessions, listed);
                         });
                 }
                 ui.horizontal(|ui| {
@@ -554,12 +591,14 @@ impl Needs {
                     .clicked();
                 });
             });
-        explicit
+        let close = explicit
+            || visit.is_some()
             || (modal.should_close()
                 && self
                     .selected
                     .as_ref()
-                    .is_none_or(|s| s.draft.is_empty() && s.saving.is_none()))
+                    .is_none_or(|s| s.draft.is_empty() && s.saving.is_none()));
+        (close, visit)
     }
 }
 

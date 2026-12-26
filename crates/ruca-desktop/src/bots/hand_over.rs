@@ -362,7 +362,7 @@ impl Desktop {
                         let permission = self.settings.bots.permission.mode();
                         let (to, workspace) = (bot.clone(), dialog.path.clone());
                         let job = Job::start(ctx, move || {
-                            let chats = sessions.chats()?;
+                            let chats = sessions.chats()?.attended();
                             deliver(
                                 &chats, &to, &workspace, request, &message, permission, &send,
                             )

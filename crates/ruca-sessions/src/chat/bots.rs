@@ -2,6 +2,7 @@
 use super::*;
 pub mod agent;
 pub mod avatar;
+pub(in crate::chat) mod by_hand;
 pub mod delete;
 pub mod import;
 pub mod inbox;
