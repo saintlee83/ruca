@@ -653,6 +653,25 @@ pub(super) fn needs_item(
     Ok(ask)
 }
 
+/// A running turn of this chat that waits for an answer.
+pub(super) fn question(root: &Path, chat: Uuid) -> io::Result<rusqlite::Connection> {
+    let db = rusqlite::Connection::open(root.join("profile/sessions/chats.sqlite3"))
+        .map_err(io::Error::other)?;
+    let (chat, turn) = (chat.to_string(), Uuid::new_v4().to_string());
+    // Keep it within the missing-worker startup grace on slow CI.
+    db.execute(
+        "INSERT INTO turns(chat,session,prompt,state,created) VALUES(?,?,'Go','running',?)",
+        rusqlite::params![chat, turn, crate::sidebar::now_ms() + 60_000],
+    )
+    .map_err(io::Error::other)?;
+    db.execute(
+        "INSERT INTO chat_asks(item,chat,session,created,label,state) VALUES('i',?,?,1,?,'pending')",
+        rusqlite::params![chat, turn, "Which\n\u{202e}platform?"],
+    )
+    .map_err(io::Error::other)?;
+    Ok(db)
+}
+
 #[test]
 fn a_question_shows_wherever_the_owner_looks_until_it_is_answered() -> io::Result<()> {
     let root = tempfile::tempdir()?;
@@ -660,20 +679,7 @@ fn a_question_shows_wherever_the_owner_looks_until_it_is_answered() -> io::Resul
     let chats = h.state().sessions.chats()?;
     let ship = chats.open_bot_thread(one, "Ship it")?;
     needs_item(&chats, one)?;
-    let db = rusqlite::Connection::open(root.path().join("profile/sessions/chats.sqlite3"))
-        .map_err(io::Error::other)?;
-    let asks = Uuid::new_v4().to_string();
-    // Keep it within the missing-worker startup grace on slow CI.
-    db.execute(
-        "INSERT INTO turns(chat,session,prompt,state,created) VALUES(?,?,'Go','running',?)",
-        rusqlite::params![ship.to_string(), asks, crate::sidebar::now_ms() + 60_000],
-    )
-    .map_err(io::Error::other)?;
-    db.execute(
-        "INSERT INTO chat_asks(item,chat,session,created,label,state) VALUES('i',?,?,1,?,'pending')",
-        rusqlite::params![ship.to_string(), asks, "Which\n\u{202e}platform?"],
-    )
-    .map_err(io::Error::other)?;
+    let db = question(root.path(), ship)?;
     h.state_mut().bot_list.invalidate();
     // The item and the question.
     wait(&mut h, |h| h.query_by_label("Needs you · 2").is_some());
@@ -711,8 +717,11 @@ fn a_question_shows_wherever_the_owner_looks_until_it_is_answered() -> io::Resul
     db.execute("UPDATE chat_asks SET state='answered'", [])
         .map_err(io::Error::other)?;
     h.state_mut().bot_list.invalidate();
-    wait(&mut h, |h| h.query_by_label("Zebra · 1").is_some());
-    assert!(h.query_by_label(label).is_none());
+    // Only the item is left, in the sidebar and on Home.
+    let counts = |h: &Window, label| h.query_all_by_label(label).next().is_some();
+    wait(&mut h, |h| {
+        counts(h, "Needs you · 1") && !counts(h, "Needs you · 2") && !counts(h, label)
+    });
     Ok(())
 }
 

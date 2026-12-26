@@ -390,7 +390,9 @@ impl Home {
             // What waits for the owner is never among the closed ones.
             let more = board.more[0];
             needs_only(ui, &mut self.needs_only, board.items.iter(), more);
-            if self.needs_only && !board.items.iter().any(Row::needs_owner) && no_match(ui, more) {
+            let none =
+                !board.items.iter().any(Row::needs_owner) && listed.asking().next().is_none();
+            if self.needs_only && none && no_match(ui, more) {
                 self.needs_only = false;
             }
         }

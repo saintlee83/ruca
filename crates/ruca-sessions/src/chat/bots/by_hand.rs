@@ -5,16 +5,19 @@ use super::*;
 #[cfg(test)]
 mod tests;
 
-/// A turn that waits for its owner's answer. It does nothing meanwhile, for however long, so the
-/// bot's other work goes on as if it had ended.
+/// A turn that waits for its owner's answer, for however long. The bot's other work goes on
+/// without it, as if it had ended.
 pub(in crate::chat) const WAITS: &str =
     "session IN (SELECT session FROM chat_asks WHERE state='pending')";
 
 /// `chat_by_hand`: the messages the owner wrote in a bot's chat, by the ID that a message has in
-/// the queue, on its way into a running turn and as a turn of its own.
+/// the queue, on its way into a running turn and as a turn of its own. The trigger takes the mark
+/// from a message whose words change, also when an earlier Ruca changes them.
 pub(in crate::chat) fn schema(db: &Connection) -> io::Result<()> {
     db.execute_batch(
-        "CREATE TABLE IF NOT EXISTS chat_by_hand(id TEXT PRIMARY KEY,chat TEXT NOT NULL)",
+        "CREATE TABLE IF NOT EXISTS chat_by_hand(id TEXT PRIMARY KEY,chat TEXT NOT NULL);
+         CREATE TRIGGER IF NOT EXISTS chat_by_hand_reworded AFTER UPDATE OF prompt ON chat_prompts
+         BEGIN DELETE FROM chat_by_hand WHERE id=NEW.id; END;",
     )
     .map_err(db_err)
 }

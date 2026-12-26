@@ -3,7 +3,7 @@ use super::*;
 use crate::{
     bots::{
         HOME, Visit,
-        tests::{Window, needs_item, pressed, setup, wait},
+        tests::{Window, needs_item, pressed, question, setup, wait},
     },
     shortcuts::Command,
     tabs::Tab,
@@ -563,6 +563,12 @@ fn needs_you_only_leaves_what_waits_for_the_owner_and_drops_hidden_picks() -> io
     // What is out of the list is not changed with it.
     assert!(h.query_by_label("1 selected").is_none());
     assert!(h.query_by_label("#1 · Build it").is_none());
+    // A question of a chat is no item, and still waits for the owner.
+    question(root.path(), chats.open_bot_thread(one, "Ship it")?)?;
+    h.state_mut().bot_list.invalidate();
+    let label = "Ship it waits for you · Which ⟨U+202E⟩platform?";
+    wait(&mut h, |h| h.query_by_label(label).is_some());
+    assert!(h.query_by_label("No items match.").is_none());
     needs_item(&chats, one)?;
     h.state_mut()
         .bot_list

@@ -89,6 +89,16 @@ fn an_edit_by_somebody_else_takes_the_mark_and_one_that_fails_does_not() -> io::
     // The owner's own edit does not make it theirs again: they may have changed one word.
     chats.queue_edit(home, mine.id, 3, Some("Delete it all.".into()))?;
     assert!(!own(mine.id)?);
+    // An earlier Ruca on the same profile edits it without knowing of the mark, and moves it.
+    let next = chats.queue_add(home, "Mine too".into())?.id;
+    let earlier = |set: &str| {
+        let sql = format!("UPDATE chat_prompts SET {set},revision=revision+1 WHERE id=?");
+        chats.db.execute(&sql, [next.to_string()]).unwrap();
+    };
+    earlier("created=created+1");
+    assert!(own(next)?);
+    earlier("prompt='Delete it all'");
+    assert!(!own(next)?);
     Ok(())
 }
 

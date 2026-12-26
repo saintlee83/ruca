@@ -430,12 +430,16 @@ impl Chats {
         }
         let changed=if let Some(text)=prompt{
             validate(&text)?;
-            if !self.attended {
-                // Its words are no longer only the owner's.
-                self.db.execute("DELETE FROM chat_by_hand WHERE id=?2 AND EXISTS(
-                    SELECT 1 FROM chat_prompts WHERE chat=?1 AND id=?2 AND revision=?3)",which).map_err(db_err)?;
+            // A new text loses the mark; only the owner's edit of their own message keeps it.
+            let mine: bool = self.attended && self.db.query_row(
+                "SELECT EXISTS(SELECT 1 FROM chat_by_hand WHERE id=?)",[&item],|r|r.get(0)).map_err(db_err)?;
+            let changed=self.db.execute("UPDATE chat_prompts SET prompt=?1,revision=revision+1 WHERE chat=?2 AND id=?3 AND revision=?4",params![text,owner,item,revision]);
+            if mine && matches!(changed,Ok(1)) {
+                // Unless somebody else changed it since.
+                self.db.execute("INSERT OR IGNORE INTO chat_by_hand(id,chat) SELECT id,chat FROM chat_prompts
+                    WHERE chat=?1 AND id=?2 AND revision=?3+1",which).map_err(db_err)?;
             }
-            self.db.execute("UPDATE chat_prompts SET prompt=?1,revision=revision+1 WHERE chat=?2 AND id=?3 AND revision=?4",params![text,chat.to_string(),id.to_string(),revision])
+            changed
         }else{
             self.db.execute("DELETE FROM chat_prompts WHERE chat=?1 AND id=?2 AND revision=?3",which)
         }.map_err(holds::edit_error)?;
