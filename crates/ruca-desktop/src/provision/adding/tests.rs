@@ -97,6 +97,38 @@ fn several_folders_are_added_on_their_own_and_the_result_names_each() -> io::Res
 }
 
 #[test]
+fn what_is_said_of_a_folder_that_was_left_out_is_true() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let root = ruca_workspace::canonical_path(root.path())?;
+    let store = Store::new(root.join("profile"));
+    let repo = root.join("repo");
+    repository(&repo)?;
+    fs::create_dir(repo.join("src"))?;
+    let why = |folder: &Path| match add(&store, folder, true) {
+        Ok(_) => panic!("{} was added", folder.display()),
+        Err(e) => e.to_string(),
+    };
+    // On its own this would add the repository around it, not the folder.
+    let inside = format!("Inside the repository {}.", repo.display());
+    assert!(why(&repo.join("src")).starts_with(&inside));
+    assert_eq!(why(&root.join("gone")), "There is no such folder.");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let closed = root.join("closed");
+        repository(&closed)?;
+        fs::set_permissions(&closed, fs::Permissions::from_mode(0o000))?;
+        // Root reads it all the same.
+        if closed.read_dir().is_err() {
+            assert!(why(&closed).contains("Permission denied"));
+        }
+        fs::set_permissions(&closed, fs::Permissions::from_mode(0o700))?;
+    }
+    assert!(store.list()?.is_empty());
+    Ok(())
+}
+
+#[test]
 fn folders_that_were_all_added_need_no_dialog_and_one_alone_says_why_not() -> io::Result<()> {
     let root = tempfile::tempdir()?;
     let mut h = window(root.path())?;
@@ -110,13 +142,22 @@ fn folders_that_were_all_added_need_no_dialog_and_one_alone_says_why_not() -> io
     assert!(h.state().adding.outcome.is_none());
     assert_eq!(toast::said(&ctx), ["Added one, two"]);
     assert_eq!(h.state().project.as_ref().unwrap().name, "one");
+    // So many names would cover the window.
+    let many = (0..8).map(|n| root.path().join(format!("many-{n}")));
+    let many: Vec<_> = many.collect();
+    for folder in &many {
+        repository(folder)?;
+    }
+    h.state_mut().add_projects(&ctx, many);
+    tests::until(&mut h, |app| app.adding.jobs.is_empty());
+    assert_eq!(toast::said(&ctx).last().unwrap(), "Added 8 projects");
 
     h.state_mut().next = Some(Navigation::AddProject(root.path().join("gone")));
     h.run_steps(2);
     tests::until(&mut h, |app| app.adding.jobs.is_empty());
     assert!(h.state().error.is_some());
     assert!(h.state().adding.outcome.is_none());
-    assert_eq!(h.state().projects.len(), 3);
+    assert_eq!(h.state().projects.len(), 11);
     Ok(())
 }
 

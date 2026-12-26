@@ -1,5 +1,8 @@
 //! Projects that are bare repositories: they have worktrees and no main checkout.
-use ruca_workspace::{Store, canonical_path};
+use ruca_workspace::{
+    Store, canonical_path,
+    index::remote::{Online, Operation, transfer, transfer_online},
+};
 use std::{
     fs, io,
     path::{Path, PathBuf},
@@ -141,9 +144,89 @@ fn a_bare_repository_that_came_with_a_checkout_is_refused() -> io::Result<()> {
     assert!(project.is_bare());
     f.store.remove(&folder)?;
     git(&f.root.join("origin"), &["add", "parts"]);
+    let refused = |folder: &Path| {
+        let refused = f.store.add(folder).unwrap_err().to_string();
+        assert!(refused.contains("start programs"), "{refused}");
+        assert!(f.store.list().unwrap().is_empty());
+    };
+    refused(&folder);
+    // One around it has no files that could tell.
+    let inner = f.bare("origin/outer.git/info/inner.git");
+    git(&f.root, &["init", "-q", "--bare", "origin/outer.git"]);
+    git(&f.root.join("origin"), &["add", "outer.git"]);
+    refused(&inner);
+    // The disk can have the folder in another spelling than Git.
+    let parts = f.root.join("origin/parts");
+    fs::rename(&parts, f.root.join("origin/away"))?;
+    fs::rename(f.root.join("origin/away"), f.root.join("origin/Parts"))?;
+    if parts.exists() {
+        refused(&folder);
+    }
+    Ok(())
+}
+
+/// As older versions of Git wrote it, and as `core.preferSymlinkRefs` still asks for.
+#[cfg(unix)]
+#[test]
+fn its_head_can_be_a_link_to_a_branch_that_is_packed() -> io::Result<()> {
+    let f = Fixture::new()?;
+    let folder = f.bare("origin/store.git");
+    git(&folder, &["pack-refs", "--all"]);
+    fs::remove_file(folder.join("HEAD"))?;
+    std::os::unix::fs::symlink("refs/heads/main", folder.join("HEAD"))?;
+    let project = f.store.add(&folder)?;
+    assert!(project.is_bare());
+    f.store.create_worktree(&project, "feature", None)?;
+    f.store.remove(&folder)?;
+    git(&f.root.join("origin"), &["add", "store.git"]);
     let refused = f.store.add(&folder).unwrap_err();
     assert!(refused.to_string().contains("start programs"), "{refused}");
-    assert!(f.store.list()?.is_empty());
+    Ok(())
+}
+
+/// `git clone --mirror` fetches every ref onto itself. Git then takes local branches back to where
+/// the server has them, and with `--prune` it deletes the others.
+#[test]
+fn fetching_and_pulling_in_a_mirror_leaves_its_branches_alone() -> io::Result<()> {
+    let f = Fixture::new()?;
+    let (origin, folder) = (f.root.join("origin"), f.root.join("mirror.git"));
+    git(
+        &f.root,
+        &["clone", "-q", "--mirror", "origin", "mirror.git"],
+    );
+    git(&folder, &["config", "core.autocrlf", "false"]);
+    let project = f.store.add(&folder)?;
+    let path = f.store.create_worktree(&project, "feature", None)?.path;
+    let own = |name: &str| {
+        git(&path, &["commit", "-q", "--allow-empty", "-m", name]);
+        git(&path, &["branch", "-f", name]);
+        git(&folder, &["rev-parse", name])
+    };
+    // Neither is on the server, and it has another commit on main.
+    let (kept, main) = (own("kept"), own("main"));
+    git(
+        &path,
+        &[
+            "push",
+            "-q",
+            origin.to_str().unwrap(),
+            "HEAD~2:refs/heads/feature",
+        ],
+    );
+    git(&origin, &["commit", "-q", "--allow-empty", "-m", "second"]);
+    let second = git(&origin, &["rev-parse", "HEAD"]);
+    let at = |name: &str| git(&folder, &["rev-parse", name]);
+    transfer(&path, Operation::Fetch, None, None)?;
+    assert_eq!(at("refs/remotes/origin/main"), second);
+    let pull = Operation::Pull { ff_only: true };
+    // There is nothing new on its branch, so only what comes along could change.
+    transfer(&path, pull, None, Some("feature"))?;
+    assert!(transfer_online(&path, pull, None, Some("main"), Some(&Online::default())).is_err());
+    assert!(transfer(&path, pull, None, Some("main")).is_err());
+    assert_eq!(
+        (at("kept"), at("main"), at("feature")),
+        (kept, main.clone(), main)
+    );
     Ok(())
 }
 
@@ -273,6 +356,98 @@ fn deleting_the_last_worktree_leaves_the_repository() -> io::Result<()> {
     assert!(f.store.preview_force_removal(&project, &folder).is_err());
     assert_eq!(f.store.remove(&folder)?, project);
     assert!(folder.join("HEAD").is_file());
+    Ok(())
+}
+
+/// Nothing has it checked out, and without it a new worktree would have nothing to start from.
+#[test]
+fn the_branch_that_its_head_names_is_not_offered_for_deletion() -> io::Result<()> {
+    let f = Fixture::new()?;
+    let folder = f.bare("store.git");
+    git(&folder, &["branch", "-m", "main", "trunk"]);
+    git(&folder, &["branch", "develop"]);
+    git(&folder, &["branch", "topic"]);
+    let project = f.store.add(&folder)?;
+    f.store.set_base(&folder, Some("develop"))?;
+    let head = git(&folder, &["rev-parse", "trunk"]);
+    for (name, offered) in [("trunk", false), ("topic", true)] {
+        let merged = |own| f.store.merged_branch(&project, name, &head, own);
+        assert_eq!(merged(None)?.is_some(), offered, "{name}");
+        let path = f.root.join(name);
+        let made = f
+            .store
+            .create_worktree_on_branch(&project, name, Some(&path), None)?;
+        assert_eq!(merged(Some(&made.path))?.is_some(), offered, "{name}");
+    }
+    Ok(())
+}
+
+#[test]
+fn a_worktree_whose_folder_is_missing_is_dropped_from_it_alone() -> io::Result<()> {
+    for name in ["store.git", "team/.bare", "left/.git"] {
+        let f = Fixture::new()?;
+        let folder = f.bare(name);
+        let project = f.store.add(&folder)?;
+        let before = entries(&folder);
+        let made = f.store.create_worktree(&project, "feature", None)?;
+        fs::write(made.path.join("file"), "staged\n")?;
+        git(&made.path, &["add", "."]);
+        fs::remove_dir_all(&made.path)?;
+        let listed = || Ok::<_, io::Error>(f.store.checkouts(&project)?.2.missing);
+        let missing = listed()?;
+        assert_eq!(missing.len(), 1, "{name}");
+        assert_eq!(missing[0].workspace.path, made.path);
+        assert!(f.store.workspaces(&project, false)?.is_empty());
+        // Nothing takes its place before that.
+        assert!(
+            f.store
+                .create_worktree(&project, "other", Some(&made.path))
+                .is_err()
+        );
+        let shown = f.store.preview_drop(&project, &missing[0])?;
+        assert_eq!(shown.staged, ["file"]);
+        assert_eq!(f.store.drop_registration(&project, &shown)?, None);
+        assert!(listed()?.is_empty());
+        assert_eq!(fs::read_dir(folder.join("worktrees"))?.count(), 0);
+        assert_eq!(entries(&folder), before, "{name}");
+        let head = made.head.unwrap();
+        assert_eq!(
+            git(&folder, &["rev-parse", "main", "feature"]),
+            format!("{head}\n{head}")
+        );
+        assert_eq!(
+            f.store
+                .create_worktree_on_branch(&project, "feature", None, None)?
+                .path,
+            made.path
+        );
+    }
+    Ok(())
+}
+
+/// Some keep the worktrees in the repository's own folder.
+#[test]
+fn a_worktree_inside_its_own_folder_is_deleted_without_the_rest_of_it() -> io::Result<()> {
+    let f = Fixture::new()?;
+    let folder = f.bare("store.git");
+    for name in ["clean", "edited"] {
+        git(&folder, &["worktree", "add", "-q", "-b", name, name]);
+    }
+    let project = f.store.add(&folder.join("clean"))?;
+    assert_eq!(project.path, folder);
+    let rows = f.store.workspaces(&project, false)?;
+    assert_eq!(rows.len(), 2);
+    let head = rows[0].head.as_deref().unwrap();
+    f.store
+        .remove_linked_worktree(&project, &folder.join("clean"), head, 0)?;
+    fs::write(folder.join("edited/file"), "unsaved\n")?;
+    let plan = f
+        .store
+        .preview_force_removal(&project, &folder.join("edited"))?;
+    f.store.force_remove_worktree(&project, &plan, || Ok(()))?;
+    assert!(!folder.join("clean").exists() && !folder.join("edited").exists());
+    assert_eq!(git(&folder, &["rev-parse", "main"]), head);
+    git(&folder, &["fsck", "--strict"]);
     Ok(())
 }
 

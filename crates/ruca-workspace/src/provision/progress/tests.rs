@@ -39,6 +39,14 @@ fn a_failure_is_said_without_progress_and_without_a_login() {
     // A token cut in two, a slash in a password, which Git takes for a path, and an SSH address.
     let long = format!("fatal: {} https://ghp_secret@host/", "x".repeat(480));
     assert!(!reason(long.as_bytes(), "https://host/a").contains("ghp"));
+    let token = "https://host.example/a.git?private_token=secret";
+    assert_eq!(
+        reason(
+            format!("fatal: unable to access '{token}/': no? try https://b/c?d again").as_bytes(),
+            token,
+        ),
+        "fatal: unable to access 'https://host.example/a.git': no? try https://b/c again"
+    );
     let odd = "https://me:pa/ss@host.example/name.git";
     let shown = reason(
         format!("fatal: unable to access '{odd}/': bad port").as_bytes(),

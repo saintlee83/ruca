@@ -345,6 +345,45 @@ fn unshallow_opens_a_terminal_in_the_repository_s_workspace_on_show() -> io::Res
     assert!(
         matches!(&app.next, Some(Navigation::Open(at, path)) if *at == project && *path == project.path)
     );
+    // Nothing starts in a bare repository's own folder.
+    let mut rows = app.store.workspaces(&project, false)?;
+    rows.retain(|w| !w.is_main);
+    let listing = app.listings.entry(project.path.clone()).or_default();
+    (listing.workspaces, listing.bare) = (rows, Some(Err(String::new())));
+    app.next = None;
+    assert_eq!(ask(&mut app), made);
+    assert!(matches!(&app.next, Some(Navigation::Open(_, path)) if *path == made));
+    Ok(())
+}
+
+#[test]
+fn no_worktree_and_no_folder_for_one_goes_into_a_bare_repository() -> io::Result<()> {
+    let temp = tempfile::tempdir()?;
+    let mut app = fixture(temp.path())?;
+    let folder = crate::provision::adding::tests::bare(temp.path())?;
+    let project = app.store.add(&folder)?;
+    let before = fs::read_dir(&folder)?.count();
+    let ctx = egui::Context::default();
+    app.project = Some(project.clone());
+    // A relative workspace directory is a folder inside each checkout, and this one is none.
+    app.settings.workspace_directory = ".ruca/trees".into();
+    let request = asked(&app, "placed");
+    app.start_creation(&ctx, request);
+    finish(&mut app, &ctx);
+    let Some(Navigation::Created(made)) = app.next.take() else {
+        panic!("{:?}", app.creation_error)
+    };
+    let managed = app.store.retirement_root(&project)?;
+    assert_eq!(made.workspace.path, managed.join("placed"));
+    // The first worktree is the only thing Git adds there.
+    assert_eq!(fs::read_dir(&folder)?.count(), before + 1);
+    let mut request = asked(&app, "typed");
+    request.path = crate::provision::typed_destination(&project, "trees/typed");
+    app.start_creation(&ctx, request);
+    finish(&mut app, &ctx);
+    let refused = app.creation_error.take().unwrap();
+    assert!(refused.contains("Type a whole path"), "{refused}");
+    assert!(!folder.join("trees").exists());
     Ok(())
 }
 

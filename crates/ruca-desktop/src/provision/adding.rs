@@ -39,11 +39,21 @@ struct Outcome {
 fn add(store: &Store, folder: &Path, several: bool) -> io::Result<Added> {
     // One folder without Git is asked about first, which several cannot be.
     if several && !is_repository(folder) {
-        return Err(io::Error::other(if folder.is_dir() {
-            "Not a Git repository. Add it on its own to open it as a folder."
-        } else {
-            "There is no such folder."
-        }));
+        // One that is closed to us or away says so.
+        let folder = ruca_workspace::canonical_path(folder).map_err(|e| match e.kind() {
+            io::ErrorKind::NotFound => io::Error::other("There is no such folder."),
+            _ => e,
+        })?;
+        folder.join(".git").try_exists()?;
+        return Err(io::Error::other(
+            match folder.ancestors().skip(1).find(|dir| is_repository(dir)) {
+                Some(around) => format!(
+                    "Inside the repository {}. Add that one instead.",
+                    around.display()
+                ),
+                None => "Not a Git repository. Add it on its own to open it as a folder.".into(),
+            },
+        ));
     }
     let (project, new) = store.add_new(folder)?;
     // Its row in the sidebar says it when they cannot be read.
@@ -146,7 +156,11 @@ impl Desktop {
         }
         if outcome.known.is_empty() && outcome.failed.is_empty() {
             let names: Vec<_> = outcome.added.into_iter().map(|(_, name)| name).collect();
-            toast::info(ctx, format!("Added {}", names.join(", ")));
+            let said = match names.len() {
+                many @ 6.. => format!("Added {many} projects"),
+                _ => format!("Added {}", names.join(", ")),
+            };
+            toast::info(ctx, said);
             return;
         }
         let shown = self.adding.outcome.get_or_insert_default();

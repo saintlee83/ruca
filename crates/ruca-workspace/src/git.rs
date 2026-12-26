@@ -188,7 +188,10 @@ pub(crate) fn root(path: &Path) -> io::Result<Option<PathBuf>> {
 
 /// Whether the folder is a bare repository by what is in it, without asking Git.
 pub fn is_bare(path: &Path) -> bool {
-    path.join("HEAD").is_file()
+    // It can be a link to a branch, which is no file while Git has that packed.
+    path.join("HEAD")
+        .symlink_metadata()
+        .is_ok_and(|head| !head.is_dir())
         && path.join("objects").is_dir()
         && path.join("refs").is_dir()
         && !path.join(".git").exists()
@@ -248,20 +251,24 @@ pub(crate) fn project_root(path: &Path) -> io::Result<Option<PathBuf>> {
 /// Refuses a bare repository that is among the tracked files of a checkout. Git takes in no
 /// `.git` folder, but all of a bare repository, with hooks and settings that start programs.
 fn own_files(bare: &Path) -> io::Result<()> {
-    let (Some(parent), Some(name)) = (bare.parent(), bare.file_name()) else {
-        return Ok(());
-    };
-    let tracked = git(parent)
-        .env("GIT_LITERAL_PATHSPECS", "1")
-        .args(["ls-files", "-z", "--"])
-        .arg(name)
-        .output()?;
-    // It fails where no checkout is around, or only the repository's own folder.
-    if tracked.status.success() && !tracked.stdout.is_empty() {
-        return Err(invalid(format!(
-            "{} is among the files of another repository, which could make Git start programs. Clone it to another place and add the clone.",
-            bare.display()
-        )));
+    // Not only the folder around it: that can be such a repository too, which tracks nothing.
+    let around = bare.ancestors().skip(1);
+    for checkout in around.filter(|dir| dir.join(".git").exists()) {
+        // Git compares names byte by byte, and the disk may not. So each is looked at there.
+        let heads = git(checkout)
+            .args(["ls-files", "-z", "--", ":(glob,icase)**/HEAD"])
+            .output()?;
+        let here = |head: &[u8]| {
+            let folder = checkout.join(git_path(head)).parent().map(canonical_path);
+            matches!(folder, Some(Ok(folder)) if folder == bare)
+        };
+        // It fails where `.git` leads to a bare repository, which has no files.
+        if heads.status.success() && heads.stdout.split(|byte| *byte == 0).any(here) {
+            return Err(invalid(format!(
+                "{} is among the files of another repository, which could make Git start programs. Clone it to another place and add the clone.",
+                bare.display()
+            )));
+        }
     }
     Ok(())
 }

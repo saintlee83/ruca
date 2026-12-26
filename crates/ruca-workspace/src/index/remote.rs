@@ -83,6 +83,29 @@ fn validate_remote(path: &Path, name: &str, push: bool) -> io::Result<()> {
     Ok(())
 }
 
+/// The refspec to fetch with where the configured ones write to local branches, as the
+/// `+refs/*:refs/*` of a mirror does: that takes each branch back to where the server has it, and
+/// with `--prune` it deletes those the server lacks, also one that is checked out.
+fn tracking_refspec(path: &Path, remote: &str) -> io::Result<Option<String>> {
+    let key = format!("remote.{remote}.fetch");
+    let out = git::git(path)
+        .args(["config", "--get-all", &key])
+        .output()?;
+    if out.status.code() == Some(1) {
+        return Ok(None);
+    }
+    let specs = git::checked(out)?;
+    let to_branches = String::from_utf8_lossy(&specs)
+        .lines()
+        .filter_map(|spec| spec.rsplit_once(':'))
+        .any(|(_, to)| match to.split_once('*') {
+            Some((to, _)) => "refs/heads/".starts_with(to) || to.starts_with("refs/heads/"),
+            // A name without `refs/` is a branch for Git.
+            None => to.starts_with("refs/heads/") || !to.is_empty() && !to.starts_with("refs/"),
+        });
+    Ok(to_branches.then(|| format!("+refs/heads/*:refs/remotes/{remote}/*")))
+}
+
 // Some older worktrees store a configured URL in branch.<name>.remote.
 fn configured_name(path: &Path, value: String) -> io::Result<String> {
     if safe_name(&value) || value == "." {
@@ -658,8 +681,13 @@ pub fn transfer_online(
         if let Some(name) = selected_branch {
             git::check_branch(path, name)?;
         }
+        let refspec = tracking_refspec(path, remote)?;
+        let mut args = vec!["fetch", "--prune", "--no-recurse-submodules"];
+        args.extend(refspec.is_some().then_some("--refmap="));
+        args.extend(["--", remote]);
+        args.extend(refspec.as_deref());
         run_online(
-            &["fetch", "--prune", "--no-recurse-submodules", "--", remote],
+            &args,
             "The fetch was stopped. Your files and local branches are as they were.",
         )?;
         return Ok(Target {
@@ -679,20 +707,26 @@ pub fn transfer_online(
     }
     match op {
         Operation::Pull { ff_only } => {
+            let refmap = tracking_refspec(path, remote)?.map(|spec| format!("--refmap={spec}"));
             let mut args = vec!["pull", "--no-recurse-submodules"];
             // Only the fetch leaves the files alone, so it goes first and can be stopped. The pull
             // is then from this repository, and does the rest as the user's configuration says.
             let mut from = [remote, dest];
             let fetched;
             if ff_only && online.is_some() {
+                let mut args = vec!["fetch", "--no-recurse-submodules"];
+                args.extend(refmap.as_deref());
+                args.extend(["--", remote, dest]);
                 run_online(
-                    &["fetch", "--no-recurse-submodules", "--", remote, dest],
+                    &args,
                     "The pull was stopped while it was fetching. Your files and local branches are as they were.",
                 )?;
                 // By its ID, as another fetch can write the file anew.
                 fetched = lines(path, &["rev-parse", "--verify", "FETCH_HEAD^{commit}"])?;
                 check_oid(&fetched)?;
                 from = [".", &fetched];
+            } else {
+                args.extend(refmap.as_deref());
             }
             if ff_only {
                 args.push("--ff-only");

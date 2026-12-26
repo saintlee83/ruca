@@ -112,7 +112,8 @@ fn login(source: &str) -> Option<&str> {
     odd.then(|| rest.rsplit_once('@'))?.map(|(login, _)| login)
 }
 
-/// `line` without the login of any address in it. The user's settings can add one to an address.
+/// `line` without the login of any address in it, and without what follows a `?` there, which can
+/// be a token. The user's settings can add either to an address.
 fn without_logins(line: &str) -> String {
     let mut shown = String::new();
     let mut rest = line;
@@ -124,7 +125,15 @@ fn without_logins(line: &str) -> String {
         shown.extend([before, "://"]);
         rest = &address[login..];
     }
-    shown + rest
+    shown += rest;
+    let ends = |c: char| c.is_whitespace() || matches!(c, '\'' | '"');
+    let mut plain = String::new();
+    for word in shown.split_inclusive(ends) {
+        let (word, end) = word.split_at(word.trim_end_matches(ends).len());
+        let kept = word.find('?').filter(|_| word.contains("://"));
+        plain.extend([&word[..kept.unwrap_or(word.len())], end]);
+    }
+    plain
 }
 
 #[cfg(test)]

@@ -678,14 +678,15 @@ struct NewWorktree {
 
 /// Where a new worktree goes under Orca's workspace directory: in a folder named after the
 /// project when asked, then one named after the branch, with its slashes as dashes. None
-/// without a directory set, which leaves the place to the store.
+/// without a directory set, which leaves the place to the store, and for a relative one in a bare
+/// repository, whose own folder is no place for worktrees.
 fn workspace_destination(
     settings: &state::Settings,
     project: &Project,
     branch: &str,
 ) -> Option<PathBuf> {
     let root = provision::expand_home(&settings.workspace_directory);
-    if root.as_os_str().is_empty() {
+    if root.as_os_str().is_empty() || !root.has_root() && project.is_bare() {
         return None;
     }
     // Orca's relative workspace directory is a folder inside each project.
