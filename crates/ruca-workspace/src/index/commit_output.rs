@@ -6,15 +6,23 @@ use std::{
 };
 
 fn read(mut pipe: impl Read) -> io::Result<String> {
-    const LIMIT: u64 = 64 * 1024;
+    const LIMIT: usize = 64 * 1024;
     let mut bytes = Vec::new();
-    pipe.by_ref().take(LIMIT).read_to_end(&mut bytes)?;
-    let truncated = io::copy(&mut pipe, &mut io::sink())? > 0;
-    let mut text = String::from_utf8_lossy(&bytes).trim_end().to_owned();
-    if truncated {
-        text.push_str("\n[Output truncated after 64 KiB]");
+    let mut truncated = false;
+    // The end says how it ended.
+    while pipe.by_ref().take(LIMIT as u64).read_to_end(&mut bytes)? > 0 {
+        let more = bytes.len().saturating_sub(LIMIT);
+        truncated |= more > 0;
+        bytes.drain(..more);
     }
-    Ok(text)
+    let text = String::from_utf8_lossy(&bytes);
+    let text = text.trim_end();
+    if !truncated {
+        return Ok(text.to_owned());
+    }
+    // What is left of a word cut in two can be the rest of a password.
+    let (_, text) = text.split_once(char::is_whitespace).unwrap_or_default();
+    Ok(format!("{text}\n[Output truncated to its last 64 KiB]"))
 }
 
 pub(super) fn run(command: &mut Command) -> io::Result<String> {
@@ -49,12 +57,22 @@ pub(super) fn run(command: &mut Command) -> io::Result<String> {
 #[cfg(test)]
 mod tests {
     #[test]
-    fn long_hook_output_is_drained_but_not_retained_in_memory() {
-        let bytes = "x".repeat(128 * 1024);
-        let mut input = bytes.as_bytes();
-        let out = super::read(&mut input).unwrap();
-        assert!(input.is_empty());
-        assert!(out.ends_with("[Output truncated after 64 KiB]"));
-        assert!(out.len() < 66_000);
+    fn of_long_hook_output_only_the_end_is_retained() {
+        let bytes = format!(
+            "first {}hunter2 {}end\n",
+            "x ".repeat(64),
+            "y ".repeat(32762)
+        );
+        // The cut goes through every place of the password.
+        for cut in 0..8 {
+            let bytes = format!("{bytes}{}", "z".repeat(cut));
+            let mut input = bytes.as_bytes();
+            let out = super::read(&mut input).unwrap();
+            assert!(input.is_empty());
+            assert!(out.ends_with("[Output truncated to its last 64 KiB]"));
+            assert!(out.contains("y end\n") && out.len() < 66_000);
+            assert!(!out.contains("first") && !out.contains("er2"), "{cut}");
+        }
+        assert_eq!(super::read(&b"all of it\n"[..]).unwrap(), "all of it");
     }
 }
