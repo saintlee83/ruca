@@ -118,9 +118,8 @@ impl Ports {
         }
     }
 
-    /// Share the bounded Ports scan between the browser landing page and
-    /// the panel. Only a completed, successful scan may trigger a reconnect.
-    #[cfg(target_os = "macos")]
+    /// Share the bounded Ports scan between the browser and the panel.
+    /// Only a completed, successful scan may trigger a reconnect.
     pub(crate) fn watch_browser(
         &mut self,
         ctx: &egui::Context,
@@ -495,6 +494,29 @@ mod tests {
             assert_eq!(ports.listed.len(), 4);
         }
     }
+
+    #[test]
+    fn the_address_bar_reads_the_ports_only_while_its_window_has_the_keyboard() -> io::Result<()> {
+        use crate::Tab;
+        let root = tempfile::tempdir()?;
+        let mut h = crate::tests::window(root.path())?;
+        let path = h.state().workspace.clone().unwrap();
+        let tabs = h.state_mut().benches.get_mut(&path).unwrap();
+        let pages = &mut tabs.browser_pages;
+        let id = pages.restore(ruca_sessions::Uuid::new_v4(), Some("https://a.example/"));
+        tabs.reveal(Tab::BrowserPage(id));
+        h.input_mut().focused = false;
+        h.run_steps(3);
+        let field = h.state().benches[&path].browser_pages.address_input(id);
+        h.ctx.memory_mut(|m| m.request_focus(field.unwrap()));
+        h.run_steps(2);
+        assert!(h.state().ports.read.is_none());
+        h.input_mut().focused = true;
+        h.run_steps(2);
+        assert!(h.state().ports.read.is_some());
+        Ok(())
+    }
+
     #[cfg(unix)]
     #[test]
     fn stop_process_spares_one_that_does_not_listen_where_it_was_listed() -> io::Result<()> {

@@ -1,10 +1,10 @@
 //! Browser-local commands are eligible only while a browser owns the active
 //! tab and no other editor, overlay or composition owns the keyboard.
-use super::{Browser, Told, address, egui, native, open_external, page_menu::Choice};
+use super::{Browser, Told, address, egui, native, open_external, page_menu::Choice, suggest};
 use crate::{Desktop, Tab, shortcuts};
 use egui::{Context, Event, Key, Modifiers};
 use std::path::Path;
-use url::Url;
+use url::{Position, Url};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Action {
@@ -250,6 +250,9 @@ impl Browser {
                     self.pending = None;
                     self.failure = None;
                     if let Some(accepted) = self.reported_url(&url) {
+                        if !finished {
+                            suggest::remember(ctx, &accepted, None);
+                        }
                         self.committed = Some(accepted);
                         if !editing {
                             self.url = url;
@@ -273,11 +276,26 @@ impl Browser {
                         self.annotate.left_page();
                     }
                 }
-                Told::Title(value) => self.title = clean_title(&value),
+                Told::Title(value) => {
+                    self.title = clean_title(&value);
+                    self.name_visit(ctx);
+                }
                 Told::Icon(turn, icon) => self.icon.answered(ctx, turn, icon),
                 Told::Dialog(asked) => self.page.dialogs.ask(asked),
                 Told::Found(id, matched) => self.find.found(id, matched),
-                Told::Moved(url) => self.moved(&url, editing),
+                Told::Moved(url) => {
+                    let page =
+                        |b: &Self| Some(b.committed.as_ref()?[..Position::AfterQuery].to_owned());
+                    let before = page(self);
+                    self.moved(&url, editing);
+                    // Scrolling through a page's headings is no visit.
+                    if page(self) != before
+                        && let Some(url) = &self.committed
+                    {
+                        suggest::remember(ctx, url, None);
+                        self.name_visit(ctx);
+                    }
+                }
                 Told::Failed {
                     url,
                     domain,
@@ -295,6 +313,17 @@ impl Browser {
         self.icon.poll(ctx);
         self.page.uploads.poll(ctx);
         (activate, popup)
+    }
+
+    /// Keeps the title with the address of the page in view, not with one that is on its way.
+    fn name_visit(&self, ctx: &Context) {
+        if self.page.wanted.is_none()
+            && self.pending.is_none()
+            && self.failure.is_none()
+            && let (Some(url), Some(title)) = (&self.committed, &self.title)
+        {
+            suggest::remember(ctx, url, Some(title));
+        }
     }
 }
 

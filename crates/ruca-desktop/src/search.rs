@@ -61,7 +61,7 @@ pub fn files(root: &Path) -> (Vec<PathBuf>, bool) {
 
 /// A name as it is compared: small letters, and composed as a keyboard types them. macOS keeps
 /// the decomposed names some programs write.
-fn fold(text: &str) -> String {
+pub(crate) fn fold(text: &str) -> String {
     if text.is_ascii() {
         text.to_ascii_lowercase()
     } else {
