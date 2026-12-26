@@ -149,10 +149,11 @@ fn told(shown: &Rewind, with_files: bool, before: bool) -> Vec<String> {
         lines.push(format!(
             "{gone} and the agent's work shown with them leave this chat."
         ));
-    } else if !had.is_empty() {
+    }
+    if shown.answered > 0 {
         lines.push(format!(
             "What you attached to your answers in this turn leaves the chat too: {}.",
-            had.join(" and ")
+            count(shown.answered, "file")
         ));
     }
     lines.push(if shown.starts_over() {

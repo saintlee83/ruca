@@ -17,11 +17,13 @@ pub(super) fn verb(step: &Step, live: bool) -> &str {
     }
     let edit = step.edit.as_ref().filter(|edit| !edit.landed);
     let told = step.started_ms.is_some() || edit.is_some();
+    // The name of an MCP server's tool stands after the verb.
+    let action = step.mcp().map_or(step.action.as_str(), |_| "Called");
     // A step kept before times were, or never seen to start, only says what it was.
     if !told {
-        return &step.action;
+        return action;
     }
-    let (doing, tried) = match step.action.as_str() {
+    let (doing, tried) = match action {
         THOUGHT => ("Thinking", THOUGHT),
         "Read" => ("Reading", "Tried to read"),
         "Edited" | "Wrote" | "Created" | "Deleted" => ("Editing", "Tried to edit"),
@@ -36,8 +38,8 @@ pub(super) fn verb(step: &Step, live: bool) -> &str {
     match (open, live) {
         (true, true) => doing,
         (true, false) => tried,
-        _ if step.failed && step.action != "Ran" => tried,
-        _ => &step.action,
+        _ if step.failed && action != "Ran" => tried,
+        _ => action,
     }
 }
 

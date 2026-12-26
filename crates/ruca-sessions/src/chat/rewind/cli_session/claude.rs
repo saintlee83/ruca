@@ -3,7 +3,9 @@
 //! The file is a tree: each record names the one before it, and what the user took back stays in
 //! it on a branch of its own. A fork starts from the branch that `claude --resume` would open, so
 //! that is the one to show.
-use super::{PROMPT_LIMIT, Provider, RESULT_LIMIT, Said, Talk, add, invalid, lines, missing, time};
+use super::{
+    PROMPT_LIMIT, Provider, RESULT_LIMIT, Said, Stop, Talk, add, invalid, lines, missing, time,
+};
 use crate::chat::{steps::sizes_said, wire};
 use serde::Deserialize;
 use serde_json::Value;
@@ -120,7 +122,7 @@ fn branch(file: &File) -> io::Result<Branch> {
 }
 
 /// What a message of the user's says, in the words of its text parts.
-fn words(content: &Value) -> String {
+pub(super) fn words(content: &Value) -> String {
     if let Some(text) = content.as_str() {
         return text.to_owned();
     }
@@ -143,7 +145,7 @@ fn words(content: &Value) -> String {
     said
 }
 
-fn between<'a>(text: &'a str, tag: &str) -> Option<&'a str> {
+pub(super) fn between<'a>(text: &'a str, tag: &str) -> Option<&'a str> {
     let (_, rest) = text.split_once(&format!("<{tag}>"))?;
     let (inner, _) = rest.split_once(&format!("</{tag}>"))?;
     Some(inner.trim()).filter(|inner| !inner.is_empty())
@@ -151,7 +153,7 @@ fn between<'a>(text: &'a str, tag: &str) -> Option<&'a str> {
 
 /// What the user typed, and whether it is a command. None for what Claude Code itself put into
 /// the conversation as the user's.
-fn typed(text: &str) -> Option<(String, bool)> {
+pub(super) fn typed(text: &str) -> Option<(String, bool)> {
     const OWN: [&str; 8] = [
         "<local-command-",
         "<bash-stdout",
@@ -180,7 +182,7 @@ fn is_human(origin: &Value) -> bool {
 }
 
 impl Talk {
-    fn claude(&mut self, record: &Value) {
+    pub(super) fn claude(&mut self, record: &Value) {
         let last = self.turns.back().map_or(0, |turn| turn.until);
         let at = time(&record["timestamp"]).unwrap_or(last);
         let content = &record["message"]["content"];
@@ -216,6 +218,18 @@ impl Talk {
                         add(&mut turn.answer, text, RESULT_LIMIT);
                     }
                     turn.over = !has("tool_use");
+                    turn.stop = match record["message"]["stop_reason"].as_str() {
+                        Some("end_turn" | "stop_sequence" | "max_tokens" | "refusal")
+                            if turn.over =>
+                        {
+                            Stop::Done
+                        }
+                        _ => Stop::Open,
+                    };
+                } else if record["isApiErrorMessage"] == true
+                    && let Some(turn) = self.turns.back_mut()
+                {
+                    turn.stop = Stop::Failed(words(content));
                 }
             }
             _ if has("tool_result") => self.turn(at).over = false,
@@ -225,7 +239,8 @@ impl Talk {
                     || !is_human(&record["origin"]);
                 let said = words(content);
                 if said.starts_with("[Request interrupted by user") {
-                    self.turn(at).over = false;
+                    let turn = self.turn(at);
+                    (turn.over, turn.stop) = (false, Stop::Interrupted);
                 } else if !own && let Some((message, command)) = typed(&said) {
                     let mut prompt = String::new();
                     add(&mut prompt, &message, PROMPT_LIMIT);

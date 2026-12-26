@@ -521,7 +521,14 @@ fn the_files_of_an_answer_in_the_last_turn_are_told_of() -> io::Result<()> {
     f.db.execute(insert, [item, said]).unwrap();
     let mut h = f.window();
     ask(&mut h, "Third question");
-    h.get_by_label("What you attached to your answers in this turn leaves the chat too: 1 file.");
+    const OWN: &str = "What you attached to your answers in this turn leaves the chat too: 1 file.";
+    h.get_by_label(OWN);
+    // Later messages are told of with the files they have themselves.
+    f.turn("Fourth question", "completed", &[])?;
+    let mut h = f.window();
+    ask(&mut h, "Third question");
+    h.get_by_label("1 later message and the agent's work shown with them leave this chat.");
+    h.get_by_label(OWN);
     Ok(())
 }
 
@@ -675,6 +682,10 @@ fn the_files_are_named_with_what_happens_to_each_before_the_user_agrees() -> io:
     // The turns were over before these were written.
     f.db.execute("UPDATE turns SET finished=2", []).unwrap();
     fs::write(f.workspace().join("a"), "two")?;
+    // Once the chat reads it, each turn gets a line more, which moves the messages.
+    wait(&mut h, |h| {
+        h.query_all_by_label("Worked for 0s").count() == 3
+    });
     asked_with_files(&mut h);
     h.get_by_label_contains("12 files were last changed while this chat was not working");
     // The smallest window has room for the buttons.

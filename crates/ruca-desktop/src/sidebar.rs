@@ -3064,13 +3064,11 @@ impl Desktop {
                         pos2(card.rect.left() + indent + 20.0, card.rect.top() + 5.0),
                         pos2(card.rect.right() - 8.0, card.rect.top() + 27.0),
                     );
-                    let edit = ui.put(
-                        at,
-                        egui::TextEdit::singleline(text)
-                            .id_salt(("workspace-name", &w.path))
-                            .font(theme::sans(13.5))
-                            .desired_width(at.width()),
-                    );
+                    let edit = egui::TextEdit::singleline(text)
+                        .font(theme::sans(13.5))
+                        .desired_width(at.width());
+                    let edit = controls::name_edit(("workspace-name", &w.path), edit);
+                    let edit = ui.put(at, edit);
                     controls::name(&edit, "Workspace name");
                     if !edit.has_focus() && !edit.lost_focus() {
                         edit.request_focus();
@@ -3431,7 +3429,7 @@ impl Desktop {
         }
         let placement = drag.finish(ui, p, self);
         let mut picked = self.picked.clone();
-        if picked::left(ui, ui.clip_rect()) {
+        if picked::left(ui, "workspace-list-area", ui.clip_rect()) {
             picked.clear();
         }
         picked.follow(&shown, pick);
@@ -3671,7 +3669,7 @@ impl Desktop {
             self.page = crate::Page::Workbench;
         }
         if let Some((key, read)) = mark_agent {
-            self.mark_items(&[key], read);
+            self.mark_shown(ui.ctx(), &[key], read);
         }
         if return_to_input {
             // Sidebar controls can surrender the composer on pointer down.
@@ -4303,14 +4301,13 @@ impl Desktop {
                     ui.label(RichText::new(text).size(13.0).color(p.muted_foreground));
                 };
                 let field = |ui: &mut Ui, label: &str, text: &mut String, hint: &str| {
+                    let edit = egui::TextEdit::singleline(text)
+                        .hint_text(hint)
+                        .desired_width(f32::INFINITY);
+                    let edit = controls::name_edit(label, edit);
                     let label =
                         ui.add(Label::new(RichText::new(label).size(13.0)).selectable(false));
-                    ui.add(
-                        egui::TextEdit::singleline(text)
-                            .hint_text(hint)
-                            .desired_width(f32::INFINITY),
-                    )
-                    .labelled_by(label.id)
+                    ui.add(edit).labelled_by(label.id)
                 };
                 // A dialog that asks for one name takes the keyboard and confirms on Enter.
                 let name_field = |ui: &mut Ui, name: &mut String| {

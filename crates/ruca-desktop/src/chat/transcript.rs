@@ -77,6 +77,29 @@ pub(super) struct Geometry {
 }
 
 impl Geometry {
+    /// For a view that is handed its turns: the next frame after this one, in which the turn at
+    /// `offset` is looked for again. With `all`, every turn is drawn.
+    pub(super) fn next(&mut self, offset: Option<f32>, all: bool) -> Self {
+        let mut rows = self.rows.iter();
+        let at = |offset| rows.rfind(|row| row.content_y <= offset);
+        Self {
+            restore: offset.and_then(at).copied(),
+            before: std::mem::take(&mut self.measured),
+            all,
+            ..Default::default()
+        }
+    }
+
+    /// How far that turn has moved.
+    pub(super) fn moved(&self) -> f32 {
+        self.shift.unwrap_or_default()
+    }
+
+    /// Find unfolds what it looks through: that room is not kept.
+    pub(super) fn forget(&mut self) {
+        self.measured.clear();
+    }
+
     pub(super) fn turn(&mut self, number: u64, top: f32, origin: f32) {
         let content_y = top - origin;
         self.rows.push(Anchor { number, content_y });

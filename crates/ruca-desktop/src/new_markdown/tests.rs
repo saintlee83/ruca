@@ -84,16 +84,18 @@ fn first_save_names_the_note_and_preserves_the_split_and_the_existing_target() -
     h.key_press_modifiers(Modifiers::COMMAND, Key::S);
     h.run_steps(3);
     send(&mut h, "회의록");
+    crate::tests::end_syllable(&mut h);
+    assert!(h.state().markdown_dialog.is_some());
     h.key_press(Key::Enter);
     h.run_steps(3);
     assert!(!workspace.join("untitled.md").exists());
-    assert_eq!(fs::read_to_string(workspace.join("회의록.md"))?, "draft");
+    assert_eq!(fs::read_to_string(workspace.join("회의록한.md"))?, "draft");
     let tabs = &h.state().benches[&workspace];
     assert!(tabs.in_group(tabs.front));
     assert_eq!(tabs.group_fronts().unwrap().1, tabs.front);
     assert!(tabs.untitled.is_empty());
     close(h.state_mut(), &workspace);
-    assert!(workspace.join("회의록.md").is_file());
+    assert!(workspace.join("회의록한.md").is_file());
     Ok(())
 }
 

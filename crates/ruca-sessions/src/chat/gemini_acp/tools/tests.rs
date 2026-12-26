@@ -64,6 +64,15 @@ fn a_call_is_one_line_from_its_start_to_its_result() {
     );
     assert_eq!(steps[0].output.as_deref(), Some("Read 3 lines"));
     assert!(steps[1].failed && !steps[0].failed);
+    assert_eq!(
+        (steps[0].file(), steps[0].line),
+        (Some("/w/src/a.rs"), None)
+    );
+    assert_eq!(steps[1].told(), ("cargo test\nmore", false));
+    assert_eq!(steps[2].file(), None);
+    let mut read = call("1", "read", "a.rs", &[]);
+    read["locations"] = json!([{"path": "/w/a.rs", "line": 7}]);
+    assert_eq!(told(&[(1, read)])[0].line, Some(7));
 }
 
 #[test]
@@ -240,8 +249,10 @@ fn what_open_calls_told_is_bounded() {
     assert_eq!((kept.len(), calls.0.len()), (steps::LIMIT, steps::LIMIT));
     let count = |text: &str| text.chars().count();
     for call in calls.0.values() {
-        assert!(count(&call.title) <= 201 && count(&call.kind) <= 201);
-        assert!(count(call.file.as_ref().unwrap()) <= 201);
+        assert!(count(&call.title.target) <= 201 && count(&call.kind) <= 201);
+        assert_eq!(count(call.title.told().0), 8 * 1024);
+        // Too long to name a file.
+        assert!(call.file.is_none());
         assert!(count(call.output.as_ref().unwrap()) <= 4097);
         assert!(count(&call.edit.as_ref().unwrap().patch) <= 8193);
     }

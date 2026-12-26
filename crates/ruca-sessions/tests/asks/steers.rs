@@ -12,7 +12,7 @@ impl Chat {
         Ok(message)
     }
 
-    fn steered(&self) -> io::Result<Vec<Value>> {
+    pub(super) fn steered(&self) -> io::Result<Vec<Value>> {
         fs::read_to_string(self.dir.join("steered.jsonl"))?
             .lines()
             .map(|line| Ok(serde_json::from_str(line)?))

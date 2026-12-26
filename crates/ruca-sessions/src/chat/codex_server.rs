@@ -454,7 +454,7 @@ fn item(item: &Value) -> Option<Value> {
     Some(match item["type"].as_str()? {
         "agentMessage" => json!({"type":"agent_message","id":id,"text":item["text"]}),
         "commandExecution" => json!({"type":"command_execution","id":id,"status":status,
-            "command":item["command"],"exit_code":item["exitCode"],
+            "command":item["command"],"cwd":item["cwd"],"exit_code":item["exitCode"],
             "aggregated_output":item["aggregatedOutput"]}),
         "fileChange" => {
             let changes = item["changes"].as_array().into_iter().flatten();
@@ -464,7 +464,8 @@ fn item(item: &Value) -> Option<Value> {
             json!({"type":"file_change","id":id,"status":status,"changes":changes})
         }
         "mcpToolCall" => {
-            json!({"type":"mcp_tool_call","id":id,"status":status,"tool":item["tool"],
+            json!({"type":"mcp_tool_call","id":id,"status":status,
+                "server":item["server"],"tool":item["tool"],
                 "result":{"content":item["result"]["content"]},"error":item["error"]})
         }
         "imageGeneration" => json!({"type":"image_generation","id":id,"status":item["status"],

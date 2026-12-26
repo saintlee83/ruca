@@ -6,7 +6,7 @@
 //! also when the run fails or Ruca ends.
 use super::*;
 use crate::chat::{
-    bots::delete,
+    bots::{by_hand::WAITS, delete},
     memory::{
         self, Entry,
         tidy::{Change, Snapshot},
@@ -211,7 +211,7 @@ impl Chats {
             }
             self.settle(delete::CHATS, &bot)?;
             let working = format!(
-                "SELECT count(*) FROM turns WHERE state IN ('queued','running') AND chat IN {}",
+                "SELECT count(*) FROM turns WHERE state IN ('queued','running') AND NOT {WAITS} AND chat IN {}",
                 delete::CHATS
             );
             if delete::count(&tx, &working, &bot)? > 0 {

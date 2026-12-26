@@ -293,6 +293,21 @@ fn an_output_the_agent_put_in_a_file_is_read_from_its_own_folder_only() -> io::R
 }
 
 #[test]
+fn a_turn_of_long_commands_stays_small_enough_to_be_written_with_each_event() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let chats = Store::at(&root.path().join("profile"))?.chats()?;
+    let turn = turn(&chats, root.path())?;
+    let script = format!("cat <<EOF\n{}EOF", "a line\n".repeat(1100));
+    let mut steps = vec![steps::step("Ran", &script); LIMIT];
+    chats.store_steps(turn, &mut steps)?;
+    let kept = read(&chats, turn);
+    assert_eq!(kept[LIMIT - 1].told(), (&*script, false));
+    assert!(kept[0].told().1 && script.starts_with(kept[0].told().0));
+    assert!(serde_json::to_string(&kept)?.len() < 900 * 1024);
+    Ok(())
+}
+
+#[test]
 fn long_outputs_are_looked_for_where_the_agent_was_told_to_keep_its_files() {
     let mut cmd = Command::new("agent");
     let of = |cmd: &Command, provider| folder(provider, cmd, Path::new("/w"));

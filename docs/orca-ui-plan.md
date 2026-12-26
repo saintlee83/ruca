@@ -1,6 +1,6 @@
 # Desktop UI implementation plan
 
-On December 26, 2026, **435 of 480 planned desktop UI tasks were complete (90.6%)**. Another 40 were partially implemented and 5 had yet to start. Each task counts once, regardless of size. These counts cover 37 phases. The original feature audit below used a different unit of measurement.
+On December 27, 2026, **436 of 482 planned desktop UI tasks were complete (90.5%)**. Another 41 were partially implemented and 5 had yet to start. Each task counts once, regardless of size. These counts cover 37 phases. The original feature audit below used a different unit of measurement.
 
 The November 30, 2026 audit grouped the user-facing features in Orca’s renderer (`ref/orca`) into 13 areas. A second reviewer checked each area against Ruca’s `orca-ui-rebuild` branch. Even a small difference in wording or layout counted as a partial match. The table records that initial audit. The numbered phases below track subsequent work.
 
@@ -326,7 +326,7 @@ Agents panel and session moves, built on chat vault and transcript APIs — 10 t
 - ✓ [S] Add Continue in terminal for a chat — `chat.rs`
 - ✓ [S] Copy the clicked terminal’s context and identifiers — `split.rs, terminal/context.rs`. Copy Session ID requires a known provider session from Continue in CLI.
 - ✓ [M] Add to chat from a terminal or editor selection — `split.rs, workbench.rs, chat.rs`
-- ◐ [L] Show a terminal agent as chat and switch back — `terminal/agent_chat.rs` — Local Claude, Codex, Gemini and Copilot conversations launched through Continue in CLI can switch in place, and the chat is refused while Claude Code has another conversation open there. A Claude Code, Copilot or OpenCode CLI started by hand in any terminal switches too, on macOS and Linux with Agent status hooks on: the chat shows its last 25 exchanges from its own history and types into the running CLI, which stays the only writer. It does not open or send while the agent works or asks, and the terminal's worker holds a message back when the shell or another program reads the terminal. A Codex or Gemini started by hand cannot switch: Codex 0.180.0 says only its state in the terminal and its hooks tell of `/new` only with the next prompt, and Gemini runs no hook when `/resume` opens another conversation. Neither can an automation's terminal, nor one opened before this release.
+- ◐ [L] Show a terminal agent as chat and switch back — `terminal/agent_chat.rs, chat/cli.rs` — Local Claude, Codex, Gemini and Copilot conversations launched through Continue in CLI can switch in place, and the chat is refused while Claude Code or Copilot has another conversation open there. A Claude Code, Copilot or OpenCode CLI started by hand in any terminal switches too, on macOS and Linux with Agent status hooks on. The chat is drawn like every other one, with Markdown, whole steps, changed files, links and Find, from the last 25 prompts of the agent's own history, and follows it while the agent works. Paths are told from the agent's folder. A managed Claude or Copilot shows the same once it has said that it has this conversation open. While the agent asks something, the chat says so, leads to the terminal and sends nothing, as a message could allow what is asked. Codex tells of its questions itself; Claude, Gemini and Copilot need Agent status hooks for it. To a CLI started by hand it does not send while the agent works either, and the terminal's worker holds a message back when the shell or another program reads the terminal. Codex and Gemini do not say which conversation they have open: their chat shows what Ruca has and the terminal's text, and one started by hand cannot switch. Neither can an automation's terminal, nor one opened before this release.
 
 ### 19. Agent status, notifications and activity
 
@@ -442,7 +442,7 @@ Orca shows a Bots section by default and ChatStore bots exist; local only, no co
 
 ### 26. Bots, part 2: panel, items and groups
 
-Rest of the local bot surfaces; some need small new backend — 13 tasks (S 0 · M 7 · L 6)
+Rest of the local bot surfaces; some need small new backend — 14 tasks (S 0 · M 8 · L 6)
 
 - ✓ [M] Show Needs you in the sidebar and Activity — `bots/needs.rs`, `bots/panel.rs`. A bot chat adds Home and Chats tabs to the right sidebar.
 - ✓ [M] Start an automation from a bot — `bots/sidebar.rs`, `bots/panel.rs`. Home lists the bot’s automations with their next run.
@@ -457,6 +457,7 @@ Rest of the local bot surfaces; some need small new backend — 13 tasks (S 0 ·
 - ◐ [L] Add Look around suggestions — `bots/look_around.rs`, `chat/schedule/look_around.rs`. A Codex or Claude bot looks when asked or at set times on weekdays, for what its owner says to look for, and reads only. A Claude look can only read and search files inside the workspace, without a shell, and needs Claude Code 2.1.347 or later. Its suggestions carry links, are marked until seen, and become planned items or are dismissed. Off until the owner turns it on for a bot. Connected apps remain.
 - ◐ [M] Add Hand to bot on cards — `sidebar.rs`, `bots/hand_over.rs`. A Git workspace's card menu starts one new chat of the picked bot, or of a bot made in the dialog, with the workspace's path, an optional goal and the agents open there by name and state. The dialog shows the whole message before it is sent. The agents keep running and are not told. The workspace stays where it is: Ruca's bots have no home of their own to move it under, and a bot cannot yet ask an agent in another tab where things stand.
 - ✓ [M] Import bots from another app or an export folder — `bots/editor/import.rs`. Notes from OpenClaw, Hermes, OpenBot or a folder become the bot's role and memory after a review. Logins, connectors, schedules, abilities, chats and pictures stay behind, and OpenBot's database is not read.
+- ✓ [M] Let a bot ask its owner — `ruca-sessions chat/bots/by_hand.rs`, `chat/asks.rs` — In turns the owner starts by hand, a bot asks for permission and asks questions, takes steered messages, and its subagents can be stopped. Its other work is refused as before. Not for bots: Plan mode, rewind, groups.
 
 ### 27. Plugins (local)
 
@@ -494,10 +495,11 @@ Visible sidebar features waiting on small new records (activity time, origin, hi
 
 ### 29. Chat stream details that need provider parsing
 
-Turn details need ruca_sessions to keep more of each provider's stream — 13 tasks (S 2 · M 8 · L 3)
+Turn details need ruca_sessions to keep more of each provider's stream — 14 tasks (S 2 · M 9 · L 3)
 
 - ✓ [M] Keep and show reasoning — `chat.rs`, `ruca-sessions chat/timing.rs` — Thought is collapsible. Claude's stream says how long it thought. Codex gives the thought only once it is done, so it has no time, and Gemini and OpenCode stream none.
 - ✓ [M] Show tool lines with tense, whole output, duration and exit code — `chat.rs step_line`, `chat/outputs.rs`, `chat/timing.rs`, `ruca-sessions chat/outputs.rs`, `chat/timing.rs`, `chat/steps/opencode.rs`, `chat/gemini_acp/tools.rs` — Up to 2 MiB of each output is kept. OpenCode prints a tool only once it ended, so its line has no running state. Gemini gives no exit code. Claude shortens a failed command's long output itself.
+- ◐ [M] Show the whole command, path and MCP server of each step — `chat/steps_whole.rs`, `ruca-sessions chat/steps.rs` — Under the pointer and unfolded, with copy, the folder it ran in and the line a read began at. File names open in the editor. Searches show pattern and folder. At most 512 KiB of commands for each turn. Open: the MCP server apart from the tool name for OpenCode and Copilot, and the file names of Gemini's `read_many_files`.
 - ✓ [S] Say in the running turn that the agent waits to try again — `chat/timing.rs`, `ruca-sessions chat/retries.rs` — Claude, Codex, OpenCode 1 over its server and Gemini with images tell; `opencode run`, Gemini's text stream and Copilot do not.
 - ✓ [M] Show per-edit diff cards and a changed-files rollup — `chat/edit_cards.rs`, `ruca-sessions chat/edits.rs, chat/edits/opencode.rs` — Edits by Claude, Gemini and OpenCode show their diff. Codex reports only paths, so its cards have none; neither has a file Gemini or OpenCode 2 overwrote whole. File changes per turn in the settings hides the rollup.
 - ✓ [M] Show the agent todo list card — `chat.rs`

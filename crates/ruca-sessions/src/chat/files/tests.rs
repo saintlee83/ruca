@@ -153,8 +153,15 @@ fn going_back_takes_the_files_of_later_messages_only() {
         .execute(clear, params![chat.to_string(), two - 1])
         .unwrap();
 
+    // The answer belongs to the message itself here, and to a later one below.
+    let place = "UPDATE chat_context_clears SET after_turn=?";
+    chats.db.execute(place, [two]).unwrap();
+    let shown = chats.review_rewind(chat, three).unwrap();
+    assert_eq!((shown.files, shown.answered, shown.later), (1, 1, 1));
+    chats.db.execute(place, [two - 1]).unwrap();
     let shown = chats.review_rewind(chat, two).unwrap();
-    assert_eq!((shown.files, shown.pictures, shown.later), (3, 0, 2));
+    assert_eq!((shown.files, shown.answered), (3, 0));
+    assert_eq!((shown.pictures, shown.later), (0, 2));
     chats.rewind(&shown).unwrap();
     assert_eq!(stored(&chats, chat), [kept.id]);
     // The copies wait, also for days, until the rewind can't be undone any more.
@@ -192,8 +199,139 @@ fn the_file_of_an_answer_is_found_without_going_through_the_turns() {
     // Whoever goes through the steps fails at these.
     let sql = "UPDATE turns SET steps='{' WHERE number=?";
     chats.db.execute(sql, [turn]).unwrap();
+    let old = "UPDATE chat_attachments SET updated=1";
+    chats.db.execute(old, []).unwrap();
     let (chat, id) = (chat.to_string(), answered.id.to_string());
     assert!(!chats.forget_unsent(&chat, &id).unwrap());
+}
+
+#[test]
+fn what_was_stored_before_the_computer_slept_can_still_be_sent() {
+    let root = tempfile::tempdir().unwrap();
+    let (chats, chat) = chats(root.path());
+    let [sent, gone] = ["sent", "gone"].map(|name| file(&chats, chat, name));
+    let old = "UPDATE chat_attachments SET updated=1";
+    chats.db.execute(old, []).unwrap();
+    chats.renew_attachments(chat, &[sent.id]).unwrap();
+    // A clean-up that found it old just before.
+    let forget = |file: &Attached| chats.forget_unsent(&chat.to_string(), &file.id.to_string());
+    assert!(!forget(&sent).unwrap() && forget(&gone).unwrap());
+    assert_eq!(stored(&chats, chat), [sent.id]);
+    // A message must not name a file that is not there.
+    let both = [sent.id, gone.id];
+    assert!(chats.renew_attachments(chat, &both).is_err());
+}
+
+#[test]
+fn what_went_into_a_turn_is_found_without_reading_what_the_others_did() {
+    let root = tempfile::tempdir().unwrap();
+    let (chats, chat) = chats(root.path());
+    let sent = file(&chats, chat, "a.pdf");
+    let picture = attachments::store(&chats.db, chat, "a.png", b"a").unwrap();
+    let steps = json!([{"action":"Steered","target":notes(std::slice::from_ref(&sent)),
+        "steer":{"images":[picture],"after":0}}]);
+    // Whoever goes through all of them fails at these.
+    for steps in ["{", &steps.to_string(), "{"] {
+        let turn = asked(&chats, chat, "Go on");
+        let sql = "UPDATE turns SET steps=? WHERE number=?";
+        chats.db.execute(sql, params![steps, turn]).unwrap();
+    }
+    for id in [sent.id, picture] {
+        assert!(attachments::in_use(&chats.db, chat, id, true).unwrap());
+        // To take a file out of the history, only what still waits keeps it.
+        assert!(!attachments::in_use(&chats.db, chat, id, false).unwrap());
+    }
+    let unused = attachments::store(&chats.db, chat, "b", b"b").unwrap();
+    assert!(!attachments::in_use(&chats.db, chat, unused, true).unwrap());
+}
+
+#[test]
+fn a_file_stored_for_a_message_that_never_came_goes_after_a_day() {
+    let root = tempfile::tempdir().unwrap();
+    let (chats, chat) = chats(root.path());
+    let store = |name: &str| {
+        let id = chats.attachment_to_send(chat, name, 1).unwrap().id;
+        chats.attachment_append(chat, id, 0, b"a").unwrap();
+        chats.attachment_commit(chat, id).unwrap();
+        id
+    };
+    let laid = |name: &str| chats.lay_file(chat, store(name)).unwrap();
+    let with = |file: &Attached| notes(std::slice::from_ref(file));
+    let [asks, back, queued, answered, steered, gone, copied] = [
+        "asks", "back", "queued", "answered", "steered", "gone", "copied",
+    ]
+    .map(laid);
+    let [pictured, waits, lost, new, text] = ["1.png", "2.png", "lost", "new", "text"].map(store);
+    let first = asked(&chats, chat, &with(&asks));
+    let sql = "INSERT INTO chat_asks(item,chat,session,created,label,state,said)
+        SELECT 'i',chat,session,1,'Q?','done',? FROM turns WHERE number=?";
+    chats
+        .db
+        .execute(sql, params![with(&answered), first])
+        .unwrap();
+    let steps =
+        json!([{"action":"Steered","target":with(&steered),"steer":{"images":[],"after":0}}]);
+    let sql = "UPDATE turns SET steps=?,image_ids=? WHERE number=?";
+    let images = json!([pictured]).to_string();
+    chats
+        .db
+        .execute(sql, params![steps.to_string(), images, first])
+        .unwrap();
+    // A rewind took this one away, and can still be undone.
+    let last = asked(&chats, chat, &with(&back));
+    let clear = "CREATE TABLE IF NOT EXISTS chat_context_clears(request TEXT PRIMARY KEY,
+        chat TEXT NOT NULL,version TEXT NOT NULL,after_turn INTEGER NOT NULL)";
+    chats.db.execute_batch(clear).unwrap();
+    let clear = "INSERT INTO chat_context_clears VALUES('r',?,'v',?)";
+    let place = params![chat.to_string(), first];
+    chats.db.execute(clear, place).unwrap();
+    let shown = chats.review_rewind(chat, last).unwrap();
+    chats.rewind(&shown).unwrap();
+    let waiting = chats.queue_add(chat, with(&queued)).unwrap();
+    let sql = "UPDATE chat_prompts SET image_ids=?";
+    chats.db.execute(sql, [json!([waits]).to_string()]).unwrap();
+    // Drafts have these, one of which has its copy on the disk too.
+    for id in [copied.id, text] {
+        chats.attachment_drafted(chat, id).unwrap();
+    }
+    // What another program stores for a message of its own waits as long as it likes.
+    let kept = attachments::store(&chats.db, chat, "kept", b"a").unwrap();
+    let old = "UPDATE chat_attachments SET updated=1 WHERE id!=?";
+    chats.db.execute(old, [new.to_string()]).unwrap();
+
+    let marked = || -> u64 {
+        let sql = "SELECT count(*) FROM chat_unsent_files";
+        chats.db.query_row(sql, [], |r| r.get(0)).unwrap()
+    };
+    assert_eq!(marked(), 12);
+    chats.tidy_unsent_files().unwrap();
+    let mut left = [
+        asks.id,
+        queued.id,
+        answered.id,
+        steered.id,
+        pictured,
+        waits,
+        new,
+        kept,
+        copied.id,
+        text,
+    ];
+    left.sort();
+    assert_eq!(stored(&chats, chat), left);
+    assert!(!left.contains(&lost) && !Path::new(&gone.path).exists());
+    for kept in [&asks, &back, &queued, &answered, &steered, &copied] {
+        assert!(Path::new(&kept.path).exists(), "{}", kept.name);
+    }
+    // What was sent is not looked for again.
+    assert_eq!(marked(), 3);
+    assert!(chats.attachment_drafted(chat, lost).is_err());
+    chats
+        .queue_delete(chat, waiting.id, waiting.revision)
+        .unwrap();
+    let undo = chats.rewind_undo(chat).unwrap().unwrap();
+    chats.undo_rewind(&undo, None).unwrap();
+    assert!(stored(&chats, chat).contains(&back.id));
 }
 
 #[test]

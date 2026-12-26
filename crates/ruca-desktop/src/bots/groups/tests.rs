@@ -86,18 +86,20 @@ fn a_group_is_made_renamed_and_given_other_members_from_the_sidebar() -> io::Res
     h.state_mut().bot_list.groups.renaming = Some((target, "Night".into()));
     h.run_steps(3);
     write(&mut h, " shift");
+    crate::tests::end_syllable(&mut h);
+    assert!(h.state().bot_list.groups.renaming.is_some());
     h.key_press(egui::Key::Enter);
     h.run_steps(2);
-    wait(&mut h, |h| settled(h) && front(h).2 == "Night shift");
+    wait(&mut h, |h| settled(h) && front(h).2 == "Night shift한");
     assert!(h.state().bot_list.groups.renaming.is_none());
-    assert_eq!(chats.group(group)?.name, "Night shift");
+    assert_eq!(chats.group(group)?.name, "Night shift한");
 
     wait(&mut h, |h| {
         h.state()
             .bot_list
             .groups
             .row(group)
-            .is_some_and(|row| row.group.name == "Night shift")
+            .is_some_and(|row| row.group.name == "Night shift한")
     });
     h.state_mut().group_action(&ctx, Ask::Members(group));
     h.run_steps(3);

@@ -100,14 +100,12 @@ pub(super) fn title(ui: &mut Ui, path: &Path, header: &Header) {
         return;
     };
     let writing = writing(ui.ctx(), header, Part::Title);
-    let field = ui.add_enabled(
-        !writing,
-        egui::TextEdit::singleline(&mut draft.editor.text)
-            // Undo must not bring back the title of another pull request.
-            .id_salt(("pr-title", header.revision.url()))
-            .hint_text("Pull request title")
-            .desired_width(f32::INFINITY),
-    );
+    let field = egui::TextEdit::singleline(&mut draft.editor.text)
+        .hint_text("Pull request title")
+        .desired_width(f32::INFINITY);
+    // Undo must not bring back the title of another pull request.
+    let field = controls::name_edit(("pr-title", header.revision.url()), field);
+    let field = ui.add_enabled(!writing, field);
     let entered = field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
     finish(ui, path, header, Part::Title, &mut open, None, entered);
 }

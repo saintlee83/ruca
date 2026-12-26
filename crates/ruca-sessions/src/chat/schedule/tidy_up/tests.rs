@@ -99,6 +99,23 @@ fn changes(id: impl Fn(&str) -> String) -> Vec<Change> {
 }
 
 #[test]
+fn a_question_left_open_does_not_hold_the_night_back() -> io::Result<()> {
+    let f = Fixture::new(&["One"])?;
+    let home = f.chats.open_bot_thread(f.bot, "home")?;
+    let mine = Uuid::new_v4();
+    f.sql(&format!(
+        "INSERT INTO turns(chat,session,prompt,state,created) VALUES('{home}','{mine}','Hi','running',{})",
+        now()
+    ));
+    assert_eq!(f.claim(f.night + 1), None);
+    f.sql(&format!(
+        "INSERT INTO chat_asks(item,chat,session,created,label,state) VALUES('i','{home}','{mine}',1,'Bash','pending')"
+    ));
+    assert!(f.claim(f.night + 1).is_some());
+    Ok(())
+}
+
+#[test]
 fn a_night_is_claimed_once_and_only_when_it_is_owed() -> io::Result<()> {
     let f = Fixture::new(&["One"])?;
     let (chats, bot, night) = (&f.chats, f.bot, f.night);

@@ -1483,7 +1483,7 @@ impl Browser {
     }
 }
 
-fn select_all(ctx: &egui::Context, field: &egui::Response, text: &str) {
+pub(crate) fn select_all(ctx: &egui::Context, field: &egui::Response, text: &str) {
     use egui::text::{CCursor, CCursorRange};
     field.request_focus();
     if let Some(mut state) = egui::TextEdit::load_state(ctx, field.id) {

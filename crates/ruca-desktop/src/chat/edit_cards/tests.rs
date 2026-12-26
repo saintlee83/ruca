@@ -34,7 +34,7 @@ fn failed(path: &str) -> Step {
 
 pub(in crate::chat) struct Window {
     pub chat: Chat,
-    asked: Vec<String>,
+    pub asked: Vec<String>,
 }
 
 /// A conversation whose finished turns took these steps, in a pane of its own.
@@ -130,7 +130,7 @@ fn a_card_unfolds_its_diff_and_its_path_opens_the_file() -> io::Result<()> {
         path: root.path(),
         root: &folder,
     };
-    let found = crate::chat::file_link(link, scope).unwrap();
+    let found = crate::chat::file_link_from(link, scope, scope.path).unwrap();
     assert_eq!(found.path, Path::new("src/50% #a.rs"));
     Ok(())
 }

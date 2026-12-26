@@ -361,8 +361,8 @@ impl Desktop {
             ui.push_id(("bot-row", bot.id), |ui| {
                 if let Some((_, name)) = self.renaming_bot.as_mut().filter(|(id, _)| *id == bot.id)
                 {
-                    let field =
-                        ui.add(egui::TextEdit::singleline(name).desired_width(f32::INFINITY));
+                    let field = egui::TextEdit::singleline(name).desired_width(f32::INFINITY);
+                    let field = ui.add(controls::name_edit("name", field));
                     controls::name(&field, "Bot name");
                     if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
                         self.renaming_bot = None;
@@ -370,7 +370,7 @@ impl Desktop {
                         *asked = Some(Ask::Rename(bot.id, name.trim().to_owned()));
                     } else if field.lost_focus() {
                         self.renaming_bot = None;
-                    } else {
+                    } else if !field.has_focus() {
                         field.request_focus();
                     }
                     return;
@@ -607,7 +607,7 @@ impl Desktop {
             });
         }
         let list = Rect::from_x_y_ranges(ui.clip_rect().x_range(), top..=ui.cursor().top());
-        if done || picked::left(ui, list.intersect(ui.clip_rect())) {
+        if picked::left(ui, "bot-list-area", list) || done {
             several.clear();
         }
         several.follow(&ids, clicked);
@@ -752,6 +752,7 @@ pub(super) fn activity_line(
 ) -> bool {
     let kind = if row.kind == "thread" { "Chat" } else { "Run" };
     let state = match row.state.as_str() {
+        _ if row.asks.is_some() => "Needs you",
         "running" | "queued" => "Working",
         "completed" => "Done",
         "interrupted" => "Interrupted",

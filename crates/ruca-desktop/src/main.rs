@@ -2751,13 +2751,11 @@ impl Desktop {
                         let mut parent = |ui: &mut egui::Ui, path: &mut String| {
                             let label = field_label(ui, "Parent folder");
                             ui.horizontal(|ui| {
-                                let field = ui
-                                    .add(
-                                        egui::TextEdit::singleline(path)
-                                            .hint_text("/path/to/destination")
-                                            .desired_width(ui.available_width() - 90.0),
-                                    )
-                                    .labelled_by(label.id);
+                                let field = egui::TextEdit::singleline(path)
+                                    .hint_text("/path/to/destination")
+                                    .desired_width(ui.available_width() - 90.0);
+                                let field = controls::name_edit("parent", field);
+                                let field = ui.add(field).labelled_by(label.id);
                                 browse = ui.button("Choose folder").clicked();
                                 field
                             })
@@ -2775,13 +2773,11 @@ impl Desktop {
                                 }
                                 ui.add_space(6.0);
                                 let label = field_label(ui, "Other ways to add");
-                                let field = ui
-                                    .add(
-                                        egui::TextEdit::singleline(path)
-                                            .hint_text("A folder on this computer")
-                                            .desired_width(f32::INFINITY),
-                                    )
-                                    .labelled_by(label.id);
+                                let field = egui::TextEdit::singleline(path)
+                                    .hint_text("A folder on this computer")
+                                    .desired_width(f32::INFINITY);
+                                let field = controls::name_edit("folder", field);
+                                let field = ui.add(field).labelled_by(label.id);
                                 (!path.trim().is_empty(), field.lost_focus())
                             }
                             AddStep::Clone => {
@@ -2804,13 +2800,11 @@ impl Desktop {
                             }
                             AddStep::Create => {
                                 let label = field_label(ui, "Name");
-                                let named = ui
-                                    .add(
-                                        egui::TextEdit::singleline(name)
-                                            .hint_text("my-project")
-                                            .desired_width(f32::INFINITY),
-                                    )
-                                    .labelled_by(label.id);
+                                let named = egui::TextEdit::singleline(name)
+                                    .hint_text("my-project")
+                                    .desired_width(f32::INFINITY);
+                                let named = controls::name_edit("name", named);
+                                let named = ui.add(named).labelled_by(label.id);
                                 if ui.memory(|m| m.focused().is_none()) {
                                     named.request_focus();
                                 }
@@ -2913,14 +2907,12 @@ impl Desktop {
                         let label = field_label(ui, "Workspace name");
                         let field = ui
                             .horizontal(|ui| {
-                                let field = ui
-                                    .add(
-                                        egui::TextEdit::singleline(name)
-                                            .id_salt(("workspace-name", &form_project.path))
-                                            .hint_text("Automatic name")
-                                            .desired_width(ui.available_width() - 28.0),
-                                    )
-                                    .labelled_by(label.id);
+                                let field = egui::TextEdit::singleline(name)
+                                    .hint_text("Automatic name")
+                                    .desired_width(ui.available_width() - 28.0);
+                                let salt = ("workspace-name", &form_project.path);
+                                let field = controls::name_edit(salt, field);
+                                let field = ui.add(field).labelled_by(label.id);
                                 controls::emoji_picker(ui, name);
                                 field
                             })
@@ -2941,18 +2933,13 @@ impl Desktop {
                             .and_then(|s| s.base_ref);
                         let start = ui.add_enabled_ui(!source.review_head && !*existing_branch, |ui| ui
                             .horizontal(|ui| {
-                                let start = ui
-                                    .add(
-                                        egui::TextEdit::singleline(base)
-                                            .id_salt(("new-worktree-base", &form_project.path))
-                                            .hint_text(
-                                                default
-                                                    .clone()
-                                                    .unwrap_or("the project's base branch".into()),
-                                            )
-                                            .desired_width(ui.available_width() - 110.0),
-                                    )
-                                    .labelled_by(label.id);
+                                let usual = "the project's base branch";
+                                let start = egui::TextEdit::singleline(base)
+                                    .hint_text(default.as_deref().unwrap_or(usual))
+                                    .desired_width(ui.available_width() - 110.0);
+                                let salt = ("new-worktree-base", &form_project.path);
+                                let start = controls::name_edit(salt, start);
+                                let start = ui.add(start).labelled_by(label.id);
                                 // Orca's Set as default: the branch typed becomes the base.
                                 let typed = base.trim();
                                 let settable =
@@ -3251,14 +3238,12 @@ impl Desktop {
                                         .labelled_by(key)
                                     }));
                                     destination = Some(property_row(ui, "Destination", |ui, key| {
-                                        ui.add(
-                                            egui::TextEdit::singleline(path)
-                                                .id_salt(("new-worktree-destination", &form_project.path))
-                                                .hint_text(usual)
-                                                .font(theme::sans(12.5))
-                                                .desired_width(f32::INFINITY),
-                                        )
-                                        .labelled_by(key)
+                                        let field = egui::TextEdit::singleline(path)
+                                            .hint_text(usual)
+                                            .font(theme::sans(12.5))
+                                            .desired_width(f32::INFINITY);
+                                        let salt = ("new-worktree-destination", &form_project.path);
+                                        ui.add(controls::name_edit(salt, field)).labelled_by(key)
                                     }));
                                     // Orca's Checkout: a searchable list of the project's sparse
                                     // presets, with a new one or a change to one made right here.
@@ -8888,12 +8873,13 @@ mod tests {
             [".env"]
         );
         harness.get_by_label("Remove .env");
-        harness
-            .state_mut()
-            .settings_project
-            .as_mut()
-            .unwrap()
-            .adding = "../out".into();
+        // The key that ends a syllable adds none.
+        harness.get_by_label("Shared path").focus();
+        harness.run_steps(2);
+        end_syllable(&mut harness);
+        let page = harness.state_mut().settings_project.as_mut().unwrap();
+        assert_eq!((page.adding.as_str(), page.shared.len()), ("한", 1));
+        page.adding = "../out".into();
         harness.run_steps(1);
         harness.get_by_label("Add").scroll_to_me();
         harness.run_steps(12);
@@ -10497,6 +10483,64 @@ mod tests {
         }
     }
 
+    /// Types a syllable with an input method, with an Escape on the way, and ends it with Enter:
+    /// some leave these keys to the window as well.
+    pub(crate) fn end_syllable(harness: &mut egui_kittest::Harness<'_, Desktop>) {
+        use egui::{Event, ImeEvent};
+        let key = |key| Event::Key {
+            key,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: Default::default(),
+        };
+        let typing = |text: &str| Event::Ime(ImeEvent::Preedit(text.into()));
+        for events in [
+            vec![Event::Ime(ImeEvent::Enabled), typing("하")],
+            vec![key(egui::Key::Escape)],
+            vec![typing("한")],
+            vec![
+                Event::Ime(ImeEvent::Commit("한".into())),
+                key(egui::Key::Enter),
+            ],
+        ] {
+            harness.input_mut().events.extend(events);
+            harness.run_steps(2);
+        }
+    }
+
+    #[test]
+    fn the_key_that_ends_a_syllable_makes_no_workspace_and_no_project() -> io::Result<()> {
+        let root = tempfile::tempdir()?;
+        let repo = root.path().join("repo");
+        branched(&repo)?;
+        let store = Store::new(root.path().join("state"));
+        store.add(&repo)?;
+        let mut harness = egui_kittest::Harness::builder()
+            .with_size(egui::vec2(1280.0, 800.0))
+            .build_state(|ctx, app: &mut Desktop| app.show(ctx), Desktop::new(store)?);
+        configure_style(&harness.ctx);
+        harness.run_steps(2);
+        harness.state_mut().open_worktree_form();
+        harness.run_steps(3);
+        end_syllable(&mut harness);
+        let app = harness.state_mut();
+        assert!(matches!(&app.form, Some(Form::Worktree { name, .. }) if name == "한"));
+        assert!(app.creation.is_none());
+        app.form = Some(Form::Project {
+            step: AddStep::Create,
+            path: root.path().display().to_string(),
+            url: String::new(),
+            name: String::new(),
+        });
+        harness.run_steps(3);
+        end_syllable(&mut harness);
+        let app = harness.state();
+        assert!(matches!(&app.form, Some(Form::Project { name, .. }) if name == "한"));
+        assert!(app.provision.is_none() && !root.path().join("한").exists());
+        Ok(())
+    }
+
     #[test]
     fn a_card_is_renamed_in_place_and_escape_keeps_its_name() -> io::Result<()> {
         let root = tempfile::tempdir()?;
@@ -10545,6 +10589,8 @@ mod tests {
             .events
             .push(egui::Event::Text("two".into()));
         harness.run_steps(1);
+        end_syllable(&mut harness);
+        assert!(harness.state().renaming.is_some());
         harness.key_press(egui::Key::Enter);
         harness.run_steps(3);
         idle(&mut harness);

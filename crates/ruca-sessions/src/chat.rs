@@ -232,6 +232,8 @@ pub struct Turn {
 enum Admission {
     Queued(Uuid, u32),
     Manual,
+    /// Goes on with this turn, which was cut short.
+    Continues(Uuid),
     InteractiveApprovals,
     InteractiveQuestions,
     /// A claimed run, sent in its own chat or in the conversation it continues.
@@ -934,15 +936,16 @@ impl Chats {
         let automatic = matches!(admission, Admission::Schedule { .. } | Admission::Event);
         let interactive = matches!(admission, Admission::InteractiveApprovals);
         let questions = matches!(admission, Admission::InteractiveQuestions);
-        let asks = self.may_ask(id, info.provider, &admission)?;
-        let tx = (automatic || interactive || questions || asks || still_current.is_some())
+        let by_hand = self.by_hand(id, &admission)?;
+        let asks = by_hand && self.may_ask(id, info.provider)?;
+        let tx = (automatic || interactive || questions || by_hand || still_current.is_some())
             .then(|| rusqlite::Transaction::new_unchecked(&self.db, TransactionBehavior::Immediate))
             .transpose()
             .map_err(db_err)?;
         let db = tx.as_deref().unwrap_or(&self.db);
         let plan = match admission {
             Admission::Queued(..) => plans::on(db, &sid.to_string())?,
-            Admission::Manual if asks => plans::on(db, &id.to_string())?,
+            Admission::Manual | Admission::Continues(_) if asks => plans::on(db, &id.to_string())?,
             _ => false,
         };
         if plan && !asks {
@@ -985,6 +988,7 @@ impl Chats {
                 if !matches!(
                     admission,
                     Admission::Manual
+                        | Admission::Continues(_)
                         | Admission::InteractiveApprovals
                         | Admission::InteractiveQuestions
                 ) {
@@ -1003,6 +1007,9 @@ impl Chats {
         }
         if questions {
             self.enable_turn_questions(id, sid)?;
+        }
+        if by_hand {
+            bots::by_hand::mark(db, id, sid)?;
         }
         if asks {
             self.enable_asks(sid)?;
@@ -1161,6 +1168,7 @@ impl Chats {
     fn store_steps(&self, sid: Uuid, taken: &mut [steps::Step]) -> io::Result<()> {
         images::keep(&self.db, sid, taken);
         outputs::keep(&self.db, sid, taken);
+        steps::bound(taken);
         let taken = serde_json::to_string(taken)?;
         let store = "UPDATE turns SET steps=? WHERE session=?";
         self.keep(store, params![taken, sid.to_string()])

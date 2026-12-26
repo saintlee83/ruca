@@ -11,6 +11,8 @@ mod tests;
 /// What the owner was shown. A bot that holds something else by then is not deleted.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Contents {
+    /// What each of the numbers below counts, one by one: as many others are something else.
+    named: Vec<Vec<String>>,
     role: String,
     /// Its name when it was read, for the question.
     pub name: String,
@@ -86,6 +88,7 @@ const GOES: &[(&str, &str, &str)] = &[
     ("bot_unstarted_runs", "bot", "(?1)"),
     // The same file can be imported again.
     ("bot_profile_imports", "bot", "(?1)"),
+    ("chat_by_hand", "chat", CHATS),
     ("bot_threads", "bot", "(?1)"),
     ("bot_work", "bot", "(?1)"),
 ];
@@ -94,25 +97,36 @@ pub(in crate::chat) fn count(db: &Connection, sql: &str, key: &str) -> io::Resul
     db.query_row(sql, [key], |r| r.get(0)).map_err(db_err)
 }
 
-fn contents(db: &Connection, bot: &Bot, skills: u64) -> io::Result<Contents> {
+fn contents(db: &Connection, bot: &Bot, skills: Vec<String>) -> io::Result<Contents> {
     let key = bot.id.to_string();
-    let count = |sql: &str| count(db, sql, &key);
-    Ok(Contents {
+    let mut named = vec![skills];
+    let mut count = |sql: &str| -> io::Result<u64> {
+        let found = groups::ids(db, &format!("{sql} ORDER BY 1"), &key)?;
+        let count = found.len() as u64;
+        named.push(found);
+        Ok(count)
+    };
+    let mut contents = Contents {
+        named: vec![],
         role: bot.role.revision()?,
         name: bot.role.name.clone(),
         chats: count(
-            "SELECT count(*) FROM (SELECT chat FROM bot_threads WHERE bot=?1 UNION SELECT chat FROM bot_work WHERE bot=?1) c
+            "SELECT chat FROM (SELECT chat FROM bot_threads WHERE bot=?1 UNION SELECT chat FROM bot_work WHERE bot=?1) c
              WHERE EXISTS(SELECT 1 FROM turns WHERE chat=c.chat)",
         )?,
-        queued: count(&format!("SELECT count(*) FROM chat_prompts WHERE chat IN {CHATS}"))?,
-        items: count("SELECT count(*) FROM bot_items WHERE bot=?1")?,
-        memories: count("SELECT count(*) FROM bot_memory_facts WHERE bot=?1 AND text IS NOT NULL")?,
+        queued: count(&format!("SELECT id||' '||revision FROM chat_prompts WHERE chat IN {CHATS}"))?,
+        items: count("SELECT number||' '||revision FROM bot_items WHERE bot=?1")?,
+        memories: count("SELECT id||' '||version FROM bot_memory_facts WHERE bot=?1 AND text IS NOT NULL")?,
+        // Not when they run next, which goes on while the owner reads.
         automations: count(
-            "SELECT (SELECT count(*) FROM bot_schedules WHERE bot=?1)+(SELECT count(*) FROM bot_event_triggers WHERE bot=?1)",
+            "SELECT id||' '||name||' '||prompt FROM bot_schedules WHERE bot=?1
+             UNION ALL SELECT id||' '||name||' '||prompt FROM bot_event_triggers WHERE bot=?1",
         )?,
-        groups: count("SELECT count(*) FROM bot_group_members WHERE bot=?1")?,
-        skills,
-    })
+        groups: count("SELECT g FROM bot_group_members WHERE bot=?1")?,
+        skills: named[0].len() as u64,
+    };
+    contents.named = named;
+    Ok(contents)
 }
 
 /// Whether a queued message of one of these chats is being edited somewhere.
@@ -293,7 +307,7 @@ impl Chats {
         let tx = self.db.unchecked_transaction().map_err(db_err)?;
         let bot = self.bot(id)?;
         refuse(&tx, &key)?;
-        contents(&tx, &bot, self.count_bot_skills(id)?)
+        contents(&tx, &bot, self.bot_skill_names(id)?)
     }
 
     /// Returns the chats that are gone, those without any message.
@@ -304,7 +318,7 @@ impl Chats {
             Transaction::new_unchecked(&self.db, TransactionBehavior::Immediate).map_err(db_err)?;
         let bot = self.bot(id)?;
         refuse(&tx, &key)?;
-        if contents(&tx, &bot, self.count_bot_skills(id)?)? != *shown {
+        if contents(&tx, &bot, self.bot_skill_names(id)?)? != *shown {
             return Err(invalid(
                 "This bot changed since you were asked and was not deleted. Check it again.",
             ));

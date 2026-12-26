@@ -135,8 +135,11 @@ def part(kind, session=native, **more):
     tell("message.part.updated", session, part=more)
 
 
-def call(id, tool, status, session=native, own=None, **state):
-    part("tool", session, id=own or f"prt_{id}", tool=tool, callID=id, state={"status": status, "input": {}, **state})
+def call(id, tool, status, session=native, message=1, **state):
+    """The real one gives each part an id that no other has, in any session. The model's server
+    makes up the call's, and it can come again in another message."""
+    own = f"prt_{session}_{message}_{id}"
+    part("tool", session, id=own, tool=tool, callID=id, state={"status": status, "input": {}, **state})
 
 
 def ask(id, permission, patterns, metadata, session=native, **more):
@@ -203,8 +206,8 @@ def work(child, name, *more):
     part("text", child, id=f"prt_{name}1", text="", time={"start": 1})
     part("text", child, id=f"prt_{name}1", text=f"{name} first", time={"start": 1, "end": 2})
     ran = {"input": {"command": f"make {name}"}, "time": {"start": 1000, "end": 3000}}
-    call("c1", "bash", "running", child, own=f"prt_{name}2", **ran)
-    call("c1", "bash", "completed", child, own=f"prt_{name}2", output="ok", metadata={"exit": 0}, **ran)
+    call("c1", "bash", "running", child, **ran)
+    call("c1", "bash", "completed", child, output="ok", metadata={"exit": 0}, **ran)
     tokens = {"total": 110, "input": 60, "output": 10, "reasoning": 0, "cache": {"read": 40, "write": 0}}
     part("step-finish", child, reason="tool-calls", tokens=tokens)
 
@@ -216,11 +219,11 @@ def agents():
         task("c1", "Look", "running", "ses_a")
         task("c2", "Fetch", "running", "ses_b")
     work("ses_a", "a")
-    task("c9", "Dig", "running", inner, "ses_a")
+    task("c2", "Dig", "running", inner, "ses_a")
     work(inner, "c")
     part("text", inner, id="prt_c3", text="Dug", time={"start": 1, "end": 2})
     tell("session.idle", inner)
-    task("c9", "Dig", "completed", inner, "ses_a", output=report(inner, "Dug"))
+    task("c2", "Dig", "completed", inner, "ses_a", output=report(inner, "Dug"))
     work("ses_b", "b")
     call("c5", "webfetch", "running", "ses_b", input={"url": "http://a.test/"})
     of = {"tool": {"messageID": "msg_1", "callID": "c5"}}
@@ -238,8 +241,8 @@ def agents():
     task("c1", "Look", "completed", "ses_a", output=report("ses_a", "Seen"))
     # In the background, a task's call ends at once and its result comes as a message.
     begun = '<task id="ses_d" state="running">\n<task_result>\nWait\n</task_result>\n</task>'
-    task("c3", "Later", "running", "ses_d")
-    task("c3", "Later", "completed", "ses_d", output=begun)
+    task("c1", "Later", "running", "ses_d", message=2)
+    task("c1", "Later", "completed", "ses_d", message=2, output=begun)
     work("ses_d", "d")
     part("text", id="prt_s", synthetic=True, text=report("ses_d", "Late"))
     finish()

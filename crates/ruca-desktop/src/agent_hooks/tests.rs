@@ -31,6 +31,21 @@ fn only_events_the_release_knows_are_written() -> io::Result<()> {
 }
 
 #[test]
+fn a_conversation_that_branches_off_in_claude_is_told_also_with_hooks_from_before() -> io::Result<()>
+{
+    let temp = tempfile::tempdir()?;
+    let path = temp.path().join("settings.json");
+    apply(temp.path(), true, Some((2, 1, 358)))?;
+    let now = fs::read_to_string(&path)?;
+    let before = now.replace("startup|resume|clear|fork", "startup|resume|clear");
+    assert_ne!(before, now);
+    fs::write(&path, before)?;
+    apply(temp.path(), true, Some((2, 1, 358)))?;
+    assert_eq!(fs::read_to_string(&path)?, now);
+    Ok(())
+}
+
+#[test]
 fn a_test_cannot_reach_the_real_config() {
     // The refusal comes before the file is looked at.
     let real = std::env::home_dir().unwrap();

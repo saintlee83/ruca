@@ -54,6 +54,26 @@ pub(crate) fn keep_ime_focus(field: &Response, composing: bool) {
     }
 }
 
+/// A name typed on one line, which Enter saves and Escape gives up: not the Enter or Escape that
+/// an input method ends a syllable with. `salt` takes the place of the field's own.
+pub(crate) fn name_edit<'t>(
+    salt: impl std::hash::Hash,
+    edit: egui::TextEdit<'t>,
+) -> impl egui::Widget {
+    let salt = Id::new(salt);
+    move |ui: &mut Ui| {
+        let id = ui.make_persistent_id(salt);
+        let owns = ui.memory(|m| m.has_focus(id));
+        let kept = id.with("composing");
+        let mut composing = owns && ui.data(|data| data.get_temp(kept)).unwrap_or(false);
+        ime_navigation(ui, &mut composing, owns);
+        ui.data_mut(|data| data.insert_temp(kept, composing));
+        let field = ui.add(edit.id(id));
+        keep_ime_focus(&field, composing);
+        field
+    }
+}
+
 /// Names a control that says nothing itself, for a screen reader.
 pub fn name(response: &Response, name: &str) {
     response
@@ -1360,6 +1380,45 @@ pub fn column<R>(ui: &mut Ui, max_width: f32, add_contents: impl FnOnce(&mut Ui)
 mod tests {
     use super::{Glide, handle_band, shortcodes};
     use eframe::egui::{Rect, pos2};
+
+    #[test]
+    fn a_name_is_not_ended_by_the_key_that_ends_a_syllable() {
+        use eframe::egui::{Event, ImeEvent, Key, TextEdit};
+        let mut h = egui_kittest::Harness::builder().build_ui_state(
+            |ui, (name, ended): &mut (String, Vec<Key>)| {
+                let field = ui.add(super::name_edit("name", TextEdit::singleline(name)));
+                if field.lost_focus() {
+                    let keys = [Key::Enter, Key::Escape].into_iter();
+                    ended.extend(keys.filter(|key| ui.input(|i| i.key_pressed(*key))));
+                }
+                if !field.has_focus() {
+                    field.request_focus();
+                }
+            },
+            (String::new(), vec![]),
+        );
+        h.run_steps(2);
+        let mut send = |events: Vec<Event>| {
+            h.input_mut().events.extend(events);
+            h.run_steps(2);
+            h.state().clone()
+        };
+        let press = |key| Event::Key {
+            key,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: Default::default(),
+        };
+        let typing = |text: &str| Event::Ime(ImeEvent::Preedit(text.into()));
+        send(vec![Event::Ime(ImeEvent::Enabled), typing("하")]);
+        send(vec![press(Key::Escape)]);
+        send(vec![typing("한")]);
+        let end = Event::Ime(ImeEvent::Commit("한".into()));
+        assert_eq!(send(vec![end, press(Key::Enter)]), ("한".into(), vec![]));
+        assert_eq!(send(vec![press(Key::Enter)]).1, [Key::Enter]);
+        assert_eq!(send(vec![press(Key::Escape)]).1, [Key::Enter, Key::Escape]);
+    }
 
     #[test]
     fn a_long_list_of_paths_only_lays_out_what_it_shows() {

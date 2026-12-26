@@ -399,15 +399,19 @@ fn subagents_show_what_they_do_and_one_is_stopped_alone() -> io::Result<()> {
                 "Look well"
             );
             let chats = f.chats()?;
-            assert!(!chats.stop_subagent(f.id, working.session, "prt_c9")?);
-            assert!(chats.stop_subagent(f.id, working.session, "c2")?);
+            // Both have the same id from the model's server, in two sessions.
+            let look = working.steps[0].agent.as_ref().unwrap();
+            let dig = look.steps[2].id.as_deref().unwrap();
+            let fetch = working.steps[1].id.as_deref().unwrap();
+            assert!(!chats.stop_subagent(f.id, working.session, dig)?);
+            assert!(chats.stop_subagent(f.id, working.session, fetch)?);
             let refused = f.until(|chats| {
                 let stops = chats.subagent_stops(f.id)?.unwrap();
-                Ok(stops.asked.get("c2").cloned().flatten())
+                Ok(stops.asked.get(fetch).cloned().flatten())
             })?;
             assert!(refused.starts_with("OpenCode did not stop it."));
             fs::remove_file(f.dir.join("busy"))?;
-            assert!(chats.stop_subagent(f.id, working.session, "c2")?);
+            assert!(chats.stop_subagent(f.id, working.session, fetch)?);
             // Its request goes with it. The turn and the other one go on.
             f.until(|chats| Ok(chats.asks(f.id, None)?.is_empty().then_some(())))?;
             assert!(!f.answer(&ask, &Answer::Once)?);
@@ -461,7 +465,8 @@ fn an_output_that_opencode_put_in_a_file_is_kept_whole() -> io::Result<()> {
         let turn = f.settled()?;
         assert_eq!(turn.state, "completed", "{turn:?}");
         assert!(turn.steps[0].whole, "{turn:?}");
-        let all = f.chats()?.tool_output(turn.session, "c1")?.unwrap();
+        let id = turn.steps[0].id.as_deref().unwrap();
+        let all = f.chats()?.tool_output(turn.session, id)?.unwrap();
         assert_eq!(all.start.lines().count(), 9001);
         assert!(all.start.ends_with("THE END"));
         Ok(())

@@ -19,6 +19,8 @@ use std::{
     time::{Duration, Instant},
 };
 
+#[path = "asks/bots.rs"]
+mod bots;
 #[path = "asks/mcp.rs"]
 mod mcp;
 #[path = "asks/queues.rs"]

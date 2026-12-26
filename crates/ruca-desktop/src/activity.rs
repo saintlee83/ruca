@@ -434,7 +434,7 @@ impl Desktop {
                 self.next = Some(Navigation::Activity(workspace, None))
             }
             Some(Ask::Read(ids, read)) => {
-                self.mark_items(&ids, read);
+                self.mark_shown(ui.ctx(), &ids, read);
                 self.inbox.selected.clear();
                 self.inbox.focus = true;
             }
@@ -447,7 +447,7 @@ impl Desktop {
                     self.inbox.clear(row);
                     cleared.push(row.key);
                 }
-                self.mark_items(&cleared, true);
+                self.mark_shown(ui.ctx(), &cleared, true);
                 self.inbox.focus = true;
             }
             None => {}
@@ -603,14 +603,30 @@ impl Desktop {
         );
     }
 
+    /// Marks rows as the user asked to. A bot's chat has one mark in Orca, so what its row shows
+    /// is read or unread in the list of bots as well.
+    pub(crate) fn mark_shown(&mut self, ctx: &egui::Context, rows: &[ThreadKey], read: bool) {
+        let result = |row: &ThreadKey| match row {
+            ThreadKey::Chat(chat) => Some((*chat, self.inbox.native.result(*chat)?)),
+            ThreadKey::Terminal(_) => None,
+        };
+        let results = rows.iter().filter_map(result).collect();
+        self.mark_results(ctx, results, read);
+        self.mark(rows, read, native::Feed::read_shown);
+    }
+
     pub(crate) fn mark_items(&mut self, panes: &[ThreadKey], read: bool) {
+        self.mark(panes, read, native::Feed::read);
+    }
+
+    fn mark(&mut self, panes: &[ThreadKey], read: bool, seen: fn(&mut native::Feed, Uuid)) {
         // A visible terminal drops its automatic unread flag on every paint.
         // An explicit Activity mark lasts until the user reads or opens that row.
         let panes: std::collections::HashSet<_> = panes.iter().copied().collect();
         if read {
             for key in &panes {
                 if let ThreadKey::Chat(chat) = key {
-                    self.inbox.native.read(*chat);
+                    seen(&mut self.inbox.native, *chat);
                 }
             }
             self.inbox

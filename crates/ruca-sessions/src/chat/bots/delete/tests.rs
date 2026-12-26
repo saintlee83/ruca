@@ -198,6 +198,10 @@ fn a_bot_goes_with_all_it_holds_and_leaves_its_chats_and_the_other_bot_alone() -
     let (chats, bot, other) = (&f.chats, f.bot, f.other);
     let home = chats.open_bot_thread(bot, "home")?;
     let review = chats.open_bot_thread(bot, "Review")?;
+    f.sql(
+        "INSERT INTO chat_by_hand(id,chat) VALUES('mine',?)",
+        [review.to_string()],
+    );
     let blank = chats.start_bot_session(bot, Uuid::new_v4())?.session_id;
     let run = f.work(bot, "Nightly")?;
     let never = f.work(bot, "Never ran")?;
@@ -288,6 +292,8 @@ fn a_bot_goes_with_all_it_holds_and_leaves_its_chats_and_the_other_bot_alone() -
         "{left:?}"
     );
     assert_eq!(its(f.naming(&[other.to_string()])), before);
+
+    assert_eq!(f.count("SELECT count(*) FROM chat_by_hand"), 0);
 
     // Its chats are the owner's now, under the names they had, and nothing goes on by itself.
     for (chat, title) in [
@@ -410,7 +416,45 @@ fn a_change_after_the_question_deletes_nothing() -> io::Result<()> {
     let f = Fixture::new()?;
     let (chats, bot) = (&f.chats, f.bot);
     let home = chats.open_bot_thread(bot, "home")?;
-    let changes: [&dyn Fn() -> io::Result<()>; 6] = [
+    let item = f.item(bot, "First")?;
+    let (spare, unused) = (f.work(bot, "Spare")?, f.work(bot, "Unused")?);
+    f.turn(spare, "completed");
+    let queued = chats.queue_add(home, "Now".into())?;
+    chats.edit_memory(bot, None, Some("Old fact"), None)?;
+    let folder = chats.bot_skills_folder(bot);
+    fs::create_dir_all(folder.join("one"))?;
+    fs::write(folder.join("one/SKILL.md"), "")?;
+    let changes: [&dyn Fn() -> io::Result<()>; 12] = [
+        // As many as before, but not the same ones.
+        &|| {
+            f.item(bot, "Second")?;
+            f.give(bot, item, 1, f.other)
+        },
+        &|| {
+            f.sql(
+                "UPDATE turns SET chat=? WHERE chat=?",
+                [unused.to_string(), spare.to_string()],
+            );
+            Ok(())
+        },
+        &|| {
+            chats.queue_delete(home, queued.id, queued.revision)?;
+            chats.queue_add(home, "Then".into()).map(|_| ())
+        },
+        &|| {
+            chats
+                .edit_memory(bot, Some("Old fact"), Some("Changed fact"), None)
+                .map(|_| ())
+        },
+        &|| fs::rename(folder.join("one"), folder.join("two")),
+        &|| {
+            f.sql(
+                "UPDATE bot_schedules SET prompt='Something else' WHERE bot=?",
+                [bot.to_string()],
+            );
+            Ok(())
+        },
+        // More than before.
         &|| f.item(bot, "New").map(|_| ()),
         &|| {
             chats
@@ -428,6 +472,15 @@ fn a_change_after_the_question_deletes_nothing() -> io::Result<()> {
         },
         &|| chats.rename_bot(bot, "Another name"),
     ];
+    chats.save_prompt(bot, "daily", "Look")?;
+    chats.schedule(bot, "daily", 3600, false, true)?;
+    // When it runs next is no news.
+    let shown = chats.review_bot_deletion(bot)?;
+    f.sql(
+        "UPDATE bot_schedules SET next_ms=next_ms+1 WHERE bot=?",
+        [bot.to_string()],
+    );
+    assert_eq!(chats.review_bot_deletion(bot)?, shown);
     for change in changes {
         let shown = chats.review_bot_deletion(bot)?;
         change()?;

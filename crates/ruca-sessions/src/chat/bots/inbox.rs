@@ -23,6 +23,9 @@ pub struct Entry {
     pub finished_ms: Option<u64>,
     pub version: String,
     pub unseen: bool,
+    /// The start of what its running turn asks the owner, as the agent wrote it.
+    #[serde(skip)]
+    pub asks: Option<String>,
 }
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -73,6 +76,7 @@ fn entry(row: &rusqlite::Row<'_>) -> rusqlite::Result<Entry> {
         finished_ms: row.get(6)?,
         version: row.get(7)?,
         unseen: row.get(8)?,
+        asks: row.get(10)?,
     })
 }
 
@@ -118,7 +122,9 @@ impl Chats {
         Ok(format!(
             "{ACTIVITY}, seen AS ({seen})
             SELECT a.chat,a.kind,a.title,a.created,a.number,a.state,a.finished,a.version,
-                   s.version IS NOT a.version AS unseen,coalesce(a.finished,a.started,a.created)
+                   s.version IS NOT a.version AS unseen,coalesce(a.finished,a.started,a.created),
+                   (SELECT substr(q.label,1,200) FROM chat_asks q WHERE q.chat=a.chat AND q.state='pending'
+                    ORDER BY q.rowid LIMIT 1)
             FROM activity a LEFT JOIN seen s ON s.chat=a.chat"
         ))
     }
@@ -231,6 +237,28 @@ impl Chats {
             ));
         }
         tx.commit().map_err(db_err)
+    }
+
+    /// Marks the results that were shown of these chats as read or unread for the bots they belong
+    /// to. One that is no longer its chat's latest is left alone, and so is a chat of no bot.
+    pub fn mark_results(&self, shown: &[(Uuid, String)], read: bool) -> io::Result<()> {
+        for (chat, version) in shown {
+            let Some(bot) = self.bot_of_chat(*chat)? else {
+                continue;
+            };
+            if read {
+                match self.mark_bot_chat_seen(bot, *chat, version) {
+                    Err(error) if error.kind() == io::ErrorKind::InvalidInput => {}
+                    marked => marked?,
+                }
+            } else if has(&self.db, "bot_chat_seen")? {
+                let sql = "DELETE FROM bot_chat_seen WHERE bot=? AND chat=? AND version=?";
+                self.db
+                    .execute(sql, params![bot.to_string(), chat.to_string(), version])
+                    .map_err(db_err)?;
+            }
+        }
+        Ok(())
     }
 
     /// Marks what a bot finished up to `latest` as read, the time `visit_bot_activity` gave
@@ -356,6 +384,56 @@ mod tests {
         let old = chats.open_bot_thread(bot, "Old")?;
         chats.mark_bot_read(bot, 10, &[old])?;
         assert_eq!(unread(bot)?, ["Old"]);
+        Ok(())
+    }
+
+    #[test]
+    fn only_the_result_that_was_shown_is_marked_for_the_bot_of_a_chat() -> io::Result<()> {
+        let root = tempfile::tempdir()?;
+        let folder = root.path().canonicalize()?;
+        let chats = crate::Store::at(&root.path().join("profile"))?.chats()?;
+        let role = Role {
+            name: "One".into(),
+            purpose: "Review".into(),
+            watches: None,
+            does: None,
+            reports: None,
+        };
+        let bot = chats.register_bot(&folder, Provider::Codex, role)?;
+        let chat = chats.open_bot_thread(bot, "Daily")?;
+        let of_nobody = chats.create(&folder, Provider::Codex)?;
+        let turn = |state: &str, at: u64| {
+            let sql = "INSERT INTO turns(chat,session,prompt,state,created,finished)
+                VALUES(?,?,'private',?,?,?)";
+            let session = Uuid::new_v4().to_string();
+            let values = params![chat.to_string(), session, state, at, at];
+            chats.db.execute(sql, values).map_err(db_err)
+        };
+        let shown = || -> io::Result<Option<String>> {
+            Ok(chats
+                .activity_snapshot(chat, &folder)?
+                .and_then(|row| row.result()))
+        };
+        let unread = || -> io::Result<bool> {
+            let mut unread = false;
+            chats.visit_bot_activity(bot, |entry, _| unread |= entry.unseen)?;
+            Ok(unread)
+        };
+        assert_eq!(shown()?, None);
+        turn("completed", 3)?;
+        let first = (chat, shown()?.unwrap());
+        turn("failed", 5)?;
+        let second = (chat, shown()?.unwrap());
+        // It ended after the first one was shown.
+        chats.mark_results(&[first, (of_nobody, "1/completed/3".into())], true)?;
+        assert!(unread()?);
+        chats.mark_results(std::slice::from_ref(&second), true)?;
+        assert!(!unread()?);
+        chats.mark_results(std::slice::from_ref(&second), false)?;
+        assert!(unread()?);
+        let mut row = chats.activity_snapshot(chat, &folder)?.unwrap();
+        row.state = "running".into();
+        assert_eq!(row.result(), None);
         Ok(())
     }
 

@@ -1,6 +1,6 @@
 //! OpenCode's tool calls. `run --format json` prints each once, when it ended, with when it began.
 //! OpenCode 2 keeps the tool's own metadata one level further in than OpenCode 1.
-use super::{Step, file_name, picture, pictures, step, tool};
+use super::{Step, file_name, picture, pictures, step, tool, whole_path};
 use crate::chat::{edits, opened_pulls, outputs, subagents};
 use serde_json::Value;
 
@@ -23,6 +23,13 @@ pub(super) fn opencode(part: &Value) -> Vec<Step> {
     found
 }
 
+/// A part's own id. The model's server makes up the one of the call, and some give each call the
+/// same. OpenCode 2 has the call's in `id`.
+pub(in crate::chat) fn id(part: &Value) -> Option<&str> {
+    let ids = ["partID", "id", "callID"];
+    ids.iter().find_map(|key| part[key].as_str())
+}
+
 fn call(name: &str, part: &Value) -> Option<Step> {
     let (state, input) = (&part["state"], &part["state"]["input"]);
     let (said, error) = match state["status"].as_str() {
@@ -30,8 +37,7 @@ fn call(name: &str, part: &Value) -> Option<Step> {
         Some("error") => (state["error"].as_str().unwrap_or(""), true),
         _ => return None,
     };
-    let id = part["callID"].as_str().or(part["id"].as_str());
-    let id = id.map(str::to_owned);
+    let id = id(part).map(str::to_owned);
     if name == "todowrite" && !error {
         return Some(Step {
             id,
@@ -48,7 +54,13 @@ fn call(name: &str, part: &Value) -> Option<Step> {
     };
     let target = keys.iter().find_map(|key| input[key].as_str());
     let target = target.unwrap_or("");
-    let ran = action == "Ran";
+    let (ran, read) = (action == "Ran", action == "Read");
+    let path = match action {
+        "Read" => Some(target),
+        "Searched" => input["path"].as_str(),
+        "Ran" => input["workdir"].as_str(),
+        _ => None,
+    };
     let metadata = &state["metadata"];
     let exit = metadata["metadata"]["exit"].as_i64();
     let exit = exit.or(metadata["exit"].as_i64()).filter(|_| ran);
@@ -68,15 +80,13 @@ fn call(name: &str, part: &Value) -> Option<Step> {
         } else {
             vec![]
         },
-        viewed: Some(target).filter(|_| action == "Read").and_then(picture),
+        viewed: Some(target).filter(|_| read).and_then(picture),
+        path: path.and_then(whole_path),
+        line: input["offset"].as_u64().filter(|line| read && *line > 0),
         // The name of a tool Ruca does not know is cut like any other word of a line.
         ..step(
             &step("", action).target,
-            if action == "Read" {
-                file_name(target)
-            } else {
-                target
-            },
+            if read { file_name(target) } else { target },
         )
     })
 }

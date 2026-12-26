@@ -143,7 +143,8 @@ assert option("--permission-prompt-tool") == "stdio"
 assert option("--input-format") == option("--output-format") == "stream-json"
 start = json.loads(sys.stdin.readline())
 assert start["type"] == "user" and start["message"]["role"] == "user"
-mode = start["message"]["content"][-1]["text"]
+# A bot's first message has its role before what the owner wrote.
+mode = start["message"]["content"][-1]["text"].rsplit("Owner's current task:\n", 1)[-1]
 began()
 with open("modes", "a", encoding="utf-8") as f:
     f.write(f"{option('--permission-mode')}\n")

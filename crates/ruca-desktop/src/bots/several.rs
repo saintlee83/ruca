@@ -8,7 +8,7 @@ use super::{
 };
 use crate::{activity::ThreadKey, job::Job, sidebar::picked::Gesture, theme::Palette};
 use eframe::egui::{self, EventFilter, Key, Modifiers, Response, RichText, Ui};
-use ruca_sessions::Uuid;
+use ruca_sessions::{Uuid, chat::Chats};
 use std::{collections::BTreeSet, io, time::Duration};
 
 #[cfg(test)]
@@ -252,6 +252,39 @@ impl Desktop {
                 }
             })
             .collect();
+        self.change(ctx, change, move |chats| {
+            let changed = |bot: Asked| {
+                let changed = match change {
+                    Change::Pause(paused) => chats.pause_bot(bot.id, paused),
+                    Change::Read(true) => chats.mark_bot_read(bot.id, bot.latest, &bot.open),
+                    Change::Read(false) => chats.mark_bot_unread(bot.id),
+                };
+                (bot, changed.err().map(|error| error.to_string()))
+            };
+            Ok(bots.into_iter().map(changed).collect())
+        });
+    }
+
+    /// Marks results for the bots they belong to, as they were shown outside the list of bots.
+    pub(crate) fn mark_results(
+        &mut self,
+        ctx: &egui::Context,
+        shown: Vec<(Uuid, String)>,
+        read: bool,
+    ) {
+        if !shown.is_empty() {
+            self.change(ctx, Change::Read(read), move |chats| {
+                chats.mark_results(&shown, read).map(|()| vec![])
+            });
+        }
+    }
+
+    fn change(
+        &mut self,
+        ctx: &egui::Context,
+        change: Change,
+        make: impl FnOnce(&Chats) -> io::Result<Vec<Changed>> + Send + 'static,
+    ) {
         // Changes run in the order they were asked for, so that the later word wins.
         let earlier = self.bot_list.change.take();
         let store = self.sessions.clone();
@@ -261,17 +294,7 @@ impl Desktop {
                 Some(Err(error)) => vec![(change, Err(error))],
                 None => vec![],
             };
-            let changed = store.chats().map(|chats| {
-                let changed = |bot: Asked| {
-                    let changed = match change {
-                        Change::Pause(paused) => chats.pause_bot(bot.id, paused),
-                        Change::Read(true) => chats.mark_bot_read(bot.id, bot.latest, &bot.open),
-                        Change::Read(false) => chats.mark_bot_unread(bot.id),
-                    };
-                    (bot, changed.err().map(|error| error.to_string()))
-                };
-                bots.into_iter().map(changed).collect()
-            });
+            let changed = store.chats().and_then(|chats| make(&chats));
             all.push((change, changed));
             Ok(all)
         }));

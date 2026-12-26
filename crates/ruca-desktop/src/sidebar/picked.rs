@@ -137,12 +137,16 @@ impl Picked {
 }
 
 /// Whether the pointer went down in the window beside `list`, where Orca's selection ends.
-/// A menu or a dialog over it is not beside it.
-pub(crate) fn left(ui: &Ui, list: Rect) -> bool {
+/// A menu or a dialog over it is not beside it. To be asked on every frame that draws the list.
+pub(crate) fn left(ui: &Ui, name: &str, list: Rect) -> bool {
+    // A press is on what was drawn before it: the list can move in the frame that hears of it.
+    let list = ui.interact(list, egui::Id::new(name), Sense::hover());
     ui.input(|i| i.pointer.any_pressed())
-        && ui.ctx().pointer_interact_pos().is_some_and(|pos| {
-            !list.contains(pos) && ui.ctx().layer_id_at(pos) == Some(ui.layer_id())
-        })
+        && !list.contains_pointer()
+        && ui
+            .ctx()
+            .pointer_interact_pos()
+            .is_some_and(|pos| ui.ctx().layer_id_at(pos) == Some(ui.layer_id()))
 }
 
 #[cfg(test)]

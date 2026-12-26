@@ -16,10 +16,12 @@ pub(super) struct Calls(HashMap<String, Call>);
 
 #[derive(Default)]
 struct Call {
-    title: String,
+    /// The step of its title, which for a command is the command.
+    title: Step,
     kind: String,
-    /// The one file it is at. A call over several is told by its title.
+    /// The one file it is at, and the line. A call over several is told by its title.
     file: Option<String>,
+    line: Option<u64>,
     output: Option<String>,
     /// All of that and the pictures it showed last, which are kept once it ended.
     all: Option<Output>,
@@ -87,16 +89,18 @@ impl Call {
     /// Takes the parts an update has. Each replaces what was told before.
     fn update(&mut self, update: &Value, failed: bool) {
         if let Some(title) = update["title"].as_str() {
-            self.title = steps::step("", title).target;
+            self.title = steps::step("", title);
         }
         if let Some(kind) = update["kind"].as_str() {
             self.kind = steps::step("", kind).target;
         }
         if let Some(files) = update["locations"].as_array() {
-            self.file = match files.as_slice() {
-                [one] => one["path"].as_str().map(file),
-                _ => None,
+            let one = match files.as_slice() {
+                [one] => one,
+                _ => &Value::Null,
             };
+            self.file = one["path"].as_str().and_then(steps::whole_path);
+            self.line = one["line"].as_u64().filter(|line| *line > 0);
         }
         if let Some(content) = update["content"].as_array() {
             self.gave = steps::pictures(&update["content"]);
@@ -121,10 +125,19 @@ impl Call {
             _ => ("Called", false),
         };
         let Some(mut edit) = self.edit.clone() else {
-            let file = self.file.as_ref().filter(|_| one_file);
+            let output = self.output.clone();
+            let Some(file) = self.file.as_ref().filter(|_| one_file) else {
+                return Step {
+                    action: action.to_owned(),
+                    output,
+                    ..self.title.clone()
+                };
+            };
             return Step {
-                output: self.output.clone(),
-                ..steps::step(action, file.unwrap_or(&self.title))
+                output,
+                path: Some(file.clone()),
+                line: self.line,
+                ..steps::step(action, steps::file_name(file))
             };
         };
         // Gemini's metadata calls any edit that leaves a file empty a deletion; the tool's kind
@@ -148,11 +161,6 @@ impl Call {
             ..steps::step(action, steps::file_name(&edit.path))
         }
     }
-}
-
-/// The name of a file, cut like any other word of a line.
-fn file(path: &str) -> String {
-    steps::step("", steps::file_name(path)).target
 }
 
 /// The change a part shows: the file's whole text before and after. A new file has no text before,

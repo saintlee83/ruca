@@ -272,13 +272,10 @@ fn rename(
     let Some((target, name)) = renaming.as_mut().filter(|(target, _)| target.room == room) else {
         return false;
     };
-    let field = ui.add_enabled(
-        !busy,
-        egui::TextEdit::singleline(name)
-            .id_salt(("group-name", room))
-            .char_limit(64)
-            .desired_width(f32::INFINITY),
-    );
+    let field = egui::TextEdit::singleline(name)
+        .char_limit(64)
+        .desired_width(f32::INFINITY);
+    let field = ui.add_enabled(!busy, controls::name_edit(("group-name", room), field));
     controls::name(&field, "Group name");
     if busy {
         return true;
@@ -290,7 +287,7 @@ fn rename(
         )));
     } else if ui.input(|i| i.key_pressed(egui::Key::Escape)) || field.lost_focus() {
         *renaming = None;
-    } else {
+    } else if !field.has_focus() {
         field.request_focus();
     }
     true

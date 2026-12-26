@@ -3,7 +3,6 @@
 //! unless the user asks for a chat that goes on with one.
 pub(crate) mod opencode;
 mod parse;
-pub(crate) use parse::exchanges;
 mod places;
 pub(crate) mod resume;
 #[cfg(test)]
