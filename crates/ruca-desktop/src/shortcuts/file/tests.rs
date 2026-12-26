@@ -28,8 +28,14 @@ fn keys_ruca_uses_for_something_else_are_taken_with_a_warning() {
 #[test]
 fn keys_a_file_had_before_a_command_came_stay_and_names_of_a_newer_ruca_survive() {
     // Every usual key of the commands that came later, each on another command.
+    let replace = if cfg!(target_os = "macos") {
+        "Mod+Alt+F"
+    } else {
+        "Mod+H"
+    };
     let file = serde_json::json!({"version": 1, "keybindings": {
         "view.tasks": "Mod+Shift+J",
+        "tab.newMarkdown": ["Alt+Z", "Mod+Alt+C", replace],
         "workspace.openBoard": ["Mod+Shift+F11", "Mod+Shift+Y"],
         "sidebar.sleepingWorkspaces.toggle": "Mod+Shift+Period",
         "sourceControl.sendReviewNotes": "Mod+Shift+Backspace",
@@ -51,6 +57,9 @@ fn keys_a_file_had_before_a_command_came_stay_and_names_of_a_newer_ruca_survive(
         Command::DeleteWorkspace,
         Command::ToggleDotfiles,
         Command::OpenPlugins,
+        Command::ReplaceInEditor,
+        Command::ToggleWordWrap,
+        Command::CopyContext,
     ] {
         assert!(current(&doc.chords, command).is_empty(), "{command:?}");
     }

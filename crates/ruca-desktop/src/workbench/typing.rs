@@ -321,6 +321,29 @@ pub(super) fn insert(ctx: &Context, id: Id, text: &mut String, range: Range<usiz
     apply(ctx, id, text, edit, head < anchor);
 }
 
+/// Does `changes`, which are in the order of the text, as one step of the field's own undo.
+/// What is selected stays with its text, unless `select` names something else in the new one.
+/// Tells whether the text is another one now.
+pub(crate) fn change(
+    ctx: &Context,
+    id: Id,
+    text: &mut String,
+    changes: Vec<(Range<usize>, String)>,
+    select: Option<Range<usize>>,
+) -> bool {
+    if changes.is_empty() {
+        return false;
+    }
+    let changes = Changes(changes);
+    let select = select.unwrap_or_else(|| {
+        let (select, _) = selected(ctx, id, text);
+        let end = changes.moved(select.end, !select.is_empty());
+        changes.moved(select.start, false)..end
+    });
+    let edit = changes.select(text, select);
+    apply(ctx, id, text, edit, false)
+}
+
 /// The characters selected in the field `id`, in bytes of its text, and the end that moves.
 pub(super) fn selected(ctx: &Context, id: Id, text: &str) -> (Range<usize>, usize) {
     let range = caret(ctx, id, text);

@@ -1173,6 +1173,11 @@ pub fn palette(
                 state.cursor.set_char_range(Some(end));
                 state.store(ui.ctx(), field_id);
             }
+            // The keys belong to a menu that is open over the palette.
+            let aside = egui::Popup::is_any_open(ui.ctx());
+            // Before the field sees them: Up would put its cursor before the text.
+            let [down, up] = [egui::Key::ArrowDown, egui::Key::ArrowUp]
+                .map(|key| !aside && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, key)));
             let edit = egui::TextEdit::singleline(query)
                 .id(field_id)
                 .hint_text(hint)
@@ -1196,16 +1201,7 @@ pub fn palette(
                 }
                 keys.push(key);
             }
-            // The keys belong to a menu that is open over the palette.
-            let aside = egui::Popup::is_any_open(ui.ctx());
-            let step = ui.input_mut(|i| {
-                let mut pressed = |key| i.consume_key(egui::Modifiers::NONE, key) as usize;
-                if aside {
-                    return 0;
-                }
-                pressed(egui::Key::ArrowDown)
-                    + rows.len().saturating_sub(1) * pressed(egui::Key::ArrowUp)
-            });
+            let step = usize::from(down) + rows.len().saturating_sub(1) * usize::from(up);
             // The mark starts over when the text changes. Otherwise it stays with what it was
             // on, wherever that is now: the rows can change without the user, and Enter opens
             // nothing that took the place of a row.
@@ -1669,6 +1665,33 @@ mod tests {
             h.key_press(Key::Enter);
             h.run_steps(2);
             assert_eq!(h.state().picked, Some(0));
+        }
+    }
+
+    #[test]
+    fn the_arrows_mark_rows_and_leave_the_cursor_behind_the_query() {
+        use super::{PaletteRow, palette};
+        use eframe::egui::{self, Event, Key};
+        let frame = |ctx: &egui::Context, query: &mut String| {
+            let field = |ui: &mut egui::Ui, field: egui::TextEdit<'_>| ui.add(field);
+            palette(ctx, "p", "", "None", None, query, field, |_| {
+                vec![PaletteRow::new("one", ""), PaletteRow::new("two", "")]
+            });
+        };
+        let mut h = egui_kittest::Harness::builder().build_state(frame, "ab".to_owned());
+        h.run_steps(3);
+        let marked = |h: &egui_kittest::Harness<'_, String>| {
+            h.ctx.data(|d| d.get_temp::<usize>(egui::Id::new("p")))
+        };
+        for (key, query) in [(Key::ArrowUp, "abc"), (Key::ArrowDown, "abcc")] {
+            h.key_press(key);
+            h.run_steps(2);
+            assert_eq!(marked(&h), Some(1));
+            h.input_mut().events.push(Event::Text("c".into()));
+            h.run_steps(2);
+            assert_eq!(h.state(), query);
+            // Typing marks the first row again.
+            assert_eq!(marked(&h), Some(0));
         }
     }
 

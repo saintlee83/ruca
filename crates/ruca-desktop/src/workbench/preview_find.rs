@@ -74,6 +74,23 @@ pub(super) fn open(ctx: &Context, id: Id) {
     ctx.request_repaint();
 }
 
+pub(super) fn is_open(ctx: &Context, id: Id) -> bool {
+    ctx.data(|d| d.get_temp::<Search>(id.with("preview-find")).is_some())
+}
+
+/// Goes on by `steps` matches in an open search, or back if it is negative.
+pub(super) fn step(ctx: &Context, id: Id, steps: isize) {
+    ctx.data_mut(|d| {
+        if let Some(mut search) = d.remove_temp::<Search>(id.with("preview-find")) {
+            for _ in 0..steps.unsigned_abs() {
+                search.step(steps > 0);
+            }
+            d.insert_temp(id.with("preview-find"), search);
+        }
+    });
+    ctx.request_repaint();
+}
+
 impl Search {
     fn step(&mut self, forward: bool) {
         let count = self.matches.count;

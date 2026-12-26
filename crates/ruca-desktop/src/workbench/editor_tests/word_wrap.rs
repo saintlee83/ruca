@@ -8,9 +8,9 @@ use crate::workbench::text_layout::Kept;
 use egui::Vec2;
 use std::time::{Duration, Instant};
 
-const NAME: &str = "code.rs";
+pub(super) const NAME: &str = "code.rs";
 
-fn open(root: &Path, text: &str, wrap: bool) -> io::Result<Window> {
+pub(super) fn open(root: &Path, text: &str, wrap: bool) -> io::Result<Window> {
     let mut h = split(root, [("left.txt", "idle"), (NAME, text)], false)?;
     h.state_mut().settings.word_wrap = wrap;
     h.run_steps(2);
@@ -61,7 +61,7 @@ fn numbers(h: &Window) -> Vec<(usize, Rect)> {
     texts.collect()
 }
 
-fn number(h: &Window, line: usize) -> Rect {
+pub(super) fn number(h: &Window, line: usize) -> Rect {
     let found = numbers(h).into_iter().find(|(number, _)| *number == line);
     found.unwrap_or_else(|| panic!("no number {line}")).1
 }

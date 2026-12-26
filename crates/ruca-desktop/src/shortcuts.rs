@@ -5,7 +5,7 @@ mod fixed;
 mod mission;
 use eframe::egui::{self, Event, Key, KeyboardShortcut, Modifiers};
 pub(crate) use file::Keybindings;
-pub(crate) use fixed::{FIXED, fixed};
+pub(crate) use fixed::{FIXED, STEPS, fixed};
 pub(crate) use mission::Probe;
 use serde::{Deserialize, Serialize};
 use std::{collections::BTreeMap, sync::LazyLock};
@@ -132,20 +132,27 @@ fn is_press(actual: Key, with: Modifiers, modifiers: Modifiers, key: Key) -> boo
     unshifted(actual, with) == key && held(with) == held(modifiers)
 }
 
-/// The other command these keys, or this double-tap with no key, already belong to.
+/// The commands these keys, or this double-tap with no key, belong to.
+pub fn holders(
+    chords: &Chords,
+    modifiers: Modifiers,
+    key: Option<Key>,
+) -> impl Iterator<Item = Command> {
+    let key = key.map(|key| unshifted(key, modifiers));
+    bindings(chords)
+        .into_iter()
+        .filter(move |(_, bound, at)| *at == key && held(*bound) == held(modifiers))
+        .map(|(command, ..)| command)
+}
+
+/// The other command these keys already belong to.
 pub fn taken(
     chords: &Chords,
     modifiers: Modifiers,
     key: Option<Key>,
     by: Command,
 ) -> Option<Command> {
-    let key = key.map(|key| unshifted(key, modifiers));
-    bindings(chords)
-        .into_iter()
-        .find(|(command, bound, at)| {
-            *command != by && *at == key && held(*bound) == held(modifiers)
-        })
-        .map(|(command, ..)| command)
+    holders(chords, modifiers, key).find(|command| *command != by)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -199,6 +206,12 @@ pub enum Command {
     RenameTab,
     /// `editor.toggleChangesView`
     ToggleChangesView,
+    /// `editor.replace`: Find with the field for the replacement
+    ReplaceInEditor,
+    /// `editor.toggleWordWrap`
+    ToggleWordWrap,
+    /// `editor.copyContext`: the selected code with its file and lines
+    CopyContext,
     /// Monaco's `editor.action.gotoLine`, which Orca's editor has
     GoToLine,
     /// `terminal.search`
@@ -340,6 +353,9 @@ pub(crate) fn conditional() -> impl Iterator<Item = Command> {
         Command::DeleteWorkspace,
         Command::ToggleDotfiles,
         Command::BotItemBack,
+        Command::ReplaceInEditor,
+        Command::ToggleWordWrap,
+        Command::CopyContext,
     ]
     .into_iter()
     .chain(agents)
@@ -391,7 +407,11 @@ impl Command {
             | Self::CopySessionId => "Terminal Panes",
             Self::SwitchChat => "Chat",
             Self::QuickCommands => "Quick Commands",
-            Self::ToggleChangesView | Self::GoToLine => "Editors",
+            Self::ToggleChangesView
+            | Self::GoToLine
+            | Self::ReplaceInEditor
+            | Self::ToggleWordWrap
+            | Self::CopyContext => "Editors",
             Self::ToggleDotfiles => "File Explorer",
             Self::BotItemBack => "Bots",
             Self::NewAgentTab(_) => "Agents",
@@ -448,6 +468,9 @@ impl Command {
             Self::ExpandPane => "Expand or restore pane",
             Self::RenameTab => "Rename active tab",
             Self::ToggleChangesView => "Toggle changes view",
+            Self::ReplaceInEditor => "Replace in editor",
+            Self::ToggleWordWrap => "Toggle word wrap",
+            Self::CopyContext => "Copy context",
             Self::GoToLine => "Go to line/column",
             Self::Find => "Find in terminal, file, chat or Explorer",
             Self::ToggleSidebar => "Toggle left sidebar",
@@ -737,6 +760,13 @@ fn defaults() -> Vec<(Command, Modifiers, Key)> {
         (Command::DeleteWorkspace, command | shift, Key::Backspace),
         (Command::ToggleDotfiles, command | shift, Key::Period),
         (Command::SwitchChat, command | shift, Key::J),
+        (
+            Command::ReplaceInEditor,
+            if mac { command | alt } else { command },
+            if mac { Key::F } else { Key::H },
+        ),
+        (Command::ToggleWordWrap, alt, Key::Z),
+        (Command::CopyContext, command | alt, Key::C),
     ]);
     // Only macOS has a convention for this key; elsewhere a terminal program may want it.
     if mac {
@@ -820,9 +850,21 @@ pub fn pressed_at(
         bindings
             .filter(|(command, ..)| !terminal_first || command.in_terminal())
             .find_map(|(command, modifiers, key)| {
-                consume_press(&mut input.events, command, modifiers, key?)
+                consume_press(&mut input.events, chords, command, modifiers, key?)
             })
             .flatten()
+    })
+}
+
+/// Takes every press of exactly these keys from the input, and tells how many there were.
+pub fn take(ctx: &egui::Context, modifiers: Modifiers, key: Key) -> usize {
+    ctx.input_mut(|input| {
+        let before = input.events.len();
+        input.events.retain(|event| {
+            !matches!(event, Event::Key { key: actual, pressed: true, modifiers: with, .. }
+                if is_press(*actual, *with, modifiers, key))
+        });
+        before - input.events.len()
     })
 }
 
@@ -847,6 +889,7 @@ fn runs_once(command: Command) -> bool {
 /// separate input for the two tabs when a frame spans a switch.
 fn consume_press(
     events: &mut Vec<Event>,
+    chords: &Chords,
     command: Command,
     modifiers: Modifiers,
     key: Key,
@@ -860,42 +903,50 @@ fn consume_press(
         is_press(actual, m, modifiers, key)
             || shifts && is_press(actual, m, modifiers | Modifiers::SHIFT, key)
     };
-    let at = events.iter().position(|e| {
-        matches!(e, Event::Key { key: k, physical_key: p, pressed: true, modifiers: m, .. }
-            if matches_key(*k, *p, *m))
-    })?;
+    // On a Mac, Option and a letter write a character, and egui tells the key by its place only.
+    // Option+Z writes Ω on most keyboards, wherever Z is. Where these keys write something else,
+    // such as a Polish ż, they are needed for that. Keys the user chose are taken by their place.
+    let writes = cfg!(target_os = "macos")
+        && command == Command::ToggleWordWrap
+        && !modified(chords, command);
+    let of_another = |m, key| holders(chords, m, Some(key)).any(|other| other != command);
+    let is_hit = |at: &usize| match &events[*at] {
+        Event::Key {
+            key: actual,
+            physical_key: physical,
+            pressed: true,
+            modifiers: m,
+            ..
+        } => match events.get(at + 1) {
+            Some(Event::Text(text)) if writes => {
+                held(*m) == held(modifiers) && text == "Ω" && !of_another(*m, *actual)
+            }
+            _ => matches_key(*actual, *physical, *m),
+        },
+        _ => false,
+    };
+    let hits: Vec<usize> = (0..events.len()).filter(is_hit).collect();
+    let first_at = *hits.first()?;
     let mut first = !runs_once(command);
+    let mut at = 0..;
     let mut paired = false;
     events.retain(|event| {
-        // egui-winit emits Alt+digit as Key, Text on Windows and Linux.
-        // Only consume the immediately adjacent, matching digit.
-        let digit = paired && matches!(event,Event::Text(s) if s==key.name());
-        paired = false;
-        if let Event::Key {
-            key: k,
-            physical_key: p,
-            pressed: true,
-            repeat,
-            modifiers: m,
-        } = event
-            && matches_key(*k, *p, *m)
+        // With Alt alone egui-winit sends the character a key types right after its press.
+        let typed = std::mem::take(&mut paired) && matches!(event, Event::Text(_));
+        if at.next().is_some_and(|at| hits.contains(&at))
+            && let Event::Key {
+                repeat,
+                modifiers: m,
+                ..
+            } = event
         {
-            paired = matches!(command, Command::SelectTab(_))
-                && m.alt
-                && !m.ctrl
-                && !m.command
-                && !m.mac_cmd
-                && key
-                    .name()
-                    .as_bytes()
-                    .first()
-                    .is_some_and(u8::is_ascii_digit);
+            paired = held(*m) == held(Modifiers::ALT);
             first |= !*repeat;
             return false;
         }
-        !digit
+        !typed
     });
-    Some(first.then_some((command, at)))
+    Some(first.then_some((command, first_at)))
 }
 
 /// Orca's Switch input source (native) while a terminal has the keyboard: its key presses,
@@ -1091,7 +1142,7 @@ mod tests {
             (command | shift, Key::T),
             (command | shift, Key::W),
             (command | shift, Key::L),
-            (command | alt, Key::F),
+            (command | alt, Key::G),
         ] {
             let _ = egui::Context::default().run(frame(modifiers, Some(key)), |ctx| {
                 assert_eq!(pressed(ctx, &off, false, None), None, "{key:?}");
@@ -1406,7 +1457,7 @@ mod tests {
     fn what_acts_on_a_pane_runs_with_a_terminal_first_but_clear_yields_to_it() {
         let modifiers = Modifiers::COMMAND | Modifiers::ALT;
         // One agent's stands for them all.
-        for command in conditional().take(15) {
+        for command in conditional().take(18) {
             let chord = Chord::of(command, modifiers, Key::Y).unwrap();
             let tap = Chord::of_binding(Modifiers::SHIFT, None);
             let chords = Chords::from([(name(command), Bound::Many(vec![chord, tap]))]);
@@ -1430,6 +1481,72 @@ mod tests {
         assert_eq!(Command::SwitchChat.group(), "Chat");
         assert_eq!(Command::QuickCommands.group(), "Quick Commands");
         assert_eq!(Command::ToggleDotfiles.group(), "File Explorer");
+        assert_eq!(Command::CopyContext.group(), "Editors");
+    }
+
+    #[test]
+    fn keys_with_alt_alone_do_not_type_what_they_ran_a_command_with() {
+        let (mac, wrap) = (cfg!(target_os = "macos"), Command::ToggleWordWrap);
+        let press = |key, modifiers| Event::Key {
+            key,
+            physical_key: Some(key),
+            pressed: true,
+            repeat: false,
+            modifiers,
+        };
+        // What runs, and what is left for the field with the keyboard.
+        let run = |chords: &Chords, events: &[Event]| {
+            let input = egui::RawInput {
+                events: events.to_vec(),
+                ..Default::default()
+            };
+            let mut ran = None;
+            let _ = egui::Context::default().run(input, |ctx| {
+                let command = pressed(ctx, chords, false, None);
+                ran = Some((command, ctx.input(|i| i.events.clone())));
+            });
+            ran.unwrap()
+        };
+        let usual = Chords::new();
+        let text = |text: &str| Event::Text(text.into());
+        let writes = text(if mac { "Ω" } else { "z" });
+        let alt_z = press(Key::Z, Modifiers::ALT);
+        let after = [press(Key::X, Modifiers::NONE), text("x")];
+        let events = [&[alt_z.clone(), writes][..], &after].concat();
+        assert_eq!(run(&usual, &events), (Some(wrap), after.to_vec()));
+        assert_eq!(
+            run(&usual, std::slice::from_ref(&alt_z)),
+            (Some(wrap), vec![])
+        );
+        // Right Alt of a Windows keyboard, where it arrives as Ctrl+Alt.
+        let both = Modifiers::CTRL | Modifiers::ALT | Modifiers::COMMAND;
+        let right = [press(Key::Z, both)];
+        assert_eq!(run(&usual, &right), (None, right.to_vec()));
+
+        let chosen = Chord::of(wrap, Modifiers::ALT, Key::Z).unwrap();
+        let chosen = Chords::from([(name(wrap), chosen.into())]);
+        let polish = [alt_z.clone(), text("ż")];
+        assert_eq!(run(&chosen, &polish), (Some(wrap), vec![]));
+        let digit = [press(Key::Num1, Modifiers::ALT), text("&")];
+        let tab = Command::SelectTab(1);
+        let chord = Chord::of(tab, Modifiers::ALT, Key::Num1).unwrap();
+        let tabs = Chords::from([(name(tab), chord.into())]);
+        assert_eq!(run(&tabs, &digit), (Some(tab), vec![]));
+        if !mac {
+            return;
+        }
+        // Where Option+Z writes a letter that is needed, it goes on writing it.
+        assert_eq!(run(&usual, &polish), (None, polish.to_vec()));
+        // A German keyboard has Z where others have Y, whose Option writes ¥ there.
+        let german = [press(Key::Y, Modifiers::ALT), text("Ω")];
+        assert_eq!(run(&usual, &german), (Some(wrap), vec![]));
+        let yen = [alt_z, text("¥")];
+        assert_eq!(run(&usual, &yen), (None, yen.to_vec()));
+        // The user has these for something else.
+        let tasks = Command::OpenTasks;
+        let chord = Chord::of(tasks, Modifiers::ALT, Key::Y).unwrap();
+        let other = Chords::from([(name(tasks), chord.into())]);
+        assert_eq!(run(&other, &german), (Some(tasks), vec![]));
     }
 
     #[test]

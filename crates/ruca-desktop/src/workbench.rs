@@ -9,6 +9,7 @@ mod commands;
 mod create_menu;
 mod disk_change;
 pub(crate) use disk_change::DiskChange;
+mod editor_keys;
 #[cfg(test)]
 mod editor_tests;
 mod editor_view;
@@ -44,7 +45,7 @@ pub(crate) use tab_switcher::TabSwitcher;
 
 use crate::Page;
 use crate::controls;
-use crate::find::{self, Step};
+use crate::find;
 use crate::icons::{self, Icon};
 use crate::job::Job;
 use crate::navigation::Navigation;
@@ -3216,62 +3217,22 @@ impl Desktop {
         // What is known of the text, unless something but the text field changed it since.
         let known = kept.layout.as_ref().filter(|l| l.text() == doc.text);
         // The find bar changes the text before it is laid out, and names what to show.
-        let mut edited = false;
-        let mut found = Default::default();
-        let mut reveal = None;
-        let mut closed = false;
-        if let Some(find) = &mut view.find {
-            let now = find.found_in(&doc.text, known.map(|l| &l.galley.job));
-            let asked = |find: &find::Find| (find.query.clone(), find.case, find.word, find.regex);
-            let before = asked(find);
-            let step = find.bar(
-                ui,
-                &now,
-                focused && !(side && preview_find::owns(ui.ctx(), id)),
-            );
-            match step {
-                Some(Step::Next | Step::Previous) => {
-                    reveal = match find::line_query(&find.query) {
-                        Some(line) => {
-                            let at = find::line_start(&doc.text, line);
-                            Some(at..at)
-                        }
-                        None => find.step(&now, step == Some(Step::Next)),
-                    };
-                }
-                Some(Step::Replace | Step::ReplaceAll) if doc.read_only => {
-                    crate::toast::info(ui.ctx(), "This file is read-only: it was opened anyway.");
-                }
-                Some(Step::Replace) => {
-                    reveal = find.replace(&mut doc.text);
-                    edited = true;
-                }
-                Some(Step::ReplaceAll) => {
-                    find.replace_all(&mut doc.text);
-                    edited = true;
-                }
-                Some(Step::Close) => {
-                    let list = typing::lists(ui.ctx(), id.with("source"));
-                    closed = !(list && ui.input(|i| i.key_pressed(egui::Key::Escape)));
-                }
-                None => {}
-            }
-            // A search through a large file is slow: not twice for the same question.
-            found = if edited || asked(find) != before {
-                let laid = known.filter(|_| !edited);
-                find.found_in(&doc.text, laid.map(|l| &l.galley.job))
-            } else {
-                now
-            };
-        }
+        let editor_keys::Shown {
+            mut found,
+            current,
+            mut reveal,
+            mut edited,
+            mut focus,
+        } = editor_keys::find_bar(
+            ui,
+            id,
+            view,
+            doc,
+            known.map(|l| &l.galley.job),
+            focused && !(side && preview_find::owns(ui.ctx(), id)),
+        );
         // Replacing changed the text.
         let known = known.filter(|_| !edited);
-        let current = view.find.as_ref().and_then(|find| find.current.clone());
-        if closed {
-            view.find = None;
-        }
-        // Closing the bar gives the editor the keyboard back.
-        let mut focus = closed;
         // Explorer can open this file before either Git surface is mounted.
         let conflicts = known.is_none_or(|l| l.conflicts);
         let conflicts = if conflicts { doc.text.as_str() } else { "" };
@@ -3359,7 +3320,7 @@ impl Desktop {
                     blame.clone(),
                 )
             });
-        let mut gutter_copy = None::<(usize, Gutter)>;
+        let mut gutter_copy = None::<(String, Gutter)>;
         let mut selection_note = None::<crate::diff::Note>;
         let mut added_to_chat = None::<String>;
         let gutter_width = gutter;
@@ -3558,13 +3519,20 @@ impl Desktop {
                                 egui::Sense::CLICK,
                             )
                             .context_menu(|ui| {
+                                let lines =
+                                    editor_keys::gutter_lines(laid, view.kept_selection, line);
+                                let to = if lines.contains('-') {
+                                    format!("Lines {lines}")
+                                } else {
+                                    "Line".to_owned()
+                                };
                                 for (label, kind) in [
-                                    ("Copy Path to Line", Gutter::Path),
-                                    ("Copy Rel. Path to Line", Gutter::Relative),
-                                    ("Copy Remote URL", Gutter::Remote),
+                                    (format!("Copy Path to {to}"), Gutter::Path),
+                                    (format!("Copy Rel. Path to {to}"), Gutter::Relative),
+                                    ("Copy Remote URL".to_owned(), Gutter::Remote),
                                 ] {
                                     if ui.button(label).clicked() {
-                                        gutter_copy = Some((line, kind));
+                                        gutter_copy = Some((lines.clone(), kind));
                                         ui.close();
                                     }
                                 }
@@ -3694,12 +3662,9 @@ impl Desktop {
                     use egui::text::{CCursor, CCursorRange};
                     let from = text[..range.start].chars().count();
                     let to = from + text[range].chars().count();
-                    let mut state = output.state.clone();
-                    state.cursor.set_char_range(Some(CCursorRange::two(
-                        CCursor::new(from),
-                        CCursor::new(to),
-                    )));
-                    state.store(ui.ctx(), response.id);
+                    let shown = CCursorRange::two(CCursor::new(from), CCursor::new(to));
+                    output.state.cursor.set_char_range(Some(shown));
+                    output.state.clone().store(ui.ctx(), response.id);
                     let [from, to] = [from, to].map(|at| {
                         let at = output.galley.pos_from_cursor(CCursor::new(at));
                         at.translate(origin)
@@ -3746,15 +3711,16 @@ impl Desktop {
                 }
                 // The next step starts from where the cursor is, focused or not.
                 let caret = output.state.cursor.char_range()?;
+                if let Some(find) = &mut view.find {
+                    let [start, end] = caret.sorted_cursors().map(|at| laid.place(at.index).byte);
+                    find.cursor = start..end;
+                }
                 Some(laid.place(caret.primary.index))
             },
         );
         wrap.finish(ui);
         kept.store(ui.ctx(), id);
         ui.data_mut(|d| d.insert_temp(folds_id, folds));
-        if let (Some(find), Some(cursor)) = (&mut view.find, cursor) {
-            find.cursor = cursor.byte;
-        }
         if edited {
             self.edited_at = Some(std::time::Instant::now());
         }
@@ -3785,8 +3751,8 @@ impl Desktop {
         if save {
             self.save_file(ui.ctx());
         }
-        if let Some((line, kind)) = gutter_copy {
-            self.copy_line_reference(ui.ctx(), line, kind);
+        if let Some((lines, kind)) = gutter_copy {
+            self.copy_line_reference(ui.ctx(), &lines, kind);
         }
         if let Some(text) = added_to_chat
             && let Some(workspace) = self.workspace.clone()
@@ -3934,6 +3900,7 @@ impl Desktop {
             return;
         }
         self.zoom_keys(ctx);
+        self.step_keys(ctx);
         let terminal = self.terminal_has_keyboard();
         // A terminal on another page is not drawn and does not have the keys.
         if terminal && self.page == Page::Workbench {
@@ -4057,9 +4024,9 @@ impl Desktop {
         })
     }
 
-    /// Orca's gutter copies of the file in front at `line`: its path, its relative path, or
-    /// its page on the repository's host at the commit checked out.
-    fn copy_line_reference(&mut self, ctx: &egui::Context, line: usize, kind: Gutter) {
+    /// Orca's gutter copies of the file in front at `lines`, which are `3` or `3-5`: its path,
+    /// its relative path, or its page on the repository's host at the commit checked out.
+    fn copy_line_reference(&mut self, ctx: &egui::Context, lines: &str, kind: Gutter) {
         let (Some(workspace), Some(explorer)) = (&self.workspace, &self.explorer) else {
             return;
         };
@@ -4069,11 +4036,11 @@ impl Desktop {
         let relative = doc.path.display().to_string();
         let (text, what) = match kind {
             Gutter::Path => (
-                format!("{}:{line}", workspace.join(&doc.path).display()),
+                format!("{}:{lines}", workspace.join(&doc.path).display()),
                 "path",
             ),
-            Gutter::Relative => (format!("{relative}:{line}"), "relative path"),
-            Gutter::Remote => match remote_url(workspace, &relative, line) {
+            Gutter::Relative => (format!("{relative}:{lines}"), "relative path"),
+            Gutter::Remote => match remote_url(workspace, &relative, lines) {
                 Some(url) => (url, "remote URL"),
                 None => {
                     self.error = Some("This file has no remote to link to.".to_owned());
@@ -4420,19 +4387,7 @@ impl Desktop {
                 self.start_session(ctx, workspace, vec![], Some((pane, down)));
             }
             (Command::Find, None) => match tabs.front() {
-                Some(Tab::File(file)) => {
-                    let id = tabs.editor_id(&workspace, file);
-                    let preview = !tabs.changes.contains_key(file)
-                        && (self.previews.contains(file)
-                            || (self.side_previews.contains(file) && preview_find::owns(ctx, id)));
-                    self.activate_editor(ctx, id);
-                    ui_focus_release(ctx);
-                    if preview {
-                        preview_find::open(ctx, id);
-                    } else {
-                        self.find.get_or_insert_default();
-                    }
-                }
+                Some(Tab::File(_)) => self.open_find(ctx, false),
                 Some(Tab::Draft(id)) if self.page == Page::Workbench => {
                     tabs.chat_draft(*id, &self.installed_agents).open_find();
                 }
@@ -4704,9 +4659,9 @@ enum Gutter {
     Remote,
 }
 
-/// The page of `file` at `line` on the host of the `origin` remote, at the commit checked
-/// out: `https://github.com/owner/repo/blob/<commit>/<file>#L<line>`.
-fn remote_url(workspace: &Path, file: &str, line: usize) -> Option<String> {
+/// The page of `file` at `lines` on the host of the `origin` remote, at the commit checked
+/// out: `https://github.com/owner/repo/blob/<commit>/<file>#L<first>-L<last>`.
+fn remote_url(workspace: &Path, file: &str, lines: &str) -> Option<String> {
     let git = |args: &[&str]| {
         let out = std::process::Command::new("git")
             .arg("-C")
@@ -4720,10 +4675,16 @@ fn remote_url(workspace: &Path, file: &str, line: usize) -> Option<String> {
     };
     let remote = git(&["remote", "get-url", "origin"])?;
     let commit = git(&["rev-parse", "HEAD"])?;
-    Some(format!(
-        "{}/blob/{commit}/{file}#L{line}",
-        web_url(&remote)?
-    ))
+    let page = web_url(&remote)?;
+    let anchor = line_anchor(&page, lines);
+    Some(format!("{page}/blob/{commit}/{file}{anchor}"))
+}
+
+/// Several lines are `#L3-L5` on GitHub and `#L3-5` on GitLab.
+fn line_anchor(page: &str, lines: &str) -> String {
+    let host = page.split('/').nth(2).unwrap_or_default();
+    let last = if host.contains("gitlab") { "-" } else { "-L" };
+    format!("#L{}", lines.replace('-', last))
 }
 
 /// A remote's address as its web page: `git@host:owner/repo.git` and
@@ -4860,6 +4821,13 @@ mod tests {
             );
         }
         assert_eq!(web_url("/local/path"), None);
+        for (page, lines, anchor) in [
+            ("https://github.com/gitlab/repo", "3", "#L3"),
+            ("https://github.com/gitlab/repo", "3-5", "#L3-L5"),
+            ("https://gitlab.example.com/owner/repo", "3-5", "#L3-5"),
+        ] {
+            assert_eq!(line_anchor(page, lines), anchor);
+        }
     }
 
     #[test]
