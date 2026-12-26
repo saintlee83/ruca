@@ -607,7 +607,7 @@ impl Desktop {
             });
         }
         let list = Rect::from_x_y_ranges(ui.clip_rect().x_range(), top..=ui.cursor().top());
-        if done || picked::left(ui, list.intersect(ui.clip_rect())) {
+        if picked::left(ui, "bot-list-area", list) || done {
             several.clear();
         }
         several.follow(&ids, clicked);
