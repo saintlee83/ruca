@@ -196,9 +196,11 @@ impl Shared {
             } else {
                 row
             };
-            if ui.add_enabled(free, row).clicked() {
+            let row = ui.add_enabled(free, row);
+            if row.clicked() {
                 chosen = Some(branch.target(branches));
             }
+            row
         });
         let taken = branches.iter().any(|b| b.local_name() == name);
         if !name.is_empty() && !name.contains(char::is_whitespace) && !taken {

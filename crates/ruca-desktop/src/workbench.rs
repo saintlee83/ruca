@@ -4690,9 +4690,13 @@ fn remote_url(workspace: &Path, file: &str, line: usize) -> Option<String> {
 /// A remote's address as its web page: `git@host:owner/repo.git` and
 /// `https://host/owner/repo.git` both give `https://host/owner/repo`.
 fn web_url(remote: &str) -> Option<String> {
-    if let Some(name) = ruca_workspace::github::repository_name(remote) {
-        return Some(format!("https://github.com/{name}"));
+    match ruca_workspace::github::repository_name(remote) {
+        Some(name) => Some(format!("https://github.com/{name}")),
+        None => page_at_server(remote),
     }
+}
+
+fn page_at_server(remote: &str) -> Option<String> {
     let remote = remote.trim().trim_end_matches('/').trim_end_matches(".git");
     let ssh = remote.strip_prefix("ssh://");
     let (server, path) = match ssh.or(remote.strip_prefix("https://")) {
@@ -4812,7 +4816,7 @@ mod tests {
             "ssh://me:se@cret@git.example.invalid:2222/owner/repo.git",
         ] {
             assert_eq!(
-                web_url(address).as_deref(),
+                page_at_server(address).as_deref(),
                 Some("https://git.example.invalid/owner/repo")
             );
         }

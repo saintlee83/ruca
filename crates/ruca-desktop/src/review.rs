@@ -2144,9 +2144,9 @@ impl Review {
                                             let free = !working && !branch.current && !taken;
                                             let button = egui::Button::new(&branch.name)
                                                 .selected(branch.current);
-                                            let chosen = ui.add_enabled(free, button);
+                                            let mut chosen = ui.add_enabled(free, button);
                                             if taken {
-                                                chosen.on_disabled_hover_text(
+                                                chosen = chosen.on_disabled_hover_text(
                                                     "Checked out in another worktree",
                                                 );
                                             } else if chosen.clicked() {
@@ -2160,6 +2160,7 @@ impl Review {
                                                 self.pick = Pick::Switch;
                                                 ui.close();
                                             }
+                                            chosen
                                 });
                             });
                         let mut x = rect.left() + 8.0;

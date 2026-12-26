@@ -29,6 +29,7 @@ impl Host {
     }
 }
 
+/// The arguments of a line, as OpenSSH splits them.
 fn words(value: &str) -> Vec<String> {
     let mut words = Vec::new();
     let mut word = String::new();
@@ -36,10 +37,15 @@ fn words(value: &str) -> Vec<String> {
     let mut chars = value.chars();
     while let Some(c) = chars.next() {
         match (c, quote) {
-            ('#', None) => break,
+            ('#', None) if word.is_empty() => break,
+            ('\\', _)
+                if chars.as_str().starts_with(['"', '\'', '\\'])
+                    || quote.is_none() && chars.as_str().starts_with(' ') =>
+            {
+                word.extend(chars.next())
+            }
             ('"' | '\'', None) => quote = Some(c),
             (_, Some(q)) if c == q => quote = None,
-            ('\\', Some('"')) => word.extend(chars.next()),
             (_, None) if c.is_whitespace() => {
                 if !word.is_empty() {
                     words.push(std::mem::take(&mut word));
@@ -184,11 +190,16 @@ struct Config<'a> {
     hosts: Vec<Host>,
     /// Whether the block being read is a Match that may be for the selected alias.
     maybe: bool,
-    /// Something that may give the selected alias another HostName was passed over.
+    /// Something that may give the selected alias another HostName first was passed over.
     doubtful: bool,
 }
 
 impl Config<'_> {
+    /// Something was passed over that can hold a HostName. After the first one it does not matter.
+    fn doubt(&mut self) {
+        self.doubtful |= self.hosts.first().is_some_and(|h| h.hostname.is_none());
+    }
+
     fn parse(&mut self, path: &Path) -> io::Result<()> {
         let path = match fs::canonicalize(path) {
             Ok(path) => path,
@@ -209,6 +220,7 @@ impl Config<'_> {
             return Err(invalid("SSH Include nesting or total size exceeded"));
         }
         if !path.metadata()?.is_file() {
+            self.doubt();
             return Ok(());
         }
         let mut open = fs::File::options();
@@ -218,6 +230,7 @@ impl Config<'_> {
         let file = open.open(&path)?;
         let metadata = file.metadata()?;
         if !metadata.is_file() {
+            self.doubt();
             return Ok(());
         }
         let mut text = String::new();
@@ -230,24 +243,22 @@ impl Config<'_> {
         self.stack.insert(path.clone());
         for line in text.lines() {
             let line = line.trim();
-            let Some((key, tail)) = line.split_once(|c: char| c.is_ascii_whitespace() || c == '=')
-            else {
+            // After a quoted keyword an equals sign belongs to the value.
+            let quoted = line.strip_prefix('"').and_then(|l| l.split_once('"'));
+            let Some((key, value)) = quoted.or_else(|| {
+                let (key, tail) = line.split_once(|c: char| c.is_ascii_whitespace() || c == '=')?;
+                let tail = tail.trim_start();
+                Some((key, tail.strip_prefix('=').unwrap_or(tail)))
+            }) else {
                 continue;
             };
-            let value = tail
-                .trim_start()
-                .strip_prefix('=')
-                .unwrap_or(tail.trim_start())
-                .trim_start();
+            let value = value.trim_start();
             match key.to_ascii_lowercase().as_str() {
-                "include" | "hostname" if self.maybe => {
-                    self.doubtful |= self.hosts[0].hostname.is_none();
-                }
+                "include" | "hostname" if self.maybe => self.doubt(),
                 "include" if self.selected.is_none() || !self.active.is_empty() => {
                     for pattern in words(value) {
                         let Some(children) = include_paths(self.root, self.home, &pattern)? else {
-                            self.doubtful |=
-                                self.hosts.first().is_some_and(|h| h.hostname.is_none());
+                            self.doubt();
                             continue;
                         };
                         for child in children {
@@ -465,6 +476,7 @@ mod tests {
             format!("Match {exec}\n IdentityFile never\n{own}"),
             format!("{own}Match {exec}\n HostName never\n Include %h\n"),
             format!("Host other\n Include %h\n{own}"),
+            format!("Host work#x \"work \"\n HostName never\n{own}"),
         ] {
             assert_eq!(server(&known)?.as_deref(), Some("github.com"), "{known}");
         }
@@ -472,10 +484,16 @@ mod tests {
             server("Host work\n HostName %h.example\n")?.as_deref(),
             Some("work.example")
         );
+        assert_eq!(
+            server("Host work\n \"HostName\"=github.com\n")?.as_deref(),
+            Some("=github.com")
+        );
         for unknown in [
             "Host other\n HostName github.com\n".to_owned(),
             "Host * !work\n HostName github.com\n".into(),
             "Host work\n User git\n".into(),
+            "Host work#x\n HostName github.com\n".into(),
+            "Host work\n\"Host\" other\n HostName github.com\n".into(),
             format!("Match {exec}\n HostName never\n{own}"),
             format!("Match {exec}\n Include never\n{own}"),
             format!("Match host work {exec}\n HostName github.com\n"),
@@ -489,7 +507,19 @@ mod tests {
             assert_eq!(server(&unknown)?, None, "{unknown}");
         }
         assert!(!marker.exists());
+        // OpenSSH reads it, and there is no telling what it gets.
+        #[cfg(unix)]
+        assert_eq!(server(&format!("Include /dev/null\n{own}"))?, None);
         assert_eq!(hostname(&root.join("none"), root, "work"), None);
         Ok(())
+    }
+
+    #[test]
+    fn a_line_is_split_as_openssh_does() {
+        let line = r#""C:\Users\a b\x" a\ b 'c#d' e#f "g\"h" \\i # j"#;
+        assert_eq!(
+            words(line),
+            [r"C:\Users\a b\x", "a b", "c#d", "e#f", "g\"h", r"\i"]
+        );
     }
 }

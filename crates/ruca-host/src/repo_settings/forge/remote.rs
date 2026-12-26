@@ -149,9 +149,8 @@ impl Remote {
         {
             return Self::Local;
         }
-        ruca_workspace::github::repository_name(raw)
-            .map(Self::GitHub)
-            .or_else(|| network(raw))
+        network(raw)
+            .or_else(|| ruca_workspace::github::repository_name(raw).map(Self::GitHub))
             .unwrap_or(Self::Unknown)
     }
     fn github(&self) -> Value {
@@ -270,7 +269,6 @@ mod tests {
             "https://github.com/org/name/other",
             "https://bitbucket.org/team/project/repo",
             "https://dev.azure.com/team/project",
-            "git@work-alias:team/repo.git",
             "mirror::https://github.com/Org/Repo",
             "file:///fixture/github.com/Org/Repo",
             "C:\\fixture\\github.com\\Org\\Repo",
@@ -291,7 +289,11 @@ mod tests {
         assert_eq!(upstream.issues("auto")["owner"], "org");
         let s = sources([("origin", github), ("upstream", other)]).unwrap();
         assert_eq!(s.issues("upstream")["repo"], "repo");
-        let s = sources([("origin", github), ("upstream", "git@corp-alias:o/r")]).unwrap();
+        let s = sources([
+            ("origin", github),
+            ("upstream", "https://code.corp.invalid/o/r"),
+        ])
+        .unwrap();
         assert!(s.issues("auto").is_null());
         assert_eq!(s.issues("origin")["owner"], "org");
         let s = sources([("origin", "../local"), ("fork", github)]).unwrap();

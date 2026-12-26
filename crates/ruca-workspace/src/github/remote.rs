@@ -11,7 +11,8 @@ use std::{io, num::NonZeroU16, path::Path};
 /// one of them. A user name, password or token in the address is not told or kept.
 pub fn repository_name(address: &str) -> Option<String> {
     read(address, |alias| {
-        let home = dirs::home_dir()?;
+        // Tests never look at the developer's own.
+        let home = (!cfg!(test)).then(dirs::home_dir).flatten()?;
         // shortcut: only the user's own file is read, add /etc/ssh/ssh_config when someone keeps
         // aliases for GitHub there.
         crate::ssh_config::hostname(&home.join(".ssh/config"), &home, alias)
@@ -36,6 +37,13 @@ fn read(address: &str, real: impl FnOnce(&str) -> Option<String>) -> Option<Stri
             (None, server, path)
         }
     };
+    // Except for HTTP, Git decodes the server before it looks for the host in it, and takes what
+    // is in brackets for the host. Without a scheme it decodes nothing, and a slash before the
+    // colon makes the address a path on this computer.
+    let http = matches!(scheme.as_deref(), Some("http" | "https"));
+    if !http && server.contains(['%', '[', '/']) || scheme.is_none() && path.contains('%') {
+        return None;
+    }
     // What follows the first @ is the host, so a second one makes it no host at all.
     let host = server.split_once('@').map_or(server, |(_, host)| host);
     let (host, port) = match host.split_once(':') {
@@ -55,10 +63,7 @@ fn read(address: &str, real: impl FnOnce(&str) -> Option<String>) -> Option<Stri
     };
     // Git for Windows takes one letter before a colon for a drive.
     let named = ssh && !(cfg!(windows) && host.len() == 1);
-    let known = github(host) || named && real(host).is_some_and(|host| github(&host));
-    if !known {
-        return None;
-    }
+    let known = || github(host) || named && real(host).is_some_and(|host| github(&host));
     let path = path.trim_matches('/');
     let path = path
         .len()
@@ -70,8 +75,20 @@ fn read(address: &str, real: impl FnOnce(&str) -> Option<String>) -> Option<Stri
         .decode_utf8()
         .ok()?;
     // An encoded slash would make other parts of the path the owner and the name.
-    (name.matches('/').count() == path.matches('/').count() && full_name(&name))
-        .then(|| name.into_owned())
+    let whole = name.matches('/').count() == path.matches('/').count() && full_name(&name);
+    (whole && known()).then(|| name.into_owned())
+}
+
+/// What else to tell of a remote that is not known to be on GitHub.com, if the name of its SSH
+/// host sounds like it.
+pub(super) fn advice(address: &str) -> &'static str {
+    let address = address.strip_prefix("ssh://").unwrap_or(address);
+    let server = address.split(['/', ':']).next().unwrap_or_default();
+    if server.to_ascii_lowercase().contains("github") {
+        ". If the address has your own SSH name for GitHub.com, set HostName github.com for that name in ~/.ssh/config, above any Match block"
+    } else {
+        ""
+    }
 }
 
 /// `owner/name` of the repository that `address` is for on the server at `web`.
@@ -189,6 +206,12 @@ mod tests {
             "github.com@evil.example:a/b.git",
             "ssh://github.com@evil.example/a/b.git",
             "ssh://git@evil.example:22/github.com/a/b",
+            // Git connects to evil.example for these.
+            "ssh://x%40evil.example%2F@github.com/a/b",
+            "ssh://[evil.example]@github.com/a/b",
+            "ssh://x@[evil.example]@github.com/a/b",
+            "[evil.example]@github.com:a/b",
+            "git://x%40evil.example%2F@github.com/a/b",
             // Names of the SSH configuration: for another host, unknown, or not for SSH.
             "git@github:a/b.git",
             "git@ghe:a/b.git",
@@ -207,6 +230,9 @@ mod tests {
             "a/b",
             "/github.com/a/b",
             "./github.com:a/b",
+            "./git@github.com:a/b",
+            "/srv/git@github.com:a/b",
+            "git@github.com:a/%62",
             "C:\\github.com\\a\\b",
             "file:///github.com/a/b",
             "ext::ssh git@github.com a/b",
@@ -234,6 +260,20 @@ mod tests {
             "git@github.com:22/a/b",
         ] {
             assert_eq!(name(address), None, "{address:?}");
+        }
+    }
+
+    #[test]
+    fn an_ssh_name_that_sounds_like_github_comes_with_advice() {
+        for (address, told) in [
+            ("git@github-work:a/b.git", true),
+            ("ssh://git@GitHub.com-work/a/b.git", true),
+            ("github:a/b", true),
+            ("git@gitlab.example.invalid:a/github.git", false),
+            ("https://gitlab.example.invalid/a/github.git", false),
+            ("", false),
+        ] {
+            assert_eq!(!advice(address).is_empty(), told, "{address}");
         }
     }
 

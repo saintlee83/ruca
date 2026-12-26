@@ -23,15 +23,12 @@ pub(super) fn github_slug(project: &str) -> Option<&str> {
 }
 pub(super) fn parse(input: &str) -> Option<(&'static str, String)> {
     let input = input.strip_prefix("git+").unwrap_or(input);
-    if let Some(name) = crate::github::repository_name(input) {
-        return Some(("github.com", name));
-    }
     if input.chars().any(char::is_control) {
         return None;
     }
     let (hostname, slug) = if input.contains("://") {
         let url = reqwest::Url::parse(input).ok()?;
-        if !matches!(url.scheme(), "https" | "http" | "ssh" | "git")
+        if !matches!(url.scheme(), "https" | "http" | "ssh" | "ssh+git" | "git")
             || url.query().is_some()
             || url.fragment().is_some()
         {
@@ -53,7 +50,7 @@ pub(super) fn parse(input: &str) -> Option<(&'static str, String)> {
     let host = match hostname.to_ascii_lowercase().as_str() {
         "gitlab.com" | "altssh.gitlab.com" => "gitlab.com",
         "bitbucket.org" | "ssh.bitbucket.org" => "bitbucket.org",
-        _ => return None,
+        _ => return Some(("github.com", crate::github::repository_name(input)?)),
     };
     let slug = slug.trim_matches('/');
     let suffix_at = slug.len().saturating_sub(4);
@@ -460,6 +457,7 @@ mod tests {
         for address in [
             "https://me:x@github.com/a/b.git",
             "git+ssh://git@github.com/a/b",
+            "ssh+git://git@github.com/a/b",
         ] {
             assert_eq!(parse(address), github, "{address}");
         }
@@ -467,6 +465,7 @@ mod tests {
             "https://github.com:8443/a/b",
             "https://ssh.github.com/a/b",
             "https://me@github.com@evil.example/a/b",
+            "ssh://[evil.example]@github.com/a/b",
         ] {
             assert_eq!(parse(address), None, "{address}");
         }

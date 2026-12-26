@@ -1,7 +1,7 @@
 //! The branches a checkout can be switched to, as Source Control and the chat's picker list them.
 use super::SwitchTo;
 use crate::controls;
-use eframe::egui::{self, Ui};
+use eframe::egui::{self, Response, Ui};
 use ruca_workspace::index::{GitInspect, inspect_git};
 use std::{io, path::Path};
 
@@ -35,9 +35,13 @@ impl Branch {
     }
 }
 
+/// The local ones first, each kind in the order that Git is set to.
 pub(crate) fn branches(path: &Path) -> io::Result<Vec<Branch>> {
     let remotes = inspect_git(path, GitInspect::Remotes)?.text;
-    inspect_git(path, GitInspect::AllBranches).map(|data| parse_branches(&data.text, &remotes))
+    let all = inspect_git(path, GitInspect::AllBranches)?.text;
+    let mut branches = parse_branches(&all, &remotes);
+    branches.sort_by_key(|branch| branch.remote);
+    Ok(branches)
 }
 
 /// Reads [`GitInspect::AllBranches`]. A detached HEAD is not a branch.
@@ -76,7 +80,7 @@ pub(super) fn rows(
     ui: &mut Ui,
     branches: &[Branch],
     wanted: &str,
-    mut row: impl FnMut(&mut Ui, &Branch),
+    mut row: impl FnMut(&mut Ui, &Branch) -> Response,
 ) {
     let mut rows: Vec<_> = branches
         .iter()
@@ -105,7 +109,8 @@ pub(super) fn rows(
     controls::button_rows(ui, area, &rows, |ui, branch| match branch {
         Some(branch) => row(ui, branch),
         None => {
-            ui.horizontal(|ui| ui.label(egui::RichText::new("Remote").size(11.0).weak()));
+            let heading = egui::RichText::new("Remote").size(11.0).weak();
+            ui.horizontal(|ui| ui.label(heading)).inner
         }
     });
 }
@@ -135,8 +140,14 @@ mod tests {
             .map(|n| format!("{head} refs/heads/{n:04}-{}\n", "long-name".repeat(8)))
             .collect();
         std::fs::write(root.path().join(".git/packed-refs"), packed)?;
-        let listed = branches(root.path())?;
+        // Neither columns nor another order of all branches gets in the way.
+        git(&["config", "column.ui", "always"]);
+        git(&["config", "branch.sort", "-refname"]);
+        git(&["update-ref", "refs/remotes/origin/main", "HEAD"]);
+        let mut listed = branches(root.path())?;
+        assert!(listed.pop().is_some_and(|b| b.name == "origin/main"));
         assert_eq!(listed.len(), 3001);
+        assert!(listed[1].name.starts_with("2999"));
         assert!(listed.iter().all(|b| b.head == head));
         assert_eq!(listed.iter().filter(|b| b.current).count(), 1);
         Ok(())
@@ -188,27 +199,107 @@ mod tests {
         );
     }
 
+    fn named(names: &[String]) -> Vec<Branch> {
+        let branch = |name: &String| Branch {
+            name: name.clone(),
+            head: String::new(),
+            current: false,
+            elsewhere: false,
+            remote: name.starts_with("origin/"),
+            local: 0,
+        };
+        names.iter().map(branch).collect()
+    }
+
+    #[test]
+    fn the_keyboard_reaches_every_branch_and_stays_on_it() {
+        use egui::{Key, Modifiers};
+        let names: Vec<_> = (0..500).map(|n| format!("branch-{n}")).collect();
+        let branches = named(&names);
+        // Not the test window: it has a screen reader, for which all rows are always drawn.
+        let ctx = egui::Context::default();
+        // The buttons above and below the list.
+        let around = std::cell::Cell::new([egui::Id::NULL; 2]);
+        // The branch that has the keyboard, the one pressed, and how many are drawn.
+        let frame = |key: Option<(Key, Modifiers)>| {
+            let mut seen = (String::new(), String::new(), 0);
+            let key = key.map(|(key, modifiers)| egui::Event::Key {
+                key,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers,
+            });
+            let input = egui::RawInput {
+                events: key.into_iter().collect(),
+                ..Default::default()
+            };
+            let _ = ctx.run(input, |ctx| {
+                seen = Default::default();
+                egui::Area::new("menu".into()).show(ctx, |ui| {
+                    let above = ui.button("above").id;
+                    rows(ui, &branches, "", |ui, branch| {
+                        let row = ui.button(&branch.name);
+                        seen.2 += 1;
+                        if row.has_focus() && ui.clip_rect().contains(row.rect.center()) {
+                            seen.0 = branch.name.clone();
+                        }
+                        if row.clicked() {
+                            seen.1 = branch.name.clone();
+                        }
+                        row
+                    });
+                    around.set([above, ui.button("below").id]);
+                });
+            });
+            seen
+        };
+        let press = |key, modifiers| {
+            let pressed = frame(Some((key, modifiers))).1;
+            (0..3).for_each(|_| drop(frame(None)));
+            (frame(None).0, pressed)
+        };
+        assert!(press(Key::Escape, Modifiers::NONE).0.is_empty());
+        assert!((5..50).contains(&frame(None).2));
+        let from = |button| {
+            ctx.memory_mut(|memory| memory.request_focus(button));
+            frame(None);
+        };
+        let [above, below] = around.get();
+        from(above);
+        assert_eq!(press(Key::ArrowDown, Modifiers::NONE).0, names[0]);
+        // Tab also stops at the list itself and its scroll bar.
+        from(below);
+        assert!((0..4).any(|_| press(Key::Tab, Modifiers::SHIFT).0 == names[499]));
+        from(above);
+        assert!((0..4).any(|_| press(Key::Tab, Modifiers::NONE).0 == names[0]));
+        for name in &names[1..60] {
+            assert_eq!(press(Key::Tab, Modifiers::NONE).0, *name);
+        }
+        // Past both edges of what is in sight.
+        for name in &names[60..80] {
+            assert_eq!(press(Key::ArrowDown, Modifiers::NONE).0, *name);
+        }
+        for name in names[10..79].iter().rev() {
+            assert_eq!(press(Key::ArrowUp, Modifiers::NONE).0, *name);
+        }
+        assert_eq!(press(Key::Tab, Modifiers::SHIFT).0, "branch-9");
+        assert_eq!(press(Key::Enter, Modifiers::NONE).1, "branch-9");
+        press(Key::Escape, Modifiers::NONE);
+        assert!((5..50).contains(&frame(None).2));
+    }
+
     #[test]
     fn only_the_branches_in_sight_are_drawn_and_the_menu_is_as_wide_as_all() {
         let list = |names: &[String]| {
-            let branches: Vec<_> = names
-                .iter()
-                .map(|name| Branch {
-                    name: name.clone(),
-                    head: String::new(),
-                    current: false,
-                    elsewhere: false,
-                    remote: name.starts_with("origin/"),
-                    local: 0,
-                })
-                .collect();
+            let branches = named(names);
             let (mut drawn, mut width) = (Vec::new(), 0.0);
             let ctx = egui::Context::default();
             let _ = ctx.run(Default::default(), |ctx| {
                 egui::Area::new("menu".into()).show(ctx, |ui| {
                     rows(ui, &branches, "", |ui, branch| {
                         drawn.push(branch.name.clone());
-                        let _ = ui.button(&branch.name);
+                        ui.button(&branch.name)
                     });
                     width = ui.min_rect().width();
                 });

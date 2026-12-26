@@ -87,11 +87,17 @@ fn remote_repository(path: &Path, remote: &str) -> io::Result<String> {
     let origin = git::git(&path)
         .args(["remote", "get-url", remote])
         .output()?;
-    let repo = std::str::from_utf8(&origin.stdout)
+    let address = std::str::from_utf8(&origin.stdout)
         .ok()
-        .and_then(|s| repository_name(s.trim_end_matches(['\r', '\n'])))
         .filter(|_| origin.status.success())
-        .ok_or_else(|| invalid(format!("This project needs a GitHub.com {remote} remote")))?;
+        .unwrap_or_default()
+        .trim_end_matches(['\r', '\n']);
+    let repo = repository_name(address).ok_or_else(|| {
+        invalid(format!(
+            "This project needs a GitHub.com {remote} remote{}",
+            remote::advice(address)
+        ))
+    })?;
     Ok(format!("https://api.github.com/repos/{repo}"))
 }
 

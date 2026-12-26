@@ -106,6 +106,7 @@ pub fn inspect_git(worktree: &Path, view: GitInspect<'_>) -> io::Result<crate::C
                     "branch",
                     "--list",
                     "--all",
+                    "--no-column",
                     "--format=%(HEAD)%(if)%(worktreepath)%(then)+%(else)-%(end)%(objectname) %(refname) %(symref)",
                 ],
                 _ => &["remote"],

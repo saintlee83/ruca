@@ -201,6 +201,9 @@ fn an_origin_on_github_is_known_by_the_owners_ssh_and_git_settings_without_start
         let told = String::from_utf8_lossy(&out.stdout) + String::from_utf8_lossy(&out.stderr);
         assert!(!out.status.success(), "{address}");
         assert!(told.contains("needs a GitHub.com origin remote"), "{told}");
+        // What to do is only said where it can help.
+        let alias = address.starts_with("git@");
+        assert_eq!(told.contains("in ~/.ssh/config"), alias, "{told}");
         assert!(!told.contains("secret") && !told.contains("someone"));
     }
     assert!(!started.exists());
