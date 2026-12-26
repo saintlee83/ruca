@@ -13,6 +13,21 @@ use index::Index;
 use lex::Syntax;
 use std::sync::{Arc, OnceLock, Weak};
 
+/// Whether what is typed at a byte of the text is code, not part of a string or a comment.
+/// Nobody knows in other languages, nor in a text too large to be read again for one key.
+pub(super) fn is_code(path: &Path, text: &str, at: usize) -> Option<bool> {
+    let syntax = Syntax::for_file(path);
+    if syntax == Syntax::Plain || text.len() > super::HIGHLIGHT_LIMIT {
+        return None;
+    }
+    let place = text[..at].chars().count() as u32;
+    let mut code = false;
+    syntax.scan(&format!("{}({}", &text[..at], &text[at..]), |at, _| {
+        code |= at == place;
+    });
+    Some(code)
+}
+
 #[derive(Default)]
 struct Cache {
     used: bool,

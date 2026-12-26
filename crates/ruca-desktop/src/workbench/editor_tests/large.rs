@@ -150,6 +150,16 @@ fn frame_times() -> io::Result<()> {
                 }]
             });
             f.best("type", count, || vec![Event::Text("x".into())]);
+            f.best("bracket", count, || vec![Event::Text("(".into())]);
+            f.best("enter", count, || {
+                vec![Event::Key {
+                    key: Key::Enter,
+                    physical_key: None,
+                    pressed: true,
+                    repeat: false,
+                    modifiers: Modifiers::NONE,
+                }]
+            });
             f.select([chars / 2, chars / 2 + 9]);
             f.best("a word selected", count, Vec::new);
             f.width = 1100.;

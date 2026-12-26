@@ -447,6 +447,23 @@ fn changes_mode_consumes_the_assigned_chord_once_and_preserves_undo() -> io::Res
 }
 
 #[test]
+fn changes_mode_takes_the_editors_keys_in_the_draft() -> io::Result<()> {
+    let temp = tempfile::tempdir()?;
+    let mut h = fixture(temp.path())?;
+    click_source(&mut h, "right.txt");
+    command(&mut h, Key::A);
+    toggle(&mut h);
+    wait(&mut h, "first before");
+    h.key_press(Key::Tab);
+    h.run_steps(3);
+    assert_eq!(texts(&h)[1], "  disk only\n");
+    command(&mut h, Key::Z);
+    assert_eq!(texts(&h)[1], "disk only\n");
+    assert_eq!(selection(&h, "right.txt"), 0..10);
+    Ok(())
+}
+
+#[test]
 fn changes_mode_does_not_apply_a_pending_read_to_a_reopened_tab() -> io::Result<()> {
     let temp = tempfile::tempdir()?;
     let mut h = fixture(temp.path())?;

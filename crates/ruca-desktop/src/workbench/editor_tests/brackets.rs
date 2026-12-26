@@ -209,8 +209,9 @@ fn bracket_shortcut_leaves_a_korean_preedit_and_commit_intact() -> io::Result<()
     ]);
     h.run_steps(3);
     assert_eq!(texts(&h)[1], "(한)");
-    assert_eq!(cursor(&h, "right.rs").primary.index, 2);
-    jump(&mut h);
+    // The jump is from behind the syllable that the shortcut ended.
     assert_eq!(cursor(&h, "right.rs").primary.index, 0);
+    jump(&mut h);
+    assert_eq!(cursor(&h, "right.rs").primary.index, 2);
     Ok(())
 }

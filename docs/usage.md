@@ -192,6 +192,16 @@ Open UTF-8 or byte-order-marked UTF-16 files in separate tabs. The editor preser
 
 Long lines are wrapped at the edge of the pane. To keep each line on one row, turn off **Editor word wrap** under **Settings → Input & Editing**, or **Word Wrap** in the file’s **More actions**. Then scroll sideways with a trackpad, or with Shift and the mouse wheel. The line numbers stay in view, and the cursor is followed. In earlier versions this switch had no effect: if you had turned it off, turn it off once more.
 
+The editor also helps while you type, as Orca’s does:
+
+- **Enter** keeps the indentation of the line. After an opening bracket, a line such as `if a:` in Python, or a `:` at the end of a line in YAML, the next line goes one step further in. Between two brackets, the closing one moves to a line of its own.
+- **Tab** moves the selected lines one step in, and **Shift+Tab** one step out. No selected text is lost. A step is what the file already uses, a tab or some spaces. In Go files and Makefiles it is always a tab.
+- **Command+/** on macOS, or **Ctrl+/** elsewhere, turns the selected lines into comments and back. Nothing happens in a file whose language has no comments.
+- **Brackets and quotes** close themselves. Type the closing one, and the cursor steps over it. Backspace between the two removes both, as long as you have not left them. With text selected, an opening one goes around it. A quote does not close itself inside a word, a string or a comment.
+- **Option+Up** and **Option+Down** move the selected lines, and with Shift they duplicate them. Elsewhere the key is Alt. **Command+Shift+K**, or **Ctrl+Shift+K**, deletes the lines.
+
+Each of these is one step for **Undo**. A command that already has one of these keys under **Settings → Shortcuts** keeps it. Text that you paste, or compose with an input method, is taken as it is. To reach other controls with the keyboard, press Escape first, then Tab.
+
 When another tool changes an edited file, choose **Compare** to see the disk version beside your draft. **Reload from Disk** offers a short **Undo** window. **Keep My Edits** keeps the draft and allows the next save, including autosave, to replace the version you just reviewed. A process that ignores the operating system lock can still write between the final check and replacement.
 
 In a Git workspace, **Changes** compares the current buffer with the committed file, including unsaved edits. Switch between inline and side-by-side views, edit the draft, then choose **Edit** to return to your previous view. You can assign a key to **Toggle changes view** in Shortcuts. The original side is read-only. Long lines follow **Diff word wrap**, not the editor’s switch: while it is off, both sides scroll sideways together. For a deeply nested submodule, open its own worktree.
