@@ -242,7 +242,6 @@ impl Store {
                 "Automatic worktree creation requires a Git project",
             ));
         }
-        let root = self.retirement_root(p)?;
         let settings = self.repo_settings(&p.path)?;
         if preset.is_some_and(|n| !settings.sparse_presets.contains_key(n)) {
             return Err(invalid("Unknown sparse preset"));
@@ -278,10 +277,19 @@ impl Store {
                 unavailable.insert(name.to_lowercase());
             }
         }
-        let parent = self.open_name_parent(p, true)?;
+        let own = self.own_worktree_root(p)?;
+        let open = |create| match &own {
+            Some(root) => Dir::open_ambient_dir(root, cap_std::ambient_authority()),
+            None => self.open_name_parent(p, create),
+        };
+        let root = match &own {
+            Some(root) => root.clone(),
+            None => self.retirement_root(p)?,
+        };
+        let parent = open(true)?;
         let original = directory_id(&parent)?;
         let same_parent = || {
-            self.open_name_parent(p, false)
+            open(false)
                 .and_then(|d| directory_id(&d))
                 .is_ok_and(|id| id == original)
         };

@@ -16,6 +16,19 @@ fn page<'a>(h: &'a mut Harness<'_, Desktop>) -> &'a mut ProjectPage {
     h.state_mut().settings_project.as_mut().unwrap()
 }
 
+/// Until the formatter's program was compared with the one that was chosen, and what the page
+/// says of it could be read.
+#[cfg(unix)]
+fn checked(h: &mut Harness<'_, Desktop>) {
+    let until = Instant::now() + Duration::from_secs(60);
+    while page(h).check.pending() {
+        assert!(Instant::now() < until, "the program was never read");
+        std::thread::sleep(Duration::from_millis(5));
+        h.run_steps(2);
+    }
+    h.run_steps(6);
+}
+
 fn repository(h: &mut Harness<'_, Desktop>, root: &Path) -> io::Result<Project> {
     let folder = root.join("repo");
     std::fs::create_dir(&folder)?;
@@ -111,6 +124,7 @@ fn only_save_trusts_a_formatter_that_changed_on_disk() -> io::Result<()> {
     std::fs::write(&program, "#!/bin/sh\ncat\n")?;
 
     open(&mut h, &project);
+    checked(&mut h);
     assert!(page(&mut h).formatter.changed);
     page(&mut h).name = "Renamed".into();
     h.get_by_label("Close settings").click();
@@ -129,11 +143,137 @@ fn only_save_trusts_a_formatter_that_changed_on_disk() -> io::Result<()> {
 
     open(&mut h, &project);
     assert_eq!(page(&mut h).formatter.arguments, "--check");
+    checked(&mut h);
     h.get_by_label("Save").click();
     project_saved(&mut h);
     assert_eq!(h.state().error, None);
     assert!(store.formatter(&project.path)? != Some(chosen));
     assert!(!page(&mut h).formatter.changed);
+    Ok(())
+}
+
+/// A pipe that nobody writes to stands in for a program that takes long to read.
+#[cfg(unix)]
+#[test]
+fn the_page_opens_while_the_formatter_is_read_and_trusts_nothing_unseen() -> io::Result<()> {
+    use ruca_workspace::formatter::Formatter;
+    let root = tempfile::tempdir()?;
+    let mut h = window(root.path())?;
+    let project = h.state().projects[0].clone();
+    let store = h.state().store.clone();
+    let program = root.path().join("slow");
+    let made = std::process::Command::new("mkfifo")
+        .arg(&program)
+        .status()?;
+    assert!(made.success());
+    let chosen = Formatter {
+        program: program.clone(),
+        args: vec![],
+        include: vec!["*.txt".into()],
+        sha256: "chosen".into(),
+    };
+    store.set_formatter(&project.path, Some(chosen.clone()))?;
+    open(&mut h, &project);
+    assert!(page(&mut h).check.pending());
+    h.get_by_label("Checking that the program is still the one that was chosen…");
+    // Saved for another reason before the page can say that the program changed.
+    page(&mut h).name = "Renamed".into();
+    h.get_by_label("Save").click();
+    project_saved(&mut h);
+    assert_eq!(h.state().error, None);
+    assert_eq!(store.get(&project.path)?.name, "Renamed");
+    assert!(store.formatter(&project.path)? == Some(chosen));
+    std::fs::write(&program, "another program")?;
+    checked(&mut h);
+    assert!(page(&mut h).formatter.changed);
+    h.get_by_label("The program is not the one that was chosen. Saving chooses it as it is now.");
+    Ok(())
+}
+
+/// Replaced while the page was open, so that the page did not say so yet.
+#[cfg(unix)]
+#[test]
+fn save_does_not_trust_a_program_replaced_since_the_page_was_read() -> io::Result<()> {
+    use ruca_workspace::formatter::Formatter;
+    use std::os::unix::fs::PermissionsExt;
+    let root = tempfile::tempdir()?;
+    let mut h = window(root.path())?;
+    let project = h.state().projects[0].clone();
+    let store = h.state().store.clone();
+    let program = root.path().join("upper");
+    std::fs::write(&program, "#!/bin/sh\ntr a-z A-Z\n")?;
+    std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755))?;
+    let chosen = Formatter::selected(&program, vec![], vec!["*.txt".into()])?;
+    store.set_formatter(&project.path, Some(chosen.clone()))?;
+    open(&mut h, &project);
+    checked(&mut h);
+    assert!(!page(&mut h).formatter.changed);
+    std::fs::write(&program, "#!/bin/sh\ncat\n")?;
+    page(&mut h).formatter.arguments = "--check".into();
+    h.get_by_label("Save").click();
+    project_saved(&mut h);
+    let said = h.state_mut().error.take().unwrap_or_default();
+    assert!(said.contains("not the one that was chosen"), "{said}");
+    assert!(store.formatter(&project.path)? == Some(chosen.clone()));
+    // Now the page says so, and Save means the program as it is.
+    checked(&mut h);
+    assert!(page(&mut h).formatter.changed);
+    h.get_by_label("Save").click();
+    project_saved(&mut h);
+    assert_eq!(h.state().error, None);
+    let now = store.formatter(&project.path)?.unwrap();
+    assert!(now.sha256 != chosen.sha256 && now.args == ["--check"]);
+    Ok(())
+}
+
+/// Save is on its way when the page finds out and says so.
+#[cfg(unix)]
+#[test]
+fn save_trusts_a_program_only_once_what_the_page_says_could_be_read() -> io::Result<()> {
+    use ruca_workspace::formatter::Formatter;
+    use std::os::unix::fs::PermissionsExt;
+    let root = tempfile::tempdir()?;
+    let mut h = window(root.path())?;
+    let project = h.state().projects[0].clone();
+    let store = h.state().store.clone();
+    let program = root.path().join("upper");
+    std::fs::write(&program, "#!/bin/sh\ntr a-z A-Z\n")?;
+    std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755))?;
+    let chosen = Formatter::selected(&program, vec![], vec!["*.txt".into()])?;
+    store.set_formatter(&project.path, Some(chosen.clone()))?;
+    open(&mut h, &project);
+    checked(&mut h);
+    std::fs::write(&program, "#!/bin/sh\ncat\n")?;
+    let (answered, answer) = std::sync::mpsc::channel::<()>();
+    page(&mut h).check.job = Some(Job::start(&egui::Context::default(), move || {
+        drop(answered);
+        Ok(true)
+    }));
+    assert!(answer.recv().is_err());
+    std::thread::sleep(Duration::from_millis(100));
+    h.get_by_label("Save").click();
+    project_saved(&mut h);
+    assert_eq!(h.state().error, None);
+    assert!(store.formatter(&project.path)? == Some(chosen.clone()));
+    assert!(page(&mut h).formatter.changed);
+    checked(&mut h);
+    h.get_by_label("Save").click();
+    project_saved(&mut h);
+    assert!(store.formatter(&project.path)?.unwrap().sha256 != chosen.sha256);
+
+    // Another window took the formatter away meanwhile. That is said once, not at every Save.
+    store.set_formatter(&project.path, None)?;
+    page(&mut h).formatter.arguments = "--check".into();
+    h.get_by_label("Save").click();
+    project_saved(&mut h);
+    let said = h.state_mut().error.take().unwrap_or_default();
+    assert!(said.contains("Press Save to choose it"), "{said}");
+    assert!(store.formatter(&project.path)?.is_none());
+    checked(&mut h);
+    h.get_by_label("Save").click();
+    project_saved(&mut h);
+    assert_eq!(h.state().error, None);
+    assert!(store.formatter(&project.path)?.unwrap().args == ["--check"]);
     Ok(())
 }
 

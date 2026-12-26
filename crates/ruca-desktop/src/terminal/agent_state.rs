@@ -93,7 +93,7 @@ impl Terminal {
     /// Whether what was said in this shell comes from an agent that runs in it. The processes are
     /// looked through once for each word of an agent that is not known yet.
     fn runs_by_hand(&mut self) -> bool {
-        if self.agent().is_some() || !self.session.has_said() {
+        if self.agent().is_some() || self.session.said().is_none() {
             self.reported.by_hand = None;
             return false;
         }
@@ -105,6 +105,19 @@ impl Terminal {
             }
         }
         self.reported.by_hand.is_some()
+    }
+
+    /// Whether the pane's agent waits for a prompt, by the last thing it said. One that never
+    /// says anything can be asking for a password just as well.
+    pub(super) fn at_prompt(&self) -> bool {
+        let report = self.reported.reports.current();
+        let told = report.filter(|_| self.reported.on).map(|r| r.state);
+        let said = || {
+            self.session
+                .said()
+                .filter(|_| self.agent() == Some(TERMINAL_AGENT))
+        };
+        matches!(told.or_else(said), Some(State::Idle | State::Done))
     }
 
     /// Orca's Agent needs input: whether its agent asked the user something since the last ask.

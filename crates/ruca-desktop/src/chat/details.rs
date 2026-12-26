@@ -98,7 +98,7 @@ impl Shared {
         self.reading = Some(Job::start(ctx, move || {
             Ok(Listing {
                 branches: review::branches(&path)?,
-                blocker: review::switch_blocker(&path)?,
+                blocker: review::switch_blocker(&path, false)?,
             })
         }));
     }
@@ -107,7 +107,7 @@ impl Shared {
         let path = self.path.clone();
         let job = Job::start(ctx, move || {
             // The files may have changed since the menu opened.
-            if let Some((why, dirty)) = review::switch_blocker(&path)?
+            if let Some((why, dirty)) = review::switch_blocker(&path, true)?
                 && !(dirty && matches!(target, SwitchTo::New(_)))
             {
                 return Err(io::Error::other(why));

@@ -299,6 +299,11 @@ fn a_continuation_waits_only_for_its_own_reset_and_gives_way_to_anything_newer()
     assert_eq!(chats.continue_limited(&due, worker, Some(false))?, None);
 
     chats.schedule_after_limit(&due, true)?;
+    let closing = chats.store.closing();
+    closing.store(true, std::sync::atomic::Ordering::Relaxed);
+    chats.continue_due_limits(worker, &archived, false)?;
+    assert_eq!(state()?, (true, false), "Ruca closes");
+    closing.store(false, std::sync::atomic::Ordering::Relaxed);
     chats.continue_due_limits(worker, &archived, false)?;
     assert_eq!(state()?, (false, true), "an attempt is made once");
 

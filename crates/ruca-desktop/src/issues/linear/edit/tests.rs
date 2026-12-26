@@ -196,6 +196,30 @@ fn an_unsaved_title_outlives_a_failed_write_an_unreachable_service_and_another_i
 }
 
 #[test]
+fn undo_does_not_bring_back_the_title_of_another_issue() {
+    let (mut ui, _) = open("/undo", |_| Ok(()));
+    let edit = |ui: &mut Harness<'_, Pages>, text: &str| {
+        click(ui, "Edit title");
+        ui.get_by_role(egui::accesskit::Role::TextInput).focus();
+        ui.run_steps(2);
+        ui.input_mut().events.push(egui::Event::Text(text.into()));
+        ui.run_steps(8);
+    };
+    edit(&mut ui, " first");
+    click(&mut ui, "Back");
+    wait(&mut ui, |ui| ui.query_by_label_contains("Plan 2").is_some());
+    ui.get_by_label_contains("Plan 2").click();
+    wait(&mut ui, |ui| ui.query_by_label("Edit title").is_some());
+    edit(&mut ui, " second");
+    assert!(ui.query_all_by_value("Plan 2 second").next().is_some());
+    for _ in 0..3 {
+        ui.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::Z);
+        ui.run_steps(2);
+    }
+    assert!(ui.query_all_by_value("Plan 2").next().is_some());
+}
+
+#[test]
 fn a_menu_sends_one_change_and_the_page_reads_the_issue_again() {
     const PATH: &str = "/priority";
     let (mut ui, sent) = open(PATH, |_| {

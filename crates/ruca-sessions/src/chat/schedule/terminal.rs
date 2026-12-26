@@ -410,7 +410,8 @@ impl Chats {
                 Ok(())
             }
             Err(e) => {
-                self.record_terminal(&run.to_string(), "failed", Some(&e.to_string()))?;
+                let state = crate::not_started(&e);
+                self.record_terminal(&run.to_string(), state, Some(&e.to_string()))?;
                 Err(io::Error::other(e))
             }
         }
@@ -660,7 +661,20 @@ impl crate::Store {
             }
         }
         // One that takes longer leaves no room, and the start says so.
-        Ok(stopped.iter().all(|s| s.wait_stopped(deadline).is_ok()))
+        Ok(stopped.iter().all(|s| self.stops_by(s, deadline)))
+    }
+
+    /// Waits until the session has ended, but no longer than until Ruca closes.
+    fn stops_by(&self, session: &crate::Session, deadline: std::time::Instant) -> bool {
+        while !self.is_closing() {
+            let look = std::time::Instant::now() + std::time::Duration::from_millis(200);
+            let look = look.min(deadline);
+            match session.wait_stopped(look) {
+                Err(e) if e.kind() == io::ErrorKind::TimedOut && look < deadline => {}
+                ended => return ended.is_ok(),
+            }
+        }
+        false
     }
 }
 

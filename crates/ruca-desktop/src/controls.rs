@@ -652,6 +652,26 @@ pub fn small_icon_button_tip(ui: &mut Ui, icon: Icon, label: &str, tooltip: &str
     icon_button_sized(ui, icon, label, tooltip, 20.0, 14.0)
 }
 
+/// Every path that a dialog asks about, in a box that scrolls when they are many.
+pub fn path_list(ui: &mut Ui, paths: &[std::path::PathBuf]) {
+    let area = egui::ScrollArea::both()
+        .id_salt("paths")
+        .auto_shrink([false, true])
+        .max_height(152.0);
+    let list = |ui: &mut Ui, paths: &[std::path::PathBuf]| {
+        for path in paths {
+            let name = egui::RichText::new(path.display().to_string()).monospace();
+            ui.add(egui::Label::new(name).extend());
+        }
+    };
+    if all_needed(ui.ctx()) {
+        area.show(ui, |ui| list(ui, paths));
+    } else {
+        let height = ui.text_style_height(&egui::TextStyle::Monospace);
+        area.show_rows(ui, height, paths.len(), |ui, rows| list(ui, &paths[rows]));
+    }
+}
+
 #[derive(Clone, Copy)]
 pub struct RowFill {
     pub hover: Color32,
@@ -1340,6 +1360,16 @@ pub fn column<R>(ui: &mut Ui, max_width: f32, add_contents: impl FnOnce(&mut Ui)
 mod tests {
     use super::{Glide, handle_band, shortcodes};
     use eframe::egui::{Rect, pos2};
+
+    #[test]
+    fn a_long_list_of_paths_only_lays_out_what_it_shows() {
+        let paths: Vec<_> = (0..10_000).map(|n| format!("file {n}").into()).collect();
+        let ctx = super::egui::Context::default();
+        let _ = ctx.run(Default::default(), |ctx| {
+            super::egui::CentralPanel::default().show(ctx, |ui| super::path_list(ui, &paths));
+        });
+        assert!((1..100).contains(&ctx.fonts(|fonts| fonts.num_galleys_in_cache())));
+    }
 
     #[test]
     fn a_section_folds_with_orcas_timing_and_leaves_the_shared_one_alone() {

@@ -1,5 +1,6 @@
 use crate::{
-    Project, ProjectKind, Store, Workspace, invalid, lineage::Checkout, project_index, workspaces,
+    Project, ProjectKind, Store, Workspace, github, invalid, lineage::Checkout, project_index,
+    workspace_meta::PullLink, workspaces,
 };
 use reqwest::Url;
 use serde::{Deserialize, Serialize};
@@ -400,18 +401,24 @@ impl Store {
         input: &str,
         edit: Edit,
     ) -> io::Result<Vec<Reference>> {
-        self.update_reference_at(project, ws, input, edit, None)
+        self.update_reference_at(project, ws, input, edit, None, None)
     }
 
-    /// Select a task only on the checkout returned by this creation request.
+    /// Select a task only on the checkout returned by this creation request. With `adopt_pull`,
+    /// for a branch without a pull request, one of the origin becomes the one whose checks the
+    /// workspace shows.
     pub fn link_created_task(
         &self,
         project: &Project,
         ws: &Workspace,
         input: &str,
         checkout: &Checkout,
+        adopt_pull: bool,
     ) -> io::Result<()> {
-        self.update_reference_at(project, ws, input, Edit::Select, Some(checkout))
+        // Git is asked before the catalog is locked.
+        let pull = PullLink::of(&Reference::parse(input)?)
+            .filter(|pull| adopt_pull && github::origin_matches(&project.path, &pull.repo));
+        self.update_reference_at(project, ws, input, Edit::Select, Some(checkout), pull)
             .map(drop)
     }
 
@@ -422,6 +429,7 @@ impl Store {
         input: &str,
         edit: Edit,
         expected: Option<&Checkout>,
+        pull: Option<PullLink>,
     ) -> io::Result<Vec<Reference>> {
         let item = Reference::parse(input)?;
         self.change_catalog(|c| {
@@ -445,6 +453,10 @@ impl Store {
                 ));
             }
             change_row(rows, item, edit)?;
+            if let Some(pull) = pull {
+                let rows = c.metadata.entry(p.path.clone()).or_default();
+                rows.entry(ws.path.clone()).or_default().adopt_pull(pull);
+            }
             Ok(c.workspace_references(&p.path, &ws.path).into_owned())
         })
     }

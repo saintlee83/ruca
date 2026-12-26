@@ -580,14 +580,22 @@ impl SwitchTo {
 }
 
 /// Why `path` must not be switched to another branch, as Orca says it, and whether uncommitted
-/// changes are the only reason.
-pub(crate) fn switch_blocker(path: &Path) -> io::Result<Option<(String, bool)>> {
+/// changes are the only reason. Before the user chose to switch it can miss changes.
+pub(crate) fn switch_blocker(path: &Path, chosen: bool) -> io::Result<Option<(String, bool)>> {
     let operation = ruca_workspace::index::activity::conflict_operation(path)?;
     if operation != "unknown" {
         let why = format!("Finish or abort the {operation} before switching branches.");
         return Ok(Some((why, false)));
     }
-    let status = parse_status(&comparison::file::status(path)?.text);
+    let status = if chosen {
+        comparison::file::filtered_status(path)?
+    } else if comparison::filters::off(path, true)?.filter {
+        // Only a filter that is not to start yet can tell.
+        return Ok(None);
+    } else {
+        comparison::file::status(path)?
+    };
+    let status = parse_status(&status.text);
     let changed: std::collections::BTreeSet<_> = status
         .staged
         .iter()
@@ -696,28 +704,30 @@ struct Discard {
     kept: std::collections::BTreeSet<String>,
 }
 
+/// Why the list can name more files than `git status`.
+const FILTER_OFF: &str = "This repository's configuration sets up a Git filter. Ruca does not start \
+    it to look for changes, so files that use it can be listed here without a change. Discarding \
+    one still writes it again. To use the filter, set it up with git config --global.";
+
 /// Lines added and deleted, by path and whether staged.
 type LineCounts = std::collections::HashMap<(String, bool), (u32, u32)>;
 
 /// Lines added and deleted by each changed file, unstaged and staged, as `git diff --numstat`
-/// counts them; binary files are left out.
-fn line_counts(worktree: &Path) -> LineCounts {
+/// counts them; binary files are left out. And whether a filter of the repository did not run.
+fn line_counts(worktree: &Path) -> io::Result<(LineCounts, bool)> {
+    let off = comparison::filters::off(worktree, true)?;
     let mut counts = std::collections::HashMap::new();
     for staged in [false, true] {
-        let mut git = std::process::Command::new("git");
-        git.arg("-C").arg(worktree).args([
-            "-c",
-            "core.quotePath=false",
-            "diff",
-            "--numstat",
-            "--no-renames",
-        ]);
-        if staged {
-            git.arg("--cached");
+        let mut git = crate::explorer::sparse::command(worktree);
+        if !staged {
+            git.args(&off.options);
         }
-        let Ok(out) = git.stderr(std::process::Stdio::null()).output() else {
-            continue;
-        };
+        let out = git
+            .args(["diff", "--no-ext-diff", "--no-textconv"])
+            .args(["--numstat", "--no-renames"])
+            .args(staged.then_some("--cached"))
+            .output();
+        let Ok(out) = out else { continue };
         for line in String::from_utf8_lossy(&out.stdout).lines() {
             let mut fields = line.splitn(3, '\t');
             if let (Some(a), Some(d), Some(path)) = (fields.next(), fields.next(), fields.next())
@@ -727,7 +737,7 @@ fn line_counts(worktree: &Path) -> LineCounts {
             }
         }
     }
-    counts
+    Ok((counts, off.filter))
 }
 
 /// What a row of the Commits section asked for.
@@ -1090,10 +1100,11 @@ pub struct Review {
     branch_scope: Load,
     /// Invalidate independent file tabs even while they are hidden.
     pub(crate) file_generation: u64,
-    /// Orca's line counts by path and whether staged, the read in flight, and the status
-    /// generation they were read for.
+    /// Orca's line counts by path and whether staged, whether a filter of the repository did not
+    /// run for them, the read in flight, and the status generation they were read for.
     counts: LineCounts,
-    counts_job: Option<Job<LineCounts>>,
+    filter_off: bool,
+    counts_job: Option<Job<(LineCounts, bool)>>,
     counts_for: Option<u64>,
     submodules: submodules::Modules,
     /// Orca's multi-select: the changes picked, by path and section, and the last one picked.
@@ -1253,6 +1264,7 @@ impl Default for Review {
             commits: vec![],
             picked: vec![],
             counts: Default::default(),
+            filter_off: false,
             comparisons: HashMap::new(),
             base_picker: None,
             committed_only: false,
@@ -1486,12 +1498,7 @@ impl Review {
                 if let PanelTarget::Section(_, item) = target {
                     ui.label(sections::title(item));
                 }
-                for path in paths.iter().take(8) {
-                    ui.monospace(path.display().to_string());
-                }
-                if paths.len() > 8 {
-                    ui.label(format!("and {} more", paths.len() - 8));
-                }
+                controls::path_list(ui, paths);
                 ui.label(
                     egui::RichText::new(
                         "Edits to tracked files are reverted and untracked files are deleted. \
@@ -1541,6 +1548,7 @@ impl Review {
             self.counts_job = None;
             self.counts_for = None;
             self.counts.clear();
+            self.filter_off = false;
             self.submodules = Default::default();
             return;
         };
@@ -1570,13 +1578,13 @@ impl Review {
         if let Some(result) = self.counts_job.as_ref().and_then(Job::poll) {
             self.counts_job = None;
             if self.counts_for == Some(generation) {
-                self.counts = result.unwrap_or_default();
+                (self.counts, self.filter_off) = result.unwrap_or_default();
             }
         }
         if self.counts_for != Some(generation) && self.counts_job.is_none() {
             self.counts_for = Some(generation);
             let path = worktree.to_owned();
-            self.counts_job = Some(Job::start(ctx, move || Ok(line_counts(&path))));
+            self.counts_job = Some(Job::start(ctx, move || line_counts(&path)));
         }
     }
 
@@ -1998,6 +2006,9 @@ impl Review {
                                     if ui.add_enabled(!working, egui::Button::new("Stage All")).clicked() {
                                         request = Some(Op::StageAll(None));
                                     }
+                                }
+                                if self.filter_off && status.unstaged.iter().any(|e| e.code == 'M') {
+                                    ui.label(egui::RichText::new(FILTER_OFF).size(12.0).weak());
                                 }
                                 status
                             }
@@ -2468,6 +2479,9 @@ impl Review {
                                 };
                                 // The row's own actions appear while the pointer or the keyboard is on it.
                                 let hot = crate::focus::within(ui, rect);
+                                let refused = Some(entry)
+                                    .filter(|e| hot && !staged_section && e.conflict.is_none())
+                                    .and_then(|e| self.submodules.undiscardable(e));
                                 let limit = rect.right() - if hot { 94.0 } else { 28.0 };
                                 if hot && let Some(target) = entry.target() {
                                     let mut actions = ui.new_child(
@@ -2552,13 +2566,13 @@ impl Review {
                                             request = Some(Op::Stage(vec![target.clone()]));
                                         }
                                         let label = format!("Discard {name}");
-                                        if controls::small_icon_button(
-                                            &mut actions,
-                                            Icon::Undo,
-                                            &label,
-                                        )
-                                        .clicked()
-                                        {
+                                        let discard = actions.add_enabled_ui(refused.is_none(), |ui| {
+                                            controls::small_icon_button(ui, Icon::Undo, &label)
+                                        }).inner;
+                                        if let Some(why) = refused {
+                                            ui.ctx().accesskit_node_builder(discard.id, |n| n.set_description(why));
+                                        }
+                                        if discard.clicked() {
                                             self.discarding = Some(Discard {
                                                 paths: vec![target],
                                                 ..Default::default()
@@ -2650,7 +2664,11 @@ impl Review {
                                         entry.path,
                                         crate::recipes::conflict_kind(code)
                                     ),
-                                    None => label.into_owned(),
+                                    // Also what shows over a button that is off.
+                                    None => refused.map_or_else(
+                                        || label.to_string(),
+                                        |why| format!("{label}\n{why}"),
+                                    ),
                                 };
                                 let held = ui.input(|i| i.modifiers);
                                 let response = response.on_hover_text(hover);
@@ -3451,6 +3469,70 @@ mod tests {
         assert_eq!(new.switch(&path)?, "Created new.");
         assert_eq!(track.switch(&path)?, "Switched to tracked.");
         assert_eq!(git(&["branch", "--show-current"]).1, "tracked\n");
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn lines_are_counted_without_a_program_of_the_repository() -> io::Result<()> {
+        let root = tempfile::tempdir()?;
+        let ran = crate::explorer::sparse::tests::spied(root.path())?;
+        let (counts, _) = line_counts(root.path())?;
+        assert_eq!(counts.get(&("a".into(), false)), Some(&(1, 1)));
+        assert!(!ran.exists());
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_list_says_that_a_filter_of_the_repository_did_not_run() -> io::Result<()> {
+        use egui_kittest::kittest::Queryable;
+        let root = tempfile::tempdir()?;
+        let path = ruca_workspace::canonical_path(root.path())?;
+        let ran = crate::explorer::sparse::tests::spied(&path)?;
+        let store = Store::new(path.join(".git/state"));
+        let repo = path.clone();
+        let mut h = egui_kittest::Harness::builder().build_ui_state(
+            move |ui, review: &mut Review| {
+                review.panel(ui, PanelTarget::Direct(&repo), &store, &mut false, None);
+            },
+            Review::default(),
+        );
+        let settled = |h: &mut egui_kittest::Harness<'_, Review>| {
+            let until = std::time::Instant::now() + std::time::Duration::from_secs(90);
+            h.run_steps(1);
+            while h.state().counts_job.is_some() || h.state().counts_for.is_none() {
+                assert!(std::time::Instant::now() < until);
+                std::thread::sleep(std::time::Duration::from_millis(5));
+                h.run_steps(1);
+            }
+            h.run_steps(1);
+            h.query_by_label(FILTER_OFF).is_some()
+        };
+        assert!(settled(&mut h));
+        assert!(!ran.exists());
+        // With no such file in the list there is nothing to explain.
+        std::fs::write(path.join("b"), "new\n")?;
+        std::fs::remove_file(path.join("a"))?;
+        *h.state_mut() = Review::default();
+        assert!(!settled(&mut h));
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_filter_of_the_repository_does_not_hold_back_a_switch() -> io::Result<()> {
+        let root = tempfile::tempdir()?;
+        let path = ruca_workspace::canonical_path(root.path())?;
+        let ran = crate::explorer::sparse::tests::spied(&path)?;
+        // The menu asks before anything is chosen.
+        assert_eq!(switch_blocker(&path, false)?, None);
+        assert!(!ran.exists());
+        assert!(switch_blocker(&path, true)?.is_some_and(|(_, dirty)| dirty));
+        let clean = ["config", "filter.spy.clean", "echo one"];
+        let mut git = std::process::Command::new("git");
+        assert!(git.current_dir(&path).args(clean).status()?.success());
+        assert_eq!(switch_blocker(&path, true)?, None);
         Ok(())
     }
 

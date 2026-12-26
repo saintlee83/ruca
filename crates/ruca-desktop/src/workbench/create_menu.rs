@@ -31,6 +31,30 @@ fn popup_id(workspace: &Path, second: bool) -> egui::Id {
     egui::Id::new(("create-tab", workspace, second))
 }
 
+/// egui treats Enter on a focused button as a click but leaves the key in the frame. Takes it, and
+/// tells whether it submits what is typed: not when it opened the menu, nor as long as it is held.
+pub(super) fn take_enter(ui: &Ui, opening: bool) -> bool {
+    ui.input_mut(|input| {
+        let mut submit = false;
+        input.events.retain(|event| {
+            if let egui::Event::Key {
+                key: Key::Enter,
+                pressed: true,
+                modifiers,
+                repeat,
+                ..
+            } = event
+                && modifiers.matches_logically(Modifiers::NONE)
+            {
+                submit |= !opening && !*repeat;
+                return false;
+            }
+            true
+        });
+        submit
+    })
+}
+
 impl Desktop {
     pub(super) fn check_create_menu(&mut self, ctx: &egui::Context) {
         let Some((workspace, second)) = &self.plus_target else {
@@ -112,29 +136,7 @@ impl Desktop {
         ui.set_width(304.0);
         let composing = controls::ime_navigation(ui, &mut state.composing, true);
         let take = |key| !composing && ui.input_mut(|i| i.consume_key(Modifiers::NONE, key));
-        // egui treats Enter on the focused + as a click but leaves the
-        // key in the frame. Consume it here without submitting the newly
-        // opened omnibox. A held trigger is still the same gesture.
-        let enter = !composing
-            && ui.input_mut(|input| {
-                let mut submit = false;
-                input.events.retain(|event| {
-                    if let egui::Event::Key {
-                        key: Key::Enter,
-                        pressed: true,
-                        modifiers,
-                        repeat,
-                        ..
-                    } = event
-                        && modifiers.matches_logically(Modifiers::NONE)
-                    {
-                        submit |= !opening && !*repeat;
-                        return false;
-                    }
-                    true
-                });
-                submit
-            });
+        let enter = !composing && take_enter(ui, opening);
         let up = take(Key::ArrowUp);
         let down = take(Key::ArrowDown);
         let on_icons = state.row == 1 && self.plus_query.is_empty();

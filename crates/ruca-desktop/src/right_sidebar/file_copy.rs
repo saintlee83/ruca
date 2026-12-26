@@ -521,19 +521,9 @@ impl Desktop {
                     RowAsk::Paste(folder)
                 }
                 _ => {
-                    let mut paths: Vec<_> = order
-                        .iter()
-                        .filter(|(p, ..)| self.tree_selection.contains(p))
-                        .map(|(p, ..)| p.clone())
-                        .collect();
+                    let paths = self.picked_rows(order);
                     if paths.is_empty() {
-                        if let Some(path) = &self.tree_anchor
-                            && order.iter().any(|(p, ..)| p == path)
-                        {
-                            paths.push(path.clone());
-                        } else {
-                            continue;
-                        }
+                        continue;
                     }
                     if let KeyAction::Paths(relative) = command {
                         RowAsk::CopyPaths(paths, relative)

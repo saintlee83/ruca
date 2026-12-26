@@ -34,26 +34,31 @@ impl Pulls {
         detail.is_some_and(|detail| detail.differs(head, state))
     }
 
-    /// The merge state and its actions.
-    pub(crate) fn sidebar_actions(&mut self, ui: &mut Ui) {
+    /// The stack, the merge state and its actions. Returns the page of another pull request of
+    /// the stack to open: the panel itself stays with the branch.
+    pub(crate) fn sidebar_actions(&mut self, ui: &mut Ui) -> Option<String> {
         if !self.sending(ui.ctx()) && self.refresh_on_return(ui.ctx()) {
             self.reread(ui.ctx());
         }
         self.receive(ui.ctx());
         if self.busy() && !self.quiet {
             ui.spinner();
-            return;
+            return None;
         }
         if let (Some(error), Some(read)) = (&self.error, self.read)
             && read_error(ui, error)
         {
             self.load(read, ui.ctx());
-            return;
+            return None;
         }
-        if let Some(detail) = &mut self.detail {
+        let page = self.detail.as_mut().and_then(|detail| {
             detail.sidebar_actions(ui, &self.path);
-        }
+            let number = detail.stack.chosen.take()?;
+            let repo = &detail.revision().repo;
+            Some(format!("https://github.com/{repo}/pull/{number}"))
+        });
         self.send_confirmed(ui.ctx());
+        page
     }
 
     /// The people and comments. Returns the file and line of a comment to open.

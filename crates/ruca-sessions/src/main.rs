@@ -793,7 +793,7 @@ fn run(cli: Cli) -> io::Result<()> {
                 return Ok(());
             }
             let exe = env::current_exe()?;
-            let shutdown = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+            let shutdown = store.closing();
             #[cfg(unix)]
             for signal in [libc::SIGTERM, libc::SIGINT] {
                 signal_hook::flag::register(signal, shutdown.clone())?;

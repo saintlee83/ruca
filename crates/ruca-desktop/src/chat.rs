@@ -155,7 +155,7 @@ pub(super) struct Chat {
     made: creation::Made,
     stopping: Option<(Uuid, Job<()>)>,
     /// The conversation whose message was just sent, for the window to name, and whether it was
-    /// the user's from the composer rather than one that waited in the queue.
+    /// the user's from the composer or a new workspace rather than one that waited in the queue.
     sent: Option<(Uuid, bool)>,
     creation_queue: Vec<String>,
     continuation: continuation::Continuation,
@@ -452,9 +452,7 @@ impl Chat {
         if self.files.as_ref().is_none_or(|(root, _, _)| root != cwd) {
             let root = cwd.to_owned();
             let job = Job::start(ctx, move || {
-                let out = std::process::Command::new("git")
-                    .arg("-C")
-                    .arg(&root)
+                let out = crate::explorer::sparse::command(&root)
                     .args([
                         "ls-files",
                         "-z",
@@ -462,7 +460,6 @@ impl Chat {
                         "--others",
                         "--exclude-standard",
                     ])
-                    .stderr(std::process::Stdio::null())
                     .output()?;
                 let names = out.stdout.split(|byte| *byte == 0);
                 let names = names.filter_map(|name| std::str::from_utf8(name).ok());
@@ -930,11 +927,13 @@ impl Chat {
     fn poll_send(&mut self, ctx: &egui::Context) {
         if let Some(result) = self.pending.as_ref().and_then(|p| p.request.poll()) {
             let sent = self.pending.take().unwrap();
+            // What was queued while the workspace was made is the user's as well.
+            let typed = sent.typed.is_some() || !self.creation_queue.is_empty();
             self.settle_workspace_queue(result.is_ok());
             self.updated = None;
             match result {
                 Ok(id) => {
-                    self.sent = Some((id, sent.typed.is_some()));
+                    self.sent = Some((id, typed));
                     self.made = Default::default();
                     self.replies.sent(sent.reply);
                     if sent.typed.is_some() {
@@ -1838,11 +1837,13 @@ impl Chat {
                                 queue_action = queue_action.take().or(self.steer_first());
                             }
                             // Orca's bottom row: attach and permissions on the left, the
-                            // model and the round send button on the right.
+                            // model and the round send button on the right. In a narrow pane
+                            // they take a line each.
                             ui.allocate_ui_with_layout(
                                 egui::vec2(ui.available_width(), 32.0),
-                                Layout::left_to_right(Align::Center),
+                                Layout::left_to_right(Align::Center).with_main_wrap(true),
                                 |ui| {
+                                    ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
                                     let chosen = attach::buttons(
                                         ui, field_id, documents, editable, supports_images,
                                         &mut self.pictures, &mut self.documents,
@@ -1939,7 +1940,11 @@ impl Chat {
                                             self.set_plan_mode(sessions, !on);
                                         }
                                     }
-                                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                    if ui.available_size_before_wrap().x < composer::PICKERS_WIDTH {
+                                        ui.end_row();
+                                    }
+                                    let rest = egui::vec2(ui.available_size_before_wrap().x, 32.0);
+                                    ui.allocate_ui_with_layout(rest, Layout::right_to_left(Align::Center), |ui| {
                                         // Orca's round send button; while a turn runs with
                                         // nothing written it stops the turn, and what is
                                         // written queues.
@@ -2031,7 +2036,7 @@ impl Chat {
                                             });
                                             let picker = egui::ComboBox::from_id_salt(menu)
                                                 .selected_text(shown)
-                                                .width(ui.available_width().clamp(54.0, 140.0))
+                                                .width(ui.available_width().clamp(40.0, 140.0))
                                                 .truncate()
                                                 .height(if compact { model_choice::MENU_HEIGHT } else { ui.spacing().combo_height })
                                                 .show_ui(ui, |ui| {
@@ -3775,6 +3780,22 @@ mod tests {
         take_mention(&mut prompt, &file_mention(name));
         assert_eq!(prompt, format!("read @\"{name}\" "));
         assert_eq!(mention_query(&prompt), None);
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_files_to_mention_are_listed_without_a_program_of_the_repository() -> io::Result<()> {
+        let root = tempfile::tempdir()?;
+        let ran = crate::explorer::sparse::tests::spied(root.path())?;
+        let ctx = egui::Context::default();
+        let mut chat = Chat::default();
+        let until = Instant::now() + Duration::from_secs(90);
+        while chat.files(root.path(), &ctx).is_empty() {
+            assert!(Instant::now() < until);
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(!ran.exists());
         Ok(())
     }
 

@@ -271,6 +271,7 @@ fn a_late_origin_page_is_only_collected_into_its_own_list() {
                 rows: vec![data("fork/app", "Refreshed origin", 904)],
                 pages: 3,
                 total: Some(93),
+                access: Some(Default::default()),
             },
         ))
     });
@@ -290,6 +291,9 @@ fn a_late_origin_page_is_only_collected_into_its_own_list() {
         std::thread::sleep(std::time::Duration::from_millis(10));
     }
     h.get_by_label("#7 Refreshed origin");
+    // Its account is the one that may change these issues.
+    let list = h.state().tasks.issues.as_ref().unwrap();
+    assert!(list.rows.iter().all(|issue| issue.access.is_some()));
     switch(&mut h, "Upstream");
     h.get_by_label("#7 Shared fix");
 }

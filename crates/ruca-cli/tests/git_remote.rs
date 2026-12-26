@@ -361,6 +361,17 @@ fn fork_sync_verifies_github_identity_and_advances_only_the_remote_default_branc
     let diverged = commit(&other, "fork work");
     git(&other, &["push"]);
     assert_eq!(run()["reason"], "diverged");
+    // Nor is it overwritten if this repository pretends that upstream has it.
+    let newer = commit(&writer, "more from upstream");
+    git(&writer, &["push"]);
+    assert_eq!(run()["reason"], "diverged");
+    git(&repo.local, &["replace", "--graft", &newer, &diverged]);
+    assert_eq!(run()["reason"], "diverged");
+    git(&repo.local, &["replace", "-d", &newer]);
+    let info = repo.local.join(".git/info");
+    fs::create_dir_all(&info).unwrap();
+    fs::write(info.join("grafts"), format!("{newer} {diverged}\n")).unwrap();
+    assert_eq!(run()["reason"], "diverged");
     assert_eq!(git(&repo.origin, &["rev-parse", "main"]), diverged);
 }
 

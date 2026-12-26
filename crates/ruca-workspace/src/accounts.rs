@@ -522,10 +522,17 @@ pub(crate) fn required(key: &str) -> io::Result<String> {
 
 /// An account and its token read together. A write compares the whole value
 /// with the one behind the page the user reviewed.
-#[derive(Clone, PartialEq, Eq)]
+#[derive(Clone, Default, PartialEq, Eq)]
 pub struct Access {
     account: Option<(String, References)>,
     pub(crate) token: Option<String>,
+}
+
+/// Without the token.
+impl std::fmt::Debug for Access {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Access")
+    }
 }
 
 pub(crate) fn token(

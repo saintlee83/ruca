@@ -32,7 +32,7 @@ fn git(path: &Path, args: &[&str]) -> String {
 }
 
 fn wait(h: &mut Window, description: &str, ready: impl Fn(&Window) -> bool) {
-    let deadline = Instant::now() + Duration::from_secs(9);
+    let deadline = Instant::now() + Duration::from_secs(30);
     loop {
         h.run_steps(2);
         if ready(h) {

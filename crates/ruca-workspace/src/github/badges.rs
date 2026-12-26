@@ -1,7 +1,7 @@
 //! One read for the review badges on a page. Never turn a missing
 //! observation, moved PR or partial provider response into a passing check.
 use super::{checks::valid_check_head, invalid, manage::graph_operation, repository_url, token};
-use serde_json::json;
+use serde_json::{Value, json};
 use std::{collections::BTreeMap, fmt::Write, io, path::Path};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -20,6 +20,17 @@ pub struct Badge {
 }
 
 pub type Badges = BTreeMap<u64, Badge>;
+
+/// The outcome of a pull request's `statusCheckRollup`. None if GitHub did not send one it knows.
+pub(super) fn outcome(pull: &Value) -> Option<Outcome> {
+    match pull["statusCheckRollup"]["state"].as_str() {
+        Some("SUCCESS") => Some(Outcome::Passing),
+        Some("ERROR" | "FAILURE") => Some(Outcome::Failing),
+        Some("EXPECTED" | "PENDING") => Some(Outcome::Pending),
+        None if pull.get("statusCheckRollup").is_some_and(Value::is_null) => Some(Outcome::None),
+        _ => None,
+    }
+}
 
 pub fn for_page(
     path: &Path,
@@ -99,12 +110,8 @@ pub(super) fn fetch(
         {
             continue;
         }
-        let outcome = match row["statusCheckRollup"]["state"].as_str() {
-            Some("SUCCESS") => Outcome::Passing,
-            Some("ERROR" | "FAILURE") => Outcome::Failing,
-            Some("EXPECTED" | "PENDING") => Outcome::Pending,
-            None if row.get("statusCheckRollup").is_some_and(|v| v.is_null()) => Outcome::None,
-            _ => continue,
+        let Some(outcome) = outcome(row) else {
+            continue;
         };
         badges.insert(
             *number,

@@ -218,7 +218,13 @@ impl Store {
                 &private,
                 "retiring",
                 rustix::fs::RenameFlags::NOREPLACE,
-            )?;
+            )
+            .map_err(|e| match e {
+                rustix::io::Errno::XDEV => invalid(
+                    "The checkout is on another disk than Ruca's profile, where the archive is prepared. Hide it with worktree archive instead.",
+                ),
+                e => e.into(),
+            })?;
             if !private
                 .open_dir_nofollow("retiring")
                 .is_ok_and(|d| own(&d).unwrap_or(false))

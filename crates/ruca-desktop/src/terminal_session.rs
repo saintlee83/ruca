@@ -177,9 +177,9 @@ impl Attachment {
         Some((*state, std::mem::take(new)))
     }
 
-    /// Whether [`Self::take_said`] has something to tell.
-    pub fn has_said(&self) -> bool {
-        self.parser.callbacks().7.is_some()
+    /// The state [`Self::take_said`] has to tell, news or not.
+    pub fn said(&self) -> Option<agent_report::State> {
+        self.parser.callbacks().7.map(|(state, _)| state)
     }
 
     /// Whoever said it is gone, or was not that agent.

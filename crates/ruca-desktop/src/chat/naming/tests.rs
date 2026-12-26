@@ -240,4 +240,67 @@ mod window {
         assert_eq!(fs::read_to_string(root.path().join("runs"))?, "run\nrun\n");
         Ok(())
     }
+
+    /// Its text comes from the chat's queue or its first turn, whichever there is.
+    #[test]
+    fn a_first_message_names_a_workspace_that_got_no_name() -> io::Result<()> {
+        let root = tempfile::tempdir()?;
+        let mut h = setup(root.path())?;
+        fs::write(root.path().join("answer"), "fix-login")?;
+        fs::write(root.path().join("go"), "")?;
+        let repo = root.path().join("repo");
+        fs::create_dir(&repo)?;
+        let own = ["-c", "user.name=Test", "-c", "user.email=t@example.invalid"];
+        for args in [
+            &["init", "-q", "-b", "main"][..],
+            &["commit", "-qm", "Initial", "--allow-empty"],
+        ] {
+            let mut git = std::process::Command::new("git");
+            let git = git.current_dir(&repo).args(own).args(args);
+            assert!(git.status()?.success());
+        }
+        let app = h.state_mut();
+        let project = app.store.add(&repo)?;
+        let tree = app
+            .store
+            .create_worktree(&project, "workspace-1f3c", None)?;
+        let pin = ruca_workspace::lineage::Checkout::read(&project.path, &tree.path)?;
+        app.store.remember_made_up_name(&project, &tree, &pin)?;
+        app.projects = app.store.list()?;
+        app.select_project(Some(project.clone()), Some(tree.path.clone()));
+        // Without a limit on what it does, only a message of the user's own runs it.
+        let settings = &mut app.settings;
+        settings.workspace_auto_name = true;
+        settings.source_control_agent = review::custom_command::CHOICE.into();
+        settings.source_control_command = format!("'{}'", root.path().join("bin/claude").display());
+        let queued = chat(&h, "please fix the login page")?;
+        send(&mut h, queued, false);
+        let id = h
+            .state()
+            .sessions
+            .chats()?
+            .create(&tree.path, Provider::Claude)?;
+        h.state()
+            .sessions
+            .chats()?
+            .queue_add(id, "please fix the login page".into())?;
+        let ctx = h.ctx.clone();
+        let draft = h.state_mut().open_chat_draft(tree.path.clone());
+        draft.creation_queue = vec!["please fix the login page".into()];
+        draft.pending = Some(Pending {
+            conversation: None,
+            typed: None,
+            reply: None,
+            request: Job::start(&ctx, move || Ok(id)),
+        });
+        until(&mut h, |app| {
+            app.metadata
+                .get(&tree.path)
+                .is_some_and(|m| m.name.as_deref() == Some("Fix login"))
+        });
+        let row = h.state().workspaces.iter().find(|w| w.path == tree.path);
+        assert_eq!(row.unwrap().branch.as_deref(), Some("fix-login"));
+        assert_eq!(fs::read_to_string(root.path().join("runs"))?, "run\n");
+        Ok(())
+    }
 }

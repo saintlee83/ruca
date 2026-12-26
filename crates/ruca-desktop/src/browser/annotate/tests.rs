@@ -592,7 +592,10 @@ fn drag(h: &mut Window, from: (f32, f32), to: (f32, f32)) {
 #[test]
 fn a_drawing_is_copied_with_its_marks_and_can_be_had_back_once_discarded() -> io::Result<()> {
     use crate::app_menu::{Action, choose_for_test};
-    use crate::right_sidebar::{Activity, put_back::Undo};
+    use crate::right_sidebar::{
+        Activity,
+        put_back::{Moved, Undo},
+    };
     use egui::OutputCommand::CopyImage;
     let root = tempfile::tempdir()?;
     let mut h = window(root.path())?;
@@ -612,7 +615,11 @@ fn a_drawing_is_copied_with_its_marks_and_can_be_had_back_once_discarded() -> io
     h.run_steps(3);
     // A file moved in the explorer before stays where it is: the drawing was clicked since.
     let app = h.state_mut();
-    let moved = Undo::Moved("moved".into(), "notes".into());
+    let moved = Undo::Moved(Moved {
+        now: "moved".into(),
+        was: "notes".into(),
+        entry: None,
+    });
     let folder = app.explorer.as_ref().unwrap().id;
     app.tree_undo.insert(path.clone(), (folder, moved));
     (app.tree_keys, app.right_sidebar_open) = (true, true);

@@ -16,8 +16,49 @@ use std::{
 #[cfg(test)]
 mod tests;
 
-/// The name, the base, the formatter's fields and the presets.
-pub(crate) type Fields = (String, String, [String; 3], Vec<(String, String)>);
+/// The name, the base, the formatter's fields, the presets and the worktree location.
+pub(crate) type Fields = (String, String, [String; 3], Vec<(String, String)>, String);
+
+/// Whether the formatter's program is still the one that was chosen, found out on a worker while
+/// its page is open: the program can be large.
+#[derive(Default)]
+pub(crate) struct Check {
+    chosen: Option<Formatter>,
+    job: Option<Job<bool>>,
+    /// When the page began to say that the program changed.
+    pub(super) told: Option<f64>,
+}
+
+/// What the refusal of a program that changed says, by which the page knows it too.
+const REPLACED: &str =
+    "The formatter's program is not the one that was chosen. Press Save to choose it as it is now.";
+
+impl Check {
+    pub(crate) fn of(chosen: Option<Formatter>) -> Self {
+        Self {
+            chosen,
+            ..Self::default()
+        }
+    }
+
+    pub(crate) fn pending(&self) -> bool {
+        self.chosen.is_some() || self.job.is_some()
+    }
+
+    /// Notes in `changed` what was found.
+    pub(super) fn poll(&mut self, ctx: &egui::Context, changed: &mut bool) {
+        if let Some(chosen) = self.chosen.take() {
+            self.job = Some(Job::start(ctx, move || {
+                let now = std::fs::File::open(&chosen.program).and_then(|f| Formatter::hash(&f));
+                Ok(now.ok().as_ref() != Some(&chosen.sha256))
+            }));
+        }
+        if let Some(found) = self.job.as_ref().and_then(Job::poll) {
+            self.job = None;
+            *changed = found.unwrap_or(true);
+        }
+    }
+}
 
 impl ProjectPage {
     pub(crate) fn fields(&self) -> Fields {
@@ -27,6 +68,7 @@ impl ProjectPage {
             self.base.clone(),
             [&f.program, &f.arguments, &f.include].map(String::clone),
             self.presets.clone(),
+            self.location.clone(),
         )
     }
 
@@ -58,16 +100,16 @@ impl Saving {
 }
 
 /// The formatter to store, its program read once: what is compared here is what is stored.
-/// Unless `asked`, a program chosen `before` must still be the one that was chosen.
+/// Unless `trusted`, a program chosen `before` must still be the one that was chosen.
 fn chosen_formatter(
     store: &Store,
     project: &Project,
     fields: &FormatterFields,
-    asked: bool,
+    trusted: bool,
     before: Option<&str>,
 ) -> io::Result<Option<Formatter>> {
     let chosen = fields.chosen()?;
-    if !asked && let Some(now) = &chosen {
+    if !trusted && let Some(now) = &chosen {
         // The same words can mean another program by now.
         let stored = store.formatter(&project.path)?;
         let same = |f: &Formatter| (&f.program, &f.sha256) == (&now.program, &now.sha256);
@@ -77,9 +119,7 @@ fn chosen_formatter(
                 .as_ref()
                 .is_some_and(|f| f.program == Path::new(typed));
         if kept && !stored.as_ref().is_some_and(same) {
-            return Err(io::Error::other(
-                "The formatter's program is not the one that was chosen. Press Save to choose it as it is now.",
-            ));
+            return Err(io::Error::other(REPLACED));
         }
     }
     Ok(chosen)
@@ -145,23 +185,27 @@ impl Desktop {
         }
     }
 
-    /// Checks what is on the page and starts to save it.
+    /// Checks what is on the page and starts to save it. A program that changed on disk is
+    /// `trusted` only by Save itself, on a page that had said so before it was pressed, or when
+    /// another command was typed.
     pub(super) fn save_project_page(
         &mut self,
         ctx: &egui::Context,
         page: &mut ProjectPage,
-        asked: bool,
+        trusted: bool,
     ) -> io::Result<()> {
         page.icon.validate()?;
         page.setup.validate()?;
         let fields = page.fields();
-        // Only Save itself, or another command typed, trusts a program that changed on disk.
         let edited = |saved: &Fields| saved.2 != fields.2;
-        let chosen = asked || page.saved.as_ref().is_none_or(edited);
+        let chosen = trusted || page.saved.as_ref().is_none_or(edited);
         let formatter = chosen.then(|| page.formatter.clone());
         let before = page.saved.as_ref().map(|saved| saved.2[0].clone());
         let (store, project) = (self.store.clone(), page.project.clone());
-        let (of, (name, base, _, presets)) = (project.clone(), fields.clone());
+        let (of, (name, base, _, presets, location)) = (project.clone(), fields.clone());
+        // Another window or the CLI can have chosen a folder since the page was opened.
+        let moved = page.saved.as_ref().is_none_or(|saved| saved.4 != location);
+        let location = moved.then_some(location);
         self.saving_projects.push(Saving {
             project,
             fields,
@@ -171,9 +215,20 @@ impl Desktop {
             page: None,
             job: Job::start(ctx, move || {
                 let formatter = formatter
-                    .map(|fields| chosen_formatter(&store, &of, &fields, asked, before.as_deref()))
+                    .map(|fields| {
+                        chosen_formatter(&store, &of, &fields, trusted, before.as_deref())
+                    })
                     .transpose()?;
-                Self::save_project(&store, &of, &name, base.trim(), formatter, &presets)
+                let location = location.as_deref();
+                Self::save_project(
+                    &store,
+                    &of,
+                    &name,
+                    base.trim(),
+                    formatter,
+                    &presets,
+                    location,
+                )
             }),
         });
         Ok(())
@@ -207,6 +262,7 @@ impl Desktop {
         if let Err(e) = result {
             if let Some(page) = shown {
                 page.setup.dirty |= saving.setup.dirty;
+                page.formatter.changed |= e.to_string() == REPLACED;
             }
             match left {
                 Some(page) => self.keep_refused(page, &e),
@@ -224,7 +280,10 @@ impl Desktop {
         }
         self.listings_stale = true;
         if let Some(page) = shown {
-            page.formatter.changed &= !saving.chosen;
+            if saving.chosen {
+                page.formatter.changed = false;
+                page.check = Check::default();
+            }
             page.project.name = name.to_owned();
             page.saved = Some(saving.fields);
         }

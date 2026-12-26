@@ -47,15 +47,11 @@ pub fn read_changes_against(
     if git::root(&path)?.as_ref() != Some(&path) {
         return Err(io::Error::other("Changes requires a Git workspace"));
     }
-    let mut git = git::git(&path);
-    // Names outside ASCII are printed as they are, not as escapes between quotes.
-    git.env("GIT_OPTIONAL_LOCKS", "0").args([
-        "--no-pager",
-        "-c",
-        "core.fsmonitor=false",
-        "-c",
-        "core.quotePath=false",
-    ]);
+    let mut git = if view == ChangeView::Staged {
+        comparison::command(&path)
+    } else {
+        comparison::files_command(&path)?
+    };
     match view {
         ChangeView::Branch => unreachable!(),
         ChangeView::Summary => {

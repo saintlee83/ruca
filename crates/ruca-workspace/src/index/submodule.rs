@@ -1,7 +1,11 @@
 //! Read an initialized submodule without fetching or initializing it.
 use super::{check_oid, checkout, local_files::components, remote::lines};
-use crate::comparison::file::{Source, SubmoduleView, Target, valid_path};
-use crate::{canonical_path, git, invalid};
+use crate::comparison::{
+    command,
+    file::{Source, SubmoduleView, Target, valid_path},
+    files_command,
+};
+use crate::{canonical_path, invalid};
 use serde::Serialize;
 use std::{
     collections::HashSet,
@@ -67,12 +71,11 @@ fn row(path: &str, code: u8, area: &'static str, old: Option<&str>) -> Entry {
     }
 }
 fn listing(path: &Path, args: &[&str]) -> io::Result<(String, bool)> {
-    let mut cmd = git::git(path);
-    cmd.env("GIT_OPTIONAL_LOCKS", "0")
-        .env("GIT_NO_LAZY_FETCH", "1")
-        .env("GIT_TERMINAL_PROMPT", "0")
-        .args(["-c", "core.fsmonitor=false", "--literal-pathspecs"])
-        .args(args);
+    let mut cmd = match args.first() {
+        Some(&"status") => files_command(path)?,
+        _ => command(path),
+    };
+    cmd.arg("--literal-pathspecs").args(args);
     let out = crate::changes::bounded_output(cmd)?;
     if out.text.contains('\u{fffd}') {
         return Err(invalid("Submodule status contains non-UTF-8 names"));

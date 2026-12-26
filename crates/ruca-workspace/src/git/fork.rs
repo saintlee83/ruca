@@ -36,6 +36,7 @@ impl Store {
     ) -> io::Result<Workspace> {
         verify(self, project, source, identity)?;
         check_branch(&project.path, branch)?;
+        let own = self.own_worktree_root(project)?;
         let parent = destination
             .parent()
             .filter(|p| p.is_absolute())
@@ -54,8 +55,9 @@ impl Store {
         }
         let target =
             directory(anchor)?.join(parent.strip_prefix(anchor).map_err(io::Error::other)?);
-        if target.starts_with(&project.path)
-            || target.starts_with(&source.path)
+        // The project's own folder can be in its checkout, where Git ignores it.
+        if own.as_ref() != Some(&target)
+            && (target.starts_with(&project.path) || target.starts_with(&source.path))
             || target
                 .components()
                 .any(|c| c.as_os_str().eq_ignore_ascii_case(".git"))

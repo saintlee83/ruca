@@ -1,6 +1,7 @@
 //! The commits of the checked-out branch, newest first, and the diff of one of them.
 
 mod graph;
+pub(crate) mod page;
 pub(crate) use graph::{CommitDiff, Graph, Open, rows::matches};
 
 use crate::controls::{self, RowFill};
@@ -362,6 +363,7 @@ impl History {
                             }
                             // Orca's commit menu.
                             response.context_menu(|ui| {
+                                page::menu_item(ui, &self.path, &row.id);
                                 if ui.button("Copy commit hash").clicked() {
                                     ui.ctx().copy_text(row.id.clone());
                                     ui.close();
@@ -448,11 +450,13 @@ mod tests {
     }
 
     #[test]
-    fn a_commit_s_message_is_copied_without_its_author_and_a_new_repository_has_none()
+    fn a_commit_s_menu_copies_its_message_and_opens_its_page_and_a_new_repository_has_none()
     -> std::io::Result<()> {
         let root = tempfile::tempdir()?;
         let path = root.path();
         git(path, &["init", "-q", "-b", "main"]);
+        let origin = "git@github.com:ada/engine.git";
+        git(path, &["remote", "add", "origin", origin]);
         let mut h = egui_kittest::Harness::builder()
             .with_size(egui::vec2(900.0, 600.0))
             .build_ui_state(
@@ -460,6 +464,7 @@ mod tests {
                     if let Some(pane) = pane {
                         pane.show(ui, false);
                     }
+                    page::open_asked(ui.ctx());
                 },
                 None,
             );
@@ -483,6 +488,14 @@ mod tests {
             );
             assert!(copied, "{:?}", h.output().platform_output.commands);
             h.run_steps(3);
+            git(path, &["update-ref", "refs/remotes/origin/main", "main"]);
+            h.get_by_label_contains("Ada Lovelace Count the engine")
+                .click_secondary();
+            h.run_steps(3);
+            h.get_by_label("Open commit in browser").click();
+            let id = &history::recent(path, 1)?[0].id;
+            let page = format!("https://github.com/ada/engine/commit/{id}");
+            page::tests::opens(&mut h, &page);
         }
         Ok(())
     }
