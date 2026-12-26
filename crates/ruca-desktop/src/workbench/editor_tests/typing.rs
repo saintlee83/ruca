@@ -2,6 +2,7 @@
 //! and `^` is where a selection began.
 use super::{brackets::select, *};
 use egui::{ImeEvent, text::CCursorRange};
+use egui_kittest::kittest::NodeT;
 
 const NONE: Modifiers = Modifiers::NONE;
 const SHIFT: Modifiers = Modifiers::SHIFT;
@@ -245,6 +246,8 @@ fn the_comment_key_uses_what_the_language_has() -> io::Result<()> {
         "code.rs",
         &[
             (COMMENT, "a|", "// a|"),
+            // Where `/` is typed with Shift, as on a German keyboard.
+            ((COMMAND.plus(SHIFT), Key::Slash), "a|", "// a|"),
             (COMMENT, "  a|b", "  // a|b"),
             (COMMENT, "  // a|b", "  a|b"),
             (COMMENT, "//a|", "a|"),
@@ -315,6 +318,7 @@ fn lines_are_moved_duplicated_and_deleted() -> io::Result<()> {
             (UP, "a\n|한\n글\n^c", "|한\n글\n^a\nc"),
             (UP, "a\r\nb|", "b|\r\na"),
             (DOWN, "a|\r\nb\nc", "b\r\na|\nc"),
+            (UP, "a\r\n^b\n|c", "^b\r\n|a\nc"),
             (DUPLICATE_DOWN, "a\nb|c\nd", "a\nbc\nb|c\nd"),
             (DUPLICATE_UP, "a\nb|c\nd", "a\nb|c\nbc\nd"),
             (DUPLICATE_DOWN, "b|", "b\nb|"),
@@ -466,6 +470,11 @@ fn a_closer_is_stepped_over_until_the_caret_leaves() -> io::Result<()> {
     }
     type_text(&mut h, ")");
     assert_eq!(shown(&h, "code.rs"), "a()|)");
+    // In a file with several kinds of line breaks, End goes behind a `\r`.
+    set(&mut h, "code.rs", "a\r|\nb\n");
+    type_text(&mut h, "(");
+    type_text(&mut h, ")");
+    assert_eq!(shown(&h, "code.rs"), "a()|\r\nb\n");
     // Another program writes the file meanwhile.
     set(&mut h, "code.rs", "|");
     type_text(&mut h, "(");
@@ -487,17 +496,17 @@ fn composed_and_pasted_text_is_taken_as_it_is() -> io::Result<()> {
     let mut h = open(dir.path(), "code.rs", "")?;
     let preedit = |text: &str| Event::Ime(ImeEvent::Preedit(text.into()));
     let commit = |text: &str| Event::Ime(ImeEvent::Commit(text.into()));
-    // Enter ends the composition, whether it comes with it or before it.
-    for end in [
-        vec![commit("한"), down(ENTER)],
-        vec![down(ENTER), commit("한")],
+    // An Enter from before the commit belongs to the input method.
+    for (end, text) in [
+        (vec![commit("한"), down(ENTER)], "  {한\n  |}"),
+        (vec![down(ENTER), commit("한")], "  {한\n|}"),
     ] {
         set(&mut h, "code.rs", "  {|}");
         frame(&mut h, &[Event::Ime(ImeEvent::Enabled), preedit("하")]);
         frame(&mut h, &[preedit("한")]);
         assert_eq!(shown(&h, "code.rs"), "  {^한|}");
         frame(&mut h, &end);
-        assert_eq!(texts(&h)[1], "  {한\n}");
+        assert_eq!(shown(&h, "code.rs"), text);
     }
     // The next one is an ordinary key again.
     set(&mut h, "code.rs", "  a|");
@@ -506,13 +515,24 @@ fn composed_and_pasted_text_is_taken_as_it_is() -> io::Result<()> {
     press(&mut h, ENTER);
     assert_eq!(shown(&h, "code.rs"), "  a\n  |");
 
-    // egui takes no arrow keys from here on, which would step over the closer.
+    // An input method that is switched on but composes nothing is in nobody's way.
     set(&mut h, "code.rs", "|");
     type_text(&mut h, "(");
     frame(&mut h, &[Event::Ime(ImeEvent::Enabled)]);
     type_text(&mut h, ")");
-    assert_eq!(shown(&h, "code.rs"), "()|)");
+    assert_eq!(shown(&h, "code.rs"), "()|");
     frame(&mut h, &[Event::Ime(ImeEvent::Disabled)]);
+
+    // macOS ends a composition that Backspace left empty without a word, and egui keeps the
+    // text. The next character replaces it, and does not go around it.
+    set(&mut h, "code.rs", "|");
+    frame(&mut h, &[Event::Ime(ImeEvent::Enabled), preedit("ㅎ")]);
+    frame(&mut h, &[Event::Ime(ImeEvent::Disabled)]);
+    assert_eq!(shown(&h, "code.rs"), "^ㅎ|");
+    type_text(&mut h, "(");
+    assert_eq!(shown(&h, "code.rs"), "(|");
+    type_text(&mut h, "(");
+    assert_eq!(shown(&h, "code.rs"), "((|)");
 
     for text in ["(", "\"", "{\n\t(x\n"] {
         let composed = vec![Event::Ime(ImeEvent::Enabled), commit(text)];
@@ -521,6 +541,116 @@ fn composed_and_pasted_text_is_taken_as_it_is() -> io::Result<()> {
             frame(&mut h, &events);
             assert_eq!(shown(&h, "code.rs"), format!("  a {text}|"));
         }
+    }
+    Ok(())
+}
+
+/// What egui-winit makes of a syllable that ends with the next key: macOS commits the character
+/// that is typed, too. Elsewhere the key itself comes after the commit.
+fn end_syllable(syllable: &str, key: &Event) -> [Vec<Event>; 2] {
+    let ime = |event| Event::Ime(event);
+    let commit = |text: &str| {
+        let commit = ime(ImeEvent::Commit(text.into()));
+        [ime(ImeEvent::Disabled), commit, ime(ImeEvent::Disabled)]
+    };
+    let mut mac = commit(syllable).to_vec();
+    match key {
+        Event::Text(text) => mac.extend(commit(text)),
+        key => mac.push(key.clone()),
+    }
+    let mut other = commit(syllable).to_vec();
+    other.extend([ime(ImeEvent::Disabled), key.clone()]);
+    [mac, other]
+}
+
+fn compose(h: &mut Window, syllable: &str) {
+    let preedit = Event::Ime(ImeEvent::Preedit(syllable.into()));
+    frame(h, &[Event::Ime(ImeEvent::Enabled), preedit]);
+}
+
+#[test]
+fn a_key_that_ends_a_syllable_does_what_it_does_elsewhere() -> io::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let mut h = open(dir.path(), "code.rs", "")?;
+    let text = |text: &str| Event::Text(text.into());
+    for (before, key, after) in [
+        ("(|", text(")"), "(한)|"),
+        ("\"|", text("\""), "\"한\"|"),
+        ("|", text("("), "한(|)"),
+        ("|", text("\""), "한\"|"),
+        ("|", text(" "), "한 |"),
+        ("|", text("."), "한.|"),
+        ("  |", down(ENTER), "  한\n  |"),
+        ("|", down(TAB), "한   |"),
+        ("  |", down(OUTDENT), "한|"),
+        ("|", down(COMMENT), "// 한|"),
+        ("a\n|", down(UP), "한|\na"),
+        ("(|", down((NONE, Key::Backspace)), "(|)"),
+        ("|", down((NONE, Key::ArrowLeft)), "|한"),
+    ] {
+        for way in [0, 1] {
+            // The opening one closes itself.
+            let opener = before.strip_suffix('|').unwrap();
+            let opener = opener.strip_prefix(['(', '"']).map(|_| opener);
+            let empty = opener.map_or(before, |_| "|");
+            set(&mut h, "code.rs", empty);
+            if let Some(opener) = opener {
+                type_text(&mut h, opener);
+            }
+            compose(&mut h, "한");
+            frame(&mut h, &end_syllable("한", &key)[way]);
+            h.run_steps(2);
+            assert_eq!(shown(&h, "code.rs"), after, "{key:?} {way}");
+        }
+    }
+    // What was composed in another field and is committed here has no place in the text.
+    set(&mut h, "code.rs", "one|");
+    frame(&mut h, &end_syllable("한", &text(" "))[0]);
+    assert_eq!(shown(&h, "code.rs"), "one |");
+    Ok(())
+}
+
+#[test]
+fn hangul_between_brackets_comes_out_as_it_was_typed() -> io::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let mut h = open(dir.path(), "code.ts", "")?;
+    let ime = |event| Event::Ime(event);
+    let typed = [
+        "f(\"한글\", [값, {키: '가'}]); // (둘 다) 됨.",
+        "값[(가)(나)] = {나: `라 ${마}`, 바};",
+    ];
+    let mut dice = Dice(11);
+    for (round, typed) in (0..24).zip(typed.iter().cycle()) {
+        set(&mut h, "code.ts", "|");
+        // The keys one after another, some of them in one frame.
+        let (mut keys, mut open) = (vec![], None::<String>);
+        for c in typed.chars() {
+            let key = Event::Text(c.into());
+            if !('가'..='힣').contains(&c) {
+                keys.push(match open.take() {
+                    Some(syllable) => end_syllable(&syllable, &key)[round / 2 % 2].clone(),
+                    None => vec![key],
+                });
+                continue;
+            }
+            let mut first = vec![];
+            if let Some(syllable) = open.replace(c.into()) {
+                let commit = ime(ImeEvent::Commit(syllable));
+                first.extend([ime(ImeEvent::Disabled), commit, ime(ImeEvent::Disabled)]);
+            }
+            first.extend([ime(ImeEvent::Enabled), ime(ImeEvent::Preedit("ㄱ".into()))]);
+            keys.extend([first, vec![ime(ImeEvent::Preedit(c.into()))]]);
+        }
+        let mut keys = keys.into_iter();
+        while let Some(mut events) = keys.next() {
+            for _ in 0..dice.below(4) {
+                events.extend(keys.next().unwrap_or_default());
+            }
+            h.input_mut().events.extend(events);
+            h.step();
+        }
+        h.run_steps(30);
+        assert_eq!(shown(&h, "code.ts"), format!("{typed}|"), "{round}");
     }
     Ok(())
 }
@@ -581,8 +711,15 @@ fn only_an_editable_file_with_the_keyboard_takes_the_keys() -> io::Result<()> {
     assert_eq!(texts(&h)[1], "a {\nb");
     h.key_press(Key::Escape);
     h.run_steps(3);
-    // Escape lets go of the keyboard, and Tab then goes on to the next control.
+    // Escape lets go of the keyboard, and Tab then goes on to the next control. A screen reader
+    // says so.
     click_source(&mut h, "code.rs");
+    let said = h.get_by_role_and_label(Role::MultilineTextInput, "code.rs");
+    let said = said.accesskit_node().description();
+    assert_eq!(
+        said.as_deref(),
+        Some("To leave the editor, press Escape, then Tab.")
+    );
     h.key_press(Key::Escape);
     h.run_steps(2);
     assert!(!source(&h, "code.rs").has_focus());

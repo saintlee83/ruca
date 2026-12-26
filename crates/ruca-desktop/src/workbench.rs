@@ -3373,8 +3373,12 @@ impl Desktop {
                     .layouter(&mut layouter)
                     .show(ui);
                 if typed {
-                    typing::follow(ui, &mut output);
+                    // As after an edit of its own.
+                    output.response.mark_changed();
                 }
+                ui.ctx().accesskit_node_builder(output.response.id, |node| {
+                    node.set_description("To leave the editor, press Escape, then Tab.");
+                });
                 let Some(laid) = &kept.layout else {
                     return None;
                 };
@@ -3406,7 +3410,7 @@ impl Desktop {
                 if folding {
                     folds.uncover(ui, &output);
                 }
-                wrap.follow(parent, &output, caret, folds.follow() || jumped);
+                wrap.follow(parent, &output, caret, typed || folds.follow() || jumped);
                 let response = output.response.labelled_by(title);
                 if focused && response.changed() {
                     edited = true;

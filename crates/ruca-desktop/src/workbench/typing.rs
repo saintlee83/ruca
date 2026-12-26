@@ -4,14 +4,13 @@
 //!
 //! They are taken from the input before egui's field is drawn, and each is one step of the
 //! field's own undo. Everything else is left to egui: pasted text, and all that an input
-//! method composes or commits, together with the keys in the same frame.
+//! method composes, together with the keys pressed meanwhile.
 mod language;
 
 use super::{Path, egui};
 use egui::{
-    Event, Id, Key, Modifiers, TextEdit, Ui,
+    Event, Id, ImeEvent, Key, TextEdit, Ui,
     text::{CCursor, CCursorRange},
-    text_edit::TextEditOutput,
 };
 use language::Language;
 use std::ops::Range;
@@ -38,9 +37,19 @@ enum Done {
     /// It is the field's own.
     Left,
     Nothing,
+    /// The text changed, or the caret went over a character that is there already.
     Edited,
-    /// The caret goes over the next character.
-    Over,
+}
+
+/// What an input method has in the field.
+#[derive(Clone, Copy, Default, PartialEq)]
+enum Composed {
+    #[default]
+    Nothing,
+    /// Text it is composing, which is selected.
+    Open,
+    /// The same after it was switched off. It commits this text next, or gave it up.
+    Left,
 }
 
 impl Aid {
@@ -84,8 +93,7 @@ impl Aid {
 /// What an editor keeps of its keys while it has the keyboard.
 #[derive(Clone, Default)]
 struct State {
-    /// An input method is composing text.
-    composing: bool,
+    composed: Composed,
     /// Keys that came in one frame with something egui has to do first.
     waiting: Vec<Event>,
     /// The pass this is from. Only the next one goes on with it.
@@ -99,7 +107,7 @@ struct State {
     edited: Option<f64>,
 }
 
-/// Does the keys of this frame that are not left to the field. Tells whether the text changed.
+/// Does the keys of this frame that are not left to the field. Tells whether one was an edit.
 pub(super) fn keys(ui: &mut Ui, id: Id, path: &Path, text: &mut String) -> bool {
     let kept = id.with("typing");
     let state = ui.data_mut(|d| d.remove_temp::<State>(kept));
@@ -115,11 +123,8 @@ pub(super) fn keys(ui: &mut Ui, id: Id, path: &Path, text: &mut String) -> bool 
     let mut events = std::mem::take(&mut state.waiting);
     ui.input_mut(|i| events.append(&mut i.events));
 
-    let aids = !state.composing
-        && events.iter().any(|event| Aid::of(event).is_some())
-        && !crate::text_menu::changes(ui.ctx(), id);
     let mut left = vec![];
-    if !aids {
+    if crate::text_menu::changes(ui.ctx(), id) {
         left.append(&mut events);
     }
     if !state.pairs.is_empty() {
@@ -130,53 +135,59 @@ pub(super) fn keys(ui: &mut Ui, id: Id, path: &Path, text: &mut String) -> bool 
             .retain(|[before, behind]| *before < caret.start && caret.end + behind < length);
     }
     let (mut busy, mut changed) = (false, false);
+    // An input method sent something in this frame, and has committed what it composed.
+    let (mut method, mut committed) = (false, false);
     let mut events = events.into_iter();
     while let Some(mut event) = events.next() {
-        let done = match Aid::of(&event) {
-            Some(aid) if !busy => aid.run(ui, id, path, text, &mut state),
-            // Held down, it would fall behind if each press waited for the one before.
-            None | Some(Aid::Backspace) => Done::Left,
-            Some(_) => {
-                // egui does not know yet where the caret will be.
-                let (keys, others): (Vec<_>, _) =
-                    std::iter::once(event).chain(&mut events).partition(is_key);
-                state.waiting = keys;
-                left.extend(others);
-                ui.ctx().request_repaint();
-                break;
-            }
-        };
-        match done {
-            Done::Left => {}
-            Done::Nothing => continue,
-            Done::Edited => {
-                changed = true;
-                continue;
-            }
-            Done::Over => {
-                event = Event::Key {
-                    key: Key::ArrowRight,
-                    physical_key: None,
-                    pressed: true,
-                    repeat: false,
-                    modifiers: Modifiers::NONE,
+        // macOS commits a Korean syllable together with the character typed after it, in two
+        // pieces. The second one is that character, and egui would lose it.
+        if committed
+            && state.composed == Composed::Nothing
+            && let Event::Ime(ImeEvent::Commit(text)) = &mut event
+        {
+            event = Event::Text(std::mem::take(text));
+        }
+        if let Event::Ime(ime) = &event {
+            state.composed = match ime {
+                ImeEvent::Preedit(text) if !text.is_empty() => Composed::Open,
+                ImeEvent::Preedit(_) | ImeEvent::Commit(_) => Composed::Nothing,
+                ImeEvent::Disabled if state.composed == Composed::Open => Composed::Left,
+                _ => state.composed,
+            };
+            method = true;
+            committed |= matches!(ime, ImeEvent::Commit(_));
+            left.push(event);
+            continue;
+        }
+        if state.composed == Composed::Open {
+            left.push(event);
+            continue;
+        }
+        let aid = Aid::of(&event).filter(|_| state.composed == Composed::Nothing);
+        // egui takes what an input method sent before any other key of a frame, and drops some
+        // of those. Before a key here it must have done all others: it alone knows where the
+        // caret will be. Only Backspace, held down, would fall behind by that.
+        if method && is_key(&event) && acts(&event)
+            || busy && aid.is_some_and(|aid| aid != Aid::Backspace)
+        {
+            let (keys, others): (Vec<_>, _) =
+                std::iter::once(event).chain(&mut events).partition(is_key);
+            state.waiting = keys;
+            left.extend(others);
+            ui.ctx().request_repaint();
+            break;
+        }
+        let aid = aid.filter(|_| !busy);
+        match aid.map_or(Done::Left, |aid| aid.run(ui, id, path, text, &mut state)) {
+            Done::Left => {
+                if acts(&event) {
+                    busy = true;
+                    state.composed = Composed::Nothing;
                 }
+                left.push(event);
             }
-        }
-        busy |= acts(&event);
-        let composed = matches!(event, Event::Ime(_));
-        left.push(event);
-        if composed {
-            left.extend(&mut events);
-        }
-    }
-    for event in &left {
-        match event {
-            // From here on egui takes no arrow keys, which step over a closer.
-            Event::Ime(egui::ImeEvent::Enabled) => state.composing = true,
-            Event::Ime(egui::ImeEvent::Preedit(text)) => state.composing = !text.is_empty(),
-            Event::Ime(_) | Event::Text(_) | Event::Paste(_) => state.composing = false,
-            _ => {}
+            Done::Nothing => {}
+            Done::Edited => changed = true,
         }
     }
     if left.iter().any(acts) {
@@ -235,15 +246,6 @@ fn is_key(event: &Event) -> bool {
     )
 }
 
-/// Does for a changed text what egui does after an edit of its own.
-pub(super) fn follow(ui: &Ui, output: &mut TextEditOutput) {
-    output.response.mark_changed();
-    if let Some(range) = output.cursor_range {
-        let caret = output.galley.pos_from_cursor(range.primary);
-        ui.scroll_to_rect(caret.translate(output.galley_pos.to_vec2()), None);
-    }
-}
-
 /// A replacement in the text, in bytes, and what is selected after it.
 struct Edit {
     range: Range<usize>,
@@ -278,7 +280,7 @@ impl Aid {
             Self::Duplicate(up) => duplicate_lines(text, select, up),
             Self::Delete => delete_lines(text, select, head),
             Self::Type(c) if select.is_empty() => {
-                let (at, caret) = (select.start, before.primary.index);
+                let at = select.start;
                 let behind = text[at..].chars().count();
                 let next = text[at..].chars().next();
                 let escaped = is_quote(c) && text[..at].ends_with('\\');
@@ -287,16 +289,20 @@ impl Aid {
                     && state.pairs.last().is_some_and(|pair| pair[1] + 1 == behind)
                 {
                     state.pairs.pop();
-                    return Done::Over;
-                }
-                let Some(close) = closes(path, text, at, c, &language) else {
+                    Edit {
+                        range: at..at + 1,
+                        with: c.into(),
+                        select: at + 1..at + 1,
+                    }
+                } else if let Some(close) = closes(path, text, at, c, &language) {
+                    state.pairs.push([text[..at].chars().count(), behind]);
+                    Edit {
+                        range: select,
+                        with: format!("{c}{close}"),
+                        select: at + 1..at + 1,
+                    }
+                } else {
                     return Done::Left;
-                };
-                state.pairs.push([caret, behind]);
-                Edit {
-                    range: select,
-                    with: format!("{c}{close}"),
-                    select: at + 1..at + 1,
                 }
             }
             Self::Type(c) => match surround(text, select, c, &language) {
@@ -354,7 +360,11 @@ impl Aid {
             field.set_undoer(undo);
         }
         field.store(ui.ctx(), id);
-        if same { Done::Nothing } else { Done::Edited }
+        if same && !matches!(self, Self::Type(_)) {
+            Done::Nothing
+        } else {
+            Done::Edited
+        }
     }
 }
 
@@ -779,8 +789,8 @@ fn move_lines(text: &str, select: Range<usize>, up: bool) -> Edit {
         (range.end - (end - start), below)
     };
     let with = [lower, between, upper].map(|part| &text[part]).concat();
-    // A selection up to the beginning of the next line still ends there.
-    let moved = |at: usize| (to + at - start).min(to + end - start + after);
+    // A selection up to the beginning of the next line still ends there, behind another line break.
+    let moved = |at: usize| to + at.min(end) - start + if at > end { after } else { 0 };
     Edit {
         select: moved(select.start)..moved(select.end),
         range,

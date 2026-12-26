@@ -154,7 +154,8 @@ impl WordWrap {
     }
 
     /// Keeps the cursor in view once it moved from `before`, or when `asked` to for a fold that
-    /// opened or a bracket jump, even one without a partner. `ui` is what the pane scrolls.
+    /// opened, a key of `typing` or a bracket jump, even one without a partner. `ui` is what the
+    /// pane scrolls.
     pub fn follow(
         &mut self,
         ui: &Ui,
