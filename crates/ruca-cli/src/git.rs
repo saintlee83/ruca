@@ -311,7 +311,7 @@ impl Git {
             Action::AtRiskLocalFiles => {
                 let result = ws::index::local_files::at_risk_files(
                     &workspace.path,
-                    (!workspace.is_main).then_some(project.path.as_path()),
+                    (!workspace.is_main && !project.is_bare()).then_some(project.path.as_path()),
                 )?;
                 if !result.complete && !json_output {
                     eprintln!("ruca: some ignored files could not be verified");

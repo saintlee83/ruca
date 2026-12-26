@@ -120,8 +120,7 @@ impl Store {
             }
             clean(&stage.path)?;
             let name = admin_name(p, &stage.path)?;
-            let admin_dir = root(&p.path)?
-                .open_dir_nofollow(".git")?
+            let admin_dir = root(&git::git_folder(&p.path))?
                 .open_dir_nofollow("worktrees")?
                 .open_dir_nofollow(&name)?;
             if crate::repo_hooks::read_single_config(&admin_dir, "locked", 1024)?
@@ -187,8 +186,7 @@ impl Store {
             if id(&dest)? != stage.root {
                 return Err(invalid("Published restore directory was replaced"));
             }
-            let admin = root(&p.path)?
-                .open_dir_nofollow(".git")?
+            let admin = root(&git::git_folder(&p.path))?
                 .open_dir_nofollow("worktrees")?
                 .open_dir_nofollow(
                     stage

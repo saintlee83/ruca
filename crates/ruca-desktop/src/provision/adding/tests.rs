@@ -12,6 +12,26 @@ fn repository(at: &Path) -> io::Result<()> {
     Ok(())
 }
 
+/// The bare repository `store.git` with one commit, which has an `orca.yaml`.
+pub(crate) fn bare(root: &Path) -> io::Result<PathBuf> {
+    let (seed, folder) = (root.join("seed"), root.join("store.git"));
+    repository(&seed)?;
+    let git = |arguments: &[&str]| -> io::Result<()> {
+        let done = std::process::Command::new("git")
+            .args(["-c", "user.name=t", "-c", "user.email=t@example.invalid"])
+            .args(arguments)
+            .current_dir(&seed)
+            .output()?;
+        assert!(done.status.success(), "{done:?}");
+        Ok(())
+    };
+    fs::write(seed.join("orca.yaml"), "scripts:\n  setup: make ready\n")?;
+    git(&["add", "."])?;
+    git(&["commit", "-q", "-m", "first"])?;
+    git(&["clone", "-q", "--bare", ".", "../store.git"])?;
+    Ok(folder)
+}
+
 #[test]
 fn several_folders_are_added_on_their_own_and_the_result_names_each() -> io::Result<()> {
     let root = tempfile::tempdir()?;
@@ -97,5 +117,66 @@ fn folders_that_were_all_added_need_no_dialog_and_one_alone_says_why_not() -> io
     assert!(h.state().error.is_some());
     assert!(h.state().adding.outcome.is_none());
     assert_eq!(h.state().projects.len(), 3);
+    Ok(())
+}
+
+#[test]
+fn a_bare_repository_is_opened_to_make_worktrees_of_it() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let mut h = window(root.path())?;
+    let folder = bare(root.path())?;
+    let ctx = h.ctx.clone();
+    h.state_mut().add_projects(&ctx, vec![folder.clone()]);
+    tests::until(&mut h, |app| {
+        app.adding.jobs.is_empty() && app.listings.values().any(|l| l.bare.is_some())
+    });
+    let app = h.state();
+    let project = app.project.clone().unwrap();
+    assert_eq!(project.path, ruca_workspace::canonical_path(&folder)?);
+    assert_eq!((project.name.as_str(), &app.error), ("store", &None));
+    assert!(app.workspace.is_none() && app.workspaces.is_empty());
+    h.get_by_label("Create worktree");
+
+    // Its setup script was read with the listing. The dialog does not ask Git, which would now
+    // know of none.
+    let head = fs::read(folder.join("HEAD"))?;
+    fs::write(folder.join("HEAD"), "ref: refs/heads/gone\n")?;
+    let app = h.state_mut();
+    app.open_worktree_form_with_shell(Some(project.clone()), true);
+    let Some(crate::Form::Worktree { setup, .. }) = app.form.take() else {
+        panic!("the dialog is open");
+    };
+    assert_eq!(setup.unwrap().script, "make ready");
+    fs::write(folder.join("HEAD"), head)?;
+
+    // Its page has nothing that would be read from or written into its own folder.
+    h.set_size(egui::vec2(1280.0, 4000.0));
+    let mcp = "MCP configs";
+    for bare in [true, false] {
+        let mut page = h.state().project_page(project.clone());
+        assert!(page.bare);
+        page.bare = bare;
+        h.state_mut().page = crate::Page::Settings;
+        h.state_mut().settings_project = Some(page);
+        h.run_steps(3);
+        let there = |label: &str| h.query_by_label(label).is_some();
+        assert_eq!(
+            there("Type: Bare Git repository. It has worktrees only."),
+            bare
+        );
+        assert_eq!(there("Worktree shared paths"), !bare);
+        assert_eq!(there(mcp), !bare);
+    }
+
+    // With a worktree its configs are those of that.
+    let store = h.state().store.clone();
+    let made = store.create_worktree(&project, "feature", None)?;
+    let page = h.state().project_page(project.clone());
+    let app = h.state_mut();
+    app.settings_project = Some(page);
+    app.select_project(Some(project), None);
+    assert_eq!(app.workspace.as_ref(), Some(&made.path));
+    h.run_steps(3);
+    h.get_by_label(mcp);
     Ok(())
 }

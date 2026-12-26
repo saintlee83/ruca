@@ -52,6 +52,7 @@ use eframe::egui::{
 use ruca_workspace::formatter::Formatter;
 use ruca_workspace::github::PullRequest;
 use ruca_workspace::lineage::Removal;
+use ruca_workspace::repo_hooks::Hooks;
 use ruca_workspace::workspace_meta::Metadata;
 use ruca_workspace::workspace_meta::Patch;
 use ruca_workspace::workspace_meta::PullLink;
@@ -68,6 +69,8 @@ pub(crate) struct ProjectPage {
     pub setup: crate::settings::setup::Editor,
     pub mcp: crate::settings::mcp::Configs,
     pub project: Project,
+    /// It has worktrees only, and nothing goes into its own folder.
+    pub bare: bool,
     pub name: String,
     pub base: String,
     pub base_picker: crate::settings::worktree_base::Picker,
@@ -413,6 +416,9 @@ pub(crate) type Rows = (Vec<Workspace>, Vec<Workspace>);
 pub(crate) struct Listing {
     pub(crate) workspaces: Vec<Workspace>,
     pub(crate) archived: Vec<Workspace>,
+    /// Set for a bare repository, which has no main checkout: what its `orca.yaml` says, as only
+    /// Git can read it there.
+    pub(crate) bare: Option<Result<Hooks, String>>,
     pub(crate) metadata: BTreeMap<PathBuf, Metadata>,
     /// The open pull requests of the project's GitHub repository and when they were read.
     /// A project without one, or one that could not be asked, has none.
@@ -3836,9 +3842,7 @@ impl Desktop {
             .filter(|agent| Some(agent.id) == default);
         // A setup script is a shell script, read here so that what runs is what was shown.
         let setup = has_sh
-            .then(|| {
-                crate::settings::setup::Editor::read(&self.store, &self.settings, &target).choice()
-            })
+            .then(|| self.setup_editor(&target).choice())
             .flatten();
         self.form = Some(Form::Worktree {
             project: target.clone(),
@@ -4696,7 +4700,7 @@ impl Desktop {
             .unwrap_or_default();
         let mut page = ProjectPage {
             icon: marks::Editor::read(&self.settings, &project),
-            setup: crate::settings::setup::Editor::read(&self.store, &self.settings, &project),
+            setup: self.setup_editor(&project),
             mcp: Default::default(),
             shared: base
                 .as_ref()
@@ -4720,6 +4724,7 @@ impl Desktop {
                 .store
                 .agents_ask_trust(&project.path)
                 .unwrap_or_default(),
+            bare: project.is_bare(),
             project,
             saved: None,
         };

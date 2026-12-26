@@ -70,9 +70,9 @@ impl CloneFolder {
     }
 }
 
-/// Whether the folder is a repository itself, not only inside one.
+/// Whether the folder is a repository itself, a bare one too, not only inside one.
 pub(crate) fn is_repository(folder: &std::path::Path) -> bool {
-    folder.join(".git").exists()
+    folder.join(".git").exists() || ruca_workspace::is_bare(folder)
 }
 
 /// A typed path, with `~` as the home folder.

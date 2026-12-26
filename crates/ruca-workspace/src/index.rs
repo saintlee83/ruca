@@ -30,6 +30,14 @@ fn checkout(path: &Path) -> io::Result<Command> {
     checkout_root(path).map(|root| git::git(&root))
 }
 
+/// Whether `path` is a [`checkout`] or a bare repository, for what touches refs and no files.
+fn repository(path: &Path) -> io::Result<()> {
+    if git::is_bare(&canonical_path(path)?) {
+        return Ok(());
+    }
+    checkout_root(path).map(drop)
+}
+
 /// [`checkout`] for reading what the user did not ask for: the repository's configuration names
 /// no program for it.
 fn reader(path: &Path) -> io::Result<Command> {

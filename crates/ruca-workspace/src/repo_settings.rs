@@ -107,7 +107,11 @@ pub(super) fn resolve_base(project: &Project, name: &str) -> io::Result<String> 
         .output()?;
     // All Git says of a name it does not know, or of HEAD before the first commit.
     if out.stderr.trim_ascii() == b"fatal: Needed a single revision" {
-        return Err(invalid(if name == "HEAD" {
+        return Err(invalid(if name == "HEAD" && project.is_bare() {
+            // It can have commits on other branches, and nobody commits in it.
+            "The HEAD of this bare repository names a branch without a commit. Choose another base."
+                .to_owned()
+        } else if name == "HEAD" {
             "This repository has no commit yet. Make its first commit, then try again.".to_owned()
         } else {
             format!("No branch, tag or commit is named {name}")

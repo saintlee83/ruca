@@ -84,7 +84,7 @@ use tempfile::NamedTempFile;
 
 pub use changes::{ChangeView, Changes, read_changes, read_changes_against};
 pub use git::{
-    checkouts, create_worktree, git_program,
+    checkouts, create_worktree, git_folder, git_program, is_bare,
     missing::{Missing, Place},
     output_within, set_git_search_path, workspaces,
 };
@@ -361,8 +361,8 @@ impl Store {
     /// The same, and whether the project was not in the list before.
     pub fn add_new(&self, path: &Path) -> io::Result<(Project, bool)> {
         let path = directory(path)?;
-        let project = match git::root(&path)? {
-            Some(root) => Project::local(git::primary_root(root)?, ProjectKind::Git)?,
+        let project = match git::project_root(&path)? {
+            Some(root) => Project::local(root, ProjectKind::Git)?,
             None => Project::local(path, ProjectKind::Folder)?,
         };
         self.change_catalog_if(|c| {
@@ -431,7 +431,7 @@ impl Store {
             None => self
                 .directory
                 .join("worktrees")
-                .join(project.file_name().ok_or_else(|| {
+                .join(git::folder_name(project).ok_or_else(|| {
                     invalid("A filesystem-root checkout needs an explicit destination")
                 })?),
         };
@@ -775,6 +775,12 @@ impl Store {
 }
 
 impl Project {
+    /// Whether it is a bare repository. It can have worktrees, but no main checkout, and nothing
+    /// is to be written into its folder as if it were one.
+    pub fn is_bare(&self) -> bool {
+        self.kind == ProjectKind::Git && is_bare(&self.path)
+    }
+
     /// Stable catalog identifier used by paired runtime clients.
     pub fn runtime_id(&self) -> String {
         use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
@@ -805,10 +811,8 @@ impl Project {
     fn from_path(path: &Path, kind: ProjectKind) -> io::Result<Self> {
         let path = directory(path)?;
         let path = match kind {
-            ProjectKind::Git => git::primary_root(
-                git::root(&path)?
-                    .ok_or_else(|| invalid(format!("Not a Git checkout: {}", path.display())))?,
-            )?,
+            ProjectKind::Git => git::project_root(&path)?
+                .ok_or_else(|| invalid(format!("Not a Git checkout: {}", path.display())))?,
             ProjectKind::Folder => path,
         };
         Self::local(path, kind)
@@ -818,11 +822,15 @@ impl Project {
         let full_path = path
             .to_str()
             .ok_or_else(|| invalid("Project paths must be valid UTF-8"))?;
-        let name = path
-            .file_name()
-            .and_then(|s| s.to_str())
-            .unwrap_or(full_path)
-            .to_owned();
+        let name = git::folder_name(&path).and_then(|s| s.to_str());
+        let name = name.unwrap_or(full_path);
+        let name = if kind == ProjectKind::Git && is_bare(&path) {
+            let short = name.strip_suffix(".git");
+            short.filter(|name| !name.is_empty()).unwrap_or(name)
+        } else {
+            name
+        };
+        let name = name.to_owned();
         Ok(Self { path, name, kind })
     }
 }

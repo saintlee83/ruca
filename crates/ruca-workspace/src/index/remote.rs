@@ -1,7 +1,7 @@
 //! Owner-invoked network operations. Only configured remote names reach Git as destinations.
 pub mod force;
 
-use super::{check_oid, checkout};
+use super::{check_oid, checkout, repository};
 use crate::{git, invalid};
 use serde::Serialize;
 use std::{
@@ -375,7 +375,7 @@ pub(crate) fn fetch_base(
     branch: &str,
     limit: Option<Duration>,
 ) -> io::Result<String> {
-    checkout(path)?;
+    repository(path)?;
     validate_remote(path, remote, false)?;
     git::check_branch(path, branch)?;
     let reference = format!("refs/remotes/{remote}/{branch}");
@@ -423,7 +423,7 @@ pub fn review_head(
         "mr" => "merge-requests",
         _ => return Err(invalid("Choose pr or mr as the review kind")),
     };
-    checkout(path)?;
+    repository(path)?;
     validate_remote(path, remote, false)?;
     let url = || lines(path, &["remote", "get-url", "--", remote]);
     let origin = url()?;
@@ -773,7 +773,7 @@ pub struct Fork {
 
 /// None if the remotes of the checkout are not those of a fork on GitHub.
 pub fn fork(path: &Path) -> io::Result<Option<Fork>> {
-    checkout(path)?;
+    repository(path)?;
     let remotes = lines(path, &["remote"])?;
     if !["origin", "upstream"]
         .iter()
@@ -822,7 +822,7 @@ pub fn sync_fork(path: &Path, expected: &str, limit: Option<Duration>) -> io::Re
             "{remote} was still being read, so nothing was pushed and nothing is lost. Try again. If there is much to fetch, or Git has something to ask you, run git fetch {remote} in a terminal first."
         )
     };
-    checkout(path)?;
+    repository(path)?;
     let Some(expected) = super::hosted::github_slug(expected) else {
         return Err(invalid("Use the expected upstream GitHub owner/repository"));
     };

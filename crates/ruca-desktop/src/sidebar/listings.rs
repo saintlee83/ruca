@@ -143,8 +143,12 @@ impl Desktop {
                             .workspace_details(&project, &workspaces)
                             .unwrap_or_default();
                         (
-                            project.path,
+                            project.path.clone(),
                             Listing {
+                                bare: project.is_bare().then(|| {
+                                    let hooks = store.repo_hooks(&project, None);
+                                    hooks.map_err(|error| error.to_string())
+                                }),
                                 workspaces,
                                 archived,
                                 metadata,

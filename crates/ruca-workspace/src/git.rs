@@ -177,7 +177,7 @@ pub(crate) fn root(path: &Path) -> io::Result<Option<PathBuf>> {
         .ends_with(b"must be run in a work tree")
     {
         return Err(invalid(format!(
-            "{} is a bare repository, or inside a .git folder, and has no files to work on. Clone it and add the clone.",
+            "{} is a bare repository or inside a .git folder, and has no files to work on. Choose a checkout or a worktree of it.",
             path.display()
         )));
     }
@@ -186,6 +186,87 @@ pub(crate) fn root(path: &Path) -> io::Result<Option<PathBuf>> {
     )?)?))?))
 }
 
+/// Whether the folder is a bare repository by what is in it, without asking Git.
+pub fn is_bare(path: &Path) -> bool {
+    path.join("HEAD").is_file()
+        && path.join("objects").is_dir()
+        && path.join("refs").is_dir()
+        && !path.join(".git").exists()
+}
+
+/// Where Git keeps the data of the repository at `project`. A bare one is all data.
+pub fn git_folder(project: &Path) -> PathBuf {
+    if is_bare(project) {
+        project.to_owned()
+    } else {
+        project.join(".git")
+    }
+}
+
+/// What a project's folder is called. A bare repository in `.git` or `.bare` goes by the folder
+/// around it.
+pub(crate) fn folder_name(project: &Path) -> Option<&OsStr> {
+    let name = project.file_name()?;
+    if name == ".git" || name == ".bare" {
+        project.parent()?.file_name()
+    } else {
+        Some(name)
+    }
+}
+
+/// The bare repository that `path` is, is inside of, or names in its `.git` file. None in a
+/// worktree of it.
+pub(crate) fn bare_around(path: &Path) -> io::Result<Option<PathBuf>> {
+    let mut asked = git(path);
+    asked.args(["rev-parse", "--is-bare-repository", "--git-common-dir"]);
+    let output = match asked.output() {
+        // [`root`] says why, as it does for all else that Git refuses here.
+        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(None),
+        output => output?,
+    };
+    match output.stdout.strip_prefix(b"true\n") {
+        Some(common) if output.status.success() => {
+            let common = common.strip_suffix(b"\n").unwrap_or(common);
+            canonical_path(&path.join(git_path(common))).map(Some)
+        }
+        _ => Ok(None),
+    }
+}
+
+/// Where the project of `path` is: its main checkout, or a bare repository, which has none.
+pub(crate) fn project_root(path: &Path) -> io::Result<Option<PathBuf>> {
+    let found = match bare_around(path)? {
+        Some(bare) => Some(bare),
+        None => root(path)?.map(primary_root).transpose()?,
+    };
+    if let Some(bare) = found.as_deref().filter(|found| is_bare(found)) {
+        own_files(bare)?;
+    }
+    Ok(found)
+}
+
+/// Refuses a bare repository that is among the tracked files of a checkout. Git takes in no
+/// `.git` folder, but all of a bare repository, with hooks and settings that start programs.
+fn own_files(bare: &Path) -> io::Result<()> {
+    let (Some(parent), Some(name)) = (bare.parent(), bare.file_name()) else {
+        return Ok(());
+    };
+    let tracked = git(parent)
+        .env("GIT_LITERAL_PATHSPECS", "1")
+        .args(["ls-files", "-z", "--"])
+        .arg(name)
+        .output()?;
+    // It fails where no checkout is around, or only the repository's own folder.
+    if tracked.status.success() && !tracked.stdout.is_empty() {
+        return Err(invalid(format!(
+            "{} is among the files of another repository, which could make Git start programs. Clone it to another place and add the clone.",
+            bare.display()
+        )));
+    }
+    Ok(())
+}
+
+/// The main checkout of the repository that `checkout` belongs to, or the bare repository.
 pub(crate) fn primary_root(checkout: PathBuf) -> io::Result<PathBuf> {
     if !checkout.join(".git").is_file() {
         return Ok(checkout);
@@ -198,15 +279,24 @@ pub(crate) fn primary_root(checkout: PathBuf) -> io::Result<PathBuf> {
     if common == git_path("--git-dir")? {
         return Ok(checkout);
     }
+    let mut why = None;
     if common.file_name() == Some(OsStr::new(".git"))
         && let Some(primary) = common.parent()
-        && root(primary)?.as_deref() == Some(primary)
     {
-        return Ok(primary.to_owned());
+        match root(primary) {
+            Ok(found) if found.as_deref() == Some(primary) => return Ok(primary.to_owned()),
+            Ok(_) => (),
+            Err(e) => why = Some(e),
+        }
     }
-    Err(invalid(
-        "Register the primary working directory for this linked checkout with a separate Git directory.",
-    ))
+    if bare_around(&common)?.as_ref() == Some(&common) {
+        return Ok(common);
+    }
+    Err(why.unwrap_or_else(|| {
+        invalid(
+            "Register the primary working directory for this linked checkout with a separate Git directory.",
+        )
+    }))
 }
 
 pub(crate) fn inside_git_dir(path: &Path) -> io::Result<bool> {
@@ -217,6 +307,9 @@ pub(crate) fn inside_git_dir(path: &Path) -> io::Result<bool> {
 }
 
 fn verify_checkout(project: &Project) -> io::Result<()> {
+    if project.is_bare() && bare_around(&project.path)?.as_ref() == Some(&project.path) {
+        return Ok(());
+    }
     if project.kind != ProjectKind::Git || root(&project.path)?.as_ref() != Some(&project.path) {
         return Err(invalid(format!(
             "Expected a Git checkout at {}",

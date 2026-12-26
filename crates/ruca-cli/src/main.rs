@@ -449,7 +449,7 @@ enum Repo {
         #[arg(long)]
         name: String,
     },
-    /// Register a Git checkout or ordinary folder.
+    /// Register a Git checkout, a bare repository or an ordinary folder.
     Add {
         #[arg(long)]
         path: PathBuf,
