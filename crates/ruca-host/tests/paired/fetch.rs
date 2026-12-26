@@ -124,10 +124,13 @@ async fn exact_branch_and_review_fetches_leave_local_heads_and_unapproved_refs_a
         assert_eq!(git(&project, &["rev-parse", reference])?, *expected);
     }
     git(&origin, &["update-ref", "-d", "refs/pull/7/head"])?;
+    let gone = peer
+        .call("worktree.resolvePrBase", json!({"repo":repo,"prNumber":7}))
+        .await?;
+    assert_eq!(gone["error"]["code"], "git_fetch_failed");
     assert_eq!(
-        peer.call("worktree.resolvePrBase", json!({"repo":repo,"prNumber":7}))
-            .await?["error"]["code"],
-        "git_fetch_failed"
+        gone["error"]["message"],
+        "The remote has no such branch or pull request."
     );
     git(&origin, &["update-ref", "refs/heads/main", &base])?;
     assert_eq!(

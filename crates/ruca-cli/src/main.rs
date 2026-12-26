@@ -748,6 +748,23 @@ fn repo_at(store: &Store, path: &Path) -> io::Result<Project> {
     store.get(path)
 }
 
+/// The reference and the commit of a base after a fetch, and how that went. Says why, if an older
+/// copy has to do.
+fn refreshed_base(
+    store: &Store,
+    repo: &Path,
+    base: Option<&str>,
+) -> io::Result<(String, String, &'static str)> {
+    let (reference, commit, status, failed) = store.refresh_worktree_base(repo, base, None)?;
+    if let Some(error) = failed {
+        eprintln!(
+            "ruca: remote refresh failed. {} Using cached {reference} at {commit}",
+            ruca_workspace::index::remote::brief(&error)
+        );
+    }
+    Ok((reference, commit, status))
+}
+
 fn unnamed(path: &Path) -> String {
     format!(
         "{}: its path is not valid UTF-8. Move it with `git worktree move` to use it in Ruca.",
@@ -1777,8 +1794,7 @@ fn run(cli: Cli) -> io::Result<i32> {
             refresh,
         }) => {
             if refresh {
-                let (reference, commit, status) =
-                    store.refresh_worktree_base(&repo, base.as_deref(), None)?;
+                let (reference, commit, status) = refreshed_base(&store, &repo, base.as_deref())?;
                 let result =
                     serde_json::json!({"reference":reference,"commit":commit,"refresh":status});
                 print(
@@ -1870,14 +1886,7 @@ fn run(cli: Cli) -> io::Result<i32> {
                         )?
                     };
                     let base = if refresh_base {
-                        let (reference, commit, status) =
-                            store.refresh_worktree_base(&project.path, base.as_deref(), None)?;
-                        if status == "cached" {
-                            eprintln!(
-                                "ruca: remote refresh failed. Using cached {reference} at {commit}"
-                            );
-                        }
-                        Some(commit)
+                        Some(refreshed_base(&store, &project.path, base.as_deref())?.1)
                     } else {
                         base
                     };

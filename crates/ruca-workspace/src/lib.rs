@@ -53,6 +53,7 @@ mod provision;
 pub use provision::{CloneTargetCheck, CloneTargetNames, INTERRUPTED, PreparedProject, rename_new};
 #[cfg(unix)]
 pub use provision::{rename_into, rename_out};
+pub mod redact;
 pub mod references;
 pub mod repo_hooks;
 pub mod repo_registration;

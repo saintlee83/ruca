@@ -182,11 +182,12 @@ mod flow {
 
         // A server that refuses the push, as for a protected branch.
         ahead("third");
-        git(&fork, &["config", "receive.hideRefs", "refs/heads/main"]);
+        git(&fork, &["config", "receive.maxInputSize", "1"]);
         let said = sync(&mut h);
-        assert!(said.contains("Fork sync failed. Git push failed"), "{said}");
+        let refused = "Fork sync failed. The server refused the push (unpacker error).";
+        assert!(said.ends_with(refused), "{said}");
         assert_eq!(git(&fork, &["rev-parse", "main"]), newer);
-        git(&fork, &["config", "--unset", "receive.hideRefs"]);
+        git(&fork, &["config", "--unset", "receive.maxInputSize"]);
 
         // Commits that only the fork has stay.
         git(&root, &["clone", "-q", "fork.git", "other"]);

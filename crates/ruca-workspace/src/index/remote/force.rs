@@ -1,7 +1,7 @@
 //! A force push the user agreed to. It is planned against the remote as it is now, shown with
 //! the commits it replaces, and goes out only while both sides are still what was shown.
 use super::{
-    Online, check_oid, checkout, lines, push_stopped, push_target, run_with, set_upstream,
+    Online, asked, check_oid, checkout, lines, push_stopped, push_target, run_with, set_upstream,
     validate_remote,
 };
 use crate::{git, index::activity, invalid, lineage::branch::plain};
@@ -77,7 +77,7 @@ pub fn plan(path: &Path, online: &Online) -> io::Result<Plan> {
     let address = push_address(path, &remote)?;
     // What counts is the place that is pushed to, where the remote is fetched from another one.
     let apart = lines(path, &["remote", "get-url", "--", &remote])? != address;
-    let asked = if apart { &address } else { &remote };
+    let whom = if apart { &address } else { &remote };
     let there = format!("{remote}/{target}");
     let seen = commit(path, &format!("refs/remotes/{there}")).map_err(|_| {
         invalid(format!(
@@ -85,12 +85,8 @@ pub fn plan(path: &Path, online: &Online) -> io::Result<Plan> {
         ))
     })?;
     let destination = format!("refs/heads/{target}");
-    let args = ["ls-remote", "--symref", "--", asked, "HEAD", &destination];
-    let listed = online.lines(path, &args).map_err(|_| {
-        io::Error::other(format!(
-            "Could not ask {remote} for its branches. Check the network and your access."
-        ))
-    })?;
+    let args = ["ls-remote", "--symref", "--", whom, "HEAD", &destination];
+    let listed = asked(path, &args, |cmd| online.finish(cmd))?;
     let find = |name: &str| {
         let mut rows = listed.lines().filter_map(|row| row.split_once('\t'));
         rows.find(|(id, of)| *of == name && !id.starts_with("ref: "))
@@ -223,10 +219,7 @@ impl Plan {
             kind @ io::ErrorKind::Interrupted => {
                 io::Error::new(kind, push_stopped(&self.target, &self.remote))
             }
-            _ => io::Error::other(format!(
-                "{error} {0}/{1} is only replaced while it is where it was shown. If it moved, choose Fetch and look at it first.",
-                self.remote, self.target
-            )),
+            _ => error,
         })?;
         set_upstream(path, &self.branch, &self.remote, &destination);
         Ok(())

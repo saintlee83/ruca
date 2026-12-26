@@ -10,7 +10,7 @@ use super::{
 use crate::{catalog::repo_matches, child_tree, files::nested_projects::creation::ApprovedSource};
 use anyhow::{Context, Result, ensure};
 use git2::Oid;
-use ruca_workspace::{Project, hook_inspection::source::refs::Refs};
+use ruca_workspace::{Project, hook_inspection::source::refs::Refs, index::remote};
 use same_file::Handle;
 use serde_json::{Value, json};
 use std::{
@@ -33,6 +33,9 @@ const FAILED: Fault = (
     "git_fetch_failed",
     "Could not fetch the approved head. Verify the origin and advertised reference.",
 );
+
+/// More than a server says to a quiet fetch.
+const SAID: u64 = 1024 * 1024;
 
 #[derive(Eq, PartialEq)]
 enum Kind {
@@ -293,11 +296,14 @@ impl Entry {
             ])
             .arg(self.source.origin())
             .arg(format!("{source}:refs/heads/incoming"));
-        let (_, _, ok) = tokio::runtime::Handle::current()
-            .block_on(child_tree::capture(cmd, false, 0, Duration::from_secs(120)))
+        let limit = Duration::from_secs(120);
+        let (_, said, ok) = tokio::runtime::Handle::current()
+            .block_on(child_tree::capture(cmd, true, SAID, limit))
             .map_err(|_| FAILED)?;
         if !ok {
-            return Err(FAILED);
+            // The other device gets a sentence of Ruca's, and no word of the server.
+            let why = remote::sentence(&["fetch"], &said);
+            return Err((FAILED.0, why.unwrap_or(FAILED.1)));
         }
         let line = fs::read_to_string(root.join("refs/heads/incoming")).map_err(|_| FAILED)?;
         let id = super::oid(&repo, line.trim_end()).map_err(|_| FAILED)?;

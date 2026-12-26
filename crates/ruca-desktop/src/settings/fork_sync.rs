@@ -91,7 +91,7 @@ impl Look {
 
 /// Syncs the fork that was shown. What came of it, or why the fork is as it was.
 fn sync(path: &Path, shown: &Fork) -> Result<String, String> {
-    let failed = |e: io::Error| format!("Fork sync failed. {e}");
+    let failed = |e: io::Error| format!("Fork sync failed. {}", remote::brief(&e));
     if remote::fork(path).map_err(failed)?.as_ref() != Some(shown) {
         return Err(
             "Fork sync failed. The remotes of the project are not the ones shown. Open its settings again.".into(),
@@ -123,10 +123,10 @@ fn said(done: &ForkSync) -> Result<String, String> {
         Some("missing-upstream") => "The upstream remote is missing.".to_owned(),
         Some("upstream-mismatch") => "The upstream remote no longer matches this fork.".to_owned(),
         Some("missing-upstream-default-branch") => {
-            "The default branch of upstream could not be fetched. Check your connection and your access to it, then try again.".to_owned()
+            "Upstream has no default branch that could be fetched.".to_owned()
         }
         Some("missing-origin-branch") => format!(
-            "{branch}, the default branch of upstream, could not be fetched from origin. The fork may have no branch of that name, or origin could not be reached."
+            "{branch}, the default branch of upstream, is not on origin. Create or rename a branch there first."
         ),
         Some("diverged") => format!(
             "{branch} of origin has {} that upstream does not have. Merge or rebase them yourself.",

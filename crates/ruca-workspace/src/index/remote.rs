@@ -1,13 +1,16 @@
 //! Owner-invoked network operations. Only configured remote names reach Git as destinations.
+mod failure;
 pub mod force;
+
+pub use failure::{Failure, brief, sentence, why};
 
 use super::{check_oid, checkout};
 use crate::{git, invalid};
 use serde::Serialize;
 use std::{
-    io::{self, BufRead, BufReader, Read, Seek},
+    io::{self, Read, Seek},
     path::Path,
-    process::{Child, Command, ExitStatus, Stdio},
+    process::{Child, Command, ExitStatus},
     sync::atomic::{AtomicBool, Ordering},
     time::{Duration, Instant},
 };
@@ -115,33 +118,6 @@ pub(super) fn branch(path: &Path) -> io::Result<String> {
 /// Stable, credential-free text for a rejected fast-forward-only pull.
 pub const PULL_DIVERGED: &str = "Pull needs a Git pull policy for divergent branches.";
 
-/// Match Git's own final diagnostic under LC_ALL=C. Remote output may include
-/// credentials or arbitrary text, so discard it without returning or logging
-/// any bytes. Drain long lines with bounded memory to avoid blocking Git.
-fn refused_fast_forward(mut input: impl BufRead) -> io::Result<bool> {
-    const LIMIT: u64 = 256;
-    let mut line = Vec::new();
-    let mut refused = false;
-    loop {
-        line.clear();
-        let n = input.by_ref().take(LIMIT).read_until(b'\n', &mut line)?;
-        if n == 0 {
-            return Ok(refused);
-        }
-        if n as u64 == LIMIT && !line.ends_with(b"\n") {
-            input.skip_until(b'\n')?;
-            refused = false;
-            continue;
-        }
-        match line.trim_ascii() {
-            b"" => {}
-            b"fatal: Not possible to fast-forward, aborting."
-            | b"fatal: Need to specify how to reconcile divergent branches." => refused = true,
-            _ => refused = false,
-        }
-    }
-}
-
 /// The parts of a transfer that wait for its server. Only those can be stopped.
 #[derive(Default)]
 pub struct Online {
@@ -188,27 +164,20 @@ impl Online {
         pull_policy_tests::ENDED.with_borrow(|then| then.iter().for_each(|then| then()));
         ended
     }
+}
 
-    /// [`lines`] for a Git that asks a server.
-    fn lines(&self, path: &Path, args: &[&str]) -> io::Result<String> {
-        let mut out = tempfile::tempfile()?;
-        let mut cmd = git::git(path);
-        cmd.env("GIT_TERMINAL_PROMPT", "0")
-            .args(args)
-            .stdout(out.try_clone()?)
-            .stderr(Stdio::null());
-        let ended = self.finish(cmd)?;
-        if !ended.success() {
-            return Err(io::Error::other(format!(
-                "Git {} failed ({ended})",
-                args[0]
-            )));
-        }
-        out.rewind()?;
-        let mut text = String::new();
-        out.take(1024 * 1024).read_to_string(&mut text)?;
-        Ok(text.trim_end_matches(['\r', '\n']).to_owned())
-    }
+/// [`lines`] for a Git that asks a server.
+fn asked(
+    path: &Path,
+    args: &[&str],
+    finish: impl FnOnce(Command) -> io::Result<ExitStatus>,
+) -> io::Result<String> {
+    let mut out = tempfile::tempfile()?;
+    failure::explained(path, git::git(path), args, Some(&out), finish)?;
+    out.rewind()?;
+    let mut text = String::new();
+    out.take(1024 * 1024).read_to_string(&mut text)?;
+    Ok(text.trim_end_matches(['\r', '\n']).to_owned())
 }
 
 /// How things are after a push that was stopped: a server moves the branch in one step, and can do
@@ -236,82 +205,43 @@ fn run_with(path: &Path, args: &[&str], online: Option<&Online>) -> io::Result<(
             cmd.args(["-c", "protocol.file.allow=user"]);
         }
     }
-    cmd.env("GIT_TERMINAL_PROMPT", "0")
-        .env("GIT_MERGE_AUTOEDIT", "no")
-        .args(args)
-        .stdout(Stdio::null());
-    let ok = if args.contains(&"--ff-only") {
-        let mut child = cmd.stderr(Stdio::piped()).spawn()?;
-        let denied = refused_fast_forward(BufReader::new(child.stderr.take().unwrap()));
-        let status = child.wait()?;
-        if !status.success() && denied.unwrap_or(false) {
-            return Err(io::Error::other(PULL_DIVERGED));
-        }
-        status
-    } else {
-        cmd.stderr(Stdio::null());
-        match online {
-            Some(online) => online.finish(cmd)?,
-            None => cmd.status()?,
-        }
-    };
-    if !ok.success() {
-        return Err(io::Error::other(format!(
-            "Git {} failed ({ok}). Check the configured destination, credentials, branch history and local status.",
-            args[0]
-        )));
-    }
-    Ok(())
+    cmd.env("GIT_MERGE_AUTOEDIT", "no");
+    failure::explained(path, cmd, args, None, |mut cmd| match online {
+        Some(online) => online.finish(cmd),
+        None => cmd.status(),
+    })
 }
 
 /// [`run`] for a Git nobody watches: a question it would ask fails it, and past `limit` it is
 /// stopped with whatever it started.
 fn run_within(path: &Path, args: &[&str], limit: Duration) -> io::Result<()> {
     let mut cmd = git::git(path);
-    cmd.env("GCM_INTERACTIVE", "never").stdout(Stdio::null());
+    cmd.env("GCM_INTERACTIVE", "never");
     // Empty turns the password dialogs off. A program the user named can answer on its own.
     for key in ["GIT_ASKPASS", "SSH_ASKPASS"] {
         if std::env::var_os(key).is_none() {
             cmd.env(key, "");
         }
     }
-    finish_within(cmd, args, limit)
+    failure::explained(path, cmd, args, None, |cmd| within(cmd, args[0], limit))
 }
 
-/// [`run`] and [`lines`] for a Git the user waits for in the window: past `limit` it is stopped
-/// with whatever it started.
-fn lines_within(path: &Path, args: &[&str], limit: Duration) -> io::Result<String> {
-    let mut out = tempfile::tempfile()?;
-    let mut cmd = git::git(path);
-    cmd.stdout(out.try_clone()?);
-    finish_within(cmd, args, limit)?;
-    out.rewind()?;
-    let mut text = String::new();
-    out.take(1024 * 1024).read_to_string(&mut text)?;
-    Ok(text.trim_end_matches(['\r', '\n']).to_owned())
-}
-
-fn finish_within(mut cmd: Command, args: &[&str], limit: Duration) -> io::Result<()> {
-    cmd.env("GIT_TERMINAL_PROMPT", "0")
-        .args(args)
-        .stderr(Stdio::null());
+/// Runs `cmd`, a `git` with this command, until it ends. Past `limit` it is stopped with whatever
+/// it started.
+fn within(mut cmd: Command, command: &str, limit: Duration) -> io::Result<ExitStatus> {
     #[cfg(unix)]
     std::os::unix::process::CommandExt::process_group(&mut cmd, 0);
     let mut child = cmd.spawn()?;
-    let Some(status) = ended_within(&mut child, limit)? else {
-        stop(&mut child);
-        return Err(io::Error::new(
-            io::ErrorKind::TimedOut,
-            format!("Git {} took longer than {limit:?}", args[0]),
-        ));
-    };
-    if !status.success() {
-        return Err(io::Error::other(format!(
-            "Git {} failed ({status}). Check the configured destination, credentials and network.",
-            args[0]
-        )));
+    match ended_within(&mut child, limit)? {
+        Some(status) => Ok(status),
+        None => {
+            stop(&mut child);
+            Err(io::Error::new(
+                io::ErrorKind::TimedOut,
+                format!("Git {command} took longer than {limit:?}"),
+            ))
+        }
     }
-    Ok(())
 }
 
 pub(crate) fn ended_within(
@@ -442,13 +372,17 @@ pub fn review_head(
     Ok((reference, commit))
 }
 
+/// A base's reference and commit, whether that is `local`, `fetched` or `cached`, and why it is
+/// `cached`.
+pub type Refreshed = (String, String, &'static str, Option<io::Error>);
+
 /// Refresh only the remote-tracking branch selected as a creation base.
 pub(crate) fn refresh_base(
     profile: &Path,
     project: &crate::Project,
     base: &str,
     limit: Option<Duration>,
-) -> io::Result<(String, String, &'static str)> {
+) -> io::Result<Refreshed> {
     use crate::repo_settings::resolve_base;
     let path = &project.path;
     let full = base.strip_prefix("refs/remotes/");
@@ -458,12 +392,9 @@ pub(crate) fn refresh_base(
         .lines()
         .filter_map(|name| Some((name, short.strip_prefix(name)?.strip_prefix('/')?)))
         .max_by_key(|(name, _)| name.len());
-    let local = |reference: &str| -> io::Result<(String, String, &'static str)> {
-        Ok((
-            reference.to_owned(),
-            resolve_base(project, reference)?,
-            "local",
-        ))
+    let local = |reference: &str| -> io::Result<Refreshed> {
+        let commit = resolve_base(project, reference)?;
+        Ok((reference.to_owned(), commit, "local", None))
     };
     if base.starts_with("refs/") && full.is_none() || base == "HEAD" || check_oid(base).is_ok() {
         return local(base);
@@ -508,8 +439,8 @@ pub(crate) fn refresh_base(
     let reference = format!("refs/remotes/{remote}/{branch}");
     let fetched = fetch_base(profile, path, remote, branch, limit);
     match (fetched, resolve_base(project, &reference)) {
-        (Ok(_), result) => Ok((reference, result?, "fetched")),
-        (Err(_), Ok(cached)) => Ok((reference, cached, "cached")),
+        (Ok(_), result) => Ok((reference, result?, "fetched", None)),
+        (Err(error), Ok(cached)) => Ok((reference, cached, "cached", Some(error))),
         (Err(error), Err(_)) => Err(error),
     }
 }
@@ -855,13 +786,14 @@ pub fn sync_fork(path: &Path, expected: &str, limit: Option<Duration>) -> io::Re
     }
     // Not from the start: another change to the checkout can have been waited for.
     let end = limit.map(|limit| Instant::now() + limit);
-    let online = |args: &[&str]| match end {
-        Some(end) => {
-            let left = end.saturating_duration_since(Instant::now());
-            lines_within(path, args, left)
-        }
-        None if args[0] == "ls-remote" => lines(path, args),
-        None => run(path, args).map(|()| String::new()),
+    let online = |args: &[&str]| {
+        asked(path, args, |mut cmd| match end {
+            Some(end) => {
+                let left = end.saturating_duration_since(Instant::now());
+                within(cmd, args[0], left)
+            }
+            None => cmd.status(),
+        })
     };
     let advertised = online(&["ls-remote", "--symref", "--", "upstream", "HEAD"]);
     if let Err(error) = &advertised
@@ -896,6 +828,7 @@ pub fn sync_fork(path: &Path, expected: &str, limit: Option<Duration>) -> io::Re
                 .map(str::to_owned)
         });
     let Some(branch) = branch else {
+        advertised?;
         return Ok(result.blocked("missing-upstream-default-branch"));
     };
     git::check_branch(path, &branch)?;
@@ -918,9 +851,11 @@ pub fn sync_fork(path: &Path, expected: &str, limit: Option<Duration>) -> io::Re
         ("origin", "missing-origin-branch"),
     ] {
         if let Err(error) = fetch(name) {
+            let absent = why(&error).is_some_and(Failure::no_branch);
             return match late(&error, unchanged(name)) {
                 Some(late) => Err(late),
-                None => Ok(result.blocked(reason)),
+                None if absent => Ok(result.blocked(reason)),
+                None => Err(error),
             };
         }
     }
@@ -1162,26 +1097,5 @@ mod pull_policy_tests {
             force_with_lease: false,
         };
         assert_eq!(transfer(push), Ok(()));
-    }
-
-    #[test]
-    fn only_a_local_final_git_diagnostic_can_request_pull_policy_guidance() {
-        let refusal = "fatal: Not possible to fast-forward, aborting.";
-        for output in [
-            format!("From local\n{refusal}\r\n"),
-            format!("{}\n{refusal}", "x".repeat(100_000)),
-            "fatal: Need to specify how to reconcile divergent branches.\n".to_owned(),
-        ] {
-            assert!(refused_fast_forward(output.as_bytes()).unwrap());
-        }
-        for output in [
-            format!("remote: {refusal}"),
-            format!("{}{refusal}", "x".repeat(256)),
-            format!("{refusal}\nfatal: authentication failed"),
-            "fatal: Cannot fast-forward to multiple branches.".into(),
-            "error: Your local changes to the following files would be overwritten by merge".into(),
-        ] {
-            assert!(!refused_fast_forward(output.as_bytes()).unwrap());
-        }
     }
 }
