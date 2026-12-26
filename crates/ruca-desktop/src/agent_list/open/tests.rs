@@ -278,6 +278,80 @@ fn a_session_that_may_be_open_is_not_resumed_without_asking() {
     click(&mut h, "Fix the build");
     assert!(h.query_by_label(ASKED).is_none());
     assert!(started(&mut h));
+
+    // Codex keeps a file for each session it has open. One from before it did can run here.
+    let locks = temp.path().join("thread-writer-locks");
+    fs::create_dir(&locks).unwrap();
+    let first = fs::File::create(locks.join(".coordination.lock")).unwrap();
+    show(&mut h, &[]);
+    click(&mut h, "Fix the build");
+    h.get_by_label(ASKED);
+    h.key_press(Key::Escape);
+    h.run_steps(3);
+    first
+        .set_modified(UNIX_EPOCH + Duration::from_secs(1))
+        .unwrap();
+    click(&mut h, "Fix the build");
+    assert!(h.query_by_label(ASKED).is_none());
+    assert!(started(&mut h));
+    show(&mut h, &[]);
+    fs::write(locks.join(format!("{A}.lock")), "").unwrap();
+    click(&mut h, "Fix the build");
+    h.get_by_label(ASKED);
+    assert!(!started(&mut h));
+}
+
+/// Its programs are children of this test, as those of a terminal are of its shell.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_second_agent_in_a_terminal_can_have_the_session_too() {
+    use std::process::{Command, Stdio};
+    let temp = tempfile::tempdir().unwrap();
+    let (h, cwd) = listed(temp.path(), "claude", |root, cwd| {
+        claude(root, A, cwd, "Fix the build");
+    });
+    let mut row = h.state().agent_list.rows[0].clone();
+    // No other test runs one of this name.
+    row.agent = "copilot".into();
+    let (store, owners) = (h.state().sessions.clone(), h.state().terminal_owners());
+    let shell = Stand::new(h.state(), &cwd, "zsh");
+    let look = || {
+        let running = elsewhere(&store, &owners, &HashSet::new(), true).unwrap();
+        find(&store, &row, running, None).unwrap()
+    };
+    assert!(matches!(look(), Found::Nowhere));
+    let program = temp.path().join("copilot");
+    fs::copy("/bin/bash", &program).unwrap();
+    // Each starts another one itself.
+    let start = |name: &str| {
+        let ready = temp.path().join(name);
+        let agent = Command::new(&program)
+            .args(["-c", r#""$0" -c 'echo > "$0"; read x' "$1"; true"#])
+            .args([&program, &ready])
+            .stdin(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let until = Instant::now() + Duration::from_secs(60);
+        while !ready.exists() {
+            assert!(Instant::now() < until, "it did not start");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        agent
+    };
+    let end = |mut agent: std::process::Child| {
+        drop(agent.stdin.take());
+        agent.wait().unwrap();
+    };
+    let first = start("first");
+    assert!(matches!(look(), Found::Unsure(all) if all.len() == 1));
+    shell.says("copilot", "idle", B);
+    assert!(matches!(look(), Found::Nowhere));
+    // The user stopped that one and started another.
+    let second = start("second");
+    assert!(matches!(look(), Found::Unsure(all) if all.len() == 1));
+    end(first);
+    assert!(matches!(look(), Found::Nowhere));
+    end(second);
 }
 
 #[test]
@@ -314,7 +388,7 @@ fn a_chat_that_has_the_session_is_opened_instead_of_an_agent() {
     });
     let row = h.state().agent_list.rows[0].clone();
     let store = h.state().sessions.clone();
-    let found = |row: &Row, running| find(&store, row, running).unwrap();
+    let found = |row: &Row, running| find(&store, row, running, None).unwrap();
     assert!(matches!(found(&row, vec![]), Found::Nowhere));
     // Made after the list was read.
     let chat = store
@@ -350,6 +424,7 @@ fn a_chat_that_has_the_session_is_opened_instead_of_an_agent() {
         session.id = id.map(Into::into);
         Running {
             id: Uuid::nil(),
+            created_ms: 0,
             owner: None,
             folders: vec![alias.clone()],
             session: Some(session),
@@ -426,11 +501,26 @@ fn the_keys_of_the_search_field_go_through_the_rows() {
         vec![event(Key::ArrowDown, true), event(Key::ArrowDown, true)],
     );
     assert_eq!(marked(&h).as_deref(), Some("Other"));
+    // The keyboard stays in the field, so a screen reader is told.
+    let told = |h: &Panel| {
+        let mut nodes = h.query_all_by_value("Other");
+        nodes.any(|node| node.accesskit_node().live() == egui::accesskit::Live::Polite)
+    };
+    assert!(told(&h));
     // No further than the last one.
     press(&mut h, Key::ArrowDown);
     press(&mut h, Key::ArrowUp);
     assert_eq!(marked(&h).as_deref(), Some("빌드 two"));
     assert!(h.ctx.memory(|m| m.has_focus(field)));
+    assert!(!told(&h));
+    // The text goes on where it was.
+    for text in ["o", "t"] {
+        send(&mut h, vec![Event::Text(text.into())]);
+        press(&mut h, Key::ArrowUp);
+    }
+    assert_eq!(h.state().agent_search, "ot");
+    h.state_mut().agent_search.clear();
+    h.run_steps(3);
 
     // A syllable that is not finished: its keys are the input method's.
     let ime = |text: &str| Event::Ime(ImeEvent::Preedit(text.into()));
@@ -483,7 +573,7 @@ fn a_log_and_the_subagents_are_shown_and_never_changed() {
     let (mut h, _) = listed(temp.path(), "claude", |root, cwd| {
         let log = claude(root, A, cwd, "Fix the build");
         let side = json!({"type":"user","isSidechain":true,
-            "message":{"content":"Look for the cause"}});
+            "message":{"content":"Look for the cause"},"note":"\u{202e}"});
         write(
             &log.with_extension("").join("subagents/agent-a1.jsonl"),
             &[side],
@@ -508,6 +598,7 @@ fn a_log_and_the_subagents_are_shown_and_never_changed() {
     assert_eq!(details.as_deref(), Some("Working · 1 msgs"));
     click(&mut h, "Look for the cause");
     wait(&mut h, records);
+    assert!(h.query_all_by_label_contains("⟨U+202E⟩").next().is_some());
     click(&mut h, "Close log");
     assert!(h.state().agent_list.log.is_none());
     assert_eq!(fs::read(&log).unwrap(), kept);

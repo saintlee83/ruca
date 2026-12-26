@@ -1,7 +1,7 @@
 //! Orca's Open Log: the file an agent keeps a session in, to read in Ruca. It is only read, off
 //! the window's thread, and nothing of it is kept.
 use super::parse::WINDOW;
-use crate::{controls, icons::Icon, job::Job, terminal::open_regular};
+use crate::{chat::hidden, controls, icons::Icon, job::Job, terminal::open_regular};
 use eframe::egui::{self, Context, Label, RichText, TextStyle};
 use ruzstd::decoding::StreamingDecoder;
 use std::{
@@ -143,7 +143,8 @@ impl Log {
                     .auto_shrink([false, false])
                     .show_rows(ui, height, text.rows.len(), |ui, rows| {
                         for at in rows {
-                            let row = RichText::new(text.row(at)).monospace();
+                            // Hidden characters could make a record read as another one.
+                            let row = RichText::new(hidden::reveal(text.row(at))).monospace();
                             ui.add(Label::new(row).extend().selectable(true));
                         }
                     });

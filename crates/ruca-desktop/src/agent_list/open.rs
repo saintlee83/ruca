@@ -1,5 +1,5 @@
 //! Which sessions of the Agents list are open, and where. A click goes there: a second agent on
-//! a session would write to the same file.
+//! a session can write to the same file.
 use super::{
     Row,
     transcripts::resume::Visit,
@@ -28,7 +28,7 @@ use std::{
     ffi::OsStr,
     io,
     path::{Path, PathBuf},
-    time::{Duration, Instant},
+    time::{Duration, Instant, UNIX_EPOCH},
 };
 
 #[cfg(all(test, any(target_os = "macos", target_os = "linux")))]
@@ -40,6 +40,7 @@ const EVERY: Duration = Duration::from_secs(10);
 /// A terminal that runs.
 struct Running {
     id: Uuid,
+    created_ms: u64,
     /// The workspace it has a tab in; none for one started without a window.
     owner: Option<PathBuf>,
     /// Where its agent can be: the folder it was started in, and the one its shell told last.
@@ -57,20 +58,44 @@ impl Running {
     }
 
     /// Whether the session can be open here without anything saying so. This looks at the disk
-    /// and at the processes of a shell, so not on the window's thread.
-    fn may_have(&self, row: &Row, sessions: &Store) -> bool {
+    /// and at the processes of the terminal, so not on the window's thread.
+    fn may_have(&self, row: &Row, sessions: &Store, locks: Option<&Path>) -> bool {
         // A shell names its folder as the user went there, which can be through a link.
         let real = |folder: &PathBuf| {
             normalize(&canonical_path(folder).unwrap_or_else(|_| folder.clone()))
         };
         let place = real(&row.cwd);
-        self.folders.iter().any(|folder| real(folder) == place)
-            && match &self.session {
-                Some(open) => open.may_be(&row.agent, row.created_ms),
-                None => (sessions.open(self.id))
-                    .is_ok_and(|shell| resources::find_program(&shell, &row.agent).is_some()),
-            }
+        if !self.folders.iter().any(|folder| real(folder) == place)
+            || locks.is_some_and(|locks| closed_in_codex(locks, &row.session, self.created_ms))
+        {
+            return false;
+        }
+        let known = self.session.as_ref().filter(|s| s.agent == row.agent);
+        if known.is_some_and(|open| open.may_be(&row.agent, row.created_ms)) {
+            return true;
+        }
+        // One started by hand in a shell, also beside the known one: it can wait there since
+        // Ctrl+Z.
+        sessions.open(self.id).is_ok_and(|session| {
+            let programs = resources::find_programs(&session, &row.agent);
+            programs.len() > usize::from(known.is_some())
+        })
     }
+}
+
+/// Whether no Codex has the session open, by what Codex writes: in `locks` it keeps a file for
+/// each one it has loaded, already before a prompt is sent (tried with 0.180). An older Codex
+/// writes none, so this holds only for a terminal that began after the first of these files.
+fn closed_in_codex(locks: &Path, session: &str, since_ms: u64) -> bool {
+    let first = locks.join(".coordination.lock").metadata();
+    let first = first.and_then(|meta| meta.modified()).ok();
+    first
+        .and_then(|at| at.duration_since(UNIX_EPOCH).ok())
+        .is_some_and(|at| at.as_millis() <= since_ms.into())
+        && matches!(
+            locks.join(format!("{session}.lock")).try_exists(),
+            Ok(false)
+        )
 }
 
 /// What is known when a click's look around is done.
@@ -183,6 +208,7 @@ fn elsewhere(
         let report = report.filter(|report| Some(report.agent) == agent);
         running.push(Running {
             id: info.id,
+            created_ms: info.created_ms,
             owner: owners.owner(&info, recorded.as_deref()).map(Into::into),
             // Nobody here saw what was typed there.
             session: agent.map(|agent| AgentSession::told(agent, report.as_ref(), false)),
@@ -205,7 +231,13 @@ fn said(session: &Session) -> Option<agent_report::Report> {
 }
 
 /// Looks for a session in the terminals the window shows, in the other ones, and among the chats.
-fn find(sessions: &Store, row: &Row, mut running: Vec<Running>) -> io::Result<Found> {
+/// `locks` is where Codex says which ones it has open, for one of its own.
+fn find(
+    sessions: &Store,
+    row: &Row,
+    mut running: Vec<Running>,
+    locks: Option<&Path>,
+) -> io::Result<Found> {
     if let Some(at) = running.iter().position(|terminal| terminal.has(row)) {
         return Ok(Found::Terminal(Box::new(running.swap_remove(at))));
     }
@@ -217,7 +249,7 @@ fn find(sessions: &Store, row: &Row, mut running: Vec<Running>) -> io::Result<Fo
     if let Some(chat) = chat {
         return Ok(Found::Chat(chat));
     }
-    running.retain(|terminal| terminal.may_have(row, sessions));
+    running.retain(|terminal| terminal.may_have(row, sessions, locks));
     Ok(if running.is_empty() {
         Found::Nowhere
     } else {
@@ -300,6 +332,7 @@ impl Desktop {
             .shown_terminals()
             .map(|(owner, terminal)| Running {
                 id: terminal.id(),
+                created_ms: terminal.created_ms,
                 owner: Some(owner.clone()),
                 folders: std::iter::once(terminal.startup_cwd().to_owned())
                     .chain(terminal.reported_dir())
@@ -311,6 +344,9 @@ impl Desktop {
             .collect();
         let (sessions, owners) = (self.sessions.clone(), self.terminal_owners());
         let hooks = self.settings.agent_status_hooks;
+        let mut roots = self.agent_list.scan.roots.iter();
+        let codex = roots.find(|(agent, _)| *agent == "codex" && row.agent == "codex");
+        let locks = codex.map(|(_, sessions)| sessions.with_file_name("thread-writer-locks"));
         let asked = row.clone();
         self.agent_list.open.asked = Some(Asked {
             workspace: workspace.to_owned(),
@@ -318,7 +354,7 @@ impl Desktop {
             job: Job::start(ctx, move || {
                 let shown = running.iter().map(|terminal| terminal.id).collect();
                 running.extend(elsewhere(&sessions, &owners, &shown, hooks)?);
-                find(&sessions, &asked, running)
+                find(&sessions, &asked, running, locks.as_deref())
             }),
         });
     }
@@ -386,7 +422,7 @@ impl Desktop {
                 ui.heading("This session may be open already");
                 ui.add(egui::Label::new(RichText::new(&unsure.row.title).strong()).truncate());
                 ui.label(format!(
-                    "{agent} runs in the folder of this session, and Ruca cannot tell which session it has open there. Look first: two agents on one session both write to its file."
+                    "{agent} runs in the folder of this session, and Ruca cannot tell which session it has open there. Look first: two agents on one session can both write to its file."
                 ));
                 egui::ScrollArea::vertical().max_height(180.0).show(ui, |ui| {
                     for (at, terminal) in unsure.terminals.iter().enumerate() {

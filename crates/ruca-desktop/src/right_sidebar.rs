@@ -1616,6 +1616,11 @@ impl Desktop {
                                 let dot = pos2(rect.right() - age_width, middle);
                                 mark.show(ui, dot, &response);
                             }
+                            let keys = &self.agent_list.keys;
+                            keys.tell(ui, row.chat, rect, || match mark {
+                                Some(mark) => format!("{title}. {}", mark.says()),
+                                None => title.clone(),
+                            });
                             controls::text(
                                 ui,
                                 pos2(rect.left() + 28.0, middle),

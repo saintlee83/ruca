@@ -460,8 +460,8 @@ const EDITED: char = '\t';
 impl Typed {
     /// Follows what this window sends: the lines submitted, and whether each is sure to be what
     /// the agent received.
-    // shortcut: a command recalled with the arrow keys or typed in another client is not seen
-    // where the agent does not say which conversation it has open; only Claude Code does.
+    // shortcut: what a line recalled with the arrow keys says, and one typed in another client,
+    // is not seen where the agent does not say which conversation it has open.
     fn submitted(&mut self, bytes: &[u8]) -> Vec<(String, bool)> {
         let sent = String::from_utf8_lossy(bytes);
         let mut chars = sent.chars();
@@ -584,8 +584,8 @@ impl Terminal {
             return;
         }
         let read = self.keys_reach_a_prompt();
-        for (line, sure) in self.typed.submitted(bytes) {
-            let sure = sure && read;
+        for (line, followed) in self.typed.submitted(bytes) {
+            let sure = followed && read;
             if agent {
                 self.typed_work(&line, sure);
             }
@@ -596,6 +596,10 @@ impl Terminal {
                 }
                 self.conversation = false;
                 self.prompt = None;
+            } else if read && !followed && line.trim().is_empty() && self.may_take_a_prompt() {
+                // An earlier line that the arrows brought back, or a pick in a menu: it can be
+                // one of these commands as well.
+                self.conversation = false;
             } else if agent && sure && self.prompt.is_none() && self.may_take_a_prompt() {
                 self.prompt = prompt_title::typed(&line);
             }

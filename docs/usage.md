@@ -661,16 +661,17 @@ Codex must be 0.180.0 or later. Archives that you imported yourself stay read-on
 
 A dot beside the time of a row says that its session is open in a terminal or a chat of Ruca. Rest the pointer on the row to read where, and whether the agent works, needs your attention or is idle.
 
-If a terminal has the session, a click goes there, in whatever workspace, tab or split it is. If a chat of Ruca has it, the click opens the chat. Otherwise it resumes the session in a new terminal. Two agents on one session would both write to its file, so Ruca asks first when it cannot be sure:
+If a terminal has the session, a click goes there, in whatever workspace, tab or split it is. If a chat of Ruca has it, the click opens the chat. Otherwise it resumes the session in a new terminal. Two agents on one session can both write to its file, so Ruca asks first when it cannot be sure:
 
 - On macOS and Linux, Claude, Copilot and OpenCode say which session they have open while **Agent status hooks** is on, also if you started them yourself in a terminal of Ruca.
 - Otherwise, Ruca knows only the session it started an agent on, until you type a command there that can change it, or until you start Ruca again. That is always so for Codex, which does not say it, and for Gemini, which says it too late after a change.
+- Codex keeps a list of the sessions it has open, though not of where. Ruca does not ask about one that is not in it, unless the terminal is from before Codex began to keep it.
 - If an agent of the same kind runs in the folder of the session and Ruca cannot tell which session it has open, a dialog lists those terminals. Go to one of them to look, or choose **Resume Anyway**.
-- Ruca does not know of an agent that runs outside its own terminals.
+- Ruca does not know of an agent that runs outside its own terminals, which includes one in `tmux` or on another computer through `ssh`.
 
 In **Search inside sessions**, the up and down arrows go through the rows while you keep typing, and Enter opens the marked one. At first that is the first row.
 
-**Open Log** in the row menu shows the file the agent keeps the session in, to read and copy from. Of a file larger than 16 MiB it shows the end, and of a packed one the start. OpenCode keeps all its sessions in one database, so its rows do not have the command.
+**Open Log** in the row menu shows the file the agent keeps the session in, to read and copy from. Of a file larger than 16 MiB it shows the end, and of a packed one the start. Hidden characters are shown as their codes. OpenCode keeps all its sessions in one database, so its rows do not have the command.
 
 A session of Claude that has subagents lists them under its row, with what each was asked to do and how it ended. Click one to open its log.
 

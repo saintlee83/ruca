@@ -134,7 +134,8 @@ impl Terminal {
         }
         let known = self.reported.by_hand;
         if known.is_none_or(|(pid, born)| resources::birth(pid) != Some(born)) {
-            self.reported.by_hand = resources::find_program(&self.session.session, TERMINAL_AGENT);
+            let found = resources::find_programs(&self.session.session, TERMINAL_AGENT);
+            self.reported.by_hand = found.first().copied();
             if self.reported.by_hand.is_none() {
                 self.session.forget_said();
             }

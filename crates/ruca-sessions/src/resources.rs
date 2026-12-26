@@ -196,9 +196,11 @@ fn is_program(path: &Path, name: &str) -> bool {
             .is_some_and(|folder| folder.ends_with(Path::new(name).join("versions")))
 }
 
-/// A process of this session whose program goes by this name.
-pub fn find_program(session: &Session, name: &str) -> Option<(u32, u64)> {
-    let (pid, born) = program(session).ok()??;
+/// The processes of this session whose program goes by this name, without what one of them started.
+pub fn find_programs(session: &Session, name: &str) -> Vec<(u32, u64)> {
+    let Ok(Some((pid, born))) = program(session) else {
+        return vec![];
+    };
     let root = Root {
         session: session.id,
         workspace: 0,
@@ -206,12 +208,21 @@ pub fn find_program(session: &Session, name: &str) -> Option<(u32, u64)> {
         born,
         chat: None,
     };
-    let trees = collect(&[root], &HashSet::new()).ok()?;
-    let found = trees
-        .get(&session.id)?
-        .iter()
-        .find(|(pid, _)| native::executable(**pid).is_some_and(|path| is_program(&path, name)));
-    found.map(|(pid, row)| (*pid, row.born))
+    let Ok(mut trees) = collect(&[root], &HashSet::new()) else {
+        return vec![];
+    };
+    let rows = trees.remove(&session.id).unwrap_or_default();
+    let named: HashSet<u32> = (rows.keys().copied())
+        .filter(|pid| native::executable(*pid).is_some_and(|path| is_program(&path, name)))
+        .collect();
+    let started = |pid| {
+        let above = |pid: &u32| rows.get(pid)?.parent;
+        std::iter::successors(above(&pid), above).any(|pid| named.contains(&pid))
+    };
+    (rows.iter())
+        .filter(|(pid, _)| named.contains(pid) && !started(**pid))
+        .map(|(pid, row)| (*pid, row.born))
+        .collect()
 }
 
 /// Evidence about the original program only. Do not infer an agent from the
