@@ -49,18 +49,11 @@ fn no_read_starts_a_program_that_the_repository_or_a_submodule_names() -> io::Re
     let named = format!("[filter \"spy\"]\n\tclean = \"{command}\"\n\trequired\n");
     fs::write(top.join(".git/named"), named)?;
     for path in [&top, &sub] {
-        // As long as before: Git has to compare what is in it.
-        // Windows once saw no filter: the time of the file may not differ yet, or the file that
-        // tells of it may still be open elsewhere.
-        for tries in 0.. {
-            fs::write(path.join("a"), "two\n")?;
-            git(path, &["status"]);
-            if started() {
-                break;
-            }
-            assert!(tries < 20, "Git took no filter from the settings");
-            std::thread::sleep(std::time::Duration::from_millis(200));
-        }
+        // As long as it was checked out, on Windows with CRLF: Git has to compare what is in it.
+        let changed = fs::read_to_string(path.join("a"))?.replace("one", "two");
+        fs::write(path.join("a"), changed)?;
+        git(path, &["status"]);
+        assert!(started(), "Git took no filter from the settings");
         let monitor = format!("echo >'{shown}'; printf 'token\\0'");
         git(path, &["config", "core.fsmonitor", &monitor]);
     }
