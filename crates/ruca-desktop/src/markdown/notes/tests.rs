@@ -104,10 +104,7 @@ fn a_document_full_of_brackets_is_read_in_one_go() {
 
 #[test]
 fn a_name_leads_to_the_one_note_it_can_mean() {
-    let decomposed: String = {
-        use unicode_normalization::UnicodeNormalization;
-        "docs/회의록.md".nfd().collect()
-    };
+    let decomposed: String = "docs/회의록.md".nfd().collect();
     let notes = index(&[
         "Plan.md",
         "docs/Plan.md",
@@ -136,7 +133,7 @@ fn a_name_leads_to_the_one_note_it_can_mean() {
         ("Only # One two ", "docs/deep/Only.mdx", Some("One two")),
         ("Only#", "docs/deep/Only.mdx", None),
         ("Only#a#b", "docs/deep/Only.mdx", Some("a#b")),
-        ("회의록#안건", &decomposed, Some("안건")),
+        ("회의록#안건", "docs/회의록.md", Some("안건")),
         ("Same", "Same.md", None),
         ("same", "same.md", None),
         ("C#", "C#.md", None),
@@ -146,6 +143,8 @@ fn a_name_leads_to_the_one_note_it_can_mean() {
     ] {
         assert_eq!(found(target), Ok((path, heading)), "{target}");
     }
+    let path = &notes.find("회의록").unwrap().0.path;
+    assert_eq!(path, Path::new(&decomposed), "as it is on the disk");
     for (target, why) in [
         ("SAME", SEVERAL),
         ("Nope", MISSING),
@@ -166,6 +165,7 @@ fn a_name_leads_to_the_one_note_it_can_mean() {
 
 #[test]
 fn what_is_offered_leads_back_to_the_same_note() {
+    let decomposed: String = "회의.md".nfd().collect();
     let notes = index(&[
         "b/Road.md",
         "a/longer/Road.md",
@@ -176,6 +176,7 @@ fn what_is_offered_leads_back_to_the_same_note() {
         "Twin.md",
         "Twin.markdown",
         "C#.md",
+        &decomposed,
     ]);
     let offered = |typed, limit| {
         let (rows, total) = notes.offer(typed, limit);
@@ -189,7 +190,9 @@ fn what_is_offered_leads_back_to_the_same_note() {
     assert_eq!(offered("twin", 9), (vec!["Twin.md", "Twin.markdown"], 2));
     assert_eq!(offered("c", 9), (vec!["C#.md"], 1));
     assert_eq!(offered("nothing", 9), (vec![], 0));
-    for at in 0..9 {
+    // It is written as it is typed, however the disk has it.
+    assert_eq!(offered("회", 9), (vec!["회의"], 1));
+    for at in 0..10 {
         let (note, heading) = notes.find(notes.link(at)).unwrap();
         assert_eq!((&note.path, heading), (&notes.get(at).path, None));
     }

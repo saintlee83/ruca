@@ -44,3 +44,12 @@ fn a_link_is_the_way_from_the_note_to_the_picture() {
         assert_eq!(link, format!("![]({expected})"));
     }
 }
+
+/// Finder stores a Korean name in its letters. Git has it as it is typed.
+#[cfg(target_os = "macos")]
+#[test]
+fn a_link_has_a_korean_name_as_git_has_it() {
+    let file: String = "메모/그림.png".nfd().collect();
+    let link = link(Path::new("메모"), Path::new(&file));
+    assert_eq!(link, "![](%EA%B7%B8%EB%A6%BC.png)");
+}

@@ -3203,7 +3203,10 @@ impl Desktop {
                     find.replace_all(&mut doc.text);
                     edited = true;
                 }
-                Some(Step::Close) => closed = true,
+                Some(Step::Close) => {
+                    let list = typing::lists(ui.ctx(), id.with("source"));
+                    closed = !(list && ui.input(|i| i.key_pressed(egui::Key::Escape)));
+                }
                 None => {}
             }
             // A search through a large file is slow: not twice for the same question.

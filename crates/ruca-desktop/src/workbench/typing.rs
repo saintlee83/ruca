@@ -112,6 +112,8 @@ struct State {
     /// Text was typed in this frame.
     typed: bool,
     offer: Offer,
+    /// The marked row of the list was pressed with the pointer.
+    chosen: bool,
 }
 
 /// Does the keys of this frame that are not left to the field. Tells whether one was an edit.
@@ -142,6 +144,12 @@ pub(super) fn keys(ui: &mut Ui, id: Id, path: &Path, text: &mut String) -> bool 
             .retain(|[before, behind]| *before < caret.start && caret.end + behind < length);
     }
     let (mut busy, mut changed) = (false, false);
+    if std::mem::take(&mut state.chosen) {
+        // Before all that follows, and also when an input method has not ended its syllable.
+        state.composed = Composed::Nothing;
+        let done = Aid::Note(Key::Enter).run(ui, id, path, text, &mut state);
+        changed = matches!(done, Done::Edited);
+    }
     // An input method sent something in this frame, and has committed what it composed.
     let (mut method, mut committed) = (false, false);
     let mut events = events.into_iter();
@@ -231,12 +239,20 @@ pub(super) fn keys(ui: &mut Ui, id: Id, path: &Path, text: &mut String) -> bool 
     changed
 }
 
+/// What is kept for the field `id`. One that is not drawn any more keeps its last state.
+fn kept(ctx: &Context, id: Id) -> Option<State> {
+    let state = ctx.data(|d| d.get_temp::<State>(id.with("typing")));
+    state.filter(|state| state.pass + 1 >= ctx.cumulative_pass_nr())
+}
+
 /// Whether an input method has text in the field `id` that it can still change.
 pub(super) fn composing(ctx: &Context, id: Id) -> bool {
-    let state = ctx.data(|d| d.get_temp::<State>(id.with("typing")));
-    // A field that is not drawn any more keeps its last state.
-    let state = state.filter(|state| state.pass + 1 >= ctx.cumulative_pass_nr());
-    state.is_some_and(|state| state.composed == Composed::Open)
+    kept(ctx, id).is_some_and(|state| state.composed == Composed::Open)
+}
+
+/// Whether the list of notes is shown in the field `id`, which takes Escape before others do.
+pub(super) fn lists(ctx: &Context, id: Id) -> bool {
+    kept(ctx, id).is_some_and(|state| state.offer.is_shown())
 }
 
 /// Shows below the caret the notes that a `[[` just typed can lead to. `notes` gives those of
@@ -264,14 +280,7 @@ pub(super) fn offer(
         let composing = state.composed != Composed::Nothing;
         state.offer.update(text, caret, typed, composing, notes);
         if state.offer.show(ui, output) {
-            // This key takes the note, before any that follows.
-            state.waiting.push(Event::Key {
-                key: Key::Enter,
-                physical_key: None,
-                pressed: true,
-                repeat: false,
-                modifiers: Default::default(),
-            });
+            state.chosen = true;
             ui.ctx().request_repaint();
         }
         if state.offer.is_shown() {

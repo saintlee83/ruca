@@ -6,6 +6,8 @@ use cap_std::{
     fs::{Dir, File, Metadata, OpenOptions},
     time::SystemTime,
 };
+use ruca_sessions::Uuid;
+use ruca_workspace::file_import::publish::move_new;
 use std::{
     collections::HashSet,
     ffi::{OsStr, OsString},
@@ -430,23 +432,45 @@ impl Destination {
         Err(io::Error::other("Too many copies with the same name."))
     }
 
-    /// Writes a new file and tells its name, which is another one if `name` is taken. One that
-    /// cannot be finished is taken away again.
+    /// Writes a new file and tells its name, which is another one if `name` is taken. Only a
+    /// whole file gets that name, so a crash leaves none cut short under it.
     pub fn save(&self, name: &str, bytes: &[u8]) -> io::Result<String> {
         valid_name(OsStr::new(name))?;
         self.check()?;
-        let (name, mut file) = self.free(name, |name| self.dir.open_with(name, &new_file()))?;
-        let done = file.write_all(bytes).and_then(|()| self.check());
-        if let Err(error) = done {
+        let stage = format!(".ruca-save-{}", Uuid::new_v4());
+        let mut options = OpenOptions::new();
+        only_new(&mut options);
+        #[cfg(windows)]
+        {
+            use cap_std::fs::OpenOptionsExt;
+            use windows_sys::Win32::Storage::FileSystem::{
+                DELETE, FILE_GENERIC_WRITE, FILE_READ_ATTRIBUTES,
+            };
+            // Without `DELETE` it could not be renamed.
+            options.access_mode(FILE_GENERIC_WRITE | FILE_READ_ATTRIBUTES | DELETE);
+        }
+        let mut file = self.dir.open_with(&stage, &options)?.into_std();
+        let mut write = || {
+            file.write_all(bytes)?;
+            file.sync_all()?;
+            self.check()?;
+            self.free(name, |to| {
+                move_new(&file, &self.dir, &stage, &self.dir, &to.to_string_lossy())
+            })
+        };
+        let saved = write();
+        if saved.is_err()
+            && let Ok(meta) = Metadata::from_file(&file)
+        {
             let written = Written {
-                path: PathBuf::from(&name),
-                revision: Revision::of(&file.metadata()?),
+                path: PathBuf::from(&stage),
+                revision: Revision::of(&meta),
             };
             drop(file);
-            written.remove(&self.dir)?;
-            return Err(error);
+            // Why it was not saved is what counts.
+            let _ = written.remove(&self.dir);
         }
-        Ok(name.to_string_lossy().into_owned())
+        Ok(saved?.0.to_string_lossy().into_owned())
     }
 }
 
@@ -473,13 +497,11 @@ fn candidate(name: &str, number: usize) -> String {
 }
 
 /// Never opens what is there already, be it a link that leads nowhere.
-fn new_file() -> OpenOptions {
-    let mut options = OpenOptions::new();
+fn only_new(options: &mut OpenOptions) {
     options
         .write(true)
         .create_new(true)
         .follow(FollowSymlinks::No);
-    options
 }
 
 fn exclusive(parent: &Dir, name: &OsStr, source: &Entry) -> io::Result<Entry> {
@@ -489,7 +511,8 @@ fn exclusive(parent: &Dir, name: &OsStr, source: &Entry) -> io::Result<Entry> {
             Ok(Entry::Folder(parent.open_dir_nofollow(name)?))
         }
         Entry::File(_) => {
-            let mut options = new_file();
+            let mut options = OpenOptions::new();
+            only_new(&mut options);
             #[cfg(unix)]
             {
                 use cap_std::fs::{OpenOptionsExt, PermissionsExt};

@@ -274,3 +274,27 @@ fn saved_bytes_take_a_free_name_inside_the_folder_and_nothing_else() -> io::Resu
     assert_eq!(fs::read_dir(root.join("notes"))?.count(), 0);
     Ok(())
 }
+
+#[test]
+fn a_saved_file_has_its_name_only_once_it_is_whole() -> io::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let explorer = Explorer::open(dir.path())?;
+    let to = Destination::new(&explorer, Path::new(""))?;
+    let bytes = vec![7; 64 * 1024 * 1024];
+    let at = dir.path().join("large.png");
+    std::thread::scope(|scope| {
+        let save = scope.spawn(|| to.save("large.png", &bytes));
+        while !save.is_finished() {
+            if let Ok(file) = fs::metadata(&at) {
+                assert_eq!(file.len(), bytes.len() as u64);
+            }
+        }
+        save.join().unwrap()
+    })?;
+    // Too long for a name, so it is known only when all is written.
+    let long = format!("{}.png", "x".repeat(300));
+    assert!(to.save(&long, b"no").is_err());
+    let names = fs::read_dir(dir.path())?.map(|file| Ok(file?.file_name()));
+    assert_eq!(names.collect::<io::Result<Vec<_>>>()?, ["large.png"]);
+    Ok(())
+}

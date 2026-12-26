@@ -87,6 +87,8 @@ pub(super) struct Offer {
     marked: usize,
     /// The marked row may be out of view.
     moved: bool,
+    /// The caret is in view. Without it there is no list, which takes no keys then.
+    in_view: bool,
 }
 
 /// Where the target begins that is being written before `caret`: behind the last `[[` of the
@@ -112,7 +114,7 @@ impl Offer {
     }
 
     pub fn is_shown(&self) -> bool {
-        !self.rows.is_empty()
+        self.in_view && !self.rows.is_empty()
     }
 
     /// A key that is for the list and not for the text.
@@ -191,15 +193,17 @@ impl Offer {
             return;
         }
         let (rows, total) = notes.offer(query, ROWS);
-        if rows.is_empty() && composing && self.is_shown() {
+        if rows.is_empty() && composing && !self.rows.is_empty() {
             // Half a syllable is in no name yet.
             return;
         }
         // The same note stays marked when only the files were listed again.
-        let marked = known.filter(|_| same && self.is_shown()).and_then(|known| {
-            let path = &known.get(self.rows[self.marked]).path;
-            rows.iter().position(|row| notes.get(*row).path == *path)
-        });
+        let marked = known
+            .filter(|_| same && !self.rows.is_empty())
+            .and_then(|known| {
+                let path = &known.get(self.rows[self.marked]).path;
+                rows.iter().position(|row| notes.get(*row).path == *path)
+            });
         self.marked = marked.unwrap_or_default();
         self.moved = true;
         self.query = query.to_owned();
@@ -212,7 +216,7 @@ impl Offer {
         let (Some(notes), Some(caret)) = (&self.notes, output.state.cursor.char_range()) else {
             return false;
         };
-        if !self.is_shown() {
+        if self.rows.is_empty() {
             return false;
         }
         let place = |at: usize| {
@@ -226,10 +230,8 @@ impl Offer {
         if start.top() == at.top() {
             at = start;
         }
-        if !ui.clip_rect().contains(at.center()) {
-            // Out of sight it takes no keys. Its rows are found again once it is in view.
-            self.rows.clear();
-            self.notes = None;
+        self.in_view = ui.clip_rect().contains(at.center());
+        if !self.in_view {
             return false;
         }
         let p = theme::palette(ui.ctx());

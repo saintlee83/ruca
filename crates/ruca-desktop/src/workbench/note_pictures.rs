@@ -85,18 +85,26 @@ fn read(path: &Path) -> io::Result<(String, Vec<u8>)> {
     Ok((name.into_owned(), bytes))
 }
 
+/// The parts of a path as Git has them. On macOS the names on the disk can be decomposed, which
+/// Git undoes, and a link written like them would lead nowhere on GitHub or another system.
+fn parts(path: &Path) -> Vec<String> {
+    let parts = path.components().map(|part| part.as_os_str());
+    let parts = parts.map(|part| match part.to_string_lossy() {
+        part if cfg!(target_os = "macos") => part.nfc().collect(),
+        part => part.into_owned(),
+    });
+    parts.collect()
+}
+
 /// The way from the folder of a note to a file, both by their path in the workspace, as an
 /// address in Markdown.
 fn link(folder: &Path, file: &Path) -> String {
-    let (mut from, mut to) = (folder.components().peekable(), file.components().peekable());
-    while from.peek().is_some() && from.peek() == to.peek() {
-        from.next();
-        to.next();
-    }
-    let mut parts: Vec<String> = from.map(|_| "..".to_owned()).collect();
-    for part in to {
+    let (from, to) = (parts(folder), parts(file));
+    let same = from.iter().zip(&to).take_while(|(a, b)| a == b).count();
+    let mut parts = vec!["..".to_owned(); from.len() - same];
+    for part in &to[same..] {
         let mut written = String::new();
-        for byte in part.as_os_str().to_string_lossy().bytes() {
+        for byte in part.bytes() {
             // As Orca does, and parentheses too, which can end the address.
             if byte.is_ascii_alphanumeric() || b"-_.!~*'".contains(&byte) {
                 written.push(byte.into());
@@ -300,7 +308,8 @@ impl Desktop {
             if !saved.links.is_empty() {
                 let doc = first.document(here.as_deref(), &mut self.explorer);
                 if let Some((doc, place)) = doc.zip(first.place.clone()) {
-                    let links = saved.links.join("\n");
+                    // On one line: another one would end the table or heading it is in.
+                    let links = saved.links.join(" ");
                     typing::insert(ctx, first.field, &mut doc.text, place.clone(), &links);
                     // What was given later comes behind it, also at the same place.
                     for later in &mut self.note_pictures.saving {

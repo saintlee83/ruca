@@ -202,7 +202,7 @@ fn a_dropped_picture_never_takes_the_place_of_a_file() -> io::Result<()> {
         &["shot.png", "table.csv", "huge.jpg", "큰 그림.svg"],
     );
     // At the caret, not in the place of what is selected.
-    let links = "![](shot%20copy.png)\n![](%ED%81%B0%20%EA%B7%B8%EB%A6%BC.svg)";
+    let links = "![](shot%20copy.png) ![](%ED%81%B0%20%EA%B7%B8%EB%A6%BC.svg)";
     assert_eq!(
         h.state().explorer.as_ref().unwrap().documents[1].text,
         format!("ab{links}c")

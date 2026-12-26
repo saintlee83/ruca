@@ -14,6 +14,7 @@ use std::{
     path::{Path, PathBuf},
     sync::Arc,
 };
+use unicode_normalization::UnicodeNormalization;
 
 /// Before the target of a link to a note, so that it is not taken for a file or an address.
 const SCHEME: &str = "ruca-note:";
@@ -182,7 +183,9 @@ impl Notes {
             let Some(shown) = path.to_str().filter(|path| !path.contains(unwritable)) else {
                 continue;
             };
-            let shown = crate::slash_path(Path::new(shown)).into_owned();
+            // As typed on a keyboard: macOS can have names decomposed, and this is written into
+            // documents.
+            let shown: String = crate::slash_path(Path::new(shown)).nfc().collect();
             let start = shown.rfind('/').map_or(0, |slash| slash + 1);
             let end = shown.rfind('.').unwrap_or(shown.len()).max(start);
             let stem = fold(&shown[..end]);

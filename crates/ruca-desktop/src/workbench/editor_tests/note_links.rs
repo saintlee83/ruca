@@ -249,34 +249,83 @@ fn only_a_typed_link_of_the_text_lists_the_notes() -> io::Result<()> {
 }
 
 #[test]
+fn escape_closes_the_list_before_the_find_bar() -> io::Result<()> {
+    let temp = tempfile::tempdir()?;
+    let mut h = workspace(temp.path(), "start.md", "", &["One.md"])?;
+    press(&mut h, (COMMAND, Key::F));
+    click_source(&mut h, "start.md");
+    write(&mut h, "[[on");
+    assert_eq!(rows(&h), [">One"]);
+    press(&mut h, ESCAPE);
+    assert_eq!(rows(&h), [""; 0]);
+    assert!(h.state().find.is_some());
+    assert!(source(&h, "start.md").has_focus());
+    press(&mut h, ESCAPE);
+    assert!(h.state().find.is_none());
+    Ok(())
+}
+
+#[test]
+fn a_list_out_of_view_takes_no_keys_and_keeps_its_mark() -> io::Result<()> {
+    let temp = tempfile::tempdir()?;
+    let text = "line\n".repeat(200);
+    let mut h = workspace(temp.path(), "start.md", "", &["One.md", "Two.md"])?;
+    set(&mut h, "start.md", &format!("|\n{text}"));
+    write(&mut h, "[[");
+    press(&mut h, DOWN);
+    let marked = rows(&h);
+    assert!(marked[1].starts_with('>'), "{marked:?}");
+    let scroll = |h: &mut Window, by: f32| {
+        let pane = source(h, "start.md").interact_rect;
+        let at = pane.right_bottom() - vec2(40., 40.);
+        h.input_mut().events.push(Event::PointerMoved(at));
+        h.input_mut().events.push(Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point,
+            delta: vec2(0., by),
+            modifiers: NONE,
+        });
+        h.run_steps(30);
+    };
+    scroll(&mut h, -1500.);
+    assert_eq!(rows(&h), [""; 0]);
+    scroll(&mut h, 3000.);
+    assert_eq!(rows(&h), marked);
+    scroll(&mut h, -1500.);
+    press(&mut h, ENTER);
+    assert!(texts(&h)[1].starts_with("[[\n"), "{:?}", &texts(&h)[1][..9]);
+    Ok(())
+}
+
+fn click(h: &mut Window, at: egui::Pos2) {
+    h.input_mut().events.push(Event::PointerMoved(at));
+    h.step();
+    for pressed in [true, false] {
+        h.input_mut().events.push(Event::PointerButton {
+            pos: at,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: NONE,
+        });
+        h.step();
+    }
+    h.run_steps(3);
+}
+
+#[test]
 fn a_row_is_taken_with_the_pointer() -> io::Result<()> {
     let temp = tempfile::tempdir()?;
     let notes: Vec<_> = (100..170).map(|n| format!("Note {n}.md")).collect();
     let notes: Vec<_> = notes.iter().map(String::as_str).collect();
     let mut h = workspace(temp.path(), "start.md", "", &notes)?;
-    let press = |h: &mut Window, at: egui::Pos2| {
-        h.input_mut().events.push(Event::PointerMoved(at));
-        h.step();
-        for pressed in [true, false] {
-            h.input_mut().events.push(Event::PointerButton {
-                pos: at,
-                button: egui::PointerButton::Primary,
-                pressed,
-                modifiers: NONE,
-            });
-            h.step();
-        }
-        h.run_steps(3);
-    };
     write(&mut h, "[[n");
     // Beside the rows the list stays, and so does the keyboard.
     let at = h.get_by_label("50 of 70 notes").rect().center();
-    press(&mut h, at);
+    click(&mut h, at);
     assert_eq!(rows(&h).len(), 50);
     write(&mut h, "ote 11");
     assert_eq!(rows(&h).len(), 10);
     let at = h.get_by_label("Note 112, Note 112.md").rect().center();
-    press(&mut h, at);
+    click(&mut h, at);
     assert_eq!(shown(&h, "start.md"), "[[Note 112]]|");
     assert!(source(&h, "start.md").has_focus());
     write(&mut h, "!");
@@ -305,6 +354,33 @@ fn a_syllable_being_composed_keeps_its_keys() -> io::Result<()> {
     // Enter ends the syllable, and comes with it.
     frame(&mut h, &[ime(ImeEvent::Commit("의".into())), down(ENTER)]);
     assert_eq!(shown(&h, "start.md"), "[[회의]]|");
+    Ok(())
+}
+
+#[test]
+fn a_row_is_pressed_in_the_middle_of_a_syllable() -> io::Result<()> {
+    let temp = tempfile::tempdir()?;
+    let mut h = workspace(temp.path(), "start.md", "", &["회의.md", "회사.md"])?;
+    let row = |h: &Window| h.get_by_label("회의, 회의.md").rect().center();
+    write(&mut h, "[[");
+    let composed = Event::Ime(ImeEvent::Preedit("회".into()));
+    frame(&mut h, &[Event::Ime(ImeEvent::Enabled), composed]);
+    let at = row(&h);
+    click(&mut h, at);
+    assert_eq!(shown(&h, "start.md"), "[[회의]]|");
+    // The input method learns of it late, and ends what is gone.
+    frame(&mut h, &[Event::Ime(ImeEvent::Commit("회".into()))]);
+    assert_eq!(shown(&h, "start.md"), "[[회의]]|");
+
+    set(&mut h, "start.md", "|");
+    let mut mac = Mac::new(&h.ctx);
+    mac.types(&mut h, &korean("[[회"), 1);
+    let at = row(&h);
+    mac.click(&mut h, at);
+    h.run_steps(3);
+    assert_eq!(shown(&h, "start.md"), "[[회의]]|");
+    mac.types(&mut h, &korean("가."), 1);
+    assert_eq!(shown(&h, "start.md"), "[[회의]]가.|");
     Ok(())
 }
 
