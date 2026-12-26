@@ -59,6 +59,20 @@ pub(crate) struct Preferences {
     pub(super) notifications: BTreeMap<Uuid, Notifications>,
 }
 
+impl Preferences {
+    /// How many of the sidebar's filters leave bots out.
+    pub(super) fn filters(&self) -> usize {
+        [
+            self.show != Show::All,
+            self.workspace_only,
+            self.hide_paused,
+        ]
+        .into_iter()
+        .filter(|on| *on)
+        .count()
+    }
+}
+
 fn known_provider<'de, D: serde::Deserializer<'de>>(data: D) -> Result<Option<Provider>, D::Error> {
     let value = serde_json::Value::deserialize(data)?;
     Ok(serde_json::from_value(value).ok())

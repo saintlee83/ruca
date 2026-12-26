@@ -18,6 +18,7 @@ use std::{
     path::Path,
     time::{Duration, Instant},
 };
+use unicode_normalization::{UnicodeNormalization, char::is_combining_mark};
 
 pub(super) const POLL: Duration = Duration::from_secs(5);
 const PREVIEW_LIMIT: usize = 100;
@@ -62,13 +63,16 @@ pub(super) fn working(row: &Entry) -> bool {
     matches!(row.state.as_str(), "running" | "queued")
 }
 
+/// Whether its latest turn is over. A newly created, empty thread is not a new result.
+pub(super) fn ended(row: &Entry) -> bool {
+    !matches!(
+        row.state.as_str(),
+        "idle" | "pending" | "queued" | "running"
+    )
+}
+
 pub(super) fn unread(row: &Entry) -> bool {
-    // A newly created, empty thread is not a new result.
-    row.unseen
-        && !matches!(
-            row.state.as_str(),
-            "idle" | "pending" | "queued" | "running"
-        )
+    row.unseen && ended(row)
 }
 
 pub(super) fn requires_attention(row: &Entry) -> bool {
@@ -173,6 +177,11 @@ impl Listed {
         }
     }
 
+    /// Whether a chat of it can be marked as unread.
+    pub(super) fn has_ended(&self) -> bool {
+        self.entries.iter().any(ended)
+    }
+
     pub(super) fn recent(&self) -> impl Iterator<Item = &Entry> {
         self.entries
             .iter()
@@ -191,19 +200,55 @@ impl Listed {
         format!("{:?} · {}", self.bot.provider, self.bot.cwd.display())
     }
 
-    pub(super) fn text_matches(&self, needle: &str) -> bool {
-        needle.is_empty()
-            || [
-                self.bot.role.name.as_str(),
-                self.bot.role.purpose.as_str(),
-                &self.description(),
-            ]
-            .into_iter()
-            .any(|text| text.to_lowercase().contains(needle))
-            || self
-                .recent()
-                .any(|entry| entry.title.to_lowercase().contains(needle))
+    pub(super) fn text_matches(&self, query: &Query) -> bool {
+        [
+            self.bot.role.name.as_str(),
+            self.bot.role.purpose.as_str(),
+            &self.description(),
+        ]
+        .into_iter()
+        .any(|text| query.finds(text))
+            || self.recent().any(|entry| query.finds(&entry.title))
     }
+}
+
+/// What is typed in the search, matched as in Orca: the phrase anywhere, or each of its words at
+/// the start of one, in any order. Case and accents do not count.
+pub(super) struct Query(String);
+
+impl Query {
+    pub(super) fn new(typed: Option<&str>) -> Self {
+        Self(folded(typed.unwrap_or_default().trim()))
+    }
+
+    pub(super) fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    pub(super) fn finds(&self, text: &str) -> bool {
+        if self.is_empty() {
+            return true;
+        }
+        let text = folded(text);
+        let starts = |word: &str| {
+            text.match_indices(word)
+                .any(|(at, _)| !text[..at].ends_with(char::is_alphanumeric))
+        };
+        text.contains(&self.0)
+            || self.0.contains(char::is_whitespace) && self.0.split_whitespace().all(starts)
+    }
+}
+
+fn folded(text: &str) -> String {
+    if text.is_ascii() {
+        return text.to_ascii_lowercase();
+    }
+    text.nfd()
+        .filter(|c| !is_combining_mark(*c))
+        .flat_map(char::to_lowercase)
+        // The one letter that is written differently at the end of a word.
+        .map(|c| if c == 'ς' { 'σ' } else { c })
+        .collect()
 }
 
 pub(super) fn read(store: &Store) -> io::Result<Vec<Listed>> {
@@ -262,6 +307,9 @@ pub(crate) struct Catalog {
     pub(super) needs: Option<super::needs::Needs>,
     pub(super) import: Option<super::editor::Find>,
     pub(super) deleting: Option<super::delete::Deleting>,
+    pub(super) several: super::several::Several,
+    /// The change of one or several bots under way.
+    pub(super) change: Option<super::several::Changing>,
     pub(super) panel: super::panel::Panel,
     pub(super) groups: super::groups::Groups,
     /// The nightly tidy-up under way in this window.
@@ -335,12 +383,7 @@ impl Catalog {
         hidden: &[String],
         workspace: Option<&Path>,
     ) -> Vec<usize> {
-        let needle = self
-            .search
-            .as_deref()
-            .unwrap_or_default()
-            .trim()
-            .to_lowercase();
+        let query = Query::new(self.search.as_deref());
         let mut shown: Vec<_> = self
             .rows
             .iter()
@@ -354,7 +397,7 @@ impl Catalog {
                             ruca_workspace::simplified_path(p)
                                 == ruca_workspace::simplified_path(&row.bot.cwd)
                         }))
-                    && row.text_matches(&needle)
+                    && row.text_matches(&query)
             })
             .map(|(index, _)| index)
             .collect();
@@ -374,6 +417,10 @@ impl Catalog {
             }),
             Sort::Manual => prefs.manual_sort(&self.rows, &mut shown),
             Sort::Created => {}
+        }
+        if !query.is_empty() {
+            // Orca's results: first those whose name says it.
+            shown.sort_by_cached_key(|i| !query.finds(&self.rows[*i].bot.role.name));
         }
         shown
     }

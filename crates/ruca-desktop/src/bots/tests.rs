@@ -191,7 +191,9 @@ fn activity_sort_search_and_filters_have_one_source_and_keep_project_order() -> 
             .map(|i| &app.bot_list.rows[i]);
         result
             .by_ref()
-            .filter(|row| search.is_none_or(|text| row.text_matches(text)))
+            .filter(|row| {
+                search.is_none_or(|text| row.text_matches(&catalog::Query::new(Some(text))))
+            })
             .map(|row| row.bot.id)
             .collect::<Vec<_>>()
     };
@@ -884,9 +886,8 @@ fn a_bot_is_paused_and_resumed_from_its_menu_and_its_row_says_so() -> io::Result
         h.get_by_label("Zebra").click_secondary();
         h.run_steps(3);
         h.get_by_label(label).click();
-        h.run_steps(3);
+        wait(&mut h, |h| row(h).unwrap().contains("Paused") == paused);
         assert_eq!(chats.bot(one)?.paused, paused);
-        assert_eq!(row(&h).unwrap().contains("Paused"), paused);
         // The next read from the profile agrees.
         wait(&mut h, |h| h.state().bot_list.rows.len() == 2);
         assert_eq!(row(&h).unwrap().contains("Paused"), paused);

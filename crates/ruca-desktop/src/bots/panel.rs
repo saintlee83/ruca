@@ -8,7 +8,7 @@ use super::{
     controls,
     history::History,
     look_around::Looking,
-    manage::{Bulk, Row},
+    manage::{Bulk, Row, needs_only},
     memory::Memory,
     needs::Selected,
     skills::Skills,
@@ -147,6 +147,8 @@ pub(super) struct Home {
     /// Items opened here that still hold a draft or an unfinished write, and the one on show.
     opened: HashMap<u64, Selected>,
     shown: Option<u64>,
+    /// Lists only the items that wait for the owner. Kept until Ruca closes, as in Orca.
+    needs_only: bool,
     bulk: Bulk,
     looking: Looking,
 }
@@ -204,6 +206,16 @@ fn read(store: &Store, bot: Uuid, pages: [usize; 2]) -> io::Result<Board> {
     })
 }
 
+/// Said in place of the items when a filter leaves none. True to clear it.
+pub(super) fn no_match(ui: &mut Ui, more: bool) -> bool {
+    ui.weak(if more {
+        "No items match among those read so far."
+    } else {
+        "No items match."
+    });
+    ui.button("Clear filters").clicked()
+}
+
 impl Home {
     pub(super) fn new() -> Self {
         Self {
@@ -214,6 +226,7 @@ impl Home {
             error: None,
             opened: HashMap::new(),
             shown: None,
+            needs_only: false,
             bulk: Bulk::default(),
             looking: Looking::default(),
         }
@@ -280,7 +293,6 @@ impl Home {
             self.read = Some(Instant::now());
             match result {
                 Ok(board) => {
-                    self.bulk.keep_listed(&board.items);
                     self.board = Some(board);
                     self.error = None;
                 }
@@ -335,6 +347,8 @@ impl Home {
             return None;
         }
         if let Some(board) = &self.board {
+            // Nothing is changed that is not in the list.
+            self.bulk.keep_listed(&board.items, self.needs_only);
             self.bulk.bar(ui, bot, sessions, &board.items);
         }
         egui::ScrollArea::vertical()
@@ -367,11 +381,21 @@ impl Home {
                 "No items yet. When {} takes something on, it shows up here.",
                 listed.bot.role.name
             ));
+        } else {
+            needs_only(ui, &mut self.needs_only, board.items.iter());
+            if self.needs_only
+                && !board.items.iter().any(Row::needs_owner)
+                && no_match(ui, board.more.contains(&true))
+            {
+                self.needs_only = false;
+            }
         }
         let mut open = None;
         let mut more = None;
         for (group, start) in GROUPS {
-            let items = board.items.iter().filter(|item| item.group == group);
+            let only = self.needs_only;
+            let items = board.items.iter();
+            let items = items.filter(|i| i.group == group && (!only || i.needs_owner()));
             let count = items.clone().count();
             if count == 0 {
                 continue;

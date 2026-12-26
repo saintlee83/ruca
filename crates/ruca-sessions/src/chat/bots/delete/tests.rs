@@ -432,7 +432,7 @@ fn a_change_after_the_question_deletes_nothing() -> io::Result<()> {
         let shown = chats.review_bot_deletion(bot)?;
         change()?;
         let error = chats.delete_bot(bot, &shown).unwrap_err().to_string();
-        assert!(error.contains("Nothing was deleted"), "{error}");
+        assert!(error.contains("was not deleted"), "{error}");
         chats.bot(bot)?;
     }
     f.delete().map(|_| ())

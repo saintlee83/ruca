@@ -1,11 +1,19 @@
 use super::{
     Ask, Catalog, Desktop, Icon, Preferences, Visit,
-    catalog::{Listed, Show, Sort, requires_attention, unread, working},
-    controls, icons, theme,
+    catalog::{Listed, Query, Show, Sort, requires_attention, unread, working},
+    controls,
+    delete::count,
+    icons,
+    several::{self, Pressed},
+    theme,
 };
-use crate::theme::Palette;
+use crate::{
+    sidebar::picked::{self, Gesture},
+    theme::Palette,
+};
 use eframe::egui::{
-    self, Align, Label, Layout, Rect, RichText, Sense, Ui, WidgetInfo, WidgetType, pos2, vec2,
+    self, Align, Key, Label, Layout, Modifiers, Rect, RichText, Sense, StrokeKind, Ui, WidgetInfo,
+    WidgetType, pos2, vec2,
 };
 use ruca_sessions::{Uuid, chat::bots::inbox::Entry};
 
@@ -73,9 +81,14 @@ impl Desktop {
                         asked = Some(Ask::Group(super::groups::Ask::Create));
                     }
                 });
-                let options = controls::small_icon_button(ui, Icon::Sliders, "Bot options");
-                let prefs = &self.settings.bots;
-                if prefs.show != Show::All || prefs.workspace_only || prefs.hide_paused {
+                let on = self.settings.bots.filters();
+                let label = match on {
+                    0 => "Bot options".to_owned(),
+                    1 => "Bot options (1 filter active)".to_owned(),
+                    _ => format!("Bot options ({on} filters active)"),
+                };
+                let options = controls::small_icon_button(ui, Icon::Sliders, &label);
+                if on > 0 {
                     ui.painter().circle_filled(
                         options.rect.right_top() + vec2(-3., 3.),
                         2.5,
@@ -93,7 +106,9 @@ impl Desktop {
                 }
             });
         });
-        if !self.settings.bots_folded {
+        if self.settings.bots_folded {
+            self.bot_list.several.clear();
+        } else {
             self.bot_rows(ui, p, &mut asked, !searching);
         }
         if let Some(asked) = asked {
@@ -164,13 +179,15 @@ impl Desktop {
     }
 
     fn bot_rows(&mut self, ui: &mut Ui, p: &Palette, asked: &mut Option<Ask>, focus_search: bool) {
+        let field = egui::Id::new("bot-search");
+        // Enter in the search opens the first result.
+        let mut enter = false;
         if let Some(text) = &mut self.bot_list.search {
             let close = ui
                 .horizontal(|ui| {
-                    let id = egui::Id::new("bot-search");
                     let input = ui.add(
                         egui::TextEdit::singleline(text)
-                            .id(id)
+                            .id(field)
                             .desired_width((ui.available_width() - 34.).max(50.))
                             .hint_text("Search bots and chats"),
                     );
@@ -179,6 +196,8 @@ impl Desktop {
                     if focus_search {
                         input.request_focus();
                     }
+                    controls::name(&input, "Search bots and chats");
+                    enter = input.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
                     controls::small_icon_button(ui, Icon::Close, "Close bot search").clicked()
                         || ((input.has_focus() || input.lost_focus())
                             && ui.input(|i| i.key_pressed(egui::Key::Escape)))
@@ -267,11 +286,25 @@ impl Desktop {
             0
         };
         let nothing = shown.is_empty() && groups.is_empty();
-        let searching = self
-            .bot_list
-            .search
-            .as_deref()
-            .is_some_and(|text| !text.trim().is_empty());
+        let query = Query::new(self.bot_list.search.as_deref());
+        let searching = !query.is_empty();
+        if searching {
+            say_matches(ui, shown.len() + groups.len(), paused);
+        }
+        let first = shown.first().map(|at| &self.bot_list.rows[*at].bot);
+        if enter && (nothing || !searching) {
+            ui.memory_mut(|m| m.request_focus(field));
+        } else if enter && let Some(bot) = first {
+            *asked = Some(Ask::Visit(Visit::home(bot.id, bot.cwd.clone())));
+        } else if enter && let Some(group) = groups.first() {
+            *asked = Some(self.bot_list.groups.visit(*group));
+        }
+        let mut results: Vec<egui::Id> = vec![];
+        if self.bot_list.search.is_some() {
+            let bots = shown.iter().map(|at| self.bot_list.rows[*at].bot.id);
+            results.extend(bots.map(several::row_id));
+            results.extend(groups.iter().map(|at| self.bot_list.groups.row_id(*at)));
+        }
         if paused > 0 && (nothing || searching) {
             ui.horizontal_wrapped(|ui| {
                 ui.weak(match (searching, paused) {
@@ -303,11 +336,21 @@ impl Desktop {
             rows,
             expanded,
             pictures,
+            search,
+            several,
             ..
         } = &mut self.bot_list;
         let now = crate::sidebar::now_ms();
         let mut moved = None;
-        for &index in &shown {
+        let mut clicked = None;
+        let ids: Vec<Uuid> = shown.iter().map(|at| rows[*at].bot.id).collect();
+        let picked: Vec<&Listed> = shown.iter().map(|at| &rows[*at]).collect();
+        let picked: Vec<_> = (picked.into_iter())
+            .filter(|row| several.has(row.bot.id))
+            .collect();
+        let mut done = false;
+        let top = ui.cursor().top();
+        for (at, &index) in shown.iter().enumerate() {
             let item = &rows[index];
             let bot = &item.bot;
             ui.push_id(("bot-row", bot.id), |ui| {
@@ -327,18 +370,22 @@ impl Desktop {
                     }
                     return;
                 }
-                let (rect, row) = controls::row(
+                let is_picked = several.has(bot.id);
+                let (_, rect) = ui.allocate_space(vec2(ui.available_width(), 28.));
+                let row = controls::row_at(
                     ui,
-                    28.,
-                    false,
-                    true,
+                    several::row_id(bot.id),
+                    rect,
+                    [is_picked, true],
                     controls::RowFill {
                         hover: p.hover(p.worktree_sidebar),
-                        current: p.worktree_sidebar_accent,
+                        // As a picked workspace's card.
+                        current: p.ring.gamma_multiply(0.14),
                     },
                     &bot.role.name,
                 );
-                let row = if self.settings.bots.sort == Sort::Manual {
+                // What is found is listed by how well it matches, which is no order to keep.
+                let row = if self.settings.bots.sort == Sort::Manual && !searching {
                     let row = row.interact(Sense::click_and_drag());
                     if let Some(placement) = super::order::Move::pointer(ui, &row, bot.id) {
                         moved = Some(placement);
@@ -347,7 +394,12 @@ impl Desktop {
                 } else {
                     row
                 };
+                let muted = self.settings.bots.notifications(bot.id).muted;
                 if ui.is_rect_visible(rect) {
+                    if is_picked {
+                        ui.painter()
+                            .rect_stroke(rect, 6, (1., p.ring), StrokeKind::Inside);
+                    }
                     let mark = Rect::from_center_size(
                         pos2(rect.left() + 14., rect.center().y),
                         vec2(18., 18.),
@@ -379,6 +431,18 @@ impl Desktop {
                             right -= 13.;
                         }
                     }
+                    if muted {
+                        icons::paint(
+                            ui.painter(),
+                            Rect::from_center_size(
+                                pos2(right - 6., rect.center().y),
+                                vec2(12., 12.),
+                            ),
+                            Icon::BellOff,
+                            p.muted_foreground,
+                        );
+                        right -= 18.;
+                    }
                     controls::text(
                         ui,
                         pos2(rect.left() + 29., rect.center().y),
@@ -393,21 +457,49 @@ impl Desktop {
                     );
                 }
                 let hint = format!(
-                    "{}\n{}\n{}",
+                    "{}\n{}\n{}{}",
                     bot.role.purpose,
                     item.description(),
                     item.error
                         .as_deref()
                         .or_else(|| item.status())
-                        .unwrap_or("Open Home Chat")
+                        .unwrap_or("Open Home Chat"),
+                    if muted { "\nNotifications muted" } else { "" }
                 );
                 ui.ctx()
                     .accesskit_node_builder(row.id, |node| node.set_description(hint.clone()));
                 let row = row.on_hover_text(hint);
                 if row.clicked() {
-                    *asked = Some(Ask::Visit(Visit::home(bot.id, bot.cwd.clone())));
+                    let gesture = Gesture::of(ui);
+                    clicked = Some((bot.id, gesture));
+                    if gesture == Gesture::Plain {
+                        *asked = Some(Ask::Visit(Visit::home(bot.id, bot.cwd.clone())));
+                    } else {
+                        // Command or Ctrl and Shift only select. The keys go on from here.
+                        row.request_focus();
+                    }
+                } else if row.secondary_clicked() && !is_picked {
+                    // The menu is about this one.
+                    done = true;
+                }
+                match several.keys(ui, &row, &ids, at) {
+                    Some(Pressed::Extend(next)) => clicked = Some((next, Gesture::Range)),
+                    Some(Pressed::Delete) => {
+                        *asked = Some(Ask::Delete(several.with(bot.id, &ids)));
+                        done = true;
+                    }
+                    Some(Pressed::Escape) => done = true,
+                    None => {}
                 }
                 row.context_menu(|ui| {
+                    if is_picked && picked.len() > 1 {
+                        if let Some(ask) = several::menu(ui, p, &picked, &self.settings.bots) {
+                            *asked = Some(ask);
+                            // As in Orca, what was picked is done with.
+                            done = true;
+                        }
+                        return;
+                    }
                     if controls::menu_item(ui, Icon::Pin, "Open Home Chat").clicked() {
                         *asked = Some(Ask::Visit(Visit::home(bot.id, bot.cwd.clone())));
                         ui.close();
@@ -443,7 +535,28 @@ impl Desktop {
                     }
                     let (icon, label) = pause_item(bot.paused);
                     if controls::menu_item(ui, icon, label).clicked() {
-                        *asked = Some(Ask::Pause(bot.id, !bot.paused));
+                        *asked = Some(Ask::Pause(vec![bot.id], !bot.paused));
+                        ui.close();
+                    }
+                    let unread = item.matches(Show::Unread);
+                    let (icon, label) = if unread {
+                        (Icon::BellOff, "Mark Read")
+                    } else {
+                        (Icon::Bell, "Mark Unread")
+                    };
+                    if (unread || item.has_ended())
+                        && controls::menu_item(ui, icon, label).clicked()
+                    {
+                        *asked = Some(Ask::Read(vec![bot.id], unread));
+                        ui.close();
+                    }
+                    let (icon, label) = if muted {
+                        (Icon::named("BellRing"), "Unmute Notifications")
+                    } else {
+                        (Icon::named("BellMinus"), "Mute Notifications")
+                    };
+                    if controls::menu_item(ui, icon, label).clicked() {
+                        *asked = Some(Ask::Mute(vec![bot.id], !muted));
                         ui.close();
                     }
                     if controls::menu_item(ui, Icon::Smile, "Bot picture…").clicked() {
@@ -456,7 +569,7 @@ impl Desktop {
                         ui.close();
                     }
                     if controls::menu_item(ui, Icon::Trash2, "Delete bot…").clicked() {
-                        *asked = Some(Ask::Delete(bot.id));
+                        *asked = Some(Ask::Delete(vec![bot.id]));
                         ui.close();
                     }
                 });
@@ -488,11 +601,101 @@ impl Desktop {
                 recent_chats(ui, p, item, expanded, current_chat, now, asked);
             });
         }
+        let list = Rect::from_x_y_ranges(ui.clip_rect().x_range(), top..=ui.cursor().top());
+        if done || picked::left(ui, list.intersect(ui.clip_rect())) {
+            several.clear();
+        }
+        several.follow(&ids, clicked);
+        if walk(ui, field, &results) {
+            *search = None;
+        }
         if let Some(moved) = moved {
             moved.apply(&mut self.settings.bots, rows, &shown);
         }
         self.group_rows(ui, p, &groups, asked);
     }
+}
+
+/// Orca's keys in the results of a search: the arrows go from the field to the rows and between
+/// them, and Escape on a row closes the search. True to close it.
+fn walk(ui: &Ui, field: egui::Id, rows: &[egui::Id]) -> bool {
+    let ctx = ui.ctx();
+    let held = ctx.memory(|m| m.focused().filter(|_| m.top_modal_layer().is_none()));
+    let at = rows.iter().position(|row| Some(*row) == held);
+    if rows.is_empty()
+        || at.is_none() && held != Some(field)
+        || egui::Popup::is_any_open(ctx)
+        || ui.input(|i| i.modifiers.any())
+    {
+        return false;
+    }
+    let pressed = |key| ui.input_mut(|i| i.consume_key(Modifiers::NONE, key));
+    let next = match at {
+        None => pressed(Key::ArrowDown).then_some(rows[0]),
+        Some(at) => {
+            let ours = egui::EventFilter {
+                vertical_arrows: true,
+                escape: true,
+                ..Default::default()
+            };
+            ctx.memory_mut(|m| m.set_focus_lock_filter(rows[at], ours));
+            if pressed(Key::Escape) {
+                return true;
+            }
+            if pressed(Key::ArrowDown) {
+                rows.get(at + 1).copied()
+            } else if pressed(Key::ArrowUp) {
+                Some(at.checked_sub(1).map_or(field, |at| rows[at]))
+            } else {
+                None
+            }
+        }
+    };
+    if let Some(next) = next {
+        ctx.memory_mut(|m| m.request_focus(next));
+    }
+    false
+}
+
+/// Says to a screen reader what a search left, once the typing has paused.
+fn say_matches(ui: &Ui, found: usize, paused: usize) {
+    let matches = |n: usize, one: &str, many: &str| match n {
+        0 => None,
+        n => Some(count(n as u64, one, many)),
+    };
+    let text = match (
+        matches(found, "match", "matches"),
+        matches(paused, "paused match", "paused matches"),
+    ) {
+        (Some(found), Some(paused)) => format!("{found}. {paused}"),
+        (found, paused) => found.or(paused).unwrap_or("No matches".to_owned()),
+    };
+    let id = ui.id().with("bot-search-count");
+    let now = ui.input(|i| i.time);
+    let since = ui.data_mut(|d| {
+        let said = d.get_temp_mut_or_insert_with(id, || (String::new(), now));
+        if said.0 != text {
+            *said = (text.clone(), now);
+        }
+        said.1
+    });
+    let wait = 0.5 - (now - since);
+    if wait > 0. {
+        ui.ctx()
+            .request_repaint_after(std::time::Duration::from_secs_f64(wait));
+    }
+    ui.interact(
+        Rect::from_min_size(ui.cursor().min, vec2(0., 0.)),
+        id,
+        Sense::hover(),
+    );
+    ui.ctx().accesskit_node_builder(id, |node| {
+        node.set_role(egui::accesskit::Role::Label);
+        node.set_live(egui::accesskit::Live::Polite);
+        if wait <= 0. {
+            node.set_value(text);
+        }
+    });
 }
 
 pub(super) fn pause_item(paused: bool) -> (Icon, &'static str) {

@@ -260,6 +260,19 @@ pub(super) struct Row {
     pub group: &'static str,
 }
 
+impl Row {
+    /// Whether it waits for the owner, snoozed or not: what Orca's Needs you only leaves.
+    pub(super) fn needs_owner(&self) -> bool {
+        self.status == "needs_you"
+    }
+}
+
+/// Orca's Needs you only, with how many of these rows it leaves.
+pub(super) fn needs_only<'a>(ui: &mut Ui, on: &mut bool, rows: impl Iterator<Item = &'a Row>) {
+    let count = rows.filter(|row| row.needs_owner()).count();
+    ui.checkbox(on, format!("Needs you only · {count}"));
+}
+
 /// The items a change was refused for, with the reason.
 type Failed = Vec<(u64, String)>;
 
@@ -299,10 +312,12 @@ impl Bulk {
         true
     }
 
-    pub(super) fn keep_listed(&mut self, rows: &[Row]) {
+    pub(super) fn keep_listed(&mut self, rows: &[Row], needs_only: bool) {
         if self.saving.is_none() {
-            self.picked
-                .retain(|number| rows.iter().any(|row| row.number == *number));
+            self.picked.retain(|number| {
+                let row = rows.iter().find(|row| row.number == *number);
+                row.is_some_and(|row| !needs_only || row.needs_owner())
+            });
         }
     }
 

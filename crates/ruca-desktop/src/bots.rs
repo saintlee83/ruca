@@ -17,6 +17,7 @@ mod panel;
 mod picture;
 mod preferences;
 mod settings;
+mod several;
 mod sidebar;
 mod skills;
 #[cfg(test)]
@@ -95,14 +96,17 @@ enum Ask {
     Automation(Uuid),
     OpenAutomation(Uuid),
     Needs(Uuid, egui::Pos2),
-    Pause(Uuid, bool),
+    Pause(Vec<Uuid>, bool),
+    /// Marks what they finished as read, or their last chat as unread.
+    Read(Vec<Uuid>, bool),
+    Mute(Vec<Uuid>, bool),
     /// The bot's Home beside its chat, where its suggestions are listed.
     Suggestions(Uuid),
     /// Something a suggestion of this bot rests on.
     Link(Uuid, String),
     Hide(Uuid),
     Show(Uuid),
-    Delete(Uuid),
+    Delete(Vec<Uuid>),
     Settings,
 }
 
@@ -216,12 +220,19 @@ impl Desktop {
                         &self.sessions,
                     ));
                 }
-                Ask::Pause(id, paused) => {
-                    self.sessions.chats()?.pause_bot(id, paused)?;
-                    if let Some(row) = self.bot_list.rows.iter_mut().find(|row| row.bot.id == id) {
-                        row.bot.paused = paused;
+                Ask::Pause(bots, paused) => {
+                    self.change_bots(ctx, several::Change::Pause(paused), bots);
+                }
+                Ask::Read(bots, read) => {
+                    self.change_bots(ctx, several::Change::Read(read), bots);
+                }
+                Ask::Mute(bots, muted) => {
+                    let prefs = &mut self.settings.bots;
+                    for id in bots {
+                        let mut set = prefs.notifications(id);
+                        set.muted = muted;
+                        prefs.set_notifications(id, set);
                     }
-                    self.bot_list.invalidate();
                 }
                 Ask::Suggestions(id) => self.show_suggestions(id)?,
                 Ask::Link(id, link) => self.open_suggestion_link(ctx, id, link)?,
@@ -231,9 +242,17 @@ impl Desktop {
                         self.settings.hidden_bots.push(id);
                     }
                 }
-                Ask::Delete(id) => {
-                    let bot = self.sessions.chats()?.bot(id)?;
-                    self.bot_list.deleting = Some(delete::Deleting::bot(ctx, &self.sessions, &bot));
+                Ask::Delete(bots) => {
+                    let named = |id| {
+                        let row = self.bot_list.rows.iter().find(|row| row.bot.id == id);
+                        Ok(match row {
+                            Some(row) => (id, row.bot.role.name.clone()),
+                            None => (id, self.sessions.chats()?.bot(id)?.role.name),
+                        })
+                    };
+                    let bots = bots.into_iter().map(named).collect::<io::Result<_>>()?;
+                    self.bot_list.deleting =
+                        Some(delete::Deleting::bots(ctx, &self.sessions, bots));
                 }
                 Ask::Show(id) => self
                     .settings

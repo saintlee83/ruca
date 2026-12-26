@@ -2,7 +2,7 @@
 //! private workspace paths, handoff senders, worker errors or provider output.
 mod tree;
 use super::*;
-use rusqlite::Transaction;
+use rusqlite::{OptionalExtension, Transaction};
 pub use tree::TreeQuery;
 
 pub enum Filter<'a> {
@@ -55,6 +55,11 @@ WITH entry(chat,kind,title,created,initial) AS (
           SELECT max(number) FROM turns WHERE chat=e.chat
       )
 )";
+
+const SEEN: &str = "CREATE TABLE IF NOT EXISTS bot_chat_seen(
+    bot TEXT NOT NULL,chat TEXT NOT NULL,version TEXT NOT NULL,PRIMARY KEY(bot,chat))";
+/// A chat has a result to read once its latest turn is over.
+const ENDED: &str = "state NOT IN ('idle','pending','queued','running')";
 
 fn entry(row: &rusqlite::Row<'_>) -> rusqlite::Result<Entry> {
     let chat: String = row.get(0)?;
@@ -208,11 +213,7 @@ impl Chats {
         let tx =
             Transaction::new_unchecked(&self.db, TransactionBehavior::Immediate).map_err(db_err)?;
         self.bot(bot)?;
-        tx.execute_batch(
-            "CREATE TABLE IF NOT EXISTS bot_chat_seen(
-            bot TEXT NOT NULL,chat TEXT NOT NULL,version TEXT NOT NULL,PRIMARY KEY(bot,chat))",
-        )
-        .map_err(db_err)?;
+        tx.execute_batch(SEEN).map_err(db_err)?;
         let written = tx
             .execute(
                 &format!(
@@ -231,11 +232,125 @@ impl Chats {
         }
         tx.commit().map_err(db_err)
     }
+
+    /// Marks what a bot finished up to `latest` as read, the time `visit_bot_activity` gave
+    /// last. What ended since the owner looked stays unread.
+    pub fn mark_bot_read(&self, bot: Uuid, latest: u64) -> io::Result<()> {
+        self.reconcile_bot_activity(bot, None)?;
+        let tx =
+            Transaction::new_unchecked(&self.db, TransactionBehavior::Immediate).map_err(db_err)?;
+        self.bot(bot)?;
+        tx.execute_batch(SEEN).map_err(db_err)?;
+        tx.execute(
+            &format!(
+                "{ACTIVITY}
+            INSERT INTO bot_chat_seen(bot,chat,version)
+            SELECT ?1,chat,version FROM activity
+            WHERE {ENDED} AND coalesce(finished,started,created)<=?2
+            ON CONFLICT(bot,chat) DO UPDATE SET version=excluded.version"
+            ),
+            params![bot.to_string(), latest],
+        )
+        .map_err(db_err)?;
+        tx.commit().map_err(db_err)
+    }
+
+    /// Marks the chat a bot ended work in last as not read yet.
+    pub fn mark_bot_unread(&self, bot: Uuid) -> io::Result<()> {
+        self.reconcile_bot_activity(bot, None)?;
+        let tx =
+            Transaction::new_unchecked(&self.db, TransactionBehavior::Immediate).map_err(db_err)?;
+        self.bot(bot)?;
+        tx.execute_batch(SEEN).map_err(db_err)?;
+        let last: Option<String> = tx
+            .query_row(
+                &format!(
+                    "{ACTIVITY}
+            SELECT chat FROM activity WHERE {ENDED}
+            ORDER BY coalesce(finished,started,created) DESC,created DESC,chat DESC LIMIT 1"
+                ),
+                [bot.to_string()],
+                |r| r.get(0),
+            )
+            .optional()
+            .map_err(db_err)?;
+        let last = last.ok_or_else(|| invalid("This bot has nothing to mark as unread yet."))?;
+        tx.execute(
+            "DELETE FROM bot_chat_seen WHERE bot=? AND chat=?",
+            [bot.to_string(), last],
+        )
+        .map_err(db_err)?;
+        tx.commit().map_err(db_err)
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_bot_is_marked_read_up_to_what_was_shown_and_unread_again_in_its_last_chat()
+    -> io::Result<()> {
+        let root = tempfile::tempdir()?;
+        let chats = crate::Store::at(&root.path().join("profile"))?.chats()?;
+        let register = |name: &str| {
+            let role = Role {
+                name: name.into(),
+                purpose: "Review".into(),
+                watches: None,
+                does: None,
+                reports: None,
+            };
+            chats.register_bot(root.path(), Provider::Codex, role)
+        };
+        let (bot, other) = (register("One")?, register("Two")?);
+        let turn = |bot: Uuid, name: &str, state: &str, at: u64| -> io::Result<()> {
+            let chat = chats.open_bot_thread(bot, name)?;
+            chats
+                .db
+                .execute(
+                    "INSERT INTO turns(chat,session,prompt,state,created,finished)
+                     VALUES(?,?,'private',?,?,?)",
+                    params![chat.to_string(), Uuid::new_v4().to_string(), state, at, at],
+                )
+                .map_err(db_err)?;
+            Ok(())
+        };
+        let unread = |bot| -> io::Result<Vec<String>> {
+            let mut names = vec![];
+            chats.visit_bot_activity(bot, |entry, _| {
+                if entry.unseen && entry.state != "idle" {
+                    names.push(entry.title);
+                }
+            })?;
+            names.sort();
+            Ok(names)
+        };
+        // Nothing has ended yet, and nothing to mark is said.
+        chats.open_bot_thread(bot, "Empty")?;
+        chats.mark_bot_read(bot, 9)?;
+        assert!(chats.mark_bot_unread(bot).is_err());
+        turn(bot, "Old", "completed", 3)?;
+        turn(bot, "Failed", "failed", 5)?;
+        turn(bot, "Late", "completed", 8)?;
+        turn(other, "Theirs", "completed", 3)?;
+        chats.mark_bot_read(bot, 5)?;
+        assert_eq!(unread(bot)?, ["Late"]);
+        assert_eq!(unread(other)?, ["Theirs"]);
+        chats.mark_bot_read(bot, 8)?;
+        assert!(unread(bot)?.is_empty());
+        chats.mark_bot_read(other, 8)?;
+        chats.mark_bot_unread(bot)?;
+        assert_eq!(unread(bot)?, ["Late"]);
+        assert!(unread(other)?.is_empty());
+        // A chat that goes on after it was read is unread again by itself.
+        chats.mark_bot_read(bot, 8)?;
+        turn(bot, "Old", "completed", 9)?;
+        assert_eq!(unread(bot)?, ["Old"]);
+        assert!(chats.mark_bot_read(Uuid::new_v4(), 9).is_err());
+        Ok(())
+    }
+
     #[test]
     fn activity_visit_includes_old_threads_without_changing_history_cursors_or_seen_state()
     -> io::Result<()> {

@@ -4,14 +4,12 @@ use crate::{chat::room::Replies, job::Job, tabs::Tab};
 use eframe::egui::{self, RichText};
 use ruca_sessions::{
     Store, Uuid,
-    chat::{
-        bots::{self, Bot},
-        groups::management as groups,
-    },
+    chat::{Chats, bots, groups::management as groups},
 };
+use std::io;
 
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;
 
 #[derive(Clone)]
 enum Contents {
@@ -19,23 +17,35 @@ enum Contents {
     Group(groups::Contents),
 }
 
-pub(super) struct Deleting {
+/// A bot or group the question is about.
+struct Line {
     id: Uuid,
-    group: bool,
     name: String,
-    review: Option<Job<Contents>>,
-    /// What is deleted when the owner agrees, and nothing else.
-    shown: Option<Contents>,
-    /// The chats that had no message and are gone.
-    delete: Option<Job<Vec<Uuid>>>,
+    /// What is deleted when the owner agrees, and nothing else, or why it stays.
+    shown: Option<Result<Contents, String>>,
+    /// Why it stayed when the owner agreed last.
+    refused: Option<String>,
+}
+
+/// One that was agreed to: its chats that had no message and are gone, or why it stayed.
+type Ended = (Uuid, Result<Vec<Uuid>, String>);
+
+pub(super) struct Deleting {
+    group: bool,
+    /// More than one only for bots.
+    lines: Vec<Line>,
+    review: Option<Job<Vec<Result<Contents, String>>>>,
+    delete: Option<Job<Vec<Ended>>>,
+    /// Those that went before another one could not.
+    gone: Vec<String>,
     error: Option<String>,
 }
 
-fn count(n: u64, one: &str, many: &str) -> String {
+pub(super) fn count(n: u64, one: &str, many: &str) -> String {
     format!("{n} {}", if n == 1 { one } else { many })
 }
 
-fn list(parts: &[String]) -> String {
+pub(super) fn list(parts: &[String]) -> String {
     match parts {
         [] => String::new(),
         [one] => one.clone(),
@@ -86,23 +96,64 @@ impl Contents {
     }
 }
 
+/// Why one of several bots has to stay: a group keeps a bot, so the last of its bots is refused
+/// once the others are gone.
+fn last_of_groups(chats: &Chats, ids: &[Uuid], found: &mut [Result<Contents, String>]) {
+    let mut after = None;
+    loop {
+        // Unread groups are no reason to stop: the store refuses the last bot all the same.
+        let Ok(page) = chats.groups(after, 50) else {
+            return;
+        };
+        for group in &page {
+            let goes = |at: &usize| found[*at].is_ok();
+            let place = |member: &String| ids.iter().position(|id| id.to_string() == *member);
+            let picked: Option<Vec<usize>> = group
+                .members
+                .iter()
+                .map(|m| place(m).filter(goes))
+                .collect();
+            if let Some(last) = picked.and_then(|all| all.into_iter().max()) {
+                found[last] = Err(format!(
+                    "Without it, the group “{}” would have no bot left. Add another bot to it or delete the group first.",
+                    group.name
+                ));
+            }
+        }
+        after = page.last().and_then(|group| group.id.parse().ok());
+        if page.len() < 50 || after.is_none() {
+            return;
+        }
+    }
+}
+
 impl Deleting {
-    pub(super) fn bot(ctx: &egui::Context, sessions: &Store, bot: &Bot) -> Self {
-        Self::open(ctx, sessions, bot.id, false, &bot.role.name)
+    pub(super) fn bots(ctx: &egui::Context, sessions: &Store, bots: Vec<(Uuid, String)>) -> Self {
+        Self::open(ctx, sessions, false, bots)
     }
 
     pub(super) fn group(ctx: &egui::Context, sessions: &Store, id: Uuid, name: &str) -> Self {
-        Self::open(ctx, sessions, id, true, name)
+        Self::open(ctx, sessions, true, vec![(id, name.to_owned())])
     }
 
-    fn open(ctx: &egui::Context, sessions: &Store, id: Uuid, group: bool, name: &str) -> Self {
-        let mut deleting = Self {
+    fn open(
+        ctx: &egui::Context,
+        sessions: &Store,
+        group: bool,
+        named: Vec<(Uuid, String)>,
+    ) -> Self {
+        let line = |(id, name)| Line {
             id,
-            group,
-            name: name.to_owned(),
-            review: None,
+            name,
             shown: None,
+            refused: None,
+        };
+        let mut deleting = Self {
+            group,
+            lines: named.into_iter().map(line).collect(),
+            review: None,
             delete: None,
+            gone: vec![],
             error: None,
         };
         deleting.look(ctx, sessions);
@@ -110,30 +161,53 @@ impl Deleting {
     }
 
     fn look(&mut self, ctx: &egui::Context, sessions: &Store) {
-        let (store, id, group) = (sessions.clone(), self.id, self.group);
-        self.shown = None;
+        let (store, group) = (sessions.clone(), self.group);
+        let ids: Vec<Uuid> = self.lines.iter().map(|line| line.id).collect();
+        for line in &mut self.lines {
+            line.shown = None;
+        }
         self.review = Some(Job::start(ctx, move || {
             let chats = store.chats()?;
-            Ok(if group {
-                Contents::Group(chats.review_group_deletion(id)?)
-            } else {
-                Contents::Bot(chats.review_bot_deletion(id)?)
-            })
+            let look = |id: &Uuid| {
+                Ok(if group {
+                    Contents::Group(chats.review_group_deletion(*id)?)
+                } else {
+                    Contents::Bot(chats.review_bot_deletion(*id)?)
+                })
+            };
+            let mut found: Vec<_> = ids
+                .iter()
+                .map(|id| look(id).map_err(|error: io::Error| error.to_string()))
+                .collect();
+            if !group && ids.len() > 1 {
+                last_of_groups(&chats, &ids, &mut found);
+            }
+            Ok(found)
         }));
     }
 
     fn start(&mut self, ctx: &egui::Context, sessions: &Store) {
-        let Some(shown) = self.shown.clone() else {
+        let shown = |line: &Line| Some((line.id, line.shown.clone()?.ok()?));
+        let agreed: Vec<_> = self.lines.iter().filter_map(shown).collect();
+        if agreed.is_empty() {
             return;
-        };
-        let (store, id) = (sessions.clone(), self.id);
+        }
+        for line in &mut self.lines {
+            line.refused = None;
+        }
+        let store = sessions.clone();
         self.error = None;
         self.delete = Some(Job::start(ctx, move || {
             let chats = store.chats()?;
-            match shown {
-                Contents::Bot(shown) => chats.delete_bot(id, &shown),
-                Contents::Group(shown) => chats.delete_group(id, &shown),
-            }
+            // One that has to stay does not keep the others.
+            let delete = |(id, shown)| {
+                let gone = match &shown {
+                    Contents::Bot(shown) => chats.delete_bot(id, shown),
+                    Contents::Group(shown) => chats.delete_group(id, shown),
+                };
+                (id, gone.map_err(|error| error.to_string()))
+            };
+            Ok(agreed.into_iter().map(delete).collect())
         }));
     }
 
@@ -141,35 +215,83 @@ impl Deleting {
     fn show(&self, ctx: &egui::Context) -> (bool, bool) {
         let p = theme::palette(ctx);
         let busy = self.delete.is_some();
+        let several = self.lines.len() > 1;
+        let title = match self.lines.as_slice() {
+            [only] => format!("Delete {}?", only.name),
+            lines => format!("Delete {} bots?", lines.len()),
+        };
         let mut delete = false;
+        let line = |ui: &mut egui::Ui, line: &Line| {
+            // Alone, the title has its name.
+            if several {
+                ui.label(RichText::new(&line.name).strong());
+            }
+            match &line.shown {
+                Some(Ok(shown)) => {
+                    ui.label(shown.goes());
+                    ui.weak(shown.stays());
+                }
+                Some(Err(error)) => {
+                    ui.colored_label(p.destructive, error);
+                }
+                None if self.review.is_some() => {
+                    ui.spinner();
+                }
+                None => {}
+            }
+            let same =
+                matches!(&line.shown, Some(Err(error)) if Some(error) == line.refused.as_ref());
+            if let Some(refused) = line.refused.as_ref().filter(|_| !same) {
+                ui.colored_label(p.destructive, refused);
+            }
+        };
         let modal = egui::Modal::new(egui::Id::new("delete-bot-or-group"))
             .frame(controls::dialog_frame(ctx))
             .show(ctx, |ui| {
                 ui.set_width(360.);
-                ui.label(
-                    RichText::new(format!("Delete {}?", self.name))
-                        .size(16.)
-                        .strong(),
-                );
-                if let Some(shown) = &self.shown {
-                    ui.label(shown.goes());
-                    ui.weak(shown.stays());
-                } else if self.review.is_some() {
-                    ui.spinner();
+                ui.label(RichText::new(title).size(16.).strong());
+                if !self.gone.is_empty() {
+                    ui.label(format!("Deleted {}.", list(&self.gone)));
+                }
+                if several {
+                    let room = (ctx.screen_rect().height() - 220.).clamp(80., 420.);
+                    egui::ScrollArea::vertical()
+                        .max_height(room)
+                        .show(ui, |ui| {
+                            ui.set_width(ui.available_width());
+                            for (at, one) in self.lines.iter().enumerate() {
+                                if at > 0 {
+                                    ui.add_space(8.);
+                                }
+                                line(ui, one);
+                            }
+                        });
+                } else if let [only] = self.lines.as_slice() {
+                    line(ui, only);
                 }
                 if let Some(error) = &self.error {
                     ui.colored_label(p.destructive, error);
                 }
                 ui.add_space(8.);
                 ui.horizontal(|ui| {
+                    let ready = |line: &&Line| matches!(line.shown, Some(Ok(_)));
+                    let ready = self.lines.iter().filter(ready).count();
                     let label = match (busy, self.group) {
-                        (true, _) => "Deleting…",
-                        (_, true) => "Delete group",
-                        (_, false) => "Delete bot",
+                        (true, _) => "Deleting…".to_owned(),
+                        (_, true) => "Delete group".to_owned(),
+                        _ if several && ready > 0 => {
+                            format!("Delete {}", count(ready as u64, "bot", "bots"))
+                        }
+                        _ if several => "Delete bots".to_owned(),
+                        _ => "Delete bot".to_owned(),
                     };
-                    let ready = self.shown.is_some() && !busy;
-                    delete = controls::destructive_button(ui, ready, label).clicked();
-                    if controls::ghost_button(ui, !busy, "Cancel").clicked() {
+                    delete = controls::destructive_button(ui, ready > 0 && !busy, &label).clicked();
+                    let close = if self.gone.is_empty() {
+                        "Cancel"
+                    } else {
+                        "Close"
+                    };
+                    if controls::ghost_button(ui, !busy, close).clicked() {
                         ui.close();
                     }
                 });
@@ -186,26 +308,53 @@ impl Desktop {
         if let Some(found) = deleting.review.as_ref().and_then(Job::poll) {
             deleting.review = None;
             match found {
-                Ok(contents) => deleting.shown = Some(contents),
+                Ok(found) => {
+                    for (line, shown) in deleting.lines.iter_mut().zip(found) {
+                        // The name it has now: that is the one the owner agrees to.
+                        if let Ok(Contents::Bot(bot)) = &shown {
+                            line.name.clone_from(&bot.name);
+                        }
+                        line.shown = Some(shown);
+                    }
+                }
                 Err(error) => deleting.error = Some(error.to_string()),
             }
         }
         if let Some(done) = deleting.delete.as_ref().and_then(Job::poll) {
             deleting.delete = None;
+            let group = deleting.group;
+            let mut gone = vec![];
             match done {
-                Ok(gone) => {
-                    let (id, group) = (deleting.id, deleting.group);
-                    self.bot_list.deleting = None;
-                    self.deleted(id, group, &gone);
-                    return;
+                Ok(done) => {
+                    for (id, result) in done {
+                        let Some(at) = deleting.lines.iter().position(|line| line.id == id) else {
+                            continue;
+                        };
+                        match result {
+                            Ok(chats) => {
+                                deleting.gone.push(deleting.lines.remove(at).name);
+                                gone.push((id, chats));
+                            }
+                            Err(error) => deleting.lines[at].refused = Some(error),
+                        }
+                    }
                 }
-                Err(error) => {
-                    deleting.error = Some(error.to_string());
-                    // The question shows what there is now before it can be agreed to again.
-                    deleting.look(ctx, &self.sessions);
-                }
+                Err(error) => deleting.error = Some(error.to_string()),
+            }
+            if deleting.error.is_none() && deleting.lines.iter().all(|line| line.refused.is_none())
+            {
+                self.bot_list.deleting = None;
+            } else {
+                // The question shows what there is now before it can be agreed to again.
+                deleting.look(ctx, &self.sessions);
+            }
+            for (id, chats) in gone {
+                self.deleted(id, group, &chats);
             }
         }
+        let Some(deleting) = &mut self.bot_list.deleting else {
+            return;
+        };
         let (delete, close) = deleting.show(ctx);
         if delete {
             deleting.start(ctx, &self.sessions);

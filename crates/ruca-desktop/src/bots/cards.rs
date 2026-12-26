@@ -22,7 +22,7 @@ impl Desktop {
                 }
             }
             Target::Automation(id) => self.open_automation(id),
-            Target::Resume(bot) => self.bot_action(ctx, Ask::Pause(bot, false)),
+            Target::Resume(bot) => self.bot_action(ctx, Ask::Pause(vec![bot], false)),
             Target::Room { group, room, title } => {
                 self.bot_action(ctx, Ask::Group(groups::Ask::Open { group, room, title }))
             }

@@ -4,7 +4,7 @@ pub(super) mod panel;
 
 use super::{
     Catalog, Desktop, Icon, Preferences,
-    catalog::{Listed, Show},
+    catalog::{Listed, Query, Show},
     controls,
     delete::Deleting,
     theme,
@@ -191,8 +191,32 @@ impl Groups {
         }
     }
 
+    /// Opens the group at this place of [`Catalog::shown_groups`].
+    pub(super) fn visit(&self, at: usize) -> super::Ask {
+        self.rows[at].visit()
+    }
+
+    pub(super) fn row_id(&self, at: usize) -> egui::Id {
+        row_id(self.rows[at].id)
+    }
+
     pub(super) fn row(&self, id: Uuid) -> Option<&Row> {
         self.rows.iter().find(|row| row.id == id)
+    }
+}
+
+/// The row of a group in the sidebar, which the search sends the keyboard to.
+fn row_id(group: Uuid) -> egui::Id {
+    egui::Id::new(("group-row", group))
+}
+
+impl Row {
+    fn visit(&self) -> super::Ask {
+        super::Ask::Group(Ask::Open {
+            group: self.id,
+            room: self.id,
+            title: self.group.name.clone(),
+        })
     }
 }
 
@@ -204,10 +228,8 @@ impl Catalog {
         hidden: &[String],
         workspace: Option<&Path>,
     ) -> Vec<usize> {
-        let needle = self.search.as_deref().unwrap_or_default().trim();
-        let needle = needle.to_lowercase();
+        let query = Query::new(self.search.as_deref());
         let here = workspace.map(ruca_workspace::simplified_path);
-        let found = |text: &str| text.to_lowercase().contains(&needle);
         self.groups
             .rows
             .iter()
@@ -227,11 +249,12 @@ impl Catalog {
                     || members
                         .clone()
                         .any(|bot| Some(ruca_workspace::simplified_path(&bot.bot.cwd)) == here))
-                    && (needle.is_empty()
-                        || found(&row.group.name)
-                        || row.threads.iter().any(|(_, room)| found(&room.title))
+                    && (query.is_empty()
+                        || query.finds(&row.group.name)
+                        || row.threads.iter().any(|(_, room)| query.finds(&room.title))
                         || members.any(|bot| {
-                            !hidden.contains(&bot.bot.id.to_string()) && found(&bot.bot.role.name)
+                            !hidden.contains(&bot.bot.id.to_string())
+                                && query.finds(&bot.bot.role.name)
                         }))
             })
             .map(|(index, _)| index)
@@ -311,8 +334,10 @@ impl Desktop {
             ui.push_id(("group-row", row.id), |ui| {
                 if !rename(ui, &mut groups.renaming, row.id, busy, asked) {
                     let mark = row.mark(ui, None, open);
-                    let (rect, response) =
-                        controls::row(ui, 28., open == Some(row.id), true, fill(p), &group.name);
+                    let (_, rect) = ui.allocate_space(vec2(ui.available_width(), 28.));
+                    let id = row_id(row.id);
+                    let current = [open == Some(row.id), true];
+                    let response = controls::row_at(ui, id, rect, current, fill(p), &group.name);
                     if ui.is_rect_visible(rect) {
                         let two = members.len() > 1;
                         let size = if two { 13. } else { 18. };
@@ -345,20 +370,13 @@ impl Desktop {
                         tip = format!("{}\n{tip}", mark.text());
                     }
                     let response = response.on_hover_text(tip);
-                    let visit = || {
-                        super::Ask::Group(Ask::Open {
-                            group: row.id,
-                            room: row.id,
-                            title: group.name.clone(),
-                        })
-                    };
                     if response.clicked() {
-                        *asked = Some(visit());
+                        *asked = Some(row.visit());
                     }
                     response.context_menu(|ui| {
                         let users = Icon::named("Users");
                         if controls::menu_item(ui, users, "Open group").clicked() {
-                            *asked = Some(visit());
+                            *asked = Some(row.visit());
                             ui.close();
                         }
                         ui.add_enabled_ui(!busy, |ui| {
