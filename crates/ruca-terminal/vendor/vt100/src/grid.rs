@@ -385,6 +385,16 @@ impl Grid {
         self.rows.iter_mut()
     }
 
+    /// Every kept cell, those of the newest rows first.
+    pub fn cells_mut(&mut self) -> impl Iterator<Item = &mut crate::Cell> {
+        let kept = self.scrollback.iter_mut().flat_map(|s| &mut s.rows);
+        self.rows
+            .iter_mut()
+            .rev()
+            .chain(kept.rev())
+            .flat_map(crate::row::Row::cells_mut)
+    }
+
     pub fn visible_row(&self, row: u16) -> Option<&crate::row::Row> {
         self.visible_rows().nth(usize::from(row))
     }
@@ -504,6 +514,7 @@ impl Grid {
     pub fn write_contents_formatted(
         &self,
         contents: &mut String,
+        links: &crate::links::Links,
     ) -> crate::attrs::Attrs {
         crate::term::ClearAttrs.write_buf(contents);
         crate::term::ClearScreen.write_buf(contents);
@@ -511,6 +522,7 @@ impl Grid {
         let mut prev_attrs = crate::attrs::Attrs::default();
         let mut prev_pos = Pos::default();
         let mut wrapping = false;
+        let mut writer = crate::links::Writer::new(links);
 
         let mut rows = self.visible_rows().enumerate().peekable();
         while let Some((i, row)) = rows.next() {
@@ -525,6 +537,7 @@ impl Grid {
                 wrapping,
                 Some(prev_pos),
                 Some(prev_attrs),
+                &mut writer,
             );
             prev_pos = new_pos;
             prev_attrs = new_attrs;
@@ -540,6 +553,7 @@ impl Grid {
             contents,
             Some(prev_pos),
             Some(prev_attrs),
+            Some(&mut writer),
         );
 
         prev_attrs
@@ -609,6 +623,7 @@ impl Grid {
             contents,
             Some(prev_pos),
             Some(prev_attrs),
+            None,
         );
 
         prev_attrs
@@ -619,8 +634,21 @@ impl Grid {
         contents: &mut String,
         prev_pos: Option<Pos>,
         prev_attrs: Option<crate::attrs::Attrs>,
+        mut links: Option<&mut crate::links::Writer<'_>>,
     ) {
         let prev_attrs = prev_attrs.unwrap_or_default();
+        // Drawn again, it is still the same link.
+        let mut draw = |contents: &mut String, cell: &crate::Cell| {
+            let links = links.as_mut().filter(|_| cell.link() != 0);
+            let linked = links.is_some();
+            if let Some(links) = links {
+                links.switch(contents, cell.link());
+            }
+            contents.push_str(cell.contents());
+            if linked {
+                contents.push_str(crate::links::END);
+            }
+        };
         // writing a character to the last column of a row doesn't wrap the
         // cursor immediately - it waits until the next character is actually
         // drawn. it is only possible for the cursor to have this kind of
@@ -656,7 +684,7 @@ impl Grid {
                     crate::term::MoveTo::new(pos).write_buf(contents);
                 }
                 cell.attrs().write_escape_code_diff(contents, &prev_attrs);
-                contents.push_str(cell.contents());
+                draw(contents, cell);
                 prev_attrs.write_escape_code_diff(contents, cell.attrs());
             } else {
                 // if the cell doesn't have contents, we can't have gotten
@@ -703,7 +731,7 @@ impl Grid {
                                     contents,
                                     &prev_attrs,
                                 );
-                                contents.push_str(cell.contents());
+                                draw(contents, cell);
                                 prev_attrs.write_escape_code_diff(
                                     contents,
                                     cell.attrs(),
@@ -715,7 +743,7 @@ impl Grid {
                                 contents,
                                 &prev_attrs,
                             );
-                            contents.push_str(cell.contents());
+                            draw(contents, cell);
                             prev_attrs.write_escape_code_diff(
                                 contents,
                                 cell.attrs(),

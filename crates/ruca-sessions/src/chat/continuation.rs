@@ -7,7 +7,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-const MESSAGE: &str = "Your previous reply was interrupted. Check whether your last action completed before continuing. Do not repeat completed work. Continue where you left off.";
+pub(super) const MESSAGE: &str = "Your previous reply was interrupted. Check whether your last action completed before continuing. Do not repeat completed work. Continue where you left off.";
 
 /// The immutable target of an explicit Continue action. Keep it through
 /// retries instead of looking up a fresh latest turn when the request runs.

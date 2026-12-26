@@ -5,6 +5,7 @@ mod cells;
 pub(crate) mod claude_panel;
 mod context;
 mod contrast;
+mod cursor;
 pub(crate) mod feel;
 mod fonts;
 pub(crate) mod image_paste;
@@ -22,6 +23,7 @@ mod session_title;
 mod work;
 use crate::terminal_session::{Attachment, Copied};
 use crate::theme;
+pub(crate) use agent_state::AgentSession;
 pub(crate) use claude_panel::open_regular;
 use eframe::egui::{self, Color32, Event, FontId, Key, Modifiers, Pos2, Rect, Ui, Vec2};
 pub(crate) use feel::Feel;
@@ -286,9 +288,10 @@ impl Terminal {
         &self.cwd
     }
 
-    /// Whether it was started here with this command and still has its conversation.
-    pub(crate) fn runs(&self, argv: &[OsString]) -> bool {
-        self.conversation && self.argv.as_deref() == Some(argv)
+    /// The same for the agent of a chat that was started here to go on with it.
+    pub(crate) fn started_with_chat(mut self) -> Self {
+        self.conversation = true;
+        self
     }
 
     /// The command that starts the session again.
@@ -470,6 +473,7 @@ impl Terminal {
             return;
         }
         self.selection = None;
+        self.drag = None;
         self.found = None;
         self.find_at = None;
         self.session.clear();
@@ -527,6 +531,7 @@ impl Terminal {
         self.dragged = None;
         self.preedit.clear();
         self.selection = None;
+        self.drag = None;
         self.found = None;
         self.find_at = None;
         if let Err(error) = self.session.reset_input_modes() {
@@ -718,7 +723,10 @@ impl Terminal {
                             self.text_since(before.2 + up) == text
                         });
                     match (kept, &mut self.drag) {
-                        (Some(up), Some(drag)) => drag.from.0 += up,
+                        (Some(up), Some(drag)) => {
+                            drag.from.0.0 += up;
+                            drag.from.1.0 += up;
+                        }
                         (Some(_), None) => {}
                         (None, _) => self.selection = None,
                     }
@@ -734,6 +742,22 @@ impl Terminal {
             .filter(|(_, to)| to.0 >= oldest)
             .map(|(from, to)| (from.max((oldest, 0)), to));
         status
+    }
+
+    /// Tells the session how it is shown, for the programs that ask or follow it.
+    pub(crate) fn follow_view(&mut self, ctx: &egui::Context) {
+        let pass = ctx.cumulative_pass_nr();
+        // Behind another tab it is not drawn, and keeps what it last had.
+        let drawn = self.drawn.is_some_and(|last| last + 1 >= pass);
+        let view = ruca_terminal::View {
+            focused: Some(self.focused && drawn && ctx.input(|i| i.focused)),
+            colors: theme::terminal_prefs(ctx).palette.map(|p| p.told()),
+        };
+        if !self.ended {
+            // What cannot be written now is tried again. It is nothing that the user did, and
+            // what they type says what is wrong.
+            let _ = self.session.tell_view(view);
+        }
     }
 
     /// OSC 52: what a program copies goes to the clipboard, when the settings allow it. What it
@@ -901,29 +925,6 @@ impl Terminal {
         if let Err(err) = self.session.resize(rows, cols) {
             self.error = Some(err.to_string());
         }
-        if response.clicked() || response.drag_started() || std::mem::take(&mut self.focus) {
-            response.request_focus();
-            self.selection = None;
-            self.drag = None;
-        }
-        // A program that follows the pointer while a button is held gets the drag itself; Shift
-        // keeps it for a selection in this pane.
-        let drags = self.session.with_screen(|s| {
-            matches!(
-                s.mouse_protocol_mode(),
-                MouseProtocolMode::ButtonMotion | MouseProtocolMode::AnyMotion
-            )
-        }) && !ui.input(|i| i.modifiers.shift);
-        if response.dragged() && !drags {
-            self.drag_selection(ui, &response, area, cell, (rows, cols));
-        }
-        // Orca's copy on select: the selection goes to the clipboard as the drag ends.
-        if response.drag_stopped()
-            && theme::terminal_prefs(ui.ctx()).copy_on_select
-            && let Some(text) = self.copied_text(ui.ctx())
-        {
-            ui.ctx().copy_text(text);
-        }
         // A full-screen program gets the wheel and plain clicks itself: as mouse reports when it
         // asked for them, the wheel otherwise as arrow keys. Shift keeps both for this pane.
         let (mouse, sgr, alternate, application_cursor) = self.session.with_screen(|s| {
@@ -935,6 +936,41 @@ impl Terminal {
             )
         });
         let shift = ui.input(|i| i.modifiers.shift);
+        // Shift goes on with the selection from where it started. Where a program has the mouse,
+        // Shift is what starts one, so that only a single click goes on.
+        let several = response.double_clicked() || response.triple_clicked();
+        let extends = shift
+            && !ui.input(|i| i.modifiers.command)
+            && self.drag.is_some()
+            && (!mouse || response.clicked() && !several);
+        if response.clicked() || response.drag_started() || std::mem::take(&mut self.focus) {
+            response.request_focus();
+            if !extends {
+                self.selection = None;
+                self.drag = None;
+            }
+        }
+        // A program that follows the pointer while a button is held gets the drag itself; Shift
+        // keeps it for a selection in this pane.
+        let drags = self.session.with_screen(|s| {
+            matches!(
+                s.mouse_protocol_mode(),
+                MouseProtocolMode::ButtonMotion | MouseProtocolMode::AnyMotion
+            )
+        }) && !shift;
+        // Not Enter or Space, which egui takes for a click on what has the keyboard.
+        let clicked = response.clicked_by(egui::PointerButton::Primary);
+        let selects = clicked && (!mouse || shift);
+        if response.dragged() && !drags || selects {
+            self.drag_selection(ui, &response, area, cell, (rows, cols));
+        }
+        // Orca's copy on select: the selection goes to the clipboard as the drag ends.
+        if (response.drag_stopped() || selects)
+            && theme::terminal_prefs(ui.ctx()).copy_on_select
+            && let Some(text) = self.copied_text(ui.ctx())
+        {
+            ui.ctx().copy_text(text);
+        }
         let cell_at = |point: Pos2| {
             (
                 (((point.x - area.left()) / cell.x) as u16).min(cols - 1),
@@ -979,7 +1015,8 @@ impl Terminal {
         }
         // Orca's selection by click: a word on a double click, the whole line on a triple.
         if (!mouse || shift)
-            && (response.double_clicked() || response.triple_clicked())
+            && several
+            && !extends
             && let Some(pos) = response.interact_pointer_pos()
         {
             let (col, row) = cell_at(pos);
@@ -993,7 +1030,7 @@ impl Terminal {
                 (start as u16, end as u16)
             };
             let row = self.view_top() + usize::from(row);
-            self.selection = Some(((row, start), (row, end)));
+            self.select_from_click((row, start), (row, end));
             if prefs.copy_on_select
                 && let Some(text) = self.copied_text(ui.ctx())
             {
@@ -1035,6 +1072,7 @@ impl Terminal {
         }
         let focused = response.has_focus();
         self.focused = focused;
+        self.follow_view(ui.ctx());
         if !focused {
             self.keyboard.clear();
             self.preedit.clear();
@@ -1190,6 +1228,7 @@ impl Terminal {
                     match self.send_input(&bytes) {
                         Ok(()) => {
                             self.selection = None;
+                            self.drag = None;
                             self.feel.typed = true;
                             self.error = None;
                         }
@@ -1224,30 +1263,11 @@ impl Terminal {
                 // arrive in pieces there, and an unfinished one would be lost.
                 ui.output_mut(|o| o.ime = Some(egui::output::IMEOutput { rect, cursor_rect }));
             }
-            if focused && running && s.scrollback() == 0 {
-                // Orca's blinking cursor: half a second shown, half hidden.
-                let half_seconds = (ui.input(|i| i.time) * 2.0) as u64;
-                let shown = !prefs.cursor_blink || half_seconds.is_multiple_of(2);
-                if prefs.cursor_blink {
-                    ui.ctx().request_repaint_after(Duration::from_millis(500));
-                }
-                if !s.hide_cursor() && shown {
-                    let shape = match prefs.cursor_shape.as_str() {
-                        "block" => Rect::from_min_size(cursor, cell),
-                        "underline" => Rect::from_min_size(
-                            cursor + egui::vec2(0.0, cell.y - 2.0),
-                            egui::vec2(cell.x, 2.0),
-                        ),
-                        _ => cursor_rect,
-                    };
-                    // A block shows the character under it through its translucence.
-                    let fill = if prefs.cursor_shape == "block" {
-                        colors.cursor.gamma_multiply(0.5)
-                    } else {
-                        colors.cursor
-                    };
-                    let fill = fill.gamma_multiply(prefs.feel.cursor_opacity);
-                    painter.rect_filled(shape, 0, fill);
+            if running && s.scrollback() == 0 {
+                if !s.hide_cursor() {
+                    let active = focused && ui.input(|i| i.focused);
+                    let (at, style) = (Rect::from_min_size(cursor, cell), s.cursor_style());
+                    cursor::paint(ui, &painter, at, style, &prefs, colors.cursor, active);
                 }
                 if !self.preedit.is_empty() {
                     painter.text(
@@ -1275,7 +1295,18 @@ impl Terminal {
                 .session
                 .with_screen(|s| cells::Line::read(s, row, cols));
             let cwd = self.session.reported_dir().unwrap_or(&self.cwd);
-            if let Some((columns, link)) = links::at(&line, column, workspace, cwd, command) {
+            let given = self
+                .session
+                .with_screen(|s| links::given(s, row, column as u16));
+            // Text that a program linked itself leads where the program says, or nowhere.
+            let by_program = given.is_some();
+            let found = match given {
+                Some((columns, uri)) => {
+                    links::target(&uri, workspace, command).map(|link| (columns, link))
+                }
+                None => links::at(&line, column, workspace, cwd, command),
+            };
+            if let Some((columns, link)) = found {
                 let url = matches!(link, Link::Url(_));
                 let plain = |choice: &str| match choice {
                     "open" => Some(LinkClick::Open),
@@ -1289,7 +1320,7 @@ impl Terminal {
                     } else {
                         LinkClick::Open
                     })
-                } else if url {
+                } else if url && !shift {
                     plain(&prefs.plain_click)
                 } else {
                     None
@@ -1309,17 +1340,28 @@ impl Terminal {
                         (1.0, colors.foreground),
                     );
                 }
-                if url && !command && prefs.plain_click == "actions" {
-                    let hint = if cfg!(target_os = "macos") {
+                let hint = (url && !command && prefs.plain_click == "actions").then_some(
+                    if cfg!(target_os = "macos") {
                         "Click for actions, Shift+Cmd+click for system browser"
                     } else {
                         "Click for actions, Shift+Ctrl+click for system browser"
-                    };
+                    },
+                );
+                if by_program {
+                    // At once: the text may name another address than the one that opens.
+                    egui::Tooltip::for_widget(&response)
+                        .at_pointer()
+                        .gap(12.0)
+                        .show(|ui| {
+                            ui.label(links::told(&link));
+                            if let Some(hint) = hint {
+                                ui.weak(hint);
+                            }
+                        });
+                } else if let Some(hint) = hint {
                     let _ = response.clone().on_hover_text(hint);
                 }
-                if response.clicked()
-                    && let Some(click) = click
-                {
+                if clicked && let Some(click) = click {
                     opened = Some((link.clone(), click));
                 }
                 if response.middle_clicked()
@@ -1783,12 +1825,7 @@ fn color(color: Color, default: Color32, ansi: &[u32; 16]) -> Color32 {
         Color::Default => default,
         Color::Rgb(r, g, b) => Color32::from_rgb(r, g, b),
         Color::Idx(i @ 0..=15) => rgb(ansi[usize::from(i)]),
-        Color::Idx(i @ 16..=231) => {
-            let v = [0, 95, 135, 175, 215, 255];
-            let n = usize::from(i - 16);
-            Color32::from_rgb(v[n / 36], v[(n / 6) % 6], v[n % 6])
-        }
-        Color::Idx(i) => Color32::from_gray(8 + (i - 232) * 10),
+        Color::Idx(i) => rgb(ruca_terminal::fixed_color(i)),
     }
 }
 

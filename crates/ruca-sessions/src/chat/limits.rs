@@ -12,7 +12,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-const MESSAGE: &str = "Continue where you left off. Retry with the same models you were using, including for subagents.";
+pub(super) const MESSAGE: &str = "Continue where you left off. Retry with the same models you were using, including for subagents.";
 /// Orca's rule: a reset missed by more than a day is left to the person.
 const MAX_OVERDUE_MS: u64 = 24 * 60 * 60 * 1000;
 const MAX_WAIT_MS: u64 = 31 * 24 * 60 * 60 * 1000;

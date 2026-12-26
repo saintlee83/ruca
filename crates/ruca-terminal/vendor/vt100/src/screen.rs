@@ -116,6 +116,10 @@ pub struct Screen {
     mouse_protocol_encoding: MouseProtocolEncoding,
     cursor_style: CursorStyle,
 
+    links: crate::links::Links,
+    /// What the text that is printed now leads to, or zero.
+    link: u16,
+
     last_char: Option<char>,
 }
 
@@ -147,6 +151,9 @@ impl Screen {
             mouse_protocol_mode: MouseProtocolMode::default(),
             mouse_protocol_encoding: MouseProtocolEncoding::default(),
             cursor_style: CursorStyle::default(),
+
+            links: crate::links::Links::default(),
+            link: 0,
 
             last_char: None,
         }
@@ -389,8 +396,10 @@ impl Screen {
         } else {
             "\x1b[?47l"
         });
-        // The reader may still have a region or line drawing of its own.
-        contents.push_str("\x1b[?6l\x1b[r\x1b[m");
+        // The reader may still have a region, line drawing, a link or a cursor
+        // of its own.
+        contents.push_str("\x1b[?6l\x1b[r\x1b[m\x1b[0 q");
+        contents.push_str(crate::links::END);
         // This comes first, since it moves the cursor.
         self.saved_attrs.write_escape_code_diff(
             &mut contents,
@@ -404,6 +413,10 @@ impl Screen {
         self.grid().write_region_formatted(&mut contents);
         self.write_input_mode_formatted(&mut contents);
         self.charsets.write_formatted(&mut contents);
+        if self.link != 0 {
+            crate::links::Writer::new(&self.links)
+                .switch(&mut contents, self.link);
+        }
         contents
     }
 
@@ -433,7 +446,8 @@ impl Screen {
 
     fn write_contents_formatted(&self, contents: &mut String) {
         crate::term::HideCursor::new(self.hide_cursor()).write_buf(contents);
-        let prev_attrs = self.grid().write_contents_formatted(contents);
+        let prev_attrs =
+            self.grid().write_contents_formatted(contents, &self.links);
         self.attrs.write_escape_code_diff(contents, &prev_attrs);
     }
 
@@ -508,6 +522,7 @@ impl Screen {
         width: u16,
     ) -> impl Iterator<Item = String> + '_ {
         let mut wrapping = false;
+        let mut links = crate::links::Writer::new(&self.links);
         self.grid().visible_rows().enumerate().map(move |(i, row)| {
             // number of rows in a grid is stored in a u16 (see Size), so
             // visible_rows can never return enough rows to overflow here
@@ -521,6 +536,7 @@ impl Screen {
                 wrapping,
                 None,
                 None,
+                &mut links,
             );
             if start == 0 && width == self.grid.size().cols() {
                 wrapping = row.wrapped();
@@ -757,7 +773,7 @@ impl Screen {
     fn write_cursor_state_formatted(&self, contents: &mut String) {
         crate::term::HideCursor::new(self.hide_cursor()).write_buf(contents);
         self.grid()
-            .write_cursor_position_formatted(contents, None, None);
+            .write_cursor_position_formatted(contents, None, None, None);
 
         // we don't just call write_attributes_formatted here, because that
         // would still be confusing - consider the case where the user sets
@@ -772,6 +788,25 @@ impl Screen {
     #[must_use]
     pub fn cell(&self, row: u16, col: u16) -> Option<&crate::Cell> {
         self.grid().visible_cell(crate::grid::Pos { row, col })
+    }
+
+    /// What the program said the text of a cell leads to, with OSC 8. It is
+    /// the program's word: neither the text nor the target was checked.
+    #[must_use]
+    pub fn link(&self, row: u16, col: u16) -> Option<&str> {
+        let mut cell = self.cell(row, col)?;
+        if cell.is_wide_continuation() {
+            cell = self.cell(row, col.checked_sub(1)?)?;
+        }
+        Some(self.links.get(cell.link())).filter(|uri| !uri.is_empty())
+    }
+
+    /// The text that is printed from now on leads to `uri`, or nowhere.
+    pub(crate) fn set_link(&mut self, uri: &str) {
+        let cells = self.grid.cells_mut();
+        // The rows of the program in front count as the newest.
+        let cells = self.alternate_grid.cells_mut().chain(cells);
+        self.link = self.links.add(uri, cells);
     }
 
     /// A cell of a row counted from the first one that was printed, as in
@@ -1055,15 +1090,15 @@ impl Screen {
         let attrs = self.attrs;
         let old = self.grid_mut().drawing_cell_mut(old_pos).unwrap();
         let contents = old.contents().to_string();
+        let link = old.link();
         old.clear(attrs);
         // Reuse the same padded wrap as a glyph that started out wide.
         self.grid_mut().col_dec(1);
         self.grid_mut().col_wrap(2, false, on_row);
         let next = self.grid().pos();
-        self.grid_mut()
-            .drawing_cell_mut(next)
-            .unwrap()
-            .set_contents(&contents, attrs);
+        let cell = self.grid_mut().drawing_cell_mut(next).unwrap();
+        cell.set_contents(&contents, attrs);
+        cell.set_link(link);
         self.grid_mut().col_inc(2);
         next
     }
@@ -1201,6 +1236,7 @@ impl<CB: crate::Callbacks> WrappedScreen<CB> {
         };
         let pos = screen.grid().pos();
         let attrs = screen.attrs;
+        let link = screen.link;
 
         let Some(width) = screen.calculate_width(c) else {
             return;
@@ -1223,6 +1259,7 @@ impl<CB: crate::Callbacks> WrappedScreen<CB> {
 
             let cell = screen.grid_mut().drawing_cell_mut(base_pos).unwrap();
             cell.set(c, attrs);
+            cell.set_link(link);
             if single_column {
                 cell.set_wide(false);
             }

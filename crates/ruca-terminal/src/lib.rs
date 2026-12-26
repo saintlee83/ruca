@@ -17,8 +17,12 @@ mod pty;
 #[cfg(feature = "pty")]
 pub use pty::{PtySession, reset_input_modes};
 #[cfg(feature = "pty")]
+mod view;
+#[cfg(feature = "pty")]
+pub use view::{View, ViewColors, fixed_color};
+#[cfg(feature = "pty")]
 pub use vt100::{
-    Callbacks, Color, MouseProtocolEncoding, MouseProtocolMode, Parser, Screen,
+    Callbacks, Color, CursorStyle, MouseProtocolEncoding, MouseProtocolMode, Parser, Screen,
     normalize_osc_terminators,
 };
 

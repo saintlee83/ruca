@@ -77,14 +77,15 @@ fn files_go_with_the_question_they_were_dropped_on_and_show_in_the_transcript() 
     let mut h = f.window(root.path());
     h.state_mut().add_to_composer("My draft");
     until(&mut h, "the card", |h| says(h, "Which color?"));
-    press(&mut h, "Red");
     drop(&mut h, &[&notes]);
     // The same file is there once. The composer has none of it.
     drop(&mut h, &[&notes]);
     until(&mut h, "the file", |h| says(h, "메모 (1).bin · 10 B"));
     assert!(h.state().documents.is_empty() && h.state().pictures.is_empty());
-    press(&mut h, "Next");
-    assert!(!says(&h, "메모 (1).bin · 10 B"));
+    press(&mut h, "Red");
+    until(&mut h, "the next question", |h| {
+        !says(h, "메모 (1).bin · 10 B")
+    });
     press(&mut h, "Code");
     write(&mut h, FIELD, "See these");
     drop(&mut h, &[&shot, &notes]);
@@ -150,7 +151,6 @@ fn a_question_that_ended_gives_back_what_was_attached() -> io::Result<()> {
     assert!(ready(&h) && says(&h, "Read this"));
     assert_eq!(h.state().composer(), "My draft");
     press(&mut h, "B");
-    press(&mut h, "Submit");
     until(&mut h, "the answer", |_| f.answer(&second).is_some());
     let answer = f.answer(&second).unwrap();
     assert_eq!(answer["picked"], json!([{"options":[1],"other":""}]));
@@ -390,7 +390,7 @@ fn a_card_is_not_changed_while_its_files_are_sent() -> io::Result<()> {
     let mut h = f.window(root.path());
     image_paste::install_image_paste(&h.ctx);
     until(&mut h, "the card", |h| says(h, "First?"));
-    write(&mut h, FIELD, "Look");
+    write(&mut h, FIELD, "");
     let (go, wait) = mpsc::channel();
     image_paste::inject(
         &h.ctx,
@@ -401,8 +401,16 @@ fn a_card_is_not_changed_while_its_files_are_sent() -> io::Result<()> {
         .events
         .push(marker.expect("the answer's field takes a picture"));
     h.run_steps(2);
+    // A choice does not go on by itself without it.
+    press(&mut h, "A");
+    h.run_steps(4);
+    assert!(says(&h, "Question 1 of 2"));
+    write(&mut h, FIELD, "Look");
     press(&mut h, "Next");
     assert!(says(&h, "Question 1 has a file that is not ready."));
+    // The last choice does not send the answer without it.
+    press(&mut h, "A");
+    assert!(h.state().asks.work.is_none() && says(&h, "Question 2 of 2"));
     // It gets ready while another question is shown.
     go.send(raster(ImageFormat::Png, 13, 17)).unwrap();
     until(&mut h, "Submit", |h| {

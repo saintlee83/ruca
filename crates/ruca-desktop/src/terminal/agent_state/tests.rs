@@ -613,3 +613,24 @@ fn a_first_prompt_typed_to_codex_counts_too() -> io::Result<()> {
     assert_eq!(turn("working"), Some(own));
     Ok(())
 }
+
+#[test]
+fn a_pick_in_a_menu_of_the_prompt_can_be_another_session() -> io::Result<()> {
+    let temp = tempfile::tempdir()?;
+    let mut f = Fixture::new(&temp.path().canonicalize()?)?;
+    let id = "11111111-1111-4111-8111-111111111111";
+    let mut types = |keys: &[u8], state: &str| {
+        f.pane()
+            .started_with(&["codex", "resume", id].map(Into::into));
+        f.prints(&codex(state));
+        f.pane().poll();
+        f.pane().note_input(keys);
+        f.pane().agent_session().unwrap().is("codex", id)
+    };
+    assert!(types(b"Fix the build\r", "idle"));
+    // What it offers for a command it wants to run.
+    assert!(types(b"\x1b[B\r", "blocked"));
+    // `/resume` from the lines before, or a session in its list of agents.
+    assert!(!types(b"\x1b[A\r", "idle"));
+    Ok(())
+}
