@@ -237,11 +237,9 @@ pub(super) fn query(
         );
     }
     if method == "terminal.subscribe" {
-        return super::terminal_stream::page(
-            &session,
-            &info.state,
-            p.get("position").and_then(Value::as_u64),
-        );
+        let position = p["position"].as_u64();
+        let after = position.map(|at| (at, p["cleared"].as_u64().unwrap_or(0)));
+        return super::terminal_stream::page(&session, &info.state, after);
     }
     if method == "terminal.show" {
         let writable = *control && info.state == State::Running && binding == Some(true);

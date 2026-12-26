@@ -39,7 +39,7 @@ fn whereabouts(path: &Path, place: &Place) -> String {
             disk.display()
         ),
         Place::Empty => "There is only an empty folder now. It was emptied, or it is where a disk is connected that is away: Ruca cannot tell which. Connect the disk to get the workspace back.".into(),
-        Place::Taken => "What is at its path now is no worktree of this project, and stays as it is. If these are its files and only its .git file is gone, run git worktree repair in the project to get the workspace back.".into(),
+        Place::Taken => "What is at its path now is no worktree of this project, and stays as it is. If these are its files and only its .git file is gone, run git worktree repair in the project to get the workspace back. The workspace can also be on a disk that is connected here at other times: Ruca cannot tell.".into(),
         Place::Gone(first) => {
             let first = if first == path {
                 "Its folder is not there.".to_owned()
@@ -77,6 +77,7 @@ fn goes(plan: &Registration, terminals: usize) -> Vec<String> {
             plural(terminals, "open terminal", "open terminals")
         ));
     }
+    lines.push("What Ruca keeps for it: its name, notes, links, review notes and open tabs".into());
     lines
 }
 

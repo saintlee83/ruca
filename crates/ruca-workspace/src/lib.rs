@@ -595,7 +595,11 @@ impl Store {
             // Ruca itself took away the folder of these, and can put it back. If that cannot be
             // read, they are listed, and to drop one is refused with the reason.
             let returning = git::missing::returning(self, project).unwrap_or_default();
-            missing.retain(|row| !returning.contains(&row.workspace.path));
+            missing.retain(|row| {
+                let path = &row.workspace.path;
+                // One that cannot be looked at can still be there.
+                !returning.contains(path) && matches!(path.join(".git").try_exists(), Ok(false))
+            });
         }
         Ok((active, hidden, LeftOut { unnamed, missing }))
     }

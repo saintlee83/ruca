@@ -103,6 +103,8 @@ pub struct Terminal {
     pub(crate) find_focus: bool,
     /// The command the session was started with here; `None` for one found running.
     argv: Option<Vec<OsString>>,
+    /// What that command found in its environment beside the usual.
+    variables: Vec<(OsString, OsString)>,
     /// The last pass it was drawn in.
     drawn: Option<u64>,
     /// As of the last frame it was shown.
@@ -277,6 +279,7 @@ impl Terminal {
         )?;
         // Started again, it is a new conversation and needs another ID.
         terminal.started_with(argv);
+        terminal.variables = variables.to_vec();
         terminal.session_title = session_title::Follow::launched(launch);
         Ok(terminal)
     }
@@ -296,6 +299,15 @@ impl Terminal {
     /// Whether it was started here with this command and still has its conversation.
     pub(crate) fn runs(&self, argv: &[OsString]) -> bool {
         self.conversation && self.argv.as_deref() == Some(argv)
+    }
+
+    /// The variables that `argv` needs if it is the command of this terminal, started again.
+    pub(crate) fn variables_for(&self, argv: &[OsString]) -> Vec<(OsString, OsString)> {
+        if self.argv.as_deref() == Some(argv) {
+            self.variables.clone()
+        } else {
+            vec![]
+        }
     }
 
     /// The command that starts the session again.
@@ -337,6 +349,7 @@ impl Terminal {
             prompt: None,
             asked: work::Asked::Over,
             argv: None,
+            variables: vec![],
             ended: false,
             working: false,
             waiting: false,

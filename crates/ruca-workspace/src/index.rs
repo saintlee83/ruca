@@ -343,6 +343,14 @@ pub fn sequence_command(
 pub fn change_branch(worktree: &Path, action: BranchAction<'_>) -> io::Result<String> {
     let mut cmd = checkout(worktree)?;
     let mut result_ref = String::from("HEAD");
+    if let BranchAction::FastForward { .. }
+    | BranchAction::CherryPick { .. }
+    | BranchAction::Revert { .. }
+    | BranchAction::Merge { .. } = action
+    {
+        // Git would do these, and then an abort could not take the patches off the branch again.
+        activity::no_am(worktree, "adding other commits")?;
+    }
     match action {
         BranchAction::Create { name, start } | BranchAction::CreateAndSwitch { name, start } => {
             git::check_branch(worktree, name)?;

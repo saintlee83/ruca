@@ -202,6 +202,47 @@ async fn two_read_only_streams_have_independent_output_and_finish_cleanly() -> R
 }
 
 #[tokio::test]
+async fn a_viewer_that_has_seen_all_output_is_told_of_a_clear() -> Result<()> {
+    let temp = tempdir()?;
+    let home = temp.path().join("home");
+    let work = temp.path().join("project");
+    fs::create_dir(&work)?;
+    Store::new(home.clone()).add_as(&work, ProjectKind::Folder)?;
+    let link = home.join("link");
+    let _host = start(
+        &home,
+        "127.0.0.1:0",
+        &link,
+        None,
+        false,
+        &[("--share-terminals", &work)],
+    )?;
+    let terminal = start_pty(&home, &work)?;
+    let mut peer = Peer::open(&link).await?;
+    let id = terminal.0.id();
+    let shown = peer
+        .call("terminal.subscribe", json!({ "terminal": id }))
+        .await?;
+    assert_eq!(shown["result"]["lines"], json!(["READY"]));
+    assert_eq!(shown["result"]["truncated"], false);
+    assert!(terminal.0.request_clear()?);
+    // Nothing is printed after it.
+    let shown = tokio::time::timeout(Duration::from_secs(20), peer.recv()).await??;
+    assert_eq!(shown["result"]["type"], "scrollback");
+    assert_eq!(shown["result"]["lines"], json!([]));
+    let screen = shown["result"]["serialized"].as_str().unwrap();
+    assert!(!screen.contains("READY"), "{screen}");
+    // One that comes later misses nothing that is still there.
+    let mut late = Peer::open(&link).await?;
+    let shown = late
+        .call("terminal.subscribe", json!({ "terminal": id }))
+        .await?;
+    assert_eq!(shown["result"]["lines"], json!([]));
+    assert_eq!(shown["result"]["truncated"], false);
+    Ok(())
+}
+
+#[tokio::test]
 async fn json_stream_credit_uses_utf16_and_is_bound_to_one_socket() -> Result<()> {
     let temp = tempdir()?;
     let home = temp.path().join("home");

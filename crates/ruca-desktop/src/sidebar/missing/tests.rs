@@ -33,6 +33,10 @@ fn a_worktree_without_its_folder_is_listed_and_dropped_once_that_is_confirmed() 
     assert!(says(&h, &topic.path.display().to_string()));
     assert!(says(&h, "Ruca cannot tell which"));
     assert!(says(&h, "The staged changes in 1 file: new"));
+    assert!(says(
+        &h,
+        "its name, notes, links, review notes and open tabs"
+    ));
     assert!(says(&h, "The branch topic stays"));
 
     let project = h.state().project.clone().unwrap();
@@ -55,6 +59,21 @@ fn a_worktree_without_its_folder_is_listed_and_dropped_once_that_is_confirmed() 
     git(&project.path, &["rev-parse", "--verify", "topic"])?;
     assert!(topic.path.with_file_name("aside/new").is_file());
     Ok(())
+}
+
+#[test]
+fn whatever_is_at_the_path_the_disk_can_be_away() {
+    let path = Path::new("/work/topic");
+    let gone = Place::Gone("/work".into());
+    for place in [
+        Place::Disk("/mnt/a".into()),
+        Place::Empty,
+        Place::Taken,
+        gone,
+    ] {
+        let text = whereabouts(path, &place);
+        assert!(text.contains("disk"), "{text}");
+    }
 }
 
 #[test]

@@ -211,12 +211,14 @@ impl Desktop {
                 .terminals()
                 .flat_map(|s| s.leaves())
                 .find(|t| t.id() == pane)?;
-            Some(StartDirectory::Inherit {
+            let directory = StartDirectory::Inherit {
                 startup: terminal.startup_cwd().to_owned(),
                 reported: terminal.reported_dir(),
-            })
+            };
+            Some((directory, terminal.variables_for(&argv)))
         });
-        let directory = inherited.unwrap_or_else(|| StartDirectory::Exact(workspace.clone()));
+        let (directory, variables) =
+            inherited.unwrap_or_else(|| (StartDirectory::Exact(workspace.clone()), vec![]));
         self.launch_terminal(
             ctx,
             Placement {
@@ -224,7 +226,7 @@ impl Desktop {
                 directory,
                 beside,
                 second,
-                variables: vec![],
+                variables,
             },
             argv,
             source,

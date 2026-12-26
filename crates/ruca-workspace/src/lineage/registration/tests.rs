@@ -188,6 +188,26 @@ fn a_registration_that_protects_something_stays() -> io::Result<()> {
     Ok(())
 }
 
+#[cfg(unix)]
+#[test]
+fn a_worktree_that_cannot_be_looked_at_is_not_missing() -> io::Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    let f = fixture()?;
+    let closed = f.dir.path().join("closed");
+    fs::create_dir(&closed)?;
+    let other = closed.join("other");
+    f.store.create_worktree(&f.project, "other", Some(&other))?;
+    fs::remove_dir_all(&f.path)?;
+    let allow = |mode| fs::set_permissions(&closed, fs::Permissions::from_mode(mode));
+    allow(0o000)?;
+    let listed = f.store.checkouts(&f.project);
+    allow(0o700)?;
+    let (_, _, left_out) = listed?;
+    let missing: Vec<_> = left_out.missing.iter().map(|m| &m.workspace.path).collect();
+    assert_eq!(missing, [&f.path]);
+    Ok(())
+}
+
 #[test]
 fn a_disk_that_is_away_is_told_from_a_folder_that_is_gone() -> io::Result<()> {
     let dir = tempfile::tempdir()?;
