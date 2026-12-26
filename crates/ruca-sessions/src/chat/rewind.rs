@@ -134,8 +134,10 @@ pub struct Rewind {
     pub later: u64,
     /// Pictures of those.
     pub pictures: u64,
-    /// Files of those, and of the user's answers to the agent, this turn's too.
+    /// Files of those, and of the user's answers in the turns after this one.
     pub files: u64,
+    /// Files of the user's answers in this turn.
+    pub answered: u64,
     /// Where the agent goes on from. None when the next message starts a new session.
     from: Option<Point>,
     /// The chat's last turn, and how it ended.
@@ -452,12 +454,17 @@ impl Chats {
                 |r| r.get(0),
             )
             .map_err(db_err)?;
-        let files: u64 = self
+        let (files, answered): (u64, u64) = self
             .db
             .query_row(
-                &format!("SELECT count(*) FROM {FILES} WHERE NOT instr(?3,id)"),
+                &format!(
+                    "SELECT count(*)-coalesce(sum(answered),0),coalesce(sum(answered),0) FROM
+                        (SELECT EXISTS(SELECT 1 FROM chat_asks q JOIN turns t ON t.session=q.session
+                            WHERE t.chat=?1 AND t.number=?2 AND instr(q.said,id)) AS answered
+                         FROM {FILES} WHERE NOT instr(?3,id))"
+                ),
                 params![key, turn, prompt],
-                |r| r.get(0),
+                |r| Ok((r.get(0)?, r.get(1)?)),
             )
             .map_err(db_err)?;
         Ok(Rewind {
@@ -469,6 +476,7 @@ impl Chats {
             later,
             pictures,
             files,
+            answered,
             from: self.before_turn(info.provider, &key, turn)?,
             last,
         })

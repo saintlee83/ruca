@@ -127,7 +127,12 @@ impl Preview {
                     if item.name != name || !item.ready {
                         return Err(io::Error::other("This attachment changed."));
                     }
-                    Text::new(bytes, item.size > READ_CHUNK as u64)
+                    let text = Text::new(bytes, item.size > READ_CHUNK as u64)?;
+                    if text.includable {
+                        // Before the button for it is there, so that it can't be gone by then.
+                        chats.attachment_drafted(chat, id)?;
+                    }
+                    Ok(text)
                 })
             }
             Source::Local { path, .. } => {

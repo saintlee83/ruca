@@ -210,7 +210,7 @@ impl Chats {
         let review = Review {
             bot_id: id,
             revision: bot.role.revision()?,
-            empty: empty(&tx, id)? && self.count_bot_skills(id)? == 0,
+            empty: empty(&tx, id)? && self.bot_skill_names(id)?.is_empty(),
         };
         tx.commit().map_err(db_err)?;
         Ok(review)
@@ -234,7 +234,7 @@ impl Chats {
             return Ok(false);
         }
         let profile = self.bot(id)?;
-        let unused = empty(&tx, id)? && self.count_bot_skills(id)? == 0;
+        let unused = empty(&tx, id)? && self.bot_skill_names(id)?.is_empty();
         if profile.role.revision()? != revision || !unused {
             return Err(invalid(
                 "Review the current role and remove only an unused bot",

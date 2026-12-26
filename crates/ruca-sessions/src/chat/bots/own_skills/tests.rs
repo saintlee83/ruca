@@ -11,7 +11,7 @@ fn skill(folder: &Path) -> io::Result<Contents> {
 #[test]
 fn a_skill_is_kept_whole_under_its_bot_and_never_replaced() -> io::Result<()> {
     let (root, chats, bot) = fixture()?;
-    assert_eq!(chats.count_bot_skills(bot)?, 0);
+    assert_eq!(chats.bot_skill_names(bot)?.len(), 0);
     let source = root.path().join("pdf");
     let pdf = skill(&source)?;
     chats.add_bot_skill(bot, "pdf", &pdf)?;
@@ -35,7 +35,7 @@ fn a_skill_is_kept_whole_under_its_bot_and_never_replaced() -> io::Result<()> {
     }
     // Nothing is left of what was refused.
     assert_eq!(folder.read_dir()?.count(), 1);
-    assert_eq!(chats.count_bot_skills(bot)?, 1);
+    assert_eq!(chats.bot_skill_names(bot)?.len(), 1);
 
     chats.remove_bot_skill(bot, "pdf")?;
     assert_eq!(folder.read_dir()?.count(), 0);
@@ -64,7 +64,7 @@ fn a_working_bot_keeps_its_skills_and_a_deleted_one_takes_them_along() -> io::Re
     assert!(error.contains("then remove the skill"), "{error}");
     // Another one does not touch what the turn reads.
     chats.add_bot_skill(bot, "docs", &pdf)?;
-    assert_eq!(chats.count_bot_skills(bot)?, 2);
+    assert_eq!(chats.bot_skill_names(bot)?.len(), 2);
     chats
         .db
         .execute("UPDATE turns SET state='completed'", [])
@@ -74,19 +74,19 @@ fn a_working_bot_keeps_its_skills_and_a_deleted_one_takes_them_along() -> io::Re
     assert_eq!(shown.skills, 2);
     chats.remove_bot_skill(bot, "docs")?;
     assert!(chats.delete_bot(bot, &shown).is_err());
-    assert_eq!(chats.count_bot_skills(bot)?, 1);
+    assert_eq!(chats.bot_skill_names(bot)?.len(), 1);
     let shown = chats.review_bot_deletion(bot)?;
     chats.delete_bot(bot, &shown)?;
     assert!(!chats.bot_plugin(bot).exists());
     assert!(chats.add_bot_skill(bot, "pdf", &pdf).is_err());
     assert!(!chats.bot_plugin(bot).exists());
-    assert_eq!(chats.count_bot_skills(other)?, 1);
+    assert_eq!(chats.bot_skill_names(other)?.len(), 1);
 
     // The check for an unused bot does not take away what nobody asked about.
     let review = chats.review_bot_removal(other)?;
     assert!(!review.empty);
     assert!(chats.remove_empty_bot(other, &review.revision).is_err());
-    assert_eq!(chats.count_bot_skills(other)?, 1);
+    assert_eq!(chats.bot_skill_names(other)?.len(), 1);
     chats.remove_bot_skill(other, "pdf")?;
     let review = chats.review_bot_removal(other)?;
     assert!(review.empty && chats.remove_empty_bot(other, &review.revision)?);

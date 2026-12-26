@@ -186,6 +186,39 @@ fn refused_batches_release_only_their_own_unclaimed_uploads() -> io::Result<()> 
     Ok(())
 }
 
+#[test]
+fn a_message_names_no_file_that_was_cleaned_up_while_the_computer_slept() -> io::Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let profile = tmp.path().join("profile");
+    let chats = Store::at(&profile)?.chats()?;
+    let chat = chats.create(tmp.path(), Provider::Claude)?;
+    let files = ["one.pdf", "two.pdf"].map(|name| File::saved(name.into(), b"text".to_vec()));
+    let send = || {
+        let (copies, worker) = (files.to_vec(), Path::new("no-worker"));
+        deliver(
+            &chats,
+            chat,
+            "Read".into(),
+            ("", copies),
+            vec![],
+            true,
+            worker,
+        )
+    };
+    // Days go by once the first one is stored.
+    let slept = "CREATE TRIGGER slept AFTER INSERT ON chat_attachments
+        BEGIN UPDATE chat_attachments SET updated=1 WHERE id!=NEW.id; END";
+    let db = rusqlite::Connection::open(profile.join("sessions/chats.sqlite3")).unwrap();
+    db.execute_batch(slept).unwrap();
+    let error = send().unwrap_err().to_string();
+    assert!(error.contains("no longer stored"), "{error}");
+    assert!(chats.queue_list(chat)?.is_empty() && chats.attachments(chat)?.is_empty());
+    db.execute_batch("DROP TRIGGER slept").unwrap();
+    assert!(send()?.is_some());
+    assert_eq!(chats.attachments(chat)?.len(), 2);
+    Ok(())
+}
+
 fn wait(h: &mut Harness<'_, Chat>, done: impl Fn(&Chat) -> bool) {
     let until = Instant::now() + Duration::from_secs(8);
     loop {

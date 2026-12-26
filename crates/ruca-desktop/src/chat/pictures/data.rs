@@ -328,7 +328,7 @@ impl File {
     }
 
     pub fn upload(&self, chats: &Chats, chat: Uuid) -> io::Result<Uuid> {
-        let item = chats.attachment_start(chat, &self.name, self.bytes.len() as u64, None)?;
+        let item = chats.attachment_to_send(chat, &self.name, self.bytes.len() as u64)?;
         let save = || -> io::Result<()> {
             for (index, chunk) in self.bytes.chunks(WRITE_CHUNK).enumerate() {
                 chats.attachment_append(chat, item.id, (index * WRITE_CHUNK) as u64, chunk)?;
@@ -413,6 +413,7 @@ pub(in crate::chat) fn deliver(
         for file in files {
             ids.push(file.upload(chats, chat)?);
         }
+        chats.renew_attachments(chat, &[&kept[..], &ids].concat())?;
         if queue {
             return chats.queue_add_with_images(chat, text, &ids).map(Some);
         }

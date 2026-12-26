@@ -373,6 +373,55 @@ fn a_bot_marked_as_read_has_no_open_chat_that_activity_calls_unread() -> io::Res
 }
 
 #[test]
+fn marking_a_bots_chat_in_activity_marks_it_for_the_bot() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let (mut h, [_, middle, _]) = three(root.path())?;
+    let home = h.state().sessions.chats()?.open_bot_thread(middle, HOME)?;
+    turn(root.path(), home, "completed")?;
+    let app = h.state_mut();
+    let here = app.workspace.clone().unwrap();
+    // Behind another tab, as the one in front is read by itself.
+    let chat = Tab::Conversation(home, "Home".into());
+    app.benches
+        .insert(here, Tabs::new(vec![Tab::Browser, chat], 0));
+    app.mark_items(&[ThreadKey::Chat(home)], false);
+    app.bot_list.invalidate();
+    let unread = |h: &Window| {
+        let mut rows = h.state().bot_list.rows.iter();
+        let bot = rows.any(|row| row.bot.id == middle && row.matches(Show::Unread));
+        (bot, h.state().unread_threads())
+    };
+    wait(&mut h, |h| unread(h) == (true, 1));
+    h.state_mut().activity_view = true;
+    pressed(&mut h, "Thread list options");
+    pressed(&mut h, "Mark all read");
+    wait(&mut h, |h| unread(h) == (false, 0));
+    // One mark for both, also the other way.
+    let ctx = h.ctx.clone();
+    h.state_mut()
+        .mark_shown(&ctx, &[ThreadKey::Chat(home)], false);
+    wait(&mut h, |h| unread(h) == (true, 1));
+    assert_eq!(h.state().error, None);
+    Ok(())
+}
+
+#[test]
+fn the_key_that_ends_a_syllable_does_not_save_a_bots_name() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let (mut h, [_, _, zebra]) = three(root.path())?;
+    let chats = h.state().sessions.chats()?;
+    h.state_mut().renaming_bot = Some((zebra, "Zebra ".into()));
+    h.run_steps(3);
+    crate::tests::end_syllable(&mut h);
+    assert!(h.state().renaming_bot.is_some());
+    assert_eq!(chats.bot(zebra)?.role.name, "Zebra");
+    key(&mut h, Modifiers::NONE, Key::Enter);
+    assert!(h.state().renaming_bot.is_none());
+    assert!(chats.bot(zebra)?.role.name.contains('한'));
+    Ok(())
+}
+
+#[test]
 fn a_renamed_bot_is_found_by_its_new_name_at_once() -> io::Result<()> {
     let root = tempfile::tempdir()?;
     let (mut h, [_, _, zebra]) = three(root.path())?;

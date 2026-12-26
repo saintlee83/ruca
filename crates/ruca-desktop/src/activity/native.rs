@@ -69,11 +69,26 @@ impl Cached {
 }
 
 impl Feed {
+    /// The result a row shows, if the chat has one.
+    pub(super) fn result(&self, id: Uuid) -> Option<String> {
+        self.rows.get(&id)?.snapshot.result()
+    }
+
     pub(super) fn read(&mut self, id: Uuid) {
         self.read_through.insert(id, now_ms());
         if let Some(chat) = self.rows.get_mut(&id) {
             chat.unseen = false;
         }
+    }
+
+    /// The same from its row alone: what ended since that was read, and is not shown, stays unread.
+    pub(super) fn read_shown(&mut self, id: Uuid) {
+        let Some(chat) = self.rows.get_mut(&id) else {
+            return self.read(id);
+        };
+        chat.unseen = false;
+        let through = self.read_through.entry(id).or_default();
+        *through = (*through).max(chat.snapshot.finished_ms.unwrap_or(0));
     }
 
     fn accept(&mut self, rows: Vec<(Uuid, PathBuf, Snapshot)>, current: Option<Uuid>) {

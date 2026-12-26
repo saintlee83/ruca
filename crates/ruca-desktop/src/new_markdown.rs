@@ -393,24 +393,18 @@ fn save_as(
     ui.heading("Save as");
     let label = ui.label("Name");
     ui.horizontal(|ui| {
-        let mut field = egui::TextEdit::singleline(name)
-            .desired_width(298.0)
-            .show(ui);
+        let edit = egui::TextEdit::singleline(name).desired_width(298.0);
+        let field = ui.add(controls::name_edit("name", edit));
         if focus {
-            use egui::text::{CCursor, CCursorRange};
-            field.response.request_focus();
-            field.state.cursor.set_char_range(Some(CCursorRange::two(
-                CCursor::new(0),
-                CCursor::new(name.chars().count()),
-            )));
-            field.state.store(ui.ctx(), field.response.id);
+            crate::browser::select_all(ui.ctx(), &field, name);
         }
-        field.response.labelled_by(label.id);
+        field.labelled_by(label.id);
         ui.label(".md");
     });
     let label = ui.label("Folder");
     ui.horizontal(|ui| {
-        ui.add(egui::TextEdit::singleline(folder).desired_width(272.0))
+        let edit = egui::TextEdit::singleline(folder).desired_width(272.0);
+        ui.add(controls::name_edit("folder", edit))
             .labelled_by(label.id);
         if let Some(dir) = crate::picker::folder(
             &ui.button("Browse…"),

@@ -372,12 +372,19 @@ impl Asks {
     }
 
     /// Shows what was written and attached for a question that ended before the answer counted, and
-    /// gives it once the user wants it in the message, which has to take it now: `open`.
-    pub fn left(&mut self, ui: &mut Ui, open: bool) -> Option<(String, Vec<documents::Copy>)> {
+    /// gives it once the user wants it in the message, which has to take it now: `open`. Files the
+    /// message has no `room` for stay here.
+    pub fn left(
+        &mut self,
+        ui: &mut Ui,
+        open: bool,
+        room: usize,
+    ) -> Option<(String, Vec<documents::Copy>, bool)> {
         if self.left.is_empty() {
             return None;
         }
-        const ENDED: &str = "The question ended before your answer was sent. What you wrote and attached was not used.";
+        const ENDED: &str =
+            "The question ended before your answer was sent. What is listed here was not used.";
         let Left { words, files } = &mut self.left;
         let mut add = false;
         let dismissed = notices::show(ui, Icon::Shield, false, ENDED, |ui| {
@@ -390,11 +397,14 @@ impl Asks {
             add = ui.add_enabled(open && !files.loading(), add_to).clicked();
         });
         ui.add_space(8.0);
-        if !add && !dismissed {
-            return None;
+        if dismissed {
+            self.left = Left::default();
         }
-        let Left { words, files } = mem::take(&mut self.left);
-        add.then(|| (words.join("\n\n"), files.copies()))
+        add.then(|| {
+            let words = mem::take(&mut self.left.words).join("\n\n");
+            let files = self.left.files.take(room);
+            (words, files, self.left.files.is_empty())
+        })
     }
 
     /// What became of the turn's requests.
@@ -423,9 +433,12 @@ impl Asks {
             });
             ui.push_id(("files", ask.item), |ui| {
                 ui.spacing_mut().item_spacing.y = 4.0;
+                // By their names. One that turns out to be none is a file like the others.
+                let mut tiles = ask.pictures.clone();
+                tiles.retain(|id| !pictures.no_picture(chat, *id));
                 let others = ask.files.iter();
-                files::rows(ui, others.filter(|file| !ask.pictures.contains(&file.id)));
-                pictures.saved_row(ui, sessions, chat, &ask.pictures, "", None);
+                files::rows(ui, others.filter(|file| !tiles.contains(&file.id)));
+                pictures.saved_row(ui, sessions, chat, &tiles, "", None);
             });
             if let Some(plan) = &ask.plan {
                 ui.push_id(ask.item, |ui| {

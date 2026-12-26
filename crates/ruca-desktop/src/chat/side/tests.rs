@@ -293,8 +293,11 @@ fn ask(h: &mut App, id: Uuid, text: &str) {
     chat.prompt = text.into();
     chat.focus_composer = true;
     h.run_steps(3);
-    h.key_press(Key::Enter);
+    // Not let go yet: that has a frame of its own, in which a side chat that is open by now takes
+    // the keyboard, and `opened` looks at the frame before.
+    h.key_down(Key::Enter);
     h.run_steps(1);
+    h.key_up(Key::Enter);
 }
 
 fn opened(h: &mut App, path: &Path, before: usize) -> Uuid {

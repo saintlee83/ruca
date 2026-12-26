@@ -521,7 +521,14 @@ fn the_files_of_an_answer_in_the_last_turn_are_told_of() -> io::Result<()> {
     f.db.execute(insert, [item, said]).unwrap();
     let mut h = f.window();
     ask(&mut h, "Third question");
-    h.get_by_label("What you attached to your answers in this turn leaves the chat too: 1 file.");
+    const OWN: &str = "What you attached to your answers in this turn leaves the chat too: 1 file.";
+    h.get_by_label(OWN);
+    // Later messages are told of with the files they have themselves.
+    f.turn("Fourth question", "completed", &[])?;
+    let mut h = f.window();
+    ask(&mut h, "Third question");
+    h.get_by_label("1 later message and the agent's work shown with them leave this chat.");
+    h.get_by_label(OWN);
     Ok(())
 }
 

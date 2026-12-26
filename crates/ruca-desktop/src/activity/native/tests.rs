@@ -208,6 +208,44 @@ fn native_read_marks_cannot_address_a_terminal_with_the_same_uuid() -> io::Resul
 }
 
 #[test]
+fn a_mark_as_read_leaves_the_answer_that_no_row_showed_yet() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let mut h = crate::tests::window(root.path())?;
+    let ctx = h.ctx.clone();
+    let app = h.state_mut();
+    let path = app.workspace.clone().unwrap();
+    let id = Uuid::new_v4();
+    let tab = Tab::Conversation(id, "Chat".into());
+    app.benches
+        .insert(path.clone(), Tabs::new(vec![Tab::Browser, tab], 0));
+    let snapshot = |state: &str, finished_ms| {
+        vec![(
+            id,
+            path.clone(),
+            Snapshot {
+                terminal: None,
+                cwd: path.clone(),
+                provider: "claude",
+                turn: Some(1),
+                state: state.into(),
+                asking: false,
+                finished_ms,
+            },
+        )]
+    };
+    app.inbox.native.accept(snapshot("running", None), None);
+    // It ends here, and the next read of the chat finds that out.
+    let ended = Some(now_ms());
+    app.mark_shown(&ctx, &[ThreadKey::Chat(id)], true);
+    app.inbox.native.accept(snapshot("completed", ended), None);
+    assert_eq!(app.unread_threads(), 1);
+    app.mark_shown(&ctx, &[ThreadKey::Chat(id)], true);
+    app.inbox.native.accept(snapshot("completed", ended), None);
+    assert_eq!(app.unread_threads(), 0);
+    Ok(())
+}
+
+#[test]
 fn a_fast_first_turn_is_unread_even_when_no_poll_caught_it_running() {
     let id = Uuid::new_v4();
     let snapshot = |turn, finished| {

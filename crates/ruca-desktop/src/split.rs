@@ -896,13 +896,11 @@ fn header(
         ui.add_space(4.0);
         let id = terminal.id();
         if let Some(name) = &mut terminal.naming {
-            let field = ui.add(
-                egui::TextEdit::singleline(name)
-                    .id_salt(("pane-title", id))
-                    .font(theme::sans(11.0))
-                    .hint_text("Pane title")
-                    .desired_width(200.0),
-            );
+            let field = egui::TextEdit::singleline(name)
+                .font(theme::sans(11.0))
+                .hint_text("Pane title")
+                .desired_width(200.0);
+            let field = ui.add(controls::name_edit(("pane-title", id), field));
             if field.lost_focus() {
                 // Escape leaves the name as it was; an empty one drops the title.
                 let name = terminal.naming.take().unwrap_or_default();
