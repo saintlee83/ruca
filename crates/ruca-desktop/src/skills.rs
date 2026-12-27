@@ -570,9 +570,9 @@ impl Desktop {
                         .is_some_and(|d| d.to_lowercase().contains(&wanted))
             })
             .collect();
-        // Only a skill that is listed stays selected.
+        // As in Orca, a search takes nothing out of the selection. A skill that is gone leaves it.
         if let Some(picked) = &mut page.picked {
-            picked.retain(|file| shown.iter().any(|s| s.file == *file));
+            picked.retain(|file| skills.iter().any(|s| s.file == *file));
         }
         let mut chosen: Option<(Action, Vec<&Skill>)> = None;
         controls::toolbar(ui, p.card, |ui| {
@@ -613,8 +613,8 @@ impl Desktop {
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 let any = !picked.is_empty();
                 if controls::primary_button(ui, any, "Manage installs").clicked() {
-                    let batch = shown.iter().filter(|s| picked.contains(&s.file));
-                    chosen = Some((Action::Manage, batch.copied().collect()));
+                    let batch = skills.iter().filter(|s| picked.contains(&s.file));
+                    chosen = Some((Action::Manage, batch.collect()));
                 }
                 if controls::ghost_button(ui, any, "Copy paths").clicked() {
                     let paths: Vec<_> = picked.iter().map(|f| f.display().to_string()).collect();
