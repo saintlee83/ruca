@@ -157,8 +157,8 @@ impl Review {
                 let (_, ahead, behind) = tracking_of(&status.tracking);
                 let count = status.staged.len() + status.unstaged.len();
                 let mut parts = vec![];
-                if let Some((name, _)) = self.stopped {
-                    parts.push(format!("{name} in progress"));
+                if let Some(stopped) = &self.stopped {
+                    parts.push(format!("{} in progress", paused::name(stopped.kind)));
                 }
                 for (n, arrow) in [(ahead, "↑"), (behind, "↓")] {
                     if n > 0 {

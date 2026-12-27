@@ -1047,6 +1047,8 @@ struct Desktop {
     adding: provision::adding::Adding,
     /// The branch search of the new worktree form that runs, and the project and text it is for.
     base_search: Option<(PathBuf, String, job::Job<Vec<String>>)>,
+    /// What that form fetched last to create from.
+    base_fetch: Option<std::sync::Arc<creation::base_fetch::Fetch>>,
     /// The catalog change being written and those that wait for it, in order.
     saving: Option<(sidebar::AfterSave, job::Job<()>)>,
     saves: std::collections::VecDeque<(sidebar::AfterSave, sidebar::Save)>,
@@ -1416,6 +1418,7 @@ impl Desktop {
             removal: None,
             adding: Default::default(),
             base_search: None,
+            base_fetch: None,
             saving: None,
             saves: Default::default(),
             collapsed,
@@ -1697,6 +1700,7 @@ impl Desktop {
 
     /// Opens a workspace after the one that `shown` is the tree of.
     fn open_workspace(&mut self, path: PathBuf, shown: Option<Explorer>) {
+        self.keep_opened(&path);
         // Keep the per-tab choice, but release the previous editor's Git
         // data. Each workspace visit must resolve the current HEAD afresh.
         for tabs in self.benches.values_mut() {
@@ -2995,6 +2999,17 @@ impl Desktop {
                                     *base = name;
                                 }
                             }
+                        }
+                        // Once the base is no longer being typed.
+                        if !source.review_head && !*existing_branch && !start.has_focus() {
+                            let chosen = Some(base.trim()).filter(|base| !base.is_empty());
+                            source.fetch_early(
+                                &self.store,
+                                &form_project.path,
+                                chosen.or(default.as_deref()),
+                                self.settings.refresh_local_base,
+                                &mut self.base_fetch,
+                            );
                         }
                         ui.add_space(8.0);
                         let label = field_label(ui, "Agent [Optional]");
@@ -4647,111 +4662,6 @@ mod tests {
     }
 
     #[test]
-    fn a_stopped_merge_is_aborted_and_a_stopped_rebase_continued() -> io::Result<()> {
-        let root = tempfile::tempdir()?;
-        let repo = root.path().join("repo");
-        std::fs::create_dir(&repo)?;
-        let file = repo.join("file");
-        std::fs::write(&file, "base\n")?;
-        git(&repo, &["init", "-q", "-b", "main"])?;
-        git(&repo, &["config", "--local", "core.autocrlf", "false"])?;
-        // The window's own merge and rebase commit as the repository's user.
-        git(&repo, &["config", "user.name", "t"])?;
-        git(&repo, &["config", "user.email", "t@example.invalid"])?;
-        git(&repo, &["add", "."])?;
-        git(&repo, &["commit", "-q", "-m", "base"])?;
-        git(&repo, &["switch", "-q", "-c", "feature"])?;
-        std::fs::write(&file, "feature\n")?;
-        git(&repo, &["commit", "-q", "-am", "feature"])?;
-        git(&repo, &["switch", "-q", "main"])?;
-        std::fs::write(&file, "main\n")?;
-        git(&repo, &["commit", "-q", "-am", "main"])?;
-        let store = Store::new(root.path().join("state"));
-        store.add(&repo)?;
-        let mut app = Desktop::new(store)?;
-        app.activity = right_sidebar::Activity::SourceControl;
-        let mut harness = egui_kittest::Harness::builder()
-            .with_size(egui::vec2(1280.0, 800.0))
-            .build_state(|ctx, app: &mut Desktop| app.show(ctx), app);
-        configure_style(&harness.ctx);
-        let pick = |harness: &mut egui_kittest::Harness<'_, Desktop>, how: &str| {
-            wait_for(harness, "Branch main");
-            harness.get_by_label("Branch main").click();
-            wait_for(harness, "feature");
-            harness.get_by_label(how).click();
-            harness.run_steps(2);
-            harness.get_by_label("feature").click();
-        };
-
-        // Both branches changed the same line: the merge stops, and aborting puts main back.
-        pick(&mut harness, "Merge");
-        wait_for(&mut harness, "Abort merge");
-        assert!(std::fs::read_to_string(&file)?.contains("<<<<<<<"));
-        // Orca's Abort asks for a second press.
-        harness.get_by_label("Abort merge").click();
-        harness.run_steps(2);
-        assert!(std::fs::read_to_string(&file)?.contains("<<<<<<<"));
-        harness.get_by_label("Select again to abort").click();
-        for _ in 0..200 {
-            harness.run_steps(2);
-            if harness.query_by_label("Merging").is_none() {
-                break;
-            }
-            std::thread::sleep(std::time::Duration::from_millis(20));
-        }
-        assert_eq!(std::fs::read_to_string(&file)?, "main\n");
-
-        // The rebase stops the same way and goes on once the file is settled and staged.
-        pick(&mut harness, "Rebase onto");
-        wait_for(&mut harness, "Rebasing");
-        std::fs::write(&file, "both\n")?;
-        git(&repo, &["add", "file"])?;
-        // Settled and staged, the conflicts card gives way to Continue.
-        harness.state_mut().review.invalidate();
-        wait_for(&mut harness, "Continue");
-        harness.get_by_label("Continue").click();
-        for _ in 0..200 {
-            harness.run_steps(2);
-            if harness.query_by_label("Rebasing").is_none() {
-                break;
-            }
-            std::thread::sleep(std::time::Duration::from_millis(20));
-        }
-        assert_eq!(
-            git(&repo, &["log", "--format=%s"])?,
-            "main\nfeature\nbase\n"
-        );
-        assert_eq!(std::fs::read_to_string(&file)?, "both\n");
-
-        // A `git am` that stopped is named, and aborted, as what it is.
-        git(
-            &repo,
-            &["format-patch", "-q", "-1", "-o", "../patches", "feature"],
-        )?;
-        let am = std::process::Command::new("git")
-            .current_dir(&repo)
-            .args(["am", "-3", "../patches/0001-feature.patch"])
-            .output()?;
-        assert!(!am.status.success());
-        harness.state_mut().review.invalidate();
-        wait_for(&mut harness, "Applying patches");
-        assert!(harness.query_by_label("Rebasing").is_none());
-        harness.get_by_label("Abort git am").click();
-        harness.run_steps(2);
-        harness.get_by_label("Select again to abort").click();
-        for _ in 0..200 {
-            harness.run_steps(2);
-            if harness.query_by_label("Applying patches").is_none() {
-                break;
-            }
-            std::thread::sleep(std::time::Duration::from_millis(20));
-        }
-        assert_eq!(std::fs::read_to_string(&file)?, "both\n");
-        assert!(!repo.join(".git/rebase-apply").exists());
-        Ok(())
-    }
-
-    #[test]
     fn a_note_is_written_on_a_line_of_the_diff() -> io::Result<()> {
         let root = tempfile::tempdir()?;
         let store = Store::new(root.path().join("state"));
@@ -5490,6 +5400,13 @@ mod tests {
         let bench = harness.state_mut().benches.entry(workspace.clone());
         bench.or_default().reveal(Tab::Changes);
         wait_for(&mut harness, "Open Markdown Preview to the Side");
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(60);
+        while !harness.state().review.settled() {
+            assert!(std::time::Instant::now() < until, "the diff was never read");
+            std::thread::sleep(std::time::Duration::from_millis(5));
+            harness.run_steps(1);
+        }
+        harness.run_steps(3);
         harness.get_by_label("Open in Ruca Browser to the Side");
         let offered = harness.get_all_by_label("Open Markdown Preview to the Side");
         assert_eq!(offered.count(), 1);

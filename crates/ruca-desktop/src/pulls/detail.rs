@@ -5,7 +5,7 @@ use super::{
     conversation::{Conversation, Place},
     edit,
     files::{Files, Viewed},
-    lifecycle::Lifecycle,
+    lifecycle::{Conflict, Lifecycle},
     line_comment,
     merge::Merge,
     people,
@@ -31,7 +31,7 @@ pub(super) enum Tab {
 pub(super) struct Detail {
     header: Header,
     pub tab: Tab,
-    conversation: Conversation,
+    pub conversation: Conversation,
     files: Files,
     runs: Runs,
     pub merge: Merge,
@@ -116,6 +116,10 @@ impl Detail {
             Standing::Merged => "Merged",
         };
         shown != state || !self.revision().head.eq_ignore_ascii_case(head)
+    }
+
+    pub(super) fn conflict(&self) -> Option<Conflict<'_>> {
+        self.lifecycle.conflict(&self.header)
     }
 
     /// The merge state and the changes to it in the Checks panel.

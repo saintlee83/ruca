@@ -42,10 +42,8 @@ fn ready(h: &mut Window) {
     loop {
         h.run_steps(3);
         let review = &h.state().review;
-        let loaded = &review.diff;
-        let shown = review.patch.as_ref();
-        if !loaded.busy() && loaded.result.is_some() && shown.is_some_and(|p| !p.stack.reading()) {
-            if let Some(Err(err)) = &loaded.result {
+        if review.settled() {
+            if let Some(Err(err)) = &review.diff.result {
                 panic!("diff error: {err}");
             }
             h.run_steps(3);

@@ -517,7 +517,7 @@ fn a_missing_or_merging_repository_says_so_in_its_own_section() -> io::Result<()
     rename(&api.join(".git"), &api.join("git-away"))?;
     h.state_mut().review.invalidate();
     wait(&mut h, "web · main, Merge in progress");
-    wait(&mut h, "Abort merge");
+    wait(&mut h, "Abort merge…");
     wait(&mut h, "api · main, Unavailable");
     // A new list cannot name its branch, and keeps the attachment in view.
     h.get_by_label("Refresh attached worktrees").click();

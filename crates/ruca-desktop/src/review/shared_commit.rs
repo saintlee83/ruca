@@ -152,8 +152,8 @@ impl Review {
                 Part::Nothing
             };
         }
-        if let Some((name, _)) = self.stopped {
-            let name = name.to_lowercase();
+        if let Some(stopped) = &self.stopped {
+            let name = paused::name(stopped.kind).to_lowercase();
             return Part::Out(format!("finish or abort its {name} first"));
         }
         if self.actions.busy() {

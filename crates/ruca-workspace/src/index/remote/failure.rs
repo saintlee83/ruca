@@ -40,6 +40,7 @@ enum Reason {
     NoBranch,
     Locked,
     Changes,
+    Untracked,
     Conflict,
     Unfinished,
     Diverged,
@@ -85,6 +86,9 @@ impl Reason {
             }
             Self::Changes => {
                 "Files with uncommitted changes are in the way. Commit or discard them first."
+            }
+            Self::Untracked => {
+                "Files that Git does not track are in the way of new ones with the same names. Move or rename them first."
             }
             Self::Conflict => "The pull stopped at a conflict. Resolve it, then continue or abort.",
             Self::Unfinished => {
@@ -185,15 +189,15 @@ fn speak_english(cmd: &mut Command, language: Option<OsString>) {
 
 /// The end of what was said, and whether there was more.
 #[derive(Default)]
-struct Said {
-    end: Vec<u8>,
+pub(crate) struct Said {
+    pub end: Vec<u8>,
     cut: bool,
     all: bool,
 }
 
 /// Listens to `pipe` until nobody can write to it any more. That is not when Git ends if it left a
 /// program running, such as a shared SSH connection, which has to be able to go on.
-fn listen(mut pipe: impl Read + Send + 'static) -> Arc<Mutex<Said>> {
+pub(crate) fn listen(mut pipe: impl Read + Send + 'static) -> Arc<Mutex<Said>> {
     let said = Arc::new(Mutex::new(Said::default()));
     let ours = said.clone();
     std::thread::spawn(move || {
@@ -224,13 +228,19 @@ fn listen(mut pipe: impl Read + Send + 'static) -> Arc<Mutex<Said>> {
 
 /// What Git said, which has ended.
 fn heard(said: &Mutex<Said>) -> (String, bool) {
+    let (end, cut) = rest(said);
+    (redact::tidy(&String::from_utf8_lossy(&end)), cut)
+}
+
+/// The same as it came, and whether there was more.
+pub(crate) fn rest(said: &Mutex<Said>) -> (Vec<u8>, bool) {
     // All of it is in the pipe by now, and is read in no time.
     let until = Instant::now() + Duration::from_secs(3);
     loop {
         let said = said.lock().unwrap_or_else(PoisonError::into_inner);
         if said.all || Instant::now() >= until {
             let end = &said.end[said.end.len().saturating_sub(WINDOW)..];
-            return (redact::tidy(&String::from_utf8_lossy(end)), said.cut);
+            return (end.to_vec(), said.cut);
         }
         drop(said);
         std::thread::sleep(Duration::from_millis(5));
@@ -439,6 +449,8 @@ fn of_line(line: &str) -> Option<Reason> {
             Reason::Network
         } else if has(&["nable to create '"]) && has(&[".lock': File exists"]) {
             Reason::Locked
+        } else if has(&["untracked working tree files would be overwritten by "]) {
+            Reason::Untracked
         } else if has(&[
             "would be overwritten by merge",
             "would be overwritten by checkout",
