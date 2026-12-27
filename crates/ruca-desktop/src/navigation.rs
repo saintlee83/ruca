@@ -58,8 +58,9 @@ pub enum Navigation {
         workspace: PathBuf,
         path: PathBuf,
     },
-    /// Close the window. On macOS that hides it, and Ruca runs on.
     Close,
+    /// What Command-Q asks for. Elsewhere closing the window ends Ruca.
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
     Quit,
     Restart,
     Recover(crate::state::Repair),
