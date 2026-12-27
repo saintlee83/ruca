@@ -239,6 +239,33 @@ fn without_a_copy_nothing_is_written_over() -> io::Result<()> {
     Ok(())
 }
 
+#[cfg(unix)]
+#[test]
+fn a_copy_that_fails_alone_keeps_the_file_too() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    // Just so deep that the short name of the file still fits into a path, and a copy's does not.
+    let most = if cfg!(target_os = "macos") {
+        1024
+    } else {
+        4096
+    };
+    let mut profile = root.path().canonicalize()?;
+    while profile.as_os_str().len() < most - 30 {
+        let left = most - 30 - profile.as_os_str().len() - 1;
+        // Never one character left, which a separator alone cannot fill.
+        profile.push("d".repeat(if left > 200 { 198 } else { left }));
+        fs::create_dir(&profile)?;
+    }
+    fs::write(profile.join(FILE), THEIRS)?;
+    let mut writes = WindowWrites::default();
+    assert!(writes.keep(&profile, &Saved::default()).is_err());
+    assert_eq!(fs::read_to_string(profile.join(FILE))?, THEIRS);
+    // Only the copy was in the way.
+    fs::remove_file(profile.join(FILE))?;
+    assert_eq!(writes.keep(&profile, &Saved::default()).unwrap(), None);
+    Ok(())
+}
+
 #[test]
 fn a_file_that_cannot_be_read_is_not_offered_until_it_is_corrected() -> io::Result<()> {
     let root = tempfile::tempdir()?;
