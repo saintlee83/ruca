@@ -6,13 +6,15 @@ license.workspace = true
 publish.workspace = true
 
 [features]
-pty = ["dep:portable-pty", "dep:vt100", "dep:libc"]
+pty = ["dep:portable-pty", "dep:vt100", "dep:libc", "dep:base64", "dep:flate2"]
 
 [dependencies]
 ruca-env.workspace = true
 which = "8"
 serde.workspace = true
 portable-pty = { version = "0.9", optional = true }
+base64 = { version = "0.22", optional = true }
+flate2 = { version = "1", optional = true }
 vt100 = { path = "vendor/vt100", version = "=0.18.1", optional = true }
 
 [target.'cfg(unix)'.dependencies]

@@ -390,6 +390,15 @@ impl Explorer {
     }
 }
 
+impl Explorer {
+    /// Reveals a path that is then selected, also where another folder than the workspace's was
+    /// shown as the root: that change clears no selection.
+    pub(crate) fn reveal_selected(&mut self, path: &Path) {
+        self.reveal(path);
+        self.scope.reset_selection = false;
+    }
+}
+
 impl Desktop {
     pub(crate) fn sparse_explorer_toolbar(&mut self, ui: &mut Ui) {
         if !self.is_git() {

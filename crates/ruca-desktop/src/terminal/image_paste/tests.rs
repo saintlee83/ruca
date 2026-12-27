@@ -236,6 +236,7 @@ fn a_long_paste_error_stays_inside_the_resized_terminal() -> io::Result<()> {
                             false,
                             PaneContext {
                                 links: None,
+                                others: &[],
                                 fork_agents: None,
                                 chat: crate::chat::cli::Place {
                                     sessions: &sessions,

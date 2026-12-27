@@ -1,6 +1,6 @@
 //! Copy the selected pane's rendered text, without replaying the PTY journal
 //! or attaching any instructions for a new agent.
-use super::{Screen, Terminal, egui};
+use super::{Screen, Terminal, egui, pictures};
 use std::collections::VecDeque;
 
 const HISTORY_ROWS: usize = 800;
@@ -28,7 +28,8 @@ impl Terminal {
     }
 
     pub(crate) fn captured_context(&self) -> Option<String> {
-        self.session.with_screen(transcript)
+        let text = self.session.with_screen(transcript);
+        text.map(pictures::without_places)
     }
 
     pub(crate) fn copy_context(&mut self, ctx: &egui::Context) {

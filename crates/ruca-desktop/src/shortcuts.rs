@@ -5,7 +5,7 @@ mod fixed;
 mod mission;
 use eframe::egui::{self, Event, Key, KeyboardShortcut, Modifiers};
 pub(crate) use file::Keybindings;
-pub(crate) use fixed::{FIXED, STEPS, fixed};
+pub(crate) use fixed::{FIXED, LINES, STEPS, fixed};
 pub(crate) use mission::Probe;
 use serde::{Deserialize, Serialize};
 use std::{collections::BTreeMap, sync::LazyLock};
@@ -472,7 +472,7 @@ impl Command {
             Self::ToggleWordWrap => "Toggle word wrap",
             Self::CopyContext => "Copy context",
             Self::GoToLine => "Go to line/column",
-            Self::Find => "Find in terminal, file, chat or Explorer",
+            Self::Find => "Find in terminal, file, diff, chat or Explorer",
             Self::ToggleSidebar => "Toggle left sidebar",
             Self::ToggleRightSidebar => "Toggle right sidebar",
             Self::Explorer => "Show Explorer",

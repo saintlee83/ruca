@@ -307,13 +307,17 @@ impl View {
                         self.truncated = data.truncated;
                         let mut view = DiffView::for_file(data.text, &self.target.path);
                         view.notes = true;
+                        view.editable(&self.target.source);
+                        view.truncated = data.truncated;
                         view.compare_pictures(workspace, &self.target.source);
                         if matches!(self.target.source, Source::Unstaged | Source::Untracked) {
                             view.previews = Some(workspace.to_owned());
                         }
                         if let Some(old) = &mut old {
+                            view.stay(old);
                             view.carry_note(old);
                             view.keep_pictures(old);
+                            view.keep_search(old);
                         }
                         view
                     }));
@@ -411,6 +415,7 @@ impl Review {
                         ui.weak("Showing the first 256 KiB.");
                     }
                     view.split = self.split;
+                    view.edits.unsaved = self.unsaved.contains(&file.target.path);
                     view.file_controls(ui);
                     if let Some(mut note) = view.show_active(ui, focused) {
                         note.source = Some(file.target.source.clone());
@@ -420,6 +425,10 @@ impl Review {
                     if let Some(file_path) = view.previewed.take() {
                         file.preview = false;
                         ask = Some(Ask::Preview(PathBuf::from(file_path)));
+                    }
+                    if let Some(edit) = view.take_edit(ui.ctx()) {
+                        file.preview = false;
+                        ask = Some(Ask::Edit(edit));
                     }
                 }
             }

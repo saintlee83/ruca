@@ -118,6 +118,11 @@ impl Lines {
         line(old, &self.offsets[0], number as usize - 1)
     }
 
+    /// The byte of the text there is now after so many of its lines, if there is another one.
+    pub(in crate::workbench) fn after(&self, lines: usize) -> Option<usize> {
+        self.offsets[1].get(lines).copied()
+    }
+
     pub(super) fn show(&mut self, ui: &mut egui::Ui, disk: &str, draft: &str) {
         let p = theme::palette(ui.ctx());
         let font = crate::editor_text::diff_font(ui.ctx());

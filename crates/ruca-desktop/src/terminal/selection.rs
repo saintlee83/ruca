@@ -1,5 +1,5 @@
 //! What is selected in a pane, which may reach past the rows on the screen.
-use super::{CellPos, Place, Terminal, cells, theme};
+use super::{CellPos, Place, Terminal, cells, pictures, theme};
 use eframe::egui::{self, Pos2, Rect, Ui, Vec2};
 use std::time::Duration;
 
@@ -24,7 +24,7 @@ impl Terminal {
 
     /// The text of the selection, when there is one.
     pub fn selected_text(&self) -> Option<String> {
-        self.text_since(0)
+        self.text_since(0).map(pictures::without_places)
     }
 
     /// What a copy of the selection takes: with Orca's Trim indentation on copy, without the

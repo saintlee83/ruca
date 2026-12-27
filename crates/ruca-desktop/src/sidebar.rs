@@ -2642,23 +2642,7 @@ impl Desktop {
         let mut headers: Vec<(usize, Rect)> = vec![];
         let mut header_drag: Option<(usize, bool)> = None;
         let hidden = self.settings.hidden_projects.clone();
-        // Left out of the rows: hidden projects, and those the Projects filter does not pick.
-        let mut excluded = hidden.clone();
-        let picked = &self.settings.project_filter;
-        if !picked.is_empty() {
-            excluded.extend(
-                self.projects
-                    .iter()
-                    .map(|p| p.path.to_string_lossy().into_owned())
-                    .filter(|key| !picked.contains(key)),
-            );
-        }
-        let mut rows = project_rows(&self.projects, &self.groups, &self.collapsed, &excluded);
-        if self.settings.project_order_recent {
-            by_recency(&mut rows, |index| {
-                u64::MAX - self.project_visited(&self.projects[index])
-            });
-        }
+        let (rows, excluded) = self.list_rows();
         let mut group_rects: Vec<(String, Rect)> = vec![];
         let (mut request_prompt, mut new_subgroup, mut refresh) = (None, None, false);
         let mut delete_group = None;
@@ -3876,15 +3860,25 @@ impl Desktop {
         }
     }
 
-    /// Opens the workspace before or after the open one, in the order the sidebar lists them.
+    /// Opens the workspace before or after the open one, in the order the sidebar lists them,
+    /// also while it is closed or another page is in front.
     pub(crate) fn step_workspace(&mut self, forward: bool) {
-        let count = self.card_order.len();
-        let Some(at) = self.visible_workspace_position() else {
+        self.card_order = self.listed_order();
+        let Some(last) = self.card_order.len().checked_sub(1) else {
             return;
         };
-        if count > 1 {
-            let (project, path) =
-                self.card_order[(at + if forward { 1 } else { count - 1 }) % count].clone();
+        // Orca's: with the open one not in the list, the first going down and the last going up.
+        let to = match self.visible_workspace_position() {
+            Some(at) if forward => (at + 1) % (last + 1),
+            Some(at) => (at + last) % (last + 1),
+            None if forward => 0,
+            None => last,
+        };
+        let (project, path) = self.card_order[to].clone();
+        if self.workspace.as_ref() == Some(&path) && self.explorer.is_some() {
+            // It is the only one, and stays as it is.
+            self.page = crate::Page::Workbench;
+        } else {
             self.next = Some(Navigation::Open(project, path));
         }
     }

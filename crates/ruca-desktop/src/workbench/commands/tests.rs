@@ -623,3 +623,134 @@ fn the_editor_s_keys_are_the_shell_s_in_a_terminal() -> io::Result<()> {
     }
     Ok(())
 }
+
+#[test]
+fn the_next_and_the_previous_workspace_open_from_the_other_pages() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let mut h = crate::tests::pair(root.path())?;
+    crate::tests::visit(&mut h, 0);
+    let keys = Modifiers::COMMAND | Modifiers::SHIFT;
+    let open = |h: &Window| h.state().project.as_ref().unwrap().name.clone();
+    // On these pages the list is not in view: neither in the rail, nor once it is closed.
+    h.state_mut().settings.app_rail = true;
+    let names = ["beta", "alpha", "beta", "alpha"];
+    let pages = [
+        Page::Tasks,
+        Page::Automations,
+        Page::Skills,
+        Page::Artifacts,
+    ];
+    for (page, name) in pages.into_iter().zip(names) {
+        h.state_mut().page = page;
+        h.state_mut().sidebar_open = page != Page::Skills;
+        // As right after the start on such a page.
+        h.state_mut().card_order.clear();
+        h.run_steps(2);
+        assert!(h.state().palette_lists(Command::NextWorkspace));
+        let key = match page {
+            Page::Automations => Key::ArrowUp,
+            _ => Key::ArrowDown,
+        };
+        h.key_press_modifiers(keys, key);
+        h.run_steps(4);
+        assert_eq!(open(&h), name);
+        assert!(h.state().page == Page::Workbench);
+    }
+    // One step from a workspace that the list does not have goes to its end.
+    let hidden = h.state().project.as_ref().unwrap().path.clone();
+    h.state_mut().settings.hidden_projects = vec![hidden.to_string_lossy().into()];
+    assert!(h.state().palette_lists(Command::PreviousWorkspace));
+    h.state_mut().step_workspace(false);
+    h.run_steps(3);
+    assert_eq!(open(&h), "beta");
+    assert!(!h.state().palette_lists(Command::PreviousWorkspace));
+
+    // The only one stays as it is, with what was typed.
+    h.state_mut()
+        .explorer
+        .as_mut()
+        .unwrap()
+        .preview("notes".into())?;
+    h.state_mut().explorer.as_mut().unwrap().documents[0]
+        .text
+        .push('!');
+    h.state_mut().page = Page::Tasks;
+    h.run_steps(2);
+    h.key_press_modifiers(keys, Key::ArrowDown);
+    h.run_steps(3);
+    assert!(h.state().page == Page::Workbench && h.state().next.is_none());
+    assert!(h.state().has_edits());
+    // A step away asks, as a click on a card does.
+    h.state_mut().settings.hidden_projects.clear();
+    h.state_mut().page = Page::Tasks;
+    h.key_press_modifiers(keys, Key::ArrowDown);
+    h.run_steps(3);
+    h.get_by_label("Unsaved Changes");
+    assert_eq!(open(&h), "beta");
+    h.key_press(Key::Escape);
+    h.run_steps(3);
+    assert!(h.query_by_label("Unsaved Changes").is_none());
+    assert!(h.state().page == Page::Tasks && h.state().has_edits());
+
+    // The number of a card counts too while the list is closed.
+    h.state_mut().explorer.as_mut().unwrap().documents[0].discard();
+    h.state_mut().page = Page::Workbench;
+    h.state_mut().sidebar_open = false;
+    h.state_mut().card_order.clear();
+    for (number, name) in [(1, "alpha"), (2, "beta")] {
+        let ctx = h.ctx.clone();
+        h.state_mut()
+            .run_command(&ctx, Command::SelectWorkspace(number));
+        h.run_steps(3);
+        assert_eq!(open(&h), name);
+    }
+
+    // The list gets the keyboard on its open card, though it was not in view till now.
+    h.state_mut().card_order.clear();
+    let ctx = h.ctx.clone();
+    h.state_mut().run_command(&ctx, Command::FocusWorkspaces);
+    assert_eq!(h.state().list_position(), Some(1));
+    Ok(())
+}
+
+#[test]
+fn a_terminal_beside_a_diff_keeps_the_keys_of_find() -> io::Result<()> {
+    use crate::review::file::{Source, Target, View};
+    let root = tempfile::tempdir()?;
+    let (mut h, [shell, _other]) = panes(root.path())?;
+    let path = h.state().workspace.clone().unwrap();
+    // The tab of a diff stays in a project with Git only.
+    h.state_mut().project.as_mut().unwrap().kind = ruca_workspace::ProjectKind::Git;
+    let target = Target {
+        path: "file".into(),
+        old_path: None,
+        source: Source::Unstaged,
+    };
+    let tabs = h.state_mut().benches.get_mut(&path).unwrap();
+    tabs.reveal(Tab::Diff(View::new(target, false)));
+    let at = tabs.front;
+    tabs.show_beside(0);
+    h.run_steps(4);
+    // As it is when the shell gets the keyboard and its tab is not in front yet.
+    let tabs = h.state_mut().benches.get_mut(&path).unwrap();
+    tabs.focus(at);
+    tabs.show_beside(0);
+    let pane = front(&mut h).leaves()[0].input_id();
+    let asked = |h: &Window| {
+        let ask = || crate::find::asked(&h.ctx, egui::Id::NULL);
+        crate::find::offer(&h.ctx, crate::find::Place::Front, ask)
+    };
+    let app = h.state();
+    assert!(matches!(app.front_tab(), Some(Tab::Diff(_))));
+    h.ctx.memory_mut(|m| m.request_focus(pane));
+    app.find_in_front(&h.ctx, crate::find::Ask::Open);
+    assert_eq!(asked(&h), None);
+    h.ctx.memory_mut(|m| m.surrender_focus(pane));
+    app.find_in_front(&h.ctx, crate::find::Ask::Open);
+    assert_eq!(asked(&h), Some(crate::find::Ask::Open));
+    // A step is typed into it as well.
+    h.ctx.memory_mut(|m| m.request_focus(pane));
+    press(&mut h, Key::F3);
+    assert_eq!(shell.typed(), b"\x1bOR");
+    Ok(())
+}

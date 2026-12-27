@@ -201,7 +201,10 @@ impl History {
             match reply {
                 Ok(Reply::List(rows)) => self.rows = rows,
                 Ok(Reply::Diff(commit, list)) => {
-                    let stack = Stack::new(&self.path, list);
+                    let mut stack = Stack::new(&self.path, list);
+                    if let Some(old) = self.patch.take() {
+                        stack.follow(old.stack);
+                    }
                     self.patch = Some(Patch { commit, stack });
                 }
                 Err(e) => self.error = Some(e.to_string()),
@@ -245,7 +248,8 @@ impl History {
                 controls::empty_state(ui, "No files changed.");
             }
             stack.split = split;
-            ui.push_id(&commit.id, |ui| stack.show(ui, true));
+            let front = crate::find::in_front(ui.ctx());
+            ui.push_id(&commit.id, |ui| stack.show(ui, front));
             return;
         }
         if let Some(result) = self.action.as_ref().and_then(Job::poll) {
@@ -257,11 +261,12 @@ impl History {
         let changed = controls::toolbar(ui, p.card, |ui| {
             let changed = ui.checkbox(&mut self.graph, label).changed();
             // Orca's Filter commits.
-            ui.add(
+            let field = ui.add(
                 egui::TextEdit::singleline(&mut self.filter)
                     .hint_text("Filter commits")
                     .desired_width(200.0),
             );
+            crate::find::page_field(&field, &self.filter);
             if self.action.is_some() {
                 ui.spinner();
             }
@@ -526,6 +531,64 @@ mod tests {
         }
         h.get_by_label("Count\n\nIt was slow.");
         h.get_by_label_contains("Ada Lovelace <ada@example.invalid>");
+        Ok(())
+    }
+
+    #[test]
+    fn the_search_of_a_commit_stays_when_it_is_read_again_and_has_no_keys_beside_the_front()
+    -> std::io::Result<()> {
+        use crate::find::{Ask, Place, ask, offer};
+        let root = tempfile::tempdir()?;
+        let path = root.path();
+        git(path, &["init", "-q", "-b", "main"]);
+        std::fs::write(path.join("file"), "one\n")?;
+        git(path, &["add", "."]);
+        git(path, &["commit", "-qm", "Count"]);
+        let id = &history::recent(path, 1)?[0].id;
+        let pane = History::open_at(path, id, &Default::default());
+        let mut h = egui_kittest::Harness::builder()
+            .with_size(egui::vec2(900.0, 600.0))
+            .build_ui_state(
+                |ui, (pane, front): &mut (History, bool)| {
+                    let ctx = ui.ctx().clone();
+                    if *front {
+                        offer(&ctx, Place::Front, || pane.show(ui, false));
+                    } else {
+                        pane.show(ui, false);
+                    }
+                },
+                (pane, true),
+            );
+        crate::configure_style(&h.ctx);
+        fn wait(h: &mut egui_kittest::Harness<'_, (History, bool)>, label: &str) {
+            let until = Instant::now() + Duration::from_secs(30);
+            while h.query_by_label_contains(label).is_none() {
+                assert!(Instant::now() < until, "no {label}");
+                std::thread::sleep(Duration::from_millis(5));
+                h.step();
+            }
+            h.run_steps(3);
+        }
+        wait(&mut h, "+one");
+        ask(&h.ctx, Place::Front, Ask::Open);
+        h.run_steps(2);
+        h.input_mut().events.push(egui::Event::Text("one".into()));
+        wait(&mut h, "1 found");
+        h.state_mut().1 = false;
+        h.run_steps(3);
+        h.key_press(egui::Key::Escape);
+        h.run_steps(3);
+        h.get_by_label("1 found");
+        assert_eq!(crate::diff::open_find(&h.ctx), None);
+
+        let ctx = h.ctx.clone();
+        h.state_mut().1 = true;
+        h.state_mut().0.reload(&ctx);
+        h.step();
+        wait(&mut h, "1 found");
+        h.key_press(egui::Key::Escape);
+        h.run_steps(3);
+        assert!(h.query_by_label("Close find").is_none());
         Ok(())
     }
 

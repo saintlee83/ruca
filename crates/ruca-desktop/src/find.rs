@@ -4,15 +4,23 @@ use crate::controls;
 use crate::icons::Icon;
 use crate::theme;
 use eframe::egui::{
-    self, Ui,
+    self, Color32, Pos2, Rect, Shape, Ui,
+    epaint::text::PlacedRow,
     text::{CCursor, CCursorRange, LayoutJob},
 };
 use std::ops::Range;
 use std::sync::{Arc, Weak};
 
+mod ask;
+mod removed;
+pub(crate) use ask::{Ask, Place, ask, asked, in_front, offer, page_field};
+pub(crate) use removed::{Gone, Removed};
+
 /// The longest text that is taken from the document into the query, in bytes. A file can be a
 /// single line.
 pub const LONGEST: usize = 2_000;
+/// Behind a match, and around the one gone to.
+pub(crate) const HIGHLIGHT: Color32 = Color32::from_rgb(0xfa, 0xcc, 0x15);
 
 /// A search, by what it asked for and the layout of the text it was made in.
 #[derive(Clone)]
@@ -38,6 +46,8 @@ pub struct Find {
     /// The field to give the keyboard to next: the replacement's, or the query's.
     pub focus: Option<bool>,
     last: Option<Search>,
+    /// The matches in what a file's Changes view shows beside its text.
+    pub(crate) removed: Removed,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -109,11 +119,80 @@ pub fn line_start(text: &str, number: usize) -> usize {
 #[cfg(test)]
 thread_local! {
     pub(crate) static SEARCHES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    pub(crate) static PLACES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// What a bar says of a pattern that is none.
+pub(crate) const INVALID: &str = "Invalid regular expression";
+
+/// Gives the field `id` the keyboard. What is typed next takes the place of its `text`.
+pub(crate) fn enter(ctx: &egui::Context, id: egui::Id, text: &str) {
+    ctx.memory_mut(|m| m.request_focus(id));
+    let mut state = egui::TextEdit::load_state(ctx, id).unwrap_or_default();
+    let all = [0, text.chars().count()].map(CCursor::new);
+    let all = CCursorRange::two(all[0], all[1]);
+    state.cursor.set_char_range(Some(all));
+    state.store(ctx, id);
+}
+
+/// Paints a match behind the text, as the editor does. The current one is outlined: a stronger
+/// fill would hide it.
+pub(crate) fn mark(shapes: &mut Vec<Shape>, at: Rect, current: bool) {
+    let fill = HIGHLIGHT.gamma_multiply(0.25);
+    shapes.push(Shape::rect_filled(at, 2.0, fill));
+    if current {
+        let outside = egui::StrokeKind::Outside;
+        shapes.push(Shape::rect_stroke(at, 2.0, (1.0, HIGHLIGHT), outside));
+    }
+}
+
+/// Where some characters of a line are in one of its rows, which was laid out from `corner` on.
+/// They are counted from the line's first one, of which `before` are in the rows above.
+pub(crate) fn place(
+    (row, before): (&PlacedRow, usize),
+    corner: Pos2,
+    at: &Range<usize>,
+) -> Option<Rect> {
+    #[cfg(test)]
+    PLACES.set(PLACES.get() + 1);
+    let end = row.glyphs.len();
+    let within = |at: usize| at.saturating_sub(before).min(end);
+    let (from, to) = (within(at.start), within(at.end));
+    let band = row.rect().translate(corner.to_vec2());
+    let x = |at: usize| band.left() + row.x_offset(at);
+    (from < to).then(|| Rect::from_x_y_ranges(x(from)..=x(to), band.y_range()))
+}
+
+/// Which of a line's `matches` one of its rows shows within `clip`, and where. A line can have
+/// all that a search finds, and thousands of rows, so no other one is looked at.
+pub(crate) fn in_view<T>(
+    (row, before): (&PlacedRow, usize),
+    corner: Pos2,
+    clip: Rect,
+    matches: &[T],
+    chars: impl Fn(&T) -> Option<Range<usize>>,
+) -> Vec<(usize, Rect)> {
+    if !row.rect().translate(corner.to_vec2()).intersects(clip) {
+        return vec![];
+    }
+    let left = corner.x + row.pos.x;
+    let from = row
+        .glyphs
+        .partition_point(|glyph| left + glyph.max_x() < clip.left());
+    let to = row
+        .glyphs
+        .partition_point(|glyph| left + glyph.pos.x <= clip.right());
+    // Those that a side does not have come first.
+    let first = matches.partition_point(|m| chars(m).is_none_or(|at| at.end <= before + from));
+    (matches.iter().enumerate().skip(first))
+        .map_while(|(i, m)| Some((i, chars(m).filter(|at| at.start < before + to)?)))
+        .filter_map(|(i, at)| Some((i, place((row, before), corner, &at)?)))
+        .collect()
 }
 
 impl Find {
     /// The pattern the query stands for with the options on, or why it stands for none.
-    fn pattern(&self) -> Result<regex::Regex, regex::Error> {
+    pub(crate) fn pattern(&self) -> Result<regex::Regex, regex::Error> {
         let body = if self.regex {
             self.query.clone()
         } else {
@@ -131,6 +210,18 @@ impl Find {
             .crlf(true)
             .size_limit(1 << 20)
             .build()
+    }
+
+    /// What finds a text elsewhere in a file: as a word of its own and written the same, or
+    /// also inside others and with or without capitals.
+    pub(crate) fn elsewhere(text: &str, word: bool, case: bool) -> Option<regex::Regex> {
+        let find = Self {
+            query: text.to_owned(),
+            word,
+            case,
+            ..Self::default()
+        };
+        find.pattern().ok()
     }
 
     /// Searches for `text`, which was selected in the document.
@@ -198,6 +289,7 @@ impl Find {
     /// Drops the last search's matches, for a file that is no longer in front.
     pub fn forget(&mut self) {
         self.last = None;
+        self.removed = Removed::default();
     }
 
     /// What replaces the match at `range` of `text`: a regular expression's groups filled in,
@@ -269,6 +361,50 @@ impl Find {
         matches.iter().map(with).collect()
     }
 
+    /// Draws the first row of a bar: the query, its options, what `count` says of the matches,
+    /// and the buttons.
+    pub(crate) fn row(
+        &mut self,
+        ui: &mut Ui,
+        id: egui::Id,
+        hint: &str,
+        count: impl FnOnce(&Self) -> String,
+    ) -> (egui::Response, Option<Step>) {
+        let field = ui.add(
+            egui::TextEdit::singleline(&mut self.query)
+                .id(id)
+                .hint_text(hint)
+                .desired_width((ui.available_width() - 260.0).clamp(60.0, 180.0)),
+        );
+        controls::name(&field, hint);
+        self.literal &= !field.changed();
+        // Orca's toggles beside the field.
+        for (on, short, name) in [
+            (&mut self.case, "Aa", "Match Case"),
+            (&mut self.word, "ab", "Match Whole Word"),
+            (&mut self.regex, ".*", "Use Regular Expression"),
+        ] {
+            let short = egui::RichText::new(short).monospace().size(11.0);
+            let toggle = ui.toggle_value(on, short).on_hover_text(name);
+            controls::name(&toggle, name);
+        }
+        let count = count(self);
+        let said = egui::RichText::new(&count).size(12.0).weak();
+        let said = ui.add_sized([64.0, 18.0], egui::Label::new(said).selectable(false));
+        controls::say_label(&said, ui, &count);
+        let mut pressed = None;
+        for (icon, name, step) in [
+            (Icon::ArrowUp, "Previous match", Step::Previous),
+            (Icon::ChevronDown, "Next match", Step::Next),
+            (Icon::Close, "Close find", Step::Close),
+        ] {
+            if controls::small_icon_button(ui, icon, name).clicked() {
+                pressed = Some(step);
+            }
+        }
+        (field, pressed)
+    }
+
     /// Draws the bar over the editor and reports what was asked for.
     pub fn bar(&mut self, ui: &mut Ui, found: &[Range<usize>], focused: bool) -> Option<Step> {
         let p = theme::palette(ui.ctx());
@@ -288,35 +424,22 @@ impl Find {
             } else {
                 (query_id, &self.query)
             };
-            ui.memory_mut(|m| m.request_focus(id));
-            // What is typed next takes the place of what is there.
-            let mut state = egui::TextEdit::load_state(ui.ctx(), id).unwrap_or_default();
-            let all = [0, text.chars().count()].map(CCursor::new);
-            let all = CCursorRange::two(all[0], all[1]);
-            state.cursor.set_char_range(Some(all));
-            state.store(ui.ctx(), id);
+            enter(ui.ctx(), id, text);
         }
         let mut step = None;
         controls::bar(ui, 30.0, 8.0, p.card, |ui| {
             ui.spacing_mut().item_spacing.x = 4.0;
             let enter = focused && ui.input(|i| i.key_pressed(egui::Key::Enter));
             let back = ui.input(|i| i.modifiers.shift);
-            let field = ui.add(
-                egui::TextEdit::singleline(&mut self.query)
-                    .id(query_id)
-                    .hint_text("Find, or :line")
-                    .desired_width(180.0),
-            );
-            self.literal &= !field.changed();
-            // Orca's toggles beside the field.
-            for (on, short, name) in [
-                (&mut self.case, "Aa", "Match Case"),
-                (&mut self.word, "ab", "Match Whole Word"),
-                (&mut self.regex, ".*", "Use Regular Expression"),
-            ] {
-                ui.toggle_value(on, egui::RichText::new(short).monospace().size(11.0))
-                    .on_hover_text(name);
-            }
+            let (field, pressed) = self.row(ui, query_id, "Find, or :line", |find| {
+                match find.tally(found) {
+                    _ if find.query.is_empty() || find.line().is_some() => String::new(),
+                    _ if find.regex && find.pattern().is_err() => INVALID.into(),
+                    (_, 0) => "No results".into(),
+                    (Some(at), total) => format!("{} of {total}", at + 1),
+                    (None, total) => format!("{total} found"),
+                }
+            });
             // The bar opens with the keyboard in it, and Enter keeps it there.
             if field.lost_focus() && enter {
                 step = Some(if back { Step::Previous } else { Step::Next });
@@ -324,26 +447,8 @@ impl Find {
             } else if focused && !field.has_focus() && ui.memory(|m| m.focused().is_none()) {
                 field.request_focus();
             }
-            let count = match (self.current(found), found.len()) {
-                _ if self.query.is_empty() || self.line().is_some() => String::new(),
-                _ if self.regex && self.pattern().is_err() => "Invalid regular expression".into(),
-                (_, 0) => "No results".into(),
-                (Some(at), total) => format!("{} of {total}", at + 1),
-                (None, total) => format!("{total} found"),
-            };
-            ui.add_sized(
-                [64.0, 18.0],
-                egui::Label::new(egui::RichText::new(count).size(12.0).weak()).selectable(false),
-            );
-            if controls::small_icon_button(ui, Icon::ArrowUp, "Previous match").clicked() {
-                step = Some(Step::Previous);
-            }
-            if controls::small_icon_button(ui, Icon::ChevronDown, "Next match").clicked() {
-                step = Some(Step::Next);
-            }
-            if controls::small_icon_button(ui, Icon::Close, "Close find").clicked()
-                || ui.input(|i| i.key_pressed(egui::Key::Escape))
-            {
+            step = pressed.or(step);
+            if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
                 step = Some(Step::Close);
             }
         });

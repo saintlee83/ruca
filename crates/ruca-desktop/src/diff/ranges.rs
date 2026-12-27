@@ -10,6 +10,8 @@ use crate::{
 use eframe::egui::{self, Event, Key, Modifiers, PointerButton, Pos2, Rect, Ui, pos2, vec2};
 
 pub(super) const GUTTER: f32 = 26.0;
+/// The room beside it for the button that edits a line.
+pub(super) const PENCIL: f32 = 18.0;
 
 #[derive(Clone, Copy)]
 struct Point {
@@ -53,6 +55,23 @@ fn index(text: &str, kinds: &[Line], files: &[File]) -> Vec<Option<Point>> {
         }
     }
     points
+}
+
+/// The lines on the new side, each with its number.
+pub(super) fn numbered(text: &str, kinds: &[Line], files: &[File]) -> Vec<(usize, String)> {
+    let points = index(text, kinds, files);
+    let lines = text.split_inclusive('\n').zip(points);
+    let lines = lines.filter_map(|(line, point)| {
+        // Where a patch was cut off, its last line can be half of one.
+        let line = bare(line.strip_suffix('\n')?.get(1..).unwrap_or_default());
+        Some((point?.number as usize, line.to_owned()))
+    });
+    lines.collect()
+}
+
+/// A line without what the editor keeps apart from the text.
+pub(super) fn bare(line: &str) -> &str {
+    line.trim_start_matches('\u{feff}').trim_end_matches('\r')
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -176,6 +195,30 @@ impl Surface {
             );
         }
         response
+    }
+
+    /// The pencil beside it, painted while its line is pointed at.
+    fn edit_button(&self, ui: &Ui, band: &Band, at: usize, label: &str) -> bool {
+        let p = theme::palette(ui.ctx());
+        let left = self.gutter(band).right();
+        let rect = Rect::from_x_y_ranges(left..=left + PENCIL, band.rect.y_range());
+        // Tab would stop at every line twice. Enter does the same for a change.
+        let hit = ui.interact(
+            rect,
+            ui.id().with(("edit-diff-line", at)),
+            egui::Sense::CLICK,
+        );
+        hit.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, label));
+        if ui.rect_contains_pointer(band.rect) {
+            let ink = if hit.hovered() {
+                p.foreground
+            } else {
+                p.muted_foreground
+            };
+            let place = Rect::from_center_size(rect.center(), vec2(12.0, 12.0));
+            icons::paint(ui.painter(), place, Icon::Pencil, ink);
+        }
+        hit.on_hover_text("Edit this line in the editor").clicked()
     }
 
     fn hit(&self, pos: Pos2) -> Option<&Band> {
@@ -375,6 +418,9 @@ pub(super) struct State {
     selected: Option<Span>,
     draft: Option<Draft>,
     frame: Option<u64>,
+    /// Whether the lines can be edited, and the one asked for.
+    pub edits: bool,
+    pub edited: Option<usize>,
 }
 
 impl State {
@@ -561,6 +607,12 @@ impl State {
                 ));
             }
             response.on_hover_text("Click or drag to add a review note");
+            if self.edits {
+                let label = format!("Edit {}:{}", files[point.file].1, point.number);
+                if surface.edit_button(ui, band, at, &label) {
+                    self.edited = Some(at);
+                }
+            }
         }
         if !active || !ui.is_enabled() || ui.memory(|m| m.top_modal_layer().is_some()) {
             return None;

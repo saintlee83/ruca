@@ -111,7 +111,7 @@ fn other(c: char) -> bool {
     )
 }
 
-fn invisible(c: char) -> bool {
+pub(crate) fn invisible(c: char) -> bool {
     control(c)
         || tag(c)
         || direction(c)
@@ -273,7 +273,44 @@ fn sift(
     if !normalized.chars().any(invisible) {
         return (normalized, None);
     }
-    let text: Vec<char> = normalized.chars().collect();
+    let mut kept = String::with_capacity(normalized.len());
+    let mut removed = Removal {
+        count: 0,
+        kinds: vec![],
+    };
+    judge(&normalized, before, after, |c, hidden| {
+        let Some(kind) = hidden else {
+            return kept.push(c);
+        };
+        if mark {
+            kept.push_str(&code(c));
+        }
+        removed.add(Removal {
+            count: 1,
+            kinds: vec![kind],
+        });
+    });
+    (kept, (removed.count > 0).then_some(removed))
+}
+
+/// Where in `text` the characters are that [`strip`] would take out, in bytes.
+pub(crate) fn places(text: &str) -> Vec<(usize, Kind)> {
+    let (mut places, mut at) = (vec![], 0);
+    judge(text, None, None, |c, hidden| {
+        places.extend(hidden.map(|kind| (at, kind)));
+        at += c.len_utf8();
+    });
+    places
+}
+
+/// Tells `each` about every character of `text` in its order, with its kind if it hides text.
+fn judge(
+    text: &str,
+    before: Option<char>,
+    after: Option<char>,
+    mut each: impl FnMut(char, Option<Kind>),
+) {
+    let text: Vec<char> = text.chars().collect();
     // Read only when a direction mark comes up, since only marks depend on it.
     let mut rtl = None;
     let mut right_to_left = || {
@@ -281,11 +318,6 @@ fn sift(
             let mut around = text.iter().copied().chain(before).chain(after);
             around.any(|c| is(&RTL_SCRIPT, Some(c)))
         })
-    };
-    let mut kept = String::with_capacity(normalized.len());
-    let mut removed = Removal {
-        count: 0,
-        kinds: vec![],
     };
     // What a hidden character follows is the last character kept, so removed ones never
     // bridge a run.
@@ -295,7 +327,9 @@ fn sift(
     while at < text.len() {
         let length = flag(&text[at..]);
         if length > 0 {
-            kept.extend(&text[at..at + length]);
+            for c in &text[at..at + length] {
+                each(*c, None);
+            }
             previous_kept = Some('\u{1F3F4}');
             at += length;
             scanned = at;
@@ -303,7 +337,7 @@ fn sift(
         }
         let c = text[at];
         if !invisible(c) {
-            kept.push(c);
+            each(c, None);
             at += 1;
             continue;
         }
@@ -314,25 +348,11 @@ fn sift(
         };
         scanned = at + 1;
         let next = text.get(at + 1).copied().or(after);
-        match hidden_kind(previous, c, next, &mut right_to_left) {
-            None => {
-                kept.push(c);
-                previous_kept = Some(c);
-            }
-            Some(kind) => {
-                previous_kept = previous;
-                if mark {
-                    kept.push_str(&code(c));
-                }
-                removed.add(Removal {
-                    count: 1,
-                    kinds: vec![kind],
-                });
-            }
-        }
+        let kind = hidden_kind(previous, c, next, &mut right_to_left);
+        previous_kept = if kind.is_none() { Some(c) } else { previous };
+        each(c, kind);
         at += 1;
     }
-    (kept, (removed.count > 0).then_some(removed))
 }
 
 #[cfg(test)]
@@ -429,6 +449,14 @@ mod tests {
         let raw = format!("rm a\u{202E}b\rc\r\nd{} 👩🏽\u{200D}💻", tags("x"));
         let shown = "rm a⟨U+202E⟩b⟨U+000D⟩c\nd⟨U+E0078⟩ 👩🏽\u{200D}💻";
         assert_eq!(reveal(&raw), shown);
+    }
+
+    #[test]
+    fn hidden_characters_are_found_where_they_are() {
+        let text = "가\u{200B}🏴\u{200D}☠\u{FE0F}\u{202E}";
+        let places = places(text);
+        assert_eq!(places, [(3, Kind::ZeroWidth), (19, Kind::Direction)]);
+        assert!(text[19..].starts_with('\u{202E}'));
     }
 
     #[test]

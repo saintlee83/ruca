@@ -147,10 +147,15 @@ fn the_controls_have_names_and_change_only_their_own_setting() {
     assert_eq!(h.state().contrast, Some(7.0));
     let on = |h: &Harness<Feel>| {
         let feel = h.state();
-        [feel.bold_bright, feel.image_previews, feel.scroll_on_input]
+        [
+            feel.bold_bright,
+            feel.inline_images,
+            feel.image_previews,
+            feel.scroll_on_input,
+        ]
     };
-    assert_eq!(on(&h), [true; 3]);
-    for (at, label) in [BOLD, PREVIEWS, TO_END].into_iter().enumerate() {
+    assert_eq!(on(&h), [true; 4]);
+    for (at, label) in [BOLD, INLINE, PREVIEWS, TO_END].into_iter().enumerate() {
         let mut wanted = on(&h);
         wanted[at] = false;
         h.get_by_label(label).click();
@@ -180,6 +185,7 @@ fn the_settings_search_finds_each_and_lands_on_it() -> io::Result<()> {
         ("wcag", CONTRAST),
         ("bold bright", BOLD),
         ("drop image", PREVIEWS),
+        ("sixel", INLINE),
         ("scrolling speed", SPEED),
         ("modifier", FAST),
         ("opencode", TUI),

@@ -1710,11 +1710,11 @@ impl Desktop {
     /// Opens a workspace after the one that `shown` is the tree of.
     fn open_workspace(&mut self, path: PathBuf, shown: Option<Explorer>) {
         self.keep_opened(&path);
-        // Keep the per-tab choice, but release the previous editor's Git
-        // data. Each workspace visit must resolve the current HEAD afresh.
+        // Keep the per-tab choice and place, but end the previous editor's
+        // Git read. Each workspace visit must resolve the current HEAD afresh.
         for tabs in self.benches.values_mut() {
             for mode in tabs.changes.values_mut() {
-                *mode = Default::default();
+                mode.rest();
             }
         }
         let project = self
@@ -3889,7 +3889,6 @@ impl Desktop {
             explorer.set_options(!s.show_git_ignored, s.follow_symlinks, !s.show_dotfiles);
         }
         let palette = self.terminal_palette(ctx);
-        self.sessions.set_view_colors(palette.told());
         theme::set_terminal_prefs(
             ctx,
             theme::TerminalPrefs {
@@ -3916,6 +3915,7 @@ impl Desktop {
                 palette: Some(palette),
             },
         );
+        self.sessions.set_view(terminal::view(ctx, None));
         // Outermost first: the status bar spans the window, the sidebars span the height above
         // it, and the tab strip belongs to the workbench column between them.
         self.hold_awake(self.wants_awake());
@@ -9676,7 +9676,7 @@ mod tests {
     }
 
     /// A window on two folders, "alpha" in front and "beta", each with a file "notes".
-    fn pair(root: &Path) -> io::Result<egui_kittest::Harness<'static, Desktop>> {
+    pub(super) fn pair(root: &Path) -> io::Result<egui_kittest::Harness<'static, Desktop>> {
         let store = Store::new(root.join("state"));
         for name in ["alpha", "beta"] {
             std::fs::create_dir(root.join(name))?;
@@ -9693,7 +9693,7 @@ mod tests {
     }
 
     /// Opens the workspace of the project at `index`, the way a card of the sidebar does.
-    fn visit(harness: &mut egui_kittest::Harness<'_, Desktop>, index: usize) {
+    pub(super) fn visit(harness: &mut egui_kittest::Harness<'_, Desktop>, index: usize) {
         let project = harness.state().projects[index].clone();
         harness.state_mut().next = Some(Navigation::Open(project.clone(), project.path));
         harness.run_steps(3);

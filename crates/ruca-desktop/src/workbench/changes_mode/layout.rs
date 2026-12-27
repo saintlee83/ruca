@@ -1,9 +1,17 @@
 //! Pad the live editor's *layout* for deletions and wrapped HEAD lines.
 //! No prefix, filler, old text or synthetic newline enters the text buffer
 //! or the selection/undo model, including while an IME is composing.
-use crate::{editor_text, egui, theme, workbench::disk_change::lines::Lines};
+use crate::{
+    editor_text, egui,
+    find::{self, Find, Gone},
+    theme,
+    workbench::disk_change::lines::Lines,
+};
 use egui::{Galley, Id, Rect, Shape, Ui, pos2, text::LayoutJob, vec2};
-use std::sync::{Arc, Weak};
+use std::{
+    ops::Range,
+    sync::{Arc, Weak},
+};
 
 // Orca bounds the number of lines per side and the combined UTF-16 length.
 const MAX_LINES: usize = 120_000;
@@ -12,7 +20,9 @@ const MAX_CHARS: usize = 6_000_000;
 pub(crate) struct Display {
     original: String,
     version: Id,
-    reveal: bool,
+    pub reveal: bool,
+    /// The line of the cursor is what is revealed, and not the first change.
+    pub at_cursor: bool,
     /// The widest original line seen. What can be scrolled to must not change with those in view.
     widest: f32,
     plan: Option<Plan>,
@@ -34,8 +44,19 @@ struct Band {
     top: f32,
     height: f32,
     old: u32,
+    /// How many lines of the text there is now are above it.
+    above: usize,
     added: bool,
     removed: bool,
+}
+
+/// A line of the original as it is shown.
+fn laid(ui: &Ui, text: &str, font: &egui::FontId, wrap: f32) -> Arc<Galley> {
+    let line = editor_text::Line::of(ui.ctx(), font);
+    let ink = egui::Color32::WHITE;
+    let mut job = LayoutJob::simple(text.to_owned(), font.clone(), ink, wrap);
+    job.sections[0].format.line_height = line.set();
+    ui.fonts(|f| f.layout_job(job))
 }
 
 impl Plan {
@@ -48,6 +69,7 @@ impl Plan {
         let mut offsets = Vec::with_capacity(galley.rows.len());
         let mut bands = vec![];
         let mut extra = 0.;
+        let mut above = 0;
         let top = |i: usize| galley.rows.get(i).map_or(galley.size().y, |row| row.pos.y);
         let mut push = |left: u32, right: u32, changed: bool| {
             let left = if old.is_empty() { 0 } else { left };
@@ -70,10 +92,8 @@ impl Plan {
             {
                 0.
             } else if wrap.is_finite() {
-                let text = lines.original(old, left).to_owned();
-                let mut job = LayoutJob::simple(text, font.clone(), egui::Color32::WHITE, wrap);
-                job.sections[0].format.line_height = line.set();
-                ui.fonts(|f| f.layout_job(job)).size().y.max(height)
+                let text = lines.original(old, left);
+                laid(ui, text, &font, wrap).size().y.max(height)
             } else {
                 height
             };
@@ -82,10 +102,12 @@ impl Plan {
                 top: y + extra,
                 height: h,
                 old: left,
+                above,
                 added: changed && right != 0 && !new.is_empty(),
                 removed: changed && left != 0,
             });
             extra += h - right_height;
+            above += usize::from(right != 0);
         };
         if split {
             for ([a, b], changed) in lines.aligned(old, new) {
@@ -125,14 +147,41 @@ impl Plan {
     }
 }
 
+/// Where some characters of a line laid out from `corner` on are, in each of its rows.
+fn places(galley: &Galley, at: &Range<usize>, corner: egui::Pos2) -> Vec<Rect> {
+    let mut before = 0;
+    let place = |row| {
+        let found = find::place((row, before), corner, at);
+        before += row.glyphs.len();
+        found
+    };
+    galley.rows.iter().filter_map(place).collect()
+}
+
 impl Display {
     pub fn new(original: String, reveal: bool) -> Self {
         Self {
             version: Id::new(&original),
             reveal,
+            at_cursor: false,
             widest: 0.,
             original,
             plan: None,
+        }
+    }
+
+    /// Has the cursor in view once this is drawn, whose rows are not where they were without it.
+    pub fn seek_cursor(&mut self) {
+        (self.reveal, self.at_cursor) = (true, true);
+    }
+
+    /// Goes on with what was shown until now, as after a save. If the text is another one, the
+    /// rows are too, and the cursor that was to be in view has to be found again.
+    pub fn keep(&mut self, old: Self) {
+        if self.original == old.original {
+            *self = old;
+        } else if old.at_cursor {
+            self.seek_cursor();
         }
     }
 
@@ -188,9 +237,47 @@ impl Display {
         galley
     }
 
+    /// Finds in the removed lines what `find` asks for, once for each question and layout.
+    fn search(&self, ui: &Ui, find: &mut Find) {
+        let Some(plan) = &self.plan else { return };
+        let source = plan.source.as_ptr() as usize;
+        let key = Id::new((find.asked(), source, plan.key, self.version));
+        if find.removed.key.replace(key) == Some(key) {
+            return;
+        }
+        let mut found = vec![];
+        if !find.query.is_empty()
+            && find.line().is_none()
+            && let Ok(pattern) = find.pattern()
+        {
+            let end = plan.source.upgrade().map_or(0, |new| new.text().len());
+            for band in plan.bands.iter().filter(|band| band.removed) {
+                let text = plan.lines.original(&self.original, band.old);
+                let (mut byte, mut column) = (0, 0);
+                for m in pattern.find_iter(text).filter(|m| !m.is_empty()) {
+                    column += text[byte..m.start()].chars().count();
+                    let start = column;
+                    column += m.as_str().chars().count();
+                    byte = m.end();
+                    found.push(Gone {
+                        line: band.old,
+                        at: start..column,
+                        before: plan.lines.after(band.above).unwrap_or(end),
+                    });
+                }
+            }
+        }
+        find.removed.take(found);
+        // The bar is above and says how many there are.
+        ui.ctx().request_repaint();
+    }
+
     /// Both sides share the editor scroll origin. The original is a set
     /// of selectable labels with no write path to either file. `edge` is where
     /// the editor's lines begin while they are not scrolled sideways.
+    ///
+    /// Marks what `find` finds in the removed lines. Returns the first and the last place of a
+    /// match that is to be shown there, as if it was in the editor's own column.
     pub fn paint(
         &mut self,
         ui: &mut Ui,
@@ -198,8 +285,12 @@ impl Display {
         left_width: f32,
         edge: f32,
         background: &mut Vec<Shape>,
-    ) {
-        let Some(plan) = &self.plan else { return };
+        mut find: Option<&mut Find>,
+    ) -> Option<[Rect; 2]> {
+        if let Some(find) = &mut find {
+            self.search(ui, find);
+        }
+        let plan = self.plan.as_ref()?;
         let origin = output.galley_pos;
         let clip = ui.clip_rect();
         // A separate scroll area keeps Edit's reading position. On entry
@@ -210,7 +301,7 @@ impl Display {
                 .state
                 .cursor
                 .char_range()
-                .filter(|r| !r.is_empty())
+                .filter(|r| self.at_cursor || !r.is_empty())
                 .map(|r| output.galley.pos_from_cursor(r.primary).center().y);
             let changed = plan
                 .bands
@@ -219,7 +310,7 @@ impl Display {
                 .map(|b| b.top);
             if let Some(target) = selected.or(changed) {
                 let cursor = pos2(clip.center().x, origin.y + target);
-                if !clip.contains(cursor) {
+                if self.at_cursor || !clip.contains(cursor) {
                     ui.scroll_to_rect(
                         Rect::from_center_size(cursor, vec2(1., 1.)),
                         Some(egui::Align::Center),
@@ -313,6 +404,28 @@ impl Display {
                 .font(font.clone())
                 .color(ink)
                 .line_height(line.set());
+            if let Some(find) = find.as_deref().filter(|_| band.removed) {
+                let gone = &find.removed.found;
+                let own = |line| gone.partition_point(|m| m.line < line);
+                let own = own(band.old)..own(band.old + 1);
+                if !own.is_empty() {
+                    let line = plan.lines.original(&self.original, band.old);
+                    let line = laid(ui, line, &font, plan.wrap);
+                    let current = find.gone().and_then(|at| at.checked_sub(own.start));
+                    let (gone, chars) = (&gone[own], |gone: &Gone| Some(gone.at.clone()));
+                    let mut before = 0;
+                    for row in &line.rows {
+                        let places = find::in_view((row, before), pos2(x, y), shown, gone, chars);
+                        for (at, place) in places {
+                            let seen = place.intersect(shown);
+                            if seen.is_positive() {
+                                find::mark(background, seen, current == Some(at));
+                            }
+                        }
+                        before += row.glyphs.len();
+                    }
+                }
+            }
             let label = egui::Label::new(text).selectable(true);
             let response = old.add(if plan.wrap.is_finite() {
                 label.wrap()
@@ -323,10 +436,24 @@ impl Display {
                 self.widest = self.widest.max(response.rect.right() - x);
             }
         }
+        let gone = find.and_then(|find| {
+            if !std::mem::take(&mut find.removed.reveal) {
+                return None;
+            }
+            let gone = &find.removed.found[find.gone()?];
+            let band = (plan.bands.iter()).find(|band| band.removed && band.old == gone.line)?;
+            let line = plan.lines.original(&self.original, band.old);
+            let line = laid(ui, line, &font, plan.wrap);
+            // It may never have been in view, and the pane must be able to scroll to its end.
+            self.widest = self.widest.max(line.size().x);
+            let places = places(&line, &gone.at, pos2(origin.x, origin.y + band.top));
+            Some([*places.first()?, *places.last()?])
+        });
         if !plan.wrap.is_finite() {
             // Scrolled this far, its end is in view in a half of the pane, too.
             ui.expand_to_include_x(origin.x + self.widest + 24.);
         }
+        gone
     }
 }
 

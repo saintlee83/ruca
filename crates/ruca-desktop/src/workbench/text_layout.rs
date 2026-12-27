@@ -5,7 +5,7 @@
 mod colors;
 mod paint;
 
-use super::egui;
+use super::{egui, json_problems::Problems};
 use crate::editor_text::Line;
 use colors::Colors;
 use egui::{
@@ -48,6 +48,7 @@ pub(super) struct Layout {
 pub(super) struct Kept {
     pub layout: Option<Layout>,
     pub colors: Colors,
+    pub problems: Problems,
 }
 
 type Cache = FramePublisher<Id, Kept>;

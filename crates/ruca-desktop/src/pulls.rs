@@ -507,6 +507,10 @@ impl Pulls {
     pub fn can_refresh(&self) -> bool {
         !self.busy() && self.draft.is_none()
     }
+    /// Whether the changed files of a pull request are shown.
+    pub fn shows_files(&self) -> bool {
+        self.draft.is_none() && self.detail.as_ref().is_some_and(|open| open.shows_files())
+    }
     /// The Tasks filter only applies to list rows. Keep it when inspecting a diff.
     pub fn search(&mut self) -> Option<&mut Search> {
         if self.detail.is_none() && self.draft.is_none() {

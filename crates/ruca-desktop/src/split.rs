@@ -258,6 +258,8 @@ impl<T> Split<T> {
 #[derive(Clone, Copy)]
 pub(crate) struct PaneContext<'a> {
     pub links: Option<LinkWorkspace<'a>>,
+    /// The workspaces a printed path can lead into besides the pane's.
+    pub others: &'a [std::path::PathBuf],
     pub fork_agents: Option<&'a [ruca_terminal::agents::Agent]>,
     pub chat: crate::chat::cli::Place<'a>,
 }
@@ -559,7 +561,10 @@ fn pane_body(
     } else {
         Frame::new()
             .inner_margin(egui::Margin::symmetric(x as i8, y as i8))
-            .show(ui, |ui| terminal.show_in(ui, workspace.links))
+            .show(ui, |ui| {
+                let here = workspace.links.map(|links| links.path);
+                terminal.show_in(ui, here, workspace.others)
+            })
             .inner
     };
     // Orca's Terminal attention: the pane outlined until it is used.
