@@ -75,13 +75,19 @@ pub fn directory(path: &Path) -> io::Result<()> {
 pub fn existing_directory(path: &Path) -> io::Result<()> {
     use std::os::unix::fs::MetadataExt;
     let meta = path.symlink_metadata()?;
-    if !meta.is_dir() || meta.uid() != unsafe { libc::geteuid() } || meta.mode() & 0o077 != 0 {
-        return Err(io::Error::new(
-            io::ErrorKind::PermissionDenied,
-            "session directory must be private and owned by the current user",
-        ));
-    }
-    Ok(())
+    let why = if !meta.is_dir() {
+        "is not a folder. Move it away"
+    } else if meta.uid() != unsafe { libc::geteuid() } {
+        "belongs to another user. Give it to yours with chown, or move it away"
+    } else if meta.mode() & 0o077 != 0 {
+        "is open to other users. Close it to them with chmod 700"
+    } else {
+        return Ok(());
+    };
+    Err(io::Error::new(
+        io::ErrorKind::PermissionDenied,
+        format!("{} {why}", path.display()),
+    ))
 }
 
 #[cfg(unix)]
@@ -112,7 +118,15 @@ fn trusted_ancestors(path: &Path, root_owned_leaf: bool) -> io::Result<std::path
         if !owner_is_trusted || (m.mode() & 0o022 != 0 && !sticky_ancestor) {
             return Err(io::Error::new(
                 io::ErrorKind::PermissionDenied,
-                format!("insecure session profile ancestor {}", ancestor.display()),
+                format!(
+                    "{} {}",
+                    ancestor.display(),
+                    if owner_is_trusted {
+                        "can be changed by other users. Take that away from them with chmod go-w"
+                    } else {
+                        "belongs to another user. Give it to yours with chown, or use another folder"
+                    }
+                ),
             ));
         }
     }
@@ -138,7 +152,11 @@ pub fn profile(path: &Path) -> io::Result<std::path::PathBuf> {
         if !p.starts_with(&home) {
             return Err(io::Error::new(
                 io::ErrorKind::PermissionDenied,
-                "session storage requires a private directory inside the Windows user profile",
+                format!(
+                    "{} is outside of your user folder, {}. Ruca keeps its profile only in there",
+                    p.display(),
+                    home.display()
+                ),
             ));
         }
         win::verify_ancestors(p, &home)
@@ -346,7 +364,8 @@ mod win {
             io::Error::new(
                 io::ErrorKind::PermissionDenied,
                 format!(
-                    "session profile ancestor is writable by another identity: {}",
+                    "{} can be changed by other users. Take that away from them in its security \
+                     settings",
                     p.display()
                 ),
             )
@@ -453,8 +472,21 @@ mod win {
             }
             let meta = path.symlink_metadata()?;
             if !meta.is_dir() || meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
-                return Err(io::Error::other("invalid session directory"));
+                return Err(io::Error::other(format!(
+                    "{} is not a folder. Move it away",
+                    path.display()
+                )));
             }
+            let open = || {
+                io::Error::new(
+                    io::ErrorKind::PermissionDenied,
+                    format!(
+                        "{} has another owner or other permissions than Ruca gave it. Give full \
+                         control of it to you and SYSTEM, and to nobody else",
+                        path.display()
+                    ),
+                )
+            };
             let (mut owner, mut actual_acl, mut actual_sd) = (null_mut(), null_mut(), null_mut());
             let code = GetNamedSecurityInfoW(
                 wide.as_ptr(),
@@ -483,10 +515,7 @@ mod win {
                 || (*desired_acl).AceCount != 2
                 || (*actual_acl).AceCount != (*desired_acl).AceCount
             {
-                return Err(io::Error::new(
-                    io::ErrorKind::PermissionDenied,
-                    "session directory has unexpected owner or permissions",
-                ));
+                return Err(open());
             }
             let entries = |acl: *mut ACL| -> io::Result<[&[u8]; 2]> {
                 let mut result: [&[u8]; 2] = [&[]; 2];
@@ -501,10 +530,7 @@ mod win {
                 Ok(result)
             };
             if !matches_private_aces(&entries(actual_acl)?, &entries(desired_acl)?) {
-                return Err(io::Error::new(
-                    io::ErrorKind::PermissionDenied,
-                    "session directory is accessible by another identity",
-                ));
+                return Err(open());
             }
         }
         Ok(())

@@ -254,6 +254,8 @@ pub struct Store {
     closing: Arc<AtomicBool>,
     /// How new terminals are shown.
     view: Arc<Mutex<ruca_terminal::View>>,
+    /// Why the chats could not be copied before a change of their form.
+    uncopied: Arc<Mutex<Option<chat::ChatTrouble>>>,
 }
 struct WorkerProcess {
     pid: u32,
@@ -398,6 +400,7 @@ impl Store {
             ended: Default::default(),
             closing: Default::default(),
             view: Default::default(),
+            uncopied: Default::default(),
         })
     }
     /// How the window shows its terminals, for this store and its copies: a program can ask for

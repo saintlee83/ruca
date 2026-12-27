@@ -17,7 +17,10 @@ pub mod config;
 pub mod context_usage;
 mod continuation;
 mod copilot;
+mod database;
 pub use continuation::InterruptedTurn;
+use database::db_err;
+pub use database::{CHATS_UNUSABLE, ChatTrouble, chat_troubles_met};
 pub mod delegation;
 pub mod edits;
 pub mod events;
@@ -269,63 +272,41 @@ pub struct Chats {
 
 const DATABASE: &str = "chats.sqlite3";
 
-impl Store {
-    pub fn chats(&self) -> io::Result<Chats> {
-        let mut db = connect(&self.root.join(DATABASE), true)?;
-        if !current_wal_schema(&db)? {
-            // A second first-time opener must wait outside SQLite while the first migrates.
-            let gate = private::ownership_file(&self.root.join("chat-schema.lock"), true)?;
-            gate.lock()?;
-            if !current_wal_schema(&db)? {
-                prepare_chat_database(&mut db)?;
-            }
-        }
-        schedule::added_schema(&db)?;
-        Ok(Chats {
-            db,
-            store: self.clone(),
-            scheduler_run: Default::default(),
-            before_terminal: None,
-            observe_pressure: false,
-            attended: false,
-        })
-    }
-}
 fn current_wal_schema(db: &Connection) -> io::Result<bool> {
-    let ready = || -> rusqlite::Result<bool> {
-        let version = db.pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0))?;
-        if version != CHAT_SCHEMA_VERSION {
-            return Ok(false);
-        }
-        db.pragma_query_value(
-            None,
-            "journal_mode",
-            |r| Ok(r.get::<_, String>(0)? == "wal"),
-        )
+    let form = || -> rusqlite::Result<(i64, bool)> {
+        let version = db.pragma_query_value(None, "user_version", |r| r.get(0))?;
+        let mode = |r: &rusqlite::Row<'_>| Ok(r.get::<_, String>(0)? == "wal");
+        Ok((version, db.pragma_query_value(None, "journal_mode", mode)?))
     };
-    match ready() {
-        Ok(ready) => Ok(ready),
+    match form() {
+        Ok((version, wal)) => {
+            database::refuse_newer(db, version)?;
+            Ok(wal && version == CHAT_SCHEMA_VERSION)
+        }
         Err(e) if e.sqlite_error_code() == Some(rusqlite::ErrorCode::DatabaseBusy) => Ok(false),
         Err(e) => Err(db_err(e)),
     }
 }
 
-fn prepare_chat_database(db: &mut Connection) -> io::Result<()> {
-    // Older clients may still hold a read lock while trying to switch to WAL.
-    // SQLite can return BUSY immediately during that upgrade, bypassing busy_timeout.
+/// Older clients may still hold a read lock while trying to switch to WAL.
+/// SQLite can return BUSY immediately during that upgrade, bypassing busy_timeout.
+fn patiently<T>(step: impl Fn() -> rusqlite::Result<T>) -> io::Result<T> {
     let deadline = Instant::now() + Duration::from_secs(3);
     loop {
-        match db.execute_batch("PRAGMA journal_mode=WAL;") {
-            Ok(()) => break,
+        match step() {
             Err(e)
                 if e.sqlite_error_code() == Some(rusqlite::ErrorCode::DatabaseBusy)
                     && Instant::now() < deadline =>
             {
                 thread::sleep(Duration::from_millis(20))
             }
-            Err(e) => return Err(db_err(e)),
+            done => return done.map_err(db_err),
         }
     }
+}
+
+fn prepare_chat_database(db: &mut Connection) -> io::Result<()> {
+    patiently(|| db.execute_batch("PRAGMA journal_mode=WAL;"))?;
     initialize_schema(db)
 }
 
@@ -352,11 +333,7 @@ fn initialize_schema(db: &mut Connection) -> io::Result<()> {
         2 => return finish_scheduler_schema(schema),
         1 => return finish_image_schema(schema),
         0 => (),
-        _ => {
-            return Err(invalid(
-                "This chat database was created by a different schema version",
-            ));
-        }
+        _ => return Err(database::newer()),
     }
     schema.execute_batch("
           CREATE TABLE IF NOT EXISTS chats(id TEXT PRIMARY KEY, cwd BLOB NOT NULL, provider TEXT NOT NULL, thread TEXT, created INTEGER NOT NULL);

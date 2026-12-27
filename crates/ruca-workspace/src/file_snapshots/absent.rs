@@ -12,6 +12,8 @@ use uuid::Uuid;
 mod listed;
 pub use listed::{Changed, Does, Listed};
 
+/// In the profile, with a folder for each workspace.
+pub const FOLDER: &str = "rewind-files";
 pub const GONE: &str = "The file snapshot for this message is no longer available.";
 
 pub struct Snapshots {

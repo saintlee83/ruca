@@ -48,6 +48,7 @@ mod github_links;
 pub(crate) mod hidden;
 mod live;
 mod looks;
+pub(crate) use looks::shared as shared_connection;
 mod mcp_tray;
 pub(crate) mod mentions;
 mod message;

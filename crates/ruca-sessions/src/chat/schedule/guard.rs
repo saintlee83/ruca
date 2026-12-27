@@ -1,6 +1,9 @@
 //! A live scheduler keeps its OS lock from its first admitted automatic turn until orderly exit.
 //! SQLite owns the registration and pause. Slot lock files are reusable. A clean-exit token can outlive a busy SQLite writer.
-use crate::{chat::Chats, db_err, invalid, now, private};
+use crate::{
+    chat::{Chats, db_err},
+    invalid, now, private,
+};
 use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
 use serde::Serialize;
 use std::{

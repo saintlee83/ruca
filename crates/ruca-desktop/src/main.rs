@@ -14,6 +14,7 @@ mod bots;
 mod browser;
 mod catalog_recovery;
 mod chat;
+mod chat_recovery;
 mod checks_panel;
 mod cli_requests;
 mod conflicts;
@@ -70,6 +71,7 @@ mod sidebar;
 mod single_instance;
 mod skills;
 mod split;
+mod start_failure;
 mod startup;
 mod state;
 mod status_bar;
@@ -97,6 +99,7 @@ use ruca_terminal::agents::{Agent, installed};
 use ruca_workspace::agent_preferences::Preferences;
 use ruca_workspace::workspace_meta::Metadata;
 use ruca_workspace::{Project, ProjectKind, Store, Workspace};
+use start_failure::StartFailure;
 use std::collections::{BTreeMap, HashMap};
 use std::io;
 use std::path::{Path, PathBuf};
@@ -144,41 +147,33 @@ fn main() -> eframe::Result {
         .nth(1)
         .filter(|arg| !arg.is_empty() && !arg.as_encoded_bytes().starts_with(b"-"))
         .map(|arg| open_files::Open::argument(&arg));
-    let store = Store::open_default();
-    let instance = match &store {
-        Ok(store) => {
-            let limit = ruca_sessions::desktop::ANSWER_LIMIT;
-            match single_instance::claim(store.profile_dir(), open.as_ref(), limit, background) {
-                Ok(single_instance::Claim::Owner(instance)) => Some(*instance),
-                Ok(single_instance::Claim::HandedOver) => return Ok(()),
-                Ok(single_instance::Claim::Unguarded(e)) => {
-                    eprintln!("ruca-desktop: one window per profile is not ensured: {e}");
-                    None
-                }
-                Err(e) => {
-                    eprintln!("ruca-desktop: {e}");
-                    // A Windows GUI program has no console to print to.
-                    if cfg!(windows) {
-                        rfd::MessageDialog::new()
-                            .set_level(rfd::MessageLevel::Error)
-                            .set_title("Ruca")
-                            .set_description(e.to_string())
-                            .show();
-                    }
-                    std::process::exit(1);
-                }
+    // An error is reported in the window.
+    let mut store = Store::open_default();
+    let mut instance = None;
+    if let Ok(found) = &store {
+        let limit = ruca_sessions::desktop::ANSWER_LIMIT;
+        match single_instance::claim(found.profile_dir(), open.as_ref(), limit, background) {
+            Ok(single_instance::Claim::Owner(owner)) => instance = Some(*owner),
+            Ok(single_instance::Claim::HandedOver) => return Ok(()),
+            Ok(single_instance::Claim::Unguarded(e)) => {
+                eprintln!("ruca-desktop: one window per profile is not ensured: {e}");
             }
+            Err(e) => store = Err(e),
         }
-        // Reported when the window is made.
-        Err(_) => None,
-    };
-    #[cfg(target_os = "macos")]
-    {
-        open_files::mac::install();
-        lifecycle::run(|| run_desktop(store, instance, open, background))
     }
+    let run = || run_desktop(store, instance, open, background);
+    #[cfg(target_os = "macos")]
+    let result = {
+        open_files::mac::install();
+        lifecycle::run(run)
+    };
     #[cfg(not(target_os = "macos"))]
-    run_desktop(store, instance, open, background)
+    let result = run();
+    if matches!(result, Err(eframe::Error::AppCreation(_))) {
+        // The window has said why.
+        std::process::exit(1);
+    }
+    result
 }
 
 fn run_desktop(
@@ -220,11 +215,23 @@ fn run_desktop(
             }));
         }
     }
+    // Said on the terminal at once: there may be no display for the window.
+    let mut closed = store.as_ref().err().map(StartFailure::new);
+    let mut failed = None;
     eframe::run_native(
         "ruca",
         options,
         Box::new(|cc| {
-            let mut desktop = Desktop::new(store?)?;
+            let mut desktop = match store.and_then(Desktop::new) {
+                Ok(desktop) => desktop,
+                Err(e) => {
+                    configure_style(&cc.egui_ctx);
+                    let failure = closed.take().unwrap_or_else(|| StartFailure::new(&e));
+                    failed = Some(e);
+                    // Lets go of the profile too: once it is repaired, another start opens it.
+                    return Ok(Box::new(failure));
+                }
+            };
             #[cfg(target_os = "macos")]
             {
                 desktop.window_close = lifecycle::WindowClose::native();
@@ -256,7 +263,8 @@ fn run_desktop(
             }
             Ok(Box::new(desktop))
         }),
-    )
+    )?;
+    failed.map_or(Ok(()), |e| Err(eframe::Error::AppCreation(e.into())))
 }
 
 fn system_cjk_font() -> Option<PathBuf> {
@@ -329,7 +337,6 @@ pub(crate) fn open_with_default_app(ctx: &egui::Context, path: &Path) {
     sidebar::launch(ctx, command, path, cfg!(windows));
 }
 
-#[cfg(test)]
 fn configure_style(ctx: &egui::Context) {
     configure_shared_style(ctx);
     ctx.set_fonts(app_fonts(None, None));
@@ -1260,6 +1267,7 @@ struct Desktop {
     provision: Option<provision::Provision>,
     clone_folder: Option<provision::CloneFolder>,
     catalog_recovery: catalog_recovery::Recovery,
+    chat_recovery: chat_recovery::Recovery,
     error: Option<String>,
 }
 
@@ -1554,6 +1562,7 @@ impl Desktop {
             provision: None,
             clone_folder: None,
             catalog_recovery: Default::default(),
+            chat_recovery: Default::default(),
             error: None,
         };
         app.bot_list
@@ -3778,6 +3787,9 @@ impl Desktop {
     }
 
     fn show(&mut self, ctx: &egui::Context) {
+        if self.chats_held(ctx) {
+            return;
+        }
         focus::begin(ctx);
         self.app_menu_frame(ctx);
         self.later_launches(ctx);
@@ -4020,6 +4032,7 @@ impl Desktop {
         self.open_failed_dialog(ctx);
         self.desktop_recovery(ctx);
         self.catalog_recovery(ctx);
+        self.chat_recovery(ctx);
         // A dialog that is open says its own error in place.
         let quiet = self.form.is_some() || self.prompt.is_some();
         self.storage_notice(ctx, quiet);
@@ -4080,6 +4093,7 @@ impl eframe::App for Desktop {
         self.note_pictures.finish();
         self.note_moves.finish();
         self.finish_deletion();
+        self.chat_recovery.finish();
         self.end_rewinds();
         self.finish_conflicts();
         self.end_creation();
