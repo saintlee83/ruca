@@ -148,6 +148,9 @@ fn host(session: &mut Session, boot: &Bootstrap) -> io::Result<()> {
     // Only a compatible interactive owner opts in. The columns remain NULL for
     // background chats and when an older worker starts against the new schema.
     let clears = session.has_clear && boot.interactive_workspace;
+    if viewed && session.has_pictures {
+        note_cell(&session.db, shown.as_deref())?;
+    }
     let (start, control) = if clears {
         (
             "UPDATE session SET state='running',reset_pending=0,clear_requests=0 WHERE state='starting' AND stop=0",
@@ -165,6 +168,7 @@ fn host(session: &mut Session, boot: &Bootstrap) -> io::Result<()> {
         )
     };
     let followed = watch.is_some() && session.follows_agent()?;
+    let has_pictures = session.has_pictures;
     let db = &mut session.db;
     if db.execute(start, []).map_err(db_err)? != 1 {
         return Err(io::Error::other("session startup cancelled"));
@@ -259,6 +263,10 @@ fn host(session: &mut Session, boot: &Bootstrap) -> io::Result<()> {
             let now = shown_as(db)?;
             if now != shown && pty.set_view(view(now.as_deref())).is_ok() {
                 shown = now;
+                if has_pictures {
+                    // Without it a window gives pictures the cells they had before.
+                    let _ = note_cell(db, shown.as_deref());
+                }
             }
         }
         for _ in 0..16 {
@@ -451,6 +459,17 @@ fn shown_as(db: &Connection) -> io::Result<Option<String>> {
     db.query_row("SELECT shown FROM view", [], |r| r.get(0))
         .optional()
         .map_err(db_err)
+}
+
+/// Says which cells pictures get from now on, so that a window gives them the same.
+fn note_cell(db: &Connection, shown: Option<&str>) -> io::Result<()> {
+    let cell = view(shown).cell.map(|cell| serde_json::to_string(&cell));
+    db.execute(
+        "UPDATE session SET picture_cell=?1 WHERE picture_cell IS NOT ?1",
+        [cell.transpose()?],
+    )
+    .map_err(db_err)?;
+    Ok(())
 }
 
 fn view(shown: Option<&str>) -> ruca_terminal::View {

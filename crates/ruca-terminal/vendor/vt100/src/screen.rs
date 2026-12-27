@@ -1,5 +1,7 @@
+use crate::PictureCursor;
 use crate::term::BufWrite as _;
-use alloc::{string::String, string::ToString as _};
+use alloc::{string::String, string::ToString as _, sync::Arc, vec::Vec};
+use core::any::Any;
 use unicode_width::UnicodeWidthChar as _;
 
 const MODE_APPLICATION_KEYPAD: u8 = 0b0000_0001;
@@ -965,6 +967,119 @@ impl Screen {
 
     fn exit_alternate_grid(&mut self) {
         self.clear_mode(MODE_ALTERNATE_SCREEN);
+        for row in self.alternate_grid.drawing_rows_mut() {
+            row.pictures.clear();
+        }
+    }
+
+    /// Gives a picture `cols` and `rows` cells from the cursor on, in place of
+    /// the pictures that had them. The text there stays, and what is printed
+    /// over the picture later takes its cells away. Without a `picture` only
+    /// the cursor and the screen move. Returns how many rows this scrolls away.
+    /// [`Callbacks::on_scroll`] does not hear of them.
+    ///
+    /// [`Callbacks::on_scroll`]: crate::Callbacks::on_scroll
+    pub fn put_picture(
+        &mut self,
+        picture: Option<&Arc<dyn Any + Send + Sync>>,
+        (cols, rows): (u16, u16),
+        cursor: PictureCursor,
+    ) -> u16 {
+        let grid = self.grid_mut();
+        let start = grid.pos();
+        let size = grid.size();
+        let home = cursor == PictureCursor::Home;
+        let col = if home { 0 } else { start.col };
+        let strip = |row| {
+            Some(crate::Strip {
+                picture: picture?.clone(),
+                col,
+                cols: cols.min(size.cols().saturating_sub(col)),
+                cell: (row, 0),
+            })
+            .filter(|strip| strip.cols > 0)
+        };
+        if home {
+            for (row, line) in (0..rows).zip(grid.drawing_rows_mut()) {
+                if let Some(strip) = strip(row) {
+                    line.pictures.add(strip);
+                }
+            }
+            return 0;
+        }
+        let mut scrolled = 0;
+        for row in 0..rows {
+            if row > 0 {
+                scrolled += grid.row_inc_scroll(1, |_| {});
+            }
+            if let Some(strip) = strip(row) {
+                grid.current_row_mut().pictures.add(strip);
+            }
+        }
+        match cursor {
+            PictureCursor::Behind => {
+                grid.col_set(0);
+                grid.col_inc(start.col.saturating_add(cols).min(size.cols()));
+            }
+            PictureCursor::Stay => grid.row_set_scrolled(start.row, scrolled),
+            PictureCursor::Below | PictureCursor::Home => {}
+        }
+        scrolled
+    }
+
+    /// The pictures of the rows in view, or with `live` of the screen that
+    /// programs draw on, each with its row.
+    pub fn pictures(
+        &self,
+        live: bool,
+    ) -> impl Iterator<Item = (u16, &crate::Strip)> {
+        let grid = self.grid();
+        let scrollback = if live { 0 } else { grid.scrollback() };
+        let top = grid.scrolled_rows() - scrollback;
+        (0..grid.size().rows()).flat_map(move |row| {
+            let line = grid.line(top + usize::from(row));
+            line.into_iter()
+                .flat_map(|line| line.pictures.iter())
+                .map(move |strip| (row, strip))
+        })
+    }
+
+    /// Takes the pictures off the screen. Those above it stay.
+    pub fn clear_pictures(&mut self) {
+        for row in self.grid_mut().drawing_rows_mut() {
+            row.pictures.clear();
+        }
+    }
+
+    /// The text of the screen with the pictures on it, where there are any.
+    pub(crate) fn take_shown(&mut self) -> Option<Shown> {
+        let state = (self.alternate_screen(), self.grid().pos());
+        let grid = self.grid_mut();
+        if grid.drawing_rows().all(|row| row.pictures.is_empty()) {
+            return None;
+        }
+        let rows = grid.drawing_rows_mut().map(|row| {
+            let pictures = core::mem::take(&mut row.pictures);
+            (shown_text(row), pictures)
+        });
+        Some((state, rows.collect()))
+    }
+
+    /// Puts the pictures back, if they still stand beside the same text.
+    pub(crate) fn put_shown(&mut self, shown: Option<Shown>) {
+        let Some((state, rows)) = shown else { return };
+        let grid = self.grid();
+        if (self.alternate_screen(), grid.pos()) == state
+            && grid
+                .drawing_rows()
+                .zip(&rows)
+                .all(|(row, (text, _))| shown_text(row) == *text)
+        {
+            let lines = self.grid_mut().drawing_rows_mut();
+            for (line, (_, pictures)) in lines.zip(rows) {
+                line.pictures = pictures;
+            }
+        }
     }
 
     fn save_cursor(&mut self) {
@@ -1188,6 +1303,19 @@ impl Screen {
     }
 }
 
+/// The screen and its cursor, and the text and the pictures of its rows.
+type Shown = (
+    (bool, crate::grid::Pos),
+    Vec<(String, crate::picture::Strips)>,
+);
+
+fn shown_text(row: &crate::row::Row) -> String {
+    let mut text = String::new();
+    row.write_contents(&mut text, 0, u16::MAX, false);
+    text.truncate(text.trim_end().len());
+    text
+}
+
 pub struct WrappedScreen<CB: crate::Callbacks> {
     pub screen: Screen,
     pub callbacks: CB,
@@ -1316,6 +1444,10 @@ impl<CB: crate::Callbacks> WrappedScreen<CB> {
             screen.grid().drawing_cell(base_pos).unwrap().is_wide();
 
         screen.text_cleanup(base_pos, cell_was_wide, cell_is_wide);
+        let end = base_pos.col + if cell_is_wide { 2 } else { 1 };
+        if let Some(row) = screen.grid_mut().drawing_row_mut(base_pos.row) {
+            row.pictures.cut(base_pos.col, end);
+        }
     }
 
     // control codes

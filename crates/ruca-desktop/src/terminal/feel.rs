@@ -26,6 +26,8 @@ pub(crate) struct Feel {
     pub bold_bright: bool,
     pub cursor_opacity: f32,
     pub image_previews: bool,
+    /// The pictures that programs print.
+    pub inline_images: bool,
     /// What a newer Ruca wrote here, kept for it.
     #[serde(flatten)]
     pub newer: serde_json::Map<String, serde_json::Value>,
@@ -45,6 +47,7 @@ impl Default for Feel {
             bold_bright: true,
             cursor_opacity: 1.0,
             image_previews: true,
+            inline_images: true,
             newer: Default::default(),
         }
     }

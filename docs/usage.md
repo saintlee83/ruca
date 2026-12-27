@@ -628,6 +628,16 @@ Files that you copied in the Finder or another file manager are pasted as their 
 
 **Image previews in pane headers** in **Settings → Terminal** turns the previews off.
 
+### Pictures in the terminal
+
+Programs that print pictures, such as `chafa`, `timg`, `yazi` or `kitten icat`, show them in the pane. Ruca understands Sixel, the inline images of iTerm2 (PNG, JPEG, GIF and WebP), and kitty's graphics protocol. A picture scrolls into the history with the text around it, and goes when its place is cleared or written over. An animation shows its first frame. Selecting and copying take only the text.
+
+A program has to send the picture itself. If it prints the name of a file instead, as kitty's protocol also allows, Ruca neither reads nor deletes that file, and tells the program so. A picture can have up to 8 million pixels and 8 MiB. Each pane keeps 32 MB of pictures, and the oldest ones go first. The 4 MiB of output that Ruca keeps of a pane also hold its pictures, so an older or very large one may be missing after a restart.
+
+On Windows, the system's console has to let pictures through, which older versions do not. Ruca does not answer there when a program asks whether it can show them, so the program may need to be told, for example with `chafa -f sixel`.
+
+**Settings → Terminal → Inline images** turns this off. Pictures then disappear from all panes and new ones are left out. Programs that are already running may only notice when they start again.
+
 ### Terminal scrolling and pointer
 
 There are three speeds under **Settings → Terminal → Scroll speed**. **Normal scroll speed** is for the output a pane keeps, and for full-screen programs that do not use the mouse and get arrow keys instead. **Fast scroll speed** multiplies it while you hold Option on macOS or Alt elsewhere. **TUI scroll speed** is for programs that take the mouse themselves. Hold Shift to scroll the pane instead of such a program. A notch of a mouse wheel moves whole rows, and the small steps of a trackpad add up to rows. **Reset** brings back all three.

@@ -68,6 +68,16 @@ fn view(focused: bool, colors: ViewColors) -> View {
     View {
         focused: Some(focused),
         colors: Some(colors),
+        cell: None,
+    }
+}
+
+/// What a new session hears before a window shows it.
+fn before(colors: ViewColors, cell: Option<[f32; 2]>) -> View {
+    View {
+        focused: None,
+        cell,
+        ..view(false, colors)
     }
 }
 
@@ -75,7 +85,7 @@ fn view(focused: bool, colors: ViewColors) -> View {
 fn a_program_learns_the_colors_at_once_and_follows_the_view() -> io::Result<()> {
     let tmp = tempfile::tempdir()?;
     let store = Store::at(&tmp.path().join("state"))?;
-    store.set_view_colors(DARK);
+    store.set_view(before(DARK, None));
     // Every color in one go, and then the answer that ends the list, as programs ask.
     let mut asked = "\x1b]11;?\x07".to_owned();
     let mut expected = "\x1b]11;rgb:1e1e/1e1e/2e2e\x1b\\".to_owned();
@@ -131,8 +141,9 @@ dd bs=1 count=1 of=typed 2>/dev/null"#,
 fn a_shown_file_asks_for_nothing() -> io::Result<()> {
     let tmp = tempfile::tempdir()?;
     let store = Store::at(&tmp.path().join("state"))?;
-    store.set_view_colors(DARK);
-    let file = "\x1b]11;?\x1b\\\x1b]4;1;?\x07\x1b[?996n\x1b[?1004$p\x1b[?1004h\x1b[?2031hSHOWN";
+    store.set_view(before(DARK, Some([8.0, 17.0])));
+    let file = "\x1b]11;?\x1b\\\x1b]4;1;?\x07\x1b[?996n\x1b[?1004$p\x1b[?1004h\x1b[?2031h\
+        \x1b[14t\x1b[?1;1S\x1b]1337;ReportCellSize\x07\x1b_Ga=T,i=1;AAAA\x1b\\SHOWN";
     // A shell reads a line at first and its prompt key by key later.
     let script = r#"stty -echo
 printf '%s' "$1"
@@ -218,5 +229,56 @@ dd bs=1 count=1 of=typed 2>/dev/null"#;
         window.process(&probe.0.transcript()?);
         assert_eq!(window.screen().cursor_style(), shape);
     }
+    Ok(())
+}
+
+#[test]
+fn a_program_learns_that_it_can_print_pictures_and_how_large_a_cell_is() -> io::Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let store = Store::at(&tmp.path().join("state"))?;
+    let cell = Some([8.4, 17.0]);
+    store.set_view(before(DARK, cell));
+    let asked = "\x1b[c\x1b[16t\x1b_Gi=7,a=q,s=1,v=1,f=24;AAAA\x1b\\";
+    let expected = "\x1b[?1;2;4c\x1b[6;17;8t\x1b_Gi=7;OK\x1b\\";
+    // The second time without pictures: a file that calls itself one leaves no trace either.
+    let script = format!(
+        r#"stty raw -echo min 1 time 0
+printf '%s|%s' "$CLAUDE_CODE_FORCE_TERMINAL_IMAGES" "$KITTY_WINDOW_ID" >hints
+printf '%s' "$1"
+dd bs=1 count={} of=answers 2>/dev/null
+printf '\033P0;1q"1;1;17;34~\033\\READY'
+dd bs=1 count=1 of=key 2>/dev/null
+printf 'a\033Pq~\033\\%sb' "$1"
+dd bs=1 count=7 of=later 2>/dev/null"#,
+        expected.len()
+    );
+    let mut probe = Probe::start(&store, tmp.path(), &script, asked)?;
+    // The picture took three cells of two rows, and the text goes on in the second.
+    probe.shows("\nREADY");
+    let read = |name: &str| std::fs::read_to_string(tmp.path().join(name));
+    assert_eq!(read("answers")?, expected);
+    assert_eq!(read("hints")?, "1|");
+    // A window gives a picture the same cells.
+    assert_eq!(probe.0.screen()?.cell, cell);
+    probe.0.set_view(&view(true, DARK))?;
+    // Longer than the owner takes to look.
+    thread::sleep(Duration::from_millis(300));
+    probe.0.send(b"k")?;
+    probe.exits();
+    assert_eq!(read("later")?, "\x1b[?1;2c");
+    assert_eq!(probe.0.screen()?.cell, None);
+    assert!(screen(&probe.0).0.ends_with("READYab"));
+    // What an old picture leaves at the start of the journal is no text.
+    let folder = tmp.path().join(format!("state/sessions/{}", probe.0.id()));
+    rusqlite::Connection::open(folder.join("session.sqlite3"))
+        .and_then(|db| {
+            db.execute_batch(
+                "DELETE FROM output;
+                 INSERT INTO output VALUES(109,CAST('QUJD' || char(7) || 'text' AS BLOB))",
+            )
+        })
+        .map_err(io::Error::other)?;
+    let (first, text, _) = probe.0.transcript_with_cursor()?;
+    assert_eq!((first, text), (105, b"text".to_vec()));
     Ok(())
 }

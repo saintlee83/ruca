@@ -13,7 +13,10 @@ fn drawn(screen: &Screen) -> String {
     let ctx = Context::default();
     crate::configure_style(&ctx);
     let frame = ctx.run(Default::default(), |ctx| {
-        egui::CentralPanel::default().show(ctx, |ui| grid(ui, screen, vec2(350., 260.)));
+        egui::CentralPanel::default().show(ctx, |ui| {
+            let (held, mut shown) = Default::default();
+            grid(ui, screen, &held, &mut shown, vec2(350., 260.));
+        });
     });
     frame
         .shapes

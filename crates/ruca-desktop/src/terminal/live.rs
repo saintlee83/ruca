@@ -814,3 +814,65 @@ fn the_margin_beside_the_last_column_is_not_the_start_of_the_next_row() -> io::R
     }
     Ok(())
 }
+
+#[test]
+fn a_picture_shows_in_its_pane_and_is_left_out_of_what_is_copied() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let script = r##"printf '\nabove\n\033P0;1q"1;1;60;12#1;2;100;0;0#1!60~-!60~\033\\\nsecond'"##;
+    let (mut session, pane) = pane(root.path(), script)?;
+    let mut h = window(pane);
+    // The program prints it only when its owner knows the size of a cell.
+    let store = Store::at(&root.path().join("profile"))?;
+    let id = session.0.id();
+    wait(|| {
+        h.step();
+        let folder = root.path().join(format!("profile/sessions/{id}"));
+        let db = rusqlite::Connection::open(folder.join("session.sqlite3")).unwrap();
+        let read = |row: &rusqlite::Row| row.get::<_, Option<String>>(0);
+        db.query_row("SELECT picture_cell FROM session", [], read)
+            .is_ok_and(|cell| cell.is_some())
+    });
+    session.0.send(b"\r")?;
+    let textured = |h: &egui_kittest::Harness<'_, Window>| {
+        let shapes = h.output().shapes.iter();
+        let drawn = shapes.filter_map(|shape| match &shape.shape {
+            egui::Shape::Mesh(mesh) if mesh.texture_id != egui::TextureId::default() => {
+                Some(mesh.calc_bounds())
+            }
+            _ => None,
+        });
+        drawn.collect::<Vec<_>>()
+    };
+    wait(|| {
+        h.step();
+        !textured(&h).is_empty()
+    });
+    let pane = &mut h.state_mut().pane;
+    until(pane, "second");
+    let above = row_of(pane, "above");
+    select(pane, above, above + 3);
+    let below = row_of(pane, "second") - above;
+    assert!(pane.selected_text().unwrap().starts_with("above\n"));
+    h.step();
+    let area = h.ctx.read_response(h.state().pane.input_id()).unwrap().rect;
+    let cell = pictures::cell(&h.ctx);
+    let drawn = textured(&h);
+    let top = area.top() + 4.0 + f32::from(above + 1) * cell.y;
+    let expected = Rect::from_min_size(egui::pos2(area.left() + 4.0, top), egui::vec2(60., 12.));
+    assert!(
+        drawn[0].min.distance(expected.min) < 0.1,
+        "{drawn:?} {expected:?}"
+    );
+    assert!(
+        drawn[0].max.distance(expected.max) < 0.1,
+        "{drawn:?} {expected:?}"
+    );
+    assert_eq!(f32::from(below), 1.0 + (12.0 / cell.y).ceil());
+
+    // A window that attaches later shows it too.
+    let attached = Terminal::attach(store.open(id)?)?;
+    let strips = |pane: &Terminal| pane.session.with_screen(|s| s.pictures(false).count());
+    assert_eq!(strips(&attached), strips(&h.state().pane));
+    assert!(strips(&attached) > 0);
+    Ok(())
+}

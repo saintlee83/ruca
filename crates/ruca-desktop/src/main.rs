@@ -3854,7 +3854,6 @@ impl Desktop {
             explorer.set_options(!s.show_git_ignored, s.follow_symlinks, !s.show_dotfiles);
         }
         let palette = self.terminal_palette(ctx);
-        self.sessions.set_view_colors(palette.told());
         theme::set_terminal_prefs(
             ctx,
             theme::TerminalPrefs {
@@ -3881,6 +3880,7 @@ impl Desktop {
                 palette: Some(palette),
             },
         );
+        self.sessions.set_view(terminal::view(ctx, None));
         // Outermost first: the status bar spans the window, the sidebars span the height above
         // it, and the tab strip belongs to the workbench column between them.
         self.hold_awake(self.wants_awake());

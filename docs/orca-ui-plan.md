@@ -1,6 +1,6 @@
 # Desktop UI implementation plan
 
-On December 27, 2026, **446 of 494 planned desktop UI tasks were complete (90.2%)**. Another 43 were partially implemented and 5 had yet to start. Each task counts once, regardless of size. These counts cover 37 phases. The original feature audit below used a different unit of measurement.
+On December 27, 2026, **447 of 495 planned desktop UI tasks were complete (90.3%)**. Another 43 were partially implemented and 5 had yet to start. Each task counts once, regardless of size. These counts cover 37 phases. The original feature audit below used a different unit of measurement.
 
 The November 30, 2026 audit grouped the user-facing features in Orca’s renderer (`ref/orca`) into 13 areas. A second reviewer checked each area against Ruca’s `orca-ui-rebuild` branch. Even a small difference in wording or layout counted as a partial match. The table records that initial audit. The numbered phases below track subsequent work.
 
@@ -139,7 +139,7 @@ Completes the workbench layout model before other surfaces open into it — 13 t
 
 ### 7. Terminal input, links and appearance
 
-Terminal fidelity and terminal settings; UI-only except vt100 callbacks — 13 tasks (S 3 · M 7 · L 3)
+Terminal fidelity and terminal settings; UI-only except vt100 callbacks — 14 tasks (S 3 · M 7 · L 4)
 
 - ✓ [M] Open a link action popover on plain click, with hover hint and middle-click — `terminal.rs resolve, workbench.rs`
 - ✓ [S] Ask once whether terminal links open in Ruca or the system browser; add link routing settings — `workbench.rs, settings.rs, state.rs`
@@ -152,7 +152,8 @@ Terminal fidelity and terminal settings; UI-only except vt100 callbacks — 13 t
 - ✓ [M] Apply scrollback limits to open and new panes alongside word separators and Option as Alt — `settings/scrollback.rs, terminal_session.rs`.
 - ✓ [M] Save pasted or dropped images and show them as pane chips — `terminal/image_paste.rs` — Image-only paste works on macOS, Windows and X11. Wayland support depends on the available clipboard protocol or bridge. On macOS and Linux, files copied in a file manager are pasted as quoted paths.
 - ✓ [L] Blink the cursor and read OSC 9;4 progress — `terminal.rs, terminal_session.rs`
-- ◐ [L] Hear what terminal programs say and ask — `terminal/links/given.rs`, `terminal/cursor.rs`, `ruca-terminal view.rs` — OSC 8 links open like printed ones and show their target. Programs set the cursor shape and get focus reports, colors and theme changes, but never the pane's own shell. Shift+click extends a selection. Open: pictures in the terminal, and focus, colors and the automatic cursor reset on Windows.
+- ◐ [L] Hear what terminal programs say and ask — `terminal/links/given.rs`, `terminal/cursor.rs`, `ruca-terminal view.rs` — OSC 8 links open like printed ones and show their target. Programs set the cursor shape and get focus reports, colors and theme changes, but never the pane's own shell. Shift+click extends a selection. Open: focus, colors and the automatic cursor reset on Windows.
+- ✓ [L] Show pictures that programs print with Sixel, iTerm2 inline images or kitty graphics, with Orca's **Inline images** setting — `ruca-terminal/src/pictures.rs`, `vendor/vt100/src/picture.rs`, `terminal/pictures.rs` — Animations show their first frame. Files that the output names are not read.
 - ✓ [M] Open printed folders and paths of other workspaces — `terminal/links/scope.rs`, `terminal/links/paths.rs`, `workbench/printed_path.rs` — A folder is selected in the Explorer, and a path in another workspace opens there. `~/`, quoted names and names broken by the pane's edge are understood. A worker asks the disk, and the target is shown before a click counts.
 
 ### 8. New workspace dialog

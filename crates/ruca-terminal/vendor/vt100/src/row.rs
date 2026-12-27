@@ -8,6 +8,7 @@ pub struct Row {
     // Exclusive end column at wrap time, excluding any padding before
     // a wide character. The flag identifies that special case.
     pub(crate) capture_wrap: Option<(u16, bool)>,
+    pub(crate) pictures: crate::picture::Strips,
 }
 
 impl Row {
@@ -16,6 +17,7 @@ impl Row {
             cells: vec![crate::Cell::new(); usize::from(cols)],
             wrapped: false,
             capture_wrap: None,
+            pictures: crate::picture::Strips::default(),
         }
     }
 
@@ -40,6 +42,7 @@ impl Row {
             cells,
             wrapped: goes_on && full,
             capture_wrap: goes_on.then_some((end, !full)),
+            pictures: crate::picture::Strips::default(),
         }
     }
 
@@ -78,11 +81,13 @@ impl Row {
         for cell in &mut self.cells {
             cell.clear(attrs);
         }
+        self.pictures.clear();
         self.wrap(false);
     }
 
     pub fn reset(&mut self) {
         self.cells.fill(crate::Cell::new());
+        self.pictures.clear();
         self.wrap(false);
     }
 
@@ -120,6 +125,8 @@ impl Row {
             return;
         }
 
+        let inserted = u16::try_from(count).unwrap_or(u16::MAX);
+        self.pictures.insert(i, inserted, self.cols());
         let is_wide_continuation = self.get_mut(i).is_some_and(|cell| {
             let is_wc = cell.is_wide_continuation();
             if is_wc {
@@ -146,6 +153,7 @@ impl Row {
             return;
         }
 
+        self.pictures.remove(range.start, range.end);
         self.clear_wide(range.start);
         let last = range.end - 1;
         if last != range.start {
@@ -159,6 +167,7 @@ impl Row {
     }
 
     pub fn erase(&mut self, i: u16, attrs: crate::attrs::Attrs) {
+        self.pictures.cut(i, i + 1);
         let wide = self.cells[usize::from(i)].is_wide();
         self.clear_wide(i);
         self.cells[usize::from(i)].clear(attrs);
