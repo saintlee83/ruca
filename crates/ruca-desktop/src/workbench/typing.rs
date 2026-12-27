@@ -246,7 +246,7 @@ fn kept(ctx: &Context, id: Id) -> Option<State> {
 }
 
 /// Whether an input method has text in the field `id` that it can still change.
-pub(super) fn composing(ctx: &Context, id: Id) -> bool {
+pub(crate) fn composing(ctx: &Context, id: Id) -> bool {
     kept(ctx, id).is_some_and(|state| state.composed == Composed::Open)
 }
 

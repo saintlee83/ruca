@@ -88,7 +88,7 @@ pub(crate) fn bounded_output(mut git: std::process::Command) -> io::Result<Chang
     output_up_to(&mut git, 256 * 1024)
 }
 
-fn output_up_to(git: &mut std::process::Command, limit: usize) -> io::Result<Changes> {
+pub(crate) fn output_up_to(git: &mut std::process::Command, limit: usize) -> io::Result<Changes> {
     let (bytes, truncated) = bounded_bytes(git, limit)?;
     Ok(Changes {
         text: String::from_utf8_lossy(&bytes).into_owned(),

@@ -1,7 +1,7 @@
 //! The jump palette searches only rows already loaded for this workspace.
 //! A separate, explicit search action may submit a query to GitHub.
 use super::{Issues, Remote, Source, Tasks, View, details, egui};
-use crate::{Desktop, Page, pulls::Pulls};
+use crate::{Desktop, Page, pulls::Pulls, search::fold};
 use std::path::{Path, PathBuf};
 
 pub(crate) enum Destination {
@@ -26,14 +26,14 @@ pub(crate) struct Hit {
 
 impl Tasks {
     pub(crate) fn palette_hits(&self, workspace: &Path, query: &str) -> Vec<Hit> {
-        let needle = query.trim().to_lowercase();
+        let needle = fold(query.trim());
         if needle.is_empty() {
             return vec![];
         }
         let mut hits = Vec::new();
         let mut add = |title: String, detail: String, destination: Destination| {
-            let text = title.to_lowercase();
-            let info = detail.to_lowercase();
+            let text = fold(&title);
+            let info = fold(&detail);
             if !needle
                 .split_whitespace()
                 .all(|word| text.contains(word) || info.contains(word))
@@ -313,6 +313,10 @@ mod tests {
         assert_eq!(hits.len(), 1);
         let hit = hits.remove(0);
         assert!(hit.detail.contains("team/app"));
+        // Typed as the letters are stored elsewhere.
+        use unicode_normalization::UnicodeNormalization;
+        let typed: String = "결과 검색".nfd().collect();
+        assert_eq!(tasks.palette_hits(&path, &typed).len(), 1);
         tasks.other_issues = Some(list(Remote::Upstream, "team/app", 13, "Replacement"));
         assert!(!tasks.jump(&ctx, hit.target));
         assert!(tasks.issues.as_ref().unwrap().open.is_none());

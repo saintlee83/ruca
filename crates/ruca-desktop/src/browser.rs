@@ -328,6 +328,26 @@ fn typed(input: &str, engine: &str) -> io::Result<Url> {
     Ok(search_address(input, engine))
 }
 
+/// The address that `input` is, read as the address bar reads it, for the jump palette, where
+/// most of what is typed is a name. Words to search for are none, and as in Orca neither is what
+/// is as well a branch, such as `fix/login`, or a file, such as `setup.py`.
+/// shortcut: Orca knows all endings a site can have, so `App.vue` is offered here and not there,
+/// add the list if that gets in the way.
+pub(crate) fn typed_address(input: &str) -> Option<Url> {
+    const FILES: &[&str] = &[
+        "css", "html", "js", "jsx", "json", "md", "py", "toml", "ts", "tsx", "yaml", "yml",
+    ];
+    let input = input.trim();
+    let url = typed(input, "").ok()?;
+    if url == search_address(input, "") {
+        return None;
+    }
+    let host = url.host_str()?;
+    let end = host.rsplit('.').next().unwrap_or_default();
+    let single = !host.contains(['.', ':']) && host != "localhost" && url.port().is_none();
+    (input.contains("://") || !single && !FILES.contains(&end)).then_some(url)
+}
+
 /// Searches from the + menu and from the address bar share the same engine and encoding.
 pub(crate) fn search_address(input: &str, engine: &str) -> Url {
     let base = match engine {
@@ -1842,6 +1862,7 @@ mod tests {
             "data:text/html, hi there",
         ] {
             assert!(typed(kept, "google").is_err(), "{kept}");
+            assert!(typed_address(kept).is_none(), "{kept}");
         }
     }
 }

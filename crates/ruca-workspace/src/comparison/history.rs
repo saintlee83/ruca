@@ -1,6 +1,10 @@
 //! Read-only Git Graph queries. Resolve choices from local refs and keep
 //! revision arguments separate from Git's path and option parsers.
-use super::{command, current_head, file::valid_path, root};
+use super::{
+    command, current_head,
+    file::{AS_NAMED, valid_path},
+    root,
+};
 use crate::{
     Changes,
     changes::{bounded_output, complete_patch},
@@ -241,7 +245,8 @@ fn missing() -> io::Error {
     invalid("This commit is no longer available. Refresh the graph or select another commit.")
 }
 
-pub(super) fn metadata(path: &Path, id: &str) -> io::Result<Details> {
+/// A commit without its files.
+pub fn metadata(path: &Path, id: &str) -> io::Result<Details> {
     if !valid_id(id) {
         return Err(missing());
     }
@@ -290,6 +295,9 @@ pub(super) fn metadata(path: &Path, id: &str) -> io::Result<Details> {
 pub(super) fn diff(path: &Path, commit: &Details, options: &[&str]) -> Command {
     let mut git = git(path);
     git.args([
+        "--no-literal-pathspecs",
+        "-c",
+        AS_NAMED,
         "diff-tree",
         "--root",
         "--no-commit-id",

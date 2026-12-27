@@ -768,14 +768,14 @@ impl Explorer {
             let open = entry.is_dir && self.folders.contains_key(&path);
             let opening = entry.is_dir && !open && self.opening.contains_key(&path);
             rows.push(Row {
-                path: path.clone(),
+                path,
                 entry,
                 depth,
                 expanded: open || opening,
                 opening,
             });
             if open {
-                self.push_rows(&path, depth + 1, rows);
+                self.push_rows(&directory.join(&entry.name), depth + 1, rows);
             }
         }
     }

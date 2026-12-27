@@ -234,7 +234,7 @@ impl State {
         let (undo, redo) = if editing {
             (true, true)
         } else if app.tree_has_keys(ctx) {
-            (app.tree_can_undo(), false)
+            (app.tree_can_undo(), app.tree_can_redo())
         } else {
             // Only macOS shows the page in the window, where it can be drawn on.
             #[cfg(target_os = "macos")]

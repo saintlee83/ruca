@@ -932,6 +932,8 @@ struct Desktop {
     #[cfg(target_os = "macos")]
     window_close: lifecycle::WindowClose,
     #[cfg(target_os = "macos")]
+    window_view: Option<objc2::rc::Retained<objc2_app_kit::NSView>>,
+    #[cfg(target_os = "macos")]
     mac_menu: Option<mac_menu::Bar>,
     app_menu: app_menu::AppMenu,
     activity: right_sidebar::Activity,
@@ -1060,8 +1062,7 @@ struct Desktop {
     manual_switch: Option<state::workspaces::Sort>,
     /// The jump palette's text while it is open.
     palette: Option<String>,
-    /// The jump palette shows every workspace match, after its See more.
-    palette_more: bool,
+    jump: sidebar::palette::State,
     recent_tabs: sidebar::RecentTabs,
     /// Orca's Switch Tab while Ctrl is held: the row marked in its order.
     switcher: Option<workbench::TabSwitcher>,
@@ -1108,12 +1109,16 @@ struct Desktop {
     tree_anchor: Option<PathBuf>,
     tree_scroll: Option<PathBuf>,
     tree_keys: bool,
+    /// The row where a range picked with Shift began, and the one it led to. It goes on only
+    /// while that is still the last one picked or moved to.
+    tree_range: Option<(PathBuf, PathBuf)>,
+    /// How far down that one was.
+    tree_row: usize,
     file_copy: right_sidebar::file_copy::FileCopy,
     note_index: workbench::note_links::NoteIndex,
     note_pictures: workbench::note_pictures::NotePictures,
-    /// The explorer's last rename, move or deletion in each workspace, and the folder that was
-    /// at the workspace's path then.
-    tree_undo: HashMap<PathBuf, (explorer::copy::Identity, right_sidebar::put_back::Undo)>,
+    /// What was renamed, moved or deleted in the explorer of the open workspace.
+    tree_history: right_sidebar::steps::History,
     bin: right_sidebar::put_back::Bin,
     putting_back: Option<right_sidebar::put_back::Pending>,
     trashing: Option<right_sidebar::put_back::Trashing>,
@@ -1312,6 +1317,8 @@ impl Desktop {
             #[cfg(target_os = "macos")]
             window_close: lifecycle::WindowClose::default(),
             #[cfg(target_os = "macos")]
+            window_view: None,
+            #[cfg(target_os = "macos")]
             mac_menu: None,
             app_menu: app_menu::AppMenu::new(!cfg!(target_os = "macos")),
             saved,
@@ -1414,7 +1421,7 @@ impl Desktop {
             renaming: None,
             card_notices: BTreeMap::new(),
             manual_switch: None,
-            palette_more: false,
+            jump: Default::default(),
             recent_tabs: Default::default(),
             switcher: None,
             board_open: false,
@@ -1453,11 +1460,13 @@ impl Desktop {
             tree_selection: vec![],
             tree_anchor: None,
             tree_scroll: None,
+            tree_range: None,
+            tree_row: 0,
             tree_keys: false,
             file_copy: Default::default(),
             note_index: Default::default(),
             note_pictures: Default::default(),
-            tree_undo: HashMap::new(),
+            tree_history: Default::default(),
             bin: right_sidebar::put_back::system(),
             putting_back: None,
             trashing: None,
@@ -1703,6 +1712,8 @@ impl Desktop {
             self.tree_selection.clear();
             self.tree_anchor = None;
             self.tree_keys = false;
+            // As in Orca, what was done in the last workspace is not undone in this one.
+            self.tree_history = Default::default();
         }
         // The file palette lists the workspace it was opened in.
         self.quick_open = None;
@@ -3934,6 +3945,11 @@ impl Desktop {
         self.follow_bot_chat(ctx);
         if self.right_sidebar_open && self.workspace.is_some() && self.page == Page::Workbench {
             self.right_sidebar(ctx);
+            if self.activity != right_sidebar::Activity::Explorer {
+                self.search.out_of_sight();
+            }
+        } else {
+            self.search.out_of_sight();
         }
         terminal::claude_panel::begin_frame(ctx, self.settings.claude_diff_panel_notice_seen);
         self.creation_panel(ctx);
@@ -3996,7 +4012,7 @@ impl Desktop {
         #[cfg(target_os = "macos")]
         self.sync_dock_badge();
         self.file_copy.finish_frame(ctx);
-        self.finish_put_back();
+        self.finish_put_back(ctx);
         self.finish_trash();
         focus::finish(ctx, self.app_menu.is_open(ctx));
         // At most once a second: a sidebar drag changes the state on every frame. A window
@@ -4039,9 +4055,21 @@ impl eframe::App for Desktop {
         lifecycle::record(c"shutdown callback");
     }
 
+    #[cfg(target_os = "macos")]
+    fn raw_input_hook(&mut self, ctx: &egui::Context, raw: &mut egui::RawInput) {
+        use right_sidebar::tree_drag::finder;
+        let view = self.window_view.as_ref();
+        finder::follow(ctx, raw, || finder::pointer(ctx, view?));
+    }
+
     fn update(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
         #[cfg(target_os = "macos")]
-        self.mac_menu_action(ctx);
+        {
+            if self.window_view.is_none() {
+                self.window_view = right_sidebar::tree_drag::finder::view(frame);
+            }
+            self.mac_menu_action(ctx);
+        }
         self.show(ctx);
         self.window_writes.remember_context(ctx);
         terminal::finish_paste_frame(ctx);
@@ -9192,7 +9220,7 @@ mod tests {
         assert_eq!(harness.query_all_by_label("log.txt").count(), 2);
 
         // No name holds the text, so once the names are in, Enter asks for the text, and a
-        // line found opens its file with the cursor on it.
+        // line found opens its file with the match selected: the cursor is behind it.
         harness.key_press_modifiers(
             egui::Modifiers::COMMAND | egui::Modifiers::SHIFT,
             egui::Key::F,
@@ -9206,7 +9234,7 @@ mod tests {
         harness.run_steps(4);
         harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::F);
         harness.run_steps(3);
-        assert_eq!(harness.state().find.as_ref().unwrap().cursor, 8);
+        assert_eq!(harness.state().find.as_ref().unwrap().cursor, 14);
         assert_eq!(harness.state().error, None);
         Ok(())
     }
@@ -10385,18 +10413,6 @@ mod tests {
         harness.key_press(egui::Key::Enter);
         harness.run_steps(3);
         assert!(folder.join("gamma").is_file());
-        // A rename made in another workspace is not undone in this one, and waits there.
-        let app = harness.state_mut();
-        let here = app.workspace.clone().unwrap();
-        let made = app.tree_undo.remove(&here).unwrap();
-        app.tree_undo.insert("/elsewhere".into(), made);
-        app.tree_keys = true;
-        harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::Z);
-        harness.run_steps(3);
-        assert!(folder.join("gamma").is_file());
-        let app = harness.state_mut();
-        let made = app.tree_undo.remove(Path::new("/elsewhere")).unwrap();
-        app.tree_undo.insert(here, made);
         harness.state_mut().tree_keys = true;
         harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::Z);
         harness.run_steps(3);

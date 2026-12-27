@@ -688,8 +688,9 @@ fn the_chat_of_a_terminal_keeps_its_place_and_has_the_window_s_find() -> io::Res
     assert_ne!(size(&h), before);
 
     let ctx = h.ctx.clone();
-    h.state_mut()
-        .run_command(&ctx, crate::shortcuts::Command::Find);
+    let find = crate::shortcuts::Command::Find;
+    assert!(h.state().palette_lists(find));
+    h.state_mut().run_command(&ctx, find);
     h.run_steps(3);
     text(&mut h, "the end");
     let until = Instant::now() + Duration::from_secs(30);

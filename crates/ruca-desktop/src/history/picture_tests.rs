@@ -126,12 +126,16 @@ fn a_late_answer_never_shows_on_the_commit_chosen_after_it() {
     let ctx = h.ctx.clone();
     let (answer, late) = mpsc::channel::<Vec<u8>>();
     let (ended, end) = mpsc::channel();
-    let shown = &mut opened(&mut h).patch.as_mut().unwrap().view;
-    shown.answer_picture(Job::start(&ctx, move || {
-        let bytes = late.recv().unwrap();
-        let _ = ended.send(());
-        Ok(Arc::from(bytes))
-    }));
+    let shown = &mut opened(&mut h).patch.as_mut().unwrap().stack;
+    shown
+        .views()
+        .next()
+        .unwrap()
+        .answer_picture(Job::start(&ctx, move || {
+            let bytes = late.recv().unwrap();
+            let _ = ended.send(());
+            Ok(Arc::from(bytes))
+        }));
     h.step();
     h.get_by_label("Modified a.png: Loading preview…");
     opened(&mut h).load(Some(second), &ctx);
@@ -154,22 +158,25 @@ fn a_commit_of_many_pictures_reads_only_those_in_view() {
     let id = commit(&path);
     let mut h = history(&path, &id);
     wait(&mut h, "Modified 00.png: 1 × 1");
+    let pictures = |h: &mut Window| -> Vec<String> {
+        let stack = &mut opened(h).patch.as_mut().unwrap().stack;
+        let held = stack.views().flat_map(|view| view.pictures_held());
+        held.map(str::to_owned).collect()
+    };
     let mut most = 0;
     let mut held = |h: &mut Window| {
         for _ in 0..30 {
             std::thread::sleep(Duration::from_millis(5));
             h.step();
-            let view = &opened(h).patch.as_ref().unwrap().view;
-            most = most.max(view.pictures_held().len());
+            most = most.max(pictures(h).len());
         }
-        let view = &opened(h).patch.as_ref().unwrap().view;
-        view.pictures_held().join(" ")
+        pictures(h).join(" ")
     };
     let first = held(&mut h);
     assert!(first.starts_with("00.png 01.png"), "{first}");
     assert!(!first.contains("20.png"), "{first}");
-    let view = &mut opened(&mut h).patch.as_mut().unwrap().view;
-    assert!(view.reveal("20.png"));
+    let stack = &mut opened(&mut h).patch.as_mut().unwrap().stack;
+    assert!(stack.reveal("20.png"));
     wait(&mut h, "Modified 20.png: 21 × 21");
     let then = held(&mut h);
     assert!(then.contains("20.png"), "{then}");

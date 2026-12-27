@@ -4,6 +4,9 @@ mod activity_bar;
 pub(crate) mod file_copy;
 pub(crate) mod folder;
 pub(crate) mod put_back;
+pub(crate) mod steps;
+pub(crate) mod tree;
+pub(crate) mod tree_drag;
 
 use crate::Desktop;
 use crate::agent_list::transcripts::log::Log;
@@ -21,10 +24,11 @@ use crate::workbench::{agent_drop::SessionTarget, file_drop};
 use eframe::egui::{
     self, Align, Frame, Layout, Margin, Rect, Sense, Ui, WidgetInfo, WidgetType, pos2, vec2,
 };
-use put_back::{Moved, Undo};
+use put_back::Moved;
 use std::collections::HashSet;
 use std::io;
 use std::path::{Path, PathBuf};
+use steps::Step;
 
 #[derive(Clone, Copy, Default, PartialEq)]
 pub enum Activity {
@@ -48,6 +52,10 @@ impl Activity {
         matches!(self, Self::BotHome | Self::BotChats)
     }
 }
+
+/// The height of a row of the explorer's tree, and how far apart the rows begin.
+const ROW: f32 = 24.0;
+const STEP: f32 = ROW + 1.0;
 
 /// The narrowest and the widest the sidebar gets.
 const WIDTHS: std::ops::RangeInclusive<f32> = 220.0..=520.0;
@@ -537,10 +545,7 @@ impl Desktop {
                 }),
             Prompt::Rename { path, .. } | Prompt::Move { path, .. } => {
                 // What an undo asks for is not typed, so spaces around it belong to it.
-                let was = match self.tree_undo.get(workspace) {
-                    Some((_, Undo::Moved(moved))) if moved.now == *path => Some(&moved.was),
-                    _ => None,
-                };
+                let was = self.tree_history.asked_for(path);
                 let free = self.file_copy.allow_moving(workspace, path);
                 let moved = free.and_then(|()| match &prompt {
                     Prompt::Move { folder, .. } => {
@@ -617,13 +622,14 @@ impl Desktop {
                 }
             }
             let entry = crate::explorer::copy::entry(&explorer.root, &to).ok();
-            let moved = Undo::Moved(Moved {
+            let folder = put_back::folder_of(&explorer.root, &from).ok();
+            let moved = Step::Moved(Moved {
                 now: to,
                 was: from,
+                folder,
                 entry,
             });
-            self.tree_undo
-                .insert(workspace.clone(), (explorer.id, moved));
+            self.tree_history.add(workspace, explorer.id, moved);
         }
         if result.is_err() {
             self.prompt = Some(prompt);
@@ -631,188 +637,6 @@ impl Desktop {
         self.review.invalidate();
         self.invalidate_explorer_search();
         result
-    }
-
-    /// Orca's selection by click: alone, Command adding or taking one away, Shift taking the
-    /// rows from the last one picked.
-    fn select_row(
-        &mut self,
-        order: &[(PathBuf, bool, bool)],
-        path: PathBuf,
-        held: egui::Modifiers,
-    ) {
-        self.tree_keys = true;
-        let at = |p: &Path| order.iter().position(|(o, ..)| o == p);
-        if held.command {
-            match self.tree_selection.iter().position(|p| *p == path) {
-                Some(found) => drop(self.tree_selection.remove(found)),
-                None => self.tree_selection.push(path.clone()),
-            }
-            self.tree_anchor = Some(path);
-        } else if held.shift
-            && let Some(from) = self.tree_anchor.as_deref().and_then(at)
-            && let Some(to) = at(&path)
-        {
-            let (a, b) = (from.min(to), from.max(to));
-            self.tree_selection = order[a..=b].iter().map(|(p, ..)| p.clone()).collect();
-        } else {
-            self.tree_selection = vec![path.clone()];
-            self.tree_anchor = Some(path);
-        }
-    }
-
-    /// Whether the tree takes the keys: a row was clicked, and nothing else has the keyboard.
-    fn tree_takes_keys(&self, ctx: &egui::Context) -> bool {
-        self.tree_keys
-            // The menu bar of macOS is there for a minimized window too.
-            && ctx.input(|i| i.focused)
-            && (ctx.memory(|m| m.focused().is_none()) || self.search.tree_focused(ctx))
-            && self.renaming_entry.is_none()
-            && self.prompt.is_none()
-            && ctx.memory(|m| m.top_modal_layer().is_none())
-            && !egui::Popup::is_any_open(ctx)
-            && !self.terminal_has_keyboard()
-    }
-
-    /// The same for the application menu, which is there while the tree is not.
-    pub(crate) fn tree_has_keys(&self, ctx: &egui::Context) -> bool {
-        self.tree_shown() && self.tree_takes_keys(ctx)
-    }
-
-    /// Whether Command-Z has a change of this workspace's explorer to undo. One that was made in
-    /// another folder at the same path is none of it.
-    pub(crate) fn tree_can_undo(&self) -> bool {
-        let made = (self.workspace.as_ref()).and_then(|here| self.tree_undo.get(here));
-        let shown = self.explorer.as_ref().map(|tree| tree.id);
-        made.is_some_and(|(folder, _)| Some(*folder) == shown)
-    }
-
-    /// Orca's keys in the tree once a row was clicked, while nothing else has the keyboard:
-    /// arrows move and, with Shift, extend; Right and Left open and close a folder; Enter
-    /// renames; Space opens; Delete moves the selection to the trash; Command-Z undoes the
-    /// last rename, move or deletion; Escape lets go of the selection.
-    fn tree_keys(&mut self, ui: &mut Ui, order: &[(PathBuf, bool, bool)]) {
-        self.file_keys(ui.ctx(), order);
-        if !self.tree_takes_keys(ui.ctx()) {
-            return;
-        }
-        use egui::{Key, Modifiers};
-        let pressed = |ui: &mut Ui, m: Modifiers, k: Key| ui.input_mut(|i| i.consume_key(m, k));
-        let cursor = self.tree_anchor.clone();
-        let at = cursor
-            .as_deref()
-            .and_then(|c| order.iter().position(|(p, ..)| p == c));
-        let shift = ui.input(|i| i.modifiers.shift);
-        let step = if pressed(ui, Modifiers::NONE, Key::ArrowDown)
-            || pressed(ui, Modifiers::SHIFT, Key::ArrowDown)
-        {
-            Some(1)
-        } else if pressed(ui, Modifiers::NONE, Key::ArrowUp)
-            || pressed(ui, Modifiers::SHIFT, Key::ArrowUp)
-        {
-            Some(-1)
-        } else {
-            None
-        };
-        // A row picked before it is listed, as a pasted one is, comes with the next list.
-        let coming = at.is_none()
-            && cursor.is_some()
-            && self.explorer.as_ref().is_some_and(|tree| !tree.settled());
-        if let Some(step) = step.filter(|_| !order.is_empty() && !coming) {
-            let next = at.map_or(0, |at| {
-                (at as isize + step).clamp(0, order.len() as isize - 1) as usize
-            });
-            let path = order[next].0.clone();
-            if shift {
-                if !self.tree_selection.contains(&path) {
-                    self.tree_selection.push(path.clone());
-                }
-            } else {
-                self.tree_selection = vec![path.clone()];
-            }
-            self.tree_anchor = Some(path.clone());
-            self.tree_scroll = Some(path);
-            return;
-        }
-        // Undo and Escape need no row under the cursor. Redo's keys pass for Undo's as well,
-        // and there is nothing to redo here.
-        if pressed(ui, Modifiers::COMMAND | Modifiers::SHIFT, Key::Z) {
-            return;
-        }
-        if pressed(ui, Modifiers::COMMAND, Key::Z) {
-            // Only a change made in this workspace's explorer is undone here. The others wait
-            // for theirs.
-            let here = self.workspace.as_ref().filter(|_| self.tree_can_undo());
-            let undo = here.and_then(|here| self.tree_undo.remove_entry(here));
-            if let Some((here, (root, Undo::Trashed(items)))) = undo {
-                self.put_back(ui.ctx(), here, root, items);
-            } else if let Some((here, (root, Undo::Moved(moved)))) = undo {
-                self.move_back(here, root, moved);
-            }
-            return;
-        }
-        if pressed(ui, Modifiers::NONE, Key::Escape) {
-            self.tree_selection.clear();
-            self.tree_anchor = None;
-            self.tree_keys = false;
-            return;
-        }
-        // With Shift the last one is Delete workspace's.
-        if (pressed(ui, Modifiers::NONE, Key::Delete)
-            || !shift && pressed(ui, Modifiers::COMMAND, Key::Backspace))
-            && let Some(workspace) = self.workspace.clone()
-        {
-            let mut paths = self.picked_rows(order);
-            self.prompt = match paths.len() {
-                0 => None,
-                1 => Some(Prompt::Trash {
-                    workspace,
-                    path: paths.remove(0),
-                }),
-                _ => Some(Prompt::TrashMany { workspace, paths }),
-            };
-            return;
-        }
-        let Some((path, is_dir, expanded)) = at.map(|at| order[at].clone()) else {
-            return;
-        };
-        if (pressed(ui, Modifiers::NONE, Key::ArrowRight) && !expanded
-            || pressed(ui, Modifiers::NONE, Key::ArrowLeft) && expanded)
-            && is_dir
-        {
-            if let Some(explorer) = &mut self.explorer {
-                explorer.toggle(&path);
-            }
-        } else if pressed(ui, Modifiers::NONE, Key::Enter) {
-            let name = path
-                .file_name()
-                .map(|n| n.to_string_lossy().into_owned())
-                .unwrap_or_default();
-            self.renaming_entry = Some((path, name));
-        } else if pressed(ui, Modifiers::NONE, Key::Space) {
-            self.next = Some(if is_dir {
-                Navigation::Directory(path)
-            } else {
-                Navigation::File(path)
-            });
-        }
-    }
-
-    /// Orca's rows for a key: the picked ones that the tree shows, or else the one the keys are
-    /// at. What is folded away with its folder is not among them.
-    fn picked_rows(&self, order: &[(PathBuf, bool, bool)]) -> Vec<PathBuf> {
-        let rows = order.iter().map(|(path, ..)| path);
-        let selected: HashSet<&PathBuf> = self.tree_selection.iter().collect();
-        let mut picked: Vec<_> = rows
-            .clone()
-            .filter(|path| selected.contains(path))
-            .cloned()
-            .collect();
-        if picked.is_empty() {
-            let at = rows.filter(|path| Some(*path) == self.tree_anchor.as_ref());
-            picked.extend(at.cloned());
-        }
-        picked
     }
 
     /// Shows `activity`. Orca's Explorer tab goes back to the tree: its search is cleared.
@@ -934,13 +758,16 @@ impl Desktop {
         // Orca's selection: the rows picked, in the order the tree lists them.
         let selection = &self.tree_selection;
         let selected: HashSet<&PathBuf> = selection.iter().collect();
+        let cursor = self.tree_anchor.as_deref();
         let scroll_to = self.tree_scroll.take();
-        let mut order: Vec<(PathBuf, bool, bool)> = vec![];
         let mut clicked = None::<(PathBuf, egui::Modifiers)>;
-        let mut hovered_folder = None::<PathBuf>;
+        let mut keep = None::<PathBuf>;
+        let mut landing = None::<PathBuf>;
+        let mut rested_on = None::<PathBuf>;
         let mut empty_clicked = false;
         let can_paste = self.file_copy.can_paste();
-        egui::ScrollArea::vertical()
+        let rows = explorer.rows();
+        let list = egui::ScrollArea::vertical()
             .id_salt(("entries", &workspace, display_root))
             .auto_shrink([false, false])
             .show(ui, |ui| {
@@ -948,7 +775,6 @@ impl Desktop {
                     .inner_margin(Margin::symmetric(8, 6))
                     .show(ui, |ui| {
                         ui.spacing_mut().item_spacing.y = 1.0;
-                        let rows = explorer.rows();
                         let failed = explorer
                             .failed
                             .iter()
@@ -960,13 +786,25 @@ impl Desktop {
                                 controls::empty_state(ui, "Loading…");
                             }
                         }
-                        for row in &rows {
+                        let top = ui.cursor().min;
+                        let size = vec2(ui.available_width(), ROW);
+                        let row_rect = |at: usize| {
+                            Rect::from_min_size(top + vec2(0.0, at as f32 * STEP), size)
+                        };
+                        let row_at = |y: f32| ((y - top.y) / STEP).max(0.0) as usize;
+                        let view = ui.clip_rect();
+                        // Only what is in view is drawn, and the row with the keyboard.
+                        let shown = row_at(view.top())..rows.len().min(row_at(view.bottom()) + 1);
+                        let editing = renaming.as_ref().and_then(|(path, _)| {
+                            let at = rows.iter().position(|row| row.path == *path)?;
+                            (!shown.contains(&at)).then_some(at)
+                        });
+                        for at in shown.chain(editing) {
+                            let row = &rows[at];
                             let entry = row.entry;
                             let name = entry.name.to_string_lossy();
-                            order.push((row.path.clone(), entry.is_dir, row.expanded));
                             let picked = selected.contains(&row.path);
-                            let size = vec2(ui.available_width(), 24.0);
-                            let (_, rect) = ui.allocate_space(size);
+                            let rect = row_rect(at);
                             // By its path: its menu stays open when a row comes in above.
                             let response = controls::row_at(
                                 ui,
@@ -984,11 +822,9 @@ impl Desktop {
                             } else {
                                 response
                             };
-                            if response.hovered() {
-                                hovered_folder = Some(if entry.is_dir {
-                                    row.path.clone()
-                                } else {
-                                    row.path.parent().map(Path::to_owned).unwrap_or_default()
+                            if entry.is_dir {
+                                ui.ctx().accesskit_node_builder(response.id, |node| {
+                                    node.set_expanded(row.expanded);
                                 });
                             }
                             if entry.is_dir && entry.can_open {
@@ -998,9 +834,6 @@ impl Desktop {
                                     &workspace,
                                     &row.path,
                                 );
-                            }
-                            if scroll_to.as_deref() == Some(row.path.as_path()) {
-                                response.scroll_to_me(Some(Align::Center));
                             }
                             let middle = rect.center().y;
                             // Orca's Git colours, and ignored entries dimmed.
@@ -1066,6 +899,7 @@ impl Desktop {
                                 controls::name(&field, "File name");
                                 if !field.has_focus() && !field.lost_focus() {
                                     field.request_focus();
+                                    tree::select_stem(ui.ctx(), field.id, typed);
                                 }
                                 if field.lost_focus() {
                                     renamed = Some(ui.input(|i| i.key_pressed(egui::Key::Enter)));
@@ -1115,11 +949,26 @@ impl Desktop {
                                 if !(held.command || held.shift) {
                                     if entry.is_dir {
                                         directory = Some(row.path.clone());
+                                    } else if response.double_clicked() {
+                                        keep = Some(row.path.clone());
                                     } else {
                                         file = Some(row.path.clone());
                                     }
                                 }
                             }
+                        }
+                        if let Some(last) = rows.len().checked_sub(1) {
+                            let all = Rect::from_min_max(top, row_rect(last).max);
+                            ui.advance_cursor_after_rect(all);
+                        }
+                        if let Some(path) = &scroll_to
+                            && let Some(at) = rows.iter().position(|row| row.path == *path)
+                        {
+                            // One the keys went to, or that was clicked, moves the list no
+                            // more than it must.
+                            let rect = row_rect(at);
+                            let far = !view.intersects(rect) && cursor != Some(path.as_path());
+                            ui.scroll_to_rect(rect, far.then_some(Align::Center));
                         }
                         // A large folder lists a page at a time.
                         for folder in explorer.truncated_folders() {
@@ -1182,8 +1031,39 @@ impl Desktop {
                                 ui.close();
                             }
                         });
+                        let outside = tree_drag::from_outside(ui, panel);
+                        let drag = outside.or_else(|| file_drop::over_tree(ui, &workspace));
+                        let drag_in_view = drag.filter(|at| view.contains(*at));
+                        if let Some(at) = drag_in_view {
+                            tree_drag::scroll_at_edge(ui, at);
+                        }
+                        let over = drag_in_view
+                            .filter(|at| at.y >= top.y)
+                            .map(|at| row_at(at.y));
+                        let folder = over.and_then(|over| rows.get(over)).filter(|row| {
+                            row.entry.is_dir
+                                && row.entry.can_open
+                                && !file_drop::drags(ui.ctx(), &row.path)
+                        });
+                        let rested = tree_drag::opens(ui.ctx(), folder.map(|row| &*row.path));
+                        rested_on = folder
+                            .filter(|row| rested && !row.expanded)
+                            .map(|row| row.path.clone());
+                        if outside.is_some() {
+                            let (into, inside) = tree_drag::target(&rows, over, display_root);
+                            let area = inside.map_or(view, |inside| {
+                                row_rect(*inside.start()).union(row_rect(*inside.end()))
+                            });
+                            file_drop::mark(ui, area.intersect(view));
+                            landing = Some(into);
+                        }
+                        landing = tree_drag::landing(ui.ctx(), landing.take());
                     });
             });
+        let rows = rows.into_iter();
+        let order: Vec<_> = rows
+            .map(|row| (row.path, row.entry.is_dir, row.expanded))
+            .collect();
         // A row to scroll to or to rename in can still come with the next list.
         let listed = |path: &Path| order.iter().any(|(row, ..)| row == path);
         if !explorer.settled() {
@@ -1215,20 +1095,19 @@ impl Desktop {
                 .filter_map(|f| f.path.clone())
                 .collect()
         });
-        let over = ui
-            .ctx()
-            .pointer_latest_pos()
-            .is_some_and(|pos| panel.contains(pos));
         if !landed.is_empty()
-            && over
-            && let Some(explorer) = &self.explorer
+            && let Some(folder) = landing
+            && let Err(e) = self.import_entries(ui.ctx(), &workspace, landed, folder)
         {
-            let folder = hovered_folder.unwrap_or_else(|| explorer.display_root().to_owned());
-            if let Err(e) = self.import_entries(ui.ctx(), &workspace, landed, folder) {
-                self.error = Some(e.to_string());
-            }
+            self.error = Some(e.to_string());
         }
-        self.tree_keys(ui, &order);
+        if let Some(folder) = rested_on
+            && let Some(explorer) = &mut self.explorer
+        {
+            explorer.toggle(&folder);
+        }
+        let page = (list.inner_rect.height() / STEP) as usize;
+        self.tree_keys(ui, &order, page.saturating_sub(1).max(1));
         if let Some(done) = renamed
             && let Some((path, name)) = self.renaming_entry.take()
             && done
@@ -1268,6 +1147,10 @@ impl Desktop {
         }
         if let Some(path) = file {
             self.next = Some(Navigation::File(path));
+        }
+        // Orca keeps the tab that the first of two clicks opened as a preview.
+        if let Some(path) = keep {
+            self.open_document_in_group(path, self.active_group(&workspace), false, false);
         }
         if request.is_some() {
             self.prompt = request;
@@ -1334,6 +1217,10 @@ impl Desktop {
             RowAsk::Duplicate(path) => {
                 if let Some(explorer) = &mut self.explorer {
                     self.error = explorer.duplicate(&path).err().map(|e| e.to_string());
+                    if self.error.is_none() {
+                        // As in Orca: Undo does not cover it, and must not pass over it.
+                        self.tree_history = Default::default();
+                    }
                     self.review.invalidate();
                     self.invalidate_explorer_search();
                 }

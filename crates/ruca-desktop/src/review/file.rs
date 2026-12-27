@@ -63,12 +63,7 @@ impl Entry {
 
 /// The unstaged or staged change of the file at `path`, as Source Control lists it.
 pub(crate) fn changed(worktree: &Path, path: &str, staged: bool) -> io::Result<Target> {
-    let (_, list) = super::comparison::review_patch(
-        worktree,
-        ChangeView::Summary,
-        &Default::default(),
-        Default::default(),
-    )?;
+    let list = super::comparison::file::status(worktree)?;
     // A capped read may end partway through a pathname.
     let text = list.text.rsplit_once('\0').map_or("", |(text, _)| text);
     let status = super::parse_status(text);

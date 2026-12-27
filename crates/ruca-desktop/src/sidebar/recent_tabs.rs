@@ -1,8 +1,9 @@
 //! The jump palette includes the tabs of other loaded workspaces. Remember
 //! only their identities. Titles, availability and group membership are live.
-use super::{Card, Desktop, Navigation, Path, PathBuf, Project, Tab, Workspace, rank};
+use super::palette::{Field, Hit, Index, Place, Query};
+use super::{Desktop, Navigation, Path, PathBuf, Tab};
 use crate::tabs::Tabs;
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{BTreeSet, HashMap, VecDeque};
 
 #[cfg(test)]
 mod tests;
@@ -10,7 +11,6 @@ mod tests;
 #[derive(Default)]
 pub(crate) struct RecentTabs {
     order: VecDeque<(PathBuf, String)>,
-    pub(super) expanded: Option<String>,
 }
 
 #[derive(Clone)]
@@ -18,6 +18,12 @@ pub(crate) struct TabTarget {
     project: PathBuf,
     workspace: PathBuf,
     key: String,
+}
+
+impl TabTarget {
+    pub(super) fn id(&self) -> crate::egui::Id {
+        crate::egui::Id::new((&self.project, &self.workspace, &self.key))
+    }
 }
 
 pub(super) struct Match {
@@ -45,81 +51,80 @@ impl RecentTabs {
         }
     }
 
+    /// The tabs that match, best first, and of equals the one visited last. `only` holds the
+    /// projects of the palette's filter.
     pub(super) fn matches(
         &self,
         benches: &HashMap<PathBuf, Tabs>,
-        workspaces: &[(&Project, &Workspace, Card<'_>)],
+        index: &Index,
         active: Option<&Path>,
-        query: &str,
-    ) -> Vec<Match> {
+        query: &Query,
+        only: &BTreeSet<PathBuf>,
+    ) -> Vec<(Hit, Match)> {
         let mut rows = Vec::new();
-        let mut listed = HashSet::new();
         let order: HashMap<_, _> = self
             .order
             .iter()
             .enumerate()
             .map(|(at, (w, key))| ((w.as_path(), key.as_str()), at + 1))
             .collect();
-        for (project, workspace, card) in workspaces {
-            let path = workspace.path.as_path();
-            let Some(tabs) = benches.get(path) else {
+        for (path, tabs) in benches {
+            let Some(&at) = index.at.get(path) else {
                 continue;
             };
-            if !listed.insert(path) {
+            let workspace = &index.rows[at];
+            let project = &index.projects[workspace.project];
+            if !only.is_empty() && !only.contains(&project.path) {
                 continue;
             }
-            for (index, tab) in tabs.list.iter().enumerate().filter(|(_, t)| eligible(t)) {
-                let title = tabs.title(index);
+            for (slot, tab) in tabs.list.iter().enumerate().filter(|(_, t)| eligible(t)) {
+                let title = tabs.title(slot);
                 let source = match tab {
                     Tab::File(path) | Tab::Image(path) => path.to_str(),
                     Tab::Terminal(split) => split.focused().agent(),
                     _ => None,
                 };
-                let Some(score) = rank(
-                    query,
-                    &title,
-                    &[
-                        card.title,
-                        &project.name,
-                        workspace.branch.as_deref().unwrap_or_default(),
-                        source.unwrap_or_default(),
-                    ],
-                ) else {
+                let own = [title.as_str(), source.unwrap_or_default()].map(Field::of);
+                let [a, b, c] = index.names(at, true);
+                let names = [(&own[0], Place::Name), (&own[1], Place::Beside), a, b, c];
+                let Some(hit) = Hit::of(query, &names) else {
                     continue;
                 };
                 let key = tab.key();
-                let current = Some(path) == active && tabs.front == index;
+                let current = Some(path.as_path()) == active && tabs.front == slot;
                 let visit = if current {
                     0
                 } else {
                     order
-                        .get(&(path, key.as_str()))
+                        .get(&(path.as_path(), key.as_str()))
                         .copied()
                         .unwrap_or(usize::MAX)
                 };
-                let detail = if project.name == card.title {
+                let detail = if project.name == workspace.title {
                     project.name.clone()
                 } else {
-                    format!("{} · {}", project.name, card.title)
+                    format!("{} · {}", project.name, workspace.title)
                 };
                 rows.push((
-                    (score, visit),
+                    // Tabs never visited by this window retain project and strip order.
+                    (hit, visit, at, slot),
                     Match {
                         title,
                         detail,
                         current,
                         target: TabTarget {
                             project: project.path.clone(),
-                            workspace: path.to_owned(),
+                            workspace: path.clone(),
                             key,
                         },
                     },
                 ));
             }
         }
-        // Tabs never visited by this window retain project and strip order.
         rows.sort_by_key(|row| row.0);
-        rows.into_iter().map(|(_, row)| row).collect()
+        rows.into_iter()
+            .map(|((hit, ..), row)| (hit, row))
+            .collect()
     }
 }
 

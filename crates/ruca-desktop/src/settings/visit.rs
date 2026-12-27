@@ -169,6 +169,13 @@ impl Desktop {
         ctx.request_repaint();
     }
 
+    /// Opens a page at one of its settings, as a result of the settings' own search does.
+    pub(crate) fn open_setting(&mut self, ctx: &egui::Context, pane: Pane, setting: &str) {
+        self.open_settings(ctx, Some(pane));
+        self.settings_sub = super::general::destination(pane, setting);
+        self.settings_target = Some((setting.to_owned(), None));
+    }
+
     pub(crate) fn close_settings(&mut self, ctx: &egui::Context) {
         if self.page != Page::Settings {
             return;

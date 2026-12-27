@@ -176,6 +176,26 @@ fn changes_mode_keeps_the_actual_buffer_selection_and_save_target_in_both_layout
 }
 
 #[test]
+fn changes_mode_selects_the_match_clicked_in_the_search() -> io::Result<()> {
+    let temp = tempfile::tempdir()?;
+    let mut h = fixture(temp.path())?;
+    click_source(&mut h, "right.txt");
+    toggle(&mut h);
+    wait(&mut h, "first before");
+    h.key_press_modifiers(Modifiers::COMMAND | Modifiers::SHIFT, Key::F);
+    h.run_steps(3);
+    type_text(&mut h, "only");
+    h.key_press_modifiers(Modifiers::COMMAND, Key::Enter);
+    wait(&mut h, "Line 1: disk only");
+    h.get_by_label("Line 1: disk only").click();
+    h.run_steps(5);
+    assert_eq!(selection(&h, "right.txt"), 5..9);
+    let root = h.state().workspace.clone().unwrap();
+    assert_eq!(h.state().benches[&root].changes.len(), 1);
+    Ok(())
+}
+
+#[test]
 fn changes_mode_tracks_matching_brackets_in_the_live_draft_after_removed_lines() -> io::Result<()> {
     for side in [false, true] {
         let temp = tempfile::tempdir()?;
