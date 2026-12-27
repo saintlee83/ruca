@@ -167,7 +167,7 @@ fn no_run_waits_for_an_answer_of_its_owner() -> io::Result<()> {
     assert!(!f.chats.keeps_to_its_run(chat, Provider::Claude)?);
     let due = || -> io::Result<Option<Uuid>> {
         let next = f.chats.schedule_by_id(job.id)?.next_ms;
-        Ok(f.chats.claim_due(next)?.unwrap().dispatch.chat)
+        Ok(f.chats.claim_due(next)?.and_then(|c| c.dispatch.chat))
     };
     let mine = f.turn(chat, "My question", "running");
     assert_eq!(due()?, None);
@@ -184,15 +184,29 @@ fn no_run_waits_for_an_answer_of_its_owner() -> io::Result<()> {
 }
 
 #[test]
-fn a_run_of_its_own_still_working_passes_the_next_slot_over() -> io::Result<()> {
-    let f = Fixture::new()?;
-    let job = f.save(CREATE, "app", Provider::Claude, reuse())?;
-    f.run(&job, "completed")?;
-    f.run(&job, "running")?;
-    let next = f.chats.schedule_by_id(job.id)?.next_ms;
-    let claim = f.chats.claim_due(next)?.unwrap().dispatch;
-    assert_eq!(claim.chat, None);
-    assert!(f.chats.schedule_by_id(job.id)?.next_ms > next);
+fn one_slot_waits_behind_a_run_that_still_works() -> io::Result<()> {
+    const HOUR: u64 = 3_600_000;
+    for options in [reuse(), Options::default()] {
+        let f = Fixture::new()?;
+        let job = f.save(CREATE, "app", Provider::Claude, options)?;
+        f.run(&job, "completed")?;
+        let (_, _, turn) = f.run(&job, "running")?;
+        let due = f.chats.schedule_by_id(job.id)?;
+        for at in [due.next_ms, due.next_ms + 3 * HOUR] {
+            assert!(f.chats.claim_due(at)?.is_none());
+            // Nothing is spent, and nothing recorded.
+            assert_eq!(f.chats.schedule_by_id(job.id)?, due);
+        }
+        f.finish(turn);
+        // Two schedulers start one run for all that came due, for the time of the latest.
+        let at = due.next_ms + 3 * HOUR + 1000;
+        let claim = f.chats.claim_due(at)?.unwrap().dispatch;
+        assert_eq!(claim.slot_ms, due.next_ms + 3 * HOUR);
+        assert!(claim.chat.is_some());
+        let other = crate::Store::at(&f.root.path().join("profile"))?.chats()?;
+        assert!(other.claim_due(at)?.is_none());
+        assert_eq!(f.chats.schedule_history(job.id, 10)?.len(), 3);
+    }
     Ok(())
 }
 
@@ -362,7 +376,7 @@ fn a_checked_run_waits_for_the_users_turn_within_its_grace() -> io::Result<()> {
     assert_eq!((latest()?.id, latest()?.state.as_str()), (run, "queued"));
     assert!(!f.chats.precheck_pending()?);
     let next = f.chats.schedule_by_id(job.id)?.next_ms;
-    assert_eq!(f.chats.claim_due(next)?.unwrap().dispatch.chat, None);
+    assert!(f.chats.claim_due(next)?.is_none());
     // Another automation's checked run is not held up.
     let other = Options {
         reuse_session: false,

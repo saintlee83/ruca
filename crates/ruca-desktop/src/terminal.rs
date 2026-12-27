@@ -130,6 +130,8 @@ pub struct Terminal {
     pub attention: bool,
     /// When its program last went quiet, while it stays so: what Orca's cache timer counts from.
     pub idle_since: Option<Instant>,
+    /// When it last began to work, finished or asked, if that is known.
+    pub changed_ms: Option<u64>,
     shown_at: Option<Instant>,
     pub focused: bool,
     /// Keep the tab's choice while a sidebar, popup or other group has the keyboard.
@@ -372,6 +374,7 @@ impl Terminal {
             rung: false,
             attention: false,
             idle_since: None,
+            changed_ms: None,
             shown_at: None,
             focused: false,
             last_active: false,
@@ -735,9 +738,11 @@ impl Terminal {
             self.ask();
             self.unseen |= !seen;
         }
+        let moved = (working, waiting) != (self.working, self.waiting);
         self.waiting = waiting;
         // Told once: the pane stays unseen until someone looks at it.
         let news = finished && !self.unseen;
+        self.time_news(news, moved, reported);
         if working {
             self.idle_since = None;
         } else if self.working {

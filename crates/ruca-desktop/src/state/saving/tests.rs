@@ -347,3 +347,26 @@ fn the_name_of_a_pane_leaves_with_it() -> io::Result<()> {
     assert_eq!(names.into_keys().collect::<Vec<_>>(), [kept]);
     Ok(())
 }
+
+#[test]
+fn only_what_was_read_since_waits_to_be_written() {
+    let writes = WindowWrites {
+        stored: Some(Instant::now()),
+        ..Default::default()
+    };
+    let [chat, new] = [(); 2].map(|()| ruca_sessions::Uuid::new_v4());
+    let saved = |read: &[(ruca_sessions::Uuid, Option<u64>)]| Saved {
+        chats_read: read.iter().copied().collect(),
+        ..Default::default()
+    };
+    let before = saved(&[(chat, Some(3))]);
+    assert!(writes.can_wait(&before, &saved(&[(chat, Some(4))])));
+    // After a crash each of these would count as read.
+    for now in [
+        &[(chat, None)][..],
+        &[(chat, Some(2))],
+        &[(chat, Some(3)), (new, Some(0))],
+    ] {
+        assert!(!writes.can_wait(&before, &saved(now)), "{now:?}");
+    }
+}

@@ -746,7 +746,7 @@ Links that a program gives its text itself, as `gh`, `ls --hyperlink` and compil
 
 A dot on the tab and workspace card marks sessions producing output or finishing in the background. Restart an ended command from its pane. **Ports** lists listening processes and **Checks** opens checks for the branch’s GitHub pull request. On macOS and Linux, Ruca can show a desktop notification when an agent or chat finishes, fails or needs your input, or when a terminal rings the bell. Choose which under **Settings → Notifications**. **Suppress while focused** leaves out the workspace you are looking at. Ruca on Windows shows no notifications yet.
 
-Open **Activity** to filter or group terminal and chat threads across workspaces. A terminal preview is read-only. Clearing an activity item keeps the session running. A thread of a bot that you mark as read or unread, or clear, is marked for the bot as well. On macOS, turn on **Settings → Notifications → Unread count on Dock icon** to see on Ruca’s Dock icon how many of these threads are unread. It is off by default and works without notifications too.
+Open **Activity** to filter or group terminal and chat threads across workspaces. Unread threads come first, and the latest of them on top. A thread that you read keeps its place until something happens in it or you open the list again. Each shows how long ago it finished, asked or began to work, and the full time when you point at it. What is unread in your chats stays so when you close Ruca. An answer that ended in the meantime is unread too, without a notification. The marks of terminals begin anew. After a start, the threads of a workspace are listed once you open it. A terminal preview is read-only. Clearing an activity item keeps the session running. A thread of a bot that you mark as read or unread, or clear, is marked for the bot as well. On macOS, turn on **Settings → Notifications → Unread count on Dock icon** to see on Ruca’s Dock icon how many of these threads are unread. It is off by default and works without notifications too.
 
 In the operating system’s window list, **◌ Ruca** means an agent is working. **● Ruca** takes precedence when an agent rings the bell or a chat failure needs attention. The title uses just the status symbol and application name.
 
@@ -794,9 +794,15 @@ A terminal run ends when the agent has finished its turn and stays idle for 30 s
 
 Three editor fields control when and how a run starts:
 
-- **Grace** is how late a run may start after Ruca was closed or the computer was asleep. Within it the latest missed run starts once. A later one is recorded as **Skipped**. New automations use 12 hours. Automations saved before this setting show **No limit**.
+- **Grace** is how late a run may start after Ruca was closed, the computer was asleep, automations were paused or the run before it still worked. Within it the latest missed run starts once. A later one is recorded as **Skipped**. New automations use 12 hours. Automations saved before this setting show **No limit**.
 - **Precheck** is a shell command that must exit with 0 before the agent starts. Any other exit code or the timeout records the run as **Precheck skipped** with the end of the command's output. It runs in the workspace. For New run it runs in the project before the worktree is made. **Run now** skips it.
 - **Extra agent arguments** are added to the agent's command for each run. Claude accepts `--model`, `--effort` and `--add-dir`. Codex accepts `--model` and `-c model_reasoning_effort=…`.
+
+If an automation's last run still works when the next one is due, that one waits, and **Next run** says **After last run**. When the last run has ended, a single run starts for the latest time that passed. Point at a late run to see for which time it was. A run that waits for your answer in a chat does not hold back the next.
+
+Ruca tells you when an automation could not start, and when it has waited for its last run for more than an hour. The notice stays until you close it. **Show** opens the automation, or the first of several. An automation that fails to start each time, or works that long each time, is named once a day. Muted workspaces and bots, and **Agent task complete** under **Settings → Notifications**, silence this too.
+
+If Ruca ended unexpectedly while it started an automation, or an automation’s agent started very many processes, no automation starts by itself any more. A notice says so on every page. Choose **Resume automations** there once you have looked at what was running.
 
 Open **Automations → Runs** to search recent executions and filter by automation or outcome. The 24-hour and 7-day totals use scheduled times for up to 50 recent records per automation. Select a run to review the original prompt, result, errors and duration. Later conversation replies leave that view unchanged. Use **View runs** on an automation to narrow the list.
 
@@ -897,7 +903,7 @@ From an eligible local Claude, Codex, Gemini or Copilot conversation, **Continue
 
 Terminals run as background PTYs for each workspace. Reopen the desktop app or attach from another CLI to reconnect to the same session. Recent output and the last screen remain in a local, user-private SQLite store. **Chat** submits turns to an installed Codex, Claude, Gemini, OpenCode or Copilot CLI and stores the response and provider session ID. A message written while a turn runs is queued, listed above the composer until it is sent or removed, and sent when its turn comes, whether or not the chat is on screen. Bots support manual runs, fixed intervals, time zone-aware schedules, and event triggers. The `ruca-session scheduler` command claims and runs saved jobs. [Session, chat, and bot commands and retention](../crates/ruca-sessions/README.md)
 
-Choose **Bot options** to move the Bots section, change its order or filter by activity and workspace. Manual order supports dragging. The sidebar summarizes recent activity. **Chats and runs** opens searchable history. Selecting a bot reuses its pinned **Home Chat**. In a new chat, type @ to pick a bot from the current workspace. Choosing a recipient leaves the message unsent.
+Choose **Bot options** to move the Bots section, change its order or filter by activity and workspace. **Rename…** in the menu of a bot or group edits the name in its row: press Enter or click elsewhere to save, or Escape to cancel. Manual order supports dragging. The sidebar summarizes recent activity. **Chats and runs** opens searchable history, with the latest answer first. Selecting a bot reuses its pinned **Home Chat**. In a new chat, type @ to pick a bot from the current workspace. Choosing a recipient leaves the message unsent.
 
 **Search bots** finds a phrase in a bot's name, purpose, folder or chat titles, or the beginnings of several words in any order. Case and accents do not count. Press Enter to open the first match, or the down arrow to go to the list.
 

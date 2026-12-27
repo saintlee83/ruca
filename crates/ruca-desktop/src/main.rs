@@ -1291,6 +1291,7 @@ impl Desktop {
             .map(|(path, choice)| (PathBuf::from(path), choice.clone()))
             .collect();
         let collapsed = saved.collapsed.iter().map(PathBuf::from).collect();
+        let inbox = activity::Inbox::after(&saved.chats_read);
         let agent_preferences = store.agent_preferences().unwrap_or_default();
         let installed_agents = installed();
         let sessions = ruca_sessions::Store::at(store.profile_dir())?;
@@ -1534,7 +1535,7 @@ impl Desktop {
             artifacts: Default::default(),
             new_bot: None,
             renaming_bot: None,
-            inbox: Default::default(),
+            inbox,
             #[cfg(target_os = "macos")]
             dock_badge: String::new(),
             agent_search: String::new(),
@@ -2360,17 +2361,23 @@ impl Desktop {
                 review_notes.entry(path.to_owned()).or_default().push(note);
             }
         }
-        // Panes of workspaces not opened in this run keep the names they had. A pane in no strip
-        // is gone, unless a tab this version cannot read has it.
+        // Panes of workspaces not opened in this run keep the names they had, and chats what was
+        // read in them. A pane in no strip is gone, unless a tab this version cannot read has it.
         let mut placed = std::collections::HashSet::<&ruca_sessions::Uuid>::new();
         let mut unsure = false;
+        let mut home_chat = false;
         for tab in workspaces.values().flat_map(|strip| &strip.tabs) {
             match tab {
                 SavedTab::Terminal(split) => placed.extend(split.leaves()),
+                SavedTab::Conversation(id, _) => drop(placed.insert(id)),
+                // It does not say which chat it holds.
+                SavedTab::Chat => home_chat = true,
                 SavedTab::Unknown(_) => unsure = true,
                 _ => {}
             }
         }
+        let mut chats_read = self.inbox.chats_read();
+        chats_read.retain(|id, _| unsure || home_chat || placed.contains(id));
         let mut pane_names = self.saved.pane_names.clone();
         pane_names.retain(|id, _| unsure || placed.contains(id));
         let strips = self.benches.values().flat_map(|tabs| tabs.terminals());
@@ -2413,6 +2420,7 @@ impl Desktop {
             workspaces,
             legacy_pane_owners: self.legacy_pane_owners.clone(),
             pane_names,
+            chats_read,
             review_comparisons: self
                 .review
                 .comparisons
@@ -2534,6 +2542,9 @@ impl Desktop {
                     }
                     let rang = terminal.rang();
                     terminal.rung |= rang;
+                    if rang {
+                        terminal.changed_ms = Some(now_ms);
+                    }
                     let asked = terminal.asked();
                     terminal.attention |= rang || finished || asked;
                     // The one that says most first: the others about this pane are then left out.
@@ -5741,7 +5752,7 @@ mod tests {
         let app = harness.state_mut();
         app.installed_agents = ruca_terminal::agents::installed_on(bin.as_os_str());
         app.page = Page::Automations;
-        harness.run_steps(3);
+        automations::settled(&mut harness);
         harness.get_by_label("Start from a template");
         harness.get_by_label("Weekday repo audit").click();
         harness.run_steps(3);
@@ -5767,6 +5778,7 @@ mod tests {
             "{:?}",
             harness.state().automations_error()
         );
+        automations::settled(&mut harness);
         harness.get_by_label("Weekdays at 09:00");
         harness.get_by_label("Never ran");
         // Paused, it stays paused through an edit.
@@ -5774,7 +5786,7 @@ mod tests {
         let id = chats.schedules(None)?[0].id;
         chats.set_schedule_enabled(id, false)?;
         harness.state_mut().automations_refresh();
-        harness.run_steps(2);
+        automations::settled(&mut harness);
         harness.get_by_label("Weekday repo audit").click();
         harness.run_steps(2);
         harness.get_by_label("Edit").click();

@@ -16,6 +16,8 @@ pub struct Snapshot {
     pub state: String,
     /// The turn waits for the user's answer.
     pub asking: bool,
+    pub created_ms: Option<u64>,
+    /// None too for a turn that was cut off.
     pub finished_ms: Option<u64>,
 }
 
@@ -57,7 +59,8 @@ impl Chats {
                       AND length(CAST(c.thread AS BLOB)) <= 45
                       AND NOT EXISTS(SELECT 1 FROM chat_provider_accounts h WHERE h.chat=c.id)
                     THEN c.thread END,
-                    EXISTS(SELECT 1 FROM chat_asks a WHERE a.session=t.session AND a.state='pending')
+                    EXISTS(SELECT 1 FROM chat_asks a WHERE a.session=t.session AND a.state='pending'),
+                    t.created
              FROM chats c LEFT JOIN turns t ON c.id=t.chat
                AND NOT EXISTS(SELECT 1 FROM chat_prompt_cache p WHERE p.compacted=t.number)
              WHERE c.id=? AND NOT EXISTS(SELECT 1 FROM chat_imports i WHERE i.chat=c.id)
@@ -74,11 +77,13 @@ impl Chats {
                     r.get(4)?,
                     r.get::<_, Option<String>>(5)?,
                     r.get(6)?,
+                    r.get(7)?,
                 ))
             })
             .optional()
             .map_err(db_err)?;
-        let Some((cwd, provider, turn, state, finished_ms, thread, asking)) = row else {
+        let Some((cwd, provider, turn, state, finished_ms, thread, asking, created_ms)) = row
+        else {
             return Ok(None);
         };
         let provider = Provider::stored(&provider);
@@ -89,6 +94,7 @@ impl Chats {
             turn,
             state,
             asking,
+            created_ms,
             finished_ms,
         }))
     }

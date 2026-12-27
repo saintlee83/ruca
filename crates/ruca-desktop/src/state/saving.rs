@@ -18,8 +18,10 @@ use std::{
 use stopped::{Disk, Quit, Trouble};
 
 const LOCK: &str = "desktop.json.lock";
-/// How long the time a workspace was last active may wait. It moves every second while a program
-/// prints, and each write waits for the disk on the UI thread.
+/// How long the time a workspace was last active may wait, and what was read in the chats. The one
+/// moves every second while a program prints, the other with each turn, and each write waits for
+/// the disk on the UI thread. After a crash an answer that was read is unread again. What is unread
+/// is written at once: without its mark it would count as read.
 const ACTIVITY: Duration = Duration::from_secs(60);
 /// The version a choice did not take, beside the file under the time of the choice.
 const COPY: &str = "desktop.replaced-";
@@ -122,9 +124,16 @@ fn same(one: Option<&[u8]>, other: Option<&[u8]>) -> bool {
     one == other || values(one).is_some_and(|one| Some(one) == values(other))
 }
 
-/// Whether nothing but the times of activity moved.
+/// Whether nothing moved but the times of activity and what was read since.
 fn still(saved: &Saved, now: &Saved) -> bool {
     let mut still = now.clone();
+    for (chat, read) in &mut still.chats_read {
+        if let Some(before @ Some(_)) = saved.chats_read.get(chat)
+            && *before < *read
+        {
+            *read = *before;
+        }
+    }
     for (key, strip) in &mut still.workspaces {
         if let Some(old) = saved.workspaces.get(key) {
             strip.last_activity_at = old.last_activity_at;
@@ -279,12 +288,12 @@ impl WindowWrites {
         self.refused = None;
     }
 
-    /// Whether more than the times of activity would be lost without another write.
+    /// Whether more than what `still` lets go would be lost without another write.
     fn owes(&self, saved: &Saved, now: &Saved) -> bool {
         self.ahead || !still(saved, now)
     }
 
-    /// Whether nothing but the times of activity moved since a recent write.
+    /// Whether what moved since a recent write can wait for the next one.
     fn can_wait(&self, saved: &Saved, now: &Saved) -> bool {
         self.stored.is_some_and(|at| at.elapsed() < ACTIVITY) && !self.owes(saved, now)
     }

@@ -190,7 +190,7 @@ impl Detail {
                     egui::Label::new(RichText::new(run.workspace.display().to_string()).weak())
                         .wrap(),
                 );
-                ui.weak(format!("Run slot  {}", stamp(run.slot_ms)));
+                ui.weak(format!("Scheduled for  {}", stamp(run.slot_ms)));
                 ui.weak(format!("Started  {}", stamp(run.created_ms)));
                 if let Some(error) = &run.error {
                     let state = Status::of(run);

@@ -6,7 +6,7 @@ use egui::{RichText, Sense, Ui, vec2};
 use ruca_sessions::chat::schedule::ChatRun;
 
 /// Orca says when a run was due once it started later than this.
-const LATE_MS: u64 = 4 * 60 * 1000;
+pub(crate) const LATE_MS: u64 = 4 * 60 * 1000;
 
 #[derive(Default)]
 pub(super) struct AutomationRuns {

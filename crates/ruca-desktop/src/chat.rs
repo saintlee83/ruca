@@ -25,7 +25,7 @@ use std::{
 pub(crate) mod appearance;
 mod asks;
 pub(crate) mod attach;
-mod automation_runs;
+pub(crate) mod automation_runs;
 mod background;
 mod bot_task;
 pub(crate) use background::Queues;
@@ -83,6 +83,7 @@ mod subagents;
 mod tabs;
 mod timing;
 mod transcript;
+pub(crate) use transcript::moment;
 mod usage_limit;
 mod walk;
 use ruca_sessions::chat::{

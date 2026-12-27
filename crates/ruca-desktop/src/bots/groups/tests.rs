@@ -135,6 +135,51 @@ fn a_group_is_made_renamed_and_given_other_members_from_the_sidebar() -> io::Res
 }
 
 #[test]
+fn a_click_elsewhere_saves_a_groups_name_and_escape_gives_it_up() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let (mut h, _, _, zebra, alpine) = setup(root.path())?;
+    let chats = h.state().sessions.chats()?;
+    let crew = id(&chats.create_group("Crew", &[zebra, alpine])?.id)?;
+    let spare = id(&chats.create_group("Spare", &[zebra])?.id)?;
+    h.state_mut().bot_list.invalidate();
+    wait(&mut h, |h| h.state().bot_list.groups.rows.len() == 2);
+    let type_name = |h: &mut Window, name: &str| {
+        let revision = chats.group(crew).unwrap().revision;
+        let target = Target {
+            group: crew,
+            room: crew,
+            revision,
+        };
+        h.state_mut().bot_list.groups.renaming = Some((target, name.into()));
+        h.run_steps(3);
+        assert!(h.query_by_label("Group name").is_some());
+    };
+    type_name(&mut h, "Night shift");
+    pressed(&mut h, "Spare");
+    // The click does what it is for all the same.
+    wait(&mut h, |h| {
+        settled(h) && matches!(h.state().front_tab(), Some(Tab::Room(..)))
+    });
+    assert_eq!(front(&h).0, spare);
+    assert_eq!(chats.group(crew)?.name, "Night shift");
+    let revision = chats.group(crew)?.revision;
+    wait(&mut h, |h| h.query_by_label("Night shift").is_some());
+
+    type_name(&mut h, "Not this");
+    h.key_press(egui::Key::Escape);
+    h.run_steps(3);
+    // Nothing to save.
+    type_name(&mut h, "Night shift");
+    h.key_press(egui::Key::Enter);
+    h.run_steps(3);
+    wait(&mut h, settled);
+    assert!(h.state().bot_list.groups.renaming.is_none());
+    assert_eq!(chats.group(crew)?.name, "Night shift");
+    assert_eq!(chats.group(crew)?.revision, revision);
+    Ok(())
+}
+
+#[test]
 fn threads_open_in_their_own_tabs_keep_their_drafts_and_an_empty_group_is_deleted() -> io::Result<()>
 {
     let root = tempfile::tempdir()?;

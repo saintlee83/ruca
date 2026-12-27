@@ -59,6 +59,9 @@ WITH entry(chat,kind,title,created,initial) AS (
       )
 )";
 
+/// The time a chat's row shows.
+const LATEST: &str = "coalesce(a.finished,a.started,a.created)";
+
 const SEEN: &str = "CREATE TABLE IF NOT EXISTS bot_chat_seen(
     bot TEXT NOT NULL,chat TEXT NOT NULL,version TEXT NOT NULL,PRIMARY KEY(bot,chat))";
 /// A chat has a result to read once its latest turn is over.
@@ -122,7 +125,7 @@ impl Chats {
         Ok(format!(
             "{ACTIVITY}, seen AS ({seen})
             SELECT a.chat,a.kind,a.title,a.created,a.number,a.state,a.finished,a.version,
-                   s.version IS NOT a.version AS unseen,coalesce(a.finished,a.started,a.created),
+                   s.version IS NOT a.version AS unseen,{LATEST},
                    (SELECT substr(q.label,1,200) FROM chat_asks q WHERE q.chat=a.chat AND q.state='pending'
                     ORDER BY q.rowid LIMIT 1)
             FROM activity a LEFT JOIN seen s ON s.chat=a.chat"
@@ -176,10 +179,10 @@ impl Chats {
             .db
             .prepare(&format!(
                 "{activity}
-            WHERE (?2 IS NULL OR (a.created,a.chat)<(SELECT created,chat FROM entry WHERE chat=?2))
+            WHERE (?2 IS NULL OR ({LATEST},a.chat)<(SELECT {LATEST},a.chat FROM activity a WHERE a.chat=?2))
               AND (?3 IS NULL OR instr(lower(a.title),lower(?3))>0)
               AND (NOT ?4 OR a.kind='thread') AND (NOT ?5 OR s.version IS NOT a.version)
-            ORDER BY a.created DESC,a.chat DESC LIMIT ?6"
+            ORDER BY {LATEST} DESC,a.chat DESC LIMIT ?6"
             ))
             .map_err(db_err)?;
         let mut entries = stmt
@@ -499,6 +502,45 @@ mod tests {
             }
         })?;
         assert!(seen);
+        Ok(())
+    }
+
+    #[test]
+    fn the_chat_with_the_latest_answer_comes_first_on_every_page() -> io::Result<()> {
+        let root = tempfile::tempdir()?;
+        let chats = crate::Store::at(&root.path().join("profile"))?.chats()?;
+        let role = Role {
+            name: "Scout".into(),
+            purpose: "fixture".into(),
+            watches: None,
+            does: None,
+            reports: None,
+        };
+        let bot = chats.register_bot(root.path(), Provider::Codex, role)?;
+        let [old, quiet, new] =
+            ["old", "quiet", "new"].map(|name| chats.open_bot_thread(bot, name).unwrap());
+        for (created, chat) in [(1, old), (2, quiet), (3, new)] {
+            let set = "UPDATE bot_threads SET created=? WHERE chat=?";
+            let values = params![created, chat.to_string()];
+            chats.db.execute(set, values).map_err(db_err)?;
+        }
+        chats
+            .db
+            .execute(
+                "INSERT INTO turns(chat,session,state,prompt,created,finished) VALUES(?,?,'completed','Go',4,5)",
+                params![old.to_string(), Uuid::new_v4().to_string()],
+            )
+            .map_err(db_err)?;
+        let (mut order, mut after) = (vec![], None);
+        loop {
+            let page = chats.bot_activity(bot, Filter::All, after, 1)?;
+            order.extend(page.entries.iter().map(|entry| entry.session_id));
+            after = page.next_after;
+            if after.is_none() {
+                break;
+            }
+        }
+        assert_eq!(order, [old, new, quiet]);
         Ok(())
     }
 

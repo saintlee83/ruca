@@ -182,6 +182,8 @@ impl View {
         } else {
             String::new()
         };
+        inbox.order(threads);
+        // Each group keeps that order.
         match self.group {
             Group::Status => threads.sort_by_key(|t| {
                 ["Needs attention", "Working", "Done", "Idle"]
@@ -192,7 +194,8 @@ impl View {
             Group::Project => {
                 threads.sort_by(|a, b| places.root(&a.workspace).cmp(places.root(&b.workspace)))
             }
-            Group::Worktree | Group::None => (),
+            Group::Worktree => threads.sort_by(|a, b| a.workspace.cmp(&b.workspace)),
+            Group::None => (),
         }
         inbox.matching(threads, |t| {
             let path = &t.workspace;

@@ -675,6 +675,11 @@ pub(super) fn timestamp(ui: &mut Ui, ms: u64, now: &jiff::Zoned) {
     }
 }
 
+/// A time as short as it can be told here today, and in full.
+pub(crate) fn moment(ms: u64) -> Option<(String, String)> {
+    local_time(ms, &jiff::Zoned::now())
+}
+
 pub(super) fn local_time(ms: u64, now: &jiff::Zoned) -> Option<(String, String)> {
     let stamp = jiff::Timestamp::from_millisecond(ms.try_into().ok()?).ok()?;
     let when = stamp.to_zoned(now.time_zone().clone());

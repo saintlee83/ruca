@@ -149,6 +149,37 @@ fn a_report_decides_what_the_pane_shows_and_notifies_once() -> io::Result<()> {
 }
 
 #[test]
+fn activity_learns_since_when_an_agent_is_in_its_state() -> io::Result<()> {
+    let temp = tempfile::tempdir()?;
+    let mut f = Fixture::new(&temp.path().canonicalize()?)?;
+    let ago = |f: &mut Fixture| {
+        let at = f.pane().changed_ms.unwrap();
+        crate::sidebar::now_ms().saturating_sub(at) / 1000
+    };
+    // It has waited since before this window opened.
+    f.says("waiting");
+    let minute = std::time::SystemTime::now() - Duration::from_secs(60);
+    let report = fs::File::options().write(true).open(&f.report)?;
+    report.set_modified(minute)?;
+    f.look();
+    assert!((60..90).contains(&ago(&mut f)), "{}", ago(&mut f));
+    f.says("working");
+    f.look();
+    assert!(ago(&mut f) < 30);
+    // Output alone comes and goes all the time: its row moves once a minute, or with news.
+    let guess = |f: &mut Fixture, news, before: u64| {
+        let at = crate::sidebar::now_ms() - before * 1000;
+        f.pane().changed_ms = Some(at);
+        f.pane().time_news(news, true, None);
+        f.pane().changed_ms != Some(at)
+    };
+    assert!(!guess(&mut f, false, 30));
+    assert!(guess(&mut f, true, 30));
+    assert!(guess(&mut f, false, 61));
+    Ok(())
+}
+
+#[test]
 fn agent_needs_input_can_be_silent_and_old_reports_are() -> io::Result<()> {
     let temp = tempfile::tempdir()?;
     let mut f = Fixture::new(&temp.path().canonicalize()?)?;
