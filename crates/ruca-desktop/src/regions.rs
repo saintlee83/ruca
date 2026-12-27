@@ -1,7 +1,7 @@
 //! One key goes from part to part of the window, out of a terminal too. A panel that a command
 //! opens with the keys takes the keyboard, and gives it back when the keys close it.
 
-use crate::{Desktop, Page, focus, right_sidebar::Activity, theme::HEADER_HEIGHT};
+use crate::{Desktop, Page, focus, theme::HEADER_HEIGHT};
 use eframe::egui::{Context, Id, Popup, Rect, containers::panel::PanelState};
 
 /// The parts of the window, in the order in which the key goes through them.
@@ -87,6 +87,13 @@ impl Desktop {
     /// Moves the keyboard as asked. Called once everything is drawn.
     pub(crate) fn move_region(&mut self, ctx: &Context) {
         let Some((go, pass)) = self.regions.asked.take() else {
+            // Whoever left the panel, or closed it in another way, does not go back there.
+            if let Some((panel, _)) = self.regions.from
+                && (ctx.memory(|m| m.focused()).is_some() && self.region(ctx) != panel
+                    || !self.regions(ctx).iter().any(|(shown, _)| *shown == panel))
+            {
+                self.regions.from = None;
+            }
             return;
         };
         match go {
@@ -184,7 +191,7 @@ impl Desktop {
             Region::Sidebar if !self.activity_view && self.focus_list(ctx) => return true,
             Region::Tabs => self.regions.tab,
             Region::Board => self.regions.card,
-            Region::Right if self.activity == Activity::Explorer && self.explorer.is_some() => {
+            Region::Right if self.tree_shown() => {
                 self.tree_keys = true;
                 Some(self.search.tree_id())
             }

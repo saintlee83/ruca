@@ -8,9 +8,9 @@ use winit::event::Ime;
 const LIMIT: Duration = Duration::from_millis(100);
 
 /// The Enter or Escape that ends what an input method composes neither submits nor closes
-/// anything. winit keeps it back on macOS. On Linux it comes after the text, now and then in a
-/// later frame. On Windows it comes even before the text, which a field would lose with it, and
-/// may come again after it.
+/// anything. winit keeps it back on macOS, where every key that comes is for the window. On Linux
+/// it comes after the text, now and then in a later frame. On Windows it comes even before the
+/// text, which a field would lose with it, and may come again after it.
 #[derive(Clone, Copy, Default, PartialEq)]
 pub enum Syllable {
     #[default]
@@ -24,8 +24,12 @@ pub enum Syllable {
 
 impl Syllable {
     pub fn on_ime(&mut self, ctx: &Context, ime: &Ime, now: Instant) {
+        if ctx.os() == egui::os::OperatingSystem::Mac {
+            return;
+        }
         let ended = match ime {
-            Ime::Preedit(text, Some(_)) if !text.is_empty() => {
+            // Without a place for the cursor it is hidden.
+            Ime::Preedit(text, _) if !text.is_empty() => {
                 *self = Self::Open;
                 return;
             }
@@ -34,13 +38,7 @@ impl Syllable {
             Ime::Enabled => false,
         };
         if ended {
-            // On macOS the next Enter is one the user pressed for itself.
-            let mac = ctx.os() == egui::os::OperatingSystem::Mac;
-            *self = if mac {
-                Self::None
-            } else {
-                Self::Ended(now, false)
-            };
+            *self = Self::Ended(now, false);
         }
     }
 
@@ -63,7 +61,8 @@ impl Syllable {
         let open = *self == Self::Open;
         let ends = matches!(key, Key::Enter | Key::Escape);
         if !pressed {
-            if ends && !open {
+            // The key that ends a syllable is pressed before any is let go after the text.
+            if ends && !open || matches!(self, Self::Ended(..)) {
                 *self = Self::None;
             }
             return false;

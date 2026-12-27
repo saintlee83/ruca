@@ -69,7 +69,6 @@ fn escape_closes_the_search_of_a_diff_before_it_leaves_the_page() -> io::Result<
     Ok(())
 }
 
-/// The unstaged change of a file in a tab of its own, beside the editor of another.
 #[test]
 fn escape_somewhere_else_leaves_the_search_of_a_file_open() -> io::Result<()> {
     let temp = tempfile::tempdir()?;
@@ -82,11 +81,22 @@ fn escape_somewhere_else_leaves_the_search_of_a_file_open() -> io::Result<()> {
     press(&mut h, Modifiers::NONE, Key::Escape);
     assert!(h.state().find.is_some());
     click_source(&mut h, "a.txt");
-    press(&mut h, Modifiers::NONE, Key::Escape);
-    assert!(h.state().find.is_none());
+    // It closes the menu above the search first.
+    let menus = h.get_all_by_label("More actions");
+    let left = |a: &egui_kittest::Node<'_>, b: &egui_kittest::Node<'_>| {
+        a.rect().left().total_cmp(&b.rect().left())
+    };
+    menus.min_by(left).unwrap().click();
+    h.run_steps(4);
+    for (menu, find) in [(true, true), (false, true), (false, false)] {
+        assert_eq!(egui::Popup::is_any_open(&h.ctx), menu);
+        assert_eq!(h.state().find.is_some(), find);
+        press(&mut h, Modifiers::NONE, Key::Escape);
+    }
     Ok(())
 }
 
+/// The unstaged change of a file in a tab of its own, beside the editor of another.
 fn diff(root: &Path) -> io::Result<Window> {
     let mut h = fixture(root)?;
     let target = Target {

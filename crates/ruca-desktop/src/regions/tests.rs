@@ -1,5 +1,6 @@
 use super::*;
 use crate::{
+    right_sidebar::Activity,
     shortcuts::{Chord, Command, name},
     tests::window,
 };
@@ -107,6 +108,53 @@ fn the_keyboard_leaves_a_sidebar_that_closes() -> io::Result<()> {
     assert_eq!(focused(&h), Some(field));
     press(&mut h, command, Key::B);
     assert!(h.state().sidebar_open);
+    assert_eq!(focused(&h), Some(field));
+    Ok(())
+}
+
+/// Columns of the board that are scrolled away lie behind the parts beside it.
+#[test]
+fn the_key_goes_only_to_what_is_in_sight() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let (mut h, _) = started(root.path())?;
+    h.set_size(vec2(1600.0, 900.0));
+    let app = h.state_mut();
+    app.board_open = true;
+    app.right_sidebar_open = true;
+    app.activity = Activity::Ports;
+    h.run_steps(4);
+    press(&mut h, Modifiers::COMMAND, Key::F6);
+    assert_eq!(region(&h), Region::Right);
+    let to = h.ctx.read_response(focused(&h).unwrap()).unwrap();
+    assert!(to.interact_rect.is_positive(), "{to:?}");
+    // The results of a search are in the place of the tree.
+    h.state_mut().activity = Activity::Explorer;
+    h.state_mut().search.draft.query = "notes".into();
+    h.run_steps(4);
+    press(&mut h, Modifiers::COMMAND | Modifiers::SHIFT, Key::F6);
+    press(&mut h, Modifiers::COMMAND, Key::F6);
+    assert_eq!(region(&h), Region::Right);
+    assert_ne!(focused(&h), Some(h.state().search.tree_id()));
+    Ok(())
+}
+
+#[test]
+fn a_panel_that_was_left_in_between_gives_the_keyboard_to_the_work() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let (mut h, field) = started(root.path())?;
+    let to = |h: &mut Window, part| {
+        while region(h) != part {
+            press(h, Modifiers::COMMAND, Key::F6);
+        }
+    };
+    to(&mut h, Region::Status);
+    press(&mut h, Modifiers::NONE, Key::F9);
+    assert_eq!(region(&h), Region::Board);
+    h.ctx.memory_mut(|m| m.request_focus(field));
+    h.run_steps(2);
+    to(&mut h, Region::Board);
+    press(&mut h, Modifiers::NONE, Key::F9);
+    assert!(!h.state().board_open);
     assert_eq!(focused(&h), Some(field));
     Ok(())
 }

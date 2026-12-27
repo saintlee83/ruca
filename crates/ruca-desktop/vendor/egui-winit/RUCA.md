@@ -49,9 +49,11 @@ The Enter or Escape that ends a syllable is dropped here (`keys.rs`), so that
 it submits and closes nothing, whichever widget has the keyboard. The window
 gets it on Linux right after the text, in the same frame or a later one. On
 Windows winit reports the physical key before the text, and the real one may
-follow. A field with several lines still gets the Enter that comes after the
-text, because it writes a line there: the application names that field. A
-terminal is left alone, as it sends the text and the key to its program.
+follow. On macOS winit withholds it, and a key that comes in the middle of a
+syllable is one the input method has no use for, so nothing is dropped there.
+A field with several lines still gets the Enter that comes after the text,
+because it writes a line there: the application names that field. A terminal
+is left alone, as it sends the text and the key to its program.
 
 On macOS winit reports three things about an input method in a way that a
 text field of egui 0.32 gets wrong. The space or full stop that ends a
@@ -68,8 +70,9 @@ the events of the original. winit also swallows Enter, Tab and the arrow
 keys that end a syllable, and leaves nothing here that would tell them from
 the Enter that only confirms Japanese or Chinese text.
 
-The local edits are in src/clipboard.rs, src/lib.rs, and the license paths
-and objc2 in Cargo.toml. Cargo excludes this dependency from the workspace.
+The local edits are in src/clipboard.rs, src/keys.rs, src/lib.rs, and the
+license paths and objc2 in Cargo.toml. Cargo excludes this dependency from
+the workspace.
 The hooks can be retired when upstream exposes ordered non-text pastes, the
 keys behind clipboard commands and access to window placement before display,
 and the input method part when egui takes commits that follow no composition.

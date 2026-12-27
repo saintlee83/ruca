@@ -679,7 +679,7 @@ impl Other {
 
 /// Where the keys of an input method come. All of them end the syllable "한".
 type Order = fn(&mut Other, Key);
-const ORDERS: [(&str, Order); 4] = [
+const ORDERS: [(&str, Order); 5] = [
     ("in the frame of the text", |w, key| {
         w.compose();
         w.commit();
@@ -690,6 +690,13 @@ const ORDERS: [(&str, Order); 4] = [
         w.compose();
         w.commit();
         w.draw(400);
+        w.press(key);
+        w.draw(1);
+    }),
+    ("with its cursor hidden", |w, key| {
+        w.ime(Ime::Preedit("한".into(), None));
+        w.draw(1);
+        w.commit();
         w.press(key);
         w.draw(1);
     }),
@@ -752,12 +759,33 @@ fn an_enter_after_a_syllable_submits() {
     w.draw(1);
     w.is(second(), "한", false, "a moment later");
 
+    // The input method kept the Space that ended it.
+    let mut w = Other::new(second(), false);
+    w.compose();
+    w.commit();
+    w.draw(1);
+    w.key(Key::Space, false);
+    w.press(Key::Enter);
+    w.draw(1);
+    w.is(second(), "한", false, "after a space of the input method");
+
     let mut w = Other::new(second(), false);
     w.compose();
     w.press(Key::Enter);
     w.draw(1);
     w.again(Key::Enter);
     assert!(!w.h.ctx.memory(|m| m.has_focus(second())));
+}
+
+/// winit holds back the key that ends a syllable. It hands on one that the input method has no
+/// use for, also in the middle of a syllable, and never says that the syllable is over.
+#[test]
+fn on_a_mac_every_key_that_comes_is_for_the_window() {
+    let ctx = Context::default();
+    ctx.set_os(OperatingSystem::Mac);
+    let (mut syllable, now) = (Syllable::None, Instant::now());
+    syllable.on_ime(&ctx, &Ime::Preedit("한".into(), Some((3, 3))), now);
+    assert!(!syllable.takes(&ctx, Key::Enter, true, Modifiers::NONE, now));
 }
 
 #[test]

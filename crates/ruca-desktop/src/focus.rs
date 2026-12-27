@@ -163,13 +163,15 @@ pub fn keys_used(ctx: &Context) -> bool {
     state(ctx).keys
 }
 
-/// The first stop of the window in `area` that no rect of `but` holds.
+/// The first stop of the window that shows in `area` and that no rect of `but` holds. What is
+/// scrolled away lies behind the parts beside it.
 pub fn first_in(ctx: &Context, area: Rect, but: &[Rect]) -> Option<Id> {
-    let mut stops = stops(ctx, LayerId::background()).into_iter();
+    let stops = stops(ctx, LayerId::background()).into_iter();
     let free = |at| area.contains(at) && !but.iter().any(|rect| rect.contains(at));
-    stops
-        .find(|(_, rect)| free(rect.center()))
-        .map(|(id, _)| id)
+    stops.map(|(id, _)| id).find(|id| {
+        let seen = ctx.read_response(*id).map(|r| r.interact_rect);
+        seen.is_some_and(|rect| rect.is_positive() && free(rect.center()))
+    })
 }
 
 /// Counts what opens next as opened with the keys: a double-tap of a modifier has no key event.

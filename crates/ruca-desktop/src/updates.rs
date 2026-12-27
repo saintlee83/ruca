@@ -81,6 +81,12 @@ impl Updates {
                 }
                 Err(e) => self.message = Some(e.to_string()),
             }
+            // The dialog was closed for the wait, to go on working.
+            if !self.open
+                && let Some(message) = &self.message
+            {
+                crate::toast::info(ctx, message);
+            }
         }
         if !self.open {
             return;
@@ -178,7 +184,7 @@ mod tests {
             },
         );
         let ctx = h.ctx.clone();
-        let mut save = |folder: &Path| {
+        let save = |h: &mut Harness<'_, Updates>, folder: &Path| {
             h.state_mut().save(&ctx, folder.to_owned());
             let until = Instant::now() + Duration::from_secs(60);
             while h.state().pending.is_some() {
@@ -188,8 +194,8 @@ mod tests {
             }
             h.run_steps(2);
         };
-        save(&folder);
-        save(temp.path());
+        save(&mut h, &folder);
+        save(&mut h, temp.path());
         assert_eq!(fs::read(folder.join("ruca-test.zip"))?, b"mine");
         h.get_by_label_contains("choose another folder");
         h.get_by_label("Save verified installer…");
@@ -198,6 +204,11 @@ mod tests {
         h.key_press(egui::Key::Escape);
         h.run_steps(2);
         assert!(!h.state().open);
+        // Closed while it works, it says elsewhere how that ended.
+        fs::remove_file(folder.join("ruca-test.zip"))?;
+        save(&mut h, &folder);
+        let said = crate::toast::said(&h.ctx);
+        assert!(said[0].contains("saved to"), "{said:?}");
         Ok(())
     }
 }

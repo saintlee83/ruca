@@ -465,7 +465,7 @@ impl Annotate {
             && focused
             && !find_open
             && !composed
-            && !egui::Popup::is_any_open(ui.ctx())
+            && !crate::focus::in_menu(ui.ctx())
             && ui.memory(|m| m.top_modal_layer().is_none())
         {
             if !crate::focus::elsewhere(ui.ctx(), ui.max_rect())
