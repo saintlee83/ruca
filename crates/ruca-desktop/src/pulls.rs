@@ -23,6 +23,9 @@ use crate::job::Job;
 use crate::theme;
 pub(crate) use create::Writing;
 use eframe::egui::{self, Margin, pos2};
+pub(crate) use picks::Taken;
+#[cfg(test)]
+pub(crate) use picks::tests::{chosen, taken};
 use ruca_workspace::github::work_items::tasks::{Kind, Page};
 use ruca_workspace::{
     accounts::Access,

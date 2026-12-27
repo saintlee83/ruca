@@ -440,6 +440,20 @@ impl Desktop {
         }
     }
 
+    /// The new workspace has what the form asked for.
+    fn finish_draft(&mut self) {
+        // Without an agent, nobody was told of the comments.
+        if let Some(crate::Form::Worktree {
+            source,
+            agent: Some(_),
+            ..
+        }) = self.last_draft.take()
+            && let Some(taken) = source.taken
+        {
+            taken.done();
+        }
+    }
+
     fn recover_launch_draft(&self, ctx: &egui::Context) {
         if let Some(crate::Form::Worktree { prompt, .. }) = &self.last_draft
             && !prompt.is_empty()
@@ -470,7 +484,7 @@ impl Desktop {
             };
             if !chat.text.is_empty() && target.checkout.is_some() && target.matches() {
                 chat.open(self, ctx, target);
-                self.last_draft = None;
+                self.finish_draft();
                 toast::info(
                     ctx,
                     "Launch cancelled. Messages are in the new workspace’s chat draft.",
@@ -519,7 +533,7 @@ impl Desktop {
             self.recover_launch_draft(ctx);
             return;
         }
-        self.last_draft = None;
+        self.finish_draft();
         self.page = crate::Page::Workbench;
         self.scroll_to_current = true;
         opening.launch(self, ctx, target, argv, title);

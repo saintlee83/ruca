@@ -41,8 +41,8 @@ pub(super) fn picks(ctx: &egui::Context, path: &Path, rev: &Revision) -> Arc<Mut
     ctx.data_mut(|d| d.get_temp_mut_or_default::<Arc<Mutex<Picks>>>(id).clone())
 }
 
-/// The chosen comments that a prompt quotes. They stay chosen until it went to an agent, or into
-/// the form of a new workspace.
+/// The chosen comments that a prompt quotes. They stay chosen until it went to an agent.
+#[derive(Clone)]
 pub(crate) struct Taken(Arc<Mutex<Picks>>, Vec<Key>);
 
 impl Taken {

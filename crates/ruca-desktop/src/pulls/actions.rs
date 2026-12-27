@@ -354,10 +354,8 @@ impl Desktop {
         let template = self.settings.recipe(Some(&project.path), request.recipe);
         start.prompt = crate::recipes::render(template, &prompt);
         self.start_task_in(ctx, Some(project), start);
-        if self.form.is_some()
-            && let Some(taken) = request.taken
-        {
-            taken.done();
+        if let Some(crate::Form::Worktree { source, .. }) = &mut self.form {
+            source.taken = request.taken;
         }
         toast::info(
             ctx,
@@ -625,11 +623,12 @@ mod tests {
         h.get_by_label("Launch chat").click();
         h.run_steps(3);
         assert_eq!(chosen(&ctx), 0);
-        // The form for a new workspace takes it as well.
+        // The form for a new workspace holds on to it. It can still be cancelled.
         let app = h.state_mut();
         app.offer_review_help(&ctx, project, asked(&"a".repeat(40)));
-        assert!(app.form.is_some());
-        assert_eq!(chosen(&ctx), 0);
+        let form = app.form.take();
+        assert!(matches!(form, Some(Form::Worktree { source, .. }) if source.taken.is_some()));
+        assert_eq!(chosen(&ctx), 1);
         Ok(())
     }
 
