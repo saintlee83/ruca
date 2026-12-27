@@ -1,5 +1,5 @@
 use super::*;
-use crate::chat::rewind::tests::Fixture;
+use crate::chat::rewind::{Before, tests::Fixture};
 use serde_json::json;
 use std::fs;
 
