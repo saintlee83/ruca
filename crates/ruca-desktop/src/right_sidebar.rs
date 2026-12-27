@@ -593,6 +593,9 @@ impl Desktop {
             let folder = put_back::folder_of(&explorer.root, &from).ok();
             let (workspace, id) = (workspace.clone(), explorer.id);
             self.tabs_follow(&workspace, &from, &to);
+            let again = self.tree_history.asked_for(&from) == Some(&to);
+            let notes = &mut self.note_moves;
+            notes.moved(&workspace, id, &from, &to, again);
             let moved = Step::Moved(Moved {
                 now: to,
                 was: from,

@@ -1124,6 +1124,7 @@ struct Desktop {
     tree_row: usize,
     file_copy: right_sidebar::file_copy::FileCopy,
     note_index: workbench::note_links::NoteIndex,
+    note_moves: workbench::note_moves::NoteMoves,
     note_pictures: workbench::note_pictures::NotePictures,
     /// What was renamed, moved or deleted in the explorer of the open workspace.
     tree_history: right_sidebar::steps::History,
@@ -1477,6 +1478,7 @@ impl Desktop {
             tree_keys: false,
             file_copy: Default::default(),
             note_index: Default::default(),
+            note_moves: Default::default(),
             note_pictures: Default::default(),
             tree_history: Default::default(),
             bin: right_sidebar::put_back::system(),
@@ -3798,6 +3800,7 @@ impl Desktop {
         self.follow_disk(ctx);
         self.poll_file_paste(ctx);
         self.poll_note_pictures(ctx);
+        self.read_headings(ctx);
         #[cfg(unix)]
         self.sync_agent_hooks(ctx);
         if ruca_sessions::chat::shell_env::take_fresh() {
@@ -4028,6 +4031,7 @@ impl Desktop {
         self.file_copy.finish_frame(ctx);
         self.finish_put_back(ctx);
         self.finish_trash();
+        self.note_moves_frame(ctx);
         focus::finish(ctx, self.app_menu.is_open(ctx));
         // At most once a second: a sidebar drag changes the state on every frame. A window
         // about to close has no later frame to save in.
@@ -4056,6 +4060,7 @@ impl eframe::App for Desktop {
         self.chat_text.finish();
         self.file_copy.finish_writes();
         self.note_pictures.finish();
+        self.note_moves.finish();
         self.finish_deletion();
         self.end_rewinds();
         self.finish_conflicts();

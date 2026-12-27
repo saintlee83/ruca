@@ -717,21 +717,26 @@ pub fn small_icon_button_tip(ui: &mut Ui, icon: Icon, label: &str, tooltip: &str
 
 /// Every path that a dialog asks about, in a box that scrolls when they are many.
 pub fn path_list(ui: &mut Ui, paths: &[std::path::PathBuf]) {
+    line_list(ui, "paths", paths, |path| path.display().to_string());
+}
+
+/// The same for lines of any kind. `id` tells two such lists of a dialog apart.
+pub fn line_list<T>(ui: &mut Ui, id: &str, lines: &[T], text: impl Fn(&T) -> String) {
     let area = egui::ScrollArea::both()
-        .id_salt("paths")
+        .id_salt(id)
         .auto_shrink([false, true])
         .max_height(152.0);
-    let list = |ui: &mut Ui, paths: &[std::path::PathBuf]| {
-        for path in paths {
-            let name = egui::RichText::new(path.display().to_string()).monospace();
-            ui.add(egui::Label::new(name).extend());
+    let list = |ui: &mut Ui, lines: &[T]| {
+        for line in lines {
+            let line = egui::RichText::new(text(line)).monospace();
+            ui.add(egui::Label::new(line).extend());
         }
     };
     if all_needed(ui.ctx()) {
-        area.show(ui, |ui| list(ui, paths));
+        area.show(ui, |ui| list(ui, lines));
     } else {
         let height = ui.text_style_height(&egui::TextStyle::Monospace);
-        area.show_rows(ui, height, paths.len(), |ui, rows| list(ui, &paths[rows]));
+        area.show_rows(ui, height, lines.len(), |ui, rows| list(ui, &lines[rows]));
     }
 }
 
