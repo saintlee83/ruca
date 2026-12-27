@@ -1,5 +1,5 @@
 //! The question before a bot gets another agent: Orca's words, and all that changes with it.
-use crate::{bots::HOME_TITLE, controls, job::Job, theme};
+use crate::{bots::HOME_TITLE, controls, job::Job};
 use eframe::egui::{self, RichText};
 use ruca_sessions::{
     Store, Uuid,
@@ -166,7 +166,6 @@ impl Switch {
                 }
             }
         }
-        let p = theme::palette(ctx);
         let busy = self.apply.is_some();
         let name = &self.edit.role.name;
         let agent = format!("{:?}", self.edit.provider);
@@ -193,10 +192,10 @@ impl Switch {
                     } else if self.review.is_some() {
                         ui.spinner();
                     }
-                    if let Some(error) = &self.error {
-                        ui.colored_label(p.destructive, error);
-                    }
                 });
+                if let Some(error) = &self.error {
+                    controls::dialog_error(ui, error);
+                }
                 ui.add_space(8.);
                 ui.horizontal(|ui| {
                     let label = if busy {

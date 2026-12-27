@@ -124,7 +124,7 @@ impl Desktop {
         }
         let p = theme::palette(ctx);
         // In a narrow window it leaves room for what is beside it, as Orca's sidebars do.
-        let right = self.side_room.asked(Side::Right);
+        let right = self.right_sidebar_open && self.side_room.asked(Side::Right);
         let right = f32::from(right) * self.right_least();
         let most = (ctx.available_rect().width() - 320.0 - right).clamp(280.0, 1400.0);
         egui::SidePanel::left(id)

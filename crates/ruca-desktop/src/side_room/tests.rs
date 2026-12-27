@@ -169,6 +169,26 @@ fn the_right_sidebar_is_away_while_the_board_needs_its_room() -> io::Result<()> 
     assert!(shown(&h)[1].is_some());
     // The board gets narrower for it.
     assert!(workbench_beside_board(&h) >= 319.0);
+    // Closed again, it leaves its room to the board.
+    h.state_mut().right_sidebar_open = false;
+    h.run_steps(3);
+    let board = |h: &Harness| rect(h, Id::new("workspace-board"));
+    let before = board(&h);
+    let edge = egui::pos2(before.right(), 240.0);
+    h.input_mut().events.push(egui::Event::PointerMoved(edge));
+    h.run_steps(1);
+    for (pressed, pos) in [(true, edge), (false, edge + vec2(100.0, 0.0))] {
+        h.input_mut().events.push(egui::Event::PointerMoved(pos));
+        h.run_steps(2);
+        h.input_mut().events.push(egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: Default::default(),
+        });
+        h.run_steps(2);
+    }
+    assert_eq!(board(&h).width(), before.width() + 100.0);
     Ok(())
 }
 

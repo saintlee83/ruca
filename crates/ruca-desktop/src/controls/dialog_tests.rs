@@ -6,13 +6,19 @@ use super::{
 use crate::{Desktop, navigation::FailedOpen, sidebar::Prompt, tests::window};
 use eframe::egui::{Align, Event, Layout, Memory, Modal, MouseWheelUnit, Rect, vec2};
 use egui_kittest::{Harness, kittest::Queryable};
-use std::{cell::Cell, io, rc::Rc};
+use std::{
+    cell::Cell,
+    io,
+    rc::Rc,
+    time::{Duration, Instant},
+};
 
 #[test]
 fn an_open_dialog_gets_lower_with_the_window() {
     let lines = Rc::new(Cell::new(3));
     let count = lines.clone();
-    let mut h = Harness::new(move |ctx| {
+    let build = Harness::builder().with_max_steps(20);
+    let mut h = build.build(move |ctx| {
         let dialog = Modal::new("dialog".into()).frame(dialog_frame(ctx));
         dialog.show(ctx, |ui| {
             dialog_width(ui, 460.0);
@@ -28,7 +34,8 @@ fn an_open_dialog_gets_lower_with_the_window() {
     });
     let dialog = |h: &mut Harness, size| {
         h.set_size(size);
-        h.run_steps(4);
+        // It asks for the frames it needs to find its size and place.
+        h.run();
         let layer = |m: &Memory| m.area_rect(m.top_modal_layer().unwrap().id);
         h.ctx.memory(layer).unwrap()
     };
@@ -64,7 +71,8 @@ pub(crate) fn fits_small<S>(h: &mut Harness<'_, S>, button: &str) {
     let size = h.ctx.screen_rect().size();
     for small in [vec2(640.0, 400.0), vec2(380.0, 240.0)] {
         h.set_size(small);
-        h.run_steps(4);
+        // An error and a new size at once take it some frames.
+        h.run_steps(8);
         let (dialog, screen) = (front(h), h.ctx.screen_rect());
         assert!(screen.contains_rect(dialog), "{small:?}: {dialog:?}");
         let mut feet = h.query_all_by_label(button).map(|node| node.rect());
@@ -93,8 +101,18 @@ fn the_session_history_fits_a_small_window() -> io::Result<()> {
     let root = tempfile::tempdir()?;
     let mut h = window(root.path())?;
     let app = h.state_mut();
-    app.history_open = app.workspace.clone().map(|path| (path, false));
+    let path = app.workspace.clone().unwrap();
+    // One whose worker did not start is listed too.
+    assert!(app.sessions.start(&path, &[], &path).is_err());
+    app.history_open = Some((path, false));
+    let until = Instant::now() + Duration::from_secs(60);
+    while h.query_by_label("Transcript").is_none() {
+        assert!(Instant::now() < until, "the session is not listed");
+        std::thread::sleep(Duration::from_millis(10));
+        h.run_steps(1);
+    }
     h.run_steps(4);
+    gets_low_again(&mut h);
     fits_small(&mut h, "Close");
     Ok(())
 }

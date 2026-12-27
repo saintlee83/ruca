@@ -227,10 +227,7 @@ fn empty_history_reports_an_error_without_leaving_the_picker() -> io::Result<()>
 
     let launch = h.state_mut().agent_launch.as_mut().unwrap();
     launch.handoff.as_mut().unwrap().error = Some("The chat could not be read. ".repeat(40));
-    h.set_size(egui::vec2(640.0, 400.0));
-    h.run_steps(4);
-    let cancel = h.get_by_label("Cancel").rect();
-    assert!(h.ctx.screen_rect().contains_rect(cancel) && cancel.height() > 14.0);
+    crate::controls::dialog_tests::fits_small(&mut h, "Cancel");
     Ok(())
 }
 

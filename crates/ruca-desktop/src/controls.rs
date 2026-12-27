@@ -1157,13 +1157,12 @@ pub fn dialog_body<R>(ui: &mut Ui, rest: f32, show: impl FnOnce(&mut Ui) -> R) -
     let ctx = ui.ctx().clone();
     let layer = ui.layer_id().id;
     let (id, pass) = (layer.with("dialog-body"), ctx.cumulative_pass_nr());
-    let last = ctx.data(|d| d.get_temp::<(u64, f32)>(id));
-    let last = last.filter(|(at, _)| pass.saturating_sub(*at) <= 1);
+    let last = ctx.data(|d| d.get_temp::<(u64, f32, f32)>(id));
+    let last = last.filter(|(at, ..)| pass.saturating_sub(*at) <= 1);
+    let whole = ctx.memory(|m| m.area_rect(layer));
+    let whole = whole.map_or(0.0, |dialog| dialog.height());
     // An error can make the rest higher than it is as a rule: the frame before tells.
-    let rest = match (last, ctx.memory(|m| m.area_rect(layer))) {
-        (Some((_, body)), Some(dialog)) => rest.max(dialog.height() - body + 16.0),
-        _ => rest,
-    };
+    let rest = last.map_or(rest, |(_, body, _)| rest.max(whole - body + 16.0));
     let room = (ctx.screen_rect().height() - rest).max(60.0);
     let mut area = egui::ScrollArea::vertical()
         .id_salt("dialog-body")
@@ -1176,7 +1175,12 @@ pub fn dialog_body<R>(ui: &mut Ui, rest: f32, show: impl FnOnce(&mut Ui) -> R) -
         area = area.vertical_scroll_offset(0.0);
     }
     let shown = area.show(ui, show);
-    ctx.data_mut(|d| d.insert_temp(id, (pass, shown.inner_rect.height())));
+    let body = shown.inner_rect.height();
+    ctx.data_mut(|d| d.insert_temp(id, (pass, body, whole)));
+    if last.is_some_and(|last| (last.1 - body).abs() + (last.2 - whole).abs() > 0.5) {
+        // The next frame finds the size and the place that go with this one.
+        ctx.request_repaint();
+    }
     shown.inner
 }
 

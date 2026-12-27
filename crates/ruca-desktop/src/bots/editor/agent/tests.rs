@@ -89,6 +89,22 @@ fn the_editor_asks_before_it_switches_the_agent_and_the_old_home_says_whose_it_i
     assert!(says(&h, "back to the default of Claude"));
     assert!(!says(&h, "permission mode") && !says(&h, "Turned off"));
     crate::controls::dialog_tests::fits_small(&mut h, "Cancel");
+    // An error is in view, also where the rest has to scroll.
+    let switch = |h: &mut Window, lines: Vec<String>, error: Option<String>| {
+        let switch = h.state_mut().new_bot.as_mut().unwrap().switch.as_mut();
+        let switch = switch.unwrap();
+        switch.shown.as_mut().unwrap().automations = lines;
+        switch.error = error;
+        h.run_steps(8);
+    };
+    let size = h.ctx.screen_rect().size();
+    h.set_size(egui::vec2(380.0, 240.0));
+    let lines = vec!["Read the letters".into(); 40];
+    switch(&mut h, lines, Some("The disk is full.".into()));
+    let [error, cancel] = ["The disk is full.", "Cancel"].map(|label| h.get_by_label(label).rect());
+    assert!(error.bottom() <= cancel.top(), "{error:?} {cancel:?}");
+    h.set_size(size);
+    switch(&mut h, vec![], None);
     pressed(&mut h, "Switch to Claude");
     wait(&mut h, |h| h.state().new_bot.is_none());
     let bot = chats.bot(zebra)?;
