@@ -206,7 +206,7 @@ fn codex(told: &Value) -> Option<Server> {
 
 /// One plain line of at most `limit` characters, with no more of a URL than its host: the rest
 /// can hold a token. None if nothing is left.
-fn line(text: &str, limit: usize) -> Option<String> {
+pub(super) fn line(text: &str, limit: usize) -> Option<String> {
     let between = |c: char| {
         // The last two turn the direction of the text after them.
         c.is_whitespace()

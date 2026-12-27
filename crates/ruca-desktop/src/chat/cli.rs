@@ -2,8 +2,8 @@
 //! only shown: the turns are handed in for every frame, and nothing can be done to them here.
 use super::{
     FileAction, Uuid, Workspace, appearance, controls, edit_cards, egui, find, github_links,
-    is_active, message, outputs, pictures, reply, span, steers, subagents, timing, transcript,
-    walk, worked,
+    is_active, message, order, outputs, pictures, reply, span, steers, subagents, timing,
+    transcript, walk, worked,
 };
 use crate::{icons::Icon, toast};
 use egui::{Frame, Id, RichText, Ui, vec2};
@@ -48,6 +48,7 @@ pub(crate) struct View {
     outputs: outputs::Outputs,
     /// The turns whose steps are open, and the long prompts that are.
     unfolded: HashSet<u64>,
+    order: order::Order,
     prompts: HashSet<(u64, usize)>,
     style: Option<appearance::Resolved>,
     geometry: transcript::Geometry,
@@ -164,6 +165,9 @@ impl View {
                 }
                 let now = jiff::Zoned::now();
                 let last = shown.turns.last().map(|turn| turn.number);
+                let busy = self.find.open || self.walk.marks();
+                let offset = ui.clip_rect().top() - origin;
+                let reader = order::Reader::new(ui, composer, busy, follows, offset);
                 for turn in shown.turns.iter() {
                     let top = ui.cursor().top();
                     geometry.turn(turn.number, top, origin);
@@ -173,7 +177,16 @@ impl View {
                     }
                     let salt = ("cli-turn", turn.number);
                     let mut drawn = ui.new_child(egui::UiBuilder::new().id_salt(salt));
-                    self.turn(&mut drawn, place, shown, &style, turn, &now);
+                    self.turn(
+                        &mut drawn,
+                        place,
+                        shown,
+                        &style,
+                        turn,
+                        reader,
+                        &mut geometry,
+                        &now,
+                    );
                     let rect = drawn.min_rect();
                     ui.advance_cursor_after_rect(rect);
                     geometry.measure(ui, turn, edge, (top, rect.size()));
@@ -187,8 +200,11 @@ impl View {
             self.walk.end(ui);
         });
         // What is read stays in place when old turns leave or something above it grows.
-        let offset = (out.state.offset.y + geometry.moved()).max(0.);
-        if geometry.moved() != 0. {
+        let moved = scroll.map_or(0., |_| geometry.moved());
+        let (view, content) = (out.inner_rect, out.content_size.y);
+        let offset = geometry.back(moved, out.state.offset.y, view, content);
+        let offset = offset.max(0.);
+        if moved != 0. || geometry.folds {
             ui.ctx().request_discard("keep the same turn on screen");
             ui.ctx().request_repaint();
         }
@@ -202,6 +218,7 @@ impl View {
         self.file.take()
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn turn(
         &mut self,
         ui: &mut Ui,
@@ -209,8 +226,11 @@ impl View {
         shown: &Shown<'_>,
         style: &appearance::Resolved,
         t: &Turn,
+        reader: order::Reader,
+        geometry: &mut transcript::Geometry,
         now: &jiff::Zoned,
     ) {
+        let top = ui.cursor().top();
         let Place {
             sessions,
             workspace,
@@ -246,41 +266,73 @@ impl View {
             );
         }
         self.walk.start(ui);
+        let pieces = steers::pieces(&t.steps, &t.answer);
+        let ends = steers::last(&pieces, running);
+        if let Some((turn, part)) = self.find.leads_to()
+            && turn == t.number
+            && order::hides(&pieces, ends, part)
+        {
+            self.unfolded.insert(turn);
+        }
         let mut open = false;
         if !t.steps.is_empty() || t.finished_ms.is_some_and(|at| at > 0) {
-            open = running || self.unfolded.contains(&t.number);
+            open = self.order.open(ui, t, top, reader, !last, geometry)
+                || self.unfolded.contains(&t.number);
             if worked(ui, t, open).clicked() && !running {
-                edit_cards::flip(&mut self.unfolded, t.number);
+                self.order.close(t.number);
+                self.unfolded.remove(&t.number);
+                self.unfolded.extend((!open).then_some(t.number));
             }
         }
-        let pieces = steers::pieces(&t.steps, &t.answer);
+        let folds = ui.cursor().top() - top;
+        let mut stood = order::Stood {
+            folds: egui::Rangef::point(folds),
+            more: None,
+        };
+        let place = ui.id();
+        let whole = order::begin(ui, geometry, t.number, open);
         for (index, piece) in pieces.iter().enumerate() {
             if index > 0 {
                 self.walk.start(ui);
             }
-            if open {
-                subagents::Steps {
-                    turn: t,
-                    cwd: shown.cwd,
-                    leading,
-                    previews,
-                    folds: &mut self.folds,
-                    cards: &mut self.cards,
-                    outputs: &mut self.outputs,
-                    sessions,
-                    markdown: &mut self.markdown,
-                    action: &mut self.file,
-                    pictures: &mut self.pictures,
-                    assets,
+            let id = place.with(("steps", index));
+            if let Some(mut room) = order::Part::new(ui, id, whole) {
+                let ui = &mut *room;
+                if open {
+                    subagents::Steps {
+                        turn: t,
+                        cwd: shown.cwd,
+                        leading,
+                        previews,
+                        folds: &mut self.folds,
+                        cards: &mut self.cards,
+                        outputs: &mut self.outputs,
+                        sessions,
+                        markdown: &mut self.markdown,
+                        action: &mut self.file,
+                        pictures: &mut self.pictures,
+                        assets,
+                    }
+                    .between(ui, piece.steps.clone(), running, whole);
+                    let at = (t.session, piece.steps.start);
+                    let steps = &t.steps[piece.steps.clone()];
+                    self.pictures.viewed(ui, assets, at, steps);
                 }
-                .part(ui, &t.steps, piece.steps.clone(), &mut vec![], running);
-                let at = (t.session, piece.steps.start);
-                let steps = &t.steps[piece.steps.clone()];
-                self.pictures.viewed(ui, assets, at, steps);
+                self.pictures.made(ui, assets, t, piece.steps.clone());
             }
-            self.pictures.made(ui, assets, t, piece.steps.clone());
+            let below = ui.cursor().top() - top;
+            if index == ends {
+                stood.folds.max = below;
+            } else if index > ends {
+                stood.more = Some(below);
+            }
             let part = steers::answer_part(index);
-            if !piece.answer.is_empty() {
+            let id = place.with(("words", index));
+            if !piece.answer.is_empty()
+                && (open || !order::hides(&pieces, ends, part))
+                && let Some(mut room) = order::Part::new(ui, id, whole)
+            {
+                let ui = &mut *room;
                 // The same turn can be on screen in Ruca's own chat too.
                 let id = ("cli", t.session, index);
                 let message = message::Message::new(id, leading, p, shown.cwd, previews);
@@ -289,7 +341,7 @@ impl View {
                     message.show(ui, &mut self.markdown, piece.answer)
                 });
                 let name = walk::name(t.number, part);
-                let at = t.finished_ms.filter(|at| *at > 0 && piece.steer.is_none());
+                let at = t.finished_ms.filter(|at| *at > 0 && index == ends);
                 let who = format!("{:?}", shown.agent);
                 self.walk.message(ui, name, &who, at, body, &answer);
                 let files = workspace.files;
@@ -305,7 +357,7 @@ impl View {
                 find |= asked;
                 self.file = message.file().or(self.file.take());
                 let below = egui::Rect::from_min_size(answer.rect.left_bottom(), vec2(60., 36.));
-                if piece.steer.is_none()
+                if index == ends
                     && (last
                         || self.walk.on(t.number, part)
                         || ui.rect_contains_pointer(answer.rect.union(below)))
@@ -335,7 +387,9 @@ impl View {
             }
             .show(ui, part + 1, &step.target, images, fate);
         }
-        if open && t.steps.len() >= steps::LIMIT {
+        let folded = self.order.stood(ui, t, stood);
+        geometry.inside = folded.unwrap_or_else(|| order::end(ui, geometry));
+        if open && steps::cut_off(&t.steps) {
             ui.weak("Later steps are not shown.");
         }
         if !running && workspace.changed_files {

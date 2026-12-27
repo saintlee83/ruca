@@ -169,10 +169,10 @@ fn viewed<'a>(steps: impl IntoIterator<Item = &'a Step>) -> Vec<&'a str> {
 /// The pictures of each message the user wrote in the turn, and of what the agent did between them.
 fn images(turn: &ruca_sessions::chat::Turn) -> impl Iterator<Item = Vec<Uuid>> {
     let steers = turn.steps.iter().filter_map(|step| step.steer.as_ref());
-    let pieces = turn.steps.split(|step| step.steer.is_some());
+    let pieces = super::steers::pieces(&turn.steps, &turn.answer).into_iter();
     std::iter::once(turn.image_attachments.clone())
         .chain(steers.map(|steer| steer.images.clone()))
-        .chain(pieces.map(made))
+        .chain(pieces.map(|piece| made(&turn.steps[piece.steps])))
         .chain(every(&turn.steps).into_iter().flat_map(rows))
 }
 
@@ -545,6 +545,9 @@ impl Pictures {
     ) {
         if let Some(scope) = scope {
             let ids = made(&turn.steps[steps.clone()]);
+            if ids.is_empty() {
+                return;
+            }
             ui.push_id(("made", turn.session, steps.start), |ui| {
                 let turn = Some((turn.session, Some("generated image")));
                 self.saved_row(ui, scope.sessions, Some(scope.owner), &ids, "", turn);

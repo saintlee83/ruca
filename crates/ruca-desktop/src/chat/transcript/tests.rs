@@ -18,14 +18,14 @@ struct View {
 
 type WindowHarness = Harness<'static, View>;
 
-struct Fixture {
+pub(in crate::chat) struct Fixture {
     id: Uuid,
-    db: Connection,
+    pub(in crate::chat) db: Connection,
     sessions: Store,
 }
 
 impl Fixture {
-    fn new(root: &Path, count: u64) -> io::Result<Self> {
+    pub(in crate::chat) fn new(root: &Path, count: u64) -> io::Result<Self> {
         let profile = root.join("profile");
         let sessions = Store::at(&profile)?;
         let id = sessions.chats()?.create(root, Provider::Codex)?;
@@ -446,19 +446,26 @@ fn changing_chat_size_keeps_the_visible_history_turn_at_its_previous_position() 
 
 /// The chat in a window without a screen reader. The harness always stands in for one, and then
 /// every turn is drawn.
-struct Quiet<'a> {
-    ctx: egui::Context,
+pub(in crate::chat) struct Quiet<'a> {
+    pub(in crate::chat) ctx: egui::Context,
     fixture: &'a Fixture,
     root: &'a Path,
-    chat: Chat,
+    pub(in crate::chat) chat: Chat,
     time: f64,
     dialog: bool,
     /// The middle of each text painted last.
-    places: Vec<(String, egui::Pos2)>,
+    pub(in crate::chat) places: Vec<(String, egui::Pos2)>,
+}
+
+impl Transcript {
+    /// How high the turn at `index` of those in the view was drawn last.
+    pub(in crate::chat) fn measured_height(&self, index: usize) -> f32 {
+        self.measured[index].size.y
+    }
 }
 
 impl<'a> Quiet<'a> {
-    fn new(fixture: &'a Fixture, root: &'a Path) -> Self {
+    pub(in crate::chat) fn new(fixture: &'a Fixture, root: &'a Path) -> Self {
         let mut chat = Chat::of(fixture.id);
         chat.providers = Some(vec![Provider::Codex]);
         let ctx = egui::Context::default();
@@ -475,7 +482,11 @@ impl<'a> Quiet<'a> {
     }
 
     /// The texts painted and where, after some frames.
-    fn run(&mut self, frames: usize, mut events: Vec<Event>) -> Vec<(String, f32)> {
+    pub(in crate::chat) fn run(
+        &mut self,
+        frames: usize,
+        mut events: Vec<Event>,
+    ) -> Vec<(String, f32)> {
         let mut texts = vec![];
         for _ in 0..frames {
             self.time += 0.25;
@@ -520,7 +531,7 @@ impl<'a> Quiet<'a> {
     }
 
     /// Clicks what is painted as `text`.
-    fn click(&mut self, text: &str) {
+    pub(in crate::chat) fn click(&mut self, text: &str) {
         let found = self.places.iter().find(|(painted, _)| painted == text);
         let pos = found.unwrap_or_else(|| panic!("no {text}")).1;
         for pressed in [true, false] {
@@ -536,7 +547,7 @@ impl<'a> Quiet<'a> {
     }
 
     /// Leaves the end of the chat, as a reader does.
-    fn detach(&mut self) {
+    pub(in crate::chat) fn detach(&mut self) {
         let up = Event::MouseWheel {
             unit: egui::MouseWheelUnit::Point,
             delta: egui::vec2(0., 170.),
@@ -545,7 +556,7 @@ impl<'a> Quiet<'a> {
         self.run(20, vec![Event::PointerMoved(egui::pos2(350., 180.)), up]);
     }
 
-    fn offset(&self, to: Option<f32>) -> f32 {
+    pub(in crate::chat) fn offset(&self, to: Option<f32>) -> f32 {
         let (id, _) = self.chat.transcript.view.scroll.unwrap();
         let mut state = egui::scroll_area::State::load(&self.ctx, id).unwrap();
         if let Some(y) = to {
@@ -556,13 +567,17 @@ impl<'a> Quiet<'a> {
     }
 
     /// egui forgets a text the frame after nobody asked for it.
-    fn laid_out(&self) -> usize {
+    pub(in crate::chat) fn laid_out(&self) -> usize {
         self.ctx.fonts(|fonts| fonts.num_galleys_in_cache())
     }
 }
 
-fn top_of(texts: &[(String, f32)], wanted: &str) -> f32 {
-    texts.iter().find(|(text, _)| text == wanted).unwrap().1
+#[track_caller]
+pub(in crate::chat) fn top_of(texts: &[(String, f32)], wanted: &str) -> f32 {
+    let found = texts.iter().find(|(text, _)| text == wanted);
+    found
+        .unwrap_or_else(|| panic!("no {wanted} in {texts:?}"))
+        .1
 }
 
 #[test]

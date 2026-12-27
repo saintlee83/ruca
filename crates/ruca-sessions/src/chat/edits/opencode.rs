@@ -4,6 +4,9 @@ use super::super::steps::{self, Step};
 use super::{Edit, Kind, Outcome, named, snippet, whole};
 use serde_json::Value;
 
+/// The most files of one call that are kept.
+const FILES: usize = 200;
+
 /// The steps of an edit tool's call, one for each file.
 pub(in crate::chat) fn opencode(part: &Value) -> Vec<Step> {
     let state = &part["state"];
@@ -19,8 +22,7 @@ pub(in crate::chat) fn opencode(part: &Value) -> Vec<Step> {
         _ => return vec![],
     };
     edits.retain(|edit| named(&edit.path));
-    // A turn keeps no more steps than this.
-    edits.truncate(steps::LIMIT);
+    edits.truncate(FILES);
     let id = steps::opencode::id(part);
     let settled = edits.into_iter().enumerate().map(|(index, mut edit)| {
         edit.landed = !failed;
@@ -56,7 +58,7 @@ fn files(state: &Value) -> Vec<Edit> {
     let metadata = &state["metadata"];
     let list = [&metadata["metadata"]["files"], &metadata["files"]];
     let list = list.into_iter().find_map(Value::as_array);
-    let files = list.into_iter().flatten().take(steps::LIMIT);
+    let files = list.into_iter().flatten().take(FILES);
     files
         .map(|file| {
             // The place a file was moved to is where it is now.
@@ -128,5 +130,5 @@ fn patched(state: &Value) -> Vec<Edit> {
         };
         Some(Edit::of(path.trim(), kind, String::new()))
     });
-    named.take(steps::LIMIT).collect()
+    named.take(FILES).collect()
 }
