@@ -22,6 +22,8 @@ use std::{
 
 #[path = "asks/codex_compaction.rs"]
 mod compaction;
+#[path = "asks/codex_full_access.rs"]
+mod full_access;
 #[path = "asks/codex_pictures.rs"]
 mod pictures;
 #[path = "asks/retries.rs"]
@@ -226,19 +228,17 @@ fn a_command_waits_for_its_answer_and_the_thread_goes_on_in_both_ways() -> io::R
                 assert_eq!(params["sandbox"], "read-only");
             }
 
-            // With nobody at the desktop, full access or no mode, `exec` goes on with the thread.
+            // With nobody at the desktop or no mode, `exec` goes on with the thread.
             let worker = Path::new(env!("CARGO_BIN_EXE_ruca-session"));
             let away = Store::at(&f.dir.join("profile"))?.chats()?;
             away.send(f.id, "command", worker)?;
             assert_eq!(f.settled()?.answer, "nobody to ask");
             assert_eq!(servers(&away)?, [("docs".to_owned(), Status::Used)]);
-            for mode in [Some("full-access"), None] {
-                f.chats()?.set_permission(f.id, mode)?;
-                f.send("command")?;
-                assert_eq!(f.settled()?.answer, "nobody to ask");
-            }
+            f.chats()?.set_permission(f.id, None)?;
+            f.send("command")?;
+            assert_eq!(f.settled()?.answer, "nobody to ask");
             let ran = f.lines("ran");
-            assert_eq!(ran.len(), 5);
+            assert_eq!(ran.len(), 4);
             for run in &ran[2..] {
                 let args: Vec<_> = run[2].as_array().unwrap().iter().collect();
                 assert!(args.contains(&&json!("resume")) && args.contains(&&json!(THREAD)));

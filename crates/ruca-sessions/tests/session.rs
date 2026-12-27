@@ -349,6 +349,7 @@ echo '{"type":"result","status":"success"}'
         Command::new(env!("CARGO_BIN_EXE_ruca-session"))
             .current_dir(tmp.path())
             .env("RUCA_HOME", tmp.path().join("profile"))
+            .env("HOME", tmp.path())
             .env("PATH", &path)
             .arg("chat")
             .args(args)

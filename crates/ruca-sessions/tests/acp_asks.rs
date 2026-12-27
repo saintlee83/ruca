@@ -18,6 +18,8 @@ use std::{
     time::{Duration, Instant},
 };
 
+#[path = "asks/gemini.rs"]
+mod gemini;
 #[path = "asks/opencode.rs"]
 mod opencode;
 #[path = "asks/retries.rs"]
@@ -33,6 +35,9 @@ fn alone(name: &str, provider: Provider, test: fn(&Chat) -> io::Result<()>) -> i
     let root = tempfile::tempdir()?;
     let dir = root.path().canonicalize()?;
     let (agent, script): (_, &[u8]) = match provider {
+        Provider::Gemini if name.starts_with("gemini::") => {
+            ("gemini", include_bytes!("fixtures/gemini.py"))
+        }
         Provider::Gemini => ("gemini", include_bytes!("fixtures/image-provider.py")),
         Provider::OpenCode => ("opencode", include_bytes!("fixtures/opencode-1.py")),
         _ => ("copilot", include_bytes!("fixtures/copilot.py")),

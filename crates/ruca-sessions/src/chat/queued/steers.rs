@@ -78,8 +78,8 @@ fn immediate(db: &Connection) -> io::Result<Transaction<'_>> {
 }
 
 impl Chats {
-    /// The turn a message can go into now. Only a turn sent from the desktop has one, to Claude or
-    /// to a Codex that can ask the user, and only while the chat's messages are not held back.
+    /// The turn a message can go into now, while the chat's messages are not held back: one of
+    /// Claude that was sent from the desktop, or one of Codex that runs over its app-server.
     pub fn steerable(&self, chat: Uuid) -> io::Result<Option<Steerable>> {
         if self.queue_delivery_paused(chat)? {
             return Ok(None);
@@ -212,7 +212,14 @@ impl Chats {
     /// The message as a line of Claude's input, with the id Claude reports it by.
     pub(in crate::chat) fn steer_line(&self, chat: Uuid, message: &Queued) -> io::Result<String> {
         let (ids, prompt) = (&message.image_attachments, message.prompt.clone());
-        let input = images::input(&self.db, chat, Provider::Claude, ids, prompt, Path::new(""))?;
+        let input = images::input(
+            &self.db,
+            chat,
+            Provider::Claude,
+            ids,
+            (prompt, 0),
+            Path::new(""),
+        )?;
         let mut line: Value = match input.0 {
             images::Message::Stdin(line) if !ids.is_empty() => serde_json::from_str(&line)?,
             _ => serde_json::from_str(&images::user_message(
@@ -241,7 +248,7 @@ impl Chats {
             }
         }
         let prompt = message.prompt.clone();
-        let (_, files) = images::input(&self.db, chat, Provider::Codex, ids, prompt, &dir)?;
+        let (_, files) = images::input(&self.db, chat, Provider::Codex, ids, (prompt, 0), &dir)?;
         let paths = files.as_ref().map_or(&[][..], images::ImageFiles::paths);
         Ok((codex_server::input(&message.prompt, paths), files))
     }

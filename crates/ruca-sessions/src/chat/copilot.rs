@@ -706,6 +706,20 @@ impl Chats {
     }
 }
 
+/// What an agent that is gone printed as errors. A server it started can outlive it and hold them
+/// open.
+pub(super) fn printed(diagnostics: JoinHandle<String>) -> String {
+    let until = Instant::now() + Duration::from_secs(2);
+    while !diagnostics.is_finished() && Instant::now() < until {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    if diagnostics.is_finished() {
+        diagnostics.join().unwrap_or_default()
+    } else {
+        String::new()
+    }
+}
+
 /// Ends the process of a turn. A finished one gets a moment to write its session, since the
 /// answer is already in; on a failure, what Copilot printed goes with the error.
 pub(super) fn end(
@@ -713,29 +727,18 @@ pub(super) fn end(
     turn: io::Result<()>,
     diagnostics: JoinHandle<String>,
 ) -> io::Result<()> {
-    let wait = |limit: u64, mut done: Box<dyn FnMut() -> io::Result<bool> + '_>| {
-        let until = Instant::now() + Duration::from_secs(limit);
-        while !done()? && Instant::now() < until {
+    if turn.is_ok() {
+        let until = Instant::now() + Duration::from_secs(5);
+        while child.try_wait()?.is_none() && Instant::now() < until {
             std::thread::sleep(Duration::from_millis(20));
         }
-        io::Result::Ok(())
-    };
-    if turn.is_ok() {
-        wait(5, Box::new(|| Ok(child.try_wait()?.is_some())))?;
     }
     let _ = child.kill();
     child.wait()?;
     let Err(error) = turn else {
         return Ok(());
     };
-    // A server Copilot started can outlive it and hold its error output open.
-    wait(2, Box::new(|| Ok(diagnostics.is_finished())))?;
-    let printed = if diagnostics.is_finished() {
-        diagnostics.join().unwrap_or_default()
-    } else {
-        String::new()
-    };
-    Err(match printed.trim() {
+    Err(match printed(diagnostics).trim() {
         "" => error,
         printed => io::Error::other(format!("{error} ({printed})")),
     })

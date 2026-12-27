@@ -90,8 +90,8 @@ pub const GEMINI_MODELS: &[(&str, &str)] = &[
     ("gemini-2.5-pro", "Gemini 2.5 Pro"),
     ("gemini-3.5-flash-lite", "Gemini 3.5 Flash Lite"),
 ];
-/// The slash commands `claude --print` carries out, with Orca's words for them. The other
-/// providers' one-shot runs read a command as text.
+/// The slash commands of its own that `claude --print` carries out, with Orca's words for them.
+/// The runs of Codex and OpenCode read any command as text.
 pub const CLAUDE_COMMANDS: &[(&str, &str)] = &[
     ("compact", "Summarize and compact the conversation"),
     ("init", "Initialize a CLAUDE.md"),
@@ -99,16 +99,27 @@ pub const CLAUDE_COMMANDS: &[(&str, &str)] = &[
     ("context", "Show context usage"),
 ];
 
+/// Whether the message is a command that goes without the goal: of Claude's own, or any where the
+/// goal could only stand in front of it, so that the agent would read it as text.
 fn runs_command(provider: Provider, prompt: &str) -> bool {
-    let name = prompt
-        .split_whitespace()
-        .next()
-        .and_then(|word| word.strip_prefix('/'));
-    provider == Provider::Claude
-        && prompt.starts_with('/')
-        && CLAUDE_COMMANDS
-            .iter()
-            .any(|(known, _)| Some(*known) == name)
+    let Some(rest) = prompt.strip_prefix('/') else {
+        return false;
+    };
+    let name = rest.split(char::is_whitespace).next().unwrap_or_default();
+    match provider {
+        Provider::Claude => CLAUDE_COMMANDS.iter().any(|(known, _)| *known == name),
+        // With another `/` it is a path.
+        Provider::Copilot | Provider::Gemini => !name.is_empty() && !name.contains('/'),
+        _ => false,
+    }
+}
+
+/// Where a command for Claude begins in `prompt`, when something was put in front of the `message`
+/// it begins, or 0.
+fn command_at(provider: Provider, prompt: &str, message: &str) -> usize {
+    let command = provider == Provider::Claude && message.starts_with('/');
+    let front = prompt.strip_suffix(message).filter(|_| command);
+    front.map_or(0, str::len)
 }
 
 const PROMPT_LIMIT: usize = 128 * 1024;
@@ -1188,6 +1199,7 @@ impl Chats {
             [sid.to_string()], |r| Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?))
         ).map_err(db_err)?;
         let info = self.info(id.parse().map_err(io::Error::other)?)?;
+        let message = prompt.clone();
         let prompt = if previous.is_none() {
             self.bot_context(&id, prompt)?
         } else {
@@ -1205,7 +1217,7 @@ impl Chats {
             &options,
             &image_ids,
         )?;
-        // Claude runs a command only when it starts the message.
+        // An agent runs a command only when it starts the message.
         let goal = options
             .goal
             .as_ref()
@@ -1216,6 +1228,7 @@ impl Chats {
             prompt
         };
         let provider = info.provider;
+        let command = command_at(provider, &prompt, &message);
         let mut extra = self.run_extra_args(&id, provider)?;
         // A setting the owner chose for this conversation wins. Codex refuses a repeated one.
         extra.retain(|arg| match arg.kind {
@@ -1223,6 +1236,8 @@ impl Chats {
             schedule::extra_args::Kind::Effort => options.reasoning_effort.is_none(),
             schedule::extra_args::Kind::Directory => look.is_empty(),
         });
+        // The reduced environment of a hand-over cannot be read from `cmd` for an app-server.
+        let plain = extra.is_empty() && look.is_empty() && !handoff;
         let agent = delegation::Agent {
             exe: provider.executable()?,
             handoff,
@@ -1250,7 +1265,8 @@ impl Chats {
             claude::apply(&mut cmd, &options, plan, agent.command());
         }
         if self.turn_questions_enabled(sid)? {
-            return self.claude_question_turn(&info, sid, previous.as_deref(), prompt, cmd);
+            let texts = images::texts(&prompt, command);
+            return self.claude_question_turn(&info, sid, previous.as_deref(), texts, cmd);
         }
         let asks = self.asks_enabled(sid)?;
         let (prompt, files) = images::input(
@@ -1258,7 +1274,7 @@ impl Chats {
             info.id,
             provider,
             &image_ids,
-            prompt,
+            (prompt, command),
             &self.store.root.join(sid.to_string()),
         )?;
         let previous = match previous {
@@ -1353,7 +1369,7 @@ impl Chats {
                 // What subagents say between their steps. An older Claude ignores the variable,
                 // where the flag for it would end the turn.
                 cmd.env("CLAUDE_CODE_FORWARD_SUBAGENT_TEXT", "1");
-                if asks || !image_ids.is_empty() {
+                if asks || !image_ids.is_empty() || command > 0 {
                     cmd.args(["--input-format", "stream-json"]);
                 }
                 if asks {
@@ -1387,18 +1403,22 @@ impl Chats {
                         _ => "default",
                     }
                 };
-                if matches!(prompt, images::Message::Gemini(_)) {
-                    cmd.args(["--acp", "--approval-mode", approval]);
-                } else {
-                    cmd.args([
-                        "--output-format",
-                        "stream-json",
-                        "--approval-mode",
-                        approval,
-                    ]);
-                    if let Some(id) = &previous {
-                        cmd.args(["--resume", id]);
-                    }
+                let turn = (&info, sid);
+                let chosen = (approval, options.model.as_deref());
+                let resumed = previous.as_deref();
+                if let Some(opened) =
+                    self.gemini_open(turn, resumed, &prompt, chosen, (&agent, &cmd))?
+                {
+                    return self.gemini_turn(turn, opened, prompt);
+                }
+                cmd.args([
+                    "--output-format",
+                    "stream-json",
+                    "--approval-mode",
+                    approval,
+                ]);
+                if let Some(id) = &previous {
+                    cmd.args(["--resume", id]);
                 }
                 if let Some(model) = &options.model {
                     cmd.arg("--model").arg(model);
@@ -1407,7 +1427,9 @@ impl Chats {
         }
         let mut rollout = codex_rollout::Rollout::of(self, &info, previous.as_deref());
         let (permission, model) = (options.permission.as_deref(), options.model.as_deref());
-        let served = if asks && provider == Provider::Codex {
+        // Full access asks nobody, so nobody has to be there.
+        let serves = asks || plain && permission == Some("full-access");
+        let served = if serves && provider == Provider::Codex {
             codex_server::open(
                 self,
                 &info,
@@ -1421,8 +1443,9 @@ impl Chats {
         };
         let (mut child, pipes, served) = match served {
             Some(opened) => {
-                let served = (opened.thread, opened.early);
-                (opened.child, Some(opened.pipes), Some(served))
+                let served = ((opened.thread, opened.asks), opened.early);
+                let pipes = (opened.pipes, opened.stderr);
+                (opened.child, Some(pipes), Some(served))
             }
             None if info.account.is_some() => {
                 let child = self.spawn_with_account(info.id, provider, &mut cmd)?;
@@ -1435,31 +1458,14 @@ impl Chats {
             .then(|| rewind::claude_home(&cmd, &info.cwd))
             .flatten();
         let put = outputs::folder(provider, &cmd, &info.cwd);
+        let (pipes, stderr) = pipes.unzip();
         let (mut input, events) = pipes.unwrap_or_else(|| {
             (
                 child.stdin.take().unwrap(),
                 BufReader::new(child.stdout.take().unwrap()),
             )
         });
-        let mut stderr = child.stderr.take().unwrap();
-        let diagnostics = thread::spawn(move || {
-            let mut tail = Vec::new();
-            let mut tmp = [0u8; 4096];
-            loop {
-                match stderr.read(&mut tmp) {
-                    Ok(0) => break,
-                    Ok(n) => {
-                        tail.extend_from_slice(&tmp[..n]);
-                        if tail.len() > 8192 {
-                            tail.drain(..tail.len() - 8192);
-                        }
-                    }
-                    Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
-                    Err(_) => break,
-                }
-            }
-            plain_transcript(&tail)
-        });
+        let diagnostics = stderr.unwrap_or_else(|| last_words(child.stderr.take().unwrap()));
         if let Some(version) = copilot {
             let turn = self.copilot_turn(
                 &info,
@@ -1473,33 +1479,8 @@ impl Chats {
         }
         let prompt = match prompt {
             images::Message::Stdin(text) => text,
-            images::Message::Gemini(blocks) => {
-                let result =
-                    self.gemini_image_turn(&info, sid, previous.as_deref(), blocks, input, events);
-                if result.is_err() {
-                    let _ = child.kill();
-                }
-                let status = child.wait()?;
-                let stderr = diagnostics.join().unwrap_or_default();
-                if let Err(error) = result {
-                    return if stderr.trim().is_empty() {
-                        Err(error)
-                    } else {
-                        Err(io::Error::other(format!(
-                            "Gemini ACP: {error} ({})",
-                            stderr.trim()
-                        )))
-                    };
-                }
-                return if status.success() {
-                    Ok(())
-                } else {
-                    Err(io::Error::other(format!(
-                        "Gemini ACP exited with {status}: {}",
-                        stderr.trim()
-                    )))
-                };
-            }
+            // Both agents that get one have had it.
+            images::Message::Gemini(_) => return Err(invalid("The message was not sent")),
         };
         let mut open_code_server = None;
         let mut events: Box<dyn BufRead> = if let Some(password) = password {
@@ -1530,6 +1511,11 @@ impl Chats {
             Box::new(events)
         };
         let mut server = None;
+        // With pictures it is a line already.
+        let streamed = |prompt: String| match image_ids.is_empty() {
+            true => images::user_message(images::texts(&prompt, command).into()),
+            false => prompt,
+        };
         let (asker, writing) = if let Some((thread, early)) = served {
             let (mut started, writing) = codex_server::Server::start(
                 self.store.clone(),
@@ -1548,11 +1534,7 @@ impl Chats {
             server = Some(started);
             (None, writing)
         } else if asks && provider == Provider::Claude {
-            let prompt = if image_ids.is_empty() {
-                images::user_message(serde_json::json!([{"type":"text","text":prompt}]))
-            } else {
-                prompt
-            };
+            let prompt = streamed(prompt);
             let full_access = options.permission.as_deref() == Some("full-access");
             let turn = (info.id, sid);
             let (asker, writing) =
@@ -1561,6 +1543,11 @@ impl Chats {
         } else if open_code_server.is_some() {
             (None, thread::spawn(|| Ok(())))
         } else {
+            let prompt = if command > 0 {
+                streamed(prompt)
+            } else {
+                prompt
+            };
             let writing = thread::spawn(move || input.write_all(prompt.as_bytes()));
             (None, writing)
         };
@@ -1579,6 +1566,7 @@ impl Chats {
         let mut failed: Option<String> = None;
         // Where the answer to what came after Claude's last result begins.
         let mut settled = 0;
+        let steers = asks || server.is_some();
         // Whether the agent said all it had to say of the messages it was sent.
         let mut read_out = false;
         let store_answer = |answer: &str| {
@@ -1589,24 +1577,39 @@ impl Chats {
             let mut line = Vec::new();
             // An app-server stays once its turn is over.
             while !server.as_ref().is_some_and(|server| server.over) {
-                line.clear();
-                // A picture a tool gave back comes in one line too.
-                let most = codex_server::FRAME_LIMIT;
-                events
-                    .by_ref()
-                    .take((most + 1) as u64)
-                    .read_until(b'\n', &mut line)?;
-                if line.is_empty() {
-                    break;
-                }
-                if line.len() > most {
-                    let most = most / (1024 * 1024);
-                    return Err(invalid(&format!("provider event exceeds {most} MiB")));
-                }
-                if !wire::event(&line) {
-                    continue;
-                }
-                let e = wire::parse(&line)?;
+                let e = if let Some(waited) = server.as_mut().and_then(|server| server.waited()) {
+                    waited
+                } else {
+                    line.clear();
+                    // A picture a tool gave back comes in one line too.
+                    let most = codex_server::FRAME_LIMIT;
+                    events
+                        .by_ref()
+                        .take((most + 1) as u64)
+                        .read_until(b'\n', &mut line)?;
+                    if line.is_empty() {
+                        break;
+                    }
+                    if line.len() > most {
+                        if server.is_some()
+                            && let Some(ended) = codex_server::step_ended(&line)
+                        {
+                            if !line.ends_with(b"\n") {
+                                events.skip_until(b'\n')?;
+                            }
+                            if ended {
+                                let _ = self.note((info.id, sid), codex_server::TOO_LONG);
+                            }
+                            continue;
+                        }
+                        let most = most / (1024 * 1024);
+                        return Err(invalid(&format!("provider event exceeds {most} MiB")));
+                    }
+                    if !wire::event(&line) {
+                        continue;
+                    }
+                    wire::parse(&line)?
+                };
                 let e = match &mut server {
                     Some(server) => match server.event(&e)? {
                         Some(e) => e,
@@ -1621,7 +1624,7 @@ impl Chats {
                 {
                     continue;
                 }
-                if asks && e["type"] == "command_lifecycle" {
+                if steers && e["type"] == "command_lifecycle" {
                     if self.steer_reported(sid, &e, &mut taken, answer.len())? {
                         // The reply before it does not answer it.
                         completed = false;
@@ -1657,7 +1660,11 @@ impl Chats {
                         }
                         (session, None)
                     }
-                    (Provider::Codex, "thread.started") => (e["thread_id"].as_str(), None),
+                    (Provider::Codex, "thread.started") => {
+                        // Codex can go on for its goal, and then reads what is sent to it.
+                        (completed, read_out) = (false, false);
+                        (e["thread_id"].as_str(), None)
+                    }
                     (Provider::Codex, "item.completed") if e["item"]["type"] == "agent_message" => {
                         (None, e["item"]["text"].as_str())
                     }
@@ -1787,7 +1794,7 @@ impl Chats {
         let wrote = writing
             .join()
             .map_err(|_| io::Error::other("prompt sender ended"))?;
-        if asks && read_out {
+        if steers && read_out {
             // The turn is over and nothing was said of them, so they were not read.
             self.return_unread_steers(sid)?;
         }
@@ -1826,6 +1833,29 @@ impl Chats {
         let _ = token_usage.save(&self.db, sid);
         Ok(())
     }
+}
+
+/// Reads what an agent prints beside its events, so that it never waits at a full pipe, and gives
+/// the end of it.
+fn last_words(mut stderr: std::process::ChildStderr) -> thread::JoinHandle<String> {
+    thread::spawn(move || {
+        let mut tail = Vec::new();
+        let mut tmp = [0u8; 4096];
+        loop {
+            match stderr.read(&mut tmp) {
+                Ok(0) => break,
+                Ok(n) => {
+                    tail.extend_from_slice(&tmp[..n]);
+                    if tail.len() > 8192 {
+                        tail.drain(..tail.len() - 8192);
+                    }
+                }
+                Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+                Err(_) => break,
+            }
+        }
+        plain_transcript(&tail)
+    })
 }
 
 /// What Claude says in a message of the main thread. The ones the CLI writes itself, for an error
@@ -1891,6 +1921,37 @@ mod schema_tests {
         for prompt in ["/compaction", "/src/init", " /compact", "compact", "/", ""] {
             assert!(!runs_command(Provider::Claude, prompt), "{prompt}");
         }
+        // Any command of these could only stand behind the goal.
+        for agent in [Provider::Copilot, Provider::Gemini] {
+            assert!(runs_command(agent, "/ship it\n"));
+            for prompt in ["/src/init is slow", " /ship", "Do /ship", "/ now", "/", ""] {
+                assert!(!runs_command(agent, prompt), "{prompt}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_command_for_claude_begins_a_text_of_its_own() {
+        let (claude, message) = (Provider::Claude, "/ship 지금");
+        let behind = format!("Conversation goal:\n/ship\n\nMessage:\n{message}");
+        let at = command_at(claude, &behind, message);
+        let texts = |prompt, at| -> Vec<String> {
+            let texts = images::texts(prompt, at).into_iter();
+            texts
+                .map(|it| it["text"].as_str().unwrap().into())
+                .collect()
+        };
+        let front = "Conversation goal:\n/ship\n\nMessage:";
+        assert_eq!(texts(&behind, at), [front, message]);
+        assert_eq!(texts("go on", 0), ["go on"]);
+        let whole = |prompt: &str, message: &str, provider| {
+            assert_eq!(command_at(provider, prompt, message), 0, "{prompt}");
+        };
+        whole(message, message, claude);
+        whole(&behind, message, Provider::Codex);
+        whole("Message:\ngo on", "go on", claude);
+        // What was put behind it as well is no part of the user's command.
+        whole("Role\n\n/ship\n\nOnly read.", "/ship", claude);
     }
 
     #[test]

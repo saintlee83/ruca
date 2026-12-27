@@ -4,7 +4,7 @@ use ruca_sessions::chat::{queued::Queued, steps::STEERED};
 
 impl Chat {
     /// Queues `text` and puts it into the running turn, as Cmd+Enter in the composer does.
-    fn steer(&self, text: &str, images: &[Uuid]) -> io::Result<Queued> {
+    pub fn steer(&self, text: &str, images: &[Uuid]) -> io::Result<Queued> {
         let turn = self.until(|chats| chats.steerable(self.id))?;
         let chats = self.chats()?;
         let message = chats.queue_add_with_images(self.id, text.into(), images)?;
@@ -194,7 +194,7 @@ fn a_stop_neither_loses_nor_repeats_a_message() -> io::Result<()> {
 #[test]
 fn a_turn_over_exec_takes_no_messages() -> io::Result<()> {
     alone("steers::a_turn_over_exec_takes_no_messages", |f| {
-        f.chats()?.set_permission(f.id, Some("full-access"))?;
+        f.chats()?.set_permission(f.id, None)?;
         f.send("steer-exec")?;
         f.until(|_| Ok((!f.lines("ran").is_empty()).then_some(())))?;
         assert!(f.chats()?.steerable(f.id)?.is_none());

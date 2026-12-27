@@ -2,6 +2,7 @@
 //! each a folder with a SKILL.md.
 mod codex_plugins;
 mod installs;
+pub(crate) mod offers;
 mod plugin_sources;
 
 use crate::Desktop;
@@ -54,38 +55,40 @@ pub(crate) struct Skill {
 
 /// The name and description of a SKILL.md's front matter.
 fn front(text: &str) -> (Option<String>, Option<String>) {
-    let (Some(front), _) = crate::markdown::split_front_matter(text) else {
-        return (None, None);
+    let (front, _) = crate::markdown::split_front_matter(text);
+    let of = |key| front.and_then(|front| field(front, key));
+    (of("name"), of("description"))
+}
+
+/// What the front matter `front` says of `key`, on one line.
+fn field(front: &str, key: &str) -> Option<String> {
+    let mut lines = front.lines();
+    let first = lines.find_map(|line| line.strip_prefix(key)?.strip_prefix(':'))?;
+    // `>-` and its like only say how the lines after it are joined.
+    let header = first.trim().strip_prefix(['|', '>']);
+    let first = match header {
+        Some(rest) if rest.chars().all(|c| "+-0123456789".contains(c)) => "",
+        _ => first,
     };
-    let field = |key: &str| {
-        let mut lines = front.lines();
-        let first = lines.find_map(|line| line.strip_prefix(key)?.strip_prefix(':'))?;
-        // `>-` and its like only say how the lines after it are joined.
-        let header = first.trim().strip_prefix(['|', '>']);
-        let first = match header {
-            Some(rest) if rest.chars().all(|c| "+-0123456789".contains(c)) => "",
-            _ => first,
-        };
-        // A value goes on over the indented lines after it.
-        let more = lines.take_while(|l| l.trim().is_empty() || l.starts_with([' ', '\t']));
-        let joined = |text: &str| text.split_whitespace().collect::<Vec<_>>().join(" ");
-        let value = joined(
-            &std::iter::once(first)
-                .chain(more)
-                .collect::<Vec<_>>()
-                .join(" "),
-        );
-        let inner = |quote: char| value.strip_prefix(quote)?.strip_suffix(quote);
-        let value = if let Some(inner) = inner('"') {
-            joined(&serde_json::from_str::<String>(&value).unwrap_or_else(|_| inner.to_owned()))
-        } else if let Some(inner) = inner('\'') {
-            inner.replace("''", "'")
-        } else {
-            value
-        };
-        (!value.is_empty()).then_some(value)
+    // A value goes on over the indented lines after it, and a list need not be indented.
+    let more = lines
+        .take_while(|l| l.trim().is_empty() || l.starts_with([' ', '\t']) || l.starts_with("- "));
+    let joined = |text: &str| text.split_whitespace().collect::<Vec<_>>().join(" ");
+    let value = joined(
+        &std::iter::once(first)
+            .chain(more)
+            .collect::<Vec<_>>()
+            .join(" "),
+    );
+    let inner = |quote: char| value.strip_prefix(quote)?.strip_suffix(quote);
+    let value = if let Some(inner) = inner('"') {
+        joined(&serde_json::from_str::<String>(&value).unwrap_or_else(|_| inner.to_owned()))
+    } else if let Some(inner) = inner('\'') {
+        inner.replace("''", "'")
+    } else {
+        value
     };
-    (field("name"), field("description"))
+    (!value.is_empty()).then_some(value)
 }
 
 /// The skills found, and what could not be read, with the reason.
@@ -147,7 +150,7 @@ fn text_of(data: &[u8]) -> io::Result<(String, bool)> {
 }
 
 /// The skills under the home folder and the workspace, sorted by name.
-pub(crate) fn discover(home: Option<&Path>, workspace: Option<&Path>) -> Listing {
+fn discover(home: Option<&Path>, workspace: Option<&Path>) -> Listing {
     let mut found = Listing::default();
     // The home folder opened as a workspace has only its global skills.
     let workspace = workspace.filter(|w| Some(*w) != home);

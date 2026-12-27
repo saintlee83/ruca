@@ -199,6 +199,7 @@ fn explicit_initial_and_resumed_image_turns_reach_four_offline_cli_adapters() {
             .current_dir(&repo)
             .env("PATH", &path)
             .env("RUCA_HOME", &home)
+            .env("HOME", root.path())
             .arg("chat")
             .args(args)
             .output()

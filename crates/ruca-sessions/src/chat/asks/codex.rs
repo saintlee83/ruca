@@ -265,7 +265,8 @@ fn questions(asked: &Value) -> Result<Wants, &'static str> {
         .ok_or(UNREADABLE)
 }
 
-/// What Codex is told instead of a yes. It goes on with the turn.
+/// What Codex is told instead of a yes. It goes on with the turn. In Full access it asks nothing
+/// of what a mode decides, and gets this at once for anything else, as `exec` waits for nobody too.
 pub(super) fn refusal(request: &Value) -> Value {
     match request["method"].as_str() {
         Some(COMMAND | FILES) => json!({"decision":"decline"}),
@@ -330,6 +331,8 @@ fn respond(id: &Value, reply: &Value) -> Value {
 pub(in crate::chat) struct Asker {
     said: Sender<Said>,
     thread: String,
+    /// Whether the turn may ask the user. If not, no request waits for one.
+    asks: bool,
     /// What each file change under way would do, by its thread and item.
     changes: HashMap<(String, String), Value>,
     /// The calls of MCP servers' tools under way, by the same.
@@ -349,14 +352,19 @@ pub(super) enum Said {
     Inside(Value),
     /// Codex's answer to that.
     Stopped(Value),
+    /// The turn ended, and Codex is to begin another for its goal.
+    Rests,
 }
+
+/// How long Codex may take for that, as in `exec`. It can decline without a word.
+const NEXT: Duration = Duration::from_secs(if cfg!(test) { 1 } else { 30 });
 
 impl Asker {
     /// Sends `start`, then the answers. The thread gives back whether `start` was sent.
     pub fn start(
         store: Store,
         turn: (Uuid, Uuid),
-        thread: String,
+        (thread, asks): (String, bool),
         input: ChildStdin,
         start: Value,
     ) -> (Self, JoinHandle<io::Result<()>>) {
@@ -370,11 +378,16 @@ impl Asker {
         let asker = Self {
             said,
             thread,
+            asks,
             changes: HashMap::new(),
             calls: HashMap::new(),
             asked: vec![],
         };
         (asker, thread::spawn(work))
+    }
+
+    pub fn rests(&self) {
+        let _ = self.said.send(Said::Rests);
     }
 
     /// Whether the frame was a request to the user, or the end of one.
@@ -423,6 +436,9 @@ impl Asker {
                     self.over(&at.0, &call["server"]);
                 }
                 return false;
+            }
+            (Some(_), id) if !id.is_null() && !self.asks => {
+                Said::Write(respond(id, &refusal(frame)))
             }
             (Some(method), id) if !id.is_null() => {
                 let mut request = json!({"method":method,"params":params});
@@ -536,7 +552,9 @@ impl Desk {
 
     pub fn run(&mut self, frames: &Receiver<Said>) {
         let mut chats = None;
-        loop {
+        let mut rests: Option<Instant> = None;
+        // With its input the server ends too.
+        while rests.is_none_or(|since| since.elapsed() < NEXT) {
             // OpenCode's turn takes requests to stop a subagent from its start.
             let polls = self.steer.is_some() || self.provider == Provider::OpenCode;
             let said = if self.waiting.is_empty() && !polls {
@@ -551,7 +569,9 @@ impl Desk {
                 Ok(Said::Write(frame)) => {
                     let _ = self.write(&frame);
                 }
+                Ok(Said::Rests) => rests = Some(Instant::now()),
                 Ok(Said::Began(turn)) => {
+                    rests = None;
                     if let Some(chats) = &chats {
                         let _ = chats.open_steers(self.turn.1, false);
                     }
