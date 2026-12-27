@@ -170,7 +170,13 @@ fn root_rename_and_ref_scopes_resolve_only_exact_objects() -> io::Result<()> {
     assert_eq!(first.rows[0].id, git(path, &["rev-parse", "HEAD"]));
     assert!(first.more);
     git(path, &["branch", "-D", "start"]);
-    assert!(history::list(path, &branch, 200).is_err());
+    // What is gone drops out of the filter, and the rest of it stays.
+    let gone = history::list(path, &branch, 200)?;
+    assert_eq!(gone.scope, Scope::All);
+    assert!(gone.rows.len() > 2);
+    let both = ["refs/heads/start", "refs/tags/start"].map(str::to_owned);
+    let left = history::list(path, &Scope::Chosen(both.into()), 200)?;
+    assert_eq!((left.scope, left.rows.len()), (tag, 1));
     assert!(!history::list(path, &Scope::Current, 200)?.rows.is_empty());
     Ok(())
 }
@@ -190,7 +196,9 @@ fn malformed_missing_and_non_commit_ids_are_rejected_without_revision_interpreta
         assert!(history::details(path, bad).is_err(), "{bad}");
         assert!(history::patch(path, bad).is_err());
     }
-    assert!(history::list(path, &Scope::Chosen(["--output=bad".into()].into()), 200).is_err());
+    let bad = Scope::Chosen(["--output=bad".into()].into());
+    assert_eq!(history::list(path, &bad, 200)?.scope, Scope::All);
+    assert!(history::list(path, &Scope::Chosen(Default::default()), 200).is_err());
     assert!(!path.join("bad").exists());
     Ok(())
 }

@@ -1,14 +1,9 @@
 use super::*;
 use crate::diff::Stack;
-use ruca_workspace::comparison::whole;
+use ruca_workspace::{Workspace, comparison::whole};
 
 impl Graph {
-    fn references(
-        &self,
-        ui: &mut Ui,
-        id: &str,
-        workspaces: &[ruca_workspace::Workspace],
-    ) -> Option<Request> {
+    fn references(&self, ui: &mut Ui, id: &str, workspaces: &[Workspace]) -> Option<Request> {
         let mut action = None;
         ui.horizontal_wrapped(|ui| {
             for reference in self.page.refs.iter().filter(|reference| reference.id == id) {
@@ -38,19 +33,43 @@ impl Graph {
                         action = Some(Request::Filter(name.clone()));
                         ui.close();
                     }
-                    if let Some(branch) = branch
-                        && let Some(worktree) = workspaces
-                            .iter()
-                            .find(|w| w.path != self.path && w.branch.as_deref() == Some(branch))
-                        && ui.button("Switch to workspace").clicked()
+                    let elsewhere = branch.and_then(|branch| {
+                        let on = |w: &&Workspace| w.branch.as_deref() == Some(branch);
+                        workspaces.iter().filter(|w| w.path != self.path).find(on)
+                    });
+                    if let Some(worktree) = elsewhere {
+                        if ui.button("Switch to workspace").clicked() {
+                            action = Some(Request::Open(Open::Workspace(worktree.path.clone())));
+                            ui.close();
+                        }
+                    } else if self.offers_checkout(name)
+                        && ui
+                            .add_enabled(self.mutation.is_none(), egui::Button::new("Check out"))
+                            .clicked()
                     {
-                        action = Some(Request::Open(Open::Workspace(worktree.path.clone())));
+                        let switch = GraphAction::Switch(name.clone(), id.to_owned());
+                        action = Some(Request::Mutation(switch, String::new()));
                         ui.close();
                     }
                 });
             }
         });
         action
+    }
+
+    /// Whether a ref is a branch that can be checked out: not the one that is, and of a remote
+    /// one that has no local branch yet.
+    fn offers_checkout(&self, name: &str) -> bool {
+        if let Some(branch) = name.strip_prefix("refs/heads/") {
+            return self.page.head.branch.as_deref() != Some(branch);
+        }
+        let remote = name.strip_prefix("refs/remotes/");
+        remote
+            .and_then(|name| name.split_once('/'))
+            .is_some_and(|(_, name)| {
+                let local = format!("refs/heads/{name}");
+                !self.page.refs.iter().any(|other| other.name == local)
+            })
     }
 
     pub(super) fn details(
@@ -98,6 +117,7 @@ impl Graph {
                             &self.path,
                             id,
                             &details.subject,
+                            details.parents.len() > 1,
                             self.mutation.is_some(),
                         );
                     });

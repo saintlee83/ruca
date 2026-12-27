@@ -2520,7 +2520,8 @@ impl Desktop {
                     .graphs
                     .entry(path.clone())
                     .or_insert_with(|| Graph::open(&path, ui.ctx()));
-                match graph.show(ui, focused, &self.workspaces) {
+                let state = self.review.file_generation;
+                match graph.show(ui, focused, &self.workspaces, state) {
                     Some(Open::Commit(id)) => {
                         let tabs = self.benches.get_mut(&path).unwrap();
                         tabs.focus(index);
@@ -4138,7 +4139,7 @@ impl Desktop {
             Gutter::Remote => {
                 let (root, lines) = (workspace.clone(), lines.clone());
                 let file = crate::slash_path(&doc.path).into_owned();
-                return crate::history::page::ask(ctx, true, move || {
+                return crate::history::page::ask(ctx, Some("remote URL"), move || {
                     remote_url(&root, &file, &lines)
                 });
             }
