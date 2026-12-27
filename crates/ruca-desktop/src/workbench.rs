@@ -2559,6 +2559,9 @@ impl Desktop {
                             .or_default()
                             .reveal(Tab::Chat);
                     }
+                    Some(crate::review::Ask::Explorer(file)) => {
+                        self.show_in_explorer(ui.ctx(), &path, file);
+                    }
                     Some(crate::review::Ask::Preview(file)) => {
                         // Orca's preview to the side: the diff stays in view beside what opens.
                         // It is this tab, which is not the front one once a preview has opened.

@@ -17,7 +17,7 @@ pub(super) fn show(
     worktree: &Path,
     source: &file::Source,
     files: &[File<'_>],
-    show_tree: bool,
+    (folds, show_tree): (&mut tree::Folds, bool),
     active_file: Option<&file::View>,
     notes: &[Note],
 ) -> Option<Activation> {
@@ -28,23 +28,24 @@ pub(super) fn show(
     };
     let owner = egui::Id::new((worktree, format!("{source:?}")));
     let mut clicked = None;
-    let mut last_folder = None;
-    for change in files {
-        let File { path, old, lines } = *change;
-        let (text, indent) = if show_tree && let Some((folder, name)) = path.rsplit_once('/') {
-            if last_folder != Some(folder) {
-                if !out_of_view(ui, files.len(), 22.0) {
-                    Review::folder_row(ui, folder, fill, &p);
-                }
-                last_folder = Some(folder);
-            }
-            (name, 18.0)
-        } else {
-            (path, 0.0)
+    // What was committed since the base stays folded after the next commit.
+    let section = match source {
+        file::Source::Commit(id) => id,
+        _ => "Committed",
+    };
+    let paths: Vec<_> = files.iter().map(|file| file.path).collect();
+    let rows = folds.rows(section, &paths, show_tree);
+    for (place, row) in rows.iter().enumerate() {
+        let tree::Row::File { at, depth, .. } = row else {
+            folds.folder(ui, (worktree, section), &rows, place, fill);
+            continue;
         };
-        if out_of_view(ui, files.len(), 24.0) {
+        let File { path, old, lines } = files[*at];
+        if !folds.wants(ui.ctx(), section, row) && out_of_view(ui, rows.len(), 24.0) {
             continue;
         }
+        let name = path.rsplit_once('/').map_or(path, |(_, name)| name);
+        let text = if show_tree { name } else { path };
         let label = format!("Committed {path}");
         let active =
             active_file.filter(|tab| tab.target.path == path && tab.target.source == *source);
@@ -53,6 +54,12 @@ pub(super) fn show(
                 controls::row(ui, 24.0, active.is_some(), true, fill, &label)
             })
             .inner;
+        folds.keys(section, &rows, place, &response);
+        let indent = if show_tree {
+            tree::beside_folders(rect, *depth)
+        } else {
+            0.0
+        };
         let response = if comparison::file::valid_path(path) {
             crate::workbench::file_drop::row(response, worktree, Path::new(path), None)
         } else {
@@ -110,7 +117,9 @@ pub(super) fn show(
             if let Some(mode) = file::view_menu(ui) {
                 clicked = Some(open(mode));
             }
-            file::path_menu(ui, worktree, path);
+            if file::path_menu(ui, worktree, path) {
+                clicked = Some(Activation::Explorer(PathBuf::from(path)));
+            }
         });
         let hover = old.map_or_else(|| path.to_owned(), |old| format!("{old} → {path}"));
         let response = response.on_hover_text(hover);

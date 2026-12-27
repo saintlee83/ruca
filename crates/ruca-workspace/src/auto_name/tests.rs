@@ -450,3 +450,43 @@ fn a_name_is_unique_and_only_a_short_one_is_taken_from_an_answer() -> io::Result
     assert_eq!(shown(&f, &tree)?.0.as_deref(), Some("Fix login 6"));
     Ok(())
 }
+
+#[test]
+fn a_failure_is_kept_with_its_reason_until_the_workspace_has_a_name() -> io::Result<()> {
+    let f = Fixture::new()?;
+    let tree = made(&f, "workspace-1f3c")?;
+    let why = |store: &Store| -> io::Result<Option<String>> {
+        let rows = store.workspaces(&f.project, false)?;
+        let mut details = store.workspace_details(&f.project, &rows)?;
+        Ok(details.remove(&tree.path).unwrap().unnamed)
+    };
+    let target = Target::made_up(&f.store, &tree.path).unwrap();
+    // Nothing failed yet, and another owner of a failure may not say why.
+    assert_eq!(why(&f.store)?, None);
+    assert!(target.failed(&f.store)?);
+    assert_eq!(why(&f.store)?, None);
+    assert!(target.failed_because(&f.store, "usage limit".into())?);
+    assert!(target.failed(&f.store)?);
+    let reopened = Store::new(f.store.profile_dir().to_owned());
+    assert_eq!(why(&reopened)?.as_deref(), Some("usage limit"));
+    assert!(target.failed_because(&f.store, "no answer".into())?);
+    assert_eq!(why(&f.store)?.as_deref(), Some("no answer"));
+    // On another branch it is the user's.
+    git(&tree.path, &["switch", "-qc", "mine"])?;
+    assert_eq!(why(&f.store)?, None);
+    git(&tree.path, &["switch", "-q", "workspace-1f3c"])?;
+    assert!(target.name(&f.store, "fix-login")?.is_some());
+    assert_eq!(why(&f.store)?, None);
+    assert!(!target.failed_because(&f.store, "late".into())?);
+
+    let other = made(&f, "workspace-2")?;
+    let target = Target::made_up(&f.store, &other.path).unwrap();
+    assert!(target.failed_because(&f.store, "usage limit".into())?);
+    assert!(target.dismiss(&f.store)?);
+    assert!(!target.failed_because(&f.store, "late".into())?);
+    let details = f
+        .store
+        .workspace_details(&f.project, std::slice::from_ref(&other))?;
+    assert_eq!(details[&other.path].unnamed, None);
+    Ok(())
+}

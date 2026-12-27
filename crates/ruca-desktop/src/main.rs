@@ -1065,6 +1065,7 @@ struct Desktop {
     card_notices: BTreeMap<PathBuf, String>,
     /// The sort a drag switched from to Manual, which the toast's Back restores.
     manual_switch: Option<state::workspaces::Sort>,
+    held_order: sidebar::held_order::HeldOrder<sidebar::held_order::Workspaces>,
     /// The jump palette's text while it is open.
     palette: Option<String>,
     jump: sidebar::palette::State,
@@ -1113,6 +1114,8 @@ struct Desktop {
     tree_selection: Vec<PathBuf>,
     tree_anchor: Option<PathBuf>,
     tree_scroll: Option<PathBuf>,
+    /// The row that was asked for from elsewhere, until the tree lists it or cannot.
+    tree_sought: Option<PathBuf>,
     tree_keys: bool,
     /// The row where a range picked with Shift began, and the one it led to. It goes on only
     /// while that is still the last one picked or moved to.
@@ -1428,6 +1431,7 @@ impl Desktop {
             renaming: None,
             card_notices: BTreeMap::new(),
             manual_switch: None,
+            held_order: Default::default(),
             jump: Default::default(),
             recent_tabs: Default::default(),
             switcher: None,
@@ -1467,6 +1471,7 @@ impl Desktop {
             tree_selection: vec![],
             tree_anchor: None,
             tree_scroll: None,
+            tree_sought: None,
             tree_range: None,
             tree_row: 0,
             tree_keys: false,
@@ -1721,6 +1726,7 @@ impl Desktop {
             self.renaming_entry = None;
             self.header_rename = None;
             self.tree_scroll = None;
+            self.tree_sought = None;
             self.tree_selection.clear();
             self.tree_anchor = None;
             self.tree_keys = false;

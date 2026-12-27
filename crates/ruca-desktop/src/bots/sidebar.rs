@@ -270,6 +270,7 @@ impl Desktop {
             }
             return;
         }
+        self.bot_list.hold_order(ui, self.settings.bots.sort);
         let active = self.workspace.as_deref();
         let groups =
             self.bot_list
