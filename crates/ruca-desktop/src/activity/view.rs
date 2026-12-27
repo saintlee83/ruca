@@ -1,6 +1,7 @@
 //! Display choices for Activity. Keep a path as each group's identity even
 //! when two worktrees or projects have the same short display name.
 use super::{Desktop, Inbox, Thread, controls};
+use crate::find;
 use eframe::egui::{self, RichText, Ui};
 use serde::{Deserialize, Serialize};
 use std::{
@@ -124,6 +125,10 @@ impl View {
         toggled && self.search
     }
 
+    pub(super) fn searches(self) -> bool {
+        self.search
+    }
+
     pub(super) fn search_field(self, ui: &mut Ui, inbox: &mut Inbox, focus: bool) {
         if !self.search {
             return;
@@ -147,6 +152,12 @@ impl View {
         if field.changed() || escape {
             inbox.filter();
         }
+        if field.has_focus() {
+            super::has_keyboard(ui.ctx());
+        }
+        find::offer(ui.ctx(), find::Place::Activity, || {
+            find::page_field(&field, &inbox.query)
+        });
         if escape {
             inbox.query.clear();
             field.surrender_focus();

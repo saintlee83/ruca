@@ -280,6 +280,61 @@ impl Desktop {
         sections
     }
 
+    /// The rows of the list by project, and the projects left out of it: hidden ones, and those
+    /// the Projects filter does not pick.
+    pub(super) fn list_rows(&self) -> (Vec<ProjectRow>, Vec<String>) {
+        let mut excluded = self.settings.hidden_projects.clone();
+        let picked = &self.settings.project_filter;
+        if !picked.is_empty() {
+            excluded.extend(
+                self.projects
+                    .iter()
+                    .map(|p| p.path.to_string_lossy().into_owned())
+                    .filter(|key| !picked.contains(key)),
+            );
+        }
+        let mut rows = project_rows(&self.projects, &self.groups, &self.collapsed, &excluded);
+        if self.settings.project_order_recent {
+            by_recency(&mut rows, |index| {
+                let latest = self
+                    .listed(&self.projects[index])
+                    .0
+                    .iter()
+                    .filter_map(|w| self.last_activity(&w.path))
+                    .max()
+                    .unwrap_or_default();
+                u64::MAX - latest
+            });
+        }
+        (rows, excluded)
+    }
+
+    /// The workspaces from the top of the list, as [`Self::project_list`] shows them, without
+    /// drawing it: it is not in view on most pages.
+    pub(crate) fn listed_order(&self) -> Vec<(Project, PathBuf)> {
+        let (rows, excluded) = self.list_rows();
+        let mut listed = BTreeSet::new();
+        let mut order = vec![];
+        for section in self.card_sections(rows, &excluded) {
+            let Section::Cards(lane, cards) = section else {
+                continue;
+            };
+            if lane != Lane::All && self.collapsed.contains(&lane.fold_key(self)) {
+                continue;
+            }
+            let shown = lineage::rows(cards.iter().map(|((_, w), card)| {
+                let folded = self.collapsed.contains(&children_key(&w.path));
+                (card.depth, folded, lineage::Signal::of(card))
+            }));
+            for (((index, w), _), row) in cards.iter().zip(shown) {
+                if row.visible && listed.insert((*index, w.path.as_path())) {
+                    order.push((self.projects[*index].clone(), w.path.clone()));
+                }
+            }
+        }
+        order
+    }
+
     pub(super) fn card_group_keys(&self) -> Vec<PathBuf> {
         let mut keys = BTreeSet::new();
         for (index, project) in self.projects.iter().enumerate() {

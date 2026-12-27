@@ -6,6 +6,7 @@ use eframe::egui::{RichText, Slider, Ui};
 
 pub(crate) const CONTRAST: &str = "Color contrast";
 pub(crate) const BOLD: &str = "Bold text in bright colors";
+pub(crate) const INLINE: &str = "Inline images";
 pub(crate) const PREVIEWS: &str = "Image previews in pane headers";
 pub(crate) const SPEED: &str = "Scroll speed";
 pub(crate) const NORMAL: &str = "Normal scroll speed";
@@ -24,6 +25,9 @@ pub(crate) fn matches(setting: &str, wanted: &str) -> bool {
             "terminal contrast target minimum ratio readability accessibility wcag powerline statusline dim washed out colors"
         }
         BOLD => "terminal bold bright ansi colors",
+        INLINE => {
+            "terminal image images inline sixel iterm iterm2 iip kitty graphics picture pictures"
+        }
         PREVIEWS => "terminal paste drop image preview",
         SPEED => "terminal scroll scrolling speed wheel mouse trackpad",
         NORMAL => "terminal scrollback wheel multiplier trackpad",
@@ -100,6 +104,11 @@ pub(crate) fn rendering(ui: &mut Ui, feel: &mut Feel) {
     quiet(
         ui,
         "Use brighter versions of the eight base ANSI colors for bold text.",
+    );
+    controls::switch_row(ui, &mut feel.inline_images, INLINE);
+    quiet(
+        ui,
+        "Display SIXEL, iTerm2 (IIP) and Kitty graphics in terminals.",
     );
     controls::switch_row(ui, &mut feel.image_previews, PREVIEWS);
     quiet(ui, "Show recent local images you paste or drop.");

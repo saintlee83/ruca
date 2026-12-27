@@ -441,6 +441,7 @@ impl Tasks {
                             "Project key · leave empty for all projects"
                         }),
                 );
+                crate::find::page_field(&response, input);
                 let ready = !custom || !self.draft.jql.trim().is_empty();
                 if controls::ghost_button(ui, ready, if custom { "Run" } else { "Apply" }).clicked()
                     || (ready

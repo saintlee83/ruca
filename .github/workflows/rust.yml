@@ -39,6 +39,11 @@ jobs:
         run: cargo fmt --all -- --check
       - name: Lint
         run: cargo clippy --locked --workspace --all-targets -- -D warnings
+      # Tests look at what happens while no way to pull is set. Git for Windows sets one for everyone.
+      - name: Leave the way to pull open
+        if: runner.os == 'Windows'
+        shell: bash
+        run: git config --system --unset-all pull.rebase || true
       - name: Test
         run: cargo test --locked --workspace --no-fail-fast
       - name: Build binaries

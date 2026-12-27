@@ -268,6 +268,7 @@ impl Pane {
                 "Rendering",
                 feel::CONTRAST,
                 feel::BOLD,
+                feel::INLINE,
                 feel::PREVIEWS,
                 "Interaction",
                 feel::SPEED,

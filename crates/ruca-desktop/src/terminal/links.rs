@@ -1,4 +1,4 @@
-//! Resolve printed source references against the open workspace. Match text
+//! Resolve printed source references against the workspaces Ruca knows. Match text
 //! in UTF-8, then map the original displayed span back onto the VT grid.
 use super::{Link, cells::Line};
 use cap_std::fs::Dir;
@@ -10,7 +10,13 @@ use std::{
 };
 
 mod given;
-pub(super) use given::{given, target, told};
+mod paths;
+mod scope;
+pub(super) use given::{given, note, target, told};
+pub(super) use paths::{Paths, Text};
+pub(crate) use scope::Place;
+pub(super) use scope::Scope;
+use scope::is_file;
 
 #[derive(Clone, Copy)]
 pub(crate) struct Workspace<'a> {
@@ -60,6 +66,15 @@ impl Source {
     }
 }
 
+/// Whether a workspace shows an entry of this name, and the system takes the name as it stands.
+fn ordinary(name: &std::ffi::OsStr) -> bool {
+    #[cfg(windows)]
+    if name.to_string_lossy().contains(':') || name.to_string_lossy().ends_with(['.', ' ']) {
+        return false;
+    }
+    !name.eq_ignore_ascii_case(".git")
+}
+
 impl Workspace<'_> {
     pub(crate) fn source(
         self,
@@ -79,18 +94,7 @@ impl Workspace<'_> {
         let mut path = PathBuf::new();
         for component in relative.components() {
             match component {
-                Component::Normal(part) => {
-                    if part.eq_ignore_ascii_case(".git") {
-                        return None;
-                    }
-                    #[cfg(windows)]
-                    if part.to_string_lossy().contains(':')
-                        || part.to_string_lossy().ends_with(['.', ' '])
-                    {
-                        return None;
-                    }
-                    path.push(part);
-                }
+                Component::Normal(part) if ordinary(part) => path.push(part),
                 Component::CurDir => {}
                 Component::ParentDir if path.pop() => {}
                 _ => return None,
@@ -333,30 +337,33 @@ fn spaced_frames(text: &str, clicked: usize, exists: impl Fn(&str) -> bool) -> V
     spans
 }
 
-fn resolve(word: &str, workspace: Workspace<'_>, cwd: &Path) -> Option<Source> {
-    if let Some((file, at)) = diagnostic(word)
-        && let Some(source) = workspace.source(cwd, file, Some(at))
-    {
-        return Some(source);
-    }
-    workspace.source(cwd, word, None)
+/// The readings of a name with spaces that something tells from the words around it: quotes, or
+/// having the line to itself, as in a list of files.
+fn whole(text: &str, clicked: usize) -> impl Iterator<Item = Range<usize>> + '_ {
+    let quoted = ['\'', '"', '`'].into_iter().filter_map(move |quote| {
+        let start = text[..clicked].rfind(quote)? + 1;
+        Some(start..clicked + text[clicked..].find(quote)?)
+    });
+    let line = text.len() - text.trim_start().len()..text.trim_end().len();
+    quoted.chain([line]).filter(move |span| {
+        span.contains(&clicked) && {
+            let name = &text[span.clone()];
+            name.contains(' ') && name.trim() == name
+        }
+    })
 }
 
+/// The link at a column. Without a scope only web addresses are, and the disk is left alone.
 pub(super) fn at(
     line: &Line,
     column: usize,
-    workspace: Option<Workspace<'_>>,
-    cwd: &Path,
-    command: bool,
+    scope: Option<&Scope>,
 ) -> Option<(Range<usize>, Link)> {
-    let files = workspace.filter(|_| command);
     let text = line.text();
     if let Some((bytes, path)) = rename(text) {
         let columns = line.columns(bytes);
         if columns.contains(&column) {
-            let workspace = files?;
-            let target = workspace.source(workspace.path, &path, None)?;
-            return Some((columns, Link::File(target)));
+            return Some((columns, scope?.in_checkout(&path)?));
         }
     }
     let ordinary = line.link_word(column);
@@ -365,46 +372,57 @@ pub(super) fn at(
     {
         return Some((columns.clone(), Link::Url((*word).to_owned())));
     }
-    let workspace = files?;
+    let scope = scope?;
+    if let Some((columns, word)) = &ordinary
+        && word.starts_with("file://")
+    {
+        return target(word, Some(scope)).map(|link| (columns.clone(), link));
+    }
     let clicked = line.byte_at(column)?;
+    if let Some((span, link)) =
+        whole(text, clicked).find_map(|span| Some((span.clone(), scope.resolve(&text[span])?)))
+    {
+        return Some((line.columns(span), link));
+    }
     let grep_field = || {
         grep(text).find_map(|(split, end, at)| {
-            workspace
-                .source(cwd, &text[..split], Some(at))
-                .map(|source| (0..end, source))
+            scope
+                .find(&text[..split], Some(at))
+                .map(|link| (0..end, link))
         })
     };
     // An unresolved frame must not fall back to an unrelated "copy" or
     // "file.rs" in the pane's cwd. A verified shorter path ends before
     // the pointer only when a separate link follows it.
     let frames = spaced_frames(text, clicked, |base| {
-        workspace.source(cwd, base, None).is_some()
+        scope.find(base, None).is_some_and(|link| is_file(&link))
     });
     if let Some(first) = frames.first() {
         let whole = frames.iter().find_map(|span| {
-            resolve(&text[span.clone()], workspace, cwd).map(|source| (span.clone(), source))
+            let link = scope.resolve(&text[span.clone()]).filter(is_file)?;
+            Some((span.clone(), link))
         });
         // Only a frame starting at column zero can itself be grep output.
         let context = (first.start == 0).then(grep_field).flatten();
-        let (span, source) = context
+        let (span, link) = context
             .into_iter()
             .chain(whole)
             .max_by_key(|(span, _)| (span.contains(&clicked), span.len()))?;
         if span.contains(&clicked) {
-            return Some((line.columns(span), Link::File(source)));
+            return Some((line.columns(span), link));
         }
     }
     // A literal filename, including Go's !capital escapes or -12-, wins
     // over alternate readings of the same word.
     if let Some((columns, word)) = &ordinary
-        && let Some(source) = resolve(word, workspace, cwd)
+        && let Some(link) = scope.resolve(word)
     {
-        return Some((columns.clone(), Link::File(source)));
+        return Some((columns.clone(), link));
     }
-    if let Some((span, source)) = grep_field()
+    if let Some((span, link)) = grep_field()
         && span.contains(&clicked)
     {
-        return Some((line.columns(span), Link::File(source)));
+        return Some((line.columns(span), link));
     }
     let (columns, word) = ordinary?;
     // A loader chain can link its individual path segments if the
@@ -415,7 +433,8 @@ pub(super) fn at(
             let end = start + piece.len();
             let range = line.columns(start..end);
             if range.contains(&column) && piece.contains(['/', '\\']) {
-                return resolve(piece, workspace, cwd).map(|source| (range, Link::File(source)));
+                let link = scope.resolve(piece).filter(is_file)?;
+                return Some((range, link));
             }
             start = end + 1;
         }

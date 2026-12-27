@@ -1,3 +1,5 @@
+use alloc::vec::Vec;
+
 /// Callbacks for [`crate::Parser`].
 ///
 /// This trait is used by the parser to handle extra escape sequences that
@@ -74,6 +76,16 @@ pub trait Callbacks {
     /// This callback is called when the terminal receives a OSC sequence
     /// (`\e]`) which is otherwise not implemented.
     fn unhandled_osc(&mut self, _: &mut crate::Screen, _params: &[&[u8]]) {}
+    /// The terminal printed a picture. The cursor is where its string stands
+    /// in the text; [`Screen::put_picture`](crate::Screen::put_picture) gives
+    /// it cells there.
+    fn picture(
+        &mut self,
+        _: &mut crate::Screen,
+        _kind: crate::PictureString,
+        _data: Vec<u8>,
+    ) {
+    }
     /// Called when the top row of scrollback is discarded because a new row
     /// was added at the bottom of the screen.
     ///

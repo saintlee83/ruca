@@ -662,11 +662,12 @@ impl Desktop {
                                 }
                                 // Orca's search and filters.
                                 ui.horizontal_wrapped(|ui| {
-                                    ui.add(
+                                    let field = ui.add(
                                         egui::TextEdit::singleline(&mut page.search)
                                             .hint_text("Search automations")
                                             .desired_width(ui.available_width().min(240.)),
                                     );
+                                    crate::find::page_field(&field, &page.search);
                                     for (filter, label) in [
                                         (Filter::All, "All"),
                                         (Filter::Active, "Active"),

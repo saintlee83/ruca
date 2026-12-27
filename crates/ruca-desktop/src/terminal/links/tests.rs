@@ -9,6 +9,27 @@ pub(super) fn file(path: &str, line: usize, column: usize) -> Link {
     })
 }
 
+/// What a click with the command key leads to from one workspace alone.
+fn at(
+    line: &Line,
+    column: usize,
+    workspace: Option<Workspace<'_>>,
+    cwd: &Path,
+    command: bool,
+) -> Option<(Range<usize>, Link)> {
+    let scope = workspace.filter(|_| command).map(|w| scope(w, cwd));
+    super::at(line, column, scope.as_ref())
+}
+
+pub(super) fn scope(workspace: Workspace<'_>, cwd: &Path) -> Scope {
+    Scope {
+        here: workspace.path.to_owned(),
+        cwd: cwd.to_owned(),
+        home: None,
+        others: vec![],
+    }
+}
+
 pub(super) fn workspace(files: &[&str], check: impl FnOnce(Workspace<'_>)) -> io::Result<()> {
     let dir = tempfile::tempdir()?;
     let path = dir.path().canonicalize()?;
@@ -498,7 +519,6 @@ fn aliases_outside_files_and_metadata_are_not_opened() -> io::Result<()> {
             ".git/config",
             "src/../../file.rs",
             "file:///tmp/file.rs",
-            "src",
             "src/missing.rs",
         ] {
             assert!(hit(missing).is_none(), "{missing}");
@@ -511,6 +531,48 @@ fn aliases_outside_files_and_metadata_are_not_opened() -> io::Result<()> {
                 .unwrap();
             assert!(hit("escape/other.rs:3").is_none());
             assert!(hit("alias.rs:1").is_none());
+        }
+    })
+}
+
+#[test]
+fn quotes_or_a_line_of_its_own_hold_a_name_with_spaces_together() -> io::Result<()> {
+    let spaced = "내 문서/a b.rs";
+    workspace(&[spaced, "b.rs", "it's/c d.rs", "x"], |w| {
+        let hit = |line: &str, part: &str| {
+            let row = sample(line);
+            let column = row.occurrences(part)[0].start;
+            at(&row, column, Some(w), w.path, true)
+        };
+        for quote in ["'", "\"", "`"] {
+            let line = format!("open {quote}{spaced}:2:3{quote}, b.rs");
+            let inside = Some((6..24, file(spaced, 2, 3)));
+            for part in ["내", " 문서", "b.rs:2"] {
+                assert_eq!(hit(&line, part), inside, "{part} in {line}");
+            }
+            assert_eq!(hit(&line, "open"), None);
+        }
+        // As `find` and `git ls-files` print it.
+        assert_eq!(
+            hit(&format!("  ./{spaced}  "), "문서"),
+            Some((2..18, file(spaced, 0, 0)))
+        );
+        // Between other words nothing says where the name begins.
+        assert_eq!(hit(&format!("open {spaced} now"), "문서"), None);
+        // What stands between two quoted names is none.
+        assert_eq!(
+            hit("'x' b.rs 'x'", "b.rs"),
+            Some((4..8, file("b.rs", 0, 0)))
+        );
+        assert_eq!(hit("'it's/c d.rs'", "d.rs"), None);
+        // A printed address of a file is one word, with its spaces written out.
+        #[cfg(unix)]
+        {
+            let url = url::Url::from_file_path(w.path.join(spaced)).unwrap();
+            assert_eq!(
+                hit(&format!("see {url}:7."), "file:").unwrap().1,
+                file(spaced, 7, 1)
+            );
         }
     })
 }
@@ -634,13 +696,13 @@ fn navigation_rechecks_the_clicked_file_before_opening_it() -> io::Result<()> {
 fn command_click_uses_the_live_shells_osc7_folder_after_wide_text() -> io::Result<()> {
     use crate::terminal::Terminal;
     use eframe::egui::{self, Event, Modifiers, PointerButton};
+    use egui_kittest::kittest::Queryable;
     use std::time::{Duration, Instant};
 
     let temp = tempfile::tempdir()?;
     let workspace = temp.path().canonicalize()?;
     fs::create_dir(workspace.join("sub"))?;
     fs::write(workspace.join("sub/thing.rs"), "line one\nhello")?;
-    let root = Dir::open_ambient_dir(&workspace, cap_std::ambient_authority())?;
     let store = ruca_sessions::Store::at(&workspace)?;
     let argv = [
         "/bin/sh", "-f", "-c",
@@ -660,11 +722,7 @@ fn command_click_uses_the_live_shells_osc7_folder_after_wide_text() -> io::Resul
         .with_size(egui::vec2(860., 400.))
         .build_ui_state(
             |ui, (terminal, opened)| {
-                let links = Workspace {
-                    path: &workspace,
-                    root: &root,
-                };
-                let (hit, _) = Terminal::show_in(terminal, ui, Some(links));
+                let (hit, _) = Terminal::show_in(terminal, ui, Some(&workspace), &[]);
                 if hit.is_some() {
                     *opened = hit;
                 }
@@ -683,6 +741,14 @@ fn command_click_uses_the_live_shells_osc7_folder_after_wide_text() -> io::Resul
     let width = h.ctx.fonts(|f| f.glyph_width(&font, 'M'));
     let pos = h.ctx.read_response(input).unwrap().rect.min + egui::vec2(4. + 8.5 * width, 10.);
     let modifiers = Modifiers::COMMAND | Modifiers::MAC_CMD;
+    // A click counts once the pane has said where the text leads.
+    h.input_mut().modifiers = modifiers;
+    h.input_mut().events.push(Event::PointerMoved(pos));
+    while h.query_by_label("sub/thing.rs:2").is_none() {
+        assert!(Instant::now() < deadline);
+        std::thread::sleep(Duration::from_millis(5));
+        h.step();
+    }
     for pressed in [true, false] {
         h.input_mut().modifiers = modifiers;
         h.input_mut().events.extend([

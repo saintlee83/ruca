@@ -194,11 +194,12 @@ impl ArtifactsPage {
     fn filters(&mut self, ui: &mut Ui) {
         let narrow = ui.available_width() < 660.;
         let search = |ui: &mut Ui, text: &mut String| {
-            ui.add(
+            let field = ui.add(
                 egui::TextEdit::singleline(text)
                     .hint_text("Search artifacts")
                     .desired_width(if narrow { f32::INFINITY } else { 198. }),
             );
+            crate::find::page_field(&field, text);
         };
         if narrow {
             search(ui, &mut self.search);

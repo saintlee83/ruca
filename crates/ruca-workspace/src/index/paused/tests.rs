@@ -93,10 +93,9 @@ fn a_rebase_says_which_step_it_is_at_and_what_became_of_it() {
     assert_eq!(read(&path).unwrap(), None);
     assert_eq!(subjects(&path), "tracked own one main base");
     assert_eq!(git(&path, &["stash", "list"]), "");
-    assert_eq!(
-        fs::read_to_string(path.join("tracked")).unwrap(),
-        "edited\n"
-    );
+    // Git can be set to end lines otherwise.
+    let edited = fs::read_to_string(path.join("tracked")).unwrap();
+    assert_eq!(edited.trim_end(), "edited");
 }
 
 #[test]

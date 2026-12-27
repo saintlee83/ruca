@@ -752,3 +752,55 @@ fn the_command_folds_the_children_of_the_open_workspace_or_else_its_parent_s() -
     assert_eq!(h.state().child_fold(), Some(children_key(&root)));
     Ok(())
 }
+
+#[test]
+fn the_order_without_the_list_in_view_is_the_one_it_shows() -> io::Result<()> {
+    let temp = tempfile::tempdir()?;
+    let (mut h, second) = two_projects(temp.path())?;
+    let first = h.state().workspace.clone().unwrap();
+    h.state_mut().collapsed.clear();
+    h.state_mut()
+        .metadata
+        .get_mut(&first.join("sibling"))
+        .unwrap()
+        .pinned = true;
+    let mut seen = std::collections::BTreeSet::new();
+    for group in [
+        Group::Project,
+        Group::None,
+        Group::Status,
+        Group::PullRequest,
+    ] {
+        let changes: [fn(&mut Desktop, &Path, &Path); 8] = [
+            |_, _, _| {},
+            |app, _, _| app.settings.cards.repeat_pinned = true,
+            |app, first, _| {
+                app.collapsed.insert(children_key(first));
+            },
+            |app, first, _| {
+                app.collapsed.insert(first.to_owned());
+            },
+            |app, _, _| app.collapsed.extend(app.card_group_keys()),
+            |app, _, second| app.settings.hidden_projects = vec![second.to_string_lossy().into()],
+            |app, _, second| app.settings.project_filter = vec![second.to_string_lossy().into()],
+            |app, _, _| app.filter = "nested".into(),
+        ];
+        for (at, change) in changes.into_iter().enumerate() {
+            let app = h.state_mut();
+            app.settings.view.group = group;
+            app.settings.cards.repeat_pinned = false;
+            app.settings.hidden_projects.clear();
+            app.settings.project_filter.clear();
+            app.collapsed.clear();
+            app.filter.clear();
+            change(app, &first, &second);
+            h.run_steps(2);
+            let drawn = h.state().card_order.clone();
+            assert!(h.state().listed_order() == drawn, "{at}");
+            seen.insert(drawn.into_iter().map(|(_, path)| path).collect::<Vec<_>>());
+        }
+    }
+    // The changes did change the list.
+    assert!(seen.len() > 5, "{}", seen.len());
+    Ok(())
+}

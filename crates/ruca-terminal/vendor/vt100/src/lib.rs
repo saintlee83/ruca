@@ -60,6 +60,7 @@ mod links;
 mod osc;
 mod parser;
 mod perform;
+mod picture;
 mod row;
 mod screen;
 mod term;
@@ -69,6 +70,7 @@ pub use callbacks::Callbacks;
 pub use cell::Cell;
 pub use osc::normalize_osc_terminators;
 pub use parser::Parser;
+pub use picture::{PictureCursor, PictureString, Strip, picture_rest};
 pub use screen::{
     CursorStyle, MouseProtocolEncoding, MouseProtocolMode, Screen,
 };
