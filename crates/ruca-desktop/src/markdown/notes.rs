@@ -385,7 +385,8 @@ impl Notes {
 /// `target` as it is written between the brackets: with a backslash before what Markdown would
 /// take for its own.
 pub(crate) fn written(target: &str) -> String {
-    if moved::read(target) == target {
+    // Written twice: one `*` alone means nothing, but the next link can have another.
+    if moved::read(&format!("{target}]] [[{target}")) == target {
         return target.to_owned();
     }
     let own = |c| "\\`*_~<&^".contains(c);

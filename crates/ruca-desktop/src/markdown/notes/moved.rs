@@ -1,7 +1,8 @@
 //! The links to notes that lead nowhere, or to another note, once files have another path, and how
 //! they are written to lead where they did.
 use super::*;
-use crate::{explorer, markdown};
+use crate::{markdown, search};
+use std::collections::BTreeSet;
 
 const ODD: &str = "It has a link that is written in a way Ruca cannot change.";
 
@@ -109,35 +110,40 @@ pub(crate) struct Moved {
     notes: HashMap<PathBuf, PathBuf>,
 }
 
-/// Where `path` was before `from` became `to`, if it was in that. Unless `exact`, `to` can be
-/// typed in other letter case or composed another way than the disk has it.
-fn back(path: &Path, from: &Path, to: &Path, exact: bool) -> Option<PathBuf> {
-    if exact {
-        return explorer::moved(path, to, from);
-    }
-    let same = |path: &Path| fold(&crate::slash_path(path));
-    let top: PathBuf = path.components().take(to.components().count()).collect();
-    (same(&top) == same(to))
-        .then(|| explorer::moved(path, &top, from))
-        .flatten()
-}
-
 impl Moved {
     /// `paths` are those of the notes now, and `moves` what became what, in that order. None if
     /// no note was in one.
     pub fn new(paths: &[PathBuf], moves: &[(PathBuf, PathBuf)]) -> Option<Self> {
         let mut were = paths.to_vec();
+        // In this order all that is in a folder follows it, so no move looks at every note.
+        let key = |path: &Path| PathBuf::from(fold(&crate::slash_path(path)));
+        let keys = were.iter().zip(0..).map(|(path, at)| (key(path), at));
+        let mut places: BTreeSet<(PathBuf, usize)> = keys.collect();
         for (from, to) in moves.iter().rev() {
-            let exact = were.iter().any(|path| path.starts_with(to));
-            for path in &mut were {
-                if let Some(was) = back(path, from, to, exact) {
-                    *path = was;
-                }
+            let top = key(to);
+            let inside = places.range((top.clone(), 0)..);
+            let inside = inside.take_while(|(path, _)| path.starts_with(&top));
+            let mut inside: Vec<_> = inside.cloned().collect();
+            // `to` can be typed in other letter case or composed another way than the disk has it.
+            if inside.iter().any(|(_, at)| were[*at].starts_with(to)) {
+                inside.retain(|(_, at)| were[*at].starts_with(to));
+            }
+            for place in inside {
+                places.remove(&place);
+                let was = &mut were[place.1];
+                let rest = was.components().skip(top.components().count());
+                *was = from.components().chain(rest).collect();
+                places.insert((key(was), place.1));
             }
         }
         let notes = were.iter().zip(paths).filter(|(was, now)| was != now);
         let notes: HashMap<_, _> = notes.map(|(was, now)| (was.clone(), now.clone())).collect();
-        (!notes.is_empty()).then(|| Self {
+        if notes.is_empty() {
+            return None;
+        }
+        // No link led to a file that has only now the ending or the folder of a note.
+        were.retain(|path| search::finds_note(path));
+        Some(Self {
             before: Notes::new(were),
             now: Notes::new(paths.to_vec()),
             notes,

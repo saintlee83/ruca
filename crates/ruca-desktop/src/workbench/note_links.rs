@@ -15,7 +15,7 @@ use std::{
     io,
     ops::Range,
     path::{Path, PathBuf},
-    sync::Arc,
+    sync::{Arc, atomic::AtomicBool},
     time::{Duration, Instant},
 };
 
@@ -75,7 +75,8 @@ impl NoteIndex {
                 let root = root.to_owned();
                 self.listing = Some(Job::start(ctx, move || {
                     let began = Instant::now();
-                    let notes = Notes::new(search::notes(&root));
+                    let notes = search::notes(&root, &AtomicBool::default()).collect();
+                    let notes = Notes::new(notes);
                     Ok((notes, began.elapsed()))
                 }));
             } else {
@@ -439,10 +440,11 @@ fn known<T>(list: &Option<Arc<T>>) -> Option<*const T> {
 /// those that hold it, and how many there are in all.
 fn titled(headings: &[Heading], typed: &str) -> (Vec<Row>, usize) {
     let typed = search::fold(typed.trim());
-    let place = |heading: &&Heading| search::fold(&heading.title).find(&typed);
-    let mut found: Vec<_> = headings.iter().filter(|h| place(h).is_some()).collect();
-    found.sort_by_key(|heading| place(heading) != Some(0));
-    let rows = found.iter().take(ROWS).map(|heading| Row {
+    let place = |heading: &Heading| search::fold(&heading.title).find(&typed);
+    let found = headings.iter().filter_map(|h| Some((place(h)? > 0, h)));
+    let mut found: Vec<_> = found.collect();
+    found.sort_by_key(|(inside, _)| *inside);
+    let rows = found.iter().take(ROWS).map(|(_, heading)| Row {
         name: heading.title.clone(),
         detail: format!("Heading {}", heading.level),
         with: heading.name.clone(),

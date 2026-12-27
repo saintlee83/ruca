@@ -441,6 +441,7 @@ fn a_long_search_can_be_stopped_and_does_not_interrupt() -> io::Result<()> {
     let (_running, stopped) = slow(&mut h, "Old.md", "New.md")?;
     answer(&mut h, "Stop");
     assert!(stopped.load(Ordering::Relaxed));
+    assert_eq!(search::notes(&dir, &stopped).next(), None);
     assert!(!asked(&h) && toast::said(&h.ctx).is_empty());
     rename(&mut h, "New.md", "Old.md")?;
 
@@ -480,6 +481,9 @@ fn a_question_waits_for_its_workspace_and_an_answer_outlives_ruca() -> io::Resul
     crate::tests::tree_read(&mut h);
     h.run_steps(3);
     assert!(h.query_by_label("Update links").is_none());
+    // What is renamed there does not take its place.
+    rename(&mut h, "start.md", "begin.md")?;
+    fs::rename(other.join("begin.md"), other.join("start.md"))?;
     h.state_mut().select_workspace(dir.clone());
     crate::tests::tree_read(&mut h);
     settle(&mut h);
@@ -490,6 +494,50 @@ fn a_question_waits_for_its_workspace_and_an_answer_outlives_ruca() -> io::Resul
     h.state().note_moves.finish();
     assert_eq!(text(&dir, "start.md"), "[[New]]");
     assert_eq!(fs::read_to_string(other.join("start.md"))?, "[[Old]]");
+    Ok(())
+}
+
+#[test]
+fn a_long_question_fits_a_small_window() -> io::Result<()> {
+    let temp = tempfile::tempdir()?;
+    let folder = "회의록과 자료를 모아 둔 아주 긴 이름의 폴더/그 안에 있는 또 하나의 긴 폴더";
+    let names: Vec<_> = (100..160)
+        .rev()
+        .map(|n| format!("{folder}/{n}번째 회의에서 나온 이야기를 적은 문서.md"))
+        .collect();
+    let mut files: Vec<(&str, &[u8])> = names
+        .iter()
+        .map(|name| (&**name, &b"[[Old]]"[..]))
+        .collect();
+    let broken: Vec<_> = (0..9).map(|n| format!("broken {n}.md")).collect();
+    files.extend(broken.iter().map(|name| (&**name, &b"[[Old]] \xff"[..])));
+    files.push(("Old.md", b""));
+    let (mut h, dir) = window(temp.path(), &files)?;
+    h.set_size(vec2(640., 400.));
+    for n in 0..6 {
+        moves(&mut h, |workspace| Prompt::Rename {
+            workspace,
+            path: if n == 0 {
+                "Old.md".into()
+            } else {
+                format!("New {n}.md").into()
+            },
+            name: format!("New {}.md", n + 1),
+        })?;
+    }
+    settle(&mut h);
+    let State::Asking(question, ..) = &h.state().note_moves.state else {
+        panic!("nothing is asked");
+    };
+    assert_eq!(question.files.len(), 60);
+    assert!(question.files.is_sorted() && question.left.is_sorted());
+    let button = h.get_by_label("Update links").rect();
+    assert!(
+        button.height() > 20. && button.bottom() < 400.,
+        "{button:?}"
+    );
+    answer(&mut h, "Update links");
+    assert_eq!(text(&dir, &names[0]), "[[New 6]]");
     Ok(())
 }
 

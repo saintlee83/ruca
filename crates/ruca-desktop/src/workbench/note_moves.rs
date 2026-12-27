@@ -145,18 +145,14 @@ pub(crate) struct NoteMoves {
     steps: Vec<Step>,
     state: State,
     updates: Vec<Update>,
+    /// Those of other workspaces that are to be settled when these are open again.
+    waiting: Vec<NoteMoves>,
 }
 
 impl NoteMoves {
     /// What was at `from` is at `to` now. `again` tells that Undo or Redo moved it.
     pub fn moved(&mut self, workspace: &Path, root: Identity, from: &Path, to: &Path, again: bool) {
-        let made_in = Some((workspace.to_owned(), root));
-        if self.made_in != made_in {
-            *self = Self {
-                made_in,
-                ..Default::default()
-            };
-        }
+        self.go_on_in(Some((workspace.to_owned(), root)));
         for update in &mut self.updates {
             let files = std::mem::take(&mut update.files).into_iter();
             let now = |path: PathBuf| explorer::moved(&path, from, to).unwrap_or(path);
@@ -173,11 +169,26 @@ impl NoteMoves {
         }
     }
 
+    fn go_on_in(&mut self, made_in: Option<(PathBuf, Identity)>) {
+        if self.made_in == made_in {
+            return;
+        }
+        let mut waiting = std::mem::take(&mut self.waiting);
+        let at = waiting.iter().position(|own| own.made_in == made_in);
+        let next = at.map(|at| waiting.swap_remove(at));
+        let last = std::mem::replace(self, next.unwrap_or_default());
+        if !last.steps.is_empty() {
+            waiting.push(last);
+        }
+        (self.made_in, self.waiting) = (made_in, waiting);
+    }
+
     /// Lets the files that a yes was for be written when no frame will come any more.
     pub fn finish(&self) {
         if let State::Writing(writing) = &self.state {
             writing.job.settle(END_LIMIT);
         }
+        self.waiting.iter().for_each(Self::finish);
     }
 
     /// The links in each file that were changed with a move which Undo or Redo makes again.
@@ -215,6 +226,14 @@ impl NoteMoves {
                 }
             }
         }
+    }
+}
+
+/// Takes away the notices about another workspace, and a click on one that nobody saw yet.
+fn hush(ctx: &Context) {
+    for notice in [LOOKING, FOUND, DONE] {
+        toast::dismiss(ctx, notice);
+        toast::acted(ctx, notice);
     }
 }
 
@@ -305,7 +324,8 @@ impl Look {
     fn holds_notes(&self, path: &Path) -> bool {
         let meta = self.root.symlink_metadata(path);
         if meta.is_ok_and(|meta| meta.is_dir()) {
-            !search::notes(&self.workspace.join(path)).is_empty()
+            let folder = self.workspace.join(path);
+            search::notes(&folder, &self.stop).next().is_some()
         } else {
             search::is_note(path)
         }
@@ -321,7 +341,8 @@ impl Look {
         if !moves.iter().any(|(_, to)| self.holds_notes(to)) {
             return found;
         }
-        let paths = search::notes(&self.workspace);
+        let mut paths: Vec<_> = search::notes(&self.workspace, &self.stop).collect();
+        paths.sort();
         let Some(moved) = Moved::new(&paths, moves) else {
             return found;
         };
@@ -418,22 +439,26 @@ impl Question {
                     ui.label(RichText::new(text).size(13.0).color(quiet));
                 };
                 ui.heading(&self.title);
-                say(ui, &self.about);
-                say(
-                    ui,
-                    "Links in these files lead nowhere now, or to another note:",
-                );
-                controls::line_list(ui, "changed", &self.files, String::clone);
-                if self.drafts {
+                let room = (ctx.screen_rect().height() - 150.0).max(100.0);
+                let area = egui::ScrollArea::vertical().auto_shrink([false, true]);
+                area.max_height(room).show(ui, |ui| {
+                    say(ui, &self.about);
                     say(
                         ui,
-                        "Unsaved edits change in the editor. Save them to keep the links.",
+                        "Links in these files lead nowhere now, or to another note:",
                     );
-                }
-                if !self.left.is_empty() {
-                    say(ui, "These files stay as they are:");
-                    controls::line_list(ui, "left", &self.left, String::clone);
-                }
+                    controls::line_list(ui, "changed", &self.files, String::clone);
+                    if self.drafts {
+                        say(
+                            ui,
+                            "Unsaved edits change in the editor. Save them to keep the links.",
+                        );
+                    }
+                    if !self.left.is_empty() {
+                        say(ui, "These files stay as they are:");
+                        controls::line_list(ui, "left", &self.left, String::clone);
+                    }
+                });
                 ui.add_space(8.0);
                 let (yes, no) = if busy {
                     ("Updating…", "Stop")
@@ -463,18 +488,26 @@ impl Question {
 
 impl Desktop {
     pub(crate) fn note_moves_frame(&mut self, ctx: &Context) {
-        let Some((workspace, root)) = &self.note_moves.made_in else {
+        let own = &mut self.note_moves;
+        if own.made_in.is_none() {
             return;
+        }
+        let open = self.workspace.as_ref().zip(self.explorer.as_ref());
+        let is_open = |own: &NoteMoves| {
+            let made_in = own.made_in.as_ref();
+            made_in.is_some_and(|(at, id)| open.is_some_and(|(w, tree)| w == at && tree.id == *id))
         };
-        let tree = self.explorer.as_ref().filter(|tree| tree.id == *root);
-        let here = self.workspace.as_ref() == Some(workspace) && tree.is_some();
+        if let Some(back) = own.waiting.iter().find(|own| is_open(own)) {
+            let made_in = back.made_in.clone();
+            own.go_on_in(made_in);
+            hush(ctx);
+        }
+        let here = is_open(own);
         let state = std::mem::take(&mut self.note_moves.state);
         self.note_moves.state = match state {
             State::Writing(writing) => self.note_links_written(ctx, writing),
             state if !here => {
-                for notice in [LOOKING, FOUND, DONE] {
-                    toast::dismiss(ctx, notice);
-                }
+                hush(ctx);
                 match state {
                     // It is asked when the workspace is open again.
                     State::Asking(question, changes, _) => {

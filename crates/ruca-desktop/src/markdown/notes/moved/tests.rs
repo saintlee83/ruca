@@ -81,6 +81,16 @@ fn two_notes_of_one_name_are_told_apart() {
 }
 
 #[test]
+fn a_file_that_becomes_a_note_was_none_before() {
+    for was in ["a.txt", ".old/a.md", "in/node_modules/a.md"] {
+        let found = after("[[a]] [[a.txt]]", &["a.md", "b/a.md"], &[(was, "a.md")]);
+        assert_eq!(found.as_deref(), Some("[[b/a]] [[a.txt]]"), "{was}");
+    }
+    let found = after("[[.github/a]]", &["a.md"], &[(".github/a.md", "a.md")]);
+    assert_eq!(found.as_deref(), Some("[[a]]"));
+}
+
+#[test]
 fn several_moves_are_followed_to_their_end() {
     let moves = [("A.md", "T.md"), ("B.md", "A.md"), ("T.md", "B.md")];
     let found = after("[[A]] [[B|b]] [[C]]", &["A.md", "B.md", "C.md"], &moves);
@@ -131,6 +141,8 @@ fn a_name_is_written_so_that_it_leads_there() {
             "{found}"
         );
     }
+    let found = after("[[Old]] and [[Old]]", &["a*b.md"], &[("Old.md", "a*b.md")]);
+    assert_eq!(found.as_deref(), Some("[[a\\*b]] and [[a\\*b]]"));
     // No link can have such a name, so the old ones stay for the user to change.
     assert_eq!(
         after("[[Old]]", &["a [b].md"], &[("Old.md", "a [b].md")]),
@@ -186,10 +198,17 @@ fn a_large_workspace_is_looked_through_soon() {
         .collect();
     let files: Vec<PathBuf> = files.iter().map(PathBuf::from).collect();
     let began = Instant::now();
-    let moves = [
-        ("old".into(), "docs".into()),
-        ("docs/7".into(), "docs/7".into()),
-    ];
+    // Many files can be dragged at once, and not all of them are notes.
+    let several = (0..2_000).map(|n| {
+        let kind = if n % 2 == 0 { "md" } else { "png" };
+        let name = format!("Note {n}.{kind}");
+        (
+            name.clone().into(),
+            format!("docs/{}/{name}", n % 100).into(),
+        )
+    });
+    let mut moves: Vec<_> = several.collect();
+    moves.push(("old".into(), "docs".into()));
     let moved = Moved::new(&files, &moves).unwrap();
     let text = "A line of text. [[old/7/Note 107]] `[[Note 1]]`\n".repeat(2_000);
     let anew = moved.rewrite(&text, None).unwrap().unwrap();

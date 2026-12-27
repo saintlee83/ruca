@@ -232,7 +232,7 @@ fn notes_that_git_ignores_are_found_but_no_link_and_no_hidden_folder() -> std::i
         std::os::unix::fs::symlink("../outside.md", root.join("link.md"))?;
         std::os::unix::fs::symlink("..", root.join("up"))?;
     }
-    let mut found = crate::search::notes(&root);
+    let mut found: Vec<_> = crate::search::notes(&root, &Default::default()).collect();
     found.sort();
     let expected = [
         ".github/Four.md",
@@ -242,6 +242,7 @@ fn notes_that_git_ignores_are_found_but_no_link_and_no_hidden_folder() -> std::i
         "private/Three.mdx",
     ];
     assert_eq!(found, expected.map(PathBuf::from));
+    assert!(found.iter().all(|path| crate::search::finds_note(path)));
     Ok(())
 }
 
