@@ -1367,7 +1367,7 @@ impl Chat {
         self.walk.begin(ui, field_id, editable, idle, asked);
         // Not only while it is editable: what is added while a message goes out stays behind.
         let takes = replyable && !viewing && !self.rewind.returns_to(self.current);
-        let region = selection::begin(ui, field_id, takes);
+        let region = selection::begin(ui, field_id, takes, workspace.active);
         // The composer stays at the bottom edge; the conversation scrolls above it.
         egui::TopBottomPanel::bottom(ui.id().with("chat-composer"))
             .frame(Frame::new().fill(p.background).inner_margin(Margin {
@@ -1579,9 +1579,11 @@ impl Chat {
                             let list = ui.scope(|ui| self.picker(ui, field_id, sessions, workspace, &here)).inner;
                             self.recall(ui, field_id, sessions, &here, list);
                             let focused = ui.memory(|m| m.has_focus(field_id));
-                            // Cancel a reply before Esc can interrupt a running turn.
+                            // Cancel a reply before Esc can interrupt a running turn. A selection
+                            // goes before both, by egui.
                             if !viewing && (active || self.replies.selected(self.current))
                                 && !composing && !self.find.open
+                                && !selection::live(ui.ctx(), field_id)
                                 && (focused || ui.memory(|m| m.focused().is_none()))
                                 && !egui::Popup::is_any_open(ui.ctx())
                                 && ui.input_mut(|i| {
@@ -2053,8 +2055,8 @@ impl Chat {
                 if jump {
                     self.walk.go_to_end();
                 }
-                let follows = self.walk.follows(self.transcript.follows())
-                    && !selection::live(ui.ctx(), field_id);
+                let selected = selection::live(ui.ctx(), field_id);
+                let follows = (self.walk).follows(ui.ctx(), self.transcript.follows(), selected);
                 let scrolls = self.walk.scrolls();
                 let salt = ("conversation-history", self.current, self.before);
                 let mut area = egui::ScrollArea::vertical()
@@ -2796,6 +2798,8 @@ impl Chat {
         if send {
             self.continuation.dismiss();
             self.transcript.dismiss(self.current);
+            // The view goes on to what was sent.
+            selection::clear(ui.ctx(), field_id);
         }
         // The next messages queued here are the user's own.
         self.held &= self.updated.is_none() || !self.queued.is_empty();

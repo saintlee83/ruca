@@ -817,3 +817,27 @@ fn selected_text_of_a_room_is_quoted_behind_what_is_written() -> io::Result<()> 
     f.h.get_by_label("Replies: Sage");
     Ok(())
 }
+
+#[test]
+fn a_room_waits_for_selected_text_and_goes_on_from_the_end() -> io::Result<()> {
+    use crate::chat::selection::tests::select;
+    let mut f = fixture(false)?;
+    let sage = f.bots[0];
+    let long = "More\n\n".repeat(60);
+    f.post(
+        "Long",
+        &[(sage, "completed", &format!("{long}The end"), None)],
+    )?;
+    f.refresh();
+    f.h.run_steps(4);
+    select(&mut f.h, "The end", "The end");
+    f.post("Next", &[(sage, "completed", &format!("{long}Over"), None)])?;
+    f.refresh();
+    f.h.run_steps(4);
+    let seen = |f: &Fixture, text| crate::chat::walk::tests::painted(&f.h, text).is_some();
+    assert!(seen(&f, "The end") && !seen(&f, "Over") && !f.h.state().room.at_end);
+    f.h.key_press(egui::Key::Escape);
+    f.h.run_steps(5);
+    assert!(seen(&f, "Over") && f.h.state().room.at_end);
+    Ok(())
+}

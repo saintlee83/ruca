@@ -147,12 +147,12 @@ pub(crate) fn pdf(ctx: &Context, source: crate::markdown::pdf::Source) {
     queue(ctx, Target::Pdf(Box::new(source)), Kind::Save, dialog);
 }
 
-/// Asks where a picture goes that has one of these endings.
-pub(crate) fn picture(ctx: &Context, name: String, endings: &[&str], bytes: Arc<[u8]>) {
+/// Asks where a picture goes that has one of these endings, unless another dialog is open.
+pub(crate) fn picture(ctx: &Context, name: String, endings: &[&str], bytes: Arc<[u8]>) -> bool {
     let dialog = rfd::AsyncFileDialog::new()
         .set_file_name(name)
         .add_filter("Image", endings);
-    queue(ctx, Target::Picture(bytes), Kind::Save, dialog);
+    queue(ctx, Target::Picture(bytes), Kind::Save, dialog)
 }
 
 pub(crate) fn folder(button: &Response, salt: impl Hash, start: Option<&Path>) -> Option<PathBuf> {

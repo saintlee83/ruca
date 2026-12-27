@@ -674,7 +674,7 @@ impl Room {
         let writable = self.editable() && !viewing && self.current.is_some();
         self.walk
             .begin(ui, self.field(), writable, workspace.active, false);
-        let region = selection::begin(ui, self.field(), writable);
+        let region = selection::begin(ui, self.field(), writable, workspace.active);
         let dock = egui::TopBottomPanel::bottom(ui.id().with(("room-dock", self.room)))
             .frame(Frame::new().inner_margin(Margin::symmetric(16, 10)))
             .show_separator_line(false);
@@ -701,7 +701,8 @@ impl Room {
         }
         // A jump to a match must win over following new answers.
         let finding = self.find.destination().is_some();
-        let follows = self.walk.follows(self.at_end) && !selection::live(ui.ctx(), self.field());
+        let selected = selection::live(ui.ctx(), self.field());
+        let follows = self.walk.follows(ui.ctx(), self.at_end, selected);
         let output = egui::ScrollArea::vertical()
             .id_salt(("room", self.room))
             .auto_shrink(false)
@@ -1125,6 +1126,7 @@ impl Room {
             crate::workbench::file_drop::composer(ui, area, cwd, field, to.id);
         }
         if send {
+            selection::clear(ui.ctx(), field);
             self.send(ui.ctx(), to, replies);
         }
         if stop_all {

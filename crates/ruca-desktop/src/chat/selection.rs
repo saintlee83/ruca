@@ -140,8 +140,9 @@ fn covered(ctx: &Context) -> bool {
 }
 
 /// Called before the text of a chat is drawn, and before its message box, which would take the
-/// keys. `takes` says whether that box can have a quote.
-pub(super) fn begin(ui: &Ui, chat: Id, takes: bool) -> Region {
+/// keys. `takes` says whether that box can have a quote, and `active` whether the keys are for
+/// this chat: beside it, they may be for a terminal or for the lines of a diff.
+pub(super) fn begin(ui: &Ui, chat: Id, takes: bool, active: bool) -> Region {
     let ctx = ui.ctx();
     let layer = ui.layer_id();
     let mut region = Region {
@@ -154,6 +155,11 @@ pub(super) fn begin(ui: &Ui, chat: Id, takes: bool) -> Region {
     let mut state = State::load(ctx);
     state.drawn = Some(chat);
     if state.of(chat, ctx.cumulative_pass_nr()) {
+        // egui has let go of it since. An end that went out of view was missing from it by then.
+        let stays = state.held || state.chosen || state.kept.is_some() || covered(ctx);
+        if !stays && !LabelSelectionState::load(ctx).has_selection() {
+            state.now = None;
+        }
         let [pressed, down, released] = ctx.input(|i| {
             let button = PointerButton::Secondary;
             [
@@ -182,6 +188,7 @@ pub(super) fn begin(ui: &Ui, chat: Id, takes: bool) -> Region {
             }
         }
         region.add = takes
+            && active
             && state.now.is_some()
             && !covered(ctx)
             && ctx.input_mut(|i| !i.modifiers.alt && i.consume_shortcut(&KEYS));
@@ -225,6 +232,8 @@ pub(super) fn end(ui: &Ui, region: Region) -> Option<String> {
         } else if mine {
             state.now = None;
         } else {
+            state.drawn = None;
+            state.store(ctx);
             return None;
         }
     }
@@ -244,9 +253,7 @@ pub(super) fn end(ui: &Ui, region: Region) -> Option<String> {
         if offered.text.len() > LIMIT {
             toast::info(ctx, TOO_LONG);
         } else {
-            let mut selection = LabelSelectionState::load(ctx);
-            selection.clear_selection();
-            selection.store(ctx);
+            clear(ctx, region.chat);
             state.now = None;
             // What is written next is no part of the quote.
             state.quote = Some(format!("{}\n", quote(&offered.text)));
@@ -269,6 +276,10 @@ pub(super) fn end(ui: &Ui, region: Region) -> Option<String> {
         .style(menu_style)
         .open_memory(asked.then_some(SetOpenCommand::Bool(true)))
         .show(rows);
+    // A menu of what is drawn next is not for this text.
+    let mut state = State::load(ctx);
+    state.drawn = None;
+    state.store(ctx);
     ready
 }
 
@@ -276,6 +287,15 @@ pub(super) fn end(ui: &Ui, region: Region) -> Option<String> {
 pub(super) fn live(ctx: &Context, chat: Id) -> bool {
     let state = State::load(ctx);
     state.of(chat, ctx.cumulative_pass_nr()) && state.now.is_some()
+}
+
+/// Lets go of the text that is selected in this chat.
+pub(super) fn clear(ctx: &Context, chat: Id) {
+    if live(ctx, chat) {
+        let mut selection = LabelSelectionState::load(ctx);
+        selection.clear_selection();
+        selection.store(ctx);
+    }
 }
 
 /// The rows for the selected text in a context menu of the chat that is being drawn.
@@ -327,14 +347,12 @@ fn glyphs(row: &Row, marked: Rangef) -> impl Iterator<Item = char> + '_ {
         .map(|g| g.chr)
 }
 
-/// What stands between two highlighted rows of different labels, the second perhaps in the
-/// next `cell` of a table, or in the row below `cells`.
-fn between(last: Rect, next: Rect, cell: bool, cells: bool) -> &'static str {
+/// What stands between two highlighted rows of different labels, the first perhaps in the `cells`
+/// of a table.
+fn between(last: Rect, next: Rect, cells: bool) -> &'static str {
     let apart = last.height() * if cells { 1. } else { 0.5 };
     let line = last.y_range().contains(next.center().y) || next.y_range().contains(last.center().y);
-    if cell && next.top() < last.bottom() {
-        "\t"
-    } else if line && (next.left() - last.right()).abs() < 1. {
+    if line && (next.left() - last.right()).abs() < 1. {
         // The words of a line, and the code and links in it, touch.
         ""
     } else if line {
@@ -358,7 +376,9 @@ fn read(ui: &Ui, from: ShapeIdx) -> Option<Selected> {
     let field = field.map(|field| field.rect.expand(1.));
     let (mut text, mut rows) = (String::new(), vec![]);
     let mut last: Option<Rect> = None;
-    let mut cell = false;
+    // Whether the last line is a row of a table, and a blank line below such a row. That one goes
+    // if the table goes on: an empty cell is less high than the others.
+    let (mut cells, mut gap) = (false, None);
     ctx.graphics(|graphics| {
         let Some(list) = graphics.get(layer) else {
             return;
@@ -386,21 +406,39 @@ fn read(ui: &Ui, from: ShapeIdx) -> Option<Selected> {
             let (Some(first), Some(end)) = (lines.first(), lines.last()) else {
                 continue;
             };
-            // Markdown breaks its lines, and ends the cells of a table, with labels that hold
-            // nothing else.
-            cell |= words.len() > 1 && words.chars().all(|c| c == ' ');
-            if words.chars().all(|c| c == '\n') || cell && words.trim().is_empty() {
+            // Markdown breaks its lines, indents its lists and keeps the cells of a table apart
+            // with labels that hold nothing else.
+            let apart = label.galley.text() == "  ";
+            let next_cell = apart && words == "  ";
+            let blank = words.chars().all(|c| c == ' ') && (apart || words.len() > 1);
+            if words.chars().all(|c| c == '\n') || blank && !next_cell {
                 continue;
             }
             // Text that goes on in the next line has an empty row left in this one.
             let wrapped = first.0.row.glyphs.is_empty() && !first.0.row.ends_with_newline;
-            if let Some(last) = last.filter(|_| !wrapped) {
-                let cells = text.rsplit('\n').next().unwrap_or_default().contains('\t');
-                text.push_str(between(last, place(first), cell, cells));
+            let row = |last: &Rect| (cells || next_cell) && place(first).top() < last.bottom();
+            if let Some(last) = last.filter(|last| !wrapped && !row(last)) {
+                let space = between(last, place(first), cells);
+                if space.starts_with('\n') {
+                    if cells {
+                        text.truncate(text.trim_end_matches('\t').len());
+                    }
+                    gap = (cells && space == "\n\n").then_some(text.len());
+                    cells = false;
+                }
+                text.push_str(space);
             }
-            cell = false;
-            text.push_str(&words);
             last = Some(place(end));
+            if next_cell {
+                if let Some(at) = gap.take() {
+                    text.remove(at);
+                }
+                // One for each cell, also for the empty ones.
+                text.push('\t');
+                cells = true;
+                continue;
+            }
+            text.push_str(&words);
             rows.extend(
                 lines
                     .iter()

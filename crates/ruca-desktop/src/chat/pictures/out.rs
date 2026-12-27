@@ -159,7 +159,9 @@ pub(crate) fn poll(ctx: &Context) {
                 }
                 Done::Read(file) => {
                     let (name, endings) = named(&file)?;
-                    picker::picture(ctx, name, endings, file.bytes);
+                    if !picker::picture(ctx, name, endings, file.bytes) {
+                        return Err(io::Error::other("Another file dialog is open."));
+                    }
                 }
                 Done::Saved(to) => toast::info(ctx, format!("Saved to {}", to.display())),
             }

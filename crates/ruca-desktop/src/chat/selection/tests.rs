@@ -1,5 +1,5 @@
 use super::*;
-use crate::chat::{Chat, Provider, Turn, edit_cards, steps};
+use crate::chat::{Chat, Provider, Turn, Workspace, appearance, edit_cards, steps};
 use egui::{Event, ImeEvent, OutputCommand, Pos2, text::CCursor};
 use egui_kittest::{Harness, kittest::Queryable};
 use ruca_sessions::{Store, Uuid};
@@ -45,6 +45,11 @@ fn turn(number: u64, answer: &str) -> Turn {
     }
 }
 
+/// Set while the keyboard is for something beside the chats.
+fn aside() -> Id {
+    Id::new("aside")
+}
+
 /// The same chat in as many panes, side by side, with one finished turn.
 fn window(root: &Path, answer: &str, panes: usize) -> io::Result<Window> {
     let store = Store::at(&root.join("profile"))?;
@@ -70,7 +75,18 @@ fn window(root: &Path, answer: &str, panes: usize) -> io::Result<Window> {
                     ui.scope_builder(pane, |ui| {
                         // As if just read: no worker is started for it.
                         chat.updated = Some(Instant::now());
-                        chat.show(ui, &store, &cwd, &mut width, None);
+                        let workspace = Workspace {
+                            active: ui.data(|d| d.get_temp::<bool>(aside())).is_none(),
+                            cwd: &cwd,
+                            files: None,
+                            pictures: None,
+                            peers: &[],
+                            drafts: None,
+                            changed_files: true,
+                            behavior: Default::default(),
+                        };
+                        let look = &mut appearance::Preferences::default();
+                        chat.show_styled(ui, &store, workspace, &mut width, look, None);
                     });
                 }
             },
@@ -105,9 +121,9 @@ pub(in crate::chat) fn places<S>(h: &Harness<'_, S>, words: &str) -> Vec<[Pos2; 
 
 #[track_caller]
 fn place<S>(h: &Harness<'_, S>, words: &str) -> [Pos2; 2] {
-    *places(h, words)
-        .first()
-        .unwrap_or_else(|| panic!("{words:?} is not in view"))
+    let found = places(h, words);
+    assert!(!found.is_empty(), "{words:?} is not in view");
+    found[0]
 }
 
 fn button<S>(h: &mut Harness<'_, S>, at: Pos2, button: PointerButton, pressed: bool) {
@@ -203,6 +219,8 @@ fn what_is_highlighted_is_quoted_and_nothing_is_sent_or_lost() -> io::Result<()>
     h.state_mut()[0].prompt = "Look at this:".into();
     select(&mut h, "Second paragraph", "Second paragraph");
     assert_eq!(highlighted(&h).as_deref(), Some("Second paragraph"));
+    // A menu that something beside the chat opens is not for this text.
+    assert!(State::load(&h.ctx).drawn.is_none());
     // It stands above the text, and does not cover it.
     let control = h.get_by_label(LABEL).rect();
     assert!(control.bottom() < place(&h, "Second paragraph")[1].y);
@@ -257,6 +275,19 @@ fn a_selection_over_every_kind_of_block_reads_as_it_looks() -> io::Result<()> {
         "{quoted}"
     );
     assert!(quoted.ends_with("> 한글 문장과 🎉 끝\n\n"), "{quoted}");
+    Ok(())
+}
+
+#[test]
+fn a_table_keeps_its_columns_when_cells_are_empty() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let answer = "Before.\n\n| | Old | New |\n|---|---|---|\n| Apple | | fresh |\n\
+        | Pear | **not** *so* bad | ripe |\n| Plum | dry | |\n| | | last |\n\nAfter.";
+    let mut h = window(root.path(), answer, 1)?;
+    select(&mut h, "Before", "After.");
+    let whole = "Before.\n\n\tOld\tNew\nApple\t\tfresh\nPear\tnot so bad\tripe\nPlum\tdry\n\
+        \t\tlast\n\nAfter.";
+    assert_eq!(highlighted(&h).as_deref(), Some(whole));
     Ok(())
 }
 
@@ -405,6 +436,175 @@ fn a_selection_stays_while_the_answer_grows_and_the_view_with_it() -> io::Result
     button(&mut h, on, PointerButton::Primary, false);
     h.run_steps(4);
     assert_eq!(h.state()[0].prompt, "> The newest words\n\n");
+    Ok(())
+}
+
+/// A turn that still runs, longer than the window, with its end in view.
+fn running(root: &Path) -> io::Result<Window> {
+    let mut h = window(root, &"A line to read.\n\n".repeat(60), 1)?;
+    let last = h.state_mut()[0].turns.last_mut().unwrap();
+    last.state = "running".into();
+    last.answer.push_str("The newest words");
+    h.run_steps(4);
+    Ok(h)
+}
+
+/// Selects the end of what a running turn has written, which then goes on out of view.
+#[track_caller]
+fn left_behind(h: &mut Window, words: &str) {
+    select(h, words, words);
+    grow(h);
+    assert!(painted(h) && !follows(h));
+}
+
+fn grow(h: &mut Window) {
+    let last = h.state_mut()[0].turns.last_mut().unwrap();
+    let count = last.answer.matches("Part").count();
+    last.answer.push_str(&"\n\nAnd more of it.".repeat(12));
+    last.answer.push_str(&format!("\n\nPart {count}"));
+    h.run_steps(4);
+}
+
+fn follows(h: &Window) -> bool {
+    h.state()[0].transcript.follows()
+}
+
+#[test]
+fn new_output_is_followed_again_once_the_selection_is_gone() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let mut h = running(root.path())?;
+    left_behind(&mut h, "The newest words");
+    // This Escape is for the selection only, and does not stop the turn.
+    h.key_press(Key::Escape);
+    h.run_steps(5);
+    assert!(follows(&h) && !painted(&h));
+    place(&h, "Part 0");
+    assert!(h.state()[0].error.is_none());
+
+    // A click beside the text. The view waits for a second one, which would select a word.
+    left_behind(&mut h, "Part 0");
+    let words = place(&h, "Part 0");
+    let beside = words[1] + vec2(200., 0.);
+    button(&mut h, beside, PointerButton::Primary, true);
+    // Any longer, and it is no click.
+    h.step();
+    button(&mut h, beside, PointerButton::Primary, false);
+    let now = h.ctx.input(|i| i.time);
+    for later in [0.1, 0.2] {
+        h.input_mut().time = Some(now + later);
+        h.step();
+    }
+    h.input_mut().time = None;
+    assert!(!painted(&h));
+    assert_eq!(place(&h, "Part 0"), words);
+    h.run_steps(6);
+    assert!(follows(&h));
+
+    left_behind(&mut h, "Part 1");
+    keys(&mut h);
+    h.run_steps(2);
+    assert!(follows(&h));
+    left_behind(&mut h, "Part 2");
+    add(&mut h);
+    h.run_steps(4);
+    assert!(follows(&h));
+    grow(&mut h);
+    assert!(follows(&h));
+    assert_eq!(h.state()[0].prompt, "> Part 1\n\n> Part 2\n\n");
+    Ok(())
+}
+
+#[test]
+fn who_scrolls_away_from_a_selection_stays_there() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let mut h = running(root.path())?;
+    left_behind(&mut h, "The newest words");
+    // The scroll bar, above its handle.
+    let bar = egui::pos2(816., 200.);
+    button(&mut h, bar, PointerButton::Primary, true);
+    h.run_steps(3);
+    button(&mut h, bar, PointerButton::Primary, false);
+    h.run_steps(6);
+    assert!(places(&h, "The newest words").is_empty() && places(&h, "Part 0").is_empty());
+    assert!(!painted(&h) && !follows(&h));
+    grow(&mut h);
+    assert!(!follows(&h));
+    Ok(())
+}
+
+#[test]
+fn a_message_sent_beside_a_selection_is_shown() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let mut h = running(root.path())?;
+    left_behind(&mut h, "The newest words");
+    h.input_mut().events.push(Event::Text("Go on".into()));
+    h.run_steps(3);
+    assert!(painted(&h) && !follows(&h));
+    h.key_press(Key::Enter);
+    h.run_steps(5);
+    assert_eq!(h.state()[0].queued.len(), 1);
+    assert!(!painted(&h) && follows(&h));
+    grow(&mut h);
+    assert!(follows(&h));
+    Ok(())
+}
+
+#[test]
+fn an_end_that_has_just_gone_out_of_view_leaves_nothing_to_add() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let more = "\n\nMore.".repeat(40);
+    let mut h = window(root.path(), &format!("First words.{more}\n\nThe end"), 1)?;
+    let lines = places(&h, "More.");
+    let (from, to) = (lines[lines.len() - 9][0], place(&h, "The end")[1]);
+    drag(&mut h, from, to);
+    let whole = highlighted(&h).unwrap();
+    assert_eq!(whole, format!("{}The end", "More.\n\n".repeat(9)));
+    let mut steps = 0;
+    while LabelSelectionState::load(&h.ctx).has_selection() {
+        h.input_mut().events.push(Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point,
+            delta: vec2(0., 60.),
+            modifiers: Modifiers::NONE,
+        });
+        h.step();
+        steps += 1;
+        assert!(steps < 100);
+    }
+    // egui has just let go of it, with only the other end in view. The harness would send the
+    // modifiers a frame ahead.
+    h.input_mut().events.push(Event::Key {
+        key: KEYS.logical_key,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers: KEYS.modifiers,
+    });
+    h.run_steps(4);
+    assert_eq!(h.state()[0].prompt, "");
+    Ok(())
+}
+
+#[test]
+fn the_end_of_a_long_quote_is_in_view_and_the_keys_are_for_the_chat_in_use() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let lines: Vec<_> = (100..140).map(|n| format!("line {n}")).collect();
+    let mut h = window(root.path(), &format!("```\n{}\n```", lines.join("\n")), 1)?;
+    select(&mut h, "line 105", "line 135");
+    keys(&mut h);
+    h.run_steps(6);
+    assert_eq!(
+        h.state()[0].prompt,
+        format!("> {}\n\n", lines[5..36].join("\n> "))
+    );
+    place(&h, "> line 135");
+    assert!(places(&h, "> line 105").is_empty());
+
+    // Something beside the chat has the keyboard, such as a terminal or a diff.
+    let before = h.state()[0].prompt.clone();
+    select(&mut h, "line 139", "line 139");
+    h.ctx.data_mut(|d| d.insert_temp(aside(), true));
+    keys(&mut h);
+    assert_eq!(h.state()[0].prompt, before);
     Ok(())
 }
 
