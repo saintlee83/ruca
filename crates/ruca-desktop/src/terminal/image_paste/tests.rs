@@ -62,7 +62,7 @@ fn paste_paths_are_private_quoted_and_ordered_before_input() -> io::Result<()> {
             sent.extend_from_slice(input);
             Ok(())
         })?;
-        let word = shell_word(&path).unwrap();
+        let word = safe_word(&path).unwrap();
         #[cfg(unix)]
         assert!(word.contains(r"Ruca'\''s 한글 $(a)"));
         #[cfg(windows)]
@@ -105,7 +105,7 @@ fn failed_pastes_leave_no_file_or_phantom_input() -> io::Result<()> {
         };
         let failed = wait(&mut images, |input| {
             assert!(reject, "over-quota image sent");
-            assert_eq!(input, format!("{} ", shell_word(&path).unwrap()).as_bytes());
+            assert_eq!(input, format!("{} ", safe_word(&path).unwrap()).as_bytes());
             Err(io::Error::other("session ended"))
         });
         assert!(failed.is_err());

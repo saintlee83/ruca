@@ -164,7 +164,7 @@ fn read_pipe(mut reader: io::PipeReader, end: Instant) -> io::Result<Vec<u8>> {
     }
 }
 
-pub(super) fn offer() -> io::Result<Option<Reader>> {
+pub(super) fn offer(pick: super::Pick) -> io::Result<Option<Reader>> {
     let connection = Connection::connect_to_env().map_err(io::Error::other)?;
     let (globals, mut queue) =
         registry_queue_init::<State>(&connection).map_err(io::Error::other)?;
@@ -198,7 +198,7 @@ pub(super) fn offer() -> io::Result<Option<Reader>> {
     let Some(mimes) = state.types.remove(&selection.id()) else {
         return Ok(None);
     };
-    let Some(index) = super::select(&mimes) else {
+    let Some(index) = pick(&mimes) else {
         return Ok(None);
     };
     let mime = mimes[index].clone();

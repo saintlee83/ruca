@@ -21,6 +21,7 @@ mod search;
 mod selection;
 mod session_title;
 mod work;
+use crate::job::Job;
 use crate::terminal_session::{Attachment, Copied};
 use crate::theme;
 pub(crate) use agent_state::AgentSession;
@@ -146,6 +147,8 @@ pub struct Terminal {
     pub note: Option<(&'static str, Instant)>,
     /// Recent pasted and dropped images, newest last.
     images: Vec<Chip>,
+    /// Pictures whose paths were typed, which are still read.
+    previews: Vec<Job<Vec<std::path::PathBuf>>>,
     pasted: Option<Box<image_paste::Images>>,
     /// Orca's search choices: Case sensitive and Regex.
     pub find_case: bool,
@@ -378,6 +381,7 @@ impl Terminal {
             retry: None,
             note: None,
             images: vec![],
+            previews: vec![],
             pasted: None,
             find_case: false,
             find_regex: false,
@@ -619,6 +623,8 @@ impl Terminal {
         if self.explicit_image(ctx) {
             return;
         }
+        // This pane was maybe drawn without the keyboard, but takes copied files too.
+        image_paste::arm(ctx, self.input_id());
         ctx.send_viewport_cmd(egui::ViewportCommand::RequestPaste);
     }
 
@@ -651,6 +657,19 @@ impl Terminal {
         let words = drop_words(root, paths)?;
         let bracketed = self.session.with_screen(|s| s.bracketed_paste());
         self.send_input(&paste(&words, bracketed))
+    }
+
+    /// Types the full paths of files from another app, dropped here or copied there. One whose
+    /// name is not safe to type is left out, and the others go.
+    fn type_files(&mut self, ctx: &egui::Context, paths: &[std::path::PathBuf]) {
+        let words: Vec<String> = paths.iter().filter_map(|path| safe_word(path)).collect();
+        self.error = (words.len() < paths.len()).then(|| {
+            "A path was not typed: its name holds characters that are not safe in a shell.".into()
+        });
+        self.preview_images(ctx, paths);
+        if !words.is_empty() {
+            self.paste(&(words.join(" ") + " "));
+        }
     }
 
     /// Pastes text at the program's prompt without running it.
@@ -1107,38 +1126,8 @@ impl Terminal {
             .pointer_latest_pos()
             .map_or(focused, |_| ui.rect_contains_pointer(rect));
         if running && here && !dropped.is_empty() {
-            let paths = dropped.iter().filter_map(|file| file.path.as_deref());
-            let words: Vec<String> = paths.clone().filter_map(shell_word).collect();
-            if words.len() < paths.count() {
-                self.error = Some(
-                    "A dropped path was not typed: its name holds characters a shell reads \
-                     however the path is quoted."
-                        .into(),
-                );
-            }
-            // Pictures are kept as chips over the pane, their bytes registered once.
-            for path in dropped.iter().filter_map(|file| file.path.as_deref()) {
-                let picture = path.extension().and_then(|e| e.to_str()).is_some_and(|e| {
-                    ["png", "jpg", "jpeg"].contains(&e.to_ascii_lowercase().as_str())
-                });
-                let small = std::fs::metadata(path).is_ok_and(|m| m.len() < 20 << 20);
-                if picture
-                    && small
-                    && let Ok(bytes) = std::fs::read(path)
-                {
-                    ui.ctx().include_bytes(image_uri(path), bytes);
-                    self.remember_image(Chip {
-                        path: path.to_owned(),
-                        preview: None,
-                    });
-                }
-            }
-            let bracketed = self.session.with_screen(|s| s.bracketed_paste());
-            if !words.is_empty()
-                && let Err(err) = self.send_input(&paste(&(words.join(" ") + " "), bracketed))
-            {
-                self.error = Some(err.to_string());
-            }
+            let paths = dropped.into_iter().filter_map(|file| file.path);
+            self.type_files(ui.ctx(), &paths.collect::<Vec<_>>());
         }
         if focused {
             keyboard::ime::before_input(ui.ctx(), Some(response.id));
@@ -1180,10 +1169,15 @@ impl Terminal {
                         self.keyboard.control(&event, press, mode)
                     }
                     Event::Text(s) if self.preedit.is_empty() => mode.text(&s),
-                    // egui-winit marks the exact position of an image-only
-                    // request, even between two keystrokes in this frame.
+                    // egui-winit marks the exact position of a request for copied files or
+                    // an image alone, even between two keystrokes in this frame.
                     Event::Paste(s) if s.is_empty() => {
-                        if running {
+                        if running && let Some(files) = self.keyboard_files(ui.ctx()) {
+                            self.selection = None;
+                            self.drag = None;
+                            self.feel.typed = true;
+                            self.type_files(ui.ctx(), &files);
+                        } else if running {
                             self.keyboard_image(ui.ctx());
                         }
                         continue;
@@ -1259,9 +1253,12 @@ impl Terminal {
                     }
                 }
             }
-            if running && self.preedit.is_empty() {
+            if running {
                 #[cfg(any(not(target_os = "macos"), test))]
-                egui_winit::clipboard::retain_copy_cut_keys(ui.ctx(), response.id);
+                if self.preedit.is_empty() {
+                    egui_winit::clipboard::retain_copy_cut_keys(ui.ctx(), response.id);
+                }
+                // Files go in beside an unfinished syllable, as text does. A picture does not.
                 image_paste::arm(ui.ctx(), self.input_id());
             }
         }
@@ -1443,6 +1440,34 @@ impl Terminal {
             }
         }
         (opened, response)
+    }
+
+    /// Reads the pictures among `paths`, their bytes registered once, to keep them as chips over
+    /// the pane. They can be on a slow disk, or have to be downloaded first.
+    fn preview_images(&mut self, ctx: &egui::Context, paths: &[std::path::PathBuf]) {
+        let picture = |path: &&std::path::PathBuf| {
+            let kind = path.extension().and_then(|e| e.to_str());
+            kind.is_some_and(|e| ["png", "jpg", "jpeg"].contains(&e.to_ascii_lowercase().as_str()))
+        };
+        let pictures: Vec<_> = paths.iter().filter(picture).cloned().collect();
+        if pictures.is_empty() {
+            return;
+        }
+        let draw = ctx.clone();
+        self.previews.push(Job::start(ctx, move || {
+            let small = |path: &std::path::PathBuf| {
+                std::fs::metadata(path).is_ok_and(|m| m.is_file() && m.len() < 20 << 20)
+            };
+            // More than the last four are never shown.
+            let read = pictures.into_iter().rev().filter(small).take(4);
+            let read = read.filter_map(|path| {
+                draw.include_bytes(image_uri(&path), std::fs::read(&path).ok()?);
+                Some(path)
+            });
+            let mut read: Vec<_> = read.collect();
+            read.reverse();
+            Ok(read)
+        }));
     }
 
     fn remember_image(&mut self, chip: Chip) {
@@ -1807,16 +1832,20 @@ fn rgb(value: u32) -> Color32 {
 fn drop_words(root: &Path, paths: &[std::path::PathBuf]) -> io::Result<String> {
     let mut words = String::new();
     for relative in paths {
-        let path = root.join(relative);
-        let word = path
-            .to_str()
-            .filter(|text| !text.chars().any(char::is_control))
-            .and_then(|_| shell_word(&path))
+        let word = safe_word(&root.join(relative))
             .ok_or_else(|| io::Error::other("A path cannot be safely typed into this shell."))?;
         words.push_str(&word);
         words.push(' ');
     }
     Ok(words)
+}
+
+/// A path quoted for a shell, unless its name could press a key there: a paste turns a line
+/// break into Enter.
+fn safe_word(path: &Path) -> Option<String> {
+    let text = path.to_str()?;
+    let keys = text.chars().any(char::is_control);
+    if keys { None } else { shell_word(path) }
 }
 
 /// A path as a shell would need it typed: quoted when it holds anything a shell reads.
@@ -1827,11 +1856,19 @@ pub(crate) fn shell_word(path: &Path) -> Option<String> {
         return windows_word(&text);
     }
     let plain = |c: char| c.is_ascii_alphanumeric() || "_-./:@%+=,".contains(c);
-    Some(if !text.is_empty() && text.chars().all(plain) {
-        text.into_owned()
-    } else {
-        format!("'{}'", text.replace('\'', "'\\''"))
-    })
+    if !text.is_empty() && text.chars().all(plain) {
+        return Some(text.into_owned());
+    }
+    let mut word = String::from("'");
+    for c in text.chars() {
+        match c {
+            '\'' => word.push_str(r"'\''"),
+            // In fish a backslash can keep single quotes open. In double quotes all read it alike.
+            '\\' => word.push_str(r#"'"\\"'"#),
+            c => word.push(c),
+        }
+    }
+    Some(word + "'")
 }
 
 /// A path for a pane that may run PowerShell or cmd. Neither has a quoting the other reads
@@ -2346,6 +2383,23 @@ mod tests {
         assert_eq!(word("/tmp/my file.rs"), "'/tmp/my file.rs'");
         assert_eq!(word("it's $HOME"), "'it'\\''s $HOME'");
         assert_eq!(word("한글/경로"), "'한글/경로'");
+        // In fish, single quotes around these would stay open or lose a backslash.
+        assert_eq!(word(r"a\"), r#"'a'"\\"''"#);
+        for name in [
+            r"a\",
+            r"\'; id; '",
+            r"a\\b",
+            "`id` $(id) \"!x\" *",
+            "-n",
+            "~",
+            "#",
+        ] {
+            let read = std::process::Command::new("sh")
+                .args(["-c", &format!("printf '%s|' {}", word(name))])
+                .output()
+                .unwrap();
+            assert_eq!(String::from_utf8_lossy(&read.stdout), format!("{name}|"));
+        }
     }
 
     #[test]

@@ -134,15 +134,36 @@ fn copy_in(from: &Path, to: &Path) -> io::Result<()> {
         }
         Ok(())
     } else if meta.is_file() {
-        fs::copy(from, to).map(drop)
+        fs::copy(from, to)?;
+        #[cfg(target_os = "macos")]
+        unlock(to)?;
+        Ok(())
     } else {
         Ok(())
     }
 }
 
-/// Orca's import of a file or folder dropped from the system: copied into `folder` of the
-/// workspace under its own name, never over something already there. Links inside a
-/// folder copied are left out. The copy shows only once it is whole.
+/// The copy of a file that is locked in the Finder is locked too, so that it could neither get
+/// its name nor be taken away again.
+#[cfg(target_os = "macos")]
+fn unlock(file: &Path) -> io::Result<()> {
+    use std::os::{macos::fs::MetadataExt, unix::ffi::OsStrExt};
+    let flags = file.symlink_metadata()?.st_flags();
+    let locks = libc::UF_IMMUTABLE | libc::UF_APPEND;
+    if flags & locks == 0 {
+        return Ok(());
+    }
+    let file = std::ffi::CString::new(file.as_os_str().as_bytes())?;
+    // SAFETY: the path is a C string that outlives the call.
+    match unsafe { libc::chflags(file.as_ptr(), flags & !locks) } {
+        0 => Ok(()),
+        _ => Err(io::Error::last_os_error()),
+    }
+}
+
+/// Orca's import of a file or folder dropped from the system, or copied in a file manager: it is
+/// copied into `folder` of the workspace under its own name, or that of a copy if something is
+/// already there. Links inside a folder copied are left out. The copy shows only once it is whole.
 // shortcut: another program that moves `folder` meanwhile makes this fail and leaves the
 // part copied in it; copy through folder handles if that ever matters. Ruca itself waits.
 pub fn import(workspace: &Path, source: &Path, folder: &Path) -> io::Result<PathBuf> {
@@ -159,28 +180,36 @@ pub fn import(workspace: &Path, source: &Path, folder: &Path) -> io::Result<Path
         return Err(io::Error::other("A folder cannot be copied into itself."));
     }
     let shown = name.to_string_lossy();
-    let kind = source.symlink_metadata()?.file_type();
+    let failed = |e: io::Error| io::Error::new(e.kind(), format!("{shown} was not copied in: {e}"));
+    let kind = source.symlink_metadata().map_err(failed)?.file_type();
     if !kind.is_file() && !kind.is_dir() {
         return Err(io::Error::other(format!(
             "{shown} is a link or a special file, which cannot be copied in."
         )));
     }
-    let taken = || io::Error::other(format!("{shown} is already there."));
-    let target = into.join(name);
-    if target.symlink_metadata().is_ok() {
-        return Err(taken());
-    }
     let stage = tempfile::Builder::new()
         .prefix(".ruca-import-")
-        .tempdir_in(&into)?;
+        .tempdir_in(&into)
+        .map_err(failed)?;
     let copy = stage.path().join(name);
-    copy_in(source, &copy)
-        .map_err(|e| io::Error::new(e.kind(), format!("{shown} was not copied in: {e}")))?;
-    ruca_workspace::rename_new(&copy, &target).map_err(|e| match e.kind() {
-        io::ErrorKind::AlreadyExists => taken(),
-        _ => e,
-    })?;
-    Ok(folder.join(name))
+    copy_in(source, &copy).map_err(failed)?;
+    for number in 0..10_000 {
+        let free = match number {
+            0 => name.to_owned(),
+            _ => copy::candidate(&shown, number).into(),
+        };
+        let target = into.join(&free);
+        if target.symlink_metadata().is_ok() {
+            continue;
+        }
+        match ruca_workspace::rename_new(&copy, &target) {
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
+            done => return done.map(|()| folder.join(free)).map_err(failed),
+        }
+    }
+    Err(io::Error::other(format!(
+        "There are too many copies of {shown}."
+    )))
 }
 
 /// The largest picture that is shown.
@@ -953,8 +982,16 @@ mod tests {
             Path::new("docs/kit")
         );
         assert_eq!(fs::read_to_string(root.join("docs/kit/inner/a.txt"))?, "a");
-        import(&root, &outside.join("note.md"), Path::new(""))?;
-        assert!(import(&root, &outside.join("note.md"), Path::new("")).is_err());
+        // A name that is taken stays with what has it, and the copy gets Orca's name for one.
+        for name in ["note.md", "note copy.md", "note copy 2.md"] {
+            let copied = import(&root, &outside.join("note.md"), Path::new(""))?;
+            assert_eq!(copied, Path::new(name));
+            assert_eq!(fs::read_to_string(root.join(name))?, "n");
+            fs::write(root.join(name), "kept")?;
+        }
+        assert_eq!(fs::read_to_string(root.join("note.md"))?, "kept");
+        let again = import(&root, &outside.join("kit"), Path::new("docs"))?;
+        assert_eq!(again, Path::new("docs/kit copy"));
         assert!(import(&root, &outside.join("note.md"), Path::new("../x")).is_err());
         // A folder dropped into itself is refused before anything is made.
         assert!(import(&root, &root.join("docs"), Path::new("docs/kit")).is_err());
@@ -976,7 +1013,35 @@ mod tests {
             .map(|entry| entry.map(|e| e.file_name()))
             .collect::<io::Result<_>>()?;
         left.sort();
-        assert_eq!(left, ["docs", "note.md"]);
+        assert_eq!(left, ["docs", "note copy 2.md", "note copy.md", "note.md"]);
+        Ok(())
+    }
+
+    #[test]
+    #[cfg(target_os = "macos")]
+    fn a_file_locked_in_the_finder_is_copied_in_unlocked() -> io::Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let (root, outside) = (tmp.path().join("w"), tmp.path().join("o"));
+        fs::create_dir(&root)?;
+        fs::create_dir_all(outside.join("kit"))?;
+        let locked = ["note.md", "kit/a.txt"].map(|name| outside.join(name));
+        let lock = |flag: &str| {
+            let mut chflags = std::process::Command::new("chflags");
+            assert!(chflags.arg(flag).args(&locked).status().unwrap().success());
+        };
+        for file in &locked {
+            fs::write(file, "n")?;
+        }
+        lock("uchg");
+        let copied = ["note.md", "kit"].map(|name| import(&root, &outside.join(name), "".as_ref()));
+        lock("nouchg");
+        for file in copied {
+            assert!(root.join(file?).exists());
+        }
+        for name in ["note.md", "kit/a.txt"] {
+            fs::write(root.join(name), "changed")?;
+        }
+        assert_eq!(fs::read_dir(&root)?.count(), 2);
         Ok(())
     }
 

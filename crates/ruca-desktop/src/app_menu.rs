@@ -700,7 +700,12 @@ mod tests {
         h.get_by_label("Explorer background").click();
         h.run_steps(2);
         assert!(h.state().search.tree_focused(&ctx));
-        assert!(!State::read(h.state(), &ctx).allowed(Action::Paste));
+        // Files can have been copied in another app, which only a paste finds out.
+        assert!(State::read(h.state(), &ctx).allowed(Action::Paste));
+        h.state_mut().apply_menu_action(&ctx, Action::Paste);
+        assert!(!h.state().file_copy.pasting() && h.state().error.is_none());
+        let said = crate::toast::said(&ctx);
+        assert_eq!(said, ["There are no copied files to paste"]);
         h.state_mut().tree_anchor = Some(PathBuf::from("notes"));
         h.state_mut().tree_selection = vec![PathBuf::from("notes")];
         h.input_mut().events.push(egui::Event::Copy);

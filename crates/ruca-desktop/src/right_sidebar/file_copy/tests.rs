@@ -442,6 +442,8 @@ fn explorer_close_and_restart_are_deferred_during_an_active_paste() -> io::Resul
             selection: vec![],
             anchor: None,
             importing: None,
+            began: Instant::now(),
+            told: false,
             worker,
         });
         if restart {
@@ -638,19 +640,18 @@ fn files_dropped_from_the_system_are_copied_in_off_the_ui_thread() -> io::Result
         name: "gamma.rs".into(),
     })?;
     // One that is refused leaves the steps of Undo alone. One that comes in beside it ends them.
-    for (names, undo) in [
-        (&["alpha.rs"][..], true),
-        (&["other.txt", "alpha.rs"], false),
-    ] {
+    for (names, undo) in [(&["gone"][..], true), (&["other.txt", "gone"], false)] {
         drop(&mut h, names);
-        assert_eq!(
-            h.state().error.as_deref(),
-            Some("alpha.rs is already there.")
-        );
-        assert_eq!(fs::read_to_string(dir.join("target/alpha.rs"))?, "theirs");
+        assert!(h.state_mut().error.take().is_some(), "{names:?}");
         assert_eq!(h.state().tree_can_undo(), undo, "{names:?}");
     }
     assert_eq!(fs::read_to_string(dir.join("target/other.txt"))?, "other");
+    // A name that is taken stays with what has it.
+    drop(&mut h, &["alpha.rs"]);
+    assert_eq!(h.state().error, None);
+    assert_eq!(fs::read_to_string(dir.join("target/alpha.rs"))?, "theirs");
+    let copy = fs::read_to_string(dir.join("target/alpha copy.rs"))?;
+    assert_eq!(copy, "later");
     Ok(())
 }
 
@@ -663,6 +664,8 @@ fn a_folder_stays_while_dropped_files_are_copied_into_it() -> io::Result<()> {
         workspace: dir.clone(),
         selection: Default::default(),
         anchor: None,
+        began: Instant::now() - 2 * SLOW,
+        told: false,
         importing: Some("target/deep".into()),
         worker: std::thread::spawn(move || {
             let _ = wait.recv();
@@ -690,9 +693,135 @@ fn a_folder_stays_while_dropped_files_are_copied_into_it() -> io::Result<()> {
     }
     assert!(dir.join("target").is_dir());
     h.state_mut().change_entry(rename("alpha.rs", "gamma.rs"))?;
+    // A copy that takes long says so until it ends.
+    h.run_steps(2);
+    h.get_by_label("Copying files…");
     drop(done);
     finish(&mut h);
+    assert!(h.query_by_label("Copying files…").is_none());
     h.state_mut().change_entry(rename("target", "moved"))?;
     assert!(dir.join("moved").is_dir());
+    Ok(())
+}
+
+/// Files copied in the Finder, whose names it adds as text, and a key press for them.
+fn copied_outside(h: &Window, files: &[PathBuf]) -> Option<Event> {
+    image_paste::copy_files(&h.ctx, files);
+    // Of several files the clipboard gives the first name only.
+    let name = files[0].file_name().unwrap().to_string_lossy();
+    egui_winit::clipboard::paste_event(&h.ctx, Some(name.into_owned()), false)
+}
+
+#[test]
+fn files_copied_in_another_app_are_pasted_beside_what_is_there_and_stay_there() -> io::Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let (mut h, dir) = window(tmp.path())?;
+    let outside = tmp.path().join("outside");
+    fs::create_dir_all(outside.join("kit 1"))?;
+    fs::write(outside.join("alpha.rs"), "theirs")?;
+    fs::write(outside.join("kit 1/in.txt"), "in")?;
+    let files = ["alpha.rs", "kit 1"].map(|name| outside.join(name));
+    select(&mut h, "alpha.rs");
+    for (file, folder) in [
+        ("alpha copy.rs", "kit 1"),
+        ("alpha copy 2.rs", "kit 1 copy"),
+    ] {
+        let event = copied_outside(&h, &files);
+        assert_eq!(event, Some(Event::Paste(String::new())));
+        h.input_mut().events.push(event.unwrap());
+        h.step();
+        assert!(h.state().file_copy.pasting());
+        finish(&mut h);
+        assert_eq!(h.state().error, None);
+        assert_eq!(fs::read_to_string(dir.join(file))?, "theirs");
+        assert_eq!(fs::read_to_string(dir.join(folder).join("in.txt"))?, "in");
+        let picked = [file, folder].map(PathBuf::from);
+        assert_eq!(h.state().tree_selection, picked);
+        // Beside the picked file, not in the folder that was pasted too.
+        h.state_mut().tree_anchor = Some("alpha.rs".into());
+        h.run_steps(2);
+    }
+    assert_eq!(fs::read_to_string(dir.join("alpha.rs"))?, "alpha");
+    assert!(files.iter().all(|file| file.exists()));
+    let held = egui_winit::clipboard::paste_event(&h.ctx, Some("alpha.rs".into()), true);
+    assert_eq!(held, None, "a held key pastes once");
+
+    // One that is gone is named, and the others still come.
+    let gone = ["gone.txt", "lost.txt"].map(|name| outside.join(name));
+    let event = copied_outside(&h, &[&gone[..], &files[..1]].concat());
+    h.input_mut().events.push(event.unwrap());
+    finish(&mut h);
+    let error = h.state().error.clone().unwrap_or_default();
+    assert!(
+        error.contains("gone.txt") && error.contains("1 more item was not"),
+        "{error}"
+    );
+    assert!(dir.join("alpha copy 3.rs").exists());
+
+    // The field of a rename has the keyboard, so the name is typed there.
+    h.state_mut().renaming_entry = Some(("beta.rs".into(), "beta.rs".into()));
+    h.run_steps(3);
+    let event = copied_outside(&h, &files).unwrap();
+    assert_eq!(event, Event::Paste("alpha.rs".into()));
+    h.input_mut().events.push(event);
+    h.run_steps(2);
+    assert!(!h.state().file_copy.pasting());
+    Ok(())
+}
+
+#[test]
+fn a_paste_takes_what_was_copied_last_here_or_in_another_app() -> io::Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let (mut h, dir) = window(tmp.path())?;
+    let ctx = h.ctx.clone();
+    let theirs = [tmp.path().join("theirs.txt")];
+    fs::write(&theirs[0], "theirs")?;
+    h.state_mut().copy_entries(&ctx, &["alpha.rs".into()])?;
+    select(&mut h, "beta.rs");
+    // What Ruca copied itself is on the clipboard as files too.
+    image_paste::copy_files(&ctx, &[dir.join("alpha.rs")]);
+    paste(&mut h);
+    assert!(dir.join("alpha copy.rs").exists());
+    h.state_mut().tree_anchor = Some("beta.rs".into());
+    h.run_steps(2);
+    h.state_mut().file_copy.native.files.clear();
+    let event = copied_outside(&h, &theirs).unwrap();
+    h.input_mut().events.push(event);
+    finish(&mut h);
+    assert_eq!(h.state().error, None);
+    assert_eq!(fs::read_to_string(dir.join("theirs.txt"))?, "theirs");
+    assert!(!dir.join("alpha copy 2.rs").exists());
+    assert!(!h.state().file_copy.can_paste(), "its own copy is over");
+
+    // The menu reads the clipboard as Paste is chosen.
+    context(&mut h, "target");
+    h.get_by_label("Paste").click();
+    finish(&mut h);
+    assert!(dir.join("target/theirs.txt").exists());
+    image_paste::copy_files(&ctx, &[]);
+    context(&mut h, "target");
+    h.get_by_label("Paste").click();
+    h.run_steps(3);
+    assert!(!h.state().file_copy.pasting() && h.state().error.is_none());
+    h.get_by_label("There are no copied files to paste");
+
+    // Where the clipboard could not take Ruca's own copy, older files there do not replace it.
+    let display = Id::new(("wayland-clipboard", ctx.viewport_id()));
+    ctx.data_mut(|data| data.insert_temp(display, true));
+    h.state_mut().file_copy.native.unavailable = true;
+    h.state_mut().copy_entries(&ctx, &["note.md".into()])?;
+    let old = "/away/theirs.txt";
+    egui_winit::clipboard::capture_requested_text(&ctx, || Some(old.into()));
+    image_paste::copy_files(&ctx, &theirs);
+    for (text, name) in [(old, "note copy.md"), ("/away/new.txt", "theirs copy.txt")] {
+        h.state_mut().tree_anchor = Some("beta.rs".into());
+        select(&mut h, "beta.rs");
+        let event = egui_winit::clipboard::paste_event(&ctx, Some(text.into()), false);
+        h.input_mut().events.push(event.unwrap());
+        finish(&mut h);
+        assert!(dir.join(name).exists(), "{name}");
+    }
+    assert!(!dir.join("note copy 2.md").exists());
+    assert!(!dir.join("theirs copy 2.txt").exists());
     Ok(())
 }

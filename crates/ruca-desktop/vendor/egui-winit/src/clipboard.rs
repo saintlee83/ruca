@@ -152,26 +152,31 @@ pub fn capture_requested_text(ctx: &egui::Context, read: impl FnOnce() -> Option
     }
 }
 
-/// Opt in to an ordered non-text paste event. The handler returns
-/// true only when a focused widget can handle the otherwise discarded paste.
-pub fn on_non_text_paste(ctx: &egui::Context, handler: fn(&egui::Context) -> bool) {
+type NonTextPaste = fn(&egui::Context, &str) -> bool;
+
+/// Opt in to an ordered non-text paste event. The handler gets the text on
+/// the clipboard, empty if there is none, and returns true only when a
+/// focused widget takes what the text stands for, or a paste without text.
+pub fn on_non_text_paste(ctx: &egui::Context, handler: NonTextPaste) {
     ctx.data_mut(|data| data.insert_temp(egui::Id::new("non-text-paste"), handler));
 }
 
-/// Preserve text paste priority. A single empty Paste marks the exact place
-/// of an accepted non-text request in the input stream.
+/// Text is pasted unless the handler takes the paste. A single empty Paste
+/// marks the exact place of an accepted request in the input stream.
 pub fn paste_event(
     ctx: &egui::Context,
     contents: Option<String>,
     repeat: bool,
 ) -> Option<egui::Event> {
-    if let Some(text) = contents.filter(|text| !text.is_empty()) {
-        return Some(egui::Event::Paste(text.replace("\r\n", "\n")));
+    let text = contents.unwrap_or_default().replace("\r\n", "\n");
+    if text.is_empty() && repeat {
+        return None;
     }
-    let handle = ctx.data(|data| {
-        data.get_temp::<fn(&egui::Context) -> bool>(egui::Id::new("non-text-paste"))
-    })?;
-    (!repeat && handle(ctx)).then(|| egui::Event::Paste(String::new()))
+    let handle = ctx.data(|data| data.get_temp::<NonTextPaste>(egui::Id::new("non-text-paste")));
+    if handle.is_some_and(|handle| handle(ctx, &text)) {
+        return (!repeat).then(|| egui::Event::Paste(String::new()));
+    }
+    (!text.is_empty()).then_some(egui::Event::Paste(text))
 }
 
 /// Handles interfacing with the OS clipboard.
