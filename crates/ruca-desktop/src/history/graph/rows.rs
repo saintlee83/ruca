@@ -1,6 +1,7 @@
 use super::*;
 use crate::{
     controls::RowFill,
+    focus,
     history::{LANE, LANES, lanes, page},
 };
 use egui::{Key, Rect, pos2, vec2};
@@ -119,7 +120,8 @@ impl Graph {
                 submit = controls::primary_button(ui, true, &format!("Confirm {verb}")).clicked();
             }
             cancel = controls::ghost_button(ui, true, "Cancel").clicked()
-                || ui.input(|i| i.key_pressed(Key::Escape));
+                || !focus::elsewhere(ui.ctx(), ui.clip_rect())
+                    && ui.input(|i| i.key_pressed(Key::Escape));
         });
         if cancel {
             self.confirm = None;

@@ -463,6 +463,13 @@ fn ref_and_commit_menu_reads_use_the_clicked_id_and_cancel_does_not_checkout() -
     h.run_steps(3);
     click(&mut h, "Checkout");
     h.get_by_label("Confirm Checkout");
+    // Escape somewhere else does not answer it.
+    h.get_by_role_and_label(eframe::egui::accesskit::Role::Button, "Tasks")
+        .focus();
+    h.run_steps(2);
+    h.key_press(Key::Escape);
+    h.run_steps(3);
+    assert!(graph(&h).confirm.is_some());
     click(&mut h, "Cancel");
     assert!(graph(&h).confirm.is_none() && graph(&h).mutation.is_none());
     assert_eq!(git(&path, &["rev-parse", "HEAD"]), head);

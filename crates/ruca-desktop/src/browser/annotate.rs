@@ -468,7 +468,9 @@ impl Annotate {
             && !egui::Popup::is_any_open(ui.ctx())
             && ui.memory(|m| m.top_modal_layer().is_none())
         {
-            if ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape)) {
+            if !crate::focus::elsewhere(ui.ctx(), ui.max_rect())
+                && ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape))
+            {
                 self.stop();
             } else if self.picking() && ui.memory(|m| m.focused().is_none()) {
                 self.keys(ui, page);

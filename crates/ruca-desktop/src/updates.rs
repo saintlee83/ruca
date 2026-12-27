@@ -1,4 +1,4 @@
-use crate::job::Job;
+use crate::{controls, job::Job};
 use eframe::egui;
 use ruca_update::Update;
 use std::{ffi::OsString, io, path::PathBuf, sync::Arc};
@@ -82,10 +82,15 @@ impl Updates {
                 Err(e) => self.message = Some(e.to_string()),
             }
         }
-        let (mut open, mut again) = (self.open, false);
-        egui::Window::new("Software updates")
-            .open(&mut open)
+        if !self.open {
+            return;
+        }
+        let mut again = false;
+        let modal = egui::Modal::new("software-updates".into())
+            .frame(controls::dialog_frame(ctx))
             .show(ctx, |ui| {
+                ui.set_width((ctx.screen_rect().width() - 64.0).clamp(240.0, 420.0));
+                ui.label(egui::RichText::new("Software updates").size(16.0).strong());
                 if self.pending.is_some() {
                     ui.spinner();
                 }
@@ -98,19 +103,24 @@ impl Updates {
                 if let Some(u) = self.checked.clone().filter(|_| self.pending.is_none()) {
                     if !u.available() {
                         ui.label("This version is up to date.");
-                        return;
-                    }
-                    ui.label(format!("Version {} · {}", u.version(), u.artifact().file));
-                    if let Some(dir) = crate::picker::folder(
-                        &ui.button("Save verified installer…"),
-                        ("verified-installer", u.version(), &u.artifact().file),
-                        None,
-                    ) {
-                        self.save(ctx, dir);
+                    } else {
+                        ui.label(format!("Version {} · {}", u.version(), u.artifact().file));
+                        if let Some(dir) = crate::picker::folder(
+                            &ui.button("Save verified installer…"),
+                            ("verified-installer", u.version(), &u.artifact().file),
+                            None,
+                        ) {
+                            self.save(ctx, dir);
+                        }
                     }
                 }
+                if controls::ghost_button(ui, true, "Close").clicked() {
+                    ui.close();
+                }
             });
-        self.open = open;
+        if modal.should_close() {
+            self.open = false;
+        }
         if again {
             self.open(ctx);
         }
@@ -183,6 +193,11 @@ mod tests {
         assert_eq!(fs::read(folder.join("ruca-test.zip"))?, b"mine");
         h.get_by_label_contains("choose another folder");
         h.get_by_label("Save verified installer…");
+        // A dialog, which Escape closes.
+        assert!(h.ctx.memory(|m| m.top_modal_layer().is_some()));
+        h.key_press(egui::Key::Escape);
+        h.run_steps(2);
+        assert!(!h.state().open);
         Ok(())
     }
 }

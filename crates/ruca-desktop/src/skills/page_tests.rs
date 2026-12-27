@@ -250,3 +250,21 @@ fn a_row_opens_by_keyboard_and_a_long_skill_shows_its_start() -> io::Result<()> 
     h.get_by_label_contains("Only the start is shown.");
     Ok(())
 }
+
+#[test]
+fn escape_in_the_search_field_leaves_the_field_and_not_the_page() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let mut h = fixture(root.path())?;
+    h.get_all_by_role(egui::accesskit::Role::TextInput)
+        .last()
+        .unwrap()
+        .focus();
+    h.run_steps(2);
+    h.key_press(egui::Key::Escape);
+    h.run_steps(3);
+    assert_eq!(h.state().page, Page::Skills);
+    h.key_press(egui::Key::Escape);
+    h.run_steps(3);
+    assert_eq!(h.state().page, Page::Workbench);
+    Ok(())
+}

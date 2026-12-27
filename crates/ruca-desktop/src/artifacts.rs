@@ -317,6 +317,7 @@ impl ArtifactsPage {
             };
             if self.deleting.is_empty()
                 && !egui::Popup::is_any_open(ui.ctx())
+                && !crate::focus::in_field(ui.ctx())
                 && ui.memory(|m| m.focused().is_none() && m.top_modal_layer().is_none())
             {
                 close |= ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape));

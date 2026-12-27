@@ -70,6 +70,23 @@ fn escape_closes_the_search_of_a_diff_before_it_leaves_the_page() -> io::Result<
 }
 
 /// The unstaged change of a file in a tab of its own, beside the editor of another.
+#[test]
+fn escape_somewhere_else_leaves_the_search_of_a_file_open() -> io::Result<()> {
+    let temp = tempfile::tempdir()?;
+    let mut h = split(temp.path(), [("a.txt", "a"), ("b.txt", "b")], false)?;
+    click_source(&mut h, "a.txt");
+    command(&mut h, Key::F);
+    type_text(&mut h, "a");
+    h.get_by_role_and_label(Role::Button, "Tasks").focus();
+    h.run_steps(2);
+    press(&mut h, Modifiers::NONE, Key::Escape);
+    assert!(h.state().find.is_some());
+    click_source(&mut h, "a.txt");
+    press(&mut h, Modifiers::NONE, Key::Escape);
+    assert!(h.state().find.is_none());
+    Ok(())
+}
+
 fn diff(root: &Path) -> io::Result<Window> {
     let mut h = fixture(root)?;
     let target = Target {

@@ -4,6 +4,7 @@
 use super::{
     HISTORY_PAGE, Job, Store, Turn, Uuid, as_shown, controls, steers::pieces, steps::Step, theme,
 };
+use crate::focus;
 use crate::icons::Icon;
 use crate::markdown::search_text as reply_text;
 use eframe::egui::{self, Key, Modifiers, Ui};
@@ -387,9 +388,16 @@ impl Find {
         }
         let focused = ui.memory(|m| m.has_focus(field));
         let composing = ui.input(|i| i.events.iter().any(|e| matches!(e, egui::Event::Ime(_))));
-        let escape = (focused || ui.memory(|m| m.has_focus(composer) || m.focused().is_none()))
+        // The message box of a pane's chat is not in this column.
+        let here = !focus::elsewhere(ui.ctx(), ui.max_rect());
+        let ours = ui.memory(|m| {
+            let nobody = m.focused().is_none();
+            let had = |id| m.has_focus(id) || nobody && m.had_focus_last_frame(id);
+            had(field) || had(composer) || nobody && here
+        });
+        let escape = ours
             && !composing
-            && !egui::Popup::is_any_open(ui.ctx())
+            && !focus::in_menu(ui.ctx())
             && ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape));
         let mut close = false;
         controls::bar(ui, 32.0, 8.0, theme::palette(ui.ctx()).card, |ui| {

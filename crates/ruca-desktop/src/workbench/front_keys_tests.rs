@@ -51,3 +51,20 @@ fn enter_starts_from_the_empty_page_only_in_its_own_search_field() -> io::Result
     assert!(h.state().front_tab().is_some());
     Ok(())
 }
+
+#[test]
+fn the_session_history_fits_a_narrow_window() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let mut h = window(root.path())?;
+    h.set_size(eframe::egui::vec2(480.0, 600.0));
+    let dir = h.state().workspace.clone().unwrap();
+    h.state_mut().history_open = Some((dir, false));
+    h.run_steps(4);
+    let layer = h.ctx.memory(|m| m.top_modal_layer()).unwrap();
+    let dialog = h.ctx.memory(|m| m.area_rect(layer.id)).unwrap();
+    assert!(
+        dialog.left() >= 0.0 && dialog.right() <= 480.0,
+        "{dialog:?}"
+    );
+    Ok(())
+}
