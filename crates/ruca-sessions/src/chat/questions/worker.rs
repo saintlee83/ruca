@@ -6,7 +6,7 @@ use super::{
 };
 use crate::chat::{
     Conversation, RESULT_LIMIT, claude_said, codex_server::FRAME_LIMIT, context_usage, limits,
-    mcp_servers, rewind, steps, stopped, usage, wire,
+    live, mcp_servers, rewind, steps, stopped, usage, wire,
 };
 use rusqlite::{Transaction, TransactionBehavior};
 use serde_json::{Value, json};
@@ -72,8 +72,8 @@ fn read_frame(reader: &mut impl BufRead) -> io::Result<Value> {
     }
 }
 
-fn add(answer: &mut String, text: &str) -> io::Result<()> {
-    if !answer.is_empty() {
+fn add(answer: &mut String, text: &str, glued: bool) -> io::Result<()> {
+    if !(glued || answer.is_empty()) {
         answer.push_str("\n\n");
     }
     answer.push_str(text);
@@ -283,8 +283,10 @@ impl Turn<'_> {
         let mut limit = limits::Detector::default();
         let mut taken = Vec::new();
         let mut answer = String::new();
+        let mut live = live::Writer::new(&self.chats.store, self.sid, Provider::Claude);
         loop {
             let frame = self.next()?;
+            live.hears(&frame);
             let kind = frame["type"].as_str().ok_or_else(disconnected)?;
             if kind == "system" && frame["subtype"] == "init" {
                 let session = frame["session_id"].as_str().ok_or_else(denied)?;
@@ -321,18 +323,23 @@ impl Turn<'_> {
                     let p = self.pending.take().unwrap();
                     self.chats.finish_question(&p.offer, false)?;
                 }
-                "assistant" => {
-                    self.save_session()?;
-                    self.observe(&frame)?;
-                    if let Some(text) = claude_said(&frame) {
-                        add(&mut answer, &text)?;
+                "assistant" | "user" => {
+                    let said = if kind == "user" {
+                        self.result(&frame)?;
+                        live.left(&frame)
+                    } else {
+                        self.save_session()?;
+                        self.observe(&frame)?;
+                        claude_said(&frame)
+                    };
+                    if let Some(text) = said {
+                        add(&mut answer, &text, live.glued())?;
                         self.chats.keep(
                             "UPDATE turns SET answer=? WHERE session=?",
                             params![answer, self.sid.to_string()],
                         )?;
                     }
                 }
-                "user" => self.result(&frame)?,
                 "result" => {
                     if frame["is_error"] != false || frame["subtype"] != "success" {
                         let text = frame["result"].as_str().unwrap_or("");
@@ -346,7 +353,7 @@ impl Turn<'_> {
                         .ok_or_else(|| invalid("Invalid Claude answer"))?;
                     // It repeats the last message.
                     if !answer.trim_end().ends_with(result.trim_end()) {
-                        add(&mut answer, result)?;
+                        add(&mut answer, result, false)?;
                     }
                     capture.observe(Provider::Claude, &frame);
                     // A result can come without any response before it.
@@ -366,6 +373,7 @@ impl Turn<'_> {
             if steps::observe(&mut taken, Provider::Claude, &frame, crate::now()) {
                 self.chats.store_steps(self.sid, &mut taken)?;
             }
+            live.settle(answer.len(), &taken);
         }
     }
 }

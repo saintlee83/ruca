@@ -3,8 +3,8 @@
 
 use super::{html, pictures};
 use crate::{chat, icons, icons::Icon, theme};
-use eframe::egui::{self, Id, Response, Sense, Ui, WidgetInfo, WidgetType, text::LayoutJob};
-use egui_commonmark::{CommonMarkCache, CommonMarkViewer};
+use eframe::egui::{self, Id, Rect, Response, Sense, Ui, WidgetInfo, WidgetType, text::LayoutJob};
+use egui_commonmark::{Block, CommonMarkCache, CommonMarkViewer};
 use std::{collections::BTreeSet, sync::Arc};
 
 const TAG: &str = "ruca-markdown-page";
@@ -75,16 +75,37 @@ impl Page {
             super::plain_events(text)
         };
         let sections = events.iter().filter_map(|(e, _)| html::section(e)).count();
+        let shown = self.draw(ui, cache, |viewer, ui, cache| {
+            viewer.show_events(ui, cache, events).response
+        });
+        (shown, sections)
+    }
+
+    /// Draws a document that is known by its blocks: see [`CommonMarkViewer::show_blocks`].
+    pub(crate) fn show_blocks(
+        self,
+        ui: &mut Ui,
+        cache: &mut CommonMarkCache,
+        blocks: &mut [Block],
+        skips: &mut dyn FnMut(&Block, Rect) -> bool,
+    ) -> Response {
+        self.draw(ui, cache, |viewer, ui, cache| {
+            viewer.show_blocks(ui, cache, blocks, skips).response
+        })
+    }
+
+    fn draw(
+        self,
+        ui: &mut Ui,
+        cache: &mut CommonMarkCache,
+        show: impl FnOnce(CommonMarkViewer, &mut Ui, &mut CommonMarkCache) -> Response,
+    ) -> Response {
         cache.render_image = Some(pictures::show);
         cache.render_details = Some(section);
         let info = egui::UiStackInfo::default().with_tag_value(TAG, self);
         let scope = egui::UiBuilder::new().ui_stack_info(info);
-        let shown = ui.scope_builder(scope, |ui| {
-            CommonMarkViewer::new()
-                .explicit_image_uri_scheme(true)
-                .show_events(ui, cache, events)
-        });
-        (shown.inner.response, sections)
+        let viewer = CommonMarkViewer::new().explicit_image_uri_scheme(true);
+        ui.scope_builder(scope, |ui| show(viewer, ui, cache)).inner
     }
 }
 

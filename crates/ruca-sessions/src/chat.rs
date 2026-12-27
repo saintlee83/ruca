@@ -33,6 +33,7 @@ pub mod import;
 pub mod items;
 pub mod kept;
 pub mod limits;
+pub mod live;
 pub mod mailbox;
 pub mod marks;
 pub mod mcp_servers;
@@ -1127,7 +1128,11 @@ pub(super) fn run_turn_if_requested() -> bool {
         // Before the agent could find the files of messages that it does not know any more.
         let _ = chats.tidy_undos();
         let result = chats
-            .run_provider(sid)
+            .run_provider(sid, true)
+            .or_else(|e| match live::unknown(&e) {
+                true => chats.run_provider(sid, false),
+                false => Err(e),
+            })
             .map_err(|e| io::Error::new(e.kind(), scrub(&e.to_string())));
         #[cfg(any(target_os = "macos", target_os = "linux"))]
         if over.is_some_and(|over| over.load(std::sync::atomic::Ordering::Acquire)) {
@@ -1139,6 +1144,7 @@ pub(super) fn run_turn_if_requested() -> bool {
                 let sql = "UPDATE turns SET state='completed',finished=? WHERE session=? AND state='running'";
                 let end = || chats.db.execute(sql, params![now(), sid.to_string()]);
                 crate::outlast(end)?;
+                live::forget(&chats.store, sid);
             }
             Err(e) => {
                 // Stopping the PTY can close the provider pipe before
@@ -1192,7 +1198,8 @@ impl Chats {
         crate::outlast(|| self.db.execute(sql, values)).map(drop)
     }
 
-    fn run_provider(&self, sid: Uuid) -> io::Result<()> {
+    /// `parts`: whether Claude is asked for its messages while it writes them.
+    fn run_provider(&self, sid: Uuid, parts: bool) -> io::Result<()> {
         let (id, prompt, previous, handoff, image_ids): (String, String, Option<String>, bool, String) = self.db.query_row(
             "SELECT chat,prompt,thread,EXISTS(SELECT 1 FROM bot_handoffs WHERE turn=turns.number), turns.image_ids
              FROM turns JOIN chats ON chats.id=turns.chat WHERE session=?",
@@ -1363,9 +1370,11 @@ impl Chats {
             Provider::Claude => {
                 cmd.arg("--print");
                 // Streamed, so the tool calls arrive as steps and the answer grows with each
-                // message. The partial messages say when it starts to think.
+                // message. The partial messages are what `live` shows until then.
                 cmd.args(["--output-format", "stream-json", "--verbose"]);
-                cmd.arg("--include-partial-messages");
+                if parts {
+                    cmd.arg("--include-partial-messages");
+                }
                 // What subagents say between their steps. An older Claude ignores the variable,
                 // where the flag for it would end the turn.
                 cmd.env("CLAUDE_CODE_FORWARD_SUBAGENT_TEXT", "1");
@@ -1516,7 +1525,9 @@ impl Chats {
             true => images::user_message(images::texts(&prompt, command).into()),
             false => prompt,
         };
+        let mut live = live::Writer::new(&self.store, sid, provider);
         let (asker, writing) = if let Some((thread, early)) = served {
+            live.thread.clone_from(&thread.0);
             let (mut started, writing) = codex_server::Server::start(
                 self.store.clone(),
                 (info.id, sid),
@@ -1554,7 +1565,6 @@ impl Chats {
         let mut completed = false;
         let mut thread_id = previous.clone();
         let mut answer = String::new();
-        let mut last_update: Option<Instant> = None;
         let mut answer_dirty = false;
         let mut token_usage = usage::Capture::default();
         let mut limit = limits::Detector::default();
@@ -1610,6 +1620,11 @@ impl Chats {
                     }
                     wire::parse(&line)?
                 };
+                // What another turn of its thread says is not of this reply.
+                let apart = server.as_ref().is_some_and(|server| server.apart(&e));
+                if !apart && live.hears(&e) {
+                    continue;
+                }
                 let e = match &mut server {
                     Some(server) => match server.event(&e)? {
                         Some(e) => e,
@@ -1686,6 +1701,11 @@ impl Chats {
                         said = claude_said(&e);
                         (e["session_id"].as_str(), said.as_deref())
                     }
+                    // It goes on after a broken connection, and tells of what it had said no more.
+                    (Provider::Claude, "user") => {
+                        said = live.left(&e);
+                        (None, said.as_deref())
+                    }
                     (Provider::Claude, "result") => {
                         if e["is_error"] != false || e["subtype"] != "success" {
                             // A session it can't go on with is only told in the second.
@@ -1742,7 +1762,8 @@ impl Chats {
                     answer_dirty |= open_code.update(&e, &mut answer, &mut completed)?;
                 }
                 if let Some(text) = text {
-                    let separator = if provider == Provider::Gemini || answer.is_empty() {
+                    let glued = live.glued() || provider == Provider::Gemini;
+                    let separator = if glued || answer.is_empty() {
                         ""
                     } else {
                         "\n\n"
@@ -1757,14 +1778,17 @@ impl Chats {
                 if ty == "result" {
                     settled = answer.len();
                 }
-                // Limit full-response writes while providers stream tokens or revise text parts.
+                // Gemini's message is whole once it does something else. What a turn that breaks off
+                // had not finished stays in `live`.
                 if answer_dirty
-                    && (!matches!(provider, Provider::Gemini | Provider::OpenCode)
-                        || last_update.is_none_or(|at| at.elapsed() >= Duration::from_millis(200)))
+                    && (provider != Provider::Gemini || matches!(ty, "tool_use" | "result"))
                 {
                     store_answer(&answer)?;
                     answer_dirty = false;
-                    last_update = Some(Instant::now());
+                }
+                // Only now, so that it is never in neither.
+                if !answer_dirty {
+                    live.settle(answer.len(), &taken);
                 }
             }
             // A Codex that died may have read a message without saying so.
@@ -1797,9 +1821,6 @@ impl Chats {
         if steers && read_out {
             // The turn is over and nothing was said of them, so they were not read.
             self.return_unread_steers(sid)?;
-        }
-        if answer_dirty {
-            store_answer(&answer)?;
         }
         if cut && !over {
             return Err(stopped::died());

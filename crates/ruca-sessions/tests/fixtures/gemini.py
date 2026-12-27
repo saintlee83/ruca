@@ -141,6 +141,16 @@ elif do[0] == "twice":
            content={"type": "text", "text": "_[Stream interrupted. Retrying response...]_"})
     say("the whole", _meta={"retry": True, "reset": True})
     say(" answer")
+elif do[0] == "breaks":
+    say("Let me ")
+    say("look. ")
+    tool("tool_call", "completed", "read_file", title="a", kind="read", locations=[], content=[])
+    say("Half a word")
+    say("Half a ", _meta={"retry": True, "reset": True})
+    say("sentence")
+    while not Path("go").exists():
+        time.sleep(0.05)
+    os._exit(1)
 elif do[0] == "mode":
     say("Before")
     say(f"[MODE_UPDATE] {do[1]}")

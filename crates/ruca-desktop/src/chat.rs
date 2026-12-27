@@ -45,6 +45,7 @@ mod find;
 mod fork;
 mod github_links;
 pub(crate) mod hidden;
+mod live;
 mod looks;
 mod mcp_tray;
 pub(crate) mod mentions;
@@ -190,6 +191,9 @@ pub(super) struct Chat {
     folder: PathBuf,
     before: Option<u64>,
     transcript: transcript::Transcript,
+    /// What is written right now, and the reply that grows by it.
+    live: live::Lives,
+    growing: crate::markdown::growing::Growing,
     walk: walk::Walk,
     appearance: Option<appearance::Resolved>,
     error: Option<String>,
@@ -496,6 +500,8 @@ impl Default for Chat {
             folder: PathBuf::new(),
             before: None,
             transcript: Default::default(),
+            live: Default::default(),
+            growing: Default::default(),
             walk: Default::default(),
             appearance: None,
             error: None,
@@ -667,6 +673,7 @@ impl Chat {
             self.transcript.observe(id, latest);
             self.transcript
                 .refresh(id, self.before, &mut self.turns, fresh);
+            self.live.stale = true;
             let shown = self.turns.first().zip(self.turns.last());
             let shown = shown.map(|(first, last)| first.number..=last.number);
             self.automation_runs.runs = match &shown {
@@ -971,6 +978,7 @@ impl Chat {
         if self.appearance.as_ref() != Some(&style) {
             self.find.restyle();
             self.transcript.reflow();
+            self.growing = Default::default();
             self.appearance = Some(style.clone());
         }
         self.behavior = workspace.behavior;
@@ -1005,7 +1013,13 @@ impl Chat {
         {
             self.updated = None;
         }
+        if self.live.fetch() {
+            self.updated = None;
+        }
         let look = self.look(ui.ctx(), sessions, cwd);
+        if self.live.update(ui.ctx(), sessions, &self.turns) {
+            self.transcript.reflow();
+        }
         let folder = match self.loaded_workspace.as_deref() == Some(cwd) {
             true => self.folder.clone(),
             false => cwd.to_owned(),
@@ -2104,6 +2118,10 @@ impl Chat {
                                 if !self.walk.marks() && geometry.skip(ui, t, edge) {
                                     continue;
                                 }
+                                // Drawn with what the agent has not finished yet, or never did.
+                                let stored = t;
+                                let t = self.live.of(stored).unwrap_or(stored);
+                                let unfinished = t.answer.len() > stored.answer.len();
                                 let parent = &mut *ui;
                                 let mut drawn = parent
                                     .new_child(egui::UiBuilder::new().id_salt(("turn", t.number)));
@@ -2391,7 +2409,16 @@ impl Chat {
                                 }
                                 let answer_part = steers::answer_part(pieces.len() - 1);
                                 let rest = pieces.last().map_or("", |piece| piece.answer);
+                                // What the agent did say, for all that takes it for its words.
+                                let said = if unfinished {
+                                    steers::last_reply(stored)
+                                } else {
+                                    rest
+                                };
                                 if !rest.is_empty() {
+                                    if running {
+                                        self.growing.update(rest, unfinished);
+                                    }
                                     let message = message::Message::new(
                                         t.session,
                                         style.leading,
@@ -2404,23 +2431,39 @@ impl Chat {
                                         t.number,
                                         answer_part,
                                         find::Body::Reply(rest, &message),
-                                        |ui| message.show(ui, &mut self.markdown, rest),
+                                        |ui| {
+                                            let cache = &mut self.markdown;
+                                            if running {
+                                                let whole = geometry.whole();
+                                                message.grow(ui, cache, &mut self.growing, whole)
+                                            } else {
+                                                message.show(ui, cache, rest)
+                                            }
+                                        },
                                     );
+                                    if unfinished && !running {
+                                        ui.weak("The reply was cut off here.");
+                                    }
                                     self.walk.message(
                                         ui,
                                         walk::name(t.number, answer_part),
                                         &format!("{agent:?}"),
                                         t.finished_ms,
-                                        find::Body::Reply(rest, &message),
+                                        find::Body::Reply(said, &message),
                                         &answer,
                                     );
                                     self.replies.reveal(ui, t.number, true, answer.rect);
                                     if !running {
-                                        self.pictures
-                                            .references(ui, assets, t.session, true, &t.answer);
+                                        self.pictures.references(
+                                            ui,
+                                            assets,
+                                            t.session,
+                                            true,
+                                            &stored.answer,
+                                        );
                                     }
                                     let can_reply =
-                                        replyable && !running && !rest.trim().is_empty();
+                                        replyable && !running && !said.trim().is_empty();
                                     let (reply, find) = reply::menu(
                                         ui,
                                         &answer,
@@ -2598,7 +2641,7 @@ impl Chat {
                                 self.bot_cards.after(ui, Some(t.number), &local_now);
                                 let rect = drawn.min_rect();
                                 parent.advance_cursor_after_rect(rect);
-                                geometry.measure(parent, t, edge, (top, rect.size()));
+                                geometry.measure(parent, stored, edge, (top, rect.size()));
                             }
                             self.transcript.later(ui, &mut geometry);
                             if self.before.is_some() || self.transcript.off_tail() {
@@ -3130,7 +3173,7 @@ fn step_line(
     // Orca's Thought: folded, opened to what was thought.
     if let Some(detail) = &step.detail {
         egui::CollapsingHeader::new(
-            RichText::new(timing::thought(step))
+            RichText::new(timing::thought(step, live))
                 .size(14.0)
                 .color(p.muted_foreground),
         )

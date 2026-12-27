@@ -418,6 +418,20 @@ elif mode.startswith("goal"):
     if sys.stdin.readline():
         note("late", True)
     sys.exit(0)
+elif mode == "live":
+    ran = {"type": "commandExecution", "id": "call_0", "command": "make"}
+    tell("item/started", item={**ran, "status": "inProgress"})
+    tell("item/commandExecution/outputDelta", itemId="call_0", delta="built a\n")
+    tell("item/started", item={"type": "agentMessage", "id": "m1", "text": ""})
+    tell("item/agentMessage/delta", itemId="m1", delta="Building **i")
+    # An older turn, which worked at a goal, can still say something.
+    tell("item/agentMessage/delta", turnId="g", itemId="g", delta="for the goal")
+    while not Path("go").exists():
+        time.sleep(0.01)
+    tell("item/agentMessage/delta", itemId="m1", delta="t**")
+    tell("item/completed", item={"type": "agentMessage", "id": "m1", "text": "Building **it**"})
+    tell("item/completed", item={**ran, "status": "completed", "exitCode": 0,
+                                 "aggregatedOutput": "built a\nbuilt b\n"})
 elif mode == "edit":
     changes = [{"path": "/work/a", "kind": {"type": "add"}, "diff": "one\n"},
                {"path": "/work/b", "kind": {"type": "update", "move_path": "/work/c"},

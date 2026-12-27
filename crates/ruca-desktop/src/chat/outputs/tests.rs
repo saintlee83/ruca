@@ -352,3 +352,10 @@ fn what_is_selected_is_copied_as_it_was_printed() -> io::Result<()> {
     assert_eq!(copied, Some(&*text));
     Ok(())
 }
+
+impl crate::chat::Chat {
+    /// The text of the outputs that are open.
+    pub(in crate::chat) fn outputs_text(&self) -> String {
+        self.outputs.0.values().map(|view| &*view.text).collect()
+    }
+}

@@ -60,10 +60,13 @@ fn times_are_the_stored_ones_and_never_made_up() {
     assert_eq!(clock(None, Some(5_000), true), None);
     // A clock set back gives nothing below zero.
     assert_eq!(clock(Some(5_000), Some(4_000), false).unwrap(), "0ms");
-    let thought = |start, end| thought(&step(THOUGHT, start, end));
+    let thought = |start, end| thought(&step(THOUGHT, start, end), true);
     assert_eq!(thought(Some(1_000), Some(13_400)), "Thought for 12s");
     assert_eq!(thought(Some(1_000), Some(1_200)), "Thought for 1s");
     assert_eq!(thought(None, Some(1_200)), "Thought");
+    assert_eq!(thought(Some(1_000), None), "Thinking");
+    // OpenCode 2 tells no times, and tells it whole.
+    assert_eq!(thought(None, None), "Thought");
     let open = step(THOUGHT, Some(1), None);
     assert!(listed(&open, true) && !listed(&open, false));
     assert!(!listed(&step(THOUGHT, Some(1), Some(2)), true));

@@ -11,6 +11,8 @@ The local patch is in `src/lib.rs` and `src/parsers/pulldown.rs`:
 - `CommonMarkViewer::show_events` draws events that Ruca has already taken from
   the parser. `src/markdown/html.rs` of the desktop turns the HTML people write
   on GitHub into such events, so no HTML from a document reaches the viewer.
+- `CommonMarkViewer::show_blocks` does the same for a document that is drawn while
+  it grows, and leaves out the blocks that are out of sight.
 - `<details>` sections open and close, wherever they stand.
 - Underlined, raised and lowered text, line breaks in a table's cell, room for
   the pictures in its columns, and the size a picture asks for.

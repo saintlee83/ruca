@@ -1,0 +1,217 @@
+//! What the agents of the chat are writing right now: see `ruca_sessions::chat::live`. A thread
+//! follows each running turn for as long as it is on screen, and asks for a frame when there is
+//! more. Each turn is drawn as if it already had what is not in it yet.
+use super::{Job, Store, Turn, Uuid, egui, steps::Step};
+use egui::{Context, mutex::Mutex};
+use ruca_sessions::chat::live::{Live, Reader};
+use std::{
+    collections::HashMap,
+    sync::{Arc, Weak},
+    thread,
+    time::{Duration, Instant},
+};
+
+/// The worker writes no faster.
+const EVERY: Duration = Duration::from_millis(100);
+/// So long a turn is followed after it was last on screen.
+const LASTING: Duration = Duration::from_secs(2);
+
+struct Desk {
+    live: Arc<Live>,
+    shown: Instant,
+    left: bool,
+}
+
+struct Watch {
+    desk: Arc<Mutex<Desk>>,
+    /// What was there when the turns were read last, and what they are shown with.
+    next: Arc<Live>,
+    live: Arc<Live>,
+}
+
+impl Watch {
+    fn start(ctx: &Context, sessions: &Store, turn: Uuid, live: Arc<Live>) -> Self {
+        let desk = Arc::new(Mutex::new(Desk {
+            live: live.clone(),
+            shown: Instant::now(),
+            left: false,
+        }));
+        let (ctx, reader, weak) = (
+            ctx.clone(),
+            Reader::new(sessions, turn),
+            Arc::downgrade(&desk),
+        );
+        let follow = move || follow(&ctx, reader, &weak);
+        // Without it the turn shows each message once it is whole.
+        let _ = thread::Builder::new()
+            .name("live-chat".into())
+            .spawn(follow);
+        Self {
+            desk,
+            next: live.clone(),
+            live,
+        }
+    }
+}
+
+fn follow(ctx: &Context, mut reader: Reader, desk: &Weak<Mutex<Desk>>) {
+    while desk.strong_count() > 0 {
+        let more = reader.read().then(|| Arc::new(reader.live().clone()));
+        let Some(desk) = desk.upgrade() else { return };
+        let mut desk = desk.lock();
+        if let Some(more) = more {
+            desk.live = more;
+            ctx.request_repaint();
+        }
+        if desk.shown.elapsed() > LASTING {
+            desk.left = true;
+            return;
+        }
+        drop(desk);
+        thread::sleep(EVERY);
+    }
+}
+
+#[derive(Default)]
+pub(super) struct Lives {
+    watches: HashMap<Uuid, Watch>,
+    /// What the turns that broke off had not finished, as far as it is known.
+    broken: HashMap<Uuid, Arc<Live>>,
+    unread: Vec<Uuid>,
+    reading: Option<Job<Vec<(Uuid, Live)>>>,
+    /// The turns with what is not in them.
+    shown: HashMap<Uuid, Turn>,
+    /// The turns were read again.
+    pub(super) stale: bool,
+}
+
+impl Lives {
+    /// Fetches what is new. Tells whether something that was live is in its turn now, which has to
+    /// be read again before `update` shows this.
+    pub(super) fn fetch(&mut self) -> bool {
+        let mut moved = false;
+        for watch in self.watches.values_mut() {
+            watch.next = watch.desk.lock().live.clone();
+            moved |= watch.next.kept != watch.live.kept;
+        }
+        moved
+    }
+
+    /// Takes over what was fetched, once the turns are read. Tells whether an ended turn has more
+    /// to show than before.
+    pub(super) fn update(&mut self, ctx: &Context, sessions: &Store, turns: &[Turn]) -> bool {
+        let mut changed = std::mem::take(&mut self.stale);
+        if changed {
+            let there = |turn: &Uuid| turns.iter().any(|t| t.session == *turn);
+            self.watches.retain(|turn, _| there(turn));
+            self.broken.retain(|turn, _| there(turn));
+        }
+        for turn in turns {
+            let id = turn.session;
+            match turn.state.as_str() {
+                "running" => {
+                    let start = |live| Watch::start(ctx, sessions, id, live);
+                    let watch = self.watches.entry(id);
+                    let watch = watch.or_insert_with(|| start(Arc::default()));
+                    let mut desk = watch.desk.lock();
+                    desk.shown = Instant::now();
+                    let left = desk.left;
+                    drop(desk);
+                    if left {
+                        *watch = start(watch.next.clone());
+                        changed = true;
+                    }
+                    changed |= !Arc::ptr_eq(&watch.next, &watch.live);
+                    watch.live = watch.next.clone();
+                }
+                "completed" | "queued" => {
+                    changed |= self.watches.remove(&id).is_some();
+                }
+                _ if !self.broken.contains_key(&id) => {
+                    // Its worker can have written more since.
+                    self.unread.push(id);
+                    let known = self.watches.remove(&id).map(|watch| watch.live);
+                    self.broken.insert(id, known.unwrap_or_default());
+                    changed = true;
+                }
+                _ => {}
+            }
+        }
+        let ended = self.read_broken(ctx, sessions);
+        if changed || ended {
+            let shown = |turn: &Turn| {
+                let watch = self.watches.get(&turn.session).map(|watch| &watch.live);
+                let live = watch.or_else(|| self.broken.get(&turn.session))?;
+                Some((turn.session, with(turn, live)?))
+            };
+            self.shown = turns.iter().filter_map(shown).collect();
+        }
+        ended
+    }
+
+    fn read_broken(&mut self, ctx: &Context, sessions: &Store) -> bool {
+        let mut more = false;
+        if let Some(read) = self.reading.as_ref().and_then(Job::poll) {
+            self.reading = None;
+            for (turn, live) in read.into_iter().flatten() {
+                more |= self.broken.get(&turn).is_some_and(|known| **known != live);
+                self.broken.insert(turn, Arc::new(live));
+            }
+        }
+        if self.reading.is_none() && !self.unread.is_empty() {
+            let (turns, sessions) = (std::mem::take(&mut self.unread), sessions.clone());
+            self.reading = Some(Job::start(ctx, move || {
+                let read = |turn| {
+                    let mut reader = Reader::new(&sessions, turn);
+                    reader.read();
+                    (turn, reader.live().clone())
+                };
+                Ok(turns.into_iter().map(read).collect())
+            }));
+        }
+        more
+    }
+
+    /// The turn with what is not in it, if there is something.
+    pub(super) fn of(&self, turn: &Turn) -> Option<&Turn> {
+        self.shown.get(&turn.session)
+    }
+}
+
+fn with(turn: &Turn, live: &Live) -> Option<Turn> {
+    if live.is_empty() {
+        return None;
+    }
+    let answer = live.reply(&turn.answer);
+    let thinking = live.thinking(&turn.steps);
+    let mut steps = turn.steps.clone();
+    let known = fill(&mut steps, live);
+    if answer.is_none() && thinking.is_none() && !known {
+        return None;
+    }
+    steps.extend(thinking);
+    Some(Turn {
+        answer: answer.unwrap_or_else(|| turn.answer.clone()),
+        steps,
+        ..turn.clone()
+    })
+}
+
+/// Gives the steps that are still at work the words and the output they have so far, also those of
+/// subagents. Tells whether there was one.
+fn fill(steps: &mut [Step], live: &Live) -> bool {
+    let mut known = false;
+    for step in steps {
+        if let Some(agent) = &mut step.agent {
+            known |= fill(&mut agent.steps, live);
+        }
+        if let Some(more) = live.step(step) {
+            *step = more;
+            known = true;
+        }
+    }
+    known
+}
+
+#[cfg(test)]
+mod tests;

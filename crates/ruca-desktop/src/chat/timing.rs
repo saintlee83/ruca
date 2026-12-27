@@ -99,8 +99,10 @@ pub(super) fn waits(retry: &Retry, now_ms: u64) -> String {
 }
 
 /// A thought's heading, with how long it took when the provider told.
-pub(super) fn thought(step: &Step) -> String {
+pub(super) fn thought(step: &Step, live: bool) -> String {
     match (step.started_ms, step.ended_ms) {
+        // An agent that tells no times tells a thought once it is over.
+        (Some(_), None) if live => "Thinking".to_owned(),
         (Some(start), Some(end)) => {
             format!("Thought for {}", span(end.saturating_sub(start).max(1000)))
         }

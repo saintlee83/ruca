@@ -95,6 +95,11 @@ impl Geometry {
         self.shift.unwrap_or_default()
     }
 
+    /// Whether what is out of sight has to be drawn as well.
+    pub(super) fn whole(&self) -> bool {
+        self.all || self.blocked
+    }
+
     /// Find unfolds what it looks through: that room is not kept.
     pub(super) fn forget(&mut self) {
         self.measured.clear();
