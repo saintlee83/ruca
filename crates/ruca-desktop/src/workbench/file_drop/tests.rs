@@ -544,7 +544,7 @@ fn file_drop_targets_the_inactive_groups_exact_leaf_without_typing_enter() -> io
         {
             text.to_owned()
         } else {
-            format!("'{}'", text.replace('\'', "'\\''"))
+            format!("'{}'", text.replace('\'', "'\"'\"'"))
         }
         #[cfg(windows)]
         {

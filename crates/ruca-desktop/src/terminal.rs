@@ -1862,7 +1862,9 @@ pub(crate) fn shell_word(path: &Path) -> Option<String> {
     let mut word = String::from("'");
     for c in text.chars() {
         match c {
-            '\'' => word.push_str(r"'\''"),
+            // PowerShell reads no backslash before a quote, and ends the text at a curly one too: the
+            // rest of a file's name would run. Between double quotes it is text everywhere.
+            '\'' | '\u{2018}'..='\u{201b}' => word.push_str(&format!("'\"{c}\"'")),
             // In fish a backslash can keep single quotes open. In double quotes all read it alike.
             '\\' => word.push_str(r#"'"\\"'"#),
             c => word.push(c),
@@ -2381,13 +2383,16 @@ mod tests {
         let word = |path: &str| shell_word(Path::new(path)).unwrap();
         assert_eq!(word("/tmp/a-b_c.rs"), "/tmp/a-b_c.rs");
         assert_eq!(word("/tmp/my file.rs"), "'/tmp/my file.rs'");
-        assert_eq!(word("it's $HOME"), "'it'\\''s $HOME'");
+        assert_eq!(word("it's $HOME"), r#"'it'"'"'s $HOME'"#);
+        // As PowerShell reads quotes, too.
+        assert_eq!(word("\u{2019}; id"), "''\"\u{2019}\"'; id'");
         assert_eq!(word("한글/경로"), "'한글/경로'");
         // In fish, single quotes around these would stay open or lose a backslash.
         assert_eq!(word(r"a\"), r#"'a'"\\"''"#);
         for name in [
             r"a\",
             r"\'; id; '",
+            "\u{2018}; id; \u{201b}",
             r"a\\b",
             "`id` $(id) \"!x\" *",
             "-n",

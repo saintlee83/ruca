@@ -64,7 +64,7 @@ fn paste_paths_are_private_quoted_and_ordered_before_input() -> io::Result<()> {
         })?;
         let word = safe_word(&path).unwrap();
         #[cfg(unix)]
-        assert!(word.contains(r"Ruca'\''s 한글 $(a)"));
+        assert!(word.contains(r#"Ruca'"'"'s 한글 $(a)"#));
         #[cfg(windows)]
         assert!(word.starts_with('"') && word.ends_with('"') && word.contains("Ruca's 한글 (a)"));
         assert_eq!(sent, format!("\x1b[200~{word}\x1b[201~ 한글\r").as_bytes());
