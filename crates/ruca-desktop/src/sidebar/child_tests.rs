@@ -24,7 +24,7 @@ fn tree(root: &Path) -> io::Result<(Desktop, PathBuf)> {
     app.workspaces.clear();
     app.metadata.clear();
     app.listings_stale = false;
-    app.listings_job = None;
+    app.readings = Default::default();
     app.settings.view.sort = Sort::Manual;
     app.settings.hide_sleeping_workspaces = false;
     for (name, folder, parent) in [
@@ -747,7 +747,7 @@ fn why_a_scan_failed_is_read_and_copied_by_key() -> io::Result<()> {
         ..Default::default()
     };
     app.listings.insert(beta.path, listing);
-    (app.listings_job, app.listings_stale) = (None, false);
+    (app.readings, app.listings_stale) = (Default::default(), false);
     let mark = "Worktree scan failed for beta. Retry scan";
     let press = |h: &mut Window, key| {
         h.key_press(key);
@@ -773,7 +773,7 @@ fn why_a_scan_failed_is_read_and_copied_by_key() -> io::Result<()> {
     h.run_steps(2);
     press(&mut h, Key::Enter);
     // It scans nothing yet. What Git said is told, and the keys scroll it.
-    assert!(h.state().listings_job.is_none() && !h.state().listings_stale);
+    assert!(h.state().readings.idle() && !h.state().listings_stale);
     let mut heard = h
         .query_all_by(|node| node.live() == egui::accesskit::Live::Polite)
         .filter_map(|n| n.accesskit_node().value());
@@ -791,7 +791,7 @@ fn why_a_scan_failed_is_read_and_copied_by_key() -> io::Result<()> {
     press(&mut h, Key::Enter);
     h.get_by_label("Copied details");
     assert_eq!((words(&h), focus(&h).as_deref()), (None, Some(mark)));
-    assert!(h.state().listings_job.is_none() && !h.state().listings_stale);
+    assert!(h.state().readings.idle() && !h.state().listings_stale);
     press(&mut h, Key::Enter);
     press(&mut h, Key::Tab);
     assert_eq!(focus(&h).as_deref(), Some("Retry scan"));

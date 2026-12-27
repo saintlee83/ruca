@@ -11,6 +11,7 @@ use crate::icons::Icon;
 use crate::job::Job;
 use crate::theme;
 use eframe::egui::{self, RichText, Ui};
+use ruca_workspace::skill_copy::Place;
 use std::collections::{BTreeSet, VecDeque};
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
@@ -35,6 +36,74 @@ pub(crate) fn home() -> Option<PathBuf> {
     (!cfg!(test))
         .then(|| std::env::var_os("HOME").map(PathBuf::from))
         .flatten()
+}
+
+/// The user's own folders that skills are looked for under.
+#[derive(Clone, Default)]
+pub(crate) struct Own {
+    pub home: Option<PathBuf>,
+    /// Where `CLAUDE_CONFIG_DIR` and `CODEX_HOME` put what is otherwise in `.claude` and `.codex`
+    /// of the home folder. A relative one is another folder in each place an agent runs in, so
+    /// nothing is looked for or copied there, nor in the home folder, where the agent does not look.
+    claude: Option<PathBuf>,
+    codex: Option<PathBuf>,
+}
+
+impl Own {
+    fn found() -> Self {
+        let moved = |variable| {
+            (!cfg!(test))
+                .then(|| std::env::var_os(variable).map(PathBuf::from))
+                .flatten()
+                .filter(|folder| !folder.as_os_str().is_empty())
+        };
+        Self {
+            home: home(),
+            claude: moved("CLAUDE_CONFIG_DIR"),
+            codex: moved("CODEX_HOME"),
+        }
+    }
+
+    #[cfg(test)]
+    fn at(home: &Path) -> Self {
+        Self {
+            home: Some(home.to_owned()),
+            ..Self::default()
+        }
+    }
+
+    /// Every skills folder and whose it is: the user's, then the workspace's, which are confined to it.
+    fn places(&self, workspace: Option<&Path>) -> Vec<(Place, &'static str)> {
+        let place = |base: &Path, folder, confined| Place {
+            base: base.to_owned(),
+            folder,
+            confined,
+        };
+        let mut places = vec![];
+        for (folder, agent) in ROOTS {
+            let moved = match agent {
+                "claude" => &self.claude,
+                "codex" => &self.codex,
+                _ => &None,
+            };
+            if let Some(moved) = moved {
+                if moved.is_absolute() {
+                    places.push((place(moved, "skills", false), agent));
+                }
+            } else if let Some(home) = &self.home {
+                places.push((place(home, folder, false), agent));
+            }
+        }
+        for (folder, agent) in ROOTS {
+            // The home folder opened as a workspace has only its global skills.
+            if let Some(base) = workspace
+                && !places.iter().any(|(p, _)| p.path() == base.join(folder))
+            {
+                places.push((place(base, folder, true), agent));
+            }
+        }
+        places
+    }
 }
 
 /// One skill: its name and description as its SKILL.md gives them, the agents it is for,
@@ -149,24 +218,19 @@ fn text_of(data: &[u8]) -> io::Result<(String, bool)> {
     Ok((text.to_owned(), more))
 }
 
-/// The skills under the home folder and the workspace, sorted by name.
-fn discover(home: Option<&Path>, workspace: Option<&Path>) -> Listing {
+/// The skills under the user's own folders and the workspace, sorted by name.
+fn discover(own: &Own, workspace: Option<&Path>) -> Listing {
     let mut found = Listing::default();
-    // The home folder opened as a workspace has only its global skills.
-    let workspace = workspace.filter(|w| Some(*w) != home);
-    for (base, global) in [(home, true), (workspace, false)] {
-        let Some(base) = base else { continue };
-        for (root, agent) in ROOTS {
-            let folder = base.join(root);
-            if agent == "claude" {
-                collect(&folder, agent, global, None, &mut found);
-                continue;
-            }
-            collect_nested(&folder, agent, global, &mut found);
-            // The skills Codex brings itself are in a hidden folder, which it reads on its own.
-            if agent == "codex" && global {
-                collect_nested(&folder.join(".system"), agent, global, &mut found);
-            }
+    for (place, agent) in own.places(workspace) {
+        let (folder, global) = (place.path(), !place.confined);
+        if agent == "claude" {
+            collect(&folder, agent, global, None, &mut found);
+            continue;
+        }
+        collect_nested(&folder, agent, global, &mut found);
+        // The skills Codex brings itself are in a hidden folder, which it reads on its own.
+        if agent == "codex" && global {
+            collect_nested(&folder.join(".system"), agent, global, &mut found);
         }
     }
     sort(&mut found.skills);
@@ -294,13 +358,17 @@ pub(crate) fn described(folder: &Path, doc: &[u8]) -> io::Result<(String, Option
 }
 
 /// What the page lists: the skills of the folders, and those of the enabled plugins.
-fn listing(home: Option<&Path>, workspace: Option<&Path>) -> Listing {
-    let mut found = discover(home, workspace);
-    let claude = home.map_or_else(Vec::new, |home| plugin_sources::folders(home, workspace));
-    let codex = home.map_or_else(Vec::new, |home| {
-        let codex = crate::terminal::home_folder(Some("CODEX_HOME"), ".codex");
-        codex_plugins::folders(&codex.unwrap_or_else(|| home.join(".codex")), workspace)
-    });
+fn listing(own: &Own, workspace: Option<&Path>) -> Listing {
+    let mut found = discover(own, workspace);
+    let folder = |moved: &Option<PathBuf>, usual| {
+        let usual = || own.home.as_ref().map(|home| home.join(usual));
+        let at = moved.clone().or_else(usual);
+        at.filter(|at| at.is_absolute())
+    };
+    let claude = folder(&own.claude, ".claude")
+        .map_or_else(Vec::new, |at| plugin_sources::folders(&at, workspace));
+    let codex = folder(&own.codex, ".codex")
+        .map_or_else(Vec::new, |at| codex_plugins::folders(&at, workspace));
     let claude = claude.into_iter().map(|found| ("claude", found));
     let codex = codex.into_iter().map(|found| ("codex", found));
     for (agent, (plugin, folder)) in claude.chain(codex) {
@@ -316,8 +384,7 @@ fn listing(home: Option<&Path>, workspace: Option<&Path>) -> Listing {
 
 /// The page's state: the skills as last scanned, and for which workspace.
 pub(crate) struct Skills {
-    /// The home folder skills are looked for under.
-    pub home: Option<PathBuf>,
+    pub own: Own,
     listed: Option<(Instant, Option<PathBuf>, Listing)>,
     /// The scan that runs, and for which workspace.
     scan: Option<(Option<PathBuf>, Job<Listing>)>,
@@ -381,7 +448,7 @@ impl Body {
 impl Default for Skills {
     fn default() -> Self {
         Self {
-            home: home(),
+            own: Own::found(),
             listed: None,
             scan: None,
             search: String::new(),
@@ -477,11 +544,9 @@ impl Skills {
             .is_some_and(|(place, _)| place.as_deref() == workspace);
         // One asked for while another runs may miss what just changed, so it replaces that one.
         if now || (stale && !running) {
-            let (home, place) = (self.home.clone(), workspace.map(Path::to_owned));
+            let (own, place) = (self.own.clone(), workspace.map(Path::to_owned));
             let scanned = place.clone();
-            let job = Job::start(ctx, move || {
-                Ok(listing(home.as_deref(), scanned.as_deref()))
-            });
+            let job = Job::start(ctx, move || Ok(listing(&own, scanned.as_deref())));
             self.scan = Some((place, job));
         }
     }
@@ -509,9 +574,9 @@ impl Desktop {
                         .is_some_and(|d| d.to_lowercase().contains(&wanted))
             })
             .collect();
-        // Only a skill that is listed stays selected.
+        // As in Orca, a search takes nothing out of the selection. A skill that is gone leaves it.
         if let Some(picked) = &mut page.picked {
-            picked.retain(|file| shown.iter().any(|s| s.file == *file));
+            picked.retain(|file| skills.iter().any(|s| s.file == *file));
         }
         let mut chosen: Option<(Action, Vec<&Skill>)> = None;
         controls::toolbar(ui, p.card, |ui| {
@@ -552,8 +617,8 @@ impl Desktop {
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 let any = !picked.is_empty();
                 if controls::primary_button(ui, any, "Manage installs").clicked() {
-                    let batch = shown.iter().filter(|s| picked.contains(&s.file));
-                    chosen = Some((Action::Manage, batch.copied().collect()));
+                    let batch = skills.iter().filter(|s| picked.contains(&s.file));
+                    chosen = Some((Action::Manage, batch.collect()));
                 }
                 if controls::ghost_button(ui, any, "Copy paths").clicked() {
                     let paths: Vec<_> = picked.iter().map(|f| f.display().to_string()).collect();
@@ -563,6 +628,7 @@ impl Desktop {
             let idle = page.open.is_none()
                 && page.installs.is_none()
                 && !egui::Popup::is_any_open(ui.ctx())
+                && !crate::focus::in_field(ui.ctx())
                 && ui.memory(|m| m.focused().is_none());
             if leave.clicked()
                 || idle && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape))
@@ -622,18 +688,13 @@ impl Desktop {
                                     .size(12.0)
                                     .color(p.muted_foreground),
                             );
-                            for (base, _) in
-                                [(page.home.as_deref(), true), (workspace.as_deref(), false)]
-                            {
-                                let Some(base) = base else { continue };
-                                for (root, _) in ROOTS {
-                                    ui.label(
-                                        RichText::new(base.join(root).display().to_string())
-                                            .monospace()
-                                            .size(11.5)
-                                            .weak(),
-                                    );
-                                }
+                            for (place, _) in page.own.places(workspace.as_deref()) {
+                                ui.label(
+                                    RichText::new(place.path().display().to_string())
+                                        .monospace()
+                                        .size(11.5)
+                                        .weak(),
+                                );
                             }
                             return;
                         }
@@ -772,7 +833,7 @@ impl Desktop {
                 page.installs = Some(installs::Installs::new(
                     ui.ctx(),
                     &chosen,
-                    page.home.as_deref(),
+                    &page.own,
                     workspace.as_deref(),
                 ));
             }
@@ -789,7 +850,7 @@ impl Desktop {
                 page.installs = Some(installs::Installs::new(
                     ui.ctx(),
                     &[skill],
-                    page.home.as_deref(),
+                    &page.own,
                     workspace.as_deref(),
                 ));
             }
@@ -939,7 +1000,7 @@ mod tests {
         )?;
         // A folder without a SKILL.md is not a skill.
         std::fs::create_dir_all(home.path().join(".claude/skills/empty"))?;
-        let found = discover(Some(home.path()), Some(workspace.path()));
+        let found = discover(&Own::at(home.path()), Some(workspace.path()));
         let seen: Vec<_> = found
             .skills
             .iter()
@@ -993,9 +1054,62 @@ mod tests {
         let folder = home.path().join(".claude/skills/pdf");
         std::fs::create_dir_all(&folder)?;
         std::fs::write(folder.join("SKILL.md"), "# PDF\n")?;
-        let found = discover(Some(home.path()), Some(home.path()));
+        let found = discover(&Own::at(home.path()), Some(home.path()));
         assert_eq!(found.skills.len(), 1);
         assert!(found.skills[0].global);
+        Ok(())
+    }
+
+    #[test]
+    fn folders_that_the_variables_move_take_the_place_of_the_usual_ones() -> std::io::Result<()> {
+        let root = tempfile::tempdir()?;
+        let at = |path: &str| root.path().join(path);
+        for (path, name) in [
+            ("home/.claude/skills", "old-claude"),
+            ("home/.codex/skills", "old-codex"),
+            ("home/.agents/skills", "shared"),
+            ("claude/skills", "pdf"),
+            ("codex/skills/.system", "own"),
+            ("work/.claude/skills", "deploy"),
+        ] {
+            let folder = at(path).join(name);
+            std::fs::create_dir_all(&folder)?;
+            std::fs::write(folder.join("SKILL.md"), "# Skill\n")?;
+        }
+        let own = Own {
+            claude: Some(at("claude")),
+            codex: Some(at("codex")),
+            ..Own::at(&at("home"))
+        };
+        let listed = |workspace: &str| {
+            let found = discover(&own, Some(&at(workspace)));
+            let skills = found.skills.into_iter();
+            skills.map(|s| (s.name, s.global)).collect::<Vec<_>>()
+        };
+        let skill = |name: &str, global| (name.to_owned(), global);
+        let global = ["own", "pdf", "shared"].map(|name| skill(name, true));
+        assert_eq!(listed("work")[0], skill("deploy", false));
+        assert_eq!(listed("work")[1..], global);
+        // Manage installs offers the same folders.
+        let places = own.places(Some(&at("work")));
+        let folders: Vec<_> = places.iter().map(|(place, _)| place.path()).collect();
+        assert_eq!(folders[..2], [at("claude/skills"), at("codex/skills")]);
+        assert_eq!(folders.len(), 6);
+        // A relative one is no one folder, and the usual one is not read then.
+        let relative = Own {
+            claude: Some("claude".into()),
+            ..own.clone()
+        };
+        let places = relative.places(None);
+        let folders: Vec<_> = places.iter().map(|(place, _)| place.path()).collect();
+        assert_eq!(folders, [at("codex/skills"), at("home/.agents/skills")]);
+        // A workspace whose folder is the user's own has it once.
+        let within = Own {
+            claude: Some(at("work/.claude")),
+            ..own.clone()
+        };
+        assert_eq!(within.places(Some(&at("work"))).len(), 5);
+        assert!(discover(&within, Some(&at("work"))).skills[0].global);
         Ok(())
     }
 
@@ -1015,7 +1129,7 @@ mod tests {
             std::fs::create_dir_all(&folder)?;
             std::fs::write(folder.join("SKILL.md"), "# Skill\n")?;
         }
-        let found = discover(Some(home.path()), None);
+        let found = discover(&Own::at(home.path()), None);
         let names: Vec<_> = found.skills.iter().map(|s| s.name.as_str()).collect();
         assert_eq!(names, ["6", "codex-deep", "codex-own", "shared-deep"]);
         assert!(found.unread.is_empty(), "{:?}", found.unread);
@@ -1033,7 +1147,7 @@ mod tests {
         std::fs::create_dir_all(home.path().join(".claude/skills"))?;
         symlink(shared.join("pdf"), home.path().join(".claude/skills/pdf"))?;
         symlink(&shared, shared.join("again"))?;
-        let found = discover(Some(home.path()), None);
+        let found = discover(&Own::at(home.path()), None);
         assert_eq!(found.skills.len(), 1);
         assert_eq!(found.skills[0].agents, ["claude", "agents"]);
         assert_eq!(source(&found.skills[0]), "Claude, All agents");
@@ -1066,7 +1180,7 @@ mod tests {
         std::fs::write(skills.join("notes.txt"), "not a skill")?;
         let (tx, rx) = std::sync::mpsc::channel();
         let at = home.path().to_owned();
-        std::thread::spawn(move || tx.send(discover(Some(&at), None)));
+        std::thread::spawn(move || tx.send(discover(&Own::at(&at), None)));
         let found = rx
             .recv_timeout(Duration::from_secs(30))
             .expect("the scan waits for something");

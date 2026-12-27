@@ -77,7 +77,7 @@ pub fn blame(repo: &Repository, path: &Path, known: Option<&str>) -> io::Result<
     if !super::literal_path(path)
         || path
             .iter()
-            .any(|s| s.to_str().is_none_or(|n| n.eq_ignore_ascii_case(".git")))
+            .any(|s| s.to_str().is_none() || crate::spelling::is_git(s))
     {
         return Err(invalid(
             "Specify a literal path inside the selected worktree",

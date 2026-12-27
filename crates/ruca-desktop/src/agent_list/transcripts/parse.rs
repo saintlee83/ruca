@@ -494,6 +494,7 @@ fn codex(session: &mut Session, records: impl Iterator<Item = Value>) {
                     Some("AgentMessage" | "agent_message") => {
                         session.talk.add(false, &item["content"]);
                     }
+                    Some("Plan" | "plan") => session.talk.add(false, &item["text"]),
                     _ => {}
                 }
             }

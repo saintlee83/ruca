@@ -129,6 +129,28 @@ fn told(h: &Window) -> String {
 }
 
 #[test]
+fn what_is_said_after_a_tool_grows_below_it() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let (mut h, turn) = window(root.path())?;
+    turn.says("m1", "Before");
+    until(&mut h, "the first words", |h| count(h, "Before") == 1);
+    let ran = Step {
+        action: "Ran".into(),
+        target: "make".into(),
+        after: Some(6),
+        ..Step::default()
+    };
+    turn.set("running", "Before", &[ran]);
+    turn.keeps("m1", 6);
+    turn.says("m2", "Behind");
+    until(&mut h, "the words after it", |h| count(h, "Behind") == 1);
+    let all = painted(&h);
+    let places = ["Working", "Before", "Ran make", "Behind"].map(|words| all.find(words));
+    assert!(places.is_sorted() && places[0].is_some(), "{all}");
+    Ok(())
+}
+
+#[test]
 fn a_reply_grows_and_stands_there_once_when_it_is_whole() -> io::Result<()> {
     let root = tempfile::tempdir()?;
     let (mut h, turn) = window(root.path())?;
@@ -292,6 +314,40 @@ fn a_reply_that_broke_off_is_shown_as_one_and_answers_nothing() -> io::Result<()
 }
 
 #[test]
+fn words_that_broke_off_are_not_answered_with_those_before_a_tool() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let (mut h, turn) = window(root.path())?;
+    let ran = Step {
+        action: "Ran".into(),
+        target: "make".into(),
+        after: Some(6),
+        ..Step::default()
+    };
+    let steer = ruca_sessions::chat::steps::Steer {
+        after: 6,
+        ..Default::default()
+    };
+    let steered = Step {
+        action: "Steered".into(),
+        target: "One more".into(),
+        steer: Some(steer),
+        ..Step::default()
+    };
+    turn.keeps("", 6);
+    turn.says("m2", "Behind it");
+    for (step, shown) in [(ran, "Behind it"), (steered, "One more")] {
+        turn.set("interrupted", "Before", &[step]);
+        until(&mut h, "the end", |h| {
+            count(h, shown) == 1 && count(h, "cut off") == 1
+        });
+        assert!(h.query_by_label("Reply to Claude").is_none(), "{shown}");
+        // The turn has a whole message to go on from.
+        h.get_by_label("Fork from this response");
+    }
+    Ok(())
+}
+
+#[test]
 fn a_reply_that_broke_off_within_its_answer_is_told_as_cut_off() -> io::Result<()> {
     let root = tempfile::tempdir()?;
     let (mut h, turn) = window(root.path())?;
@@ -426,5 +482,26 @@ fn a_reader_is_left_alone_and_one_at_the_end_follows() -> io::Result<()> {
         h.run_steps(1);
         assert_eq!(at(&h, reads), place);
     }
+    Ok(())
+}
+
+#[test]
+fn a_running_turn_says_that_the_disk_is_full_until_there_is_room() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let (mut h, turn) = window(root.path())?;
+    let free = |bytes| DISK.lock().unwrap().insert(turn.session, bytes);
+    free(LITTLE_ROOM);
+    turn.says("m1", "Hello");
+    until(&mut h, "the first words", |h| count(h, "Hello") == 1);
+    assert_eq!(count(&h, "The disk has only"), 0);
+    free(3 << 20);
+    until(&mut h, "the full disk", |h| {
+        count(h, "The disk has only 3.0 MB left.") == 1
+    });
+    free(1 << 30);
+    until(&mut h, "room", |h| count(h, "The disk has only") == 0);
+    let store = Store::at(&root.path().join("profile"))?;
+    let real = Reader::new(&store, turn.session).room();
+    assert!(real.is_some_and(|free| free > 0));
     Ok(())
 }

@@ -95,7 +95,7 @@ pub(super) fn fixture(dir: &Path) -> io::Result<Desktop> {
     app.settings.view.group = Group::Status;
     app.settings.view.sort = Sort::Name;
     app.settings.hide_sleeping_workspaces = false;
-    app.listings_job = None;
+    app.readings = Default::default();
     app.listings_stale = false;
     app.scroll_to_current = false;
     Ok(app)

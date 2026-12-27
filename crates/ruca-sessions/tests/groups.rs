@@ -2,13 +2,15 @@
 use serde_json::Value;
 use std::{
     fs,
-    os::unix::fs::PermissionsExt,
     path::{Path, PathBuf},
     process::{Command, Output, Stdio},
     time::{Duration, Instant},
 };
 use tempfile::TempDir;
 use uuid::Uuid;
+
+#[path = "fixtures/program.rs"]
+mod program;
 
 struct Fixture {
     dir: TempDir,
@@ -30,7 +32,7 @@ if grep -q FAIL_FIXTURE latest-input; then exit 43; fi
 case "$PWD" in */a) suffix=a;; */b) suffix=b;; *) suffix=c;; esac
 printf '{"type":"result","subtype":"success","is_error":false,"session_id":"2bf93430-f394-4fc1-8769-bb49ee59e99%s","result":"public fixture reply %s"}\n' "$suffix" "$suffix"
 "#).unwrap();
-        fs::set_permissions(root.join("bin/claude"), fs::Permissions::from_mode(0o700)).unwrap();
+        program::executable(root.join("bin/claude")).unwrap();
         Self { dir }
     }
     fn path(&self, name: &str) -> PathBuf {

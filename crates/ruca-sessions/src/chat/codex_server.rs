@@ -11,7 +11,7 @@ use super::{
     BufReader, Chats, Command, Conversation, Provider, Stdio, Store, Uuid,
     asks::codex::Asker,
     copilot::read_version,
-    invalid, last_words,
+    decided, invalid, last_words,
     subagents::{self, State},
 };
 use serde_json::{Value, json};
@@ -70,7 +70,7 @@ pub(super) struct Opened {
     pub thread: String,
     /// Whether the turn may ask the user.
     pub asks: bool,
-    /// What it told of MCP servers before it answered, for `Server::event`.
+    /// What it told of MCP servers and warned of before it answered, for `Server::event`.
     pub early: Vec<Value>,
 }
 
@@ -310,7 +310,8 @@ fn call(
                 result => Ok(result),
             };
         }
-        if frame["method"] == MCP_STATUS && early.len() < EARLY {
+        let told = frame["method"].as_str().unwrap_or("");
+        if (told == MCP_STATUS || decided::WARNINGS.contains(&told)) && early.len() < EARLY {
             early.push(frame);
         }
     }
@@ -457,8 +458,9 @@ impl Server {
         {
             return Err(invalid(REVIEWED));
         }
-        // A subagent's thread reports here too.
-        if params["threadId"] != self.thread {
+        // A subagent's thread reports here too. What Codex warns of at its start is of none.
+        let of_none = params["threadId"].is_null() && decided::WARNINGS.contains(&method);
+        if params["threadId"] != self.thread && !of_none {
             return Ok(inside(method, params));
         }
         // As `exec` does, leave out what is not of the message's turn, or of one that its goal
@@ -513,6 +515,21 @@ impl Server {
                     "item":{"type":"context_compaction","id":params["item"]["id"]}}))
             }
             "item/started" | "item/completed" => told(method, params),
+            "model/rerouted" => {
+                let model = |side: &str| params[side].as_str().unwrap_or("").to_owned();
+                let (from, to) = (model("fromModel"), model("toModel"));
+                Some(warned(&format!("model rerouted: {from} -> {to}")))
+            }
+            _ if decided::WARNINGS.contains(&method) => {
+                let summary = params["message"].as_str().or(params["summary"].as_str());
+                let said = summary.unwrap_or("");
+                Some(match params["details"].as_str() {
+                    Some(more) if !more.is_empty() => warned(&format!("{said} ({more})")),
+                    _ => warned(said),
+                })
+            }
+            // `exec` keeps this to itself.
+            "hook/completed" => Some(json!({"type":decided::HOOK,"run":params["run"]})),
             // It waits before it asks its model again.
             "error" if params["willRetry"] == true => {
                 let said = said(&params["error"]).unwrap_or_default();
@@ -549,6 +566,10 @@ fn turn_of<'a>(method: &str, params: &'a Value) -> Option<&'a Value> {
         "item/started" | "item/completed" | "turn/plan/updated" | "error" => {
             Some(&params["turnId"])
         }
+        // The first one's hook can come before Codex says which turn has the message.
+        "model/rerouted" | "hook/completed" => {
+            Some(&params["turnId"]).filter(|turn| turn.is_string())
+        }
         "turn/completed" => Some(&params["turn"]["id"]),
         _ => None,
     }
@@ -560,6 +581,11 @@ fn said(error: &Value) -> Option<String> {
     let why = error["additionalDetails"].as_str();
     let why = why.filter(|why| !why.is_empty());
     Some(why.map_or(said.to_owned(), |why| format!("{said} ({why})")))
+}
+
+/// What does not end the turn.
+fn warned(said: &str) -> Value {
+    json!({"type":"item.completed","item":{"type":"error","message":said}})
 }
 
 /// The start or the end of an item.

@@ -213,7 +213,7 @@ mod window {
         // The list is read again, and says the same.
         f.until(|f| {
             let app = f.h.state();
-            !app.listings_stale && app.listings_job.is_none() && !app.listings.is_empty()
+            !app.listings_stale && app.readings.idle() && !app.listings.is_empty()
         });
         let rows = f.h.state().listings.values().flat_map(|l| &l.workspaces);
         assert_eq!(
@@ -495,7 +495,7 @@ mod window {
         let ctx = f.h.ctx.clone();
         f.until(|f| Target::made_up(&f.h.state().store, &at.path).is_none());
         f.h.state_mut().listings_stale = true;
-        f.until(|f| !f.h.state().listings_stale && f.h.state().listings_job.is_none());
+        f.until(|f| !f.h.state().listings_stale && f.h.state().readings.idle());
         f.h.run_steps(2);
         assert!(f.h.query_by_label(MARK).is_none());
         f.h.state_mut().name_again(&ctx, at.path.clone());

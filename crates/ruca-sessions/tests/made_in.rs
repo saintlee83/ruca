@@ -7,7 +7,10 @@ use ruca_sessions::{
         bots::{Role, record::What},
     },
 };
-use std::{fs, os::unix::fs::PermissionsExt, process::Command};
+use std::{fs, process::Command};
+
+#[path = "fixtures/program.rs"]
+mod program;
 
 #[test]
 fn an_agent_s_commands_are_recorded_in_its_own_chat_and_the_owner_s_in_none() {
@@ -25,7 +28,7 @@ printf '{"type":"result","subtype":"success","is_error":false,"session_id":"e518
 "#,
     )
     .unwrap();
-    fs::set_permissions(&claude, fs::Permissions::from_mode(0o700)).unwrap();
+    program::executable(&claude).unwrap();
     let chats = Store::at(&root.join("profile")).unwrap().chats().unwrap();
     let role = Role {
         name: "Planner".into(),
@@ -115,7 +118,7 @@ printf '{"type":"result","subtype":"success","is_error":false,"session_id":"e518
 "#,
     )
     .unwrap();
-    fs::set_permissions(&claude, fs::Permissions::from_mode(0o700)).unwrap();
+    program::executable(&claude).unwrap();
     let chats = Store::at(&root.join("profile")).unwrap().chats().unwrap();
     let chat = chats.create(root, Provider::Claude).unwrap().to_string();
     let other = chats.create(root, Provider::Claude).unwrap().to_string();

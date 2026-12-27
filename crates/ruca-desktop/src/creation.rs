@@ -43,28 +43,30 @@ pub(crate) struct Target {
 }
 
 impl Target {
-    fn matches(&self) -> bool {
+    /// Fails while the disk does not answer, which says nothing about the checkout.
+    fn matches(&self) -> std::io::Result<bool> {
         let project = &self.project;
         let path = &self.workspace.path;
-        !self.workspace.is_main
+        let rows = match self.store.workspaces(project, false) {
+            Err(e) if e.kind() == std::io::ErrorKind::TimedOut => return Err(e),
+            rows => rows.unwrap_or_default(),
+        };
+        Ok(!self.workspace.is_main
+            && rows.contains(&self.workspace)
             && self
                 .store
                 .get(&project.path)
                 .is_ok_and(|p| p.kind == project.kind && p.path == project.path)
             && self
-                .store
-                .workspaces(project, false)
-                .is_ok_and(|rows| rows.contains(&self.workspace))
-            && self
                 .checkout
                 .as_ref()
-                .is_none_or(|pin| Checkout::read(&project.path, path).as_ref().ok() == Some(pin))
+                .is_none_or(|pin| Checkout::read(&project.path, path).as_ref().ok() == Some(pin)))
     }
 
     pub(crate) fn delivery_path(self) -> std::io::Result<std::path::PathBuf> {
         let path = &self.workspace.path;
         if self.checkout.is_none()
-            || !self.matches()
+            || !self.matches()?
             || ruca_workspace::canonical_path(path)? != ruca_workspace::simplified_path(path)
         {
             return Err(std::io::Error::other(
@@ -118,7 +120,7 @@ impl Desktop {
         toast::dismiss(ctx, REOPEN_DRAFT);
         self.creation_error = None;
         let mut gone: Vec<_> = self.benches.keys().cloned().collect();
-        gone.retain(|path| !path.exists());
+        gone.retain(|path| !self.out_of_reach(path) && !path.exists());
         self.creation = Some(Creation {
             gone,
             branch: branch.clone(),
@@ -485,7 +487,10 @@ impl Desktop {
                 workspace: new.workspace,
                 checkout: new.checkout,
             };
-            if !chat.text.is_empty() && target.checkout.is_some() && target.matches() {
+            if !chat.text.is_empty()
+                && target.checkout.is_some()
+                && target.matches().unwrap_or(false)
+            {
                 chat.open(self, ctx, target);
                 if let Some(taken) = self.finish_draft() {
                     taken.done();
@@ -517,9 +522,12 @@ impl Desktop {
             checkout,
         };
         let path = &target.workspace.path;
-        if !target.matches() {
+        let matches = target.matches();
+        if !matches!(matches, Ok(true)) {
+            let changed = "The new checkout changed.".to_owned();
             self.error = Some(format!(
-                "The new checkout changed. Inspect {} before launching.",
+                "{} Inspect {} before launching.",
+                matches.err().map_or(changed, |e| e.to_string()),
                 path.display()
             ));
             self.recover_launch_draft(ctx);

@@ -166,6 +166,8 @@ pub(crate) struct Automations {
     /// The create or edit dialog.
     editor: Option<Editor>,
     error: Option<String>,
+    /// What the last pass said of one that is due and cannot be read.
+    unread: Option<String>,
     /// Why the scheduler starts nothing by itself, for as long as nobody resumes it.
     paused: Option<PauseReason>,
     /// The confirmed operation is conditional on the exact reviewed row.
@@ -194,6 +196,8 @@ pub(crate) struct Pass {
     waiting: Vec<WaitingRun>,
     paused: Option<Pause>,
     troubles: Vec<Trouble>,
+    /// Why an automation that is due cannot be read.
+    unread: Option<String>,
 }
 
 /// Agents of terminal runs get the folder trust any agent gets in Ruca's terminals, no more.
@@ -1117,8 +1121,15 @@ impl Desktop {
             return;
         }
         let target = crate::workbench::agent_drop::SessionTarget::NewTab("Automation run".into());
+        let owner = self.bot_owner(&folder);
+        if let Err(e) = &owner
+            && e.kind() == std::io::ErrorKind::TimedOut
+        {
+            self.automations.error = Some(e.to_string());
+            return;
+        }
         // Another process can have made this run's worktree. Its bot works in the project.
-        if self.bot_owner(&folder).is_err()
+        if owner.is_err()
             && let Ok(bot) = self.sessions.chats().and_then(|chats| chats.bot(bot))
             && bot.cwd != folder
         {
@@ -1173,6 +1184,10 @@ impl Desktop {
         let now = runs.iter().map(|run| run.session).collect();
         let before = std::mem::replace(&mut self.automations.waiting, now);
         runs.into_iter()
+            .map(|run| WaitingRun {
+                workspace: simplified_path(&run.workspace).to_owned(),
+                ..run
+            })
             .filter(|run| {
                 let muted = |key| self.settings.muted_workspaces.iter().any(|m| m == key);
                 !before.contains(&run.session)
@@ -1245,6 +1260,7 @@ impl Desktop {
                     self.announce(ctx, &news);
                     self.automations_paused(ctx, pass.paused);
                     self.automation_troubles(ctx, pass.troubles);
+                    self.automation_unread(pass.unread);
                 }
                 Err(e) => self.error = Some(format!("Automations: {e}")),
             }
@@ -1280,8 +1296,10 @@ impl Desktop {
             if behavior.compact_idle {
                 chats.compact_idle(&worker, &archived, &open)?;
             }
+            let runs = runs?;
             Ok(Pass {
-                started: runs?.iter().any(|run| run.chat.is_some()),
+                started: runs.iter().any(|run| run.chat.is_some()),
+                unread: runs.iter().find_map(|run| news::unread(&chats, run)),
                 checking: chats.precheck_pending()?,
                 waiting: chats.waiting_runs()?,
                 paused: chats.scheduler_status()?,
@@ -1389,12 +1407,14 @@ mod tests {
         version(99);
         h.state_mut().automations.read_at = None;
         settled(&mut h);
-        h.get_by_label_contains("different schema version");
+        // The notice about the chats does not name the file.
+        let refused = "chats.sqlite3. A newer version of Ruca saved it";
+        h.get_by_label_contains(refused);
         h.get_by_label("Nightly");
         version(ours.unwrap());
         h.state_mut().automations.read_at = None;
         settled(&mut h);
-        assert!(h.query_by_label_contains("schema version").is_none());
+        assert!(h.query_by_label_contains(refused).is_none());
         // What an action failed with stays.
         h.state_mut().automations.error = Some("Not deleted.".into());
         h.state_mut().automations.read_at = None;

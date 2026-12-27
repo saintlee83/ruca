@@ -7,10 +7,14 @@ use eframe::egui::{
     text::{CCursor, CCursorRange},
 };
 use egui_kittest::Harness;
-use egui_winit::winit::{
-    event::Ime,
-    raw_window_handle::{DisplayHandle, HandleError, HasDisplayHandle},
+use egui_winit::{
+    keys::{Syllable, menu},
+    winit::{
+        event::Ime,
+        raw_window_handle::{DisplayHandle, HandleError, HasDisplayHandle},
+    },
 };
+use std::time::{Duration, Instant};
 
 /// What the input method has AppKit ask of the view.
 #[derive(Clone)]
@@ -577,4 +581,252 @@ fn terminals_and_other_systems_get_the_events_of_the_original() {
         .memory_mut(|m| m.request_focus(Id::new("a terminal draws what is composed itself")));
     let (events, original) = sent(&mut mac, typed);
     assert_eq!(events, original);
+}
+
+/// A window on Linux or Windows, whose input method leaves the key that ends a syllable to it.
+struct Other {
+    h: Harness<'static, [String; 2]>,
+    mac: Mac,
+    syllable: Syllable,
+    now: Instant,
+}
+
+impl Other {
+    /// `acts` if Enter does something of its own in the field with several lines.
+    fn new(field: Id, acts: bool) -> Self {
+        let mut h = Harness::builder()
+            .with_size(egui::vec2(400., 300.))
+            .build_ui_state(
+                move |ui, [one, two]: &mut [String; 2]| {
+                    if acts {
+                        crate::text_menu::enter_acts(ui.ctx());
+                    }
+                    ui.add(TextEdit::multiline(one).id(first()));
+                    ui.add(TextEdit::singleline(two).id(second()));
+                },
+                Default::default(),
+            );
+        crate::text_menu::install(&h.ctx);
+        h.ctx.memory_mut(|m| m.request_focus(field));
+        h.run_steps(2);
+        let mac = Mac::new(&h.ctx);
+        h.ctx.set_os(OperatingSystem::Nix);
+        Self {
+            h,
+            mac,
+            syllable: Syllable::None,
+            now: Instant::now(),
+        }
+    }
+
+    fn ime(&mut self, ime: Ime) {
+        self.syllable.on_ime(&self.h.ctx, &ime, self.now);
+        self.mac.send(ime);
+    }
+
+    fn compose(&mut self) {
+        self.ime(Ime::Preedit("한".into(), Some((3, 3))));
+        self.draw(1);
+    }
+
+    fn commit(&mut self) {
+        self.ime(Ime::Preedit(String::new(), None));
+        self.ime(Ime::Commit("한".into()));
+    }
+
+    fn key(&mut self, key: Key, pressed: bool) {
+        let ctx = &self.h.ctx;
+        if !(self.syllable).takes(ctx, key, pressed, Modifiers::NONE, self.now) {
+            let events = &mut self.mac.adapter.egui_input_mut().events;
+            events.push(Event::Key {
+                key,
+                physical_key: None,
+                pressed,
+                repeat: false,
+                modifiers: Modifiers::NONE,
+            });
+        }
+    }
+
+    fn press(&mut self, key: Key) {
+        self.key(key, true);
+    }
+
+    /// Lets the key go, and presses it once more after a while.
+    fn again(&mut self, key: Key) {
+        self.key(key, false);
+        self.now += Duration::from_millis(200);
+        self.press(key);
+        self.draw(1);
+    }
+
+    /// A frame that takes so many milliseconds.
+    fn draw(&mut self, took: u64) {
+        let events = std::mem::take(&mut self.mac.adapter.egui_input_mut().events);
+        self.h.input_mut().events.extend(events);
+        self.h.step();
+        self.now += Duration::from_millis(took);
+        self.syllable.drawn(self.now);
+    }
+
+    /// The text of the field, and whether it still has the keyboard, which Enter and Escape take.
+    fn is(&self, field: Id, text: &str, kept: bool, what: &str) {
+        let at = usize::from(field == second());
+        assert_eq!(self.h.state()[at], text, "{what}");
+        assert_eq!(self.h.ctx.memory(|m| m.has_focus(field)), kept, "{what}");
+    }
+}
+
+/// Where the keys of an input method come. All of them end the syllable "한".
+type Order = fn(&mut Other, Key);
+const ORDERS: [(&str, Order); 5] = [
+    ("in the frame of the text", |w, key| {
+        w.compose();
+        w.commit();
+        w.press(key);
+        w.draw(1);
+    }),
+    ("after a slow frame with the text", |w, key| {
+        w.compose();
+        w.commit();
+        w.draw(400);
+        w.press(key);
+        w.draw(1);
+    }),
+    ("with its cursor hidden", |w, key| {
+        w.ime(Ime::Preedit("한".into(), None));
+        w.draw(1);
+        w.commit();
+        w.press(key);
+        w.draw(1);
+    }),
+    ("before the text, as on Windows", |w, key| {
+        w.compose();
+        w.press(key);
+        w.draw(1);
+        w.commit();
+        w.draw(1);
+    }),
+    ("before the text and after it", |w, key| {
+        w.compose();
+        w.press(key);
+        w.draw(400);
+        w.commit();
+        w.press(key);
+        w.draw(1);
+    }),
+];
+
+#[test]
+fn the_key_that_ends_a_syllable_submits_and_closes_nothing() {
+    for (what, order) in ORDERS {
+        for key in [Key::Enter, Key::Escape] {
+            let mut w = Other::new(second(), false);
+            order(&mut w, key);
+            w.is(second(), "한", true, what);
+            // Held down, it stays the same key.
+            w.now += Duration::from_millis(400);
+            w.press(key);
+            w.draw(1);
+            w.is(second(), "한", true, what);
+            w.again(key);
+            w.is(second(), "한", false, what);
+        }
+        // A field with several lines that sends with Enter.
+        let mut w = Other::new(first(), true);
+        order(&mut w, Key::Enter);
+        w.is(first(), "한", true, what);
+    }
+}
+
+/// A key pressed for itself is not held back, and a syllable that never ends holds back one.
+#[test]
+fn an_enter_after_a_syllable_submits() {
+    let mut w = Other::new(second(), false);
+    w.compose();
+    w.commit();
+    w.press(Key::Space);
+    w.press(Key::Enter);
+    w.draw(1);
+    w.is(second(), "한", false, "after a space");
+
+    let mut w = Other::new(second(), false);
+    w.compose();
+    w.commit();
+    w.draw(1);
+    w.now += Duration::from_millis(200);
+    w.press(Key::Enter);
+    w.draw(1);
+    w.is(second(), "한", false, "a moment later");
+
+    // The input method kept the Space that ended it.
+    let mut w = Other::new(second(), false);
+    w.compose();
+    w.commit();
+    w.draw(1);
+    w.key(Key::Space, false);
+    w.press(Key::Enter);
+    w.draw(1);
+    w.is(second(), "한", false, "after a space of the input method");
+
+    let mut w = Other::new(second(), false);
+    w.compose();
+    w.press(Key::Enter);
+    w.draw(1);
+    w.again(Key::Enter);
+    assert!(!w.h.ctx.memory(|m| m.has_focus(second())));
+}
+
+/// winit holds back the key that ends a syllable. It hands on one that the input method has no
+/// use for, also in the middle of a syllable, and never says that the syllable is over.
+#[test]
+fn on_a_mac_every_key_that_comes_is_for_the_window() {
+    let ctx = Context::default();
+    ctx.set_os(OperatingSystem::Mac);
+    let (mut syllable, now) = (Syllable::None, Instant::now());
+    syllable.on_ime(&ctx, &Ime::Preedit("한".into(), Some((3, 3))), now);
+    assert!(!syllable.takes(&ctx, Key::Enter, true, Modifiers::NONE, now));
+}
+
+#[test]
+fn an_enter_that_ends_a_syllable_still_writes_a_line() {
+    for (what, order) in ORDERS {
+        let mut w = Other::new(first(), false);
+        order(&mut w, Key::Enter);
+        // Windows may not send the key once more. The text comes first in any case.
+        let text = if what.ends_with("as on Windows") {
+            "한"
+        } else {
+            "한\n"
+        };
+        w.is(first(), text, true, what);
+        // Closing is another matter.
+        let mut w = Other::new(first(), false);
+        order(&mut w, Key::Escape);
+        w.is(first(), "한", true, what);
+    }
+}
+
+/// Also one in the place of a chat, whose message field had the same id.
+#[test]
+fn a_terminal_gets_every_key_but_the_menu_key() {
+    let mut w = Other::new(second(), false);
+    let compose = |w: &mut Other| w.ime(Ime::Preedit("한".into(), Some((3, 3))));
+    for key in [Key::Enter, Key::Escape] {
+        for terminal in [true, false] {
+            let ctx = w.h.ctx.clone();
+            compose(&mut w);
+            if terminal {
+                let _ = ctx.run(Default::default(), |ctx| {
+                    egui_winit::keys::for_a_program(ctx, second());
+                });
+            }
+            ctx.memory_mut(|m| m.request_focus(second()));
+            assert_eq!(menu(&ctx).is_none(), terminal);
+            let takes = (w.syllable).takes(&ctx, key, true, Modifiers::NONE, w.now);
+            assert_eq!(takes, !terminal);
+            // The field is back.
+            w.draw(1);
+        }
+    }
 }

@@ -148,7 +148,7 @@ fn a_folded_header_tells_of_what_it_hides() -> io::Result<()> {
     let two = listing.metadata.entry(beta.path.join("two")).or_default();
     two.unread = true;
     app.listings.insert(beta.path.clone(), listing);
-    (app.listings_job, app.listings_stale) = (None, false);
+    (app.readings, app.listings_stale) = (Default::default(), false);
     app.settings.hide_sleeping_workspaces = false;
     app.collapsed.clear();
     let group = |id: &str, parent: Option<&str>, projects: &[&Path]| {

@@ -393,7 +393,7 @@ fn source(text: &str, own: bool) -> Harness<'static, String> {
                     .id(Id::new(FIELD))
                     .desired_width(300.)
                     .show(ui);
-                drawn(&output, true);
+                drawn(&output, true, false);
                 if own {
                     output
                         .response

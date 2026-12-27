@@ -173,9 +173,14 @@ impl Desktop {
         target: OpenTarget,
     ) {
         // Recheck after any save dialog, even when the path still exists.
-        let live = self
-            .store
-            .workspaces(&project, false)
+        let rows = self.store.workspaces(&project, false);
+        if let Err(e) = &rows
+            && e.kind() == std::io::ErrorKind::TimedOut
+        {
+            self.error = Some(e.to_string());
+            return;
+        }
+        let live = rows
             .ok()
             .and_then(|rows| rows.into_iter().find(|w| w.path == target.path));
         let checked = live.as_ref().is_some_and(|w| {

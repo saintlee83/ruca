@@ -110,7 +110,6 @@ impl Desktop {
         };
         if Some(&switcher.workspace) != self.workspace.as_ref()
             || tabs.front().is_none_or(|t| t.key() != switcher.origin)
-            || ctx.input(|i| i.key_pressed(egui::Key::Escape))
             || ctx.memory(|m| m.top_modal_layer().is_some())
         {
             return;

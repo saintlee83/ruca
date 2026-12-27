@@ -13,11 +13,17 @@ use std::{
 
 /// The worker writes no faster.
 const EVERY: Duration = Duration::from_millis(100);
+/// How often the free space of the disk is looked at.
+const ROOM_EVERY: Duration = Duration::from_secs(3);
+/// With less than this, what an agent says can fail to fit at any time.
+const LITTLE_ROOM: u64 = 16 << 20;
 /// So long a turn is followed after it was last on screen.
 const LASTING: Duration = Duration::from_secs(2);
 
 struct Desk {
     live: Arc<Live>,
+    /// The bytes that are free on its disk, while they are few.
+    room: Option<u64>,
     shown: Instant,
     left: bool,
 }
@@ -33,6 +39,7 @@ impl Watch {
     fn start(ctx: &Context, sessions: &Store, turn: Uuid, live: Arc<Live>) -> Self {
         let desk = Arc::new(Mutex::new(Desk {
             live: live.clone(),
+            room: None,
             shown: Instant::now(),
             left: false,
         }));
@@ -41,7 +48,7 @@ impl Watch {
             Reader::new(sessions, turn),
             Arc::downgrade(&desk),
         );
-        let follow = move || follow(&ctx, reader, &weak);
+        let follow = move || follow(&ctx, turn, reader, &weak);
         // Without it the turn shows each message once it is whole.
         let _ = thread::Builder::new()
             .name("live-chat".into())
@@ -59,11 +66,32 @@ impl Watch {
     }
 }
 
-fn follow(ctx: &Context, mut reader: Reader, desk: &Weak<Mutex<Desk>>) {
+/// What stands in for the free space of the real disk, by turn.
+#[cfg(test)]
+static DISK: std::sync::Mutex<std::collections::BTreeMap<Uuid, u64>> =
+    std::sync::Mutex::new(std::collections::BTreeMap::new());
+
+fn little_room(_turn: Uuid, reader: &Reader) -> Option<u64> {
+    let free = reader.room();
+    #[cfg(test)]
+    let free = DISK.lock().unwrap().get(&_turn).copied().or(free);
+    free.filter(|free| *free < LITTLE_ROOM)
+}
+
+fn follow(ctx: &Context, turn: Uuid, mut reader: Reader, desk: &Weak<Mutex<Desk>>) {
+    let (mut room, mut looked) = (None, None::<Instant>);
     while desk.strong_count() > 0 {
         let more = reader.read().then(|| Arc::new(reader.live().clone()));
+        if looked.is_none_or(|at| at.elapsed() >= ROOM_EVERY) {
+            looked = Some(Instant::now());
+            room = little_room(turn, &reader);
+        }
         let Some(desk) = desk.upgrade() else { return };
         let mut desk = desk.lock();
+        if desk.room != room {
+            desk.room = room;
+            ctx.request_repaint();
+        }
         if let Some(more) = more {
             desk.live = more;
             ctx.request_repaint();
@@ -181,6 +209,19 @@ impl Lives {
             }));
         }
         more
+    }
+
+    /// Says why a running turn may stand still: its worker waits until what the agent said fits on
+    /// the disk, and nothing in the store can tell that.
+    pub(super) fn room(&self, ui: &mut egui::Ui, turn: Uuid) {
+        let watch = self.watches.get(&turn);
+        if let Some(free) = watch.and_then(|watch| watch.desk.lock().room) {
+            let free = ruca_sessions::chat::files::size(free);
+            ui.colored_label(
+                ui.visuals().warn_fg_color,
+                format!("The disk has only {free} left. If what the agent says no longer fits, the turn waits until there is room. Free some space before you stop it, or what is not saved yet is lost."),
+            );
+        }
     }
 
     /// The turn with what is not in it, if there is something.

@@ -6,6 +6,9 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 use tempfile::TempDir;
 
+#[path = "fixtures/program.rs"]
+mod program;
+
 struct Fixture(TempDir);
 impl Fixture {
     fn new() -> Self {
@@ -52,7 +55,7 @@ case "$0" in
     printf '{"type":"result","subtype":"success","is_error":false,"session_id":"baead968-8269-43ff-971d-cb2db98a4c1b","result":"%s"}\n' "$answer";;
 esac
 "#).unwrap();
-            fs::set_permissions(&exe, fs::Permissions::from_mode(0o700)).unwrap();
+            program::executable(&exe).unwrap();
         }
         fs::write(f.path("ambient/label"), "ambient").unwrap();
         f

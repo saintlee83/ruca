@@ -18,6 +18,7 @@ use egui::{Pos2, Rect, Theme, Vec2, ViewportBuilder, ViewportCommand, ViewportId
 pub use winit;
 
 pub mod clipboard;
+pub mod keys;
 mod window_settings;
 
 pub use window_settings::WindowSettings;
@@ -107,6 +108,9 @@ pub struct State {
     /// Ruca: whether the input method committed something since it last composed.
     has_committed: bool,
 
+    /// Ruca: whether Enter and Escape are the input method's.
+    syllable: keys::Syllable,
+
     #[cfg(feature = "accesskit")]
     accesskit: Option<accesskit_winit::Adapter>,
 
@@ -151,6 +155,7 @@ impl State {
             has_sent_ime_enabled: false,
             composing: None,
             has_committed: false,
+            syllable: keys::Syllable::None,
 
             #[cfg(feature = "accesskit")]
             accesskit: None,
@@ -496,6 +501,8 @@ impl State {
     pub fn on_ime(&mut self, ime: &winit::event::Ime) {
         use egui::{Event, ImeEvent};
         let field = self.focused_on_mac().filter(|id| self.is_field(*id));
+        self.syllable
+            .on_ime(&self.egui_ctx, ime, web_time::Instant::now());
 
         // on Mac even Cmd-C is pressed during ime, a `c` is pushed to Preedit.
         // So no need to check is_mac_cmd.
@@ -858,26 +865,15 @@ impl State {
             physical_key
         );
 
-        // Ruca: egui has no Menu key. In a text field it asks for the same menu as Shift+F10.
-        // Elsewhere it stays unknown, so a terminal does not send F10 to its program.
+        // Ruca: egui has no Menu key.
         if pressed
             && matches!(
                 winit_logical_key,
                 winit::keyboard::Key::Named(winit::keyboard::NamedKey::ContextMenu)
             )
         {
-            let focused = self.egui_ctx.memory(|m| m.focused());
-            if focused.is_some_and(|id| egui::TextEdit::load_state(&self.egui_ctx, id).is_some()) {
-                self.egui_input
-                    .events
-                    .extend([true, false].map(|pressed| egui::Event::Key {
-                        key: egui::Key::F10,
-                        physical_key: None,
-                        pressed,
-                        repeat: false,
-                        modifiers: egui::Modifiers::SHIFT,
-                    }));
-            }
+            let menu = keys::menu(&self.egui_ctx);
+            self.egui_input.events.extend(menu.into_iter().flatten());
             return;
         }
 
@@ -886,6 +882,15 @@ impl State {
         // are mapped to the physical keys that normally contain C, X, V, etc.
         // See also: https://github.com/emilk/egui/issues/3653
         if let Some(active_key) = logical_key.or(physical_key) {
+            if self.syllable.takes(
+                &self.egui_ctx,
+                active_key,
+                pressed,
+                self.egui_input.modifiers,
+                web_time::Instant::now(),
+            ) {
+                return;
+            }
             if pressed {
                 if let Some(command) = clipboard::copy_cut_event(
                     &self.egui_ctx,
@@ -970,6 +975,7 @@ impl State {
         } = platform_output;
 
         clipboard::capture_requested_text(&self.egui_ctx, || self.clipboard.get());
+        self.syllable.drawn(web_time::Instant::now());
 
         for command in commands {
             match command {

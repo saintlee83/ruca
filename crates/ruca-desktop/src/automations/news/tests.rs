@@ -1,6 +1,7 @@
 use super::*;
 use crate::{Page, tests::window};
 use egui_kittest::{Harness, kittest::Queryable};
+use ruca_sessions::chat::{Provider, schedule::WaitingRun};
 use std::io;
 
 type Window<'a> = Harness<'a, Desktop>;
@@ -211,5 +212,90 @@ fn a_notice_shows_the_start_of_a_long_name_and_what_it_hides() -> io::Result<()>
     assert!(words(std::slice::from_ref(&long)).1.starts_with(&shown));
     let all = [long, trouble(&h, "A", FAILED)];
     assert!(words(&all).1.starts_with("“Nightly⟨U+202E⟩xxx"));
+    Ok(())
+}
+
+#[test]
+fn one_that_cannot_be_read_is_told_once() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let mut h = window(root.path())?;
+    let run = Dispatch {
+        schedule: Uuid::new_v4(),
+        slot_ms: 1,
+        event: None,
+        chat: None,
+        error: Some("Unknown agent.".into()),
+    };
+    let app = h.state_mut();
+    let why = unread(&app.sessions.chats()?, &run);
+    app.automation_unread(why.clone());
+    let said = app.error.take().unwrap();
+    assert!(
+        said.contains("cannot start: Unknown agent. Other"),
+        "{said}"
+    );
+    app.automation_unread(why.clone());
+    assert_eq!(app.error, None);
+    // It was mended, and broke again.
+    app.automation_unread(None);
+    app.automation_unread(why);
+    assert_eq!(app.error, Some(said));
+    let started = Dispatch {
+        chat: Some(Uuid::new_v4()),
+        ..run
+    };
+    assert_eq!(unread(&app.sessions.chats()?, &started), None);
+    Ok(())
+}
+
+#[test]
+fn news_of_a_chat_and_of_a_terminal_keep_to_a_muted_and_a_hidden_workspace() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let mut h = window(root.path())?;
+    // On Windows it is `\\?\C:\…`, as a chat and a run have it, and the settings have `C:\…`.
+    let stored = trouble(&h, "A", FAILED).workspace;
+    let app = h.state_mut();
+    let workspace = app.workspace.clone().unwrap();
+    let chat = app.sessions.chats()?.create(&stored, Provider::Claude)?;
+    let file = app.store.profile_dir().join("sessions/chats.sqlite3");
+    let db = rusqlite::Connection::open(file).unwrap();
+    let mut at = app.chat_watch.1;
+    let mut told = |app: &mut Desktop| {
+        at += 1;
+        // One that failed is told each time, also shortly after another.
+        let turn = rusqlite::params![chat.to_string(), Uuid::new_v4().to_string(), at];
+        db.execute("INSERT INTO turns(chat,session,state,prompt,created,finished) VALUES(?,?,'failed','Go',1,?)", turn)
+            .unwrap();
+        let past = Instant::now() - Duration::from_secs(5);
+        (app.polled_at, app.chat_watch.0) = (past, Some(past));
+        notify::SENT.take();
+        let input = egui::RawInput {
+            focused: false,
+            ..Default::default()
+        };
+        let _ = egui::Context::default().run(input, |ctx| {
+            app.poll_sessions(ctx);
+            let run = WaitingRun {
+                session: Uuid::new_v4(),
+                name: "Nightly".into(),
+                workspace: stored.clone(),
+            };
+            let news = app.waiting_news(vec![run]);
+            assert!(news.iter().all(|news| news.2 == workspace));
+            app.announce(ctx, &news);
+        });
+        notify::SENT.take()
+    };
+    let both = told(app);
+    assert_eq!(both.len(), 2, "{both:?}");
+    assert!(both[0].ends_with("failed.") && both[1] == "Nightly needs your input.");
+    let key = workspace.to_str().unwrap().to_owned();
+    app.settings.muted_workspaces = vec![key.clone()];
+    assert!(told(app).is_empty());
+    app.settings.muted_workspaces.clear();
+    app.settings.hidden_projects = vec![key];
+    assert!(told(app).is_empty());
+    app.settings.notify_hidden = true;
+    assert_eq!(told(app).len(), 2);
     Ok(())
 }

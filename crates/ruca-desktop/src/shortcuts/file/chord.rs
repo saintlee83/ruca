@@ -17,6 +17,8 @@ impl Command {
             Self::NextTerminal => "tab.nextTerminal",
             Self::PreviousTerminal => "tab.previousTerminal",
             Self::FocusWorkspaces => "sidebar.focusWorktreeList",
+            Self::NextRegion => "view.focusNextRegion",
+            Self::PreviousRegion => "view.focusPreviousRegion",
             Self::CloseTab => "tab.close",
             Self::CloseAllTabs => "tab.closeAll",
             Self::ReopenClosedTab => "tab.reopenClosed",

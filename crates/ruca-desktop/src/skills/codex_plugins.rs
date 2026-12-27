@@ -216,11 +216,14 @@ mod tests {
             Ok(())
         }
         fn listed(&self, workspace: Option<&Path>) -> Vec<String> {
-            super::super::listing(Some(&self.0.path().join("home")), workspace)
-                .skills
-                .into_iter()
-                .map(|s| format!("{}:{}", s.plugin.as_deref().unwrap_or(s.agents[0]), s.name))
-                .collect()
+            super::super::listing(
+                &super::super::Own::at(&self.0.path().join("home")),
+                workspace,
+            )
+            .skills
+            .into_iter()
+            .map(|s| format!("{}:{}", s.plugin.as_deref().unwrap_or(s.agents[0]), s.name))
+            .collect()
         }
     }
 

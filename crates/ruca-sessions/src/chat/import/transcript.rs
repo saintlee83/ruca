@@ -136,6 +136,9 @@ fn codex(a: &mut Archive, bytes: &[u8]) -> io::Result<()> {
                     Some("AgentMessage" | "agent_message") => {
                         ("assistant", &p["item"]["content"], true)
                     }
+                    // What Codex took out of its message in Plan mode. A legacy rollout still
+                    // has it in the message.
+                    Some("Plan" | "plan") => (PLAN, &p["item"]["text"], true),
                     _ => return Ok(()),
                 }
             }

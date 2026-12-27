@@ -54,7 +54,7 @@ fn name_ok(name: &OsStr) -> bool {
         && !s.chars().any(char::is_control)
         && !s.contains(['\\', '/', ':', '<', '>', '"', '|', '?', '*'])
         && !s.ends_with(['.', ' '])
-        && lower != ".git"
+        && !crate::spelling::is_git(name)
         && !lower.starts_with(PREFIX)
         && !matches!(
             stem,
@@ -339,7 +339,7 @@ impl Store {
         // Pin the committed catalog file without modifying it. Catalog writers replace this inode
         // atomically, including remove/re-register transactions on the same project path.
         let guard = self.catalog_lock()?;
-        guard.lock_shared()?;
+        crate::reach::lock_catalog(&guard, true)?;
         let catalog = catalog_file(self)?;
         let work = std::path::absolute(work)?;
         if !local(&work) {
@@ -350,17 +350,19 @@ impl Store {
         if id(&root.dir_metadata()?) != id(&root_dir(&work)?.dir_metadata()?) {
             return Err(invalid("Selected worktree changed"));
         }
+        let mut silent = None;
         let project = self
             .list()?
             .into_iter()
             .find(|p| {
                 local(&p.path)
                     && (p.path == work
-                        || self
-                            .workspaces(p, false)
-                            .is_ok_and(|xs| xs.iter().any(|w| w.path == work)))
+                        || crate::reach::known(self.workspaces(p, false), &mut silent)
+                            .is_some_and(|xs| xs.iter().any(|w| w.path == work)))
             })
-            .ok_or_else(|| invalid("Select an active registered checkout"))?;
+            .ok_or_else(|| {
+                silent.unwrap_or_else(|| invalid("Select an active registered checkout"))
+            })?;
         let bounds = Bounds::new(self, &work, &project)?;
         let profile = canonical_path(self.profile_dir())?;
         if work.starts_with(&profile)
@@ -487,7 +489,7 @@ impl Import<'_> {
         }
         after_copy();
         let lease = self.store.catalog_lock()?;
-        lease.lock_shared()?;
+        crate::reach::lock_catalog(&lease, true)?;
         if id(&catalog_file(self.store)?.metadata()?) != id(&self.catalog.metadata()?) {
             return Err(changed());
         }

@@ -2,7 +2,10 @@
 
 use ruca_sessions::{Store, chat::Chats};
 use serde_json::Value;
-use std::{env, ffi::OsString, fs, os::unix::fs::PermissionsExt, path::Path, process::Command};
+use std::{env, ffi::OsString, fs, path::Path, process::Command};
+
+#[path = "fixtures/program.rs"]
+mod program;
 
 /// Stands in for `codex exec --json`: it prints the turn, and keeps the session file Codex keeps.
 const CODEX: &str = r#"#!/usr/bin/env python3
@@ -62,7 +65,7 @@ impl Fixture {
         let bin = root.path().join("bin");
         fs::create_dir(&bin).unwrap();
         fs::write(bin.join("codex"), CODEX).unwrap();
-        fs::set_permissions(bin.join("codex"), fs::Permissions::from_mode(0o700)).unwrap();
+        program::executable(bin.join("codex")).unwrap();
         let path = env::join_paths([&bin, Path::new("/usr/bin"), Path::new("/bin")]).unwrap();
         Self { root, path }
     }

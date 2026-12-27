@@ -1,7 +1,10 @@
 #![cfg(unix)]
 //! A real turn of a scripted Claude, through the worker and the database.
 use serde_json::Value;
-use std::{fs, os::unix::fs::PermissionsExt, process::Command};
+use std::{fs, process::Command};
+
+#[path = "fixtures/program.rs"]
+mod program;
 
 #[test]
 fn a_turn_keeps_its_subagents_apart_and_none_works_after_it_was_cut_off() {
@@ -20,7 +23,7 @@ echo '{"type":"result","subtype":"success","is_error":false,"session_id":"b5252e
 "#,
     )
     .unwrap();
-    fs::set_permissions(&claude, fs::Permissions::from_mode(0o700)).unwrap();
+    program::executable(&claude).unwrap();
     let path = std::env::join_paths(
         std::iter::once(tmp.path().to_owned())
             .chain(std::env::split_paths(&std::env::var_os("PATH").unwrap())),

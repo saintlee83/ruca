@@ -13,8 +13,20 @@ use std::{io, path::Path, time::Duration};
 
 type Window = Harness<'static, Chat>;
 
+const FIELD: &str = "a field beside the chat";
+
 /// A chat with `texts` in its queue. That of a `failed` turn waits for the user.
 fn window(root: &Path, turn: &str, texts: &[&str]) -> io::Result<(Store, Uuid, Window)> {
+    beside(root, turn, texts, 0.0)
+}
+
+/// The same, with a text field of something else left of the chat, if it has a width.
+fn beside(
+    root: &Path,
+    turn: &str,
+    texts: &[&str],
+    field: f32,
+) -> io::Result<(Store, Uuid, Window)> {
     let sessions = Store::at(&root.join("profile"))?;
     let chats = sessions.chats()?;
     let id = chats.create(root, Provider::Codex)?;
@@ -43,7 +55,16 @@ fn window(root: &Path, turn: &str, texts: &[&str]) -> io::Result<(Store, Uuid, W
         .build_ui_state(
             move |ui, chat: &mut Chat| {
                 crate::focus::begin(ui.ctx());
-                chat.show(ui, &store, &cwd, &mut width, None);
+                let whole = ui.max_rect();
+                let (left, right) = whole.split_left_right_at_x(whole.left() + field);
+                if field > 0.0 {
+                    ui.scope_builder(egui::UiBuilder::new().max_rect(left), |ui| {
+                        ui.add(egui::TextEdit::singleline(&mut String::new()).id(FIELD.into()))
+                    });
+                }
+                ui.scope_builder(egui::UiBuilder::new().max_rect(right), |ui| {
+                    chat.show(ui, &store, &cwd, &mut width, None)
+                });
                 crate::focus::finish(ui.ctx(), false);
             },
             chat,
@@ -269,5 +290,28 @@ fn a_paused_queue_can_be_reordered_but_not_one_that_is_edited_or_was_changed() -
         "The queue changed. Review it again."
     );
     assert_eq!(order(&sessions, id), ["a", "c", "other words"]);
+    Ok(())
+}
+
+/// Such as the commit message, which has nothing to do with the agent.
+#[test]
+fn escape_in_a_field_beside_the_chat_does_not_stop_its_agent() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let (_store, _, mut h) = beside(root.path(), "running", &[], 200.0)?;
+    for search in [true, false] {
+        h.state_mut().find.open = search;
+        h.run_steps(2);
+        h.ctx.memory_mut(|m| m.request_focus(FIELD.into()));
+        h.run_steps(3);
+        h.key_press(Key::Escape);
+        h.run_steps(3);
+        assert_eq!(h.state().find.open, search);
+        assert!(h.state().stopping.is_none());
+        // Nothing has the keyboard now, so the key is for the chat in front.
+        h.key_press(Key::Escape);
+        h.run_steps(3);
+        assert!(!h.state().find.open);
+        assert_eq!(h.state().stopping.is_some(), !search);
+    }
     Ok(())
 }

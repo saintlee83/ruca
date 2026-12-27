@@ -49,11 +49,26 @@ pub enum ForkCut {
     Through,
 }
 
+/// The role of what the agent says as a plan.
+const PLAN: &str = "plan";
+
 #[derive(Default)]
 struct Exchange {
     prompt: String,
     answer: String,
+    /// The answer as an earlier Ruca read it, which left out the plans, if there is one.
+    planless: Option<String>,
     at: u64,
+}
+
+fn join(answer: &mut String, text: &str) -> io::Result<()> {
+    let separator = if answer.is_empty() { "" } else { "\n\n" };
+    if answer.len() + text.len() + separator.len() > RESULT_LIMIT {
+        return Err(invalid("imported answer exceeds 1 MiB"));
+    }
+    answer.push_str(separator);
+    answer.push_str(text);
+    Ok(())
 }
 
 struct Archive {
@@ -106,12 +121,12 @@ impl Archive {
             }
             turn.prompt = text;
         } else {
-            let separator = if turn.answer.is_empty() { "" } else { "\n\n" };
-            if turn.answer.len() + text.len() + separator.len() > RESULT_LIMIT {
-                return Err(invalid("imported answer exceeds 1 MiB"));
+            if role == PLAN {
+                turn.planless.get_or_insert_with(|| turn.answer.clone());
+            } else if let Some(planless) = &mut turn.planless {
+                join(planless, &text)?;
             }
-            turn.answer.push_str(separator);
-            turn.answer.push_str(&text);
+            join(&mut turn.answer, &text)?;
         }
         Ok(())
     }
@@ -266,7 +281,8 @@ impl Chats {
             .map_err(db_err)?;
         let mut rows = old.query([&chat]).map_err(db_err)?;
         let mut index = 0;
-        let mut extended = None;
+        let mut updates = vec![];
+        let mut extended = false;
         while let Some(row) = rows.next().map_err(db_err)? {
             let change = || invalid("source history diverges from the imported archive");
             let turn = archive.turns.get(index).ok_or_else(change)?;
@@ -276,10 +292,11 @@ impl Chats {
                 row.get(2).map_err(db_err)?,
                 row.get(3).map_err(db_err)?,
             );
-            if extended.is_some()
+            let same = |new: &String| new.starts_with(&answer);
+            if extended
                 || turn.prompt != prompt
                 || turn.at != created
-                || !turn.answer.starts_with(&answer)
+                || !same(&turn.answer) && !turn.planless.as_ref().is_some_and(same)
             {
                 return Err(change());
             }
@@ -288,13 +305,15 @@ impl Chats {
                 if source_session.is_some() {
                     return Err(change());
                 }
-                extended = Some((number, &turn.answer));
+                // Only the plans that an earlier Ruca left out can come to any turn.
+                extended = turn.planless.as_ref() != Some(&answer);
+                updates.push((number, &turn.answer));
             }
             index += 1;
         }
         drop(rows);
         drop(old);
-        if let Some((number, text)) = extended {
+        for (number, text) in updates {
             tx.execute(
                 "UPDATE turns SET answer=? WHERE number=?",
                 params![text, number],

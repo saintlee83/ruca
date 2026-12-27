@@ -325,6 +325,12 @@ fn a_session_of_codex_is_shown_as_the_messages_of_its_turns() -> io::Result<()> 
         event("task_started", "c"),
         json!({"type":"item_completed","item":{"type":"ContextCompaction"}}),
         event("task_complete", "c"),
+        event("task_started", "p"),
+        item("UserMessage", "plan it"),
+        json!({"type":"item_completed","item":{"type":"Plan","id":"p-plan","text":"# Plan"}}),
+        json!({"type":"item_completed","item":{"type":"plan","id":"p-more","text":"## Then"}}),
+        item("AgentMessage", "Shall I?"),
+        event("task_complete", "p"),
         event("task_started", "d"),
         json!({"type":"item_completed","item":{"type":"UserMessage","content":[{"type":"local_image"}]}}),
         event("turn_aborted", "d"),
@@ -336,6 +342,7 @@ fn a_session_of_codex_is_shown_as_the_messages_of_its_turns() -> io::Result<()> 
         [
             ("one", "1\n\nand that\n\ngoing on"),
             ("/compact", ""),
+            ("plan it", "# Plan\n\n## Then\n\nShall I?"),
             ("[Image]", "")
         ]
     );
@@ -345,7 +352,7 @@ fn a_session_of_codex_is_shown_as_the_messages_of_its_turns() -> io::Result<()> 
         ("also this", 1)
     );
     let ends: Vec<_> = talk.turns.iter().map(|t| (&*t.end, t.over)).collect();
-    assert_eq!(ends, [("b", true), ("c", true), ("d", false)]);
+    assert_eq!(ends, [("b", true), ("c", true), ("p", true), ("d", false)]);
     assert_eq!(talk.turns[1].steps[0].action, steps::COMPACTED);
     assert_eq!((talk.unshown, talk.size), (Unshown::default(), None));
 

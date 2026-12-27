@@ -27,6 +27,7 @@ mod lineage;
 mod list_keys;
 pub(crate) use list_keys::ListKeys;
 mod listings;
+pub(crate) use listings::Readings;
 pub(crate) mod marks;
 mod missing;
 mod naming_mark;
@@ -960,6 +961,34 @@ impl Listing {
         let title = "Some worktrees are not shown";
         (!lines.is_empty()).then(|| ("incomplete", title, lines.join("\n")))
     }
+}
+
+/// The same for a project whose disk does not answer.
+fn silence(why: &str) -> (&'static str, &'static str, String) {
+    let kept = "Ruca asks again by itself. Its workspaces, tabs and settings stay as they are.";
+    (
+        "got no answer",
+        "Its disk does not answer",
+        format!("{why} {kept}"),
+    )
+}
+
+/// Says in the list that the disk of a project does not answer. Whether to ask it again now.
+fn silent_row(ui: &mut Ui, project: &Project, text: &str) -> bool {
+    controls::strip(ui, 26.0, 0.0, |ui| {
+        ui.add_space(26.0);
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            ui.add_space(8.0);
+            let retry = ui.small_button("Retry");
+            controls::name(&retry, &format!("Retry {}", project.name));
+            ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                ui.add(Label::new(RichText::new(text).size(12.0).weak()).truncate())
+                    .on_hover_text(project.path.display().to_string());
+            });
+            retry.clicked()
+        })
+        .inner
+    })
 }
 
 /// Orca's mark of a failed worktree scan at `at`, after the project's name: a click scans
@@ -2615,7 +2644,7 @@ impl Desktop {
         let mut fold_children: Option<PathBuf> = None;
         let mut dismissed: Option<PathBuf> = None;
         let (mut name_again, mut keep_name) = (None, None);
-        let (mut retry_scan, mut revealed) = (false, false);
+        let (mut retry_scan, mut revealed) = (None, false);
         let mut mute_change: Option<(String, bool)> = None;
         let mut leave_page = false;
         let mut archive_change = None;
@@ -2764,7 +2793,11 @@ impl Desktop {
                     request = Some(Request::Settings(project.clone()));
                 }
                 // A failed scan's mark follows the name, clear of the hover actions.
-                let failed = self.listings.get(&project.path).and_then(Listing::trouble);
+                let silent = self.readings.silent(&project.path);
+                let failed = match &silent {
+                    Some(why) => Some(silence(why)),
+                    None => self.listings.get(&project.path).and_then(Listing::trouble),
+                };
                 let used = controls::text(
                     ui,
                     pos2(rect.left() + 28.0, middle),
@@ -2807,8 +2840,10 @@ impl Desktop {
                     response.on_hover_text(project.path.display().to_string())
                 };
                 if let Some(failed) = &failed {
-                    let scanning = self.listings_job.is_some();
-                    retry_scan |= scan_failure(ui, scan_mark, project, failed, scanning);
+                    let scanning = self.readings.reads(&project.path);
+                    if scan_failure(ui, scan_mark, project, failed, scanning) {
+                        retry_scan = Some(project.path.clone());
+                    }
                 }
                 // Orca's hover actions: the project's menu and a new workspace in it, before the
                 // arrow. They stay while the menu is open, with the pointer on it.
@@ -2858,8 +2893,12 @@ impl Desktop {
                     continue;
                 }
                 // Orca's Loading workspaces… while another project's list is first read.
-                if !current
-                    && self.listings_job.is_some()
+                if silent.is_some() {
+                    if silent_row(ui, project, "Its disk does not answer") {
+                        retry_scan = Some(project.path.clone());
+                    }
+                } else if !current
+                    && self.readings.reads(&project.path)
                     && !self.listings.contains_key(&project.path)
                 {
                     controls::strip(ui, 26.0, 0.0, |ui| {
@@ -3433,6 +3472,13 @@ impl Desktop {
             for project in &self.projects {
                 if !excluded.iter().any(|path| Path::new(path) == project.path) {
                     self.missing_rows(ui, p, fill, project, &mut forget);
+                    // Its workspaces can be missing here, and no header says why.
+                    let text = format!("The disk of {} does not answer", project.name);
+                    if self.readings.silent(&project.path).is_some()
+                        && silent_row(ui, project, &text)
+                    {
+                        retry_scan = Some(project.path.clone());
+                    }
                 }
             }
         }
@@ -3653,8 +3699,8 @@ impl Desktop {
         if let Some((project, path)) = keep_name {
             self.keep_made_up_name(project, path);
         }
-        if retry_scan {
-            self.listings_stale = true;
+        if let Some(project) = retry_scan {
+            self.readings.retry(&project);
         }
         if revealed {
             self.revealed_at = Some(std::time::Instant::now());
@@ -4403,7 +4449,10 @@ impl Desktop {
                 .store
                 .agents_ask_trust(&project.path)
                 .unwrap_or_default(),
-            bare: project.is_bare(),
+            bare: match self.answers(&project) {
+                Ok(()) => project.is_bare(),
+                Err(_) => (self.listings.get(&project.path)).is_some_and(|l| l.bare.is_some()),
+            },
             project,
             saved: None,
         };

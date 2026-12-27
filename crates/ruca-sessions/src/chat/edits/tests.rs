@@ -303,7 +303,7 @@ fn odd_opencode_events_are_left_out_or_bounded() {
     let files = vec![json!({"file": "a", "patch": "@@ é".repeat(9000)}); 300];
     let state = json!({"status": "completed", "metadata": {"files": files}});
     let found = opencode_edit("patch", state);
-    assert_eq!(found.len(), steps::LIMIT);
+    assert_eq!(found.len(), 200);
     let edit = found[0].edit.as_ref().unwrap();
     assert!(edit.cut && edit.patch.chars().count() == PATCH_LIMIT + 1);
 }

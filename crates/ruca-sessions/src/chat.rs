@@ -17,7 +17,11 @@ pub mod config;
 pub mod context_usage;
 mod continuation;
 mod copilot;
+mod database;
 pub use continuation::InterruptedTurn;
+use database::db_err;
+pub use database::{CHATS_UNUSABLE, ChatTrouble, chat_troubles_met};
+pub mod decided;
 pub mod delegation;
 pub mod edits;
 pub mod events;
@@ -269,63 +273,41 @@ pub struct Chats {
 
 const DATABASE: &str = "chats.sqlite3";
 
-impl Store {
-    pub fn chats(&self) -> io::Result<Chats> {
-        let mut db = connect(&self.root.join(DATABASE), true)?;
-        if !current_wal_schema(&db)? {
-            // A second first-time opener must wait outside SQLite while the first migrates.
-            let gate = private::ownership_file(&self.root.join("chat-schema.lock"), true)?;
-            gate.lock()?;
-            if !current_wal_schema(&db)? {
-                prepare_chat_database(&mut db)?;
-            }
-        }
-        schedule::added_schema(&db)?;
-        Ok(Chats {
-            db,
-            store: self.clone(),
-            scheduler_run: Default::default(),
-            before_terminal: None,
-            observe_pressure: false,
-            attended: false,
-        })
-    }
-}
 fn current_wal_schema(db: &Connection) -> io::Result<bool> {
-    let ready = || -> rusqlite::Result<bool> {
-        let version = db.pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0))?;
-        if version != CHAT_SCHEMA_VERSION {
-            return Ok(false);
-        }
-        db.pragma_query_value(
-            None,
-            "journal_mode",
-            |r| Ok(r.get::<_, String>(0)? == "wal"),
-        )
+    let form = || -> rusqlite::Result<(i64, bool)> {
+        let version = db.pragma_query_value(None, "user_version", |r| r.get(0))?;
+        let mode = |r: &rusqlite::Row<'_>| Ok(r.get::<_, String>(0)? == "wal");
+        Ok((version, db.pragma_query_value(None, "journal_mode", mode)?))
     };
-    match ready() {
-        Ok(ready) => Ok(ready),
+    match form() {
+        Ok((version, wal)) => {
+            database::refuse_newer(db, version)?;
+            Ok(wal && version == CHAT_SCHEMA_VERSION)
+        }
         Err(e) if e.sqlite_error_code() == Some(rusqlite::ErrorCode::DatabaseBusy) => Ok(false),
         Err(e) => Err(db_err(e)),
     }
 }
 
-fn prepare_chat_database(db: &mut Connection) -> io::Result<()> {
-    // Older clients may still hold a read lock while trying to switch to WAL.
-    // SQLite can return BUSY immediately during that upgrade, bypassing busy_timeout.
+/// Older clients may still hold a read lock while trying to switch to WAL.
+/// SQLite can return BUSY immediately during that upgrade, bypassing busy_timeout.
+fn patiently<T>(step: impl Fn() -> rusqlite::Result<T>) -> io::Result<T> {
     let deadline = Instant::now() + Duration::from_secs(3);
     loop {
-        match db.execute_batch("PRAGMA journal_mode=WAL;") {
-            Ok(()) => break,
+        match step() {
             Err(e)
                 if e.sqlite_error_code() == Some(rusqlite::ErrorCode::DatabaseBusy)
                     && Instant::now() < deadline =>
             {
                 thread::sleep(Duration::from_millis(20))
             }
-            Err(e) => return Err(db_err(e)),
+            done => return done.map_err(db_err),
         }
     }
+}
+
+fn prepare_chat_database(db: &mut Connection) -> io::Result<()> {
+    patiently(|| db.execute_batch("PRAGMA journal_mode=WAL;"))?;
     initialize_schema(db)
 }
 
@@ -352,11 +334,7 @@ fn initialize_schema(db: &mut Connection) -> io::Result<()> {
         2 => return finish_scheduler_schema(schema),
         1 => return finish_image_schema(schema),
         0 => (),
-        _ => {
-            return Err(invalid(
-                "This chat database was created by a different schema version",
-            ));
-        }
+        _ => return Err(database::newer()),
     }
     schema.execute_batch("
           CREATE TABLE IF NOT EXISTS chats(id TEXT PRIMARY KEY, cwd BLOB NOT NULL, provider TEXT NOT NULL, thread TEXT, created INTEGER NOT NULL);
@@ -710,7 +688,8 @@ impl Chats {
     /// Visit one conversation's message bodies, newest turn first, from a single
     /// snapshot. A local Find can stop on a changed query without loading the
     /// history's attachments, tool activity or a profile-wide search index.
-    /// Between prompt and answer come the messages that went into the turn.
+    /// Between prompt and answer come the messages that went into the turn, and the steps that
+    /// part the answer.
     /// Return `false` from `visit` to stop before the next turn.
     pub fn visit_messages(
         &self,
@@ -721,7 +700,8 @@ impl Chats {
         let mut query = self
             .db
             .prepare(
-                "SELECT number,prompt,answer,CASE WHEN instr(steps,'\"steer\"') THEN steps ELSE '[]' END
+                "SELECT number,prompt,answer,CASE WHEN instr(steps,'\"steer\"')
+                    OR instr(steps,'\"after\"') THEN steps ELSE '[]' END
                  FROM turns WHERE chat=? ORDER BY number DESC",
             )
             .map_err(db_err)?;
@@ -734,7 +714,7 @@ impl Chats {
                     .map_err(io::Error::other)
             };
             let mut steps: Vec<steps::Step> = serde_json::from_str(text(3)?)?;
-            steps.retain(|step| step.steer.is_some());
+            steps.retain(|step| step.after().is_some());
             if !visit(row.get(0).map_err(db_err)?, text(1)?, &steps, text(2)?) {
                 break;
             }
@@ -1186,8 +1166,8 @@ pub(super) fn run_turn_if_requested() -> bool {
 impl Chats {
     fn store_steps(&self, sid: Uuid, taken: &mut [steps::Step]) -> io::Result<()> {
         images::keep(&self.db, sid, taken);
+        steps::long::bound(taken);
         outputs::keep(&self.db, sid, taken);
-        steps::bound(taken);
         let taken = serde_json::to_string(taken)?;
         let store = "UPDATE turns SET steps=? WHERE session=?";
         self.keep(store, params![taken, sid.to_string()])
@@ -1527,6 +1507,11 @@ impl Chats {
             false => prompt,
         };
         let mut live = live::Writer::new(&self.store, sid, provider);
+        let mut taken: Vec<steps::Step> = Vec::new();
+        let decided = decided::Tracker {
+            db: &self.db,
+            turn: sid,
+        };
         let (asker, writing) = if let Some((thread, early)) = served {
             live.thread.clone_from(&thread.0);
             let (mut started, writing) = codex_server::Server::start(
@@ -1541,6 +1526,10 @@ impl Chats {
             for frame in early {
                 if let Ok(Some(e)) = started.event(&frame) {
                     mcp.observe(provider, &e);
+                    if decided.observe(&mut taken, provider, &e, 0) {
+                        steps::long::place(&mut taken, 0);
+                        let _ = self.store_steps(sid, &mut taken);
+                    }
                 }
             }
             server = Some(started);
@@ -1570,7 +1559,6 @@ impl Chats {
         let mut token_usage = usage::Capture::default();
         let mut limit = limits::Detector::default();
         let mut open_code = opencode::Parts::default();
-        let mut taken: Vec<steps::Step> = Vec::new();
         let mut reader = subagents::Reader::default();
         let mut waiting = retries::Waiting::default();
         // The reply Claude failed at, while it still has a message to read.
@@ -1652,9 +1640,12 @@ impl Chats {
                 mcp.observe(provider, &e);
                 limit.observe(provider, &e);
                 waiting.observe(&self.db, sid, provider, &e);
-                let mut changed = reader.observe(&mut taken, provider, &e, crate::now());
+                let told = taken.len();
+                let mut changed = decided.observe(&mut taken, provider, &e, answer.len());
+                changed |= reader.observe(&mut taken, provider, &e, crate::now());
                 changed |= outputs::saved(&mut taken, provider, &e, put.as_deref());
                 if changed {
+                    steps::long::place(&mut taken, answer.len());
                     self.store_steps(sid, &mut taken)?;
                 }
                 if provider == Provider::Claude {
@@ -1722,7 +1713,7 @@ impl Chats {
                         }
                         // It repeats the last message, but a command's output comes only here.
                         let result = e["result"].as_str().filter(|text| {
-                            !answer[settled..].trim_end().ends_with(text.trim_end())
+                            !decided::is_held(&e) && !decided::repeats(&answer[settled..], text)
                         });
                         (e["session_id"].as_str(), result)
                     }
@@ -1756,11 +1747,16 @@ impl Chats {
                     }
                 }
                 if rollout.follow(thread_id.as_deref(), &mut context, &mut taken) {
+                    steps::long::place(&mut taken, answer.len());
                     self.store_steps(sid, &mut taken)?;
                 }
                 self.codex_turn_reached(sid, thread_id.as_deref(), &mut rollout)?;
                 if provider == Provider::OpenCode {
-                    answer_dirty |= open_code.update(&e, &mut answer, &mut completed)?;
+                    let new = open_code.update(&e, &mut answer, &mut completed, &mut taken)?;
+                    answer_dirty |= new.is_some();
+                    if new == Some(true) {
+                        self.store_steps(sid, &mut taken)?;
+                    }
                 }
                 if let Some(text) = text {
                     let glued = live.glued() || provider == Provider::Gemini;
@@ -1775,6 +1771,12 @@ impl Chats {
                     answer.push_str(separator);
                     answer.push_str(text);
                     answer_dirty = true;
+                    if ty == "assistant"
+                        && let Some(new) = taken.get_mut(told..)
+                        && steps::long::behind(new, answer.len())
+                    {
+                        self.store_steps(sid, &mut taken)?;
+                    }
                 }
                 if ty == "result" {
                     settled = answer.len();
@@ -1850,12 +1852,14 @@ impl Chats {
         }
         // Codex writes the last of its session file as it ends.
         if rollout.follow(thread_id.as_deref(), &mut context, &mut taken) {
+            steps::long::place(&mut taken, answer.len());
             self.store_steps(sid, &mut taken)?;
         }
         self.codex_turn_reached(sid, thread_id.as_deref(), &mut rollout)?;
         context.finish(provider);
         let _ = token_usage.save(&self.db, sid);
-        Ok(())
+        // Not before the limits, which read what an agent failed with.
+        decided::refused(&taken, &answer).map_or(Ok(()), |why| Err(io::Error::other(why)))
     }
 }
 

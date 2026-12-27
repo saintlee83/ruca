@@ -17,6 +17,8 @@ mod editor_view;
 mod file_diff;
 pub(crate) mod file_drop;
 mod folding;
+#[cfg(test)]
+mod front_keys_tests;
 pub(crate) mod go_to_line;
 mod json_problems;
 mod markdown_notes;
@@ -54,6 +56,7 @@ use crate::find;
 use crate::icons::{self, Icon};
 use crate::job::Job;
 use crate::navigation::Navigation;
+use crate::regions::Region;
 use crate::right_sidebar::Activity;
 use crate::shortcuts::{self, Command};
 use crate::split::{Action, Divider, Ratio};
@@ -643,7 +646,7 @@ fn tab_button(
 }
 
 /// Drops keyboard focus, so the next widget that asks for it gets it.
-fn ui_focus_release(ctx: &egui::Context) {
+pub(crate) fn ui_focus_release(ctx: &egui::Context) {
     ctx.memory_mut(|memory| {
         if let Some(focused) = memory.focused() {
             memory.surrender_focus(focused);
@@ -1252,6 +1255,7 @@ impl Desktop {
         };
         // Escape leaves the page unless a field or a menu is taking the keys.
         let free = ui.memory(|m| m.focused().is_none() && m.top_modal_layer().is_none())
+            && !crate::focus::in_field(ui.ctx())
             && !egui::Popup::is_any_open(ui.ctx());
         let escape = free
             && !(self.page == Page::Artifacts && self.artifacts.owns_escape())
@@ -1624,8 +1628,11 @@ impl Desktop {
                 _ => None,
             };
             let (id, mut rect) = slots[place];
-            if reveal && i == tabs.front {
-                ui.scroll_to_rect(rect, None);
+            if i == tabs.front {
+                self.regions.tab = Some(id);
+                if reveal {
+                    ui.scroll_to_rect(rect, None);
+                }
             }
             if let Some((_, at)) = docked.filter(|_| Some(place) == dock) {
                 // Orca's backing in the strip's color hides the tabs beneath, out to the edge.
@@ -1941,6 +1948,32 @@ impl Desktop {
         }
     }
 
+    /// Escape closes the link actions or the tab switcher, which lie over the window and are no
+    /// menu of egui's. Called before what is behind them is drawn, which must not get the key.
+    pub(crate) fn front_escape(&mut self, ctx: &egui::Context) {
+        if self.link_actions.is_none() && self.switcher.is_none() {
+            return;
+        }
+        let pressed = ctx.input_mut(|i| {
+            let before = i.events.len();
+            // The switcher is there while Ctrl is held.
+            i.events.retain(|event| {
+                !matches!(
+                    event,
+                    egui::Event::Key {
+                        key: egui::Key::Escape,
+                        pressed: true,
+                        ..
+                    }
+                )
+            });
+            i.events.len() < before
+        });
+        if pressed {
+            (self.link_actions, self.switcher) = (None, None);
+        }
+    }
+
     /// Orca's link actions where a link was clicked, and the question of where links open.
     pub(crate) fn link_dialogs(&mut self, ctx: &egui::Context) {
         if let Some((link, at)) = self.link_actions.clone() {
@@ -1979,7 +2012,7 @@ impl Desktop {
                 && !ctx
                     .pointer_interact_pos()
                     .is_some_and(|pos| area.response.rect.contains(pos));
-            if done || outside || ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+            if done || outside {
                 self.link_actions = None;
             }
         }
@@ -2107,6 +2140,8 @@ impl Desktop {
         groups: bool,
         above: bool,
     ) {
+        // One of the strip above was drawn before.
+        crate::focus::spend_escape(ui.ctx());
         // The explorer undoes file changes while nothing else has the keyboard, so it must not
         // take over from a text or a drawing that was clicked since.
         if ui.input(|i| i.pointer.any_pressed()) && ui.rect_contains_pointer(ui.max_rect()) {
@@ -2520,7 +2555,8 @@ impl Desktop {
                     .graphs
                     .entry(path.clone())
                     .or_insert_with(|| Graph::open(&path, ui.ctx()));
-                match graph.show(ui, focused, &self.workspaces) {
+                let state = self.review.file_generation;
+                match graph.show(ui, focused, &self.workspaces, state) {
                     Some(Open::Commit(id)) => {
                         let tabs = self.benches.get_mut(&path).unwrap();
                         tabs.focus(index);
@@ -3494,7 +3530,7 @@ impl Desktop {
                 kept.paint(ui, marks, &output, shown.clone(), ligatures);
                 ui.set_clip_rect(clip);
                 wrap.drawn(ui, &mut output, laid);
-                crate::text_menu::drawn(&output, markdown);
+                crate::text_menu::drawn(&output, markdown, true);
                 if doc.read_only {
                     // Once the file can be edited, undo must not bring back what could not be read.
                     output.state.clear_undoer();
@@ -4138,7 +4174,7 @@ impl Desktop {
             Gutter::Remote => {
                 let (root, lines) = (workspace.clone(), lines.clone());
                 let file = crate::slash_path(&doc.path).into_owned();
-                return crate::history::page::ask(ctx, true, move || {
+                return crate::history::page::ask(ctx, Some("remote URL"), move || {
                     remote_url(&root, &file, &lines)
                 });
             }
@@ -4249,6 +4285,10 @@ impl Desktop {
             self.open_settings(ctx, Some(crate::settings::Pane::Plugins));
             return;
         }
+        if let Command::NextRegion | Command::PreviousRegion = command {
+            self.step_region(ctx, command == Command::PreviousRegion);
+            return;
+        }
         if self.page == Page::Settings && command != Command::ToggleSidebar {
             if command == Command::Find && !egui::Popup::is_any_open(ctx) {
                 self.find_settings();
@@ -4302,11 +4342,23 @@ impl Desktop {
                 self.page = Page::Workbench;
                 self.sidebar_open = true;
             }
-            Command::ToggleSidebar => self.sidebar_open = !self.sidebar_open,
-            Command::ToggleRightSidebar => self.toggle_right_sidebar(),
-            Command::Explorer => self.toggle_activity(Activity::Explorer),
+            // These two only show what was there, as in VS Code: the keyboard does not go along,
+            // but it leaves what closes.
+            Command::ToggleSidebar => {
+                if self.sidebar_open {
+                    self.panel_by_key(ctx, Region::Sidebar, false);
+                }
+                self.sidebar_open = !self.sidebar_open;
+            }
+            Command::ToggleRightSidebar => {
+                if self.right_sidebar_open {
+                    self.panel_by_key(ctx, Region::Right, false);
+                }
+                self.toggle_right_sidebar();
+            }
+            Command::Explorer => self.toggle_activity(ctx, Activity::Explorer),
             Command::SourceControl if git || self.has_folder_tools() => {
-                self.toggle_activity(Activity::SourceControl)
+                self.toggle_activity(ctx, Activity::SourceControl)
             }
             Command::PreviousWorkspace => self.step_workspace(false),
             Command::NextWorkspace => self.step_workspace(true),
@@ -4331,13 +4383,7 @@ impl Desktop {
                 self.page = Page::Workbench;
                 self.activity_view = false;
                 self.sidebar_open = true;
-                // The list may not have been in view.
-                self.card_order = self.listed_order();
-                let at = self.visible_workspace_position().unwrap_or(0);
-                self.list_cursor = self.card_order.get(at).cloned();
-                // Brings the card into view again, too, if it was marked and scrolled away.
-                self.list_keys = Default::default();
-                ui_focus_release(ctx);
+                self.focus_list(ctx);
             }
             Command::HistoryBack => self.step_history(true),
             Command::HistoryForward => self.step_history(false),
@@ -4350,7 +4396,7 @@ impl Desktop {
                 }
             }
             Command::CollapseProjects => self.collapse_projects(),
-            Command::Ports => self.toggle_activity(Activity::Ports),
+            Command::Ports => self.toggle_activity(ctx, Activity::Ports),
             // Orca's Open Tasks: not from settings, and only with a Git project to ask.
             Command::OpenTasks
                 if self.page != Page::Settings
@@ -4367,6 +4413,7 @@ impl Desktop {
             {
                 self.page = Page::Workbench;
                 self.sidebar_open = true;
+                self.panel_by_key(ctx, Region::Board, !self.board_open);
                 self.board_open = !self.board_open;
             }
             Command::Find
@@ -4564,8 +4611,10 @@ impl Desktop {
     }
 
     /// Shows the right sidebar on `activity`, or hides it when it already shows that.
-    fn toggle_activity(&mut self, activity: Activity) {
-        if self.right_sidebar_open && self.activity == activity {
+    fn toggle_activity(&mut self, ctx: &egui::Context, activity: Activity) {
+        let shown = self.right_sidebar_open && self.activity == activity;
+        self.panel_by_key(ctx, Region::Right, !shown);
+        if shown {
             self.toggle_right_sidebar();
         } else {
             self.right_sidebar_open = true;
@@ -4590,13 +4639,17 @@ impl Desktop {
                     .hint_text("Search")
                     .desired_width(f32::INFINITY),
             );
-            // The explorer's keys need no focus, as for Undo once the dialog of a deletion closes.
-            let tree = self.tree_keys && self.tree_shown();
-            if !tree && ui.memory(|m| m.focused().is_none()) {
+            // Asked first: giving the field the keyboard again hides that Enter ended it.
+            let enter = field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+            // The explorer's keys need no focus, as for Undo once the dialog of a deletion closes,
+            // nor do those of the workspace list. A menu or a dialog has the keys for itself.
+            let list = self.tree_keys && self.tree_shown() || self.list_cursor.is_some();
+            // Nor does the field take the keyboard while the board is open, which Escape closes.
+            let free = !list && !self.board_open && !egui::Popup::is_any_open(ui.ctx());
+            if free && ui.memory(|m| m.focused().is_none() && m.top_modal_layer().is_none()) {
                 field.request_focus();
             }
             let wanted = self.landing_query.trim().to_lowercase();
-            let enter = ui.input(|i| i.key_pressed(egui::Key::Enter));
             let matches = |label: &str| wanted.is_empty() || label.to_lowercase().contains(&wanted);
             let mut rows: Vec<(String, &'static str, Landing)> = vec![];
             // The default agent first, the others when asked for by name.
@@ -4735,7 +4788,7 @@ impl Desktop {
         let modal = egui::Modal::new("session-history".into())
             .frame(controls::dialog_frame(ctx))
             .show(ctx, |ui| {
-                ui.set_width(560.0);
+                ui.set_width((ctx.screen_rect().width() - 64.0).clamp(240.0, 560.0));
                 ui.label(RichText::new("Sessions").size(16.0).strong());
                 ui.add_space(4.0);
                 self.terminal_launcher(ui, path.clone(), second);

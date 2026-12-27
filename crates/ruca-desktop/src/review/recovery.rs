@@ -1,9 +1,10 @@
 //! Submission context belongs to a worktree. Keep it separate from the message
 //! currently in the editor and from the next stage of Commit & Push / Sync.
-use super::{Entry, Icon, Job, Op, Operation, Status, Ui, Uuid, controls, egui};
+use super::{Entry, Icon, Job, Op, Operation, Resolution, Status, Ui, Uuid, controls, egui};
 use crate::{Desktop, Page, right_sidebar::Activity};
 use regex::Regex;
 use ruca_workspace::{
+    index::conflict::markers::Left,
     index::remote::{self, Online},
     redact,
 };
@@ -32,6 +33,8 @@ pub(super) struct Context {
     push: Option<Attempt>,
     /// Git changes files for it, and would leave them half done if the window took its pipes away.
     settles: bool,
+    /// The conflict that cannot be settled unasked, and what is left of it.
+    pub asks: Option<(Resolution, Box<Left>)>,
     /// The branch that was checked out.
     on: String,
     pub online: Arc<Online>,
@@ -84,6 +87,7 @@ impl Context {
                 | Op::Leave(_) => true,
                 _ => false,
             },
+            asks: None,
             on: status.map(|s| s.branch.clone()).unwrap_or_default(),
             online: Arc::default(),
         }
@@ -97,6 +101,8 @@ pub(super) enum Outcome {
     RemoteError(Operation, io::Error),
     /// The user stopped it, which is no failure to fix.
     Stopped(String),
+    /// Nothing was done, as the file may still have conflict markers.
+    Asks(Resolution, Box<Left>),
 }
 
 #[derive(Default)]
@@ -204,6 +210,10 @@ impl Actions {
         let (attempt, error) = match result {
             Ok(Outcome::Done(text)) => {
                 self.latest = Some(Ok(text));
+                return Some(context);
+            }
+            Ok(Outcome::Asks(resolution, left)) => {
+                context.asks = Some((resolution, left));
                 return Some(context);
             }
             Ok(Outcome::Stopped(text)) => {

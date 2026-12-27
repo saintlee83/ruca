@@ -6,7 +6,7 @@ use super::{
 };
 use crate::job::Job;
 use ruca_sessions::{State, Uuid, chat::archive_script::Failed};
-use ruca_workspace::lineage::force::ForcePlan;
+use ruca_workspace::lineage::force::{ForcePlan, MADE};
 use std::sync::Arc;
 
 /// How many names a line shows before it counts the rest.
@@ -134,7 +134,7 @@ pub(super) fn names(files: &[String]) -> String {
 /// The lines that say what goes and what stays.
 pub(super) fn summary(plan: &ForcePlan, held: &Held) -> Vec<String> {
     let mut lines = vec![];
-    for lost in &plan.lost {
+    for lost in plan.lost.iter().filter(|lost| lost.kind != MADE) {
         let n = lost.files.len();
         let what = match lost.kind {
             "hidden" => format!(
@@ -163,6 +163,15 @@ pub(super) fn summary(plan: &ForcePlan, held: &Held) -> Vec<String> {
         ));
     }
     lines
+}
+
+/// The line that names what goes, too, and that a build makes again. No file in it is told apart.
+pub(super) fn made(plan: &ForcePlan) -> Option<String> {
+    let made = plan.lost.iter().find(|lost| lost.kind == MADE)?;
+    Some(format!(
+        "Build output goes too, with every file in it: {}",
+        names(&made.files)
+    ))
 }
 
 pub(super) fn rescue(plan: &ForcePlan) -> Option<String> {
@@ -427,6 +436,9 @@ impl ForceDelete {
             if ui.button("Copy command").clicked() {
                 crate::toast::copy(ui.ctx(), command, "command");
             }
+        }
+        if let Some(line) = made(plan) {
+            quiet(ui, &line);
         }
         let also = usize::from(along.also().is_some());
         for line in &stays(plan)[also..] {

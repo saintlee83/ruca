@@ -223,7 +223,7 @@ impl Live {
     /// The thought the agent is at, if none of the turn's steps stands for it.
     pub fn thinking(&self, steps: &[Step]) -> Option<Step> {
         let thought = self.thought.as_ref()?;
-        let told = steps.len() > thought.after || steps.iter().any(open);
+        let told = done(steps) > thought.after || steps.iter().any(open);
         (!told)
             .then(|| {
                 thought.shown(&Step {
@@ -233,6 +233,11 @@ impl Live {
             })
             .flatten()
     }
+}
+
+/// How many steps the agent took. A notice can come while it thinks.
+fn done(steps: &[Step]) -> usize {
+    steps.iter().filter(|step| step.notice.is_none()).count()
 }
 
 /// Whether the step stands for a thought that goes on.
@@ -274,6 +279,12 @@ impl Reader {
 
     pub fn live(&self) -> &Live {
         &self.live
+    }
+
+    /// The bytes that are free on the disk the turn is written to, if it can tell.
+    pub fn room(&self) -> Option<u64> {
+        let disk = ruca_workspace::diagnostics::disk_space_at(self.path.parent()?)?;
+        Some(disk.available)
     }
 
     /// Reads what was added since. Tells whether that changed anything. A turn without the file, one
@@ -593,7 +604,7 @@ impl Writer {
 
     /// What the last event finished is in the turn now, whose answer has this length.
     pub fn settle(&mut self, after: usize, steps: &[Step]) {
-        self.steps = steps.len() - usize::from(steps.iter().any(open));
+        self.steps = done(steps) - usize::from(steps.iter().any(open));
         let mut gone = std::mem::take(&mut self.done);
         let glued = self.glued[0];
         let state = self.shared.state();

@@ -110,6 +110,9 @@ fn a_turn_of_claude_has_its_steps_and_goes_on_until_claude_is_done() {
             (steps::STEERED, "And the docs")
         ]
     );
+    // All of them after its words.
+    let after = "I look.".len();
+    assert!(turn.steps.iter().all(|step| step.after() == Some(after)));
     assert_eq!(turn.steps[0].output.as_deref(), Some("ok"));
     let took = turn.steps[0].ended_ms.unwrap() - turn.steps[0].started_ms.unwrap();
     assert_eq!(took, 1000);

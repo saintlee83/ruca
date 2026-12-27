@@ -16,7 +16,7 @@ const MAX_BYTES: u64 = 32 * 1024 * 1024;
 
 /// What is not part of a skill: Finder's view settings, a checkout's history, and the mark
 /// Ruca leaves in the copies its command line manages.
-const LEFT_OUT: [&str; 3] = [".DS_Store", ".git", ".ruca-managed-skill-v1"];
+const LEFT_OUT: [&str; 2] = [".DS_Store", ".ruca-managed-skill-v1"];
 
 /// A skill folder as read: its files' bytes, its folders (`None`), and which files run.
 #[derive(PartialEq)]
@@ -58,9 +58,13 @@ pub enum Held {
 }
 
 impl Place {
+    pub fn path(&self) -> PathBuf {
+        self.base.join(self.folder)
+    }
+
     /// Where the skill folder `name` belongs, with links in the way resolved.
     pub fn destination(&self, name: &OsStr) -> io::Result<PathBuf> {
-        let root = resolved(&self.base.join(self.folder))?;
+        let root = resolved(&self.path())?;
         if self.confined && !root.starts_with(canonical_path(&self.base)?) {
             return Err(invalid(format!(
                 "{} leads out of the workspace, to {}. Nothing is copied there.",
@@ -108,7 +112,7 @@ fn walk(dir: &Dir, under: &Path, bytes: &mut u64, found: &mut Contents) -> io::R
     for entry in listed {
         let entry = entry?;
         let name = entry.file_name();
-        if LEFT_OUT.iter().any(|left| name == *left) {
+        if crate::spelling::is_git(&name) || LEFT_OUT.iter().any(|left| name == *left) {
             continue;
         }
         let path = under.join(&name);
@@ -294,7 +298,7 @@ mod tests {
     #[test]
     fn the_whole_folder_is_copied_once_and_leaves_no_staging() -> io::Result<()> {
         let (home, source, place, dest) = fixture()?;
-        fs::create_dir(source.join(".git"))?;
+        fs::create_dir(source.join(".Git"))?;
         fs::write(source.join(".DS_Store"), "x")?;
         #[cfg(unix)]
         {
@@ -310,7 +314,7 @@ mod tests {
         assert!(copy(&source, &place, &dest)?);
         assert_eq!(fs::read_to_string(dest.join("SKILL.md"))?, DOC);
         assert_eq!(fs::read_to_string(dest.join("extra.txt"))?, "new");
-        assert!(!dest.join(".git").exists() && !dest.join(".DS_Store").exists());
+        assert!(!dest.join(".Git").exists() && !dest.join(".DS_Store").exists());
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;

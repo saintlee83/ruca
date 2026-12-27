@@ -39,7 +39,7 @@ fn list(root: &Path) -> io::Result<Window> {
         app.listings.insert(project.path.clone(), listing);
     }
     app.listings_stale = false;
-    app.listings_job = None;
+    app.readings = Default::default();
     app.settings.view.sort = Sort::Manual;
     app.settings.hide_sleeping_workspaces = false;
     app.scroll_to_current = false;

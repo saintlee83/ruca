@@ -2,7 +2,6 @@
 use super::Metadata;
 use crate::{
     Project, ProjectKind, Store, Workspace, invalid, project_index, references::Reference,
-    workspaces,
 };
 use serde::{Deserialize, Serialize};
 use std::io;
@@ -90,9 +89,10 @@ impl Store {
         if link.number == 0 || link.repo.split('/').filter(|s| !s.is_empty()).count() != 2 {
             return Err(invalid("Expected a pull request of a GitHub repository"));
         }
+        let there = self.registered(project, &ws.path)?;
         self.change_catalog(|c| {
             let p = &c.projects[project_index(&c.projects, &project.path)?];
-            if p.kind != ProjectKind::Git || !workspaces(p)?.iter().any(|w| w.path == ws.path) {
+            if p.kind != ProjectKind::Git || !there(p) {
                 return Err(invalid("The workspace is no longer available"));
             }
             let rows = c.metadata.entry(p.path.clone()).or_default();
