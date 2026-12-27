@@ -77,7 +77,8 @@ fn wait(h: &mut Window, label: &str, ready: impl Fn(&Window) -> bool) {
 fn settled(h: &mut Window) {
     wait(h, "the graph", |h| {
         let graph = graph(h);
-        graph.listing.is_none() && graph.reading.is_none() && graph.following.is_none()
+        let looking = graph.listing.is_some() || graph.following.is_some() || graph.stale;
+        !looking && graph.reading.is_none()
     });
 }
 
@@ -616,6 +617,15 @@ fn the_graph_follows_what_happens_to_the_repository_and_keeps_its_place() -> io:
     changed(&mut h);
     assert_eq!(graph(&h).page.head.branch.as_deref(), Some("topic"));
     assert!((h.get_by_label(&row).rect().center().y - place).abs() < 1.0);
+    // So does the place that a filter leaves.
+    let offset = graph(&h).offset.y;
+    let g = h.state_mut().graphs.get_mut(&path).unwrap();
+    g.before_search = Some((Some(id.clone()), g.offset));
+    commit("Under a filter");
+    changed(&mut h);
+    let kept = graph(&h).before_search.as_ref().unwrap().1.y;
+    assert!(kept > offset && kept == graph(&h).offset.y);
+    h.state_mut().graphs.get_mut(&path).unwrap().before_search = None;
     // Nothing is read again where nothing moved.
     let rows = graph(&h).page.rows.as_ptr();
     changed(&mut h);
@@ -627,6 +637,28 @@ fn the_graph_follows_what_happens_to_the_repository_and_keeps_its_place() -> io:
     settled(&mut h);
     let last = git(&path, &["rev-parse", "HEAD"]);
     assert_eq!(graph(&h).page.rows[0].id, last);
+    Ok(())
+}
+
+#[test]
+fn a_look_that_failed_is_forgotten_after_the_next_one_and_looks_have_a_rest() -> io::Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let (mut h, path) = fixture(tmp.path())?;
+    let (head, away) = (path.join(".git/HEAD"), path.join(".git/away"));
+    fs::rename(&head, &away)?;
+    changed(&mut h);
+    h.get_by_label_contains(LOST);
+    fs::rename(&away, &head)?;
+    changed(&mut h);
+    assert!(h.query_by_label_contains(LOST).is_none());
+    // In a large repository a look takes long, and one follows the other while an agent works.
+    let rest = Duration::from_secs(3600);
+    h.state_mut().graphs.get_mut(&path).unwrap().rested = Instant::now() + rest;
+    h.state_mut().review.invalidate();
+    h.run_steps(5);
+    assert!(graph(&h).stale && graph(&h).following.is_none());
+    h.state_mut().graphs.get_mut(&path).unwrap().rested = Instant::now();
+    settled(&mut h);
     Ok(())
 }
 

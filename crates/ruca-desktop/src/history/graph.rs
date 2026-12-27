@@ -13,6 +13,7 @@ use std::{
     collections::BTreeSet,
     io,
     path::{Path, PathBuf},
+    time::{Duration, Instant},
 };
 
 pub(crate) use details::CommitDiff;
@@ -24,6 +25,13 @@ pub(crate) enum Open {
     Workspace(PathBuf),
     Changed,
 }
+
+/// The pause after a look for changes is this many times as long as the look took: in a large
+/// repository Git goes through all commits for one.
+const REST: u32 = 4;
+
+/// What the text says that is shown while the last look for changes failed.
+const LOST: &str = "Could not follow the branches.";
 
 enum Request {
     Select(String),
@@ -56,6 +64,9 @@ pub(crate) struct Graph {
     following: Option<Job<Option<Page>>>,
     /// Something changed since the last look.
     stale: bool,
+    /// When the last look began, and when the next one can.
+    looked: Instant,
+    rested: Instant,
     /// The frame this was last drawn in, and the state of the worktree it was drawn for.
     drawn: Option<(u64, u64)>,
     error: Option<String>,
@@ -86,6 +97,8 @@ impl Graph {
             listing: None,
             following: None,
             stale: false,
+            looked: Instant::now(),
+            rested: Instant::now(),
             drawn: None,
             error: None,
             selected: None,
@@ -122,11 +135,17 @@ impl Graph {
         self.drawn = Some((frame, state));
         let busy = self.listing.is_some() || self.following.is_some() || self.mutation.is_some();
         if self.stale && !busy {
+            let rest = self.rested.saturating_duration_since(Instant::now());
+            if rest > Duration::ZERO {
+                ctx.request_repaint_after(rest);
+                return;
+            }
             self.stale = false;
+            self.looked = Instant::now();
             let (path, scope, limit) = (self.path.clone(), self.scope.clone(), self.limit);
-            let seen = self.page.seen.clone();
+            let seen = self.page.seen;
             self.following = Some(Job::start(ctx, move || {
-                history::list_changed(&path, &scope, limit, &seen)
+                history::list_changed(&path, &scope, limit, seen)
             }));
         }
     }
@@ -214,6 +233,10 @@ impl Graph {
         }
         if let Some(result) = self.following.as_ref().and_then(Job::poll) {
             self.following = None;
+            self.rested = Instant::now() + REST * self.looked.elapsed();
+            if matches!(&self.notice, Some(Err(text)) if text.starts_with(LOST)) {
+                self.notice = None;
+            }
             match result {
                 Ok(Some(page)) => {
                     self.error = None;
@@ -227,7 +250,7 @@ impl Graph {
                 }
                 Ok(None) => {}
                 Err(error) => {
-                    self.notice = Some(Err(format!("Could not follow the branches. {error}")));
+                    self.notice = Some(Err(format!("{LOST} {error}")));
                 }
             }
         }
@@ -243,6 +266,10 @@ impl Graph {
     fn take(&mut self, page: Page) -> bool {
         let wanted = self.filter.trim().to_lowercase();
         self.offset.y = rows::moved(&self.page.rows, &page.rows, self.offset.y, &wanted);
+        // The place to go back to once the filter is cleared.
+        if let Some((_, offset)) = &mut self.before_search {
+            offset.y = rows::moved(&self.page.rows, &page.rows, offset.y, "");
+        }
         let has = |page: &Page| {
             page.rows
                 .iter()

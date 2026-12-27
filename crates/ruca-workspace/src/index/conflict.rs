@@ -7,7 +7,7 @@ use crate::{
 use cap_fs_ext::{FollowSymlinks, MetadataExt, OpenOptionsFollowExt};
 use cap_std::fs::Dir;
 use std::{
-    collections::{BTreeMap, HashSet},
+    collections::{BTreeMap, HashMap, HashSet},
     ffi::OsStr,
     fs::File,
     io,
@@ -59,25 +59,35 @@ pub struct Unmerged {
 }
 
 impl Unmerged {
-    /// Those of `lines`, given without their ends, that the base or a side has in its own text.
-    /// Git did not write them there to mark a conflict.
+    /// Those of `lines`, given without their ends, that the base or a side has in its own text,
+    /// and how often at most. Git did not write them there to mark a conflict.
     pub fn own<'a>(
         &self,
         worktree: &Path,
         lines: &HashSet<&'a [u8]>,
-    ) -> io::Result<HashSet<&'a [u8]>> {
-        let mut own = HashSet::new();
+    ) -> io::Result<HashMap<&'a [u8], usize>> {
+        let mut own = HashMap::new();
         for object in self.objects.iter().filter(|_| !lines.is_empty()) {
             let text = git::checked(
                 checkout(worktree)?
                     .args(["cat-file", "blob", object])
                     .output()?,
             )?;
-            let has = text.split(|byte| *byte == b'\n');
-            own.extend(has.filter_map(|line| lines.get(line.strip_suffix(b"\r").unwrap_or(line))));
+            let has = text.split(|byte| *byte == b'\n').map(markers::bare);
+            for (line, times) in times(has.filter_map(|line| lines.get(line).copied())) {
+                let most = own.entry(line).or_default();
+                *most = times.max(*most);
+            }
         }
         Ok(own)
     }
+}
+
+/// How often each of these lines is among them.
+fn times<'a>(lines: impl Iterator<Item = &'a [u8]>) -> HashMap<&'a [u8], usize> {
+    let mut times = HashMap::new();
+    lines.for_each(|line| *times.entry(line).or_default() += 1);
+    times
 }
 
 /// How long Git makes the markers of a conflict in this file. Those of a renamed one can be

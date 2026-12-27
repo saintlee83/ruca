@@ -364,3 +364,13 @@ fn the_files_of_a_commit_fold_too() {
     // Another commit has folds of its own.
     assert_eq!(h.state().1.rows("5678", &["docs/a.md"], true).len(), 2);
 }
+
+#[test]
+fn the_files_of_a_commit_are_listed_anew_when_their_lines_are_counted_differently() {
+    let mut list = file_rows::Listed::default();
+    let (source, folds) = (file::Source::Commit("1234".into()), Folds::default());
+    let mut count = |text| list.refresh(&source, text, "", (&folds, true));
+    assert_eq!(count("1\t1\ta\0"), 1);
+    // As an attribute or a setting for renames makes of the same commits.
+    assert_eq!(count("-\t-\ta\x001\t0\tb\0"), 2);
+}

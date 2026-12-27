@@ -9,6 +9,7 @@ use crate::{
 };
 use std::{
     collections::BTreeSet,
+    hash::{DefaultHasher, Hash, Hasher},
     io,
     path::Path,
     process::{Command, Stdio},
@@ -22,6 +23,9 @@ pub enum Scope {
     Chosen(BTreeSet<String>),
 }
 
+/// How much of the list of branches and tags is shown.
+const NAMES: usize = 256 * 1024;
+
 #[derive(Debug, Default)]
 pub struct Page {
     pub rows: Vec<Row>,
@@ -32,12 +36,12 @@ pub struct Page {
     pub scope: Scope,
     /// What was checked out.
     pub head: Head,
-    /// The branches, tags and checkout it was read from, for [`list_changed`].
-    pub seen: String,
+    /// Tells the branches, tags and checkout it was read from, for [`list_changed`].
+    pub seen: Option<u64>,
 }
 
 /// What a worktree has checked out.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
 pub struct Head {
     /// None where a commit is checked out without a branch.
     pub branch: Option<String>,
@@ -174,8 +178,7 @@ pub fn head(worktree: &Path) -> io::Result<Head> {
 /// The commits of `scope` as a graph. A chosen branch or tag that is gone drops out of it, and
 /// with the last of them all are listed.
 pub fn list(worktree: &Path, scope: &Scope, limit: usize) -> io::Result<Page> {
-    // Every page has seen something.
-    list_changed(worktree, scope, limit, "").map(Option::unwrap_or_default)
+    list_changed(worktree, scope, limit, None).map(Option::unwrap_or_default)
 }
 
 /// [`list`], or None where the branches, the tags and the checkout are those that the last page
@@ -187,7 +190,7 @@ pub fn list_changed(
     worktree: &Path,
     scope: &Scope,
     limit: usize,
-    seen: &str,
+    seen: Option<u64>,
 ) -> io::Result<Option<Page>> {
     if !(1..=1000).contains(&limit) {
         return Err(invalid("Choose between 1 and 1000 commits."));
@@ -202,13 +205,20 @@ pub fn list_changed(
         "refs/remotes/",
         "refs/tags/",
     ]);
-    let names = bounded_output(refs)?;
+    // All of them count, or a list that is cut off would be read anew after each change of a file.
+    let all = crate::git::checked(refs.stderr(Stdio::piped()).output()?)?;
     // The branches can be shown also where HEAD is broken.
     let head = head(&path).unwrap_or_default();
-    let now = format!("{head:?}\n{}", names.text);
-    if now == seen && !names.truncated {
+    let mut now = DefaultHasher::new();
+    (&head, &all).hash(&mut now);
+    let now = Some(now.finish());
+    if now == seen {
         return Ok(None);
     }
+    let names = Changes {
+        text: String::from_utf8_lossy(&all[..all.len().min(NAMES)]).into_owned(),
+        truncated: all.len() > NAMES,
+    };
     let mut page = Page {
         truncated: names.truncated,
         head,

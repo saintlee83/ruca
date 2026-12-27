@@ -217,7 +217,7 @@ impl Shown {
                     let lines = split.markers.iter().chain(&split.strays);
                     let lines = lines.map(|line| bare(line.as_bytes())).collect();
                     let own = conflict.own(worktree, &lines)?;
-                    let own = |line: &&str| own.contains(bare(line.as_bytes()));
+                    let own = |line: &&str| own.contains_key(bare(line.as_bytes()));
                     // A side's own line is no marker, and any other line like one may be.
                     let sure = !split.unclear
                         && !split.markers.iter().any(own)

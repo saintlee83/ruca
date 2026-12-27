@@ -315,3 +315,29 @@ fn recent_commits_keep_the_author_apart_and_an_unborn_branch_has_none() -> io::R
     );
     Ok(())
 }
+
+#[test]
+fn a_repository_with_more_names_than_are_shown_is_only_read_again_after_a_change() -> io::Result<()>
+{
+    let tmp = fixture()?;
+    let path = tmp.path();
+    let head = git(path, &["rev-parse", "HEAD"]);
+    let start = git(path, &["rev-parse", "start"]);
+    git(path, &["pack-refs", "--all"]);
+    let mut packed = fs::read_to_string(path.join(".git/packed-refs"))?;
+    for number in 0..5000 {
+        packed += &format!("{start} refs/tags/then-{number:04}\n");
+    }
+    fs::write(path.join(".git/packed-refs"), packed)?;
+    let page = history::list(path, &Scope::Current, 5)?;
+    assert!(page.truncated && page.refs.len() < 5000);
+    let look = |seen| history::list_changed(path, &Scope::Current, 5, seen);
+    assert!(look(page.seen)?.is_none());
+    // The last of them is not in the list that is shown.
+    git(path, &["tag", "-f", "then-4999", &head]);
+    let page = look(page.seen)?.expect("another page");
+    assert!(look(page.seen)?.is_none());
+    git(path, &["commit", "-q", "--allow-empty", "-m", "Next"]);
+    assert!(look(page.seen)?.is_some());
+    Ok(())
+}

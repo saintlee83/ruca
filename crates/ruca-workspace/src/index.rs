@@ -240,7 +240,8 @@ pub fn stage_paths(worktree: &Path, paths: &[PathBuf], stage: bool) -> io::Resul
     // Git would take a conflict for settled with its markers still in the file.
     for (path, unmerged) in conflict::unmerged(&root)? {
         let mut named = composed.iter().chain(&in_parts);
-        if named.any(|name| Path::new(&path).starts_with(name))
+        // Both without the bytes that are no text.
+        if named.any(|name| Path::new(&path).starts_with(&*name.to_string_lossy()))
             && let Some(left) = conflict::markers::left(&root, &path, &unmerged)?
         {
             return Err(io::Error::other(left));

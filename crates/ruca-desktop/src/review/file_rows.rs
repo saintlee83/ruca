@@ -13,6 +13,7 @@ struct File {
 #[derive(Default)]
 pub(super) struct Listed {
     of: Option<(file::Source, String, bool, u64)>,
+    text: String,
     files: Vec<File>,
     rows: Vec<tree::Row>,
 }
@@ -27,7 +28,8 @@ fn section(source: &file::Source) -> &str {
 
 impl Listed {
     /// Lists the files of `text`, changed by `source`, whose name or the one before a rename
-    /// holds `filter`, and says how many they are. What commits changed stays the same.
+    /// holds `filter`, and says how many they are. An attribute that makes a file binary changes
+    /// the text for the same commits.
     pub fn refresh(
         &mut self,
         source: &file::Source,
@@ -37,7 +39,8 @@ impl Listed {
     ) -> usize {
         let wanted = filter.trim().to_lowercase();
         let of = Some((source.clone(), wanted, tree, folds.version));
-        if self.of != of {
+        if self.of != of || self.text != text {
+            text.clone_into(&mut self.text);
             let wanted = &of.as_ref().unwrap().1;
             let holds = |name: &str| wanted.is_empty() || name.to_lowercase().contains(wanted);
             self.files = (numstat::files(text).into_iter())

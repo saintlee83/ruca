@@ -388,7 +388,6 @@ fn a_conflict_is_read_and_settled_with_either_side_or_both() {
     assert_eq!(split(base, WIDTH).found[0].current, "mine\n");
 }
 
-/// Gives a conflicted file other sides than [`repository`] does.
 #[test]
 fn in_a_rebase_your_own_commit_has_the_name_of_your_branch() {
     let root = tempfile::tempdir().unwrap();
@@ -421,6 +420,7 @@ fn in_a_rebase_your_own_commit_has_the_name_of_your_branch() {
     assert_eq!(kept, "my work\n");
 }
 
+/// Gives a conflicted file other sides than [`repository`] does.
 fn set_sides(repo: &Path, path: &str, sides: &[(u8, &str)]) {
     let mut index = String::new();
     for (side, text) in sides {

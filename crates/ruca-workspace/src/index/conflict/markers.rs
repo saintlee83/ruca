@@ -1,6 +1,6 @@
 //! The marks that Git writes into a file it could not merge, and what is left of them. A file is
 //! not to be called resolved unasked while it may have some.
-use super::{Unmerged, marker_size};
+use super::{Unmerged, marker_size, times};
 use cap_fs_ext::{FollowSymlinks, OpenOptionsFollowExt};
 use cap_std::{fs::Dir, time::SystemTime};
 use std::{
@@ -33,6 +33,13 @@ pub fn bare(line: &[u8]) -> &[u8] {
 /// Whether a line has the form of a marker that begins or ends a conflict.
 pub fn bracket(line: &[u8], width: usize) -> bool {
     marker(line, b'<').max(marker(line, b'>')) >= width
+}
+
+/// Whether a line has the form of a marker between the texts of a conflict. Nothing follows the
+/// `=`, which also underline headings: only as many as Git writes count.
+fn between(line: &[u8], width: usize) -> bool {
+    marker(line, b'|') >= width.min(WIDTH)
+        || line.len() == width && line.iter().all(|byte| *byte == b'=')
 }
 
 /// What is or may be left of a conflict in a file, as it was when it was read.
@@ -93,6 +100,12 @@ pub fn left(worktree: &Path, path: &str, conflict: &Unmerged) -> io::Result<Opti
                 io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
             ) =>
         {
+            // Its real name has other bytes, so nobody looked at the file.
+            if path.contains('\u{fffd}') {
+                return Err(crate::invalid(format!(
+                    "{path} is in conflict, and Ruca cannot read a file of this name. Settle it in a terminal: run git add or git rm for it."
+                )));
+            }
             false
         }
         Err(e) => return Err(e),
@@ -144,14 +157,16 @@ fn lines(
     };
     let marks: [&[u8]; 3] = [b"\xef\xbb\xbf", b"\xff\xfe", b"\xfe\xff"];
     let text = (marks.iter().find_map(|mark| text.strip_prefix(*mark))).unwrap_or(&text);
-    let like = |(_, line): &(usize, &[u8])| bracket(line, width.min(WIDTH));
+    let like = |(_, line): &(usize, &[u8])| bracket(line, width.min(WIDTH)) || between(line, width);
     let found = text.split(|byte| *byte == b'\n').map(bare).enumerate();
     let mut found: Vec<_> = found.filter(like).collect();
-    // A side can have lines like them in its own text, of which Git makes its own ones wider.
+    // A side can have lines like them in its own text, of which Git makes its own ones wider. One
+    // more than there can be is a marker, and which of them it is nobody can tell.
     let shorter = found.iter().map(|(_, line)| *line);
     let shorter = shorter.filter(|line| marker(line, b'<') < width).collect();
     let own = conflict.own(worktree, &shorter)?;
-    found.retain(|(_, line)| !own.contains(line));
+    let times = times(found.iter().map(|(_, line)| *line));
+    found.retain(|(_, line)| own.get(line).is_none_or(|most| times[line] > *most));
     let said = |line| String::from_utf8_lossy(line).chars().take(200).collect();
     Ok(found
         .into_iter()

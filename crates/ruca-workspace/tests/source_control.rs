@@ -423,11 +423,12 @@ fn no_way_to_stage_calls_a_file_with_conflict_markers_resolved() -> io::Result<(
     let file = Path::new("file");
     let found = left(resolve(&store, &repo, file, Resolution::MarkResolved));
     let end = format!(">>>>>>> {}", side.trim());
-    assert_eq!(found.lines, [(1, "<<<<<<< HEAD".into()), (5, end)]);
+    let lines = [(1, "<<<<<<< HEAD".into()), (3, "=======".into()), (5, end)];
+    assert_eq!(found.lines, lines);
     for (named, of) in [("file", "file"), ("folder", "folder/deep")] {
         let refused = left(stage_paths(&repo, &paths(&["other", named]), true));
         assert_eq!(refused.path, of);
-        assert!(refused.to_string().contains("in line 1 and 1 more"));
+        assert!(refused.to_string().contains("in line 1 and "));
     }
     stage_worktree(&store, &repo, Some(&paths(&["file"])))?;
     assert_eq!(
@@ -483,20 +484,23 @@ fn markers_are_found_in_every_encoding_and_a_text_about_them_is_told_apart() -> 
     };
     let little: Vec<u8> = MARKED.encode_utf16().flat_map(u16::to_le_bytes).collect();
     let big: Vec<u8> = MARKED.encode_utf16().flat_map(u16::to_be_bytes).collect();
-    let marked: [(&str, &[u8]); 6] = [
+    let marked: [(&str, &[u8]); 9] = [
         ("marked", MARKED.as_bytes()),
         ("little", &[b"\xff\xfe", &little[..]].concat()),
         ("big", &big),
         ("latin", &[b"caf\xe9\r\n", MARKED.as_bytes()].concat()),
         ("begun", b"<<<<<<< a\nmine\n"),
         ("ended", b"text\r\n>>>>>>>\r\n"),
+        ("parted", b"mine\r\n=======\r\ntheirs\r\n"),
+        ("based", b"mine\n||||||| 1234567\nold\n"),
+        ("last", b"mine\n======="),
     ];
     for (name, bytes) in marked {
         assert!(!left(settle(name, bytes)).lines.is_empty(), "{name}");
     }
     for (name, bytes) in [
         ("picture", &b"\0\x01\xff"[..]),
-        ("heading", b"Title\n=======\n"),
+        ("headings", b"Contents\n========\nTable\n=====\n"),
         ("quoted", b"> > > a\n>>>>>> b\n>>>>>>>b\n"),
     ] {
         settle(name, bytes)?;
@@ -505,6 +509,12 @@ fn markers_are_found_in_every_encoding_and_a_text_about_them_is_told_apart() -> 
     let about = "Git ends it with this line:\n>>>>>>> theirs\n";
     fs::write(repo.join("file"), about)?;
     settle("about", about.as_bytes())?;
+    // A heading can be as long as a marker, but there is one line more than any side has.
+    fs::write(repo.join("file"), "Changes\n=======\n")?;
+    settle("changes", b"Changes\n=======\nboth\n")?;
+    let changes = b"Changes\n=======\nmine\n=======\ntheirs\n";
+    let lines = left(settle("changes", changes)).lines;
+    assert_eq!(lines, [(2, "=======".into()), (4, "=======".into())]);
     let about = format!("Git writes this:\n{MARKED}");
     fs::write(repo.join("file"), &about)?;
     let lines = left(settle("example", about.as_bytes())).lines;
@@ -597,5 +607,105 @@ fn the_sides_of_a_conflict_have_the_names_of_what_they_are() -> io::Result<()> {
     let head = short("HEAD");
     let here = format!("the commit you are on: {head} later");
     check([&head, &here], ["side", &merged]);
+    Ok(())
+}
+
+/// The names of both sides, as far as anybody can tell.
+fn names(repo: &Path) -> Option<[String; 2]> {
+    let found = sides(repo).unwrap()?;
+    Some([found.current.name, found.incoming.name])
+}
+
+#[test]
+fn a_side_only_has_the_name_of_what_it_surely_is() -> io::Result<()> {
+    let (_dir, repo, _store) = conflicting()?;
+    let id = |of: &str| git(&repo, &["rev-parse", of]).trim().to_owned();
+    let stops = |args: &[&str]| {
+        let mut git = Command::new("git");
+        let done = git.current_dir(&repo).args(args).output().unwrap();
+        assert!(!done.status.success(), "{args:?}");
+    };
+    let named = |current: &str, incoming: &str| Some([current.to_owned(), incoming.to_owned()]);
+    // Other branches at the same commit are not what the user merged or rebased onto.
+    git(&repo, &["branch", "agent", "main"]);
+    git(&repo, &["branch", "another", "side"]);
+    let (main, side) = (id("main"), id("side"));
+    let short = git(&repo, &["rev-parse", "--short", "side"]);
+    let short = short.trim();
+    for onto in ["main", &main] {
+        stops(&["rebase", onto, "side"]);
+        assert_eq!(names(&repo), named("main", "side"));
+        git(&repo, &["rebase", "--abort"]);
+    }
+    git(&repo, &["switch", "-q", "main"]);
+    for (of, name) in [("side", "side"), (&side, short)] {
+        stops(&["merge", of]);
+        assert_eq!(names(&repo), named("main", name));
+        git(&repo, &["merge", "--abort"]);
+    }
+
+    // Of several that are merged at once, the last one is in conflict.
+    git(&repo, &["switch", "-qc", "first", "main~1"]);
+    fs::write(repo.join("other"), "first\n")?;
+    git(&repo, &["commit", "-qam", "first"]);
+    git(&repo, &["switch", "-q", "main"]);
+    stops(&["merge", "first", "side"]);
+    assert_eq!(names(&repo), named("main", "side"));
+    let about = sides(&repo)?.unwrap().current.about;
+    assert!(about.ends_with("with what is merged into it already"));
+    git(&repo, &["reset", "-q", "--hard"]);
+
+    // Where a rebase stopped for the user to change a commit, that commit is in no conflict.
+    let editor = "sequence.editor=sed -i.bak s/^pick/edit/";
+    git(&repo, &["-c", editor, "rebase", "-qi", "main", "first"]);
+    conflict(&repo, "other", &SIDES)?;
+    assert_eq!(names(&repo), None);
+    git(&repo, &["reset", "-q", "--hard"]);
+    stops(&["cherry-pick", &side]);
+    assert_eq!(names(&repo), named("main", short));
+    git(&repo, &["rebase", "--abort"]);
+
+    // Without a commit there is only Git's list to tell which one is picked. After a commit by
+    // hand its first step is over.
+    git(&repo, &["switch", "-q", "main"]);
+    stops(&["cherry-pick", "--no-commit", "side", "first"]);
+    assert_eq!(names(&repo), named("main", short));
+    git(&repo, &["cherry-pick", "--quit"]);
+    git(&repo, &["reset", "-q", "--hard"]);
+    stops(&["cherry-pick", "side", "first"]);
+    assert_eq!(names(&repo), named("main", short));
+    git(&repo, &["commit", "-qam", "by hand"]);
+    conflict(&repo, "other", &SIDES)?;
+    assert_eq!(names(&repo), None);
+    Ok(())
+}
+
+#[test]
+#[cfg(target_os = "linux")]
+fn a_conflict_in_a_file_whose_name_is_no_text_is_not_staged_unseen() -> io::Result<()> {
+    use std::os::unix::ffi::OsStrExt;
+    let (_dir, repo, _store) = repository()?;
+    let name = Path::new(std::ffi::OsStr::from_bytes(b"folder/caf\xe9"));
+    let commit = |text: &str| {
+        fs::write(repo.join(name), text)?;
+        git(&repo, &["add", "."]);
+        git(&repo, &["commit", "-qm", text]);
+        io::Result::Ok(())
+    };
+    fs::create_dir(repo.join("folder"))?;
+    commit("base")?;
+    git(&repo, &["switch", "-qc", "side"]);
+    commit("side")?;
+    git(&repo, &["switch", "-q", "main"]);
+    commit("main")?;
+    let side = git(&repo, &["rev-parse", "side"]);
+    let commit = side.trim();
+    change_branch(&repo, BranchAction::Merge { commit }).unwrap_err();
+    for named in [name, Path::new("folder")] {
+        let refused = stage_paths(&repo, &[named.to_owned()], true);
+        let refused = refused.unwrap_err().to_string();
+        assert!(refused.contains("cannot read a file of this name"));
+    }
+    assert_eq!(unmerged(&repo)?.len(), 1);
     Ok(())
 }
