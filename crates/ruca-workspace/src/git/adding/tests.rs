@@ -526,6 +526,52 @@ fn a_creation_that_waits_for_another_one_can_be_stopped() {
 }
 
 #[test]
+fn what_a_killed_ruca_left_in_the_repository_goes_with_the_next_sparse_worktree() {
+    let f = Fixture::new(folders);
+    let repo = &f.project.path;
+    let folder = |name: &str, hours: u64| {
+        let at = repo.join(".git").join(name);
+        fs::create_dir(&at).unwrap();
+        fs::write(at.join("HEAD"), "").unwrap();
+        let file = fs::File::create(at.join(IN_USE)).unwrap();
+        file.set_modified(std::time::SystemTime::now() - Duration::from_hours(hours))
+            .unwrap();
+        (at, file)
+    };
+    let (left, _) = folder("ruca-sparse-left", 25);
+    let (young, _) = folder("ruca-sparse-young", 23);
+    let (used, lock) = folder("ruca-sparse-used", 25);
+    lock.lock().unwrap();
+    let (other, _) = folder("ruca-other", 25);
+    let (unknown, _) = folder("ruca-sparse-unknown", 25);
+    fs::remove_file(unknown.join(IN_USE)).unwrap();
+    let link = repo.join(".git/ruca-sparse-link");
+    std::os::unix::fs::symlink(&other, &link).unwrap();
+    let dirs = ["docs".to_owned()];
+    f.store.sparse_preset(repo, "docs", Some(&dirs)).unwrap();
+    let made =
+        f.store
+            .create_worktree_with(&f.project, "fix", Some(&f.at("fix")), None, Some("docs"));
+    assert!(!made.unwrap().path.join("app").exists());
+    assert!(!left.exists());
+    for kept in [young, used, other, unknown, link] {
+        assert!(kept.join("HEAD").exists(), "{}", kept.display());
+    }
+
+    // One that is made is in use until it is let go, and then nothing of it stays.
+    let head = run(repo, &["rev-parse", "HEAD"]);
+    let (in_use, temp) = chosen(repo, &head, &dirs).unwrap();
+    let at = temp.path().to_owned();
+    in_use
+        .set_modified(std::time::SystemTime::now() - Duration::from_hours(25))
+        .unwrap();
+    sweep(&repo.join(".git"));
+    assert!(at.exists());
+    drop((in_use, temp));
+    assert!(!at.exists());
+}
+
+#[test]
 fn a_hook_is_not_stopped_and_what_it_says_is_kept_without_the_progress() {
     let f = Fixture::new(folders);
     f.hook("touch ../runs; while [ ! -e ../go ]; do sleep 0.05; done; echo 'no luck' >&2; exit $(cat ../go)");

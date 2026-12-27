@@ -42,11 +42,47 @@ pub(crate) fn workers(path: &Path) -> &'static [&'static str] {
     }
 }
 
+/// How the folders of [`chosen`] begin.
+const CHOSEN: &str = "ruca-sparse-";
+/// The file in each that is locked for as long as the folder is in use.
+const IN_USE: &str = "ruca-in-use";
+
+/// Removes what a Ruca that was killed left in `common` of the folders that [`chosen`] makes. Its
+/// Git can outlive it and has no lock, so they must also be a day old.
+fn sweep(common: &Path) {
+    let age = |file: &fs::File| {
+        file.metadata()?
+            .modified()?
+            .elapsed()
+            .map_err(io::Error::other)
+    };
+    for entry in fs::read_dir(common).into_iter().flatten().flatten() {
+        if !entry.file_name().to_string_lossy().starts_with(CHOSEN)
+            || !entry.file_type().is_ok_and(|kind| kind.is_dir())
+        {
+            continue;
+        }
+        let Ok(in_use) = fs::File::open(entry.path().join(IN_USE)) else {
+            continue;
+        };
+        if age(&in_use).is_ok_and(|age| age > Duration::from_hours(24)) && in_use.try_lock().is_ok()
+        {
+            // Windows deletes no open file.
+            drop(in_use);
+            let _ = fs::remove_dir_all(entry.path());
+        }
+    }
+}
+
 /// A Git folder that shares the repository of `project` and has `dirs` chosen as its sparse
 /// checkout. `git worktree add` gives a new worktree the choice of the one it runs in, so with this
 /// it writes no other files, and still does all the rest itself, such as running hooks. Git before
-/// 2.36 does not, and writes all of them.
-pub(super) fn chosen(project: &Path, head: &str, dirs: &[String]) -> io::Result<tempfile::TempDir> {
+/// 2.36 does not, and writes all of them. The file goes first, as Windows deletes no open one.
+pub(super) fn chosen(
+    project: &Path,
+    head: &str,
+    dirs: &[String],
+) -> io::Result<(fs::File, tempfile::TempDir)> {
     let folders = checked(
         git(project)
             .args(["rev-parse", "--path-format=absolute"])
@@ -56,13 +92,14 @@ pub(super) fn chosen(project: &Path, head: &str, dirs: &[String]) -> io::Result<
     let (own, common) = git_line(&folders)?
         .split_once('\n')
         .ok_or_else(|| invalid("Expected two Git folders"))?;
+    sweep(Path::new(common));
     // In there, as the user's configuration can go by the place of a repository, and set for
     // example where its hooks are.
-    // shortcut: a few kilobytes stay there if Ruca is killed meanwhile; remove old ones if they add up.
-    let temp = tempfile::Builder::new()
-        .prefix("ruca-sparse-")
-        .tempdir_in(common)?;
+    let temp = tempfile::Builder::new().prefix(CHOSEN).tempdir_in(common)?;
     let at = temp.path();
+    let in_use = fs::File::create_new(at.join(IN_USE))?;
+    // Where a network share has no locks, a leftover stays.
+    let _ = in_use.try_lock();
     fs::write(at.join("HEAD"), format!("{head}\n"))?;
     fs::write(at.join("commondir"), format!("{common}\n"))?;
     // The new worktree takes these over too, but for where the main checkout is.
@@ -91,7 +128,7 @@ pub(super) fn chosen(project: &Path, head: &str, dirs: &[String]) -> io::Result<
     if is_bare(project) {
         checked(change(&["core.bare", "true"])?)?;
     }
-    Ok(temp)
+    Ok((in_use, temp))
 }
 
 /// Whether something else has come to `dest`, where a folder was `made`. That one is kept open, so

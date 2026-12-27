@@ -598,7 +598,7 @@ pub(super) fn add_worktree(
         let chosen = files
             .dirs
             .and_then(|dirs| adding::chosen(&project.path, head, dirs).ok());
-        if let Some(chosen) = &chosen {
+        if let Some((_, chosen)) = &chosen {
             add.env("GIT_DIR", chosen.path());
         }
         add.args(adding::workers(&project.path))
