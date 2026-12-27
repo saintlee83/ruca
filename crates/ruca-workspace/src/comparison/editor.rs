@@ -1,7 +1,12 @@
 //! The immutable side of an open editor, independent of the sidebar's
 //! comparison ref, the staged patch and the bytes currently on disk.
 use super::{command, file::valid_path, history::valid_id, root};
-use crate::{changes::bounded_bytes, index::submodule, invalid};
+use crate::{
+    changes::bounded_bytes,
+    index::submodule,
+    invalid,
+    spelling::{self, AS_NAMED},
+};
 use std::{
     io,
     path::{Component, Path},
@@ -28,17 +33,19 @@ fn git(path: &Path) -> Command {
 }
 
 fn blob(path: &Path, commit: &str, name: &str) -> io::Result<Option<Vec<u8>>> {
+    // The disk can spell the name in another way than Git.
+    let names = spelling::names(path, &[name])?;
     let mut ls = git(path);
-    ls.args(["ls-tree", "-z", commit, "--", name]);
-    let (record, truncated) = bounded_bytes(&mut ls, 64 * 1024)?;
+    ls.args(["-c", AS_NAMED, "ls-tree", "-z", commit, "--"]);
+    let (record, truncated) = bounded_bytes(ls.args(&names), 64 * 1024)?;
     if record.is_empty() {
         return Ok(None);
     }
     let fields = std::str::from_utf8(&record)
         .ok()
-        .and_then(|record| record.strip_suffix('\0'))
+        .and_then(|record| record.split_terminator('\0').next())
         .and_then(|row| row.split_once('\t'))
-        .filter(|(_, found)| !truncated && *found == name)
+        .filter(|(_, found)| !truncated && names.iter().any(|name| name == Path::new(found)))
         .map(|(meta, _)| meta.split_whitespace().collect::<Vec<_>>())
         .unwrap_or_default();
     let ["100644" | "100755", "blob", oid] = fields.as_slice() else {

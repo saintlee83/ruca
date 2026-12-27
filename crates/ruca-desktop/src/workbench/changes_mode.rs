@@ -8,7 +8,7 @@ use crate::{document::Document, job::Job, tabs::Tabs};
 use egui::{Context, Id, Ui};
 use layout::Display;
 use ruca_workspace::comparison::{editor, file::valid_path};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 pub(super) fn available(root: &Path, doc: &Document, untitled: bool) -> bool {
     if untitled || doc.read_only || !valid_path(&crate::slash_path(&doc.path)) {
@@ -133,8 +133,6 @@ pub(crate) struct Mode {
     /// The editor was sent to a place in the text, which shows once Git has read, and not the
     /// first change.
     pub sought: bool,
-    /// What Git calls the file, if a diff told it. The disk can spell the name in another way.
-    named: Option<PathBuf>,
 }
 
 struct Head {
@@ -163,7 +161,7 @@ impl Mode {
             // Dropping the old receiver ensures an out-of-date Git read
             // cannot replace a newer HEAD or a different file.
             let root = root.to_owned();
-            let file = self.named.clone().unwrap_or_else(|| doc.path.clone());
+            let file = doc.path.clone();
             // A refresh can supersede the first read before it can be drawn.
             // Only a displayed baseline consumes the initial reveal.
             let reveal = !self.shown;

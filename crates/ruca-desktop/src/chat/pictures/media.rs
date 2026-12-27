@@ -61,13 +61,13 @@ fn mentioned(
     let named = |body: &str| {
         local::references(ui, body)
             .iter()
-            .any(|name| local::relative(files.path, name).as_deref() == Some(path))
+            .any(|name| local::shown(ui.ctx(), files.path, name).as_deref() == Some(path))
     };
     if message.1 {
         named(&turn.answer)
             || super::viewed(super::every(&turn.steps))
                 .iter()
-                .any(|name| local::relative(files.path, name).as_deref() == Some(path))
+                .any(|name| local::shown(ui.ctx(), files.path, name).as_deref() == Some(path))
     } else {
         crate::chat::steers::said(turn).any(named)
     }
@@ -492,7 +492,7 @@ impl Pictures {
         };
         let paths: Vec<_> = super::viewed(steps)
             .into_iter()
-            .filter_map(|name| local::relative(files.path, name))
+            .filter_map(|name| local::shown(ui.ctx(), files.path, name))
             .collect();
         if paths.is_empty() {
             return;
@@ -527,9 +527,10 @@ impl Pictures {
         if references.is_empty() {
             return;
         }
+        let ctx = ui.ctx().clone();
         let mut paths = references
             .iter()
-            .filter_map(|name| local::relative(files.path, name))
+            .filter_map(|name| local::shown(&ctx, files.path, name))
             .peekable();
         if paths.peek().is_none() {
             return;

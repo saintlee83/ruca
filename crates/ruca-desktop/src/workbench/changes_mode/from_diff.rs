@@ -2,10 +2,7 @@
 use super::Desktop;
 use crate::{diff::edit::Edit, document::Document, terminal::SourcePosition, toast};
 use eframe::egui::Context;
-use std::{
-    collections::HashSet,
-    path::{Path, PathBuf},
-};
+use std::{collections::HashSet, path::Path};
 use unicode_normalization::UnicodeNormalization;
 
 /// The files with unsaved edits, as Git names them.
@@ -43,7 +40,7 @@ impl Desktop {
         tabs.focus(index);
         let second = tabs.in_group(index);
         let mode = tabs.changes.entry(file.clone()).or_default();
-        (mode.sought, mode.named) = (true, Some(PathBuf::from(&edit.path)));
+        mode.sought = true;
         mode.generation = None;
         self.open_document_in_group(file.clone(), second, false, false);
         let Some(doc) = self.explorer.as_mut().and_then(|e| e.current(&file)) else {

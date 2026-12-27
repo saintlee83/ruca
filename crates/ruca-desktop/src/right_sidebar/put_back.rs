@@ -145,6 +145,9 @@ impl Desktop {
         self.prompt = Some(prompt);
         // The same path can be another file there.
         let here = self.workspace.as_ref() == Some(&workspace);
+        if here {
+            self.respell_tabs(&workspace);
+        }
         let Some(explorer) = self.explorer.as_mut().filter(|_| here) else {
             return Err(elsewhere(&workspace));
         };

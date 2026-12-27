@@ -19,6 +19,7 @@ use eframe::egui::{
     Stroke, Ui, WidgetInfo, WidgetType, pos2, vec2,
 };
 use ignore::gitignore::{Gitignore, GitignoreBuilder};
+use ruca_workspace::spelling;
 use std::collections::{HashSet, VecDeque};
 use std::io;
 use std::ops::Range;
@@ -362,10 +363,10 @@ fn file_rows(root: &Path, files: &[PathBuf], recent: &[PathBuf], query: &str) ->
     let mut rows = vec![];
     let typed = Path::new(query);
     if typed.is_absolute()
-        && let Ok(inside) = typed.strip_prefix(root)
-        && root.join(inside).is_file()
+        && let Some(inside) = spelling::within(root, typed)
+        && root.join(&inside).is_file()
     {
-        rows.push((inside.to_owned(), "Open file"));
+        rows.push((spelling::on_disk(root, &inside), "Open file"));
     }
     let recent: Vec<&PathBuf> = recent
         .iter()
@@ -626,9 +627,12 @@ impl Search {
         Some(hit.place(text))
     }
 
-    /// Another file was opened instead.
-    pub(crate) fn opened(&mut self, path: &Path) {
-        self.chosen.take_if(|hit| hit.path != path);
+    /// Drops the match if another file than its own was opened, which now has the name `path`.
+    pub(crate) fn opened(&mut self, told: &Path, path: &Path) {
+        self.chosen.take_if(|hit| hit.path != told);
+        if let Some(hit) = &mut self.chosen {
+            path.clone_into(&mut hit.path);
+        }
     }
 
     /// Ends a scan that nobody sees. The panel starts it again when it comes back.
@@ -2091,6 +2095,11 @@ mod tests {
         let typed = root.path().join("main.rs").display().to_string();
         let (rows, _) = file_rows(root.path(), &files, &recent, &typed);
         assert_eq!(rows[0], (PathBuf::from("main.rs"), "Open file"));
+        if cfg!(not(target_os = "linux")) {
+            // The disk finds it in any letter case, and tells its name.
+            let (rows, _) = file_rows(root.path(), &files, &recent, &typed.to_uppercase());
+            assert_eq!(rows[0], (PathBuf::from("main.rs"), "Open file"));
+        }
         let (rows, _) = file_rows(root.path(), &files, &recent, "/elsewhere/main.rs");
         assert!(rows.iter().all(|(_, section)| *section != "Open file"));
     }

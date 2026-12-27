@@ -13,7 +13,10 @@ pub mod stack;
 #[cfg(feature = "git-inspection")]
 pub mod status;
 pub mod submodule;
-use super::{canonical_path, git, invalid};
+use super::{
+    canonical_path, git, invalid,
+    spelling::{self, AS_NAMED},
+};
 use std::{
     io::{self, Write},
     path::{Component, Path, PathBuf},
@@ -90,6 +93,8 @@ pub fn inspect_git(worktree: &Path, view: GitInspect<'_>) -> io::Result<crate::C
         "core.quotePath=false",
         "-c",
         "core.fsmonitor=false",
+        "-c",
+        AS_NAMED,
     ]);
     if !matches!(
         view,
@@ -101,10 +106,11 @@ pub fn inspect_git(worktree: &Path, view: GitInspect<'_>) -> io::Result<crate::C
         // clone fetches nothing for that.
         cmd.env("GIT_NO_LAZY_FETCH", "1");
     }
-    if matches!(
+    let blame = matches!(
         view,
         GitInspect::Blame { .. } | GitInspect::BlameLine { .. }
-    ) {
+    );
+    if blame {
         cmd.args(crate::comparison::filters::off(worktree, false)?.options);
     }
     let path = match view {
@@ -184,7 +190,9 @@ pub fn inspect_git(worktree: &Path, view: GitInspect<'_>) -> io::Result<crate::C
         if !literal_path(path) {
             return Err(invalid("Specify a path relative to this worktree"));
         }
-        cmd.arg(path);
+        let names = spelling::names(worktree, &[path])?;
+        // A blame is of one file.
+        cmd.args(&names[if blame { names.len() - 1 } else { 0 }..]);
     }
     crate::changes::bounded_output(cmd)
 }
@@ -195,15 +203,31 @@ pub fn stage_paths(worktree: &Path, paths: &[PathBuf], stage: bool) -> io::Resul
             "Specify one or more paths relative to this worktree",
         ));
     }
-    let mut cmd = checkout(worktree)?;
-    cmd.arg("--literal-pathspecs");
-    if stage {
-        cmd.arg("add");
-    } else {
-        cmd.args(["reset", "-q"]);
-    }
+    let root = checkout_root(worktree)?;
+    let git = |options: &[&str], paths: &[PathBuf]| {
+        let mut cmd = git::git(&root);
+        cmd.arg("--literal-pathspecs").args(options).arg("--");
+        git::checked(cmd.args(paths).output()?).map(drop)
+    };
     let _mutation = activity::begin(worktree)?;
-    git::checked(cmd.arg("--").args(paths).output()?)?;
+    if !stage {
+        let names = spelling::names(&root, paths)?;
+        return git(&["-c", AS_NAMED, "reset", "-q"], &names);
+    }
+    // Git composes the names of new files on macOS, but not the name that it has in parts.
+    let (mut composed, mut in_parts) = (vec![], vec![]);
+    for (path, found) in paths.iter().zip(spelling::in_index(&root, paths)?) {
+        match found {
+            Some(name) if spelling::in_parts(&name) => in_parts.push(name),
+            found => composed.push(found.unwrap_or_else(|| path.clone())),
+        }
+    }
+    if !composed.is_empty() {
+        git(&["add"], &composed)?;
+    }
+    if !in_parts.is_empty() {
+        git(&["-c", AS_NAMED, "add"], &in_parts)?;
+    }
     Ok(())
 }
 

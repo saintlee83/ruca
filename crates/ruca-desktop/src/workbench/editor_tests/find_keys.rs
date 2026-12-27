@@ -596,6 +596,14 @@ fn a_remote_address_leads_to_what_was_pushed() -> io::Result<()> {
     git(&["remote", "set-url", "origin", origin]);
     let commit = git(&["rev-parse", "HEAD"]);
     assert_eq!(page()?, at("git.example.invalid", &commit));
+    if cfg!(not(target_os = "linux")) {
+        // The page has the name that Git has, and the disk finds the file in any letter case.
+        fs::create_dir(dir.path().join("src"))?;
+        fs::write(dir.path().join("src/a b.rs"), "")?;
+        git(&["add", "."]);
+        let named = crate::workbench::remote_url(dir.path(), "SRC/A B.rs", &(3..=5))?;
+        assert_eq!(named, page()?);
+    }
     Ok(())
 }
 

@@ -1777,6 +1777,7 @@ impl Desktop {
     /// Builds the workspace's tab strip the first time it is opened: the strip of the last run
     /// without what is gone since, followed by sessions started elsewhere.
     fn restore_sessions(&mut self, workspace: &Path) -> io::Result<()> {
+        self.respell_tabs(workspace);
         if let Some(tabs) = self.benches.get_mut(workspace) {
             // The explorer and its watcher are new on every visit. A working
             // file may have changed while this workspace was not observed.
@@ -1797,6 +1798,7 @@ impl Desktop {
         let known = owners.restore(&self.sessions, workspace, &mut self.legacy_pane_owners)?;
         let strip = self.saved_strip(workspace, known, true)?;
         self.benches.insert(workspace.to_owned(), strip);
+        self.respell_tabs(workspace);
         Ok(())
     }
 
@@ -2130,12 +2132,8 @@ impl Desktop {
         self.open_failed = None;
         match chosen {
             "Open anyway" | "Retry" => {
-                self.open_document_in_group(
-                    path.clone(),
-                    second,
-                    previews,
-                    chosen == "Open anyway",
-                );
+                let anyway = chosen == "Open anyway";
+                let path = self.open_document_in_group(path, second, previews, anyway);
                 if !previews {
                     self.focus_opened_file(ctx, &workspace, &path);
                 }
