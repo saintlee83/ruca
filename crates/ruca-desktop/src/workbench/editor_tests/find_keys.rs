@@ -36,7 +36,7 @@ fn press(h: &mut Window, (modifiers, key): (Modifiers, Key), text: &str) -> Opti
     copied
 }
 
-fn copied(h: &Window) -> Option<String> {
+pub(super) fn copied(h: &Window) -> Option<String> {
     let commands = &h.output().platform_output.commands;
     commands.iter().find_map(|command| match command {
         egui::OutputCommand::CopyText(text) => Some(text.clone()),

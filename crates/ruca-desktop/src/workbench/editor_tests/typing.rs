@@ -90,7 +90,7 @@ pub(super) fn down((modifiers, key): Press) -> Event {
 
 /// Does each of these to a file of that name, then undoes and repeats it in one step.
 #[track_caller]
-fn table(name: &str, cases: &[(Press, &str, &str)]) -> io::Result<()> {
+pub(super) fn table(name: &str, cases: &[(Press, &str, &str)]) -> io::Result<()> {
     let dir = tempfile::tempdir()?;
     let mut h = open(dir.path(), name, "")?;
     for (keys, before, after) in cases {
@@ -566,7 +566,7 @@ fn end_syllable(syllable: &str, key: &Event) -> [Vec<Event>; 2] {
     [mac, other]
 }
 
-fn compose(h: &mut Window, syllable: &str) {
+pub(super) fn compose(h: &mut Window, syllable: &str) {
     let preedit = Event::Ime(ImeEvent::Preedit(syllable.into()));
     frame(h, &[Event::Ime(ImeEvent::Enabled), preedit]);
 }
@@ -588,6 +588,11 @@ fn a_key_that_ends_a_syllable_does_what_it_does_elsewhere() -> io::Result<()> {
         ("  |", down(OUTDENT), "한|"),
         ("|", down(COMMENT), "// 한|"),
         ("a\n|", down(UP), "한|\na"),
+        ("|", down((COMMAND, Key::Enter)), "한\n|"),
+        ("a\n|", down((COMMAND.plus(SHIFT), Key::Enter)), "a\n|\n한"),
+        ("|", down((COMMAND, Key::CloseBracket)), "    한|"),
+        ("  |", down((COMMAND, Key::OpenBracket)), "한|"),
+        ("a\n|", Event::Cut, "a|"),
         ("(|", down((NONE, Key::Backspace)), "(|)"),
         ("|", down((NONE, Key::ArrowLeft)), "|한"),
     ] {

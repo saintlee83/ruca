@@ -10,6 +10,7 @@ mod create_menu;
 mod disk_change;
 pub(crate) use disk_change::DiskChange;
 mod editor_keys;
+mod editor_look;
 #[cfg(test)]
 mod editor_tests;
 mod editor_view;
@@ -17,6 +18,7 @@ mod file_diff;
 pub(crate) mod file_drop;
 mod folding;
 pub(crate) mod go_to_line;
+mod json_problems;
 mod markdown_notes;
 pub(crate) mod note_links;
 pub(crate) mod note_pictures;
@@ -3302,6 +3304,10 @@ impl Desktop {
             reveal = Some(found);
             focus = true;
         }
+        if let Some(problem) = json_problems::chosen(ui.ctx(), id) {
+            reveal = Some(problem);
+            focus = true;
+        }
         let mut display = self.workspace.as_deref().and_then(|root| {
             let mode = self.benches.get_mut(root)?.changes.get_mut(&doc.path)?;
             mode.sought |= reveal.is_some();
@@ -3425,9 +3431,14 @@ impl Desktop {
                 // Keep the hit target registered in both groups so the very first
                 // press can place the caret. Only the front document can mutate, and not
                 // one opened anyway: its edits could never be saved.
-                let typed = focused
-                    && !doc.read_only
-                    && typing::keys(ui, id.with("source"), &doc.path, &mut doc.text);
+                let source = id.with("source");
+                let caret = |ui: &Ui| {
+                    egui::TextEdit::load_state(ui.ctx(), source)
+                        .and_then(|state| state.cursor.char_range())
+                };
+                let before = caret(ui);
+                let typed =
+                    focused && typing::keys(ui, source, &doc.path, &mut doc.text, doc.read_only);
                 let mut background;
                 let text: &mut dyn egui::TextBuffer = if focused && !doc.read_only {
                     &mut doc.text
@@ -3443,8 +3454,9 @@ impl Desktop {
                     && ui.memory(|m| m.has_focus(id.with("source")))
                     && !egui::Popup::is_any_open(ui.ctx())
                     && markdown_notes::shortcut(ui);
-                let caret = egui::TextEdit::load_state(ui.ctx(), id.with("source"))
-                    .and_then(|state| state.cursor.char_range());
+                let caret = caret(ui);
+                // One of `typing`'s keys only selects.
+                let keyed = typed || caret != before;
                 let mut output = egui::TextEdit::multiline(text)
                     .id(id.with("source"))
                     .code_editor()
@@ -3478,6 +3490,7 @@ impl Desktop {
                 };
                 kept.colors
                     .update(ui, &laid.galley.job, language.as_deref());
+                kept.problems.update(ui, &laid.galley.job, &doc.path);
                 let shown = text_layout::rows_in_view(&output, clip);
                 // What was there before is a label, whose operators would look different.
                 let ligatures = !changes && editor_text::ligatures(ui.ctx());
@@ -3510,7 +3523,7 @@ impl Desktop {
                 if folding {
                     folds.uncover(ui, &output);
                 }
-                wrap.follow(parent, &output, caret, typed || folds.follow() || jumped);
+                wrap.follow(parent, &output, caret, keyed || folds.follow() || jumped);
                 let response = output.response.labelled_by(title);
                 if focused && response.changed() {
                     edited = true;
@@ -3531,6 +3544,12 @@ impl Desktop {
                 ));
                 let mut toggled = None;
                 let mut shapes = vec![];
+                let case = view.find.as_ref().is_some_and(|find| find.case);
+                let caret = output.state.cursor.char_range();
+                let mut look =
+                    editor_look::Look::new(ui, &response, caret, laid, case, current.as_ref());
+                look.alike = !markdown;
+                look.problems = kept.problems.found.clone();
                 let rows = &output.galley.rows;
                 let seen = text_clip.translate(-origin).x_range();
                 if let Some((line, said, _)) = &inline
@@ -3560,7 +3579,7 @@ impl Desktop {
                                 egui::Align2::RIGHT_CENTER,
                                 line,
                                 number.clone(),
-                                p.muted_foreground,
+                                look.number(line),
                             );
                             // Orca's gutter menu on the line's number.
                             let gutter = egui::Rect::from_x_y_ranges(
@@ -3654,6 +3673,7 @@ impl Desktop {
                         } else {
                             end
                         };
+                        look.row(text, line, row, rect, columns.start, first..end);
                         let (mut byte, mut column) = (first, columns.start);
                         let mut edge = |at: usize| {
                             let at = at.clamp(byte, end);
@@ -3691,7 +3711,13 @@ impl Desktop {
                     ui.set_clip_rect(clip);
                 }
                 let painter = ui.painter_at(text_clip);
-                painter.set(marks, egui::Shape::Vec(shapes));
+                // The ends of the selection are known. In a long line it takes a while to find them.
+                let ends = look.ends;
+                let place = |at: usize| {
+                    let known = ends.iter().flatten().find(|end| end.char == at);
+                    known.map_or_else(|| laid.place(at), |end| *end)
+                };
+                painter.set(marks, egui::Shape::Vec(look.finish(ui, text_clip, shapes)));
                 if let Some(line) = toggled {
                     folds.toggle(line, &output.galley, &mut output.state);
                     output.state.clone().store(ui.ctx(), response.id);
@@ -3740,7 +3766,7 @@ impl Desktop {
                     let end = output
                         .galley
                         .pos_from_cursor(egui::text::CCursor::new(last));
-                    let [from, to] = range.sorted_cursors().map(|at| laid.place(at.index));
+                    let [from, to] = range.sorted_cursors().map(|at| place(at.index));
                     (added_to_chat, selection_note) = markdown_notes::Source {
                         path: &doc.path,
                         text,
@@ -3755,13 +3781,14 @@ impl Desktop {
                 // The next step starts from where the cursor is, focused or not.
                 let caret = output.state.cursor.char_range()?;
                 if let Some(find) = &mut view.find {
-                    let [start, end] = caret.sorted_cursors().map(|at| laid.place(at.index).byte);
+                    let [start, end] = caret.sorted_cursors().map(|at| place(at.index).byte);
                     find.cursor = start..end;
                 }
-                Some(laid.place(caret.primary.index))
+                Some(place(caret.primary.index))
             },
         );
         wrap.finish(ui);
+        kept.problems.show(ui, id, pane, &doc.text);
         kept.store(ui.ctx(), id);
         ui.data_mut(|d| d.insert_temp(folds_id, folds));
         if edited {
@@ -3969,6 +3996,10 @@ impl Desktop {
         }
         if !self.line_shortcut_available(ctx) {
             away.push(Command::GoToLine);
+        }
+        // Monaco adds a line above with its usual keys, and there is no pane here.
+        if self.code_has_keyboard(ctx) {
+            away.push(Command::ExpandPane);
         }
         let Some((command, at)) = shortcuts::pressed_at(
             ctx,

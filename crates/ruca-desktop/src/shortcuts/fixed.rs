@@ -62,6 +62,15 @@ pub(crate) const STEPS: &[(&str, Modifiers, Key)] = &[
     ("Previous match in the editor", SHIFTED, Key::G),
 ];
 
+/// Monaco's keys for lines, which `workbench/typing.rs` does. The commands for terminal panes have
+/// them as well, and leave them to the editor while it has the keyboard. Other commands keep them.
+pub(crate) const LINES: &[(&str, Modifiers, Key)] = &[
+    ("Add a line below in the editor", COMMAND, Key::Enter),
+    ("Add a line above in the editor", SHIFTED, Key::Enter),
+    ("Indent lines in the editor", COMMAND, Key::CloseBracket),
+    ("Outdent lines in the editor", COMMAND, Key::OpenBracket),
+];
+
 /// What these keys always do, if they are such keys.
 pub(crate) fn fixed(modifiers: Modifiers, key: Option<Key>) -> Option<&'static str> {
     let key = unshifted(key?, modifiers);
