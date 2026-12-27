@@ -76,7 +76,10 @@ fn start_after_setup(profile: PathBuf, run: Uuid, worker: Arc<Executable>) {
         };
         let next = |worker: &Path| -> io::Result<bool> {
             let chats = ruca_sessions::Store::at(&profile)?.chats()?;
-            chats.dispatch_checked(worker)?;
+            let runs = chats.dispatch_checked(worker)?;
+            if let Some(why) = runs.iter().find_map(|run| run.unread()) {
+                return Err(io::Error::other(why.to_owned()));
+            }
             Ok(chats.run_setup_of(run)?.is_some_and(|setup| setup.active))
         };
         loop {

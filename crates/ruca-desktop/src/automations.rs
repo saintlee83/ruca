@@ -166,6 +166,8 @@ pub(crate) struct Automations {
     /// The create or edit dialog.
     editor: Option<Editor>,
     error: Option<String>,
+    /// What the last pass said of one that is due and cannot be read.
+    unread: Option<String>,
     /// Why the scheduler starts nothing by itself, for as long as nobody resumes it.
     paused: Option<PauseReason>,
     /// The confirmed operation is conditional on the exact reviewed row.
@@ -194,6 +196,8 @@ pub(crate) struct Pass {
     waiting: Vec<WaitingRun>,
     paused: Option<Pause>,
     troubles: Vec<Trouble>,
+    /// Why an automation that is due cannot be read.
+    unread: Option<String>,
 }
 
 /// Agents of terminal runs get the folder trust any agent gets in Ruca's terminals, no more.
@@ -1245,6 +1249,7 @@ impl Desktop {
                     self.announce(ctx, &news);
                     self.automations_paused(ctx, pass.paused);
                     self.automation_troubles(ctx, pass.troubles);
+                    self.automation_unread(pass.unread);
                 }
                 Err(e) => self.error = Some(format!("Automations: {e}")),
             }
@@ -1280,8 +1285,10 @@ impl Desktop {
             if behavior.compact_idle {
                 chats.compact_idle(&worker, &archived, &open)?;
             }
+            let runs = runs?;
             Ok(Pass {
-                started: runs?.iter().any(|run| run.chat.is_some()),
+                started: runs.iter().any(|run| run.chat.is_some()),
+                unread: runs.iter().find_map(|run| news::unread(&chats, run)),
                 checking: chats.precheck_pending()?,
                 waiting: chats.waiting_runs()?,
                 paused: chats.scheduler_status()?,

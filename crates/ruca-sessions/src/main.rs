@@ -803,6 +803,8 @@ fn run(cli: Cli) -> io::Result<()> {
             for signal in [libc::SIGTERM, libc::SIGINT] {
                 signal_hook::flag::register(signal, shutdown.clone())?;
             }
+            // One that cannot be read comes with every pass, and is told of once.
+            let mut told = String::new();
             while !shutdown.load(std::sync::atomic::Ordering::Relaxed) {
                 match chats.dispatch_due(&exe) {
                     Ok(mut events) => {
@@ -812,10 +814,18 @@ fn run(cli: Cli) -> io::Result<()> {
                             && !shutdown.load(std::sync::atomic::Ordering::Relaxed)
                         {
                             std::thread::sleep(Duration::from_secs(1));
-                            events.extend(chats.dispatch_checked(&exe)?);
+                            let more = chats.dispatch_checked(&exe)?;
+                            // It would be waited for without end.
+                            let stuck = more.iter().any(|run| run.unread().is_some());
+                            events.extend(more);
+                            if stuck {
+                                break;
+                            }
                         }
-                        if once || !events.is_empty() {
-                            println!("{}", serde_json::to_string(&events)?);
+                        let report = serde_json::to_string(&events)?;
+                        if once || !events.is_empty() && report != told {
+                            println!("{report}");
+                            told = report;
                         }
                         if once {
                             if events.iter().any(|e| e.error.is_some()) {

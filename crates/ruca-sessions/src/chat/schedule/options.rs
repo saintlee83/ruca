@@ -16,6 +16,10 @@ const MAX_PRECHECK_BYTES: usize = 16 * 1024;
 pub(super) const MISSED: &str = "This run could not start within its missed-run grace, for example because Ruca was closed, the computer was asleep, automations were paused or the run before it still worked.";
 pub(super) const CHANGED: &str = "The automation changed before this run could launch.";
 
+/// A run that can go on: its chat, its schedule, its branch, its time, whether its precheck comes
+/// next, and whether its setup ended just now and how long ago.
+type CheckedRow = (String, String, Option<String>, u64, bool, (bool, bool));
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct Precheck {
     pub command: String,
@@ -312,47 +316,46 @@ impl Chats {
             )
             .map_err(db_err)?
             .query_map(params![CHECK_MARGIN_MS, at], |r| {
-                Ok((
-                    r.get::<_, String>(0)?,
-                    r.get::<_, String>(1)?,
-                    r.get::<_, Option<String>>(2)?,
-                    r.get::<_, u64>(3)?,
-                    r.get::<_, bool>(4)?,
-                    (r.get::<_, bool>(5)?, r.get::<_, bool>(6)?),
-                ))
+                let ahead = (r.get(5)?, r.get(6)?);
+                let row = (r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, ahead);
+                Ok((r.get::<_, String>(1)?, r.get::<_, u64>(3)?, row))
             })
             .map_err(db_err)?
             .collect::<rusqlite::Result<Vec<_>>>()
             .map_err(db_err)?;
-        let mut ready = None;
-        for (id, schedule, branch, slot, precheck, (set_up, late)) in checked {
-            let job = self.schedule_by_id(schedule.parse().map_err(io::Error::other)?)?;
-            if set_up {
-                self.setup_done(&id)?;
-            }
-            // Its time does not count towards the grace, but what passed until now does.
-            if self.ready_to_continue(&job, &id, slot, at, set_up && late)? {
-                ready = Some((id, job, branch, slot, precheck));
-                break;
-            }
+        let claim = self.first_claim(checked, |row| self.claim_continued(row, at))?;
+        tx.commit().map_err(db_err)?;
+        Ok(claim)
+    }
+
+    /// The next step of a run, unless it waits longer or is skipped now. Caller holds the transaction.
+    fn claim_continued(
+        &self,
+        (id, schedule, branch, slot_ms, precheck, (set_up, late)): CheckedRow,
+        at: u64,
+    ) -> io::Result<Option<Claim>> {
+        let job = self.schedule_by_id(schedule.parse().map_err(io::Error::other)?)?;
+        if set_up {
+            self.setup_done(&id)?;
         }
-        let Some((id, job, branch, slot_ms, precheck)) = ready else {
-            // Runs may have been deferred or skipped.
-            tx.commit().map_err(db_err)?;
+        // Its time does not count towards the grace, but what passed until now does.
+        if !self.ready_to_continue(&job, &id, slot_ms, at, set_up && late)? {
             return Ok(None);
-        };
-        tx.execute(
-            "UPDATE schedule_run_options SET state=iif(?2,'waiting','started') WHERE chat=?1",
-            params![id, precheck],
-        )
-        .map_err(db_err)?;
-        if precheck {
-            // The pause does not count towards the time the check may take.
-            tx.execute(
-                "UPDATE bot_work SET created=?2 WHERE chat=?1",
-                params![id, at],
+        }
+        self.db
+            .execute(
+                "UPDATE schedule_run_options SET state=iif(?2,'waiting','started') WHERE chat=?1",
+                params![id, precheck],
             )
             .map_err(db_err)?;
+        if precheck {
+            // The pause does not count towards the time the check may take.
+            self.db
+                .execute(
+                    "UPDATE bot_work SET created=?2 WHERE chat=?1",
+                    params![id, at],
+                )
+                .map_err(db_err)?;
         }
         let chat: Uuid = id.parse().map_err(io::Error::other)?;
         // An edit cancels the precheck, so this is still the definition the slot was claimed with.
@@ -368,9 +371,8 @@ impl Chats {
                 })
             })
             .transpose()?;
-        let reservation = Some(self.capture_reservation(job.id, chat));
-        tx.commit().map_err(db_err)?;
         Ok(Some(Claim {
+            reservation: Some(self.capture_reservation(job.id, chat)),
             dispatch: Dispatch {
                 schedule: job.id,
                 slot_ms,
@@ -379,7 +381,6 @@ impl Chats {
                 error: None,
             },
             prompt: job.prompt,
-            reservation,
             worktree,
             precheck,
         }))

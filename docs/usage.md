@@ -800,7 +800,7 @@ Three editor fields control when and how a run starts:
 
 If an automation's last run still works when the next one is due, that one waits, and **Next run** says **After last run**. When the last run has ended, a single run starts for the latest time that passed. Point at a late run to see for which time it was. A run that waits for your answer in a chat does not hold back the next.
 
-Ruca tells you when an automation could not start, and when it has waited for its last run for more than an hour. The notice stays until you close it. **Show** opens the automation, or the first of several. An automation that fails to start each time, or works that long each time, is named once a day. Muted workspaces and bots, and **Agent task complete** under **Settings → Notifications**, silence this too.
+Ruca tells you when an automation could not start, and when it has waited for its last run for more than an hour. The notice stays until you close it. **Show** opens the automation, or the first of several. An automation that fails to start each time, or works that long each time, is named once a day. Muted workspaces and bots, and **Agent task complete** under **Settings → Notifications**, silence this too. If what Ruca stored of an automation or its bot cannot be read, it does not start, Ruca says why once, and the others go on.
 
 If Ruca ended unexpectedly while it started an automation, or an automation’s agent started very many processes, no automation starts by itself any more. A notice says so on every page. Choose **Resume automations** there once you have looked at what was running.
 

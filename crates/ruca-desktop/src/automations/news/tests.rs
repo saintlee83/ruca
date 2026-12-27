@@ -213,3 +213,33 @@ fn a_notice_shows_the_start_of_a_long_name_and_what_it_hides() -> io::Result<()>
     assert!(words(&all).1.starts_with("“Nightly⟨U+202E⟩xxx"));
     Ok(())
 }
+
+#[test]
+fn one_that_cannot_be_read_is_told_once() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let mut h = window(root.path())?;
+    let run = Dispatch {
+        schedule: Uuid::new_v4(),
+        slot_ms: 1,
+        event: None,
+        chat: None,
+        error: Some("Unknown agent".into()),
+    };
+    let app = h.state_mut();
+    let why = unread(&app.sessions.chats()?, &run);
+    app.automation_unread(why.clone());
+    let said = app.error.take().unwrap();
+    assert!(said.contains("cannot start: Unknown agent."), "{said}");
+    app.automation_unread(why.clone());
+    assert_eq!(app.error, None);
+    // It was mended, and broke again.
+    app.automation_unread(None);
+    app.automation_unread(why);
+    assert_eq!(app.error, Some(said));
+    let started = Dispatch {
+        chat: Some(Uuid::new_v4()),
+        ..run
+    };
+    assert_eq!(unread(&app.sessions.chats()?, &started), None);
+    Ok(())
+}

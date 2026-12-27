@@ -63,6 +63,15 @@ pub struct Dispatch {
     pub chat: Option<Uuid>,
     pub error: Option<String>,
 }
+impl Dispatch {
+    /// Why this automation does not start, if what is stored of it or its bot cannot be read. It
+    /// has no run and stays due, and the others go on.
+    pub fn unread(&self) -> Option<&str> {
+        self.error.as_deref().filter(|_| self.chat.is_none())
+    }
+}
+/// The id of a schedule that is due, its interval, its next time, its rule and the zone of that.
+type DueRow = (String, Option<u64>, u64, Option<String>, Option<String>);
 struct Claim {
     dispatch: Dispatch,
     prompt: String,
@@ -70,6 +79,24 @@ struct Claim {
     worktree: Option<new_run::Planned>,
     /// Its precheck comes first. The run is claimed again once that passes.
     precheck: bool,
+}
+
+impl Claim {
+    fn unread(schedule: &str, slot_ms: u64, error: io::Error) -> io::Result<Self> {
+        Ok(Self {
+            dispatch: Dispatch {
+                schedule: schedule.parse().map_err(io::Error::other)?,
+                slot_ms,
+                event: None,
+                chat: None,
+                error: Some(error.to_string()),
+            },
+            prompt: String::new(),
+            reservation: None,
+            worktree: None,
+            precheck: false,
+        })
+    }
 }
 
 /// How far a clock is corrected in passing. A schedule that waits longer than its cadence allows by
@@ -539,7 +566,7 @@ impl Chats {
         let tx = rusqlite::Transaction::new_unchecked(&self.db, TransactionBehavior::Immediate)
             .map_err(db_err)?;
         self.follow_clock(at)?;
-        let due = tx
+        let due: Vec<DueRow> = tx
             .prepare(
                 "SELECT id,interval_ms,next_ms,expression,timezone
              FROM schedule_definitions WHERE enabled=1 AND next_ms<=? AND NOT EXISTS(SELECT 1 FROM scheduler_blocked)
@@ -548,37 +575,66 @@ impl Chats {
             )
             .map_err(db_err)?
             .query_map([at], |r| {
-                Ok((
-                    r.get::<_, String>(0)?,
-                    r.get::<_, Option<u64>>(1)?,
-                    r.get::<_, u64>(2)?,
-                    r.get(3)?,
-                    r.get(4)?,
-                ))
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))
             })
             .map_err(db_err)?
-            .collect::<rusqlite::Result<Vec<_>>>()
+            .collect::<rusqlite::Result<_>>()
             .map_err(db_err)?;
-        let mut ready = None;
-        for row in due {
-            // It stays due while its last run works, and starts once for its latest slot after that.
-            if self.prior_job_active(&row.0, at)? {
-                continue;
-            }
-            let job = self.schedule_by_id(row.0.parse().map_err(io::Error::other)?)?;
-            // As in Orca, a run waits behind the user's turn in its conversation too.
-            match self.free_conversation(&job) {
-                Err(e) if e.kind() == io::ErrorKind::WouldBlock => continue,
-                Err(e) => return Err(e),
-                Ok(_) => {
-                    ready = Some((row, job));
-                    break;
+        let rows = due.into_iter().map(|row| (row.0.clone(), row.2, row));
+        let claim = self.first_claim(rows, |row| self.claim_slot(row, at))?;
+        tx.commit().map_err(db_err)?;
+        Ok(claim)
+    }
+
+    /// The first of these, each with its schedule and time, that starts now. One that cannot be read
+    /// must not hold back the others: what its claim wrote is undone, and it is told of only when
+    /// none of them starts. Caller holds the transaction.
+    fn first_claim<R>(
+        &self,
+        rows: impl IntoIterator<Item = (String, u64, R)>,
+        claim: impl Fn(R) -> io::Result<Option<Claim>>,
+    ) -> io::Result<Option<Claim>> {
+        let run = |sql| self.db.execute_batch(sql).map_err(db_err);
+        let mut unread = None;
+        for (schedule, slot_ms, row) in rows {
+            run("SAVEPOINT claim")?;
+            match claim(row) {
+                Ok(claimed) => {
+                    run("RELEASE claim")?;
+                    if claimed.is_some() {
+                        return Ok(claimed);
+                    }
+                }
+                Err(e) => {
+                    // A full disk can have ended the whole transaction: that is no fault of this one.
+                    if run("ROLLBACK TO claim; RELEASE claim").is_err() {
+                        return Err(e);
+                    }
+                    unread = unread.or(Some((schedule, slot_ms, e)));
                 }
             }
         }
-        let Some(((id, interval, next, expression, zone), job)) = ready else {
-            tx.commit().map_err(db_err)?;
+        unread
+            .map(|(schedule, slot_ms, e)| Claim::unread(&schedule, slot_ms, e))
+            .transpose()
+    }
+
+    /// The run of a schedule that is due, unless its last run or its conversation still works.
+    /// Caller holds the transaction.
+    fn claim_slot(
+        &self,
+        (id, interval, next, expression, zone): DueRow,
+        at: u64,
+    ) -> io::Result<Option<Claim>> {
+        // It stays due while its last run works, and starts once for its latest slot after that.
+        if self.prior_job_active(&id, at)? {
             return Ok(None);
+        }
+        let job = self.schedule_by_id(id.parse().map_err(io::Error::other)?)?;
+        // As in Orca, a run waits behind the user's turn in its conversation too.
+        match self.free_conversation(&job) {
+            Err(e) if e.kind() == io::ErrorKind::WouldBlock => return Ok(None),
+            free => free?,
         };
         let schedule = job.id;
         let cadence = Cadence::stored(interval, expression, zone)?;
@@ -586,13 +642,15 @@ impl Chats {
             Cadence::Interval(step) => next + (at - next) / step * step,
             Cadence::Calendar { rule, .. } => rule.latest(at)?.max(next),
         };
-        tx.execute(
-            "UPDATE bot_schedules SET next_ms=? WHERE id=?",
-            params![cadence.next(slot)?, id],
-        )
-        .map_err(db_err)?;
+        self.db
+            .execute(
+                "UPDATE bot_schedules SET next_ms=? WHERE id=?",
+                params![cadence.next(slot)?, id],
+            )
+            .map_err(db_err)?;
         // The clock came to this time once before, and a time slot starts one run.
-        let claimed: bool = tx
+        let claimed: bool = self
+            .db
             .query_row(
                 "SELECT EXISTS(SELECT 1 FROM scheduled_work WHERE schedule=? AND slot=?)",
                 params![id, slot],
@@ -609,7 +667,6 @@ impl Chats {
             (Some(chat), worktree)
         };
         let reservation = chat.map(|id| self.capture_reservation(schedule, id));
-        tx.commit().map_err(db_err)?;
         Ok(Some(Claim {
             reservation,
             dispatch: Dispatch {
@@ -626,7 +683,8 @@ impl Chats {
     }
 
     /// Dispatch up to eight time slots and eight pending event tasks. A missing chat means the slot was past its missed-run
-    /// grace or ran before. A run with a precheck or a setup script appears again when the next of these or its agent starts.
+    /// grace or ran before, or that the automation cannot be read: see [`Dispatch::unread`]. A run with a precheck or a
+    /// setup script appears again when the next of these or its agent starts.
     pub fn dispatch_due(&self, worker: &Path) -> io::Result<Vec<Dispatch>> {
         // First, for the room it makes. What goes wrong there holds nothing back and is told once.
         let closed = self.close_finished_terminals();
@@ -636,7 +694,9 @@ impl Chats {
         }
         match closed {
             // The caller goes on with what this pass began, such as a precheck.
-            Err(e) if !events.is_empty() => eprintln!("ruca-session scheduler: {e}"),
+            Err(e) if events.iter().any(|run| run.unread().is_none()) => {
+                eprintln!("ruca-session scheduler: {e}")
+            }
             closed => closed?,
         }
         Ok(events)
@@ -664,19 +724,25 @@ impl Chats {
             if self.store.is_closing() {
                 break;
             }
+            let mut claim = self.claim_checked()?;
+            if due && claim.as_ref().is_none_or(|c| c.dispatch.unread().is_some()) {
+                claim = self.claim_due(at)?.or(claim);
+            }
             let Some(Claim {
                 mut dispatch,
                 prompt,
                 reservation,
                 worktree,
                 precheck,
-            }) = (match self.claim_checked()? {
-                None if due => self.claim_due(at)?,
-                checked => checked,
-            })
+            }) = claim
             else {
                 break;
             };
+            if dispatch.unread().is_some() {
+                // It comes last.
+                events.push(dispatch);
+                break;
+            }
             if let Some((id, reservation)) = dispatch.chat.zip(reservation) {
                 let started = if precheck {
                     self.start_precheck(id, worker)
