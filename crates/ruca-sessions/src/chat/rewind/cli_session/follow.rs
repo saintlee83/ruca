@@ -63,6 +63,8 @@ impl CliTurns {
             _ => {}
         }
         if let Some(turn) = self.talk.turns.back_mut() {
+            steps::long::place(&mut turn.steps, turn.answer.len());
+            steps::long::bound(&mut turn.steps);
             for step in &mut turn.steps {
                 // A chat keeps these beside its turns.
                 step.all = None;
@@ -70,7 +72,6 @@ impl CliTurns {
                     step.withheld = Some(PICTURE.to_owned());
                 }
             }
-            steps::bound(&mut turn.steps);
         }
         while self.talk.turns.len() > KEPT {
             self.talk.turns.pop_front();

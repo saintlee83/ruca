@@ -129,6 +129,28 @@ fn told(h: &Window) -> String {
 }
 
 #[test]
+fn what_is_said_after_a_tool_grows_below_it() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let (mut h, turn) = window(root.path())?;
+    turn.says("m1", "Before");
+    until(&mut h, "the first words", |h| count(h, "Before") == 1);
+    let ran = Step {
+        action: "Ran".into(),
+        target: "make".into(),
+        after: Some(6),
+        ..Step::default()
+    };
+    turn.set("running", "Before", &[ran]);
+    turn.keeps("m1", 6);
+    turn.says("m2", "Behind");
+    until(&mut h, "the words after it", |h| count(h, "Behind") == 1);
+    let all = painted(&h);
+    let places = ["Working", "Before", "Ran make", "Behind"].map(|words| all.find(words));
+    assert!(places.is_sorted() && places[0].is_some(), "{all}");
+    Ok(())
+}
+
+#[test]
 fn a_reply_grows_and_stands_there_once_when_it_is_whole() -> io::Result<()> {
     let root = tempfile::tempdir()?;
     let (mut h, turn) = window(root.path())?;

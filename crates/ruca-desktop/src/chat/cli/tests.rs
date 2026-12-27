@@ -157,6 +157,80 @@ fn an_agent_s_answer_has_markdown_its_steps_and_links_as_in_a_chat() -> io::Resu
 }
 
 #[test]
+fn a_turn_in_the_terminal_folds_to_its_last_words_and_opens_in_its_order() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let mut now = turn(1, "Fix it", "I look.\n\nAll is well.");
+    let read = |file: &str| Step {
+        action: "Read".into(),
+        target: file.into(),
+        after: Some("I look.".len()),
+        ..Step::default()
+    };
+    now.steps = vec![read("a.rs"), read("b.rs")];
+    now.state = "running".into();
+    let mut h = paint(root.path(), vec![turn(0, "Before", "ok"), now.clone()])?;
+    let tops = |h: &Harness<'static, _>| {
+        let top = |label| h.get_by_label(label).rect().top();
+        let words = |text| h.get_all_by_value(text).next().unwrap().rect().top();
+        [words("I look."), top("Read 2 files"), words("All is well.")]
+    };
+    assert!(tops(&h).is_sorted(), "{:?}", tops(&h));
+    // It is short, and stays as it is until the next one begins.
+    now.state = "completed".into();
+    h.state_mut().turns = Arc::new(vec![now.clone()]);
+    h.run_steps(4);
+    h.get_by_label("Read 2 files");
+    h.state_mut().turns = Arc::new(vec![now, turn(2, "And now", "")]);
+    h.run_steps(4);
+    assert!(h.query_by_label("Read 2 files").is_none() && seen(&h, "I look.").is_none());
+    assert!(seen(&h, "All is well.").is_some());
+    h.get_all_by_label("Worked for 2s").next().unwrap().click();
+    h.run_steps(4);
+    assert!(tops(&h).is_sorted(), "{:?}", tops(&h));
+    Ok(())
+}
+
+#[test]
+fn the_words_that_are_read_stay_when_the_steps_above_them_fold() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let mut now = turn(1, "Fix it", "");
+    (now.state, now.finished_ms) = ("running".into(), None);
+    for n in 0..30 {
+        now.answer += &format!("passage {n}\n\n");
+        now.steps.push(Step {
+            action: "Read".into(),
+            target: "a.rs".into(),
+            after: Some(now.answer.len()),
+            ..Step::default()
+        });
+    }
+    let last = (0..30).map(|n| format!("line {n}\n\n"));
+    now.answer.extend(last);
+    let mut h = paint(root.path(), vec![now.clone()])?;
+    let wheel = Event::MouseWheel {
+        unit: egui::MouseWheelUnit::Point,
+        delta: vec2(0., 150.),
+        modifiers: egui::Modifiers::NONE,
+    };
+    let there = Event::PointerMoved(egui::pos2(300., 200.));
+    h.input_mut().events.extend([there, wheel]);
+    h.run_steps(20);
+    let open = h.state().scroll.expect("it was scrolled up");
+    let (line, before) = (10..30)
+        .map(|n| format!("line {n}"))
+        .find_map(|line| Some((seen(&h, &line)?, line)))
+        .map(|(at, line)| (line, at))
+        .expect("the last words are in view");
+    (now.state, now.finished_ms) = ("completed".into(), Some(3000));
+    h.state_mut().turns = Arc::new(vec![now]);
+    h.run_steps(4);
+    let after = seen(&h, &line).expect("they still are");
+    assert!((after.top() - before.top()).abs() < 1.5, "{before} {after}");
+    assert!(h.state().scroll.unwrap() < open - 1000.);
+    Ok(())
+}
+
+#[test]
 fn an_agent_that_waits_for_an_answer_never_looks_at_work_or_done() -> io::Result<()> {
     let root = tempfile::tempdir()?;
     let mut now = turn(1, "Fix it", "");

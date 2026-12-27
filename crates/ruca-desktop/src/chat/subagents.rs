@@ -22,6 +22,7 @@ use ruca_sessions::{
 use std::{collections::HashSet, io, ops::Range, path::Path};
 
 pub(super) mod dock;
+mod runs;
 
 /// The lines and characters of a prompt shown before Show more.
 const PROMPT_LINES: usize = 3;
@@ -31,7 +32,7 @@ type Key = (u64, Place);
 
 #[derive(Default)]
 pub(super) struct Folds {
-    /// The rows that sum up several, by where those stand.
+    /// The rows that sum up several, by where those stand, and the open runs of tools.
     groups: HashSet<Key>,
     open: HashSet<Key>,
     /// The row the next frame scrolls to.
@@ -258,8 +259,15 @@ fn together(steps: &[Step], live: bool, now_ms: u64) -> Option<u64> {
     covered
 }
 
-/// The row that unfolds a subagent, or several.
-fn row(ui: &mut Ui, name: &str, facts: &str, state: State, open: bool) -> egui::Response {
+/// The row that unfolds a subagent, or several, or a run of tools.
+fn row(
+    ui: &mut Ui,
+    icon: Icon,
+    name: &str,
+    facts: &str,
+    state: State,
+    open: bool,
+) -> egui::Response {
     let p = appearance::palette(ui);
     let font = appearance::activity_font(ui);
     let small = egui::FontId::new(12.0, font.family.clone());
@@ -269,7 +277,10 @@ fn row(ui: &mut Ui, name: &str, facts: &str, state: State, open: bool) -> egui::
     let room = (width - beside.size().x - 60.0).max(width * 0.3);
     let title = controls::truncated(ui, name, font, p.foreground, room);
     let (rect, response) = ui.allocate_exact_size(vec2(width, 24.0), Sense::click());
-    let label = format!("{name}, {facts}");
+    let label = match facts {
+        "" => name.to_owned(),
+        facts => format!("{name}, {facts}"),
+    };
     response.widget_info(|| {
         egui::WidgetInfo::selected(egui::WidgetType::CollapsingHeader, true, open, &label)
     });
@@ -286,7 +297,7 @@ fn row(ui: &mut Ui, name: &str, facts: &str, state: State, open: bool) -> egui::
     } else {
         p.muted_foreground
     };
-    icons::paint(painter, square(7.0, 13.0), Icon::Bot, ink);
+    icons::paint(painter, square(7.0, 13.0), icon, ink);
     if state == State::Working {
         painter.circle_filled(square(13.0, 0.0).center() + vec2(0.0, 5.0), 3.0, p.primary);
     }
@@ -329,7 +340,8 @@ impl Steps<'_> {
             let step = &steps[index];
             if several && step.agent.is_some() {
                 if first == Some(index) {
-                    self.group(ui, steps, place, live);
+                    let key = (self.turn.number, place.clone());
+                    self.group(ui, steps, 0..steps.len(), key, place, live);
                 }
             } else if listed(step, self.turn) && timing::listed(step, live) {
                 self.step(ui, index, step, place, live);
@@ -337,19 +349,27 @@ impl Steps<'_> {
         }
     }
 
-    fn group(&mut self, ui: &mut Ui, steps: &[Step], place: &mut Place, live: bool) {
-        let key = (self.turn.number, place.clone());
-        ui.push_id(("subagents", self.turn.number), |ui| {
-            let (name, facts, state) = summary(steps, live, timing::now_ms());
+    /// The subagents among the steps `shown`, whose fold is `key`.
+    fn group(
+        &mut self,
+        ui: &mut Ui,
+        steps: &[Step],
+        shown: Range<usize>,
+        key: Key,
+        place: &mut Place,
+        live: bool,
+    ) {
+        ui.push_id(("subagents", self.turn.number, shown.start), |ui| {
+            let (name, facts, state) = summary(&steps[shown.clone()], live, timing::now_ms());
             let open = self.folds.groups.contains(&key);
-            if row(ui, &name, &facts, state, open).clicked() {
+            if row(ui, Icon::Bot, &name, &facts, state, open).clicked() {
                 flip(&mut self.folds.groups, key);
             }
             if open {
                 ui.indent("subagents", |ui| {
-                    for (index, step) in steps.iter().enumerate() {
-                        if step.agent.is_some() {
-                            self.step(ui, index, step, place, live);
+                    for index in shown {
+                        if steps[index].agent.is_some() {
+                            self.step(ui, index, &steps[index], place, live);
                         }
                     }
                 });
@@ -422,7 +442,7 @@ impl Steps<'_> {
         let stopping = matches!(stop, Some((_, Stop::Asked)));
         let facts = facts(agent, clock, stopping);
         let name = hidden::reveal(&agent.name);
-        let row = |ui: &mut Ui| row(ui, &name, &facts, agent.state, open);
+        let row = |ui: &mut Ui| row(ui, Icon::Bot, &name, &facts, agent.state, open);
         let row = if let Some((id, stop)) = stop {
             let (row, pressed) = stop_button(ui, &name, &stop, 24.0, row);
             refused(ui, &stop);

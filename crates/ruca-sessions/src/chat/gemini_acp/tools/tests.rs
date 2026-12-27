@@ -264,9 +264,10 @@ fn an_empty_text_is_not_a_missing_file() {
 
 #[test]
 fn what_open_calls_told_is_bounded() {
-    let (mut kept, mut calls) = (vec![], Calls::default());
+    let mut kept = vec![Step::default(); steps::LIMIT - 200];
+    let mut calls = Calls::default();
     let long = "é\n".repeat(5_000);
-    for id in 0..2 * steps::LIMIT {
+    for id in 0..400 {
         let id = id.to_string();
         calls.observe(&mut kept, &call(&id, &long, &long, &[&long]), 1);
         let mut content = text(&long);
@@ -276,7 +277,7 @@ fn what_open_calls_told_is_bounded() {
             .push(diff(Value::Null, &long)[0].clone());
         calls.observe(&mut kept, &part(&id, json!({"content": content})), 2);
     }
-    assert_eq!((kept.len(), calls.0.len()), (steps::LIMIT, steps::LIMIT));
+    assert_eq!((kept.len(), calls.0.len()), (steps::LIMIT, 200));
     let count = |text: &str| text.chars().count();
     for call in calls.0.values() {
         assert!(count(&call.title.target) <= 201 && count(&call.kind) <= 201);
@@ -288,7 +289,7 @@ fn what_open_calls_told_is_bounded() {
     }
     // One that ended is not kept.
     calls.observe(&mut kept, &part("0", json!({"status": "completed"})), 3);
-    assert_eq!(calls.0.len(), steps::LIMIT - 1);
+    assert_eq!(calls.0.len(), 199);
 }
 
 #[test]

@@ -65,7 +65,7 @@ pub struct Output {
 }
 
 impl Output {
-    fn of(text: &str) -> Self {
+    pub(super) fn of(text: &str) -> Self {
         if text.len() <= START + END {
             return Self {
                 start: text.to_owned(),
