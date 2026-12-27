@@ -339,7 +339,7 @@ fn discard_paths(
             untracked.push(path);
         } else {
             for file in entries.text.split_terminator('\0') {
-                if only_files && Path::new(file) != p.as_path() {
+                if only_files && Path::new(file) != p {
                     return Err(became_a_folder(p));
                 }
                 check_discard_path(&root, Path::new(file), &protected)?;
@@ -372,7 +372,7 @@ fn discard_paths(
         }
     }
     let _mutation = super::activity::begin_in(store.profile_dir(), worktree)?;
-    let folder = |p: &&&Path| root.symlink_metadata(p).is_ok_and(|m| m.is_dir());
+    let folder = |p: &&PathBuf| root.symlink_metadata(p).is_ok_and(|m| m.is_dir());
     if only_files && let Some(p) = untracked.iter().find(folder) {
         return Err(became_a_folder(p));
     }
