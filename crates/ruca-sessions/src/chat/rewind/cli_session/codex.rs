@@ -8,13 +8,15 @@ use std::{
 };
 
 /// The words of the records that count here. Most are long and say something else.
-const TOLD: [&str; 8] = [
+const TOLD: [&str; 10] = [
     "task_",
     "turn_aborted",
     "user_message",
     "agent_message",
     "UserMessage",
     "AgentMessage",
+    "\"Plan\"",
+    "\"plan\"",
     "ompact",
     "thread_rolled_back",
 ];
@@ -96,6 +98,11 @@ impl Talk {
                         &words(&item["content"]),
                         RESULT_LIMIT,
                     );
+                }
+                // What Codex took out of its message in Plan mode, in both ways.
+                Some("Plan" | "plan") => {
+                    let plan = item["text"].as_str().unwrap_or_default();
+                    add(&mut self.turn(at).answer, plan, RESULT_LIMIT);
                 }
                 Some("ContextCompaction") => self.compacted("", at),
                 _ => {}

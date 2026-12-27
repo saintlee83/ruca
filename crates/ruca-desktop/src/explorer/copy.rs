@@ -61,7 +61,7 @@ fn valid_name(name: &OsStr) -> io::Result<()> {
     if name.to_string_lossy().contains(':') || name.to_string_lossy().ends_with([' ', '.']) {
         return Err(io::Error::other("Choose a regular filename."));
     }
-    if name.eq_ignore_ascii_case(".git")
+    if ruca_workspace::spelling::is_git(name)
         || name.to_str().is_none()
         || !matches!(Path::new(name).components().next(), Some(Component::Normal(part)) if part == name)
     {

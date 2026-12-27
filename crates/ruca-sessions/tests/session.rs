@@ -1,4 +1,8 @@
 #[cfg(unix)]
+#[path = "fixtures/program.rs"]
+mod program;
+
+#[cfg(unix)]
 mod unix {
     use ruca_sessions::{State, Store, Uuid};
     use std::{
@@ -201,7 +205,7 @@ mod unix {
 #[cfg(unix)]
 #[test]
 fn native_chat_turns_resume_provider_thread_across_cli_restarts() {
-    use std::{fs, os::unix::fs::PermissionsExt, process::Command};
+    use std::{fs, process::Command};
     let binary = env!("CARGO_BIN_EXE_ruca-session");
     let tmp = tempfile::tempdir().unwrap();
     let profile = tmp.path().join("profile");
@@ -234,7 +238,7 @@ printf '{"type":"thread.started","thread_id":"%s"}\n' "$tid"
 printf '{"type":"item.completed","item":{"type":"agent_message","text":"%s"}}\n' "$reply"
 printf '{"type":"turn.completed","usage":{}}\n'
 "#).unwrap();
-    fs::set_permissions(&codex, fs::Permissions::from_mode(0o700)).unwrap();
+    program::executable(&codex).unwrap();
     let path = std::env::join_paths(
         std::iter::once(bin).chain(std::env::split_paths(&std::env::var_os("PATH").unwrap())),
     )
@@ -307,7 +311,7 @@ printf '{"type":"turn.completed","usage":{}}\n'
 #[cfg(unix)]
 #[test]
 fn gemini_streams_assistant_deltas_and_resumes_the_same_thread() {
-    use std::{fs, os::unix::fs::PermissionsExt, process::Command};
+    use std::{fs, process::Command};
     let tmp = tempfile::tempdir().unwrap();
     let gemini = tmp.path().join("gemini");
     fs::write(
@@ -339,7 +343,7 @@ echo '{"type":"result","status":"success"}'
 "#,
     )
     .unwrap();
-    fs::set_permissions(&gemini, fs::Permissions::from_mode(0o700)).unwrap();
+    program::executable(&gemini).unwrap();
     let path = std::env::join_paths(
         std::iter::once(tmp.path().to_owned())
             .chain(std::env::split_paths(&std::env::var_os("PATH").unwrap())),
@@ -381,7 +385,7 @@ echo '{"type":"result","status":"success"}'
 #[test]
 fn reusable_bot_task_runs_in_workspace_with_claude_and_can_be_continued() {
     use serde_json::Value;
-    use std::{fs, os::unix::fs::PermissionsExt, process::Command};
+    use std::{fs, process::Command};
     let binary = env!("CARGO_BIN_EXE_ruca-session");
     let tmp = tempfile::tempdir().unwrap();
     let bin = tmp.path().join("bin");
@@ -415,7 +419,7 @@ else
 fi
 printf '{"type":"result","subtype":"success","is_error":false,"session_id":"%s","result":"%s"}\n' "$tid" "$result"
 "#).unwrap();
-    fs::set_permissions(&agent, fs::Permissions::from_mode(0o700)).unwrap();
+    program::executable(&agent).unwrap();
     fs::write(tmp.path().join("workspace-marker"), "").unwrap();
     let path = std::env::join_paths(
         std::iter::once(bin).chain(std::env::split_paths(&std::env::var_os("PATH").unwrap())),

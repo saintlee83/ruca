@@ -82,6 +82,10 @@ fn snapshots_are_bounded_and_document_selection_does_not_follow_links() {
     std::fs::write(tmp.path().join("outside.md"), "private").unwrap();
     assert_eq!(read_document(&root, Path::new("qa.md")).unwrap().2, "# QA");
     assert!(read_document(&root, Path::new("../outside.md")).is_err());
+    // macOS and Windows find `.git` under this name.
+    std::fs::create_dir(root.join(".Git")).unwrap();
+    std::fs::write(root.join(".Git/qa.md"), "# QA").unwrap();
+    assert!(read_document(&root, Path::new(".Git/qa.md")).is_err());
     #[cfg(unix)]
     {
         std::os::unix::fs::symlink(tmp.path().join("outside.md"), root.join("link.md")).unwrap();
@@ -232,4 +236,126 @@ fn existing_snapshot_database_is_readable_before_public_link_migration() {
     let origin = ruca_artifacts::PublicOrigin::parse("http://[::1]:8754").unwrap();
     assert!(origin.matches_authority("[::1]:8754"));
     assert!(db.share(&id, 1, &origin, 30, &epoch).is_ok());
+}
+
+/// The database of a folder with its scope there, and a way to say that its disk had had another
+/// number until now. `None` if this disk does not say when a folder was made.
+struct Disk {
+    db: rusqlite::Connection,
+    scope: Vec<u8>,
+}
+impl Disk {
+    fn of(profile: &Path, repo: &Path) -> Option<Self> {
+        if repo.metadata().unwrap().created().is_err() {
+            eprintln!("skipped: this disk does not say when a folder was made");
+            return None;
+        }
+        let db = rusqlite::Connection::open(profile.join("published-artifacts.sqlite3")).unwrap();
+        let scope = db
+            .query_row("SELECT scope FROM artifacts", [], |r| r.get(0))
+            .unwrap();
+        Some(Self { db, scope })
+    }
+    fn renumber(&self, number: u8) {
+        let other = [&[number], &self.scope[..]].concat();
+        let tables =
+            "SELECT name FROM sqlite_master WHERE type='table' AND sql LIKE '%(scope BLOB%'";
+        let mut tables = self.db.prepare(tables).unwrap();
+        for table in tables.query_map([], |r| r.get::<_, String>(0)).unwrap() {
+            let set = format!("UPDATE {} SET scope=?1 WHERE scope=?2", table.unwrap());
+            self.db
+                .execute(&set, rusqlite::params![other, self.scope])
+                .unwrap();
+        }
+    }
+    fn stored(&self) -> i64 {
+        let count = "SELECT COUNT(*) FROM artifacts";
+        self.db.query_row(count, [], |r| r.get(0)).unwrap()
+    }
+}
+fn slugs(artifacts: &Artifacts) -> Vec<String> {
+    let listed = artifacts.list(None, 10).unwrap().artifacts;
+    listed.into_iter().map(|row| row.slug).collect()
+}
+
+#[test]
+fn artifacts_follow_their_folder_to_a_new_number_of_its_disk() {
+    let (profile, repo) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    std::fs::write(repo.path().join(".git"), "gitdir: elsewhere").unwrap();
+    let open = || Artifacts::at(profile.path(), repo.path()).unwrap();
+    let first = open().publish("a", &doc("A")).unwrap();
+    let Some(disk) = Disk::of(profile.path(), repo.path()) else {
+        return;
+    };
+    disk.renumber(b'9');
+    assert_eq!(slugs(&open()), [first.slug.as_str()]);
+    assert_eq!(
+        open().update(&first.slug, 1, &doc("B")).unwrap().revision,
+        2
+    );
+
+    // What an earlier Ruca published gets its times with the first look.
+    let forget = || disk.db.execute("DROP TABLE artifact_folders", []).unwrap();
+    forget();
+    assert_eq!(slugs(&open()), [first.slug.as_str()]);
+    disk.renumber(b'9');
+    assert_eq!(slugs(&open()), [first.slug.as_str()]);
+
+    // An earlier Ruca published the same file again before this one looked.
+    disk.renumber(b'9');
+    let again = "INSERT INTO artifacts SELECT ?1,'00000000-0000-4000-8000-000000000000',source,1,filename,title,mime,content,bytes,created,updated FROM artifacts";
+    disk.db.execute(again, [&disk.scope]).unwrap();
+    assert_eq!(slugs(&open()), ["00000000-0000-4000-8000-000000000000"]);
+    assert_eq!(disk.stored(), 2);
+
+    // One whose times nobody kept.
+    disk.renumber(b'8');
+    forget();
+    assert!(slugs(&open()).is_empty());
+    assert_eq!(disk.stored(), 2);
+}
+
+/// Windows can give a new entry the time of the one that had its name a moment ago.
+#[cfg(unix)]
+#[test]
+fn a_folder_gets_no_artifacts_of_another_one_that_had_its_path_and_number() {
+    let (profile, repo) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let git = repo.path().join(".git");
+    let open = || Artifacts::at(profile.path(), repo.path()).unwrap();
+    // Without Git nobody can tell it from the same folder of a copied disk.
+    open().publish("plain", &doc("A")).unwrap();
+    let Some(disk) = Disk::of(profile.path(), repo.path()) else {
+        return;
+    };
+    disk.renumber(b'1');
+    assert!(slugs(&open()).is_empty());
+
+    std::fs::create_dir(&git).unwrap();
+    let mine = open().publish("mine", &doc("A")).unwrap();
+    disk.renumber(b'2');
+    // A copied disk with another project in the folder. The first one stays, so that its `.git`
+    // keeps its time.
+    let kept = repo.path().join("kept");
+    std::fs::rename(&git, &kept).unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(30));
+    std::fs::create_dir(&git).unwrap();
+    assert!(slugs(&open()).is_empty());
+    let other = open().publish("other", &doc("A")).unwrap();
+    // The first one now has the number that the copy had. What it has under another one stays
+    // there, or the copy would find it here.
+    let copied = repo.path().join("copied");
+    let change = |away: &Path, back: &Path| {
+        std::fs::rename(&git, away).unwrap();
+        std::fs::rename(back, &git).unwrap();
+    };
+    change(&copied, &kept);
+    assert_eq!(slugs(&open()), [other.slug]);
+    // What both published under one number is found again for neither.
+    open().publish("both", &doc("A")).unwrap();
+    disk.renumber(b'3');
+    change(&kept, &copied);
+    assert!(slugs(&open()).is_empty());
+    change(&copied, &kept);
+    assert_eq!(slugs(&open()), [mine.slug]);
+    assert_eq!(disk.stored(), 4);
 }

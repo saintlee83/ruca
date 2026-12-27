@@ -54,6 +54,11 @@ impl SideRoom {
         }
     }
 
+    /// Whether it was opened where not both fit, and stays for that.
+    pub(crate) fn asked(&self, side: Side) -> bool {
+        self.asked == Some(side)
+    }
+
     /// Whether it is closed only because there is no room for it.
     pub(crate) fn tucked(&self, side: Side) -> bool {
         self.tucked[side as usize]
@@ -205,7 +210,7 @@ impl Desktop {
     }
 
     /// The narrowest the right sidebar gets, with its activity bar when that is on the side.
-    fn right_least(&self) -> f32 {
+    pub(crate) fn right_least(&self) -> f32 {
         LEAST + f32::from(self.settings.activity_bar_side) * 40.0
     }
 }

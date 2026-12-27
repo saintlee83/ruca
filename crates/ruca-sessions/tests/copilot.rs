@@ -6,11 +6,13 @@ use ruca_sessions::{
 };
 use std::{
     fs,
-    os::unix::fs::PermissionsExt,
     path::Path,
     process::Command,
     time::{Duration, Instant},
 };
+
+#[path = "fixtures/program.rs"]
+mod program;
 
 fn cli(root: &Path, args: &[&str]) {
     let path = std::env::join_paths(
@@ -56,7 +58,7 @@ fn a_conversation_goes_on_in_the_same_session_in_the_mode_chosen() {
     fs::create_dir(root.join("bin")).unwrap();
     let copilot = root.join("bin/copilot");
     fs::write(&copilot, include_bytes!("fixtures/copilot.py")).unwrap();
-    fs::set_permissions(&copilot, fs::Permissions::from_mode(0o700)).unwrap();
+    program::executable(&copilot).unwrap();
     let chats = Store::at(&root.join("profile")).unwrap().chats().unwrap();
     let chat = chats.create(&root.join("work"), Provider::Copilot).unwrap();
     let id = chat.to_string();
@@ -118,7 +120,7 @@ fn the_model_and_effort_chosen_are_set_before_each_message() {
     fs::create_dir(root.join("bin")).unwrap();
     let copilot = root.join("bin/copilot");
     fs::write(&copilot, include_bytes!("fixtures/copilot.py")).unwrap();
-    fs::set_permissions(&copilot, fs::Permissions::from_mode(0o700)).unwrap();
+    program::executable(&copilot).unwrap();
     let chats = Store::at(&root.join("profile")).unwrap().chats().unwrap();
     let chat = chats.create(&root.join("work"), Provider::Copilot).unwrap();
     let send = |prompt: &str| {

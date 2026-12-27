@@ -7,13 +7,16 @@ use crate::{
 use cap_fs_ext::{FollowSymlinks, MetadataExt, OpenOptionsFollowExt};
 use cap_std::fs::Dir;
 use std::{
-    collections::{BTreeMap, HashSet},
+    collections::{BTreeMap, HashMap, HashSet},
     ffi::OsStr,
     fs::File,
     io,
     path::Path,
 };
 use tempfile::TempPath;
+
+pub mod markers;
+use markers::Left;
 
 #[derive(Clone, Copy, PartialEq)]
 pub enum Resolution {
@@ -56,25 +59,35 @@ pub struct Unmerged {
 }
 
 impl Unmerged {
-    /// Those of `lines`, given without their ends, that the base or a side has in its own text.
-    /// Git did not write them there to mark a conflict.
+    /// Those of `lines`, given without their ends, that the base or a side has in its own text,
+    /// and how often at most. Git did not write them there to mark a conflict.
     pub fn own<'a>(
         &self,
         worktree: &Path,
         lines: &HashSet<&'a [u8]>,
-    ) -> io::Result<HashSet<&'a [u8]>> {
-        let mut own = HashSet::new();
+    ) -> io::Result<HashMap<&'a [u8], usize>> {
+        let mut own = HashMap::new();
         for object in self.objects.iter().filter(|_| !lines.is_empty()) {
             let text = git::checked(
                 checkout(worktree)?
                     .args(["cat-file", "blob", object])
                     .output()?,
             )?;
-            let has = text.split(|byte| *byte == b'\n');
-            own.extend(has.filter_map(|line| lines.get(line.strip_suffix(b"\r").unwrap_or(line))));
+            let has = text.split(|byte| *byte == b'\n').map(markers::bare);
+            for (line, times) in times(has.filter_map(|line| lines.get(line).copied())) {
+                let most = own.entry(line).or_default();
+                *most = times.max(*most);
+            }
         }
         Ok(own)
     }
+}
+
+/// How often each of these lines is among them.
+fn times<'a>(lines: impl Iterator<Item = &'a [u8]>) -> HashMap<&'a [u8], usize> {
+    let mut times = HashMap::new();
+    lines.for_each(|line| *times.entry(line).or_default() += 1);
+    times
 }
 
 /// How long Git makes the markers of a conflict in this file. Those of a renamed one can be
@@ -196,11 +209,39 @@ fn permitted(record: &[u8], path: &Path, resolution: Resolution, present: bool) 
     if allowed { Ok(()) } else { Err(stale()) }
 }
 
+/// Settles the conflict of a file. One that may still have conflict markers in it is refused with
+/// what is [`Left`] of them, unless it is to be deleted.
 pub fn resolve(
     store: &Store,
     worktree: &Path,
     path: &Path,
     resolution: Resolution,
+) -> io::Result<()> {
+    settle(store, worktree, path, resolution, None)
+}
+
+/// [`resolve`] for a file whose user has `seen` what is left in it, and wants it like that.
+pub fn resolve_with(
+    store: &Store,
+    worktree: &Path,
+    resolution: Resolution,
+    seen: &Left,
+) -> io::Result<()> {
+    settle(
+        store,
+        worktree,
+        Path::new(&seen.path),
+        resolution,
+        Some(seen),
+    )
+}
+
+fn settle(
+    store: &Store,
+    worktree: &Path,
+    path: &Path,
+    resolution: Resolution,
+    seen: Option<&Left>,
 ) -> io::Result<()> {
     let mut location = checkout(worktree)?;
     let named = spelling::in_index(worktree, &[path])?.pop().flatten();
@@ -265,6 +306,14 @@ pub fn resolve(
     )?;
     permitted(&status, path, resolution, original.is_some())?;
     let remove = resolution == Resolution::KeepDeletion;
+    if !remove {
+        let literal = local_files::local_components(path)?.join("/");
+        let conflict = unmerged(worktree)?.remove(&literal).ok_or_else(stale)?;
+        let left = markers::left(worktree, &literal, &conflict)?;
+        if let Some(left) = left.filter(|left| Some(left) != seen) {
+            return Err(io::Error::other(left));
+        }
+    }
     // `update-index --add` would lose an executable bit or a link where the filesystem has none.
     // A conflicted file is there to be settled also when it is outside a sparse checkout.
     let change: &[&str] = if remove {

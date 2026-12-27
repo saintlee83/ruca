@@ -628,11 +628,13 @@ fn a_step_in_a_terminal_s_chat_tells_and_opens_files_from_the_folder_of_its_agen
     shell.says(&mut h, "claude", "working", id);
     click(&mut h, "Continue in chat");
     let until = Instant::now() + Duration::from_secs(30);
-    while !shows(&h, "b.rs") {
+    let run = "Reading 1 file, searching 2 times, and editing 1 file, Edited b.rs";
+    while !shows(&h, run) {
         assert!(Instant::now() < until, "the steps are not shown");
         std::thread::sleep(Duration::from_millis(20));
         h.step();
     }
+    click(&mut h, run);
     h.run_steps(3);
     for (name, told) in [("a.rs", "a.rs:2"), ("b.rs", "b.rs")] {
         let file = h.get_by_role_and_label(Role::Link, name);

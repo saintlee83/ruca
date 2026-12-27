@@ -96,15 +96,24 @@ impl LinearSetup {
         }));
     }
 
-    pub(super) fn show(&mut self, ui: &mut egui::Ui, store: &Store, project: Option<&Path>) {
+    /// Whether a key is there.
+    pub(super) fn available(&self) -> bool {
+        matches!(self.status, Some(Status::Available(_)))
+    }
+
+    pub(super) fn check(&mut self, ctx: &egui::Context, store: &Store, project: Option<&Path>) {
         if self.project.as_deref() != project || (self.status.is_none() && self.checking.is_none())
         {
-            self.start(ui.ctx(), store, project);
+            self.start(ctx, store, project);
         }
         if let Some(status) = self.checking.as_ref().and_then(Job::poll) {
             self.checking = None;
             self.status = Some(status.unwrap_or(Status::Unreadable));
         }
+    }
+
+    pub(super) fn show(&mut self, ui: &mut egui::Ui, store: &Store, project: Option<&Path>) {
+        self.check(ui.ctx(), store, project);
         let limit = (ui.ctx().screen_rect().height() - 308.).clamp(78., 230.);
         egui::ScrollArea::vertical()
             .id_salt("linear-setup")

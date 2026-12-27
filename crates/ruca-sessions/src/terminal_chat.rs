@@ -179,6 +179,7 @@ impl Session {
             ended: Default::default(),
             closing: Default::default(),
             view: Default::default(),
+            uncopied: Default::default(),
         }
         .chats()?;
         source.verify(&chats, &info.cwd)?;

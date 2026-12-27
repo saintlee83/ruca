@@ -213,6 +213,9 @@ pub struct Settings {
     /// The step it was left on, where the next launch takes it up.
     pub onboarding_step: usize,
     pub checklist_hidden: bool,
+    /// Steps of the checklist that stay done: a browser tab was open, a task source was connected.
+    pub browser_tried: bool,
+    pub task_source_found: bool,
     /// Orca's Bots section folded, and the bots hidden from it, by id.
     pub bots_folded: bool,
     pub(crate) bots: crate::bots::Preferences,
@@ -611,6 +614,8 @@ impl Default for Settings {
             onboarded: false,
             onboarding_step: 0,
             checklist_hidden: false,
+            browser_tried: false,
+            task_source_found: false,
             search_engine: "google".to_owned(),
             browser_home_page: String::new(),
             browser_default_zoom: 100,

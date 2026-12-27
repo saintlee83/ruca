@@ -63,6 +63,17 @@ fn a_file_opens_in_its_innermost_workspace_and_adds_no_project() -> io::Result<(
     }
     assert_eq!(h.state().workspace.as_ref(), Some(&inner));
     assert_eq!(h.state().store.list()?.len(), 2);
+
+    // A folder whose disk was too slow to say at once that it is one.
+    fs::create_dir(root.join("late"))?;
+    let ctx = h.ctx.clone();
+    h.state_mut().open_file(&ctx, root.join("late"));
+    let until = Instant::now() + Duration::from_secs(60);
+    while h.state().store.list()?.len() < 3 {
+        assert!(Instant::now() < until, "{:?}", h.state().error);
+        h.run_steps(1);
+        std::thread::sleep(Duration::from_millis(5));
+    }
     Ok(())
 }
 
@@ -110,4 +121,18 @@ fn a_delegate_without_the_method_learns_to_take_files_and_links() {
     assert_eq!(mac::next(&ctx), Some(Open::Path("/tmp/a b.md".into())));
     assert_eq!(mac::next(&ctx), Some(Open::Link(Link::Refused)));
     assert_eq!(mac::next(&ctx), None);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_file_is_not_said_to_be_in_no_workspace_while_a_disk_does_not_answer() -> io::Result<()> {
+    use crate::reach::tests::{Away, profile, quickly};
+    let root = tempfile::tempdir()?;
+    let store = profile(root.path(), &["alpha", "beta"], "alpha")?;
+    let away = Away::new(&root.path().join("beta"))?;
+    let look = |file: &str| quickly(|| find(&store, &root.path().join(file)));
+    let refused = look("beta/notes").err().unwrap();
+    assert_eq!(refused.kind(), io::ErrorKind::TimedOut);
+    assert!(look("alpha/notes")?.workspace.ends_with("alpha"));
+    away.end()
 }

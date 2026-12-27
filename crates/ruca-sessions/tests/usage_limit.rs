@@ -4,13 +4,15 @@ use ruca_sessions::{Store, chat::Provider};
 use std::{
     collections::BTreeSet,
     env, fs, io,
-    os::unix::fs::PermissionsExt,
     path::Path,
     process::Command,
     sync::Barrier,
     thread,
     time::{Duration, Instant},
 };
+
+#[path = "fixtures/program.rs"]
+mod program;
 
 const THREAD: &str = "11111111-1111-4111-8111-111111111111";
 
@@ -51,7 +53,7 @@ printf '%s' "$prompt" > continued
 echo '{"type":"result","subtype":"success","is_error":false,'$s',"result":"You'"'"'ve hit your session limit · resets 3pm"}'
 "#,
     )?;
-    fs::set_permissions(&claude, fs::Permissions::from_mode(0o700))?;
+    program::executable(&claude)?;
     let output = Command::new(env::current_exe()?)
         .env_clear()
         .env("RUCA_LIMIT_FIXTURE", "1")

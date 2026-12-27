@@ -90,6 +90,7 @@ fn a_force_push_names_what_it_replaces_and_waits_for_its_own_answer() -> io::Res
     finish_reads(&mut h);
     press(&mut h, "Force Push…");
     label(&mut h, "It replaces 1 commit on origin/topic:");
+    crate::controls::dialog_tests::fits_small(&mut h, "Cancel");
     assert_eq!(there(), head);
     press(&mut h, "Force Push");
     wait(&mut h, "the push", |h| !h.state().review.actions.busy());

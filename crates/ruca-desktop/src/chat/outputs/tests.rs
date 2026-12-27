@@ -175,6 +175,67 @@ fn what_was_not_kept_is_said() -> io::Result<()> {
 }
 
 #[test]
+fn what_a_long_turn_gives_up_is_read_unless_the_box_has_the_end_already() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let all = numbered(5000);
+    let mut h = window(root.path(), &[vec![ran("line 1.", false)]])?;
+    h.state_mut().chat.updated = Some(std::time::Instant::now() + Duration::from_secs(3600));
+    let now = |h: &mut View, step: Step| {
+        let state = if step.ended_ms.is_some() {
+            "completed"
+        } else {
+            "running"
+        };
+        let turn = &mut h.state_mut().chat.turns[0];
+        (turn.steps, turn.state) = (vec![step], state.into());
+        h.run_steps(2);
+    };
+    let given_up = |lines: usize| format!("{}…", &numbered(lines)[..200]);
+    let runs = |output: &str, whole| Step {
+        ended_ms: None,
+        ..ran(output, whole)
+    };
+    now(&mut h, runs(&numbered(100), false));
+    open(&mut h);
+    let text = |h: &View| h.state().chat.outputs_text();
+    assert_eq!(text(&h), numbered(100));
+
+    // While it still prints, newer steps can take the room of what the box had so far.
+    keep(root.path(), &numbered(200), "", 0);
+    let until = |h: &mut View, all: &str| {
+        let end = std::time::Instant::now() + Duration::from_secs(60);
+        while text(h) != all {
+            assert!(std::time::Instant::now() < end, "it never came");
+            std::thread::sleep(Duration::from_millis(5));
+            h.run_steps(2);
+        }
+    };
+    now(&mut h, runs(&given_up(200), true));
+    until(&mut h, &numbered(200));
+
+    // It ends, and the step looks the same.
+    let sql = "UPDATE chat_tool_outputs SET first=?";
+    database(root.path()).execute(sql, [&all]).unwrap();
+    let mut ended = runs(&given_up(5000), true);
+    ended.ended_ms = Some(1);
+    now(&mut h, ended.clone());
+    if !drawn(&h, "Output") {
+        click(&mut h, "Worked for 2s");
+    }
+    until(&mut h, &all);
+
+    // Now it has the end, also when the database no longer does.
+    database(root.path())
+        .execute("DELETE FROM chat_tool_outputs", [])
+        .unwrap();
+    ended.output = Some(format!("{}…", &all[..100]));
+    now(&mut h, ended);
+    let view = h.state().chat.outputs.0.values().next().unwrap();
+    assert!(view.reading.is_none() && view.text == all);
+    Ok(())
+}
+
+#[test]
 fn one_that_cannot_be_read_can_be_tried_again() -> io::Result<()> {
     let root = tempfile::tempdir()?;
     let text = numbered(5000);

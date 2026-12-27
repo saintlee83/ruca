@@ -16,7 +16,7 @@ pub(crate) struct RecentTabs {
 #[derive(Clone)]
 pub(crate) struct TabTarget {
     project: PathBuf,
-    workspace: PathBuf,
+    pub(crate) workspace: PathBuf,
     key: String,
 }
 

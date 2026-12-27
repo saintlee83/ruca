@@ -149,7 +149,7 @@ impl Store {
         if Path::new(name).file_name() != Some(std::ffi::OsStr::new(name))
             || name.contains(['/', '\\'])
             || name.chars().any(char::is_control)
-            || name.eq_ignore_ascii_case(".git")
+            || crate::spelling::is_git(name.as_ref())
         {
             return Err(invalid("Choose a single project directory name"));
         }
@@ -172,7 +172,7 @@ impl Store {
         // Hold registration steady while probing a previously completed clone. Do not hold it during network I/O.
         let lock = source.map(|_| self.catalog_lock()).transpose()?;
         if let Some(guard) = &lock {
-            guard.lock_shared()?;
+            crate::reach::lock_catalog(guard, true)?;
         }
         let projects = self.list()?;
         let saved = match occupancy(&target, &projects)? {
@@ -347,7 +347,7 @@ fn resolved_target(path: &Path) -> io::Result<PathBuf> {
     );
     if target
         .components()
-        .any(|part| part.as_os_str().eq_ignore_ascii_case(".git"))
+        .any(|part| crate::spelling::is_git(part.as_os_str()))
     {
         return Err(invalid("Destination is reserved"));
     }

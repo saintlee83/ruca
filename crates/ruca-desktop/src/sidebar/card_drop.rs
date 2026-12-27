@@ -532,9 +532,9 @@ impl Desktop {
                 apply(&mut listing.workspaces, &mut listing.metadata);
             }
         }
-        if refresh && self.listings_job.take().is_some() {
-            // Its snapshot may predate this commit.
-            self.listings_stale = true;
+        if refresh {
+            // A snapshot of before this commit is not shown.
+            self.readings.outdate();
         }
         if self.workspace != placed.view || self.settings.view.group != placed.grouped {
             ctx.request_repaint();

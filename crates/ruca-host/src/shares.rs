@@ -3,7 +3,7 @@ use crate::catalog::repo_id;
 use anyhow::{Context, Result};
 use cap_fs_ext::DirExt;
 use cap_std::fs::Dir;
-use ruca_workspace::{Project, Store, Workspace, canonical_path};
+use ruca_workspace::{Project, Store, Workspace, canonical_path, reach::known};
 use same_file::Handle;
 use std::path::{Path, PathBuf};
 
@@ -75,21 +75,21 @@ impl Shares {
             guard_wsl(&supplied_path)
                 .map_err(|(code, message)| anyhow::anyhow!("{code}: {message}"))?;
             let path = canonical_path(&supplied_path)?;
-            let project = store
-                .list()?
-                .into_iter()
-                .find(|project| {
-                    guard_wsl(&project.path).is_ok()
-                        && store
-                            .workspaces(project, false)
-                            .is_ok_and(|rows| rows.iter().any(|w| w.path == path))
-                })
-                .with_context(|| {
-                    format!(
-                        "Choose an active, registered worktree to share: {}",
-                        path.display()
-                    )
-                })?;
+            let mut silent = None;
+            let project = store.list()?.into_iter().find(|project| {
+                guard_wsl(&project.path).is_ok()
+                    && known(store.workspaces(project, false), &mut silent)
+                        .is_some_and(|rows| rows.iter().any(|w| w.path == path))
+            });
+            if let (None, Some(e)) = (&project, silent) {
+                return Err(e.into());
+            }
+            let project = project.with_context(|| {
+                format!(
+                    "Choose an active, registered worktree to share: {}",
+                    path.display()
+                )
+            })?;
             shares.push(Share::open(supplied_path, path, project)?);
         }
         Ok(Self(shares))

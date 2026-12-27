@@ -4,6 +4,7 @@
 use super::{
     HISTORY_PAGE, Job, Store, Turn, Uuid, as_shown, controls, steers::pieces, steps::Step, theme,
 };
+use crate::focus;
 use crate::icons::Icon;
 use crate::markdown::search_text as reply_text;
 use eframe::egui::{self, Key, Modifiers, Ui};
@@ -119,10 +120,8 @@ impl Results {
             let mut parts = vec![pattern.find_iter(&as_shown(prompt)).count()];
             for piece in pieces(steers, reply) {
                 parts.push(reply_count(piece.answer, &pattern));
-                let steer = piece
-                    .steer
-                    .map(|step| pattern.find_iter(&as_shown(&step.target)).count());
-                parts.extend(steer);
+                let steer = |step: &Step| pattern.find_iter(&as_shown(&step.target)).count();
+                parts.push(piece.steer.map_or(0, steer));
             }
             parts
         };
@@ -387,9 +386,16 @@ impl Find {
         }
         let focused = ui.memory(|m| m.has_focus(field));
         let composing = ui.input(|i| i.events.iter().any(|e| matches!(e, egui::Event::Ime(_))));
-        let escape = (focused || ui.memory(|m| m.has_focus(composer) || m.focused().is_none()))
+        // The message box of a pane's chat is not in this column.
+        let here = !focus::elsewhere(ui.ctx(), ui.max_rect());
+        let ours = ui.memory(|m| {
+            let nobody = m.focused().is_none();
+            let had = |id| m.has_focus(id) || nobody && m.had_focus_last_frame(id);
+            had(field) || had(composer) || nobody && here
+        });
+        let escape = ours
             && !composing
-            && !egui::Popup::is_any_open(ui.ctx())
+            && !focus::in_menu(ui.ctx())
             && ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape));
         let mut close = false;
         controls::bar(ui, 32.0, 8.0, theme::palette(ui.ctx()).card, |ui| {
@@ -463,6 +469,22 @@ impl Find {
         rows.binary_search_by_key(&turn, |r| r.turn)
             .ok()
             .map(|i| &rows[i])
+    }
+
+    /// The message with the match it is at, by its turn and part, until that has been shown.
+    pub(super) fn leads_to(&self) -> Option<(u64, usize)> {
+        let row = self
+            .results
+            .as_ref()
+            .filter(|_| self.reveal)?
+            .at(self.index)?;
+        let mut before = self.index - row.first;
+        let part = row.parts.iter().position(|count| {
+            let here = before < *count;
+            before = before.saturating_sub(*count);
+            here
+        });
+        Some((row.turn, part?))
     }
 
     pub(super) fn expand(&self, turn: u64, part: usize) -> bool {

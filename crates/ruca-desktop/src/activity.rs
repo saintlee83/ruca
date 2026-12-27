@@ -529,7 +529,8 @@ impl Desktop {
             self.open_automation(id);
             return true;
         }
-        if !workspace.is_dir() {
+        // One whose disk does not answer is not gone.
+        if ruca_workspace::reach::answers(&workspace).is_ok() && !workspace.is_dir() {
             return false;
         }
         if self.workspace.as_ref() == Some(&workspace) {

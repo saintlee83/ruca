@@ -9,7 +9,10 @@ use ruca_sessions::{
         codex::Selection,
     },
 };
-use std::{fs, io, os::unix::fs::PermissionsExt, path::PathBuf, process::Command};
+use std::{fs, io, path::PathBuf, process::Command};
+
+#[path = "fixtures/program.rs"]
+mod program;
 
 struct Fixture {
     _temp: tempfile::TempDir,
@@ -31,7 +34,7 @@ printf '%s\n' "$@" "level=${CLAUDE_CODE_EFFORT_LEVEL:-none}" > arguments
 echo '{"type":"result","subtype":"success","is_error":false,"session_id":"dd3bb280-5219-42b7-a181-894a957114fd","result":"Received"}'
 "#,
         )?;
-        fs::set_permissions(&cli, fs::Permissions::from_mode(0o700))?;
+        program::executable(&cli)?;
         let chats = Store::at(&cwd.join("profile"))?.chats()?;
         Ok(Self {
             _temp: temp,

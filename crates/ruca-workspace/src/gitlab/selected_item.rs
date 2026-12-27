@@ -301,7 +301,7 @@ impl Store {
             return Err(invalid("Invalid recent GitLab project"));
         }
         let lock = self.catalog_lock()?;
-        lock.lock()?;
+        crate::reach::lock_catalog(&lock, false)?;
         let (previous, mut c) = self.read_catalog()?;
         if let Some((project, registration)) = grant
             && (!c

@@ -13,6 +13,10 @@ use std::{
     time::Duration,
 };
 
+#[cfg(unix)]
+#[path = "fixtures/program.rs"]
+mod program;
+
 const SECRET: &[u8] = b"local-fixture-only";
 struct Receiver(Child, String);
 impl Drop for Receiver {
@@ -185,7 +189,6 @@ fn signed_http_deliveries_bind_repository_shape_replay_and_saved_task() -> io::R
 
     #[cfg(unix)]
     {
-        use std::os::unix::fs::PermissionsExt;
         let bin = tmp.path().join("bin");
         fs::create_dir(&bin)?;
         let provider = bin.join("claude");
@@ -193,7 +196,7 @@ fn signed_http_deliveries_bind_repository_shape_replay_and_saved_task() -> io::R
             &provider,
             "#!/bin/sh\ncat > received.prompt\nprintf '%s\\n' '{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":false,\"session_id\":\"b5252e3e-5c3c-47a0-b154-142650a05e12\",\"result\":\"done\"}'\n",
         )?;
-        fs::set_permissions(&provider, fs::Permissions::from_mode(0o700))?;
+        program::executable(&provider)?;
         let path = std::env::join_paths(
             std::iter::once(bin).chain(std::env::split_paths(&std::env::var_os("PATH").unwrap())),
         )

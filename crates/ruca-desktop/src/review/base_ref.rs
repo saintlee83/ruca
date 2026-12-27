@@ -384,11 +384,12 @@ impl Review {
                     let Some(revision) = &self.branch_scope.revision else {
                         return;
                     };
-                    let mut files = comparison::numstat::files(&patch.text);
-                    let wanted = self.filter.trim().to_lowercase();
-                    file_rows::filter(&mut files, &wanted);
-                    if files.is_empty() && !patch.truncated {
-                        if wanted.is_empty() {
+                    let source = file::Source::Committed(revision.clone());
+                    let folds = (&self.tree, show_tree);
+                    let text = &patch.text;
+                    let count = (self.committed).refresh(&source, text, &self.filter, folds);
+                    if count == 0 && !patch.truncated {
+                        if self.filter.trim().is_empty() {
                             controls::empty_state(ui, "No committed changes since the base.");
                         } else if !uncommitted_matches {
                             self.no_matches(ui);
@@ -398,7 +399,7 @@ impl Review {
                     ui.horizontal(|ui| {
                         Self::fold_button(ui, &mut self.folded, "Committed", "committed changes");
                         controls::category(ui, "Committed");
-                        ui.weak(files.len().to_string());
+                        ui.weak(count.to_string());
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                             if controls::small_icon_button(
                                 ui,
@@ -415,12 +416,11 @@ impl Review {
                         return;
                     }
                     let notes = self.notes.get(worktree).map_or(&[][..], Vec::as_slice);
-                    let source = file::Source::Committed(revision.clone());
                     let row = file_rows::show(
                         ui,
                         worktree,
                         &source,
-                        &files,
+                        &self.committed,
                         (&mut self.tree, show_tree),
                         active_file,
                         notes,

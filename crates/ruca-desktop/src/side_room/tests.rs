@@ -167,7 +167,14 @@ fn the_right_sidebar_is_away_while_the_board_needs_its_room() -> io::Result<()> 
     h.state_mut().right_sidebar_open = true;
     h.run_steps(3);
     assert!(shown(&h)[1].is_some());
+    // The board gets narrower for it.
+    assert!(workbench_beside_board(&h) >= 319.0);
     Ok(())
+}
+
+/// The same with the board open.
+fn workbench_beside_board(h: &Harness) -> f32 {
+    rect(h, Side::Right.id()).left() - rect(h, Id::new("workspace-board")).right()
 }
 
 #[test]

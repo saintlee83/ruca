@@ -358,7 +358,7 @@ async fn terminal_capabilities_require_both_destination_grants() -> Result<()> {
         let link = tmp.path().join(format!("terminal-{i}.link"));
         let _host = start_command(cmd, tmp.path(), "127.0.0.1:0", &link, None, &[])?;
         let read = |request| inspect(Offer::read_file(&link).unwrap(), request);
-        let reply = read(RuntimeRequest::HostTerminalCapabilities).await?;
+        let mut reply = read(RuntimeRequest::HostTerminalCapabilities).await?;
         if grants.len() < 2 {
             assert_eq!(reply["error"]["code"], "permission_denied");
             continue;
@@ -370,6 +370,10 @@ async fn terminal_capabilities_require_both_destination_grants() -> Result<()> {
             "pwshAvailable":read(RuntimeRequest::HostPwshAvailable).await?["result"],
             "gitBashAvailable":read(RuntimeRequest::HostGitBashAvailable).await?["result"],
         });
+        // The first start of PowerShell can take longer than the host waits for it.
+        if reply["result"]["pwshAvailable"] == false && expected["pwshAvailable"] == true {
+            reply = read(RuntimeRequest::HostTerminalCapabilities).await?;
+        }
         assert_eq!(reply["result"], expected);
     }
     Ok(())

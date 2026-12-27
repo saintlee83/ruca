@@ -23,6 +23,7 @@ mod selection;
 mod session_title;
 mod work;
 use crate::job::Job;
+use crate::shortcuts;
 use crate::terminal_session::{Attachment, Copied};
 use crate::theme;
 pub(crate) use agent_state::AgentSession;
@@ -1224,16 +1225,12 @@ impl Terminal {
                         self.preedit.clear();
                         continue;
                     }
+                    // It closes the menu over the window, such as this pane's own.
                     Event::Key {
-                        key: Key::Tab,
-                        modifiers,
+                        key: Key::Escape,
                         pressed: true,
                         ..
-                    } if modifiers.ctrl && modifiers.shift => {
-                        self.keyboard.clear();
-                        response.surrender_focus();
-                        break;
-                    }
+                    } if crate::focus::in_menu(ui.ctx()) => continue,
                     // `terminal.selectAll`: Cmd+A on macOS, Ctrl+Shift+A elsewhere, where
                     // plain Ctrl+A belongs to the shell.
                     Event::Key {
@@ -1272,6 +1269,7 @@ impl Terminal {
                 if self.preedit.is_empty() {
                     egui_winit::clipboard::retain_copy_cut_keys(ui.ctx(), response.id);
                 }
+                egui_winit::keys::for_a_program(ui.ctx(), response.id);
                 // Files go in beside an unfinished syllable, as text does. A picture does not.
                 image_paste::arm(ui.ctx(), self.input_id());
             }
@@ -1457,11 +1455,16 @@ impl Terminal {
         }
         response
             .widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Other, true, "Terminal"));
+        let way_out = crate::controls::all_needed(ui.ctx())
+            .then(|| shortcuts::spoken(ui.ctx(), shortcuts::Command::NextRegion))
+            .flatten();
         ui.ctx().accesskit_node_builder(response.id, |node| {
             node.set_role(egui::accesskit::Role::Terminal);
             let text = self.session.with_screen(Screen::contents);
             node.set_value(pictures::without_places(text));
-            node.set_description("Control-Shift-Tab releases keyboard focus.");
+            if let Some(keys) = way_out {
+                node.set_description(format!("{keys} leaves the terminal."));
+            }
         });
         if running {
             request_terminal_repaint(ui.ctx(), self.session.active_at.elapsed());

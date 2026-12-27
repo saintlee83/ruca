@@ -46,6 +46,8 @@ pub(super) struct View {
     /// The tool failed, and what went wrong stands last.
     fails: bool,
     to_end: bool,
+    /// The tool had ended as this was read, so that no more comes.
+    last: bool,
     /// It was opened while the tool still printed. The view stays at the end of what comes, or at
     /// the words the reader is at.
     printing: bool,
@@ -89,16 +91,26 @@ impl Outputs {
                     ui.push_id("whole", |ui| self.whole(ui, key(), step, cwd));
                 }
                 let Some(said) = said else { return };
-                let make = |ctx: &Context| View::new(ctx, sessions, turn, step);
                 // One that still prints may bring the rest.
                 let over = !live || step.ended_ms.is_some();
+                let make = |ctx: &Context| View {
+                    last: over,
+                    ..View::new(ctx, sessions, turn, step)
+                };
                 let view = self.0.entry(key());
                 let view = view.or_insert_with(|| View {
                     printing: !over,
                     to_end: !over || step.failed,
                     ..make(ui.ctx())
                 });
-                if view.said != *said || view.whole != step.whole {
+                let shorter = said.strip_suffix('…');
+                if view.last
+                    && view.said.len() > said.len()
+                    && shorter.is_some_and(|start| view.said.starts_with(start))
+                {
+                    // A long turn has given up the rest of it, which is still here.
+                    (view.said, view.whole) = (said.clone(), step.whole);
+                } else if view.said != *said || view.whole != step.whole || over && !view.last {
                     let new = make(ui.ctx());
                     if view.printing {
                         view.go_on(new);
@@ -178,7 +190,7 @@ impl View {
     /// it is there.
     fn go_on(&mut self, new: Self) {
         (self.said, self.whole, self.reading) = (new.said, new.whole, new.reading);
-        (self.note, self.unread) = (None, false);
+        (self.last, self.note, self.unread) = (new.last, None, false);
         if self.reading.is_none() {
             self.say(new.text);
         }

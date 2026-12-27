@@ -200,6 +200,29 @@ fn a_changed_checkout_refuses_to_launch_or_submit_queued_messages() -> io::Resul
     Ok(())
 }
 
+#[cfg(unix)]
+#[test]
+fn a_checkout_is_not_said_to_have_changed_while_its_disk_does_not_answer() -> io::Result<()> {
+    use crate::reach::tests::{Away, quickly};
+    let temp = tempfile::tempdir()?;
+    let app = fixture(temp.path())?;
+    let project = app.projects[0].clone();
+    let workspace =
+        app.store
+            .create_worktree(&project, "topic", Some(&temp.path().join("topic")))?;
+    let target = Target {
+        store: app.store.clone(),
+        project: project.clone(),
+        workspace,
+        checkout: None,
+    };
+    assert!(target.matches()?);
+    let away = Away::new(&project.path)?;
+    let refused = quickly(|| target.matches()).unwrap_err();
+    assert_eq!(refused.kind(), io::ErrorKind::TimedOut);
+    away.end()
+}
+
 #[test]
 fn refresh_uses_the_fetched_commit_and_no_remote_for_a_local_branch() -> io::Result<()> {
     let temp = tempfile::tempdir()?;

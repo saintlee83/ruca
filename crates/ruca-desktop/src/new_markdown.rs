@@ -269,7 +269,11 @@ impl Desktop {
                 };
                 match result {
                     Some(Ok(())) => done = true,
-                    Some(Err(e)) => dialog.error = Some(e.to_string()),
+                    Some(Err(e)) => {
+                        dialog.error = Some(e.to_string());
+                        // Enter has let go of the field, whose text is to be changed now.
+                        dialog.focus = true;
+                    }
                     None => {}
                 }
                 if let Some(error) = &dialog.error {
@@ -352,7 +356,7 @@ fn picker<'a>(
         *selected = selected.saturating_sub(1);
     }
     *selected = (*selected).min(rows.len().saturating_sub(1));
-    let enter = ui.input(|i| i.key_pressed(egui::Key::Enter));
+    let enter = field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
     let mut chosen = None;
     let tall = (ui.ctx().screen_rect().height() - 180.0).clamp(60.0, 320.0);
     egui::ScrollArea::vertical()
@@ -392,6 +396,7 @@ fn save_as(
 ) -> bool {
     controls::dialog_width(ui, 360.0);
     ui.heading("Save as");
+    let mut enter = false;
     let label = ui.label("Name");
     ui.horizontal(|ui| {
         let edit = egui::TextEdit::singleline(name).desired_width(ui.available_width() - 62.0);
@@ -399,14 +404,16 @@ fn save_as(
         if focus {
             crate::browser::select_all(ui.ctx(), &field, name);
         }
+        enter |= field.lost_focus();
         field.labelled_by(label.id);
         ui.label(".md");
     });
     let label = ui.label("Folder");
     ui.horizontal(|ui| {
         let edit = egui::TextEdit::singleline(folder).desired_width(ui.available_width() - 88.0);
-        ui.add(controls::name_edit("folder", edit))
-            .labelled_by(label.id);
+        let field = ui.add(controls::name_edit("folder", edit));
+        enter |= field.lost_focus();
+        field.labelled_by(label.id);
         if let Some(dir) = crate::picker::folder(
             &ui.button("Browse…"),
             ("save-note", workspace, path),
@@ -421,7 +428,7 @@ fn save_as(
     let layout = egui::Layout::right_to_left(egui::Align::Center);
     ui.allocate_ui_with_layout(row, layout, |ui| {
         let save = controls::primary_button(ui, true, "Save").clicked()
-            || ui.input(|i| i.key_pressed(egui::Key::Enter));
+            || enter && ui.input(|i| i.key_pressed(egui::Key::Enter));
         if controls::ghost_button(ui, true, "Cancel").clicked() {
             ui.close();
         }
