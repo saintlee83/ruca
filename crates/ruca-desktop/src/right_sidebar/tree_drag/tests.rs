@@ -1,7 +1,7 @@
 use super::super::Activity;
 use super::*;
 use crate::{Desktop, Store, configure_style};
-use eframe::egui::{self, Event, HoveredFile, Modifiers, PointerButton};
+use eframe::egui::{self, Event, HoveredFile, Modifiers, PointerButton, vec2};
 use egui_kittest::{Harness, kittest::Queryable};
 use std::{fs, io, time::Instant};
 

@@ -285,5 +285,6 @@ fn terminal_keys_cycle_native_chats_in_the_current_strip_only() -> io::Result<()
 }
 
 mod create_menu;
+mod strip_scroll;
 
 mod context_menu;

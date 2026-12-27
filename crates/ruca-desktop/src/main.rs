@@ -9737,7 +9737,7 @@ mod tests {
     }
 
     /// A window on two folders, "alpha" in front and "beta", each with a file "notes".
-    fn pair(root: &Path) -> io::Result<egui_kittest::Harness<'static, Desktop>> {
+    pub(super) fn pair(root: &Path) -> io::Result<egui_kittest::Harness<'static, Desktop>> {
         let store = Store::new(root.join("state"));
         for name in ["alpha", "beta"] {
             std::fs::create_dir(root.join(name))?;
@@ -9754,7 +9754,7 @@ mod tests {
     }
 
     /// Opens the workspace of the project at `index`, the way a card of the sidebar does.
-    fn visit(harness: &mut egui_kittest::Harness<'_, Desktop>, index: usize) {
+    pub(super) fn visit(harness: &mut egui_kittest::Harness<'_, Desktop>, index: usize) {
         let project = harness.state().projects[index].clone();
         harness.state_mut().next = Some(Navigation::Open(project.clone(), project.path));
         harness.run_steps(3);

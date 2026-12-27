@@ -4,6 +4,7 @@ use std::ops::Range;
 
 /// Each grid column points at the original UTF-8 bytes. A wide cell has two
 /// identical entries. Combining marks share their base character's entry.
+#[derive(Clone, Default, PartialEq)]
 pub(super) struct Line {
     text: String,
     bytes: Vec<Range<usize>>,
@@ -16,8 +17,49 @@ impl Line {
             text: String::with_capacity(usize::from(cols)),
             bytes: Vec::with_capacity(usize::from(cols)),
         };
+        line.add(cols, |col| screen.cell(row, col));
+        line
+    }
+
+    /// The whole line that a row in view is part of, where the pane's edge broke it into rows:
+    /// its columns go on from row to row. With it comes how many of its rows are above.
+    pub(super) fn joined(screen: &Screen, row: u16) -> (Self, usize) {
+        // shortcut: 32 rows either way, read more if a path longer than that is ever printed.
+        const MOST: usize = 32;
+        let cols = screen.size().1.get();
+        let here = screen.scrolled_rows() - screen.scrollback() + usize::from(row);
+        let above = (1..=MOST.min(here))
+            .take_while(|n| screen.line_wrapped(here - n).is_some())
+            .count();
+        let mut line = Self::default();
+        for at in here - above..=here + MOST {
+            let start = line.bytes.len();
+            line.add(cols, |col| screen.line_cell(at, col));
+            let Some(edge) = screen.line_wrapped(at) else {
+                break;
+            };
+            while line.bytes.len() < start + usize::from(edge.min(cols)) {
+                line.space();
+            }
+            // Nothing was printed past the edge: a wide character did not fit in the last column,
+            // or the pane became wider since.
+            let end = line.text.len();
+            line.bytes.resize(start + usize::from(cols), end..end);
+        }
+        (line, above)
+    }
+
+    fn space(&mut self) {
+        let byte = self.text.len();
+        self.text.push(' ');
+        self.bytes.push(byte..byte + 1);
+    }
+
+    /// Adds a row after what is there.
+    fn add<'a>(&mut self, cols: u16, cell: impl Fn(u16) -> Option<&'a ruca_terminal::Cell>) {
+        let before = self.bytes.len();
         for col in 0..cols {
-            let Some(cell) = screen.cell(row, col) else {
+            let Some(cell) = cell(col) else {
                 continue;
             };
             if !cell.has_contents() || cell.is_wide_continuation() {
@@ -25,19 +67,16 @@ impl Line {
             }
             // Preserve internal gaps from cursor motion without inventing
             // searchable whitespace past the end of the printed line.
-            while line.bytes.len() < usize::from(col) {
-                let byte = line.text.len();
-                line.text.push(' ');
-                line.bytes.push(byte..byte + 1);
+            while self.bytes.len() < before + usize::from(col) {
+                self.space();
             }
-            let start = line.text.len();
-            line.text.push_str(cell.contents());
-            line.bytes.push(start..line.text.len());
+            let start = self.text.len();
+            self.text.push_str(cell.contents());
+            self.bytes.push(start..self.text.len());
             if cell.is_wide() && col + 1 < cols {
-                line.bytes.push(start..line.text.len());
+                self.bytes.push(start..self.text.len());
             }
         }
-        line
     }
 
     pub(super) fn text(&self) -> &str {
@@ -70,11 +109,12 @@ impl Line {
     }
 
     fn word(&self, col: usize, separators: &str) -> Option<Range<usize>> {
+        // Columns left empty at the end of a wrapped row end no word.
         let part = |span: &Range<usize>| {
             self.text[span.clone()]
                 .chars()
                 .next()
-                .is_some_and(|c| !c.is_whitespace() && !separators.contains(c))
+                .is_none_or(|c| !c.is_whitespace() && !separators.contains(c))
         };
         if !part(self.bytes.get(col)?) {
             return None;
@@ -137,9 +177,9 @@ pub(super) fn drag(screen: &Screen, a: Place, b: Place) -> (Place, Place) {
 #[cfg(test)]
 pub(super) fn sample(text: &str) -> Line {
     use std::num::NonZeroU16;
-    let mut parser = ruca_terminal::Parser::new(NonZeroU16::MIN, NonZeroU16::new(140).unwrap(), 0);
+    let mut parser = ruca_terminal::Parser::new(NonZeroU16::MIN, NonZeroU16::new(400).unwrap(), 0);
     parser.process(text.as_bytes());
-    Line::read(parser.screen(), 0, 140)
+    Line::read(parser.screen(), 0, 400)
 }
 
 #[cfg(test)]
@@ -170,6 +210,52 @@ mod tests {
         }
         assert!(line.occurrences("> ").is_empty());
         assert!(line.occurrences("").is_empty());
+    }
+
+    #[test]
+    fn a_line_broken_at_the_edge_of_the_pane_is_read_as_one() {
+        use std::num::NonZeroU16;
+        let n = |size| NonZeroU16::new(size).unwrap();
+        let mut parser = ruca_terminal::Parser::new(n(3), n(8), 10);
+        // The third wide character does not fit in the last column of the first row.
+        parser.process("ab 한글글x/file.rs:12 z\r\nnext".as_bytes());
+        let whole = "ab 한글글x/file.rs:12 z";
+        let screen = parser.screen();
+        // The first row has left the view.
+        let (line, above) = Line::joined(screen, 1);
+        assert_eq!((line.text(), above), (whole, 2));
+        for column in 3..22 {
+            let word = line.link_word(column);
+            assert_eq!(word, Some((3..22, "한글글x/file.rs:12")), "{column}");
+        }
+        assert_eq!(line.link_word(22), None);
+        assert_eq!(Line::joined(screen, 0).1, 1);
+        let (next, above) = Line::joined(screen, 2);
+        assert_eq!((next.text(), above), ("next", 0));
+        // Text placed apart in a row that goes on keeps its gap.
+        parser.process("\r\n\x1b[2Jab\x1b[4Ccde".as_bytes());
+        let row = (0..3)
+            .find(|row| parser.screen().row_wrapped(*row))
+            .unwrap();
+        assert_eq!(Line::joined(parser.screen(), row + 1).0.text(), "ab    cde");
+    }
+
+    #[test]
+    fn a_broken_line_is_read_as_one_in_a_pane_that_became_wider() {
+        use std::num::NonZeroU16;
+        let n = |size| NonZeroU16::new(size).unwrap();
+        let mut parser = ruca_terminal::Parser::new(n(3), n(8), 10);
+        // The line of the cursor keeps its rows.
+        parser.process(b"src/long-name.rs:4");
+        parser.set_size(n(3), n(12));
+        let (line, above) = Line::joined(parser.screen(), 1);
+        assert_eq!((line.text(), above), ("src/long-name.rs:4", 1));
+        // The columns of the second row begin after all of the first.
+        assert_eq!(line.byte_at(12), Some(8));
+        for column in [0, 7, 12, 25] {
+            let word = line.link_word(column);
+            assert_eq!(word, Some((0..26, "src/long-name.rs:4")), "{column}");
+        }
     }
 
     #[test]

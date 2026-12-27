@@ -1,7 +1,10 @@
 //! Publish the local catalog before starting optional network reads. A
 //! slow host cannot hold up workspace navigation, links or folder filters.
 use super::{Desktop, Job, Listing, PULLS_FRESH, Project, ProjectKind, PullLink, Workspace, egui};
-use std::{path::Path, time::Instant};
+use std::{
+    path::{Path, PathBuf},
+    time::Instant,
+};
 
 const READERS: usize = 2;
 
@@ -33,6 +36,12 @@ impl Desktop {
             let workspace = workspaces.iter().find(|w| w.path == worktree)?;
             Some((project, workspace))
         })
+    }
+
+    /// The folder of every workspace, of any project.
+    pub(crate) fn known_workspaces(&self) -> Vec<PathBuf> {
+        let listed = self.projects.iter().flat_map(|p| self.listed(p).0);
+        listed.map(|workspace| workspace.path.clone()).collect()
     }
 
     /// The pull request the user linked to a checkout or unlinked from it.

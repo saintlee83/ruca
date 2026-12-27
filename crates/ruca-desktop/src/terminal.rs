@@ -34,7 +34,8 @@ pub(crate) use work::{Work, tells_work};
 pub(crate) use fonts::{Ligatures, MONO, font_preview, primary_family, register_fonts};
 pub(crate) use ligatures::{MAX_RUN, Shaper, Style, has_ligatures};
 pub(crate) use links::{
-    Position as SourcePosition, Source, Workspace as LinkWorkspace, diagnostic as source_diagnostic,
+    Place as LinkedPlace, Position as SourcePosition, Source, Workspace as LinkWorkspace,
+    diagnostic as source_diagnostic,
 };
 use ruca_sessions::agent_report::State;
 use ruca_terminal::agents::Agent;
@@ -74,6 +75,8 @@ struct Chip {
 
 pub struct Terminal {
     session: Attachment,
+    /// Where the paths it printed lead.
+    paths: links::Paths,
     /// Only a known Continue in CLI handoff can supply this provider ID.
     pub(crate) provider_session: Option<ruca_sessions::Uuid>,
     linked_chat: Option<Box<agent_chat::LinkedChat>>,
@@ -344,6 +347,7 @@ impl Terminal {
             naming: None,
             expanded: false,
             session,
+            paths: Default::default(),
             provider_session: source.map(|s| s.thread()),
             linked_chat: source.map(agent_chat::LinkedChat::new),
             takes_messages,
@@ -873,15 +877,17 @@ impl Terminal {
 
     #[cfg(test)]
     pub fn show(&mut self, ui: &mut Ui) -> (Option<(Link, LinkClick)>, egui::Response) {
-        self.show_in(ui, None)
+        self.show_in(ui, None, &[])
     }
 
     /// Paints the terminal and handles its input. Returns the link the user opened, if any,
-    /// and the response of the terminal's surface.
+    /// and the response of the terminal's surface. Paths lead into `workspace` and, while the
+    /// command key is held, into the `others`.
     pub fn show_in(
         &mut self,
         ui: &mut Ui,
-        workspace: Option<LinkWorkspace<'_>>,
+        workspace: Option<&Path>,
+        others: &[std::path::PathBuf],
     ) -> (Option<(Link, LinkClick)>, egui::Response) {
         self.finish_image();
         self.look(ui.ctx());
@@ -1300,33 +1306,61 @@ impl Terminal {
                 }
             }
         });
-        // `terminal.links`: a URL or a path of this workspace under the pointer is a link.
+        // `terminal.links`: a URL or a path of a workspace under the pointer is a link.
         // Orca's clicks: the command key opens it, with Shift elsewhere; a plain or a middle
         // click does what the settings say, for a URL.
         let mut opened = None;
         let (command, shift) = ui.input(|i| (i.modifiers.command, i.modifiers.shift));
+        if !command {
+            self.paths.forget();
+        }
         if let Some(pos) = response.hover_pos()
             && area.contains(pos)
             && !response.dragged()
         {
             let row = (((pos.y - area.top()) / cell.y) as u16).min(rows - 1);
             let column = ((pos.x - area.left()) / cell.x) as usize;
-            let line = self
-                .session
-                .with_screen(|s| cells::Line::read(s, row, cols));
-            let cwd = self.session.reported_dir().unwrap_or(&self.cwd);
-            let given = self
-                .session
-                .with_screen(|s| links::given(s, row, column as u16));
+            // A line that the pane's edge broke into rows is read whole. Its columns go on from
+            // row to row, `width` in each, and the first row is `above` this one.
+            let (line, above, width, given) = self.session.with_screen(|s| {
+                let (line, above) = cells::Line::joined(s, row);
+                let width = usize::from(s.size().1.get());
+                (line, above, width, links::given(s, row, column as u16))
+            });
             // Text that a program linked itself leads where the program says, or nowhere.
             let by_program = given.is_some();
-            let found = match given {
+            let text = match given {
                 Some((columns, uri)) => {
-                    links::target(&uri, workspace, command).map(|link| (columns, link))
+                    let on = above * width;
+                    Some(links::Text::Given(
+                        columns.start + on..columns.end + on,
+                        uri,
+                    ))
                 }
-                None => links::at(&line, column, workspace, cwd, command),
+                // The rest of a column beside the last one is not the start of the next row.
+                None => {
+                    (column < width).then(|| links::Text::Printed(line, above * width + column))
+                }
             };
-            if let Some((columns, link)) = found {
+            // An address needs no disk. A path is looked up by a worker, and a click takes only
+            // what the user could read before.
+            let address = text.as_ref().and_then(|text| text.leads(None));
+            let address = address.map(|(columns, link)| (columns, link, true));
+            let found = address.or_else(|| {
+                let (text, here) = (text?, workspace.filter(|_| command)?);
+                let cwd = self.session.reported_dir().unwrap_or(&self.cwd);
+                let ctx = ui.ctx();
+                self.paths.lead(ctx, (text, cwd.to_owned()), |(text, cwd)| {
+                    let scope = links::Scope {
+                        here: here.to_owned(),
+                        cwd,
+                        home: home_folder(None, ""),
+                        others: others.to_owned(),
+                    };
+                    crate::job::Job::start(ctx, move || Ok(text.leads(Some(&scope))))
+                })
+            });
+            if let Some((columns, link, told)) = found {
                 let url = matches!(link, Link::Url(_));
                 let plain = |choice: &str| match choice {
                     "open" => Some(LinkClick::Open),
@@ -1352,13 +1386,18 @@ impl Terminal {
                 };
                 if click.is_some() || middle.is_some() {
                     ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-                    let y = area.top() + f32::from(row + 1) * cell.y - 1.0;
-                    let left = area.left() + columns.start as f32 * cell.x;
-                    painter.hline(
-                        left..=left + columns.len() as f32 * cell.x,
-                        y,
-                        (1.0, colors.foreground),
-                    );
+                    let top = area.top() + (f32::from(row) - above as f32) * cell.y;
+                    // Rows of the line that are above or below the view stay out of it.
+                    let shown = |at: &usize| {
+                        (above..above + usize::from(rows)).contains(&(at + usize::from(row)))
+                    };
+                    for at in (columns.start / width..columns.end.div_ceil(width)).filter(shown) {
+                        let (first, y) = (at * width, top + (at + 1) as f32 * cell.y - 1.0);
+                        let from = columns.start.max(first) - first;
+                        let to = columns.end.min(first + width) - first;
+                        let x = |column: usize| area.left() + column as f32 * cell.x;
+                        painter.hline(x(from)..=x(to), y, (1.0, colors.foreground));
+                    }
                 }
                 let hint = (url && !command && prefs.plain_click == "actions").then_some(
                     if cfg!(target_os = "macos") {
@@ -1367,13 +1406,17 @@ impl Terminal {
                         "Click for actions, Shift+Ctrl+click for system browser"
                     },
                 );
-                if by_program {
-                    // At once: the text may name another address than the one that opens.
+                if by_program || !url {
+                    // At once: the text may name another address than the one that opens, and a
+                    // short path can lead into another folder than the user has in mind.
                     egui::Tooltip::for_widget(&response)
                         .at_pointer()
                         .gap(12.0)
                         .show(|ui| {
                             ui.label(links::told(&link));
+                            if let Some(note) = workspace.and_then(|w| links::note(&link, w)) {
+                                ui.weak(note);
+                            }
                             if let Some(hint) = hint {
                                 ui.weak(hint);
                             }
@@ -1381,7 +1424,10 @@ impl Terminal {
                 } else if let Some(hint) = hint {
                     let _ = response.clone().on_hover_text(hint);
                 }
-                if clicked && let Some(click) = click {
+                if clicked
+                    && told
+                    && let Some(click) = click
+                {
                     opened = Some((link.clone(), click));
                 }
                 if response.middle_clicked()
@@ -1572,6 +1618,8 @@ pub enum Link {
     Url(String),
     /// A file of the workspace, relative to its root.
     File(Source),
+    /// A folder, or a file of another workspace.
+    Place(LinkedPlace),
 }
 
 /// How a link was clicked: to open where links open, in the other place, or to choose.
@@ -2348,13 +2396,15 @@ mod tests {
         let cwd = root.path().canonicalize()?;
         std::fs::create_dir(cwd.join("src"))?;
         std::fs::write(cwd.join("src/lib.rs"), "")?;
-        let dir = cap_std::fs::Dir::open_ambient_dir(&cwd, cap_std::ambient_authority())?;
-        let workspace = LinkWorkspace {
-            path: &cwd,
-            root: &dir,
+        let scope = links::Scope {
+            here: cwd.clone(),
+            cwd: cwd.clone(),
+            home: None,
+            others: vec![],
         };
         let hit = |word: &str| {
-            links::at(&cells::sample(word), 0, Some(workspace), &cwd, true).map(|(_, link)| link)
+            let text = links::Text::Printed(cells::sample(word), 0);
+            text.leads(Some(&scope)).map(|(_, link)| link)
         };
         let file = |word: &str| match hit(word) {
             Some(Link::File(file)) => Some(file.path),
@@ -2366,7 +2416,7 @@ mod tests {
             Some("src/lib.rs".into())
         );
         assert_eq!(hit("src/missing.rs"), None);
-        assert_eq!(hit("src"), None);
+        assert!(matches!(hit("src"), Some(Link::Place(place)) if place.folder));
         assert_eq!(hit("/etc/hosts"), None);
         assert_eq!(
             hit("https://example.org/x"),

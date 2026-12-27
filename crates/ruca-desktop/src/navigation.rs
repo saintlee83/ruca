@@ -45,6 +45,8 @@ pub enum Navigation {
         second: bool,
         file: crate::terminal::Source,
     },
+    /// Where a path printed in a terminal leads, besides a file of the pane's workspace.
+    Place(crate::terminal::LinkedPlace),
     /// Explicit file opens from a particular strip are permanent, not previews.
     FileInGroup {
         workspace: PathBuf,
@@ -311,6 +313,7 @@ impl Desktop {
             | Navigation::TerminalFile { .. }
             | Navigation::Directory(_)
             | Navigation::Reload => None,
+            Navigation::Place(place) if self.workspace.as_ref() == Some(&place.workspace) => None,
             Navigation::CloseFile { path, .. } => e
                 .documents
                 .iter()
@@ -467,6 +470,7 @@ impl Desktop {
                 }
                 self.focus_opened_file(ctx, &workspace, &path);
             }
+            Navigation::Place(place) => self.visit_place(ctx, place),
             Navigation::FileInGroup {
                 workspace,
                 path,

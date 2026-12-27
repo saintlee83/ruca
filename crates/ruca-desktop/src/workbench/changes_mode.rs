@@ -128,6 +128,8 @@ pub(crate) struct Mode {
     job: Option<Job<Head>>,
     head: Option<Result<Head, String>>,
     shown: bool,
+    /// The editor was sent to a place in the text while Git read.
+    pub sought: bool,
 }
 
 struct Head {
@@ -239,6 +241,9 @@ impl Mode {
         }
         let head = self.head.as_mut()?.as_mut().ok()?;
         self.shown = true;
+        if std::mem::take(&mut self.sought) {
+            head.display.seek_cursor();
+        }
         Some(&mut head.display)
     }
 }

@@ -21,6 +21,7 @@ mod markdown_notes;
 pub(crate) mod note_links;
 pub(crate) mod note_pictures;
 mod preview_find;
+mod printed_path;
 mod quick;
 mod tab_closing;
 #[cfg(test)]
@@ -171,8 +172,8 @@ const TAB_COLORS: [(&str, Option<&str>); 10] = [
 /// Orca hides the chevrons on a strip narrower than this.
 const CHEVRONS_FROM: f32 = 260.0;
 
-/// Orca's overflowing strip: chevrons at the ends with more tabs past them, a thumb along
-/// the bottom for the part in view, and a scroll toward an end a dragged tab nears.
+/// Orca's overflowing strip: chevrons at the ends with more tabs past them, and a thumb along
+/// the bottom for the part in view.
 fn strip_overflow(ui: &mut Ui, strip: egui::scroll_area::ScrollAreaOutput<()>) {
     let view = strip.inner_rect;
     let width = strip.content_size.x;
@@ -213,18 +214,6 @@ fn strip_overflow(ui: &mut Ui, strip: egui::scroll_area::ScrollAreaOutput<()>) {
         if button.clicked() {
             wanted += by;
         }
-    }
-    // A tab dragged near an end keeps the strip moving that way.
-    if ui.ctx().dragged_id().is_some()
-        && let Some(pointer) = ui.ctx().pointer_latest_pos()
-        && view.y_range().contains(pointer.y)
-    {
-        if pointer.x < view.left() + 32.0 {
-            wanted -= 8.0;
-        } else if pointer.x > view.right() - 32.0 {
-            wanted += 8.0;
-        }
-        ui.ctx().request_repaint();
     }
     let thumb_width = view.width() * view.width() / width;
     let left = view.left() + (view.width() - thumb_width) * (offset / room);
@@ -1310,6 +1299,7 @@ impl Desktop {
         if left || right {
             controls::window_drag(ui);
         }
+        let header = ui.max_rect();
         ui.spacing_mut().item_spacing.x = 0.0;
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             // Orca's Collapse pane, while a pane of the front tab takes the whole tab.
@@ -1378,6 +1368,8 @@ impl Desktop {
                 let commands = quick::Button::for_strip(self, ui, &workspace, second);
                 let slot = 36.0 + commands.width();
                 let room = (ui.available_width() - slot).max(0.0);
+                // Orca's plain wheel: up and down scroll the strip too.
+                ui.style_mut().always_scroll_the_only_direction = true;
                 let strip = egui::ScrollArea::horizontal()
                     .id_salt(("tabs", &workspace, second))
                     .max_width(room)
@@ -1387,9 +1379,10 @@ impl Desktop {
                         let view = view.translate(ui.max_rect().min.to_vec2());
                         ui.set_height(HEADER_HEIGHT);
                         ui.with_layout(Layout::left_to_right(Align::Min), |ui| {
-                            self.tab_buttons(ui, second, room, view)
+                            self.tab_buttons(ui, second, room, view, header)
                         });
                     });
+                ui.style_mut().always_scroll_the_only_direction = false;
                 // A pane dropped on the strip gets a tab of its own.
                 let area = strip.inner_rect;
                 let drop = ui.interact(area, ui.id().with("pane-drop"), Sense::hover());
@@ -1428,8 +1421,8 @@ impl Desktop {
         commands.show(self, ui, workspace, second);
     }
 
-    /// `view` is the part of the strip in sight, on the screen.
-    fn tab_buttons(&mut self, ui: &mut Ui, second: bool, room: f32, view: Rect) {
+    /// `view` is the part of the strip in sight, on the screen, and `header` the row it is in.
+    fn tab_buttons(&mut self, ui: &mut Ui, second: bool, room: f32, view: Rect, header: Rect) {
         let Some(workspace) = self.workspace.clone() else {
             return;
         };
@@ -1665,7 +1658,8 @@ impl Desktop {
             lit[place] = button.active || response.contains_pointer();
             if response.dragged() || response.drag_stopped() {
                 dragged = Some(i);
-                dropped = response.drag_stopped();
+                // Escape ends a drag too, and leaves the tab in its place.
+                dropped = response.drag_stopped() && ui.input(|i| i.pointer.any_released());
             }
             if let Some(action) = tab_menu::show(
                 &response,
@@ -1699,14 +1693,29 @@ impl Desktop {
         });
         ui.painter().set(lines, egui::Shape::Vec(between.collect()));
         // A dragged tab lands where the pointer is; a line shows the place while it moves.
+        // Below the strip the tab is over the work area, where it splits instead, and beside a
+        // strip can be the other group's.
+        let over = dragged
+            .and_then(|_| ui.ctx().pointer_latest_pos())
+            .filter(|at| {
+                let band = rects.first().map(|tab| tab.y_range());
+                band.is_some_and(|band| band.contains(at.y))
+                    && match &tabs.group {
+                        Some(group) if fronts.is_some() && !group.down => {
+                            if second == group.before {
+                                at.x < header.right()
+                            } else {
+                                at.x > header.left()
+                            }
+                        }
+                        _ => true,
+                    }
+            });
+        if let Some(at) = over.filter(|_| !dropped) {
+            crate::right_sidebar::tree_drag::scroll_at_edge(ui, at, 0);
+        }
         // Places in this strip, then the tabs at them.
-        let target = dragged.and_then(|from| {
-            let pointer = ui.ctx().pointer_latest_pos()?;
-            // Below the strip the tab is over the work area, where it splits instead.
-            let band = rects.first()?.y_range();
-            if !band.contains(pointer.y) {
-                return None;
-            }
+        let target = dragged.zip(over).and_then(|(from, pointer)| {
             let from_at = visible.iter().position(|i| *i == from)?;
             let to_at = rects
                 .iter()
@@ -1738,7 +1747,7 @@ impl Desktop {
         tabs.renaming = editor;
         // The work area learns of a tab dragged out of the strip, to split there.
         if let Some(index) = dragged {
-            self.tab_dragging = Some((index, dropped));
+            self.tab_dragging = over.is_none().then_some((index, dropped));
         }
         if menu_action.is_some() || select.is_some() || close.is_some() {
             // The terminal of the tab in front then gets the keyboard, but not the key.
@@ -1905,6 +1914,7 @@ impl Desktop {
         match (link, click) {
             (link, LinkClick::Actions(at)) => self.link_actions = Some((link, at)),
             (Link::File(file), _) => self.request_terminal_file(file),
+            (Link::Place(place), _) => self.next = Some(Navigation::Place(place)),
             (link @ Link::Url(_), LinkClick::Open) if self.settings.links_in_ruca.is_none() => {
                 // Asked once where links open, then remembered.
                 self.link_asking = Some(link);
@@ -1952,9 +1962,10 @@ impl Desktop {
                                     done = true;
                                 }
                             }
-                            Link::File(file) => {
-                                if ui.button("Open file").clicked() {
-                                    self.request_terminal_file(file.clone());
+                            Link::File(_) | Link::Place(_) => {
+                                if ui.button("Open").clicked() {
+                                    let click = crate::terminal::LinkClick::Open;
+                                    self.open_link(ctx, link.clone(), click);
                                     done = true;
                                 }
                             }
@@ -2245,6 +2256,12 @@ impl Desktop {
                 .is_some_and(|tabs| tabs.group.is_some());
         let peers = self.peers(&path);
         let recent = self.recent_files(&path);
+        // Paths in a terminal are links only while the key is held.
+        let others = if ui.input(|i| i.modifiers.command) {
+            self.known_workspaces()
+        } else {
+            vec![]
+        };
         if self.tree_has_keys(ui.ctx()) || self.list_cursor.is_some() {
             crate::focus::claim(ui.ctx());
         }
@@ -2298,6 +2315,7 @@ impl Desktop {
                 groups,
                 crate::split::PaneContext {
                     links,
+                    others: &others,
                     fork_agents,
                     chat: crate::chat::cli::Place {
                         sessions: &self.sessions,
@@ -3269,6 +3287,7 @@ impl Desktop {
         }
         let mut display = self.workspace.as_deref().and_then(|root| {
             let mode = self.benches.get_mut(root)?.changes.get_mut(&doc.path)?;
+            mode.sought |= reveal.is_some();
             mode.prepare(
                 ui,
                 root,
@@ -3277,6 +3296,11 @@ impl Desktop {
                 &mut self.settings.split_diff,
             )
         });
+        if reveal.is_some()
+            && let Some(display) = &mut display
+        {
+            display.reveal = false;
+        }
         let split = display.is_some() && self.settings.split_diff;
         let left_width = if split {
             (ui.available_width() * 0.5).floor()
@@ -3343,11 +3367,14 @@ impl Desktop {
             let first = before.matches('\n').count() + 1;
             folds.reveal(first..=first + shown.matches('\n').count());
         }
+        // egui goes too far when it is asked again while the pane still moves, as once Git answers.
+        let awaited = display.as_ref().is_some_and(|display| display.reveal);
+        let at_once = changes && (awaited || reveal.is_some());
         let cursor = editor_view::scroll(
             ui,
             // `wrap` scrolls it further by this name.
             scroll_id,
-            egui::ScrollArea::both(),
+            egui::ScrollArea::both().animated(!at_once),
             |parent| {
                 wrap.clip_pane(parent);
                 let mut rect = parent.available_rect_before_wrap();
@@ -4190,6 +4217,8 @@ impl Desktop {
                     | Command::NewWorkspace
                     | Command::HistoryBack
                     | Command::HistoryForward
+                    | Command::PreviousWorkspace
+                    | Command::NextWorkspace
                     | Command::JumpPalette
                     | Command::FocusWorkspaces
             )
@@ -4227,7 +4256,7 @@ impl Desktop {
             Command::NextWorkspace => self.step_workspace(true),
             // Orca's Select workspace 1–9: the sidebar's workspace at that place.
             Command::SelectWorkspace(number) => {
-                if let Some((project, path)) = self.card_order.get(number - 1).cloned() {
+                if let Some((project, path)) = self.listed_order().into_iter().nth(number - 1) {
                     self.page = Page::Workbench;
                     self.next = Some(if self.project.as_ref() == Some(&project) {
                         Navigation::Workspace(path)
@@ -4246,6 +4275,8 @@ impl Desktop {
                 self.page = Page::Workbench;
                 self.activity_view = false;
                 self.sidebar_open = true;
+                // The list may not have been in view.
+                self.card_order = self.listed_order();
                 let at = self.visible_workspace_position().unwrap_or(0);
                 self.list_cursor = self.card_order.get(at).cloned();
                 ui_focus_release(ctx);

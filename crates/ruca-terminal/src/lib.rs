@@ -22,7 +22,7 @@ mod view;
 pub use view::{View, ViewColors, fixed_color};
 #[cfg(feature = "pty")]
 pub use vt100::{
-    Callbacks, Color, CursorStyle, MouseProtocolEncoding, MouseProtocolMode, Parser, Screen,
+    Callbacks, Cell, Color, CursorStyle, MouseProtocolEncoding, MouseProtocolMode, Parser, Screen,
     normalize_osc_terminators,
 };
 

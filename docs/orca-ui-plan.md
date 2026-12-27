@@ -1,6 +1,6 @@
 # Desktop UI implementation plan
 
-On December 27, 2026, **444 of 492 planned desktop UI tasks were complete (90.2%)**. Another 43 were partially implemented and 5 had yet to start. Each task counts once, regardless of size. These counts cover 37 phases. The original feature audit below used a different unit of measurement.
+On December 27, 2026, **446 of 494 planned desktop UI tasks were complete (90.2%)**. Another 43 were partially implemented and 5 had yet to start. Each task counts once, regardless of size. These counts cover 37 phases. The original feature audit below used a different unit of measurement.
 
 The November 30, 2026 audit grouped the user-facing features in Orca’s renderer (`ref/orca`) into 13 areas. A second reviewer checked each area against Ruca’s `orca-ui-rebuild` branch. Even a small difference in wording or layout counted as a partial match. The table records that initial audit. The numbered phases below track subsequent work.
 
@@ -50,7 +50,7 @@ Visible everywhere and UI-only; later phases reuse toasts, confirm dialogs, keyc
 
 ### 2. Sidebar list chrome and project rows
 
-The default view of the app; backend already exists for every item — 13 tasks (S 11 · M 2 · L 0)
+The default view of the app; backend already exists for every item — 14 tasks (S 12 · M 2 · L 0)
 
 - ✓ [S] Word the Search row, add provider icons and Hide from sidebar to the Tasks and Automations rows — `sidebar.rs sidebar_nav, state.rs, settings.rs` — Uses Orca's wording when there are no bots.
 - ✓ [S] Title the ungrouped list Workspaces, toggle Expand/Collapse all and show Cmd+N on New workspace — `sidebar.rs`, `sidebar/options.rs`.
@@ -65,6 +65,7 @@ The default view of the app; backend already exists for every item — 13 tasks 
 - ✓ [M] Replace the filter field with a Show > Projects checklist — `sidebar.rs options popover`
 - ✓ [S] Mark a project whose worktree scan failed, with Retry scan and Copy diagnostics — `sidebar.rs load_listings`
 - ✓ [S] Add Docs, Changelog, Discord, X and Restart to the Help menu — `sidebar.rs sidebar_toolbar` — Ruca has no Discord or X destination for the menu.
+- ✓ [S] Step to the next and previous workspace from the other pages and with the sidebar closed — `sidebar.rs step_workspace`, `sidebar/sections.rs listed_order` — Settings keeps the keys to itself.
 
 ### 3. Workspace cards
 
@@ -104,7 +105,7 @@ Default-visible navigation surfaces that only read data the desktop already hold
 
 Daily-use workbench chrome, UI-only on top of tabs.rs — 13 tasks (S 8 · M 4 · L 1)
 
-- ✓ [S] Show scroll chevrons and a thumb on an overflowing strip, scroll while dragging — `workbench.rs tab_strip`
+- ✓ [S] Show scroll chevrons and a thumb on an overflowing strip, scroll while dragging — `workbench.rs tab_strip`, `right_sidebar/tree_drag.rs` — A plain wheel scrolls the strip too. A dragged tab scrolls only the strip it is over.
 - ✓ [S] Show a tab hover card with program and icon — `workbench.rs tab_buttons`
 - ✓ [S] Edit a terminal or standalone chat title inline and keep it across moves and restarts — `workbench/tab_rename.rs, tabs.rs, state.rs`. A permanent file tab edits the filename.
 - ✓ [S] Add Tab Color swatches — `workbench.rs, state.rs SavedTabs`
@@ -138,7 +139,7 @@ Completes the workbench layout model before other surfaces open into it — 13 t
 
 ### 7. Terminal input, links and appearance
 
-Terminal fidelity and terminal settings; UI-only except vt100 callbacks — 12 tasks (S 3 · M 6 · L 3)
+Terminal fidelity and terminal settings; UI-only except vt100 callbacks — 13 tasks (S 3 · M 7 · L 3)
 
 - ✓ [M] Open a link action popover on plain click, with hover hint and middle-click — `terminal.rs resolve, workbench.rs`
 - ✓ [S] Ask once whether terminal links open in Ruca or the system browser; add link routing settings — `workbench.rs, settings.rs, state.rs`
@@ -152,6 +153,7 @@ Terminal fidelity and terminal settings; UI-only except vt100 callbacks — 12 t
 - ✓ [M] Save pasted or dropped images and show them as pane chips — `terminal/image_paste.rs` — Image-only paste works on macOS, Windows and X11. Wayland support depends on the available clipboard protocol or bridge. On macOS and Linux, files copied in a file manager are pasted as quoted paths.
 - ✓ [L] Blink the cursor and read OSC 9;4 progress — `terminal.rs, terminal_session.rs`
 - ◐ [L] Hear what terminal programs say and ask — `terminal/links/given.rs`, `terminal/cursor.rs`, `ruca-terminal view.rs` — OSC 8 links open like printed ones and show their target. Programs set the cursor shape and get focus reports, colors and theme changes, but never the pane's own shell. Shift+click extends a selection. Open: pictures in the terminal, and focus, colors and the automatic cursor reset on Windows.
+- ✓ [M] Open printed folders and paths of other workspaces — `terminal/links/scope.rs`, `terminal/links/paths.rs`, `workbench/printed_path.rs` — A folder is selected in the Explorer, and a path in another workspace opens there. `~/`, quoted names and names broken by the pane's edge are understood. A worker asks the disk, and the target is shown before a click counts.
 
 ### 8. New workspace dialog
 

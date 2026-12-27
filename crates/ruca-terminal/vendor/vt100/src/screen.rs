@@ -816,6 +816,14 @@ impl Screen {
         self.grid().line(line)?.get(col)
     }
 
+    /// The column at which the text of a row counted that way goes on in the
+    /// next one, if it does.
+    #[must_use]
+    pub fn line_wrapped(&self, line: usize) -> Option<u16> {
+        let next = self.grid().line(line + 1);
+        self.grid().line(line)?.joins(next)
+    }
+
     /// Return a cell on the active drawing grid without moving the user's
     /// scrollback viewport. Used for a read-only live terminal preview.
     #[must_use]
