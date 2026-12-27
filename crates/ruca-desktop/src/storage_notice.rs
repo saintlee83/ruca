@@ -265,7 +265,7 @@ impl Desktop {
         let available = amount(reading.disk.available);
         let total = amount(reading.disk.total);
         let modal = egui::Modal::new(egui::Id::new(REVIEW)).show(ctx, |ui| {
-            ui.set_width(386.0);
+            controls::dialog_width(ui, 386.0);
             ui.strong("Workspace storage");
             ui.label(format!(
                 "{available} available out of {total} at the last check."

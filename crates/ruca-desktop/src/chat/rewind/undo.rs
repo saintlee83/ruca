@@ -179,9 +179,9 @@ impl Chat {
         let modal = egui::Modal::new(id)
             .frame(controls::dialog_frame(ctx))
             .show(ctx, |ui| {
-                ui.set_width(super::WIDTH);
+                controls::dialog_width(ui, super::WIDTH);
                 ui.label(RichText::new("Undo this rewind?").size(16.).strong());
-                super::body(ui, |ui| {
+                controls::dialog_body(ui, 170., |ui| {
                     let p = theme::palette(ui.ctx());
                     let text = |ui: &mut Ui, text: &str, ink| {
                         let text = RichText::new(text).size(13.).color(ink);

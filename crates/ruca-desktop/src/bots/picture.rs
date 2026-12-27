@@ -202,7 +202,7 @@ impl Editor {
         let modal = egui::Modal::new(egui::Id::new(("bot-picture", self.id)))
             .frame(controls::dialog_frame(ctx))
             .show(ctx, |ui| {
-                ui.set_width(374.);
+                controls::dialog_width(ui, 374.);
                 ui.heading("Bot picture");
                 ui.label(&self.name);
                 ui.horizontal(|ui| {

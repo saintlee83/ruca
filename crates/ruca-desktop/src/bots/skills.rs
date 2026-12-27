@@ -207,7 +207,7 @@ impl Skills {
         let modal = egui::Modal::new(egui::Id::new("add-bot-skill"))
             .frame(controls::dialog_frame(ctx))
             .show(ctx, |ui| {
-                ui.set_width(380.);
+                controls::dialog_width(ui, 380.);
                 let title = format!("Add {} to {bot_name}?", picked.name);
                 ui.label(RichText::new(title).size(16.).strong());
                 egui::ScrollArea::vertical()
@@ -251,7 +251,7 @@ impl Skills {
         let modal = egui::Modal::new(egui::Id::new("remove-bot-skill"))
             .frame(controls::dialog_frame(ctx))
             .show(ctx, |ui| {
-                ui.set_width(360.);
+                controls::dialog_width(ui, 360.);
                 let title = format!("Remove {name}?");
                 ui.label(RichText::new(title).size(16.).strong());
                 ui.label(format!(

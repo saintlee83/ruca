@@ -1843,7 +1843,7 @@ impl Desktop {
         let modal = egui::Modal::new("nested-import".into())
             .frame(controls::dialog_frame(ctx))
             .show(ctx, |ui| {
-                ui.set_width(480.0);
+                controls::dialog_width(ui, 480.0);
                 ui.label(RichText::new("Import repositories from folder").size(16.0).strong());
                 let Some(found) = &import.found else {
                     ui.horizontal(|ui| {
@@ -1857,48 +1857,50 @@ impl Desktop {
                 };
                 let count = found.repositories.len();
                 let noun = if count == 1 { "repository" } else { "repositories" };
-                ui.label(format!("Found {count} {noun} in {}.", import.root.display()));
-                egui::ScrollArea::vertical().max_height(220.0).show(ui, |ui| {
-                    for repo in &found.repositories {
-                        let shown = repo.strip_prefix(&import.root).unwrap_or(repo);
-                        let mut on = import.selected.contains(repo);
-                        if ui.checkbox(&mut on, shown.display().to_string()).changed() {
-                            if on {
-                                import.selected.insert(repo.clone());
-                            } else {
-                                import.selected.remove(repo);
+                controls::dialog_body(ui, 150.0, |ui| {
+                    ui.label(format!("Found {count} {noun} in {}.", import.root.display()));
+                    egui::ScrollArea::vertical().max_height(220.0).show(ui, |ui| {
+                        for repo in &found.repositories {
+                            let shown = repo.strip_prefix(&import.root).unwrap_or(repo);
+                            let mut on = import.selected.contains(repo);
+                            if ui.checkbox(&mut on, shown.display().to_string()).changed() {
+                                if on {
+                                    import.selected.insert(repo.clone());
+                                } else {
+                                    import.selected.remove(repo);
+                                }
                             }
                         }
+                    });
+                    if found.truncated {
+                        ui.label(RichText::new("The scan stopped early: the folder holds more.").size(12.0).weak());
+                    }
+                    if import.selected.is_empty() {
+                        ui.label(
+                            RichText::new(
+                                "No repositories are selected. Open the parent folder instead to use editor, terminal, and search without Git features.",
+                            )
+                            .size(12.5)
+                            .weak(),
+                        );
+                    } else {
+                        ui.add_space(4.0);
+                        ui.label(RichText::new("Group these repositories?").strong());
+                        ui.label(
+                            RichText::new(
+                                "Choose this if these projects belong together — a monorepo, or just a set of related repos. Ruca will group them and let you work from the parent folder.",
+                            )
+                            .size(12.5)
+                            .weak(),
+                        );
+                        ui.horizontal(|ui| {
+                            ui.label("Group name");
+                            ui.text_edit_singleline(&mut import.group);
+                        });
                     }
                 });
-                if found.truncated {
-                    ui.label(RichText::new("The scan stopped early: the folder holds more.").size(12.0).weak());
-                }
-                if import.selected.is_empty() {
-                    ui.label(
-                        RichText::new(
-                            "No repositories are selected. Open the parent folder instead to use editor, terminal, and search without Git features.",
-                        )
-                        .size(12.5)
-                        .weak(),
-                    );
-                } else {
-                    ui.add_space(4.0);
-                    ui.label(RichText::new("Group these repositories?").strong());
-                    ui.label(
-                        RichText::new(
-                            "Choose this if these projects belong together — a monorepo, or just a set of related repos. Ruca will group them and let you work from the parent folder.",
-                        )
-                        .size(12.5)
-                        .weak(),
-                    );
-                    ui.horizontal(|ui| {
-                        ui.label("Group name");
-                        ui.text_edit_singleline(&mut import.group);
-                    });
-                }
                 ui.add_space(6.0);
-                ui.horizontal(|ui| {
+                ui.horizontal_wrapped(|ui| {
                     if import.selected.is_empty() {
                         if controls::primary_button(ui, true, "Open as Folder").clicked() {
                             answer = Some(Some(false));
@@ -3990,7 +3992,7 @@ impl Desktop {
         let modal = egui::Modal::new(egui::Id::new(("sidebar-prompt", about)))
             .frame(controls::dialog_frame(ctx))
             .show(ctx, |ui| {
-                ui.set_width(420.0);
+                controls::dialog_width(ui, 420.0);
                 ui.spacing_mut().item_spacing.y = 8.0;
                 let quiet = |ui: &mut Ui, text: String| {
                     ui.label(RichText::new(text).size(13.0).color(p.muted_foreground));
@@ -4013,7 +4015,8 @@ impl Desktop {
                     ui.input(|i| i.key_pressed(egui::Key::Enter))
                 };
                 // What the affirmative button says, and whether it deletes.
-                let (action, destructive) = match prompt {
+                let rest = if self.error.is_some() { 190.0 } else { 130.0 };
+                let (action, destructive) = controls::dialog_body(ui, rest, |ui| match prompt {
                     Prompt::Sleep(plan) => {
                         ui.heading("Put workspace to sleep?");
                         ui.monospace(plan.path.display().to_string());
@@ -4206,7 +4209,7 @@ impl Desktop {
                         );
                         (Some("Remove"), false)
                     }
-                };
+                });
                 if let Some(error) = &self.error {
                     ui.colored_label(p.destructive, error);
                 }

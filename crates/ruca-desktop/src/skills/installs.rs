@@ -187,7 +187,7 @@ impl Installs {
         let modal = egui::Modal::new(egui::Id::new("skill-installs"))
             .frame(controls::dialog_frame(ctx))
             .show(ctx, |ui| {
-                ui.set_width(620.0);
+                controls::dialog_width(ui, 620.0);
                 match self.asked.take() {
                     Some(asked) => self.ask(ui, asked),
                     None => self.places(ui),
@@ -212,9 +212,10 @@ impl Installs {
             "The whole skill folder is copied. Nothing that exists is replaced.".to_owned(),
         ));
         ui.add_space(6.0);
+        let tall = (ui.ctx().screen_rect().height() - 190.0).clamp(80.0, 320.0);
         egui::ScrollArea::vertical()
-            .max_height(320.0)
-            .min_scrolled_height(320.0)
+            .max_height(tall)
+            .min_scrolled_height(tall)
             .show(ui, |ui| {
                 for copy in &copies {
                     ui.label(weak(format!("From {}", copy.source.display())));

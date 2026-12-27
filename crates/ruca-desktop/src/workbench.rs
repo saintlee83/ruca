@@ -1988,7 +1988,7 @@ impl Desktop {
             let modal = egui::Modal::new("link-routing".into())
                 .frame(controls::dialog_frame(ctx))
                 .show(ctx, |ui| {
-                    ui.set_width(420.0);
+                    controls::dialog_width(ui, 420.0);
                     ui.label(RichText::new("Where should links open?").size(16.0).strong());
                     ui.label(
                         RichText::new(

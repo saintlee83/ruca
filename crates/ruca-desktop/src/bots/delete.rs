@@ -248,7 +248,7 @@ impl Deleting {
         let modal = egui::Modal::new(egui::Id::new("delete-bot-or-group"))
             .frame(controls::dialog_frame(ctx))
             .show(ctx, |ui| {
-                ui.set_width(360.);
+                controls::dialog_width(ui, 360.);
                 ui.label(RichText::new(title).size(16.).strong());
                 if !self.gone.is_empty() {
                     ui.label(format!("Deleted {}.", list(&self.gone)));

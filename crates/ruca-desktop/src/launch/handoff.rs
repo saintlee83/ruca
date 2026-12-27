@@ -151,7 +151,7 @@ impl Desktop {
         let modal = egui::Modal::new("agent-handoff".into())
             .frame(controls::dialog_frame(ctx))
             .show(ctx, |ui| {
-                ui.set_width(426.);
+                controls::dialog_width(ui, 426.);
                 ui.spacing_mut().item_spacing.y = 8.0;
                 ui.heading("Hand off to another agent");
                 let source = format!("From {} · {}", flow.source, flow.name);
@@ -159,7 +159,7 @@ impl Desktop {
                     .on_hover_text(&source);
                 ui.label("The original session stays unchanged.");
                 destination(ui, &launch.workspace);
-                ui.add_enabled_ui(!busy, |ui| {
+                controls::dialog_body(ui, 200., |ui| ui.add_enabled_ui(!busy, |ui| {
                     ui.horizontal(|ui| {
                         let label = ui.label("Agent");
                         let combo = egui::ComboBox::from_id_salt("handoff-agent")
@@ -194,7 +194,7 @@ impl Desktop {
                         });
                         ui.label("Up to 32 completed turns, with the first 2,048 characters of each message.");
                     }
-                });
+                }));
                 if let Some(error) = &flow.error {
                     ui.colored_label(ui.visuals().error_fg_color,error);
                 }

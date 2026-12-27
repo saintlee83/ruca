@@ -1562,48 +1562,50 @@ impl Review {
         let modal = egui::Modal::new("discard-changes".into())
             .frame(controls::dialog_frame(ctx))
             .show(ctx, |ui| {
-                ui.set_width(420.0);
+                controls::dialog_width(ui, 420.0);
                 ui.spacing_mut().item_spacing.y = 8.0;
                 ui.heading("Discard changes?");
                 if let PanelTarget::Section(_, item) = target {
                     ui.label(sections::title(item));
                 }
-                controls::path_list(ui, paths);
-                ui.label(
-                    egui::RichText::new(
-                        "Edits to tracked files are reverted and untracked files are deleted. \
+                controls::dialog_body(ui, 170.0, |ui| {
+                    controls::path_list(ui, paths);
+                    ui.label(
+                        egui::RichText::new(
+                            "Edits to tracked files are reverted and untracked files are deleted. \
                          This cannot be undone.",
-                    )
-                    .size(13.0)
-                    .color(p.muted_foreground),
-                );
-                if !kept.is_empty() {
-                    let mut names: Vec<_> = kept.iter().take(8).map(String::as_str).collect();
-                    let more = format!("{} more", kept.len() - names.len());
-                    if kept.len() > names.len() {
-                        names.push(&more);
-                    }
-                    ui.label(format!(
-                        "Left as they are, because they are Git repositories of their own: {}.",
-                        names.join(", ")
-                    ));
-                }
-                match unfiltered {
-                    Some(Ok(files)) if !files.is_empty() => {
-                        ui.push_id("unfiltered", |ui| {
-                            ui.label(FILTER_LOSS);
-                            controls::path_list(ui, files);
-                        });
-                    }
-                    Some(Err(why)) => {
+                        )
+                        .size(13.0)
+                        .color(p.muted_foreground),
+                    );
+                    if !kept.is_empty() {
+                        let mut names: Vec<_> = kept.iter().take(8).map(String::as_str).collect();
+                        let more = format!("{} more", kept.len() - names.len());
+                        if kept.len() > names.len() {
+                            names.push(&more);
+                        }
                         ui.label(format!(
-                            "Ruca could not find out whether a Git filter that the repository \
-                             sets up is for one of these files. Discarding also takes out what \
-                             such a filter removes, for example the outputs of a notebook. {why}"
+                            "Left as they are, because they are Git repositories of their own: {}.",
+                            names.join(", ")
                         ));
                     }
-                    _ => {}
-                }
+                    match unfiltered {
+                        Some(Ok(files)) if !files.is_empty() => {
+                            ui.push_id("unfiltered", |ui| {
+                                ui.label(FILTER_LOSS);
+                                controls::path_list(ui, files);
+                            });
+                        }
+                        Some(Err(why)) => {
+                            ui.label(format!(
+                                "Ruca could not find out whether a Git filter that the repository \
+                             sets up is for one of these files. Discarding also takes out what \
+                             such a filter removes, for example the outputs of a notebook. {why}"
+                            ));
+                        }
+                        _ => {}
+                    }
+                });
                 ui.add_space(8.0);
                 ui.allocate_ui_with_layout(
                     vec2(ui.available_width(), 28.0),

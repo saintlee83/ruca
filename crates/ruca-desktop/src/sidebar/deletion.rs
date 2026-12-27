@@ -388,7 +388,7 @@ impl Desktop {
             egui::Modal::new("worktree-deletion".into())
                 .frame(controls::dialog_frame(ctx))
                 .show(ctx, |ui| {
-                    ui.set_width(420.0);
+                    controls::dialog_width(ui, 420.0);
                     ui.horizontal(|ui| {
                         ui.add(egui::Spinner::new().size(14.0));
                         ui.heading("Deleting worktree…");

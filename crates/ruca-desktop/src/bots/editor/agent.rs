@@ -174,7 +174,7 @@ impl Switch {
         let modal = egui::Modal::new(egui::Id::new("switch-bot-agent"))
             .frame(controls::dialog_frame(ctx))
             .show(ctx, |ui| {
-                ui.set_width(380.);
+                controls::dialog_width(ui, 380.);
                 ui.label(
                     RichText::new(format!("Switch {name} to {agent}?"))
                         .size(16.)

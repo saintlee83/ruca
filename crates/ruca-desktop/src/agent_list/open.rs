@@ -417,7 +417,7 @@ impl Desktop {
         let modal = egui::Modal::new("session-may-be-open".into())
             .frame(controls::dialog_frame(ctx))
             .show(ctx, |ui| {
-                ui.set_width(440.0);
+                controls::dialog_width(ui, 440.0);
                 ui.spacing_mut().item_spacing.y = 8.0;
                 ui.heading("This session may be open already");
                 ui.add(egui::Label::new(RichText::new(&unsure.row.title).strong()).truncate());

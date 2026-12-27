@@ -388,7 +388,7 @@ impl Desktop {
             let modal = egui::Modal::new("unsaved-changes".into())
                 .frame(controls::dialog_frame(ctx))
                 .show(ctx, |ui| {
-                    ui.set_width(400.0);
+                    controls::dialog_width(ui, 400.0);
                     ui.spacing_mut().item_spacing.y = 8.0;
                     let doc = &self.explorer.as_ref().unwrap().documents[i];
                     ui.heading("Unsaved Changes");

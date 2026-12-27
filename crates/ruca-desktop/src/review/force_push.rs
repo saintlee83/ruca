@@ -63,7 +63,7 @@ pub(super) fn question<T: Send + 'static>(
     let modal = egui::Modal::new(id)
         .frame(controls::dialog_frame(ctx))
         .show(ctx, |ui| {
-            ui.set_width(440.0);
+            controls::dialog_width(ui, 440.0);
             ui.spacing_mut().item_spacing.y = 8.0;
             ui.heading(title);
             if let PanelTarget::Section(_, item) = target {

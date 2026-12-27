@@ -833,7 +833,7 @@ fn details(
     let file = &skill.file;
     let (mut close, mut manage) = (false, false);
     let modal = egui::Modal::new(egui::Id::new("skill-details")).show(ctx, |ui| {
-        ui.set_width(620.0);
+        controls::dialog_width(ui, 620.0);
         ui.label(
             RichText::new("About this skill")
                 .size(12.0)
@@ -861,10 +861,11 @@ fn details(
                 .weak(),
         );
         ui.add_space(6.0);
+        let tall = (ctx.screen_rect().height() - 200.0).clamp(80.0, 420.0);
         egui::ScrollArea::vertical()
-            .max_height(420.0)
+            .max_height(tall)
             // The dialog opens small and must grow once the text is read.
-            .min_scrolled_height(420.0)
+            .min_scrolled_height(tall)
             .show(ui, |ui| {
                 if let Some(description) = &skill.description {
                     ui.label(RichText::new(description).size(13.0));

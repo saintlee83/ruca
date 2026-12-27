@@ -2133,7 +2133,7 @@ impl Desktop {
         let modal = egui::Modal::new("open-failed".into())
             .frame(controls::dialog_frame(ctx))
             .show(ctx, |ui| {
-                ui.set_width(420.0);
+                controls::dialog_width(ui, 420.0);
                 let name = path
                     .file_name()
                     .map(|n| n.to_string_lossy())
@@ -2141,7 +2141,7 @@ impl Desktop {
                 ui.label(egui::RichText::new(name).size(16.0).strong());
                 ui.label(&why);
                 ui.add_space(6.0);
-                ui.horizontal(|ui| {
+                ui.horizontal_wrapped(|ui| {
                     for choice in ["Open anyway", "Open with default app", "Retry", "Cancel"] {
                         if ui.button(choice).clicked() {
                             chosen = Some(choice);

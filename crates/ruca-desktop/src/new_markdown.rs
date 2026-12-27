@@ -310,7 +310,7 @@ fn picker<'a>(
     selected: &mut usize,
     focus: bool,
 ) -> Option<Option<&'a Path>> {
-    ui.set_width(440.0);
+    controls::dialog_width(ui, 440.0);
     ui.heading("New Markdown");
     let field = ui.add(
         egui::TextEdit::singleline(search)
@@ -354,8 +354,9 @@ fn picker<'a>(
     *selected = (*selected).min(rows.len().saturating_sub(1));
     let enter = ui.input(|i| i.key_pressed(egui::Key::Enter));
     let mut chosen = None;
+    let tall = (ui.ctx().screen_rect().height() - 180.0).clamp(60.0, 320.0);
     egui::ScrollArea::vertical()
-        .max_height(320.0)
+        .max_height(tall)
         .show(ui, |ui| {
             if rows.is_empty() {
                 ui.label("No matching templates.");
@@ -389,11 +390,11 @@ fn save_as(
     folder: &mut String,
     focus: bool,
 ) -> bool {
-    ui.set_width(360.0);
+    controls::dialog_width(ui, 360.0);
     ui.heading("Save as");
     let label = ui.label("Name");
     ui.horizontal(|ui| {
-        let edit = egui::TextEdit::singleline(name).desired_width(298.0);
+        let edit = egui::TextEdit::singleline(name).desired_width(ui.available_width() - 62.0);
         let field = ui.add(controls::name_edit("name", edit));
         if focus {
             crate::browser::select_all(ui.ctx(), &field, name);
@@ -403,7 +404,7 @@ fn save_as(
     });
     let label = ui.label("Folder");
     ui.horizontal(|ui| {
-        let edit = egui::TextEdit::singleline(folder).desired_width(272.0);
+        let edit = egui::TextEdit::singleline(folder).desired_width(ui.available_width() - 88.0);
         ui.add(controls::name_edit("folder", edit))
             .labelled_by(label.id);
         if let Some(dir) = crate::picker::folder(
@@ -415,7 +416,10 @@ fn save_as(
         }
     });
     ui.add_space(8.0);
-    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+    // A row of its own height: it would fill that of the frame before, and grow with an error.
+    let row = egui::vec2(ui.available_width(), 28.0);
+    let layout = egui::Layout::right_to_left(egui::Align::Center);
+    ui.allocate_ui_with_layout(row, layout, |ui| {
         let save = controls::primary_button(ui, true, "Save").clicked()
             || ui.input(|i| i.key_pressed(egui::Key::Enter));
         if controls::ghost_button(ui, true, "Cancel").clicked() {

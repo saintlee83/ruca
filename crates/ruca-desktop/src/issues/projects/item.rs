@@ -202,7 +202,7 @@ impl Open {
         let modal = egui::Modal::new(egui::Id::new("item-without-project"))
             .frame(controls::dialog_frame(ctx))
             .show(ctx, |ui| {
-                ui.set_width(400.0);
+                controls::dialog_width(ui, 400.0);
                 ui.label(RichText::new("Repository not in Ruca").size(16.0).strong());
                 let text = format!(
                     "{} is no project in Ruca. Add it to start work, or open the item in GitHub.",

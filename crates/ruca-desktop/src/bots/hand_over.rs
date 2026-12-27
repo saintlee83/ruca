@@ -182,62 +182,66 @@ impl HandOver {
                 ui.set_width((ctx.screen_rect().width() - 68.).clamp(286., 420.));
                 let title = format!("Hand {} to a bot", self.name);
                 ui.label(RichText::new(title).size(16.).strong());
-                ui.weak("The bot works on it from a new chat in the bot’s own folder.");
-                ui.weak(match agents {
-                    [] => "No agents are open in it.".to_owned(),
-                    _ => format!(
-                        "Agents open in it: {}. They go on by themselves; the bot is told about them.",
-                        listed(agents)
-                    ),
-                });
-                ui.add_space(4.);
-                let new = controls::ghost_button(ui, !busy, "New bot…");
-                if new.on_hover_text("Set one up for this workspace").clicked() {
-                    asked = Some(Asked::NewBot);
-                }
-                egui::ScrollArea::vertical()
-                    .id_salt("hand-to-bot-list")
-                    .max_height((ctx.screen_rect().height() - 410.).clamp(90., 280.))
-                    .show(ui, |ui| {
-                        ui.set_width(ui.available_width());
-                        for row in bots {
-                            let on = self.picked == Some(row.bot.id);
-                            let name = &row.bot.role.name;
-                            let pick = ui
-                                .add_enabled(!busy, egui::RadioButton::new(on, name))
-                                .on_hover_text(&row.bot.role.purpose);
-                            if pick.clicked() {
-                                self.picked = Some(row.bot.id);
-                            }
-                            ui.indent(row.bot.id, |ui| {
-                                let mut detail = row.description();
-                                if row.bot.paused {
-                                    detail.insert_str(0, "Paused · ");
+                let rest = if self.error.is_some() { 190. } else { 140. };
+                let message = controls::dialog_body(ui, rest, |ui| {
+                    ui.weak("The bot works on it from a new chat in the bot’s own folder.");
+                    ui.weak(match agents {
+                        [] => "No agents are open in it.".to_owned(),
+                        _ => format!(
+                            "Agents open in it: {}. They go on by themselves; the bot is told about them.",
+                            listed(agents)
+                        ),
+                    });
+                    ui.add_space(4.);
+                    let new = controls::ghost_button(ui, !busy, "New bot…");
+                    if new.on_hover_text("Set one up for this workspace").clicked() {
+                        asked = Some(Asked::NewBot);
+                    }
+                    egui::ScrollArea::vertical()
+                        .id_salt("hand-to-bot-list")
+                        .max_height((ctx.screen_rect().height() - 410.).clamp(90., 280.))
+                        .show(ui, |ui| {
+                            ui.set_width(ui.available_width());
+                            for row in bots {
+                                let on = self.picked == Some(row.bot.id);
+                                let name = &row.bot.role.name;
+                                let pick = ui
+                                    .add_enabled(!busy, egui::RadioButton::new(on, name))
+                                    .on_hover_text(&row.bot.role.purpose);
+                                if pick.clicked() {
+                                    self.picked = Some(row.bot.id);
                                 }
-                                let detail = RichText::new(detail).weak().size(12.);
-                                ui.add(egui::Label::new(detail).truncate());
-                            });
-                        }
-                    });
-                let caption = "What should it do with this? (optional)";
-                let caption = ui.label(RichText::new(caption).weak().size(12.5));
-                ui.add_enabled(
-                    !busy,
-                    egui::TextEdit::singleline(&mut self.goal)
-                        .hint_text("e.g. get it merged by Friday")
-                        .char_limit(GOAL_LIMIT)
-                        .desired_width(f32::INFINITY),
-                )
-                .labelled_by(caption.id);
-                let message = message(&self.path, &self.name, &self.goal, agents);
-                if let Ok(message) = &message {
-                    ui.collapsing("What the bot is told", |ui| {
-                        egui::ScrollArea::vertical()
-                            .id_salt("hand-to-bot-message")
-                            .max_height((ctx.screen_rect().height() - 410.).clamp(60., 130.))
-                            .show(ui, |ui| ui.weak(message));
-                    });
-                }
+                                ui.indent(row.bot.id, |ui| {
+                                    let mut detail = row.description();
+                                    if row.bot.paused {
+                                        detail.insert_str(0, "Paused · ");
+                                    }
+                                    let detail = RichText::new(detail).weak().size(12.);
+                                    ui.add(egui::Label::new(detail).truncate());
+                                });
+                            }
+                        });
+                    let caption = "What should it do with this? (optional)";
+                    let caption = ui.label(RichText::new(caption).weak().size(12.5));
+                    ui.add_enabled(
+                        !busy,
+                        egui::TextEdit::singleline(&mut self.goal)
+                            .hint_text("e.g. get it merged by Friday")
+                            .char_limit(GOAL_LIMIT)
+                            .desired_width(f32::INFINITY),
+                    )
+                    .labelled_by(caption.id);
+                    let message = message(&self.path, &self.name, &self.goal, agents);
+                    if let Ok(message) = &message {
+                        ui.collapsing("What the bot is told", |ui| {
+                            egui::ScrollArea::vertical()
+                                .id_salt("hand-to-bot-message")
+                                .max_height((ctx.screen_rect().height() - 410.).clamp(60., 130.))
+                                .show(ui, |ui| ui.weak(message));
+                        });
+                    }
+                    message
+                });
                 if let Some(error) = &self.error {
                     ui.colored_label(p.destructive, error);
                 }

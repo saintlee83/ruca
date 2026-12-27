@@ -569,7 +569,7 @@ impl Desktop {
         let modal = egui::Modal::new(Id::new("terminal-import"))
             .frame(controls::dialog_frame(ctx))
             .show(ctx, |ui| {
-                ui.set_width(460.);
+                controls::dialog_width(ui, 460.);
                 ui.heading(format!("Import from {name}"));
                 let about = "Review the settings that will change. Nothing has changed yet.";
                 ui.label(RichText::new(about).weak());

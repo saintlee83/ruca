@@ -852,8 +852,26 @@ pub(crate) fn row_at(
     response
 }
 
+/// Starts a new line in a row that wraps when the button does not fit in this one. The scope it
+/// is drawn in has only the rest of the line, down to a column of single letters.
+fn wrap_before(ui: &mut Ui, label: &str) {
+    let layout = ui.layout();
+    if !layout.is_horizontal() || !layout.main_wrap() {
+        return;
+    }
+    let font = egui::TextStyle::Button.resolve(ui.style());
+    let text = ui
+        .painter()
+        .layout_no_wrap(label.to_owned(), font, Color32::PLACEHOLDER);
+    let wide = text.size().x + 2.0 * ui.spacing().button_padding.x;
+    if wide > ui.available_size_before_wrap().x && ui.cursor().left() > ui.max_rect().left() {
+        ui.end_row();
+    }
+}
+
 /// The single affirmative action of a flow.
 pub fn primary_button(ui: &mut Ui, enabled: bool, label: &str) -> Response {
+    wrap_before(ui, label);
     let p = theme::palette(ui.ctx());
     ui.scope(|ui| {
         let ink = Stroke {
@@ -886,6 +904,7 @@ pub fn primary_button(ui: &mut Ui, enabled: bool, label: &str) -> Response {
 
 /// An action that deletes or cannot be undone. Cancel and Close are never this.
 pub fn destructive_button(ui: &mut Ui, enabled: bool, label: &str) -> Response {
+    wrap_before(ui, label);
     let p = theme::palette(ui.ctx());
     ui.scope(|ui| {
         let widgets = &mut ui.visuals_mut().widgets;
@@ -949,7 +968,7 @@ fn confirm_with(
     let modal = egui::Modal::new(egui::Id::new(("confirm", id)))
         .frame(dialog_frame(ctx))
         .show(ctx, |ui| {
-            ui.set_width(400.0);
+            dialog_width(ui, 400.0);
             ui.label(egui::RichText::new(title).size(16.0).strong());
             ui.add(egui::Label::new(egui::RichText::new(body).size(13.0).weak()).wrap());
             ui.add_space(8.0);
@@ -984,6 +1003,7 @@ fn confirm_with(
 
 /// A quiet action: no fill or edge until hovered. Cancel, Close and Discard use this.
 pub fn ghost_button(ui: &mut Ui, enabled: bool, label: &str) -> Response {
+    wrap_before(ui, label);
     ui.scope(|ui| {
         let widgets = &mut ui.visuals_mut().widgets;
         widgets.inactive.weak_bg_fill = Color32::TRANSPARENT;
@@ -1117,6 +1137,29 @@ pub fn dialog_frame(ctx: &egui::Context) -> Frame {
         .shadow(ctx.style().visuals.window_shadow)
 }
 
+/// Makes a dialog `wide`, or as wide as the window leaves it with its frame and a gap around it.
+pub fn dialog_width(ui: &mut Ui, wide: f32) {
+    let room = ui.ctx().screen_rect().size() - vec2(64.0, 64.0);
+    ui.set_width(room.x.clamp(200.0, wide));
+    // A row of buttons fills the height of the frame before, also when the window got lower. More
+    // than that height it must not get either, or it would fill the window.
+    ui.set_max_height(room.y.min(ui.available_height()).max(0.0));
+}
+
+/// What a dialog says or asks: it scrolls where the window is too low for it. `rest` is what
+/// else the dialog has, its title, its buttons and its frame, which stay in view.
+pub fn dialog_body<R>(ui: &mut Ui, rest: f32, show: impl FnOnce(&mut Ui) -> R) -> R {
+    let room = (ui.ctx().screen_rect().height() - rest).max(60.0);
+    egui::ScrollArea::vertical()
+        .id_salt("dialog-body")
+        .auto_shrink([false, true])
+        .max_height(room)
+        // Else it keeps to the height of the frame before, when it had less to say.
+        .min_scrolled_height(room)
+        .show(ui, show)
+        .inner
+}
+
 /// A row of Orca's palette: what it names, a quieter detail, the section it opens when it
 /// differs from the row above, and a tag such as Current.
 #[derive(Default)]
@@ -1168,7 +1211,7 @@ pub fn palette(
     let modal = egui::Modal::new(id)
         .frame(dialog_frame(ctx).inner_margin(12))
         .show(ctx, |ui| {
-            ui.set_width(520.0);
+            dialog_width(ui, 520.0);
             let field_id = id.with("query");
             let pass = ctx.cumulative_pass_nr();
             let last = ui.data(|data| data.get_temp::<(u64, bool)>(field_id));
@@ -1269,9 +1312,11 @@ pub fn palette(
                 .and_then(|_| ui.data(|d| d.get_temp::<Glide>(glide_id)))
                 .filter(|glide| glide.pass + 1 >= pass);
             let height = held.map(|glide| glide.at(now));
+            // The field above the list and the keys under it stay in a low window.
+            let tallest = (ctx.screen_rect().height() - 130.0).clamp(60.0, LIST_HEIGHT);
             let mut area = egui::ScrollArea::vertical()
                 .auto_shrink([false, true])
-                .max_height(LIST_HEIGHT);
+                .max_height(tallest);
             if let Some(height) = height {
                 // Pinned both ways: egui keeps an area that scrolls at least 64pt tall.
                 area = area
@@ -1369,7 +1414,7 @@ pub fn palette(
                 None => show(ui),
             };
             if loading.is_some() {
-                let natural = list.content_size.y.min(LIST_HEIGHT);
+                let natural = list.content_size.y.min(tallest);
                 let next = match held {
                     Some(glide) if glide.to == natural => Glide { pass, ..glide },
                     Some(glide) => Glide {
@@ -1527,6 +1572,8 @@ pub fn column<R>(ui: &mut Ui, max_width: f32, add_contents: impl FnOnce(&mut Ui)
     .inner
 }
 
+#[cfg(test)]
+mod dialog_tests;
 #[cfg(test)]
 mod tests {
     use super::{Glide, handle_band, shortcodes};

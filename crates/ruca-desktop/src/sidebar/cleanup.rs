@@ -703,7 +703,7 @@ fn pick_step(ui: &mut Ui, pick: &mut Pick, height: f32) -> Option<Asked> {
             format!("No workspace can be deleted now: {why}."),
         );
     }
-    let left = (height - (ui.cursor().top() - top) - 62.0).max(ROW * 2.0);
+    let left = (height - (ui.cursor().top() - top) - 62.0).max(ROW);
     egui::ScrollArea::vertical()
         .auto_shrink(false)
         .max_height(left)

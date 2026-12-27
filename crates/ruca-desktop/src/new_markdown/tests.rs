@@ -75,7 +75,12 @@ fn first_save_names_the_note_and_preserves_the_split_and_the_existing_target() -
     send(&mut h, "taken");
     h.key_press(Key::Enter);
     h.run_steps(3);
-    h.get_by_label("A file with that name already exists.");
+    let error = h.get_by_label("A file with that name already exists.");
+    let place = error.rect();
+    // The dialog stays as high as it is.
+    h.run_steps(5);
+    let error = h.get_by_label("A file with that name already exists.");
+    assert_eq!(error.rect(), place);
     assert_eq!(fs::read_to_string(workspace.join("taken.md"))?, "existing");
     assert!(h.state().has_edits());
     h.get_by_label("Cancel").click();
