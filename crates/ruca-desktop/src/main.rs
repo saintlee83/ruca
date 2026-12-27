@@ -28,6 +28,7 @@ mod explorer;
 mod file_icons;
 mod find;
 mod focus;
+mod fold_words;
 mod fonts;
 mod format;
 mod github_refresh;
@@ -1201,6 +1202,7 @@ struct Desktop {
     revealed_at: Option<std::time::Instant>,
     /// The card the keyboard is on while the workspace list has it, by its place.
     list_cursor: Option<(Project, PathBuf)>,
+    list_keys: sidebar::ListKeys,
     /// The cards selected with a modifier, to be deleted together.
     picked: sidebar::picked::Picked,
     /// Orca's Add or Edit Quick Command dialog: the command's place when it is edited, and
@@ -1519,6 +1521,7 @@ impl Desktop {
             jump_to_top: false,
             revealed_at: None,
             list_cursor: None,
+            list_keys: Default::default(),
             picked: Default::default(),
             quick_edit: None,
             git_warning_dismissed: false,
@@ -3748,6 +3751,7 @@ impl Desktop {
     /// truncating existing output before the split settles at its saved width.
     fn prepare_window(&mut self, ctx: &egui::Context) {
         configure_shared_style(ctx);
+        fold_words::install(ctx);
         if let Some(zoom) = self.saved.zoom.filter(|value| value.is_finite()) {
             ctx.options_mut(|options| options.zoom_factor = zoom.clamp(0.5, 2.0));
         }
@@ -7079,7 +7083,8 @@ mod tests {
         h.state_mut().settings.card_project_icon = false;
         h.run_steps(3);
         assert!(h.query_by_label("Project icon · project").is_none());
-        assert!(h.query_all_by_label("project").count() >= 2);
+        h.get_by_label("project, pinned");
+        assert!(h.query_all_by_label("project").next().is_some());
         Ok(())
     }
 
@@ -8430,7 +8435,11 @@ mod tests {
         deleted(&mut harness);
         assert!(busy.path.exists() && busy_child.path.exists());
         std::fs::remove_file(busy.path.join("unsaved work"))?;
-        press(&mut harness, "busy/parent", egui::PointerButton::Secondary);
+        press(
+            &mut harness,
+            "busy/parent, delete failed",
+            egui::PointerButton::Secondary,
+        );
         harness.get_by_label("Delete").click();
         harness.run_steps(2);
         idle(&mut harness);
@@ -8495,7 +8504,11 @@ mod tests {
         harness.state_mut().next = Some(Navigation::Refresh);
         harness.run_steps(4);
         idle(&mut harness);
-        press(&mut harness, "pin/parent", egui::PointerButton::Secondary);
+        press(
+            &mut harness,
+            "pin/parent, pinned",
+            egui::PointerButton::Secondary,
+        );
         harness.get_by_label("Delete").click();
         harness.run_steps(2);
         idle(&mut harness);

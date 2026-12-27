@@ -28,6 +28,7 @@ pub(crate) fn header(
     let label = format!("{title}, {state}");
     let (rect, row) = controls::row(ui, 30.0, false, open.is_some(), fill, &label);
     if let Some(open) = open {
+        controls::folds(&row, open);
         icons::paint(
             ui.painter(),
             Rect::from_center_size(pos2(rect.left() + 12.0, rect.center().y), vec2(10.0, 10.0)),

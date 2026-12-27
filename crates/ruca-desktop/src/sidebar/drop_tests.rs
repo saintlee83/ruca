@@ -136,9 +136,27 @@ pub(super) fn path(h: &Window, branch: &str) -> PathBuf {
 fn meta<'a>(h: &'a Window, branch: &str) -> &'a Metadata {
     &h.state().metadata[&path(h, branch)]
 }
+/// The cards or headers of this name, which a screen reader is told more of.
+pub(super) fn cards_named<'h>(
+    h: &'h Window,
+    name: &'h str,
+) -> impl Iterator<Item = egui_kittest::Node<'h>> {
+    h.query_all_by(move |node| {
+        let label = node.label().unwrap_or_default();
+        let more = label.strip_prefix(name);
+        node.role() == egui::accesskit::Role::Button
+            && more.is_some_and(|more| more.is_empty() || more.starts_with(", "))
+    })
+}
+pub(super) fn card<'h>(h: &'h Window, name: &'h str) -> Option<egui_kittest::Node<'h>> {
+    let mut found = cards_named(h, name);
+    let first = found.next();
+    assert!(found.next().is_none(), "several are named {name}");
+    first
+}
 pub(super) fn point(h: &Window, label: &str) -> Pos2 {
-    h.get_all_by_label(label)
-        .find(|n| n.accesskit_node().role() == egui::accesskit::Role::Button)
+    cards_named(h, label)
+        .next()
         .unwrap_or_else(|| panic!("missing card or header {label}"))
         .rect()
         .center()
@@ -238,7 +256,7 @@ fn pin_reveals_the_section_keeps_status_and_only_pins_the_requested_card() -> io
     let mut h = paint(fixture(dir.path())?);
     h.get_by_label("Pinned").click();
     h.run_steps(2);
-    assert!(h.query_by_label("pinned").is_none());
+    assert!(card(&h, "pinned").is_none());
     drag(&mut h, "side", "Pinned");
     assert!(meta(&h, "side").pinned);
     assert!(!meta(&h, "child").pinned);
@@ -277,18 +295,18 @@ fn folded_header_changes_status_without_order_and_folds_survive_switching_views(
         Some(path(&h, "side").as_path())
     );
     assert!(h.state().settings.view.sort == Sort::Name && h.state().manual_switch.is_none());
-    assert!(h.query_by_label("side").is_none());
+    assert!(card(&h, "side").is_none());
     h.state_mut().settings.view.group = Group::Project;
     h.run_steps(3);
     h.get_by_label("Show 1 child workspace");
-    assert!(h.query_by_label("child").is_none());
+    assert!(card(&h, "child").is_none());
     h.state_mut().settings.view.group = Group::Status;
     h.run_steps(3);
-    assert!(h.query_by_label("side").is_none());
+    assert!(card(&h, "side").is_none());
     h.get_by_label("In review").click();
     h.run_steps(2);
     h.get_by_label("Show 1 child workspace");
-    assert!(h.query_by_label("child").is_none());
+    assert!(card(&h, "child").is_none());
     Ok(())
 }
 
@@ -424,15 +442,15 @@ fn project_filters_and_search_keep_shared_headers_scoped_and_preserve_hidden_ran
         .hidden_projects
         .push(other.path.to_string_lossy().into_owned());
     let mut h = paint(app);
-    h.get_by_label("side");
-    assert!(h.query_by_label("Another card").is_none());
+    card(&h, "side").unwrap();
+    assert!(card(&h, "Another card").is_none());
     h.state_mut().settings.hidden_projects.clear();
     h.state_mut()
         .settings
         .project_filter
         .push(project.path.to_string_lossy().into_owned());
     h.run_steps(2);
-    assert!(h.query_by_label("Another card").is_none());
+    assert!(card(&h, "Another card").is_none());
     h.state_mut().filter = "repo".into();
     h.run_steps(2);
     drag(&mut h, "side", "In review");
@@ -451,7 +469,7 @@ fn project_filters_and_search_keep_shared_headers_scoped_and_preserve_hidden_ran
     h.state_mut().settings.view.group = Group::Project;
     h.run_steps(3);
     h.get_by_label("Saved group");
-    assert!(h.query_by_label("side").is_none());
+    assert!(card(&h, "side").is_none());
     assert!(h.state().collapsed.contains(&group_key("group")));
     Ok(())
 }
@@ -577,7 +595,7 @@ fn ungrouped_cards_follow_pins_and_recent_activity_across_projects() -> io::Resu
     );
     h.get_by_label("Pinned");
     assert!(h.query_by_label("No status").is_none());
-    assert!(h.query_by_label("repo").is_none());
+    assert!(card(&h, "repo").is_none());
     let saved = h.state().snapshot(&h.ctx);
     assert_eq!(
         saved.workspace_tabs(&review).unwrap().last_activity_at,
@@ -651,12 +669,12 @@ fn pr_sections_match_the_exact_checkout_and_cannot_rewrite_review_state() -> io:
     assert!(h.state().ordering.is_none());
     h.get_by_label("In review").click();
     h.run_steps(3);
-    assert!(h.query_by_label("review").is_none());
+    assert!(card(&h, "review").is_none());
     let review = path(&h, "review");
     h.state_mut().workspace = Some(review);
     h.state_mut().scroll_to_current = true;
     h.run_steps(3);
-    h.get_by_label("review");
+    card(&h, "review").unwrap();
     let changed = h
         .state_mut()
         .workspaces
@@ -707,7 +725,7 @@ fn manual_drag_restores_recent_and_filtered_views_never_reorder_hidden_cards() -
     assert_eq!(h.state().settings.view.sort, Sort::Recent);
     h.state_mut().settings.hide_primary_workspaces = true;
     h.run_steps(3);
-    assert!(h.query_by_label("main").is_none());
+    assert!(card(&h, "main").is_none());
     drag(&mut h, "side", "review");
     assert_eq!(h.state().settings.view.sort, Sort::Recent);
     assert_eq!(h.state().active_filters(), 1);
@@ -791,8 +809,8 @@ fn source_filters_and_the_visibility_dialog_keep_choices_scoped_to_each_project(
     );
     configure_style(&h.ctx);
     h.run_steps(3);
-    assert!(h.query_by_label("side").is_none());
-    assert!(h.query_by_label("review").is_none());
+    assert!(card(&h, "side").is_none());
+    assert!(card(&h, "review").is_none());
     point(&h, "child");
     point(&h, "main");
     assert_eq!(h.state().active_filters(), 2);
@@ -819,7 +837,7 @@ fn source_filters_and_the_visibility_dialog_keep_choices_scoped_to_each_project(
     for label in ["main", "pinned", "side", "review"] {
         point(&h, label);
     }
-    assert!(h.query_by_label("child").is_none());
+    assert!(card(&h, "child").is_none());
     assert_eq!(h.state().store.workspaces(&project, false)?.len(), 5);
     let profile = h.state().store.profile_dir();
     h.state().snapshot(&h.ctx).store(profile)?;
@@ -851,8 +869,7 @@ fn pinned_copies_share_a_workspace_but_have_independent_hit_targets_and_no_keybo
     let mut h = paint(app);
     let pinned = path(&h, "pinned");
     let copies = |h: &Window| {
-        h.query_all_by_label("pinned")
-            .filter(|n| n.accesskit_node().role() == egui::accesskit::Role::Button)
+        cards_named(h, "pinned")
             .map(|n| (n.accesskit_node().id(), n.rect()))
             .collect::<Vec<_>>()
     };
@@ -927,17 +944,17 @@ fn detailed_cards_render_only_enabled_project_names_links_and_pr_titles() -> io:
     app.listings.insert(project.path.clone(), rows);
     app.settings.cards.style = display::Style::Review;
     let mut h = paint(app);
-    let card = h.get_by_label("review");
-    let height = card.rect().height();
+    let row = card(&h, "review").unwrap();
+    let height = row.rect().height();
     assert!(
-        card.accesskit_node()
+        row.accesskit_node()
             .description()
             .unwrap()
             .contains("Review change")
     );
     for label in ["GitHub #42", "APP-12"] {
         let chip = h.get_by_label(label).rect();
-        assert!(card.rect().contains_rect(chip));
+        assert!(row.rect().contains_rect(chip));
     }
     assert!(h.query_all_by_label("Project name · repo").count() >= 2);
     h.state_mut().settings.cards.issues = false;
@@ -946,11 +963,11 @@ fn detailed_cards_render_only_enabled_project_names_links_and_pr_titles() -> io:
     h.run_steps(3);
     assert!(h.query_by_label("GitHub #42").is_none());
     assert!(h.query_by_label("Project name · repo").is_none());
-    assert!(h.get_by_label("review").rect().height() < height);
+    assert!(card(&h, "review").unwrap().rect().height() < height);
     h.state_mut().settings.cards.issues = true;
     h.state_mut().settings.compact_cards = true;
     h.run_steps(3);
-    assert_eq!(h.get_by_label("review").rect().height(), 32.);
+    assert_eq!(card(&h, "review").unwrap().rect().height(), 32.);
     assert!(h.query_by_label("APP-12").is_none());
     Ok(())
 }

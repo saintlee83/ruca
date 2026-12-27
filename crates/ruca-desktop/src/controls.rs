@@ -382,6 +382,15 @@ pub fn fold(ctx: &egui::Context, id: egui::Id, open: bool, easing: fn(f32) -> f3
     ctx.animate_bool_with_time_and_easing(id, open, if open { 0.2 } else { 0.18 }, easing)
 }
 
+/// Tells a screen reader that a row opens and closes what is under it. It is no switch, which a
+/// list row that is not the current one is taken for.
+pub fn folds(row: &Response, open: bool) {
+    row.ctx.accesskit_node_builder(row.id, |node| {
+        node.clear_toggled();
+        node.set_expanded(open);
+    });
+}
+
 /// An egui collapsing section, told apart by `salt`, with the timing of [`fold`]. egui reads its
 /// time from the context's style, which hover and pop-ups share, before it draws the body: the
 /// style is changed for the header alone.
@@ -404,7 +413,9 @@ pub fn section<R>(
     restore();
     // The header owns its state, under an id of its own.
     let state = egui::collapsing_header::CollapsingState::load(&ctx, shown.header_response.id);
-    ctx.data_mut(|d| d.insert_temp(key, state.is_some_and(|s| s.is_open())));
+    let open = state.is_some_and(|s| s.is_open());
+    ctx.data_mut(|d| d.insert_temp(key, open));
+    folds(&shown.header_response, open);
     shown
 }
 

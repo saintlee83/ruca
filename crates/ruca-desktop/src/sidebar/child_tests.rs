@@ -1,6 +1,6 @@
 //! Exercise the rendered sidebar in isolation. No external project discovery,
 //! terminal program, or user profile is needed by these fixtures.
-use super::*;
+use super::{drop_tests::card, *};
 use crate::{Store, configure_style, tabs::Tabs};
 use egui_kittest::{
     Harness,
@@ -96,8 +96,8 @@ fn child_toggle_rolls_up_hidden_descendant_unread_without_selecting_the_parent()
             .unwrap()
             .contains("1 unread workspace")
     );
-    assert!(h.query_by_label("Nested").is_none());
-    assert!(h.query_by_label("Direct").is_none());
+    assert!(card(&h, "Nested").is_none());
+    assert!(card(&h, "Direct").is_none());
     assert_eq!(
         h.state().workspace.as_deref(),
         Some(root.join("other").as_path())
@@ -105,25 +105,28 @@ fn child_toggle_rolls_up_hidden_descendant_unread_without_selecting_the_parent()
     assert!(h.state().next.is_none());
     h.state_mut().collapse_projects();
     h.run_steps(2);
-    assert!(h.query_by_label("Parent").is_none());
+    assert!(card(&h, "Parent").is_none());
     h.state_mut().collapse_projects();
     h.run_steps(2);
     h.get_by_label("Show 2 child workspaces").click();
     h.run_steps(3);
-    h.get_by_label("Nested");
+    card(&h, "Nested").unwrap();
     assert!(h.state().metadata[&root.join("deep")].unread);
     assert!(h.state().renaming.is_none());
     Ok(())
 }
 
+/// Whether the mark of this colour is on the card.
 fn title_dot(h: &Window, title: &str, color: Color32) -> bool {
-    let rect = h.get_by_label(title).rect();
-    h.output().shapes.iter().any(|clipped| {
-        matches!(
-            &clipped.shape, egui::Shape::Circle(dot)
-                if rect.contains(dot.center) && dot.radius == 3.5 && dot.fill == color
-        )
-    })
+    let rect = card(h, title).unwrap().rect();
+    h.output()
+        .shapes
+        .iter()
+        .any(|clipped| match &clipped.shape {
+            egui::Shape::Circle(dot) => rect.contains(dot.center) && dot.fill == color,
+            egui::Shape::Path(path) => path.fill == color && rect.contains(path.points[0]),
+            _ => false,
+        })
 }
 
 #[test]
@@ -187,7 +190,17 @@ fn child_counts_prioritize_one_status_per_workspace_and_include_hidden_chat() ->
     h.state_mut().mark_items(&[ThreadKey::Chat(chat)], false);
     h.run_steps(2);
     let p = theme::palette(&h.ctx);
+    let told = |h: &Window, title: &str| card(h, title).unwrap().accesskit_node().label();
     assert!(!title_dot(&h, "Parent", p.unread));
+    assert_eq!(told(&h, "Parent").as_deref(), Some("Parent"));
+    let waiting = "Direct, unread, waiting for you";
+    assert_eq!(told(&h, "Direct").as_deref(), Some(waiting));
+    // The project tells it of all of them while it is folded.
+    h.state_mut().collapsed.insert(root.clone());
+    h.run_steps(2);
+    h.get_by_label("project, unread, waiting for you, working");
+    h.state_mut().collapsed.remove(&root);
+    h.run_steps(2);
     let toggle = h.get_by_label("Hide 2 child workspaces");
     let position = toggle.rect().right_center();
     let width = toggle.rect().width();
@@ -202,13 +215,15 @@ fn child_counts_prioritize_one_status_per_workspace_and_include_hidden_chat() ->
         "1 needs attention, 1 working\n4 agents: 1 needs attention, 2 working, 1 idle\n2 unread workspaces"
     );
     assert!(title_dot(&h, "Parent", p.unread));
+    let waiting = "Parent, unread, waiting for you";
+    assert_eq!(told(&h, "Parent").as_deref(), Some(waiting));
     assert_eq!(h.state().unread_threads(), 2);
     // Keep the count and full accessible status in a narrow pinned card.
     h.state_mut().metadata.get_mut(&root).unwrap().pinned = true;
     h.set_size(vec2(220., 880.)).run_steps(3);
     let toggle = h.get_by_label("Show 2 child workspaces");
     assert!(toggle.rect().width() < full);
-    assert!(toggle.rect().left() - h.get_by_label("Parent").rect().left() > 95.);
+    assert!(toggle.rect().left() - card(&h, "Parent").unwrap().rect().left() > 95.);
     assert!(
         toggle
             .accesskit_node()
@@ -228,6 +243,8 @@ fn child_counts_prioritize_one_status_per_workspace_and_include_hidden_chat() ->
     h.run_steps(2);
     assert!(!title_dot(&h, "Parent", p.unread));
     assert!(title_dot(&h, "Parent", p.status_warning));
+    let working = "Parent, working, pinned";
+    assert_eq!(told(&h, "Parent").as_deref(), Some(working));
     h.get_by_label("Show 2 child workspaces").click();
     h.run_steps(3);
     assert!(!title_dot(&h, "Parent", p.status_warning));
@@ -253,7 +270,7 @@ fn child_nested_folds_preserve_selection_order_and_reveal_only_the_active_branch
     assert_eq!(h.state().workspace.as_ref(), Some(&active));
     assert_eq!(h.state().card_order.len(), 2);
     assert_eq!(h.state().visible_workspace_position(), Some(0));
-    let parent = h.get_by_label("Parent").rect();
+    let parent = card(&h, "Parent").unwrap().rect();
     let p = theme::palette(&h.ctx);
     assert!(h.output().shapes.iter().any(|shape| matches!(&shape.shape,
         egui::Shape::Rect(r) if r.rect == parent && r.fill == p.worktree_sidebar_accent
@@ -265,7 +282,7 @@ fn child_nested_folds_preserve_selection_order_and_reveal_only_the_active_branch
     h.get_by_label("Show 2 child workspaces").click();
     h.run_steps(3);
     h.get_by_label("Show 1 child workspace");
-    assert!(h.query_by_label("Nested").is_none());
+    assert!(card(&h, "Nested").is_none());
     assert_eq!(h.state().visible_workspace_position(), Some(1));
     let ctx = h.ctx.clone();
     h.state_mut().run_command(&ctx, Command::FocusWorkspaces);
@@ -299,10 +316,10 @@ fn child_nested_folds_preserve_selection_order_and_reveal_only_the_active_branch
         children_key(&root.join("other")),
     ]);
     h.run_steps(2);
-    assert!(h.query_by_label("Parent").is_none());
+    assert!(card(&h, "Parent").is_none());
     h.state_mut().scroll_to_current = true;
     h.run_steps(3);
-    h.get_by_label("Nested");
+    card(&h, "Nested").unwrap();
     assert!(h.state().collapsed.contains(&group_key("extra")));
     assert!(
         h.state()
@@ -338,7 +355,7 @@ fn child_summary_tracks_filtering_and_reparenting_without_stale_marks() -> io::R
     assert!(!title_dot(&h, "Parent", p.unread));
     h.state_mut().filter = "nested".into();
     h.run_steps(2);
-    h.get_by_label("Nested");
+    card(&h, "Nested").unwrap();
     assert!(title_dot(&h, "Nested", p.unread));
     let app = h.state_mut();
     app.filter.clear();
@@ -350,8 +367,8 @@ fn child_summary_tracks_filtering_and_reparenting_without_stale_marks() -> io::R
     h.get_by_label("Show 2 child workspaces");
     h.get_by_label("Show 1 child workspace").click();
     h.run_steps(3);
-    assert!(h.query_by_label("Direct").is_none());
-    h.get_by_label("Nested");
+    assert!(card(&h, "Direct").is_none());
+    card(&h, "Nested").unwrap();
     assert_eq!(h.state().card_order[1].1, nested);
     Ok(())
 }
@@ -379,7 +396,7 @@ fn child_toggle_keyboard_handles_a_cycle_once_without_opening_or_renaming() -> i
     h.run_steps(2);
     h.key_press(Key::Enter);
     h.run_steps(3);
-    h.get_by_label("Nested");
+    card(&h, "Nested").unwrap();
     assert_eq!(h.state().card_order.len(), 5);
     assert!(h.state().next.is_none() && h.state().renaming.is_none());
     Ok(())
@@ -435,7 +452,7 @@ fn child_disclosure_drag_cannot_reparent_the_card_behind_it() -> io::Result<()> 
     app.project.as_mut().unwrap().kind = ProjectKind::Git;
     let mut h = paint(app);
     let source = h.get_by_label("Hide 1 child workspace").rect().center();
-    let target = h.get_by_label("Other").rect().center();
+    let target = card(&h, "Other").unwrap().rect().center();
     for (pos, pressed) in [(source, Some(true)), (target, None), (target, Some(false))] {
         h.input_mut().events.push(egui::Event::PointerMoved(pos));
         if let Some(pressed) = pressed {
@@ -454,7 +471,7 @@ fn child_disclosure_drag_cannot_reparent_the_card_behind_it() -> io::Result<()> 
             );
         }
     }
-    h.get_by_label("Nested");
+    card(&h, "Nested").unwrap();
     assert_eq!(
         h.state().metadata[&root.join("work")].parent.as_ref(),
         Some(&root)
@@ -712,6 +729,77 @@ fn a_worktree_whose_path_cannot_be_decoded_is_named_at_its_project() -> io::Resu
 }
 
 #[test]
+fn why_a_scan_failed_is_read_and_copied_by_key() -> io::Result<()> {
+    let temp = tempfile::tempdir()?;
+    let mut h = crate::tests::window(temp.path())?;
+    let folder = temp.path().join("beta");
+    fs::create_dir(&folder)?;
+    let app = h.state_mut();
+    let beta = app.store.add(&folder)?;
+    app.projects.push(beta.clone());
+    let why: Vec<_> = (0..40).map(|n| format!("fatal: line {n}")).collect();
+    let listing = Listing {
+        failed: Some(why.join("\n")),
+        ..Default::default()
+    };
+    app.listings.insert(beta.path, listing);
+    (app.listings_job, app.listings_stale) = (None, false);
+    let mark = "Worktree scan failed for beta. Retry scan";
+    let press = |h: &mut Window, key| {
+        h.key_press(key);
+        h.run_steps(5);
+    };
+    let focus = |h: &Window| {
+        let node = h.query_by(|node| node.is_focused());
+        node.and_then(|node| node.accesskit_node().label())
+    };
+    let words = |h: &Window| {
+        h.output().shapes.iter().find_map(|s| match &s.shape {
+            egui::Shape::Text(text) if text.galley.text().contains("line 39") => Some(text.pos.y),
+            _ => None,
+        })
+    };
+    h.run_steps(2);
+    let node = h.get_by_label(mark);
+    let told = node.accesskit_node().description().unwrap();
+    assert!(told.contains("scan worktrees. fatal: line 0\n") && told.contains("line 39"));
+    node.focus();
+    h.run_steps(2);
+    press(&mut h, Key::Enter);
+    // It scans nothing yet. What Git said is told, and the keys scroll it.
+    assert!(h.state().listings_job.is_none() && !h.state().listings_stale);
+    let mut heard = h
+        .query_all_by(|node| node.live() == egui::accesskit::Live::Polite)
+        .filter_map(|n| n.accesskit_node().value());
+    assert!(heard.any(|text| text == told));
+    drop(heard);
+    assert_eq!(focus(&h).as_deref(), Some("Details"));
+    let top = words(&h).unwrap();
+    press(&mut h, Key::ArrowDown);
+    press(&mut h, Key::End);
+    assert!(words(&h).unwrap() < top - 100.);
+    press(&mut h, Key::Tab);
+    assert_eq!(focus(&h).as_deref(), Some("Retry scan"));
+    press(&mut h, Key::ArrowDown);
+    assert_eq!(focus(&h).as_deref(), Some("Copy details"));
+    press(&mut h, Key::Enter);
+    h.get_by_label("Copied details");
+    assert_eq!((words(&h), focus(&h).as_deref()), (None, Some(mark)));
+    assert!(h.state().listings_job.is_none() && !h.state().listings_stale);
+    press(&mut h, Key::Enter);
+    press(&mut h, Key::Tab);
+    assert_eq!(focus(&h).as_deref(), Some("Retry scan"));
+    press(&mut h, Key::Enter);
+    let deadline = Instant::now() + Duration::from_secs(90);
+    while h.query_by_label(mark).is_some() {
+        assert!(Instant::now() < deadline, "it did not scan again");
+        std::thread::sleep(Duration::from_millis(10));
+        h.step();
+    }
+    Ok(())
+}
+
+#[test]
 fn the_command_folds_the_children_of_the_open_workspace_or_else_its_parent_s() -> io::Result<()> {
     let temp = tempfile::tempdir()?;
     let (mut app, root) = tree(temp.path())?;
@@ -734,16 +822,16 @@ fn the_command_folds_the_children_of_the_open_workspace_or_else_its_parent_s() -
             .contains(&children_key(&root.join(path)))
     };
     toggle(&mut h, "work");
-    assert!(own(&h, "work") && h.query_by_label("Nested").is_none());
+    assert!(own(&h, "work") && card(&h, "Nested").is_none());
     toggle(&mut h, "work");
-    assert!(!own(&h, "work") && h.query_by_label("Nested").is_some());
+    assert!(!own(&h, "work") && card(&h, "Nested").is_some());
     // One without children folds its parent, and unfolds it while it is out of sight itself.
     h.state_mut().sidebar_open = false;
     toggle(&mut h, "deep");
-    assert!(own(&h, "work") && h.query_by_label("Nested").is_none());
+    assert!(own(&h, "work") && card(&h, "Nested").is_none());
     assert!(!h.state().sidebar_open);
     toggle(&mut h, "deep");
-    assert!(!own(&h, "work") && h.query_by_label("Nested").is_some());
+    assert!(!own(&h, "work") && card(&h, "Nested").is_some());
     assert!(h.state().sidebar_open);
     // The card with the list's keyboard comes first.
     let row = h.state().card_order[0].clone();

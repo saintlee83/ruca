@@ -4335,6 +4335,8 @@ impl Desktop {
                 self.card_order = self.listed_order();
                 let at = self.visible_workspace_position().unwrap_or(0);
                 self.list_cursor = self.card_order.get(at).cloned();
+                // Brings the card into view again, too, if it was marked and scrolled away.
+                self.list_keys = Default::default();
                 ui_focus_release(ctx);
             }
             Command::HistoryBack => self.step_history(true),

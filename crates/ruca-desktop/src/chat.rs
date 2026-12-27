@@ -59,7 +59,7 @@ pub(crate) mod model_choice;
 pub(crate) mod model_lists;
 pub(crate) mod naming;
 mod notices;
-mod outputs;
+pub(crate) mod outputs;
 mod picker;
 mod pictures;
 #[cfg(target_os = "macos")]

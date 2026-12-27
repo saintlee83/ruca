@@ -261,7 +261,10 @@ fn kept(path: &Path, why: &io::Error) -> io::Error {
 impl Desktop {
     /// `workspace.delete`: asks about the workspace that the list's keyboard is on.
     pub(crate) fn delete_listed(&mut self, ctx: &egui::Context) {
-        let Some((project, path)) = self.list_cursor.clone() else {
+        if Self::mark_moves(ctx) {
+            return;
+        }
+        let Some((project, path)) = self.marked_in_sight() else {
             return;
         };
         if self.project.as_ref() == Some(&project) {
