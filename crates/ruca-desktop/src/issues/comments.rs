@@ -7,11 +7,15 @@ use eframe::egui::{self, RichText, Ui};
 use egui_commonmark::CommonMarkCache;
 use ruca_workspace::github::{
     issues::Remote,
-    people::{Item, comments::Shown},
+    people::{
+        Item,
+        comments::{self as people, Shown},
+    },
     pull_details::{
         Collection,
         marks::{LIMIT, Note},
     },
+    timeline::Timeline,
 };
 use serde_json::Value;
 use std::{
@@ -62,7 +66,7 @@ fn link(page: &str, (source, id): Key) -> String {
 }
 
 /// How long ago that was, with the exact local time under the pointer.
-fn when(ui: &mut Ui, time: &str) {
+pub(super) fn when(ui: &mut Ui, time: &str) {
     let Ok(at) = time.parse::<jiff::Timestamp>() else {
         ui.weak(time);
         return;
@@ -143,13 +147,17 @@ pub(crate) fn unfolded(
     open
 }
 
-/// What GitHub says of the comments on the page of an issue, which is read after them.
+/// What GitHub says of the comments on the page of an issue, and what happened between them,
+/// which is read after them.
 #[derive(Default)]
 pub(super) struct Notes {
     pub known: HashMap<String, Note>,
+    pub timeline: Timeline,
+    /// The comments were read since the events were asked for.
+    due: bool,
     /// The comments asked for since the page was read.
     asked: HashSet<String>,
-    reading: Option<Job<HashMap<String, Note>>>,
+    reading: Option<Job<people::Notes>>,
     error: Option<String>,
 }
 
@@ -158,6 +166,8 @@ impl Notes {
     pub fn again(&mut self) {
         *self = Self {
             known: std::mem::take(&mut self.known),
+            timeline: std::mem::take(&mut self.timeline),
+            due: true,
             ..Default::default()
         };
     }
@@ -166,7 +176,12 @@ impl Notes {
         if let Some(result) = self.reading.as_ref().and_then(Job::poll) {
             self.reading = None;
             match result {
-                Ok(read) => self.known.extend(read),
+                Ok((read, timeline)) => {
+                    self.known.extend(read);
+                    if let Some(timeline) = timeline {
+                        self.timeline = timeline;
+                    }
+                }
                 Err(error) => self.error = Some(error.to_string()),
             }
             ctx.request_repaint();
@@ -181,19 +196,20 @@ impl Notes {
             .take(LIMIT)
             .map(str::to_owned)
             .collect();
-        if missing.is_empty() {
+        let events = std::mem::take(&mut self.due);
+        if missing.is_empty() && !events {
             return;
         }
         self.asked.extend(missing.iter().cloned());
         let (path, item) = (path.to_owned(), item.clone());
-        self.reading = Some(Job::start(ctx, move || item.notes(&path, &missing)));
+        self.reading = Some(Job::start(ctx, move || item.notes(&path, &missing, events)));
     }
 
     /// Why nothing can be edited, over the comments.
     pub fn problem(&mut self, ui: &mut Ui) {
         let Some(error) = &self.error else { return };
         ui.weak(format!(
-            "Could not read which of these comments are yours. {error}"
+            "Could not read which of these comments are yours and what happened between them. {error}"
         ));
         if controls::ghost_button(ui, true, "Read them again").clicked() {
             self.again();

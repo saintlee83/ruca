@@ -124,9 +124,26 @@ impl Detail {
 
     /// The merge state and the changes to it in the Checks panel.
     pub(super) fn sidebar_actions(&mut self, ui: &mut Ui, path: &Path) {
-        people::apply(ui.ctx(), &mut self.header, self.loaded);
+        if people::apply(ui.ctx(), &mut self.header, self.loaded) {
+            self.conversation.reread();
+        }
         // What is below keeps its identity as the stack is read.
         ui.push_id("stack", |ui| self.stack.show(ui, path, &self.header, true));
+        self.lifecycle
+            .show(ui, path, &self.header, &mut self.merge, true);
+        (self.merge).show(ui, &self.header, self.lifecycle.methods());
+    }
+
+    /// The people, the merge state and the changes to them in the dialog of a list row.
+    pub(super) fn row_actions(&mut self, ui: &mut Ui, path: &Path) {
+        people::apply(ui.ctx(), &mut self.header, self.loaded);
+        // Who reviewed is not read for this, only who is asked to.
+        let reviews = Pages {
+            loaded: true,
+            ..Default::default()
+        };
+        people::show(ui, path, &self.header, &reviews);
+        ui.separator();
         self.lifecycle
             .show(ui, path, &self.header, &mut self.merge, true);
         (self.merge).show(ui, &self.header, self.lifecycle.methods());
@@ -154,7 +171,9 @@ impl Detail {
         mut links: Option<&mut crate::issues::workspaces::Links>,
     ) -> (bool, Option<String>) {
         let p = theme::palette(ui.ctx());
-        people::apply(ui.ctx(), &mut self.header, self.loaded);
+        if people::apply(ui.ctx(), &mut self.header, self.loaded) {
+            self.conversation.reread();
+        }
         let rev = &self.header.revision;
         let item = &self.header.item;
         if let Some(comment) = line_comment::collect(ui.ctx(), rev) {

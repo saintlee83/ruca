@@ -97,6 +97,7 @@ impl Marks {
                 Ok(read) => {
                     self.known.threads = read.threads;
                     self.known.may_edit = read.may_edit;
+                    self.known.timeline = read.timeline;
                     self.known.reactions.extend(read.reactions);
                     self.known.notes.extend(read.notes);
                 }

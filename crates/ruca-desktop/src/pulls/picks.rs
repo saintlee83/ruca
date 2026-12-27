@@ -12,7 +12,10 @@ use crate::{
     toast,
 };
 use eframe::egui::{self, Ui};
-use ruca_workspace::github::pull_details::{Header, Revision};
+use ruca_workspace::github::{
+    pull_details::{Header, Revision},
+    timeline::Event,
+};
 use serde_json::Value;
 use std::{
     collections::{BTreeSet, HashSet},
@@ -59,6 +62,15 @@ impl Picks {
             Who::All => true,
             Who::Humans => entry.all().any(|item| !comments::bot(item)),
             Who::Bots => entry.all().any(comments::bot),
+        }
+    }
+
+    /// Whether something that happened besides the comments is by those asked for.
+    pub fn takes(&self, event: &Event) -> bool {
+        match self.who {
+            Who::All => true,
+            Who::Humans => !event.bot,
+            Who::Bots => event.bot,
         }
     }
 

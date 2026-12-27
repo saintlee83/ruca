@@ -8,6 +8,7 @@ use super::{
     controls,
     images::Images,
     people, start, theme,
+    timeline::Between,
 };
 use crate::{icons::Icon, pulls::edit, toast};
 use eframe::egui::{self, RichText, Ui};
@@ -22,7 +23,11 @@ use ruca_workspace::{
     },
 };
 use serde_json::{Value, json};
-use std::{collections::HashSet, io, path::Path};
+use std::{
+    collections::{BTreeMap, HashSet},
+    io,
+    path::Path,
+};
 
 #[derive(Default)]
 pub(super) struct Outcome {
@@ -114,6 +119,8 @@ pub(super) struct Details {
     page: u32,
     next: Option<u32>,
     comments: Vec<Value>,
+    /// When the last comment of each page read so far was written.
+    ends: BTreeMap<u32, String>,
     /// A new comment can land after several unread pages. Show the confirmed response
     /// immediately and remove its copy once that page is read.
     posted: Vec<Value>,
@@ -159,6 +166,7 @@ impl Details {
             comment: Editor::default(),
             edits: Edits::default(),
             notes: Notes::default(),
+            ends: BTreeMap::new(),
             opened: HashSet::new(),
             leaving: false,
             refresh_on_resume: false,
@@ -264,6 +272,10 @@ impl Details {
                 self.posted
                     .retain(|new| !self.comments.iter().any(|c| c["id"] == new["id"]));
                 self.page = page;
+                if let Some(last) = self.comments.last() {
+                    let at = comments::written(last).to_owned();
+                    self.ends.insert(page, at);
+                }
                 self.next = value["nextPage"]
                     .as_u64()
                     .and_then(|n| u32::try_from(n).ok());
@@ -392,7 +404,12 @@ impl Details {
     ) -> Outcome {
         self.poll(issue, ui.ctx());
         self.edits.poll(ui.ctx());
+        let updated = issue.updated.clone();
         issue.apply_people(self.remote, ui.ctx());
+        if issue.updated != updated {
+            // What was just changed here has happened too.
+            self.notes.again();
+        }
         if self.refresh_on_resume && !self.busy() {
             self.refresh_on_resume = false;
             if self.error.is_none() {
@@ -686,13 +703,24 @@ impl Details {
                 self.notes.poll(ui.ctx(), path, &item, rows);
             }
             self.notes.problem(ui);
+            // What happened after the last comment of a page stands on the next one.
+            let end = |page: u32| self.ends.get(&page).map(String::as_str);
+            let first = self.comments.first().map(comments::written);
+            let from = self.page.checked_sub(1).filter(|page| *page > 0);
+            let from = from
+                .and_then(|page| end(page).or(first))
+                .unwrap_or_default();
+            let to = self.next.and(end(self.page));
+            let mut between = Between::new(&self.notes.timeline, from, to);
             for (at, comment) in self.comments.iter().chain(&self.posted).enumerate() {
                 if at == self.comments.len() {
                     ui.weak("Posted on a later page");
                 }
+                between.until(ui, comments::written(comment), |_| true);
                 let (edits, notes, opened) = (&mut self.edits, &self.notes, &mut self.opened);
                 comment_card(ui, markdown, path, &item, comment, (edits, notes, opened));
             }
+            between.finish(ui, |_| true);
             if !busy {
                 let rows = self.comments.iter().chain(&self.posted);
                 let here = |id| rows.clone().any(|row| row["id"] == id);
@@ -1441,5 +1469,46 @@ mod tests {
         assert_eq!(h.state().issue.body, "Refreshed");
         assert_eq!(h.state().detail.comment.text, "Only on this issue");
         assert!(!h.state().detail.can_refresh_automatically());
+    }
+
+    #[test]
+    fn what_happened_stands_on_the_page_of_the_comments_of_its_time() {
+        use ruca_workspace::github::timeline::{Event, Kind as What, Timeline};
+        let mut ui = fixture();
+        let event = |day: u8, kind| Event {
+            at: format!("2026-01-0{day}T08:00:00Z"),
+            actor: "ada".into(),
+            bot: false,
+            kind,
+            subject: None,
+        };
+        let events = vec![
+            event(1, What::Closed),
+            event(3, What::Reopened),
+            event(5, What::NotPlanned),
+        ];
+        let mut read = |page: u32, day: u8, next: Option<u32>| {
+            let mut one = comment(u64::from(page));
+            one["created_at"] = format!("2026-01-0{day}T08:00:00Z").into();
+            let answer = json!({"issue":item("Original"),"items":[one],"nextPage":next});
+            let data = ui.state_mut();
+            let detail = &mut data.detail;
+            (detail.accept(Action::Read(page), answer, &mut data.issue)).unwrap();
+            detail.notes.timeline = Timeline {
+                events: events.clone(),
+                cut: false,
+            };
+            ui.run_steps(3);
+            [
+                "@ada closed this",
+                "@ada reopened this",
+                "@ada closed this as not planned",
+            ]
+            .map(|label| ui.query_by_label(label).is_some())
+        };
+        assert_eq!(read(1, 2, Some(2)), [true, false, false]);
+        assert_eq!(read(2, 4, Some(3)), [false, true, false]);
+        assert_eq!(read(3, 6, None), [false, false, true]);
+        assert_eq!(read(1, 2, None), [true, true, true]);
     }
 }

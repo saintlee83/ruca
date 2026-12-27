@@ -7,9 +7,15 @@ use super::{
     lifecycle::{refusal, send_graph},
     repository, token,
 };
-use crate::{accounts::Access, github::manage};
+use crate::{
+    accounts::Access,
+    github::{
+        manage,
+        timeline::{self, Timeline},
+    },
+};
 use serde_json::{Value, json};
-use std::{collections::HashMap, io, path::Path};
+use std::{collections::HashMap, io, path::Path, sync::Arc};
 
 /// The comments and reviews that one call reads.
 pub const LIMIT: usize = 100;
@@ -19,12 +25,12 @@ const THREAD_PAGES: usize = 30;
 const THREADS: &str = r#"query RucaReviewThreads($owner:String!,$repo:String!,$number:Int!,$after:String){
   repository(owner:$owner,name:$repo){nameWithOwner pullRequest(number:$number){number viewerCanUpdate
     reviewThreads(first:100,after:$after){pageInfo{hasNextPage endCursor}
-      nodes{id isResolved comments(first:1){nodes{id}}}}}}
+      nodes{id isResolved comments(first:1){nodes{id}}}}EVENTS}}
 }"#;
-const NODES: &str = r#"query($ids:[ID!]!){nodes(ids:$ids){id
+pub(in crate::github) const NODES: &str = r#"nodes(ids:$ids){id
   ... on Reactable{reactionGroups{content viewerHasReacted reactors{totalCount}}}
   ... on Comment{viewerDidAuthor} ... on Updatable{viewerCanUpdate}
-  ... on Minimizable{isMinimized minimizedReason}}}"#;
+  ... on Minimizable{isMinimized minimizedReason}}"#;
 const NODE: &str = "query($id:ID!){node(id:$id){id ... on PullRequestReviewThread{isResolved} ... on Reactable{reactionGroups{content viewerHasReacted reactors{totalCount}}}}}";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -60,6 +66,7 @@ pub struct Marks {
     pub notes: HashMap<String, Note>,
     /// Whether the account may edit the title and the description. None is not known.
     pub may_edit: Option<bool>,
+    pub timeline: Arc<Timeline>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -92,7 +99,7 @@ fn reactions(node: &Value) -> Vec<Reaction> {
         .collect()
 }
 
-type Nodes = (HashMap<String, Vec<Reaction>>, HashMap<String, Note>);
+pub(in crate::github) type Nodes = (HashMap<String, Vec<Reaction>>, HashMap<String, Note>);
 
 /// The reactions and notes of the first `LIMIT` of these comments and reviews.
 pub(in crate::github) fn read_nodes(
@@ -101,7 +108,13 @@ pub(in crate::github) fn read_nodes(
     nodes: &[String],
 ) -> io::Result<Nodes> {
     let ids = &nodes[..nodes.len().min(LIMIT)];
-    let data = manage::graph_operation(base, NODES, None, json!({"ids":ids}), token)?;
+    let query = format!("query($ids:[ID!]!){{{NODES}}}");
+    let data = manage::graph_operation(base, &query, None, json!({"ids":ids}), token)?;
+    told(&data)
+}
+
+/// What an answer to [`NODES`] says of each comment and review.
+pub(in crate::github) fn told(data: &Value) -> io::Result<Nodes> {
     let mut read = Nodes::default();
     for node in data["nodes"].as_array().ok_or_else(incomplete)? {
         // A comment deleted meanwhile is null.
@@ -160,13 +173,15 @@ impl Revision {
         let (owner, repo) = repository(base)?.split_once('/').ok_or_else(incomplete)?;
         let mut after = Value::Null;
         for page in 1.. {
-            let data = manage::graph_operation(
-                base,
-                THREADS,
-                Some("RucaReviewThreads"),
-                json!({"owner":owner,"repo":repo,"number":self.number,"after":after}),
-                token,
-            )?;
+            let vars = json!({"owner":owner,"repo":repo,"number":self.number,"after":after});
+            let query = |events: &str| THREADS.replace("EVENTS", events);
+            // What happened in between comes along with the first page.
+            let events = if page == 1 {
+                timeline::of_pull()
+            } else {
+                String::new()
+            };
+            let (data, whole) = timeline::joined(base, query, &events, &vars, token)?;
             let found = &data["repository"];
             let pull = &found["pullRequest"];
             if !found["nameWithOwner"]
@@ -177,6 +192,10 @@ impl Revision {
                 return Err(invalid("GitHub returned a different pull request."));
             }
             marks.may_edit = pull["viewerCanUpdate"].as_bool();
+            if page == 1 {
+                let item = (&*self.repo, self.number);
+                marks.timeline = Arc::new(timeline::read(base, token, item, pull, whole));
+            }
             let threads = &pull["reviewThreads"];
             for thread in threads["nodes"].as_array().ok_or_else(incomplete)? {
                 let (Some(node), Some(resolved)) =
@@ -336,6 +355,8 @@ mod tests {
     fn threads_and_reactions_are_read_for_the_selected_pull_request_only() {
         let page = |name: &str, node: &str, next: bool| {
             json!({"data":{"repository":{"nameWithOwner":name,"pullRequest":{"number":7,"viewerCanUpdate":false,
+                "timelineItems":{"pageInfo":{},"nodes":[
+                    {"__typename":"MergedEvent","createdAt":"2026-01-01T08:00:00Z"}]},
                 "reviewThreads":{"pageInfo":{"hasNextPage":next,"endCursor":"next"},
                     "nodes":[{"id":node,"isResolved":next,"comments":{"nodes":[{"id":format!("root-{node}")}]}}]}}}}})
             .to_string()
@@ -356,6 +377,9 @@ mod tests {
         };
         let (marks, requests) = serve(steps, read);
         let marks = marks.unwrap();
+        let asked = |at: usize| requests[at].payload["query"].as_str().unwrap();
+        assert!(asked(0).contains("timelineItems") && !asked(1).contains("timelineItems"));
+        assert_eq!(marks.timeline.events[0].kind, timeline::Kind::Merged);
         assert_eq!(requests[1].payload["variables"]["after"], "next");
         assert!(marks.threads["root-T1"].resolved && !marks.threads["root-T2"].resolved);
         assert_eq!(marks.threads["root-T2"].node, "T2");

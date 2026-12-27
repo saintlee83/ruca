@@ -158,21 +158,43 @@ fn a_duplicate_needs_another_issue_and_a_refusal_says_why_until_dismissed() {
     let (sent, reply) = fake(&ui.ctx, &item(7));
     click(&mut ui, "Status of #7: Open");
     click(&mut ui, "Close as duplicate…");
+    let found = [
+        issue(7, "Alpha", json!({})),
+        issue(8, "Beta", json!({"state":"closed"})),
+        issue(9, "Crash at start", json!({})),
+    ];
+    let shared = editor(&ui.ctx, &item(7));
+    let write = |ui: &mut Harness<Issues>, text: &str| {
+        // A fresh field takes the keyboard. What it asks GitHub for is answered here.
+        shared.lock().unwrap().duplicate = Some(Original::default());
+        ui.run_steps(2);
+        let mut editor = shared.lock().unwrap();
+        editor.duplicate.as_mut().unwrap().offer(&found, 7);
+        drop(editor);
+        ui.input_mut().events.push(egui::Event::Text(text.into()));
+        ui.run_steps(3);
+    };
     for (text, problem) in [
         ("#7", "Choose a different issue."),
-        ("x", "Use a whole issue number."),
+        ("#x", "Use a whole issue number."),
     ] {
-        let shared = editor(&ui.ctx, &item(7));
-        shared.lock().unwrap().duplicate = Some(String::new());
-        ui.input_mut().events.push(egui::Event::Text(text.into()));
-        ui.run_steps(2);
+        write(&mut ui, text);
         ui.get_by_label(problem);
         click(&mut ui, "Close as duplicate");
+        ui.get_by_label("Close as a duplicate of");
     }
+    // Words narrow the list, which leaves out the issue itself.
+    write(&mut ui, "a");
+    ui.get_by_label("#8 Beta (closed)");
+    assert!(ui.query_by_label_contains("Alpha (").is_none());
+    write(&mut ui, "start");
+    assert!(ui.query_by_label("#8 Beta (closed)").is_none());
+    // A choice still has to be confirmed, and a typed number is one too.
+    click(&mut ui, "#9 Crash at start (open)");
+    ui.get_by_label("Close as duplicate of #9");
+    write(&mut ui, "8");
     assert!(sent.lock().unwrap().is_empty());
-    editor(&ui.ctx, &item(7)).lock().unwrap().duplicate = Some("#8".into());
-    ui.run_steps(2);
-    click(&mut ui, "Close as duplicate");
+    click(&mut ui, "Close as duplicate of #8");
     reply
         .send(Err(io::Error::other("GitHub refused this change.")))
         .unwrap();

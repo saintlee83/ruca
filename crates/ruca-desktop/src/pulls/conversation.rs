@@ -8,6 +8,7 @@ use crate::{
     icons::{self, Icon},
     issues::{
         comments::{self, Key},
+        timeline::Between,
         workspaces::Links,
     },
     theme,
@@ -217,6 +218,20 @@ impl Conversation {
             || (comments::edits(ctx, path, &rev.url()).lock().unwrap()).sending()
     }
 
+    /// Has what stands around the comments read again, after a change made here.
+    pub(super) fn reread(&mut self) {
+        self.marked = false;
+    }
+
+    /// When the first comment that is not read yet was written, at the earliest.
+    fn read_until(&self) -> Option<&str> {
+        [&self.comments, &self.reviews, &self.threads]
+            .into_iter()
+            .filter(|pages| !pages.loaded || pages.next.is_some())
+            .map(|pages| pages.rows.last().map(comments::written).unwrap_or_default())
+            .min()
+    }
+
     pub(super) fn settled(&self) -> bool {
         self.comments.settled() && self.reviews.settled() && self.threads.settled()
     }
@@ -383,6 +398,8 @@ impl Conversation {
         // More that was read can change the height of what is out of view.
         let read = self.comments.version + self.reviews.version + self.threads.version;
         let many = (items.len() > MANY).then(|| read + marks.known.notes.len() as u64);
+        let timeline = marks.known.timeline.clone();
+        let mut between = page.then(|| Between::new(&timeline, "", self.read_until()));
         let mut tools = Tools {
             markdown: &mut self.markdown,
             drafts: &mut drafts,
@@ -407,7 +424,14 @@ impl Conversation {
                 resolved.push(entry);
                 continue;
             }
+            if let Some(between) = &mut between {
+                let at = comments::written(entry.item);
+                between.until(ui, at, |event| tools.picks.takes(event));
+            }
             place = tools.row(ui, entry, spot, many).or(place);
+        }
+        if let Some(between) = between {
+            between.finish(ui, |event| tools.picks.takes(event));
         }
         if !resolved.is_empty() {
             let title = RichText::new(format!("Resolved · {}", resolved.len()));
@@ -803,6 +827,9 @@ impl Tools<'_> {
         place
     }
 }
+
+#[cfg(test)]
+mod events;
 
 #[cfg(test)]
 mod tests {

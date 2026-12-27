@@ -19,6 +19,7 @@ pub use remote::repository_name;
 #[cfg(test)]
 pub(crate) mod service_test;
 pub mod sidebar;
+pub mod timeline;
 pub mod work_items;
 
 use crate::api::read_json;
