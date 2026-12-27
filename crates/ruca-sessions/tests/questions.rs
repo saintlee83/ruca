@@ -349,18 +349,24 @@ fn a_first_turn_keeps_its_session_however_it_ends_after_a_response() -> io::Resu
 
 #[test]
 fn a_message_that_a_hook_kept_from_claude_is_not_answered() -> io::Result<()> {
-    let f = Fixture::new()?;
-    f.send("held")?;
-    let turn = f.settled()?;
-    assert_eq!(
-        (&*turn.state, &*turn.answer, turn.error.as_deref()),
-        ("failed", "", Some("Blocked by hook: Frozen"))
-    );
-    let told: Vec<_> = turn.steps.iter().map(decided::words).collect();
-    let failed = "Claude SessionStart:startup hook failed (exit code 1): broken";
-    assert_eq!(told, [failed, "Blocked by hook: Frozen"]);
-    assert!(turn.steps.iter().all(|step| step.after() == Some(0)));
-    assert!(f.chats.thread(f.chat)?.is_some());
+    for older in [false, true] {
+        let f = Fixture::new()?;
+        if older {
+            fs::write(f.work.join("older"), "")?;
+        }
+        f.send("held")?;
+        let turn = f.settled()?;
+        assert_eq!(
+            (&*turn.state, &*turn.answer, turn.error.as_deref()),
+            ("failed", "", Some("Blocked by hook: Frozen")),
+            "{older}"
+        );
+        let told: Vec<_> = turn.steps.iter().map(decided::words).collect();
+        let failed = "Claude SessionStart:startup hook failed (exit code 1): broken";
+        assert_eq!(told, [failed, "Blocked by hook: Frozen"]);
+        assert!(turn.steps.iter().all(|step| step.after() == Some(0)));
+        assert!(f.chats.thread(f.chat)?.is_some());
+    }
     Ok(())
 }
 

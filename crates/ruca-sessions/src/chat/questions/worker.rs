@@ -348,6 +348,11 @@ impl Turn<'_> {
                     }
                 }
                 "result" => {
+                    // An older Claude tells only here that a hook kept the message from it.
+                    if decided.observe(&mut taken, Provider::Claude, &frame, answer.len()) {
+                        steps::long::place(&mut taken, answer.len());
+                        self.chats.store_steps(self.sid, &mut taken)?;
+                    }
                     if frame["is_error"] != false || frame["subtype"] != "success" {
                         let text = frame["result"].as_str().unwrap_or("");
                         limit.record(self.chats, Provider::Claude, self.sid, text);
@@ -380,7 +385,7 @@ impl Turn<'_> {
                 }
                 _ => {}
             }
-            let mut changed = decided.observe(&mut taken, Provider::Claude, &frame);
+            let mut changed = decided.observe(&mut taken, Provider::Claude, &frame, answer.len());
             changed |= steps::observe(&mut taken, Provider::Claude, &frame, crate::now());
             if changed {
                 steps::long::place(&mut taken, answer.len());

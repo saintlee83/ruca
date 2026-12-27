@@ -87,8 +87,8 @@ fn places_move_with_a_part_of_the_answer_that_is_written_anew() {
         ("AAA\nBBB", "AAAA\nBBB", [0, 4, 8, 8]),
         ("AAA\nBBB", "AAA\nBBBB", [0, 3, 8, 8]),
         ("AAA\nBBB", "\nBBB", [0, 0, 4, 4]),
-        // What is new stands after all of them.
-        ("AAA\nBBB", "AAA\nBBB\nC", [0, 3, 7, 7]),
+        // By a line of its own too.
+        ("AAA\nBBB", "AAA\nBBB\nC", [0, 3, 9, 9]),
         ("AAA\nBBB", "AAA\nBBB", [0, 3, 7, 7]),
     ] {
         let mut steps = [at(0), at(3), at(7), steer.clone()];
@@ -97,9 +97,36 @@ fn places_move_with_a_part_of_the_answer_that_is_written_anew() {
         assert_eq!(places(&steps), left.map(Some), "{now:?}");
         assert_eq!(moves, places(&steps) != before);
     }
-    let mut first = [at(0)];
-    assert!(!moved(&mut first, "", "All new"));
-    assert_eq!(first[0].after, Some(0));
+}
+
+#[test]
+fn a_part_that_opencode_goes_on_with_is_not_taken_for_a_new_one() -> std::io::Result<()> {
+    let mut parts = crate::chat::opencode::Parts::default();
+    let (mut answer, mut steps) = (String::new(), vec![]);
+    let mut wrote = |id: &str, text: &str, steps: &mut [Step]| {
+        let part = serde_json::json!({"id": id, "type": "text", "text": text});
+        let event = serde_json::json!({"type": "text", "part": part});
+        let new = parts.update(&event, &mut answer, &mut false, steps);
+        new.map(|new| (new, answer.len()))
+    };
+    assert_eq!(wrote("1", "AAA", &mut steps)?, (Some(false), 3));
+    steps.push(at(3));
+    assert_eq!(wrote("1", "AAA", &mut steps)?, (None, 3));
+    assert_eq!(wrote("1", "AAA\nBBB", &mut steps)?, (Some(true), 7));
+    assert_eq!(places(&steps), [Some(7)]);
+    assert_eq!(wrote("2", "C", &mut steps)?, (Some(false), 9));
+    assert_eq!(places(&steps), [Some(7)]);
+    // The first words of a part that was empty.
+    steps[0].after = Some(0);
+    let mut parts = crate::chat::opencode::Parts::default();
+    let mut answer = String::new();
+    for text in ["", "All new"] {
+        let part = serde_json::json!({"id": "1", "type": "text", "text": text});
+        let event = serde_json::json!({"type": "text", "part": part});
+        parts.update(&event, &mut answer, &mut false, &mut steps)?;
+    }
+    assert_eq!(places(&steps), [Some(7)]);
+    Ok(())
 }
 
 #[test]

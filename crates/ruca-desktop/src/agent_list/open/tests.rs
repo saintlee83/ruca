@@ -564,8 +564,10 @@ fn the_keys_of_the_search_field_go_through_the_rows() {
     settle(&mut h);
     h.get_by_label(ASKED);
     h.key_press(Key::Escape);
-    wait(&mut h, |h| h.ctx.memory(|m| m.has_focus(field)));
-    assert!(h.query_by_label(ASKED).is_none());
+    // The field may still have the keyboard from before the question.
+    wait(&mut h, |h| {
+        h.query_by_label(ASKED).is_none() && h.ctx.memory(|m| m.has_focus(field))
+    });
     assert!(!started(&mut h));
 }
 

@@ -60,13 +60,9 @@ pub(in crate::chat) fn behind(new: &mut [Step], said: usize) -> bool {
     calls.map(|step| step.after = Some(said)).count() > 0
 }
 
-/// OpenCode has a new part of the answer, on a line of its own, or wrote one anew: the places after
-/// that move with what follows it. Tells whether any did.
+/// OpenCode wrote a part of the answer anew: the places after that move with what follows it. Tells
+/// whether any did.
 pub(in crate::chat) fn moved(steps: &mut [Step], was: &str, now: &str) -> bool {
-    let more = now.strip_prefix(was);
-    if more.is_some_and(|more| was.is_empty() || more.is_empty() || more.starts_with('\n')) {
-        return false;
-    }
     let alike =
         |pairs: &mut dyn Iterator<Item = (u8, u8)>| pairs.take_while(|(a, b)| a == b).count();
     let start = alike(&mut was.bytes().zip(now.bytes()));

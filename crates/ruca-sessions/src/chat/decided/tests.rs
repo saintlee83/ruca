@@ -6,7 +6,7 @@ fn told(provider: Provider, events: &[Value]) -> Vec<(Option<Notice>, String)> {
     let turn = Uuid::nil();
     let mut steps = vec![];
     for event in events {
-        Tracker { db: &db, turn }.observe(&mut steps, provider, event);
+        Tracker { db: &db, turn }.observe(&mut steps, provider, event, 0);
     }
     steps
         .iter()
@@ -210,7 +210,7 @@ fn a_hook_that_fails_during_a_compaction_does_not_end_it() {
     let turn = Uuid::nil();
     let mut steps = vec![steps::step(COMPACTING, "")];
     let item = json!({"type":"item.completed","item":{"type":"error","message":"Old"}});
-    assert!(Tracker { db: &db, turn }.observe(&mut steps, Provider::Codex, &item));
+    assert!(Tracker { db: &db, turn }.observe(&mut steps, Provider::Codex, &item, 0));
     let told: Vec<_> = steps.iter().map(|step| &*step.action).collect();
     assert_eq!(told, ["Codex warning", COMPACTING]);
 }
@@ -227,15 +227,49 @@ fn a_hook_that_fails_in_ever_other_words_does_not_fill_the_turn() {
         let said = format!("{try_} {}", "long ".repeat(1000));
         let run = json!({"eventName":"postToolUse","status":"failed",
             "entries":[{"kind":"error","text":said}]});
-        decided.observe(&mut steps, Provider::Codex, &json!({"type":HOOK,"run":run}));
+        decided.observe(
+            &mut steps,
+            Provider::Codex,
+            &json!({"type":HOOK,"run":run}),
+            0,
+        );
     }
     assert_eq!(steps.len(), MANY);
     assert_eq!(steps[0].told().0.chars().count(), WORDS + 1);
     assert_eq!(steps[0].target.chars().count(), 201);
     // The one that says why nothing was done still has its place.
     let run = json!({"eventName":"userPromptSubmit","status":"blocked","entries":[]});
-    decided.observe(&mut steps, Provider::Codex, &json!({"type":HOOK,"run":run}));
+    decided.observe(
+        &mut steps,
+        Provider::Codex,
+        &json!({"type":HOOK,"run":run}),
+        0,
+    );
     assert_eq!(refused(&steps, "").unwrap(), "Blocked by hook.");
+}
+
+#[test]
+fn each_answer_that_a_stop_hook_sent_back_is_marked_whatever_it_says() {
+    let db = Connection::open_in_memory().unwrap();
+    let decided = Tracker {
+        db: &db,
+        turn: Uuid::nil(),
+    };
+    let claude = json!({"type":"user","isSynthetic":true,
+        "message":{"content":"Stop hook feedback:\n[check]: Verify it"}});
+    let codex = json!({"type":HOOK,"run":{"eventName":"stop","status":"blocked",
+        "entries":[{"kind":"feedback","text":"Verify it"}]}});
+    for (provider, event) in [(Provider::Claude, claude), (Provider::Codex, codex)] {
+        let mut steps = vec![];
+        for said in 0..2 * MANY {
+            // Told twice, it is still one.
+            assert!(decided.observe(&mut steps, provider, &event, said));
+            steps::long::place(&mut steps, said);
+            assert!(!decided.observe(&mut steps, provider, &event, said));
+        }
+        let places: Vec<_> = steps.iter().map(|step| step.after().unwrap()).collect();
+        assert_eq!(places, (0..2 * MANY).collect::<Vec<_>>());
+    }
 }
 
 #[test]
@@ -278,7 +312,7 @@ fn a_chat_has_a_warning_once_and_a_switch_in_each_turn() {
         let long = format!("{} end", "long ".repeat(60));
         for said in ["Old", &long, "model rerouted: a -> b (Why)"] {
             let item = json!({"type":"item.completed","item":{"type":"error","message":said}});
-            decided.observe(&mut steps, Provider::Codex, &item);
+            decided.observe(&mut steps, Provider::Codex, &item, 0);
         }
         let stored = serde_json::to_string(&steps).unwrap();
         db.execute(
