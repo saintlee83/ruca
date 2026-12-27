@@ -182,7 +182,7 @@ impl Online {
         let ended = loop {
             match child.try_wait() {
                 Ok(None) if self.stopped() => {
-                    stop(&mut child);
+                    stop(&mut child, GRACE);
                     break Err(io::ErrorKind::Interrupted.into());
                 }
                 Ok(None) => std::thread::sleep(Duration::from_millis(20)),
@@ -270,7 +270,7 @@ fn within(mut cmd: Command, command: &str, limit: Duration) -> io::Result<ExitSt
     match ended_within(&mut child, limit)? {
         Some(status) => Ok(status),
         None => {
-            stop(&mut child);
+            stop(&mut child, GRACE);
             Err(io::Error::new(
                 io::ErrorKind::TimedOut,
                 format!("Git {command} took longer than {limit:?}"),
@@ -293,8 +293,12 @@ pub(crate) fn ended_within(
     }
 }
 
-/// Stops a child that leads its own process group, and the group with it.
-pub(crate) fn stop(child: &mut Child) {
+/// How long a child that is stopped has to end, before it is killed and after that.
+pub(crate) const GRACE: Duration = Duration::from_secs(2);
+
+/// Stops a child that leads its own process group, and the group with it. One that waits for a disk
+/// which does not answer can stay for all that.
+pub(crate) fn stop(child: &mut Child, grace: Duration) {
     #[cfg(unix)]
     {
         let group = -(child.id() as i32);
@@ -303,14 +307,14 @@ pub(crate) fn stop(child: &mut Child) {
         // SAFETY: as above. What is halted hears the first signal once it goes on.
         unsafe { libc::kill(group, libc::SIGCONT) };
         // Asked first, Git removes its lock files.
-        if matches!(ended_within(child, Duration::from_secs(2)), Ok(Some(_))) {
+        if matches!(ended_within(child, grace), Ok(Some(_))) {
             return;
         }
         // SAFETY: as above.
         unsafe { libc::kill(group, libc::SIGKILL) };
     }
     let _ = child.kill();
-    let _ = child.wait();
+    let _ = ended_within(child, grace);
 }
 
 /// Halts a child that leads its own process group, and the group with it, or lets them go on.

@@ -47,7 +47,7 @@ impl Store {
         activate: impl FnOnce() -> io::Result<T>,
     ) -> io::Result<T> {
         let lock = self.catalog_lock()?;
-        lock.lock_shared()?;
+        crate::reach::lock_catalog(&lock, true)?;
         if !self.plugin_system_enabled()? {
             return Err(io::Error::new(
                 io::ErrorKind::PermissionDenied,

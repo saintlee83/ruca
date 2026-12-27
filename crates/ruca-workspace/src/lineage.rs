@@ -2,6 +2,7 @@ pub mod archive;
 pub mod branch;
 pub mod cleanup;
 pub mod force;
+mod made;
 mod origins;
 mod records;
 pub mod registration;
@@ -63,9 +64,10 @@ impl Store {
             .collect())
     }
     pub fn set_parent(&self, p: &Project, child: &Path, parent: Option<&Path>) -> io::Result<()> {
+        // Not under the lock, which others wait for.
+        let rows = workspaces(p)?;
         self.change_catalog(|c| {
             project_index(&c.projects, &p.path)?;
-            let rows = workspaces(p)?;
             if !rows.iter().any(|w| !w.is_main && w.path == child) {
                 return Err(invalid("Select a linked child worktree"));
             }

@@ -12,6 +12,8 @@ pub(super) struct Plan {
     pub approval: [u8; 32],
     /// What goes for good.
     pub lost: Vec<String>,
+    /// The build output that goes too.
+    pub made: Option<String>,
     pub stays: Vec<String>,
     pub rescue: Option<String>,
     children: Vec<PathBuf>,
@@ -79,6 +81,7 @@ pub(super) fn plan(
     Ok(Plan {
         approval: plan.digest(),
         lost,
+        made: force_delete::made(&plan),
         stays: force_delete::stays(&plan),
         rescue,
         children: plan.children,
@@ -161,7 +164,7 @@ impl Confirm {
 }
 
 pub(super) enum State {
-    Waiting(Plan),
+    Waiting(Box<Plan>),
     /// The way back to its commits, for when it is gone.
     Deleting(Job<(Outcome, Option<Branch>)>, Option<String>),
     Deleted(Option<String>),
@@ -241,7 +244,7 @@ impl Run {
             .into_iter()
             .map(|mut item| {
                 let state = match item.state.take() {
-                    Some(Ok(plan)) => State::Waiting(plan),
+                    Some(Ok(plan)) => State::Waiting(plan.into()),
                     Some(Err(why)) => State::Kept(why),
                     None => State::Kept("It was not checked".into()),
                 };

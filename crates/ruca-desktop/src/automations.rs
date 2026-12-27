@@ -1117,8 +1117,15 @@ impl Desktop {
             return;
         }
         let target = crate::workbench::agent_drop::SessionTarget::NewTab("Automation run".into());
+        let owner = self.bot_owner(&folder);
+        if let Err(e) = &owner
+            && e.kind() == std::io::ErrorKind::TimedOut
+        {
+            self.automations.error = Some(e.to_string());
+            return;
+        }
         // Another process can have made this run's worktree. Its bot works in the project.
-        if self.bot_owner(&folder).is_err()
+        if owner.is_err()
             && let Ok(bot) = self.sessions.chats().and_then(|chats| chats.bot(bot))
             && bot.cwd != folder
         {

@@ -804,3 +804,18 @@ fn an_archived_missing_or_sleeping_workspace_is_named_and_left_alone() -> io::Re
     assert!(it.strip().tabs == [SavedTab::File("plan".into())]);
     Ok(())
 }
+
+#[cfg(unix)]
+#[test]
+fn a_workspace_is_not_said_to_be_of_no_project_while_its_disk_does_not_answer() -> io::Result<()> {
+    use crate::reach::tests::{Away, profile, quickly};
+    let root = tempfile::tempdir()?;
+    let store = profile(root.path(), &["alpha", "beta"], "alpha")?;
+    let away = Away::new(&root.path().join("beta"))?;
+    let place = |name: &str| canonical_path(&root.path().join(name));
+    let (alpha, beta) = (place("alpha")?, place("beta")?);
+    let refused = quickly(|| project_of(&store, &beta)).unwrap_err();
+    assert_eq!(refused.kind(), io::ErrorKind::TimedOut);
+    assert_eq!(quickly(|| project_of(&store, &alpha))?.path, alpha);
+    away.end()
+}

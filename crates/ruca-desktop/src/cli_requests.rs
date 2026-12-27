@@ -16,7 +16,7 @@ use ruca_sessions::{
     Info, Uuid,
     desktop::{self, Command, Done, Pane},
 };
-use ruca_workspace::{Project, Store, canonical_path, spelling};
+use ruca_workspace::{Project, Store, canonical_path, reach, spelling};
 use std::{
     collections::BTreeMap,
     io,
@@ -82,16 +82,19 @@ fn check(
 }
 
 fn project_of(store: &Store, workspace: &Path) -> io::Result<Project> {
+    let mut silent = None;
     store
         .list()?
         .into_iter()
         .find(|project| {
             // A project that cannot be read does not hide the others.
-            store
-                .workspaces(project, false)
-                .is_ok_and(|rows| rows.iter().any(|row| row.path == workspace))
+            reach::known(store.workspaces(project, false), &mut silent)
+                .is_some_and(|rows| rows.iter().any(|row| row.path == workspace))
         })
         .ok_or_else(|| {
+            if let Some(silent) = silent {
+                return silent;
+            }
             let archived = store.archived_paths();
             let why = if archived.is_ok_and(|paths| paths.contains(workspace)) {
                 "is archived. Restore it in Ruca first."

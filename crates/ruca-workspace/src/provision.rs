@@ -172,7 +172,7 @@ impl Store {
         // Hold registration steady while probing a previously completed clone. Do not hold it during network I/O.
         let lock = source.map(|_| self.catalog_lock()).transpose()?;
         if let Some(guard) = &lock {
-            guard.lock_shared()?;
+            crate::reach::lock_catalog(guard, true)?;
         }
         let projects = self.list()?;
         let saved = match occupancy(&target, &projects)? {

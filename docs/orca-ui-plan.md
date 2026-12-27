@@ -1,6 +1,6 @@
 # Desktop UI implementation plan
 
-On December 27, 2026, **466 of 516 planned desktop UI tasks were complete (90.3%)**. Another 45 were partially implemented and 5 had yet to start. Each task counts once, regardless of size. These counts cover 37 phases. The original feature audit below used a different unit of measurement.
+On December 27, 2026, **469 of 520 planned desktop UI tasks were complete (90.2%)**. Another 45 were partially implemented and 6 had yet to start. Each task counts once, regardless of size. These counts cover 37 phases. The original feature audit below used a different unit of measurement.
 
 The November 30, 2026 audit grouped the user-facing features in Orca’s renderer (`ref/orca`) into 13 areas. A second reviewer checked each area against Ruca’s `orca-ui-rebuild` branch. Even a small difference in wording or layout counted as a partial match. The table records that initial audit. The numbered phases below track subsequent work.
 
@@ -50,7 +50,7 @@ Visible everywhere and UI-only; later phases reuse toasts, confirm dialogs, keyc
 
 ### 2. Sidebar list chrome and project rows
 
-The default view of the app; backend already exists for every item — 14 tasks (S 12 · M 2 · L 0)
+The default view of the app; backend already exists for every item — 15 tasks (S 12 · M 3 · L 0)
 
 - ✓ [S] Word the Search row, add provider icons and Hide from sidebar to the Tasks and Automations rows — `sidebar.rs sidebar_nav, state.rs, settings.rs` — Uses Orca's wording when there are no bots.
 - ✓ [S] Title the ungrouped list Workspaces, toggle Expand/Collapse all and show Cmd+N on New workspace — `sidebar.rs`, `sidebar/options.rs`.
@@ -64,6 +64,7 @@ The default view of the app; backend already exists for every item — 14 tasks 
 - ✓ [M] Drag project headers to reorder them or move them into groups, with a Project order option — `sidebar.rs`
 - ✓ [M] Replace the filter field with a Show > Projects checklist — `sidebar.rs options popover`
 - ✓ [S] Mark a project whose worktree scan failed, with Retry scan and Copy diagnostics — `sidebar.rs load_listings`
+- ✓ [M] Start and list the other projects while the disk of one does not answer — `reach.rs, sidebar/listings.rs`, `ruca-workspace/src/reach.rs` — The window waits at most about a second for the last workspace, then opens without it. A silent project says so, with Retry, and keeps its rows, tabs and settings. Another workspace opens once its disk answers, and the open one can be used until then.
 - ✓ [S] Add Docs, Changelog, Discord, X and Restart to the Help menu — `sidebar.rs sidebar_toolbar` — Ruca has no Discord or X destination for the menu.
 - ✓ [S] Step to the next and previous workspace from the other pages and with the sidebar closed — `sidebar.rs step_workspace`, `sidebar/sections.rs listed_order` — Settings keeps the keys to itself.
 
@@ -666,6 +667,8 @@ A follow-up review identified these app-wide behaviors outside the original feat
 - ✓ [S] Show the Session restore failed notice, preserve unreadable window state and offer Restart now — `main.rs, state.rs`
 - ✓ [M] Report desktop write failures and offer profile repair or recovery from a backup — `state/saving.rs, state/saving/stopped.rs, state/saving/recovery.rs, catalog_recovery.rs, chat_recovery.rs`, `ruca-workspace/src/catalog_recovery.rs`, `ruca-sessions/src/chat/database.rs` — Failed desktop saves are tried again by themselves. After a change on disk the user keeps this window's version or loads the other one with the next start, and the one that goes stays as a copy (the last five). Quitting with unsaved settings asks first. A user-created copy or fresh desktop settings can replace an unreadable layout, and the last backup or an empty list can replace a damaged project list, after preserving the original bytes. A damaged or missing chat file is reported, and set aside after a confirmation. A copy is kept for 14 days before the form of the file changes.
 - ✓ [S] Say why Ruca could not start — `start_failure.rs` — The window and the terminal name the reason, the folder and the remedy.
+- ✓ [S] Wait only briefly for the project list on the window's thread — `ruca-workspace/src/reach.rs`, `workspace_meta.rs`, `references.rs` — After three seconds Ruca says that nothing was changed. Opening a workspace or changing its details asks Git before it takes the lock.
+- [M] Go on while the disk of the open workspace stops answering — `reach.rs, explorer.rs, workbench.rs` — Its files, Git state and terminals are still read as if the disk answered.
 - ✓ [M] Ask before unsent GitHub text is lost — `unsent.rs`, `navigation.rs` — Quitting and restarting list the places first, then ask about unsaved files and settings. Linear, Jira and GitLab text is not asked about.
 - ✓ [S] Explain the first terminal shortcut captured by each command and offer Open Shortcuts — `workbench.rs, shortcuts.rs`
 - ✓ [S] Warn about Mission Control conflicts on the current macOS keyboard layout — `shortcuts/mission.rs, shortcuts/mission/macos.rs` — Shortcuts maps the enabled desktop switches to unmodified digits on the active keyboard layout, and refreshes the list after a focus change.
@@ -701,6 +704,7 @@ This phase covers relevant changes from the 178 feature commits Orca added betwe
 #### Other UI changes
 
 - ✓ [S] Workspaces removed toast in one row with an outlined Review action — `sidebar/cleanup.rs, toast.rs` — It appears when a run of Review workspaces ends while its dialog is closed, and Review opens the result.
+- ✓ [M] Tell build output from the user's ignored files in Review workspaces, and keep its ticks on Refresh — `sidebar/cleanup.rs`, `ruca-workspace/src/lineage/made.rs` — Ignored files are listed by name. Only what a tool certainly makes again is listed apart, and the confirmation says that every file in those folders goes.
 - ✓ [S] Local main behind toast redesign (no icons) — `local_base.rs` — The 'Keep main up to date?' suggestion is offered for a checked-out base too.
 - ✓ [S] Animated disclosures in the editor, settings, dialogs and Hidden projects — `controls.rs` — The Markdown outline and the collapsing sections of settings, the create dialog and Hidden projects use Orca's 200/180 ms. Sections elsewhere keep egui's timing. The files of a diff fold at once: a diff is laid out as one text, so a file has no height of its own to animate.
 - ✓ [S] Draw the Jump loading skeleton with leading circles, trailing pills and a 150 ms height glide — `controls.rs`.

@@ -145,6 +145,14 @@ Sorted by agent activity or recent activity, workspaces and bots keep their plac
 - **Archive Worktree** in a card's menu takes the worktree off the list and keeps its files. To bring it back, choose it under **Archived** in its project.
 - **Hand to bot…** in a card's menu gives the workspace to a bot in a new chat. Agents that are open in the workspace go on.
 
+#### A project whose disk does not answer
+
+A project can be on a network share that is gone or on a disk that sleeps. Ruca starts all the same and lists the other projects.
+
+- After a few seconds the project says **Its disk does not answer**. Ruca keeps its workspaces, tabs and settings, and asks again by itself. **Retry** asks at once.
+- If you open such a workspace, the one you are in stays open until the disk answers, and a notice says what Ruca waits for. You can go on working meanwhile. **Stop waiting** ends the wait, and so does opening something else. While a form or a dialog is open, nothing opens over it. After about 20 seconds Ruca gives up and says so. Unsaved text is asked about only once the disk has answered.
+- A project that Ruca cannot read for another reason keeps the workspaces that were last read in its list, with a mark whose card names the reason.
+
 #### Linking issues and pull requests
 
 Right-click a card of the open project and choose **Edit Details…**. Beside the name, status and notes, **Linked work** lists the reviews and issues of the workspace, including those added by the command line.
@@ -186,6 +194,9 @@ If the project’s `orca.yaml` has an archive script (`scripts.archive`), the di
 #### Deleting several workspaces
 
 **Review workspaces** lists every linked worktree with what holds it back: changes, commits found nowhere else, open terminals or running agents. Open it from **Settings → General** or with **Clean up** in the resource manager. Ruca never deletes a workspace by itself. The confirmation names what each one loses, and Ruca checks each again right before it deletes it.
+
+- Files that Git ignores are listed by name, because a `.env` or a local database is nowhere else. Only what a tool certainly makes again is listed apart, as **Build output**: Cargo’s `target` beside a `Cargo.toml`, `node_modules` beside a `package.json`, and caches such as `.next` or `__pycache__`. **Select all** counts a workspace with nothing but build output as one with nothing to lose. The confirmation still names up to three of these folders, counts the rest, and says that every file in them goes. A `dist`, a `build` or a log can hold anything, so it counts as yours. So does such a folder if it is a link, if Git tracks files in it or if another repository is in it. A file you left right in `target` or `node_modules` counts as yours too, but one deeper in them does not.
+- **Refresh** reads the list again and keeps your ticks. A tick goes if the workspace is on another branch now, or if it had nothing to lose before and does now.
 
 - After the checks, Ruca measures one workspace after another. Each row then shows the disk space that deleting it frees, at most: storage shared through copy-on-write stays in use, and files with a hard link elsewhere are left out. A size with **at least** belongs to a workspace with folders Ruca could not read. **Largest first** sorts by size, and the footer adds up the selected ones. Closing the dialog stops the measuring.
 - The confirmation shows the archive script of each project once, and a box for each branch that can go, as for a single workspace. If the script fails in a workspace, that one is kept and the list shows the output. After the deletion, **Delete branch…** in the list offers the same for a branch that was kept.
