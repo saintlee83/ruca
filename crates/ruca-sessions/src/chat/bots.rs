@@ -335,7 +335,9 @@ impl Chats {
     ) -> io::Result<(Uuid, T)> {
         let bot = self.bot(id)?;
         bot.provider.executable()?;
-        self.send_task(&bot, &task_title(prompt), send)
+        self.send_task(&bot, &task_title(prompt), |chat| {
+            send(chat).inspect_err(|e| drop(self.record_task_failure(chat, e, None)))
+        })
     }
 
     fn send_task<T>(

@@ -244,3 +244,31 @@ fn a_post_that_is_refused_leaves_nothing_of_its_files() -> io::Result<()> {
         Ok(())
     })
 }
+
+#[test]
+fn a_refused_post_leaves_what_another_one_is_about_to_send() -> io::Result<()> {
+    with_agent(
+        "a_refused_post_leaves_what_another_one_is_about_to_send",
+        || {
+            let f = Fixture::new()?;
+            let files = files();
+            let other = f.message("Look");
+            let (mut laid, mut stored) = (Laid::new(), vec![]);
+            f.chats
+                .lay_for_members(&other, &files, &mut laid, &mut stored)?;
+            f.chats
+                .db
+                .execute_batch(
+                    "CREATE TEMP TRIGGER full AFTER INSERT ON main.chat_unsent_files
+                     BEGIN SELECT RAISE(ABORT,'database or disk is full'); END",
+                )
+                .map_err(db_err)?;
+            assert!(f.post(f.message("And this"), &files).is_err());
+            let post = f.chats.publish(&other, "Look", &[], &laid, f.root.path())?;
+            assert_eq!(post.files, laid[&post.replies[0].bot].1);
+            assert!(post.files.iter().all(|file| Path::new(&file.path).exists()));
+            assert_eq!((post.replies.len(), f.count("chats")), (2, 2));
+            Ok(())
+        },
+    )
+}

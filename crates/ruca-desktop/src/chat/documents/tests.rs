@@ -670,6 +670,10 @@ fn pasted_text_follows_a_new_draft_to_another_provider_and_into_a_bots_draft() -
     });
     assert_eq!(items, 2);
     h.get_by_label("Attach a copy");
+    // A goal would take neither, and a bot's first message shows no chip to turn it off.
+    chat(&mut h, &|chat| chat.goal_mode = true);
+    let (items, prompt) = chat(&mut h, &|chat| assert!(!chat.goal_mode));
+    assert_eq!((items, prompt.as_str()), (2, ""));
     Ok(())
 }
 

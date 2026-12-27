@@ -1013,6 +1013,8 @@ impl Chat {
         };
         self.subagents
             .refresh(ui.ctx(), sessions, self.current, look);
+        // A bot's first message is no goal, and has no chip to say so.
+        self.goal_mode &= self.bot.is_none() || self.current.is_some();
         // A goal takes no attachments, nor does a chat that can no longer be written to: a long
         // paste goes back into the draft, unless it is being sent.
         if self.pending.is_none() && (self.goal_mode || self.documents.homeless()) {

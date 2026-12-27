@@ -66,9 +66,13 @@ pub fn size(bytes: u64) -> String {
     }
 }
 
-/// `given` as the copy is called: it can end neither its quotes nor the line above.
+/// `given` as the copy is called: it can end neither its quotes nor the line above, and neither
+/// turns the text around it nor hides some of its own.
 pub fn name(given: &str) -> String {
-    let odd = ['"', '`', '\u{2028}', '\u{2029}'];
+    let odd = |c: char| {
+        matches!(c, '"' | '`' | '\u{2028}'..='\u{202E}' | '\u{2066}'..='\u{2069}'
+            | '\u{E0000}'..='\u{E007F}')
+    };
     given.trim().replace(odd, "_")
 }
 
@@ -303,7 +307,13 @@ impl Chats {
     /// has. One that cannot be removed now, such as an open one on Windows, goes the next time.
     pub(super) fn tidy_files(&self) {
         let list = |folder: &Path| fs::read_dir(folder).into_iter().flatten().flatten();
-        let chats: Vec<_> = list(&self.store.root.join(DIRECTORY)).collect();
+        let root = self.store.root.join(DIRECTORY);
+        // Behind a link are folders of somebody else.
+        if !root.symlink_metadata().is_ok_and(|root| root.is_dir()) {
+            return;
+        }
+        let own = |chat: &fs::DirEntry| chat.file_type().is_ok_and(|kind| kind.is_dir());
+        let chats: Vec<_> = list(&root).filter(own).collect();
         // Listed before the attachments are: a copy is laid only after its attachment is stored.
         let copies: Vec<_> = chats.iter().flat_map(|chat| list(&chat.path())).collect();
         if copies.is_empty() && chats.is_empty() {

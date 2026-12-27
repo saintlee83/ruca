@@ -1,6 +1,6 @@
 //! Files of any kind with a post, as in a chat (`chat::files`). Each bot that answers has them in its
-//! own chat of the room: no agent may read another's folder, and what one does with its copy, or how
-//! long it works, concerns nobody else. They stay as long as that chat.
+//! own chat of the room: no agent is let into another's folder, and what one does with its copy, or
+//! how long it works, concerns nobody else. They stay as long as that chat.
 use super::{files::Attached, *};
 use std::collections::BTreeMap;
 
@@ -50,8 +50,10 @@ impl Chats {
                 self.discard_unused_attachments(chat, [id]);
             }
             for (chat, _) in laid.values() {
-                // One that has a message stays.
-                let _ = self.discard_unsent(*chat);
+                // One that has a message stays, and so does one where another post has its files.
+                if self.attachments(*chat).is_ok_and(|left| left.is_empty()) {
+                    let _ = self.discard_unsent(*chat);
+                }
             }
         }
         post
@@ -78,7 +80,7 @@ impl Chats {
         if self.posted(msg)?.is_some() {
             return Ok(());
         }
-        // What `publish` would refuse now is refused before anything is copied.
+        // Refused before anything is copied, and looked at again by `publish`.
         let targets = self.recipients(msg, true)?;
         let size: u64 = files.iter().map(|(_, bytes)| bytes.len() as u64).sum();
         let needed = size * targets.len() as u64;

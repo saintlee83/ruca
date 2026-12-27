@@ -452,13 +452,18 @@ fn paused_bot_is_refused() -> io::Result<()> {
         .db
         .execute_batch(
             "CREATE TEMP TRIGGER another AFTER UPDATE OF error ON bot_work BEGIN
-                INSERT INTO chat_prompts(id,chat,prompt,revision,created) VALUES('next',NEW.chat,'More',1,1);
+                INSERT INTO chat_prompts(id,chat,prompt,revision,created) VALUES(NEW.chat,NEW.chat,'More',1,1);
              END",
         )
         .map_err(db_err)?;
     let gone = root.path().join("gone");
     assert!(chats.run_task(bot, "Hello", false, &gone).is_err());
     assert_eq!(held()?.0, before.0 + 1);
+    let sent = chats.run_task_with(bot, "Hello", |chat| chats.send(chat, "Hello", &gone));
+    assert!(sent.is_err());
+    assert_eq!(held()?.0, before.0 + 2);
+    let failed = |task: &bots::Task| task.state == "failed" && task.error.is_some();
+    assert!(chats.work(bot, 2)?.iter().all(failed));
     Ok(())
 }
 
