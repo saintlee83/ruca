@@ -440,23 +440,25 @@ fn column(width: f32, columns: usize) -> f32 {
 }
 
 impl DiffView {
-    /// The two versions of one picture for which there is no patch.
-    pub(crate) fn of_picture(worktree: &Path, path: &str, [old, new]: [Option<Side>; 2]) -> Self {
-        let mut view = Self::new("Binary files differ\n".to_owned());
-        view.file_tab = true;
+    /// Shows two versions in the place of the patch's last line.
+    pub(super) fn show_picture(
+        &mut self,
+        worktree: &Path,
+        path: &str,
+        [old, new]: [Option<Side>; 2],
+    ) {
         let picture = Picture {
             path: path.to_owned(),
             ids: String::new(),
             panes: vec![Pane::new("Original", old), Pane::new("Modified", new)],
             height: 0.0,
-            most: TAB_HEIGHT,
+            most: f32::INFINITY,
         };
-        view.pictures = Pictures {
+        self.pictures = Pictures {
             worktree: worktree.to_owned(),
-            list: [(0, picture)].into(),
+            list: [(self.lines.len().saturating_sub(1), picture)].into(),
             ..Default::default()
         };
-        view
     }
 
     /// Shows the changed pictures of this patch, which compares what `source` says.

@@ -247,7 +247,7 @@ fn a_picture_s_header_still_takes_a_note_on_the_whole_file() {
         h.run_steps(3);
         let picture = h.get_by_label_contains("Original a.png").rect();
         // Above it: the pane's margin, the index line and the header.
-        let row = crate::theme::editor_font(&h.ctx, 12.5);
+        let row = crate::editor_text::diff_font(&h.ctx);
         let row = h.ctx.fonts(|fonts| fonts.row_height(&row));
         // In two columns only the right one takes notes.
         let pos = pos2(600.0, picture.top() - 12.0 - 1.5 * row);

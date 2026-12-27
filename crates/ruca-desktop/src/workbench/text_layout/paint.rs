@@ -1,7 +1,8 @@
 //! Paints the characters in view in place of the text field's own layout, which has none.
 use super::{Kept, egui};
+use crate::terminal::{MAX_RUN, Shaper, Style};
 use egui::{
-    Color32, Galley, Rangef, Rect, Shape, Ui,
+    Color32, Galley, Pos2, Rangef, Rect, Shape, TextStyle, Ui,
     emath::GuiRounding as _,
     epaint::{
         Mesh, TextShape, Vertex,
@@ -31,9 +32,27 @@ pub(in crate::workbench) fn columns_in_view(row: &Row, view: Rangef) -> Range<us
     first..end.max(first)
 }
 
+/// Paints the characters of rows.
+struct Pen<'a> {
+    ui: &'a Ui,
+    /// For a font that joins operators to one sign.
+    shaper: Option<Shaper<'a>>,
+    /// How far down in its row a character is, and how far above the end of it the font's own
+    /// height ends.
+    lift: f32,
+    below: f32,
+}
+
 impl Kept {
-    /// `field` is a shape painted before the text field.
-    pub fn paint(&self, ui: &Ui, field: ShapeIdx, output: &TextEditOutput, shown: Range<usize>) {
+    /// `field` is a shape painted before the text field. `ligatures` are for a font that has some.
+    pub fn paint(
+        &self,
+        ui: &Ui,
+        field: ShapeIdx,
+        output: &TextEditOutput,
+        shown: Range<usize>,
+        ligatures: bool,
+    ) {
         let Some(layout) = &self.layout else {
             return;
         };
@@ -49,6 +68,16 @@ impl Kept {
             return;
         };
         let pixels_per_point = ui.ctx().pixels_per_point();
+        let line = layout.line;
+        let lift = line.lift(ui.ctx());
+        let font = TextStyle::Monospace.resolve(ui.style());
+        let shaper = ligatures.then(|| Shaper::new(&painter, &font, line.own));
+        let pen = Pen {
+            ui,
+            shaper: shaper.flatten(),
+            lift,
+            below: line.height - line.own - lift,
+        };
         let top = output
             .galley
             .rows
@@ -66,7 +95,9 @@ impl Kept {
                 let columns = columns_in_view(row, view.x_range());
                 let first = layout.start(index).char + columns.start;
                 let glyphs = &row.glyphs[columns];
-                self.glyphs(&mut mesh, glyphs, layout.place(first).byte, offset, ui);
+                let origin = output.galley_pos + row.pos.to_vec2();
+                let byte = layout.place(first).byte;
+                self.glyphs(&mut mesh, glyphs, byte, offset, (&pen, origin));
             }
         }
         // egui makes no row but by laying a text out.
@@ -94,33 +125,67 @@ impl Kept {
         );
     }
 
-    /// The triangles egui paints a row's characters with. The first one is at `byte`.
+    /// The triangles egui paints a row's characters with. The first one is at `byte`, and
+    /// the row at `origin` in the window.
     fn glyphs(
         &self,
         mesh: &mut Mesh,
         glyphs: &[Glyph],
         mut byte: usize,
         offset: egui::Vec2,
-        ui: &Ui,
+        (pen, origin): (&Pen<'_>, Pos2),
     ) {
-        let pixels_per_point = ui.ctx().pixels_per_point();
+        let pixels_per_point = pen.ui.ctx().pixels_per_point();
+        let offset = offset + egui::vec2(0., pen.lift);
+        // Up to where the signs are painted, and up to where they were looked at.
+        let (mut joined, mut seen) = (0, 0);
         let mut formats = self.colors.at(byte);
         let (mut end, mut format) = formats.next().unwrap_or((usize::MAX, None));
-        for glyph in glyphs {
+        for (at, glyph) in glyphs.iter().enumerate() {
             while byte >= end {
                 (end, format) = formats.next().unwrap_or((usize::MAX, None));
+            }
+            if at >= seen
+                && let Some(shaper) = &pen.shaper
+            {
+                // Those of one color, each of them one byte long.
+                let most = MAX_RUN.min(end - byte);
+                let run = glyphs[at..].iter().take(most);
+                let run = run.map(|glyph| glyph.chr);
+                let run: String = run.take_while(char::is_ascii_punctuation).collect();
+                seen = at + run.len().max(1);
+                if run.len() > 1 {
+                    let first = glyph.logical_rect().translate(origin.to_vec2());
+                    let rect = Rect::from_x_y_ranges(
+                        first.left()..=origin.x + glyphs[seen - 1].max_x(),
+                        first.top() + pen.lift..=first.bottom() - pen.below,
+                    );
+                    let color = format.map_or(Color32::PLACEHOLDER, |format| format.color);
+                    let style = Style {
+                        color: if color == Color32::PLACEHOLDER {
+                            pen.ui.visuals().text_color()
+                        } else {
+                            color
+                        },
+                        italic: format.is_some_and(|format| format.italics),
+                        bold: false,
+                    };
+                    if shaper.draw(&run, rect, style) {
+                        joined = seen;
+                    }
+                }
             }
             byte += glyph.chr.len_utf8();
             let color = format.map_or(Color32::PLACEHOLDER, |format| format.color);
             let underline = format.map(|format| format.underline);
             if let Some(underline) = underline.filter(|line| !line.is_empty()) {
-                let mut y = glyph.logical_rect().bottom();
+                let mut y = glyph.logical_rect().bottom() - pen.below - pen.lift;
                 underline.round_center_to_pixel(pixels_per_point, &mut y);
                 let line = Rect::from_x_y_ranges(glyph.pos.x..=glyph.max_x(), y - 0.5..=y + 0.5);
                 mesh.add_colored_rect(line.translate(offset), color);
             }
             let from = glyph.uv_rect;
-            if from.is_nothing() {
+            if from.is_nothing() || at < joined {
                 continue;
             }
             let place = (glyph.pos + from.offset).round_to_pixels(pixels_per_point);

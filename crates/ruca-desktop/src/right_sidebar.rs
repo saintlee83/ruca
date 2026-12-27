@@ -765,7 +765,7 @@ impl Desktop {
         let mut landing = None::<PathBuf>;
         let mut rested_on = None::<PathBuf>;
         let mut empty_clicked = false;
-        let can_paste = self.file_copy.can_paste();
+        let can_paste = self.file_copy.ready();
         let rows = explorer.rows();
         let list = egui::ScrollArea::vertical()
             .id_salt(("entries", &workspace, display_root))
@@ -1178,10 +1178,8 @@ impl Desktop {
                 self.error = self.copy_entries(ctx, &paths).err().map(|e| e.to_string());
             }
             RowAsk::Paste(folder) => {
-                self.error = self
-                    .paste_entries(ctx, &folder)
-                    .err()
-                    .map(|e| e.to_string());
+                let copied = || crate::terminal::image_paste::copied(ctx, "");
+                self.paste_files(ctx, &folder, copied);
             }
             RowAsk::CopyPaths(paths, relative) => {
                 self.file_copy.clear();

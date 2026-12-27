@@ -131,14 +131,16 @@ impl Files {
         }
     }
 
-    /// Takes the picture of a paste into `field`, which stands for `owner`, and waits for the next.
-    pub fn paste(&mut self, ui: &Ui, field: Id, owner: Id) {
+    /// Takes the copied files or the picture of a paste into `field`, and waits for the next.
+    pub fn paste(&mut self, ui: &Ui, sessions: &Store, field: Id) {
         let ctx = ui.ctx();
         if !ui.memory(|m| m.has_focus(field)) {
             return;
         }
-        if pictures::pasted(ui)
-            && let Some(request) = image_paste::chat_request(ctx, field, owner)
+        if let Some(files) = image_paste::pasted_files(ctx, field, Some(field)) {
+            self.add(ctx, sessions, files);
+        } else if pictures::pasted(ui)
+            && let Some(request) = image_paste::chat_request(ctx, field, field)
             && let Some(read) = pictures::reader(ctx, request)
         {
             self.full = false;
@@ -149,7 +151,7 @@ impl Files {
             };
             self.put(None, "Pasted image".to_owned(), || Job::start(ctx, load));
         }
-        image_paste::arm_chat(ctx, field, owner);
+        image_paste::arm_chat(ctx, field, field, |_| true);
     }
 
     /// The list, with a way to take each off. True once one was.

@@ -45,6 +45,12 @@ impl Browser {
         }
     }
 
+    /// The address that was asked for last, whose page may not have come yet.
+    fn on_its_way(&mut self) -> Option<Url> {
+        let pending = self.pending.take().map(|pending| pending.url);
+        pending.or_else(|| self.committed.clone())
+    }
+
     /// The page in view gave itself another address of its site without loading anything.
     pub(super) fn moved(&mut self, raw: &str, editing: bool) {
         if self.local_root.is_none()
@@ -95,11 +101,13 @@ impl Browser {
         let destination = match url {
             Some(raw) => {
                 let Some(url) = self.reported_url(&raw) else {
+                    self.loading = false;
+                    self.pending = None;
                     return;
                 };
                 Some(url)
             }
-            None => self.pending.take().or_else(|| self.committed.clone()),
+            None => self.on_its_way(),
         };
         // Only reconnect an explicitly opened loopback address, after a
         // fresh scan sees the requested port in this same workspace.
@@ -135,7 +143,7 @@ impl Browser {
     }
 
     pub(super) fn crashed(&mut self) {
-        let destination = self.pending.take().or_else(|| self.committed.clone());
+        let destination = self.on_its_way();
         self.page = Page::default();
         self.failed_load(
             destination,
@@ -165,11 +173,10 @@ impl Browser {
         let Some((port, since)) = self.failure.as_ref().and_then(|failure| failure.wait) else {
             return;
         };
+        let (focused, follows) = self.address_focus(ctx);
         if self.servers.contains(&port)
             && scan.is_some_and(|at| at > since)
-            && !self
-                .address_input
-                .is_some_and(|id| ctx.memory(|m| m.has_focus(id)))
+            && (!focused || follows)
         {
             self.retry();
             // Retry once per explicit request, even when something else has

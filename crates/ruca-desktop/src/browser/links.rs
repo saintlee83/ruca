@@ -12,9 +12,9 @@ use objc2::{
 use objc2_app_kit::NSWorkspace;
 use objc2_foundation::{NSObject, NSObjectProtocol, NSString, NSURL};
 use objc2_web_kit::{
-    WKNavigationAction, WKNavigationActionPolicy, WKNavigationDelegate, WKWebView,
+    WKNavigationAction, WKNavigationActionPolicy, WKNavigationDelegate, WKNavigationType, WKWebView,
 };
-use std::rc::Rc;
+use std::{cell::Cell, rc::Rc};
 use wry::WebViewExtMacOS;
 
 /// Orca's list of what never goes to another app: what a browser shows itself, scripts, folders
@@ -66,6 +66,8 @@ pub(super) struct Host {
     pub local: bool,
     /// The page is in a window of its own, without tabs.
     pub alone: bool,
+    /// Whether what the page asked for last sends a form.
+    pub form: Cell<bool>,
 }
 
 #[derive(Debug, PartialEq)]
@@ -197,7 +199,12 @@ define_class!(
             // SAFETY: Side-effect-free getters of the live action, and the call passed on as
             // WebKit made it.
             unsafe {
-                let framed = action.targetFrame().is_some_and(|frame| !frame.isMainFrame());
+                let frame = action.targetFrame();
+                let framed = frame.as_ref().is_some_and(|frame| !frame.isMainFrame());
+                if frame.is_some() && !framed {
+                    let method = action.request().HTTPMethod();
+                    host.form.set(method.is_none_or(|method| method.to_string() != "GET"));
+                }
                 let way = target(action)
                     .filter(|_| !saves(action))
                     .map_or(Way::Usual, |target| way(&target, host.local, framed));
@@ -206,6 +213,9 @@ define_class!(
                     Way::App(link) => {
                         done.call((WKNavigationActionPolicy::Cancel,));
                         host.leave(view, action, link);
+                    }
+                    Way::Usual if action.navigationType() == WKNavigationType::FormResubmitted => {
+                        self.resend(view, action, done);
                     }
                     Way::Usual => original
                         .webView_decidePolicyForNavigationAction_decisionHandler(view, action, done),
@@ -216,6 +226,36 @@ define_class!(
 );
 
 impl RucaBrowserLinks {
+    /// WebKit is about to repeat a form, for a page that is loaded again or gone back to. That
+    /// takes the user's word, and then it is decided as ever.
+    fn resend(
+        &self,
+        view: &WKWebView,
+        action: &WKNavigationAction,
+        done: &Block<dyn Fn(WKNavigationActionPolicy)>,
+    ) {
+        let State { original, host } = self.ivars();
+        let Some(site) = target(action).and_then(|target| address(&target).ok()) else {
+            done.call((WKNavigationActionPolicy::Cancel,));
+            return;
+        };
+        let original = original.clone();
+        let (web, action, done) = (view.retain(), action.retain(), done.copy());
+        let asked = Asked::resend(&site, move |yes| {
+            if yes {
+                // SAFETY: Passes the call on as WebKit made it, on the thread of the view.
+                unsafe {
+                    original.webView_decidePolicyForNavigationAction_decisionHandler(
+                        &web, &action, &done,
+                    );
+                }
+            } else {
+                done.call((WKNavigationActionPolicy::Cancel,));
+            }
+        });
+        (host.tell)(view, asked);
+    }
+
     /// Decides for the page of `view` as long as the delegate is kept.
     pub fn install(view: &wry::WebView, host: Rc<Host>) -> Option<Retained<Self>> {
         let web = view.webview();
@@ -232,6 +272,9 @@ impl RucaBrowserLinks {
         }
     }
 }
+
+#[cfg(test)]
+mod tests;
 
 #[test]
 fn a_page_leaves_the_web_only_for_an_app_and_only_a_frame_holds_its_own_content() {

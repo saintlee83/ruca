@@ -23,10 +23,12 @@ mod diff;
 #[cfg(target_os = "macos")]
 mod dock_badge;
 mod document;
+mod editor_text;
 mod explorer;
 mod file_icons;
 mod find;
 mod focus;
+mod fonts;
 mod format;
 mod github_refresh;
 mod history;
@@ -74,6 +76,7 @@ mod status_bar;
 mod storage_notice;
 mod tabs;
 mod terminal;
+mod terminal_import;
 mod terminal_owners;
 mod terminal_session;
 mod terminal_themes;
@@ -277,7 +280,10 @@ fn system_cjk_font() -> Option<PathBuf> {
 }
 
 /// Keep the bundled terminal faces separate from the editor and UI defaults.
-fn app_fonts(terminal: Option<Vec<u8>>, editor: Option<Vec<u8>>) -> egui::FontDefinitions {
+fn app_fonts(
+    terminal: Option<egui::FontData>,
+    editor: Option<egui::FontData>,
+) -> egui::FontDefinitions {
     let mut fonts = egui::FontDefinitions::default();
     fonts.font_data.insert(
         "Geist".into(),
@@ -288,20 +294,16 @@ fn app_fonts(terminal: Option<Vec<u8>>, editor: Option<Vec<u8>>) -> egui::FontDe
         .entry(egui::FontFamily::Proportional)
         .or_default()
         .insert(0, "Geist".into());
-    if let Some(bytes) = system_cjk_font().and_then(|path| std::fs::read(path).ok()) {
-        fonts.font_data.insert(
-            "System CJK".into(),
-            egui::FontData::from_owned(bytes).into(),
-        );
+    let cjk = system_cjk_font().and_then(|path| std::fs::read(path).ok());
+    if let Some(font) = cjk.map(egui::FontData::from_owned).filter(fonts::opens) {
+        fonts.font_data.insert("System CJK".into(), font.into());
         for family in fonts.families.values_mut() {
             family.push("System CJK".into());
         }
     }
     terminal::register_fonts(&mut fonts, terminal);
-    if let Some(bytes) = editor {
-        fonts
-            .font_data
-            .insert("Editor".into(), egui::FontData::from_owned(bytes).into());
+    if let Some(font) = editor {
+        fonts.font_data.insert("Editor".into(), font.into());
         let mut chain = vec!["Editor".to_owned()];
         chain.extend(fonts.families[&egui::FontFamily::Monospace].iter().cloned());
         fonts
@@ -968,6 +970,7 @@ struct Desktop {
     reading_stats: Option<Job<ruca_workspace::activity_stats::Summary>>,
     /// Terminal themes of another program that are being imported.
     importing_themes: Option<Job<Vec<terminal_themes::CustomTheme>>>,
+    terminal_import: terminal_import::Pending,
     /// The command whose new keys the settings page is waiting for.
     rebinding: Option<(shortcuts::Command, Option<usize>)>,
     keybindings: shortcuts::Keybindings,
@@ -1152,8 +1155,8 @@ struct Desktop {
     /// Orca's Create more, and the dialog's last draft, reopened when its worktree fails.
     create_more: bool,
     last_draft: Option<Form>,
-    /// The terminal font family and weight the fonts were last built with.
-    terminal_font_applied: Option<(String, String, String)>,
+    /// The settings' fonts, as they were last asked for.
+    workspace_fonts: fonts::Workspace,
     scrollback_applied: usize,
     /// Orca's zoom overlay: what it says, and since when.
     zoom_note: Option<(String, std::time::Instant)>,
@@ -1352,6 +1355,7 @@ impl Desktop {
             stats: None,
             reading_stats: None,
             importing_themes: None,
+            terminal_import: Default::default(),
             rebinding: None,
             shortcut_search: String::new(),
             shortcut_filter: "all",
@@ -1475,7 +1479,7 @@ impl Desktop {
             preset_edit: None,
             create_more: false,
             last_draft: None,
-            terminal_font_applied: None,
+            workspace_fonts: Default::default(),
             scrollback_applied: 0,
             zoom_note: None,
             landing_query: String::new(),
@@ -3697,30 +3701,6 @@ impl Desktop {
         self.apply_workspace_fonts(ctx);
     }
 
-    fn apply_workspace_fonts(&mut self, ctx: &egui::Context) {
-        theme::set_terminal_font_size(ctx, self.settings.terminal_font_size);
-        // Look up the terminal and editor faces again only after a setting changes.
-        let wanted = (
-            terminal::primary_family(&self.settings.terminal_font_family).to_owned(),
-            self.settings.terminal_font_weight.clone(),
-            self.settings.editor_font_family.trim().to_owned(),
-        );
-        if self.terminal_font_applied.as_ref() != Some(&wanted) {
-            let read = |family: &str, weight: &str| {
-                (!family.is_empty())
-                    .then(|| theme::find_font(family, weight))
-                    .flatten()
-                    .and_then(terminal::read_font)
-            };
-            let found = read(&wanted.0, &wanted.1);
-            let editor = read(&wanted.2, "Regular");
-            theme::set_terminal_family(ctx, found.is_some());
-            theme::set_editor_family(ctx, editor.is_some());
-            ctx.set_fonts(app_fonts(found, editor));
-            self.terminal_font_applied = Some(wanted);
-        }
-    }
-
     fn apply_scrollback(&mut self) {
         let rows = terminal_session::scrollback_rows(self.settings.scrollback_rows);
         if self.scrollback_applied == rows {
@@ -3848,6 +3828,7 @@ impl Desktop {
         }
         self.apply_scrollback();
         self.apply_workspace_fonts(ctx);
+        editor_text::share(ctx, &self.settings);
         self.saving_notice(ctx);
         crate::diff::begin_frame(ctx, &self.settings);
         // The source control panel and the changes tab both read these.
@@ -9177,7 +9158,7 @@ mod tests {
         type_text(&mut harness, ":3");
         harness.key_press(egui::Key::Enter);
         harness.run_steps(3);
-        assert_eq!(harness.state().find.as_ref().unwrap().cursor, 8);
+        assert_eq!(harness.state().find.as_ref().unwrap().cursor, 8..8);
 
         harness.key_press(egui::Key::Escape);
         harness.run_steps(2);
@@ -9234,7 +9215,7 @@ mod tests {
         harness.run_steps(4);
         harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::F);
         harness.run_steps(3);
-        assert_eq!(harness.state().find.as_ref().unwrap().cursor, 14);
+        assert_eq!(harness.state().find.as_ref().unwrap().cursor, 8..14);
         assert_eq!(harness.state().error, None);
         Ok(())
     }
@@ -9983,7 +9964,6 @@ mod tests {
         let ctx = egui::Context::default();
         desktop.prepare_window(&ctx);
         assert_eq!(ctx.zoom_factor(), 2.0);
-        assert!(desktop.terminal_font_applied.is_some());
         let _ = ctx.run(Default::default(), |ctx| {
             let font = theme::terminal_font(ctx);
             assert_eq!(font.size, 18.0);

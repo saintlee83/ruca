@@ -18,6 +18,7 @@ pub(super) const ENTRIES: &[&str] = &[
     "Workspace directory",
     "Folder per project",
     REVIEW,
+    crate::browser::home::LABEL,
     "Default search engine",
     #[cfg(target_os = "macos")]
     crate::browser::zoom::LABEL,
@@ -40,6 +41,7 @@ pub(super) fn matches(setting: &str, wanted: &str) -> bool {
         "Workspace directory" => "workspace path worktree location worktree directory",
         "Folder per project" => "per project folders project subfolder",
         REVIEW => "cleanup clean up delete worktrees manual",
+        crate::browser::home::LABEL => "browser homepage start page new tab url",
         "Default search engine" => "browser address bar google bing duckduckgo kagi",
         #[cfg(target_os = "macos")]
         crate::browser::zoom::LABEL => "browser page zoom scale default new tab site percentage",
@@ -107,6 +109,7 @@ impl Desktop {
             }
         });
         group(ui, "Browser", |ui| {
+            crate::browser::home::settings(ui, &mut self.settings.browser_home_page);
             let compact = ui.available_width() < 320.;
             let current: &'static str = crate::browser::ENGINES
                 .iter()

@@ -591,3 +591,35 @@ fn the_key_that_picks_a_tab_is_not_for_its_terminal() -> io::Result<()> {
     assert!(shells.iter().all(|shell| shell.typed().is_empty()));
     Ok(())
 }
+
+#[test]
+fn the_editor_s_keys_are_the_shell_s_in_a_terminal() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let (mut h, [other, shell]) = panes(root.path())?;
+    let wrap = h.state().settings.word_wrap;
+    press(&mut h, Key::F3);
+    assert_eq!(shell.typed(), b"\x1bOR");
+    let writes = if cfg!(target_os = "macos") { "Ω" } else { "z" };
+    let events = &mut h.input_mut().events;
+    events.push(Event::Key {
+        key: Key::Z,
+        physical_key: Some(Key::Z),
+        pressed: true,
+        repeat: false,
+        modifiers: Modifiers::ALT,
+    });
+    events.push(Event::Text(writes.into()));
+    h.run_steps(4);
+    let typed = String::from_utf8(shell.typed()).unwrap();
+    assert!(typed.len() > 3 && typed.ends_with(writes), "{typed:?}");
+    assert!(other.typed().is_empty());
+    assert_eq!(h.state().settings.word_wrap, wrap);
+    for command in [
+        Command::ReplaceInEditor,
+        Command::ToggleWordWrap,
+        Command::CopyContext,
+    ] {
+        assert!(!h.state().palette_lists(command), "{command:?}");
+    }
+    Ok(())
+}

@@ -1,6 +1,7 @@
 //! Pages for a pull request selected in the desktop app, and what is written from them.
 //! A page belongs to the repository, PR, base and head that were shown in the header.
 
+pub mod files;
 pub mod lifecycle;
 pub mod line_comment;
 pub mod marks;

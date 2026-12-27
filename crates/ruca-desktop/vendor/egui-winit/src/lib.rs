@@ -194,9 +194,16 @@ impl State {
         self.egui_input.max_texture_side = Some(max_texture_side);
     }
 
-    /// Fetches text from the clipboard and returns it.
+    /// Fetches text from the clipboard and returns it. What a widget takes in place of text
+    /// is marked in the input instead, as for a key.
     pub fn clipboard_text(&mut self) -> Option<String> {
-        self.clipboard.get()
+        match clipboard::paste_event(&self.egui_ctx, self.clipboard.get(), false)? {
+            egui::Event::Paste(text) if !text.is_empty() => Some(text),
+            marker => {
+                self.egui_input.events.push(marker);
+                None
+            }
+        }
     }
 
     /// Places the text onto the clipboard.
@@ -1178,7 +1185,8 @@ fn is_cut_command(modifiers: egui::Modifiers, keycode: egui::Key) -> bool {
 
 fn is_copy_command(modifiers: egui::Modifiers, keycode: egui::Key) -> bool {
     keycode == egui::Key::Copy
-        || (modifiers.command && keycode == egui::Key::C)
+        // With Alt it is a shortcut of the application: Copy Context, or an Explorer row's path.
+        || (modifiers.command && !modifiers.alt && keycode == egui::Key::C)
         || (cfg!(target_os = "windows") && modifiers.ctrl && keycode == egui::Key::Insert)
 }
 

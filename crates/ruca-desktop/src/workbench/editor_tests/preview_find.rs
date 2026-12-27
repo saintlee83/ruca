@@ -1,12 +1,12 @@
 use super::*;
 const FIELD: &str = "Find in markdown preview";
 
-fn toggle(h: &mut Window) {
+pub(super) fn toggle(h: &mut Window) {
     h.key_press_modifiers(Modifiers::COMMAND | Modifiers::SHIFT, Key::V);
     h.run_steps(4);
 }
 
-fn text_query(h: &mut Window, text: &str) {
+pub(super) fn text_query(h: &mut Window, text: &str) {
     command(h, Key::F);
     assert!(h.get_all_by_label(FIELD).any(|node| node.is_focused()));
     type_text(h, text);

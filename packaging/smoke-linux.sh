@@ -18,10 +18,13 @@ cat > "$tmp/serve.py" <<'PY'
 import http.server
 import pathlib
 import sys
+import time
 
 root = pathlib.Path(sys.argv[1])
 class Handler(http.server.BaseHTTPRequestHandler):
     def do_GET(self):
+        while self.path == "/slow" and not (root / "answer").exists():
+            time.sleep(.1)
         self.send_response(200)
         self.send_header("Content-Type", "text/html; charset=utf-8")
         self.end_headers()
@@ -29,7 +32,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
         if self.path == "/preview":
             (root / "loaded").touch()
 
-server = http.server.HTTPServer(("127.0.0.1", 0), Handler)
+server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
 (root / "port").write_text(str(server.server_port))
 server.serve_forever()
 PY
@@ -81,8 +84,31 @@ xvfb-run -a -s '-screen 0 1280x800x24' dbus-run-session -- sh -eu -c '
     "$bin/ruca-desktop" --workspace-browser <"$work/url" >"$work/browser.log" 2>&1 &
     browser=$!
     for tick in $(seq 1 360); do
-        if [ -f "$work/loaded" ]; then exit 0; fi
-        kill -0 "$server" 2>/dev/null && kill -0 "$browser" 2>/dev/null || break
+        if [ -f "$work/loaded" ]; then break; fi
+        kill -0 "$server" 2>/dev/null && kill -0 "$browser" 2>/dev/null || exit 1
+        sleep .25
+    done
+    [ -f "$work/loaded" ]
+    kill "$browser"
+    wait "$browser" 2>/dev/null || true
+    stage="waiting for the title of a page that does not answer"
+    printf "http://127.0.0.1:%s/slow\n" "$port" >"$work/url"
+    "$bin/ruca-desktop" --workspace-browser <"$work/url" >"$work/slow.log" 2>&1 &
+    browser=$!
+    titled() { xdotool search --onlyvisible --name ":$port$1\$" >/dev/null 2>&1; }
+    late=" has not loaded yet"
+    for tick in $(seq 1 360); do
+        if titled "$late"; then break; fi
+        kill -0 "$browser" 2>/dev/null || exit 1
+        sleep .25
+    done
+    titled "$late"
+    stage="waiting for the title once it answers"
+    touch "$work/answer"
+    for tick in $(seq 1 360); do
+        kill -0 "$browser" 2>/dev/null || exit 1
+        # The window has to be there still, with its name alone.
+        if ! titled "$late" && titled ""; then exit 0; fi
         sleep .25
     done
     exit 1

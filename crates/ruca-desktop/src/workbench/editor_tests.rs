@@ -257,6 +257,7 @@ fn reloading_a_stacked_file_does_not_prompt_for_the_other_files_edits() -> io::R
 
 mod changes_mode;
 mod disk_change;
+mod find_keys;
 
 mod preview_find;
 mod preview_links;
@@ -273,4 +274,5 @@ mod menu_undo;
 mod note_links;
 mod note_pictures;
 mod typing;
+mod typography;
 mod word_wrap;

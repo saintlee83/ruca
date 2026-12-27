@@ -102,6 +102,32 @@ fn a_pasted_picture_is_saved_beside_the_note_and_linked() -> io::Result<()> {
 }
 
 #[test]
+fn copied_picture_files_are_linked_and_other_files_are_named() -> io::Result<()> {
+    let temp = tempfile::tempdir()?;
+    let mut h = note(temp.path(), "a ^old| b")?;
+    let copy = |h: &Window, names: &[&str]| {
+        let files = names.iter().map(|name| temp.path().join(name));
+        image_paste::copy_files(&h.ctx, &files.collect::<Vec<_>>());
+    };
+    for name in ["one.png", "two.svg"] {
+        fs::write(temp.path().join(name), PNG)?;
+    }
+    let icon = || -> image_paste::Reader { Box::new(|| panic!("the files go before it")) };
+    copy(&h, &["one.png", "two.svg"]);
+    paste(&mut h, Some("one.png\ntwo.svg"), icon());
+    settle(&mut h);
+    assert_eq!(files(&h), ["one.png", "two.svg"]);
+    let shown = text(&h);
+    let links = shown.strip_prefix("a ").and_then(|s| s.strip_suffix("| b"));
+    let links: Vec<_> = links.unwrap().split_whitespace().collect();
+    assert_eq!(links.concat(), "![](one.png)![](two.svg)", "{shown}");
+    copy(&h, &["one.png", "table.csv"]);
+    paste(&mut h, Some("table.csv"), icon());
+    assert!(text(&h).ends_with("table.csv| b"), "{}", text(&h));
+    Ok(())
+}
+
+#[test]
 fn what_is_typed_meanwhile_stays_and_pictures_keep_their_order() -> io::Result<()> {
     let temp = tempfile::tempdir()?;
     let mut h = note(temp.path(), "가나|다")?;
