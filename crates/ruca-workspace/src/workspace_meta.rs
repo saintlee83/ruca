@@ -3,7 +3,11 @@ mod target;
 use crate::{Project, Store, Workspace, invalid, project_index, workspaces};
 pub use pull_link::PullLink;
 use serde::{Deserialize, Serialize};
-use std::{collections::BTreeMap, io, path::PathBuf};
+use std::{
+    collections::BTreeMap,
+    io,
+    path::{Path, PathBuf},
+};
 pub use target::Target;
 
 pub(crate) const NOTES_CHANGED: &str = "Notes changed since you opened them. Copy your draft and reopen the editor to see the latest notes.";
@@ -138,8 +142,7 @@ impl Store {
                 .unwrap_or_default());
         }
         patch.validate()?;
-        // Not under the lock, which others wait for.
-        crate::reach::answers(&project.path)?;
+        let there = self.registered(project, &ws.path)?;
         self.change_catalog(|c| {
             let p = &c.projects[project_index(&c.projects, &project.path)?];
             if previous.is_some()
@@ -151,7 +154,7 @@ impl Store {
             {
                 return Err(invalid("The workspace is no longer active."));
             }
-            if !workspaces(p)?.iter().any(|w| w.path == ws.path) {
+            if !there(p) {
                 return Err(invalid("Unknown workspace"));
             }
             let m = c
@@ -170,14 +173,31 @@ impl Store {
             Ok(m.clone())
         })
     }
+
+    /// Whether `path` is one of the project's workspaces, for what then takes the lock of the
+    /// catalog: Git can need a while, and others wait for that lock. Under it is only looked
+    /// whether the project is the same and the folder still there.
+    pub(crate) fn registered(
+        &self,
+        project: &Project,
+        path: &Path,
+    ) -> io::Result<impl Fn(&Project) -> bool> {
+        let project = self.get(&project.path)?;
+        let there = workspaces(&project)?.iter().any(|w| w.path == path);
+        let path = path.to_owned();
+        Ok(move |now: &Project| {
+            there && now.path == project.path && now.kind == project.kind && path.is_dir()
+        })
+    }
+
     pub fn select_workspace(&self, p: &Project, w: &Workspace) -> io::Result<()> {
-        crate::reach::answers(&p.path)?;
+        let there = self.registered(p, &w.path)?;
         self.change_catalog(|c| {
             let p = &c.projects[project_index(&c.projects, &p.path)?];
             if c.archived
                 .get(&p.path)
                 .is_some_and(|rows| rows.contains(&w.path))
-                || !workspaces(p)?.iter().any(|row| row.path == w.path)
+                || !there(p)
             {
                 return Err(invalid("Choose an active, registered workspace"));
             }

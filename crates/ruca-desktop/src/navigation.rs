@@ -335,9 +335,7 @@ impl Desktop {
             return;
         }
         // Before anything is asked about, or given up, for it.
-        if !self.reached(ctx) {
-            return;
-        }
+        self.reached(ctx);
         let Some(nav) = self.next.as_ref() else {
             return;
         };

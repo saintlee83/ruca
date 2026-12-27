@@ -168,19 +168,17 @@ fn build_output_is_nothing_to_lose_and_reading_the_list_again_keeps_the_ticks() 
     let root = tempfile::tempdir()?;
     let (mut h, at) = worktrees(root.path(), &["built", "secret", "left"])?;
     let project = h.state().project.clone().unwrap();
-    fs::write(project.path.join(".git/info/exclude"), "target/\n.env\n")?;
+    fs::write(project.path.join(".git/info/exclude"), ".next/\n.env\n")?;
     for name in ["built", "secret"] {
-        fs::create_dir_all(at[name].join("target/debug"))?;
-        let tag = "Signature: 8a477f597d28d172789f06886806bc55\n";
-        fs::write(at[name].join("target/CACHEDIR.TAG"), tag)?;
-        fs::write(at[name].join("target/debug/app"), "x")?;
+        fs::create_dir_all(at[name].join(".next/server"))?;
+        fs::write(at[name].join(".next/server/app"), "x")?;
     }
     fs::write(at["secret"].join(".env"), "KEY=1")?;
     review(&mut h);
     let facts = |h: &Window, title: &str| row(h, title).facts.clone();
-    assert!(facts(&h, "built").contains("No changes · Build output: target/"));
+    assert!(facts(&h, "built").contains("No changes · Build output: .next/"));
     let secret = facts(&h, "secret");
-    assert!(secret.contains("Ignored files: .env · Build output: target/"));
+    assert!(secret.contains("Ignored files: .env · Build output: .next/"));
     assert!(!secret.contains("No changes"));
     press(&mut h, "Select all 3 with nothing to lose");
     assert_eq!(chosen(&h), ["built", "left", "topic"]);
@@ -202,13 +200,14 @@ fn build_output_is_nothing_to_lose_and_reading_the_list_again_keeps_the_ticks() 
     for text in [
         "1 ignored file: .env",
         "Removed for good (1)",
-        "Nothing local (1)",
+        "Only build output (1)",
     ] {
         assert!(says(&h, text), "{text}");
     }
-    let made = h.query_all_by_label_contains("Build output goes too: target/");
+    let made =
+        h.query_all_by_label_contains("Build output goes too, with every file in it: .next/");
     assert_eq!(made.count(), 2);
-    assert!(at["built"].join("target/debug/app").is_file());
+    assert!(at["built"].join(".next/server/app").is_file());
     Ok(())
 }
 

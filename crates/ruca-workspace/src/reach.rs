@@ -1,39 +1,51 @@
 //! Whether the disk of a folder answers. On a share that is gone a call can stay in the kernel for
 //! as long as it likes, where nothing ends the thread or the process that made it. So a folder is
 //! asked by a thread of its own first, and there is a limit to how many of either are left behind.
-use crate::git;
+use crate::{git, index::remote::GRACE};
 use std::{
     cell::Cell,
     collections::BTreeMap,
+    ffi::{OsStr, OsString},
     fs::{self, File},
     io::{self, ErrorKind, Read},
     path::{Path, PathBuf},
     process::{Child, Command, Output},
     sync::{Condvar, Mutex, MutexGuard, PoisonError},
     thread,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 /// A disk that sleeps can take a quarter of a minute to wake up.
 const ANSWER: Duration = Duration::from_secs(20);
 /// A large repository on a slow disk can need a while.
 const LISTING: Duration = Duration::from_secs(60);
-/// How many threads may wait for one folder. Only [`ask_again`] starts another beside one.
+/// How many threads [`ask_again`] lets wait for one folder, unless the last one is this old.
 const PROBES: usize = 4;
+const MINUTE: Duration = Duration::from_secs(60);
 
 #[derive(Default)]
 struct Folder {
     /// How often it has answered.
     answers: u64,
     probes: usize,
-    /// Whether one of the probes began after the last answer.
-    asking: bool,
+    /// When the last probe began, if nothing was answered since.
+    asking: Option<Instant>,
+}
+
+/// Whether what began at `began` can be taken for lost, with `left` such behind. What hangs since
+/// before a disk was connected again may never end, though the disk answers now. Each wait is twice
+/// as long as the one before, so that not even a day leaves more than about ten behind.
+fn lost(began: Instant, left: usize) -> bool {
+    began.elapsed() >= MINUTE * (1 << left.min(16))
 }
 
 static ASKED: Mutex<BTreeMap<PathBuf, Folder>> = Mutex::new(BTreeMap::new());
 static TOLD: Condvar = Condvar::new();
-/// Those that did not end when they were killed, by the folder they were asked about.
-static STUCK: Mutex<Vec<(PathBuf, Child)>> = Mutex::new(Vec::new());
+/// Those that did not end when they were killed, by the folder they were asked about, and since
+/// when, unless it was asked for again.
+static STUCK: Mutex<Vec<(PathBuf, Option<Instant>, Child)>> = Mutex::new(Vec::new());
+/// How long Git took the last time for what is slow, by its arguments, which name the folder.
+static SLOW: Mutex<BTreeMap<Vec<OsString>, Duration>> = Mutex::new(BTreeMap::new());
 
 thread_local! {
     static QUICK: Cell<Option<Duration>> = const { Cell::new(None) };
@@ -62,15 +74,12 @@ fn probe(path: &Path, folder: &mut Folder) -> io::Result<()> {
         if let Some(folder) = asked.get_mut(&at) {
             folder.answers += 1;
             folder.probes -= 1;
-            folder.asking = false;
-            if folder.probes == 0 {
-                asked.remove(&at);
-            }
+            folder.asking = None;
         }
         TOLD.notify_all();
     })?;
     folder.probes += 1;
-    folder.asking = true;
+    folder.asking = Some(Instant::now());
     Ok(())
 }
 
@@ -80,7 +89,7 @@ pub fn answers(path: &Path) -> io::Result<()> {
     let limit = QUICK.get().map_or(ANSWER, |quick| quick.min(ANSWER));
     let mut asked = held(&ASKED);
     let folder = asked.entry(path.to_owned()).or_default();
-    if !folder.asking && folder.probes < PROBES {
+    if folder.asking.is_none_or(|at| lost(at, folder.probes)) {
         probe(path, folder)?;
     }
     let before = folder.answers;
@@ -97,15 +106,30 @@ pub fn answers(path: &Path) -> io::Result<()> {
     Ok(())
 }
 
-/// Asks once more beside a probe that still waits. What has hung since before a disk was connected
-/// again may never hear of it.
-// shortcut: after four that never end, a folder counts as silent until Ruca starts again; count
-// them by the disk's identity if anyone ever disconnects a disk that often.
+/// Asks once more beside what still waits, at once and not only when that counts as lost. For a
+/// click of the user.
 pub fn ask_again(path: &Path) -> io::Result<()> {
+    let old = |began: &Option<Instant>| began.is_none_or(|at| at.elapsed() >= MINUTE);
+    for (_, began, _) in held(&STUCK).iter_mut().filter(|(of, ..)| of == path) {
+        if old(began) {
+            *began = None;
+        }
+    }
     match held(&ASKED).get_mut(path) {
-        Some(folder) if folder.probes < PROBES => probe(path, folder),
+        Some(folder) if folder.probes < PROBES || old(&folder.asking) => probe(path, folder),
         _ => Ok(()),
     }
+}
+
+/// What was read of one of several projects. Where a disk did not answer, `silent` keeps that:
+/// what is not found elsewhere can be there.
+pub fn known<T>(read: io::Result<T>, silent: &mut Option<io::Error>) -> Option<T> {
+    read.map_err(|e| {
+        if e.kind() == ErrorKind::TimedOut {
+            silent.get_or_insert(e);
+        }
+    })
+    .ok()
 }
 
 /// The error of [`answers`].
@@ -114,7 +138,8 @@ pub fn no_answer(path: &Path) -> io::Error {
     io::Error::new(ErrorKind::TimedOut, why)
 }
 
-/// What a Git says that is asked about the folder at `path`, for a list of its worktrees.
+/// What a Git says that is asked about the folder at `path`, for a list of its worktrees. One that
+/// took long the last time and answered gets twice that, also from a thread that is quick.
 pub(crate) fn output(path: &Path, command: &mut Command) -> io::Result<Output> {
     let slow = || {
         let why = format!(
@@ -124,16 +149,35 @@ pub(crate) fn output(path: &Path, command: &mut Command) -> io::Result<Output> {
         io::Error::new(ErrorKind::TimedOut, why)
     };
     let mut stuck = held(&STUCK);
-    stuck.retain_mut(|(_, child)| matches!(child.try_wait(), Ok(None)));
-    if stuck.iter().any(|(of, _)| of == path) {
+    stuck.retain_mut(|(_, _, child)| matches!(child.try_wait(), Ok(None)));
+    let left = stuck.iter().filter(|(of, ..)| of == path);
+    let left: Vec<_> = left.map(|(_, began, _)| *began).collect();
+    drop(stuck);
+    if (left.iter().flatten().max()).is_some_and(|at| !lost(*at, left.len())) {
         return Err(slow());
     }
-    drop(stuck);
-    let limit = QUICK.get().map_or(LISTING, |quick| quick.min(LISTING));
-    match git::finish(command, limit)? {
-        Ok(output) => Ok(output),
+    let asked: Vec<_> = command.get_args().map(OsStr::to_owned).collect();
+    let (limit, grace) = match QUICK.get() {
+        Some(quick) => {
+            let last = held(&SLOW).get(&asked).copied().unwrap_or_default();
+            (quick.max(2 * last).min(LISTING), GRACE / 10)
+        }
+        None => (LISTING, GRACE),
+    };
+    let began = Instant::now();
+    match git::finish(command, limit, grace)? {
+        Ok(output) => {
+            let took = began.elapsed();
+            let mut slow = held(&SLOW);
+            if took > Duration::from_secs(1) {
+                slow.insert(asked, took);
+            } else {
+                slow.remove(&asked);
+            }
+            Ok(output)
+        }
         Err(child) => {
-            held(&STUCK).push((path.to_owned(), child));
+            held(&STUCK).push((path.to_owned(), Some(Instant::now()), child));
             Err(slow())
         }
     }

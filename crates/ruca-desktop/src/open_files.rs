@@ -51,10 +51,11 @@ fn find(store: &Store, file: &Path) -> io::Result<Found> {
     if !fs::metadata(&file)?.is_file() {
         return Err(io::Error::other("It is not a regular file."));
     }
-    let mut found: Option<Found> = None;
+    let (mut found, mut silent) = (None::<Found>, None);
     for project in store.list()? {
         // A project that cannot be read, such as one on a missing disk, does not hold it.
-        let Ok((workspaces, _)) = store.partition_workspaces(&project) else {
+        let read = store.partition_workspaces(&project);
+        let Some((workspaces, _)) = ruca_workspace::reach::known(read, &mut silent) else {
             continue;
         };
         for workspace in workspaces {
@@ -72,28 +73,32 @@ fn find(store: &Store, file: &Path) -> io::Result<Found> {
             }
         }
     }
-    found.ok_or_else(|| {
-        io::Error::other("It is in no workspace. Add its folder as a project, then open it again.")
-    })
+    let nowhere = "It is in no workspace. Add its folder as a project, then open it again.";
+    found.ok_or_else(|| silent.unwrap_or_else(|| io::Error::other(nowhere)))
 }
 
 impl Desktop {
-    /// Looks for the file's workspace off the UI thread: listing worktrees runs Git.
+    /// Looks for the file's workspace off the UI thread: listing worktrees runs Git. A folder,
+    /// which only a slow disk leaves to this, is added as a project.
     pub(crate) fn open_file(&mut self, ctx: &egui::Context, file: PathBuf) {
         let store = self.store.clone();
         self.file_launched = Some(Job::start(ctx, move || {
-            find(&store, &file)
-                .map(|found| Navigation::Launched(Box::new(found)))
-                .map_err(|e| {
-                    let name = file.file_name().unwrap_or(file.as_os_str()).display();
-                    io::Error::other(format!("Failed to open the file {name}. {e}"))
-                })
+            let look = || {
+                ruca_workspace::reach::answers(&file)?;
+                if file.is_dir() {
+                    return Ok(Navigation::AddProject(file.clone()));
+                }
+                find(&store, &file).map(|found| Navigation::Launched(Box::new(found)))
+            };
+            look().map_err(|e| {
+                let name = file.file_name().unwrap_or(file.as_os_str()).display();
+                io::Error::other(format!("Failed to open the file {name}. {e}"))
+            })
         }));
     }
 
     pub(crate) fn poll_open_files(&mut self, ctx: &egui::Context) {
-        // What was asked for goes before what was open last.
-        if (self.next.as_ref()).is_some_and(|next| !matches!(next, Navigation::Start(..))) {
+        if self.next.is_some() {
             return;
         }
         if let Some(result) = self.file_launched.as_ref().and_then(Job::poll) {
@@ -107,7 +112,12 @@ impl Desktop {
                     self.show_file(ctx, *found)
                 }
                 Ok(Navigation::Bot(visit)) => self.request_bot(visit),
-                Ok(next) => self.next = Some(next),
+                Ok(next) => {
+                    if matches!(next, Navigation::AddProject(_)) {
+                        self.page = Page::Workbench;
+                    }
+                    self.next = Some(next);
+                }
                 Err(error) => self.error = Some(error.to_string()),
             }
         }

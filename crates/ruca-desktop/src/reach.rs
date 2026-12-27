@@ -17,9 +17,14 @@ const WAITING: &str = "waiting-for-disk";
 /// The project if it is known, and the folder.
 type Place = (Option<Project>, PathBuf);
 
-/// The way to the place that the pending navigation leads to.
+/// The way to another workspace.
 struct Way {
+    /// What waits for the disk. It is not the window's next navigation till then: that is for what
+    /// a dialog asks about, and stops much else.
+    waiting: Option<Navigation>,
     to: Place,
+    /// The workspace that was open. If another one is opened meanwhile, this one is not any more.
+    from: Option<PathBuf>,
     began: Instant,
     /// Until the disk has answered.
     job: Option<Job<Option<Rows>>>,
@@ -59,11 +64,31 @@ impl Reach {
         way.to.0.as_ref().filter(|to| to.path == project)?;
         Some((way.rows.take()?, way.began.elapsed() > LIMIT))
     }
+
+    /// The page to open with the next time, when the window shows this one.
+    pub(crate) fn page(&self, shown: Page) -> Page {
+        let waiting = self.way.as_ref().and_then(|way| way.waiting.as_ref());
+        match waiting {
+            Some(Navigation::Start(..)) if shown == Page::Workbench => self.page,
+            _ => shown,
+        }
+    }
 }
 
 impl Desktop {
     /// Where the navigation opens another workspace, unless its files were made just now.
     fn leads_to(&self, navigation: &Navigation) -> Option<Place> {
+        // These go on in the one that is open, without opening it again.
+        let stays = matches!(
+            navigation,
+            Navigation::Linked(_)
+                | Navigation::Launched(_)
+                | Navigation::AgentSession(..)
+                | Navigation::ChatActivity(..)
+                | Navigation::Bot(_)
+                | Navigation::OpenTab(_)
+                | Navigation::Place(_)
+        );
         let (project, path) = match navigation {
             Navigation::Start(project, path) => {
                 (Some(project), path.as_ref().unwrap_or(&project.path))
@@ -82,36 +107,53 @@ impl Desktop {
             Navigation::Place(place) => (None, &place.workspace),
             _ => return None,
         };
+        if stays && self.explorer.is_some() && self.workspace.as_ref() == Some(path) {
+            return None;
+        }
         let project = project.or_else(|| self.listed_owner(path).map(|(owner, _)| owner));
         Some((project.cloned(), path.clone()))
     }
 
-    /// Whether the pending navigation can be followed now. One whose disk does not answer at all
-    /// is given up, before anything of the workspace that is open was.
-    pub(crate) fn reached(&mut self, ctx: &egui::Context) -> bool {
-        if toast::acted(ctx, WAITING) {
-            self.next = None;
+    /// Sets a navigation to another workspace aside until its disk answers, and brings it back
+    /// then. One whose disk does not answer at all is given up, before anything of the workspace
+    /// that is open was.
+    pub(crate) fn reached(&mut self, ctx: &egui::Context) {
+        let left = (self.reach.way.as_ref()).is_some_and(|way| way.from != self.workspace);
+        if toast::acted(ctx, WAITING) || left {
+            self.end_way(ctx);
         }
         let to = self.next.as_ref().and_then(|next| self.leads_to(next));
-        let Some(to) = to else {
-            self.end_way(ctx);
-            return true;
-        };
-        let fresh = self.reach.way.as_ref().is_none_or(|way| way.to != to);
-        if fresh {
-            self.end_way(ctx);
-            self.reach.way = Some(self.set_out(ctx, to));
+        let (edits, mut fresh) = (self.has_edits(), false);
+        match (to, &mut self.reach.way) {
+            (Some(to), Some(way)) if way.to == to && way.job.is_some() => {
+                way.waiting = self.next.take();
+            }
+            // Its disk has answered, and a dialog asks about unsaved edits. That can stay open for
+            // long, so the disk is asked again after it.
+            (Some(to), Some(way)) if way.to == to && (edits || way.began.elapsed() < LIMIT) => {
+                return;
+            }
+            (Some(to), _) => {
+                self.end_way(ctx);
+                self.reach.way = Some(self.set_out(ctx, to));
+                fresh = true;
+            }
+            (None, Some(way)) if way.job.is_none() => self.end_way(ctx),
+            (None, _) => (),
         }
-        let start = matches!(self.next, Some(Navigation::Start(..)));
+        // Nothing opens under a dialog or a form.
+        if !fresh && self.asking() {
+            return;
+        }
         let Some(way) = &mut self.reach.way else {
-            return true;
+            return;
         };
         let Some(job) = &way.job else {
-            // Since then a dialog asks about unsaved edits.
-            return true;
+            return;
         };
         let answer = if fresh {
             // No window is there yet that could be drawn meanwhile.
+            let start = matches!(way.waiting, Some(Navigation::Start(..)));
             job.settle(glance() * if start { 4 } else { 1 })
         } else {
             job.poll()
@@ -124,7 +166,7 @@ impl Desktop {
                     toast::action(
                         ctx,
                         format!("Waiting for the disk of {}", name.display()),
-                        "It opens once the disk answers. You can open something else meanwhile.",
+                        "It opens once the disk answers. You can go on meanwhile, or open something else.",
                         "Stop waiting",
                         WAITING,
                         f64::INFINITY,
@@ -132,20 +174,17 @@ impl Desktop {
                 }
                 // The first job began before there was a window to repaint.
                 ctx.request_repaint_after(Duration::from_millis(100));
-                false
             }
             Some(Err(e)) if e.kind() == io::ErrorKind::TimedOut => {
-                self.next = None;
                 self.end_way(ctx);
                 self.error = Some(format!("{e} Nothing was opened."));
-                false
             }
             // Whatever else is wrong is said by what opens it.
             Some(rows) => {
                 way.rows = rows.ok().flatten();
                 way.job = None;
+                self.next = way.waiting.take();
                 toast::dismiss(ctx, WAITING);
-                true
             }
         }
     }
@@ -156,7 +195,7 @@ impl Desktop {
         }
     }
 
-    fn set_out(&self, ctx: &egui::Context, to: Place) -> Way {
+    fn set_out(&mut self, ctx: &egui::Context, to: Place) -> Way {
         let (project, path) = to.clone();
         let listed = project.as_ref().is_some_and(|project| {
             let (workspaces, _) = self.listed(project);
@@ -172,7 +211,9 @@ impl Desktop {
             unknown.map(|p| store.partition_workspaces(&p)).transpose()
         });
         Way {
+            waiting: self.next.take(),
             to,
+            from: self.workspace.clone(),
             began: Instant::now(),
             job: Some(job),
             rows: None,
@@ -193,10 +234,10 @@ impl Desktop {
         };
         // A disk that does not answer now is waited for in the frames.
         let ctx = egui::Context::default();
-        while self.next.is_some() && self.reached(&ctx) {
-            if let Some(Navigation::Start(project, path)) = self.next.take() {
-                self.start_in(project, path);
-            }
+        self.reached(&ctx);
+        while let Some(Navigation::Start(project, path)) = self.next.take() {
+            self.start_in(project, path);
+            self.reached(&ctx);
         }
     }
 
@@ -234,4 +275,4 @@ impl Desktop {
 }
 
 #[cfg(all(test, unix))]
-mod tests;
+pub(crate) mod tests;

@@ -2414,7 +2414,7 @@ impl Desktop {
                     .window
                     .seen(i.viewport(), zoom, wayland.then(|| i.screen_rect().size()))
             }),
-            page: self.page,
+            page: self.reach.page(self.page),
             task_view: self.tasks.view,
             task_queries,
             task_projects,

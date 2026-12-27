@@ -1,20 +1,21 @@
 //! A pipe nobody writes to stands for a disk that does not answer: who opens it to read waits in
 //! the kernel, as for a share that is gone. No terminal or agent is started.
 use super::*;
-use crate::{Store, configure_style, state};
+use crate::{Store, configure_style, navigation::ChatTarget, state};
 use egui_kittest::{Harness, kittest::Queryable};
+use ruca_sessions::Uuid;
 use std::{fs, io::Write, os::unix::fs::OpenOptionsExt, process::Command};
 
 type Window = Harness<'static, Desktop>;
 const SILENT: &str = "Worktree scan got no answer for beta. Retry scan";
 
-struct Away {
+pub(crate) struct Away {
     head: PathBuf,
     was: Vec<u8>,
 }
 
 impl Away {
-    fn new(project: &Path) -> io::Result<Self> {
+    pub(crate) fn new(project: &Path) -> io::Result<Self> {
         let head = project.join(".git/HEAD");
         let was = fs::read(&head)?;
         fs::remove_file(&head)?;
@@ -23,7 +24,7 @@ impl Away {
     }
 
     /// The disk is back, for those that wait too.
-    fn end(self) -> io::Result<()> {
+    pub(crate) fn end(self) -> io::Result<()> {
         let pipe = self.head.with_extension("pipe");
         fs::rename(&self.head, &pipe)?;
         fs::write(&self.head, &self.was)?;
@@ -39,8 +40,19 @@ impl Away {
     }
 }
 
+/// On a thread that waits as little as the one of a window.
+pub(crate) fn quickly<T: Send>(work: impl FnOnce() -> T + Send) -> T {
+    std::thread::scope(|scope| {
+        let quick = scope.spawn(|| {
+            reach::be_quick(Duration::from_millis(60));
+            work()
+        });
+        quick.join().unwrap()
+    })
+}
+
 /// The repositories `names`, of which `last` was open last.
-fn profile(root: &Path, names: &[&str], last: &str) -> io::Result<Store> {
+pub(crate) fn profile(root: &Path, names: &[&str], last: &str) -> io::Result<Store> {
     let store = Store::new(root.join("state"));
     for name in names {
         let path = root.join(name);
@@ -160,6 +172,9 @@ fn a_disk_that_wakes_up_gets_its_workspace_and_page_back() -> io::Result<()> {
     let mut h = window(store.clone())?;
     h.run_steps(3);
     assert!(h.state().workspace.is_none() && h.state().page == Page::Workbench);
+    // Quitting now does not forget it.
+    let ctx = h.ctx.clone();
+    assert!(h.state_mut().snapshot(&ctx).page == Page::Tasks);
     away.end()?;
     until(&mut h, "beta opens", |h| open(h, "beta"));
     assert!(h.state().page == Page::Tasks);
@@ -212,7 +227,7 @@ fn a_workspace_that_does_not_answer_is_waited_for_beside_the_open_one() -> io::R
     h.run_steps(3);
     h.get_by_label("Stop waiting").click();
     h.run_steps(3);
-    assert!(h.state().next.is_none() && open(&h, "gamma"));
+    assert!(h.query_by_label("Waiting for the disk of beta").is_none() && open(&h, "gamma"));
 
     go(&mut h, "beta");
     h.run_steps(3);
@@ -220,5 +235,95 @@ fn a_workspace_that_does_not_answer_is_waited_for_beside_the_open_one() -> io::R
     away.end()?;
     until(&mut h, "beta opens", |h| open(h, "beta"));
     assert!(h.state().explorer.is_some());
+    Ok(())
+}
+
+#[test]
+fn the_window_goes_on_as_usual_while_it_waits() -> io::Result<()> {
+    const WAITS: &str = "Waiting for the disk of beta";
+    let root = tempfile::tempdir()?;
+    let store = profile(root.path(), &["alpha", "beta", "gamma"], "alpha")?;
+    let mut h = window(store)?;
+    until(&mut h, "all are listed", |h| {
+        open(h, "alpha") && ["beta", "gamma"].iter().all(|name| listed(h, name))
+    });
+    let folder = |name| root.path().canonicalize().unwrap().join(name);
+    // A step in the workspace that is open asks no disk.
+    let step = |name| Navigation::ChatActivity(folder(name), ChatTarget::Conversation(Uuid::nil()));
+    assert!(h.state().leads_to(&step("alpha")).is_none());
+    assert!(h.state().leads_to(&step("beta")).is_some());
+
+    let away = Away::new(&folder("beta"))?;
+    go(&mut h, "beta");
+    h.run_steps(4);
+    h.get_by_label(WAITS);
+    // Nothing takes it for a dialog, and what is done here neither waits nor ends it.
+    assert!(!h.state().asking());
+    h.state_mut().next = Some(Navigation::File("notes".into()));
+    h.run_steps(3);
+    let editor = |h: &Window| h.state().explorer.as_ref().unwrap().documents.len();
+    assert!(editor(&h) == 1 && h.query_by_label(WAITS).is_some());
+    // It is given up after a while, as `answers` says it, and can be asked for again.
+    let ctx = h.ctx.clone();
+    let beta = folder("beta");
+    let why = move || Err(reach::no_answer(&beta));
+    h.state_mut().reach.way.as_mut().unwrap().job = Some(Job::start(&ctx, why));
+    until(&mut h, "it is given up", |h| h.state().error.is_some());
+    let error = h.state_mut().error.take().unwrap();
+    assert!(error.ends_with("Nothing was opened."), "{error}");
+    assert!(open(&h, "alpha") && h.query_by_label(WAITS).is_none());
+    go(&mut h, "beta");
+    h.run_steps(4);
+    // The disk is back, and nothing opens under a dialog.
+    let gamma = h.state().projects[2].clone();
+    h.state_mut().prompt = Some(crate::sidebar::Prompt::RemoveProject(gamma.clone()));
+    away.end()?;
+    until(&mut h, "it answers", |h| {
+        let way = h.state().reach.way.as_ref().unwrap();
+        way.job.as_ref().unwrap().settle(Duration::ZERO).is_some()
+    });
+    let job = Job::start(&ctx, || Ok(None));
+    h.state_mut().reach.way.as_mut().unwrap().job = Some(job);
+    h.run_steps(5);
+    assert!(open(&h, "alpha") && h.state().prompt.is_some());
+    h.state_mut().prompt = None;
+    until(&mut h, "beta opens", |h| open(h, "beta"));
+
+    // What opens another one without asking its disk ends the wait, too.
+    let away = Away::new(&folder("alpha"))?;
+    go(&mut h, "alpha");
+    h.run_steps(4);
+    h.get_by_label("Waiting for the disk of alpha");
+    h.state_mut().select_project(Some(gamma), None);
+    away.end()?;
+    h.run_steps(5);
+    assert!(open(&h, "gamma") && h.state().reach.way.is_none());
+    Ok(())
+}
+
+#[test]
+fn a_disk_is_asked_again_after_a_long_question_about_unsaved_edits() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let store = profile(root.path(), &["alpha", "beta"], "alpha")?;
+    let mut h = window(store)?;
+    until(&mut h, "all are listed", |h| {
+        open(h, "alpha") && listed(h, "beta")
+    });
+    let editor = h.state_mut().explorer.as_mut().unwrap();
+    editor.preview("notes".into())?;
+    editor.documents[0].text = "typed".into();
+    go(&mut h, "beta");
+    until(&mut h, "it asks", |h| {
+        h.query_by_label("Unsaved Changes").is_some()
+    });
+    let away = Away::new(&root.path().join("beta"))?;
+    h.state_mut().reach.way.as_mut().unwrap().began -= 2 * LIMIT;
+    h.get_by_label("Don't Save").click();
+    h.run_steps(4);
+    // The user is not left in a workspace that shows nothing.
+    assert!(open(&h, "alpha") && h.state().explorer.is_some());
+    h.get_by_label("Waiting for the disk of beta");
+    away.end()?;
+    until(&mut h, "beta opens", |h| open(h, "beta"));
     Ok(())
 }

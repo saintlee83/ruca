@@ -8,6 +8,7 @@ use anyhow::{Context, Result, ensure};
 use ruca_workspace::{
     Project, ProjectKind, Store, Workspace, canonical_path,
     cleanup_policy::{Override, Rules},
+    reach::known,
 };
 use same_file::Handle;
 use serde::{Deserialize, Serialize};
@@ -112,14 +113,16 @@ impl Grants {
                 if list.iter().any(|g: &Choice| g.share().path == path) {
                     continue;
                 }
-                let project = projects
-                    .iter()
-                    .find(|p| {
-                        guard_wsl(&p.path).is_ok()
-                            && store
-                                .partition_workspaces(p)
-                                .is_ok_and(|(a, b)| a.iter().chain(&b).any(|w| w.path == path))
-                    })
+                let mut silent = None;
+                let project = projects.iter().find(|p| {
+                    guard_wsl(&p.path).is_ok()
+                        && known(store.partition_workspaces(p), &mut silent)
+                            .is_some_and(|(a, b)| a.iter().chain(&b).any(|w| w.path == path))
+                });
+                if let (None, Some(e)) = (&project, silent) {
+                    return Err(e.into());
+                }
+                let project = project
                     .context("Choose a registered checkout or folder for cleanup inspection")?
                     .clone();
                 let share = Share::open(supplied, path, project.clone())?;

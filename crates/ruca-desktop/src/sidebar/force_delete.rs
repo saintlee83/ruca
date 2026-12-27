@@ -165,10 +165,13 @@ pub(super) fn summary(plan: &ForcePlan, held: &Held) -> Vec<String> {
     lines
 }
 
-/// The line that names what goes, too, and that a build makes again.
+/// The line that names what goes, too, and that a build makes again. No file in it is told apart.
 pub(super) fn made(plan: &ForcePlan) -> Option<String> {
     let made = plan.lost.iter().find(|lost| lost.kind == MADE)?;
-    Some(format!("Build output goes too: {}", names(&made.files)))
+    Some(format!(
+        "Build output goes too, with every file in it: {}",
+        names(&made.files)
+    ))
 }
 
 pub(super) fn rescue(plan: &ForcePlan) -> Option<String> {

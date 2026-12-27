@@ -4428,7 +4428,10 @@ impl Desktop {
                 .store
                 .agents_ask_trust(&project.path)
                 .unwrap_or_default(),
-            bare: self.answers(&project).is_ok() && project.is_bare(),
+            bare: match self.answers(&project) {
+                Ok(()) => project.is_bare(),
+                Err(_) => (self.listings.get(&project.path)).is_some_and(|l| l.bare.is_some()),
+            },
             project,
             saved: None,
         };

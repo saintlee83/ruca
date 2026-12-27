@@ -350,17 +350,19 @@ impl Store {
         if id(&root.dir_metadata()?) != id(&root_dir(&work)?.dir_metadata()?) {
             return Err(invalid("Selected worktree changed"));
         }
+        let mut silent = None;
         let project = self
             .list()?
             .into_iter()
             .find(|p| {
                 local(&p.path)
                     && (p.path == work
-                        || self
-                            .workspaces(p, false)
-                            .is_ok_and(|xs| xs.iter().any(|w| w.path == work)))
+                        || crate::reach::known(self.workspaces(p, false), &mut silent)
+                            .is_some_and(|xs| xs.iter().any(|w| w.path == work)))
             })
-            .ok_or_else(|| invalid("Select an active registered checkout"))?;
+            .ok_or_else(|| {
+                silent.unwrap_or_else(|| invalid("Select an active registered checkout"))
+            })?;
         let bounds = Bounds::new(self, &work, &project)?;
         let profile = canonical_path(self.profile_dir())?;
         if work.starts_with(&profile)

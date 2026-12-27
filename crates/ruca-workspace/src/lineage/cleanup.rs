@@ -110,10 +110,19 @@ impl Reader<'_> {
         if status.code() == Some(1) {
             return Ok(None);
         }
+        let stderr = read(&mut err)?;
+        let said = String::from_utf8_lossy(&stderr);
+        // Git goes on as if nothing was in there.
+        if let Some(why) = said
+            .lines()
+            .find(|l| l.contains("could not open directory"))
+        {
+            return Err(io::Error::other(why.to_owned()));
+        }
         git::checked(std::process::Output {
             status,
             stdout: read(&mut out)?,
-            stderr: read(&mut err)?,
+            stderr,
         })
         .map(Some)
     }
@@ -275,7 +284,7 @@ pub fn read(
             .unwrap_or(Landed::Unknown),
         None => Landed::Unknown,
     };
-    let (ignored, made) = made::apart(path, ignored);
+    let (ignored, made) = made::apart(path, ignored, &index);
     Ok(Evidence {
         changed,
         untracked,

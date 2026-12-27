@@ -17,7 +17,10 @@ struct Away {
 
 impl Away {
     fn new(project: &Path) -> io::Result<Self> {
-        let head = project.join(".git/HEAD");
+        Self::of(project.join(".git/HEAD"))
+    }
+
+    fn of(head: PathBuf) -> io::Result<Self> {
         let was = fs::read(&head)?;
         fs::remove_file(&head)?;
         let made = Command::new("mkfifo").arg(&head).status()?;
@@ -94,6 +97,20 @@ fn a_disk_that_does_not_answer_is_said_so_and_few_threads_wait_for_it() -> io::R
             ask_again(path).unwrap();
         }
         assert_eq!(probes(path), PROBES);
+        // Those may be lost, so that a later question asks anew all the same, but not each one.
+        let long_ago = Instant::now().checked_sub(Duration::from_secs(60 * 60));
+        held(&ASKED).get_mut(path).unwrap().asking = long_ago;
+        for _ in 0..3 {
+            assert!(answers(path).is_err());
+        }
+        assert_eq!(probes(path), PROBES + 1);
+        // A click does not wait for that, but does not add one each time either.
+        ask_again(path).unwrap();
+        assert_eq!(probes(path), PROBES + 1);
+        let before = Instant::now().checked_sub(MINUTE);
+        held(&ASKED).get_mut(path).unwrap().asking = before;
+        ask_again(path).unwrap();
+        assert_eq!(probes(path), PROBES + 2);
     });
     assert_eq!(fs::read(root.path().join("profile/projects.json"))?, before);
 
@@ -128,16 +145,102 @@ fn a_git_that_does_not_end_holds_up_only_its_own_folder() -> io::Result<()> {
     assert!(run(path, "exit 0")?.status.success());
     // One that stays, though it was killed.
     let child = Command::new("sleep").arg("60").spawn()?;
-    held(&STUCK).push((path.to_owned(), child));
+    held(&STUCK).push((path.to_owned(), Some(Instant::now()), child));
     assert_eq!(run(path, "exit 0").unwrap_err().kind(), ErrorKind::TimedOut);
     assert!(run(&path.join("other"), "exit 0")?.status.success());
-    for (of, child) in held(&STUCK).iter_mut() {
+    // Not for ever, and not after a click later on.
+    let ago = |past: Duration| {
+        for (of, began, child) in held(&STUCK).iter_mut() {
+            if of == path {
+                *began = Instant::now().checked_sub(past);
+                assert!(matches!(child.try_wait(), Ok(None)));
+            }
+        }
+    };
+    ago(MINUTE);
+    assert!(run(path, "exit 0").is_err());
+    ask_again(path)?;
+    assert!(run(path, "exit 0")?.status.success());
+    ago(2 * MINUTE);
+    assert!(run(path, "exit 0")?.status.success());
+    for (of, _, child) in held(&STUCK).iter_mut() {
         if of == path {
             child.kill()?;
             child.wait()?;
         }
     }
     assert!(run(path, "exit 0")?.status.success());
+    Ok(())
+}
+
+#[test]
+fn a_window_waits_longer_for_what_was_slow_before_and_not_for_one_that_hangs() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let pause = root.path().join("pause");
+    let script = format!("sleep $(cat '{}')", pause.display());
+    let run = || output(root.path(), Command::new("sh").args(["-c", &script]));
+    let quick = || quickly(SOON, run).map_err(|e| e.kind());
+    fs::write(&pause, "1.2")?;
+    assert_eq!(quick().unwrap_err(), ErrorKind::TimedOut);
+    // As the list of the projects reads it, on a thread that can wait.
+    run()?;
+    assert!(quick().is_ok() && quick().is_ok());
+    // Once it was fast, a slow one is not waited for any more.
+    fs::write(&pause, "0")?;
+    run()?;
+    fs::write(&pause, "1.2")?;
+    assert_eq!(quick().unwrap_err(), ErrorKind::TimedOut);
+
+    // One that does not end when it is told to holds up the window for a moment only.
+    let began = Instant::now();
+    let deaf = ["-c", "trap '' TERM; sleep 60"];
+    quickly(SOON, || output(root.path(), Command::new("sh").args(deaf))).unwrap_err();
+    assert!(began.elapsed() < GRACE);
+    Ok(())
+}
+
+#[test]
+fn the_project_list_is_free_while_git_is_asked_for_a_visit() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let (store, project) = repository(root.path())?;
+    let topic = root.path().join("topic");
+    let made = Command::new("git")
+        .arg("-C")
+        .arg(&project.path)
+        .args([
+            "-c",
+            "user.name=Test",
+            "-c",
+            "user.email=test@example.invalid",
+            "commit",
+            "-q",
+            "--allow-empty",
+            "-m",
+            "initial",
+        ])
+        .status()?;
+    assert!(made.success());
+    let row = store.create_worktree(&project, "topic", Some(&topic))?;
+    // Git reads this one for the list, and the look at the disk does not.
+    let away = Away::of(project.path.join(".git/worktrees/topic/gitdir"))?;
+    thread::scope(|scope| {
+        let visits = scope.spawn(|| store.select_workspace(&project, &row));
+        thread::sleep(Duration::from_millis(300));
+        let other = root.path().join("other");
+        fs::create_dir(&other)?;
+        let added = quickly(SOON, || store.add_as(&other, ProjectKind::Folder));
+        let asks = !visits.is_finished();
+        away.end()?;
+        visits.join().unwrap()?;
+        assert!(asks);
+        added.map(drop)
+    })?;
+    assert_eq!(store.selected_place()?.1, row.path);
+    // One that is deleted meanwhile is not chosen.
+    let there = store.registered(&project, &row.path)?;
+    assert!(there(&project));
+    fs::remove_dir_all(&row.path)?;
+    assert!(!there(&project));
     Ok(())
 }
 

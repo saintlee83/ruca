@@ -698,7 +698,7 @@ fn pick_step(ui: &mut Ui, pick: &mut Pick, height: f32) -> Option<Asked> {
         if ui
             .add_enabled(any || !swept.is_empty(), select)
             .on_hover_text(
-                "Workspaces with changes, files of yours that Git ignores, open terminals or something unknown are only selected one by one. Build output that is certain to be made again, such as node_modules, counts as nothing to lose.",
+                "Workspaces with changes, files of yours that Git ignores, open terminals or something unknown are only selected one by one. Build output, such as node_modules, counts as nothing to lose with every file in it.",
             )
             .changed()
         {
@@ -904,10 +904,16 @@ fn confirm_step(ui: &mut Ui, confirm: &mut Confirm, height: f32) -> Option<Asked
                 confirm.items.iter().filter(move |item| of(&item.state))
             };
             let losing = part(|s| matches!(s, Some(Ok(plan)) if !plan.lost.is_empty()));
-            let safe = part(|s| matches!(s, Some(Ok(plan)) if plan.lost.is_empty()));
+            let built = part(
+                |s| matches!(s, Some(Ok(plan)) if plan.lost.is_empty() && plan.made.is_some()),
+            );
+            let safe = part(
+                |s| matches!(s, Some(Ok(plan)) if plan.lost.is_empty() && plan.made.is_none()),
+            );
             let refused = part(|s| matches!(s, Some(Err(_))));
             for (title, items) in [
                 ("Removed for good", losing.collect::<Vec<_>>()),
+                ("Only build output", built.collect()),
                 ("Nothing local", safe.collect()),
                 ("Can't be deleted", refused.collect()),
             ] {

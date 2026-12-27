@@ -10,7 +10,8 @@ use std::{
 };
 
 use crate::{
-    Project, ProjectKind, Workspace, canonical_path, diagnostics::locate, directory, invalid, reach,
+    Project, ProjectKind, Workspace, canonical_path, diagnostics::locate, directory,
+    index::remote::GRACE, invalid, reach,
 };
 pub(crate) mod adding;
 use adding::Files;
@@ -98,7 +99,7 @@ pub(super) fn git_at(path: &Path, seen: &Path) -> Command {
 
 /// What the Git of `command` says, unless it has not ended within `limit`: then it is stopped.
 pub fn output_within(command: &mut Command, limit: Duration) -> io::Result<Output> {
-    finish(command, limit)?.map_err(|_| {
+    finish(command, limit, GRACE)?.map_err(|_| {
         io::Error::new(
             ErrorKind::TimedOut,
             format!("Git did not answer within {limit:?}."),
@@ -107,7 +108,11 @@ pub fn output_within(command: &mut Command, limit: Duration) -> io::Result<Outpu
 }
 
 /// The same with the child that was stopped, which may not have ended for all that.
-pub(crate) fn finish(command: &mut Command, limit: Duration) -> io::Result<Result<Output, Child>> {
+pub(crate) fn finish(
+    command: &mut Command,
+    limit: Duration,
+    grace: Duration,
+) -> io::Result<Result<Output, Child>> {
     use crate::index::remote::{ended_within, stop};
     // Files, not pipes: Git can then be waited for, and stopped, without reading along.
     let (mut out, mut err) = (tempfile::tempfile()?, tempfile::tempfile()?);
@@ -117,7 +122,7 @@ pub(crate) fn finish(command: &mut Command, limit: Duration) -> io::Result<Resul
     std::os::unix::process::CommandExt::process_group(command, 0);
     let mut child = command.spawn()?;
     let Some(status) = ended_within(&mut child, limit)? else {
-        stop(&mut child);
+        stop(&mut child, grace);
         return Ok(Err(child));
     };
     let read = |file: &mut fs::File| -> io::Result<Vec<u8>> {

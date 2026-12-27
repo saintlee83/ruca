@@ -121,13 +121,20 @@ impl Readings {
                 self.waiting.push_back(path.clone());
             }
         }
+        let away = &self.away;
         let busy = self.running.iter().filter(|(path, reading)| {
-            reading.began.elapsed() < PATIENCE && !self.away.contains_key(*path)
+            reading.began.elapsed() < PATIENCE && !away.contains_key(*path)
         });
-        let free = AT_ONCE
-            .saturating_sub(busy.count())
-            .min(MOST.saturating_sub(self.running.len()));
-        self.waiting.drain(..free.min(self.waiting.len())).collect()
+        let free = AT_ONCE.saturating_sub(busy.count());
+        // Those that were silent come after the others, and leave places for them.
+        let waiting = self.waiting.make_contiguous();
+        waiting.sort_by_key(|path| away.contains_key(path));
+        let begins = |(at, path): &(usize, &PathBuf)| {
+            let most = MOST - if away.contains_key(*path) { AT_ONCE } else { 0 };
+            *at < free && self.running.len() + at < most
+        };
+        let count = waiting.iter().enumerate().take_while(begins).count();
+        self.waiting.drain(..count).collect()
     }
 
     /// When something is to be done here though nothing ended.
@@ -544,6 +551,18 @@ mod tests {
         // One that is not a project any more is forgotten.
         readings.renew(&projects[1..2]);
         assert!(readings.waiting.is_empty() && readings.running.len() == MOST);
+
+        // Of many on a share that is gone, none takes the place of one that answers.
+        let mut readings = Readings::default();
+        let (live, share) = projects.split_last().unwrap();
+        let silent = |p: &Project| (p.path.clone(), (Instant::now(), String::new()));
+        readings.away = share.iter().map(silent).collect();
+        assert_eq!(begin(&mut readings), AT_ONCE);
+        assert!(readings.running.contains_key(&live.path));
+        for _ in 0..20 {
+            begin(&mut readings);
+        }
+        assert_eq!(readings.running.len(), MOST - AT_ONCE);
     }
 
     #[test]

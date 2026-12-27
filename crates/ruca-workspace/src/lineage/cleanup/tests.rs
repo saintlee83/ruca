@@ -109,6 +109,7 @@ fn what_a_build_makes_again_is_no_local_work_and_a_file_of_the_user_beside_it_is
     fs::write(exclude, "target/\n.env\n")?;
     fs::create_dir_all(f.path.join("target/debug"))?;
     fs::write(f.path.join("target/debug/app"), "x")?;
+    f.commit("Cargo.toml", "")?;
     // Without the mark of its tool it can be anyone's.
     let row = f.read()?;
     assert!(row.local_work() && row.ignored == ["target/"] && row.made.is_empty());
@@ -127,11 +128,53 @@ fn what_a_build_makes_again_is_no_local_work_and_a_file_of_the_user_beside_it_is
     let row = f.read()?;
     assert!(row.local_work() && row.ignored == [".env"] && row.made == ["target/"]);
     assert_eq!(lost()?, [("ignored", vec![".env".to_owned()]), made()]);
+    // A file that is tracked in there says that the folder is not only the tool's.
+    git(&f.path, &["add", "-f", "target/debug/app"])?;
+    git(&f.path, &["commit", "-qm", "kept"])?;
+    fs::write(f.path.join("target/debug/notes"), "x")?;
+    let row = f.read()?;
+    assert!(row.made.is_empty() && row.ignored.iter().any(|name| name == "target/debug/notes"));
+    assert!(lost()?.iter().all(|(kind, _)| *kind != force::MADE));
+    git(&f.path, &["reset", "-q", "HEAD~"])?;
     // The deletion that asks nothing still refuses both.
     fs::remove_file(f.path.join(".env"))?;
     let head = git(&f.path, &["rev-parse", "HEAD"])?;
     let refused = (f.store).remove_linked_worktree(&f.project, &f.path, &head, 0);
     assert!(refused.is_err() && f.path.join("target/debug/app").is_file());
+    Ok(())
+}
+
+#[cfg(unix)]
+#[test]
+fn a_link_is_no_build_output_and_a_folder_that_cannot_be_read_is_not_taken_for_empty()
+-> io::Result<()> {
+    use std::os::unix::fs::{PermissionsExt, symlink};
+    let f = fixture()?;
+    let mine = f.dir.path().join("mine");
+    fs::create_dir(&mine)?;
+    fs::write(
+        mine.join("CACHEDIR.TAG"),
+        "Signature: 8a477f597d28d172789f06886806bc55",
+    )?;
+    f.commit("Cargo.toml", "")?;
+    f.commit("package.json", "{}")?;
+    f.commit(".gitignore", "target\nnode_modules\n")?;
+    for name in ["target", "node_modules"] {
+        symlink(&mine, f.path.join(name))?;
+    }
+    let row = f.read()?;
+    assert!(row.local_work() && row.ignored == ["node_modules", "target"] && row.made.is_empty());
+
+    let held = f.path.join("held");
+    fs::create_dir(&held)?;
+    fs::write(held.join("work"), "x")?;
+    let mode = |mode| fs::set_permissions(&held, fs::Permissions::from_mode(mode));
+    mode(0o000)?;
+    // Root is not held back by the mode.
+    let closed = fs::read_dir(&held).is_err();
+    let row = f.read();
+    mode(0o700)?;
+    assert_eq!(row.is_err_and(|e| e.to_string().contains("held")), closed);
     Ok(())
 }
 

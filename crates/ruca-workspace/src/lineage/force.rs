@@ -328,7 +328,7 @@ fn lost(path: &Path, index: &[u8]) -> io::Result<Vec<Lost>> {
         }
     }
     let ignored = std::mem::take(&mut kinds[3].files);
-    (kinds[3].files, kinds[5].files) = made::apart(path, ignored);
+    (kinds[3].files, kinds[5].files) = made::apart(path, ignored, index);
     kinds[4].files = hidden(path, index);
     Ok(kinds.into_iter().filter(|l| !l.files.is_empty()).collect())
 }
