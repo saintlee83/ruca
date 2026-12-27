@@ -348,6 +348,12 @@ fn a_picture_stays_with_its_text_when_the_width_changes() {
     window.screen_mut().set_size(n(6), n(4));
     window.screen_mut().set_size(n(6), n(20));
     assert_eq!(shown(&window), [(0, 0, 10, (0, 0)), (1, 0, 10, (1, 0))]);
+    // Its rows below the cursor are no blank rows, which a new width may take away.
+    let mut window = super::tests::window(kitty("a=T,f=100,C=1,c=4,r=3", &png(40, 60)));
+    assert_eq!(window.screen().cursor_position(), (0, 0));
+    window.screen_mut().set_size(n(6), n(12));
+    let rows = [(0, 0, 4, (0, 0)), (1, 0, 4, (1, 0)), (2, 0, 4, (2, 0))];
+    assert_eq!(shown(&window), rows);
 }
 
 #[test]
