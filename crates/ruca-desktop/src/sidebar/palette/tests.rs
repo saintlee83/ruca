@@ -346,7 +346,8 @@ fn two(root: &Path) -> io::Result<(Window, String)> {
     app.projects = app.store.list()?;
     app.listings_stale = true;
     let until = std::time::Instant::now() + std::time::Duration::from_secs(60);
-    while !h.state().listings.contains_key(&folder.canonicalize()?) {
+    let folder = ruca_workspace::canonical_path(&folder)?;
+    while !h.state().listings.contains_key(&folder) {
         assert!(std::time::Instant::now() < until);
         h.run_steps(2);
         std::thread::sleep(std::time::Duration::from_millis(10));

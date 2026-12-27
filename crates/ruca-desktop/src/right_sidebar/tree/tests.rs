@@ -60,7 +60,8 @@ fn press(h: &mut Window, held: Modifiers, keys: &[Key]) {
 fn picked(h: &Window) -> String {
     let picked = h.state().tree_selection.iter();
     let picked: Vec<_> = picked.map(|path| path.display().to_string()).collect();
-    picked.join(" ")
+    // The same words on Windows.
+    picked.join(" ").replace('\\', "/")
 }
 
 /// Puts the keys at a row, as a click without opening it.
@@ -401,6 +402,8 @@ fn a_rename_begins_with_the_name_without_its_extension_selected() -> io::Result<
         "archive.tar.gz",
         "plain",
         "두 번째.md",
+        // Windows drops the dot at the end.
+        #[cfg(unix)]
         "dot.",
     ] {
         fs::write(dir.join(name), "")?;
@@ -413,6 +416,7 @@ fn a_rename_begins_with_the_name_without_its_extension_selected() -> io::Result<
         (".gitignore", "x"),
         ("plain", "x"),
         ("두 번째.md", "x.md"),
+        #[cfg(unix)]
         ("dot.", "x."),
         ("v1.2", "x.2"),
     ] {
@@ -436,13 +440,13 @@ fn a_rename_begins_with_the_name_without_its_extension_selected() -> io::Result<
     }
 
     // So it does in the header of an open file.
-    h.state_mut().next = Some(Navigation::File("dot.".into()));
+    h.state_mut().next = Some(Navigation::File("archive.tar.gz".into()));
     h.run_steps(8);
-    h.state_mut().header_rename = Some("dot.".into());
+    h.state_mut().header_rename = Some("archive.tar.gz".into());
     h.run_steps(2);
     h.input_mut().events.push(Event::Text("x".into()));
     h.run_steps(2);
-    assert_eq!(h.state().header_rename.as_deref(), Some("x."));
+    assert_eq!(h.state().header_rename.as_deref(), Some("x.gz"));
     press(&mut h, NONE, &[Key::Escape]);
     h.run_steps(4);
 
