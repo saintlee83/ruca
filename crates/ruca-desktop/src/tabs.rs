@@ -423,8 +423,49 @@ impl Tabs {
     }
 
     /// Move the tab to the end of its pin partition in the target group.
-    /// Leaving a group keeps its selection unless the selected tab itself moved.
     pub fn move_to_group(&mut self, index: usize, second: bool, down: bool, before: bool) {
+        self.move_to_strip(index, second, usize::MAX, (down, before));
+    }
+
+    /// The place a tab let go before the one at `place` of a strip gets: a pinned tab stays
+    /// among the pinned ones, and no other goes between them.
+    pub fn place_in(&self, second: bool, place: usize, pinned: bool) -> usize {
+        let strip = self.group_indices(second);
+        let pins = strip.iter().filter(|i| **i < self.pinned).count();
+        if pinned {
+            place.min(pins)
+        } else {
+            place.clamp(pins, strip.len())
+        }
+    }
+
+    /// Lets go of a tab before the one at `place` of a strip, its own or the other group's.
+    pub fn drop_tab(&mut self, index: usize, second: bool, place: usize) {
+        if self.in_group(index) != second {
+            return self.move_to_strip(index, second, place, Default::default());
+        }
+        let strip = self.group_indices(second);
+        let place = self.place_in(second, place, index < self.pinned);
+        let gone = strip.iter().take(place).any(|i| *i == index);
+        if let Some(to) = strip.get(place - usize::from(gone)) {
+            self.move_tab(index, *to);
+        }
+    }
+
+    /// Puts the group that is only the tab at `index` on this side of the other one.
+    pub fn turn_group(&mut self, index: usize, (down, before): (bool, bool)) {
+        let second = self.in_group(index);
+        if let Some(group) = &mut self.group {
+            (group.down, group.before) = (down, before == second);
+            group.ratio = Ratio::default();
+        }
+        self.focus(index);
+    }
+
+    /// Move the tab before the one at `place` of the other group's strip. Without another
+    /// group it is made at `side`: below rather than beside, and before rather than after.
+    /// Leaving a group keeps its selection unless the selected tab itself moved.
+    fn move_to_strip(&mut self, index: usize, second: bool, place: usize, side: (bool, bool)) {
         if index >= self.list.len() || self.in_group(index) == second || self.list.len() < 2 {
             return;
         }
@@ -441,19 +482,20 @@ impl Tabs {
         if let Some(i) = target {
             self.remember(self.list[i].key());
         }
-        let end = self
-            .group_indices(second)
-            .into_iter()
-            .rev()
-            .find(|i| (*i < self.pinned) == (index < self.pinned))
-            .unwrap_or(index)
-            .max(index);
+        let strip = self.group_indices(second);
+        let pinned = index < self.pinned;
+        let alike = |i: &&usize| (**i < self.pinned) == pinned;
+        let next = strip.get(self.place_in(second, place, pinned));
+        let to = match next.filter(alike) {
+            Some(next) => next - usize::from(index < *next),
+            None => *strip.iter().rfind(alike).unwrap_or(&index).max(&index),
+        };
         if self.group.is_none() {
             self.closed.collapse(true);
         }
         let group = self.group.get_or_insert_with(|| Group {
-            down,
-            before,
+            down: side.0,
+            before: side.1,
             ..Default::default()
         });
         group.members.retain(|k| *k != key);
@@ -462,8 +504,8 @@ impl Tabs {
         }
         group.shown = shown;
         self.side = None;
-        self.relocate(index, end);
-        self.front = end;
+        self.relocate(index, to);
+        self.front = to;
         self.focus_terminal();
         self.settle_groups();
         self.seen();
@@ -1100,6 +1142,33 @@ impl Tabs {
         self.list[index] = Tab::Terminal(rest.expect("a split has another pane"));
         self.remap_key(&old, &self.list[index].key());
         removed
+    }
+
+    /// Gives a pane of a split a tab of its own, before the one at `place` of a strip.
+    pub fn detach_pane(&mut self, index: usize, pane: Uuid, second: bool, place: usize) {
+        let split = matches!(
+            self.list.get(index),
+            Some(Tab::Terminal(Split::Branch { .. }))
+        );
+        let place = self.place_in(second, place, false);
+        let next = self.group_indices(second).get(place).copied();
+        if split && let Some(terminal) = self.remove_pane(index, pane) {
+            let tab = Tab::Terminal(Split::Leaf(terminal));
+            self.insert_at(tab, next.unwrap_or(self.list.len()), second, false);
+        }
+    }
+
+    /// Puts a pane at this side of another one of its tab.
+    pub fn move_pane(&mut self, index: usize, pane: Uuid, to: Uuid, side: (bool, bool)) {
+        let Some(tab @ Tab::Terminal(_)) = self.list.get_mut(index) else {
+            return;
+        };
+        let old = tab.key();
+        if let Tab::Terminal(split) = std::mem::replace(tab, Tab::NewSession) {
+            *tab = Tab::Terminal(split.place(&|t| t.id() == pane, &|t| t.id() == to, side));
+        }
+        let new = tab.key();
+        self.remap_key(&old, &new);
     }
 
     pub fn open_terminal_in_group(&mut self, terminal: Terminal, second: bool) -> usize {

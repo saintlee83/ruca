@@ -494,7 +494,7 @@ impl Desktop {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     mod agent_rows;
     mod close_focus;
     mod divider_state;
@@ -544,7 +544,7 @@ mod tests {
     }
 
     // Re-open a failed worker's real terminal record. A directory cannot start a program.
-    fn terminal(app: &Desktop, path: &Path) -> io::Result<Terminal> {
+    pub(in crate::workbench) fn terminal(app: &Desktop, path: &Path) -> io::Result<Terminal> {
         let old = app.sessions.list()?;
         assert!(app.sessions.start(path, &[], path).is_err());
         let record = app

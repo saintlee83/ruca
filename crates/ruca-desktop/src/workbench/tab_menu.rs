@@ -211,7 +211,7 @@ fn close_items(
     action
 }
 
-fn file_actions(ui: &mut Ui, workspace: &Path, path: &Path) -> Option<Action> {
+fn file_actions(ui: &mut Ui, workspace: &Path, path: &Path, missing: bool) -> Option<Action> {
     ui.separator();
     let mut action = None;
     if path
@@ -224,7 +224,7 @@ fn file_actions(ui: &mut Ui, workspace: &Path, path: &Path) -> Option<Action> {
         ui.separator();
     }
     let absolute = workspace.join(path);
-    if crate::browser::html(path) && absolute.is_file() {
+    if crate::browser::html(path) && !missing {
         if controls::menu_item(ui, Icon::Globe, "Open in Ruca Browser").clicked() {
             action = Some(Action::Browser);
         }
@@ -332,6 +332,7 @@ pub(super) fn show(
     strip: &[usize],
     place: usize,
     editable_file: bool,
+    missing: bool,
     chords: &Chords,
     links: &Browser,
 ) -> Option<Action> {
@@ -426,7 +427,7 @@ pub(super) fn show(
                     }
                 }
                 if let Some(path) = file {
-                    action = file_actions(ui, workspace, path).or(action);
+                    action = file_actions(ui, workspace, path, missing).or(action);
                 }
                 if tab.accepts_title() {
                     ui.separator();
