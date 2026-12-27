@@ -13,15 +13,19 @@ enum Step {
     Browser,
     Notifications,
     Agent,
+    Sources,
+    Setup,
     SecondProject,
 }
 
-const STEPS: [Step; 6] = [
+const STEPS: [Step; 8] = [
     Step::Project,
     Step::Workspace,
     Step::Browser,
     Step::Notifications,
     Step::Agent,
+    Step::Sources,
+    Step::Setup,
     Step::SecondProject,
 ];
 
@@ -33,6 +37,8 @@ impl Step {
             Self::Browser => "Open a browser tab",
             Self::Notifications => "Turn on notifications",
             Self::Agent => "Choose your default agent",
+            Self::Sources => "Connect a task source",
+            Self::Setup => "Automate workspace setup",
             Self::SecondProject => "Work across projects",
         }
     }
@@ -51,6 +57,12 @@ impl Step {
                 "Choose when Ruca should tell you about agent activity and which sound to play."
             }
             Self::Agent => "Pick the agent offered first when you start work in a new workspace.",
+            Self::Sources => {
+                "Start an agent from an issue in Tasks. Ruca checks for a GitHub sign-in and a Linear key here. GitLab and Jira are listed under Settings → Integrations."
+            }
+            Self::Setup => {
+                "Run install and setup commands in each new workspace, so that it is ready for agents. Write a script for the project, or allow the one of the repository to always run."
+            }
             Self::SecondProject => {
                 "Add another project to the sidebar. Switch between projects to return to each workspace’s open tabs."
             }
@@ -69,6 +81,8 @@ enum Action {
     Project,
     Workspace,
     Browser,
+    Sources,
+    Setup,
     Settings(Pane),
     ToggleSidebar,
     Review,
@@ -76,6 +90,27 @@ enum Action {
 }
 
 impl Desktop {
+    /// The step stays done when the tab is closed.
+    pub(super) fn note_browser(&mut self) {
+        self.settings.browser_tried = self.settings.browser_tried
+            || self.benches.values().any(|tabs| {
+                let browser = |tab: &Tab| matches!(tab, Tab::Browser | Tab::BrowserPage(_));
+                tabs.list.iter().any(browser)
+            });
+    }
+
+    /// Whether new workspaces of a project get a script of the user's or one the user allowed.
+    fn has_setup_script(&self) -> bool {
+        let settings = &self.settings;
+        let mut projects = self.projects.iter().filter(|p| p.kind == ProjectKind::Git);
+        projects.any(|project| {
+            let key = &*project.path.to_string_lossy();
+            !settings.skip_setup.contains(key)
+                && (settings.local_setup.contains_key(key)
+                    || settings.setup_scripts.contains_key(key))
+        })
+    }
+
     fn setup_progress(&self) -> [(Step, bool); STEPS.len()] {
         let done = |step| match step {
             Step::Project => !self.projects.is_empty(),
@@ -83,11 +118,9 @@ impl Desktop {
                 .projects
                 .iter()
                 .any(|p| p.kind == ProjectKind::Git && self.listed(p).0.len() > 1),
-            Step::Browser => self.benches.values().any(|tabs| {
-                tabs.list
-                    .iter()
-                    .any(|tab| matches!(tab, Tab::Browser | Tab::BrowserPage(_)))
-            }),
+            Step::Browser => self.settings.browser_tried,
+            Step::Sources => self.settings.task_source_found,
+            Step::Setup => self.has_setup_script(),
             Step::Notifications => self.settings.notifications,
             Step::Agent => self.agent_preferences.default_tui_agent.is_some(),
             Step::SecondProject => self.projects.len() >= 2,
@@ -172,7 +205,9 @@ impl Desktop {
         let (label, action) = match selected {
             Step::Project | Step::SecondProject => ("Add a project…", Action::Project),
             Step::Workspace if project.is_some() => ("New workspace", Action::Workspace),
-            Step::Workspace => ("Add Git project", Action::Project),
+            Step::Setup if project.is_some() => ("Setup script settings", Action::Setup),
+            Step::Workspace | Step::Setup => ("Add Git project", Action::Project),
+            Step::Sources => ("Set up task sources", Action::Sources),
             Step::Browser if self.workspace.is_some() => ("New browser tab", Action::Browser),
             Step::Browser => ("Add a project…", Action::Project),
             Step::Agent => ("Agent settings", Action::Settings(Pane::Agents)),
@@ -210,7 +245,7 @@ impl Desktop {
                     let enabled = !matches!(action, Action::Workspace) || self.creation.is_none();
                     if let Some(p) = project
                         .as_ref()
-                        .filter(|_| matches!(action, Action::Workspace))
+                        .filter(|_| matches!(action, Action::Workspace | Action::Setup))
                     {
                         ui.weak(format!("Project · {}", p.name));
                     }
@@ -291,6 +326,17 @@ impl Desktop {
                 self.run_command(ctx, Command::NewBrowser);
             }
             Action::Settings(pane) => self.open_settings(ctx, Some(pane)),
+            Action::Sources => {
+                self.onboarding = Some(Onboarding {
+                    step: super::SOURCES,
+                    ..Onboarding::new()
+                });
+            }
+            Action::Setup => {
+                if let Some(project) = project {
+                    self.open_project_setting(ctx, project, "Setup script");
+                }
+            }
             Action::ToggleSidebar | Action::Close => {
                 if matches!(picked, Action::ToggleSidebar) {
                     self.settings.checklist_hidden ^= true;

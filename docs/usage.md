@@ -16,7 +16,7 @@ cargo run --locked -p ruca-desktop
 
 On macOS, closing the main window leaves Ruca in the Dock. Click the Dock icon to return to the same workspaces. Command+Q quits the desktop app, and asks first if a file has unsaved changes, text for GitHub is unsent, or your settings and tabs could not be saved. A running terminal can stay alive and reconnect when you return.
 
-Open **Getting started** from the sidebar, **Settings → General** or **Help** in the application menu. Choose a step to open its settings or start a project, workspace or browser tab. **Review setup** reopens the first-launch wizard. The optional Tasks step reports GitHub CLI status and checks the local Linear account configuration. Use Tasks to verify Linear access.
+Open **Getting started** from the sidebar, **Settings → General** or **Help** in the application menu. Choose a step to open its settings or start a project, workspace or browser tab. The steps for a browser tab and a task source stay done. Ruca looks for a task source while the guide or the wizard is open: a sign-in of the GitHub CLI, or a key for Linear. The step for the setup script is done when a Git project has a local script, or when you allowed the script of its repository to always run. **Review setup** reopens the first-launch wizard. The optional Tasks step reports GitHub CLI status and checks the local Linear account configuration. Use Tasks to verify Linear access.
 
 When you reopen Ruca, it checks the previous window bounds against the connected displays. If a monitor was removed, the operating system chooses a new position. Wayland controls window placement and Ruca restores only the size.
 
