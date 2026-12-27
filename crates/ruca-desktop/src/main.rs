@@ -59,6 +59,7 @@ mod ports;
 mod provision;
 mod pulls;
 mod rail;
+mod reach;
 mod recipes;
 mod remote;
 mod review;
@@ -224,6 +225,7 @@ fn run_desktop(
         "ruca",
         options,
         Box::new(|cc| {
+            ruca_workspace::reach::be_quick(reach::LIMIT);
             let mut desktop = Desktop::new(store?)?;
             #[cfg(target_os = "macos")]
             {
@@ -689,7 +691,8 @@ fn workspace_destination(
     branch: &str,
 ) -> Option<PathBuf> {
     let root = provision::expand_home(&settings.workspace_directory);
-    if root.as_os_str().is_empty() || !root.has_root() && project.is_bare() {
+    let bare = || ruca_workspace::reach::answers(&project.path).is_ok() && project.is_bare();
+    if root.as_os_str().is_empty() || !root.has_root() && bare() {
         return None;
     }
     // Orca's relative workspace directory is a folder inside each project.
@@ -1040,7 +1043,8 @@ struct Desktop {
     markdown_dialog: Option<new_markdown::Dialog>,
     /// The worktrees of every project, by project path, as last read in the background.
     listings: HashMap<PathBuf, sidebar::Listing>,
-    listings_job: Option<job::Job<HashMap<PathBuf, sidebar::Listing>>>,
+    readings: sidebar::Readings,
+    reach: reach::Reach,
     /// A sidebar placement awaiting its atomic catalog write.
     ordering: Option<job::Job<sidebar::Placement>>,
     listings_stale: bool,
@@ -1421,7 +1425,8 @@ impl Desktop {
             prompt: None,
             markdown_dialog: None,
             listings: HashMap::new(),
-            listings_job: None,
+            readings: Default::default(),
+            reach: Default::default(),
             ordering: None,
             listings_stale: true,
             rows_job: None,
@@ -1577,30 +1582,37 @@ impl Desktop {
         Ok(app)
     }
 
-    /// Open the workspace that was open last, or the first project's.
-    fn open_selected(&mut self) {
-        if let Ok((p, w)) = self.store.selected_workspace() {
-            self.workspace = Some(w.path);
-            self.refresh(Some(&p.path));
-        } else {
-            self.refresh(None);
-        }
-    }
-
-    fn refresh(&mut self, preferred: Option<&Path>) {
-        let projects = match self.store.list() {
+    /// Reads the project list again, and has the worktrees of all of them read. Whether it could.
+    fn read_projects(&mut self) -> bool {
+        self.projects = match self.store.list() {
             Ok(projects) => projects,
             Err(e) => {
                 self.error = Some(e.to_string());
-                return;
+                return false;
             }
         };
+        self.settings.end_trust(&self.projects);
+        let there = |path: &Path| self.projects.iter().any(|p| p.path == path);
+        self.unsaved_projects
+            .retain(|page| there(&page.project.path));
+        self.groups = self.store.groups().unwrap_or_default();
+        self.listings_stale = true;
+        true
+    }
+
+    fn refresh(&mut self, preferred: Option<&Path>) {
+        if !self.read_projects() {
+            return;
+        }
         let open = self.project.as_ref().map(|p| p.path.as_path());
         let preferred = preferred.or(open);
-        let project = projects
-            .iter()
+        let project = (self.projects.iter())
             .find(|p| Some(p.path.as_path()) == preferred)
-            .or_else(|| projects.first())
+            // Rather one that can be opened.
+            .or_else(|| {
+                let mut projects = self.projects.iter();
+                projects.find(|p| self.readings.silent(&p.path).is_none())
+            })
             .cloned();
         let same = project.as_ref().map(|p| p.path.as_path()) == open;
         // Nothing is listed yet when the window opens.
@@ -1613,13 +1625,6 @@ impl Desktop {
             && project
                 .as_ref()
                 .is_some_and(|p| p.kind == ProjectKind::Git && same);
-        self.projects = projects;
-        self.settings.end_trust(&self.projects);
-        let there = |path: &Path| self.projects.iter().any(|p| p.path == path);
-        self.unsaved_projects
-            .retain(|page| there(&page.project.path));
-        self.groups = self.store.groups().unwrap_or_default();
-        self.listings_stale = true;
         if let Some(project) = project.clone().filter(|_| stays) {
             // The workspace stays as it is while the list is read again.
             self.error = None;
@@ -1668,10 +1673,13 @@ impl Desktop {
                 }
         });
         let known = known.map(|row| (row.workspaces.clone(), row.archived.clone()));
+        let ahead = self.reach.rows(&project.path);
         self.rows_job = None;
-        self.rows_stale = known.is_some();
-        // shortcut: a worktree no list has yet is looked up here, on the UI thread; have what
-        // opens one hand over its rows if that is ever felt.
+        self.rows_stale = known.is_some() || ahead.as_ref().is_some_and(|(_, old)| *old);
+        let known = known.or(ahead.map(|(rows, _)| rows));
+        // shortcut: what opens a worktree without `Desktop::reached` has one that no list has
+        // yet looked up here, on the UI thread, for a few seconds at most; send it that way if
+        // that is ever felt.
         match known.map_or_else(|| self.store.partition_workspaces(project), Ok) {
             Ok(rows) => (self.workspaces, self.archived) = rows,
             Err(e) => {
@@ -1744,7 +1752,8 @@ impl Desktop {
         }
         // The file palette lists the workspace it was opened in.
         self.quick_open = None;
-        self.explorer = match Explorer::open(&path) {
+        let answers = ruca_workspace::reach::answers(&path);
+        self.explorer = match answers.and_then(|()| Explorer::open(&path)) {
             Ok(mut explorer) => {
                 if let Some(shown) = shown {
                     explorer.go_on(shown);
@@ -5266,10 +5275,14 @@ mod tests {
         });
         app.listings.clear();
         app.listings.insert(open.path, Default::default());
-        app.listings_job = Some(job::Job::start(&ctx, move || {
+        app.listings_stale = false;
+        let unread = job::Job::start(&ctx, move || {
             let _ = asked.recv();
-            Ok(HashMap::new())
-        }));
+            Ok(Default::default())
+        });
+        let answered = std::sync::Arc::new(true.into());
+        app.readings = Default::default();
+        (app.readings).start(root.path().join("unread"), unread, answered);
         app.palette = Some("zzz".into());
         harness.run_steps(2);
         assert!(harness.query_by_label("Loading search results").is_some());

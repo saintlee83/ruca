@@ -25,6 +25,9 @@ pub(super) const UNFINISHED: [(&str, &str); 7] = [
     ("BISECT_LOG", "bisect"),
 ];
 
+/// The kind of what a build or a tool made, and makes again. Its folders stand for all in them.
+pub const MADE: &str = "made";
+
 /// Files that go for one reason, by their path in the worktree.
 #[derive(Hash, PartialEq, Eq)]
 pub struct Lost {
@@ -299,7 +302,8 @@ fn lost(path: &Path, index: &[u8]) -> io::Result<Vec<Lost>> {
             "--ignore-submodules=none",
         ],
     )?;
-    let mut kinds = ["staged", "changed", "untracked", "ignored", "hidden"].map(|kind| Lost {
+    let kinds = ["staged", "changed", "untracked", "ignored", "hidden", MADE];
+    let mut kinds = kinds.map(|kind| Lost {
         kind,
         files: vec![],
     });
@@ -323,6 +327,8 @@ fn lost(path: &Path, index: &[u8]) -> io::Result<Vec<Lost>> {
             }
         }
     }
+    let ignored = std::mem::take(&mut kinds[3].files);
+    (kinds[3].files, kinds[5].files) = made::apart(path, ignored);
     kinds[4].files = hidden(path, index);
     Ok(kinds.into_iter().filter(|l| !l.files.is_empty()).collect())
 }

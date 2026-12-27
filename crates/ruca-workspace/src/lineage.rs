@@ -2,6 +2,7 @@ pub mod archive;
 pub mod branch;
 pub mod cleanup;
 pub mod force;
+mod made;
 mod origins;
 mod records;
 pub mod registration;
@@ -63,6 +64,7 @@ impl Store {
             .collect())
     }
     pub fn set_parent(&self, p: &Project, child: &Path, parent: Option<&Path>) -> io::Result<()> {
+        crate::reach::answers(&p.path)?;
         self.change_catalog(|c| {
             project_index(&c.projects, &p.path)?;
             let rows = workspaces(p)?;

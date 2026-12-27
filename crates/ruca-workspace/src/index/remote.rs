@@ -293,7 +293,8 @@ pub(crate) fn ended_within(
     }
 }
 
-/// Stops a child that leads its own process group, and the group with it.
+/// Stops a child that leads its own process group, and the group with it. One that waits for a disk
+/// which does not answer can stay for all that.
 pub(crate) fn stop(child: &mut Child) {
     #[cfg(unix)]
     {
@@ -310,7 +311,7 @@ pub(crate) fn stop(child: &mut Child) {
         unsafe { libc::kill(group, libc::SIGKILL) };
     }
     let _ = child.kill();
-    let _ = child.wait();
+    let _ = ended_within(child, Duration::from_secs(2));
 }
 
 /// Halts a child that leads its own process group, and the group with it, or lets them go on.

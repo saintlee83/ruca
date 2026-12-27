@@ -78,7 +78,7 @@ fn every_kind_of_local_work_is_told_apart() -> io::Result<()> {
 
     fs::write(f.path.join("built"), "x")?;
     let row = f.read()?;
-    assert!(row.ignored && !row.untracked && row.changed == 0 && row.local_work());
+    assert!(row.ignored == ["built"] && !row.untracked && row.changed == 0 && row.local_work());
     fs::write(f.path.join("new"), "x")?;
     assert!(f.read()?.untracked);
     git(&f.path, &["update-index", "--assume-unchanged", "kept"])?;
@@ -97,6 +97,41 @@ fn every_kind_of_local_work_is_told_apart() -> io::Result<()> {
     let link = format!("160000,{head},module");
     git(&f.path, &["update-index", "--add", "--cacheinfo", &link])?;
     assert!(f.read()?.submodules);
+    Ok(())
+}
+
+#[test]
+fn what_a_build_makes_again_is_no_local_work_and_a_file_of_the_user_beside_it_is() -> io::Result<()>
+{
+    let f = fixture()?;
+    let exclude = f.project.path.join(".git/info/exclude");
+    fs::create_dir_all(exclude.parent().unwrap())?;
+    fs::write(exclude, "target/\n.env\n")?;
+    fs::create_dir_all(f.path.join("target/debug"))?;
+    fs::write(f.path.join("target/debug/app"), "x")?;
+    // Without the mark of its tool it can be anyone's.
+    let row = f.read()?;
+    assert!(row.local_work() && row.ignored == ["target/"] && row.made.is_empty());
+    let tag = "Signature: 8a477f597d28d172789f06886806bc55\n";
+    fs::write(f.path.join("target/CACHEDIR.TAG"), tag)?;
+    let row = f.read()?;
+    assert!(!row.local_work() && row.ignored.is_empty() && row.made == ["target/"]);
+    let lost = || -> io::Result<Vec<_>> {
+        let plan = f.store.preview_force_removal(&f.project, &f.path)?;
+        Ok(plan.lost.into_iter().map(|l| (l.kind, l.files)).collect())
+    };
+    let made = || (force::MADE, vec!["target/".to_owned()]);
+    assert_eq!(lost()?, [made()]);
+
+    fs::write(f.path.join(".env"), "KEY=1")?;
+    let row = f.read()?;
+    assert!(row.local_work() && row.ignored == [".env"] && row.made == ["target/"]);
+    assert_eq!(lost()?, [("ignored", vec![".env".to_owned()]), made()]);
+    // The deletion that asks nothing still refuses both.
+    fs::remove_file(f.path.join(".env"))?;
+    let head = git(&f.path, &["rev-parse", "HEAD"])?;
+    let refused = (f.store).remove_linked_worktree(&f.project, &f.path, &head, 0);
+    assert!(refused.is_err() && f.path.join("target/debug/app").is_file());
     Ok(())
 }
 

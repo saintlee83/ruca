@@ -164,6 +164,82 @@ fn every_worktree_says_what_holds_it_and_select_all_takes_only_the_clean_ones() 
 }
 
 #[test]
+fn build_output_is_nothing_to_lose_and_reading_the_list_again_keeps_the_ticks() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let (mut h, at) = worktrees(root.path(), &["built", "secret", "left"])?;
+    let project = h.state().project.clone().unwrap();
+    fs::write(project.path.join(".git/info/exclude"), "target/\n.env\n")?;
+    for name in ["built", "secret"] {
+        fs::create_dir_all(at[name].join("target/debug"))?;
+        let tag = "Signature: 8a477f597d28d172789f06886806bc55\n";
+        fs::write(at[name].join("target/CACHEDIR.TAG"), tag)?;
+        fs::write(at[name].join("target/debug/app"), "x")?;
+    }
+    fs::write(at["secret"].join(".env"), "KEY=1")?;
+    review(&mut h);
+    let facts = |h: &Window, title: &str| row(h, title).facts.clone();
+    assert!(facts(&h, "built").contains("No changes · Build output: target/"));
+    let secret = facts(&h, "secret");
+    assert!(secret.contains("Ignored files: .env · Build output: target/"));
+    assert!(!secret.contains("No changes"));
+    press(&mut h, "Select all 3 with nothing to lose");
+    assert_eq!(chosen(&h), ["built", "left", "topic"]);
+
+    // Ticked one by one, it stays so when the list is read again. One that held nothing and does
+    // now is asked about again.
+    choose(&mut h, &["built", "secret", "topic"]);
+    fs::write(at["topic"].join("notes"), "x")?;
+    press(&mut h, "Refresh");
+    until(&mut h, |h| h.state().cleanup.reviewed().is_some());
+    assert_eq!(chosen(&h), ["built", "secret"]);
+    press(&mut h, "Refresh");
+    // Even before the last reading has ended.
+    press(&mut h, "Refresh");
+    until(&mut h, |h| h.state().cleanup.reviewed().is_some());
+    assert_eq!(chosen(&h), ["built", "secret"]);
+
+    confirm(&mut h, &["built", "secret"]);
+    for text in [
+        "1 ignored file: .env",
+        "Removed for good (1)",
+        "Nothing local (1)",
+    ] {
+        assert!(says(&h, text), "{text}");
+    }
+    let made = h.query_all_by_label_contains("Build output goes too: target/");
+    assert_eq!(made.count(), 2);
+    assert!(at["built"].join("target/debug/app").is_file());
+    Ok(())
+}
+
+#[test]
+fn a_project_out_of_reach_is_named_and_its_ticks_come_back_with_it() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let (mut h, _) = worktrees(root.path(), &["one"])?;
+    review(&mut h);
+    choose(&mut h, &["one"]);
+    let path = h.state().project.clone().unwrap().path;
+    let ctx = h.ctx.clone();
+    let silent = |h: &mut Window| {
+        let why = io::Error::from(io::ErrorKind::TimedOut);
+        let job = Job::start(&ctx, || Err(why));
+        (h.state_mut().readings).start(path.clone(), job, Default::default());
+        let path = path.clone();
+        until(h, move |h| h.state().readings.silent(&path).is_some());
+    };
+    silent(&mut h);
+    press(&mut h, "Refresh");
+    until(&mut h, |h| h.state().cleanup.reviewed().is_some());
+    assert!(chosen(&h).is_empty() && says(&h, "Could not check repo: The disk of"));
+    h.state_mut().readings.retry(&path);
+    until(&mut h, |h| h.state().readings.idle());
+    press(&mut h, "Refresh");
+    until(&mut h, |h| h.state().cleanup.reviewed().is_some());
+    assert_eq!(chosen(&h), ["one"]);
+    Ok(())
+}
+
+#[test]
 fn a_worktree_that_changes_its_branch_during_the_checks_is_not_chosen_any_more() -> io::Result<()> {
     let root = tempfile::tempdir()?;
     let (mut h, at) = worktrees(root.path(), &["one", "two"])?;
@@ -317,7 +393,7 @@ fn stopping_keeps_what_has_not_begun_and_the_open_workspace_stays() -> io::Resul
             path: open,
             title: "waits".into(),
             terminals: vec![],
-            state: State::Waiting(plan_of(&h, &at)?),
+            state: State::Waiting(plan_of(&h, &at)?.into()),
         }],
         ..Default::default()
     };

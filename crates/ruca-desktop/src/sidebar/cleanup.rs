@@ -32,6 +32,10 @@ enum Preset {
 /// The workspaces picked in the sidebar, each with its branch at that time.
 type Only = BTreeMap<PathBuf, Option<String>>;
 
+/// Those that are chosen as they are found: picked in the sidebar, or ticked before the list was
+/// read again. Each with its branch at that time, and whether nothing in it could be lost.
+type Keep = BTreeMap<PathBuf, (Option<String>, bool)>;
+
 #[derive(Clone, Copy, PartialEq)]
 enum Order {
     Oldest,
@@ -135,8 +139,9 @@ impl Row {
                 if e.untracked {
                     facts.push("Untracked files".into());
                 }
-                if e.ignored {
-                    facts.push("Ignored files".into());
+                if !e.ignored.is_empty() {
+                    let files = force_delete::names(&e.ignored);
+                    facts.push(format!("Ignored files: {files}"));
                 }
                 if e.hidden > 0 {
                     let files = plural(e.hidden, "file", "files");
@@ -149,6 +154,10 @@ impl Row {
                     facts.push("Submodules not checked".into());
                 } else if !e.local_work() && e.only_here == 0 {
                     facts.push("No changes".into());
+                }
+                if !e.made.is_empty() {
+                    let folders = force_delete::names(&e.made);
+                    facts.push(format!("Build output: {folders}"));
                 }
                 if e.only_here > 0 {
                     let commits = plural(e.only_here as usize, "commit", "commits");
@@ -186,8 +195,26 @@ struct Pick {
     now: u64,
     /// Lists only these.
     only: Option<Only>,
-    /// Whether they are chosen as they are found.
-    choose: bool,
+    keep: Keep,
+}
+
+impl Pick {
+    /// What stays chosen when the list is read again. A workspace that was not found, or not yet,
+    /// can still come.
+    fn ticked(&self) -> Keep {
+        let mut keep = self.keep.clone();
+        for row in &self.rows {
+            let before = keep.remove(&row.path);
+            if row.chosen {
+                let clean = match &row.evidence {
+                    Some(_) => row.clean(),
+                    None => before.is_some_and(|(_, clean)| clean),
+                };
+                keep.insert(row.path.clone(), (row.branch.clone(), clean));
+            }
+        }
+        keep
+    }
 }
 
 #[derive(Default)]
@@ -289,11 +316,20 @@ impl Desktop {
     }
 
     fn scan_cleanup(&mut self, ctx: &egui::Context, only: Option<Only>) {
-        let choose = only.is_some();
-        let (preset, query, order, only) = match self.cleanup.pick.take() {
-            Some(before) => (before.preset, before.query, before.order, before.only),
-            None => (Preset::All, String::new(), Order::Oldest, only),
+        let (preset, query, order, only, keep) = match self.cleanup.pick.take() {
+            Some(before) => {
+                let keep = before.ticked();
+                (before.preset, before.query, before.order, before.only, keep)
+            }
+            None => {
+                let picked = only.iter().flatten();
+                let keep = picked.map(|(path, branch)| (path.clone(), (branch.clone(), false)));
+                let keep = keep.collect();
+                (Preset::All, String::new(), Order::Oldest, only, keep)
+            }
         };
+        let silent = |p: &Project| self.readings.silent(&p.path).map(|_| p.path.clone());
+        let silent = self.projects.iter().filter_map(silent).collect();
         self.cleanup.pick = Some(Pick {
             rows: vec![],
             scan: Some(scan::start(
@@ -301,6 +337,7 @@ impl Desktop {
                 self.store.clone(),
                 self.sessions.clone(),
                 self.projects.clone(),
+                silent,
                 only.clone(),
             )),
             live: None,
@@ -311,7 +348,7 @@ impl Desktop {
             order,
             now: now_ms(),
             only,
-            choose,
+            keep,
         });
     }
 
@@ -432,6 +469,9 @@ impl Desktop {
                     }
                     row.chosen &= row.blocked.is_none();
                     row.evidence = Some(evidence.map_err(|e| e.to_string()));
+                    // Nor is one that could be let go then, and holds something now.
+                    let clean = pick.keep.get(&path).is_some_and(|(_, clean)| *clean);
+                    row.chosen &= !clean || row.clean();
                     row.describe();
                 }
                 Found::Size(path, size) => {
@@ -476,12 +516,8 @@ impl Desktop {
         } else {
             None
         };
-        let picked = pick.choose
-            && pick
-                .only
-                .as_ref()
-                .and_then(|only| only.get(&workspace.path))
-                == Some(&workspace.branch);
+        let kept = pick.keep.get(&workspace.path);
+        let picked = kept.is_some_and(|(branch, _)| *branch == workspace.branch);
         let branch = workspace.branch;
         let names = [&title, &project.name, branch.as_ref().unwrap_or(&title)];
         let mut row = Row {
@@ -662,7 +698,7 @@ fn pick_step(ui: &mut Ui, pick: &mut Pick, height: f32) -> Option<Asked> {
         if ui
             .add_enabled(any || !swept.is_empty(), select)
             .on_hover_text(
-                "Workspaces with changes, open terminals or something unknown are only selected one by one.",
+                "Workspaces with changes, files of yours that Git ignores, open terminals or something unknown are only selected one by one. Build output that is certain to be made again, such as node_modules, counts as nothing to lose.",
             )
             .changed()
         {
@@ -885,6 +921,9 @@ fn confirm_step(ui: &mut Ui, confirm: &mut Confirm, height: f32) -> Option<Asked
                             for line in &plan.lost {
                                 let line = RichText::new(format!("•  {line}")).size(12.0);
                                 ui.label(line.color(p.destructive));
+                            }
+                            if let Some(line) = &plan.made {
+                                quiet(ui, line);
                             }
                             let mut also = plan.also.get();
                             for line in &plan.stays[usize::from(also)..] {

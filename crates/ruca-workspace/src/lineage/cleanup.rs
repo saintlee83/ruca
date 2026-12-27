@@ -29,7 +29,10 @@ pub struct Evidence {
     /// Tracked files that differ from the commit.
     pub changed: usize,
     pub untracked: bool,
-    pub ignored: bool,
+    /// The ignored files that are the user's, as far as is known. A slash ends a folder.
+    pub ignored: Vec<String>,
+    /// Ignored too, but certainly made by a build or a tool, which makes it again.
+    pub made: Vec<String>,
     /// Files Git was told not to check.
     pub hidden: usize,
     /// Their own state is not read.
@@ -42,11 +45,12 @@ pub struct Evidence {
 }
 
 impl Evidence {
-    /// Whether files or an operation in it go with the worktree, as far as Git was asked.
+    /// Whether files or an operation in it go with the worktree, as far as Git was asked. What
+    /// a build makes again is not among them.
     pub fn local_work(&self) -> bool {
         self.changed > 0
             || self.untracked
-            || self.ignored
+            || !self.ignored.is_empty()
             || self.hidden > 0
             || self.unfinished.is_some()
     }
@@ -240,7 +244,7 @@ pub fn read(
         "--ignore-submodules=all",
     ])?;
     let (mut head, mut branch) = (None, None);
-    let (mut changed, mut untracked, mut ignored) = (0, false, false);
+    let (mut changed, mut untracked, mut ignored) = (0, false, vec![]);
     for row in status.split(|b| *b == 0).filter(|row| !row.is_empty()) {
         match row[0] {
             b'#' => {
@@ -252,7 +256,7 @@ pub fn read(
                 }
             }
             b'?' => untracked = true,
-            b'!' => ignored = true,
+            b'!' => ignored.push(String::from_utf8_lossy(row.get(2..).unwrap_or(row)).into_owned()),
             _ => changed += 1,
         }
     }
@@ -271,10 +275,12 @@ pub fn read(
             .unwrap_or(Landed::Unknown),
         None => Landed::Unknown,
     };
+    let (ignored, made) = made::apart(path, ignored);
     Ok(Evidence {
         changed,
         untracked,
         ignored,
+        made,
         hidden: force::hidden(path, &index).len(),
         submodules: force::submodules(&index).next().is_some(),
         unfinished,

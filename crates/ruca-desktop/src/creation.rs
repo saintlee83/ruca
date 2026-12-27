@@ -118,7 +118,7 @@ impl Desktop {
         toast::dismiss(ctx, REOPEN_DRAFT);
         self.creation_error = None;
         let mut gone: Vec<_> = self.benches.keys().cloned().collect();
-        gone.retain(|path| !path.exists());
+        gone.retain(|path| !self.out_of_reach(path) && !path.exists());
         self.creation = Some(Creation {
             gone,
             branch: branch.clone(),

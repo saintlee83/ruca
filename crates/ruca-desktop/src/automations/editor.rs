@@ -1323,7 +1323,7 @@ mod tests {
         h.state_mut().projects = store.list()?;
         h.state_mut().listings_stale = true;
         crate::provision::tests::until(&mut h, |app| {
-            app.listings.contains_key(&project.path) && app.listings_job.is_none()
+            app.listings.contains_key(&project.path) && app.readings.idle()
         });
         let app = h.state();
         let places = app.automation_places();

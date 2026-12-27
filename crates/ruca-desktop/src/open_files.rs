@@ -39,8 +39,8 @@ impl Open {
 
 /// A file with the workspace that holds it.
 pub(crate) struct Found {
-    project: Project,
-    workspace: PathBuf,
+    pub(crate) project: Project,
+    pub(crate) workspace: PathBuf,
     /// Its path in the workspace.
     path: PathBuf,
 }
@@ -92,7 +92,8 @@ impl Desktop {
     }
 
     pub(crate) fn poll_open_files(&mut self, ctx: &egui::Context) {
-        if self.next.is_some() {
+        // What was asked for goes before what was open last.
+        if (self.next.as_ref()).is_some_and(|next| !matches!(next, Navigation::Start(..))) {
             return;
         }
         if let Some(result) = self.file_launched.as_ref().and_then(Job::poll) {

@@ -38,6 +38,8 @@ pub enum Navigation {
     OpenTab(crate::sidebar::TabTarget),
     /// A workspace of any project.
     Open(Project, PathBuf),
+    /// What the window opens first: the workspace that was open last, or a project's main one.
+    Start(Project, Option<PathBuf>),
     Directory(PathBuf),
     File(PathBuf),
     TerminalFile {
@@ -332,6 +334,10 @@ impl Desktop {
         if self.markdown_dialog.is_some() {
             return;
         }
+        // Before anything is asked about, or given up, for it.
+        if !self.reached(ctx) {
+            return;
+        }
         let Some(nav) = self.next.as_ref() else {
             return;
         };
@@ -483,6 +489,7 @@ impl Desktop {
                     self.wake_workspace(ctx);
                 }
             }
+            Navigation::Start(project, path) => self.start_in(project, path),
             Navigation::Directory(path) => {
                 if let Some(e) = &mut self.explorer {
                     self.error = None;

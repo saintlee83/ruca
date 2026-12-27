@@ -90,6 +90,7 @@ impl Store {
         if link.number == 0 || link.repo.split('/').filter(|s| !s.is_empty()).count() != 2 {
             return Err(invalid("Expected a pull request of a GitHub repository"));
         }
+        crate::reach::answers(&project.path)?;
         self.change_catalog(|c| {
             let p = &c.projects[project_index(&c.projects, &project.path)?];
             if p.kind != ProjectKind::Git || !workspaces(p)?.iter().any(|w| w.path == ws.path) {

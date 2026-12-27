@@ -138,6 +138,8 @@ impl Store {
                 .unwrap_or_default());
         }
         patch.validate()?;
+        // Not under the lock, which others wait for.
+        crate::reach::answers(&project.path)?;
         self.change_catalog(|c| {
             let p = &c.projects[project_index(&c.projects, &project.path)?];
             if previous.is_some()
@@ -169,6 +171,7 @@ impl Store {
         })
     }
     pub fn select_workspace(&self, p: &Project, w: &Workspace) -> io::Result<()> {
+        crate::reach::answers(&p.path)?;
         self.change_catalog(|c| {
             let p = &c.projects[project_index(&c.projects, &p.path)?];
             if c.archived
@@ -182,12 +185,17 @@ impl Store {
             Ok(())
         })
     }
-    pub fn selected_workspace(&self) -> io::Result<(Project, Workspace)> {
+    /// The project and the folder of the workspace selected last. Whether it is still there is
+    /// not looked at.
+    pub fn selected_place(&self) -> io::Result<(Project, PathBuf)> {
         let (project, path) = self
             .catalog()?
             .selected
             .ok_or_else(|| invalid("No workspace selected; use ruca worktree activate"))?;
-        let p = self.get(&project)?;
+        Ok((self.get(&project)?, path))
+    }
+    pub fn selected_workspace(&self) -> io::Result<(Project, Workspace)> {
+        let (p, path) = self.selected_place()?;
         let w = self
             .workspaces(&p, false)?
             .into_iter()

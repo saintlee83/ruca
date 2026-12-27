@@ -41,11 +41,10 @@ const DISKS: [(&str, usize); 4] = [
 
 /// The worktrees of the project that Git has registered and whose folder is not there.
 pub(crate) fn missing(project: &Project) -> io::Result<Vec<Missing>> {
-    let common = checked(
-        git(&project.path)
-            .args(["rev-parse", "--git-common-dir"])
-            .output()?,
-    )?;
+    let common = checked(reach::output(
+        &project.path,
+        git(&project.path).args(["rev-parse", "--git-common-dir"]),
+    )?)?;
     let common = git_path(common.strip_suffix(b"\n").unwrap_or(&common));
     let admins = match fs::read_dir(project.path.join(common).join("worktrees")) {
         Err(e) if e.kind() == ErrorKind::NotFound => return Ok(Vec::new()),

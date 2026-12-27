@@ -339,7 +339,7 @@ impl Store {
         // Pin the committed catalog file without modifying it. Catalog writers replace this inode
         // atomically, including remove/re-register transactions on the same project path.
         let guard = self.catalog_lock()?;
-        guard.lock_shared()?;
+        crate::reach::lock_catalog(&guard, true)?;
         let catalog = catalog_file(self)?;
         let work = std::path::absolute(work)?;
         if !local(&work) {
@@ -487,7 +487,7 @@ impl Import<'_> {
         }
         after_copy();
         let lease = self.store.catalog_lock()?;
-        lease.lock_shared()?;
+        crate::reach::lock_catalog(&lease, true)?;
         if id(&catalog_file(self.store)?.metadata()?) != id(&self.catalog.metadata()?) {
             return Err(changed());
         }
