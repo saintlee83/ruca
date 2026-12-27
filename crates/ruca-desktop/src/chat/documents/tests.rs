@@ -597,12 +597,13 @@ fn a_long_paste_becomes_an_attachment_and_is_sent_whole() -> io::Result<()> {
 fn a_paste_too_large_for_the_message_goes_as_a_file_up_to_a_limit() -> io::Result<()> {
     let root = tempfile::tempdir()?;
     let (mut h, f) = Fixture::new(root.path())?;
-    let clean = "가".repeat((MAX_PASTE - 3) / 3);
+    // Not the 16 MiB it can be: an unoptimized build looks through that for seconds.
+    let clean = "가".repeat(100 * 1024);
     paste(&mut h, &f, &format!("\u{200b}{clean}"));
     // The box never lays it out.
     assert_eq!(f.chat(&h).composer(), "Review");
     wait(&mut h, |h| f.chat(h).documents.ready());
-    h.get_by_label("Copy · Pasted text.txt · 16.0 MB");
+    h.get_by_label("Copy · Pasted text.txt · 300.0 KB");
     h.get_by_label_contains("1 hidden character removed");
     assert!(h.query_by_label("Include as text").is_none());
     f.submit(&mut h);
