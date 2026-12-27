@@ -1227,7 +1227,7 @@ impl Desktop {
                     self.error = explorer.duplicate(&path).err().map(|e| e.to_string());
                     if self.error.is_none() {
                         // As in Orca: Undo does not cover it, and must not pass over it.
-                        self.tree_history = Default::default();
+                        self.tree_history.end();
                     }
                     self.review.invalidate();
                     self.invalidate_explorer_search();

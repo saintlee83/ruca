@@ -82,6 +82,7 @@ fn claude_s_commands_have_the_names_and_the_words_claude_gives_them() -> io::Res
     f.write(&format!("{commands}/pack/SKILL.md"), "Packs")?;
     f.write(&format!("{commands}/pack/parts.md"), "")?;
     f.write(&format!("{commands}/pack/more/in.md"), "")?;
+    f.write(&format!("{commands}/node_modules/left/README.md"), "")?;
     // Nothing Claude would run. Whatever is no yes is a no to it.
     for (at, no) in ["\"false\"", "no", "off", "0"].iter().enumerate() {
         let head = format!("---\nuser-invocable: {no}\n---\n");
@@ -333,11 +334,14 @@ fn thousands_of_files_are_read_up_to_a_limit() -> io::Result<()> {
     let f = Folders::new()?;
     for n in 0..TAKEN + 50 {
         f.write(&format!("repo/.claude/commands/many/c{n}.md"), "")?;
+        // These do not count.
+        f.write(&format!("home/.claude/commands/node_modules/p{n}.md"), "")?;
     }
     f.write("home/.claude/commands/mine.md", "")?;
+    f.write("home/.claude/commands/own/last.md", "")?;
     let found = f.texts(Provider::Claude, "repo");
-    assert_eq!(found.len(), TAKEN + 1);
-    assert_eq!(found.last().unwrap(), "/mine");
+    assert_eq!(found.len(), TAKEN + 2);
+    assert_eq!(found[TAKEN..], ["/mine", "/own:last"]);
     Ok(())
 }
 

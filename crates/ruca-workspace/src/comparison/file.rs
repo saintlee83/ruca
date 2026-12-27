@@ -276,14 +276,17 @@ pub(super) fn since(
     verified(git, path, old_path, complete_patch)
 }
 
-/// What GitHub shows around a change whatever the user's own Git is set to. It takes comments
-/// on these lines only.
-pub(crate) const AROUND: [&str; 4] = [
-    "--unified=3",
-    "--inter-hunk-context=0",
-    "--diff-algorithm=default",
-    "--indent-heuristic",
-];
+/// `git` with what GitHub shows around a change whatever the user's own Git is set to. It takes
+/// comments on these lines only.
+pub(crate) fn around(git: &mut Command) -> &mut Command {
+    // The variable counts for more than the options.
+    git.env_remove("GIT_DIFF_OPTS").args([
+        "--unified=3",
+        "--inter-hunk-context=0",
+        "--diff-algorithm=default",
+        "--indent-heuristic",
+    ])
+}
 
 /// One file of a pull request, from commits that are on this computer.
 pub(crate) fn pull(
@@ -305,8 +308,8 @@ pub(crate) fn pull(
     // GitHub compares with the merge base, not with what the base branch is now.
     let base = line(&root, &[AS_COMMITTED, "merge-base", base, head])?;
     let mut git = command(&root);
-    git.arg(AS_COMMITTED).args(PATCH).args(AROUND);
-    git.args([&base, head, "--"]);
+    git.arg(AS_COMMITTED).args(PATCH);
+    around(&mut git).args([&base, head, "--"]);
     verified(git, path, old_path, bounded_output)
 }
 
