@@ -534,10 +534,8 @@ fn tab_button(
             icons::paint(painter, glyph(x), Icon::Bell, bell);
             x += 16.0;
         } else if tab.working {
-            let time = ui.input(|i| i.time);
+            let time = crate::motion::clock(ui.ctx(), std::time::Duration::from_millis(50));
             icons::spinner(painter, glyph(x).center(), p.muted_foreground, time);
-            ui.ctx()
-                .request_repaint_after(std::time::Duration::from_millis(50));
             x += 16.0;
         }
         let icon_ink = if tab.active {
@@ -3102,7 +3100,7 @@ impl Desktop {
         let fade = ui.ctx().animate_bool_with_time_and_easing(
             toc_id.with("fade"),
             view.md_toc,
-            if view.md_toc { 0.16 } else { 0.18 },
+            crate::motion::time(ui.ctx(), if view.md_toc { 0.16 } else { 0.18 }),
             easing::quadratic_out,
         );
         if markdown

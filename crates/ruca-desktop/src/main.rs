@@ -48,6 +48,7 @@ mod lucide;
 mod mac_menu;
 mod markdown;
 use ruca_workspace::file_metadata;
+mod motion;
 mod navigation;
 mod new_markdown;
 mod notify;
@@ -4090,6 +4091,7 @@ impl eframe::App for Desktop {
             }
             self.mac_menu_action(ctx);
         }
+        motion::follow(ctx);
         self.show(ctx);
         self.window_writes.remember_context(ctx);
         terminal::finish_paste_frame(ctx);

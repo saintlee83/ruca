@@ -1,6 +1,7 @@
 //! Controls shared by the shell regions: ghost icon buttons, list rows, bars and quiet buttons.
 
 use crate::icons::{self, Icon};
+use crate::motion;
 use crate::theme::{self, RADIUS};
 use eframe::egui::{
     self, Color32, FontId, Frame, Galley, Id, Pos2, Rect, Response, Sense, Stroke, Ui, WidgetInfo,
@@ -318,7 +319,8 @@ pub fn gutter_handle(ui: &Ui, handle: &Response, gutter: Rect, across: bool) {
     let shown = if handle.dragged() {
         ctx.animate_bool_with_time(id, true, 0.0)
     } else {
-        ctx.animate_bool_with_time_and_easing(id, rested, 0.12, egui::emath::easing::quadratic_out)
+        let time = motion::time(ctx, 0.12);
+        ctx.animate_bool_with_time_and_easing(id, rested, time, egui::emath::easing::quadratic_out)
     };
     if shown > 0.0 {
         let p = theme::palette(ctx);
@@ -385,7 +387,8 @@ pub fn resize_key(
 /// How open one of Orca's animated disclosures is, 0 to 1: it opens over 200ms and closes
 /// over 180ms, with `easing`.
 pub fn fold(ctx: &egui::Context, id: egui::Id, open: bool, easing: fn(f32) -> f32) -> f32 {
-    ctx.animate_bool_with_time_and_easing(id, open, if open { 0.2 } else { 0.18 }, easing)
+    let time = motion::time(ctx, if open { 0.2 } else { 0.18 });
+    ctx.animate_bool_with_time_and_easing(id, open, time, easing)
 }
 
 /// An egui collapsing section, told apart by `salt`, with the timing of [`fold`]. egui reads its
@@ -402,7 +405,8 @@ pub fn section<R>(
     let open = ctx.data(|d| d.get_temp(key)).unwrap_or(false);
     let shared = ctx.style().animation_time;
     let restore = || ctx.style_mut(|s| s.animation_time = shared);
-    ctx.style_mut(|s| s.animation_time = if open { 0.2 } else { 0.18 });
+    let time = motion::time(&ctx, if open { 0.2 } else { 0.18 });
+    ctx.style_mut(|s| s.animation_time = time);
     let shown = header.id_salt(&salt).show(ui, |ui| {
         restore();
         add_body(ui)
@@ -1232,12 +1236,14 @@ pub fn palette(
             ui.add_space(4.0);
             ui.spacing_mut().item_spacing.y = 1.0;
             // Orca's search dialog glides to the height its rows took last frame; a dialog
-            // just opened takes it at once.
+            // just opened takes it at once, and so does each one when nothing is to move.
             let now = ui.input(|i| i.time);
             let pass = ui.ctx().cumulative_pass_nr();
             let glide_id = id.with("glide");
-            let held = loading
-                .and_then(|_| ui.data(|d| d.get_temp::<Glide>(glide_id)))
+            let calm = motion::calm(ctx);
+            let held = (calm || loading.is_some())
+                .then(|| ui.data(|d| d.get_temp::<Glide>(glide_id)))
+                .flatten()
                 .filter(|glide| glide.pass + 1 >= pass);
             let height = held.map(|glide| glide.at(now));
             let mut area = egui::ScrollArea::vertical()
@@ -1339,12 +1345,12 @@ pub fn palette(
                 }
                 None => show(ui),
             };
-            if loading.is_some() {
+            if calm || loading.is_some() {
                 let natural = list.content_size.y.min(LIST_HEIGHT);
                 let next = match held {
                     Some(glide) if glide.to == natural => Glide { pass, ..glide },
                     Some(glide) => Glide {
-                        from: glide.at(now),
+                        from: if calm { natural } else { glide.at(now) },
                         to: natural,
                         start: now,
                         pass,
@@ -1356,7 +1362,7 @@ pub fn palette(
                         pass,
                     },
                 };
-                if next.at(now) != natural {
+                if height.is_some_and(|height| height != natural) {
                     ui.ctx().request_repaint();
                 }
                 ui.data_mut(|d| d.insert_temp(glide_id, next));
@@ -1442,7 +1448,8 @@ fn skeleton(ui: &mut Ui) {
         bars.extend([(title, 4, 1.0), (detail, 4, 0.65)]);
     }
     // Orca's shimmer runs from a bar's width before each bar to one past it, easing in and out.
-    let time = ui.input(|i| i.time);
+    // Standing still, it is out of every bar.
+    let time = motion::clock(ui.ctx(), std::time::Duration::ZERO);
     let sweep = egui::emath::easing::quadratic_in_out((time % 1.45 / 1.45) as f32);
     let tint = p.wash(0.07);
     for (bar, radius, opacity) in bars {
@@ -1495,7 +1502,6 @@ pub fn column<R>(ui: &mut Ui, max_width: f32, add_contents: impl FnOnce(&mut Ui)
         ui.vertical(|ui| {
             ui.spacing_mut().item_spacing = spacing;
             ui.set_width(width);
-    ui.ctx().request_repaint();
             add_contents(ui)
         })
         .inner

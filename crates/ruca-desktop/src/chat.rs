@@ -3199,8 +3199,8 @@ fn compaction_row(ui: &mut egui::Ui, label: &str, failed: bool, running: bool, w
         p.destructive
     } else if running {
         // Orca's shimmer, as a slow pulse toward the full ink.
-        let phase = (ui.input(|i| i.time) * 3.0).sin() as f32 * 0.5 + 0.5;
-        ui.ctx().request_repaint_after(Duration::from_millis(33));
+        let time = crate::motion::clock(ui.ctx(), Duration::from_millis(33));
+        let phase = (time * 3.0).sin() as f32 * 0.5 + 0.5;
         theme::mix(p.foreground, phase * 0.6, p.muted_foreground)
     } else {
         p.muted_foreground

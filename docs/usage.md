@@ -853,6 +853,14 @@ On macOS, **Shortcuts → Conflicts** flags shortcuts captured by Mission Contro
 
 Search settings to configure worktree locations and branch prefixes, agents and launch arguments, terminal appearance and scrollback, keyboard shortcuts, quick commands, autosave, line wrapping, preview tabs, and notifications. Each workspace can mute its own notifications. Settings also shows profile activity and checks Git, GitHub credentials, workspace tools, and available disk space. The profile stores the desktop layout in `desktop.json`. If another version of Ruca wrote a value there that this one cannot read, only that value is reset, and the next save keeps a copy of the file as `desktop.unreadable-<id>.json`.
 
+### Screen readers and less motion
+
+In a list that you search, such as the command palette, **Quick Open**, the menu of <kbd>+</kbd>, the browser's addresses, links to notes and the fonts, the keyboard stays in the field while the arrow keys move a mark through the rows. The same goes for the tab switcher, without a field. A screen reader says the marked row and its place, such as “2 of 12”, once the mark has stayed there for half a second, and says it again only when the mark moves. It also says how many matches there are where Ruca shows that.
+
+If a search or a list of issues or pull requests takes longer than half a second, that is said once, and then what came of it. When an agent ends its turn in a chat that you have in view, a screen reader says so. For the other chats there are the notifications.
+
+Ruca moves less if the system asks for that: with **Reduce motion** in the accessibility settings of macOS, **Animation effects** turned off on Windows, or **Reduce animation** in GNOME. Panels, folds, switches and lists then change at once, and what turns or pulses while something loads stands still. Animated pictures still play. Ruca looks at the setting when it starts and each time its window gets the keyboard.
+
 ### Agent history and handoff
 
 Open **Agents** in the right sidebar. **View options** groups local history by project, folder or agent. Select providers, hide empty sessions, or switch between the current folder and all folders. Search uses titles when indexing is off. Enable message indexing to sort matches by relevance or newest activity. Use **Show more sessions** or **Load more matches** for the next 25 results.
