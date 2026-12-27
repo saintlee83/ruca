@@ -3786,6 +3786,7 @@ impl Desktop {
         self.poll_picker(ctx);
         #[cfg(target_os = "macos")]
         self.poll_pdf_export(ctx);
+        chat::picture_out::poll(ctx);
         creation::file_drop::hold(ctx, matches!(self.form, Some(Form::Worktree { .. })));
         // A toast action is read one frame after the click. Enter before the
         // focus snapshot can be replaced by the now-dismissed action button.

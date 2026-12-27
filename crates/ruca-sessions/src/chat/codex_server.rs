@@ -44,12 +44,9 @@ const EARLY: usize = 1024;
 /// The only variable with a login that `exec` takes and the app-server passes over.
 const KEY: &str = "CODEX_API_KEY";
 /// Not read here, and long or many.
-const UNREAD: [&str; 6] = [
+const UNREAD: [&str; 3] = [
     "turn/diff/updated",
-    "item/agentMessage/delta",
-    "item/commandExecution/outputDelta",
     "item/reasoning/textDelta",
-    "item/reasoning/summaryTextDelta",
     "command/exec/outputDelta",
 ];
 
@@ -425,6 +422,13 @@ impl Server {
             return None;
         }
         self.early.pop_front()
+    }
+
+    /// Whether the frame is of this thread, but not of the turn that runs now.
+    pub fn apart(&self, frame: &Value) -> bool {
+        let params = &frame["params"];
+        let turn = &params["turnId"];
+        params["threadId"] == self.thread && turn.is_string() && *turn != self.turn
     }
 
     /// The event with which `codex exec --json` says the same, if it does. What became of a

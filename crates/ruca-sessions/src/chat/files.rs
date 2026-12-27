@@ -20,6 +20,8 @@ pub(super) const DIRECTORY: &str = "chat-files";
 pub(super) const START: &str = "[Ruca file \"";
 const AT: &str = "): the user attached it, and a copy is at `";
 const END: &str = "`. Open it with your own tools.]";
+/// The most files one message has.
+pub const MAX: usize = 16;
 
 /// A file that a message has for its agent.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -64,9 +66,13 @@ pub fn size(bytes: u64) -> String {
     }
 }
 
-/// `given` as the copy is called: it can end neither its quotes nor the line above.
+/// `given` as the copy is called: it can end neither its quotes nor the line above, and neither
+/// turns the text around it nor hides some of its own.
 pub fn name(given: &str) -> String {
-    let odd = ['"', '`', '\u{2028}', '\u{2029}'];
+    let odd = |c: char| {
+        matches!(c, '"' | '`' | '\u{2028}'..='\u{202E}' | '\u{2066}'..='\u{2069}'
+            | '\u{E0000}'..='\u{E007F}')
+    };
     given.trim().replace(odd, "_")
 }
 
@@ -92,7 +98,11 @@ pub fn split(text: &str) -> (&str, Vec<Attached>) {
 
 /// What stands for a message that has no words.
 pub fn names(text: &str) -> String {
-    let names: Vec<_> = split(text).1.into_iter().map(|file| file.name).collect();
+    listed(&split(text).1)
+}
+
+pub(super) fn listed(files: &[Attached]) -> String {
+    let names: Vec<_> = files.iter().map(|file| file.name.as_str()).collect();
     names.join(", ")
 }
 
@@ -171,10 +181,46 @@ impl Chats {
 
     /// Lays the copy of a stored attachment for the chat's agent.
     pub fn lay_file(&self, chat: Uuid, id: Uuid) -> io::Result<Attached> {
+        self.tidy_files();
+        self.lay(chat, id)
+    }
+
+    /// The end of a message with the files `ids`, which the user stored in the chat before. They stay
+    /// there when the message can't be sent, and so do their copies.
+    pub fn stored_file_notes(&self, chat: Uuid, ids: &[Uuid]) -> io::Result<String> {
+        if ids.is_empty() {
+            return Ok(String::new());
+        }
+        if ids.len() > MAX || ids.iter().collect::<HashSet<_>>().len() != ids.len() {
+            return Err(invalid("Choose up to 16 different files"));
+        }
+        let mut size = 0;
+        for id in ids {
+            let item = attachments::get(&self.db, chat, *id)?;
+            if !item.ready {
+                return Err(invalid("Commit the upload before you send its file"));
+            }
+            size += item.size;
+        }
+        if size > attachments::free(&self.db)? {
+            return Err(invalid(
+                "The disk is nearly full, so the files were not copied. Free up disk space, then try again.",
+            ));
+        }
+        for id in ids {
+            self.attachment_drafted(chat, *id)?;
+        }
+        let files = ids.iter().map(|id| self.lay_file(chat, *id));
+        Ok(notes(&files.collect::<io::Result<Vec<_>>>()?))
+    }
+
+    /// The copy is there whole or not at all, and takes the place of one laid before.
+    pub(super) fn lay(&self, chat: Uuid, id: Uuid) -> io::Result<Attached> {
         let root = &self.store.root;
         let folder = nameable(root, chat)?;
-        self.tidy_files();
         let (item, bytes) = self.verified_attachment(chat, id, attachments::MAX_BYTES)?;
+        // Other programs store under names of their own.
+        let name = name(&item.name);
         let of_chat = root.join(DIRECTORY).join(chat.to_string());
         let place = of_chat.join(id.to_string());
         let make = || {
@@ -187,19 +233,18 @@ impl Chats {
             Err(error) if error.kind() == io::ErrorKind::NotFound => make()?,
             made => made?,
         }
-        let mut options = fs::File::options();
-        options.write(true).create_new(true);
-        #[cfg(unix)]
-        std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
-        options.open(place.join(&item.name))?.write_all(&bytes)?;
-        let kind = Path::new(&item.name).extension().and_then(|e| e.to_str());
+        // Only the user can read it from the start.
+        let mut copy = tempfile::NamedTempFile::new_in(&place)?;
+        copy.write_all(&bytes)?;
+        copy.persist(place.join(&name))?;
+        let kind = Path::new(&name).extension().and_then(|e| e.to_str());
         let kind = kind.filter(|e| e.len() <= 8 && e.bytes().all(|b| b.is_ascii_alphanumeric()));
         let kind = kind.map_or("file".to_owned(), str::to_ascii_uppercase);
         let separator = std::path::MAIN_SEPARATOR;
         Ok(Attached {
             about: format!("{kind}, {}", size(item.size)),
-            path: format!("{folder}{separator}{id}{separator}{}", item.name),
-            name: item.name,
+            path: format!("{folder}{separator}{id}{separator}{name}"),
+            name,
             id,
         })
     }
@@ -262,7 +307,13 @@ impl Chats {
     /// has. One that cannot be removed now, such as an open one on Windows, goes the next time.
     pub(super) fn tidy_files(&self) {
         let list = |folder: &Path| fs::read_dir(folder).into_iter().flatten().flatten();
-        let chats: Vec<_> = list(&self.store.root.join(DIRECTORY)).collect();
+        let root = self.store.root.join(DIRECTORY);
+        // Behind a link are folders of somebody else.
+        if !root.symlink_metadata().is_ok_and(|root| root.is_dir()) {
+            return;
+        }
+        let own = |chat: &fs::DirEntry| chat.file_type().is_ok_and(|kind| kind.is_dir());
+        let chats: Vec<_> = list(&root).filter(own).collect();
         // Listed before the attachments are: a copy is laid only after its attachment is stored.
         let copies: Vec<_> = chats.iter().flat_map(|chat| list(&chat.path())).collect();
         if copies.is_empty() && chats.is_empty() {

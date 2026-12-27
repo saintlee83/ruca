@@ -77,7 +77,7 @@ impl Copy {
     /// Looks at the file only, also at one of the workspace, which is copied like any other.
     pub fn chosen(path: PathBuf, room: u64) -> io::Result<Self> {
         let source = Source::chosen(&path.join("no workspace"), path)?;
-        let Permission::Copy { size, stamp } = source.copy(room)? else {
+        let Permission::Copy { size, stamp } = source.copy(None, room)? else {
             return Err(refused());
         };
         Ok(Self {
@@ -109,7 +109,7 @@ impl Copy {
 
     pub fn read(&self) -> io::Result<pictures::File> {
         self.source
-            .copied(self.size, self.stamp.as_deref())
+            .copied(None, self.size, self.stamp.as_deref())
             .map_err(|e| io::Error::other(format!("{}: {e}", self.name())))
     }
 
@@ -305,8 +305,8 @@ impl Source {
     }
 
     /// Looks at the file only. It is read as the message is sent.
-    pub fn copy(&self, room: u64) -> io::Result<Permission> {
-        let (dir, path) = self.file(None)?;
+    pub fn copy(&self, root: Option<&Dir>, room: u64) -> io::Result<Permission> {
+        let (dir, path) = self.file(root)?;
         let stamp = Revision::read(&dir, path).ok_or_else(refused)?;
         let file = local::regular(&dir, path).map_err(|_| refused())?;
         let size = file.metadata()?.len();
@@ -321,14 +321,19 @@ impl Source {
     }
 
     /// The bytes that were agreed to, and never more than those.
-    pub fn copied(&self, size: u64, stamp: Option<&Revision>) -> io::Result<pictures::File> {
+    pub fn copied(
+        &self,
+        root: Option<&Dir>,
+        size: u64,
+        stamp: Option<&Revision>,
+    ) -> io::Result<pictures::File> {
         let bytes = if let Self::Kept { bytes, .. } = self {
             bytes.clone()
         } else {
             let changed = || {
                 io::Error::other("An attached file changed. Attach the copy again before sending.")
             };
-            let (dir, path) = self.file(None)?;
+            let (dir, path) = self.file(root)?;
             let same = || Revision::read(&dir, path).as_ref() == stamp;
             if !same() {
                 return Err(changed());

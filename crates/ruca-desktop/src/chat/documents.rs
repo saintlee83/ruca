@@ -16,7 +16,7 @@ use std::{
     sync::Arc,
 };
 
-const MAX_FILES: usize = 16;
+const MAX_FILES: usize = files::MAX;
 const TOO_MANY: &str = "Choose at most 16 files.";
 const MAX_PROMPT: usize = 128 * 1024;
 /// Orca's threshold: a paste this long becomes an attachment.
@@ -25,6 +25,7 @@ const PASTE_TOO_LONG: &str = "This paste puts your message over the 128 KiB limi
 pub(super) const EXPLANATION: &str = "Choosing Include contents sends this text with your next message and saves it in chat history. Check for sensitive information first.";
 pub(super) const LIMIT_NOTICE: &str = "Only complete UTF-8 documents up to 64 KiB can be included.";
 const COPIES: &str = "Attach a copy: this chat keeps a copy of the file as it is when you send, and the agent can open that copy.";
+const ROOM_COPIES: &str = "Attach a copy: each bot that answers gets its own copy of the file as it is when you send, and can open that copy.";
 pub(super) use source::{Copy, eligible, mention};
 
 pub(super) fn identity(chat: &Conversation) -> Id {
@@ -54,14 +55,32 @@ pub(super) fn authored(prompt: &str) -> &str {
         .map_or(prompt, |(typed, _)| typed)
 }
 
+/// Who can have a copy of a file.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Copies {
+    Nobody,
+    /// The one chat that gets the message. A file of its workspace goes as a reference instead.
+    Chat,
+    /// Each bot of a room that answers. It may work in another folder, so any file can go.
+    Bots,
+}
+
+impl Copies {
+    fn hint(self) -> &'static str {
+        match self {
+            Self::Bots => ROOM_COPIES,
+            Self::Chat | Self::Nobody => COPIES,
+        }
+    }
+}
+
 #[derive(Clone, Copy)]
 pub(super) struct Destination<'a> {
     pub id: Id,
     pub workspace: Workspace<'a>,
     pub chat: Option<Uuid>,
     pub identity: Option<Id>,
-    /// Whether one agent gets the message, whose chat can keep a copy of a file.
-    pub copies: bool,
+    pub copies: Copies,
     pub sessions: &'a Store,
 }
 
@@ -111,10 +130,15 @@ impl From<Copy> for Pick {
 
 impl Pick {
     fn copyable(&self, to: Destination<'_>) -> bool {
-        to.copies && matches!(self.source, Source::External(..))
+        match self.source {
+            Source::External(..) => to.copies != Copies::Nobody,
+            Source::Workspace(..) => to.copies == Copies::Bots,
+            _ => false,
+        }
     }
 
-    fn row(&self, ui: &mut Ui, copyable: bool, editable: bool, restore: bool) -> Action {
+    /// `copy` says what a copy is, where one can be attached.
+    fn row(&self, ui: &mut Ui, copy: Option<&str>, editable: bool, restore: bool) -> Action {
         let mut action = Action::None;
         ui.horizontal_wrapped(|ui| {
             let name = self.source.name();
@@ -164,10 +188,10 @@ impl Pick {
                     action = Action::Reference;
                 }
             }
-            if copyable {
+            if let Some(hint) = copy {
                 let button = egui::Button::new("Attach a copy").small();
                 let button = ui.add_enabled(editable && !checking, button);
-                if button.on_hover_text(COPIES).clicked() {
+                if button.on_hover_text(hint).clicked() {
                     action = Action::Copy;
                 }
             }
@@ -221,7 +245,6 @@ impl super::Chat {
             || self.loaded_workspace.as_deref() != Some(workspace)
             || self.pending.is_some()
             || self.editing.is_some()
-            || self.bot.is_some()
             || !self.documents.accept_drop(workspace, owner, paths)
         {
             return false;
@@ -557,7 +580,7 @@ impl Documents {
             item.copyable(to) || matches!(item.approved, Some(Permission::Copy { .. }))
         };
         if self.active.items.iter().any(copies) {
-            ui.label(RichText::new(COPIES).small().weak());
+            ui.label(RichText::new(to.copies.hint()).small().weak());
         }
         let mut remove = None;
         egui::ScrollArea::vertical()
@@ -573,7 +596,8 @@ impl Documents {
                     }
                     let action = ui
                         .push_id(item.id, |ui| {
-                            item.row(ui, item.copyable(to), editable, restore)
+                            let copy = item.copyable(to).then(|| to.copies.hint());
+                            item.row(ui, copy, editable, restore)
                         })
                         .inner;
                     match action {
@@ -591,8 +615,9 @@ impl Documents {
                             self.notice = None;
                             item.approved = None;
                             let (source, sessions) = (item.source.clone(), to.sessions.clone());
+                            let root = source.root(to);
                             item.checking = Some(Job::start(ui.ctx(), move || {
-                                source.copy(sessions.chats()?.attachment_room()?)
+                                source.copy(root?.as_ref(), sessions.chats()?.attachment_room()?)
                             }));
                         }
                         Action::Review => {
@@ -663,6 +688,11 @@ impl Delivery {
             })
     }
 
+    pub fn has_copies(&self) -> bool {
+        let mut agreed = self.selected.iter().map(|(_, agreed)| agreed);
+        agreed.any(|agreed| matches!(agreed, Permission::Copy { .. }))
+    }
+
     /// The files the chat is to keep a copy of, all read before anything is stored.
     pub fn copies(&self, chats: &Chats) -> io::Result<Vec<super::pictures::File>> {
         let copies = self.selected.iter().filter_map(|(source, agreed)| {
@@ -677,7 +707,7 @@ impl Delivery {
             source::fits(size, chats.attachment_room()?)?;
         }
         let read = copies.into_iter();
-        read.map(|(source, size, stamp)| source.copied(size, stamp))
+        read.map(|(source, size, stamp)| source.copied(self.root.as_ref(), size, stamp))
             .collect()
     }
 

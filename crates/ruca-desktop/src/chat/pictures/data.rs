@@ -28,7 +28,7 @@ pub(in crate::chat) struct File {
     pub existing: usize,
 }
 
-fn name(input: &str, extension: &str) -> String {
+pub(super) fn name(input: &str, extension: &str) -> String {
     let base = Path::new(input)
         .file_stem()
         .and_then(|s| s.to_str())

@@ -1,4 +1,5 @@
 //! Human-directed, host-local group rooms. A member's native chat belongs to one room and one membership.
+mod attached;
 mod discussion;
 pub mod management;
 pub(super) mod seen;
@@ -74,6 +75,9 @@ pub struct Post {
     /// The post's pictures, and the member chat whose copies of them are shown.
     #[serde(skip)]
     pub images: Option<(Uuid, Vec<Uuid>)>,
+    /// The post's files. As with the pictures, one member's copies stand for them all.
+    #[serde(skip)]
+    pub files: Vec<files::Attached>,
 }
 #[derive(Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -117,6 +121,7 @@ pub(super) fn ids(db: &Connection, sql: &str, value: &str) -> io::Result<Vec<Str
         .map_err(db_err)
 }
 const PAUSED: &str = "This bot is paused or unavailable. No other bot was substituted.";
+const BUSY: &str = "A selected room member already has a running turn";
 
 impl Chats {
     pub fn group(&self, id: Uuid) -> io::Result<Group> {
@@ -426,6 +431,7 @@ impl Chats {
     fn group_post(&self, g: &str, room: &str, seq: u64) -> io::Result<Post> {
         let res=self.db.query_row("SELECT request,body,reply_to,at FROM bot_group_posts WHERE g=? AND room=? AND seq=?",params![g,room,seq],
             |r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?))).optional().map_err(db_err)?.ok_or_else(||invalid("Unknown post in selected room"))?;
+        let (images, files) = self.group_attachments(seq)?;
         Ok(Post {
             sequence: seq,
             request_id: res.0,
@@ -435,25 +441,9 @@ impl Chats {
             reply_to: res.2,
             at_ms: res.3,
             replies: self.group_replies(seq)?,
-            images: self.group_images(seq)?,
+            images,
+            files,
         })
-    }
-    /// Every recipient got the same pictures, so the first one's stand for them all.
-    fn group_images(&self, post: u64) -> io::Result<Option<(Uuid, Vec<Uuid>)>> {
-        let first: Option<(String, String)> = self
-            .db
-            .query_row(
-                &format!("SELECT d.chat,t.image_ids {DELIVERIES} LIMIT 1"),
-                [post],
-                |r| Ok((r.get(0)?, r.get(1)?)),
-            )
-            .optional()
-            .map_err(db_err)?;
-        let Some((chat, ids)) = first else {
-            return Ok(None);
-        };
-        let ids: Vec<Uuid> = serde_json::from_str(&ids)?;
-        Ok((!ids.is_empty()).then_some((chat.parse().map_err(io::Error::other)?, ids)))
     }
     pub fn group_history(
         &self,
@@ -500,6 +490,57 @@ impl Chats {
         images: &[(String, Arc<[u8]>)],
         worker: &Path,
     ) -> io::Result<Post> {
+        self.publish(&msg, &msg.text, images, &Default::default(), worker)
+    }
+    /// The post that the request of `msg` already has.
+    fn posted(&self, msg: &Message) -> io::Result<Option<u64>> {
+        let g = msg.group.to_string();
+        let room = msg.room.unwrap_or(msg.group).to_string();
+        let audience = serde_json::to_string(&msg.audience)?;
+        let previous:Option<(u64,bool)>=self.db.query_row("SELECT seq,g=?2 AND room=?3 AND revision=?4 AND audience=?5 AND body=?6 AND reply_to IS ?7
+            FROM bot_group_posts WHERE request=?1",params![msg.request.to_string(),g,room,msg.revision,audience,msg.text,msg.reply_to],|r|Ok((r.get(0)?,r.get(1)?))).optional().map_err(db_err)?;
+        match previous {
+            Some((_, false)) => Err(invalid(
+                "Request ID already belongs to a different group operation",
+            )),
+            previous => Ok(previous.map(|(seq, _)| seq)),
+        }
+    }
+    /// The bots that answer `msg`, for the group as its sender saw it.
+    fn recipients(&self, msg: &Message, attached: bool) -> io::Result<Vec<String>> {
+        let group = self.group(msg.group)?;
+        if msg.revision != group.revision {
+            return Err(invalid("Group revision changed"));
+        }
+        let targets = match &msg.audience {
+            Audience::OwnerNote => Vec::new(),
+            Audience::All => group.members.clone(),
+            Audience::Bots(ids) => {
+                if ids.is_empty() || ids.len() > 32 {
+                    return Err(invalid("Select 1–32 member bots"));
+                }
+                ids.iter().map(Uuid::to_string).collect()
+            }
+        };
+        if targets.iter().any(|id| !group.members.contains(id)) {
+            return Err(invalid("Target is not a current member of this group"));
+        }
+        if targets.is_empty() && attached {
+            return Err(invalid(
+                "Pictures and files go only to the bots that answer. Choose who replies, or remove them",
+            ));
+        }
+        Ok(targets)
+    }
+    /// `words` go to the agents with what is `laid` for each, and the text of `msg` into the room.
+    fn publish(
+        &self,
+        msg: &Message,
+        words: &str,
+        images: &[(String, Arc<[u8]>)],
+        laid: &attached::Laid,
+        worker: &Path,
+    ) -> io::Result<Post> {
         if msg.text.trim().is_empty() || msg.text.len() > TEXT_LIMIT {
             return Err(invalid("Use 1–65536 bytes of owner-written text"));
         }
@@ -510,39 +551,11 @@ impl Chats {
         self.refresh_group_room(&room)?;
         let tx =
             Transaction::new_unchecked(&self.db, TransactionBehavior::Immediate).map_err(db_err)?;
-        let previous:Option<(u64,bool)>=tx.query_row("SELECT seq,g=?2 AND room=?3 AND revision=?4 AND audience=?5 AND body=?6 AND reply_to IS ?7
-            FROM bot_group_posts WHERE request=?1",params![msg.request.to_string(),g,room,msg.revision,audience,msg.text,msg.reply_to],|r|Ok((r.get(0)?,r.get(1)?))).optional().map_err(db_err)?;
-        if let Some((seq, same)) = previous {
-            if !same {
-                return Err(invalid(
-                    "Request ID already belongs to a different group operation",
-                ));
-            }
+        if let Some(seq) = self.posted(msg)? {
             return self.group_post(&g, &room, seq);
         }
-        let group = self.group(msg.group)?;
-        if msg.revision != group.revision {
-            return Err(invalid("Group revision changed"));
-        }
-        let targets = match msg.audience {
-            Audience::OwnerNote => Vec::new(),
-            Audience::All => group.members.clone(),
-            Audience::Bots(ids) => {
-                if ids.is_empty() || ids.len() > 32 {
-                    return Err(invalid("Select 1–32 member bots"));
-                }
-                ids.into_iter().map(|id| id.to_string()).collect()
-            }
-        };
-        if targets.iter().any(|id| !group.members.contains(id)) {
-            return Err(invalid("Target is not a current member of this group"));
-        }
-        if targets.is_empty() && !images.is_empty() {
-            return Err(invalid(
-                "Pictures go only to the bots that answer. Choose who replies, or remove the pictures",
-            ));
-        }
-        let mut prompt = msg.text.clone();
+        let targets = self.recipients(msg, !images.is_empty() || !laid.is_empty())?;
+        let mut prompt = words.to_owned();
         if let Some(seq) = msg.reply_to {
             let previous = self.group_post(&g, &room, seq)?;
             if !targets.is_empty() {
@@ -552,8 +565,7 @@ impl Chats {
                 let quote =
                     serde_json::json!({"owner_message":excerpt,"completed_member_replies":replies});
                 prompt = format!(
-                    "Quoted discussion selected by the owner, for context:\n{quote}\n\nOwner's new message:\n{}",
-                    msg.text
+                    "Quoted discussion selected by the owner, for context:\n{quote}\n\nOwner's new message:\n{words}"
                 );
                 if prompt.len() > PROMPT_LIMIT {
                     return Err(invalid("Selected quoted discussion exceeds the turn limit"));
@@ -571,6 +583,10 @@ impl Chats {
                 bot.provider.executable()?;
             }
             let chat = self.group_chat(&g, &room, &bot)?;
+            let prompt = format!("{prompt}{}", self.laid_notes(laid, &target, chat)?);
+            if prompt.len() > PROMPT_LIMIT {
+                return Err(invalid("The message with its files is too long for a turn"));
+            }
             // shortcut: each member keeps its own copy of a picture, share the stored bytes once groups fill the attachment store.
             let copies = images
                 .iter()
@@ -583,7 +599,7 @@ impl Chats {
             let added=tx.execute("INSERT INTO turns(chat,session,prompt,state,created,image_ids,error,finished) SELECT ?1,?2,?3,iif(?6,'failed','queued'),?4,?5,iif(?6,?7,NULL),iif(?6,?4,NULL) WHERE NOT EXISTS(SELECT 1 FROM turns WHERE chat=?1 AND state IN ('queued','running'))",
                 params![chat.to_string(),sid.to_string(),prompt,now(),serde_json::to_string(&copies)?,bot.paused,PAUSED]).map_err(db_err)?;
             if added != 1 {
-                return Err(invalid("A selected room member already has a running turn"));
+                return Err(invalid(BUSY));
             }
             let turn = tx.last_insert_rowid();
             tx.execute(

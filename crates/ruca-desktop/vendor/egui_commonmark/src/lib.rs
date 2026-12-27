@@ -92,6 +92,43 @@ pub use egui_commonmark_backend;
 
 use egui_commonmark_backend::*;
 
+/// A block of a document that is in no other.
+pub struct Block {
+    events: Vec<(pulldown_cmark::Event<'static>, Range<usize>)>,
+    /// Its height can change by itself: a picture is still to come, or a section opens.
+    moves: bool,
+    room: Option<Room>,
+}
+
+impl Block {
+    pub fn new(events: Vec<(pulldown_cmark::Event<'static>, Range<usize>)>) -> Self {
+        use pulldown_cmark::{Event, Tag};
+        let moves = |event: &Event| matches!(event, Event::Start(Tag::Image { .. }) | Event::Html(_));
+        Self {
+            moves: events.iter().any(|(event, _)| moves(event)),
+            events,
+            room: None,
+        }
+    }
+
+    pub fn events(&self) -> impl Iterator<Item = &pulldown_cmark::Event<'static>> {
+        self.events.iter().map(|(event, _)| event)
+    }
+}
+
+/// What a block took when it was drawn last.
+#[derive(Clone, Copy)]
+struct Room {
+    /// The width it had, and the pixels in a point.
+    frame: (f32, f32),
+    /// Of it and all before it.
+    width: f32,
+    /// The line that the next one begins in, from the top of this one.
+    next: (f32, f32),
+    ids: usize,
+    tables: usize,
+}
+
 #[derive(Debug, Default)]
 pub struct CommonMarkViewer<'f> {
     options: CommonMarkOptions<'f>,
@@ -270,6 +307,26 @@ impl<'f> CommonMarkViewer<'f> {
         );
 
         response
+    }
+
+    /// As [`Self::show_events`], for all the blocks of a document that is drawn again and again.
+    /// `skips` is asked of each whose room is known, with the place it would take. It is laid out
+    /// only if that says no, and where the others stand does not depend on it.
+    pub fn show_blocks(
+        self,
+        ui: &mut egui::Ui,
+        cache: &mut CommonMarkCache,
+        blocks: &mut [Block],
+        skips: &mut dyn FnMut(&Block, egui::Rect) -> bool,
+    ) -> egui::InnerResponse<()> {
+        egui_commonmark_backend::prepare_show(cache, ui.ctx());
+        parsers::pulldown::CommonMarkViewerInternal::new().show_blocks(
+            ui,
+            cache,
+            &self.options,
+            blocks,
+            skips,
+        )
     }
 
     /// Shows rendered markdown, and allows the rendered ui to mutate the source text.

@@ -508,6 +508,19 @@ Input is a single JSON file of version 1, `ruca.bot.profile`, up to 1 MiB, suppo
 
 For resumable transfer use `attachment start CHAT --name notes.txt --size BYTES [--sha256 HASH]`, `append CHAT ID --offset BYTES FILE`, then `commit CHAT ID`. The same chunk at the same offset can be retried. `abort` releases a pending upload, and `remove` deletes one saved attachment. Each file is limited to 50 MiB, each upload chunk to 384 KiB and each read range to 256 KiB. There is no limit on all files together: an upload is refused only when it would leave less than 256 MiB free on the disk. Incomplete uploads expire after 24 hours when another upload starts.
 
+#### Send a file of any type
+
+`--attach-file` gives the agent a copy of a completed upload, such as a PDF or an archive. `chat queue add` takes it too.
+
+```sh
+ruca-session chat attachment upload "$CHAT" ./report.pdf
+ruca-session chat send "$CHAT" --prompt "Sum it up" --attach-file "$FILE_ID" --wait
+```
+
+Repeat it for up to 16 different files. Ruca lays a private copy in the profile, under `sessions/chat-files`, and ends the prompt with a line that tells the agent where it is. The agent opens it with its own tools and may read only the files of this chat in addition to what it could read before. The upload and its copy stay when the message is refused, so you can send the same ID again. `attachment remove` deletes both. Removing a queued message deletes the files it had, unless another message has them.
+
+`attachment upload` takes regular files only, and stores nothing when the file changes while it is read.
+
 #### Send selected images with a manual message
 
 Upload a PNG or JPEG to its conversation. Copy the returned attachment UUID and pass it to the next message. The configured provider receives the image bytes for that turn. A later turn can explicitly select the same upload again.

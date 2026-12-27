@@ -289,6 +289,17 @@ def turn(prompt):
         answer = answer.get()
         call("c1", "bash", "completed" if answer == "once" else "error", output="", error="no")
         finish("tool-calls" if answer == "end" else "stop")
+    elif prompt == "live":
+        printed = {"input": {"command": "make"}, "time": {"start": 1}}
+        call("c1", "bash", "running", metadata={"output": ""}, **printed)
+        call("c1", "bash", "running", metadata={"output": "built a\n"}, **printed)
+        part("text", id="prt_b", text="", time={"start": 1})
+        for delta in ("Building ", "**i"):
+            tell("message.part.delta", messageID="msg_1", partID="prt_b", field="text", delta=delta)
+        await_file("go")
+        part("text", id="prt_b", text="Building **it**", time={"start": 1, "end": 2})
+        call("c1", "bash", "completed", output="built a\nbuilt b\n", metadata={"exit": 0}, **printed)
+        finish()
     elif prompt == "subagent":
         tell("session.created", child, info={"id": child, "parentID": native})
         call("c1", "webfetch", "running", child, input={"url": "http://a.test/"})

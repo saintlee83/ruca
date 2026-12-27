@@ -4,6 +4,7 @@
 mod data;
 mod mark;
 pub(super) mod media;
+pub(crate) mod out;
 mod paste;
 pub(super) use media::Scope;
 pub(super) use paste::{pasted, reader};
@@ -13,7 +14,7 @@ use super::{Job, Store, Uuid, controls, theme};
 use crate::icons::Icon;
 pub(super) use data::File;
 use eframe::egui::{self, Color32, Context, TextureHandle, Ui, Vec2, vec2};
-use mark::Note;
+pub(super) use mark::Note;
 use ruca_sessions::chat::{Chats, steps::Step};
 use std::{
     collections::{HashMap, HashSet},
@@ -659,6 +660,7 @@ fn paint_tile(
     number: usize,
     notes: usize,
 ) {
+    out::held(response, data);
     let p = theme::palette(ui.ctx());
     let painter = ui.painter_at(rect);
     painter.rect_filled(rect, 6.0, p.wash(0.08));

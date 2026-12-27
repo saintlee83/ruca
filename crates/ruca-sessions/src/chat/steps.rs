@@ -494,7 +494,7 @@ pub struct Todo {
 const DETAIL_LIMIT: usize = 8 * 1024;
 
 /// A step of reasoning: Orca's Thought, with what was thought.
-fn thought(text: &str) -> Step {
+pub(super) fn thought(text: &str) -> Step {
     let mut detail = text.trim().to_owned();
     if let Some((end, _)) = detail.char_indices().nth(DETAIL_LIMIT) {
         detail.truncate(end);

@@ -19,6 +19,10 @@ pub(super) fn opencode(part: &Value) -> Vec<Step> {
         for step in &mut found {
             (step.started_ms, step.ended_ms) = (Some(start), Some(end));
         }
+    } else if part["state"]["status"] == "running" {
+        for step in &mut found {
+            step.started_ms = time["start"].as_u64();
+        }
     }
     found
 }
@@ -35,6 +39,8 @@ fn call(name: &str, part: &Value) -> Option<Step> {
     let (said, error) = match state["status"].as_str() {
         Some("completed") => (state["output"].as_str().unwrap_or(""), false),
         Some("error") => (state["error"].as_str().unwrap_or(""), true),
+        // Told once, for what it prints meanwhile.
+        Some("running") if name == "bash" => ("", false),
         _ => return None,
     };
     let id = id(part).map(str::to_owned);

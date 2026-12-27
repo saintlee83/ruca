@@ -116,6 +116,26 @@ fn a_rewind_can_be_undone_until_the_chat_goes_on() -> io::Result<()> {
 }
 
 #[test]
+fn a_half_reply_goes_with_its_turn_and_not_before() -> io::Result<()> {
+    let f = Fixture::new()?;
+    f.turn(f.chat, "one", &[])?;
+    let (two, session) = f.turn(f.chat, "two", &[])?;
+    let folder = f.chats.store.root.join(session.to_string());
+    fs::create_dir(&folder)?;
+    let half = folder.join("live");
+    fs::write(&half, "Half a sen")?;
+    let undo = f.back(f.chat, two)?;
+    f.chats.tidy_undos()?;
+    f.chats.undo_rewind(&undo, None)?;
+    assert!(half.exists());
+    f.back(f.chat, two)?;
+    f.turn(f.chat, "three", &[])?;
+    f.chats.tidy_undos()?;
+    assert!(!half.exists());
+    Ok(())
+}
+
+#[test]
 fn an_undo_waits_for_a_chat_with_nothing_queued() -> io::Result<()> {
     let f = Fixture::new()?;
     let (chats, chat) = (&f.chats, f.chat);

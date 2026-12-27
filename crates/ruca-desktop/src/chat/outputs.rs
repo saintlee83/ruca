@@ -28,6 +28,7 @@ pub(super) struct Outputs(
     pub(super) HashMap<(Uuid, String), View>,
 );
 
+#[derive(Default)]
 pub(super) struct View {
     /// What its text is called.
     what: &'static str,
@@ -45,6 +46,13 @@ pub(super) struct View {
     /// The tool failed, and what went wrong stands last.
     fails: bool,
     to_end: bool,
+    /// It was opened while the tool still printed. The view stays at the end of what comes, or at
+    /// the words the reader is at.
+    printing: bool,
+    at_end: bool,
+    /// Where the first row in view begins, and where it has to be in a new text.
+    top: usize,
+    place: Option<usize>,
 }
 
 impl Outputs {
@@ -82,13 +90,22 @@ impl Outputs {
                 }
                 let Some(said) = said else { return };
                 let make = |ctx: &Context| View::new(ctx, sessions, turn, step);
-                let view = self.0.entry(key());
-                let view = view.or_insert_with(|| make(ui.ctx()));
-                if view.said != *said || view.whole != step.whole {
-                    *view = make(ui.ctx());
-                }
                 // One that still prints may bring the rest.
                 let over = !live || step.ended_ms.is_some();
+                let view = self.0.entry(key());
+                let view = view.or_insert_with(|| View {
+                    printing: !over,
+                    to_end: !over || step.failed,
+                    ..make(ui.ctx())
+                });
+                if view.said != *said || view.whole != step.whole {
+                    let new = make(ui.ctx());
+                    if view.printing {
+                        view.go_on(new);
+                    } else {
+                        *view = new;
+                    }
+                }
                 if view.show(ui, over && steps::cut(said)) {
                     *view = make(ui.ctx());
                 }
@@ -133,13 +150,7 @@ impl View {
             whole: true,
             text: steps_whole::text(step, cwd),
             note: steps_whole::lost(step),
-            reading: None,
-            unread: false,
-            rows: vec![],
-            laid: Default::default(),
-            offset: 0.,
-            fails: false,
-            to_end: false,
+            ..Default::default()
         }
     }
 
@@ -156,15 +167,36 @@ impl View {
             text: plain(&said),
             said,
             whole: step.whole,
-            note: None,
             reading,
-            unread: false,
-            rows: vec![],
-            laid: Default::default(),
-            offset: 0.,
             fails: step.failed,
             to_end: step.failed,
+            ..Default::default()
         }
+    }
+
+    /// More was printed, or all of it is known. That is read first, and the old text stays until
+    /// it is there.
+    fn go_on(&mut self, new: Self) {
+        (self.said, self.whole, self.reading) = (new.said, new.whole, new.reading);
+        (self.note, self.unread) = (None, false);
+        if self.reading.is_none() {
+            self.say(new.text);
+        }
+    }
+
+    fn say(&mut self, text: String) {
+        self.to_end = if self.printing {
+            self.at_end
+        } else {
+            self.fails
+        };
+        if self.printing && !self.at_end && !text.starts_with(&self.text) {
+            let seen = &self.text[self.top..];
+            self.place = text.find(seen.strip_prefix("…\n").unwrap_or(seen));
+            self.top = self.place.unwrap_or(0);
+        }
+        self.text = text;
+        self.laid = Default::default();
     }
 
     fn poll(&mut self) {
@@ -174,9 +206,9 @@ impl View {
         self.reading = None;
         match read {
             Ok(Some(all)) => {
-                self.text = all.start;
+                let mut text = all.start;
                 if all.left_out > 0 {
-                    let (first, last) = (self.text.len() as u64, all.end.len() as u64);
+                    let (first, last) = (text.len() as u64, all.end.len() as u64);
                     let total = size(first + all.left_out + last);
                     self.note = Some(format!(
                         "Showing the first {} and the last {} of {total}. The rest was not kept.",
@@ -184,10 +216,10 @@ impl View {
                         size(last)
                     ));
                     let gap = size(all.left_out);
-                    self.text += &format!("\n\n[… {gap} left out …]\n\n{}", all.end);
+                    text += &format!("\n\n[… {gap} left out …]\n\n{}", all.end);
                 }
-                self.laid = Default::default();
-                self.to_end = self.fails;
+                self.say(text);
+                return;
             }
             Ok(None) => {
                 self.note = Some("The rest was removed to make room for newer output.".into());
@@ -196,6 +228,9 @@ impl View {
                 self.note = Some(format!("Couldn't load all of the output: {error}"));
                 self.unread = true;
             }
+        }
+        if self.printing {
+            self.say(plain(&self.said));
         }
     }
 
@@ -251,6 +286,10 @@ impl View {
         ui.painter()
             .rect(rect, 8, p.card, (1.0, p.border), egui::StrokeKind::Inside);
         let mut to = std::mem::take(&mut self.to_end).then_some(last);
+        if let Some(place) = self.place.take() {
+            let at = self.rows.partition_point(|from| *from <= place) - 1;
+            to = Some(at as f32 * row + self.offset % row);
+        }
         if last > 0. {
             let place = ui.interact(rect, ui.id().with("tool-output"), Sense::click());
             ui.ctx().accesskit_node_builder(place.id, |node| {
@@ -305,6 +344,9 @@ impl View {
             }
         });
         self.offset = shown.state.offset.y;
+        self.at_end = self.offset >= last - 1.;
+        let top = (self.offset / row) as usize;
+        self.top = self.rows[top.min(self.rows.len() - 1)];
     }
 }
 

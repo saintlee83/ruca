@@ -27,6 +27,7 @@ mod asks;
 pub(crate) mod attach;
 mod automation_runs;
 mod background;
+mod bot_task;
 pub(crate) use background::Queues;
 pub(crate) mod behavior;
 pub(crate) mod bot_cards;
@@ -45,6 +46,7 @@ mod find;
 mod fork;
 mod github_links;
 pub(crate) mod hidden;
+mod live;
 mod looks;
 mod mcp_tray;
 pub(crate) mod mentions;
@@ -60,9 +62,9 @@ mod notices;
 mod outputs;
 mod picker;
 mod pictures;
-pub(crate) use pictures::pasted_picture;
 #[cfg(target_os = "macos")]
 pub(crate) use pictures::picked_picture;
+pub(crate) use pictures::{out as picture_out, pasted_picture};
 mod plan;
 mod queue;
 mod rail;
@@ -70,6 +72,7 @@ mod recall;
 mod reply;
 pub(crate) mod rewind;
 pub(crate) mod room;
+mod selection;
 mod sending;
 pub(crate) mod shell_variables;
 mod side;
@@ -189,6 +192,9 @@ pub(super) struct Chat {
     folder: PathBuf,
     before: Option<u64>,
     transcript: transcript::Transcript,
+    /// What is written right now, and the reply that grows by it.
+    live: live::Lives,
+    growing: crate::markdown::growing::Growing,
     walk: walk::Walk,
     appearance: Option<appearance::Resolved>,
     error: Option<String>,
@@ -276,7 +282,7 @@ impl Chat {
     /// Text added to the composer, waiting to be sent.
     pub(crate) fn add_to_composer(&mut self, text: &str) {
         let text = self.strip_added(text, None, None);
-        if !self.prompt.trim().is_empty() {
+        if !self.prompt.trim().is_empty() && !self.prompt.ends_with("\n\n") {
             self.prompt.push_str("\n\n");
         }
         self.prompt.push_str(&text);
@@ -495,6 +501,8 @@ impl Default for Chat {
             folder: PathBuf::new(),
             before: None,
             transcript: Default::default(),
+            live: Default::default(),
+            growing: Default::default(),
             walk: Default::default(),
             appearance: None,
             error: None,
@@ -666,6 +674,7 @@ impl Chat {
             self.transcript.observe(id, latest);
             self.transcript
                 .refresh(id, self.before, &mut self.turns, fresh);
+            self.live.stale = true;
             let shown = self.turns.first().zip(self.turns.last());
             let shown = shown.map(|(first, last)| first.number..=last.number);
             self.automation_runs.runs = match &shown {
@@ -970,6 +979,7 @@ impl Chat {
         if self.appearance.as_ref() != Some(&style) {
             self.find.restyle();
             self.transcript.reflow();
+            self.growing = Default::default();
             self.appearance = Some(style.clone());
         }
         self.behavior = workspace.behavior;
@@ -1004,18 +1014,24 @@ impl Chat {
         {
             self.updated = None;
         }
+        if self.live.fetch() {
+            self.updated = None;
+        }
         let look = self.look(ui.ctx(), sessions, cwd);
+        if self.live.update(ui.ctx(), sessions, &self.turns) {
+            self.transcript.reflow();
+        }
         let folder = match self.loaded_workspace.as_deref() == Some(cwd) {
             true => self.folder.clone(),
             false => cwd.to_owned(),
         };
         self.subagents
             .refresh(ui.ctx(), sessions, self.current, look);
-        // Neither a bot nor a goal takes attachments, nor does a chat that can no longer be
-        // written to: a long paste goes back into the draft, unless it is being sent.
-        if self.pending.is_none()
-            && (self.bot.is_some() || self.goal_mode || self.documents.homeless())
-        {
+        // A bot's first message is no goal, and has no chip to say so.
+        self.goal_mode &= self.bot.is_none() || self.current.is_some();
+        // A goal takes no attachments, nor does a chat that can no longer be written to: a long
+        // paste goes back into the draft, unless it is being sent.
+        if self.pending.is_none() && (self.goal_mode || self.documents.homeless()) {
             self.return_pasted();
         }
         let removed = self.documents.removed.take();
@@ -1075,7 +1091,7 @@ impl Chat {
         {
             self.permission = Some("ask".to_owned());
         }
-        let supports_images = (self.current.is_none() && self.bot.is_none()) || replyable;
+        let supports_images = self.current.is_none() || replyable;
         // The request stays with the specific draft chip. Revalidation
         // also prevents a reused pane from attaching it to a different host.
         let paste_owner =
@@ -1083,7 +1099,10 @@ impl Chat {
                 let account = selected
                     .and_then(|c| c.account.as_ref())
                     .map(|a| a.name.as_str());
-                self.pictures.paste_scope(cwd, self.current, agent, account)
+                let id = self.pictures.paste_scope(cwd, self.current, agent, account);
+                // What is chosen for one bot is not for the next.
+                let bot = self.bot.filter(|_| self.current.is_none());
+                bot.map_or(id, |bot| id.with(bot))
             });
         self.pictures.keep_pastes(paste_owner);
         let attached = self.recovery.attach(
@@ -1108,17 +1127,17 @@ impl Chat {
         {
             self.error = Some(e.to_string());
         }
-        let documents =
-            paste_owner
-                .filter(|_| self.bot.is_none())
-                .map(|id| documents::Destination {
-                    id,
-                    workspace,
-                    chat: self.current,
-                    identity: selected.map(documents::identity),
-                    copies: agent != Provider::Unsupported,
-                    sessions,
-                });
+        let documents = paste_owner.map(|id| documents::Destination {
+            id,
+            workspace,
+            chat: self.current,
+            identity: selected.map(documents::identity),
+            copies: match agent {
+                Provider::Unsupported => documents::Copies::Nobody,
+                _ => documents::Copies::Chat,
+            },
+            sessions,
+        });
         let reviewing = self.documents.begin(ui, documents);
         let viewing = reviewing
             || self.pictures.begin(
@@ -1328,6 +1347,9 @@ impl Chat {
         // While a queued message is edited in its row, typing beside it is not for another one.
         let idle = workspace.active && self.editing.is_none() && !self.asks.trails(ui.ctx());
         self.walk.begin(ui, field_id, editable, idle, asked);
+        // Not only while it is editable: what is added while a message goes out stays behind.
+        let takes = replyable && !viewing && !self.rewind.returns_to(self.current);
+        let region = selection::begin(ui, field_id, takes, workspace.active);
         // The composer stays at the bottom edge; the conversation scrolls above it.
         egui::TopBottomPanel::bottom(ui.id().with("chat-composer"))
             .frame(Frame::new().fill(p.background).inner_margin(Margin {
@@ -1545,9 +1567,11 @@ impl Chat {
                             let list = ui.scope(|ui| self.picker(ui, field_id, sessions, workspace, &here)).inner;
                             self.recall(ui, field_id, sessions, &here, list);
                             let focused = ui.memory(|m| m.has_focus(field_id));
-                            // Cancel a reply before Esc can interrupt a running turn.
+                            // Cancel a reply before Esc can interrupt a running turn. A selection
+                            // goes before both, by egui.
                             if !viewing && (active || self.replies.selected(self.current))
                                 && !composing && !self.find.open
+                                && !selection::live(ui.ctx(), field_id)
                                 && (focused || ui.memory(|m| m.focused().is_none()))
                                 && !egui::Popup::is_any_open(ui.ctx())
                                 && ui.input_mut(|i| {
@@ -2024,7 +2048,8 @@ impl Chat {
                 if jump {
                     self.walk.go_to_end();
                 }
-                let follows = self.walk.follows(self.transcript.follows());
+                let selected = selection::live(ui.ctx(), field_id);
+                let follows = (self.walk).follows(ui.ctx(), self.transcript.follows(), selected);
                 let scrolls = self.walk.scrolls();
                 let salt = ("conversation-history", self.current, self.before);
                 let mut area = egui::ScrollArea::vertical()
@@ -2097,6 +2122,10 @@ impl Chat {
                                 if !self.walk.marks() && geometry.skip(ui, t, edge) {
                                     continue;
                                 }
+                                // Drawn with what the agent has not finished yet, or never did.
+                                let stored = t;
+                                let t = self.live.of(stored).unwrap_or(stored);
+                                let unfinished = t.answer.len() > stored.answer.len();
                                 let parent = &mut *ui;
                                 let mut drawn = parent
                                     .new_child(egui::UiBuilder::new().id_salt(("turn", t.number)));
@@ -2384,7 +2413,16 @@ impl Chat {
                                 }
                                 let answer_part = steers::answer_part(pieces.len() - 1);
                                 let rest = pieces.last().map_or("", |piece| piece.answer);
+                                // What the agent did say, for all that takes it for its words.
+                                let said = if unfinished {
+                                    steers::last_reply(stored)
+                                } else {
+                                    rest
+                                };
                                 if !rest.is_empty() {
+                                    if running {
+                                        self.growing.update(rest, unfinished);
+                                    }
                                     let message = message::Message::new(
                                         t.session,
                                         style.leading,
@@ -2397,23 +2435,41 @@ impl Chat {
                                         t.number,
                                         answer_part,
                                         find::Body::Reply(rest, &message),
-                                        |ui| message.show(ui, &mut self.markdown, rest),
+                                        |ui| {
+                                            let cache = &mut self.markdown;
+                                            if running {
+                                                let whole = geometry.whole();
+                                                message.grow(ui, cache, &mut self.growing, whole)
+                                            } else {
+                                                message.show(ui, cache, rest)
+                                            }
+                                        },
                                     );
+                                    if !running && (unfinished || self.live.cut(stored)) {
+                                        ui.weak("The reply was cut off here.");
+                                    }
+                                    // The name does not change with each word that comes.
+                                    let told = if running { said } else { rest };
                                     self.walk.message(
                                         ui,
                                         walk::name(t.number, answer_part),
                                         &format!("{agent:?}"),
                                         t.finished_ms,
-                                        find::Body::Reply(rest, &message),
+                                        find::Body::Reply(told, &message),
                                         &answer,
                                     );
                                     self.replies.reveal(ui, t.number, true, answer.rect);
                                     if !running {
-                                        self.pictures
-                                            .references(ui, assets, t.session, true, &t.answer);
+                                        self.pictures.references(
+                                            ui,
+                                            assets,
+                                            t.session,
+                                            true,
+                                            &stored.answer,
+                                        );
                                     }
                                     let can_reply =
-                                        replyable && !running && !rest.trim().is_empty();
+                                        replyable && !running && !said.trim().is_empty();
                                     let (reply, find) = reply::menu(
                                         ui,
                                         &answer,
@@ -2464,8 +2520,11 @@ impl Chat {
                                                     "message",
                                                 );
                                             }
+                                            // Without a whole message there is nothing to go
+                                            // on from.
                                             if self.rewind.offered
                                                 && !running
+                                                && !said.trim().is_empty()
                                                 && self.fork.button(ui)
                                             {
                                                 fork_from = Some(t.number);
@@ -2591,7 +2650,7 @@ impl Chat {
                                 self.bot_cards.after(ui, Some(t.number), &local_now);
                                 let rect = drawn.min_rect();
                                 parent.advance_cursor_after_rect(rect);
-                                geometry.measure(parent, t, edge, (top, rect.size()));
+                                geometry.measure(parent, stored, edge, (top, rect.size()));
                             }
                             self.transcript.later(ui, &mut geometry);
                             if self.before.is_some() || self.transcript.off_tail() {
@@ -2641,6 +2700,13 @@ impl Chat {
         }
 
         self.pictures.finish(ui);
+        if let Some(quote) = selection::end(ui, region) {
+            let end = self.prompt.len();
+            self.add_to_composer(&quote);
+            let added = self.prompt.split_off(end);
+            composer::replace(ui, field_id, &mut self.prompt, end..end, &added);
+            self.replies.focus = true;
+        }
 
         // Handle both Continue and its own Retry before draft submission
         // and automatic queue dispatch. Never borrow the text or attachments.
@@ -2759,6 +2825,8 @@ impl Chat {
         if send {
             self.continuation.dismiss();
             self.transcript.dismiss(self.current);
+            // The view goes on to what was sent.
+            selection::clear(ui.ctx(), field_id);
         }
         // The next messages queued here are the user's own.
         self.held &= self.updated.is_none() || !self.queued.is_empty();
@@ -2852,13 +2920,15 @@ impl Chat {
                     if current.is_none()
                         && let Some(id) = bot
                     {
-                        let work = chats.run_task(
+                        let worker = std::env::current_exe()?;
+                        return bot_task::send(
+                            &chats,
                             id,
-                            &(prompt + &notes),
-                            false,
-                            &std::env::current_exe()?,
-                        )?;
-                        return Ok(work.0);
+                            prompt,
+                            (&notes, copies),
+                            images,
+                            &worker,
+                        );
                     }
                     if current.is_none() {
                         provider.executable()?;
@@ -3114,7 +3184,7 @@ fn step_line(
     // Orca's Thought: folded, opened to what was thought.
     if let Some(detail) = &step.detail {
         egui::CollapsingHeader::new(
-            RichText::new(timing::thought(step))
+            RichText::new(timing::thought(step, live))
                 .size(14.0)
                 .color(p.muted_foreground),
         )

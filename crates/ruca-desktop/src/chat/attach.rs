@@ -2,7 +2,7 @@
 //! A chat and a group's room share it.
 use super::{
     Job, controls,
-    documents::{Destination, Documents},
+    documents::{Copies, Destination, Documents},
     egui,
     pictures::{self, Pictures},
 };
@@ -54,7 +54,7 @@ pub(super) fn paths(
     documents: &mut Documents,
 ) -> io::Result<()> {
     let large = match to {
-        Some(to) if to.copies => {
+        Some(to) if to.copies != Copies::Nobody => {
             let size = |path: &Path| path.metadata().map_or(0, |file| file.len());
             large(ctx, paths.clone(), size)
         }

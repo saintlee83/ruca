@@ -68,6 +68,8 @@ impl Chat {
             self.edit_cards.release();
             self.rail.release();
             self.outputs = Default::default();
+            self.live = Default::default();
+            self.growing = Default::default();
             self.updated = None;
         }
     }

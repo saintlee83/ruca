@@ -434,20 +434,36 @@ fn paused_bot_is_refused() -> io::Result<()> {
     for _ in 0..2 {
         let gone = root.path().join("gone");
         assert!(chats.run_task(bot, "Hello", false, &gone).is_err());
+        let sent = chats.run_task_with(bot, "Hello", |chat| {
+            crate::chat::attachments::store(&chats.db, chat, "a.pdf", b"%PDF")?;
+            chats.send(chat, "Hello", &gone)
+        });
+        assert!(sent.is_err());
     }
     assert_eq!(held()?, before);
+    let files = "SELECT count(*) FROM chat_attachments";
+    let files: u64 = chats
+        .db
+        .query_row(files, [], |r| r.get(0))
+        .map_err(db_err)?;
+    assert_eq!(files, 0);
     // One that got another message meanwhile keeps it.
     chats
         .db
         .execute_batch(
             "CREATE TEMP TRIGGER another AFTER UPDATE OF error ON bot_work BEGIN
-                INSERT INTO chat_prompts(id,chat,prompt,revision,created) VALUES('next',NEW.chat,'More',1,1);
+                INSERT INTO chat_prompts(id,chat,prompt,revision,created) VALUES(NEW.chat,NEW.chat,'More',1,1);
              END",
         )
         .map_err(db_err)?;
     let gone = root.path().join("gone");
     assert!(chats.run_task(bot, "Hello", false, &gone).is_err());
     assert_eq!(held()?.0, before.0 + 1);
+    let sent = chats.run_task_with(bot, "Hello", |chat| chats.send(chat, "Hello", &gone));
+    assert!(sent.is_err());
+    assert_eq!(held()?.0, before.0 + 2);
+    let failed = |task: &bots::Task| task.state == "failed" && task.error.is_some();
+    assert!(chats.work(bot, 2)?.iter().all(failed));
     Ok(())
 }
 
