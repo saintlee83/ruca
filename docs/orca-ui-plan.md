@@ -1,6 +1,6 @@
 # Desktop UI implementation plan
 
-On December 27, 2026, **445 of 493 planned desktop UI tasks were complete (90.2%)**. Another 43 were partially implemented and 5 had yet to start. Each task counts once, regardless of size. These counts cover 37 phases. The original feature audit below used a different unit of measurement.
+On December 27, 2026, **448 of 496 planned desktop UI tasks were complete (90.3%)**. Another 43 were partially implemented and 5 had yet to start. Each task counts once, regardless of size. These counts cover 37 phases. The original feature audit below used a different unit of measurement.
 
 The November 30, 2026 audit grouped the user-facing features in Orca’s renderer (`ref/orca`) into 13 areas. A second reviewer checked each area against Ruca’s `orca-ui-rebuild` branch. Even a small difference in wording or layout counted as a partial match. The table records that initial audit. The numbered phases below track subsequent work.
 
@@ -573,18 +573,21 @@ Read and write GitHub items from inside the app, after the lists exist — 14 ta
 - ✓ [M] Add review comments on diff lines — `pulls/line_comment.rs`, `diff/pick.rs` — Post one comment on a line, or several in a row, of the reviewed revision. Pending reviews are not included.
 - ✓ [M] Add the Checks tab with details, logs and rerun — `pulls/runs.rs`, `pulls/runs/rerun.rs` — Finished GitHub Actions runs of the reviewed commit can be rerun. A failed job shows a bounded log excerpt with a link to the full log on GitHub.
 - ✓ [M] Request and remove reviewers — `pulls/people.rs` — The Conversation tab shows each reviewer with their review state. Requested teams can be removed but not added.
-- ✓ [M] Show merge state and merge, close, reopen, ready and auto-merge actions — `pulls/merge.rs`, `pulls/lifecycle.rs` — An open PR can be merged at the reviewed commit with a method that the repository and its rulesets allow, the repository's default first. If GitHub does not say which, all are offered with a note. A strip under the tabs shows the merge state and what to do about it. It also holds Reopen, Ready for review and auto-merge with a method the repository allows. Close is under More actions. Adding a PR to a merge queue still happens on GitHub.
+- ✓ [M] Show merge state and merge, close, reopen, ready and auto-merge actions — `pulls/merge.rs`, `pulls/lifecycle.rs` — An open PR can be merged at the reviewed commit with a method that the repository and its rulesets allow, the repository's default first. If GitHub does not say which, all are offered with a note. A strip under the tabs shows the merge state and what to do about it. It also holds Reopen, Ready for review and auto-merge with a method the repository allows. Close is under More actions. On a base branch with a merge queue, Merge when ready hands the PR to the queue after a question. Its place is shown, and it can be taken out again.
 - ✓ [M] Send failing checks to an agent — `pulls/runs.rs`, `checks_panel.rs`, `pulls/actions.rs`. Confirm the prompt on a matching checkout or start a workspace from the reviewed PR.
 
 ### 33. Checks panel, PR creation and creating from PRs
 
-Remaining GitHub surfaces in the right sidebar, composer and chat — 15 tasks (S 3 · M 6 · L 6)
+Remaining GitHub surfaces in the right sidebar, composer and chat — 18 tasks (S 5 · M 7 · L 6)
 
 - ✓ [S] Put a status dot on the Checks tab — `right_sidebar.rs` — The icon also reports status when the tab is in the overflow menu.
 - ✓ [M] Show PR state, summary wording and empty/blocked states in Checks — `checks_panel.rs` — A missing GitHub origin, a failed lookup and an empty result have distinct states.
 - ✓ [L] Show check details inline — `checks_panel.rs` — Expand a check to see available steps, annotations and log excerpts.
 - ✓ [L] Show and act on PR comments in Checks — `checks_panel.rs`, `pulls/sidebar.rs` — The PR page's comments, reviews and threads with reply, resolve, reactions and Address with agent. A comment opens its file and line in the workspace.
 - ✓ [L] Add PR actions to the Checks panel — `checks_panel.rs`, `pulls/sidebar.rs` — Merge with a method, auto-merge, ready for review, close, reopen, and assignees, labels and reviewers.
+- ✓ [M] Name the conflicting files of a PR and resolve them with AI — `checks_panel/conflicts.rs`, `comparison/conflicts.rs` — With the commits behind the base, the age of the known base and a Fetch button. Git 2.38 or newer finds the files without touching the checkout.
+- ✓ [S] Create a PR from the Checks panel — `checks_panel.rs`, `review/create_pull.rs` — The same button and form as in Source Control.
+- ✓ [S] Offer Delete workspace after the merge — `checks_panel.rs` — For a linked worktree at the merged commit. It opens the existing dialog.
 - ✓ [L] Create PRs from Source Control with Push & Create and link/unlink — `review/create_pull.rs`, `pulls/create.rs`, `checks_panel/link.rs` — Source Control pushes the branch when needed and creates the PR. The Checks panel links the workspace to an existing PR of the origin repository by number or URL, or unlinks it, and the card and Source Control follow.
 - ✓ [M] Inspect PR checks for the selected attached checkout in a folder workspace — `right_sidebar/folder.rs`, `checks_panel.rs`.
 - ✓ [L] Preview a GitHub issue or PR in Create workspace by number or URL and confirm cross-repository use — `creation/lookup.rs`. Only origin or upstream can supply a PR checkout.

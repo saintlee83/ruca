@@ -2771,18 +2771,8 @@ impl Review {
             self.enter_pulls(worktree, || Pulls::open(worktree, ui.ctx()));
             activation = Some(Activation::Changes);
         }
-        match ask_pull {
-            Some(create_pull::Ask::Compose) => {
-                self.enter_pulls(worktree, || Pulls::compose(worktree, ui.ctx()));
-                activation = Some(Activation::Changes);
-            }
-            Some(create_pull::Ask::Open(number)) => {
-                self.leave_pulls();
-                self.history = None;
-                self.github = Some(Pulls::opened(worktree, None, number, ui.ctx()));
-                activation = Some(Activation::Changes);
-            }
-            None => {}
+        if let Some(ask) = ask_pull {
+            activation = Some(self.show_pull(ui.ctx(), worktree, ask));
         }
         if let Some(view) = open_view {
             self.committed_only = false;

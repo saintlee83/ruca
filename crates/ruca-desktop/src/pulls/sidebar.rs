@@ -1,7 +1,7 @@
 //! The pull request page's actions and comments in the Checks panel. They are the same
 //! parts with the same safeguards, laid out for a narrow column.
 
-use super::{Pulls, Read, conversation::Place};
+use super::{Pulls, Read, conversation::Place, lifecycle::Conflict};
 use crate::issues::{read_error, workspaces::Links};
 use eframe::egui::{self, Ui};
 
@@ -59,6 +59,11 @@ impl Pulls {
         });
         self.send_confirmed(ui.ctx());
         page
+    }
+
+    /// The conflicts that GitHub reports for the pull request on show.
+    pub(crate) fn conflict(&self) -> Option<Conflict<'_>> {
+        self.detail.as_ref()?.conflict()
     }
 
     /// The people and comments. Returns the file and line of a comment to open.
