@@ -2,7 +2,13 @@
 //! window's memory rather than the PR page, which every refresh and navigation replaces,
 //! until posted or cancelled.
 
-use crate::{controls, issues::details::Editor, job::Job, theme, toast};
+use crate::{
+    controls,
+    issues::details::Editor,
+    job::Job,
+    theme, toast,
+    unsent::{Unsent, kept},
+};
 use eframe::egui::{self, Ui};
 use egui_commonmark::CommonMarkCache;
 use ruca_workspace::github::pull_details::{
@@ -39,7 +45,16 @@ pub(super) struct Drafts(BTreeMap<Option<u64>, Draft>, Vec<(Instant, Value)>);
 
 pub(super) fn drafts(ctx: &egui::Context, path: &Path, rev: &Revision) -> Arc<Mutex<Drafts>> {
     let id = egui::Id::new(("pr-replies", path, &rev.repo, rev.number));
-    ctx.data_mut(|d| d.get_temp_mut_or_default::<Arc<Mutex<Drafts>>>(id).clone())
+    kept(ctx, id, &rev.url())
+}
+
+impl Unsent for Drafts {
+    fn unsent(&self, page: &str, places: &mut Vec<String>) {
+        let mut editors = self.0.values().map(|draft| &draft.editor);
+        if editors.any(|editor| !editor.text.trim().is_empty() || editor.images.sending()) {
+            places.push(page.to_owned());
+        }
+    }
 }
 
 impl Drafts {
@@ -346,6 +361,11 @@ mod tests {
         ui.run_steps(3);
         assert_eq!(ui.get_all_by_label("Reply").count(), 2);
         assert!(ui.query_by_label("Cancel").is_none());
+        let unsent = crate::unsent::remembered(&ui.ctx);
+        assert!(
+            unsent.len() == 1 && unsent[0].ends_with("/pull/7"),
+            "{unsent:?}"
+        );
         *ui.state_mut() = page(7, "c");
         ui.run_steps(3);
         ui.get_by_label("Cancel");

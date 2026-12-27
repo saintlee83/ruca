@@ -2,7 +2,13 @@
 //! issue share: the line over each, a text that GitHub hides, and the edits of your own ones.
 
 use super::details::Draft;
-use crate::{blame, browser, controls, icons::Icon, job::Job, theme, toast};
+use crate::{
+    blame, browser, controls,
+    icons::Icon,
+    job::Job,
+    theme, toast,
+    unsent::{Unsent, kept},
+};
 use eframe::egui::{self, RichText, Ui};
 use egui_commonmark::CommonMarkCache;
 use ruca_workspace::github::{
@@ -231,7 +237,15 @@ pub(crate) struct Edits {
 /// the Checks panel agree and a refresh keeps them.
 pub(crate) fn edits(ctx: &egui::Context, path: &Path, page: &str) -> Arc<Mutex<Edits>> {
     let id = egui::Id::new(("comment-edits", path, page));
-    ctx.data_mut(|d| d.get_temp_mut_or_default::<Arc<Mutex<Edits>>>(id).clone())
+    kept(ctx, id, page)
+}
+
+impl Unsent for Edits {
+    fn unsent(&self, page: &str, places: &mut Vec<String>) {
+        if self.unsent().next().is_some() {
+            places.push(page.to_owned());
+        }
+    }
 }
 
 impl Edits {
@@ -252,7 +266,7 @@ impl Edits {
     pub fn unsent(&self) -> impl Iterator<Item = &str> {
         let edits = self.open.values().map(|edit| &edit.draft);
         edits
-            .filter(|draft| draft.editor.text != draft.original || draft.editor.images.sending())
+            .filter(|draft| draft.changed())
             .map(|draft| draft.editor.text.as_str())
     }
 

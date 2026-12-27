@@ -405,6 +405,47 @@ impl Tasks {
         }
     }
 
+    #[cfg(test)]
+    pub(crate) fn drafting(pulls: Pulls) -> Self {
+        let mut tasks = Self::new(View::PRs, Source::GitHub);
+        tasks.pulls = Some(pulls);
+        tasks
+    }
+
+    /// Adds where text for GitHub was written in any workspace, and not sent. What the pages of
+    /// pull requests hold is in the window's memory.
+    pub(crate) fn unsent(&self, places: &mut Vec<String>) {
+        for list in self.issues.iter().chain(&self.other_issues) {
+            list.creation.unsent(places);
+            if let Some(open) = &list.open
+                && let Some(issue) = list.rows.get(open.at)
+            {
+                open.unsent(issue, places);
+            }
+        }
+        for kept in self.drafts.values() {
+            for draft in kept.active.iter().chain(&kept.other) {
+                if let Some(dialog) = &draft.new_issue {
+                    dialog.unsent(places);
+                }
+                if let Some((issue, details)) = &draft.conversation {
+                    details.unsent(issue, places);
+                }
+            }
+        }
+        let parked = || self.drafts.values();
+        for pulls in parked()
+            .filter_map(|kept| kept.pulls.as_deref())
+            .chain(&self.pulls)
+        {
+            pulls.unsent(places);
+        }
+        for projects in parked().filter_map(|kept| kept.projects.as_deref()) {
+            projects.unsent(places);
+        }
+        self.projects.unsent(places);
+    }
+
     /// The choice of list follows the window. Each list loads only when first shown, and
     /// switching between them keeps the filters, open issue and any pull request draft.
     pub fn show(

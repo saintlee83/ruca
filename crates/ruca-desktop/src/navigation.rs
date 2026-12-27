@@ -286,7 +286,7 @@ impl Desktop {
             }
         }
         if requested {
-            let dirty = self.has_edits();
+            let dirty = self.has_edits() || self.loses_unsent(ctx, &Navigation::Close);
             #[cfg(target_os = "macos")]
             if !dirty {
                 self.window_close.accept(ctx);
@@ -308,6 +308,21 @@ impl Desktop {
         {
             self.next = None;
             self.closing = None;
+            return;
+        }
+        // Before the files, whose changes are gone at once with Don't Save.
+        if self.loses_unsent(ctx, nav) {
+            match self.ask_about_unsent(ctx) {
+                None => {}
+                Some(controls::Answer::Confirm { .. }) => {
+                    self.unsent_let_go = true;
+                    ctx.request_repaint();
+                }
+                Some(controls::Answer::Cancel) => {
+                    self.restore_notice |= matches!(nav, Navigation::Recover(_));
+                    self.next = None;
+                }
+            }
             return;
         }
         let discard_index = self.explorer.as_ref().and_then(|e| match nav {
@@ -371,6 +386,7 @@ impl Desktop {
                     );
                 });
             if modal.should_close() {
+                self.unsent_let_go = false;
                 if matches!(self.next, Some(Navigation::Recover(_))) {
                     self.restore_notice = true;
                 }
@@ -527,11 +543,13 @@ impl Desktop {
                 if let Err(error) = self.repair_desktop(choice).and_then(|_| self.restart(ctx)) {
                     self.error = Some(error.to_string());
                     self.restore_notice = true;
+                    self.unsent_let_go = false;
                 }
             }
             Navigation::Restart => {
                 if let Err(err) = self.restart(ctx) {
                     self.error = Some(err.to_string());
+                    self.unsent_let_go = false;
                 }
             }
         }

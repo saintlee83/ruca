@@ -46,7 +46,7 @@ pub(crate) struct Editor {
     pub text: String,
     preview: bool,
     id: Option<ruca_sessions::Uuid>,
-    pub(super) images: Images,
+    pub images: Images,
 }
 
 /// A text that replaces the one GitHub or Linear has.
@@ -65,6 +65,10 @@ impl Draft {
                 ..Default::default()
             },
         }
+    }
+
+    pub fn changed(&self) -> bool {
+        self.editor.text != self.original || self.editor.images.sending()
     }
 
     /// Returns whether to save and whether to cancel. `service` has the `latest` text, and
@@ -322,6 +326,14 @@ impl Details {
             Err(error) => self.error = Some((action, error)),
         }
         ctx.request_repaint();
+    }
+
+    /// Adds the page of `issue` if it holds text that was not sent.
+    pub(super) fn unsent(&self, issue: &Issue, places: &mut Vec<String>) {
+        if self.dirty() {
+            let item = issue.item(self.remote);
+            places.push(item.map_or_else(|| format!("Issue #{}", issue.number), |item| item.url()));
+        }
     }
 
     fn dirty(&self) -> bool {
