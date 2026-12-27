@@ -65,7 +65,8 @@ impl Row {
     }
 
     pub fn is_blank(&self) -> bool {
-        self.cells.iter().all(|c| *c == crate::Cell::DEFAULT)
+        self.pictures.is_empty()
+            && self.cells.iter().all(|c| *c == crate::Cell::DEFAULT)
     }
 
     /// The number of columns up to the last character.
