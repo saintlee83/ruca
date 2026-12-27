@@ -1,7 +1,4 @@
-use super::{
-    super::tests::{Window, copied, window},
-    Document,
-};
+use super::super::tests::{Window, copied, window};
 use eframe::egui::{Event, OutputCommand, accesskit::Role};
 use egui_kittest::kittest::{NodeT, Queryable};
 use std::{
@@ -22,18 +19,23 @@ fn says(h: &Window, text: &str) -> bool {
     h.query_all_by_value(text).next().is_some()
 }
 
-/// Waits for the preview, and gives the longest that one frame took.
-fn read(h: &mut Window, text: &str) -> Duration {
+/// Waits for the preview, and tells whether the window was drawn while the page was read.
+fn read(h: &mut Window, text: &str) -> bool {
+    let waits = |h: &Window| {
+        h.query_all_by_role(Role::ProgressIndicator)
+            .next()
+            .is_some()
+    };
+    assert!(!waits(h));
     let end = Instant::now() + Duration::from_secs(60);
-    let mut longest = Duration::ZERO;
+    let mut drawn = false;
     while !says(h, text) {
-        let start = Instant::now();
-        assert!(start < end, "still waiting for the preview");
+        assert!(Instant::now() < end, "still waiting for the preview");
         h.step();
-        longest = longest.max(start.elapsed());
+        drawn |= waits(h);
         std::thread::sleep(Duration::from_millis(5));
     }
-    longest
+    drawn
 }
 
 #[test]
@@ -96,13 +98,9 @@ fn a_page_that_takes_long_to_read_does_not_hold_the_window() -> io::Result<()> {
     // Each is compared with all before it.
     let many: String = (0..12_000).map(|n| format!(" a{n}")).collect();
     let page = format!("<html><p{many}>Late</p></html>");
-    let start = Instant::now();
-    Document::parse(page.clone(), false);
-    let alone = start.elapsed();
     let (mut h, ..) = window(root.path(), &format!("```html\n{page}\n```\n"))?;
     h.get_by_label("Preview").click();
-    let longest = read(&mut h, "Late");
-    assert!(longest < alone / 2, "{longest:?} of {alone:?}");
+    assert!(read(&mut h, "Late"));
     Ok(())
 }
 
