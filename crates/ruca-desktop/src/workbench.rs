@@ -4116,7 +4116,7 @@ impl Desktop {
                 if split.focused().focused && split.focused().chat_visible());
         let chat = !self.settings.chat_appearance.match_terminal
             && (in_pane || self.composer_has_keyboard(ctx));
-        let note = if self.editor_has_keyboard(ctx) {
+        let note = if self.code_has_keyboard(ctx) {
             let size = &mut self.settings.editor_font_size;
             *size = editor_text::step(*size, step);
             format!("Editor text {size}px")

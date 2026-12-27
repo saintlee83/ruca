@@ -87,7 +87,7 @@ impl Desktop {
 
     /// Whether the text of the editor in front has the keyboard, or its Find bar. A rendered
     /// note is no code.
-    pub(super) fn editor_has_keyboard(&self, ctx: &Context) -> bool {
+    pub(super) fn code_has_keyboard(&self, ctx: &Context) -> bool {
         let (Page::Workbench, Some(root), Some(Tab::File(file))) =
             (&self.page, &self.workspace, self.front_tab())
         else {
