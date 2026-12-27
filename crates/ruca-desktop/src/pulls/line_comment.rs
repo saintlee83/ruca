@@ -405,7 +405,8 @@ mod tests {
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
         let plus = |h: &Harness<'static, S>| {
             let mut all = h.query_all_by_label_contains("Comment on ");
-            all.next().is_some() && h.query_by_label("Loading diff…").is_none()
+            let mut waiting = h.query_all_by_label("Loading diff…");
+            all.next().is_some() && waiting.next().is_none()
         };
         while !plus(h) {
             assert!(std::time::Instant::now() < deadline, "no patch was read");
