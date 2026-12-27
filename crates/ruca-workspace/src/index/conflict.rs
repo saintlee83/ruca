@@ -1,6 +1,9 @@
 //! Resolve a single unmerged Git index entry from the current worktree or as a deletion.
 use super::{activity, checkout, git, local_files, reader};
-use crate::{Store, invalid};
+use crate::{
+    Store, invalid,
+    spelling::{self, AS_NAMED},
+};
 use cap_fs_ext::{FollowSymlinks, MetadataExt, OpenOptionsFollowExt};
 use cap_std::fs::Dir;
 use std::{
@@ -200,6 +203,8 @@ pub fn resolve(
     resolution: Resolution,
 ) -> io::Result<()> {
     let mut location = checkout(worktree)?;
+    let named = spelling::in_index(worktree, &[path])?.pop().flatten();
+    let path = named.as_deref().unwrap_or(path);
     let leaf = path.file_name().ok_or_else(stale)?;
     let parent = local_files::conflict_parent(store, worktree, path)?;
     let original = snapshot(parent.as_ref(), leaf)?;
@@ -247,6 +252,8 @@ pub fn resolve(
             .env("GIT_OPTIONAL_LOCKS", "0")
             .args([
                 "--literal-pathspecs",
+                "-c",
+                AS_NAMED,
                 "status",
                 "--porcelain=v2",
                 "-z",
@@ -268,7 +275,7 @@ pub fn resolve(
     git::checked(
         git::git(worktree)
             .env("GIT_INDEX_FILE", &*lock)
-            .arg("--literal-pathspecs")
+            .args(["--literal-pathspecs", "-c", AS_NAMED])
             .args(change)
             .arg(path)
             .output()?,

@@ -4,6 +4,8 @@
 //! The document can be anyone's. A name leads only to a file that was found in the workspace,
 //! never to a path or an address written in it.
 
+pub(crate) mod moved;
+
 use super::{Event, Tag, TagEnd, html};
 use crate::{search::fold, theme};
 use eframe::egui::{self, Ui, text::LayoutJob};
@@ -24,6 +26,12 @@ pub(crate) const MAX_TARGET: usize = 2 * 1024;
 const MISSING: &str = "Document not found";
 const SEVERAL: &str = "Document link is ambiguous. Put the folder before the name.";
 
+/// `name`, which is in small letters, without its ending if that is one of Markdown.
+fn without_kind(name: &str) -> Option<&str> {
+    let kinds = [".markdown", ".mdx", ".md"];
+    kinds.iter().find_map(|kind| name.strip_suffix(kind))
+}
+
 /// What a link of a document leads to if it is one to a note.
 pub(crate) fn target(href: &str) -> Option<&str> {
     href.strip_prefix(SCHEME)
@@ -36,6 +44,16 @@ fn parse(inner: &str) -> Option<(&str, &str)> {
     let whole = !target.is_empty() && !label.is_empty() && target.len() <= MAX_TARGET;
     whole.then_some((target, label))
 }
+
+/// The heading in what follows the name of a note. A target that is nothing else leads to one of
+/// its own document.
+pub(crate) fn heading(rest: &str) -> Option<&str> {
+    let heading = rest.strip_prefix('#')?.trim();
+    (!heading.is_empty()).then_some(heading)
+}
+
+/// Is told the target of each link, and asks where a part of that stands in the document.
+type Each<'f> = dyn FnMut(&str, &dyn Fn(Range<usize>) -> Range<usize>) + 'f;
 
 /// The next `[[…]]` of `line` from `from` on, brackets and all.
 fn next(line: &str, mut from: usize) -> Option<Range<usize>> {
@@ -52,7 +70,13 @@ fn next(line: &str, mut from: usize) -> Option<Range<usize>> {
 
 /// Moves `run`, text of the document in the pieces the parser made of it, to `out` with its links
 /// to notes, or just their labels if not `linked`.
-fn settle<'a>(source: &str, run: &mut html::Events<'a>, linked: bool, out: &mut html::Events<'a>) {
+fn settle<'a>(
+    source: &str,
+    run: &mut html::Events<'a>,
+    linked: bool,
+    out: &mut html::Events<'a>,
+    each: &mut Each,
+) {
     let (mut text, mut ends) = (String::new(), vec![]);
     for (part, _) in run.iter() {
         if let Event::Text(part) = part {
@@ -60,17 +84,22 @@ fn settle<'a>(source: &str, run: &mut html::Events<'a>, linked: bool, out: &mut 
         }
         ends.push(text.len());
     }
-    // The place in the document of a byte of the text.
-    let place = |at: usize| {
+    // The place in the document of a byte of the text, and of the end of that byte.
+    let written = |at: usize| {
         let part = ends.partition_point(|end| *end <= at);
         let Some((_, place)) = run.get(part) else {
-            return run.last().map_or(0, |(_, place)| place.end);
+            let end = run.last().map_or(0, |(_, place)| place.end);
+            return end..end;
         };
         let start = part.checked_sub(1).map_or(0, |before| ends[before]);
         // An entity is not as long as what it stands for.
-        let same = ends[part] - start == place.len();
-        place.start + if same { at - start } else { 0 }
+        if ends[part] - start != place.len() {
+            return place.clone();
+        }
+        let at = place.start + at - start;
+        at..at + 1
     };
+    let place = |at: usize| written(at).start;
     let escaped = |at: usize| {
         let before = &source[..place(at)];
         let slashes = before.len() - before.trim_end_matches('\\').len();
@@ -90,6 +119,13 @@ fn settle<'a>(source: &str, run: &mut html::Events<'a>, linked: bool, out: &mut 
         if brackets.into_iter().any(escaped) {
             continue;
         }
+        let inner = &text[link.start + 2..link.end - 2];
+        let start = link.start + 2 + inner.len() - inner.trim_start().len();
+        each(target, &|part| {
+            let (first, last) = (start + part.start, start + part.end.saturating_sub(1));
+            // A backslash before the first belongs to it.
+            place(first) - usize::from(escaped(first))..written(last).end
+        });
         if done < link.start {
             found.push(piece(done..link.start));
         }
@@ -124,6 +160,15 @@ fn settle<'a>(source: &str, run: &mut html::Events<'a>, linked: bool, out: &mut 
 /// The events of `source` with a link for each `[[…]]` in its text: not in code, in another
 /// link or in what stands for a picture.
 pub(super) fn shape<'a>(source: &str, events: html::Events<'a>, linked: bool) -> html::Events<'a> {
+    shape_and_tell(source, events, linked, &mut |_, _| {})
+}
+
+fn shape_and_tell<'a>(
+    source: &str,
+    events: html::Events<'a>,
+    linked: bool,
+    each: &mut Each,
+) -> html::Events<'a> {
     if !source.contains("[[") {
         return events;
     }
@@ -134,7 +179,7 @@ pub(super) fn shape<'a>(source: &str, events: html::Events<'a>, linked: bool) ->
             run.push((event, place));
             continue;
         }
-        settle(source, &mut run, linked, &mut out);
+        settle(source, &mut run, linked, &mut out, each);
         match &event {
             Event::Start(Tag::Link { .. } | Tag::Image { .. } | Tag::CodeBlock(_)) => inside += 1,
             Event::End(TagEnd::Link | TagEnd::Image | TagEnd::CodeBlock) => inside -= 1,
@@ -142,7 +187,7 @@ pub(super) fn shape<'a>(source: &str, events: html::Events<'a>, linked: bool) ->
         }
         out.push((event, place));
     }
-    settle(source, &mut run, linked, &mut out);
+    settle(source, &mut run, linked, &mut out, each);
     out
 }
 
@@ -164,6 +209,16 @@ impl Note {
     fn stem(&self) -> &str {
         &self.shown[..self.name.end]
     }
+
+    fn file(&self) -> &str {
+        &self.shown[self.name.start..]
+    }
+}
+
+/// A path as typed on a keyboard: macOS can have names decomposed, and this is written into
+/// documents.
+fn shown(path: &Path) -> String {
+    crate::slash_path(path).nfc().collect()
 }
 
 /// The Markdown files of a workspace, by each name a link can have for them.
@@ -180,12 +235,10 @@ impl Notes {
         for path in files {
             // The syntax has no way to write these.
             let unwritable = |c: char| c.is_control() || matches!(c, '[' | ']' | '|');
-            let Some(shown) = path.to_str().filter(|path| !path.contains(unwritable)) else {
+            if path.to_str().is_none_or(|path| path.contains(unwritable)) {
                 continue;
-            };
-            // As typed on a keyboard: macOS can have names decomposed, and this is written into
-            // documents.
-            let shown: String = crate::slash_path(Path::new(shown)).nfc().collect();
+            }
+            let shown = shown(&path);
             let start = shown.rfind('/').map_or(0, |slash| slash + 1);
             let end = shown.rfind('.').unwrap_or(shown.len()).max(start);
             let stem = fold(&shown[..end]);
@@ -213,7 +266,8 @@ impl Notes {
         &self.list[at]
     }
 
-    /// The note called `name`, if there is one, or why it is not clear which.
+    /// The note called `name`, if there is one, or why it is not clear which. As in Orca, the
+    /// ending does not matter in a name without a folder.
     fn named(&self, name: &str) -> Option<Result<usize, &'static str>> {
         let mut name = name.trim();
         while let Some(rest) = name.strip_prefix("./") {
@@ -222,10 +276,11 @@ impl Notes {
         let key = fold(name);
         let [paths, stems, names] = &self.known;
         let found = paths.get(&key).or_else(|| stems.get(&key));
-        let found = found.or_else(|| names.get(&key))?;
+        let found = found.or_else(|| names.get(&key));
+        let found = found.or_else(|| names.get(without_kind(&key)?))?;
         let exact = |at: &&usize| {
             let note = &self.list[**at];
-            [&note.shown, note.stem(), note.name()].contains(&name)
+            [&note.shown, note.stem(), note.name(), note.file()].contains(&name)
         };
         let mut exact = found.iter().filter(exact);
         Some(match (found.as_slice(), exact.next(), exact.next()) {
@@ -236,22 +291,35 @@ impl Notes {
 
     /// The note a link leads to and the heading in it, or why it leads nowhere.
     pub fn find<'t>(&self, target: &'t str) -> Result<(&Note, Option<&'t str>), &'static str> {
+        let (at, name) = self.lead(target)?;
+        Ok((&self.list[at], heading(&target[name..])))
+    }
+
+    /// The same as the note's place in the list, and how much of the target is its name.
+    fn lead(&self, target: &str) -> Result<(usize, usize), &'static str> {
         if target.len() > MAX_TARGET {
             return Err(MISSING);
         }
         // A name can hold a `#` itself.
-        let split = target
-            .split_once('#')
-            .map(|(name, rest)| (name, Some(rest)));
-        for (name, heading) in std::iter::once((target, None)).chain(split) {
+        let hashes = [Some(target.len()), target.rfind('#'), target.find('#')];
+        for end in hashes.into_iter().flatten() {
+            let name = &target[..end];
             let windows = name.contains('\\').then(|| name.replace('\\', "/"));
             let found = self.named(name).or_else(|| self.named(windows.as_deref()?));
             if let Some(found) = found {
-                let heading = heading.map(str::trim).filter(|heading| !heading.is_empty());
-                return found.map(|at| (&self.list[at], heading));
+                return found.map(|at| (at, end));
             }
         }
         Err(MISSING)
+    }
+
+    /// The note whose heading is being typed, and what is typed of that.
+    pub fn headed<'t>(&self, typed: &'t str) -> Option<(&Note, &'t str)> {
+        let hashes = [typed.rfind('#'), typed.find('#')];
+        hashes.into_iter().flatten().find_map(|end| {
+            let (at, name) = self.lead(&typed[..end]).ok()?;
+            (name == end).then(|| (&self.list[at], &typed[end + 1..]))
+        })
     }
 
     /// The `limit` best notes for a name of which `typed` is written, best first, and how many
@@ -279,14 +347,78 @@ impl Notes {
 
     /// The shortest target that leads to this note and to no other.
     pub fn link(&self, at: usize) -> &str {
-        let note = &self.list[at];
-        let own = |target: &&str| {
-            // Orca takes what follows a `#` for a heading unless the extension is there.
-            !target.contains('#') && self.named(target) == Some(Ok(at))
-        };
-        let short = [note.name(), note.stem()];
-        short.into_iter().find(own).unwrap_or(&note.shown)
+        self.like("", at, "").unwrap_or(&self.list[at].shown)
     }
+
+    /// The name of a note for a link that goes on with `rest`, with the folder and the ending if
+    /// `name` has them. None if none of its names leads there.
+    fn like(&self, name: &str, at: usize, rest: &str) -> Option<&str> {
+        let note = &self.list[at];
+        let name = name.trim_start_matches("./");
+        let (stem, whole) = (note.stem(), note.shown.as_str());
+        let tries = match (name.contains(['/', '\\']), without_kind(&fold(name))) {
+            (true, Some(_)) => [whole; 3],
+            (true, None) => [stem, whole, whole],
+            (false, Some(_)) => [note.file(), whole, whole],
+            (false, None) => [note.name(), stem, whole],
+        };
+        tries.into_iter().find(|name| {
+            // Orca takes what follows a `#` for a heading unless the extension is there.
+            let clear = !name.contains('#') || without_kind(&fold(name)).is_some();
+            clear && self.leads(name, rest, at)
+        })
+    }
+
+    /// Whether a link with this name leads to the note `at` when it goes on with `rest`.
+    fn leads(&self, name: &str, rest: &str, at: usize) -> bool {
+        let target = format!("{name}{rest}");
+        let found = self.lead(&target);
+        found.is_ok_and(|(found, end)| found == at && target[..end].trim_end() == name)
+    }
+
+    fn at(&self, path: &Path) -> Option<usize> {
+        let same = self.known[0].get(&fold(&shown(path)))?;
+        same.iter().copied().find(|at| self.list[*at].path == path)
+    }
+}
+
+/// `target` as it is written between the brackets: with a backslash before what Markdown would
+/// take for its own.
+pub(crate) fn written(target: &str) -> String {
+    // Written twice: one `*` alone means nothing, but the next link can have another.
+    if moved::read(&format!("{target}]] [[{target}")) == target {
+        return target.to_owned();
+    }
+    let own = |c| "\\`*_~<&^".contains(c);
+    let escaped = |c| own(c).then_some('\\').into_iter().chain([c]);
+    target.chars().flat_map(escaped).collect()
+}
+
+/// A heading of a note, for the list of them.
+pub(crate) struct Heading {
+    pub title: String,
+    pub level: usize,
+    /// What a link has behind its `#` to lead there.
+    pub name: String,
+}
+
+pub(crate) fn headings(text: &str) -> Vec<Heading> {
+    let (_, body) = super::split_front_matter(text);
+    let headings = super::headings(body).into_iter().map(|heading| {
+        let title: String = heading.title.nfc().collect();
+        // The syntax has no way to write these, and a link does not need them.
+        let unwritable = |c: char| c.is_control() || matches!(c, '[' | ']' | '|' | '\\');
+        let number = &heading.anchor[super::anchor(&title).len()..];
+        let name = format!("{}{number}", title.replace(unwritable, "").trim());
+        let same = super::anchor(&name) == heading.anchor;
+        Heading {
+            title,
+            level: heading.level,
+            name: written(if same { &name } else { &heading.anchor }),
+        }
+    });
+    let shown = |heading: &Heading| !heading.title.is_empty() && !heading.name.is_empty();
+    headings.filter(shown).collect()
 }
 
 fn shared() -> egui::Id {
@@ -301,9 +433,10 @@ pub(crate) fn share(ctx: &egui::Context, notes: Option<Arc<Notes>>) {
 /// Draws a link to a note and says where it leads. Tells whether it was clicked.
 pub(super) fn show(ui: &mut Ui, target: &str, label: LayoutJob) -> bool {
     let notes = ui.data(|d| d.get_temp::<Option<Arc<Notes>>>(shared()));
-    let found = notes.flatten().map(|notes| {
-        let found = notes.find(target);
-        found.map(|(note, _)| note.shown.clone())
+    let found = notes.flatten().map(|notes| match notes.find(target) {
+        Ok((note, _)) => Ok(note.shown.clone()),
+        Err(_) if heading(target).is_some() => Ok("A heading of this document".to_owned()),
+        Err(why) => Err(why),
     });
     let ink = ui.visuals().hyperlink_color;
     if let Some(Err(_)) = &found {

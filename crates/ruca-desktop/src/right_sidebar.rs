@@ -6,6 +6,7 @@ pub(crate) mod folder;
 pub(crate) mod put_back;
 mod reveal;
 pub(crate) mod steps;
+mod tab_names;
 pub(crate) mod tree;
 pub(crate) mod tree_drag;
 
@@ -510,6 +511,11 @@ impl Desktop {
     }
 
     fn change_entry_at(&mut self, prompt: Prompt, drop_folder: Option<&Path>) -> io::Result<()> {
+        if let Prompt::Rename { workspace, .. } | Prompt::Move { workspace, .. } = &prompt
+            && self.workspace.as_ref() == Some(workspace)
+        {
+            self.respell_tabs(workspace);
+        }
         let (Some(workspace), Some(explorer)) = (&self.workspace, &mut self.explorer) else {
             return Ok(());
         };
@@ -568,47 +574,7 @@ impl Desktop {
                     },
                     _ => unreachable!("matched above"),
                 });
-                moved.map(|to| {
-                    undo = Some((to.clone(), path.clone()));
-                    // A file's path is also its tab key. Keep the active
-                    // group, pin, color and history attached to the same slot.
-                    if let Some(tabs) = self.benches.get_mut(workspace) {
-                        for i in 0..tabs.list.len() {
-                            let tab = &tabs.list[i];
-                            let (Tab::File(open) | Tab::Image(open)) = tab else {
-                                continue;
-                            };
-                            let Some(now) = crate::explorer::moved(open, path, &to) else {
-                                continue;
-                            };
-                            if self.previews.remove(open) {
-                                self.previews.insert(now.clone());
-                            }
-                            if self.side_previews.remove(open) {
-                                self.side_previews.insert(now.clone());
-                            }
-                            let moved = if matches!(tab, Tab::File(_)) {
-                                Tab::File(now)
-                            } else {
-                                Tab::Image(now)
-                            };
-                            let source = tabs.editor_id(workspace, open).with("source");
-                            if let Some(old) = tabs.replace_tab(i, moved)
-                                && self.page == crate::Page::Settings
-                                && let Tab::File(now) = &tabs.list[i]
-                            {
-                                self.settings_visit.remap_editor(
-                                    workspace,
-                                    (old.key(), source),
-                                    (
-                                        tabs.list[i].key(),
-                                        tabs.editor_id(workspace, now).with("source"),
-                                    ),
-                                );
-                            }
-                        }
-                    }
-                })
+                moved.map(|to| undo = Some((to, path.clone())))
             }
             _ => Ok(()),
         };
@@ -625,13 +591,18 @@ impl Desktop {
             }
             let entry = crate::explorer::copy::entry(&explorer.root, &to).ok();
             let folder = put_back::folder_of(&explorer.root, &from).ok();
+            let (workspace, id) = (workspace.clone(), explorer.id);
+            self.tabs_follow(&workspace, &from, &to);
+            let again = self.tree_history.asked_for(&from) == Some(&to);
+            let notes = &mut self.note_moves;
+            notes.moved(&workspace, id, &from, &to, again);
             let moved = Step::Moved(Moved {
                 now: to,
                 was: from,
                 folder,
                 entry,
             });
-            self.tree_history.add(workspace, explorer.id, moved);
+            self.tree_history.add(&workspace, id, moved);
         }
         if result.is_err() {
             self.prompt = Some(prompt);

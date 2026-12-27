@@ -21,6 +21,7 @@ pub(crate) mod go_to_line;
 mod json_problems;
 mod markdown_notes;
 pub(crate) mod note_links;
+pub(crate) mod note_moves;
 pub(crate) mod note_pictures;
 mod preview_find;
 mod printed_path;
@@ -3475,12 +3476,8 @@ impl Desktop {
                     && !doc.read_only
                     && let Some(root) = &self.workspace
                 {
-                    typing::offer(ui, &output, &doc.text, |anew| {
-                        if anew {
-                            self.note_index.changed();
-                        }
-                        self.note_index.get(ui.ctx(), root)
-                    });
+                    let places = [root, &*doc.path];
+                    typing::offer(ui, &output, &doc.text, &mut self.note_index, places);
                 }
                 ui.ctx().accesskit_node_builder(output.response.id, |node| {
                     node.set_description("To leave the editor, press Escape, then Tab.");
@@ -3887,7 +3884,10 @@ impl Desktop {
                         position: None,
                     });
                 }
-                Err(why) => self.error = Some(format!("[[{target}]]: {why}")),
+                Err(why) => match crate::markdown::notes::heading(target) {
+                    Some(heading) => want(id, &crate::markdown::anchor(heading)),
+                    None => self.error = Some(format!("[[{target}]]: {why}")),
+                },
             }
             return;
         }
@@ -4803,6 +4803,12 @@ fn remote_url(
         )
     };
     let commit = git(&["rev-parse", "HEAD"]).ok_or_else(none)?;
+    // The page goes by the name that Git has, which the disk can spell in another way.
+    let named = ruca_workspace::spelling::in_index(workspace, &[file])?.pop();
+    let named = named
+        .flatten()
+        .map(|name| crate::slash_path(&name).into_owned());
+    let file = named.as_deref().unwrap_or(file);
     if let Some(origin) = git(&["remote", "get-url", "origin"])
         && hosted::format_commit_url(Some(&origin), &commit)?.is_none()
         && let Some(url) =

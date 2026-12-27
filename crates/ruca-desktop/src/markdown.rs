@@ -14,6 +14,7 @@ use eframe::egui::{self, Align, RichText, Ui};
 use pulldown_cmark::{Event, LinkType, Options, Parser, Tag, TagEnd};
 use std::path::{Component, Path, PathBuf};
 use std::{borrow::Cow, collections::BTreeMap, sync::LazyLock};
+use unicode_normalization::UnicodeNormalization;
 
 pub(crate) use page::text;
 #[cfg(test)]
@@ -230,54 +231,77 @@ pub fn sections(text: &str, first_line: usize) -> Vec<Section<'_>> {
 }
 
 /// GitHub's name for a heading: in lower case without its punctuation, and spaces as hyphens.
+/// Composed as a keyboard types it, however the document has it.
 pub(crate) fn anchor(title: &str) -> String {
     static DROPPED: LazyLock<regex::Regex> =
         LazyLock::new(|| regex::Regex::new(r"[^\w\- ]").expect("a fixed pattern"));
-    let title = title.to_lowercase();
+    let title = title.nfc().collect::<String>().to_lowercase();
     DROPPED.replace_all(&title, "").replace(' ', "-")
 }
 
-/// The section a link's `#name` leads to: its index and its line. Names are GitHub's, with a
-/// number after one that is taken. A heading inside a list or a quote leads to the section it
-/// is in.
-pub fn anchored(text: &str, first_line: usize, name: &str) -> Option<(usize, usize)> {
-    let name = crate::terminal_session::decode_uri_path(name)?.to_lowercase();
+/// A heading of the text, also one inside a list or a quote.
+struct Heading {
+    title: String,
+    level: usize,
+    /// GitHub's name for it, with a number after one that is taken.
+    anchor: String,
+    at: usize,
+}
+
+fn headings(text: &str) -> Vec<Heading> {
+    let mut found = vec![];
     let mut taken = std::collections::HashMap::<String, usize>::new();
-    let (mut title, mut heading, mut image) = (String::new(), false, false);
-    let sections = sections(text, first_line);
-    let (mut index, mut end) = (0, sections.first()?.text.len());
-    // The whole text once: what a section renders repeats every definition it refers to.
+    let (mut title, mut heading, mut image) = (String::new(), None, false);
     for (event, span) in events(text) {
         match event {
-            Event::Start(Tag::Heading { .. }) => {
-                heading = true;
-                while span.start >= end {
-                    index += 1;
-                    end += sections[index].text.len();
-                }
+            Event::Start(Tag::Heading { level, .. }) => {
+                heading = Some((level as usize, span.start))
             }
             Event::Start(Tag::Image { .. }) => image = true,
             Event::End(TagEnd::Image) => image = false,
-            Event::Text(run) | Event::Code(run) if heading && !image => title.push_str(&run),
-            Event::SoftBreak if heading => title.push(' '),
+            Event::Text(run) | Event::Code(run) if heading.is_some() && !image => {
+                title.push_str(&run);
+            }
+            Event::SoftBreak if heading.is_some() => title.push(' '),
             Event::End(TagEnd::Heading(_)) => {
-                heading = false;
-                let plain = self::anchor(&std::mem::take(&mut title));
+                let title = std::mem::take(&mut title);
+                let plain = self::anchor(&title);
                 let mut anchor = plain.clone();
                 while taken.contains_key(&anchor) {
                     let count = taken.entry(plain.clone()).or_default();
                     *count += 1;
                     anchor = format!("{plain}-{count}");
                 }
-                if anchor == name {
-                    return Some((index, sections[index].line));
+                taken.insert(anchor.clone(), 0);
+                if let Some((level, at)) = heading.take() {
+                    found.push(Heading {
+                        title,
+                        level,
+                        anchor,
+                        at,
+                    });
                 }
-                taken.insert(anchor, 0);
             }
             _ => {}
         }
     }
-    None
+    found
+}
+
+/// The section a link's `#name` leads to: its index and its line. Names are GitHub's. A heading
+/// inside a list or a quote leads to the section it is in.
+pub fn anchored(text: &str, first_line: usize, name: &str) -> Option<(usize, usize)> {
+    let name = crate::terminal_session::decode_uri_path(name)?;
+    let name = name.nfc().collect::<String>().to_lowercase();
+    // The whole text once: what a section renders repeats every definition it refers to.
+    let heading = headings(text).into_iter().find(|h| h.anchor == name)?;
+    let sections = sections(text, first_line);
+    let mut end = 0;
+    let index = sections.iter().position(|section| {
+        end += section.text.len();
+        heading.at < end
+    })?;
+    Some((index, sections[index].line))
 }
 
 /// The workspace path a picture link of a document in `dir` names, when it is a plain path

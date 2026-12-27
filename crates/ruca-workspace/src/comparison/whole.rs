@@ -5,7 +5,7 @@ use super::{
     file::{self, Source, Target, valid_path},
     files_command, history, numstat, root,
 };
-use crate::{ChangeView, Changes, changes::bounded_bytes, github::pull_details, invalid};
+use crate::{ChangeView, Changes, changes::bounded_bytes, github::pull_details, invalid, spelling};
 use std::{
     collections::HashMap, fs, io, path::Path, process::Command, sync::Arc, time::SystemTime,
 };
@@ -179,7 +179,9 @@ impl Whole {
             truncated |= more;
             let names = String::from_utf8_lossy(&names);
             let complete = names.rsplit_once('\0').map_or("", |(names, _)| names);
-            files.extend(complete.split_terminator('\0').map(|name| {
+            let doubles = spelling::doubles(path, complete.split_terminator('\0'))?;
+            let new = complete.split_terminator('\0');
+            files.extend(new.filter(|name| !doubles.contains(name)).map(|name| {
                 let folder = name.strip_suffix('/');
                 File {
                     path: folder.unwrap_or(name).to_owned(),

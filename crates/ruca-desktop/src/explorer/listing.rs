@@ -1,7 +1,9 @@
 //! Lists the open folders of a tree on a worker, all that are due in one go.
 use super::{Entry, Folder, MAX_ENTRIES, copy, sparse};
 use cap_std::fs::Dir;
+use ruca_workspace::spelling;
 use std::{
+    cell::LazyCell,
     collections::{BTreeMap, BTreeSet},
     ffi::OsStr,
     io::{self, Seek, Write},
@@ -138,9 +140,15 @@ fn git_ignored(
     // A name that Git can always tell of in a repository comes first. The `./` keeps a name
     // that starts with a colon from being read as a pattern.
     let mut input = b"./a\0".to_vec();
+    // Git composes the names that it reads from the disk itself, but not these.
+    let composes = LazyCell::new(|| spelling::composes(workspace));
     for path in paths {
         input.extend_from_slice(b"./");
-        input.extend_from_slice(path.as_os_str().as_encoded_bytes());
+        if spelling::in_parts(&path) && *composes {
+            input.extend(spelling::composed(&path.to_string_lossy()).bytes());
+        } else {
+            input.extend_from_slice(path.as_os_str().as_encoded_bytes());
+        }
         input.push(0);
     }
     let mut asked = tempfile::tempfile().ok()?;

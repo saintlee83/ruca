@@ -232,7 +232,7 @@ fn notes_that_git_ignores_are_found_but_no_link_and_no_hidden_folder() -> std::i
         std::os::unix::fs::symlink("../outside.md", root.join("link.md"))?;
         std::os::unix::fs::symlink("..", root.join("up"))?;
     }
-    let mut found = crate::search::notes(&root);
+    let mut found: Vec<_> = crate::search::notes(&root, &Default::default()).collect();
     found.sort();
     let expected = [
         ".github/Four.md",
@@ -242,6 +242,7 @@ fn notes_that_git_ignores_are_found_but_no_link_and_no_hidden_folder() -> std::i
         "private/Three.mdx",
     ];
     assert_eq!(found, expected.map(PathBuf::from));
+    assert!(found.iter().all(|path| crate::search::finds_note(path)));
     Ok(())
 }
 
@@ -263,4 +264,59 @@ fn code_is_told_from_text() {
     }
     let open = "text\n\n~~~\n[[";
     assert!(is_code(open, open.len() - 1));
+}
+
+#[test]
+fn a_link_to_a_heading_that_is_offered_leads_to_it() {
+    let decomposed: String = "안건".nfd().collect();
+    let text = format!(
+        "---\ntitle: x\n# no heading\n---\n# First\n\n## The *second* [one](a.md) | `a|b`\n\n\
+        # Same\n\ntext\n\n# Same\n\n```\n# code\n```\n\n# {decomposed}\n\n# C# & a_b_c **x**\n\n\
+        Under it\nas well\n---\n\n#\n\n> ### In a quote\n\n# Same-1\n\n# ❤\n\n# [[Plan]] <b>\n"
+    );
+    let headings = headings(&text);
+    let shown: Vec<_> = headings.iter().map(|h| (&*h.title, h.level)).collect();
+    assert_eq!(
+        shown,
+        [
+            ("First", 1),
+            ("The second one | a|b", 2),
+            ("Same", 1),
+            ("Same", 1),
+            ("안건", 1),
+            ("C# & a_b_c x", 1),
+            ("Under it as well", 2),
+            ("In a quote", 3),
+            ("Same-1", 1),
+            ("❤", 1),
+            ("Plan ", 1),
+        ]
+    );
+    let (_, body) = super::super::split_front_matter(&text);
+    let mut before = 0;
+    for offered in &headings {
+        let link = format!("[[Note#{}|x]]", offered.name);
+        let [(target, label)] = &links(&link)[..] else {
+            panic!("{link}");
+        };
+        assert_eq!(label, "x", "{link}");
+        let name = super::super::anchor(heading(&target["Note".len()..]).unwrap());
+        let line = anchored(body, 1, &name).map(|(_, line)| line);
+        let first = offered.title.split([' ', '-']).next().unwrap();
+        let first = match first {
+            "안건" => &decomposed,
+            // The part of the document that the quote is in.
+            "In" => "#",
+            first => first,
+        };
+        let line = line.unwrap_or_else(|| panic!("{link} leads nowhere"));
+        assert!(line >= before, "{link}: {line} after {before}");
+        let there = body.lines().nth(line - 1).unwrap();
+        assert!(there.contains(first), "{link}: {there}");
+        before = line;
+    }
+    let own = anchored(body, 1, &decomposed);
+    assert!(own.is_some(), "an address in the document's own letters");
+    let names: Vec<_> = headings.iter().map(|h| &*h.name).collect();
+    assert_eq!(names[1..4], ["The second one  ab", "Same", "Same-1"]);
 }

@@ -206,13 +206,13 @@ fn autosave_keeps_the_note_and_allows_a_later_move_inside_the_workspace() -> io:
         app.name_markdown(&Default::default(), &workspace, old, ".", "../no")
             .is_err()
     );
-    app.name_markdown(
-        &Default::default(),
-        &workspace,
-        old,
-        "folder/nested",
-        "note.md",
-    )?;
+    let mut folder = "folder/nested".to_owned();
+    if cfg!(target_os = "macos") {
+        // It can be typed in another letter case than the disk has.
+        let typed = workspace.to_str().unwrap().to_uppercase();
+        folder = format!("{typed}/{folder}");
+    }
+    app.name_markdown(&Default::default(), &workspace, old, &folder, "note.md")?;
     close(app, &workspace);
     assert_eq!(
         fs::read_to_string(workspace.join("folder/nested/note.md"))?,
