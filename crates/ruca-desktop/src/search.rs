@@ -491,7 +491,11 @@ impl Worker {
     /// It looks at the time between two files. A read that hangs, from a network disk that is
     /// gone for example, never lets it.
     fn hangs(&self) -> bool {
-        self.started.elapsed() > content::TIME_LIMIT + Duration::from_secs(5)
+        self.left().is_zero()
+    }
+
+    fn left(&self) -> Duration {
+        (content::TIME_LIMIT + Duration::from_secs(5)).saturating_sub(self.started.elapsed())
     }
 }
 
@@ -828,6 +832,12 @@ impl Search {
             self.scan = Some((live, ScanState::Waiting(now + TEXT_DELAY)));
         }
         let (scan, state) = self.scan.as_mut().expect("scheduled above");
+        if let ScanState::Running(worker) = state
+            && !worker.hangs()
+        {
+            // One that hangs has no frame drawn for it.
+            ctx.request_repaint_after(worker.left());
+        }
         match state {
             ScanState::Waiting(until) if *until > now => {
                 ctx.request_repaint_after_secs((*until - now) as f32);
@@ -2468,6 +2478,40 @@ mod tests {
         search.edited();
         search.advance(&ctx, 2.0, true);
         assert!(search.scan.is_none());
+    }
+
+    #[test]
+    fn a_search_that_hangs_has_a_frame_to_end_in() {
+        let (root, ctx) = (tempfile::tempdir().unwrap(), egui::Context::default());
+        let mut search = Search::default();
+        search.select(root.path(), root.path());
+        search.draft.query = "needle".into();
+        search.ask();
+        search.advance(&ctx, 0.0, false);
+        let (_go, wait) = mpsc::channel::<()>();
+        let (_send, hits) = mpsc::channel();
+        let stuck = move || {
+            let _ = wait.recv();
+            Ok(End::default())
+        };
+        search.scan.as_mut().unwrap().1 = ScanState::Running(Worker {
+            job: Job::start(&ctx, stuck),
+            hits,
+            found: vec![],
+            started: Instant::now() - Duration::from_secs(50),
+            cancelled: Default::default(),
+        });
+        for named in [false, false, false, true] {
+            let output = ctx.run(Default::default(), |ctx| search.advance(ctx, 0.0, named));
+            let wait = output.viewport_output[&egui::ViewportId::ROOT].repaint_delay;
+            assert!(wait <= Duration::from_secs(15), "{wait:?}");
+        }
+        let Some((_, ScanState::Running(worker))) = &mut search.scan else {
+            panic!("it still runs");
+        };
+        worker.started -= Duration::from_secs(15);
+        search.advance(&ctx, 0.0, false);
+        assert!(matches!(search.scan, Some((_, ScanState::Done(_)))));
     }
 
     #[test]

@@ -43,13 +43,13 @@ fn window(root: &Path) -> io::Result<(Window, Connection, Uuid)> {
 
 /// A turn that a worker still to start has.
 fn begin(db: &Connection, chat: Uuid) {
+    add(db, chat, "running", 4_102_444_800_000);
+}
+
+fn add(db: &Connection, chat: Uuid, state: &str, created: u64) {
     db.execute(
-        "INSERT INTO turns(chat,session,state,prompt,created) VALUES(?,?,'running','Go',?)",
-        params![
-            chat.to_string(),
-            Uuid::new_v4().to_string(),
-            4_102_444_800_000_u64
-        ],
+        "INSERT INTO turns(chat,session,state,prompt,created) VALUES(?,?,?,'Go',?)",
+        params![chat.to_string(), Uuid::new_v4().to_string(), state, created],
     )
     .unwrap();
 }
@@ -91,6 +91,12 @@ fn the_end_of_each_turn_is_said_once_for_the_chat_in_view() -> io::Result<()> {
             "Claude failed: No such model",
         ),
         (4, "interrupted", None, "Claude was stopped"),
+        (
+            5,
+            "failed",
+            Some("fatal: unable to access 'https://user:hunter2@example.org/a.git'"),
+            "Claude failed: fatal: unable to access 'https://example.org/a.git'",
+        ),
     ] {
         begin(&db, chat);
         assert_eq!(until(&mut h, count, "running"), [""; 0]);
@@ -121,6 +127,50 @@ fn what_ends_out_of_view_is_not_said_when_the_chat_is_back() -> io::Result<()> {
     h.state_mut().shown = true;
     assert_eq!(heard(&mut h, 8), [""; 0]);
     Ok(())
+}
+
+#[test]
+fn turns_that_an_undone_rewind_brings_back_have_not_just_ended() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let (mut h, db, chat) = window(root.path())?;
+    add(&db, chat, "completed", 1);
+    assert_eq!(until(&mut h, 1, "completed"), [""; 0]);
+    for state in ["completed", "failed", "imported"] {
+        add(&db, chat, state, 2);
+    }
+    assert_eq!(until(&mut h, 4, "imported"), [""; 0]);
+    // One that came and ended between two reads has.
+    add(&db, chat, "completed", 4_102_444_800_000);
+    assert_eq!(until(&mut h, 5, "completed"), ["Claude finished"]);
+    Ok(())
+}
+
+#[test]
+fn what_a_row_of_the_turn_says_is_not_said_again() {
+    use ruca_sessions::chat::{decided::Notice, steps::Step};
+    let turn = |state: &str| Turn {
+        number: 1,
+        session: Uuid::from_u128(1),
+        state: state.into(),
+        prompt: String::new(),
+        image_attachments: vec![],
+        answer: String::new(),
+        error: (state == "failed").then(|| "Blocked by hook: Frozen".into()),
+        created_ms: 0,
+        steps: vec![Step {
+            action: "Blocked by hook".into(),
+            target: "Frozen".into(),
+            notice: Some(Notice::Held),
+            ..Step::default()
+        }],
+        finished_ms: None,
+        context_cleared: false,
+    };
+    let mut ended = Ended::default();
+    for state in ["running", "failed"] {
+        ended.turns(Uuid::from_u128(2), "Claude", &[turn(state)]);
+    }
+    assert_eq!(ended.said, "Claude failed");
 }
 
 #[test]

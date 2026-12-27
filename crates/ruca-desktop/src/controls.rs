@@ -62,10 +62,18 @@ fn settled(ui: &Ui, id: Id, text: &str) -> bool {
 
 /// Has a screen reader say what a label shows, too, once it has stayed the same for a moment.
 pub(crate) fn say_label(label: &Response, ui: &Ui, text: &str) {
-    if settled(ui, label.id, text) && !text.is_empty() {
-        let live = egui::accesskit::Live::Polite;
-        (ui.ctx()).accesskit_node_builder(label.id, |node| node.set_live(live));
+    let settled = settled(ui, label.id, text);
+    if text.is_empty() {
+        return;
     }
+    ui.ctx().accesskit_node_builder(label.id, |node| {
+        if settled {
+            node.set_live(egui::accesskit::Live::Polite);
+        } else {
+            // On Linux a label is said as it comes or gets another text, not as it turns live.
+            node.set_hidden();
+        }
+    });
 }
 
 /// Says `text` to a screen reader, once it has stayed the same for a moment. Tells whether it has.

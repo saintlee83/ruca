@@ -186,6 +186,51 @@ fn the_system_is_asked_at_the_start_and_as_the_window_gets_the_keyboard() {
     assert!(!calm(&ctx));
 }
 
+#[test]
+fn a_system_that_is_slow_to_answer_is_asked_once_more_and_the_last_answer_counts() {
+    let ctx = Context::default();
+    let (asked, asks) = mpsc::channel();
+    let step = |focused: bool| {
+        let asked = asked.clone();
+        let input = RawInput {
+            focused,
+            ..RawInput::default()
+        };
+        let _ = ctx.run(input, |ctx| {
+            let asked = asked.clone();
+            follow_with(ctx, move || {
+                let (answer, answers) = mpsc::channel();
+                asked.send(answer).unwrap();
+                answers.recv().ok()
+            });
+        });
+    };
+    let limit = Duration::from_secs(20);
+    step(true);
+    let first = asks.recv_timeout(limit).unwrap();
+    for _ in 0..5 {
+        step(false);
+        step(true);
+    }
+    assert!(asks.recv_timeout(Duration::from_millis(200)).is_err());
+    first.send(true).unwrap();
+    let end = Instant::now() + limit;
+    let second = loop {
+        step(true);
+        if let Ok(answer) = asks.recv_timeout(Duration::from_millis(5)) {
+            break answer;
+        }
+        assert!(Instant::now() < end);
+    };
+    assert!(calm(&ctx));
+    second.send(false).unwrap();
+    while calm(&ctx) {
+        step(true);
+        assert!(Instant::now() < end);
+    }
+    assert!(asks.try_recv().is_err());
+}
+
 /// The question itself has an answer, whatever it is, on the systems that always have one.
 #[cfg(any(target_os = "macos", windows))]
 #[test]

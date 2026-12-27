@@ -86,10 +86,13 @@ pub(crate) fn set_calm(ctx: &Context, calm: bool) {
 }
 
 /// What the system said last, until the frame loop takes it, and whether the window had the
-/// keyboard when it was asked.
+/// keyboard in the last frame.
 #[derive(Clone, Copy, Default)]
 struct System {
     focused: Option<bool>,
+    /// It is to be asked, as soon as it has answered the question before.
+    due: bool,
+    asking: bool,
     said: Option<bool>,
 }
 
@@ -107,10 +110,12 @@ fn follow_with(ctx: &Context, ask: impl FnOnce() -> Option<bool> + Send + 'stati
     let (asks, said) = ctx.data_mut(|d| {
         let system = d.get_temp_mut_or_default::<System>(id);
         let before = system.focused.replace(focused);
-        (
-            before.is_none_or(|before| focused && !before),
-            system.said.take(),
-        )
+        system.due |= before.is_none_or(|before| focused && !before);
+        let asks = system.due && !system.asking;
+        if asks {
+            (system.due, system.asking) = (false, true);
+        }
+        (asks, system.said.take())
     });
     if let Some(said) = said.filter(|said| *said != calm(ctx)) {
         set_calm(ctx, said);
@@ -119,10 +124,12 @@ fn follow_with(ctx: &Context, ask: impl FnOnce() -> Option<bool> + Send + 'stati
         let ctx = ctx.clone();
         // It can take a program to ask.
         std::thread::spawn(move || {
-            if let Some(said) = ask() {
-                ctx.data_mut(|d| d.get_temp_mut_or_default::<System>(id).said = Some(said));
-                ctx.request_repaint();
-            }
+            let said = ask();
+            ctx.data_mut(|d| {
+                let system = d.get_temp_mut_or_default::<System>(id);
+                (system.asking, system.said) = (false, said);
+            });
+            ctx.request_repaint();
         });
     }
 }

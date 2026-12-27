@@ -4,23 +4,25 @@ use eframe::egui::{Id, Key, TextEdit, Ui, accesskit::Live, accesskit::Role};
 use egui_kittest::{Harness, kittest::NodeT};
 
 /// What a screen reader says in the next `steps` frames: each live node that comes with a text,
-/// or gets another one.
+/// or gets another one. One that only turns live is said by macOS and Windows, but not by Linux.
 pub(crate) fn heard<S>(h: &mut Harness<'_, S>, steps: usize) -> Vec<String> {
-    let live = |h: &Harness<'_, S>| {
+    let shown = |h: &Harness<'_, S>| {
         let nodes = h.root().children_recursive().map(|node| {
             let node = node.accesskit_node();
-            let speaks = node.live() != Live::Off && node.role() != Role::TextRun;
+            let speaks = !node.is_hidden() && node.role() != Role::TextRun;
             let text = node.value().filter(|text| speaks && !text.is_empty())?;
-            Some((node.id(), text))
+            Some(((node.id(), text), node.live() != Live::Off))
         });
         nodes.flatten().collect::<Vec<_>>()
     };
-    let (mut before, mut heard) = (live(h), vec![]);
+    let (mut before, mut heard) = (shown(h), vec![]);
     for _ in 0..steps {
         h.step();
-        let now = live(h);
-        let new = now.iter().filter(|said| !before.contains(said));
-        heard.extend(new.map(|(_, text)| text.clone()));
+        let now = shown(h);
+        let new = now
+            .iter()
+            .filter(|(said, live)| *live && !before.iter().any(|(shown, _)| shown == said));
+        heard.extend(new.map(|((_, text), _)| text.clone()));
         before = now;
     }
     heard
