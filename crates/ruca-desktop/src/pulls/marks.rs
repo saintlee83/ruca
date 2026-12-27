@@ -6,8 +6,9 @@ use crate::{controls, icons::Icon, job::Job, theme, toast};
 use eframe::egui::{self, RichText, Ui};
 use ruca_workspace::github::pull_details::{
     Header, Revision,
-    marks::{self, LIMIT, Mark, State},
+    marks::{self, LIMIT, Mark, Note, State},
 };
+use serde_json::Value;
 use std::{
     collections::HashSet,
     path::Path,
@@ -97,6 +98,7 @@ impl Marks {
                     self.known.threads = read.threads;
                     self.known.may_edit = read.may_edit;
                     self.known.reactions.extend(read.reactions);
+                    self.known.notes.extend(read.notes);
                 }
                 Err(error) => {
                     self.known.may_edit = None;
@@ -181,6 +183,11 @@ impl Marks {
     /// Whether the thread that starts with comment `root` is known to be resolved.
     pub fn resolved(&self, root: &str) -> bool {
         (self.known.threads.get(root)).is_some_and(|thread| thread.resolved)
+    }
+
+    /// What GitHub says of a comment or review, once it was read.
+    pub fn note(&self, item: &Value) -> Option<&Note> {
+        self.known.notes.get(item["node_id"].as_str()?)
     }
 
     /// Whether the thread that starts with comment `root` is resolved, and the button for it.
@@ -280,7 +287,7 @@ impl Marks {
     pub fn notice(&mut self, ui: &mut Ui) {
         let Some(error) = &self.error else { return };
         ui.weak(format!(
-            "Could not read reactions and resolved threads. {error}"
+            "Could not read reactions, resolved threads, hidden comments and which are yours. {error}"
         ));
         if controls::ghost_button(ui, true, "Read them again").clicked() {
             self.retry();
