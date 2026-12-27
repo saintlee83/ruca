@@ -466,7 +466,9 @@ impl Stack {
             }
         }
         let to = |i: &usize| moved.get(*i).copied().flatten();
-        self.search.moved(to, |i| !changed.contains(i));
+        let module = |i: usize| self.sections[i].file.kind == Kind::Submodule;
+        let same = |i: &usize| !changed.contains(i) && !to(i).is_some_and(module);
+        self.search.moved(to, same);
         let keep = |marks: &BTreeSet<usize>| marks.iter().filter_map(to).collect();
         (self.folded, self.viewed) = (keep(&self.folded), keep(&self.viewed));
         for i in changed.iter().filter_map(to) {

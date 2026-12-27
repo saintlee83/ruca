@@ -237,3 +237,26 @@ fn another_comparison_goes_on_with_the_search() {
     h.get_by_label("2 found");
     assert_eq!(h.ctx.memory(|m| m.focused()), focused);
 }
+
+#[test]
+fn a_submodule_is_searched_again_after_a_refresh() {
+    let (_tmp, path) = repo();
+    let module = path.join("z");
+    fs::create_dir(&module).unwrap();
+    git(&module, &["init", "-q", "-b", "main"]);
+    fs::write(module.join("own"), "own\n").unwrap();
+    git(&module, &["add", "."]);
+    git(&module, &["commit", "-qm", "own"]);
+    git(&path, &["add", "z"]);
+    git(&module, &["commit", "-qm", "next", "--allow-empty"]);
+    let mut h = searching(Stack::new(&path, listed(&path)));
+    finish(&mut h, |_| {});
+    open(&mut h, "-dirty");
+    settle(&mut h, |_| {});
+    h.get_by_label("No results");
+    // The list is the same as before.
+    fs::write(module.join("own"), "other\n").unwrap();
+    h.state_mut().stack.refresh(listed(&path));
+    settle(&mut h, |_| {});
+    h.get_by_label("1 found");
+}

@@ -308,7 +308,7 @@ impl Files {
             kept: self.kept.as_ref().map(BTreeSet::len),
             filtered: false,
         };
-        page.show_with(ui, true, &mut extras);
+        page.show_with(ui, crate::find::in_front(ui.ctx()), &mut extras);
         let mut filtered = extras.filtered;
         if let Some((file, lines)) = page.picked.take() {
             let mut files = self.listed.iter();

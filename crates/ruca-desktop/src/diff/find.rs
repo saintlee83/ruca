@@ -274,17 +274,28 @@ fn front() -> Id {
     Id::new("find-in-front-diff")
 }
 
-/// Notes that the bar with this field is open in the diff in front, in this frame.
-pub(crate) fn note_open(ctx: &Context, field: Id) {
-    let mark = (field, ctx.cumulative_pass_nr());
+/// Notes that the bar with this field is open in the diff in front, in this frame, and whether
+/// nothing has the keyboard.
+pub(crate) fn note_open(ctx: &Context, field: Id, free: bool) {
+    let mark = (field, free, ctx.cumulative_pass_nr());
     ctx.data_mut(|d| d.insert_temp(front(), mark));
+}
+
+fn noted(ctx: &Context) -> Option<(Id, bool)> {
+    let (field, free, pass) = ctx.data(|d| d.get_temp::<(Id, bool, u64)>(front()))?;
+    (pass + 1 >= ctx.cumulative_pass_nr()).then_some((field, free))
 }
 
 /// The field of the open bar in the diff in front, for the keys that are read before that is
 /// drawn.
 pub(crate) fn open_field(ctx: &Context) -> Option<Id> {
-    let (field, pass) = ctx.data(|d| d.get_temp::<(Id, u64)>(front()))?;
-    (pass + 1 >= ctx.cumulative_pass_nr()).then_some(field)
+    noted(ctx).map(|(field, _)| field)
+}
+
+/// Whether Escape closes that bar, for what is drawn before it and closes by the key as well.
+pub(crate) fn takes_escape(ctx: &Context) -> bool {
+    let had = |field| ctx.memory(|m| m.had_focus_last_frame(field));
+    noted(ctx).is_some_and(|(field, free)| free || had(field))
 }
 
 impl Search {
@@ -488,7 +499,7 @@ impl Search {
             return false;
         }
         if active {
-            note_open(&ctx, input);
+            note_open(&ctx, input, self.free);
         }
         let asked = Some((self.find.asked(), preferences::show_whitespace(&ctx)));
         if self.asked != asked {
@@ -817,38 +828,25 @@ pub(super) struct Matches {
 }
 
 impl Matches {
-    /// Paints those in a row of the line `raw`, on one side or where one column has both.
-    /// `before` are the characters of the line in the rows above it, and `clip` is what is seen.
+    /// Paints those in a row of the line `raw`, on one side or where one column has both. Beside
+    /// the row are the characters of the line in the rows above it, and `clip` is what is seen.
+    /// Reports where the current one is, in view or not.
     pub fn paint(
         &self,
         shapes: &mut Vec<Shape>,
-        (row, before): (&PlacedRow, usize),
+        row: (&PlacedRow, usize),
         origin: Pos2,
         clip: Rect,
         (raw, side): (Option<usize>, Option<usize>),
     ) -> Option<Rect> {
         let found = self.found.as_ref()?;
-        let line = found.lines.get(&raw?)?;
-        let band = row.rect().translate(origin.to_vec2());
-        let mut current = None;
-        for (at, hit) in line.clone().zip(&found.hits[line.clone()]) {
-            let Some(chars) = hit.chars(side) else {
-                continue;
-            };
-            let Some(within) = find::piece(row, before, &chars) else {
-                continue;
-            };
-            let within = Rangef::new(band.left() + within.min, band.left() + within.max);
-            let rect = Rect::from_x_y_ranges(within, band.y_range());
-            let now = self.current == Some(at);
-            if now && current.is_none() {
-                current = Some(rect);
-            }
-            if rect.intersects(clip) {
-                find::mark(shapes, rect, now);
-            }
+        let line = found.lines.get(&raw?)?.clone();
+        let hits = &found.hits[line.clone()];
+        for (at, place) in find::in_view(row, origin, clip, hits, |hit| hit.chars(side)) {
+            find::mark(shapes, place, self.current == Some(line.start + at));
         }
-        current
+        let current = hits.get(self.current?.checked_sub(line.start)?)?;
+        find::place(row, origin, &current.chars(side)?)
     }
 
     /// Scrolls the area around the lines sideways, as far as it takes to see the current match.
@@ -865,9 +863,10 @@ impl Matches {
 impl DiffView {
     /// Where a line of the patch stands among those of the file.
     pub(super) fn row_of(&self, line: usize) -> u32 {
-        let mut rows = self.projection.lines(&self.lines);
-        let at = rows.position(|(raw, old)| raw >= line || old == Some(line));
-        at.unwrap_or(0) as u32
+        let rows = || self.projection.lines(&self.lines);
+        let at = rows().position(|(raw, old)| raw == line || old == Some(line));
+        // Another line stands below those before it.
+        at.unwrap_or_else(|| rows().filter(|(raw, _)| *raw < line).count()) as u32
     }
 
     /// How far down a match was laid out.

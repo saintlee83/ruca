@@ -150,13 +150,10 @@ impl Plan {
 /// Where some characters of a line laid out from `corner` on are, in each of its rows.
 fn places(galley: &Galley, at: &Range<usize>, corner: egui::Pos2) -> Vec<Rect> {
     let mut before = 0;
-    let place = |row: &egui::epaint::text::PlacedRow| {
-        let found = find::piece(row, before, at);
+    let place = |row| {
+        let found = find::place((row, before), corner, at);
         before += row.glyphs.len();
-        let own = row.rect().translate(corner.to_vec2());
-        let within = found?;
-        let within = own.left() + within.min..=own.left() + within.max;
-        Some(Rect::from_x_y_ranges(within, own.y_range()))
+        found
     };
     galley.rows.iter().filter_map(place).collect()
 }
@@ -414,13 +411,18 @@ impl Display {
                 if !own.is_empty() {
                     let line = plan.lines.original(&self.original, band.old);
                     let line = laid(ui, line, &font, plan.wrap);
-                    for at in own {
-                        for place in places(&line, &gone[at].at, pos2(x, y)) {
+                    let current = find.gone().and_then(|at| at.checked_sub(own.start));
+                    let (gone, chars) = (&gone[own], |gone: &Gone| Some(gone.at.clone()));
+                    let mut before = 0;
+                    for row in &line.rows {
+                        let places = find::in_view((row, before), pos2(x, y), shown, gone, chars);
+                        for (at, place) in places {
                             let seen = place.intersect(shown);
                             if seen.is_positive() {
-                                find::mark(background, seen, find.gone() == Some(at));
+                                find::mark(background, seen, current == Some(at));
                             }
                         }
+                        before += row.glyphs.len();
                     }
                 }
             }

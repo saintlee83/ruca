@@ -103,6 +103,7 @@ impl Desktop {
         }
         let quiet = self.form.is_none() && self.prompt.is_none() && self.palette.is_none();
         let quiet = quiet && ctx.memory(|m| m.top_modal_layer().is_none());
+        let quiet = quiet && !crate::diff::find_takes_escape(ctx);
         if quiet && ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
             self.board_open = false;
             return;

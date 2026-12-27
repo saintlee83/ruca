@@ -1,6 +1,6 @@
 # Desktop UI implementation plan
 
-On December 27, 2026, **452 of 500 planned desktop UI tasks were complete (90.4%)**. Another 43 were partially implemented and 5 had yet to start. Each task counts once, regardless of size. These counts cover 37 phases. The original feature audit below used a different unit of measurement.
+On December 27, 2026, **453 of 501 planned desktop UI tasks were complete (90.4%)**. Another 43 were partially implemented and 5 had yet to start. Each task counts once, regardless of size. These counts cover 37 phases. The original feature audit below used a different unit of measurement.
 
 The November 30, 2026 audit grouped the user-facing features in Orca’s renderer (`ref/orca`) into 13 areas. A second reviewer checked each area against Ruca’s `orca-ui-rebuild` branch. Even a small difference in wording or layout counted as a partial match. The table records that initial audit. The numbered phases below track subsequent work.
 
@@ -272,10 +272,11 @@ Visible panel; all Git operations exist in ruca_workspace::index — 13 tasks (S
 
 ### 15. Diffs, Git graph and review notes
 
-Review surfaces; only the notes store is new local backend — 8 tasks (S 0 · M 5 · L 3)
+Review surfaces; only the notes store is new local backend — 9 tasks (S 0 · M 6 · L 3)
 
 - ✓ [L] Split the All Changes diff into collapsible file sections with a tree and Viewed marks — `diff/stack.rs`, `diff/sections.rs`, `comparison/whole.rs` — One page holds every changed file, new ones included. Each is read near the view, and very large or generated ones on request. Folding and Viewed stay for files that did not change. The page lists up to 20,000 files.
 - ✓ [M] Correct a line of a diff in the editor — `diff/edit.rs`, `workbench/changes_mode/from_diff.rs` — A pencil beside a line of the unstaged changes or in a file's header, and Enter after F7, open the file in the editor's Changes view with the cursor in that line. What cannot be edited says why, and a dot marks unsaved edits. Unlike Orca, the diff has no text field of its own.
+- ✓ [M] Find in every diff and on every page with a search field — `diff/find.rs`, `diff/stack/find.rs`, `find/ask.rs`, `find/removed.rs` — Command+F searches both sides of one file's diff, of all changes, a commit and a pull request's files, and the removed lines of a file's Changes view. Files that were not searched are counted. Review comments between the lines are not searched.
 - ✓ [L] Add the Conflict Review tab — `conflicts/navigation.rs` — Previous and Next wrap through conflict regions in the review or the source editor. It reads and settles off the UI thread, offers what fits each kind of conflict, and leaves a file to the editor when its markers are not certain.
 - ✓ [L] Move Git Graph into its own tab with filter, details, ref and commit actions — `history/graph.rs` — Follow commit parents, inspect refs and open per-commit or per-file diffs without losing the selected row.
 - ✓ [M] Persist review notes per worktree with ranges, edit and whole-file notes — `diff/ranges.rs, review.rs` — Quote modified lines within one hunk and retain the range when copying or handing notes to an agent.

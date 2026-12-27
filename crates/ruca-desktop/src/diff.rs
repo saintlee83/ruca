@@ -6,6 +6,7 @@ mod find;
 #[cfg(test)]
 pub(crate) use find::note_open as note_open_find;
 pub(crate) use find::open_field as open_find;
+pub(crate) use find::takes_escape as find_takes_escape;
 mod header;
 mod hunks;
 pub(crate) mod ink;
