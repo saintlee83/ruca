@@ -3,6 +3,7 @@ use crate::{
     github_refresh,
     pulls::{
         Read,
+        conversation::Conversation,
         detail::{Detail, Tab},
     },
 };
@@ -39,6 +40,11 @@ fn status(state: MergeState) -> Status {
         auto_merge: false,
         methods: None,
         auto_methods: vec![],
+        when_ready: None,
+        queued: None,
+        conflicting: Some(false),
+        base_tip: None,
+        draft: false,
     }
 }
 
@@ -118,7 +124,7 @@ fn the_strip_says_where_the_merge_stands_and_what_can_be_done() {
         (MergeState::Conflicts, "Conflicts", false),
         (MergeState::Behind, "Behind", false),
         (MergeState::Blocked, "Blocked", false),
-        (MergeState::Queue, "Merge when ready", false),
+        (MergeState::Queue, "Merge queue", false),
     ] {
         let (ui, ..) = window(header(&[]), status(state));
         ui.get_by_label(label);
@@ -374,4 +380,141 @@ fn a_merge_that_turns_out_blocked_withdraws_its_open_question() {
         "The merge was not sent. GitHub reports this pull request is blocked.",
     );
     assert!(sent.lock().unwrap().is_empty());
+}
+
+#[test]
+fn a_queue_takes_the_pull_request_and_gives_it_back_each_after_a_question() {
+    let join = Change::MergeWhenReady(Some(MergeStrategy::Squash));
+    let offered = Status {
+        when_ready: Some(join.clone()),
+        ..status(MergeState::Queue)
+    };
+    let queued = Status {
+        queued: Some(Queued {
+            entry: "MQE_a".into(),
+            position: Some(3),
+            state: "AWAITING_CHECKS".into(),
+        }),
+        ..status(MergeState::Queue)
+    };
+    let leave = Change::LeaveQueue {
+        entry: "MQE_a".into(),
+    };
+    for (status, label, button, title, confirm, change) in [
+        (
+            offered.clone(),
+            "Merge queue",
+            "Merge when ready",
+            "Merge PR #7 when ready?",
+            "Merge when ready",
+            join,
+        ),
+        (
+            queued.clone(),
+            "In merge queue",
+            "Remove from merge queue",
+            "Remove PR #7 from the merge queue?",
+            "Remove",
+            leave,
+        ),
+    ] {
+        let (mut ui, sent, reply) = window(header(&[]), status);
+        ui.get_by_label(label);
+        let merge = ui.get_by_label("Merge pull request");
+        assert!(merge.accesskit_node().is_disabled());
+        click(&mut ui, button);
+        ui.get_by_label(title);
+        click(&mut ui, "Cancel");
+        assert!(ui.query_by_label(title).is_none() && sent.lock().unwrap().is_empty());
+        click(&mut ui, button);
+        // The question can repeat the button's name and is drawn over it.
+        let pos = ui.get_all_by_label(confirm).last().unwrap().rect().center();
+        press(&mut ui, pos);
+        reply.send(Ok(())).unwrap();
+        wait(&mut ui);
+        assert_eq!(*sent.lock().unwrap(), [change]);
+    }
+    let (ui, ..) = window(header(&[]), queued);
+    ui.get_by_label_contains("Position 3.");
+    assert!(ui.query_by_label("Merge when ready").is_none());
+    let (ui, ..) = window(header(&[("stack", json!({"number":3}))]), offered);
+    let button = ui.get_by_label("Merge when ready");
+    assert!(button.accesskit_node().is_disabled());
+    let waiting = Status {
+        auto_merge: true,
+        ..status(MergeState::Queue)
+    };
+    let (ui, ..) = window(header(&[]), waiting);
+    ui.get_by_label("Auto-merge on");
+    ui.get_by_label("Disable auto-merge");
+}
+
+#[test]
+fn the_place_in_a_queue_is_read_again_after_a_while() {
+    let queued = Status {
+        queued: Some(Queued {
+            entry: "MQE_a".into(),
+            position: None,
+            state: "QUEUED".into(),
+        }),
+        ..status(MergeState::Queue)
+    };
+    let (mut ui, ..) = window(header(&[]), queued.clone());
+    // A tab that could not be read would keep the page as it is.
+    let mut page = detail(header(&[]), queued);
+    page.tab = Tab::Conversation;
+    page.conversation = Conversation::fixture(vec![]);
+    ui.state_mut().detail = Some(page);
+    fn lifecycle(ui: &mut Window) -> &mut Lifecycle {
+        &mut ui.state_mut().detail.as_mut().unwrap().lifecycle
+    }
+    lifecycle(&mut ui).read = Some(Instant::now());
+    ui.run_steps(2);
+    assert!(!lifecycle(&mut ui).reading());
+    lifecycle(&mut ui).read = Some(Instant::now() - QUEUE);
+    ui.run_steps(2);
+    // This read fails at once here, as it does after the merge. It is not repeated on its own,
+    // but the pull request is read again, once.
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while lifecycle(&mut ui).reading() || matches!(lifecycle(&mut ui).status, Some(Ok(_))) {
+        assert!(Instant::now() < deadline);
+        std::thread::sleep(Duration::from_millis(5));
+        ui.run_steps(1);
+    }
+    while ui.state().error.is_none() {
+        assert!(Instant::now() < deadline);
+        assert!(!ui.state().busy() || ui.state().quiet);
+        std::thread::sleep(Duration::from_millis(5));
+        ui.run_steps(1);
+    }
+    assert!(matches!(ui.state().read, Some(Read::ReturnToPull(7))));
+    ui.run_steps(3);
+    assert!(!lifecycle(&mut ui).reading() && !ui.state().busy());
+}
+
+#[test]
+fn conflicts_are_known_for_a_draft_too_and_not_carried_to_another_state() {
+    let draft = header(&[("draft", json!(true))]);
+    let conflicting = Status {
+        conflicting: Some(true),
+        base_tip: Some("c".repeat(40)),
+        draft: true,
+        ..status(MergeState::ReviewRequired)
+    };
+    let mut lifecycle = Lifecycle {
+        status: Some(Ok(conflicting)),
+        read: Some(Instant::now()),
+        ..Default::default()
+    };
+    let conflict = lifecycle.conflict(&draft).unwrap();
+    assert_eq!(
+        (conflict.base, conflict.latest),
+        ("main", Some(&*"c".repeat(40)))
+    );
+    let mut merge = Merge::default();
+    lifecycle = lifecycle.on_return(&draft, true, &mut merge);
+    assert!(lifecycle.conflict(&draft).is_some());
+    let open = header(&[]);
+    lifecycle = lifecycle.on_return(&open, true, &mut merge);
+    assert!(lifecycle.conflict(&open).is_none());
 }

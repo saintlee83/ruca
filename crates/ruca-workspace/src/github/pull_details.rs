@@ -16,7 +16,7 @@ use super::{
 use crate::accounts::Access;
 use reqwest::{Method, blocking::Response, header::LINK};
 use serde_json::Value;
-use std::{collections::HashSet, io, path::Path};
+use std::{collections::HashSet, io, path::Path, time::Duration};
 
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct Revision {
@@ -183,17 +183,7 @@ impl Revision {
     /// Fetch only the reviewed ref, then confirm the origin and exact revision
     /// before letting a caller use the commit as a checkout base.
     pub fn fetch_head(&self, profile: &Path, path: &Path, remote: &str) -> io::Result<String> {
-        let verify = || -> io::Result<()> {
-            if !matches!(remote, "origin" | "upstream")
-                || !repository(&super::remote_repository(path, remote)?)?
-                    .eq_ignore_ascii_case(&self.repo)
-            {
-                return Err(invalid(
-                    "The GitHub remote changed. Refresh the pull request.",
-                ));
-            }
-            Ok(())
-        };
+        let verify = || self.verify_remote(path, remote);
         verify()?;
         let number = u32::try_from(self.number)
             .ok()
@@ -207,6 +197,30 @@ impl Revision {
             ));
         }
         Ok(head)
+    }
+
+    /// Fetches the branch this pull request goes into, without a question and within `limit`.
+    pub fn fetch_base(
+        &self,
+        profile: &Path,
+        path: &Path,
+        branch: &str,
+        limit: Duration,
+    ) -> io::Result<()> {
+        self.verify_remote(path, "origin")?;
+        crate::index::remote::fetch_base(profile, path, "origin", branch, Some(limit)).map(drop)
+    }
+
+    fn verify_remote(&self, path: &Path, remote: &str) -> io::Result<()> {
+        if !matches!(remote, "origin" | "upstream")
+            || !repository(&super::remote_repository(path, remote)?)?
+                .eq_ignore_ascii_case(&self.repo)
+        {
+            return Err(invalid(
+                "The GitHub remote changed. Refresh the pull request.",
+            ));
+        }
+        Ok(())
     }
 
     pub fn page(&self, path: &Path, source: Collection, page: u32) -> io::Result<Page> {
