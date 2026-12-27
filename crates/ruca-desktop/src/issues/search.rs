@@ -155,6 +155,7 @@ impl Search {
                     .desired_width(width),
             )
             .on_hover_text("Type to filter this page. Press Enter to search GitHub.");
+        crate::find::page_field(&search, &self.draft);
         if search.changed() {
             self.error = None;
         }

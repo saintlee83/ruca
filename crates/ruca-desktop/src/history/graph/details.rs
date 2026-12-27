@@ -222,7 +222,14 @@ impl CommitDiff {
         let mut reload = false;
         if let Some(result) = self.read.as_ref().and_then(Job::poll) {
             self.read = None;
-            self.view = Some(result.map(|list| Stack::new(path, list)));
+            let old = self.view.take().and_then(Result::ok);
+            self.view = Some(result.map(|list| {
+                let mut stack = Stack::new(path, list);
+                if let Some(old) = old {
+                    stack.follow(old);
+                }
+                stack
+            }));
         }
         ui.push_id((path, &self.id), |ui| {
             ui.horizontal_wrapped(|ui| {

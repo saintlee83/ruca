@@ -56,6 +56,16 @@ enum Ask {
     EditNotes(PathBuf),
 }
 
+fn keyboard() -> egui::Id {
+    egui::Id::new("activity-has-keyboard")
+}
+
+/// Notes that the list or its search has the keyboard in this frame.
+fn has_keyboard(ctx: &egui::Context) {
+    let pass = ctx.cumulative_pass_nr();
+    ctx.data_mut(|d| d.insert_temp(keyboard(), pass));
+}
+
 /// Orca's word for what an agent's terminal is doing.
 pub(crate) fn status(terminal: &crate::terminal::Terminal) -> &'static str {
     if terminal.needs_you() {
@@ -117,6 +127,13 @@ impl Desktop {
             .flatten()
             .filter(|t| t.running_agent().is_some() && self.inbox.unread(t));
         terminals.count() + self.unread_chats()
+    }
+
+    /// Whether the keys of Find are for the search of the list, which can be hidden.
+    pub(crate) fn finds_activity(&self, ctx: &egui::Context) -> bool {
+        let seen = ctx.data(|d| d.get_temp::<u64>(keyboard()));
+        self.settings.activity_threads.searches()
+            && seen.is_some_and(|pass| pass + 1 >= ctx.cumulative_pass_nr())
     }
 
     /// The Activity list, in the sidebar's place for the projects.

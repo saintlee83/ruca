@@ -3014,6 +3014,15 @@ impl Review {
         sent
     }
 
+    /// Whether the Changes tab shows something that Find searches: lines, or the commits.
+    pub(crate) fn finds(&self) -> bool {
+        match (&self.github, &self.history) {
+            (Some(pulls), _) => pulls.shows_files(),
+            (_, Some(_)) => true,
+            _ => (self.patch.as_ref()).is_some_and(|patch| !patch.stack.is_empty()),
+        }
+    }
+
     fn no_matches(&self, ui: &mut Ui) {
         let q = self.filter.trim();
         controls::empty_state(ui, &format!("No changed files match \"{q}\""));

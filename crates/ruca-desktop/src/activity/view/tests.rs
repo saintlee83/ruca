@@ -115,3 +115,34 @@ fn the_options_menu_persists_layout_but_keeps_queries_out_of_the_profile() -> st
     assert!(h.state().activity_view);
     Ok(())
 }
+
+#[test]
+fn find_goes_to_the_search_of_the_list_while_the_list_has_the_keyboard() -> std::io::Result<()> {
+    let temp = tempfile::tempdir()?;
+    let mut h = crate::tests::window(temp.path())?;
+    h.state_mut().sidebar_open = true;
+    h.state_mut().activity_view = true;
+    h.state_mut().settings.activity_threads.search = true;
+    h.state_mut().inbox.query = "before".into();
+    let find = |h: &mut egui_kittest::Harness<'static, Desktop>| {
+        h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::F);
+        h.run_steps(4);
+        h.input_mut().events.push(egui::Event::Text("x".into()));
+        h.run_steps(3);
+        h.state().inbox.query.clone()
+    };
+    // It is for the tab in front otherwise.
+    h.run_steps(4);
+    assert_eq!(find(&mut h), "before");
+    h.state_mut().inbox.focus = true;
+    h.run_steps(3);
+    assert_eq!(find(&mut h), "x");
+    h.state_mut().inbox.query = "again".into();
+    assert_eq!(find(&mut h), "x");
+    // Without the field there is nothing to go to.
+    h.state_mut().settings.activity_threads.search = false;
+    h.state_mut().inbox.focus = true;
+    h.run_steps(3);
+    assert!(!h.state().finds_activity(&h.ctx));
+    Ok(())
+}

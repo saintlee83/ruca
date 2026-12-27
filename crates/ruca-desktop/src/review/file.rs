@@ -298,6 +298,7 @@ impl View {
                         let mut view = DiffView::for_file(data.text, &self.target.path);
                         view.notes = true;
                         view.editable(&self.target.source);
+                        view.truncated = data.truncated;
                         view.compare_pictures(workspace, &self.target.source);
                         if matches!(self.target.source, Source::Unstaged | Source::Untracked) {
                             view.previews = Some(workspace.to_owned());
@@ -306,6 +307,7 @@ impl View {
                             view.stay(old);
                             view.carry_note(old);
                             view.keep_pictures(old);
+                            view.keep_search(old);
                         }
                         view
                     }));

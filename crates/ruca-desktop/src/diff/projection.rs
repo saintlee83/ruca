@@ -270,6 +270,19 @@ impl Projection {
         out
     }
 
+    /// The lines that are a file's own, in the order they are shown, each with the line that
+    /// stands in its place on the old side.
+    pub fn lines<'a>(
+        &'a self,
+        kinds: &'a [Line],
+    ) -> impl Iterator<Item = (usize, Option<usize>)> + 'a {
+        let own = |row: &&Row| {
+            let kind = kinds[row.raw];
+            matches!(kind, Line::Context | Line::Added | Line::Removed)
+        };
+        self.rows.iter().filter(own).map(|row| (row.raw, row.old))
+    }
+
     pub fn has_changes(&self) -> bool {
         !self.starts.is_empty()
     }
