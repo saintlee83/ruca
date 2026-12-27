@@ -675,8 +675,8 @@ impl Desktop {
                 tabs.list.push(Tab::File(document.path.clone()));
             }
         }
-        // Only visible editors need a live Git read or an aligned display.
-        // A hidden tab retains its mode and rechecks HEAD when shown again.
+        // Only visible editors need a live Git read. A hidden tab retains
+        // what it showed and rechecks HEAD when shown again.
         let secondary = tabs.beside();
         for (file, mode) in &mut tabs.changes {
             if ![Some(tabs.front), secondary]
@@ -684,7 +684,7 @@ impl Desktop {
                 .flatten()
                 .any(|index| matches!(tabs.list.get(index),Some(Tab::File(path)) if path==file))
             {
-                *mode = Default::default();
+                mode.rest();
             }
         }
         // Explorer actions follow the front file, or the visible file beside another kind of tab.
@@ -2534,6 +2534,8 @@ impl Desktop {
             Some(tab @ (Tab::Changes | Tab::Diff(_))) => {
                 // The choice of columns is a setting: it outlives the window.
                 self.review.split = self.settings.split_diff;
+                let documents = self.explorer.iter().flat_map(|e| &e.documents);
+                self.review.unsaved = changes_mode::unsaved(documents);
                 let ask = match tab {
                     Tab::Diff(view) => self.review.show_file(ui, &path, view, focused, &running),
                     _ => self.review.show(ui, &path, &running, focused),
@@ -2589,6 +2591,9 @@ impl Desktop {
                             self.previews.insert(file.clone());
                             self.next = Some(Navigation::File(file));
                         }
+                    }
+                    Some(crate::review::Ask::Edit(edit)) => {
+                        self.edit_from_diff(ui.ctx(), &path, index, &edit);
                     }
                     None => {}
                 }

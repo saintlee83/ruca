@@ -15,7 +15,7 @@ mod shared_commit;
 mod submodules;
 mod totals;
 use crate::controls::{self, RowFill};
-use crate::diff::{DiffView, Note, Preview, Stack, pointer_held, preview_of};
+use crate::diff::{DiffView, Note, Preview, Stack, edit::Edit, pointer_held, preview_of};
 use crate::history::History;
 use crate::icons::{self, Icon};
 use crate::job::Job;
@@ -1148,6 +1148,8 @@ pub struct Review {
     noted: HashMap<PathBuf, DiffView>,
     /// Diffs show the old and the new side in two columns.
     pub split: bool,
+    /// The files with unsaved edits in the editor, which no diff shows.
+    pub unsaved: std::collections::HashSet<String>,
     /// Orca's Default compare base: the branch's upstream instead of the default branch.
     pub upstream: bool,
     /// Orca's Source control group order: Staged changes before Changes.
@@ -1167,6 +1169,8 @@ pub enum Ask {
     ReviewAgent(Delivery),
     /// Orca's preview of a changed page or Markdown file beside the diff.
     Preview(PathBuf),
+    /// A line of a changed file to go on with in the editor.
+    Edit(Edit),
 }
 
 /// Capture the exact submitted note versions. A later edit or removal must
@@ -1264,6 +1268,7 @@ impl Default for Review {
             notes: HashMap::new(),
             noted: HashMap::new(),
             split: false,
+            unsaved: Default::default(),
             upstream: false,
             staged_first: false,
             commit_agent: None,
@@ -2971,6 +2976,7 @@ impl Review {
                 }) = &mut self.patch
                 {
                     stack.split = self.split;
+                    stack.unsaved.clone_from(&self.unsaved);
                     let revision = revision
                         .as_ref()
                         .map(|r| (&r.reference, &r.merge_base, &r.head));
@@ -2989,6 +2995,9 @@ impl Review {
                     }
                     if let Some(file) = stack.previewed.take() {
                         sent = sent.or(Some(Ask::Preview(PathBuf::from(file))));
+                    }
+                    if let Some(edit) = stack.edit.take() {
+                        sent = sent.or(Some(Ask::Edit(edit)));
                     }
                 }
             }

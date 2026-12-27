@@ -595,25 +595,58 @@ impl Explorer {
         self.scope.invalidate();
         self.marks_due = true;
         for doc in &mut self.documents {
-            if doc.untouched(&self.root) {
-                continue;
-            }
-            if !doc.dirty() {
-                // A watcher echo must not invalidate a pending Undo on a
-                // freshly reloaded document that has not actually changed.
-                if let Ok(fresh) = Document::open_as(&self.root, doc.path.clone(), doc.read_only)
-                    && (doc.read_only != fresh.read_only || doc.stale || !doc.same_disk(&fresh))
-                {
-                    *doc = fresh;
-                }
-            } else {
-                // Edits over a file that changed: Orca's banner asks what to keep.
-                doc.stale = doc.changed_on_disk(&self.root);
-            }
+            Self::follow(&self.root, doc);
         }
         let open = self.folders.keys().chain(self.opening.keys());
         self.due.extend(open.chain(&self.scope.next).cloned());
         self.due.insert(PathBuf::new());
+    }
+
+    fn follow(root: &Dir, doc: &mut Document) {
+        if doc.untouched(root) {
+            return;
+        }
+        if !doc.dirty() {
+            // A watcher echo must not invalidate a pending Undo on a
+            // freshly reloaded document that has not actually changed.
+            if let Ok(fresh) = Document::open_as(root, doc.path.clone(), doc.read_only)
+                && (doc.read_only != fresh.read_only || doc.stale || !doc.same_disk(&fresh))
+            {
+                *doc = fresh;
+            }
+        } else {
+            // Edits over a file that changed: Orca's banner asks what to keep.
+            doc.stale = doc.changed_on_disk(root);
+        }
+    }
+
+    /// An open document as it is now, without waiting for the next refresh.
+    pub(crate) fn current(&mut self, path: &Path) -> Option<&Document> {
+        let doc = self.documents.iter_mut().find(|doc| doc.path == path)?;
+        Self::follow(&self.root, doc);
+        Some(doc)
+    }
+
+    /// The name of a file as the tree has it. Git can tell it in other letter case, or with
+    /// Hangul composed that the disk keeps in parts, and one file must not open twice.
+    pub(crate) fn spelled(&self, path: &Path) -> PathBuf {
+        let names = |path: &Path| path.iter().map(copy::reserved_name).collect::<Vec<_>>();
+        let on_disk = |path: &Path| {
+            // A link is not followed, wherever it leads.
+            let found = self.root.symlink_metadata(path);
+            found.ok().filter(|found| found.is_file())?;
+            let full = self.path.join(path).canonicalize().ok()?;
+            let inside = full.strip_prefix(self.path.canonicalize().ok()?).ok()?;
+            (names(inside) == names(path)).then(|| inside.to_owned())
+        };
+        let Some(file) = on_disk(path) else {
+            return path.to_owned();
+        };
+        // It can be open already, by the name that Git gave.
+        let open = self.documents.iter().map(|doc| &doc.path);
+        let mut open = open.filter(|open| names(open) == names(path));
+        let open = open.find(|open| on_disk(open).as_ref() == Some(&file));
+        open.cloned().unwrap_or(file)
     }
 
     /// The same because the user asked for it, who is told when the workspace cannot be read.
@@ -937,6 +970,31 @@ impl Explorer {
 mod tests {
     use super::*;
     use std::fs;
+
+    #[test]
+    fn a_file_is_spelled_as_on_the_disk_but_a_link_is_not_followed() -> io::Result<()> {
+        let base = tempfile::tempdir()?;
+        let root = base.path();
+        fs::create_dir(root.join("dir"))?;
+        let parts = "\u{1112}\u{1161}\u{11ab}.txt";
+        for name in ["dir/file.txt", parts] {
+            fs::write(root.join(name), "text")?;
+        }
+        let explorer = Explorer::open(root)?;
+        for name in ["dir/file.txt", "missing", parts] {
+            assert_eq!(explorer.spelled(Path::new(name)), Path::new(name));
+        }
+        #[cfg(target_os = "macos")]
+        for (told, name) in [("\u{d55c}.txt", parts), ("Dir/FILE.txt", "dir/file.txt")] {
+            assert_eq!(explorer.spelled(Path::new(told)), Path::new(name));
+        }
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink("dir/file.txt", root.join("link"))?;
+            assert_eq!(explorer.spelled(Path::new("link")), Path::new("link"));
+        }
+        Ok(())
+    }
 
     #[test]
     fn preview_and_directory_reads_stay_inside_the_workspace() -> io::Result<()> {
