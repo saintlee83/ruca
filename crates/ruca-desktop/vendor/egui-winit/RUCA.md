@@ -41,8 +41,17 @@ ID. It runs on the window thread after the standard viewport attributes are
 applied. Ruca checks the saved bounds against the connected displays before
 the first frame. Other windows keep their normal initialization.
 
-The Menu key of Windows and Linux keyboards has no egui key. In a focused
-text field it arrives as Shift+F10, which opens the field's menu.
+The Menu key of Windows and Linux keyboards has no egui key. It arrives as
+Shift+F10, which opens the menu of the widget with the keyboard. A terminal,
+whose program would take that for F10, says so and gets nothing.
+
+The Enter or Escape that ends a syllable is dropped here (`keys.rs`), so that
+it submits and closes nothing, whichever widget has the keyboard. The window
+gets it on Linux right after the text, in the same frame or a later one. On
+Windows winit reports the physical key before the text, and the real one may
+follow. A field with several lines still gets the Enter that comes after the
+text, because it writes a line there: the application names that field. A
+terminal is left alone, as it sends the text and the key to its program.
 
 On macOS winit reports three things about an input method in a way that a
 text field of egui 0.32 gets wrong. The space or full stop that ends a
