@@ -92,6 +92,8 @@ fn a_folder_is_selected_in_the_explorer_wherever_it_was_left() -> io::Result<()>
     assert!(app.right_sidebar_open && app.activity == Activity::Explorer);
     assert_eq!(app.tree_selection, [Path::new("deep/er/inner")]);
     assert!(app.error.is_none() && app.tree_scroll.is_none());
+    // The list can have come with the last frame, which only asked to scroll.
+    h.run_steps(5);
     h.get_by_label("inner");
     assert!(matches!(h.state().front_tab(), Some(Tab::File(file)) if file == Path::new("notes")));
 

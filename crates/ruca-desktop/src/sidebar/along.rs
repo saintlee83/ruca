@@ -24,10 +24,22 @@ pub(crate) struct Script {
     trust: bool,
 }
 
-/// The script the user trusts for the project's deletions.
-pub(super) fn trusted(settings: &Settings, project: &Project) -> Option<String> {
-    let key = project.path.to_string_lossy();
-    settings.archive_scripts.get(key.as_ref()).cloned()
+/// What the settings hold about the project's archive script.
+pub(crate) struct Known {
+    /// It runs instead of the one in the repository.
+    local: Option<String>,
+    /// The script the user trusts for the project's deletions.
+    trusted: Option<String>,
+}
+
+impl Known {
+    pub fn of(settings: &Settings, project: &Project) -> Self {
+        let key = project.path.to_string_lossy();
+        Self {
+            local: settings.local_archive.get(key.as_ref()).cloned(),
+            trusted: settings.archive_scripts.get(key.as_ref()).cloned(),
+        }
+    }
 }
 
 impl Script {
@@ -35,18 +47,23 @@ impl Script {
     pub fn read(
         store: &crate::Store,
         project: &Project,
-        trusted: Option<&str>,
+        known: &Known,
     ) -> Result<Option<Self>, String> {
-        let hooks = store
-            .repo_hooks(project, None)
-            .map_err(|e| format!("The archive script could not be read and does not run: {e}"))?;
-        Ok(hooks.archive.map(|script| {
-            let trust = cfg!(unix) && trusted == Some(&*script.content);
+        let script = match &known.local {
+            Some(local) => Some((local.clone(), "local settings")),
+            None => store
+                .repo_hooks(project, None)
+                .map_err(|e| format!("The archive script could not be read and does not run: {e}"))?
+                .archive
+                .map(|script| (script.content, script.source)),
+        };
+        Ok(script.map(|(text, source)| {
+            let trust = cfg!(unix) && known.trusted.as_ref() == Some(&text);
             Self {
                 run: trust,
                 trust,
-                text: script.content,
-                source: script.source,
+                text,
+                source,
             }
         }))
     }
@@ -57,7 +74,8 @@ impl Script {
             ui.label(RichText::new(title).size(13.0).strong());
             quiet(ui, self.source);
         });
-        monospaced(ui, (title, "script"), &self.text);
+        let script = crate::chat::hidden::reveal(&self.text);
+        monospaced(ui, (title, "script"), &script);
         if !cfg!(unix) {
             quiet(ui, "It needs a POSIX shell and does not run on Windows.");
             return;
@@ -221,10 +239,10 @@ impl Along {
         store: &crate::Store,
         project: &Project,
         plan: &Removal,
-        trusted: Option<&str>,
+        known: &Known,
         back: Option<Back>,
     ) -> Self {
-        let (mut script, unread) = match Script::read(store, project, trusted) {
+        let (mut script, unread) = match Script::read(store, project, known) {
             Ok(script) => (script, None),
             Err(why) => (None, Some(why)),
         };

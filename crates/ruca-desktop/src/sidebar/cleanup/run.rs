@@ -97,16 +97,16 @@ impl Confirm {
             .collect();
         let mut projects = BTreeMap::new();
         for Chosen { project, .. } in &chosen {
-            let trusted = || (project.clone(), along::trusted(&app.settings, project));
-            projects.entry(&project.path).or_insert_with(trusted);
+            let known = || (project.clone(), along::Known::of(&app.settings, project));
+            projects.entry(&project.path).or_insert_with(known);
         }
         let projects: Vec<_> = projects.into_values().collect();
         Self {
             scripts: vec![],
             focused: Default::default(),
             reads: Some(Reads::start(ctx, move |out| {
-                for (project, trusted) in projects {
-                    let script = Script::read(&store, &project, trusted.as_deref());
+                for (project, known) in projects {
+                    let script = Script::read(&store, &project, &known);
                     if let Some(script) = script.transpose() {
                         out.send(Read::Script(project, script));
                     }

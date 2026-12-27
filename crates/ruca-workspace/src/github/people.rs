@@ -2,6 +2,9 @@
 //! edited from the page of one item. Each call sends one difference, never a whole list or
 //! item, so that other people's changes survive.
 
+pub mod choose;
+pub mod comments;
+
 use super::{
     HttpFailure, PullAction, access, check_body, invalid,
     issues::{Remote, Target, create::ASSIGNEE_LIMIT},
@@ -125,6 +128,7 @@ impl Part {
     }
 }
 
+#[derive(Default)]
 pub struct Choices {
     pub names: Vec<String>,
     /// The repository has more names than were read.

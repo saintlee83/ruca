@@ -5,6 +5,7 @@ mod along;
 mod card_drop;
 pub(crate) mod cleanup;
 pub(crate) mod display;
+pub(crate) mod held_order;
 mod options;
 pub(crate) mod palette;
 pub(crate) mod picked;
@@ -19,16 +20,17 @@ mod child_tests;
 mod deletion;
 mod details;
 #[cfg(test)]
-mod drop_tests;
+pub(crate) mod drop_tests;
 mod folder;
 mod force_delete;
 mod lineage;
 mod listings;
 pub(crate) mod marks;
 mod missing;
+mod naming_mark;
 pub(crate) mod project_badges;
 mod recent_tabs;
-mod saves;
+pub(crate) mod saves;
 pub(crate) mod sleeping;
 use lineage::nest;
 use project_badges::monogram;
@@ -41,6 +43,7 @@ use crate::icons::{self, Icon};
 use crate::job::Job;
 use crate::navigation::Navigation;
 use crate::search::fold;
+use crate::settings::{rules, scripts, setup};
 use crate::shortcuts::{self, Command};
 use crate::state::workspaces::{Group, Sort};
 use crate::tabs::Tab;
@@ -68,7 +71,8 @@ use std::path::{Path, PathBuf};
 /// one per line.
 pub(crate) struct ProjectPage {
     pub icon: marks::Editor,
-    pub setup: crate::settings::setup::Editor,
+    pub setup: setup::Editor,
+    pub own: rules::Editor,
     pub mcp: crate::settings::mcp::Configs,
     pub project: Project,
     /// It has worktrees only, and nothing goes into its own folder.
@@ -203,6 +207,8 @@ enum Request {
 
 pub(crate) const REVEAL: &str = if cfg!(target_os = "macos") {
     "Reveal in Finder"
+} else if cfg!(windows) {
+    "Reveal in File Explorer"
 } else {
     "Show in file manager"
 };
@@ -426,7 +432,7 @@ pub(crate) struct Listing {
     /// A project without one, or one that could not be asked, has none.
     pub(crate) pulls: std::sync::Arc<ruca_workspace::github::sidebar::Reviews>,
     with_history: bool,
-    details: BTreeMap<PathBuf, ruca_workspace::lineage::WorkspaceDetails>,
+    pub(crate) details: BTreeMap<PathBuf, ruca_workspace::lineage::WorkspaceDetails>,
     pulls_at: Option<std::time::Instant>,
     pulls_job: Option<Job<ruca_workspace::github::sidebar::Reviews>>,
     /// Why the project's worktrees could not be read, when they could not.
@@ -528,19 +534,18 @@ pub(crate) fn now_ms() -> u64 {
 
 /// Keep the catalog order for ties and preserve sibling order when nesting.
 fn arrange<'a, T>(cards: &mut [(T, Card)], sort: Sort, project: impl Fn(&T) -> &'a str) {
+    let place = |c: &Card| {
+        let live = (c.unread, c.working, c.last_activity);
+        c.held.map_or(live, |k| (k.unread, k.working, k.latest))
+    };
     cards.sort_by(|(left, a), (right, b)| {
         let names = || a.title.to_lowercase().cmp(&b.title.to_lowercase());
-        let recent = || b.last_activity.cmp(&a.last_activity);
         (b.pinned && !b.repeated)
             .cmp(&(a.pinned && !a.repeated))
             .then_with(|| match sort {
-                Sort::Activity => b
-                    .unread
-                    .cmp(&a.unread)
-                    .then_with(|| b.working.cmp(&a.working))
-                    .then_with(recent),
+                Sort::Activity => place(b).cmp(&place(a)),
                 Sort::Name => names(),
-                Sort::Recent => recent(),
+                Sort::Recent => place(b).2.cmp(&place(a).2),
                 Sort::Project => project(left)
                     .to_lowercase()
                     .cmp(&project(right).to_lowercase())
@@ -555,6 +560,8 @@ struct Card<'a> {
     repeated: bool,
     asleep: bool,
     last_activity: Option<u64>,
+    /// What gives the card its place while the list keeps its order.
+    held: Option<held_order::Key>,
     title: &'a str,
     /// The branch under a custom name, or the directory the checkout lives in.
     detail: Option<&'a str>,
@@ -582,6 +589,8 @@ struct Card<'a> {
     deletable: bool,
     /// Why its deletion failed, shown on the card with Retry and Dismiss.
     notice: Option<&'a str>,
+    /// Why no agent could name it, and whether one is at that again.
+    unnamed: Option<(&'a str, bool)>,
     /// Its agent rows are folded under their summary.
     agents_folded: bool,
     /// How many ports listen from inside it, as last read.
@@ -604,6 +613,9 @@ enum CardHit {
     /// The notice's Retry and Dismiss.
     Retry,
     Dismiss,
+    /// Another try to name the workspace, or no more of them.
+    NameAgain,
+    KeepName,
     /// The summary that folds its agents.
     Agents,
 }
@@ -1080,6 +1092,7 @@ impl<'a> Card<'a> {
         Self {
             title,
             last_activity: None,
+            held: None,
             repeated: false,
             asleep: false,
             detail,
@@ -1098,6 +1111,7 @@ impl<'a> Card<'a> {
             folded: false,
             deletable: false,
             notice: None,
+            unnamed: None,
             agents_folded: false,
             ports: 0,
         }
@@ -1472,6 +1486,17 @@ fn worktree_card(
             Icon::BellOff,
             p.muted_foreground,
         );
+        right -= 18.0;
+    }
+    if let Some(unnamed) = card.unnamed {
+        let at = Rect::from_center_size(pos2(right - 6.0, y), vec2(16.0, 16.0));
+        let id = response.id.with("unnamed");
+        chosen = naming_mark::show(ui, p, (at, id), unnamed)
+            .map(|again| match again {
+                true => CardHit::NameAgain,
+                false => CardHit::KeepName,
+            })
+            .or(chosen);
         right -= 18.0;
     }
     if card.ports > 0 && right - left > 82. {
@@ -2532,6 +2557,7 @@ impl Desktop {
         let mut wake = false;
         let mut fold_children: Option<PathBuf> = None;
         let mut dismissed: Option<PathBuf> = None;
+        let (mut name_again, mut keep_name) = (None, None);
         let (mut retry_scan, mut revealed) = (false, false);
         let mut mute_change: Option<(String, bool)> = None;
         let mut leave_page = false;
@@ -2601,6 +2627,7 @@ impl Desktop {
                 }
             }
         }
+        self.hold_order(ui);
         let marks = project_marks(&self.projects);
         let multiple = project_badges::multiple(&self.projects, &self.settings.hidden_projects);
         // Out of `self` while the cards borrow it; put back after them.
@@ -2680,7 +2707,7 @@ impl Desktop {
                         }
                         if ui.button("New folder workspace…").clicked() {
                             request_prompt =
-                                Some(Prompt::Folder(Box::new(folder::FolderForm::new(group))));
+                                Some(Prompt::Folder(Box::new(self.folder_form(group))));
                             ui.close();
                         }
                         if ui.button("New subgroup").clicked() {
@@ -2869,6 +2896,7 @@ impl Desktop {
                     card.ports = self.ports.live(&w.path).len();
                 }
                 let meta = metadata.get(&w.path);
+                card.unnamed = self.unnamed(project, w, meta);
                 let first = ordered_paths.insert((index, w.path.as_path()));
                 if first {
                     order.push((project.clone(), w.path.clone()));
@@ -2991,6 +3019,8 @@ impl Desktop {
                         dismissed = Some(w.path.clone());
                     }
                     Some(CardHit::Dismiss) => dismissed = Some(w.path.clone()),
+                    Some(CardHit::NameAgain) => name_again = Some(w.path.clone()),
+                    Some(CardHit::KeepName) => keep_name = Some((project.clone(), w.path.clone())),
                     Some(CardHit::Agents) => fold_children = Some(agents_key(&w.path, compact)),
                     None => {}
                 }
@@ -3597,6 +3627,12 @@ impl Desktop {
         if let Some(path) = dismissed {
             self.card_notices.remove(&path);
         }
+        if let Some(path) = name_again {
+            self.name_again(ui.ctx(), path);
+        }
+        if let Some((project, path)) = keep_name {
+            self.keep_made_up_name(project, path);
+        }
         if retry_scan {
             self.listings_stale = true;
         }
@@ -3620,7 +3656,9 @@ impl Desktop {
                 GroupChange::Move(path, group) => store
                     .move_group_project(&path, group.as_deref(), None)
                     .map(drop),
-                GroupChange::Delete(id) => store.delete_group(&id),
+                GroupChange::Delete(id) => store.delete_group(&id).inspect(|()| {
+                    self.settings.setup_scripts.remove(&scripts::group_key(&id));
+                }),
             };
             match done.and_then(|()| store.groups()) {
                 Ok(groups) => self.groups = groups,
@@ -3776,9 +3814,15 @@ impl Desktop {
             .first()
             .filter(|agent| Some(agent.id) == default);
         // A setup script is a shell script, read here so that what runs is what was shown.
-        let setup = has_sh
-            .then(|| self.setup_editor(&target).choice())
-            .flatten();
+        let (mut setup, mut source) = (None, crate::creation::Source::default());
+        if has_sh {
+            let hooks = self.project_hooks(&target);
+            let own = self.store.repo_settings(&target.path).ok();
+            let own = own.and_then(|own| own.issue_command);
+            let issue = rules::issue_command(&self.settings, &target, hooks.clone(), own);
+            source.issue_command = issue.choice();
+            setup = setup::Editor::with(hooks, &self.settings, &target).choice();
+        }
         self.form = Some(Form::Worktree {
             project: target.clone(),
             name: String::new(),
@@ -3794,7 +3838,7 @@ impl Desktop {
             note: String::new(),
             full_access: true,
             from_issue: false,
-            source: Default::default(),
+            source,
             existing_branch: false,
             more: (false, false),
         });
@@ -4226,7 +4270,7 @@ impl Desktop {
         let result = match self.prompt.take() {
             Some(Prompt::Notes(notes)) => self.save_activity_notes(notes),
             Some(Prompt::Sleep(plan)) => self.confirm_sleep(plan),
-            Some(Prompt::Folder(draft)) => draft.submit(self),
+            Some(Prompt::Folder(draft)) => draft.submit(ctx, self),
             Some(Prompt::Visibility(draft)) => {
                 draft.save(self);
                 Ok(())
@@ -4276,6 +4320,7 @@ impl Desktop {
                 self.settings.local_setup.remove(key.as_ref());
                 self.settings.skip_setup.remove(key.as_ref());
                 self.settings.parallel_setup.remove(key.as_ref());
+                self.settings.forget_rules(&project.path);
                 // Added again it must show, and the filter must not keep an empty list.
                 self.settings.hidden_projects.retain(|p| *p != key);
                 self.settings.project_filter.retain(|p| *p != key);
@@ -4305,9 +4350,15 @@ impl Desktop {
                     .collect()
             })
             .unwrap_or_default();
+        let git = project.kind == ProjectKind::Git;
+        let hooks = git.then(|| self.project_hooks(&project));
+        let setup = hooks.clone();
+        let setup = setup.map(|hooks| setup::Editor::with(hooks, &self.settings, &project));
+        let issue = base.as_ref().and_then(|s| s.issue_command.clone());
         let mut page = ProjectPage {
             icon: marks::Editor::read(&self.settings, &project),
-            setup: self.setup_editor(&project),
+            setup: setup.unwrap_or_default(),
+            own: rules::Editor::read(self, &project, hooks, issue),
             mcp: Default::default(),
             shared: base
                 .as_ref()
@@ -4556,6 +4607,7 @@ mod tests {
             title,
             detail: None,
             last_activity: None,
+            held: None,
             repeated: false,
             asleep: false,
             note: None,
@@ -4573,6 +4625,7 @@ mod tests {
             folded: false,
             deletable: false,
             notice: None,
+            unnamed: None,
             agents_folded: false,
             ports: 0,
         };
@@ -4710,6 +4763,7 @@ mod tests {
             title,
             detail: None,
             last_activity: None,
+            held: None,
             repeated: false,
             asleep: false,
             note: None,
@@ -4727,6 +4781,7 @@ mod tests {
             folded: false,
             deletable: false,
             notice: None,
+            unnamed: None,
             agents_folded: false,
             ports: 0,
         };

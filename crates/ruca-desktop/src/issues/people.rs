@@ -2,6 +2,7 @@
 //! What is being sent lives in the window's memory by item, so a refresh or navigation
 //! cannot send it again and its answer cannot reach another item.
 
+use super::original::{Answer, Original};
 use crate::{
     controls,
     icons::{self, Icon},
@@ -36,8 +37,8 @@ pub(crate) struct Editor {
     pub sending: Option<(Change, Job<Value>)>,
     /// The last change that failed, and why.
     pub problem: Option<(Change, String)>,
-    /// The number of the other issue, while the state menu asks for it.
-    duplicate: Option<String>,
+    /// The list of the other issues, while the state menu asks for one.
+    duplicate: Option<Original>,
     /// The item GitHub returned after the last change made here, and when.
     confirmed: Option<(Value, Instant)>,
     #[cfg(test)]
@@ -122,21 +123,6 @@ fn done(change: &Change) -> &'static str {
             Part::Title => "Title saved",
             Part::Description => "Description saved",
         },
-    }
-}
-
-/// The issue number the user typed for the original.
-fn original(text: &str, own: u64) -> Result<u64, &'static str> {
-    let text = text.trim();
-    let text = text.strip_prefix('#').unwrap_or(text);
-    if text.is_empty() {
-        return Err("Enter an issue number in this repository.");
-    }
-    match text.parse() {
-        Err(_) => Err("Use a whole issue number."),
-        Ok(0) => Err("Use a positive issue number."),
-        Ok(number) if number == own => Err("Choose a different issue."),
-        Ok(number) => Ok(number),
     }
 }
 
@@ -441,8 +427,15 @@ impl Editor {
                     if controls::menu_item(ui, Icon::CircleDot, "Open").clicked() {
                         change = Some(Change::Reopen);
                     }
-                } else if self.duplicate.is_some() {
-                    change = self.ask_original(ui, item);
+                } else if let Some(original) = &mut self.duplicate {
+                    match original.show(ui, path, item) {
+                        Some(Answer::Issue(number)) => change = Some(Change::Duplicate(number)),
+                        Some(Answer::Back) => {
+                            self.duplicate = None;
+                            ui.ctx().request_repaint();
+                        }
+                        None => {}
+                    }
                 } else {
                     for (icon, label, reason) in [
                         (Icon::CircleCheck, "Close as completed", Reason::Completed),
@@ -457,7 +450,7 @@ impl Editor {
                         }
                     }
                     if controls::menu_item(ui, Icon::Copy, "Close as duplicate…").clicked() {
-                        self.duplicate = Some(String::new());
+                        self.duplicate = Some(Original::default());
                         ui.ctx().request_repaint();
                     }
                 }
@@ -472,35 +465,6 @@ impl Editor {
             self.duplicate = None;
             self.send(ui.ctx(), path, item, change);
         }
-    }
-
-    fn ask_original(&mut self, ui: &mut Ui, item: &Item) -> Option<Change> {
-        let text = self.duplicate.as_mut()?;
-        ui.set_width(240.0);
-        let label = ui.label("Close as a duplicate of issue");
-        let field = ui
-            .add(
-                egui::TextEdit::singleline(text)
-                    .id_salt(("duplicate-of", item.url()))
-                    .hint_text("#123")
-                    .desired_width(f32::INFINITY),
-            )
-            .labelled_by(label.id);
-        let enter = field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-        let original = original(text, item.number());
-        if let Err(problem) = original
-            && !text.trim().is_empty()
-        {
-            ui.colored_label(theme::palette(ui.ctx()).destructive, problem);
-        }
-        let close = controls::primary_button(ui, original.is_ok(), "Close as duplicate");
-        if !enter && !close.clicked() {
-            if ui.memory(|m| m.focused().is_none()) {
-                field.request_focus();
-            }
-            return None;
-        }
-        original.ok().map(Change::Duplicate)
     }
 
     /// Why the last change failed, if it is one that is shown `here`.

@@ -9,7 +9,7 @@ use crate::{
 };
 use eframe::egui;
 use ruca_sessions::{Store, Uuid, chat::titles::Change};
-use std::{collections::HashMap, io};
+use std::{collections::HashMap, io, path::Path};
 
 pub(crate) const LABEL: &str = "Name chats automatically";
 pub(crate) const REGENERATE: &str = "Regenerate name";
@@ -145,6 +145,20 @@ impl Desktop {
             .any(|tabs| tabs.titles.contains_key(&key))
     }
 
+    /// The project of the workspace a chat is open in.
+    pub(crate) fn chat_project(&self, id: Uuid) -> Option<&Path> {
+        let key = Tab::Conversation(id, String::new()).key();
+        let tab = self
+            .benches
+            .iter()
+            .find(|(_, tabs)| tabs.index_of(&key).is_some());
+        let pane = || {
+            let mut panes = self.chat_panes.iter();
+            Some(panes.find(|(_, chat)| chat.current == Some(id))?.0)
+        };
+        self.rules_in(tab.map(|(workspace, _)| workspace).or_else(pane)?)
+    }
+
     fn start_naming(&mut self, ctx: &egui::Context, id: Uuid, asked: bool, agent: CommitAgent) {
         let sessions = self.sessions.clone();
         let job = Job::start(ctx, move || generate(&sessions, id, !asked, &agent));
@@ -160,7 +174,7 @@ impl Desktop {
             Some(id) => {
                 if let Some((asked, _)) = self.chat_naming.0.get_mut(&id) {
                     *asked = true;
-                } else if let Some(agent) = self.commit_agent() {
+                } else if let Some(agent) = self.commit_agent_in(self.chat_project(id)) {
                     self.start_naming(ctx, id, true, agent);
                 } else {
                     self.error = Some(
@@ -184,16 +198,16 @@ impl Desktop {
             .filter_map(|chat| chat.sent.take())
             .collect();
         self.name_workspaces(ctx, &sent);
-        if self.settings.chat_auto_name
-            && !sent.is_empty()
-            && let Some(agent) = self.commit_agent()
-        {
+        if self.settings.chat_auto_name {
             for (id, typed) in sent {
+                let Some(agent) = self.commit_agent_in(self.chat_project(id)) else {
+                    continue;
+                };
                 // A queued message goes out by itself. A custom command, which Ruca can't limit,
                 // only runs when the user does something.
                 let runs = typed || agent.command.is_none();
                 if runs && !self.chat_naming.0.contains_key(&id) && !self.typed_tab_title(id) {
-                    self.start_naming(ctx, id, false, agent.clone());
+                    self.start_naming(ctx, id, false, agent);
                 }
             }
         }

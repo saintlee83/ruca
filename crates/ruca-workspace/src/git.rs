@@ -575,7 +575,12 @@ pub(super) fn add_worktree(
         store.forget_previous(project, &dest)?;
         let _destination_mutation = crate::index::activity::begin_in(profile, &dest)?;
         let mut add = git(&project.path);
-        one_add = crate::index::activity::serialize_worktree_add(profile, &project.path, &mut add)?;
+        one_add = crate::index::activity::serialize_worktree_add(
+            profile,
+            &project.path,
+            &mut add,
+            files.watch,
+        )?;
         if let Start::Fork(source, identity) = start {
             // The source may have changed while another add held the gate.
             fork::verify(&store, project, source, identity)?;
@@ -593,7 +598,7 @@ pub(super) fn add_worktree(
         let chosen = files
             .dirs
             .and_then(|dirs| adding::chosen(&project.path, head, dirs).ok());
-        if let Some(chosen) = &chosen {
+        if let Some((_, chosen)) = &chosen {
             add.env("GIT_DIR", chosen.path());
         }
         add.args(adding::workers(&project.path))

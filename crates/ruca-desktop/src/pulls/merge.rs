@@ -199,6 +199,10 @@ impl Pulls {
             detail.merge.notice = result.err().map(|error| error.to_string());
             let number = detail.revision().number;
             self.load(Read::ReturnToPull(number), ctx);
+        } else if let Some(dialog) = &mut self.of_row
+            && dialog.finished(ctx, &self.path, result.err().map(|error| error.to_string()))
+        {
+            self.of_row = None;
         }
     }
 }

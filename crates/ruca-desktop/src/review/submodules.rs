@@ -335,7 +335,9 @@ impl Modules {
                                 }));
                                 ui.close();
                             }
-                            file::path_menu(ui, worktree, &full);
+                            if file::path_menu(ui, worktree, &full) {
+                                ask = Some(Activation::Explorer(full.clone().into()));
+                            }
                         });
                     }
                     if status.truncated() {

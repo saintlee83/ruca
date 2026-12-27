@@ -1,6 +1,6 @@
 # Desktop UI implementation plan
 
-On December 27, 2026, **456 of 505 planned desktop UI tasks were complete (90.3%)**. Another 43 were partially implemented and 5 had yet to start. Each task counts once, regardless of size. These counts cover 37 phases. The original feature audit below used a different unit of measurement.
+On December 27, 2026, **458 of 507 planned desktop UI tasks were complete (90.3%)**. Another 43 were partially implemented and 5 had yet to start. Each task counts once, regardless of size. These counts cover 37 phases. The original feature audit below used a different unit of measurement.
 
 The November 30, 2026 audit grouped the user-facing features in Orca’s renderer (`ref/orca`) into 13 areas. A second reviewer checked each area against Ruca’s `orca-ui-rebuild` branch. Even a small difference in wording or layout counted as a partial match. The table records that initial audit. The numbered phases below track subsequent work.
 
@@ -158,7 +158,7 @@ Terminal fidelity and terminal settings; UI-only except vt100 callbacks — 14 t
 
 ### 8. New workspace dialog
 
-The main create flow; every field reuses Store creation, refs, hooks and presets — 12 tasks (S 4 · M 7 · L 1)
+The main create flow; every field reuses Store creation, refs, hooks and presets — 13 tasks (S 4 · M 8 · L 1)
 
 - ✓ [S] Title the dialog per target, submit on Cmd+Enter with a key hint and spinner — `main.rs Form::Worktree, sidebar.rs open_worktree_form` — The sidebar shows progress in the Creating workspace… row.
 - ✓ [M] Add the Project picker with recent and registered Git projects and an Add project entry — `main.rs`, `sidebar.rs`. The folder workspace dialog belongs to the selected project group.
@@ -171,7 +171,8 @@ The main create flow; every field reuses Store creation, refs, hooks and presets
 - ✓ [M] Add a searchable sparse preset popover and an inline preset editor with folder browsing — `main.rs, sidebar.rs`
 - ✓ [S] Add Create more and an in-dialog error card with Reopen draft — `main.rs finish_creation` — Errors appear in a toast with Reopen draft.
 - ✓ [L] Show a chat composer while a worktree is being created — `creation/composer.rs`, `chat/creation.rs`. Queued prompts wait for the checkout and any required setup. Unsent text remains a draft.
-- ✓ [M] Name an unnamed workspace and its branch after the first prompt — `creation/naming.rs`, `terminal/work.rs`, `auto_name/made_up.rs` in ruca-workspace — A setting, off by default. The folder keeps its name. In a terminal, a typed prompt counts only where the agent's own reports say that it took it.
+- ✓ [M] Name an unnamed workspace and its branch after the first prompt — `creation/naming.rs`, `creation/naming/retry.rs`, `sidebar/naming_mark.rs`, `terminal/work.rs`, `auto_name/made_up.rs` in ruca-workspace — A setting, off by default. The folder keeps its name. In a terminal, a typed prompt counts only where the agent's own reports say that it took it. After a failure the card keeps a mark with the reason, Try again and Dismiss.
+- ✓ [M] Run a project's issue command in a workspace created from a GitHub or GitLab issue — `creation/issue_command.rs`, `creation/setup.rs` — Runs in its own terminal, only after the user agrees to its exact text. macOS and Linux only.
 
 ### 9. Adding projects, groups and folders
 
@@ -192,7 +193,7 @@ Settings chrome and the default-visible sections that need no new backend — 15
 - ✓ [M] Add breadcrumb header, section descriptions, group cards and switch rows — `settings.rs, settings/layout.rs, settings/panes.rs` — Every section and the project page use bordered groups with titles, descriptions and switch rows. Search results can open Workspace folder settings directly.
 - ✓ [M] Search single settings with highlight-and-scroll and Esc clears — `settings.rs`
 - ✓ [S] Lay out Orca's settings groups with badges — `settings.rs GROUPS` — None of Ruca's current settings entries call for a badge.
-- ✓ [M] List projects in the settings sidebar with a page per project, and word the formatter row — `settings.rs, settings/project.rs, settings/worktree_location.rs, settings/fork_sync.rs, sidebar.rs` — A project's page saves with Save or when it is left. Refused edits come back when it is reopened. It has a folder of its own for new worktrees and, for a fork on GitHub, Sync now. Open: Orca's automatic sync and environment variables.
+- ✓ [M] List projects in the settings sidebar with a page per project, and word the formatter row — `settings.rs`, `settings/project.rs`, `settings/rules.rs`, `settings/scripts.rs`, `settings/worktree_location.rs`, `settings/fork_sync.rs`, `sidebar.rs` — A project's page saves with Save or when it is left. Refused edits come back when it is reopened. It has a folder of its own for new worktrees and, for a fork on GitHub, Sync now. It can have its own Source Control AI, pull request defaults, archive script, issue command and folder group setup. Open: Orca's automatic sync, environment variables and default Jira project.
 - ✓ [S] Move Workspace folder into a sub-page with relative paths — `settings.rs, main.rs workspace_destination`
 - ✓ [S] Add autosave delay, Format on save, final newline and EOL — `settings.rs, main.rs autosave, document.rs`
 - ✓ [M] Add editor font, size, weight, line height and ligatures, word wrap default, inline blame and a blame hover card — `editor_text.rs, fonts.rs, settings.rs, workbench.rs, workbench/word_wrap.rs, blame.rs` — Font fields suggest installed fonts by the names in their files. A variable font has only its default weight, and diffs do not join operators. Lines are wrapped by default, as in Orca. With Editor word wrap off, each line is one row and the pane scrolls sideways beside the line numbers. The change view follows Diff word wrap. Option+Z or Alt+Z switches it, and Diff word wrap in a comparison.
@@ -215,7 +216,7 @@ Agent configuration is visible by default and the backend (agent_preferences, gi
 - ◐ [L] Build the searchable agent launch picker with model and permission setup — `launch/models.rs`, `chat/model_choice.rs`, `chat/model_lists.rs`, `ruca-sessions chat/model_list.rs` — Chat launches leave the prompt in the composer for the user to send. Claude, Codex, OpenCode and Copilot are asked for the models they offer; until they answer, and when they cannot, Orca's built-in catalog is shown (OpenCode and Copilot have none). Any other name can be typed in the search. Unlike Orca, OpenCode is not asked in the workspace, because it would run the project's plugins; models only a project defines have to be typed. Gemini keeps the built-in catalog, because it lists its models only inside a session. Copilot does too, so Ruca opens an empty session in a folder of its own and removes it again. Reasoning effort is offered for the Codex models Ruca knows and, in chats, for what Claude and Copilot report.
 - ✓ [M] Generate a commit message with the Source Control agent — `review.rs`, `review/custom_command.rs` — Supports Claude, Codex and a custom command.
 - ✓ [M] Generate a pull request's title and description — `pulls/create/write.rs`, `ruca-workspace comparison/pull_text.rs` — Starts from the repository's template. Draft and open-after-creation defaults are in Settings. Orca's generate-on-open and per-repository overrides are left out.
-- ✓ [L] Add Fix with AI, Resolve conflicts and Explain changes with a launch dialog and recipes — `review.rs`, `recipes.rs`, `pulls/actions.rs`, `launch.rs`. Check failures and individual review comments open editable prompts.
+- ✓ [L] Add Fix with AI, Resolve conflicts and Explain changes with a launch dialog and recipes — `review.rs`, `recipes.rs`, `pulls/actions.rs`, `launch.rs`. Check failures and one or several review comments open editable prompts.
 
 ### 12. Explorer and right sidebar
 
@@ -257,13 +258,14 @@ Editor surfaces that are visible by default and UI-only — 18 tasks (S 5 · M 1
 
 ### 14. Source Control panel
 
-Visible panel; all Git operations exist in ruca_workspace::index — 13 tasks (S 2 · M 10 · L 1)
+Visible panel; all Git operations exist in ruca_workspace::index — 14 tasks (S 3 · M 10 · L 1)
 
 - ✓ [M] Show ahead/behind, Not published, detached badge and a More actions menu — `review.rs, review/base_ref.rs` — The actions menu includes Change Base Ref and Notes.
 - ✓ [M] Add tree view with folder actions and a Filter files field — `review.rs`
 - ✓ [S] Add a Conflicts section, collapsible sections and Discard all — `review.rs`
 - ✓ [L] Open individual diffs from change rows with counts, icons and a context menu — `review/file.rs, workbench/file_diff.rs` — Click for a preview, double-click to keep the tab or use Alt-click for a side group.
-- ✓ [M] Multi-select changes with a bulk bar — `review.rs`
+- ✓ [M] Multi-select changes with a bulk bar — `review.rs` — A file that is folded away or filtered out is not selected any more.
+- ✓ [S] Open a changed file in Ruca's own explorer, with the system's file manager as its own item — `right_sidebar/reveal.rs`, `review/file.rs` — Of a deleted file, the closest folder that is left is shown.
 - ✓ [M] Add the Commit split button, Cmd+Enter and failure dialogs — `review/recovery.rs`, `review/force_push.rs`, `index/remote/failure.rs` — Failed commits and failed post-commit pushes have separate recovery actions. Commit & Force Push and Force Push ask each time and name the commits they replace. A failed push, pull or fetch says why in one sentence with Git's own words, without credentials.
 - ✓ [M] Pick one smart remote action with reasons, Rebase from Base and pull policy — `review/remote_actions.rs, review/pull_policy.rs, index/remote/update.rs` — Pull and Sync follow Git's settings. Without one, the panel offers a merge or a rebase for this once. After a rebase of pushed commits the action is Force Push, which is offered only if nobody else loses a commit.
 - ✓ [M] Search local and remote branches in the branch picker with Orca's blockers — `review.rs`
@@ -494,7 +496,7 @@ Settings > Plugins is visible to everyone; local install, enable and inspect exi
 
 Visible sidebar features waiting on small new records (activity time, origin, hidden flag, icons, progress) — 18 tasks (S 0 · M 15 · L 3)
 
-- ✓ [M] Record visits, terminal output and chat completion times and offer Recent and Project sorts — `sidebar/sections.rs`, `state/workspaces.rs`.
+- ✓ [M] Record visits, terminal output and chat completion times and offer Recent and Project sorts — `sidebar/sections.rs`, `sidebar/held_order.rs`, `state/workspaces.rs` — Workspaces, projects and bots keep their places while the pointer or the keys are at the list.
 - ✓ [L] Group by None, Workspace status, PR status or Project and show Pinned first — `sidebar/sections.rs`. A second display of a pin still has one keyboard position.
 - ✓ [M] Record desktop, CLI, paired and automation creation sources, filter them and show the active filter count — `lineage/origins.rs`, `sidebar/options.rs`.
 - ✓ [M] Choose a card style, layout, agent row density and visible properties — `sidebar/display.rs`.
@@ -555,7 +557,7 @@ Repository-scoped GitHub lists use the selected workspace account when configure
 - ✓ [S] Label the views PRs | Issues and save the mode — `issues.rs, state.rs` — The GitHub view survives restarts. Projects is available alongside PRs and Issues.
 - ✓ [M] Choose one or more Git projects and combine their GitHub lists — `issues/scope.rs`. Each selected primary checkout uses its own origin and account.
 - ✓ [M] Search GitHub with qualifiers — `issues/search.rs, github/work_items/tasks.rs` — Qualifiers, quoted phrases, `AND`, `OR`, `NOT` and groups go to GitHub as typed. As in Orca, each search stays in the current or selected repositories.
-- ✓ [L] Add filter menu, presets and pills — `issues/search.rs` — Apply presets and remove individual search terms.
+- ✓ [L] Add filter menu, presets and pills — `issues/search.rs`, `issues/filters.rs` — Apply presets, choose authors, labels, assignees and reviewers from searchable lists, and remove individual search terms. A name can be typed where GitHub does not give the list.
 - ✓ [M] Show sortable columns on wide GitHub lists, with a compact layout for narrow panes — `issues/table.rs`, `pulls.rs`. Sorting applies to the loaded page.
 - ✓ [M] Link started workspaces to the original issue or PR, offer Open or Resume and use the row menu to choose another match — `issues/workspaces.rs`.
 - ✓ [S] Open Checks from a PR row — `pulls/badges.rs`. An authenticated page uses one batched rollup query and ignores stale revisions.
@@ -571,18 +573,18 @@ Repository-scoped GitHub lists use the selected workspace account when configure
 Read and write GitHub items from inside the app, after the lists exist — 14 tasks (S 2 · M 12 · L 0)
 
 - ✓ [S] Complete the issue page header — `issues/details.rs` — The issue header links to GitHub and identifies the issue and author.
-- ✓ [M] Show comments and edit the issue description — `issues/details.rs` — Read comments in pages and save description edits explicitly.
+- ✓ [M] Show comments and edit the issue description — `issues/details.rs`, `issues/comments.rs`, `issues/timeline.rs` — Read comments in pages and save description edits explicitly. Edit your own comments, and open or copy the link of each. What happened between the comments stands in one line each, which needs an account.
 - ✓ [M] Add the comment composer with preview, images and mentions — `issues/details.rs`, `issues/images.rs` — GitHub issue and PR comments, thread replies and descriptions have Markdown preview. Comments and replies also have participant mentions. Images from a file or the clipboard are uploaded to the same repository, also for line comments. One picture file copied in a file manager can be pasted too, on macOS and Linux. Dropping an image, and images in the forms for a new issue or PR, are not included.
 - ✓ [S] Add reactions on PR comments — `pulls/marks.rs` — Comments, reviews and thread replies show reactions and add or remove your own. Threads also show whether they are resolved, with Resolve and Unresolve.
-- ✓ [M] Edit status, labels and assignees on pages and rows — `issues/people.rs`, `pulls/people.rs` — Issue and PR pages and list rows have searchable pickers. An issue can be closed as completed, not planned or a duplicate of another issue, and reopened. As in Orca, a PR row does not change the state of the PR.
+- ✓ [M] Edit status, labels and assignees on pages and rows — `issues/people.rs`, `issues/original.rs`, `pulls/people.rs` — Issue and PR pages and list rows have searchable pickers. An issue can be closed as completed, not planned or a duplicate of another issue, which is picked from a list with search, and reopened. As in Orca, a PR row does not change the state of the PR, except by merging it.
 - ✓ [M] Add the New GitHub issue dialog — `issues/create.rs` — Check the destination and preview the issue before submitting.
 - ✓ [M] Add the PR page header and Conversation/Files/Checks tabs — `pulls/detail.rs` — Each tab loads separately for the selected PR revision.
-- ✓ [M] Show PR description and review threads with reply — `pulls/conversation.rs`, `pulls/replies.rs`, `pulls/edit.rs` — Comment on the PR, reply to its threads and edit its title and description. Text that changed on GitHub is not overwritten without asking. Unsent text survives refreshes and failed sends.
+- ✓ [M] Show PR description and review threads with reply — `pulls/conversation.rs`, `pulls/replies.rs`, `pulls/edit.rs`, `issues/comments.rs`, `issues/timeline.rs` — Comment on the PR, reply to its threads and edit its title and description. Text that changed on GitHub is not overwritten without asking. Unsent text survives refreshes and failed sends. Your own comments and review texts can be edited. Resolved threads are folded with their number. What happened between the comments stands in one line each.
 - ✓ [M] Add the Files tab tree, options and Viewed marks — `pulls/files.rs`, `diff/stack.rs`, `github/pull_details/files.rs` — All changed files stand on the page that Source Control uses, with review threads at their lines. A diff that GitHub leaves out is read on request from local commits or from GitHub. The page says which files are missing. Viewed marks stay on this computer and are lost when Ruca quits.
 - ✓ [M] Add review comments on diff lines — `pulls/line_comment.rs`, `diff/pick.rs` — Post one comment on a line, or several in a row, of the reviewed revision. Pending reviews are not included.
 - ✓ [M] Add the Checks tab with details, logs and rerun — `pulls/runs.rs`, `pulls/runs/rerun.rs` — Finished GitHub Actions runs of the reviewed commit can be rerun. A failed job shows a bounded log excerpt with a link to the full log on GitHub.
-- ✓ [M] Request and remove reviewers — `pulls/people.rs` — The Conversation tab shows each reviewer with their review state. Requested teams can be removed but not added.
-- ✓ [M] Show merge state and merge, close, reopen, ready and auto-merge actions — `pulls/merge.rs`, `pulls/lifecycle.rs` — An open PR can be merged at the reviewed commit with a method that the repository and its rulesets allow, the repository's default first. If GitHub does not say which, all are offered with a note. A strip under the tabs shows the merge state and what to do about it. It also holds Reopen, Ready for review and auto-merge with a method the repository allows. Close is under More actions. On a base branch with a merge queue, Merge when ready hands the PR to the queue after a question. Its place is shown, and it can be taken out again.
+- ✓ [M] Request and remove reviewers — `pulls/people.rs`, `pulls/row.rs` — The Conversation tab shows each reviewer with their review state. A list row opens the same picker. Requested teams can be removed but not added.
+- ✓ [M] Show merge state and merge, close, reopen, ready and auto-merge actions — `pulls/merge.rs`, `pulls/lifecycle.rs`, `pulls/row.rs` — An open PR can be merged at the reviewed commit with a method that the repository and its rulesets allow, the repository's default first. If GitHub does not say which, all are offered with a note. A strip under the tabs shows the merge state and what to do about it. It also holds Reopen, Ready for review and auto-merge with a method the repository allows. Close is under More actions. On a base branch with a merge queue, Merge when ready hands the PR to the queue after a question. Its place is shown, and it can be taken out again. An open PR's list row opens the same actions in a dialog.
 - ✓ [M] Send failing checks to an agent — `pulls/runs.rs`, `checks_panel.rs`, `pulls/actions.rs`. Confirm the prompt on a matching checkout or start a workspace from the reviewed PR.
 
 ### 33. Checks panel, PR creation and creating from PRs
@@ -592,7 +594,7 @@ Remaining GitHub surfaces in the right sidebar, composer and chat — 18 tasks (
 - ✓ [S] Put a status dot on the Checks tab — `right_sidebar.rs` — The icon also reports status when the tab is in the overflow menu.
 - ✓ [M] Show PR state, summary wording and empty/blocked states in Checks — `checks_panel.rs` — A missing GitHub origin, a failed lookup and an empty result have distinct states.
 - ✓ [L] Show check details inline — `checks_panel.rs` — Expand a check to see available steps, annotations and log excerpts.
-- ✓ [L] Show and act on PR comments in Checks — `checks_panel.rs`, `pulls/sidebar.rs` — The PR page's comments, reviews and threads with reply, resolve, reactions and Address with agent. A comment opens its file and line in the workspace.
+- ✓ [L] Show and act on PR comments in Checks — `checks_panel.rs`, `pulls/sidebar.rs`, `pulls/picks.rs` — The PR page's comments, reviews and threads with reply, resolve, reactions and Address with agent. A comment opens its file and line in the workspace. Filter by people or bots, and send several comments to an agent at once.
 - ✓ [L] Add PR actions to the Checks panel — `checks_panel.rs`, `pulls/sidebar.rs` — Merge with a method, auto-merge, ready for review, close, reopen, and assignees, labels and reviewers.
 - ✓ [M] Name the conflicting files of a PR and resolve them with AI — `checks_panel/conflicts.rs`, `comparison/conflicts.rs` — With the commits behind the base, the age of the known base and a Fetch button. Git 2.38 or newer finds the files without touching the checkout.
 - ✓ [S] Create a PR from the Checks panel — `checks_panel.rs`, `review/create_pull.rs` — The same button and form as in Source Control.
@@ -708,7 +710,7 @@ This phase covers relevant changes from the 178 feature commits Orca added betwe
 
 #### New features
 
-- ✓ [S] Source Control header button to switch list and tree view (replaces View as tree in the menu) — `review.rs, state.rs` — The profile keeps the chosen layout across workspaces and restarts.
+- ✓ [S] Source Control header button to switch list and tree view (replaces View as tree in the menu) — `review.rs`, `review/tree.rs`, `state.rs` — The profile keeps the chosen layout across workspaces and restarts. Folders nest, share a row when nothing is beside them, and fold by click and arrow keys.
 - ✓ [M] Give Explorer one search field for file names and text — `right_sidebar.rs, search.rs` — Filename results have file actions. The app keeps up to 64 workspace drafts in memory and delays text scans by 300 ms. Text search runs on up to four threads and lists matches as they arrive, one row each. It stops at 2,000 matches or 60 s and says so, and names the files not searched. A click selects the match, and Command+Shift+F takes the selected text.
 - ✓ [M] One-click Sync for local-only commits on the base branch: backup branch, compare-and-swap move, Undo — `ruca-workspace, main.rs` — For a base branch that is not checked out, Ruca supports fast-forward, Sync, Undo, and Stop checking. The setting defaults to off. While it is on, the base is fetched before a workspace is created (at most 60 seconds, then the copy fetched earlier is used), and a checked-out base without tracked changes is updated with `merge --ff-only`. A shallow clone offers Unshallow, which runs in a terminal tab.
 - ✓ [M] Activity keeps read rows: Unreads toggle, mark read/unread, Clear, Select All/None/Read/Unread, J/K/Enter/U/E/X keys — `activity.rs, activity/inbox.rs` — The terminal thread list supports range selection and scoped keyboard actions. Cleared items return on new activity.
@@ -744,7 +746,7 @@ Choose a source in **Tasks**. The selection survives a restart. **Settings → I
 
 | Source | What you can do |
 | --- | --- |
-| GitHub | Switch between PRs, Issues and Projects. Type to filter the current page and press Enter to search the repository. Open a PR’s Conversation, Files or Checks. Preview and submit a new issue, edit an issue description or post a comment. Comment on a PR and edit its title and description. Attach images to comments and descriptions. Change the status, labels and assignees of an issue and the labels and assignees of a PR on its page or in the list. Edit text, number, date, select and iteration cells in a Projects table. Drag a board card to another column, or use the menu on the card. |
+| GitHub | Switch between PRs, Issues and Projects. Type to filter the current page and press Enter to search the repository. Choose filters from lists. Merge a PR or ask for reviewers from its row. Open a PR’s Conversation, Files or Checks. Preview and submit a new issue, edit an issue description or post a comment. Comment on a PR and edit its title and description. Attach images to comments and descriptions. Change the status, labels and assignees of an issue and the labels and assignees of a PR on its page or in the list. Edit text, number, date, select and iteration cells in a Projects table. Drag a board card to another column, or use the menu on the card. |
 | GitLab | Search issues and merge requests or look up `#123` or `!123`. Read descriptions, discussions, changes and available pipeline details. My Todos covers the selected account. |
 | Linear | Pick a team and filter by assignment, creator or status. Use list or board view, read the issue and check its due date. Create an issue or project for a team. |
 | Jira | Filter by project or preset, run JQL and choose a saved Jira filter. Read Cloud and Data Center issues and available comments. Create issues using the selected project’s supported fields. |
