@@ -359,6 +359,7 @@ fn a_message_that_a_hook_kept_from_claude_is_not_answered() -> io::Result<()> {
     let told: Vec<_> = turn.steps.iter().map(decided::words).collect();
     let failed = "Claude SessionStart:startup hook failed (exit code 1): broken";
     assert_eq!(told, [failed, "Blocked by hook: Frozen"]);
+    assert!(turn.steps.iter().all(|step| step.after() == Some(0)));
     assert!(f.chats.thread(f.chat)?.is_some());
     Ok(())
 }

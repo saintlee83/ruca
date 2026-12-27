@@ -120,6 +120,11 @@ fn a_run_unfolds_and_what_waits_for_the_user_stands_by_itself() -> io::Result<()
         step("Ran", "make"),
         background,
         step("Read", "b.rs"),
+        Step {
+            notice: Some(ruca_sessions::chat::decided::Notice::Warned),
+            ..step("Codex warning", "Old")
+        },
+        step("Read", "c.rs"),
     ];
     let mut h = window(root.path(), &[steps])?;
     click(&mut h, "Worked for 2s");
@@ -129,6 +134,8 @@ fn a_run_unfolds_and_what_waits_for_the_user_stands_by_itself() -> io::Result<()
         "Read 1 file and ran 1 command",
         "serve",
         "Read b.rs",
+        "Codex warning: Old",
+        "Read c.rs",
     ] {
         assert!(drawn(&h, shown), "{shown}");
     }

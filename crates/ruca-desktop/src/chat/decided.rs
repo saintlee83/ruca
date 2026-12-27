@@ -60,24 +60,24 @@ impl State {
         open: bool,
         returns: Option<(&Store, Uuid)>,
     ) {
-        let steps = pieces[index].steps.clone();
-        let steps = steps.map(|at| (at, &turn.steps[at]));
-        let notices: Vec<_> = steps.filter(|(_, step)| step.notice.is_some()).collect();
+        let steps = turn.steps[pieces[index].steps.clone()].iter();
+        let notices: Vec<_> = steps.filter(|step| step.notice.is_some()).collect();
         let ended = turn.finished_ms.unwrap_or(0);
         let news = is_active(turn) || timing::now_ms().saturating_sub(ended) < NEWS_MS;
-        for (at, step) in &notices {
+        for (nth, step) in notices.iter().enumerate() {
             if !open {
                 row(ui, step);
             }
             if news {
-                let id = egui::Id::new(("decided", turn.session, at));
+                // Not by its step: a thought before it can go again.
+                let id = egui::Id::new(("decided", turn.session, index, nth));
                 controls::say(ui, id, &words(step));
             }
         }
         let Some((sessions, chat)) = returns else {
             return;
         };
-        if !notices.iter().any(|(_, step)| holds(step)) {
+        if !notices.iter().any(|step| holds(step)) {
             return;
         }
         let edit = |ui: &mut Ui| {

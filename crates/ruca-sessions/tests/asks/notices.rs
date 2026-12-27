@@ -2,7 +2,7 @@
 use super::*;
 use ruca_sessions::chat::{
     decided::{self, Notice},
-    steps::STEERED,
+    steps::{STEERED, Step},
 };
 
 fn told(turn: &Turn) -> Vec<(Option<Notice>, String)> {
@@ -56,6 +56,8 @@ fn another_model_is_told_where_it_took_over_and_its_reply_is_said_once() -> io::
             let turn = f.settled()?;
             assert_eq!((&*turn.state, &*turn.answer), ("completed", "One\n\nTwo"));
             assert_eq!(told(&turn), [&[failed][..], &rest].concat());
+            let places: Vec<_> = turn.steps.iter().map(Step::after).collect();
+            assert_eq!(places, [Some(0), Some(3), Some(3)]);
             f.send("models")?;
             assert_eq!(told(&f.settled()?), rest);
             Ok(())

@@ -112,6 +112,32 @@ fn a_message_that_a_hook_kept_from_the_agent_returns_with_its_pictures() -> io::
 }
 
 #[test]
+fn a_notice_is_not_announced_again_when_a_thought_before_it_goes() -> io::Result<()> {
+    let f = Fixture::new(Provider::Claude)?;
+    let warned = "Claude warning: Old";
+    let steps = [
+        step("Thought", ""),
+        notice(Notice::Warned, "Claude warning", "Old"),
+    ];
+    let set = |steps: &[Step]| ended(&f, "Third question", ("Done", None), steps, true);
+    set(&steps);
+    let mut h = f.window();
+    wait(&mut h, |h| told(h, warned) == (1, 1));
+    let said = |h: &Window| {
+        let mut all = h.query_all_by_label(warned);
+        let said = all.find(|n| n.accesskit_node().live() != Live::Off);
+        said.map(|n| n.accesskit_node().id())
+    };
+    let before = said(&h);
+    set(&steps[1..]);
+    h.state_mut().updated = None;
+    wait(&mut h, |h| h.state().turns[2].steps.len() == 1);
+    h.run_steps(2);
+    assert_eq!(said(&h), before);
+    Ok(())
+}
+
+#[test]
 fn a_message_kept_from_a_running_turn_returns_and_old_notices_are_no_news() -> io::Result<()> {
     let f = Fixture::new(Provider::Claude)?;
     let steer = Step {
@@ -139,6 +165,11 @@ fn a_message_kept_from_a_running_turn_returns_and_old_notices_are_no_news() -> i
     let switched = "Claude switched models: a → b";
     assert_eq!(told(&h, switched), (1, 0));
     assert!(h.query_by_label("one").is_none());
+    let worked = h.query_all_by_label_contains("Worked for");
+    let counts: Vec<_> = worked
+        .filter_map(|n| n.accesskit_node().description())
+        .collect();
+    assert!(counts.ends_with(&["2 steps".to_owned(), "1 step".to_owned()]));
     let turn = h.state().turns[1].number;
     h.state_mut().unfolded.insert(turn);
     h.run_steps(3);

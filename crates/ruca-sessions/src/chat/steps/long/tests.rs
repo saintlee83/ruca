@@ -125,6 +125,10 @@ fn the_newest_steps_stay_and_what_must_be_seen_is_never_given_up() {
             started_ms: Some(1),
             ..read("still")
         },
+        Step {
+            notice: Some(crate::chat::decided::Notice::Decided),
+            ..read("x")
+        },
     ];
     let mut steps = kept.to_vec();
     steps.extend((0..20).map(|n| Step {
@@ -134,12 +138,12 @@ fn the_newest_steps_stay_and_what_must_be_seen_is_never_given_up() {
     let all = steps.clone();
     for _ in 0..2 {
         give_up(&mut steps, 12);
-        assert_eq!(steps[..5], kept);
-        assert_eq!(steps[18..], all[18..]);
+        assert_eq!(steps[..6], kept);
+        assert_eq!(steps[20..], all[20..]);
         // Where they stood is still known.
-        let gone = &steps[5..18];
+        let gone = &steps[6..20];
         assert!(gone.iter().all(Step::given_up));
-        assert_eq!(places(gone), places(&all[5..18]));
+        assert_eq!(places(gone), places(&all[6..20]));
     }
 }
 

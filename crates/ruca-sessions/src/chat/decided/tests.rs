@@ -102,6 +102,9 @@ fn claude_tells_of_another_model_of_failed_hooks_and_of_warnings() {
         "message":{"content":[{"type":"text","text":"Stop hook feedback:\n[make check]: Verify it\n"}]}});
     let mut typed = feedback.clone();
     typed["isSynthetic"] = Value::Null;
+    let mut long = feedback.clone();
+    long["message"]["content"][0]["text"] =
+        "Stop hook feedback:\n[KEY=abc \\\n  check]: Tests fail\n[make check]: Verify it".into();
     let events = [
         failed.clone(),
         failed,
@@ -121,6 +124,7 @@ fn claude_tells_of_another_model_of_failed_hooks_and_of_warnings() {
         less,
         typed,
         feedback,
+        long,
     ];
     let told = told(Provider::Claude, &events);
     let warned = Some(Notice::Warned);
@@ -147,6 +151,7 @@ fn claude_tells_of_another_model_of_failed_hooks_and_of_warnings() {
             ),
             said(warned, &format!("Claude warning: {unsure}")),
             said(decided, "Stop hook feedback: Verify it"),
+            said(decided, "Stop hook feedback: Tests fail Verify it"),
         ]
     );
 }
@@ -197,6 +202,17 @@ fn codex_tells_the_same_over_both_of_its_ways() {
         ]
     );
     assert_eq!(super::codex(&item(" ")), None);
+}
+
+#[test]
+fn a_hook_that_fails_during_a_compaction_does_not_end_it() {
+    let db = Connection::open_in_memory().unwrap();
+    let turn = Uuid::nil();
+    let mut steps = vec![steps::step(COMPACTING, "")];
+    let item = json!({"type":"item.completed","item":{"type":"error","message":"Old"}});
+    assert!(Tracker { db: &db, turn }.observe(&mut steps, Provider::Codex, &item));
+    let told: Vec<_> = steps.iter().map(|step| &*step.action).collect();
+    assert_eq!(told, ["Codex warning", COMPACTING]);
 }
 
 #[test]

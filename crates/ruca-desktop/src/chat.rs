@@ -2469,9 +2469,10 @@ impl Chat {
                                 let mut more = None;
                                 let answer_part = steers::answer_part(ends);
                                 let rest = pieces[ends].answer;
-                                // What the agent did say, for all that takes it for its words.
+                                // What of it the agent did say, for all that takes it for its words.
                                 let said = if unfinished {
-                                    steers::last_reply(stored)
+                                    let said = steers::pieces(&stored.steps, &stored.answer);
+                                    said.get(ends).map_or("", |piece| piece.answer)
                                 } else {
                                     rest
                                 };
@@ -2597,7 +2598,7 @@ impl Chat {
                                             // on from.
                                             if self.rewind.offered
                                                 && !running
-                                                && !said.trim().is_empty()
+                                                && !stored.answer.trim().is_empty()
                                                 && self.fork.button(ui)
                                             {
                                                 fork_from = Some(t.number);
@@ -3134,7 +3135,7 @@ fn worked(ui: &mut egui::Ui, turn: &Turn, open: bool) -> egui::Response {
     ui.ctx().accesskit_node_builder(response.id, |node| {
         let count = |test: fn(&steps::Step) -> bool| turn.steps.iter().filter(|s| test(s)).count();
         let (all, failed) = (
-            count(|step| step.steer.is_none()),
+            count(|step| step.steer.is_none() && step.notice.is_none()),
             count(|step| step.failed),
         );
         let mut said = format!("{all} {}", if all == 1 { "step" } else { "steps" });

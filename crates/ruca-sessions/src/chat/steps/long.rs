@@ -99,7 +99,8 @@ pub(in crate::chat) fn bound(steps: &mut [Step]) {
 fn give_up(steps: &mut [Step], kept: usize) {
     let kept_now = steps.iter().filter(|step| !step.given_up()).count();
     let went_well = |step: &&mut Step| {
-        let told = step.failed || step.asks() || step.compacts() || step.steer.is_some();
+        let told = step.failed || step.asks() || step.compacts();
+        let told = told || step.steer.is_some() || step.notice.is_some();
         let shown = step.image.is_some() || !step.returned.is_empty() || step.withheld.is_some();
         let more = !step.pulls.is_empty()
             || step.edit.is_some()

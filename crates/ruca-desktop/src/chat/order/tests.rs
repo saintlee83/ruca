@@ -6,7 +6,7 @@ use crate::chat::{
 };
 use egui::{Event, Modifiers, PointerButton};
 use egui_kittest::kittest::{NodeT, Queryable};
-use ruca_sessions::chat::steps::Steer;
+use ruca_sessions::chat::{decided::Notice, steps::Steer};
 use std::{
     io,
     time::{Duration, Instant},
@@ -145,6 +145,64 @@ fn words_and_tools_stand_in_the_order_in_which_they_came() -> io::Result<()> {
     Ok(())
 }
 
+fn notice(action: &str, after: usize) -> Step {
+    Step {
+        action: action.into(),
+        target: "why".into(),
+        notice: Some(Notice::Decided),
+        after: Some(after),
+        ..Step::default()
+    }
+}
+
+#[test]
+fn what_the_agent_decided_stands_between_its_words_and_stays_when_they_fold() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let fixture = Fixture::new(root.path(), 2)?;
+    let mut h = Quiet::new(&fixture, root.path());
+    h.run(4, vec![]);
+    set(&mut h, |turns| turns.truncate(1));
+    let (answer, mut steps) = told(&[
+        ("First words", &["a.rs"]),
+        ("Its answer", &[]),
+        ("Then these", &["b.rs"]),
+        ("Last words", &[]),
+    ]);
+    let end = |words: &str| answer.find(words).unwrap() + words.len();
+    let answered = end("Its answer");
+    steps.insert(1, notice("Stop hook feedback", answered));
+    steps.insert(1, notice("Codex Stop hook failed", answered));
+    steps.insert(1, notice("Codex switched models", end("First words")));
+    runs(&mut h, (answer, steps));
+    let order = [
+        "First words",
+        "Read a.rs",
+        "Codex switched models: why",
+        "Its answer",
+        "Codex Stop hook failed: why",
+        "Stop hook feedback: why",
+        "Then these",
+        "Read b.rs",
+        "Last words",
+    ];
+    let tops = |texts: &[(String, f32)], order: &[&str]| -> Vec<_> {
+        order.iter().map(|text| top_of(texts, text)).collect()
+    };
+    let all = tops(&h.run(1, vec![]), &order);
+    assert!(all.is_sorted(), "{all:?}");
+    ends(&mut h);
+    h.run(4, vec![]);
+    h.click("Worked for 2s");
+    let texts = h.run(4, vec![]);
+    for gone in ["First words", "Read a.rs", "Then these", "Read b.rs"] {
+        assert!(!painted(&texts, gone), "{gone}");
+    }
+    // What it said before a hook sent it back to work was its answer.
+    let left = tops(&texts, &[order[2], order[3], order[4], order[5], order[8]]);
+    assert!(left.is_sorted(), "{left:?}");
+    Ok(())
+}
+
 #[test]
 fn a_turn_that_is_over_folds_and_what_is_read_stays_where_it_is() -> io::Result<()> {
     let words: String = (0..60).map(|n| format!("line {n}\n\n")).collect();
@@ -157,7 +215,9 @@ fn a_turn_that_is_over_folds_and_what_is_read_stays_where_it_is() -> io::Result<
         let fixture = Fixture::new(root.path(), 3)?;
         let mut h = Quiet::new(&fixture, root.path());
         h.run(4, vec![]);
-        runs(&mut h, long(30, last));
+        let (answer, mut steps) = long(30, last);
+        steps.insert(10, notice("Codex switched models", steps[9].after.unwrap()));
+        runs(&mut h, (answer, steps));
         let read = if away {
             h.detach();
             let texts = h.run(1, vec![]);

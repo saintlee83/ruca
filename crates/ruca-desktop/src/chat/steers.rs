@@ -4,7 +4,7 @@ use super::{
     queue, reply, transcript, walk,
 };
 use egui::{Align, Frame, Layout, Margin, RichText, Ui};
-use ruca_sessions::chat::steps::Step;
+use ruca_sessions::chat::{decided::sent_back, steps::Step};
 use std::{collections::HashSet, ops::Range};
 
 /// What a turn did up to a message it was sent, or to its end. Where it is known what came between
@@ -13,6 +13,8 @@ pub(super) struct Piece<'a> {
     pub steps: Range<usize>,
     pub answer: &'a str,
     pub steer: Option<&'a Step>,
+    /// Whether these were its last words until a hook sent it back to work.
+    pub sent_back: bool,
 }
 
 pub(super) fn pieces<'a>(steps: &'a [Step], answer: &'a str) -> Vec<Piece<'a>> {
@@ -36,6 +38,10 @@ pub(super) fn pieces<'a>(steps: &'a [Step], answer: &'a str) -> Vec<Piece<'a>> {
             steps: from..index,
             answer: words,
             steer,
+            sent_back: steps[index..]
+                .iter()
+                .take_while(|step| step.notice.is_some())
+                .any(sent_back),
         });
         (from, said) = (index + usize::from(steer.is_some()), until);
     }
@@ -48,6 +54,7 @@ pub(super) fn pieces<'a>(steps: &'a [Step], answer: &'a str) -> Vec<Piece<'a>> {
             rest.trim_start_matches('\n')
         },
         steer: None,
+        sent_back: false,
     });
     pieces
 }

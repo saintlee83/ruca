@@ -31,10 +31,11 @@ fn kind(step: &Step) -> usize {
 }
 
 /// Whether the step is a tool call that a line can sum up with others. What waits for the user, goes
-/// on beside the turn or is told across the transcript stands by itself.
+/// on beside the turn, is told across the transcript or was no call stands by itself.
 fn tool(step: &Step) -> bool {
     let makes_picture = step.action.contains("image") && step.viewed.is_none();
     let apart = step.agent.is_some() || step.background.is_some() || makes_picture;
+    let apart = apart || step.notice.is_some();
     !(apart || step.asks() || step.compacts() || step.given_up() || step.action == THOUGHT)
 }
 

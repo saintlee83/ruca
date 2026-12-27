@@ -9,7 +9,7 @@ use super::{
     bots::own_tools::launch::scrub,
     mcp_servers::line,
     params,
-    steps::{self, LIMIT, Step},
+    steps::{self, COMPACTING, LIMIT, Step},
 };
 use crate::plain_transcript;
 use serde::{Deserialize, Serialize};
@@ -52,6 +52,11 @@ pub fn words(notice: &Step) -> String {
         "" => format!("{}.", notice.action),
         said => format!("{}: {said}", notice.action),
     }
+}
+
+/// Whether a stop hook sent the agent back to work with it: what it said before was its answer.
+pub fn sent_back(step: &Step) -> bool {
+    step.notice.is_some() && step.action == FEEDBACK
 }
 
 /// Foreign words as one plain line, without the values of this turn's tools.
@@ -159,6 +164,8 @@ fn claude(e: &Value) -> Vec<Step> {
             let said = content.as_str().or(content[0]["text"].as_str());
             let said = said.and_then(|said| said.strip_prefix("Stop hook feedback:"));
             said.map(|said| {
+                // The command can have lines of its own.
+                let said = without_command(said.trim_start());
                 let said: Vec<_> = said.lines().map(without_command).collect();
                 notice(Notice::Decided, FEEDBACK, &said.join("\n"))
             })
@@ -248,7 +255,9 @@ impl Tracker<'_> {
                 !(full || told || step.notice == Some(Notice::Warned) && self.known(&step))
             };
             if new {
-                steps.push(step);
+                // One that runs is told by the turn's last step.
+                let compacts = steps.last().is_some_and(|last| last.action == COMPACTING);
+                steps.insert(steps.len() - usize::from(compacts), step);
             }
         }
         steps.len() != before

@@ -34,7 +34,9 @@ fn what_codex_decides_stands_where_it_happened_and_a_warning_is_said_once() -> i
             assert_eq!(told(&f.settled()?), rest);
             // Told before Codex says which turn has the message.
             f.send("early-end")?;
-            assert_eq!(told(&f.settled()?), ["Codex switched models: a → b"]);
+            let turn = f.settled()?;
+            assert_eq!(told(&turn), ["Codex switched models: a → b"]);
+            assert_eq!(turn.steps[0].after(), Some(0));
             Ok(())
         },
     )
@@ -59,6 +61,12 @@ fn a_message_that_a_hook_kept_from_codex_is_not_answered() -> io::Result<()> {
             assert_eq!(f.settled()?.answer, "done");
             let opened = f.lines("opened");
             assert_eq!(opened[1]["params"]["threadId"], THREAD);
+            // What it warns of at its start stands before its words.
+            fs::write(f.dir.join("warns"), "")?;
+            f.send("plain")?;
+            let turn = f.settled()?;
+            let places: Vec<_> = turn.steps.iter().map(Step::after).collect();
+            assert_eq!((&*turn.answer, &*places), ("done", &[Some(0); 2][..]));
             Ok(())
         },
     )

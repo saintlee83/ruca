@@ -525,6 +525,26 @@ fn only_a_claude_that_says_so_first_is_started_without_the_option() {
 }
 
 #[test]
+fn a_thought_goes_on_when_the_turn_has_a_notice() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut turn = Turn::new(dir.path(), Provider::Codex);
+    let notice = Step {
+        notice: Some(crate::chat::decided::Notice::Warned),
+        ..steps::step("Codex warning", "Old")
+    };
+    turn.steps.push(notice.clone());
+    turn.live.settle(0, &turn.steps);
+    turn.hears(&codex("item/reasoning/summaryTextDelta", "own", "r", "Hm"));
+    assert_eq!(turn.thought().as_deref(), Some("Hm"));
+    turn.steps.push(notice);
+    turn.live.settle(0, &turn.steps);
+    assert_eq!(turn.thought().as_deref(), Some("Hm"));
+    // What the agent did next stands for it.
+    turn.steps.push(steps::step("Ran", "make"));
+    assert_eq!(turn.thought(), None);
+}
+
+#[test]
 fn a_step_shows_live_words_only_while_it_is_at_work() {
     let line = r#"{"printed":[["c1","one\n"]],"thought":{"id":"thought","after":0,"started_ms":1,"words":"Hm"},
         "kept":0,"after":0,"gap":"","glued":false,"messages":[]}"#;
