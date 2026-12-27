@@ -136,6 +136,18 @@ impl History {
         }
     }
 
+    /// Ruca itself saved what `was` at `path`, which made it another entry.
+    pub(crate) fn saved(&mut self, path: &Path, was: Identity, is: Identity) {
+        for step in self.past.iter_mut().chain(&mut self.future) {
+            if let Step::Moved(moved) = step
+                && moved.now == path
+                && moved.entry == Some(was)
+            {
+                moved.entry = Some(is);
+            }
+        }
+    }
+
     /// Lets go of the changes in a workspace that Ruca no longer has.
     pub(crate) fn forget(&mut self, workspace: &Path) {
         if self.made_in.as_ref().is_some_and(|(at, _)| at == workspace) {

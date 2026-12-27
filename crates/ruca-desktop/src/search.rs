@@ -92,12 +92,15 @@ pub(crate) fn notes(root: &Path) -> Vec<PathBuf> {
         let left_out = name.starts_with(b".") && name != b".github" || name == b"node_modules";
         entry.depth() == 0 || !folder || !left_out
     });
+    let notes = regular(root, &walk).filter(|path| is_note(path));
+    notes.take(MAX_FILES).collect()
+}
+
+/// Whether the name is one of a Markdown file.
+pub(crate) fn is_note(path: &Path) -> bool {
     let kinds = ["md", "mdx", "markdown"];
-    let note = |path: &PathBuf| {
-        let kind = path.extension();
-        kind.is_some_and(|kind| kinds.iter().any(|known| kind.eq_ignore_ascii_case(known)))
-    };
-    regular(root, &walk).filter(note).take(MAX_FILES).collect()
+    let kind = path.extension();
+    kind.is_some_and(|kind| kinds.iter().any(|known| kind.eq_ignore_ascii_case(known)))
 }
 
 /// The regular files that are found, by path in `root`. Symbolic links are not followed.

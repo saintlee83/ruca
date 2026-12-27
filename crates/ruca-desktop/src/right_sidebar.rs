@@ -623,6 +623,9 @@ impl Desktop {
             }
             let entry = crate::explorer::copy::entry(&explorer.root, &to).ok();
             let folder = put_back::folder_of(&explorer.root, &from).ok();
+            let again = self.tree_history.asked_for(&from) == Some(&to);
+            let notes = &mut self.note_moves;
+            notes.moved(workspace, explorer.id, &from, &to, again);
             let moved = Step::Moved(Moved {
                 now: to,
                 was: from,

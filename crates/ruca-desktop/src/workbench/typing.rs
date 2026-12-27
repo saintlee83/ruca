@@ -7,15 +7,17 @@
 //! method composes, together with the keys pressed meanwhile.
 mod language;
 
-use super::{Path, egui, note_links::Offer};
-use crate::markdown::notes::Notes;
+use super::{
+    Path, egui,
+    note_links::{NoteIndex, Offer},
+};
 use egui::{
     Context, Event, EventFilter, Id, ImeEvent, Key, TextEdit, Ui,
     text::{CCursor, CCursorRange},
     text_edit::TextEditOutput,
 };
 use language::Language;
-use std::{ops::Range, sync::Arc};
+use std::ops::Range;
 
 /// A key that means more here than to egui.
 #[derive(Clone, Copy, PartialEq)]
@@ -255,13 +257,14 @@ pub(super) fn lists(ctx: &Context, id: Id) -> bool {
     kept(ctx, id).is_some_and(|state| state.offer.is_shown())
 }
 
-/// Shows below the caret the notes that a `[[` just typed can lead to. `notes` gives those of
-/// the workspace, and is told when they are asked for anew.
+/// Shows below the caret what a `[[` just typed in the document `own` can lead to: the notes of
+/// `index` in the workspace `root`, or headings.
 pub(super) fn offer(
     ui: &Ui,
     output: &TextEditOutput,
     text: &str,
-    notes: impl FnOnce(bool) -> Option<Arc<Notes>>,
+    index: &mut NoteIndex,
+    [root, own]: [&Path; 2],
 ) {
     let id = output.response.id;
     let kept = id.with("typing");
@@ -278,7 +281,9 @@ pub(super) fn offer(
             _ => None,
         };
         let composing = state.composed != Composed::Nothing;
-        state.offer.update(text, caret, typed, composing, notes);
+        let input = [typed, composing];
+        let offer = &mut state.offer;
+        offer.update(ui.ctx(), text, caret, input, index, [root, own]);
         if state.offer.show(ui, output) {
             state.chosen = true;
             ui.ctx().request_repaint();
