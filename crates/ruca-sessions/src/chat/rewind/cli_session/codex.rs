@@ -8,7 +8,7 @@ use std::{
 };
 
 /// The words of the records that count here. Most are long and say something else.
-const TOLD: [&str; 9] = [
+const TOLD: [&str; 10] = [
     "task_",
     "turn_aborted",
     "user_message",
@@ -16,6 +16,7 @@ const TOLD: [&str; 9] = [
     "UserMessage",
     "AgentMessage",
     "\"Plan\"",
+    "\"plan\"",
     "ompact",
     "thread_rolled_back",
 ];
