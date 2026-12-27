@@ -3108,9 +3108,11 @@ impl Desktop {
                         ui.add_space(8.0);
                         let (mut destination, mut note_field) = (None, None);
                         // Orca opens Advanced for a setup choice that is still to be made.
-                        let ask = setup.as_mut().is_some_and(|choice| {
+                        let unasked = |choice: &mut SetupChoice| {
                             !std::mem::replace(&mut choice.seen, true) && !choice.trust
-                        });
+                        };
+                        let ask = setup.as_mut().is_some_and(unasked);
+                        let ask = source.issue_choice().is_some_and(unasked) || ask;
                         let header = egui::CollapsingHeader::new("Advanced").open(ask.then_some(true));
                         controls::section(ui, header, "new-worktree-advanced", |ui| {
                                 // Orca's Branch for this worktree: a new one, or one there is.
@@ -3153,6 +3155,7 @@ impl Desktop {
                                 if let Some(choice) = setup {
                                     creation::setup_rows(ui, choice, source.review_head, agent.is_some());
                                 }
+                                source.issue_rows(ui);
                                 let saved = self.store.repo_settings(&form_project.path).unwrap_or_default();
                                 let usual = settings::worktree_location::usual(&self.settings, saved.worktree_folder.as_deref());
                                 let presets = saved.sparse_presets;
@@ -3507,7 +3510,15 @@ impl Desktop {
                                                     );
                                                 }
                                             }
-                                            let (opening, argv, title) = creation::Opening::prepare(chat, setup.as_ref(), *agent, argv);
+                                            if let (Some(key), Some(choice)) = (key, source.issue_choice()) {
+                                                let kept = &mut self.settings.issue_commands;
+                                                kept.remove(key);
+                                                if choice.trust && choice.run {
+                                                    kept.insert(key.to_owned(), choice.script.clone());
+                                                }
+                                            }
+                                            let (mut opening, argv, title) = creation::Opening::prepare(chat, setup.as_ref(), *agent, argv);
+                                            opening.issue = source.issue_line();
                                             create = Some(NewWorktree {
                                                 opening,
                                                 source: source.clone(),
@@ -3849,9 +3860,8 @@ impl Desktop {
         // The source control panel and the changes tab both read these.
         self.review.upstream = self.settings.compare_upstream;
         self.review.staged_first = self.settings.staged_first;
-        self.review.commit_agent = self.commit_agent();
-        let agent = self.review.commit_agent.clone();
-        pulls::Writing::begin_frame(ctx, agent, &self.settings);
+        let project = self.project.as_ref().map(|p| p.path.clone());
+        self.lend_writing(ctx, project.as_deref());
         let s = &self.settings;
         let [r, g, b] = s.sidebar_tint;
         theme::set_sidebar_tint(
@@ -6321,6 +6331,7 @@ mod tests {
             harness.state_mut().settings_project = Some(sidebar::ProjectPage {
                 icon: Default::default(),
                 setup: Default::default(),
+                own: Default::default(),
                 mcp: Default::default(),
                 project: project.clone(),
                 bare: false,
@@ -8764,6 +8775,7 @@ mod tests {
             harness.state_mut().settings_project = Some(sidebar::ProjectPage {
                 icon: Default::default(),
                 setup: Default::default(),
+                own: Default::default(),
                 mcp: Default::default(),
                 project: project.clone(),
                 bare: false,

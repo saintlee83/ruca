@@ -232,11 +232,9 @@ impl Desktop {
             flow.pending = None;
             match result {
                 Ok(preview) => {
-                    let template = self
-                        .settings
-                        .action_recipes
-                        .get("handoff")
-                        .map(String::as_str);
+                    // The dialog is for the open workspace.
+                    let project = self.project.as_ref().map(|p| &*p.path);
+                    let template = self.settings.recipe(project, "handoff");
                     launch.prompt = crate::recipes::render(template, &preview.snapshot.prompt);
                     let agent = flow.destination;
                     launch.chosen = agent;

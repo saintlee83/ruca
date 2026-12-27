@@ -124,3 +124,68 @@ fn a_link_or_a_file_that_is_not_text_is_no_script() -> io::Result<()> {
     }
     Ok(())
 }
+
+#[test]
+fn a_local_archive_script_comes_before_the_repository_s_as_a_setup_does() -> io::Result<()> {
+    let (_temp, store, project) = fixture()?;
+    let archive = |store: &Store| text(store.archive_script(&project));
+    assert_eq!(archive(&store), None);
+    fs::write(
+        project.path.join(CONFIG),
+        "scripts:\n  archive: echo shared\n",
+    )?;
+    assert_eq!(archive(&store), Some((CONFIG, "echo shared".to_owned())));
+    let key = project.path.to_string_lossy();
+    let save = |settings: serde_json::Value| {
+        let saved = serde_json::json!({"settings": settings});
+        fs::write(
+            store.profile_dir().join("desktop.json"),
+            serde_json::to_vec(&saved)?,
+        )
+    };
+    save(serde_json::json!({"local_archive": {key.as_ref(): " echo local\n", "/other": "x"}}))?;
+    let local = Some(("local settings", "echo local".to_owned()));
+    assert_eq!(archive(&store), local);
+    // It stands also where the repository's file cannot be read.
+    fs::write(project.path.join(CONFIG), "scripts: [")?;
+    assert_eq!(archive(&store), local);
+    save(serde_json::json!({"local_archive": {"/other": "x"}}))?;
+    assert!(store.archive_script(&project).is_err());
+    Ok(())
+}
+
+#[test]
+fn the_repository_s_issue_command_stays_known_beside_the_profile_s_own() -> io::Result<()> {
+    let (_temp, store, project) = fixture()?;
+    let commands = || -> io::Result<_> {
+        let hooks = store.repo_hooks(&project, None)?;
+        let (runs, shared) = (Ok(hooks.issue_command), Ok(hooks.shared_issue_command));
+        Ok((text(runs), text(shared)))
+    };
+    let found = |source, content: &str| Some((source, content.to_owned()));
+    fs::write(project.path.join(CONFIG), "issueCommand: shared\n")?;
+    let shared = found(CONFIG, "shared");
+    assert_eq!(commands()?, (shared.clone(), shared));
+    let folder = project.path.join(".orca");
+    fs::create_dir(&folder)?;
+    fs::write(folder.join("issue-command"), "of the checkout")?;
+    let shared = found(".orca/issue-command", "of the checkout");
+    assert_eq!(commands()?, (shared.clone(), shared.clone()));
+    store.set_issue_command(&project.path, Some("own".into()))?;
+    assert_eq!(commands()?, (found("ruca profile", "own"), shared));
+    // A file that is refused is no reason to lose the own command, only the other.
+    fs::remove_file(folder.join("issue-command"))?;
+    fs::create_dir(folder.join("issue-command"))?;
+    assert_eq!(commands()?, (found("ruca profile", "own"), None));
+    store.set_issue_command(&project.path, None)?;
+    assert!(commands().is_err());
+    // The CLI prints what it always has.
+    fs::remove_dir(folder.join("issue-command"))?;
+    let printed = serde_json::to_value(store.repo_hooks(&project, None)?)?;
+    let printed = printed.as_object().unwrap().keys();
+    assert_eq!(
+        printed.collect::<Vec<_>>(),
+        ["archive", "issueCommand", "setup"]
+    );
+    Ok(())
+}

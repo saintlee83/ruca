@@ -370,3 +370,29 @@ fn delete_all_stops_when_a_workspace_comes_up_below_while_it_runs() -> io::Resul
     assert!(says(&h, "3 workspaces are nested under it."));
     Ok(())
 }
+
+#[test]
+fn a_local_script_runs_in_place_of_the_repository_s_and_is_asked_about_too() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let (root, ran) = (root.path(), root.path().join("ran"));
+    let (mut h, topic) = window(root)?;
+    archive_script(root, "echo shared >> ../ran")?;
+    let project = h.state().project.clone().unwrap();
+    let key = project.path.to_string_lossy().into_owned();
+    let settings = &mut h.state_mut().settings;
+    let trusted = "echo shared >> ../ran".to_owned();
+    settings.archive_scripts.insert(key.clone(), trusted);
+    let local = "echo local >> ../ran".to_owned();
+    settings.local_archive.insert(key.clone(), local.clone());
+    ask(&mut h, &topic.path);
+    assert!(says(&h, "echo local") && says(&h, "local settings") && !says(&h, "echo shared"));
+    // That the other was trusted says nothing about this one.
+    assert_eq!(ticked(&h), (false, false));
+    tick(&mut h, RUN);
+    tick(&mut h, "Always trust");
+    delete(&mut h, "Delete");
+    assert!(!topic.path.exists());
+    assert_eq!(fs::read_to_string(&ran)?, "local\n");
+    assert_eq!(h.state().settings.archive_scripts[&key], local);
+    Ok(())
+}

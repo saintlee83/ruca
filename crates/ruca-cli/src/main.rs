@@ -1773,8 +1773,8 @@ fn run(cli: Cli) -> io::Result<i32> {
             // It takes the user's agreement to the script as it is, which only the app asks for.
             if !cli.json
                 && store
-                    .repo_hooks(&p, None)
-                    .is_ok_and(|hooks| hooks.archive.is_some())
+                    .archive_script(&p)
+                    .is_ok_and(|script| script.is_some())
             {
                 eprintln!(
                     "warning: the project's archive script did not run. The desktop app shows it and runs it on request before it deletes a workspace."

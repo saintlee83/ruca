@@ -10,6 +10,8 @@ mod layout;
 pub(crate) mod mcp;
 mod panes;
 pub(crate) mod project;
+pub(crate) mod rules;
+pub(crate) mod scripts;
 mod scrollback;
 pub(crate) mod setup;
 mod visit;
@@ -530,6 +532,20 @@ enum ShortcutChange {
 /// The sub-page of General that holds the workspace folder.
 pub(crate) const WORKSPACE_FOLDER: &str = "Workspace folder";
 
+/// A single setting the search found, under its page.
+fn found_row(ui: &mut Ui, fill: RowFill, setting: &str) -> egui::Response {
+    let (rect, response) = controls::row(ui, 28.0, false, true, fill, setting);
+    controls::text(
+        ui,
+        pos2(rect.left() + 38.0, rect.center().y),
+        rect.width() - 46.0,
+        setting,
+        theme::sans(12.5),
+        theme::palette(ui.ctx()).muted_foreground,
+    );
+    response
+}
+
 /// Orca's settings navigation row: a name, what it is set to, and a chevron to its page.
 fn nav_row(ui: &mut Ui, title: &str, detail: &str) -> egui::Response {
     let p = theme::palette(ui.ctx());
@@ -830,29 +846,6 @@ impl Desktop {
                 );
             }
         });
-        if let Some(script) = &page.setup.archive {
-            let title = "Archive script";
-            group(ui, title, |ui| {
-                quiet(ui, script.source);
-                quiet(
-                    ui,
-                    "It runs only if it is ticked in the dialog that deletes a workspace.",
-                );
-                egui::ScrollArea::vertical()
-                    .id_salt(title)
-                    .max_height(120.0)
-                    .show(ui, |ui| {
-                        ui.add(
-                            egui::Label::new(
-                                RichText::new(&script.content)
-                                    .font(theme::mono(12.0))
-                                    .weak(),
-                            )
-                            .wrap(),
-                        );
-                    });
-            });
-        }
         // Orca's Worktree shared paths, saved as each is added or removed.
         let mut shared = None;
         if git && !page.bare {
@@ -954,6 +947,17 @@ impl Desktop {
             group(ui, "Setup script", |ui| {
                 page.setup.show(ui, &self.store, &page.project);
             });
+            page.own.show_archive(ui);
+            page.own.show_issue(ui);
+        }
+        page.own.show_group(ui);
+        let able = self.agents.iter().map(|a| a.id);
+        let able: Vec<_> = able
+            .filter(|id| crate::review::headless_args(id, None).is_some())
+            .collect();
+        page.own.show_ai(ui, &self.settings, &able);
+        if git {
+            page.own.show_pulls(ui, &self.settings);
         }
         let config = mcp_root.and_then(|root| page.mcp.show(ui, &root));
         #[cfg(unix)]
@@ -1196,17 +1200,7 @@ impl Desktop {
                                     !wanted.is_empty() && pane.matches_setting(s, &wanted)
                                 });
                                 for setting in found {
-                                    let (rect, response) =
-                                        controls::row(ui, 28.0, false, true, fill, setting);
-                                    controls::text(
-                                        ui,
-                                        pos2(rect.left() + 38.0, rect.center().y),
-                                        rect.width() - 46.0,
-                                        setting,
-                                        theme::sans(12.5),
-                                        p.muted_foreground,
-                                    );
-                                    if response.clicked() {
+                                    if found_row(ui, fill, setting).clicked() {
                                         self.settings_pane = *pane;
                                         self.leave_project_page(ui.ctx());
                                         self.settings_sub = general::destination(*pane, setting);
@@ -1220,14 +1214,11 @@ impl Desktop {
                             ui.add_space(16.0);
                         }
                         // Orca's Projects: a page per project.
-                        let projects: Vec<_> = self
-                            .projects
-                            .iter()
-                            .filter(|p| {
-                                wanted.is_empty() || p.name.to_lowercase().contains(&wanted)
-                            })
-                            .cloned()
-                            .collect();
+                        let mut projects = self.projects.clone();
+                        projects.retain(|p| {
+                            p.name.to_lowercase().contains(&wanted)
+                                || !rules::found(self, p, &wanted).is_empty()
+                        });
                         if !projects.is_empty() {
                             shown = true;
                             ui.add_space(4.0);
@@ -1279,9 +1270,17 @@ impl Desktop {
                             if response.clicked() {
                                 self.settings_target = None;
                                 self.settings_sub = None;
-                                self.open_project_page(ui.ctx(), project);
+                                self.open_project_page(ui.ctx(), project.clone());
                             }
                             ui.add_space(4.0);
+                            for setting in rules::found(self, &project, &wanted) {
+                                if found_row(ui, fill, setting).clicked() {
+                                    self.settings_sub = None;
+                                    self.settings_target = Some((setting.to_owned(), None));
+                                    self.open_project_page(ui.ctx(), project.clone());
+                                }
+                                ui.add_space(2.0);
+                            }
                         }
                         if !shown {
                             ui.label(

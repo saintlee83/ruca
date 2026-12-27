@@ -2,6 +2,7 @@
 pub(crate) mod base_fetch;
 mod composer;
 pub(crate) mod file_drop;
+mod issue_command;
 mod lookup;
 pub(crate) mod naming;
 pub(crate) use lookup::Lookup;

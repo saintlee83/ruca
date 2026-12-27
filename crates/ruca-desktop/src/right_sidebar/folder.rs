@@ -531,6 +531,9 @@ impl Desktop {
             self.attached_changes(ui, &folder, &items[0], false);
         }
         self.review.turn_to(None);
+        // Others draw after it, for the open project.
+        let project = self.project.as_ref().map(|p| p.path.clone());
+        self.lend_writing(ui.ctx(), project.as_deref());
     }
 
     /// Source Control of one attached checkout. What it asks for opens its own workspace.
@@ -543,6 +546,7 @@ impl Desktop {
     ) {
         let checkout = &item.workspace.path;
         self.review.turn_to(Some(item));
+        self.lend_writing(ui.ctx(), Some(&item.project.path));
         self.share_known_pulls(checkout);
         let tree = &mut self.settings.source_control_tree;
         let (open, asked) = ui

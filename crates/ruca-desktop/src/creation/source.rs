@@ -32,6 +32,8 @@ pub(crate) struct Source {
     pub board_status: Option<String>,
     pub folder: Option<(ruca_workspace::folders::FolderRegistration, String)>,
     pub skip_attach: bool,
+    /// The project's issue command as it was read with the dialog, and what to do with it.
+    pub issue_command: Option<SetupChoice>,
     pub(super) outside_folder: bool,
     pub(super) proposals: BTreeMap<PathBuf, Proposal>,
     pub(super) setup_before_review: Option<(bool, bool)>,

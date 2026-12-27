@@ -284,15 +284,14 @@ impl Desktop {
             return;
         };
         let store = self.store.clone();
-        let trusted = along::trusted(&self.settings, &project);
+        let known = along::Known::of(&self.settings, &project);
         // In place of the look at another worktree.
         self.removal = Some((
             project.clone(),
             Job::start(ctx, move || {
                 let plan = store.preview_removal(&project, &path)?;
                 let below = below(&store, &project, &path)?;
-                let trusted = trusted.as_deref();
-                let mut along = Along::look(&store, &project, &plan, trusted, back);
+                let mut along = Along::look(&store, &project, &plan, &known, back);
                 along.nested = below.len();
                 if plan.removable_without_children {
                     let below = below.iter();
