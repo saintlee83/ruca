@@ -1,6 +1,6 @@
 # Desktop UI implementation plan
 
-On December 27, 2026, **448 of 496 planned desktop UI tasks were complete (90.3%)**. Another 43 were partially implemented and 5 had yet to start. Each task counts once, regardless of size. These counts cover 37 phases. The original feature audit below used a different unit of measurement.
+On December 27, 2026, **449 of 497 planned desktop UI tasks were complete (90.3%)**. Another 43 were partially implemented and 5 had yet to start. Each task counts once, regardless of size. These counts cover 37 phases. The original feature audit below used a different unit of measurement.
 
 The November 30, 2026 audit grouped the user-facing features in Orca’s renderer (`ref/orca`) into 13 areas. A second reviewer checked each area against Ruca’s `orca-ui-rebuild` branch. Even a small difference in wording or layout counted as a partial match. The table records that initial audit. The numbered phases below track subsequent work.
 
@@ -155,7 +155,7 @@ Terminal fidelity and terminal settings; UI-only except vt100 callbacks — 12 t
 
 ### 8. New workspace dialog
 
-The main create flow; every field reuses Store creation, refs, hooks and presets — 12 tasks (S 4 · M 7 · L 1)
+The main create flow; every field reuses Store creation, refs, hooks and presets — 13 tasks (S 4 · M 8 · L 1)
 
 - ✓ [S] Title the dialog per target, submit on Cmd+Enter with a key hint and spinner — `main.rs Form::Worktree, sidebar.rs open_worktree_form` — The sidebar shows progress in the Creating workspace… row.
 - ✓ [M] Add the Project picker with recent and registered Git projects and an Add project entry — `main.rs`, `sidebar.rs`. The folder workspace dialog belongs to the selected project group.
@@ -169,6 +169,7 @@ The main create flow; every field reuses Store creation, refs, hooks and presets
 - ✓ [S] Add Create more and an in-dialog error card with Reopen draft — `main.rs finish_creation` — Errors appear in a toast with Reopen draft.
 - ✓ [L] Show a chat composer while a worktree is being created — `creation/composer.rs`, `chat/creation.rs`. Queued prompts wait for the checkout and any required setup. Unsent text remains a draft.
 - ✓ [M] Name an unnamed workspace and its branch after the first prompt — `creation/naming.rs`, `terminal/work.rs`, `auto_name/made_up.rs` in ruca-workspace — A setting, off by default. The folder keeps its name. In a terminal, a typed prompt counts only where the agent's own reports say that it took it.
+- ✓ [M] Run a project's issue command in a workspace created from a GitHub or GitLab issue — `creation/issue_command.rs`, `creation/setup.rs` — Runs in its own terminal, only after the user agrees to its exact text. macOS and Linux only.
 
 ### 9. Adding projects, groups and folders
 
@@ -189,7 +190,7 @@ Settings chrome and the default-visible sections that need no new backend — 15
 - ✓ [M] Add breadcrumb header, section descriptions, group cards and switch rows — `settings.rs, settings/layout.rs, settings/panes.rs` — Every section and the project page use bordered groups with titles, descriptions and switch rows. Search results can open Workspace folder settings directly.
 - ✓ [M] Search single settings with highlight-and-scroll and Esc clears — `settings.rs`
 - ✓ [S] Lay out Orca's settings groups with badges — `settings.rs GROUPS` — None of Ruca's current settings entries call for a badge.
-- ✓ [M] List projects in the settings sidebar with a page per project, and word the formatter row — `settings.rs, settings/project.rs, settings/worktree_location.rs, settings/fork_sync.rs, sidebar.rs` — A project's page saves with Save or when it is left. Refused edits come back when it is reopened. It has a folder of its own for new worktrees and, for a fork on GitHub, Sync now. Open: Orca's automatic sync and environment variables.
+- ✓ [M] List projects in the settings sidebar with a page per project, and word the formatter row — `settings.rs`, `settings/project.rs`, `settings/rules.rs`, `settings/scripts.rs`, `settings/worktree_location.rs`, `settings/fork_sync.rs`, `sidebar.rs` — A project's page saves with Save or when it is left. Refused edits come back when it is reopened. It has a folder of its own for new worktrees and, for a fork on GitHub, Sync now. It can have its own Source Control AI, pull request defaults, archive script, issue command and folder group setup. Open: Orca's automatic sync, environment variables and default Jira project.
 - ✓ [S] Move Workspace folder into a sub-page with relative paths — `settings.rs, main.rs workspace_destination`
 - ✓ [S] Add autosave delay, Format on save, final newline and EOL — `settings.rs, main.rs autosave, document.rs`
 - ✓ [M] Add editor font, size, weight, line height and ligatures, word wrap default, inline blame and a blame hover card — `editor_text.rs, fonts.rs, settings.rs, workbench.rs, workbench/word_wrap.rs, blame.rs` — Font fields suggest installed fonts by the names in their files. A variable font has only its default weight, and diffs do not join operators. Lines are wrapped by default, as in Orca. With Editor word wrap off, each line is one row and the pane scrolls sideways beside the line numbers. The change view follows Diff word wrap. Option+Z or Alt+Z switches it, and Diff word wrap in a comparison.
