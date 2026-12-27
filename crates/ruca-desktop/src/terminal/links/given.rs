@@ -1,7 +1,7 @@
 //! Links that a program gives its text with OSC 8. What the text says and where it leads can
 //! differ, so the target is told before it opens.
 use super::{Position, Scope, positive};
-use crate::chat::details::host_name;
+use crate::chat::{details::host_name, hidden};
 use crate::terminal::{Link, Screen};
 use std::ops::Range;
 use std::path::{Path, PathBuf};
@@ -59,8 +59,9 @@ fn position(fragment: &str) -> Option<Position> {
     Position::from_one_based(number(text)?, column)
 }
 
-/// Where a link leads, for the user to read. The start of an address says whose it is, but for a
-/// name before an `@`: that can look like the host, and push it out of sight.
+/// Where a link leads, for the user to read, with what would hide in it. The start of an address
+/// says whose it is, but for a name before an `@`: that can look like the host, and push it out of
+/// sight. The end of a path says what opens.
 pub(in crate::terminal) fn told(link: &Link) -> String {
     const MOST: usize = 300;
     let line = |path: std::path::Display, at: Option<Position>| match at {
@@ -87,9 +88,17 @@ pub(in crate::terminal) fn told(link: &Link) -> String {
             line(path.display(), place.source.position)
         }
     };
-    match text.char_indices().nth(MOST) {
-        Some((end, _)) => format!("{}…", &text[..end]),
-        None => text,
+    let text = hidden::reveal(&text);
+    let over = text.chars().count().saturating_sub(MOST);
+    let byte = |at| {
+        text.char_indices()
+            .nth(at)
+            .map_or(text.len(), |(byte, _)| byte)
+    };
+    match link {
+        _ if over == 0 => text,
+        Link::Url(_) => format!("{}…", &text[..byte(MOST)]),
+        _ => format!("…{}", &text[byte(over)..]),
     }
 }
 
@@ -211,6 +220,21 @@ mod tests {
             }
             let long = open(&format!("https://example.org/{}", "a".repeat(3000))).unwrap();
             assert_eq!(told(&long).chars().count(), 301);
+            assert!(told(&long).starts_with("https://example.org/a"));
+            // Of a path the name of the file stays, and nothing hides in it.
+            let named = |path: String| {
+                told(&Link::File(super::super::Source {
+                    path: path.into(),
+                    position: Position::from_one_based(3, None),
+                }))
+            };
+            let deep = named(format!("{}/evil.rs", "한/".repeat(400)));
+            assert!(deep.starts_with('…') && deep.ends_with("/evil.rs:3"));
+            assert_eq!(deep.chars().count(), 301);
+            assert_eq!(
+                named("ma\u{200b}in\u{202e}sr.rs".into()),
+                "ma⟨U+200B⟩in⟨U+202E⟩sr.rs:3"
+            );
         })
     }
 

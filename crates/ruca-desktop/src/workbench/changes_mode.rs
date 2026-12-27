@@ -7,7 +7,6 @@ use egui::{Context, Id, Ui};
 use layout::Display;
 use ruca_workspace::comparison::{editor, file::valid_path};
 use std::path::Path;
-use std::task::Poll;
 
 pub(super) fn available(root: &Path, doc: &Document, untitled: bool) -> bool {
     if untitled || doc.read_only || !valid_path(&crate::slash_path(&doc.path)) {
@@ -129,6 +128,8 @@ pub(crate) struct Mode {
     job: Option<Job<Head>>,
     head: Option<Result<Head, String>>,
     shown: bool,
+    /// The editor was sent to a place in the text while Git read.
+    pub sought: bool,
 }
 
 struct Head {
@@ -139,7 +140,6 @@ struct Head {
 }
 
 impl Mode {
-    /// The comparison, `None` where the file is shown without one, or pending while Git reads.
     pub(super) fn prepare(
         &mut self,
         ui: &mut Ui,
@@ -147,7 +147,7 @@ impl Mode {
         doc: &Document,
         generation: u64,
         split: &mut bool,
-    ) -> Poll<Option<&mut Display>> {
+    ) -> Option<&mut Display> {
         if self.generation != Some(generation) {
             // Dropping the old receiver ensures an out-of-date Git read
             // cannot replace a newer HEAD or a different file.
@@ -236,13 +236,14 @@ impl Mode {
             }
         });
         ui.separator();
-        match &mut self.head {
-            None => Poll::Pending,
-            Some(Ok(head)) if !limited => {
-                self.shown = true;
-                Poll::Ready(Some(&mut head.display))
-            }
-            Some(_) => Poll::Ready(None),
+        if limited {
+            return None;
         }
+        let head = self.head.as_mut()?.as_mut().ok()?;
+        self.shown = true;
+        if std::mem::take(&mut self.sought) {
+            head.display.seek_cursor();
+        }
+        Some(&mut head.display)
     }
 }

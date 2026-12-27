@@ -771,3 +771,46 @@ fn a_path_opens_once_it_was_told_where_it_leads() -> io::Result<()> {
     session_title::TEST_HOME.set(None);
     Ok(())
 }
+
+#[test]
+fn the_margin_beside_the_last_column_is_not_the_start_of_the_next_row() -> io::Result<()> {
+    let temp = tempfile::tempdir()?;
+    let script = "printf 'https://example.org/%0200d\\nend' 0; read -r _";
+    let (store, session) = start(temp.path(), script)?;
+    wait(|| shows(&session.0, "end"));
+    let pane = Terminal::attach(store.open(session.0.id())?)?;
+    let input = pane.input_id();
+    let mut h = drawn(pane, temp.path(), vec![], 500.);
+    let font = theme::terminal_font(&h.ctx);
+    let tall = theme::terminal_prefs(&h.ctx).line_height.max(0.8);
+    let cell = h
+        .ctx
+        .fonts(|f| egui::vec2(f.glyph_width(&font, 'M'), f.row_height(&font) * tall));
+    // Room for half a column more than there are.
+    let around = 500. - h.ctx.read_response(input).unwrap().rect.width();
+    h.set_size(egui::vec2(around + 8. + 40.5 * cell.x, 300.));
+    wait(|| {
+        h.step();
+        let size = h.state().0.session.with_screen(|s| s.size().1.get());
+        size == 40
+    });
+    h.input_mut().modifiers = Modifiers::COMMAND;
+    for (column, links) in [(39.5, 1), (40.25, 0)] {
+        let corner = h.ctx.read_response(input).unwrap().rect.min + egui::Vec2::splat(4.);
+        let at = corner + egui::vec2(column, 0.5) * cell;
+        h.input_mut().events.push(Event::PointerMoved(at));
+        h.step();
+        for pressed in [true, false] {
+            h.input_mut().events.push(Event::PointerButton {
+                pos: at,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: Modifiers::COMMAND,
+            });
+        }
+        h.step();
+        let opened = std::mem::take(&mut h.state_mut().1);
+        assert_eq!(opened.len(), links, "{column}");
+    }
+    Ok(())
+}

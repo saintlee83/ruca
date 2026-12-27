@@ -176,7 +176,7 @@ fn changes_mode_keeps_the_actual_buffer_selection_and_save_target_in_both_layout
 }
 
 #[test]
-fn a_line_asked_for_while_the_changes_load_comes_before_the_first_change() -> io::Result<()> {
+fn a_line_asked_for_while_the_changes_load_stays_in_view_and_typing_goes_on() -> io::Result<()> {
     for side in [false, true] {
         let temp = tempfile::tempdir()?;
         let mut h = fixture(temp.path())?;
@@ -202,17 +202,24 @@ fn a_line_asked_for_while_the_changes_load_comes_before_the_first_change() -> io
         let tabs = app.benches.get_mut(&root).unwrap();
         tabs.changes.entry(file.into()).or_default();
         app.go_to(&ctx, &root, file, line);
-        let id = editor_view::id(&root, Path::new("right.txt")).with("changes-scroll");
+        h.step();
+        // The cursor is there at once, and what is typed before Git answers stays at it.
+        let at = "new\n".len() + 298 * "line\n".len();
+        assert_eq!(selection(&h, "right.txt"), at..at);
+        type_text(&mut h, "x");
         let deadline = Instant::now() + Duration::from_secs(30);
-        let shown = |h: &Window| h.ctx.data(|d| d.get_temp::<egui::Vec2>(id));
-        while shown(&h).is_none() {
+        while h.query_by_label_contains("Unsaved edits").is_none() {
             assert!(Instant::now() < deadline, "the comparison never came");
-            h.run_steps(1);
+            h.step();
             std::thread::sleep(Duration::from_millis(5));
         }
         h.run_steps(20);
-        let at = "new\n".len() + 298 * "line\n".len();
-        assert_eq!(selection(&h, "right.txt"), at..at);
+        assert_eq!(selection(&h, "right.txt"), at + 1..at + 1);
+        let doc = &h.state().explorer.as_ref().unwrap().documents;
+        let doc = doc.iter().find(|doc| doc.path == file).unwrap();
+        assert_eq!(doc.text.find('x'), Some(at));
+        let id = editor_view::id(&root, file).with("changes-scroll");
+        let shown = |h: &Window| h.ctx.data(|d| d.get_temp::<egui::Vec2>(id));
         let row = h.ctx.read_response(source(&h, "right.txt").id).unwrap();
         let pane = row.interact_rect.height();
         let lines = shown(&h).unwrap().y / (row.rect.height() / 402.);

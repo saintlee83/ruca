@@ -47,7 +47,8 @@ fn folded(name: &OsStr) -> String {
 fn inside<'a>(path: &'a Path, folder: &Path) -> Option<&'a Path> {
     let mut rest = path.components();
     for name in folder.components() {
-        if folded(rest.next()?.as_os_str()) != folded(name.as_os_str()) {
+        let part = rest.next()?;
+        if part != name && folded(part.as_os_str()) != folded(name.as_os_str()) {
             return None;
         }
     }
@@ -104,7 +105,7 @@ impl Scope {
             None => from.join(name),
         };
         // First by the name alone: a path elsewhere, such as on a server, is never touched.
-        let mut path = PathBuf::new();
+        let (mut path, mut steps) = (PathBuf::new(), vec![]);
         for part in named.components() {
             match part {
                 Component::CurDir => {}
@@ -113,7 +114,10 @@ impl Scope {
                         return None;
                     }
                 }
-                part => path.push(part),
+                part => {
+                    path.push(part);
+                    steps.push(path.clone());
+                }
             }
         }
         let workspace = self.owner(&path)?;
@@ -124,10 +128,17 @@ impl Scope {
         {
             return None;
         }
+        // No link in a workspace is followed, not even to see where it leads: that can be a server
+        // too. What leads to a workspace is the user's own.
+        let above = |step: &Path| self.all().any(|w| inside(w, step).is_some());
+        let plain = |step: &Path| fs::symlink_metadata(step).is_ok_and(|m| !m.is_symlink());
+        if !steps.iter().all(|step| above(step) || plain(step)) {
+            return None;
+        }
         let found = named.canonicalize().ok()?;
         let root = workspace.canonicalize().ok()?;
         let real = found.strip_prefix(&root).ok()?;
-        // Another path than the one printed was reached through a link. Only the spelling may differ.
+        // Only the spelling may differ. Otherwise a link came in between just now.
         if folded(real.as_os_str()) != folded(named_inside.as_os_str()) {
             return None;
         }

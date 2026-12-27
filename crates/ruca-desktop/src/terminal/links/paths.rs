@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 
 /// How long an answer keeps the next question waiting.
 const PATIENCE: Duration = Duration::from_secs(2);
-/// Workers a pane leaves behind on disks that do not answer.
+/// Workers a pane leaves behind, as on disks that do not answer.
 // shortcut: with so many of them the pane asks no more until one ends, count them for all panes if threads ever run out.
 const STUCK: usize = 3;
 
@@ -64,6 +64,8 @@ impl Paths {
     /// The disk is asked again when the command key is held the next time.
     pub(in crate::terminal) fn forget(&mut self) {
         self.known = None;
+        // What a worker still finds out is as old as that.
+        self.stuck.extend(self.asked.take().map(|(_, job, _)| job));
     }
 
     /// Where the text leads, and whether the user could read that before this frame. `ask` has
@@ -165,6 +167,39 @@ mod tests {
         paths.forget();
         paths.lead(&ctx, moved, count);
         assert_eq!(asked.get(), 3);
+    }
+
+    #[test]
+    fn what_was_asked_before_the_key_was_let_go_is_asked_again() {
+        let ctx = Context::default();
+        let mut paths = Paths::default();
+        let question = || (Text::Given(0..4, "a".into()), PathBuf::from("/w"));
+        let mut held = vec![];
+        for _ in 0..STUCK {
+            let (free, wait) = mpsc::channel::<()>();
+            held.push(free);
+            let old = |_| {
+                Job::start(&ctx, move || {
+                    let _ = wait.recv();
+                    Ok(Some((0..4, link("old"))))
+                })
+            };
+            assert_eq!(paths.lead(&ctx, question(), old), None);
+            paths.forget();
+        }
+        // The key pressed again and again does not pile up workers either.
+        paths.lead(&ctx, question(), |_| panic!("too many workers"));
+        held.clear();
+        let until = Instant::now() + Duration::from_secs(30);
+        let new = |_| Job::start(&ctx, || Ok(Some((0..4, link("new")))));
+        let found = loop {
+            assert!(Instant::now() < until);
+            if let Some((_, found, _)) = paths.lead(&ctx, question(), new) {
+                break found;
+            }
+            std::thread::sleep(Duration::from_millis(2));
+        };
+        assert_eq!(found, link("new"));
     }
 
     #[test]

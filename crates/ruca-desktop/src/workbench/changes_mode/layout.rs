@@ -12,8 +12,9 @@ const MAX_CHARS: usize = 6_000_000;
 pub(crate) struct Display {
     original: String,
     version: Id,
-    /// Go to the first change, or the selected text, when it is shown.
     pub reveal: bool,
+    /// Where the cursor was sent is shown then, and not the first change.
+    sought: bool,
     /// The widest original line seen. What can be scrolled to must not change with those in view.
     widest: f32,
     plan: Option<Plan>,
@@ -131,10 +132,16 @@ impl Display {
         Self {
             version: Id::new(&original),
             reveal,
+            sought: false,
             widest: 0.,
             original,
             plan: None,
         }
+    }
+
+    /// Has the cursor in view once this is drawn, whose rows are not where they were without it.
+    pub fn seek_cursor(&mut self) {
+        (self.reveal, self.sought) = (true, true);
     }
 
     pub fn identical(&self, draft: &str) -> bool {
@@ -211,7 +218,7 @@ impl Display {
                 .state
                 .cursor
                 .char_range()
-                .filter(|r| !r.is_empty())
+                .filter(|r| self.sought || !r.is_empty())
                 .map(|r| output.galley.pos_from_cursor(r.primary).center().y);
             let changed = plan
                 .bands

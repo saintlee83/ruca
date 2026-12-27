@@ -107,7 +107,10 @@ impl Desktop {
             Command::HistoryBack => self.visited_at > 0,
             Command::HistoryForward => self.visited_at + 1 < self.visited.len(),
             Command::PreviousWorkspace | Command::NextWorkspace => {
-                self.card_order.len() > 1 && self.visible_workspace_position().is_some()
+                let away = self.page != Page::Workbench;
+                let listed = self.listed_order();
+                let mut paths = listed.iter().map(|(_, path)| path);
+                paths.any(|path| away || self.workspace.as_ref() != Some(path))
             }
             Command::ToggleBoard => self.settings.workspace_board,
             Command::OpenTasks => {

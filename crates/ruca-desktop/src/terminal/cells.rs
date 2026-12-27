@@ -29,22 +29,22 @@ impl Line {
         let cols = screen.size().1.get();
         let here = screen.scrolled_rows() - screen.scrollback() + usize::from(row);
         let above = (1..=MOST.min(here))
-            .take_while(|n| screen.line_wrapped(here - n))
+            .take_while(|n| screen.line_wrapped(here - n).is_some())
             .count();
         let mut line = Self::default();
         for at in here - above..=here + MOST {
+            let start = line.bytes.len();
             line.add(cols, |col| screen.line_cell(at, col));
-            if !screen.line_wrapped(at) {
+            let Some(edge) = screen.line_wrapped(at) else {
                 break;
-            }
-            // The last column stays empty when a wide character did not fit there.
-            let end = (at + above + 1 - here) * usize::from(cols);
-            while line.bytes.len() + 1 < end {
+            };
+            while line.bytes.len() < start + usize::from(edge.min(cols)) {
                 line.space();
             }
-            if line.bytes.len() < end {
-                line.bytes.push(line.text.len()..line.text.len());
-            }
+            // Nothing was printed past the edge: a wide character did not fit in the last column,
+            // or the pane became wider since.
+            let end = line.text.len();
+            line.bytes.resize(start + usize::from(cols), end..end);
         }
         (line, above)
     }
@@ -109,7 +109,7 @@ impl Line {
     }
 
     fn word(&self, col: usize, separators: &str) -> Option<Range<usize>> {
-        // A column left empty at the end of a wrapped row ends no word.
+        // Columns left empty at the end of a wrapped row end no word.
         let part = |span: &Range<usize>| {
             self.text[span.clone()]
                 .chars()
@@ -238,6 +238,24 @@ mod tests {
             .find(|row| parser.screen().row_wrapped(*row))
             .unwrap();
         assert_eq!(Line::joined(parser.screen(), row + 1).0.text(), "ab    cde");
+    }
+
+    #[test]
+    fn a_broken_line_is_read_as_one_in_a_pane_that_became_wider() {
+        use std::num::NonZeroU16;
+        let n = |size| NonZeroU16::new(size).unwrap();
+        let mut parser = ruca_terminal::Parser::new(n(3), n(8), 10);
+        // The line of the cursor keeps its rows.
+        parser.process(b"src/long-name.rs:4");
+        parser.set_size(n(3), n(12));
+        let (line, above) = Line::joined(parser.screen(), 1);
+        assert_eq!((line.text(), above), ("src/long-name.rs:4", 1));
+        // The columns of the second row begin after all of the first.
+        assert_eq!(line.byte_at(12), Some(8));
+        for column in [0, 7, 12, 25] {
+            let word = line.link_word(column);
+            assert_eq!(word, Some((0..26, "src/long-name.rs:4")), "{column}");
+        }
     }
 
     #[test]

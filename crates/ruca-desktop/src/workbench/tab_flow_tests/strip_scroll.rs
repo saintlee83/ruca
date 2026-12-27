@@ -93,6 +93,46 @@ fn the_plain_wheel_scrolls_the_strip_under_the_pointer_and_nothing_else() -> io:
 }
 
 #[test]
+fn escape_leaves_a_dragged_tab_where_it_was() -> io::Result<()> {
+    let temp = tempfile::tempdir()?;
+    let (mut h, path) = full(temp.path(), false)?;
+    let tabs = |h: &Window| [false, true].map(|second| names(h, &path, second));
+    let before = tabs(&h);
+    let from = tab(&h, "left-1.png");
+    // Over its own strip, and over the work area, whose edge takes a tab to the other group.
+    for way in [vec2(250., 0.), vec2(0., 400.)] {
+        point(&mut h, from, Some(true));
+        point(&mut h, from + vec2(12., 0.), None);
+        point(&mut h, from + way, None);
+        h.key_press(Key::Escape);
+        h.run_steps(3);
+        point(&mut h, from + way, Some(false));
+        h.run_steps(4);
+        assert_eq!(tabs(&h), before, "{way:?}");
+    }
+    Ok(())
+}
+
+#[test]
+fn a_tab_dragged_past_the_outer_end_of_a_strip_goes_to_that_end() -> io::Result<()> {
+    let temp = tempfile::tempdir()?;
+    let (mut h, path) = full(temp.path(), false)?;
+    // Out of the window, or over a sidebar.
+    for (name, x) in [("left-1.png", -20.), ("right-1.png", 1460.)] {
+        let from = tab(&h, name);
+        point(&mut h, from, Some(true));
+        point(&mut h, from + vec2(12., 0.), None);
+        point(&mut h, pos2(x, from.y), None);
+        h.run_steps(200);
+        point(&mut h, pos2(x, from.y), Some(false));
+        h.run_steps(4);
+    }
+    assert_eq!(names(&h, &path, false).first().unwrap(), "left-1.png");
+    assert_eq!(names(&h, &path, true).last().unwrap(), "right-1.png");
+    Ok(())
+}
+
+#[test]
 fn a_dragged_tab_scrolls_its_own_strip_and_lands_at_the_end_in_view() -> io::Result<()> {
     for down in [false, true] {
         drag_in(down)?;
@@ -154,6 +194,8 @@ fn drag_in(down: bool) -> io::Result<()> {
     point(&mut h, to, Some(false));
     h.run_steps(4);
     assert!(names(&h, &path, true).contains(&"left-19.png".to_owned()));
+    // The groups stay beside or below each other.
+    assert_eq!(h.state().benches[&path].group.as_ref().unwrap().down, down);
 
     // The close button and the menu of a tab in the scrolled strip are its own.
     h.get_by_label("Close left-18.png").click();

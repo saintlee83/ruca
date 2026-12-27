@@ -132,6 +132,9 @@ fn no_link_on_the_disk_is_followed() -> io::Result<()> {
     symlink(root.join("there/docs"), root.join("here/docs"))?;
     symlink(root.join("outside/x/y"), root.join("here/away"))?;
     symlink(root.join("here/src"), root.join("here/again"))?;
+    // Where the disk tells the two apart, this link leads to its own name in lower case.
+    #[cfg(target_os = "linux")]
+    symlink(root.join("here/src"), root.join("here/SRC"))?;
     for word in [
         "../there/out",
         "../there/out/a.rs",
@@ -141,6 +144,8 @@ fn no_link_on_the_disk_is_followed() -> io::Result<()> {
         // Nor one that stays in the workspace, as the editor opens none.
         "again",
         "again/b.rs",
+        #[cfg(target_os = "linux")]
+        "SRC/b.rs",
         // Where the system goes is not where the name alone says.
         "away/../../there/a.rs",
     ] {

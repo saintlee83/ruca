@@ -1332,17 +1332,22 @@ impl Terminal {
             let text = match given {
                 Some((columns, uri)) => {
                     let on = above * width;
-                    links::Text::Given(columns.start + on..columns.end + on, uri)
+                    Some(links::Text::Given(
+                        columns.start + on..columns.end + on,
+                        uri,
+                    ))
                 }
-                None => links::Text::Printed(line, above * width + column),
+                // The rest of a column beside the last one is not the start of the next row.
+                None => {
+                    (column < width).then(|| links::Text::Printed(line, above * width + column))
+                }
             };
             // An address needs no disk. A path is looked up by a worker, and a click takes only
             // what the user could read before.
-            let address = text
-                .leads(None)
-                .map(|(columns, link)| (columns, link, true));
+            let address = text.as_ref().and_then(|text| text.leads(None));
+            let address = address.map(|(columns, link)| (columns, link, true));
             let found = address.or_else(|| {
-                let here = workspace.filter(|_| command)?;
+                let (text, here) = (text?, workspace.filter(|_| command)?);
                 let cwd = self.session.reported_dir().unwrap_or(&self.cwd);
                 let ctx = ui.ctx();
                 self.paths.lead(ctx, (text, cwd.to_owned()), |(text, cwd)| {

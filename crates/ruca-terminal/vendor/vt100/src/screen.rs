@@ -816,13 +816,12 @@ impl Screen {
         self.grid().line(line)?.get(col)
     }
 
-    /// Whether the text of a row counted that way goes on in the next one.
+    /// The column at which the text of a row counted that way goes on in the
+    /// next one, if it does.
     #[must_use]
-    pub fn line_wrapped(&self, line: usize) -> bool {
+    pub fn line_wrapped(&self, line: usize) -> Option<u16> {
         let next = self.grid().line(line + 1);
-        self.grid()
-            .line(line)
-            .is_some_and(|row| row.joins(next).is_some())
+        self.grid().line(line)?.joins(next)
     }
 
     /// Return a cell on the active drawing grid without moving the user's

@@ -65,7 +65,6 @@ use eframe::egui::{
 use ruca_sessions::Uuid;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
-use std::task::Poll;
 pub(crate) use terminal_launch::LaunchTarget;
 
 /// The largest file the editor colors.
@@ -1657,7 +1656,8 @@ impl Desktop {
             lit[place] = button.active || response.contains_pointer();
             if response.dragged() || response.drag_stopped() {
                 dragged = Some(i);
-                dropped = response.drag_stopped();
+                // Escape ends a drag too, and leaves the tab in its place.
+                dropped = response.drag_stopped() && ui.input(|i| i.pointer.any_released());
             }
             if let Some(action) = tab_menu::show(
                 &response,
@@ -1695,11 +1695,19 @@ impl Desktop {
         // strip can be the other group's.
         let over = dragged
             .and_then(|_| ui.ctx().pointer_latest_pos())
-            .filter(|at| match fronts {
-                Some(_) => header.contains(*at),
-                None => rects
-                    .first()
-                    .is_some_and(|tab| tab.y_range().contains(at.y)),
+            .filter(|at| {
+                let band = rects.first().map(|tab| tab.y_range());
+                band.is_some_and(|band| band.contains(at.y))
+                    && match &tabs.group {
+                        Some(group) if fronts.is_some() && !group.down => {
+                            if second == group.before {
+                                at.x < header.right()
+                            } else {
+                                at.x > header.left()
+                            }
+                        }
+                        _ => true,
+                    }
             });
         if let Some(at) = over.filter(|_| !dropped) {
             crate::right_sidebar::tree_drag::scroll_at_edge(ui, at, 0);
@@ -3290,24 +3298,8 @@ impl Desktop {
             reveal = Some(marker);
             focus = true;
         }
-        let comparison = self.workspace.as_deref().and_then(|root| {
-            let mode = self.benches.get_mut(root)?.changes.get_mut(&doc.path)?;
-            Some(mode.prepare(
-                ui,
-                root,
-                doc,
-                self.review.file_generation,
-                &mut self.settings.split_diff,
-            ))
-        });
-        // What is asked for waits while Changes loads, which would then go to the first change.
-        let ready = focused && !matches!(comparison, Some(Poll::Pending));
-        let mut display = match comparison {
-            Some(Poll::Ready(display)) => display,
-            _ => None,
-        };
         // A line asked for, once its file is the one shown.
-        if ready
+        if focused
             && self
                 .reveal_line
                 .as_ref()
@@ -3318,7 +3310,7 @@ impl Desktop {
             reveal = Some(at..at);
             focus = true;
         }
-        if ready
+        if focused
             && let Some(position) = ui.data_mut(|d| {
                 d.remove_temp::<crate::terminal::SourcePosition>(id.with("terminal-position"))
             })
@@ -3327,10 +3319,21 @@ impl Desktop {
             reveal = Some(at..at);
             focus = true;
         }
-        if ready && let Some(found) = self.search.take_place(&doc.path, &doc.text) {
+        if focused && let Some(found) = self.search.take_place(&doc.path, &doc.text) {
             reveal = Some(found);
             focus = true;
         }
+        let mut display = self.workspace.as_deref().and_then(|root| {
+            let mode = self.benches.get_mut(root)?.changes.get_mut(&doc.path)?;
+            mode.sought |= reveal.is_some();
+            mode.prepare(
+                ui,
+                root,
+                doc,
+                self.review.file_generation,
+                &mut self.settings.split_diff,
+            )
+        });
         if reveal.is_some()
             && let Some(display) = &mut display
         {
@@ -3402,11 +3405,14 @@ impl Desktop {
             let first = before.matches('\n').count() + 1;
             folds.reveal(first..=first + shown.matches('\n').count());
         }
+        // egui goes too far when it is asked again while the pane still moves, as once Git answers.
+        let awaited = display.as_ref().is_some_and(|display| display.reveal);
+        let at_once = changes && (awaited || reveal.is_some());
         let cursor = editor_view::scroll(
             ui,
             // `wrap` scrolls it further by this name.
             scroll_id,
-            egui::ScrollArea::both(),
+            egui::ScrollArea::both().animated(!at_once),
             |parent| {
                 wrap.clip_pane(parent);
                 let mut rect = parent.available_rect_before_wrap();
@@ -4277,7 +4283,7 @@ impl Desktop {
             Command::NextWorkspace => self.step_workspace(true),
             // Orca's Select workspace 1–9: the sidebar's workspace at that place.
             Command::SelectWorkspace(number) => {
-                if let Some((project, path)) = self.card_order.get(number - 1).cloned() {
+                if let Some((project, path)) = self.listed_order().into_iter().nth(number - 1) {
                     self.page = Page::Workbench;
                     self.next = Some(if self.project.as_ref() == Some(&project) {
                         Navigation::Workspace(path)

@@ -614,6 +614,7 @@ fn the_next_and_the_previous_workspace_open_from_the_other_pages() -> io::Result
         // As right after the start on such a page.
         h.state_mut().card_order.clear();
         h.run_steps(2);
+        assert!(h.state().palette_lists(Command::NextWorkspace));
         let key = match page {
             Page::Automations => Key::ArrowUp,
             _ => Key::ArrowDown,
@@ -626,9 +627,11 @@ fn the_next_and_the_previous_workspace_open_from_the_other_pages() -> io::Result
     // One step from a workspace that the list does not have goes to its end.
     let hidden = h.state().project.as_ref().unwrap().path.clone();
     h.state_mut().settings.hidden_projects = vec![hidden.to_string_lossy().into()];
+    assert!(h.state().palette_lists(Command::PreviousWorkspace));
     h.state_mut().step_workspace(false);
     h.run_steps(3);
     assert_eq!(open(&h), "beta");
+    assert!(!h.state().palette_lists(Command::PreviousWorkspace));
 
     // The only one stays as it is, with what was typed.
     h.state_mut()
@@ -656,6 +659,19 @@ fn the_next_and_the_previous_workspace_open_from_the_other_pages() -> io::Result
     h.run_steps(3);
     assert!(h.query_by_label("Unsaved Changes").is_none());
     assert!(h.state().page == Page::Tasks && h.state().has_edits());
+
+    // The number of a card counts too while the list is closed.
+    h.state_mut().explorer.as_mut().unwrap().documents[0].discard();
+    h.state_mut().page = Page::Workbench;
+    h.state_mut().sidebar_open = false;
+    h.state_mut().card_order.clear();
+    for (number, name) in [(1, "alpha"), (2, "beta")] {
+        let ctx = h.ctx.clone();
+        h.state_mut()
+            .run_command(&ctx, Command::SelectWorkspace(number));
+        h.run_steps(3);
+        assert_eq!(open(&h), name);
+    }
 
     // The list gets the keyboard on its open card, though it was not in view till now.
     h.state_mut().card_order.clear();
