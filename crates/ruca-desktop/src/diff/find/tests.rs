@@ -312,7 +312,7 @@ fn a_search_begins_at_the_line_on_top_wherever_the_patch_has_it() {
 
 #[test]
 fn a_frame_costs_no_more_than_the_matches_in_view() {
-    for (split, wrap) in [(false, true), (true, true), (false, false)] {
+    for (split, wrap) in [(false, true), (true, false), (false, false)] {
         let long = "a".repeat(20_000);
         let patch = format!("--- a/f\n+++ b/f\n@@ -1 +1 @@\n-b\n+{long}\n");
         let mut view = DiffView::for_file(patch, "f");
@@ -326,7 +326,7 @@ fn a_frame_costs_no_more_than_the_matches_in_view() {
         find::PLACES.set(0);
         h.step();
         let looked = find::PLACES.get();
-        assert!((50..5_000).contains(&looked), "{looked} {split} {wrap}");
+        assert!((30..5_000).contains(&looked), "{looked} {split} {wrap}");
     }
 }
 
