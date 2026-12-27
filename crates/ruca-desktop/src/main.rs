@@ -5866,7 +5866,7 @@ mod tests {
         )?;
         let mut harness = window(root.path())?;
         let app = harness.state_mut();
-        app.skills.home = Some(home);
+        app.skills.own.home = Some(home);
         app.page = Page::Skills;
         wait_for(&mut harness, "1 skill");
         harness.get_by_label("Global skills");

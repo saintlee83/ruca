@@ -17,7 +17,7 @@ fn fixture(root: &Path) -> io::Result<Window> {
         )?;
     }
     let mut h = crate::tests::window(root)?;
-    h.state_mut().skills.home = Some(home);
+    h.state_mut().skills.own.home = Some(home);
     h.state_mut().page = Page::Skills;
     until(&mut h, |h| h.query_by_label("2 skills").is_some());
     Ok(h)

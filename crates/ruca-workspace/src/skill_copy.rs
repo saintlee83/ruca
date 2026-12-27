@@ -58,9 +58,13 @@ pub enum Held {
 }
 
 impl Place {
+    pub fn path(&self) -> PathBuf {
+        self.base.join(self.folder)
+    }
+
     /// Where the skill folder `name` belongs, with links in the way resolved.
     pub fn destination(&self, name: &OsStr) -> io::Result<PathBuf> {
-        let root = resolved(&self.base.join(self.folder))?;
+        let root = resolved(&self.path())?;
         if self.confined && !root.starts_with(canonical_path(&self.base)?) {
             return Err(invalid(format!(
                 "{} leads out of the workspace, to {}. Nothing is copied there.",

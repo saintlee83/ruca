@@ -62,10 +62,11 @@ fn inside(root: &Path, declared: &Value) -> Vec<PathBuf> {
     places.collect()
 }
 
-/// Each enabled plugin's name and skills folders, as Claude resolves them for `workspace`.
-pub(super) fn folders(home: &Path, workspace: Option<&Path>) -> Vec<(String, PathBuf)> {
+/// Each enabled plugin's name and skills folders, as Claude resolves them for `workspace`, for the
+/// user's Claude folder `claude`.
+pub(super) fn folders(claude: &Path, workspace: Option<&Path>) -> Vec<(String, PathBuf)> {
     let mut found: Vec<(String, PathBuf)> = vec![];
-    for (name, root) in plugins(&home.join(".claude"), workspace) {
+    for (name, root) in plugins(claude, workspace) {
         for folder in skill_folders(&root) {
             if !found.iter().any(|(_, known)| *known == folder) {
                 found.push((name.clone(), folder));
@@ -176,18 +177,18 @@ mod tests {
         )?;
         let named = |name: &str, folder: &str| (name.to_owned(), at(folder).join("skills"));
         assert_eq!(
-            folders(&home, Some(&workspace)),
+            folders(&home.join(".claude"), Some(&workspace)),
             [named("docs", "new"), named("local", "here")]
         );
         assert_eq!(
-            folders(&home, None),
+            folders(&home.join(".claude"), None),
             [
                 named("docs", "new"),
                 named("local", "everywhere"),
                 named("off", "off")
             ]
         );
-        assert!(folders(&workspace, None).is_empty());
+        assert!(folders(&workspace.join(".claude"), None).is_empty());
         Ok(())
     }
 
@@ -232,7 +233,7 @@ mod tests {
             json!({"enabledPlugins": {"docs@market": true, "single@market": true}}).to_string(),
         )?;
         let listed = || -> Vec<String> {
-            let found = super::super::listing(Some(&home), None);
+            let found = super::super::listing(&super::super::Own::at(&home), None);
             found.skills.into_iter().map(|skill| skill.name).collect()
         };
         assert_eq!(listed(), ["more", "one", "usual"]);
