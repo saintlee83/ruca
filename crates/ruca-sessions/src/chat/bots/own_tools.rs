@@ -204,14 +204,28 @@ impl Chats {
     /// what this bot's owner gives it, and a look around only reads, also when its chat goes on
     /// before the owner picks another permission mode.
     pub(super) fn lending_bot(&self, turn: Uuid) -> io::Result<Option<Uuid>> {
+        self.lender(
+            "SELECT chat FROM turns t WHERE session=?1
+             AND NOT EXISTS(SELECT 1 FROM bot_handoffs h WHERE h.turn=t.number)",
+            turn,
+        )
+    }
+
+    /// The same for the next message its owner writes in `chat`.
+    pub(super) fn lending_bot_of_chat(&self, chat: Uuid) -> io::Result<Option<Uuid>> {
+        self.lender("SELECT ?1 AS chat", chat)
+    }
+
+    fn lender(&self, chat: &str, id: Uuid) -> io::Result<Option<Uuid>> {
         let bot = self.db.query_row(
-            "SELECT b.id FROM turns t JOIN bots b ON b.id=(
-                SELECT bot FROM bot_work WHERE chat=t.chat UNION ALL SELECT bot FROM bot_threads WHERE chat=t.chat
-                UNION ALL SELECT bot FROM bot_group_chats WHERE chat=t.chat)
-             WHERE t.session=? AND NOT EXISTS(SELECT 1 FROM bot_handoffs h WHERE h.turn=t.number)
-                AND NOT EXISTS(SELECT 1 FROM bot_look_chats l JOIN chat_options o ON o.chat=l.chat
-                    WHERE l.chat=t.chat AND o.permission='ask')",
-            [turn.to_string()],
+            &format!(
+                "SELECT b.id FROM ({chat}) c JOIN bots b ON b.id=(
+                    SELECT bot FROM bot_work WHERE chat=c.chat UNION ALL SELECT bot FROM bot_threads WHERE chat=c.chat
+                    UNION ALL SELECT bot FROM bot_group_chats WHERE chat=c.chat)
+                 WHERE NOT EXISTS(SELECT 1 FROM bot_look_chats l JOIN chat_options o ON o.chat=l.chat
+                    WHERE l.chat=c.chat AND o.permission='ask')"
+            ),
+            [id.to_string()],
             |r| r.get::<_, String>(0),
         );
         bot.optional()

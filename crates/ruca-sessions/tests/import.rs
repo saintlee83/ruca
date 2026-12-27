@@ -168,6 +168,54 @@ fn codex_rollout_and_both_gemini_stores_project_only_visible_text() {
 }
 
 #[test]
+fn a_codex_import_has_the_plans_also_where_an_earlier_one_left_them_out() {
+    let f = Fixture::new();
+    let meta = json!({"timestamp":START,"type":"session_meta","payload":{"id":ID,"history_mode":"paginated"}});
+    let event = |item: Value| json!({"timestamp":START,"type":"event_msg","payload":{"type":"item_completed","item":item}});
+    let said = |kind: &str, text: &str| {
+        event(json!({"type":kind,"content":[{"type":"Text","text":text}]}))
+    };
+    // As Codex writes it: the plan first, then the message it was taken out of.
+    let plan = |text: &str| event(json!({"type":"Plan","id":"turn-plan","text":text}));
+    let mut rows = vec![
+        meta,
+        said("UserMessage", "one"),
+        plan("# First"),
+        said("AgentMessage", "Shall I?"),
+        said("UserMessage", "two"),
+        plan("# Only a plan"),
+        said("UserMessage", "three"),
+        said("AgentMessage", "Done"),
+    ];
+    jsonl(&f.path("rollout.jsonl"), &rows);
+    let import = ["import", "rollout.jsonl", "--provider", "codex"];
+    let id = f.run(&import);
+    let db = Connection::open(f.path("profile/sessions/chats.sqlite3")).unwrap();
+    let answers = || -> Vec<String> {
+        let mut turns = db
+            .prepare("SELECT answer FROM turns ORDER BY number")
+            .unwrap();
+        let rows = turns.query_map([], |r| r.get(0)).unwrap();
+        rows.map(Result::unwrap).collect()
+    };
+    let whole = ["# First\n\nShall I?", "# Only a plan", "Done"];
+    assert_eq!(answers(), whole);
+    // As an earlier Ruca stored it. The session went on since.
+    for (prompt, answer) in [("one", "Shall I?"), ("two", "")] {
+        let changed = "UPDATE turns SET answer=?2 WHERE prompt=?1";
+        assert_eq!(db.execute(changed, [prompt, answer]).unwrap(), 1);
+    }
+    rows.push(said("AgentMessage", "More"));
+    jsonl(&f.path("rollout.jsonl"), &rows);
+    assert_eq!(f.run(&import), id);
+    assert_eq!(answers(), [whole[0], whole[1], "Done\n\nMore"]);
+    // Anything else that differs is still another history.
+    db.execute("UPDATE turns SET answer='other' WHERE prompt='one'", [])
+        .unwrap();
+    assert!(!f.output(&import).status.success());
+}
+
+#[test]
 fn native_orca_journal_import_reads_current_visible_epoch_and_joins_recorded_text_tails() {
     let f = Fixture::new();
     let path = f.path("snapshot #1.sqlite");

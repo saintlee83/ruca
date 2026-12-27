@@ -404,7 +404,7 @@ pub fn file_url_with_target(
         || rel.contains(':')
         || rel
             .split('/')
-            .any(|s| s.is_empty() || s == "." || s == ".." || s.eq_ignore_ascii_case(".git"))
+            .any(|s| s.is_empty() || s == "." || s == ".." || crate::spelling::is_git(s.as_ref()))
     {
         return Err(invalid(
             "Specify a worktree-relative file and positive line numbers",

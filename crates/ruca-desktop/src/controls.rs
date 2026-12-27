@@ -11,6 +11,9 @@ use std::sync::Arc;
 /// An IME may report its closing key before or in the same frame as
 /// Commit. Do not let that key submit the entry or dismiss its container.
 pub(crate) fn ime_navigation(ui: &Ui, composing: &mut bool, owns_keyboard: bool) -> bool {
+    if owns_keyboard {
+        crate::text_menu::enter_acts(ui.ctx());
+    }
     ui.input_mut(|input| {
         let mut owned = *composing;
         for event in &input.events {

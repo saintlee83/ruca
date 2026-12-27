@@ -222,7 +222,7 @@ impl Source {
             match part {
                 Component::CurDir => (),
                 Component::Normal(name)
-                    if !name.eq_ignore_ascii_case(".git")
+                    if !ruca_workspace::spelling::is_git(name)
                         && name.to_str().is_some_and(validate_name) =>
                 {
                     clean.push(name)

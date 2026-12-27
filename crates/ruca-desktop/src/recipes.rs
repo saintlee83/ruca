@@ -32,10 +32,10 @@ pub(crate) fn conflict_kind(code: &str) -> &'static str {
     match code {
         "UU" => "Both modified",
         "AA" => "Both added",
-        "DU" => "Deleted by us",
-        "UD" => "Deleted by them",
-        "AU" => "Added by us",
-        "UA" => "Added by them",
+        "DU" => "Deleted by the current side",
+        "UD" => "Deleted by the incoming side",
+        "AU" => "Added by the current side",
+        "UA" => "Added by the incoming side",
         "DD" => "Both deleted",
         _ => "Conflict",
     }

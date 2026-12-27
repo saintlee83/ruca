@@ -40,10 +40,9 @@ impl Open {
     fn current(&mut self) -> io::Result<bool> {
         let others = others(&self.chats)?;
         if others != self.checked {
-            if !current_wal_schema(&self.chats.db)? {
+            if !current_wal_schema(&self.chats.db)? || !schedule::has_added(&self.chats.db)? {
                 return Ok(false);
             }
-            schedule::added_schema(&self.chats.db)?;
             self.checked = others;
         }
         Ok(true)

@@ -146,7 +146,7 @@ impl ArtifactsPage {
 
     fn owner(&mut self, profile: &Path, workspace: &Path) -> io::Result<Arc<Artifacts>> {
         if let Some(store) = &self.store
-            && store.directory_is_current(workspace).unwrap_or(false)
+            && store.directory_is_current(workspace)?
         {
             return Ok(store.clone());
         }
@@ -182,12 +182,8 @@ impl ArtifactsPage {
                 self.listed = rows;
                 self.unlisted = None;
             }
-            Err(error) => {
-                self.pending = None;
-                self.open = None;
-                self.listed.clear();
-                self.unlisted = Some(error.to_string());
-            }
+            // What was read before stays: one failed reading says nothing about it.
+            Err(error) => self.unlisted = Some(error.to_string()),
         }
     }
 
@@ -282,7 +278,9 @@ impl ArtifactsPage {
         if shown.is_empty() {
             controls::empty_state(
                 ui,
-                if self.listed.is_empty() {
+                if self.listed.is_empty() && self.unlisted.is_some() {
+                    "The artifacts could not be read."
+                } else if self.listed.is_empty() {
                     "No shared artifacts"
                 } else {
                     "No artifacts match."
@@ -317,6 +315,7 @@ impl ArtifactsPage {
             };
             if self.deleting.is_empty()
                 && !egui::Popup::is_any_open(ui.ctx())
+                && !crate::focus::in_field(ui.ctx())
                 && ui.memory(|m| m.focused().is_none() && m.top_modal_layer().is_none())
             {
                 close |= ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape));

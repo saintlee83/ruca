@@ -13,12 +13,14 @@ use ruca_sessions::{
 use serde_json::{Value, json};
 use std::{
     env, fs, io,
-    os::unix::fs::PermissionsExt,
     path::{Path, PathBuf},
     process::Command,
     thread,
     time::{Duration, Instant},
 };
+
+#[path = "fixtures/program.rs"]
+mod program;
 
 #[path = "asks/codex_compaction.rs"]
 mod compaction;
@@ -48,7 +50,7 @@ fn alone(name: &str, test: fn(&Chat) -> io::Result<()>) -> io::Result<()> {
     let dir = root.path().canonicalize()?;
     let codex = dir.join("codex");
     fs::write(&codex, include_bytes!("fixtures/codex-provider.py"))?;
-    fs::set_permissions(&codex, fs::Permissions::from_mode(0o700))?;
+    program::executable(&codex)?;
     let path = env::join_paths(
         std::iter::once(dir.clone()).chain(env::split_paths(&env::var_os("PATH").unwrap())),
     )

@@ -324,7 +324,7 @@ fn opening_and_collapsing_one_parent_row_never_stages_its_children() -> io::Resu
     h.get_by_label("Untracked · deps/lib one/new/note.txt");
     h.get_by_label("Unstaged · deps/lib one/file.txt").click();
     wait(&mut h, "+working content");
-    assert!(h.state().review.picked.is_empty());
+    assert!(h.state().review.listed.picked.is_empty());
     h.get_by_label("Collapse unstaged submodule deps/lib one")
         .click();
     h.run_steps(3);
@@ -447,9 +447,11 @@ fn discard_all_names_the_repositories_it_leaves_and_takes_the_rest() -> io::Resu
     for name in ["stale/work", "clone/work"] {
         assert_eq!(fs::read_to_string(parent.join(name))?, "only copy\n");
     }
-    // It is known without a gap while a newer status is looked into.
-    let status = crate::review::parse_status("?? scratch\0?? stale/work\0");
+    // They are known without a gap while a newer status is looked into.
+    let status = " M deps/lib one\0?? scratch\0?? stale/work\0";
+    let status = crate::review::parse_status(status);
     let mut modules = Modules {
+        roots: ["deps/lib one".to_owned()].into(),
         nested: ["stale".to_owned()].into(),
         ..Default::default()
     };

@@ -21,7 +21,7 @@ const CLOSED: &str =
     "Ruca was closed while the setup script ran, so it was stopped and no agent started.";
 const DELETED: &str =
     "The worktree was deleted while the setup script ran, so it was stopped and no agent started.";
-const STOPPED: &str = "You stopped this run before its agent started.";
+pub(super) const STOPPED: &str = "You stopped this run before its agent started.";
 const CUT_SHORT: &str = "The setup script was cut short, as by a restart of the computer, so no agent started. Its worktree may be only partly set up.";
 
 /// The script is about to start, or runs.
@@ -549,18 +549,20 @@ impl Chats {
 
     /// Whether any setup runs or has ended well with its agent still to start.
     pub(super) fn setup_pending(&self) -> io::Result<bool> {
-        let passed: bool = self
+        let passed = self
             .db
-            .query_row(
+            .prepare(
                 // Only one that `claim_checked` takes: an earlier Ruca can leave others behind.
-                "SELECT EXISTS(SELECT 1 FROM schedule_run_setups u JOIN bot_work w ON w.chat=u.chat
-                        JOIN schedule_definitions s ON s.id=u.schedule WHERE u.state='passed' AND s.enabled=1)
+                "SELECT u.chat,u.schedule FROM schedule_run_setups u JOIN bot_work w ON w.chat=u.chat
+                    JOIN schedule_definitions s ON s.id=u.schedule WHERE u.state='passed' AND s.enabled=1
                     AND NOT EXISTS(SELECT 1 FROM scheduler_blocked)",
-                [],
-                |r| r.get(0),
             )
+            .map_err(db_err)?
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+            .map_err(db_err)?
+            .collect::<rusqlite::Result<_>>()
             .map_err(db_err)?;
-        Ok(self.settle_setups()? || passed)
+        Ok(self.settle_setups()? || self.any_readable(passed)?)
     }
 
     /// Caller holds the transaction that claims the run, whose setup ended well.

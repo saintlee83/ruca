@@ -103,7 +103,8 @@ impl Find {
         let mut close = focused
             && !self.marked
             && !committing
-            && !egui::Popup::is_any_open(ui.ctx())
+            && !crate::focus::in_menu(ui.ctx())
+            && !crate::focus::elsewhere(ui.ctx(), ui.max_rect())
             && ui.memory(|m| {
                 m.top_modal_layer().is_none() && (m.has_focus(id) || m.focused().is_none())
             })

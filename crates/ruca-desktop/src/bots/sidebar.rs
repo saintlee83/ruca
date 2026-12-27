@@ -348,6 +348,7 @@ impl Desktop {
         } = &mut self.bot_list;
         let now = crate::sidebar::now_ms();
         let mut moved = None;
+        let mut renamed = None;
         let mut clicked = None;
         let ids: Vec<Uuid> = shown.iter().map(|at| rows[*at].bot.id).collect();
         let picked: Vec<&Listed> = shown.iter().map(|at| &rows[*at]).collect();
@@ -365,12 +366,17 @@ impl Desktop {
                     let field = egui::TextEdit::singleline(name).desired_width(f32::INFINITY);
                     let field = ui.add(controls::name_edit("name", field));
                     controls::name(&field, "Bot name");
+                    let name = name.trim();
                     if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
                         self.renaming_bot = None;
-                    } else if ui.input(|i| i.key_pressed(egui::Key::Enter)) {
-                        *asked = Some(Ask::Rename(bot.id, name.trim().to_owned()));
-                    } else if field.lost_focus() {
-                        self.renaming_bot = None;
+                    } else if field.lost_focus() || ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                        // A click elsewhere saves too, as on a workspace's card, and does what
+                        // it is for.
+                        if name == bot.role.name {
+                            self.renaming_bot = None;
+                        } else {
+                            renamed = Some(Ask::Rename(bot.id, name.to_owned()));
+                        }
                     } else if !field.has_focus() {
                         field.request_focus();
                     }
@@ -617,6 +623,9 @@ impl Desktop {
         }
         if let Some(moved) = moved {
             moved.apply(&mut self.settings.bots, rows, &shown);
+        }
+        if let Some(renamed) = renamed {
+            self.bot_action(ui.ctx(), renamed);
         }
         self.group_rows(ui, p, &groups, asked);
     }

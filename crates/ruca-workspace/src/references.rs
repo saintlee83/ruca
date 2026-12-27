@@ -336,23 +336,27 @@ impl Store {
             agent: agent.into(),
             session_id: session,
         };
+        // Not under the lock, which others wait for.
+        let (mut owners, mut silent) = (self.list()?, None);
+        owners.retain(|p| {
+            let rows = crate::reach::known(workspaces(p), &mut silent);
+            rows.is_some_and(|rows| rows.iter().any(|w| w.path == path))
+        });
+        if owners.is_empty() {
+            let gone = || invalid("The chat directory must be a registered workspace root");
+            return Err(silent.unwrap_or_else(gone));
+        }
         self.change_catalog(|c| {
-            let mut owners = c
-                .projects
-                .iter()
-                .filter(|p| workspaces(p).is_ok_and(|rows| rows.iter().any(|w| w.path == path)));
-            let owner = owners
-                .next()
-                .ok_or_else(|| invalid("The chat directory must be a registered workspace root"))?;
-            if owners.next().is_some()
+            let owner = &owners[0];
+            if owners.len() > 1
+                || !c.projects.contains(owner)
                 || c.archived
                     .get(&owner.path)
                     .is_some_and(|set| set.contains(&path))
             {
                 return Err(invalid("Choose a uniquely registered active workspace"));
             }
-            let owner = owner.clone();
-            c.bind_references(&owner, &path, None)?;
+            c.bind_references(owner, &path, None)?;
             let items = c
                 .references
                 .entry(owner.path.clone())

@@ -38,11 +38,11 @@ fn a_message_is_told_apart_from_the_lines_about_its_files() {
     let root = tempfile::tempdir().unwrap();
     let (chats, chat) = chats(root.path());
     let pdf = file(&chats, chat, "My (final) report.pdf");
-    let given = " 표 \"1\".`x\u{2028}y\u{202e}z\u{e0041}\u{2029} ";
+    let given = " 표 \"1\".`x\u{2028}y\u{202e}z\u{e0041}\u{2029}a\nb\u{7} ";
     let odd = file(&chats, chat, &name(given));
     assert_eq!(
         (pdf.about.as_str(), odd.name.as_str()),
-        ("PDF, 6 B", "표 _1_._x_y_z_")
+        ("PDF, 6 B", "표 _1_._x_y_z__a_b_")
     );
     assert_eq!(fs::read(&pdf.path).unwrap(), b"%PDF\0\xff");
     let target = mentions::Target::Chat(chat);

@@ -136,6 +136,7 @@ mod tests {
                 turn: Some(n),
                 state: state.to_owned(),
                 asking: false,
+                created_ms: None,
                 finished_ms: None,
             },
         )

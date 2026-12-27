@@ -128,6 +128,16 @@ impl Projects {
         unfinished.then_some(self)
     }
 
+    pub(super) fn unsent(&self, places: &mut Vec<String>) {
+        let item = self
+            .selection
+            .as_ref()
+            .and_then(|state| state.item.as_ref());
+        if let Some(item) = item {
+            item.unsent(places);
+        }
+    }
+
     pub(super) fn toolbar(&mut self, ui: &mut Ui) {
         let busy = match &self.selection {
             Some(s) => match &s.item {

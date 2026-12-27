@@ -7,6 +7,14 @@ use std::{io, sync::Arc};
 
 pub(super) const EVERY: Duration = Duration::from_millis(700);
 
+/// The connection that the panes of a window share and keep open.
+pub(crate) fn shared(ctx: &egui::Context) -> Arc<Mutex<Kept>> {
+    ctx.data_mut(|data| {
+        data.get_temp_mut_or_default::<Arc<Mutex<Kept>>>(egui::Id::new("kept-chats"))
+            .clone()
+    })
+}
+
 impl Chat {
     /// Looks at the store when that is due, or at once after `updated` was cleared. Tells whether
     /// the chat was read again; none when no look was due.
@@ -21,11 +29,7 @@ impl Chat {
             return None;
         }
         self.updated = Some(Instant::now());
-        // The panes of a window share its connection.
-        let kept = ctx.data_mut(|data| {
-            let id = egui::Id::new("kept-chats");
-            data.get_temp_mut_or_default::<Arc<Mutex<Kept>>>(id).clone()
-        });
+        let kept = shared(ctx);
         let mut kept = kept.lock();
         let read = kept.look(sessions).and_then(|(chats, stand)| {
             let seen = cwd.canonicalize().ok().map(|path| (stand, path));

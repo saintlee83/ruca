@@ -11,6 +11,7 @@ use crate::{
     job::Job,
     theme::{self, Palette},
     toast,
+    unsent::{Unsent, kept},
 };
 use eframe::egui::{self, Context, RichText, Ui};
 use ruca_workspace::github::{
@@ -61,10 +62,14 @@ struct Draft {
 }
 
 fn drafts(ctx: &Context) -> Arc<Mutex<Drafts>> {
-    ctx.data_mut(|data| {
-        data.get_temp_mut_or_default::<Arc<Mutex<Drafts>>>(egui::Id::new("pull-line-comments"))
-            .clone()
-    })
+    kept(ctx, egui::Id::new("pull-line-comments"), "")
+}
+
+impl Unsent for Drafts {
+    fn unsent(&self, _: &str, places: &mut Vec<String>) {
+        let open = self.open.values().filter(|draft| draft.unfinished());
+        places.extend(open.map(|draft| draft.revision.url()));
+    }
 }
 
 fn key(revision: &Revision) -> (String, u64) {
@@ -95,9 +100,7 @@ pub(super) fn start(ctx: &Context, revision: &Revision, file: &str, at: Lines, u
     let mut drafts = drafts.lock().unwrap_or_else(PoisonError::into_inner);
     let open = &mut drafts.open;
     if let Some(draft) = open.get_mut(&key(revision))
-        && (draft.pending.is_some()
-            || draft.images.sending()
-            || !draft.comment.body.trim().is_empty())
+        && draft.unfinished()
     {
         let old = &draft.comment;
         draft.kept = draft.revision != *revision || (old.file.as_str(), lines(old)) != (file, at);
@@ -206,6 +209,10 @@ pub(super) fn show(ui: &mut Ui, path: &Path, header: &Header) {
 }
 
 impl Draft {
+    fn unfinished(&self) -> bool {
+        self.pending.is_some() || self.images.sending() || !self.comment.body.trim().is_empty()
+    }
+
     /// Reports whether to post (or look for a lost comment) and whether to discard.
     fn form(&mut self, ui: &mut Ui, p: Palette, path: &Path, current: &Revision) -> (bool, bool) {
         let comment = &mut self.comment;
@@ -680,8 +687,10 @@ mod tests {
         h.get_by_label("The comment was not posted. No access.");
         assert_eq!(calls.lock().unwrap().len(), 1);
         assert_eq!(body(&h.ctx).as_deref(), Some("Keep me"));
+        assert_eq!(crate::unsent::remembered(&h.ctx).len(), 1);
         click(&mut h, "Discard");
         assert!(body(&h.ctx).is_none());
+        assert!(crate::unsent::remembered(&h.ctx).is_empty());
     }
 
     #[test]

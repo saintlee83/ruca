@@ -249,6 +249,7 @@ impl Desktop {
         }
         if self.next.is_none()
             && self.file_launched.is_none()
+            && !self.chat_recovery.covers()
             && let Some(open) = instance.opening.pop_front()
         {
             self.open_launched(ctx, open);
@@ -259,7 +260,7 @@ impl Desktop {
     pub(crate) fn open_launched(&mut self, ctx: &egui::Context, open: Open) {
         match open {
             Open::Link(link) => self.open_bot_link(ctx, link),
-            Open::Path(path) if path.is_dir() => {
+            Open::Path(path) if ruca_workspace::reach::answers(&path).is_ok() && path.is_dir() => {
                 self.page = Page::Workbench;
                 self.next = Some(Navigation::AddProject(path));
             }

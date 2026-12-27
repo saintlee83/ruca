@@ -47,7 +47,7 @@ pub(crate) fn reference(root: &Path, path: PathBuf) -> io::Result<String> {
 }
 
 fn header(name: &str) -> String {
-    format!("\n\nAttachment: {name}\n")
+    format!("\n\nAttachment: {}\n", files::name(name))
 }
 
 /// The text of a document may itself contain @references. Those were

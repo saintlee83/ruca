@@ -36,7 +36,8 @@ const FILES: usize = 100_000;
 const STEP: (usize, u64) = (5_000, 128 * 1024 * 1024);
 /// How long the files that a rewind replaced stay in the profile.
 const KEPT: Duration = Duration::from_secs(30 * 24 * 60 * 60);
-const FOLDER: &str = "rewind-files";
+/// In the profile, with a folder for each workspace.
+pub const FOLDER: &str = "rewind-files";
 const REFS: &str = "refs/ruca/";
 const UNFINISHED: &str = ".unfinished";
 /// Its bytes as they are on disk, whatever the project's own attributes say.

@@ -1,21 +1,18 @@
 //! Only the desktop snapshot is repairable here. Keep project registrations,
 //! working files, credentials and session databases outside this operation.
-use super::{Desktop, FILE, Saved, egui, io, lock, replace};
+use super::{Desktop, FILE, Saved, egui, io, lock, replace, unnamed};
 use crate::{Navigation, Page, RESTORE_FAILED, controls, toast};
 use cap_fs_ext::{FollowSymlinks, OpenOptionsFollowExt};
 use cap_std::fs::{Dir, OpenOptions};
 use ring::digest::{SHA256, digest};
-use std::{
-    io::{Read, Write},
-    path::Path,
-};
+use std::{io::Read, path::Path};
 
 #[cfg(test)]
 mod tests;
 
 const BACKUP: &str = "desktop.recovery.json";
 const REVIEW: &str = "review-desktop-recovery";
-const LIMIT: u64 = 16 * 1024 * 1024;
+pub(super) const LIMIT: u64 = 16 * 1024 * 1024;
 type Version = [u8; 32];
 
 fn version(bytes: &[u8]) -> Version {
@@ -33,7 +30,7 @@ fn changed() -> io::Error {
 pub(super) struct Recovery {
     original: Option<Version>,
     dialog: Option<Dialog>,
-    applied: bool,
+    pub(super) applied: bool,
 }
 
 impl Recovery {
@@ -131,13 +128,10 @@ fn partial(profile: &Path, bytes: &[u8]) -> io::Result<tempfile::NamedTempFile> 
             "This layout is too large for desktop recovery.",
         ));
     }
-    let mut file = tempfile::NamedTempFile::new_in(profile)?;
-    file.write_all(bytes)?;
-    file.as_file().sync_all()?;
-    Ok(file)
+    unnamed(profile, bytes)
 }
 
-pub(super) fn archive(profile: &Path, bytes: &[u8]) -> io::Result<()> {
+fn archive(profile: &Path, bytes: &[u8]) -> io::Result<()> {
     let name = format!("desktop.unreadable-{}.json", ruca_sessions::Uuid::new_v4());
     partial(profile, bytes)?.persist_noclobber(profile.join(name))?;
     Ok(())

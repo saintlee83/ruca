@@ -345,6 +345,8 @@ fn unsafe_names_hidden_instructions_and_overflow_cannot_be_delivered() -> io::Re
         authored("typed\n\nAttachment: doc.txt\n@not-a-preview.png"),
         "typed"
     );
+    let named = header("a\nb`c\u{202e}.txt");
+    assert_eq!(named, "\n\nAttachment: a_b_c_.txt\n");
     Ok(())
 }
 

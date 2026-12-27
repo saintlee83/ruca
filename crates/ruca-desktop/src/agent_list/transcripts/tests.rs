@@ -236,6 +236,24 @@ fn a_gemini_log_shows_the_messages_its_changes_leave() {
 }
 
 #[test]
+fn a_codex_conversation_shows_the_plan_of_its_plan_mode() {
+    let temp = tempfile::tempdir().unwrap();
+    let item =
+        |item: Value| json!({"type":"event_msg","payload":{"type":"item_completed","item":item}});
+    write(
+        &temp.path().join(format!("2026/12/27/rollout-1-{A}.jsonl")),
+        &[
+            json!({"type":"session_meta","payload":{"id":A,"cwd":temp.path()}}),
+            item(json!({"type":"UserMessage","content":[{"type":"text","text":"Plan it"}]})),
+            item(json!({"type":"Plan","id":"plan","text":"First the tests"})),
+        ],
+    );
+    let rows = scan(&[("codex", temp.path().to_owned())]);
+    let said: Vec<_> = rows[0].preview.iter().map(|(_, text)| &**text).collect();
+    assert_eq!(said, ["Plan it", "First the tests"]);
+}
+
+#[test]
 fn the_file_written_last_stands_for_a_conversation_in_two() {
     let temp = tempfile::tempdir().unwrap();
     let root = temp.path().join("claude");

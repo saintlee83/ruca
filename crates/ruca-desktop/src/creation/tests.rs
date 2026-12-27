@@ -200,6 +200,29 @@ fn a_changed_checkout_refuses_to_launch_or_submit_queued_messages() -> io::Resul
     Ok(())
 }
 
+#[cfg(unix)]
+#[test]
+fn a_checkout_is_not_said_to_have_changed_while_its_disk_does_not_answer() -> io::Result<()> {
+    use crate::reach::tests::{Away, quickly};
+    let temp = tempfile::tempdir()?;
+    let app = fixture(temp.path())?;
+    let project = app.projects[0].clone();
+    let workspace =
+        app.store
+            .create_worktree(&project, "topic", Some(&temp.path().join("topic")))?;
+    let target = Target {
+        store: app.store.clone(),
+        project: project.clone(),
+        workspace,
+        checkout: None,
+    };
+    assert!(target.matches()?);
+    let away = Away::new(&project.path)?;
+    let refused = quickly(|| target.matches()).unwrap_err();
+    assert_eq!(refused.kind(), io::ErrorKind::TimedOut);
+    away.end()
+}
+
 #[test]
 fn refresh_uses_the_fetched_commit_and_no_remote_for_a_local_branch() -> io::Result<()> {
     let temp = tempfile::tempdir()?;
@@ -664,6 +687,54 @@ fn a_failed_checkout_reopens_the_draft_on_a_short_screen_without_replaying_it() 
 }
 
 #[test]
+fn chosen_comments_are_let_go_once_a_workspace_opened_with_their_prompt() -> io::Result<()> {
+    use crate::pulls::{chosen, taken};
+    let temp = tempfile::tempdir()?;
+    let mut app = fixture(temp.path())?;
+    let ctx = egui::Context::default();
+    // The first name is taken. The second workspace opens without an agent, the third with an
+    // emptied prompt, the fourth with a chat, and the last with a terminal that has yet to start.
+    for (name, with, text, left) in [
+        ("main", Some("codex"), "Fix it", 1),
+        ("shell", None, "Fix it", 1),
+        ("emptied", Some("codex"), " ", 1),
+        ("chat", Some("codex"), "Fix it", 0),
+        ("terminal", Some("codex"), "Fix it", 1),
+    ] {
+        app.open_worktree_form();
+        let Some(Form::Worktree {
+            source,
+            agent,
+            prompt,
+            ..
+        }) = &mut app.form
+        else {
+            panic!("missing form")
+        };
+        (source.taken, *agent, *prompt) = (Some(taken(&ctx)), with, text.into());
+        app.last_draft = app.form.clone();
+        let mut request = asked(&app, name);
+        request.opening.chat.as_mut().unwrap().text = text.into();
+        if name == "terminal" {
+            (request.opening, request.argv) = (Opening::default(), vec!["codex".into()]);
+            // No agent is run here: there is no such session.
+            let nothing = ruca_sessions::Uuid::new_v4();
+            ctx.data_mut(|d| d.insert_temp(egui::Id::new("next-test-shell"), nothing));
+        }
+        app.start_creation(&ctx, request);
+        assert_eq!(chosen(&ctx), 1, "{name}");
+        finish(&mut app, &ctx);
+        if let Some(Navigation::Created(made)) = app.next.take() {
+            app.open_created(&ctx, *made);
+            assert_eq!(app.error, None);
+        }
+        assert_eq!(chosen(&ctx), left, "{name}");
+    }
+    assert!(app.session_starts[0].taken.is_some());
+    Ok(())
+}
+
+#[test]
 fn what_to_do_about_a_worktree_that_is_not_there_can_be_read_and_copied() -> io::Result<()> {
     let temp = tempfile::tempdir()?;
     let mut app = fixture(temp.path())?;
@@ -850,6 +921,7 @@ fn changing_project_keeps_manual_choices_and_returns_imported_text_only_to_its_o
         url: "https://github.com/acme/other/issues/92".into(),
         review: None,
     });
+    source.taken = Some(crate::pulls::taken(&egui::Context::default()));
     app.switch_worktree_project(first);
     let Some(Form::Worktree {
         prompt,
@@ -862,7 +934,8 @@ fn changing_project_keeps_manual_choices_and_returns_imported_text_only_to_its_o
         panic!("missing original draft")
     };
     assert_eq!(prompt, "My manual prompt");
-    assert!(source.task.is_none() && !*from_issue && !*full_access);
+    assert!(source.task.is_none() && source.taken.is_none());
+    assert!(!*from_issue && !*full_access);
     app.switch_worktree_project(other);
     let Some(Form::Worktree {
         prompt,
@@ -877,7 +950,8 @@ fn changing_project_keeps_manual_choices_and_returns_imported_text_only_to_its_o
     };
     assert_eq!(prompt, "Proposal from the other project");
     assert_eq!(branch, "issue-92");
-    assert!(source.task.is_some() && *from_issue && !*full_access);
+    assert!(source.task.is_some() && source.taken.is_some());
+    assert!(*from_issue && !*full_access);
     assert!(app.sessions.list()?.is_empty());
     Ok(())
 }

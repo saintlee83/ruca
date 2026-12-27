@@ -12,7 +12,7 @@ use std::{
     fs::{File, OpenOptions},
     io,
     path::{Path, PathBuf},
-    time::Duration,
+    time::{Duration, UNIX_EPOCH},
 };
 use uuid::Uuid;
 pub const MAX_BYTES: usize = 10 * 1024 * 1024;
@@ -37,6 +37,10 @@ fn conflict() -> io::Error {
 fn sql(e: rusqlite::Error) -> io::Error {
     io::Error::other(e)
 }
+fn has_table(c: &Connection, name: &str) -> io::Result<bool> {
+    let query = "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name=?1)";
+    c.query_row(query, [name], |r| r.get(0)).map_err(sql)
+}
 #[cfg(unix)]
 fn identity(f: &File) -> io::Result<String> {
     use std::os::unix::fs::MetadataExt;
@@ -57,6 +61,18 @@ fn identity(f: &File) -> io::Result<String> {
         "{}:{}:{}",
         info.dwVolumeSerialNumber, info.nFileIndexHigh, info.nFileIndexLow
     ))
+}
+/// When the folder and its `.git` were made, in nanoseconds. Some disks do not say, or name a day
+/// of 1970 or 1980. The folder alone could be the one of a copied disk, with another project in it.
+fn born(folder: &File, worktree: &Path) -> Option<String> {
+    let year_2000 = Duration::from_secs(946_684_800);
+    let at = |entry: io::Result<std::fs::Metadata>| {
+        let made = entry.and_then(|m| m.created()).ok()?;
+        let at = made.duration_since(UNIX_EPOCH).ok()?;
+        (at > year_2000).then_some(at.as_nanos())
+    };
+    let git = worktree.join(".git").symlink_metadata();
+    Some(format!("{} {}", at(folder.metadata())?, at(git)?))
 }
 #[derive(Serialize, Debug)]
 #[serde(rename_all = "camelCase")]
@@ -147,6 +163,8 @@ pub struct Artifacts {
     database: PathBuf,
     scope: Vec<u8>,
     directory: File,
+    /// See [`born`].
+    born: Option<String>,
     worktree: PathBuf,
 }
 impl Artifacts {
@@ -162,12 +180,88 @@ impl Artifacts {
         // CLI and host may use different Windows display prefixes. Both canonicalize before encoding.
         let worktree = std::fs::canonicalize(worktree)?;
         scope.extend_from_slice(worktree.as_os_str().as_encoded_bytes());
-        Ok(Self {
+        let artifacts = Self {
             database: std::fs::canonicalize(profile)?.join("published-artifacts.sqlite3"),
             scope,
             directory: handle.try_clone()?,
+            born: born(handle, &worktree),
             worktree,
-        })
+        };
+        artifacts.follow_disk()?;
+        Ok(artifacts)
+    }
+    /// The number of a disk can change with each start of the computer, and the scope with it. What was
+    /// published under another number belongs to this folder if its path, its own number and the
+    /// times it and its `.git` were made are the same. Else nobody can tell, and it stays as it is.
+    fn follow_disk(&self) -> io::Result<()> {
+        // A database that cannot be read says so with the first request.
+        let Ok((unknown, earlier)) = self.earlier() else {
+            return Ok(());
+        };
+        if unknown {
+            // An earlier Ruca kept no times. The next look tries again if this one cannot.
+            let _ = self.writer();
+        }
+        if earlier.is_empty() {
+            return Ok(());
+        }
+        let mut c = self.writer()?;
+        let tx = c
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(sql)?;
+        for scope in earlier {
+            // An earlier Ruca can have published the same source again since. The old one stays stored.
+            for table in [
+                "artifacts",
+                "artifact_publish_items",
+                "artifact_publish_history",
+            ] {
+                if has_table(&tx, table)? {
+                    let set = format!("UPDATE OR IGNORE {table} SET scope=?1 WHERE scope=?2");
+                    tx.execute(&set, params![self.scope, scope]).map_err(sql)?;
+                }
+            }
+            tx.execute("DELETE FROM artifact_folders WHERE scope=?1", [scope])
+                .map_err(sql)?;
+        }
+        tx.commit().map_err(sql)
+    }
+    /// Whether this folder has artifacts but its times are not kept, and the scopes it had before.
+    fn earlier(&self) -> io::Result<(bool, Vec<Vec<u8>>)> {
+        let (Some(born), Some(c)) = (&self.born, self.reader()?) else {
+            return Ok((false, vec![]));
+        };
+        let ask = |query: &str| -> io::Result<bool> {
+            c.query_row(query, [&self.scope], |r| r.get(0)).map_err(sql)
+        };
+        let published = "SELECT EXISTS(SELECT 1 FROM artifacts WHERE scope=?1)";
+        if !has_table(&c, "artifact_folders")? {
+            return Ok((ask(published)?, vec![]));
+        }
+        let kept = "SELECT born FROM artifact_folders WHERE scope=?1";
+        let kept: Option<String> = c
+            .query_row(kept, [&self.scope], |r| r.get(0))
+            .optional()
+            .map_err(sql)?;
+        if kept.as_ref().is_some_and(|kept| kept != born) {
+            // Another folder had this scope: it would get what is this one's when it comes back.
+            return Ok((false, vec![]));
+        }
+        let unknown = kept.is_none() && ask(published)?;
+        // All but the number of the disk, which comes first.
+        let own = |scope: &[u8]| {
+            let at = scope.iter().position(|b| *b == b':');
+            at.map(|at| scope[at..].to_owned())
+        };
+        let mut earlier = c
+            .prepare("SELECT scope FROM artifact_folders WHERE born=?1 AND scope<>?2")
+            .map_err(sql)?
+            .query_map(params![born, self.scope], |r| r.get(0))
+            .map_err(sql)?
+            .collect::<rusqlite::Result<Vec<Vec<u8>>>>()
+            .map_err(sql)?;
+        earlier.retain(|scope| own(scope) == own(&self.scope));
+        Ok((unknown, earlier))
     }
     fn reader(&self) -> io::Result<Option<Connection>> {
         if !self.database.try_exists()? {
@@ -179,7 +273,7 @@ impl Artifacts {
         )
         .map_err(sql)?;
         conn.busy_timeout(Duration::from_secs(5)).map_err(sql)?;
-        let ready=conn.query_row("SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='artifacts')",[],|r|r.get::<_,bool>(0)).map_err(sql)?;
+        let ready = has_table(&conn, "artifacts")?;
         Ok(ready.then_some(conn))
     }
     fn writer(&self) -> io::Result<Connection> {
@@ -206,7 +300,15 @@ impl Artifacts {
             "CREATE TABLE IF NOT EXISTS artifact_public_links (
             slug TEXT PRIMARY KEY, token TEXT NOT NULL UNIQUE, origin TEXT NOT NULL,
             registration TEXT NOT NULL, expires_ms INTEGER NOT NULL
-        )",
+        );
+            CREATE TABLE IF NOT EXISTS artifact_folders(scope BLOB PRIMARY KEY,born TEXT NOT NULL)",
+        )
+        .map_err(sql)?;
+        // Nothing is found again from a scope that two folders had, or one whose times nobody knows.
+        conn.execute(
+            "INSERT INTO artifact_folders VALUES(?1,COALESCE(?2,''))
+             ON CONFLICT(scope) DO UPDATE SET born='' WHERE born<>excluded.born",
+            params![self.scope, self.born],
         )
         .map_err(sql)?;
         Ok(conn)

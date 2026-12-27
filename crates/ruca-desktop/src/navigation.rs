@@ -38,6 +38,8 @@ pub enum Navigation {
     OpenTab(crate::sidebar::TabTarget),
     /// A workspace of any project.
     Open(Project, PathBuf),
+    /// What the window opens first: the workspace that was open last, or a project's main one.
+    Start(Project, Option<PathBuf>),
     Directory(PathBuf),
     File(PathBuf),
     TerminalFile {
@@ -59,6 +61,9 @@ pub enum Navigation {
         path: PathBuf,
     },
     Close,
+    /// What Command-Q asks for. Elsewhere closing the window ends Ruca.
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    Quit,
     Restart,
     Recover(crate::state::Repair),
 }
@@ -275,6 +280,10 @@ impl Desktop {
 
     pub fn finish_navigation(&mut self, ctx: &egui::Context) {
         let requested = ctx.input(|i| i.viewport().close_requested());
+        // A frame that egui lays out twice took what was next the first time.
+        if !requested && self.next.is_none() && ctx.current_pass_index() == 0 {
+            self.stays_open();
+        }
         // Let the transfer finish or roll back before closing this process or
         // starting its replacement. The queued close re-enters the normal path.
         // One worktree of a cleanup is deleted to its end too, and one being made is finished.
@@ -288,27 +297,36 @@ impl Desktop {
                 ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
                 if !matches!(
                     self.next,
-                    Some(Navigation::Restart | Navigation::Recover(_))
+                    Some(Navigation::Quit | Navigation::Restart | Navigation::Recover(_))
                 ) {
                     self.next = Some(Navigation::Close);
                 }
             }
             if matches!(
                 self.next,
-                Some(Navigation::Close | Navigation::Restart | Navigation::Recover(_))
+                Some(
+                    Navigation::Close
+                        | Navigation::Quit
+                        | Navigation::Restart
+                        | Navigation::Recover(_)
+                )
             ) {
                 self.stop_archive_scripts();
                 return;
             }
         }
         if requested {
-            let dirty = self.has_edits();
+            let dirty = self.has_edits()
+                || self.loses_unsent(ctx, &Navigation::Close)
+                || self.closing_quits() && self.saving_holds(ctx);
             #[cfg(target_os = "macos")]
             if !dirty {
                 self.window_close.accept(ctx);
             }
             if dirty {
                 ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+                // A minimized window can be closed too, and would ask where nobody sees it.
+                crate::single_instance::bring_forward(ctx);
                 self.form = None;
                 self.next = Some(Navigation::Close);
             }
@@ -316,6 +334,8 @@ impl Desktop {
         if self.markdown_dialog.is_some() {
             return;
         }
+        // Before anything is asked about, or given up, for it.
+        self.reached(ctx);
         let Some(nav) = self.next.as_ref() else {
             return;
         };
@@ -324,6 +344,21 @@ impl Desktop {
         {
             self.next = None;
             self.closing = None;
+            return;
+        }
+        // Before the files, whose changes are gone at once with Don't Save.
+        if self.loses_unsent(ctx, nav) {
+            match self.ask_about_unsent(ctx) {
+                None => {}
+                Some(controls::Answer::Confirm { .. }) => {
+                    self.unsent_let_go = true;
+                    ctx.request_repaint();
+                }
+                Some(controls::Answer::Cancel) => {
+                    self.restore_notice |= matches!(nav, Navigation::Recover(_));
+                    self.next = None;
+                }
+            }
             return;
         }
         let discard_index = self.explorer.as_ref().and_then(|e| match nav {
@@ -413,6 +448,13 @@ impl Desktop {
             ctx.request_repaint();
             return;
         }
+        if !matches!(nav, Navigation::Recover(_)) && self.ends(nav) {
+            if self.saving_holds(ctx) {
+                self.saving_dialog(ctx);
+                return;
+            }
+            self.quit_settled();
+        }
         match self.next.take().unwrap() {
             Navigation::AddProject(path) => self.add_project(ctx, path),
             Navigation::Refresh => self.refresh(None),
@@ -445,6 +487,7 @@ impl Desktop {
                     self.wake_workspace(ctx);
                 }
             }
+            Navigation::Start(project, path) => self.start_in(project, path),
             Navigation::Directory(path) => {
                 if let Some(e) = &mut self.explorer {
                     self.error = None;
@@ -534,6 +577,13 @@ impl Desktop {
                 }
             }
             Navigation::Close => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
+            Navigation::Quit => {
+                #[cfg(target_os = "macos")]
+                {
+                    self.window_close = crate::lifecycle::WindowClose::Exit;
+                }
+                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            }
             Navigation::Recover(choice) => {
                 if let Err(error) = self.repair_desktop(choice).and_then(|_| self.restart(ctx)) {
                     self.error = Some(error.to_string());
@@ -547,6 +597,23 @@ impl Desktop {
             }
         }
         ctx.request_repaint();
+    }
+
+    /// Whether `nav` ends this process.
+    pub(crate) fn ends(&self, nav: &Navigation) -> bool {
+        match nav {
+            Navigation::Quit | Navigation::Restart | Navigation::Recover(_) => true,
+            Navigation::Close => self.closing_quits(),
+            _ => false,
+        }
+    }
+
+    /// Whether closing the window ends Ruca, and does not just hide it.
+    fn closing_quits(&self) -> bool {
+        #[cfg(target_os = "macos")]
+        return self.window_close == crate::lifecycle::WindowClose::Exit;
+        #[cfg(not(target_os = "macos"))]
+        true
     }
 
     /// Resolve unsaved documents before launching a replacement. Leave this

@@ -719,10 +719,10 @@ fn a_newer_layout_on_disk_is_neither_written_over_nor_contradicted() -> io::Resu
     let root = tempfile::tempdir()?;
     let mut it = unvisited(root.path())?;
     let file = it.h.state().store.profile_dir().join("desktop.json");
-    let theirs = fs::read_to_string(&file)? + "\n";
+    let theirs = fs::read_to_string(&file)?.replacen('{', r#"{"later": 1,"#, 1);
     fs::write(&file, &theirs)?;
     let refused = request(&mut it.h, close(it.second.id, false)).unwrap_err();
-    assert!(refused.contains("changed on disk"), "{refused}");
+    assert!(refused.contains("changed the file"), "{refused}");
     assert!(!it.second.stopped());
     assert_eq!(fs::read_to_string(&file)?, theirs);
     Ok(())
@@ -803,4 +803,19 @@ fn an_archived_missing_or_sleeping_workspace_is_named_and_left_alone() -> io::Re
     assert_eq!(it.h.state().sessions.list()?.len(), sessions);
     assert!(it.strip().tabs == [SavedTab::File("plan".into())]);
     Ok(())
+}
+
+#[cfg(unix)]
+#[test]
+fn a_workspace_is_not_said_to_be_of_no_project_while_its_disk_does_not_answer() -> io::Result<()> {
+    use crate::reach::tests::{Away, profile, quickly};
+    let root = tempfile::tempdir()?;
+    let store = profile(root.path(), &["alpha", "beta"], "alpha")?;
+    let away = Away::new(&root.path().join("beta"))?;
+    let place = |name: &str| canonical_path(&root.path().join(name));
+    let (alpha, beta) = (place("alpha")?, place("beta")?);
+    let refused = quickly(|| project_of(&store, &beta)).unwrap_err();
+    assert_eq!(refused.kind(), io::ErrorKind::TimedOut);
+    assert_eq!(quickly(|| project_of(&store, &alpha))?.path, alpha);
+    away.end()
 }

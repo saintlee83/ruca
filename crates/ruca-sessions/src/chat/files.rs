@@ -70,7 +70,8 @@ pub fn size(bytes: u64) -> String {
 /// turns the text around it nor hides some of its own.
 pub fn name(given: &str) -> String {
     let odd = |c: char| {
-        matches!(c, '"' | '`' | '\u{2028}'..='\u{202E}' | '\u{2066}'..='\u{2069}'
+        c.is_control()
+            || matches!(c, '"' | '`' | '\u{2028}'..='\u{202E}' | '\u{2066}'..='\u{2069}'
             | '\u{E0000}'..='\u{E007F}')
     };
     given.trim().replace(odd, "_")

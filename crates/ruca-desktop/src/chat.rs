@@ -25,7 +25,7 @@ use std::{
 pub(crate) mod appearance;
 mod asks;
 pub(crate) mod attach;
-mod automation_runs;
+pub(crate) mod automation_runs;
 mod background;
 mod bot_task;
 pub(crate) use background::Queues;
@@ -49,6 +49,7 @@ mod github_links;
 pub(crate) mod hidden;
 mod live;
 mod looks;
+pub(crate) use looks::shared as shared_connection;
 mod mcp_tray;
 pub(crate) mod mentions;
 mod message;
@@ -85,6 +86,7 @@ mod subagents;
 mod tabs;
 mod timing;
 mod transcript;
+pub(crate) use transcript::moment;
 mod usage_limit;
 mod walk;
 use ruca_sessions::chat::{
@@ -1375,6 +1377,7 @@ impl Chat {
         // Not only while it is editable: what is added while a message goes out stays behind.
         let takes = replyable && !viewing && !self.rewind.returns_to(self.current);
         let region = selection::begin(ui, field_id, takes, workspace.active);
+        let whole = ui.max_rect();
         // The composer stays at the bottom edge; the conversation scrolls above it.
         egui::TopBottomPanel::bottom(ui.id().with("chat-composer"))
             .frame(Frame::new().fill(p.background).inner_margin(Margin {
@@ -1598,8 +1601,9 @@ impl Chat {
                             if !viewing && (active || self.replies.selected(self.current))
                                 && !composing && !self.find.open
                                 && !selection::live(ui.ctx(), field_id)
-                                && (focused || ui.memory(|m| m.focused().is_none()))
-                                && !egui::Popup::is_any_open(ui.ctx())
+                                && (focused || ui.memory(|m| m.focused().is_none())
+                                    && !crate::focus::elsewhere(ui.ctx(), whole))
+                                && !crate::focus::in_menu(ui.ctx())
                                 && ui.input_mut(|i| {
                                     i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)
                                 })
@@ -2676,6 +2680,7 @@ impl Chat {
                                 {
                                     ui.colored_label(p.destructive, format!("Failed: {e}"));
                                 }
+                                self.live.room(ui, t.session);
                                 match t.state.as_str() {
                                     // Orca's running compaction takes the place of the turn's
                                     // activity line.

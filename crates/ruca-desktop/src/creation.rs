@@ -43,28 +43,30 @@ pub(crate) struct Target {
 }
 
 impl Target {
-    fn matches(&self) -> bool {
+    /// Fails while the disk does not answer, which says nothing about the checkout.
+    fn matches(&self) -> std::io::Result<bool> {
         let project = &self.project;
         let path = &self.workspace.path;
-        !self.workspace.is_main
+        let rows = match self.store.workspaces(project, false) {
+            Err(e) if e.kind() == std::io::ErrorKind::TimedOut => return Err(e),
+            rows => rows.unwrap_or_default(),
+        };
+        Ok(!self.workspace.is_main
+            && rows.contains(&self.workspace)
             && self
                 .store
                 .get(&project.path)
                 .is_ok_and(|p| p.kind == project.kind && p.path == project.path)
             && self
-                .store
-                .workspaces(project, false)
-                .is_ok_and(|rows| rows.contains(&self.workspace))
-            && self
                 .checkout
                 .as_ref()
-                .is_none_or(|pin| Checkout::read(&project.path, path).as_ref().ok() == Some(pin))
+                .is_none_or(|pin| Checkout::read(&project.path, path).as_ref().ok() == Some(pin)))
     }
 
     pub(crate) fn delivery_path(self) -> std::io::Result<std::path::PathBuf> {
         let path = &self.workspace.path;
         if self.checkout.is_none()
-            || !self.matches()
+            || !self.matches()?
             || ruca_workspace::canonical_path(path)? != ruca_workspace::simplified_path(path)
         {
             return Err(std::io::Error::other(
@@ -118,7 +120,7 @@ impl Desktop {
         toast::dismiss(ctx, REOPEN_DRAFT);
         self.creation_error = None;
         let mut gone: Vec<_> = self.benches.keys().cloned().collect();
-        gone.retain(|path| !path.exists());
+        gone.retain(|path| !self.out_of_reach(path) && !path.exists());
         self.creation = Some(Creation {
             gone,
             branch: branch.clone(),
@@ -411,7 +413,9 @@ impl Desktop {
     pub(crate) fn finishes_checkout(&mut self, ctx: &egui::Context, requested: bool) -> bool {
         let waited = matches!(
             self.next,
-            Some(Navigation::Close | Navigation::Restart | Navigation::Recover(_))
+            Some(
+                Navigation::Close | Navigation::Quit | Navigation::Restart | Navigation::Recover(_)
+            )
         );
         let Some(job) = &self.creation else {
             return false;
@@ -437,6 +441,21 @@ impl Desktop {
             if !job.progress.before_checkout() {
                 job.result.settle(std::time::Duration::from_secs(30));
             }
+        }
+    }
+
+    /// The new workspace has what the form asked for. Returns the chosen comments that its agent
+    /// is told of.
+    fn finish_draft(&mut self) -> Option<crate::pulls::Taken> {
+        match self.last_draft.take()? {
+            // Without an agent or a prompt, nobody is told of any.
+            crate::Form::Worktree {
+                source,
+                agent: Some(_),
+                prompt,
+                ..
+            } if !prompt.trim().is_empty() => source.taken,
+            _ => None,
         }
     }
 
@@ -468,9 +487,14 @@ impl Desktop {
                 workspace: new.workspace,
                 checkout: new.checkout,
             };
-            if !chat.text.is_empty() && target.checkout.is_some() && target.matches() {
+            if !chat.text.is_empty()
+                && target.checkout.is_some()
+                && target.matches().unwrap_or(false)
+            {
                 chat.open(self, ctx, target);
-                self.last_draft = None;
+                if let Some(taken) = self.finish_draft() {
+                    taken.done();
+                }
                 toast::info(
                     ctx,
                     "Launch cancelled. Messages are in the new workspace’s chat draft.",
@@ -487,7 +511,7 @@ impl Desktop {
             project,
             workspace,
             checkout,
-            opening,
+            mut opening,
             argv,
             title,
         } = new;
@@ -498,9 +522,12 @@ impl Desktop {
             checkout,
         };
         let path = &target.workspace.path;
-        if !target.matches() {
+        let matches = target.matches();
+        if !matches!(matches, Ok(true)) {
+            let changed = "The new checkout changed.".to_owned();
             self.error = Some(format!(
-                "The new checkout changed. Inspect {} before launching.",
+                "{} Inspect {} before launching.",
+                matches.err().map_or(changed, |e| e.to_string()),
                 path.display()
             ));
             self.recover_launch_draft(ctx);
@@ -519,7 +546,7 @@ impl Desktop {
             self.recover_launch_draft(ctx);
             return;
         }
-        self.last_draft = None;
+        opening.taken = self.finish_draft();
         self.page = crate::Page::Workbench;
         self.scroll_to_current = true;
         opening.launch(self, ctx, target, argv, title);

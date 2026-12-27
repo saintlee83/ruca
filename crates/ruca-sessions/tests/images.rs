@@ -9,6 +9,10 @@ use ruca_sessions::{
 use std::path::Path;
 use tempfile::tempdir;
 
+#[cfg(unix)]
+#[path = "fixtures/program.rs"]
+mod program;
+
 fn pictures() -> (Vec<u8>, Vec<u8>) {
     let mut png = vec![];
     PngEncoder::new(&mut png)
@@ -229,7 +233,6 @@ fn explicit_initial_and_resumed_image_turns_reach_four_offline_cli_adapters() {
     use serde_json::{Value, json};
     use std::{
         fs,
-        os::unix::fs::PermissionsExt,
         process::Command,
         time::{Duration, Instant},
     };
@@ -242,7 +245,7 @@ fn explicit_initial_and_resumed_image_turns_reach_four_offline_cli_adapters() {
     for tool in ["claude", "codex", "opencode2", "gemini"] {
         let file = bin.join(tool);
         fs::write(&file, include_bytes!("fixtures/image-provider.py")).unwrap();
-        fs::set_permissions(file, fs::Permissions::from_mode(0o700)).unwrap();
+        program::executable(file).unwrap();
     }
     let path =
         std::env::join_paths([bin.as_path(), Path::new("/usr/bin"), Path::new("/bin")]).unwrap();

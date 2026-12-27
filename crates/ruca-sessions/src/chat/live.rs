@@ -281,6 +281,12 @@ impl Reader {
         &self.live
     }
 
+    /// The bytes that are free on the disk the turn is written to, if it can tell.
+    pub fn room(&self) -> Option<u64> {
+        let disk = ruca_workspace::diagnostics::disk_space_at(self.path.parent()?)?;
+        Some(disk.available)
+    }
+
     /// Reads what was added since. Tells whether that changed anything. A turn without the file, one
     /// it cannot read and one of a Ruca that writes it otherwise have nothing live.
     pub fn read(&mut self) -> bool {

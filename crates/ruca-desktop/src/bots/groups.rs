@@ -261,13 +261,13 @@ impl Catalog {
     }
 }
 
-/// The name being typed for a group or thread, in its row's place.
+/// The name being typed for a group or thread, in its row's place, and what to save.
 fn rename(
     ui: &mut Ui,
     renaming: &mut Option<(Target, String)>,
-    room: Uuid,
+    (room, before): (Uuid, &str),
     busy: bool,
-    asked: &mut Option<super::Ask>,
+    renamed: &mut Option<Ask>,
 ) -> bool {
     let Some((target, name)) = renaming.as_mut().filter(|(target, _)| target.room == room) else {
         return false;
@@ -280,13 +280,15 @@ fn rename(
     if busy {
         return true;
     }
-    if ui.input(|i| i.key_pressed(egui::Key::Enter)) && !name.trim().is_empty() {
-        *asked = Some(super::Ask::Group(Ask::Rename(
-            *target,
-            name.trim().to_owned(),
-        )));
-    } else if ui.input(|i| i.key_pressed(egui::Key::Escape)) || field.lost_focus() {
+    let name = name.trim();
+    if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
         *renaming = None;
+    } else if field.lost_focus() || ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+        if name.is_empty() || name == before {
+            *renaming = None;
+        } else {
+            *renamed = Some(Ask::Rename(*target, name.to_owned()));
+        }
     } else if !field.has_focus() {
         field.request_focus();
     }
@@ -320,6 +322,7 @@ impl Desktop {
                 .on_hover_text(error);
         }
         let busy = groups.change.is_some();
+        let mut renamed = None;
         for row in shown.iter().filter_map(|index| groups.rows.get(*index)) {
             let group = &row.group;
             let members: Vec<&Listed> = group
@@ -328,7 +331,8 @@ impl Desktop {
                 .filter_map(|id| bots.iter().find(|bot| bot.bot.id.to_string() == *id))
                 .collect();
             ui.push_id(("group-row", row.id), |ui| {
-                if !rename(ui, &mut groups.renaming, row.id, busy, asked) {
+                let named = (row.id, &*group.name);
+                if !rename(ui, &mut groups.renaming, named, busy, &mut renamed) {
                     let mark = row.mark(ui, None, open);
                     let (_, rect) = ui.allocate_space(vec2(ui.available_width(), 28.));
                     let id = row_id(row.id);
@@ -406,7 +410,8 @@ impl Desktop {
                 let take = if unfolded { row.threads.len() } else { PREVIEW };
                 for (room, listing) in row.threads.iter().take(take) {
                     ui.push_id(room, |ui| {
-                        if rename(ui, &mut groups.renaming, *room, busy, asked) {
+                        let named = (*room, &*listing.title);
+                        if rename(ui, &mut groups.renaming, named, busy, &mut renamed) {
                             return;
                         }
                         let mark = row.mark(ui, Some(*room), open);
@@ -485,6 +490,9 @@ impl Desktop {
                     });
                 }
             });
+        }
+        if let Some(renamed) = renamed {
+            self.group_action(ui.ctx(), renamed);
         }
     }
 

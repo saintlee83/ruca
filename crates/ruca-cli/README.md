@@ -91,7 +91,7 @@ ruca git detach "$base_oid"
 
 When a conflict occurs, Git records the conflict in the working files and index. Stage the modified file with `ruca git stage <path>` and complete it with `ruca git sequencer cherry-pick continue`. To abort, use `ruca git sequencer cherry-pick abort`. Specify `sequencer` followed by `merge`, `rebase`, `cherry-pick`, `revert` according to your workflow. Local change protection, working tree occupancy checks, hook, and signing settings from standard Git are applied.
 
-`resolve-conflict` checks the current conflict of a specified file and records the resolution result in the index. Files modified or added on both sides are first edited in the working file, then staged using `mark_resolved`. When a conflict arises between modifications and deletions, `keep_file` preserves the current file, and `keep_deletion` removes the file and records the deletion decision. You can also select a file that has already been deleted.
+`resolve-conflict` checks the current conflict of a specified file and records the resolution result in the index. Files modified or added on both sides are first edited in the working file, then staged using `mark_resolved`. When a conflict arises between modifications and deletions, `keep_file` preserves the current file, and `keep_deletion` removes the file and records the deletion decision. You can also select a file that has already been deleted. If a file may still have conflict markers in it, `mark_resolved`, `keep_file` and `ruca git stage` refuse it and name the first line. If the lines belong to the text, use `git add` for that file.
 
 ```sh
 ruca git resolve-conflict --resolution mark_resolved -- 'src/merge [1].rs'

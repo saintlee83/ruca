@@ -30,6 +30,10 @@ impl Folders {
     }
 
     fn offers(&self, agent: Provider, workspace: &str) -> Vec<Offer> {
+        self.of_bot(agent, workspace, None)
+    }
+
+    fn of_bot(&self, agent: Provider, workspace: &str, bot: Option<&str>) -> Vec<Offer> {
         let home = self.root.join("home");
         let own = match agent {
             Provider::Claude => ".claude",
@@ -41,7 +45,8 @@ impl Folders {
             own: Some(home.join(own)),
             home: Some(home),
         };
-        offers(agent, &homes, &self.root.join(workspace))
+        let bot = bot.map(|folder| self.root.join(folder));
+        offers(agent, &homes, &self.root.join(workspace), bot)
     }
 
     /// What is written for each at the start of a message.
@@ -58,6 +63,38 @@ fn rows(offers: &[Offer]) -> Vec<String> {
         format!("{name} {about}")
     };
     offers.iter().map(row).collect()
+}
+
+#[test]
+fn a_bot_s_own_skills_are_asked_for_as_its_agent_knows_them() -> io::Result<()> {
+    let f = Folders::new()?;
+    f.skill("profile/bot/skills/pdf", "pdf")?;
+    f.skill("profile/bot/skills/lint", "lint")?;
+    f.skill("profile/another/skills/zip", "zip")?;
+    f.skill("repo/.claude/skills/lint", "lint")?;
+    let bot = Some("profile/bot/skills");
+    let texts = |agent, bot| -> Vec<_> {
+        let offers = f.of_bot(agent, "repo", bot);
+        offers.iter().map(|offer| offer.text(true)).collect()
+    };
+    let claude = ["/lint", "/ruca-bot:lint", "/ruca-bot:pdf"];
+    assert_eq!(texts(Provider::Claude, bot), claude);
+    assert_eq!(texts(Provider::Copilot, bot), ["/lint", "/pdf"]);
+    let words = ["Use the lint skill", "Use the pdf skill"];
+    assert_eq!(texts(Provider::OpenCode, bot), words);
+    // These cannot be given any for one run.
+    for agent in [Provider::Codex, Provider::Gemini] {
+        assert!(texts(agent, bot).is_empty());
+    }
+    let offers = f.of_bot(Provider::Claude, "repo", bot);
+    assert_eq!(rows(&offers)[2], "/ruca-bot:pdf Skill · About pdf");
+    assert_eq!(texts(Provider::Claude, None), ["/lint"]);
+    // A bot without any has no folder.
+    assert_eq!(
+        texts(Provider::Claude, Some("profile/new/skills")),
+        ["/lint"]
+    );
+    Ok(())
 }
 
 #[test]

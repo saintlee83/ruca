@@ -81,7 +81,7 @@ impl Untracked<'_> {
             }
             let entry = entry.map_err(|_| UNREADABLE)?;
             let name = entry.file_name().into_string().map_err(|_| INVALID)?;
-            if name.eq_ignore_ascii_case(".git") {
+            if ruca_workspace::spelling::is_git(name.as_ref()) {
                 continue;
             }
             let full = if prefix.is_empty() {

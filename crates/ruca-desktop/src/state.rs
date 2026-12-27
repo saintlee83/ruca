@@ -60,6 +60,9 @@ pub struct Saved {
     pub legacy_pane_owners: BTreeMap<Uuid, String>,
     /// The names the user gave terminal panes, by session.
     pub pane_names: BTreeMap<Uuid, String>,
+    /// The last turn the user read in each open chat; none in one marked unread.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub chats_read: BTreeMap<Uuid, Option<u64>>,
     /// Orca's review notes, kept per worktree until they are cleared.
     pub review_notes: BTreeMap<String, Vec<crate::diff::Note>>,
     /// Local branch comparison choices for each reviewed workspace.
@@ -210,6 +213,9 @@ pub struct Settings {
     /// The step it was left on, where the next launch takes it up.
     pub onboarding_step: usize,
     pub checklist_hidden: bool,
+    /// Steps of the checklist that stay done: a browser tab was open, a task source was connected.
+    pub browser_tried: bool,
+    pub task_source_found: bool,
     /// Orca's Bots section folded, and the bots hidden from it, by id.
     pub bots_folded: bool,
     pub(crate) bots: crate::bots::Preferences,
@@ -608,6 +614,8 @@ impl Default for Settings {
             onboarded: false,
             onboarding_step: 0,
             checklist_hidden: false,
+            browser_tried: false,
+            task_source_found: false,
             search_engine: "google".to_owned(),
             browser_home_page: String::new(),
             browser_default_zoom: 100,
@@ -1107,6 +1115,7 @@ mod tests {
                 },
             )]),
             pane_names: BTreeMap::from([(pane, "server".to_owned())]),
+            chats_read: BTreeMap::from([(pane, Some(7)), (Uuid::new_v4(), None)]),
             window: WindowState {
                 position: Some([-1200.0, 40.0]),
                 size: Some([1100.0, 700.0]),

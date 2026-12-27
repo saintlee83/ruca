@@ -608,6 +608,45 @@ fn a_command_that_was_pasted_is_known_as_one() -> io::Result<()> {
 }
 
 #[test]
+fn a_bot_s_own_skills_are_listed_in_its_chats_only() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let mut h = window(root.path(), Provider::Claude)?;
+    let chats = Store::at(&root.path().join("profile"))?.chats()?;
+    let bot = |name: &str| {
+        let role = ruca_sessions::chat::bots::Role {
+            name: name.into(),
+            purpose: "Test".into(),
+            watches: None,
+            does: None,
+            reports: None,
+        };
+        chats.register_bot(&root.path().join("work"), Provider::Claude, role)
+    };
+    let (sage, other) = (bot("Sage")?, bot("Other")?);
+    let skill = chats.bot_skills_folder(sage).join("zz-pdf");
+    fs::create_dir_all(&skill)?;
+    fs::write(skill.join("SKILL.md"), "---\ndescription: Reads\n---\n")?;
+    let listed = |h: &mut Window<'_>| {
+        h.run_steps(4);
+        write(h, "");
+        write(h, "/zz-");
+        // Those of the repository are read in the same go.
+        wait(h, |h| rows(h, "/zz-release").len() == 1);
+        rows(h, "/ruca-bot:zz-pdf")
+    };
+    assert!(listed(&mut h).is_empty());
+    for (bot, count) in [(sage, 1), (other, 0)] {
+        h.state_mut().start_with_bot(bot);
+        assert_eq!(listed(&mut h).len(), count);
+        let home = chats.open_bot_thread(bot, "home")?;
+        *h.state_mut() = Chat::of(home);
+        h.state_mut().providers = Some(vec![Provider::Claude]);
+        assert_eq!(listed(&mut h).len(), count);
+    }
+    Ok(())
+}
+
+#[test]
 fn enter_waits_for_the_first_look_but_not_with_a_command_of_ruca() -> io::Result<()> {
     let root = tempfile::tempdir()?;
     let mut h = window(root.path(), Provider::Claude)?;

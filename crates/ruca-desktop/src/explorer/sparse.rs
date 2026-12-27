@@ -150,7 +150,9 @@ fn safe_folder(line: &[u8]) -> Option<&Path> {
         || entry.contains([':', '\\', '"'])
         || entry.chars().any(char::is_control)
         || entry.split('/').any(|part| {
-            part.is_empty() || matches!(part, "." | "..") || part.eq_ignore_ascii_case(".git")
+            part.is_empty()
+                || matches!(part, "." | "..")
+                || ruca_workspace::spelling::is_git(part.as_ref())
         })
     {
         return None;

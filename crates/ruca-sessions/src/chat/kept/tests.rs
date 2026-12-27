@@ -56,7 +56,7 @@ fn a_newer_schema_is_refused_as_on_opening_and_an_older_one_is_completed() -> io
     db.pragma_update(None, "user_version", 99).map_err(db_err)?;
     for _ in 0..2 {
         let refused = kept.look(&store).map(drop).unwrap_err();
-        assert!(refused.to_string().contains("different schema"));
+        assert!(refused.to_string().contains("Update Ruca"));
     }
     db.pragma_update(None, "user_version", 8).map_err(db_err)?;
     assert_eq!(kept.look(&store)?.0.list()?.len(), 1);

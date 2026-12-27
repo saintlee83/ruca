@@ -62,7 +62,7 @@ impl Tree {
             if self.entries > 2000
                 || name.contains(['\\', ':'])
                 || name.chars().any(char::is_control)
-                || name.eq_ignore_ascii_case(".git")
+                || crate::spelling::is_git(name.as_ref())
                 || name.ends_with(['.', ' '])
                 || name.len() + prefix.len() > 1024
             {

@@ -149,6 +149,37 @@ fn a_report_decides_what_the_pane_shows_and_notifies_once() -> io::Result<()> {
 }
 
 #[test]
+fn activity_learns_since_when_an_agent_is_in_its_state() -> io::Result<()> {
+    let temp = tempfile::tempdir()?;
+    let mut f = Fixture::new(&temp.path().canonicalize()?)?;
+    let ago = |f: &mut Fixture| {
+        let at = f.pane().changed_ms.unwrap();
+        crate::sidebar::now_ms().saturating_sub(at) / 1000
+    };
+    // It has waited since before this window opened.
+    f.says("waiting");
+    let minute = std::time::SystemTime::now() - Duration::from_secs(60);
+    let report = fs::File::options().write(true).open(&f.report)?;
+    report.set_modified(minute)?;
+    f.look();
+    assert!((60..90).contains(&ago(&mut f)), "{}", ago(&mut f));
+    f.says("working");
+    f.look();
+    assert!(ago(&mut f) < 30);
+    // Output alone comes and goes all the time: its row moves once a minute, or with news.
+    let guess = |f: &mut Fixture, news, before: u64| {
+        let at = crate::sidebar::now_ms() - before * 1000;
+        f.pane().changed_ms = Some(at);
+        f.pane().time_news(news, true, None);
+        f.pane().changed_ms != Some(at)
+    };
+    assert!(!guess(&mut f, false, 30));
+    assert!(guess(&mut f, true, 30));
+    assert!(guess(&mut f, false, 61));
+    Ok(())
+}
+
+#[test]
 fn agent_needs_input_can_be_silent_and_old_reports_are() -> io::Result<()> {
     let temp = tempfile::tempdir()?;
     let mut f = Fixture::new(&temp.path().canonicalize()?)?;
@@ -288,7 +319,12 @@ fn a_program_in_another_pane_cannot_speak_as_codex() -> io::Result<()> {
     // Here and not in a test beside this one, as every process of a test is below its panes.
     f.pane().title = "zsh".into();
     let program = temp.path().join("codex");
-    fs::copy("/bin/sleep", &program)?;
+    // Not by this process: what another test starts meanwhile would hold the file open for writing.
+    let copied = std::process::Command::new("cp")
+        .arg("/bin/sleep")
+        .arg(&program)
+        .status();
+    assert!(copied?.success());
     let mut by_hand = std::process::Command::new(&program).arg("600").spawn()?;
     let until = Instant::now() + Duration::from_secs(90);
     // macOS checks a new program before it runs.

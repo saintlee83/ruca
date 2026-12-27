@@ -2,6 +2,10 @@ use ruca_sessions::{Store, Uuid, chat::Provider};
 use rusqlite::{Connection, params};
 use std::path::Path;
 
+#[cfg(unix)]
+#[path = "fixtures/program.rs"]
+mod program;
+
 fn native(
     home: &Path,
     root: &Path,
@@ -102,7 +106,7 @@ fn live_continue_in_cli_keeps_its_thread_until_the_worker_exits()
 -> Result<(), Box<dyn std::error::Error>> {
     use std::{
         fs,
-        os::unix::fs::{PermissionsExt, symlink},
+        os::unix::fs::symlink,
         time::{Duration, Instant},
     };
     let tmp = tempfile::tempdir()?;
@@ -123,7 +127,7 @@ exec ./worker "$@""#,
         ("bin/codex", "exec /bin/sleep 20"),
     ] {
         fs::write(root.join(name), format!("#!/bin/sh\n{body}\n"))?;
-        fs::set_permissions(root.join(name), fs::Permissions::from_mode(0o700))?;
+        program::executable(root.join(name))?;
     }
     let pty = store.start_chat_terminal(root, source, &root.join("launch"))?;
     let blocked = chats.clear_chat_context(id, &start, Uuid::new_v4());

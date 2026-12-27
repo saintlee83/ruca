@@ -39,6 +39,13 @@ impl Store {
         if rows.is_empty() || rows.len() > MAX_ROWS {
             return Err(invalid("Choose between 1 and 256 workspaces"));
         }
+        // Not under the lock, which others wait for.
+        let places: BTreeSet<_> = (rows.iter())
+            .flat_map(|row| [&row.project.path, &row.workspace.path])
+            .collect();
+        for place in places {
+            crate::reach::answers(place)?;
+        }
         self.change_catalog_if(|catalog| {
             let stale = || invalid("The workspace list changed. Refresh and try the move again.");
             let mut seen = BTreeSet::new();

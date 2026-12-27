@@ -587,7 +587,7 @@ fn codex(homes: &Homes, project: &Project, workspace: &Path) -> Vec<Found> {
     found
 }
 
-fn copilot(homes: &Homes, project: &Project) -> Vec<Found> {
+fn copilot(homes: &Homes, project: &Project, bot: Option<Root>) -> Vec<Found> {
     let mut roots = project.roots(
         &[".github/skills", ".agents/skills", ".claude/skills"],
         false,
@@ -598,6 +598,8 @@ fn copilot(homes: &Homes, project: &Project) -> Vec<Found> {
     if usual == homes.own {
         roots.extend(homes.home(".agents/skills"));
     }
+    // It takes a plugin's last.
+    roots.extend(bot);
     let mut found = nested(roots, false);
     found.retain(|this| sayable(&this.name) && this.name.chars().count() <= 64);
     let settings = homes.own.as_ref().map(|own| own.join("settings.json"));
@@ -610,7 +612,7 @@ fn copilot(homes: &Homes, project: &Project) -> Vec<Found> {
     found
 }
 
-fn open_code(homes: &Homes, project: &Project) -> Vec<Found> {
+fn open_code(homes: &Homes, project: &Project, bot: Option<Root>) -> Vec<Found> {
     let folders = [
         ".opencode/skills",
         ".opencode/skill",
@@ -620,6 +622,7 @@ fn open_code(homes: &Homes, project: &Project) -> Vec<Found> {
     let mut roots = project.roots(&folders, false);
     roots.extend(["skills", "skill"].iter().filter_map(|at| homes.own(at)));
     roots.extend(folders.iter().filter_map(|at| homes.home(at)));
+    roots.extend(bot);
     let mut found = nested(roots, false);
     // The name goes into a sentence of the user's: no more of it than a name has.
     found.retain(|this| visible(&this.name) && this.name.chars().count() <= 64);
@@ -665,15 +668,32 @@ fn codex_form(this: &Found, alone: bool) -> Option<Form> {
     })
 }
 
-/// What `agent` can be asked for by name in `workspace`, by name. Reads many files: not for the
-/// window's thread.
-pub(crate) fn offers(agent: Provider, homes: &Homes, workspace: &Path) -> Vec<Offer> {
+/// What `agent` can be asked for by name in `workspace`, by name, with the skills in the folder of
+/// the `bot` it is. Reads many files: not for the window's thread.
+pub(crate) fn offers(
+    agent: Provider,
+    homes: &Homes,
+    workspace: &Path,
+    bot: Option<PathBuf>,
+) -> Vec<Offer> {
     let project = Project::of(workspace, homes.home.as_deref());
+    let bot = bot.map(|folder| Root {
+        inside: folder.parent().map(Path::to_owned).into_iter().collect(),
+        folder,
+    });
     let mut found = match agent {
-        Provider::Claude => claude(homes, &project, workspace),
+        Provider::Claude => {
+            let mut found = claude(homes, &project, workspace);
+            // They are loaded as a plugin of this name.
+            found.extend(
+                bot.iter()
+                    .flat_map(|bot| claude_files(bot, true, Some("ruca-bot"))),
+            );
+            found
+        }
         Provider::Codex => codex(homes, &project, workspace),
-        Provider::Copilot => copilot(homes, &project),
-        Provider::OpenCode => open_code(homes, &project),
+        Provider::Copilot => copilot(homes, &project, bot),
+        Provider::OpenCode => open_code(homes, &project, bot),
         // Gemini takes only its own few commands in every kind of turn, and no skill by name.
         Provider::Gemini | Provider::Unsupported => vec![],
     };

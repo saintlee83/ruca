@@ -353,6 +353,9 @@ fn unsent_text_waits_in_its_own_workspace_and_a_page_without_any_does_not() {
         let back = std::mem::take(projects).park();
         assert_eq!(back.is_some(), !text.is_empty());
         let Some(mut back) = back else { continue };
+        let mut unsent = vec![];
+        back.unsent(&mut unsent);
+        assert_eq!(unsent.len(), 1);
         assert!(back.selection.as_ref().unwrap().stale);
         assert!(matches!(opened(&mut back).home, Search::Wanted));
         ui.state_mut().projects = back;

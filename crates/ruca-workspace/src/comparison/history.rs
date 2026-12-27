@@ -9,6 +9,7 @@ use crate::{
 };
 use std::{
     collections::BTreeSet,
+    hash::{DefaultHasher, Hash, Hasher},
     io,
     path::Path,
     process::{Command, Stdio},
@@ -22,12 +23,30 @@ pub enum Scope {
     Chosen(BTreeSet<String>),
 }
 
+/// How much of the list of branches and tags is shown.
+const NAMES: usize = 256 * 1024;
+
 #[derive(Debug, Default)]
 pub struct Page {
     pub rows: Vec<Row>,
     pub refs: Vec<Reference>,
     pub more: bool,
     pub truncated: bool,
+    /// The scope it was read for, without the chosen names that are gone.
+    pub scope: Scope,
+    /// What was checked out.
+    pub head: Head,
+    /// Tells the branches, tags and checkout it was read from, for [`list_changed`].
+    pub seen: Option<u64>,
+}
+
+/// What a worktree has checked out.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
+pub struct Head {
+    /// None where a commit is checked out without a branch.
+    pub branch: Option<String>,
+    /// None before the first commit.
+    pub commit: Option<String>,
 }
 
 #[derive(Debug)]
@@ -45,6 +64,8 @@ pub struct Row {
     pub date: String,
     pub refs: String,
     pub subject: String,
+    /// It has more than one parent.
+    pub merge: bool,
 }
 
 #[derive(Debug)]
@@ -95,10 +116,11 @@ fn complete_lines(output: &Changes) -> impl Iterator<Item = &str> {
 
 /// A log line's commit, with what `git log --graph` drew before it.
 fn commit(line: &str) -> Option<Row> {
-    let mut fields = line.splitn(5, '\0');
+    let mut fields = line.splitn(6, '\0');
     let lead = fields.next()?;
     let mut field = || fields.next().map(str::to_owned);
-    let (date, refs, author, subject) = (field()?, field()?, field()?, field()?);
+    let (parents, date, refs) = (field()?, field()?, field()?);
+    let (author, subject) = (field()?, field()?);
     let id = lead.rsplit(' ').next().filter(|id| valid_id(id))?;
     Some(Row {
         id: id.to_owned(),
@@ -107,6 +129,7 @@ fn commit(line: &str) -> Option<Row> {
         date,
         refs,
         subject,
+        merge: parents.contains(' '),
     })
 }
 
@@ -128,7 +151,7 @@ pub(super) fn log(path: &Path, limit: usize, range: &[&str]) -> io::Result<(Vec<
         "--no-show-signature",
         "--no-color",
         "--no-notes",
-        "--format=%H%x00%aI%x00%x00%an%x00%s",
+        "--format=%H%x00%P%x00%aI%x00%x00%an%x00%s",
     ])
     .arg(format!("--max-count={limit}"))
     .args(range)
@@ -138,9 +161,37 @@ pub(super) fn log(path: &Path, limit: usize, range: &[&str]) -> io::Result<(Vec<
     Ok((rows, text.truncated))
 }
 
+/// What `worktree` has checked out now.
+pub fn head(worktree: &Path) -> io::Result<Head> {
+    let commit = current_head(worktree)?;
+    let branch = git(worktree)
+        .args(["symbolic-ref", "--quiet", "HEAD"])
+        .output()?;
+    let branch = String::from_utf8_lossy(&branch.stdout);
+    let branch = branch.trim_end().strip_prefix("refs/heads/");
+    Ok(Head {
+        branch: branch.map(str::to_owned),
+        commit,
+    })
+}
+
+/// The commits of `scope` as a graph. A chosen branch or tag that is gone drops out of it, and
+/// with the last of them all are listed.
+pub fn list(worktree: &Path, scope: &Scope, limit: usize) -> io::Result<Page> {
+    list_changed(worktree, scope, limit, None).map(Option::unwrap_or_default)
+}
+
+/// [`list`], or None where the branches, the tags and the checkout are those that the last page
+/// has `seen`.
+///
 /// Values passed to log are full object IDs from the live local ref list.
 /// Never accept arbitrary revspecs from the filter.
-pub fn list(worktree: &Path, scope: &Scope, limit: usize) -> io::Result<Page> {
+pub fn list_changed(
+    worktree: &Path,
+    scope: &Scope,
+    limit: usize,
+    seen: Option<u64>,
+) -> io::Result<Option<Page>> {
     if !(1..=1000).contains(&limit) {
         return Err(invalid("Choose between 1 and 1000 commits."));
     }
@@ -154,12 +205,27 @@ pub fn list(worktree: &Path, scope: &Scope, limit: usize) -> io::Result<Page> {
         "refs/remotes/",
         "refs/tags/",
     ]);
-    let names = bounded_output(refs)?;
+    // All of them count, or a list that is cut off would be read anew after each change of a file.
+    let all = crate::git::checked(refs.stderr(Stdio::piped()).output()?)?;
+    // The branches can be shown also where HEAD is broken.
+    let head = head(&path).unwrap_or_default();
+    let mut now = DefaultHasher::new();
+    (&head, &all).hash(&mut now);
+    let now = Some(now.finish());
+    if now == seen {
+        return Ok(None);
+    }
+    let names = Changes {
+        text: String::from_utf8_lossy(&all[..all.len().min(NAMES)]).into_owned(),
+        truncated: all.len() > NAMES,
+    };
     let mut page = Page {
         truncated: names.truncated,
+        head,
+        seen: now,
         ..Default::default()
     };
-    let mut chosen = Vec::new();
+    let (mut chosen, mut left) = (Vec::new(), BTreeSet::new());
     for line in complete_lines(&names) {
         let mut fields = line.split('\0');
         let (Some(name), Some(oid), Some("")) = (fields.next(), fields.next(), fields.next())
@@ -176,6 +242,7 @@ pub fn list(worktree: &Path, scope: &Scope, limit: usize) -> io::Result<Page> {
         }
         if matches!(scope, Scope::Chosen(wanted) if wanted.contains(name)) {
             chosen.push(oid);
+            left.insert(name.to_owned());
         }
         page.refs.push(Reference {
             name: name.to_owned(),
@@ -190,29 +257,36 @@ pub fn list(worktree: &Path, scope: &Scope, limit: usize) -> io::Result<Page> {
         "--no-show-signature",
         "--no-color",
         "--no-notes",
-        "--format=%H%x00%aI%x00%D%x00%an%x00%s",
+        "--format=%H%x00%P%x00%aI%x00%D%x00%an%x00%s",
     ])
     .arg(format!("--max-count={}", limit + 1));
-    match scope {
+    page.scope = match scope {
+        // Of a list that was cut off nobody knows what is gone.
+        Scope::Chosen(wanted)
+            if wanted.is_empty()
+                || wanted.len() > 128
+                || names.truncated && left.len() < wanted.len() =>
+        {
+            return Err(invalid(
+                "A chosen branch or tag is unavailable. Change the graph filter.",
+            ));
+        }
+        Scope::Chosen(_) if left.is_empty() => Scope::All,
+        Scope::Chosen(_) => Scope::Chosen(left),
+        other => other.clone(),
+    };
+    match page.scope {
         Scope::All | Scope::Current => {
-            let head = git(&path)
-                .args(["rev-parse", "--verify", "--quiet", "HEAD^{commit}"])
-                .output()?;
-            if *scope == Scope::All {
+            if page.scope == Scope::All {
                 log.args(["--branches", "--tags", "--remotes"]);
             }
-            if head.status.success() {
+            if page.head.commit.is_some() {
                 log.arg("HEAD");
-            } else if *scope == Scope::Current || page.refs.is_empty() {
-                return Ok(page);
+            } else if page.scope == Scope::Current || page.refs.is_empty() {
+                return Ok(Some(page));
             }
         }
-        Scope::Chosen(names) => {
-            if names.is_empty() || names.len() > 128 || chosen.len() != names.len() {
-                return Err(invalid(
-                    "A chosen branch or tag is unavailable. Change the graph filter.",
-                ));
-            }
+        Scope::Chosen(_) => {
             log.args(chosen);
         }
     }
@@ -235,7 +309,7 @@ pub fn list(worktree: &Path, scope: &Scope, limit: usize) -> io::Result<Page> {
             });
         }
     }
-    Ok(page)
+    Ok(Some(page))
 }
 
 fn missing() -> io::Error {
