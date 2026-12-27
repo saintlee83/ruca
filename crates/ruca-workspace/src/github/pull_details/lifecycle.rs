@@ -493,7 +493,9 @@ impl Revision {
         loop {
             let status = self.status_at(base, token, draft)?;
             reads += 1;
-            let known = status.state != MergeState::Checking && status.conflicting.is_some();
+            // In a merge queue GitHub merges it on top of others, and this place is read often.
+            let known = status.queued.is_some()
+                || status.state != MergeState::Checking && status.conflicting.is_some();
             if known || reads == READS {
                 return Ok(status);
             }

@@ -33,7 +33,7 @@ pub(super) struct Lifecycle {
     read: Option<Instant>,
     /// The status is shown until it has been read again.
     stale: bool,
-    /// The place in the merge queue could not be read again. A queue ends with the merge.
+    /// It was in the merge queue and GitHub now says that it changed. A queue ends with the merge.
     pub left_queue: bool,
     asking: Option<(Shown, Change)>,
     pub confirmed: Option<(Shown, Change)>,
@@ -184,7 +184,9 @@ impl Lifecycle {
         if let Some(result) = self.reading.as_ref().and_then(Job::poll) {
             self.reading = None;
             let queued = matches!(&self.status, Some(Ok(status)) if status.queued.is_some());
-            self.left_queue = queued && result.is_err();
+            // Offline, reading all of it again would only replace the page by an error.
+            let changed = |e: &io::Error| e.kind() == io::ErrorKind::InvalidInput;
+            self.left_queue = queued && result.as_ref().is_err_and(changed);
             self.status = Some(result);
             self.read = Some(Instant::now());
         }

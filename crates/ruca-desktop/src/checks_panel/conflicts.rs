@@ -74,6 +74,7 @@ impl Conflicts {
         if let Some(result) = &fetched {
             self.fetching = None;
             self.unfetched = result.as_ref().err().map(ToString::to_string);
+            self.found = self.found.take().filter(Result::is_ok);
             self.stale = true;
         }
         if self.asked.as_ref() != Some(&question) {
@@ -85,6 +86,7 @@ impl Conflicts {
                 self.found = None;
                 self.unfetched = None;
             }
+            self.found = self.found.take().filter(Result::is_ok);
             self.reading = None;
             self.stale = true;
             self.asked = Some(question.clone());
@@ -93,7 +95,10 @@ impl Conflicts {
             self.reading = None;
             self.found = result.transpose().or(self.found.take());
         }
-        if self.reading.is_none() && std::mem::take(&mut self.stale) && !self.current() {
+        // The same merge would take as long again, and the panel comes by every half minute.
+        let slow = matches!(&self.found, Some(Err(e)) if e.kind() == io::ErrorKind::TimedOut);
+        let settled = slow || self.current();
+        if self.reading.is_none() && std::mem::take(&mut self.stale) && !settled {
             let (root, head, name, latest) = question;
             let known = self.found.as_ref().and_then(|found| found.as_ref().ok());
             let known = known.map(|found| found.base.clone());

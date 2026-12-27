@@ -2,7 +2,7 @@
 
 use super::{command, history::valid_id, line, quiet, root, tip};
 use crate::{git, invalid};
-use std::{env, fs, io, path::Path, process::Stdio, time::Duration};
+use std::{fs, io, path::Path, process::Stdio, time::Duration};
 
 const LIMIT: Duration = Duration::from_secs(60);
 
@@ -19,6 +19,8 @@ pub struct Conflicts {
 
 fn here(path: &Path, id: &str) -> io::Result<bool> {
     let mut look = command(path);
+    // An older Git does not know GIT_NO_LAZY_FETCH, and would fetch what a partial clone lacks.
+    look.env("GIT_ALLOW_PROTOCOL", "");
     look.args(["cat-file", "-e", &format!("{id}^{{commit}}")]);
     Ok(valid_id(id) && look.stderr(Stdio::null()).status()?.success())
 }
@@ -64,26 +66,45 @@ pub fn read(worktree: &Path, head: &str, base: &str) -> io::Result<Conflicts> {
     })
 }
 
-/// Git merges in an empty folder. It would otherwise write what it hands to a merge driver into the
-/// checkout, and follow the `.gitattributes` there, which GitHub does not do.
+/// Git merges in a repository of its own, which has the objects of this one on loan and goes with its
+/// folder. So nothing is written here, and no settings, attributes or merge drivers count, neither
+/// the user's nor the repository's: GitHub has none of them. Nor is there a server to fetch from.
 fn files(path: &Path, head: &str, base: &str) -> io::Result<Vec<String>> {
-    let dirs = line(
-        path,
-        &[
-            "rev-parse",
-            "--path-format=absolute",
-            "--git-dir",
-            "--git-path",
-            "objects",
-        ],
-    )?;
-    let (git_dir, objects) = dirs
-        .split_once('\n')
-        .ok_or_else(|| invalid("Git did not name the folder of the repository."))?;
+    let objects = path.join(line(path, &["rev-parse", "--git-path", "objects"])?);
     let scratch = tempfile::tempdir()?;
-    let mut merge = quiet(git::git_at(path, scratch.path()));
-    merge.arg("--git-dir").arg(git_dir.trim_end_matches('\r'));
-    merge.args([
+    let ask = |args: &[&str]| {
+        let mut own = quiet(git::git_at(path, scratch.path()));
+        own.env("GIT_DIR", scratch.path())
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("GIT_ATTR_NOSYSTEM", "1")
+            .env_remove("GIT_CONFIG_PARAMETERS")
+            .env_remove("GIT_CONFIG_COUNT")
+            // Only a shallow clone has this file, which says where its history ends.
+            .env("GIT_SHALLOW_FILE", objects.with_file_name("shallow"))
+            .args(["-c", "core.attributesFile="])
+            .args(args);
+        let out = git::output_within(&mut own, LIMIT)?;
+        if out.status.code() == Some(129) {
+            return Err(io::Error::new(
+                io::ErrorKind::Unsupported,
+                "Only Git 2.38 or newer can say which files conflict.",
+            ));
+        }
+        Ok(out)
+    };
+    let format = match head.len() {
+        64 => "--object-format=sha256",
+        _ => "--object-format=sha1",
+    };
+    git::checked(ask(&["init", "-q", "--bare", "--template=", format])?)?;
+    let loan = scratch.path().join("objects/info");
+    fs::create_dir_all(&loan)?;
+    fs::write(
+        loan.join("alternates"),
+        objects.as_os_str().as_encoded_bytes(),
+    )?;
+    let out = ask(&[
         "merge-tree",
         "--write-tree",
         "--name-only",
@@ -91,26 +112,22 @@ fn files(path: &Path, head: &str, base: &str) -> io::Result<Vec<String>> {
         "--no-messages",
         head,
         base,
-    ]);
-    // The merged files go with the folder. Where the path cannot be put in a list, they stay
-    // in the repository until Git tidies it.
-    if let Ok(list) = env::join_paths([objects]) {
-        let own = scratch.path().join("objects");
-        fs::create_dir(&own)?;
-        merge
-            .env("GIT_OBJECT_DIRECTORY", own)
-            .env("GIT_ALTERNATE_OBJECT_DIRECTORIES", list);
+    ])?;
+    let said = String::from_utf8_lossy(&out.stderr);
+    // Git before 2.45 goes on without a folder that is not here, and ends as if nothing conflicted.
+    if said.contains("unable to read") || said.contains("Could not read") {
+        return Err(invalid(
+            "Not all files to compare are here, as in a partial clone, so it is not known which ones conflict.",
+        ));
     }
-    let out = git::output_within(&mut merge, LIMIT)?;
+    if said.contains("unrelated histories") {
+        return Err(invalid(
+            "No commit that both branches share is here. If this is a shallow clone, git fetch --unshallow brings it.",
+        ));
+    }
     match out.status.code() {
         Some(0) => return Ok(vec![]),
         Some(1) => {}
-        Some(129) => {
-            return Err(io::Error::new(
-                io::ErrorKind::Unsupported,
-                "Only Git 2.38 or newer can say which files conflict.",
-            ));
-        }
         _ => return git::checked(out).map(|_| vec![]),
     }
     let mut entries = out.stdout.split(|byte| *byte == 0);
@@ -118,11 +135,23 @@ fn files(path: &Path, head: &str, base: &str) -> io::Result<Vec<String>> {
     if !std::str::from_utf8(tree).is_ok_and(valid_id) {
         return Err(invalid("Git did not name the files that conflict."));
     }
-    let name = |entry: &[u8]| String::from_utf8_lossy(entry).into_owned();
-    Ok(entries
-        .filter(|entry| !entry.is_empty())
-        .map(name)
-        .collect())
+    // A file that meets a folder of its name gets the commit it is from behind it.
+    let sides = [format!("~{head}"), format!("~{base}")];
+    let name = |entry: &[u8]| {
+        let entry = String::from_utf8_lossy(entry);
+        let side = sides.iter().find_map(|side| entry.split_once(&**side));
+        side.map_or(&*entry, |(name, _)| name).to_owned()
+    };
+    let entries = entries.filter(|entry| !entry.is_empty()).map(name);
+    let mut files = Vec::from_iter(entries);
+    files.sort_unstable();
+    files.dedup();
+    if files.is_empty() {
+        return Err(invalid(
+            "The branches conflict over folders that one of them renamed, not over the text of a file.",
+        ));
+    }
+    Ok(files)
 }
 
 #[cfg(test)]
@@ -157,12 +186,16 @@ mod tests {
     /// branch. `origin/main` is one commit behind it. Returns the worktree, its commit, and
     /// main's last two.
     fn fixture(tmp: &Path) -> (PathBuf, String, String, String) {
+        // Git separates paths in a list with what is in this one.
+        let tmp = tmp.join(if cfg!(windows) { "a;b" } else { "a:b" });
         let repo = tmp.join("repo");
-        fs::create_dir(&repo).unwrap();
+        fs::create_dir_all(&repo).unwrap();
         git(&repo, &["init", "-q", "-b", "main"]);
         // The driver would settle every conflict, and leaves a trace where it runs.
         git(&repo, &["config", "merge.settle.driver", "touch ran"]);
         let attributes = (".gitattributes", "* merge=settle\n");
+        fs::create_dir_all(repo.join(".git/info")).unwrap();
+        fs::write(repo.join(".git/info/attributes"), attributes.1).unwrap();
         let names = ["a.txt", "with space é.txt", "deep/c.txt"];
         let all = |text: &'static str| names.map(|name| (name, text));
         commit(&repo, &[&all("one\n")[..], &[attributes]].concat());
@@ -237,10 +270,69 @@ mod tests {
         let error = base(&tree, "release", None).unwrap_err();
         assert_eq!(error.kind(), io::ErrorKind::NotFound);
         // Histories without a common commit do not merge at all.
-        let repo = tmp.path().join("repo");
+        let repo = tree.with_file_name("repo");
         git(&repo, &["checkout", "-q", "--orphan", "other"]);
         let other = commit(&repo, &[("a.txt", "other\n")]);
-        let result = read(&tree, &head, &other);
-        assert!(result.is_err(), "{result:?}");
+        let error = read(&tree, &head, &other).unwrap_err().to_string();
+        assert!(error.contains("No commit that both"), "{error}");
+    }
+
+    #[test]
+    fn what_a_partial_or_shallow_clone_lacks_is_said_and_not_fetched() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (tree, head, _, new) = fixture(tmp.path());
+        let repo = tree.with_file_name("repo");
+        git(&repo, &["config", "uploadpack.allowFilter", "true"]);
+        git(&repo, &["config", "uploadpack.allowAnySHA1InWant", "true"]);
+        let clone = |how: &str, name: &str| {
+            let at = tree.with_file_name(name);
+            let how = ["clone", "-q", "--no-local", "--no-single-branch", how];
+            let what = ["-b", "topic", ".", at.to_str().unwrap()];
+            git(&repo, &[&how[..], &what[..]].concat());
+            at
+        };
+        let shallow = clone("--depth=1", "shallow");
+        let error = read(&shallow, &head, &new).unwrap_err().to_string();
+        assert!(error.contains("--unshallow"), "{error}");
+        for how in ["blob:none", "tree:0"] {
+            let partial = clone(&format!("--filter={how}"), &how.replace(':', "-"));
+            let error = read(&partial, &head, &new).unwrap_err().to_string();
+            assert!(error.contains("partial clone"), "{how}: {error}");
+        }
+        let later = commit(&repo, &[("d.txt", "new\n")]);
+        let partial = tree.with_file_name("blob-none");
+        assert_eq!(base(&partial, "main", Some(&later)).unwrap(), new);
+    }
+
+    #[test]
+    fn a_name_is_one_of_the_branches_own_and_a_conflict_without_one_is_not_hidden() {
+        let tmp = tempfile::tempdir().unwrap();
+        let repo = tmp.path();
+        git(
+            repo,
+            &["init", "-q", "-b", "main", "--object-format=sha256"],
+        );
+        let line = if cfg!(windows) { "line" } else { "li\nne" };
+        let lines = |from: u8| (from..from + 20).map(|n| format!("{n}\n")).collect();
+        let long: [String; 4] = [0, 50, 100, 150].map(lines);
+        let old = [("z/a", 0), ("z/b", 1), ("z/c", 2), ("z/d", 3)];
+        let old = old.map(|(name, at)| (name, &*long[at]));
+        commit(repo, &[&old[..], &[("p/x", "1\n"), (line, "1\n")]].concat());
+        git(repo, &["checkout", "-q", "-b", "topic"]);
+        // A file in the place of a folder, and a folder that went to two places.
+        git(repo, &["rm", "-q", "-r", "p"]);
+        let head = commit(repo, &[("p", "file\n"), (line, "2\n")]);
+        git(repo, &["checkout", "-q", "-b", "split", "main"]);
+        for (from, to) in [("a", "y"), ("b", "y"), ("c", "w"), ("d", "w")] {
+            fs::create_dir_all(repo.join(to)).unwrap();
+            git(repo, &["mv", &format!("z/{from}"), &format!("{to}/{from}")]);
+        }
+        let split = commit(repo, &[]);
+        git(repo, &["checkout", "-q", "main"]);
+        let base = commit(repo, &[("p/x", "2\n"), (line, "3\n"), ("z/e", "new\n")]);
+        let found = read(repo, &head, &base).unwrap();
+        assert_eq!(found.files, [line, "p", "p/x"]);
+        let error = read(repo, &split, &base).unwrap_err().to_string();
+        assert!(error.contains("folders"), "{error}");
     }
 }

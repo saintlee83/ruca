@@ -403,6 +403,11 @@ fn an_unfinished_merge_state_is_read_again_a_bounded_number_of_times() {
         (status.unwrap().state, requests.len()),
         (MergeState::Ready, 2)
     );
+    let mut queued = unknown.clone();
+    let (at, entry) = place("MQE_a");
+    *queued.pointer_mut(at).unwrap() = entry;
+    let (status, requests) = read(vec![queued]);
+    assert!(status.unwrap().queued.is_some() && requests.len() == 1);
     let (status, requests) = read(vec![unknown; 5]);
     assert_eq!(
         (status.unwrap().state, requests.len()),

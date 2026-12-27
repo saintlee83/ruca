@@ -158,3 +158,18 @@ fn conflicts_that_git_does_not_find_and_a_base_never_fetched_are_said() {
     wait(&mut h, "main was never fetched here");
     h.get_by_label("Fetch main");
 }
+
+#[test]
+fn a_merge_that_took_too_long_is_tried_again_only_with_another_base() {
+    let root = tempfile::tempdir().unwrap();
+    let (mut h, new) = window(root.path());
+    wait(&mut h, "1 conflicting file");
+    let conflicts = &mut h.state_mut().conflicts;
+    conflicts.found = Some(Err(io::Error::new(io::ErrorKind::TimedOut, "Too slow.")));
+    conflicts.again();
+    h.run_steps(2);
+    assert!(h.state().conflicts.reading.is_none());
+    h.get_by_label("Too slow.");
+    h.state_mut().latest = Some(new);
+    wait(&mut h, "2 conflicting files");
+}

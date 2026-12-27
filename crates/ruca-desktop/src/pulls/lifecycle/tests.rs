@@ -461,7 +461,7 @@ fn the_place_in_a_queue_is_read_again_after_a_while() {
     };
     let (mut ui, ..) = window(header(&[]), queued.clone());
     // A tab that could not be read would keep the page as it is.
-    let mut page = detail(header(&[]), queued);
+    let mut page = detail(header(&[]), queued.clone());
     page.tab = Tab::Conversation;
     page.conversation = Conversation::fixture(vec![]);
     ui.state_mut().detail = Some(page);
@@ -471,16 +471,30 @@ fn the_place_in_a_queue_is_read_again_after_a_while() {
     lifecycle(&mut ui).read = Some(Instant::now());
     ui.run_steps(2);
     assert!(!lifecycle(&mut ui).reading());
+    let deadline = Instant::now() + Duration::from_secs(90);
+    let failed = |ui: &mut Window| {
+        while lifecycle(ui).reading() || matches!(lifecycle(ui).status, Some(Ok(_))) {
+            assert!(Instant::now() < deadline);
+            std::thread::sleep(Duration::from_millis(5));
+            ui.run_steps(1);
+        }
+    };
     lifecycle(&mut ui).read = Some(Instant::now() - QUEUE);
     ui.run_steps(2);
-    // This read fails at once here, as it does after the merge. It is not repeated on its own,
-    // but the pull request is read again, once.
-    let deadline = Instant::now() + Duration::from_secs(10);
-    while lifecycle(&mut ui).reading() || matches!(lifecycle(&mut ui).status, Some(Ok(_))) {
-        assert!(Instant::now() < deadline);
-        std::thread::sleep(Duration::from_millis(5));
-        ui.run_steps(1);
-    }
+    // This read fails at once here, as it does offline. It is not repeated on its own, and the page
+    // with what is being written stays.
+    failed(&mut ui);
+    ui.run_steps(3);
+    assert!(!lifecycle(&mut ui).reading() && !ui.state().busy());
+    assert!(ui.state().error.is_none());
+    ui.get_by_label("Merge status unavailable");
+
+    // After the merge GitHub says that it changed: the pull request is read again, once.
+    let changed = || Err(io::Error::new(io::ErrorKind::InvalidInput, "It changed."));
+    let answer = Job::start(&ui.ctx, changed);
+    lifecycle(&mut ui).status = Some(Ok(queued));
+    lifecycle(&mut ui).reading = Some(answer);
+    failed(&mut ui);
     while ui.state().error.is_none() {
         assert!(Instant::now() < deadline);
         assert!(!ui.state().busy() || ui.state().quiet);
