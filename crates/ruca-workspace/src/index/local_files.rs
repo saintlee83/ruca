@@ -1,6 +1,9 @@
 //! Local discard operates on literal, individually selected Git paths. Risk scans never modify files.
 use super::{checkout, literal_path};
-use crate::{Store, git, invalid};
+use crate::{
+    Store, git, invalid,
+    spelling::{self, AS_NAMED},
+};
 #[cfg(unix)]
 use cap_fs_ext::OpenOptionsSyncExt;
 use cap_fs_ext::{DirExt, FollowSymlinks, OpenOptionsFollowExt};
@@ -237,7 +240,7 @@ pub fn nested_repositories(worktree: &Path, paths: &[String]) -> BTreeSet<String
 }
 
 /// Whether `dir` holds a file that is neither one of `discarded` nor inside one.
-fn holds_other_files(dir: &Dir, path: &Path, discarded: &[&Path]) -> io::Result<bool> {
+fn holds_other_files(dir: &Dir, path: &Path, discarded: &[PathBuf]) -> io::Result<bool> {
     for entry in dir.entries()? {
         let entry = entry?;
         let path = path.join(entry.file_name());
@@ -258,6 +261,8 @@ fn intended(worktree: &Path, tracked: &[&Path]) -> io::Result<Vec<PathBuf>> {
     let mut cmd = git::git(worktree);
     cmd.args([
         "--literal-pathspecs",
+        "-c",
+        AS_NAMED,
         "diff",
         "--name-status",
         "--no-renames",
@@ -291,19 +296,23 @@ pub fn discard(store: &Store, worktree: &Path, paths: &[PathBuf]) -> io::Result<
     let root = Dir::open_ambient_dir(worktree, cap_std::ambient_authority())?;
     let protected = Protected::load(&root, store)?;
     let mut tracked: Vec<&Path> = Vec::new();
-    let mut untracked: Vec<&Path> = Vec::new();
+    let mut untracked: Vec<PathBuf> = Vec::new();
     let mut restored = Vec::new();
-    for p in paths {
-        check_discard_path(&root, p, &protected)?;
+    // A file that Git has under another name than the disk is not a new one to delete.
+    let named = spelling::in_index(worktree, paths)?;
+    for (path, named) in paths.iter().zip(&named) {
+        check_discard_path(&root, path, &protected)?;
+        let p = named.as_deref().unwrap_or(path);
         let mut cmd = git::git(worktree);
-        cmd.args(["--literal-pathspecs", "ls-files", "-z", "--"])
+        cmd.args(["--literal-pathspecs", "-c", AS_NAMED, "ls-files", "-z"])
+            .arg("--")
             .arg(p);
         let entries = crate::changes::bounded_output(cmd)?;
         if entries.truncated || entries.text.contains('\u{fffd}') {
             return Err(invalid("Select fewer UTF-8 tracked paths to discard"));
         }
         if entries.text.is_empty() {
-            untracked.push(p);
+            untracked.push(spelling::on_disk(worktree, path));
         } else {
             for file in entries.text.split_terminator('\0') {
                 check_discard_path(&root, Path::new(file), &protected)?;
@@ -318,11 +327,15 @@ pub fn discard(store: &Store, worktree: &Path, paths: &[PathBuf]) -> io::Result<
     };
     restored.retain(|file| !intended.contains(file));
     tracked.retain(|p| restored.iter().any(|file| file.starts_with(p)));
-    untracked.extend(intended.iter().map(PathBuf::as_path));
+    untracked.extend(intended.iter().map(|p| spelling::on_disk(worktree, p)));
     // Git's restore deletes a folder that took a tracked file's place, with everything in it.
     for file in &restored {
         if root.symlink_metadata(file).is_ok_and(|m| m.is_dir())
-            && holds_other_files(&root.open_dir(file)?, file, &untracked)?
+            && holds_other_files(
+                &root.open_dir(file)?,
+                &spelling::on_disk(worktree, file),
+                &untracked,
+            )?
         {
             return Err(invalid(format!(
                 "Nothing was discarded. A folder with other files is now where {} was. Move it away, then try again.",
@@ -334,7 +347,8 @@ pub fn discard(store: &Store, worktree: &Path, paths: &[PathBuf]) -> io::Result<
     if !intended.is_empty() {
         git::checked(
             git::git(worktree)
-                .args(["--literal-pathspecs", "rm", "--cached", "--quiet", "--"])
+                .args(["--literal-pathspecs", "-c", AS_NAMED, "rm", "--cached"])
+                .args(["--quiet", "--"])
                 .args(&intended)
                 .output()?,
         )?;
@@ -356,6 +370,8 @@ pub fn discard(store: &Store, worktree: &Path, paths: &[PathBuf]) -> io::Result<
             git::git(worktree)
                 .args([
                     "--literal-pathspecs",
+                    "-c",
+                    AS_NAMED,
                     "restore",
                     "--worktree",
                     "--no-recurse-submodules",

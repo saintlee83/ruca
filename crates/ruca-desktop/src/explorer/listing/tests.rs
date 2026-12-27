@@ -670,3 +670,96 @@ fn a_rename_waits_for_its_row_and_asks_in_a_dialog_when_there_is_none() -> io::R
     assert!(h.state().renaming_entry.is_none() && h.state().prompt.is_none());
     Ok(())
 }
+
+/// The tree has the names of the disk, and Git its own: composed, or in the letter case that was
+/// committed.
+#[cfg(target_os = "macos")]
+#[test]
+fn a_row_has_the_mark_of_its_file_however_git_spells_it() -> io::Result<()> {
+    use unicode_normalization::UnicodeNormalization;
+    let apart = |name: &str| -> String { name.nfd().collect() };
+    let tmp = tempfile::tempdir()?;
+    let root = &tmp.path().canonicalize()?;
+    let git = |args: &[&str]| {
+        let mut git = Command::new("git");
+        git.arg("-C").arg(root).args(args);
+        assert!(git.status().unwrap().success());
+    };
+    git(&["init", "-q"]);
+    git(&["config", "user.name", "Test"]);
+    git(&["config", "user.email", "t@example.invalid"]);
+    git(&["config", "core.precomposeunicode", "true"]);
+    fs::write(root.join(".gitignore"), "무시/\n")?;
+    fs::create_dir(root.join("문서"))?;
+    for name in ["README.md", "문서/글.md"] {
+        fs::write(root.join(name), "old")?;
+    }
+    git(&["add", "."]);
+    // One was committed with its name in parts, and Git lists it a second time.
+    fs::write(root.join(apart("파일")), "old")?;
+    git(&["-c", "core.precomposeunicode=false", "add", "."]);
+    git(&["commit", "-qm", "base"]);
+    fs::rename(root.join("README.md"), root.join("readme.md"))?;
+    fs::rename(root.join("문서/글.md"), root.join(apart("문서/글.md")))?;
+    fs::rename(root.join("문서"), root.join(apart("문서")))?;
+    for name in ["readme.md", &apart("문서/글.md"), &apart("새 글")] {
+        fs::write(root.join(name), "new")?;
+    }
+    fs::create_dir(root.join(apart("무시")))?;
+    fs::write(root.join(apart("무시/a")), "")?;
+
+    let mut tree = Explorer::open(root)?;
+    tree.marks = crate::explorer::git_marks(root, Duration::from_secs(90))?;
+    let mark = |name: &str, folder| tree.mark(Path::new(&apart(name)), folder);
+    assert_eq!(mark("readme.md", false), Some('M'));
+    assert_eq!(mark("문서", true), Some('M'));
+    assert_eq!(mark("문서/글.md", false), Some('M'));
+    assert_eq!(mark("새 글", false), Some('U'));
+    assert_eq!(mark("무시", true), Some('I'));
+    assert_eq!(mark("파일", false), None);
+    let until = Instant::now() + Duration::from_secs(90);
+    let rows = ["무시", "문서"].map(|name| apart(name).into());
+    let ignored = git_ignored(root, rows.into_iter(), until);
+    assert_eq!(ignored, Some(vec![true, false]));
+
+    // `ruca file open --diff` takes the name as it is typed.
+    for name in ["readme.md".into(), apart("문서/글.md"), apart("새 글")] {
+        let change = crate::review::file::changed(root, &name, false)?;
+        assert_eq!(fs::read_to_string(root.join(change.path))?, "new");
+    }
+    Ok(())
+}
+
+/// Where the disk keeps two such names apart, they stay two files.
+#[cfg(target_os = "linux")]
+#[test]
+fn names_that_are_two_files_on_the_disk_open_twice_and_have_their_own_marks() -> io::Result<()> {
+    use unicode_normalization::UnicodeNormalization;
+    let apart: String = "한글.md".nfd().collect();
+    let tmp = tempfile::tempdir()?;
+    let git = Command::new("git")
+        .arg("-C")
+        .arg(tmp.path())
+        .args(["init", "-q"])
+        .status()?;
+    assert!(git.success());
+    let mut tree = Explorer::open(tmp.path())?;
+    for [one, other] in [["README.md", "readme.md"], ["한글.md", &apart]] {
+        fs::write(tmp.path().join(one), one)?;
+        tree.marks = crate::explorer::git_marks(tmp.path(), Duration::from_secs(90))?;
+        assert_eq!(tree.mark(Path::new(one), false), Some('U'));
+        assert_eq!(tree.mark(Path::new(other), false), None);
+        fs::write(tmp.path().join(other), other)?;
+        for name in [one, other] {
+            let name = tree.spelled(Path::new(name));
+            tree.preview(name)?;
+        }
+    }
+    assert_eq!(tree.documents.len(), 4);
+    assert!(
+        tree.documents
+            .iter()
+            .all(|doc| Path::new(&doc.text) == doc.path)
+    );
+    Ok(())
+}

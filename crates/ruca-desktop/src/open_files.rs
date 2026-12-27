@@ -135,7 +135,7 @@ impl Desktop {
         }
         self.page = Page::Workbench;
         let second = self.active_group(&workspace);
-        self.open_document_in_group(path.clone(), second, false, false);
+        let path = self.open_document_in_group(path, second, false, false);
         self.focus_opened_file(ctx, &workspace, &path);
     }
 }

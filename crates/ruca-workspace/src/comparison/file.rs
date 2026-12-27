@@ -6,6 +6,7 @@ use crate::{
     Changes,
     changes::{bounded_output, complete_patch, output_up_to},
     invalid,
+    spelling::{self, AS_NAMED},
 };
 use cap_fs_ext::{FollowSymlinks, OpenOptionsFollowExt};
 use cap_std::fs::{Dir, OpenOptions};
@@ -190,10 +191,6 @@ impl Target {
     }
 }
 
-/// macOS would compose the names given to Git, which then misses a file whose name was committed
-/// decomposed.
-pub(super) const AS_NAMED: &str = "core.precomposeunicode=false";
-
 /// The patch of one file, after the record that says which file it is.
 const PATCH: [&str; 15] = [
     "--no-literal-pathspecs",
@@ -354,16 +351,18 @@ fn outdated() -> io::Error {
 /// The UI needs literal path boundaries, including both sides of rename pairs.
 /// Keep the public summary text used by existing CLI consumers unchanged.
 pub fn status(worktree: &Path) -> io::Result<Changes> {
-    read_status(files_command(&root(worktree)?)?)
+    let root = root(worktree)?;
+    read_status(&root, files_command(&root)?)
 }
 
 /// [`status`] with the repository's own filters, as in a terminal: for just before Git starts
 /// them anyway, to change the files as the user asked.
 pub fn filtered_status(worktree: &Path) -> io::Result<Changes> {
-    read_status(command(&root(worktree)?))
+    let root = root(worktree)?;
+    read_status(&root, command(&root))
 }
 
-fn read_status(mut git: Command) -> io::Result<Changes> {
+fn read_status(worktree: &Path, mut git: Command) -> io::Result<Changes> {
     git.args([
         "status",
         "--porcelain=v1",
@@ -373,7 +372,32 @@ fn read_status(mut git: Command) -> io::Result<Changes> {
         "--untracked-files=all",
     ]);
     // Some twenty thousand files, about as many as a view of all changes lists.
-    output_up_to(&mut git, 1024 * 1024)
+    let mut status = output_up_to(&mut git, 1024 * 1024)?;
+    let new = |field: &&str| field.starts_with("?? ");
+    let doubles = spelling::doubles(
+        worktree,
+        status
+            .text
+            .split_terminator('\0')
+            .filter(new)
+            .map(|field| &field[3..]),
+    )?;
+    if !doubles.is_empty() {
+        let mut fields = status.text.split_inclusive('\0');
+        let mut text = String::new();
+        while let Some(field) = fields.next() {
+            let name = field.strip_prefix("?? ").map(|n| n.trim_end_matches('\0'));
+            if name.is_none_or(|name| !doubles.contains(name)) {
+                text.push_str(field);
+            }
+            // A rename or copy names its source after it.
+            if field.get(..2).is_some_and(|code| code.contains(['R', 'C'])) {
+                text.push_str(fields.next().unwrap_or_default());
+            }
+        }
+        status.text = text;
+    }
+    Ok(status)
 }
 
 /// Whether Git takes a file for a binary one. It looks no further for a zero byte.

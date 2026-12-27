@@ -1,6 +1,7 @@
 //! Lists the open folders of a tree on a worker, all that are due in one go.
 use super::{Entry, Folder, MAX_ENTRIES, copy, sparse};
 use cap_std::fs::Dir;
+use ruca_workspace::spelling;
 use std::{
     collections::{BTreeMap, BTreeSet},
     ffi::OsStr,
@@ -140,7 +141,11 @@ fn git_ignored(
     let mut input = b"./a\0".to_vec();
     for path in paths {
         input.extend_from_slice(b"./");
-        input.extend_from_slice(path.as_os_str().as_encoded_bytes());
+        match path.to_str() {
+            // Git composes the names that it reads from the disk itself, but not these.
+            Some(name) => input.extend(spelling::composed(name).bytes()),
+            None => input.extend_from_slice(path.as_os_str().as_encoded_bytes()),
+        }
         input.push(0);
     }
     let mut asked = tempfile::tempfile().ok()?;

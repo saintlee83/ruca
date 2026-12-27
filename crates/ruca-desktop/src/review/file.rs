@@ -4,6 +4,7 @@ use super::{Activation, Ask, ChangeView, Changes, DiffView, Entry, Job, Note, Re
 use crate::{controls, icons::Icon};
 use eframe::egui::{self, Ui};
 pub(crate) use ruca_workspace::comparison::file::{Source, Target};
+use ruca_workspace::spelling;
 use std::{
     io,
     path::{Path, PathBuf},
@@ -72,7 +73,13 @@ pub(crate) fn changed(worktree: &Path, path: &str, staged: bool) -> io::Result<T
     } else {
         (&status.unstaged, ChangeView::Unstaged, "unstaged")
     };
-    let Some(entry) = entries.iter().find(|entry| entry.path == path) else {
+    let named = |entry: &&super::Entry| entry.path == path;
+    // It can be typed in other letter case than Git has, or in parts.
+    let one = |entry: &&super::Entry| {
+        spelling::one_file(worktree, Path::new(&entry.path), Path::new(path))
+    };
+    let found = entries.iter().find(named);
+    let Some(entry) = found.or_else(|| entries.iter().find(one)) else {
         return Err(io::Error::other(if list.truncated {
             format!("{path} was not found among the first changes; there are too many to list.")
         } else {

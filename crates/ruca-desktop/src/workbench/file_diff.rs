@@ -46,7 +46,7 @@ impl Desktop {
         if target.source == Source::Untracked
             && crate::diff::preview_of(&path) == Some(crate::diff::Preview::Markdown)
         {
-            self.open_document_in_group(path.clone(), second, preview, false);
+            let path = self.open_document_in_group(path, second, preview, false);
             if let Some(tabs) = self.benches.get_mut(workspace)
                 && matches!(tabs.front(), Some(Tab::File(open)) if open == &path)
             {

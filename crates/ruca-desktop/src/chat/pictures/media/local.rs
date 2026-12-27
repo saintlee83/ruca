@@ -6,6 +6,7 @@ use cap_fs_ext::{DirExt, FollowSymlinks, MetadataExt, OpenOptionsFollowExt};
 use cap_std::fs::{Dir, OpenOptions};
 use eframe::egui;
 use pulldown_cmark::{Event, Parser, Tag, TagEnd};
+use ruca_workspace::spelling;
 use std::{
     io::{self, Read},
     path::{Component, Path, PathBuf},
@@ -110,7 +111,7 @@ pub(super) fn relative(workspace: &Path, name: &str) -> Option<PathBuf> {
     }
     let file = Path::new(name);
     let relative = if file.is_absolute() {
-        file.strip_prefix(workspace).ok()?
+        &spelling::within(workspace, file)?
     } else {
         file
     };
@@ -229,6 +230,12 @@ fn actual_reads_reject_symlinks_hard_links_and_parent_replacement() -> io::Resul
     fs::create_dir(workspace.join("sub"))?;
     fs::write(workspace.join("sub/a.txt"), "sample")?;
     assert_eq!(read(&files, Path::new("sub/a.txt"), 3)?, b"samp");
+    if cfg!(target_os = "macos") {
+        // An agent can spell the folder in another way than the disk.
+        let folder = workspace.to_str().unwrap().to_uppercase();
+        let found = relative(&workspace, &format!("{folder}/sub/a.txt"));
+        assert_eq!(found.as_deref(), Some(Path::new("sub/a.txt")));
+    }
     symlink(&outside, workspace.join("alias.txt"))?;
     fs::hard_link(&outside, workspace.join("hard.txt"))?;
     fs::rename(workspace.join("sub"), workspace.join("moved"))?;

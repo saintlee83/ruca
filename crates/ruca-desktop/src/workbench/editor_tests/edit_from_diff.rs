@@ -443,7 +443,7 @@ fn a_file_that_git_spells_in_another_way_opens_once_and_is_compared() -> io::Res
         show_tab(&mut h, &root, 0);
         shown(&mut h, &label);
         press(&mut h, &label);
-        assert_eq!(cursor(&h, told), (1, "new".into()));
+        assert_eq!(cursor(&h, disk), (1, "new".into()));
         wait(&mut h, &compared);
         assert_eq!(h.state().explorer.as_ref().unwrap().documents.len(), 1);
     }

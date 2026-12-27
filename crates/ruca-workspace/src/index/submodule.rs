@@ -5,7 +5,10 @@ use crate::comparison::{
     file::{Source, SubmoduleView, Target, valid_path},
     files_command,
 };
-use crate::{canonical_path, invalid};
+use crate::{
+    canonical_path, invalid,
+    spelling::{self, AS_NAMED},
+};
 use serde::Serialize;
 use std::{
     collections::HashSet,
@@ -92,12 +95,15 @@ fn admin(path: &Path, what: &str) -> io::Result<PathBuf> {
 }
 fn pointer(parent: &Path, p: &str, index: bool) -> io::Result<Option<String>> {
     let (listing, truncated) = if index {
-        listing(parent, &["ls-files", "--stage", "-z", "--", p])?
+        listing(
+            parent,
+            &["-c", AS_NAMED, "ls-files", "--stage", "-z", "--", p],
+        )?
     } else {
         let Some(head) = crate::comparison::current_head(parent)? else {
             return Ok(None);
         };
-        listing(parent, &["ls-tree", "-z", &head, "--", p])?
+        listing(parent, &["-c", AS_NAMED, "ls-tree", "-z", &head, "--", p])?
     };
     if truncated {
         return Err(invalid("Could not verify submodule ownership."));
@@ -187,7 +193,11 @@ struct Checkout {
 fn verified(worktree: &Path, relative: &Path) -> io::Result<Checkout> {
     checkout(worktree)?;
     let parts = components(relative)?;
-    let name = parts.join("/");
+    let named = spelling::in_index(worktree, &[relative])?.pop().flatten();
+    let name = named.map_or_else(
+        || parts.join("/"),
+        |name| name.to_string_lossy().into_owned(),
+    );
     let cached = pointer(worktree, &name, true)?;
     let committed = pointer(worktree, &name, false)?;
     if cached.is_none() && committed.is_none() {

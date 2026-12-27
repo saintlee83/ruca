@@ -1,6 +1,6 @@
 //! Whole-worktree staging preserves unresolved entries and configured untracked shared links.
 use super::{activity, checkout};
-use crate::{Project, ProjectKind, Store, git, invalid, repo_hooks::read_single_config};
+use crate::{Project, ProjectKind, Store, git, invalid, repo_hooks::read_single_config, spelling};
 use cap_fs_ext::DirExt;
 use cap_std::fs::Dir;
 use std::{
@@ -186,17 +186,22 @@ pub fn stage(
     )?;
     if all {
         let dir = root(&crate::canonical_path(worktree)?)?;
-        for name in listed(
+        let new = listed(
             git::git(worktree),
             &["ls-files", "--others", "--exclude-standard", "-z"],
-        )? {
-            if let Ok(text) = std::str::from_utf8(&name)
-                && configured.contains(text)
-                && is_shared_link(&dir, text)?
+        )?;
+        let texts = new.iter().filter_map(|name| std::str::from_utf8(name).ok());
+        let doubles = spelling::doubles(worktree, texts)?;
+        // Git names a link as it composes it, whatever its setting says.
+        let configured: BTreeSet<_> = configured.iter().map(|l| spelling::composed(l)).collect();
+        for name in &new {
+            if let Ok(text) = std::str::from_utf8(name)
+                && (doubles.contains(text)
+                    || configured.contains(text) && is_shared_link(&dir, text)?)
             {
                 continue;
             }
-            paths.insert(name);
+            paths.insert(name.clone());
         }
     }
     paths.retain(|p| !conflicts.contains(p));
