@@ -594,14 +594,74 @@ fn a_long_paste_becomes_an_attachment_and_is_sent_whole() -> io::Result<()> {
 }
 
 #[test]
-fn a_paste_that_cannot_be_attached_stays_in_the_draft() -> io::Result<()> {
+fn a_paste_too_large_for_the_message_goes_as_a_file_up_to_a_limit() -> io::Result<()> {
     let root = tempfile::tempdir()?;
     let (mut h, f) = Fixture::new(root.path())?;
-    let huge = "x".repeat(MAX_PROMPT);
-    paste(&mut h, &f, &huge);
-    assert_eq!(f.choices(&h), 0);
-    assert!(f.chat(&h).composer().contains(&huge));
-    h.get_by_label(PASTE_TOO_LONG);
+    let clean = "가".repeat((MAX_PASTE - 3) / 3);
+    paste(&mut h, &f, &format!("\u{200b}{clean}"));
+    // The box never lays it out.
+    assert_eq!(f.chat(&h).composer(), "Review");
+    wait(&mut h, |h| f.chat(h).documents.ready());
+    h.get_by_label("Copy · Pasted text.txt · 16.0 MB");
+    h.get_by_label_contains("1 hidden character removed");
+    assert!(h.query_by_label("Include as text").is_none());
+    f.submit(&mut h);
+    let sent = f.queued()?.pop().unwrap().prompt;
+    let (body, files) = files::split(&sent);
+    assert_eq!(
+        (body, files[0].name.as_str()),
+        ("Review", "Pasted text.txt")
+    );
+    assert!(fs::read_to_string(&files[0].path)? == clean);
+
+    // More than that is refused with a word, before it is anywhere.
+    let chat = h.state_mut().conversations.get_mut(&f.id).unwrap();
+    chat.prompt = "y".repeat(100 * 1024);
+    paste(&mut h, &f, &"x".repeat(MAX_PASTE + 1));
+    h.get_by_label(PASTE_TOO_LARGE);
+    assert_eq!(
+        (f.choices(&h), f.chat(&h).composer().len()),
+        (0, 100 * 1024)
+    );
+
+    // One that fits once the message is shorter can be its text after all, and back.
+    let long = "z".repeat(100 * 1024);
+    paste(&mut h, &f, &long);
+    wait(&mut h, |h| f.chat(h).documents.ready());
+    assert!(h.query_by_label(PASTE_TOO_LARGE).is_none());
+    let chat = h.state_mut().conversations.get_mut(&f.id).unwrap();
+    chat.prompt = "Read".into();
+    h.run_steps(2);
+    for (button, row) in [
+        ("Include as text", "Pasted text · 102400 bytes"),
+        ("Send as a file", "Copy · Pasted text.txt · 100.0 KB"),
+        ("Include as text", "Pasted text · 102400 bytes"),
+    ] {
+        h.get_by_label(button).click();
+        h.run_steps(3);
+        h.get_by_label(row);
+    }
+    f.submit(&mut h);
+    assert_eq!(
+        f.queued()?.pop().unwrap().prompt,
+        format!("Read\n\nAttachment: Pasted text\n{long}")
+    );
+    // A goal keeps its files too.
+    h.state_mut()
+        .conversations
+        .get_mut(&f.id)
+        .unwrap()
+        .goal_mode = true;
+    paste(&mut h, &f, &"x".repeat(MAX_PROMPT));
+    wait(&mut h, |h| f.chat(h).documents.ready());
+    assert_eq!((f.choices(&h), f.chat(&h).composer()), (1, ""));
+    Ok(())
+}
+
+#[test]
+fn a_paste_stays_in_the_draft_where_the_draft_is_what_counts() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let (mut h, f) = Fixture::new(root.path())?;
     // A goal is kept as typed, so its text is not moved out of it.
     let chat = h.state_mut().conversations.get_mut(&f.id).unwrap();
     chat.prompt.clear();

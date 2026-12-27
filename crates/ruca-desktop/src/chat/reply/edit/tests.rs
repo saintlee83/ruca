@@ -1,0 +1,202 @@
+use super::*;
+use crate::chat::{
+    Provider, Store,
+    documents::tests::{Fixture, Window, wait},
+    drafts::tests::{restart, toggle},
+};
+use eframe::egui;
+use egui_kittest::{Harness, kittest::Queryable};
+use ruca_sessions::chat::files;
+use std::{fs, path::PathBuf, time::Duration};
+
+fn open<'a>(h: &'a mut Window, f: &Fixture) -> &'a mut Chat {
+    h.state_mut().conversations.get_mut(&f.id).unwrap()
+}
+
+fn edit(h: &mut Window) {
+    wait(h, |h| h.query_by_label("Edit message").is_some());
+    h.get_by_label("Edit message").click();
+    h.run_steps(4);
+}
+
+#[test]
+fn what_is_attached_to_a_queued_message_comes_off_and_on_while_it_is_edited() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let (mut h, f) = Fixture::new(root.path())?;
+    let picture = |name: &str| {
+        let path = f.path.join(name);
+        image::RgbImage::new(40, 30).save(&path).unwrap();
+        path
+    };
+    let file = |name: &str| -> io::Result<PathBuf> {
+        let path = root.path().join(name);
+        fs::write(&path, name)?;
+        Ok(path)
+    };
+    let all = vec![picture("one.png"), picture("two.png"), file("report.bin")?];
+    f.picker(&mut h, all);
+    h.get_by_label("Attach a copy").click();
+    wait(&mut h, |h| {
+        f.chat(h).documents.ready() && f.chat(h).pictures.ready()
+    });
+    f.submit(&mut h);
+    let before = f.queued()?.pop().unwrap();
+    assert_eq!(before.image_attachments.len(), 2);
+
+    edit(&mut h);
+    for name in ["Take off picture 1", "Take off report.bin"] {
+        h.get_by_label(name).click_accesskit();
+        h.run_steps(3);
+    }
+    // Its own buttons are above those of the message box.
+    h.get_all_by_label("Attach files")
+        .next()
+        .unwrap()
+        .click_accesskit();
+    h.run_steps(2);
+    let ctx = h.ctx.clone();
+    let more = vec![picture("three.png"), file("notes.bin")?];
+    h.state_mut().mock_selected_files(&ctx, more);
+    h.run_steps(4);
+    h.get_by_label("Attach a copy").click_accesskit();
+    wait(&mut h, |h| f.chat(h).editing.as_ref().unwrap().ready());
+    assert!(f.chat(&h).documents.is_empty() && f.chat(&h).pictures.is_empty());
+    h.get_by_label("Save").click_accesskit();
+    wait(&mut h, |h| f.chat(h).editing.is_none());
+
+    let after = f.queued()?.pop().unwrap();
+    assert_eq!((after.id, after.revision), (before.id, 2));
+    assert_eq!(after.image_attachments.len(), 2);
+    assert_eq!(after.image_attachments[0], before.image_attachments[1]);
+    let (body, files) = files::split(&after.prompt);
+    assert_eq!((body, files.len()), ("Review", 1));
+    assert_eq!(fs::read_to_string(&files[0].path)?, "notes.bin");
+    // What came off is in no message, and gone.
+    assert_eq!(f.store.chats()?.attachments(f.id)?.len(), 3);
+
+    // Without words, what is left says so. A failure leaves the edit as it is.
+    edit(&mut h);
+    open(&mut h, &f).editing.as_mut().unwrap().write("");
+    for name in ["Take off picture 1", "Take off notes.bin"] {
+        h.get_by_label(name).click_accesskit();
+        h.run_steps(3);
+    }
+    let db = f.store.chats()?;
+    let editing = open(&mut h, &f).editing.as_mut().unwrap();
+    let other = std::mem::replace(&mut editing.images[0], Uuid::new_v4());
+    h.get_by_label("Save").click_accesskit();
+    wait(&mut h, |h| {
+        f.chat(h)
+            .editing
+            .as_ref()
+            .is_some_and(|edit| edit.more.error.is_some())
+    });
+    assert_eq!(f.queued()?.pop().unwrap().revision, 2);
+    open(&mut h, &f).editing.as_mut().unwrap().images[0] = other;
+    h.get_by_label("Save").click_accesskit();
+    wait(&mut h, |h| f.chat(h).editing.is_none());
+    let last = db.queue_list(f.id)?.pop().unwrap();
+    assert_eq!(last.prompt, "See the attached picture.");
+    assert_eq!(last.image_attachments, [other]);
+    Ok(())
+}
+
+#[test]
+fn an_edit_that_ends_with_ruca_comes_back_into_the_message_box_once() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let (mut h, f) = Fixture::new(root.path())?;
+    toggle(&mut h);
+    f.store.chats()?.queue_add(f.id, "one".into())?;
+    // One that was only looked at has nothing to bring back.
+    edit(&mut h);
+    let mut h = restart(h)?;
+    wait(&mut h, |h| h.query_by_label("Edit message").is_some());
+    assert_eq!(f.chat(&h).composer(), "");
+
+    edit(&mut h);
+    let words = "one, but better";
+    open(&mut h, &f).editing.as_mut().unwrap().write(words);
+    h.run_steps(3);
+    let mut h = restart(h)?;
+    wait(&mut h, |h| f.chat(h).composer() == words);
+    assert_eq!(f.queued()?.pop().unwrap().prompt, "one");
+    // From there it is a draft like any other.
+    let mut h = restart(h)?;
+    wait(&mut h, |h| f.chat(h).composer() == words);
+
+    // One that is saved or given up is over.
+    for done in ["Save", "Cancel"] {
+        edit(&mut h);
+        open(&mut h, &f).editing.as_mut().unwrap().write("done");
+        h.run_steps(3);
+        h.get_by_label(done).click_accesskit();
+        h.run_steps(3);
+        h = restart(h)?;
+        wait(&mut h, |h| f.chat(h).composer() == words);
+        h.run_steps(20);
+        assert_eq!(f.chat(&h).composer(), words, "{done}");
+    }
+    Ok(())
+}
+
+#[test]
+fn an_edit_waits_for_its_chat_and_its_words_outlive_the_message() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let store = Store::at(&root.path().join("profile"))?;
+    let chats = store.chats()?;
+    let (id, other) = (
+        chats.create(root.path(), Provider::Codex)?,
+        chats.create(root.path(), Provider::Codex)?,
+    );
+    let row = chats.queue_add(id, "one".into())?;
+    chats.set_queue_paused(id, true, &chats.queue_review(id)?.delivery.version)?;
+    let (sessions, cwd) = (store.clone(), root.path().to_owned());
+    let mut width = "comfortable".to_owned();
+    let mut h = Harness::builder()
+        .with_size(egui::vec2(900., 860.))
+        .build_ui_state(
+            move |ui, chat: &mut Chat| chat.show(ui, &sessions, &cwd, &mut width, None),
+            Chat::of(id),
+        );
+    let until = |h: &mut Harness<'_, Chat>, what: &str, done: &dyn Fn(&Chat) -> bool| {
+        let end = std::time::Instant::now() + Duration::from_secs(20);
+        while !done(h.state()) {
+            assert!(std::time::Instant::now() < end, "still waiting: {what}");
+            std::thread::sleep(Duration::from_millis(10));
+            h.state_mut().updated = None;
+            h.run_steps(1);
+        }
+    };
+    until(&mut h, "the queue", &|chat| !chat.queued.is_empty());
+    h.run_steps(2);
+    h.get_by_label("Edit message").click();
+    h.run_steps(3);
+    h.state_mut().editing.as_mut().unwrap().write("one, better");
+    assert_eq!(chats.queue_holds(id)?.len(), 1);
+
+    // Another chat of the pane sees nothing of it, and the message may go meanwhile.
+    h.state_mut().open(other);
+    h.run_steps(4);
+    assert!(h.state().editing.is_none() && h.state().composer().is_empty());
+    assert!(chats.queue_holds(id)?.is_empty());
+    h.state_mut().open(id);
+    until(&mut h, "the edit", &|chat| {
+        chat.editing
+            .as_ref()
+            .is_some_and(|edit| edit.words == "one, better")
+            && !chat.queue_state.unheld()
+    });
+    assert_eq!(chats.queue_holds(id)?.len(), 1);
+
+    h.state_mut().open(other);
+    chats.queue_edit(id, row.id, 1, None)?;
+    h.run_steps(4);
+    h.state_mut().prompt = "mine".into();
+    h.state_mut().open(id);
+    until(&mut h, "the words", &|chat| chat.editing.is_none());
+    assert_eq!(h.state().composer(), "one, better");
+    h.state_mut().open(other);
+    h.run_steps(4);
+    assert_eq!(h.state().composer(), "mine");
+    Ok(())
+}

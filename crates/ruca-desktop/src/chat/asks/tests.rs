@@ -229,6 +229,43 @@ fn a_click_on_a_card_answered_elsewhere_does_nothing() -> io::Result<()> {
 }
 
 #[test]
+fn what_is_written_on_a_card_takes_lines_and_outlives_it() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let f = Fixture::new(root.path())?;
+    let plan = f.ask("ExitPlanMode", json!({"plan":"# Plan"}));
+    let mut h = f.window(root.path());
+    until(&mut h, "the card", |h| says(h, "Review proposed plan"));
+    write(&mut h, "Or tell Claude what to change…", "Test it");
+    h.key_press_modifiers(egui::Modifiers::SHIFT, egui::Key::Enter);
+    h.run_steps(2);
+    h.input_mut().events.push(Event::Text("twice".into()));
+    h.run_steps(2);
+    // A key that is held was not meant for the card.
+    h.input_mut().events.push(Event::Key {
+        key: egui::Key::Enter,
+        physical_key: None,
+        pressed: true,
+        repeat: true,
+        modifiers: Default::default(),
+    });
+    h.run_steps(4);
+    assert!(h.query_by_label("Send and keep planning").is_some());
+    h.key_press(egui::Key::Enter);
+    until(&mut h, "the answer", |_| f.answer(&plan).is_some());
+    assert_eq!(f.answer(&plan), Some(json!({"deny":"Test it\ntwice"})));
+
+    let tool = f.ask("Bash", json!({"command":"ls"}));
+    until(&mut h, "the next card", |h| says(h, "Allow Bash?"));
+    write(&mut h, "Or tell Claude what to do instead…", "Use the wiki");
+    f.db.execute("UPDATE turns SET state='interrupted'", [])
+        .unwrap();
+    press(&mut h, "Add to message");
+    assert_eq!(h.state().composer(), "Use the wiki");
+    assert_eq!(f.answer(&tool), None);
+    Ok(())
+}
+
+#[test]
 fn questions_are_stepped_through_and_sent_together() -> io::Result<()> {
     let root = tempfile::tempdir()?;
     let f = Fixture::new(root.path())?;

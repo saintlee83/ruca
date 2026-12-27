@@ -1,9 +1,9 @@
 //! A chat on screen looks at the store every so often, and reads it again only when something in
 //! it can have changed.
-use super::{Chat, Duration, Instant, Path, Store, egui, queue};
+use super::{Chat, Chats, Duration, HISTORY_PAGE, Instant, Path, Store, Turn, Uuid, egui, queue};
 use egui::mutex::Mutex;
-use ruca_sessions::chat::kept::Kept;
-use std::sync::Arc;
+use ruca_sessions::chat::kept::{Kept, Known};
+use std::{io, sync::Arc};
 
 pub(super) const EVERY: Duration = Duration::from_millis(700);
 
@@ -29,7 +29,7 @@ impl Chat {
         let mut kept = kept.lock();
         let read = kept.look(sessions).and_then(|(chats, stand)| {
             let seen = cwd.canonicalize().ok().map(|path| (stand, path));
-            if !asked && seen.is_some() && self.seen == seen && self.settled() {
+            if !asked && seen.is_some() && self.seen == seen && !self.passed(chats)? {
                 return Ok(false);
             }
             self.seen = None;
@@ -44,14 +44,19 @@ impl Chat {
         }))
     }
 
-    /// Whether only a write to the store can change what is shown. A running turn's worker can die
-    /// without one, a queued message's hold or a question to the owner runs out, and Find compares
-    /// its results with the newest turn.
-    fn settled(&self) -> bool {
-        self.older_active != Some(true)
-            && self.queued.is_empty()
-            && !self.find.open
-            && !self.bot_cards.waits()
+    /// Whether something else than a write to the store changed what is shown. A running turn's
+    /// worker can die without one, a queued message's hold or a question to the owner runs out, and
+    /// Find compares its results with the newest turn.
+    fn passed(&self, chats: &Chats) -> io::Result<bool> {
+        if self.find.open || self.bot_cards.waits() {
+            return Ok(true);
+        }
+        match self.current {
+            Some(id) if self.older_active == Some(true) || !self.queued.is_empty() => {
+                chats.passed(id, self.queue_state.holds())
+            }
+            _ => Ok(false),
+        }
     }
 
     /// Lets go of what a closed tab's chat can read again when it is reopened. What the user left
@@ -60,6 +65,7 @@ impl Chat {
     pub(super) fn release_closed(&mut self, frame: u64) {
         if !self.turns.is_empty() && self.transcript.release(frame) {
             self.turns = Vec::new();
+            self.recent = Default::default();
             // The tab strip names the chat before its next read.
             self.list.retain(|c| Some(c.id) == self.current);
             self.list.shrink_to_fit();
@@ -72,6 +78,21 @@ impl Chat {
             self.growing = Default::default();
             self.updated = None;
         }
+    }
+}
+
+/// The latest turns of a chat that shows an older page.
+#[derive(Default)]
+pub(super) struct Latest {
+    known: Known,
+    turns: Vec<Turn>,
+}
+
+impl Latest {
+    pub(super) fn read(&mut self, chats: &Chats, id: Uuid) -> io::Result<&[Turn]> {
+        let (known, turns) = (&mut self.known, &self.turns);
+        self.turns = chats.history_again(known, turns, id, None, HISTORY_PAGE)?;
+        Ok(&self.turns)
     }
 }
 

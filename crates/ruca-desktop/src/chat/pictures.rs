@@ -23,7 +23,7 @@ use std::{
 };
 use viewer::{Gallery, Origin, Viewer};
 
-pub(super) use data::{BYTES, deliver, prepare, without_notes};
+pub(super) use data::{BYTES, alone, attach, deliver, prepare, without_notes};
 pub(super) const MAX: usize = 4;
 
 /// A picture from the clipboard as a PNG or JPEG, with a name for it.
@@ -248,6 +248,11 @@ impl Pictures {
         }));
     }
 
+    /// Those chosen for another message come along, however many.
+    pub fn append(&mut self, mut other: Self) {
+        self.draft.append(&mut other.draft);
+    }
+
     /// Takes out pictures that `give_back` put in, by their SHA-256, but none the user marked since.
     pub fn take_back(&mut self, chat: Option<Uuid>, here: bool, given: &[String]) {
         let from = if here {
@@ -272,9 +277,6 @@ impl Pictures {
         }
     }
 
-    pub fn has_notes(&self) -> bool {
-        self.draft.iter().any(|p| !p.notes.is_empty())
-    }
     pub fn is_empty(&self) -> bool {
         self.draft.is_empty()
     }

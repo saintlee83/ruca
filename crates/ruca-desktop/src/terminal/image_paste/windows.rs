@@ -86,19 +86,49 @@ fn read(
 #[cfg(windows)]
 pub(super) fn offer() -> io::Result<Option<super::Reader>> {
     use clipboard_win::{
+        formats::{CF_OEMTEXT, CF_TEXT, CF_UNICODETEXT},
+        raw,
+    };
+    let text = [CF_UNICODETEXT, CF_TEXT, CF_OEMTEXT];
+    if text.into_iter().any(raw::is_format_avail) {
+        return Ok(None);
+    }
+    picture()
+}
+
+/// The picture that was copied with a text, unless it only shows that text.
+#[cfg(windows)]
+pub(super) fn beside() -> io::Result<Option<super::Reader>> {
+    use clipboard_win::{Clipboard, formats::CF_HDROP, raw};
+    let Some(read) = picture()?.filter(|_| !raw::is_format_avail(CF_HDROP)) else {
+        return Ok(None);
+    };
+    let rich = ["HTML Format", "Rich Text Format"]
+        .into_iter()
+        .filter_map(raw::register_format)
+        .find(|id| raw::is_format_avail(id.get()));
+    if let Some(id) = rich {
+        let failed = |e: clipboard_win::ErrorCode| io::Error::other(e.to_string());
+        let _open = Clipboard::new_attempts(3).map_err(failed)?;
+        let mut rich = vec![];
+        raw::get_vec(id.get(), &mut rich).map_err(failed)?;
+        if !super::has_picture(&rich) {
+            return Ok(None);
+        }
+    }
+    Ok(Some(read))
+}
+
+#[cfg(windows)]
+fn picture() -> io::Result<Option<super::Reader>> {
+    use clipboard_win::{
         Clipboard,
-        formats::{CF_DIB, CF_DIBV5, CF_OEMTEXT, CF_TEXT, CF_UNICODETEXT},
+        formats::{CF_DIB, CF_DIBV5},
         raw,
     };
     let Some(version) = raw::seq_num() else {
         return Ok(None);
     };
-    if [CF_UNICODETEXT, CF_TEXT, CF_OEMTEXT]
-        .into_iter()
-        .any(raw::is_format_avail)
-    {
-        return Ok(None);
-    }
     let png = ["PNG", "image/png"]
         .into_iter()
         .filter_map(raw::register_format)

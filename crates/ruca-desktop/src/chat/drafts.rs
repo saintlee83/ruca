@@ -84,6 +84,16 @@ pub(crate) struct Host<'a> {
     tab: Option<Uuid>,
 }
 
+impl Host<'_> {
+    /// For the edit of a message in the queue of `chat`, whose message box has its own draft.
+    pub fn of_edit(self, chat: Uuid) -> Self {
+        Self {
+            tab: Some(chat),
+            ..self
+        }
+    }
+}
+
 #[derive(Default)]
 pub(crate) struct Window {
     requested: Option<bool>,
@@ -237,6 +247,31 @@ impl Slot {
         true
     }
 
+    /// The editor opens with `text`, which is saved only once the user changes it.
+    pub fn starts(&mut self, text: &str) {
+        self.known = Some(Id::new(text));
+    }
+
+    /// What was saved for an editor that is gone, once the message box has its own text.
+    pub fn left_over(&self, composer: &Self) -> Option<String> {
+        if composer.record.as_ref().is_none_or(Record::unread) {
+            return None;
+        }
+        self.record.as_ref()?.take(true)
+    }
+
+    /// Whether all in the message box is the user's own.
+    pub fn is_own(&self) -> bool {
+        self.excluded.is_none()
+    }
+
+    /// The user wrote what the message box has now, though elsewhere.
+    pub fn wrote(&mut self, text: &str) {
+        self.known = Some(Id::new(text));
+        (self.excluded, self.prior_external) = (None, false);
+        self.save(text, false);
+    }
+
     /// No partial restore of a launch seed, handoff, quoted selection
     /// added by the app, or a path inserted by the picker.
     pub fn injected(&mut self) {
@@ -346,6 +381,13 @@ impl Slot {
             && ui.input(|i| {
                 i.modifiers.command && (i.key_pressed(Button::Z) || i.key_pressed(Button::Y))
             });
+        self.save(text, undo_external);
+    }
+
+    fn save(&mut self, text: &str, undo_external: bool) {
+        let Some(record) = &self.record else {
+            return;
+        };
         self.excluded = if undo_external {
             Some(SKIPPED)
         } else if text.len() > MAX_BYTES {

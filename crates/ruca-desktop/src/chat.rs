@@ -186,6 +186,9 @@ pub(super) struct Chat {
     updated: Option<Instant>,
     /// What the chats stood at, and the canonical workspace, before what is shown was read.
     seen: Option<(ruca_sessions::chat::kept::Stand, PathBuf)>,
+    known: ruca_sessions::chat::kept::Known,
+    /// The latest turns while an older page is shown.
+    recent: looks::Latest,
     #[cfg(test)]
     reads: usize,
     loaded: bool,
@@ -256,6 +259,10 @@ pub(super) struct Chat {
     /// message, and each conversation's draft.
     error_details: bool,
     editing: Option<reply::Edit>,
+    /// Those of the chats that this pane showed before.
+    edits: std::collections::HashMap<Uuid, reply::Edit>,
+    /// What was saved of an edit that nobody finished.
+    edit_draft: drafts::Slot,
     restarts: bool,
     // A parked composer retains its own recovery revision and provenance.
     drafts: std::collections::HashMap<Option<Uuid>, (String, drafts::Slot)>,
@@ -499,6 +506,8 @@ impl Default for Chat {
             older_active: None,
             updated: None,
             seen: None,
+            known: Default::default(),
+            recent: Default::default(),
             #[cfg(test)]
             reads: 0,
             loaded: false,
@@ -547,6 +556,8 @@ impl Default for Chat {
             composer_input: None,
             error_details: false,
             editing: None,
+            edits: Default::default(),
+            edit_draft: Default::default(),
             restarts: false,
             drafts: Default::default(),
             recovery: Default::default(),
@@ -603,7 +614,7 @@ impl Chat {
         self.older_active = None;
         self.queued.clear();
         self.queue_state = Default::default();
-        self.editing = None;
+        self.switch_edit(previous);
         self.hidden = None;
         self.context = None;
         self.bot_cards = Default::default();
@@ -642,7 +653,7 @@ impl Chat {
         self.read(&sessions.chats()?, cwd)
     }
 
-    /// What this reads must be a matter of `chats` alone, or else keep `settled` false.
+    /// What this reads must be a matter of `chats` alone, or else a matter of `passed`.
     fn read(&mut self, chats: &Chats, cwd: &Path) -> io::Result<()> {
         #[cfg(test)]
         {
@@ -666,13 +677,14 @@ impl Chat {
         if let Some(id) = self.current {
             // Read before the turns: a message read by then stands in its turn as well.
             let steers = chats.steers(id)?;
-            let fresh = chats.history(id, self.before, HISTORY_PAGE + 1)?;
-            let recent = if self.before.is_some() {
-                Some(chats.history(id, None, HISTORY_PAGE)?)
+            let (known, turns) = (&mut self.known, &self.turns);
+            let fresh = chats.history_again(known, turns, id, self.before, HISTORY_PAGE + 1)?;
+            let latest = if self.before.is_some() {
+                self.recent.read(chats, id)?
             } else {
-                None
+                self.recent = Default::default();
+                &fresh
             };
-            let latest = recent.as_deref().unwrap_or(&fresh);
             self.find.refresh(chats, id, latest.last())?;
             self.rail.changed();
             let active = latest.last().filter(|t| is_active(t)).map(|t| t.session);
@@ -792,8 +804,8 @@ impl Chat {
         if self.goal_mode || reply::command(provider, &self.prompt, offers) {
             (self.prompt.clone(), None)
         } else {
-            let pasted = self.documents.has_pasted();
-            self.replies.compose(self.current, &self.prompt, pasted)
+            let attached = !self.documents.is_empty() || !self.pictures.is_empty();
+            self.replies.compose(self.current, &self.prompt, attached)
         }
     }
 
@@ -1043,6 +1055,7 @@ impl Chat {
         }
         let removed = self.documents.removed.take();
         self.note_removed(removed);
+        self.keep_edit(ui.ctx(), workspace.drafts, cwd);
         let replying_on_older_page = self.before.is_some() && self.replies.selected(self.current);
         let active = if replying_on_older_page || self.transcript.off_tail() {
             self.older_active.unwrap_or(false)
@@ -1482,6 +1495,7 @@ impl Chat {
                         &self.queued,
                         &mut self.editing,
                         replyable && !submitting,
+                        documents,
                         |ui, queued| {
                             self.pictures.saved_row(
                                 ui, sessions, assets.map(|s| s.owner), &queued.image_attachments,
@@ -1604,7 +1618,9 @@ impl Chat {
                             }
                             // Orca takes the hidden characters out of a paste, judged against
                             // the draft either side of where it goes.
-                            let mut replaced = None;
+                            let mut replaced = (editable && !composing).then(|| {
+                                self.documents.paste_large(ui, field_id, &self.prompt, documents)
+                            }).flatten();
                             let pasted = |i: &egui::InputState| {
                                 i.events.iter().any(|event| matches!(event, egui::Event::Paste(_)))
                             };
@@ -1677,9 +1693,8 @@ impl Chat {
                                 self.transcript.dismiss(self.current);
                             }
                             let has_text = !self.prompt.trim().is_empty();
-                            let attachments_only = !self.goal_mode && (self.documents.has_pasted()
-                                || (self.pictures.has_notes() || !self.documents.is_empty())
-                                    && !self.replies.selected(self.current));
+                            let attached = !self.pictures.is_empty() || !self.documents.is_empty();
+                            let attachments_only = attached && !self.goal_mode;
                             sendable = !restored && !image_paste && !continuing && self.pictures.ready()
                                 && self.documents.ready()
                                 && (self.pictures.is_empty() || supports_images)

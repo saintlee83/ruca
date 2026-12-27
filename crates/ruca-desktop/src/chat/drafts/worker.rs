@@ -24,6 +24,7 @@ const QUIET: Duration = Duration::from_millis(250);
 struct Head {
     version: Option<String>,
     incoming: Option<String>,
+    loaded: bool,
     error: Option<Error>,
 }
 
@@ -121,6 +122,12 @@ impl Record {
             return None;
         }
         Some(text)
+    }
+
+    /// Whether a saved text waits to be taken, or may still come.
+    pub fn unread(&self) -> bool {
+        let head = self.binding.head.lock().unwrap();
+        !head.loaded || head.incoming.is_some()
     }
 
     pub fn error(&self) -> Option<Error> {
@@ -250,6 +257,7 @@ impl Writer {
                 let mut head = binding.head.lock().unwrap();
                 head.version = snapshot.version;
                 head.incoming = snapshot.body;
+                head.loaded = true;
                 drop(head);
                 self.ctx.request_repaint();
             }
