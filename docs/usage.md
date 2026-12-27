@@ -63,6 +63,20 @@ Each time Ruca saves its project list, `projects.json`, it keeps the previous ve
 
 If another program changes the list while you decide, Ruca replaces nothing and checks the file again. A list saved by a newer version of Ruca is not damaged. Update Ruca to open it.
 
+### Chat recovery
+
+Chats, bots, group rooms and automations are in one file, `sessions/chats.sqlite3` in the profile. If Ruca cannot use it, a card says **Ruca cannot open its chats**. Choose **Review recovery** to read what is wrong and where. Projects, worktrees and terminals keep working meanwhile.
+
+If the file is damaged, you can choose **Set chats.sqlite3 aside and start empty**. Ruca then begins with no chats, bots, group rooms or automations. Nothing is deleted: the damaged file stays in the same folder as `chats.damaged-….sqlite3`, with a `-wal` and `-shm` file if it had them, and the files you attached in chats go to `chats.damaged-….files` beside it. Keep these together. With the `sqlite3` program, `sqlite3 chats.damaged-….sqlite3 .recover` can often still read a large part of it. Ruca moves the file only when no other Ruca program has it open, so a chat that is at work, a second window, `ruca-host` or `ruca-session` in a terminal has to end first.
+
+When a new version stores chats in another form, it first keeps a copy of the file as `chats.before-update.sqlite3`. The next such version replaces that copy. If there is no room for the copy, Ruca changes nothing and the chats stay closed until you free some space and choose **Check again**. The version of Ruca you had before still opens them. To go back to the copy, quit Ruca and everything else that uses the profile, move `chats.sqlite3` and its `-wal` and `-shm` files away, and rename the copy to `chats.sqlite3`. What was written after the update is not in it, and Ruca removes the files attached since then from `chat-files` in the same folder, so copy that folder first if you may want them. The copy also still has what you deleted after the update. You can delete it at any time.
+
+Chats saved by a newer version of Ruca are not damaged, and Ruca does not change them. Update Ruca to open them.
+
+### If Ruca could not start
+
+If Ruca cannot open its profile, for example because the disk is read-only or full, the folder belongs to someone else, or a file is in its place, the window says **Ruca could not start**, with the reason, the folder and what to do. Started from a terminal, Ruca prints the same there. Repair the folder, then start Ruca again. To use another folder as the profile, set `RUCA_HOME` to it.
+
 ### If Ruca closes unexpectedly on macOS
 
 Check recent desktop events in the macOS system log with this command.

@@ -249,6 +249,7 @@ impl Desktop {
         }
         if self.next.is_none()
             && self.file_launched.is_none()
+            && !self.chat_recovery.covers()
             && let Some(open) = instance.opening.pop_front()
         {
             self.open_launched(ctx, open);

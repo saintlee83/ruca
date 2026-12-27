@@ -78,9 +78,8 @@ const CLOCK_SLACK_MS: u64 = 60_000;
 /// No two time zones are further apart.
 const ZONES_APART_MS: u64 = 26 * 60 * 60 * 1000;
 
-/// What automations, bot items, group rooms and chats gained without a new schema version, which would
-/// lock out an earlier Ruca.
-pub(super) fn added_schema(db: &Connection) -> io::Result<()> {
+/// Whether the database has what [`added_schema`] adds.
+pub(super) fn has_added(db: &Connection) -> io::Result<bool> {
     let ready = db
         .query_row(
             "SELECT count(*)=39 FROM sqlite_master WHERE name IN
@@ -98,9 +97,12 @@ pub(super) fn added_schema(db: &Connection) -> io::Result<()> {
             |r| r.get(0),
         )
         .map_err(db_err)?;
-    if ready {
-        return Ok(());
-    }
+    Ok(ready)
+}
+
+/// What automations, bot items, group rooms and chats gained without a new schema version, which would
+/// lock out an earlier Ruca.
+pub(super) fn added_schema(db: &Connection) -> io::Result<()> {
     // One commit for all of it: each waits for the disk.
     let tx =
         rusqlite::Transaction::new_unchecked(db, TransactionBehavior::Immediate).map_err(db_err)?;
