@@ -2,6 +2,21 @@ use super::*;
 use crate::{Page, Store, tests::window};
 use egui_kittest::kittest::Queryable;
 
+/// The copies in the profile, oldest first.
+pub(super) fn copies(profile: &Path) -> Vec<String> {
+    let entries = fs::read_dir(profile).unwrap();
+    let names = entries.map(|entry| entry.unwrap().file_name().into_string().unwrap());
+    let mut names: Vec<_> = names.filter(|name| is_copy(name)).collect();
+    names.sort_unstable();
+    names
+}
+
+pub(super) fn only_copy(profile: &Path) -> String {
+    let mut copies = copies(profile);
+    assert_eq!(copies.len(), 1, "{copies:?}");
+    copies.remove(0)
+}
+
 #[cfg(unix)]
 #[test]
 fn an_inherited_descriptor_does_not_extend_the_desktop_write_lock() -> io::Result<()> {
@@ -27,12 +42,13 @@ fn a_failed_save_keeps_the_last_snapshot_and_retry_writes_the_latest_tabs() -> i
     h.state_mut().save_state(&ctx);
     let bytes = fs::read(profile.join(FILE))?;
     let saved = h.state().saved.clone();
-    // A real competing writer. No permission changes in the user's profile.
-    let other = lock(&profile)?;
+    // No permission changes: what stands in the file's place cannot be written over.
+    let held = profile.join("held");
+    fs::rename(profile.join(FILE), &held)?;
+    fs::create_dir(profile.join(FILE))?;
     h.state_mut().right_sidebar_open = saved.right_sidebar_hidden;
     h.state_mut().save_state(&ctx);
     assert!(h.state().saved == saved);
-    assert_eq!(fs::read(profile.join(FILE))?, bytes);
     h.run_steps(3);
     h.get_by_label("Saving stopped");
     let path = h.state().workspace.clone().unwrap();
@@ -42,9 +58,8 @@ fn a_failed_save_keeps_the_last_snapshot_and_retry_writes_the_latest_tabs() -> i
         .get_mut(&path)
         .unwrap()
         .reveal(crate::tabs::Tab::Draft(id));
-    drop(other);
-    // Do not repeatedly write behind the notice, even if the lock was released.
-    h.state_mut().save_state(&ctx);
+    fs::remove_dir(profile.join(FILE))?;
+    fs::rename(&held, profile.join(FILE))?;
     assert_eq!(fs::read(profile.join(FILE))?, bytes);
     h.get_by_label("Retry saving").click();
     h.run_steps(4);
@@ -62,7 +77,7 @@ fn a_failed_save_keeps_the_last_snapshot_and_retry_writes_the_latest_tabs() -> i
 }
 
 #[test]
-fn an_older_window_cannot_overwrite_a_newer_state_even_after_retry_or_exit() -> io::Result<()> {
+fn an_older_window_cannot_overwrite_a_newer_state_and_leaves_its_own_beside_it() -> io::Result<()> {
     let root = tempfile::tempdir()?;
     let mut h = window(root.path())?;
     let profile = h.state().store.profile_dir().to_owned();
@@ -70,18 +85,21 @@ fn an_older_window_cannot_overwrite_a_newer_state_even_after_retry_or_exit() -> 
     let mut second = Desktop::new(Store::new(profile.clone()))?;
     second.settings.show_whitespace = !second.settings.show_whitespace;
     second.save_state(&ctx);
-    assert!(second.window_writes.stopped.is_none());
+    assert!(second.window_writes.trouble.is_none());
     let latest = fs::read(profile.join(FILE))?;
     h.state_mut().window_writes.remember_context(&ctx);
     h.state_mut().page = Page::Settings;
     h.state_mut().save_state(&ctx);
     h.run_steps(3);
-    h.get_by_label("Retry saving").click();
-    h.run_steps(3);
     h.get_by_label("Saving stopped");
-    h.get_by_label("Desktop state changed on disk. Reopen Ruca to load the other version.");
+    // Trying again cannot help, so it is not offered.
+    assert!(h.query_by_label("Retry saving").is_none());
+    // As a process ends that the system did not let ask.
     h.state_mut().finish_window_writes();
     assert_eq!(fs::read(profile.join(FILE))?, latest);
+    let copy = only_copy(&profile);
+    let ours: Saved = serde_json::from_slice(&fs::read(profile.join(copy))?)?;
+    assert_eq!(ours.page, Page::Settings);
     Ok(())
 }
 
@@ -116,19 +134,40 @@ fn unique_tempfiles_and_exact_bytes_protect_an_external_edit() -> io::Result<()>
     fs::write(dir.join("desktop.json.partial"), b"unrelated")?;
     let (mut saved, locked, mut state) = WindowWrites::load(dir);
     assert!(!locked);
-    state.store(dir, &saved)?;
+    state.store(dir, &saved).unwrap();
     assert_eq!(fs::read(dir.join("desktop.json.partial"))?, b"unrelated");
     let external = br#"{"unknownSetting":true}"#;
     fs::write(dir.join(FILE), external)?;
     saved.page = Page::Tasks;
-    assert_eq!(
-        state.store(dir, &saved).unwrap_err().kind(),
-        io::ErrorKind::AlreadyExists
-    );
+    assert!(matches!(
+        state.store(dir, &saved),
+        Err(Trouble::Choice(Disk::Changed, _))
+    ));
     assert_eq!(fs::read(dir.join(FILE))?, external);
     fs::remove_file(dir.join(FILE))?;
-    assert!(state.store(dir, &saved).is_err());
+    assert!(matches!(
+        state.store(dir, &saved),
+        Err(Trouble::Choice(Disk::Gone, _))
+    ));
     assert!(!dir.join(FILE).exists());
+    Ok(())
+}
+
+#[test]
+fn what_comes_while_the_new_file_is_written_is_not_written_over() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let dir = root.path();
+    let writes = WindowWrites::default();
+    writes.swap(dir, None, b"{}").unwrap();
+    for (known, disk) in [(None, "{}"), (Some(&b"{}"[..]), r#"{"from_afar": 1}"#)] {
+        fs::write(dir.join(FILE), disk)?;
+        assert!(matches!(
+            writes.swap(dir, known, b"[]"),
+            Err(Trouble::Choice(Disk::Changed, _))
+        ));
+        assert_eq!(fs::read_to_string(dir.join(FILE))?, disk);
+    }
+    assert_eq!(fs::read_dir(dir)?.count(), 1);
     Ok(())
 }
 
@@ -162,7 +201,7 @@ fn what_a_newer_ruca_wrote_survives_a_visit_of_this_one() -> io::Result<()> {
     let mut older = Desktop::new(Store::new(profile.clone()))?;
     older.settings.show_whitespace = !older.settings.show_whitespace;
     older.save_state(&ctx);
-    assert!(older.window_writes.stopped.is_none());
+    assert!(older.window_writes.trouble.is_none());
     let written = read()?;
     assert_ne!(
         written["settings"]["show_whitespace"],
@@ -216,9 +255,14 @@ fn quitting_saves_what_a_passing_failure_held_back() -> io::Result<()> {
     let other = lock(&profile)?;
     app.page = Page::Tasks;
     app.save_state(&ctx);
-    assert!(app.window_writes.stopped.is_some());
-    drop(other);
+    assert!(app.window_writes.trouble.is_some());
+    // The other one ends its write while this window closes.
+    let writer = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(200));
+        drop(other);
+    });
     app.finish_window_writes();
+    writer.join().unwrap();
     assert_eq!(Saved::load(&profile).0.page, Page::Tasks);
     Ok(())
 }
@@ -254,7 +298,7 @@ fn a_tab_of_a_newer_ruca_stays_in_its_place_unseen() -> io::Result<()> {
     let save = |older: &mut Desktop| {
         older.settings.show_whitespace = !older.settings.show_whitespace;
         older.save_state(&ctx);
-        assert!(older.window_writes.stopped.is_none());
+        assert!(older.window_writes.trouble.is_none());
         io::Result::Ok(read()?["workspaces"][key].take())
     };
     let written = save(&mut older)?;

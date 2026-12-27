@@ -719,10 +719,10 @@ fn a_newer_layout_on_disk_is_neither_written_over_nor_contradicted() -> io::Resu
     let root = tempfile::tempdir()?;
     let mut it = unvisited(root.path())?;
     let file = it.h.state().store.profile_dir().join("desktop.json");
-    let theirs = fs::read_to_string(&file)? + "\n";
+    let theirs = fs::read_to_string(&file)?.replacen('{', r#"{"later": 1,"#, 1);
     fs::write(&file, &theirs)?;
     let refused = request(&mut it.h, close(it.second.id, false)).unwrap_err();
-    assert!(refused.contains("changed on disk"), "{refused}");
+    assert!(refused.contains("changed the file"), "{refused}");
     assert!(!it.second.stopped());
     assert_eq!(fs::read_to_string(&file)?, theirs);
     Ok(())

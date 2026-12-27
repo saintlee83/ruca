@@ -4095,6 +4095,11 @@ impl eframe::App for Desktop {
                 self.window_view = right_sidebar::tree_drag::finder::view(frame);
             }
             self.mac_menu_action(ctx);
+            if lifecycle::quit_asked() {
+                single_instance::bring_forward(ctx);
+                self.form = None;
+                self.next = Some(Navigation::Quit);
+            }
         }
         self.show(ctx);
         self.window_writes.remember_context(ctx);
@@ -4112,6 +4117,7 @@ impl eframe::App for Desktop {
                     .embed(ctx, frame, self.settings.browser_idle_hours);
             }
             self.window_close.finish_frame();
+            lifecycle::hold_quit(ctx, self.asks_before_quit(ctx));
             self.sync_mac_menu(ctx);
         }
     }

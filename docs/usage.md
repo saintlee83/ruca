@@ -14,7 +14,7 @@ cargo run --locked -p ruca-desktop
 2. Select a workspace in the left sidebar. Open a file from **Explorer** on the right, or choose **New workspace** to work on a separate branch.
 3. A first visit to an empty workspace opens one shell. Use <kbd>+</kbd> in either group to open a terminal, installed agent, chat, browser or Markdown note there. Ruca restores the last workspace and its selected tabs, panes and open files. A workspace you left empty stays empty.
 
-On macOS, closing the main window leaves Ruca in the Dock. Click the Dock icon to return to the same workspaces. Command+Q quits the desktop app. A running terminal can stay alive and reconnect when you return.
+On macOS, closing the main window leaves Ruca in the Dock. Click the Dock icon to return to the same workspaces. Command+Q quits the desktop app, and asks first if a file has unsaved changes, text for GitHub is unsent, or your settings and tabs could not be saved. A running terminal can stay alive and reconnect when you return.
 
 Open **Getting started** from the sidebar, **Settings → General** or **Help** in the application menu. Choose a step to open its settings or start a project, workspace or browser tab. **Review setup** reopens the first-launch wizard. The optional Tasks step reports GitHub CLI status and checks the local Linear account configuration. Use Tasks to verify Linear access.
 
@@ -44,7 +44,16 @@ With the keyboard, press Tab until the button has the focus, then Enter. The up 
 
 **Settings → General → Desktop recovery** lets you save one recovery copy in your profile. The unencrypted copy contains settings, quick commands, review notes and tab locations. Save your files separately. Unwritten changes and unsent chat text stay outside the copy.
 
-If you see **Saving stopped**, fix the reported disk or permission issue and choose **Retry saving**. If another window has already changed the desktop state, save your edited files, then reopen Ruca to load the newer layout.
+If you see **Saving stopped**, the notice says why. After a problem with the disk or permissions, Ruca tries again every few seconds. **Retry saving** does so at once.
+
+If something else changed `desktop.json`, the file with your settings and tabs, Ruca writes nothing until you choose a version. It can have been another Ruca, a sync tool or an editor.
+
+- **Keep this window's version** saves the settings and tabs of this window.
+- **Load the version on disk** leaves the file as it is. The next start reads it, so choose **Restart now** when it suits you. Until then this window saves into a copy of its own.
+
+The other version stays beside `desktop.json` in the profile folder as `desktop.replaced-<time>.json`. Only your user account can read it on macOS and Linux, and Ruca keeps the last five of these files. If the copy cannot be written, nothing is replaced. To go back to a copy, quit Ruca and put it in the place of `desktop.json`. If the changed file cannot be read, correct it or keep this window's version. If it was deleted, you can also choose **Start with the defaults**. If only the layout of the text changed and every value is the same, Ruca goes on saving without a question.
+
+If you quit or restart Ruca while settings and tabs are not saved, it asks first.
 
 If Ruca reports **Session restore failed**, you can restart after correcting the file yourself. For a damaged layout, choose **Review recovery**, select the saved copy or default settings, then confirm **Repair and restart**. Ruca checks that the files still match your selection and keeps the unreadable original in the profile. Project files and session history stay in place.
 
@@ -753,7 +762,7 @@ In **Tasks**, choose GitHub, GitLab, Linear, or Jira. In GitHub Issues, Origin a
 
 **Filters** beside the search field of GitHub issues and pull requests has lists of authors, labels and assignees, and for pull requests of reviewers. Type to find a name, and choose it to add it to the search, or choose it again to take it out. The choice is written into the search field as GitHub expects it, such as `label:"help wanted"`, so you can go on by hand. Ruca reads the names when you open a list and keeps them for five minutes. GitHub only gives the list of people and labels to accounts that may see it. Without it, type the name and press Enter. The authors are the people who can be assigned, and those who wrote what the list has shown so far.
 
-Unsaved issue, pull request and comment drafts stay in this window when you switch workspaces or remotes. They are not kept on disk: before Ruca quits or restarts, it lists where text for GitHub is still unsent and asks. On macOS, **Command+Q** ends Ruca without this question. If you unregister a project while editing in a combined list, you can copy or discard an orphaned issue draft. When opening a linked task, Ruca checks the checkout again after any save prompt. Reusing a directory for a new checkout does not carry over links recorded for its predecessor.
+Unsaved issue, pull request and comment drafts stay in this window when you switch workspaces or remotes. They are not kept on disk: before Ruca quits or restarts, it lists where text for GitHub is still unsent and asks. If you unregister a project while editing in a combined list, you can copy or discard an orphaned issue draft. When opening a linked task, Ruca checks the checkout again after any save prompt. Reusing a directory for a new checkout does not carry over links recorded for its predecessor.
 
 On a wide list, click a column heading to sort the current page, click again to reverse, and click a third time for provider order. Open a PR’s checks from its row. An authenticated account can load check summaries for the page in one request. An unverified result stays unlabeled until you inspect the checks.
 
@@ -845,7 +854,7 @@ If your `keybindings.json` already uses one of these keys for another command, t
 
 On macOS, **Shortcuts → Conflicts** flags shortcuts captured by Mission Control’s desktop switches. This check uses the current layout’s unmodified digit keys. Remap the shortcut in Ruca or change the corresponding entry in System Settings.
 
-Search settings to configure worktree locations and branch prefixes, agents and launch arguments, terminal appearance and scrollback, keyboard shortcuts, quick commands, autosave, line wrapping, preview tabs, and notifications. Each workspace can mute its own notifications. Settings also shows profile activity and checks Git, GitHub credentials, workspace tools, and available disk space. The profile stores the desktop layout in `desktop.json`. If another version of Ruca wrote a value there that this one cannot read, only that value is reset, and the next save keeps a copy of the file as `desktop.unreadable-<id>.json`.
+Search settings to configure worktree locations and branch prefixes, agents and launch arguments, terminal appearance and scrollback, keyboard shortcuts, quick commands, autosave, line wrapping, preview tabs, and notifications. Each workspace can mute its own notifications. Settings also shows profile activity and checks Git, GitHub credentials, workspace tools, and available disk space. The profile stores the desktop layout in `desktop.json`. If another version of Ruca wrote a value there that this one cannot read, this one uses the default for that value and says so. It saves nothing until you choose **Save without them**, and then keeps a copy of the file as [Desktop recovery](#desktop-recovery) describes.
 
 ### Agent history and handoff
 

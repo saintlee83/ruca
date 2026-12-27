@@ -67,16 +67,7 @@ impl Desktop {
 
     /// Whether `nav` ends this process, and that loses text the user did not let go of yet.
     pub(crate) fn loses_unsent(&self, ctx: &egui::Context, nav: &Navigation) -> bool {
-        let ends = match nav {
-            Navigation::Restart | Navigation::Recover(_) => true,
-            // A Mac app only hides its window, and keeps the text.
-            #[cfg(target_os = "macos")]
-            Navigation::Close => self.window_close == crate::lifecycle::WindowClose::Exit,
-            #[cfg(not(target_os = "macos"))]
-            Navigation::Close => true,
-            _ => false,
-        };
-        ends && !self.unsent_let_go && !self.unsent_places(ctx).is_empty()
+        self.ends(nav) && !self.unsent_let_go && !self.unsent_places(ctx).is_empty()
     }
 
     /// Asks about it. None while the question is open.
@@ -93,7 +84,7 @@ impl Desktop {
             body += &format!("\n{} more", places.len() - SHOWN);
         }
         let action = match self.next {
-            Some(Navigation::Close) => "Quit Anyway",
+            Some(Navigation::Close | Navigation::Quit) => "Quit Anyway",
             _ => "Restart Anyway",
         };
         controls::confirm_always(ctx, "unsent-text", "Unsent GitHub Text", &body, action)
@@ -145,7 +136,7 @@ mod tests {
         text.lock().unwrap().0 = true;
         h.state_mut().tasks =
             crate::issues::Tasks::drafting(Pulls::drafting(Path::new("web"), "My change"));
-        for next in [None, Some(Navigation::Restart)] {
+        for next in [None, Some(Navigation::Restart), Some(Navigation::Quit)] {
             if next.is_some() {
                 h.state_mut().next = next;
             } else {
@@ -224,7 +215,7 @@ mod tests {
 
     #[cfg(target_os = "macos")]
     #[test]
-    fn hiding_the_window_in_the_dock_asks_nothing() -> io::Result<()> {
+    fn hiding_the_window_in_the_dock_asks_nothing_and_command_q_does() -> io::Result<()> {
         let temp = tempfile::tempdir()?;
         let mut h = crate::tests::window(temp.path())?;
         h.state_mut().window_close = crate::lifecycle::WindowClose::Dock;
@@ -234,6 +225,10 @@ mod tests {
         assert!(close(&mut h));
         assert!(h.state().next.is_none());
         assert!(h.state().window_close == crate::lifecycle::WindowClose::Hide);
+        // Command-Q ends the process, so the system has to wait for the question.
+        assert!(h.state().asks_before_quit(&h.ctx));
+        text.lock().unwrap().0 = false;
+        assert!(!h.state().asks_before_quit(&h.ctx));
         Ok(())
     }
 }

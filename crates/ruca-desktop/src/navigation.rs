@@ -59,6 +59,9 @@ pub enum Navigation {
         path: PathBuf,
     },
     Close,
+    /// What Command-Q asks for. Elsewhere closing the window ends Ruca.
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    Quit,
     Restart,
     Recover(crate::state::Repair),
 }
@@ -275,10 +278,9 @@ impl Desktop {
 
     pub fn finish_navigation(&mut self, ctx: &egui::Context) {
         let requested = ctx.input(|i| i.viewport().close_requested());
-        // The user let go of unsent text for one quit. A frame that egui lays out twice took what
-        // was next the first time.
+        // A frame that egui lays out twice took what was next the first time.
         if !requested && self.next.is_none() && ctx.current_pass_index() == 0 {
-            self.unsent_let_go = false;
+            self.stays_open();
         }
         // Let the transfer finish or roll back before closing this process or
         // starting its replacement. The queued close re-enters the normal path.
@@ -293,27 +295,36 @@ impl Desktop {
                 ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
                 if !matches!(
                     self.next,
-                    Some(Navigation::Restart | Navigation::Recover(_))
+                    Some(Navigation::Quit | Navigation::Restart | Navigation::Recover(_))
                 ) {
                     self.next = Some(Navigation::Close);
                 }
             }
             if matches!(
                 self.next,
-                Some(Navigation::Close | Navigation::Restart | Navigation::Recover(_))
+                Some(
+                    Navigation::Close
+                        | Navigation::Quit
+                        | Navigation::Restart
+                        | Navigation::Recover(_)
+                )
             ) {
                 self.stop_archive_scripts();
                 return;
             }
         }
         if requested {
-            let dirty = self.has_edits() || self.loses_unsent(ctx, &Navigation::Close);
+            let dirty = self.has_edits()
+                || self.loses_unsent(ctx, &Navigation::Close)
+                || self.closing_quits() && self.saving_holds(ctx);
             #[cfg(target_os = "macos")]
             if !dirty {
                 self.window_close.accept(ctx);
             }
             if dirty {
                 ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+                // A minimized window can be closed too, and would ask where nobody sees it.
+                crate::single_instance::bring_forward(ctx);
                 self.form = None;
                 self.next = Some(Navigation::Close);
             }
@@ -432,6 +443,13 @@ impl Desktop {
             }
             ctx.request_repaint();
             return;
+        }
+        if !matches!(nav, Navigation::Recover(_)) && self.ends(nav) {
+            if self.saving_holds(ctx) {
+                self.saving_dialog(ctx);
+                return;
+            }
+            self.quit_settled();
         }
         match self.next.take().unwrap() {
             Navigation::AddProject(path) => self.add_project(ctx, path),
@@ -554,6 +572,13 @@ impl Desktop {
                 }
             }
             Navigation::Close => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
+            Navigation::Quit => {
+                #[cfg(target_os = "macos")]
+                {
+                    self.window_close = crate::lifecycle::WindowClose::Exit;
+                }
+                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            }
             Navigation::Recover(choice) => {
                 if let Err(error) = self.repair_desktop(choice).and_then(|_| self.restart(ctx)) {
                     self.error = Some(error.to_string());
@@ -567,6 +592,23 @@ impl Desktop {
             }
         }
         ctx.request_repaint();
+    }
+
+    /// Whether `nav` ends this process.
+    pub(crate) fn ends(&self, nav: &Navigation) -> bool {
+        match nav {
+            Navigation::Quit | Navigation::Restart | Navigation::Recover(_) => true,
+            Navigation::Close => self.closing_quits(),
+            _ => false,
+        }
+    }
+
+    /// Whether closing the window ends Ruca, and does not just hide it.
+    fn closing_quits(&self) -> bool {
+        #[cfg(target_os = "macos")]
+        return self.window_close == crate::lifecycle::WindowClose::Exit;
+        #[cfg(not(target_os = "macos"))]
+        true
     }
 
     /// Resolve unsaved documents before launching a replacement. Leave this
