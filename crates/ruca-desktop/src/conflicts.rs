@@ -16,15 +16,22 @@ pub(crate) use navigation::editor_navigation;
 use crate::{Desktop, document::Document, job::Job, tabs::Tab};
 use cap_std::{fs::Dir, time::SystemTime};
 use ruca_workspace::Store;
-use ruca_workspace::index::conflict::{Resolution, Unmerged, marker_size, resolve, unmerged};
+use ruca_workspace::index::conflict::{
+    Resolution, Unmerged, marker_size,
+    markers::{self, WIDTH, bare, bracket, marker},
+    resolve, unmerged,
+};
+use ruca_workspace::index::paused::{Side, Sides, sides, stashed};
 
-/// One conflict of a file: the lines it spans, and its current and incoming sides.
+/// One conflict of a file: the lines it spans, and its current and incoming sides with the names
+/// that Git gave them.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Region {
     pub start: usize,
     pub end: usize,
     pub current: String,
     pub incoming: String,
+    pub names: [String; 2],
 }
 
 /// A file's text as its conflict markers split it.
@@ -38,26 +45,9 @@ pub struct Split<'a> {
     unclear: bool,
 }
 
-/// The width Git gives its markers unless the project sets another.
-const WIDTH: usize = 7;
-
-/// How many of `byte` a line begins with, if that makes it one of Git's markers: a name or
-/// nothing follows.
-fn marker(line: &[u8], byte: u8) -> usize {
-    let width = line.iter().take_while(|b| **b == byte).count();
-    let named = matches!(line.get(width), None | Some(b' ' | b'\r' | b'\n'));
-    if named { width } else { 0 }
-}
-
-/// A line without its end.
-fn bare(line: &[u8]) -> &[u8] {
-    let line = line.strip_suffix(b"\n").unwrap_or(line);
-    line.strip_suffix(b"\r").unwrap_or(line)
-}
-
-/// Whether a line has the form of a marker that begins or ends a conflict.
-fn bracket(line: &[u8], width: usize) -> bool {
-    marker(line, b'<').max(marker(line, b'>')) >= width
+/// The name after a marker, which Git gives the side.
+fn name(line: &str, width: usize) -> String {
+    line[width..].trim().to_owned()
 }
 
 /// Splits a text by the conflict markers in it, which are at least `width` wide.
@@ -107,12 +97,14 @@ pub fn split(text: &str, width: usize) -> Split<'_> {
         split.unclear |= unclear;
         if at < lines.len() && side == 1 && is(lines[at], b'>') {
             markers.push(lines[at]);
+            let names = [lines[start], lines[at]].map(|line| name(line, block));
             split.markers.append(&mut markers);
             split.found.push(Region {
                 start,
                 end: at,
                 current,
                 incoming,
+                names,
             });
             at += 1;
         } else {
@@ -156,15 +148,14 @@ struct Shown {
     text: Result<(String, Vec<Region>), String>,
     /// Conflict markers are or may be left in it.
     marked: bool,
+    /// What its sides are, as far as Git tells.
+    sides: Option<Sides>,
     /// Its length and when it was written, for the bytes that are not shown.
     stamp: Option<(u64, Option<SystemTime>)>,
     /// The worktree has it, and as a regular file, which the editor can open.
     present: bool,
     regular: bool,
 }
-
-/// The most of a file that is not shown as text which is searched for conflict markers.
-const SEARCHED: usize = 64 * 1024 * 1024;
 
 impl Shown {
     fn read(worktree: &Path, path: &str, conflict: Option<&Unmerged>) -> io::Result<Self> {
@@ -173,6 +164,7 @@ impl Shown {
             conflict: conflict.cloned(),
             text: Err(String::new()),
             marked: false,
+            sides: None,
             stamp: None,
             present: false,
             regular: false,
@@ -186,6 +178,10 @@ impl Shown {
         if conflict.is_some_and(|conflict| conflict.submodule) {
             shown.text = Err("This conflict is about a submodule, which Ruca cannot settle. In a terminal, check out the commit to keep inside it, then run git add for it, or remove it with git rm.".into());
             return Ok(shown);
+        }
+        if conflict.is_some() {
+            // Without them the sides still have the names in the markers.
+            shown.sides = sides(worktree).unwrap_or_default();
         }
         let root = Dir::open_ambient_dir(worktree, cap_std::ambient_authority())?;
         let meta = match root.symlink_metadata(path) {
@@ -208,6 +204,10 @@ impl Shown {
         shown.stamp = Some((meta.len(), meta.modified().ok()));
         shown.regular = meta.is_file();
         shown.present = shown.regular || meta.is_symlink();
+        // The same rule holds for the + in Source Control. What cannot be read may have them.
+        shown.marked = conflict.is_some_and(|conflict| {
+            !markers::left(worktree, path, conflict).is_ok_and(|left| left.is_none())
+        });
         // Use the editor's regular-file, encoding and disk identity checks.
         shown.text = match Document::open(&root, path.into()) {
             Ok(document) => {
@@ -222,7 +222,11 @@ impl Shown {
                     let sure = !split.unclear
                         && !split.markers.iter().any(own)
                         && split.strays.iter().all(own);
-                    shown.marked = !sure || !split.found.is_empty();
+                    // A stash can come back while something else is in progress.
+                    let stash = |region: &Region| region.names[1] == "Stashed changes";
+                    if split.found.iter().any(stash) {
+                        shown.sides = stashed(worktree).ok();
+                    }
                     if sure {
                         found = split.found;
                     }
@@ -233,23 +237,7 @@ impl Shown {
                 Err("This is a link, which has no text to compare.".into())
             }
             Err(_) if meta.is_dir() => Err("A folder is now where this file was.".into()),
-            Err(error) => {
-                if let Some(conflict) = conflict.filter(|_| shown.regular) {
-                    let width = marker_size(worktree, path)?.min(WIDTH);
-                    // What cannot be searched may have them.
-                    shown.marked = match crate::document::read_file(&root, path.as_ref(), SEARCHED)
-                    {
-                        Ok(bytes) => {
-                            let lines = bytes.split(|byte| *byte == b'\n');
-                            let lines = lines.filter(|line| bracket(line, width)).map(bare);
-                            let lines = lines.collect();
-                            conflict.own(worktree, &lines)?.len() < lines.len()
-                        }
-                        Err(_) => true,
-                    };
-                }
-                Err(error.to_string())
-            }
+            Err(error) => Err(error.to_string()),
         };
         Ok(shown)
     }
@@ -273,17 +261,26 @@ impl Shown {
     }
 
     /// What there is to decide about a file without conflicts in its text.
-    fn hint(&self) -> &'static str {
+    fn hint(&self) -> String {
+        let of = |which: &str, incoming| match self.side(incoming) {
+            Some(side) => format!("the {which} side ({})", side.name),
+            None => format!("the {which} side"),
+        };
+        let (current, incoming) = (of("current", false), of("incoming", true));
         let conflict = self
             .conflict
             .as_ref()
             .filter(|conflict| !conflict.submodule);
         match conflict.map(|conflict| conflict.code) {
             Some("DU") => {
-                "The current side deleted this file and the incoming side changed it. Decide whether to restore it."
+                return format!(
+                    "Deleted by {current}, and changed by {incoming}. Decide whether to restore it."
+                );
             }
             Some("UD") => {
-                "The incoming side deleted this file and the current side changed it. Decide whether to keep it."
+                return format!(
+                    "Deleted by {incoming}, and changed by {current}. Decide whether to keep it."
+                );
             }
             Some("DD") => "Both sides deleted or renamed this file.",
             Some("AU" | "UA") => {
@@ -296,6 +293,25 @@ impl Shown {
             _ if self.text.is_ok() && !self.marked => "No conflict markers are left in this file.",
             _ => "",
         }
+        .to_owned()
+    }
+
+    fn side(&self, incoming: bool) -> Option<&Side> {
+        let sides = self.sides.as_ref()?;
+        Some([&sides.current, &sides.incoming][usize::from(incoming)])
+    }
+
+    /// `text` with what a side is, or with `git`'s own name for it.
+    fn named(&self, text: &str, incoming: bool, git: &str) -> String {
+        let name = self.side(incoming).map_or(git, |side| &side.name);
+        if name.is_empty() {
+            return text.to_owned();
+        }
+        let mut short: String = name.chars().take(48).collect();
+        if short.len() < name.len() {
+            short.push('…');
+        }
+        format!("{text}: {short}")
     }
 }
 
@@ -584,11 +600,17 @@ impl ConflictReview {
             ui.colored_label(
                 p.destructive,
                 if shown.text.is_ok() {
-                    "Ruca cannot be sure where the conflicts in this file begin and end. Open it to settle them in an editor. If a line that looks like a marker belongs to the text, run git add for the file in a terminal afterwards."
+                    "Ruca cannot be sure where the conflicts in this file begin and end. Open it to settle them in an editor. If a line that looks like a marker belongs to the text, mark the file as resolved in Source Control afterwards, which asks first."
                 } else {
-                    "This file may hold conflict markers. Settle them in a program that can edit it, then run git add for it in a terminal."
+                    "This file may hold conflict markers. Settle them in a program that can edit it, then mark it as resolved in Source Control."
                 },
             );
+        }
+        if let Some(sides) = &shown.sides {
+            for (which, side) in [("Current", &sides.current), ("Incoming", &sides.incoming)] {
+                let text = format!("{which} is {}, {}.", side.name, side.about);
+                ui.label(RichText::new(text).size(12.0).weak());
+            }
         }
         ui.horizontal_wrapped(|ui| {
             for (label, choice) in shown.choices() {
@@ -626,18 +648,21 @@ impl ConflictReview {
                                     .strong(),
                                 );
                                 for (label, take) in [
-                                    ("Accept Current", Take::Current),
-                                    ("Accept Incoming", Take::Incoming),
-                                    ("Accept Both", Take::Both),
+                                    (shown.named("Accept Current", false, ""), Take::Current),
+                                    (shown.named("Accept Incoming", true, ""), Take::Incoming),
+                                    ("Accept Both".to_owned(), Take::Both),
                                 ] {
                                     if ui.button(label).clicked() {
                                         act = Some(Act::Settle(region.clone(), take));
                                     }
                                 }
                             });
-                            ui.label(RichText::new("Current").size(11.0).color(p.git_added));
+                            let [current, incoming] = &region.names;
+                            let current = shown.named("Current", false, current);
+                            let incoming = shown.named("Incoming", true, incoming);
+                            ui.label(RichText::new(current).size(11.0).color(p.git_added));
                             ui.label(RichText::new(region.current.trim_end()).monospace());
-                            ui.label(RichText::new("Incoming").size(11.0).color(p.link));
+                            ui.label(RichText::new(incoming).size(11.0).color(p.link));
                             ui.label(RichText::new(region.incoming.trim_end()).monospace());
                         });
                     if Some(index) == jump {

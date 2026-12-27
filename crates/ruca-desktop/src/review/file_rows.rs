@@ -1,22 +1,67 @@
 //! Rows of files changed by commits, which only open: there is nothing to stage or discard.
 use super::*;
-use ruca_workspace::comparison::numstat::File;
+use ruca_workspace::comparison::numstat;
 
-/// Keeps the files whose name, or the one before a rename, holds `wanted` in lower case.
-pub(super) fn filter(files: &mut Vec<File<'_>>, wanted: &str) {
-    if wanted.is_empty() {
-        return;
-    }
-    let holds = |name: &str| name.to_lowercase().contains(wanted);
-    files.retain(|file| holds(file.path) || file.old.is_some_and(holds));
+struct File {
+    path: String,
+    old: Option<String>,
+    lines: Option<(u32, u32)>,
 }
 
-/// Draws `files`, changed by `source`, and says what a click asked for.
+/// The files a filter leaves of those changed by commits, and their rows. They are made once for
+/// each list, filter and fold, and not in each frame.
+#[derive(Default)]
+pub(super) struct Listed {
+    of: Option<(file::Source, String, bool, u64)>,
+    files: Vec<File>,
+    rows: Vec<tree::Row>,
+}
+
+/// What was committed since the base stays folded after the next commit.
+fn section(source: &file::Source) -> &str {
+    match source {
+        file::Source::Commit(id) => id,
+        _ => "Committed",
+    }
+}
+
+impl Listed {
+    /// Lists the files of `text`, changed by `source`, whose name or the one before a rename
+    /// holds `filter`, and says how many they are. What commits changed stays the same.
+    pub fn refresh(
+        &mut self,
+        source: &file::Source,
+        text: &str,
+        filter: &str,
+        (folds, tree): (&tree::Folds, bool),
+    ) -> usize {
+        let wanted = filter.trim().to_lowercase();
+        let of = Some((source.clone(), wanted, tree, folds.version));
+        if self.of != of {
+            let wanted = &of.as_ref().unwrap().1;
+            let holds = |name: &str| wanted.is_empty() || name.to_lowercase().contains(wanted);
+            self.files = (numstat::files(text).into_iter())
+                .filter(|file| holds(file.path) || file.old.is_some_and(holds))
+                .map(|file| File {
+                    path: file.path.to_owned(),
+                    old: file.old.map(str::to_owned),
+                    lines: file.lines,
+                })
+                .collect();
+            let paths: Vec<_> = self.files.iter().map(|file| file.path.as_str()).collect();
+            self.rows = folds.rows(section(source), &paths, tree);
+            self.of = of;
+        }
+        self.files.len()
+    }
+}
+
+/// Draws the files of `list`, changed by `source`, and says what a click asked for.
 pub(super) fn show(
     ui: &mut Ui,
     worktree: &Path,
     source: &file::Source,
-    files: &[File<'_>],
+    Listed { files, rows, .. }: &Listed,
     (folds, show_tree): (&mut tree::Folds, bool),
     active_file: Option<&file::View>,
     notes: &[Note],
@@ -28,22 +73,23 @@ pub(super) fn show(
     };
     let owner = egui::Id::new((worktree, format!("{source:?}")));
     let mut clicked = None;
-    // What was committed since the base stays folded after the next commit.
-    let section = match source {
-        file::Source::Commit(id) => id,
-        _ => "Committed",
-    };
-    let paths: Vec<_> = files.iter().map(|file| file.path).collect();
-    let rows = folds.rows(section, &paths, show_tree);
+    let section = section(source);
+    let ctx = ui.ctx().clone();
+    let mut next = 0;
     for (place, row) in rows.iter().enumerate() {
-        let tree::Row::File { at, depth, .. } = row else {
-            folds.folder(ui, (worktree, section), &rows, place, fill);
-            continue;
-        };
-        let File { path, old, lines } = files[*at];
-        if !folds.wants(ui.ctx(), section, row) && out_of_view(ui, rows.len(), 24.0) {
+        if place < next {
             continue;
         }
+        next = place + listed::skipped(ui, rows, place, |row| folds.wants(&ctx, section, row));
+        if place < next {
+            continue;
+        }
+        let tree::Row::File { at, depth, .. } = row else {
+            folds.folder(ui, (worktree, section), rows, place, fill);
+            continue;
+        };
+        let File { path, old, lines } = &files[*at];
+        let (path, old) = (path.as_str(), old.as_deref());
         let name = path.rsplit_once('/').map_or(path, |(_, name)| name);
         let text = if show_tree { name } else { path };
         let label = format!("Committed {path}");
@@ -51,10 +97,10 @@ pub(super) fn show(
             active_file.filter(|tab| tab.target.path == path && tab.target.source == *source);
         let (rect, response) = ui
             .push_id((owner, path), |ui| {
-                controls::row(ui, 24.0, active.is_some(), true, fill, &label)
+                controls::row(ui, row.height(), active.is_some(), true, fill, &label)
             })
             .inner;
-        folds.keys(section, &rows, place, &response);
+        folds.keys(section, rows, place, &response);
         let indent = if show_tree {
             tree::beside_folders(rect, *depth)
         } else {

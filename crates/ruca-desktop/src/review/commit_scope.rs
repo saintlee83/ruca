@@ -321,20 +321,18 @@ impl Review {
                     retry = ui.button("Retry").clicked();
                 }
                 Some(Ok(commit)) => {
-                    let mut files = numstat::files(&commit.list.text);
-                    let total = match commit.totals {
-                        Some(totals) => totals.files.to_string(),
-                        None => format!("{}+", files.len()),
-                    };
-                    let wanted = self.filter.trim().to_lowercase();
-                    file_rows::filter(&mut files, &wanted);
+                    let source = file::Source::Commit(id.clone());
+                    let folds = (&self.tree, show_tree);
+                    let text = &commit.list.text;
+                    let count = (self.committed).refresh(&source, text, &self.filter, folds);
+                    let filtered = !self.filter.trim().is_empty();
                     ui.horizontal(|ui| {
                         Self::fold_button(ui, &mut self.folded, "Files", "the commit's files");
                         controls::category(ui, "Files");
-                        ui.weak(if wanted.is_empty() {
-                            total
-                        } else {
-                            files.len().to_string()
+                        ui.weak(match commit.totals {
+                            _ if filtered => count.to_string(),
+                            Some(totals) => totals.files.to_string(),
+                            None => format!("{count}+"),
                         });
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                             let all = "View the whole commit";
@@ -346,8 +344,8 @@ impl Review {
                     if self.folded.contains("Files") {
                         return;
                     }
-                    if files.is_empty() && !commit.list.truncated {
-                        if wanted.is_empty() {
+                    if count == 0 && !commit.list.truncated {
+                        if !filtered {
                             controls::empty_state(ui, "No file changes in this commit.");
                         } else {
                             let q = self.filter.trim();
@@ -356,12 +354,11 @@ impl Review {
                         return;
                     }
                     let notes = self.notes.get(worktree).map_or(&[][..], Vec::as_slice);
-                    let source = file::Source::Commit(id.clone());
                     let row = file_rows::show(
                         ui,
                         worktree,
                         &source,
-                        &files,
+                        &self.committed,
                         (&mut self.tree, show_tree),
                         active_file,
                         notes,

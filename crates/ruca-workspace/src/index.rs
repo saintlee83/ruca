@@ -18,7 +18,7 @@ use super::{
     spelling::{self, AS_NAMED},
 };
 use std::{
-    io::{self, Write},
+    io::{self, Seek, Write},
     path::{Component, Path, PathBuf},
     process::Command,
 };
@@ -197,6 +197,20 @@ pub fn inspect_git(worktree: &Path, view: GitInspect<'_>) -> io::Result<crate::C
     crate::changes::bounded_output(cmd)
 }
 
+/// Takes the paths from [`listed`] ones: thousands are too long for a command line.
+const LISTED: [&str; 2] = ["--pathspec-from-file=-", "--pathspec-file-nul"];
+
+/// The names for a command's standard input. Its zero bytes keep all that a name can hold.
+fn listed<'a>(names: impl IntoIterator<Item = &'a [u8]>) -> io::Result<std::fs::File> {
+    let mut input = tempfile::tempfile()?;
+    for name in names {
+        input.write_all(name)?;
+        input.write_all(&[0])?;
+    }
+    input.rewind()?;
+    Ok(input)
+}
+
 pub fn stage_paths(worktree: &Path, paths: &[PathBuf], stage: bool) -> io::Result<()> {
     if paths.is_empty() || paths.iter().any(|p| !literal_path(p)) {
         return Err(invalid(
@@ -206,8 +220,9 @@ pub fn stage_paths(worktree: &Path, paths: &[PathBuf], stage: bool) -> io::Resul
     let root = checkout_root(worktree)?;
     let git = |options: &[&str], paths: &[PathBuf]| {
         let mut cmd = git::git(&root);
-        cmd.arg("--literal-pathspecs").args(options).arg("--");
-        git::checked(cmd.args(paths).output()?).map(drop)
+        cmd.arg("--literal-pathspecs").args(options);
+        let names = paths.iter().map(|path| path.as_os_str().as_encoded_bytes());
+        git::checked(cmd.args(LISTED).stdin(listed(names)?).output()?).map(drop)
     };
     let _mutation = activity::begin(worktree)?;
     if !stage {
@@ -220,6 +235,15 @@ pub fn stage_paths(worktree: &Path, paths: &[PathBuf], stage: bool) -> io::Resul
         match found {
             Some(name) if spelling::in_parts(&name) => in_parts.push(name),
             found => composed.push(found.unwrap_or_else(|| path.clone())),
+        }
+    }
+    // Git would take a conflict for settled with its markers still in the file.
+    for (path, unmerged) in conflict::unmerged(&root)? {
+        let mut named = composed.iter().chain(&in_parts);
+        if named.any(|name| Path::new(&path).starts_with(name))
+            && let Some(left) = conflict::markers::left(&root, &path, &unmerged)?
+        {
+            return Err(io::Error::other(left));
         }
     }
     if !composed.is_empty() {

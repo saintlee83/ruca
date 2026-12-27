@@ -4,7 +4,6 @@ use egui_kittest::{
     Harness,
     kittest::{NodeT, Queryable},
 };
-use ruca_workspace::comparison::numstat::File;
 use std::{
     process::Command,
     time::{Duration, Instant},
@@ -59,7 +58,7 @@ fn folders_come_first_and_one_with_nothing_beside_it_shares_its_row() {
     // As a list they stay in the order they came in.
     let list = folds.rows("Changes", &paths, false);
     let list = list.iter().map(|row| match row {
-        Row::File { at, path, depth: 0 } if paths[*at] == *path => *at,
+        Row::File { at, path, depth: 0 } if paths[*at] == path => *at,
         _ => panic!("not a list"),
     });
     assert!(list.eq(0..paths.len()));
@@ -108,9 +107,9 @@ fn a_folded_folder_stays_folded_while_the_files_around_it_change() {
     assert_eq!(folds.rows("Staged Changes", &paths, true).len(), 3);
 }
 
-type Panel = Harness<'static, (Review, bool)>;
+pub(in crate::review) type Panel = Harness<'static, (Review, bool)>;
 
-fn run(repo: &Path, args: &[&str]) -> std::process::Output {
+pub(in crate::review) fn run(repo: &Path, args: &[&str]) -> std::process::Output {
     let who = ["-c", "user.name=t", "-c", "user.email=t@example.invalid"];
     let mut git = Command::new("git");
     git.env("GIT_CONFIG_GLOBAL", repo.join("no-config"))
@@ -118,14 +117,14 @@ fn run(repo: &Path, args: &[&str]) -> std::process::Output {
     git.current_dir(repo).args(who).args(args).output().unwrap()
 }
 
-fn git(repo: &Path, args: &[&str]) -> String {
+pub(in crate::review) fn git(repo: &Path, args: &[&str]) -> String {
     let out = run(repo, args);
     assert!(out.status.success(), "{args:?}");
     String::from_utf8(out.stdout).unwrap()
 }
 
 /// Source Control as a tree, for a repository with these new files.
-fn panel(root: &Path, files: &[&str]) -> io::Result<(Panel, PathBuf)> {
+pub(in crate::review) fn panel(root: &Path, files: &[&str]) -> io::Result<(Panel, PathBuf)> {
     let repo = root.join("repo");
     std::fs::create_dir(&repo)?;
     let repo = ruca_workspace::canonical_path(&repo)?;
@@ -150,7 +149,7 @@ fn panel(root: &Path, files: &[&str]) -> io::Result<(Panel, PathBuf)> {
 }
 
 #[track_caller]
-fn settled(h: &mut Panel, done: impl Fn(&Panel) -> bool) {
+pub(in crate::review) fn settled(h: &mut Panel, done: impl Fn(&Panel) -> bool) {
     let until = Instant::now() + Duration::from_secs(90);
     loop {
         h.run_steps(2);
@@ -168,13 +167,13 @@ fn settled(h: &mut Panel, done: impl Fn(&Panel) -> bool) {
     }
 }
 
-fn hover(h: &mut Panel, label: &str) {
+pub(in crate::review) fn hover(h: &mut Panel, label: &str) {
     let at = h.get_by_label(label).rect().center();
     h.input_mut().events.push(egui::Event::PointerMoved(at));
     h.run_steps(2);
 }
 
-fn click(h: &mut Panel, label: &str) {
+pub(in crate::review) fn click(h: &mut Panel, label: &str) {
     hover(h, label);
     h.get_by_label(label).click();
     h.run_steps(2);
@@ -338,18 +337,21 @@ fn left_goes_to_a_folder_that_is_far_out_of_view() -> io::Result<()> {
 #[test]
 fn the_files_of_a_commit_fold_too() {
     let mut h = Harness::builder().build_ui_state(
-        |ui, folds: &mut Folds| {
-            let file = |path| File {
-                path,
-                old: None,
-                lines: None,
-            };
-            let files = ["docs/a.md", "docs/b.md", "z"].map(file);
+        |ui, (list, folds): &mut (file_rows::Listed, Folds)| {
+            let files = "1\t0\tdocs/a.md\0-\t-\tdocs/b.md\x001\t1\tz\0";
             let source = file::Source::Commit("1234".into());
-            let at = Path::new("/none");
-            file_rows::show(ui, at, &source, &files, (folds, true), None, &[]);
+            list.refresh(&source, files, "", (folds, true));
+            file_rows::show(
+                ui,
+                Path::new("/none"),
+                &source,
+                list,
+                (folds, true),
+                None,
+                &[],
+            );
         },
-        Folds::default(),
+        Default::default(),
     );
     h.run_steps(2);
     h.get_by_label("Committed docs/a.md");
@@ -360,5 +362,5 @@ fn the_files_of_a_commit_fold_too() {
     let node = h.get_by_label("docs");
     assert_eq!(node.accesskit_node().data().is_expanded(), Some(false));
     // Another commit has folds of its own.
-    assert_eq!(h.state().rows("5678", &["docs/a.md"], true).len(), 2);
+    assert_eq!(h.state().1.rows("5678", &["docs/a.md"], true).len(), 2);
 }

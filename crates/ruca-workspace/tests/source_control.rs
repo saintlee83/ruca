@@ -12,6 +12,20 @@ use std::{
     process::Command,
 };
 
+use ruca_workspace::{
+    commit_staged,
+    index::{
+        SequenceOperation,
+        conflict::{
+            markers::{self, Left},
+            resolve_with,
+        },
+        paused::sides,
+        stage_worktree,
+    },
+    stage_paths,
+};
+
 fn git(path: &Path, args: &[&str]) -> String {
     let output = Command::new("git")
         .current_dir(path)
@@ -375,5 +389,213 @@ fn unmerged_paths_have_the_letters_git_status_gives_them() -> io::Result<()> {
         .collect();
     assert_eq!(found, wanted);
     assert_eq!(found.len(), 7);
+    Ok(())
+}
+
+/// What was left of a conflict where this refused to settle one.
+#[track_caller]
+fn left(done: io::Result<()>) -> Left {
+    let error = done.unwrap_err();
+    let left = markers::why(&error).unwrap_or_else(|| panic!("{error}"));
+    left.clone()
+}
+
+/// [`conflicting`], in the middle of the merge of `side`.
+fn merging() -> io::Result<(tempfile::TempDir, PathBuf, Store)> {
+    let (dir, repo, store) = conflicting()?;
+    let side = git(&repo, &["rev-parse", "side"]);
+    let commit = side.trim();
+    change_branch(&repo, BranchAction::Merge { commit }).unwrap_err();
+    Ok((dir, repo, store))
+}
+
+const MARKED: &str = "<<<<<<< a\nmine\n=======\ntheirs\n>>>>>>> b\n";
+const SIDES: [(&str, u8); 3] = [("100644", 1), ("100644", 2), ("100644", 3)];
+
+#[test]
+fn no_way_to_stage_calls_a_file_with_conflict_markers_resolved() -> io::Result<()> {
+    let (_dir, repo, store) = merging()?;
+    let side = git(&repo, &["rev-parse", "side"]);
+    conflict(&repo, "folder/deep", &SIDES)?;
+    fs::create_dir(repo.join("folder"))?;
+    fs::write(repo.join("folder/deep"), MARKED)?;
+    fs::write(repo.join("other"), "edited\n")?;
+    let file = Path::new("file");
+    let found = left(resolve(&store, &repo, file, Resolution::MarkResolved));
+    let end = format!(">>>>>>> {}", side.trim());
+    assert_eq!(found.lines, [(1, "<<<<<<< HEAD".into()), (5, end)]);
+    for (named, of) in [("file", "file"), ("folder", "folder/deep")] {
+        let refused = left(stage_paths(&repo, &paths(&["other", named]), true));
+        assert_eq!(refused.path, of);
+        assert!(refused.to_string().contains("in line 1 and 1 more"));
+    }
+    stage_worktree(&store, &repo, Some(&paths(&["file"])))?;
+    assert_eq!(
+        git(&repo, &["diff", "--cached", "--name-only", "other"]),
+        ""
+    );
+    stage_worktree(&store, &repo, None)?;
+    // Neither a commit nor the end of the merge takes them in.
+    commit_staged(&repo, "Merge").unwrap_err();
+    let go_on = BranchAction::Continue(SequenceOperation::Merge);
+    change_branch(&repo, go_on).unwrap_err();
+    let status = git(&repo, &["status", "--porcelain"]);
+    assert_eq!(status, "UU file\nUU folder/deep\nM  other\n");
+    // Without the markers it is settled as ever.
+    fs::write(repo.join("file"), "both\n")?;
+    resolve(&store, &repo, file, Resolution::MarkResolved)?;
+    fs::write(repo.join("folder/deep"), "both\n")?;
+    stage_paths(&repo, &paths(&["folder"]), true)?;
+    assert!(unmerged(&repo)?.is_empty());
+    Ok(())
+}
+
+#[test]
+fn a_file_with_markers_is_only_settled_as_it_was_shown() -> io::Result<()> {
+    let (_dir, repo, store) = repository()?;
+    conflict(&repo, "kept", &[("100644", 1), ("100644", 3)])?;
+    fs::write(repo.join("kept"), MARKED)?;
+    let keep = Resolution::KeepFile;
+    let seen = left(resolve(&store, &repo, Path::new("kept"), keep));
+    fs::write(repo.join("kept"), format!("{MARKED}more\n"))?;
+    // The lines are the same, and the rest of the file is not.
+    let now = left(resolve_with(&store, &repo, keep, &seen));
+    assert_eq!(now.lines, seen.lines);
+    assert_eq!(unmerged(&repo)?.len(), 1);
+    resolve_with(&store, &repo, keep, &now)?;
+    assert_eq!(git(&repo, &["show", ":kept"]), format!("{MARKED}more\n"));
+    // To delete the file needs no question about its text.
+    conflict(&repo, "gone", &[("100644", 1), ("100644", 3)])?;
+    fs::write(repo.join("gone"), MARKED)?;
+    let gone = Path::new("gone");
+    resolve(&store, &repo, gone, Resolution::KeepDeletion)?;
+    assert!(!repo.join("gone").exists());
+    Ok(())
+}
+
+#[test]
+fn markers_are_found_in_every_encoding_and_a_text_about_them_is_told_apart() -> io::Result<()> {
+    let (_dir, repo, store) = repository()?;
+    let settle = |name: &str, bytes: &[u8]| {
+        conflict(&repo, name, &SIDES)?;
+        fs::write(repo.join(name), bytes)?;
+        resolve(&store, &repo, Path::new(name), Resolution::MarkResolved)
+    };
+    let little: Vec<u8> = MARKED.encode_utf16().flat_map(u16::to_le_bytes).collect();
+    let big: Vec<u8> = MARKED.encode_utf16().flat_map(u16::to_be_bytes).collect();
+    let marked: [(&str, &[u8]); 6] = [
+        ("marked", MARKED.as_bytes()),
+        ("little", &[b"\xff\xfe", &little[..]].concat()),
+        ("big", &big),
+        ("latin", &[b"caf\xe9\r\n", MARKED.as_bytes()].concat()),
+        ("begun", b"<<<<<<< a\nmine\n"),
+        ("ended", b"text\r\n>>>>>>>\r\n"),
+    ];
+    for (name, bytes) in marked {
+        assert!(!left(settle(name, bytes)).lines.is_empty(), "{name}");
+    }
+    for (name, bytes) in [
+        ("picture", &b"\0\x01\xff"[..]),
+        ("heading", b"Title\n=======\n"),
+        ("quoted", b"> > > a\n>>>>>> b\n>>>>>>>b\n"),
+    ] {
+        settle(name, bytes)?;
+    }
+    // A side has the line in its own text. Of one that begins a conflict nobody can be sure.
+    let about = "Git ends it with this line:\n>>>>>>> theirs\n";
+    fs::write(repo.join("file"), about)?;
+    settle("about", about.as_bytes())?;
+    let about = format!("Git writes this:\n{MARKED}");
+    fs::write(repo.join("file"), &about)?;
+    let lines = left(settle("example", about.as_bytes())).lines;
+    assert_eq!(lines, [(2, "<<<<<<< a".into())]);
+    // Nor of what is too long to be searched.
+    conflict(&repo, "long", &SIDES)?;
+    fs::File::create(repo.join("long"))?.set_len(64 * 1024 * 1024 + 1)?;
+    let long = Path::new("long");
+    let refused = left(resolve(&store, &repo, long, Resolution::MarkResolved));
+    assert!(refused.to_string().contains("too large to search"));
+    Ok(())
+}
+
+#[test]
+fn a_command_takes_more_names_than_fit_on_its_line() -> io::Result<()> {
+    let (_dir, repo, _store) = repository()?;
+    let blob = git(&repo, &["hash-object", "file"]);
+    let names: Vec<_> = (0..20_000)
+        .map(|n| format!("{n:05}{}", "x".repeat(195)))
+        .collect();
+    let lines = names
+        .iter()
+        .map(|name| format!("100644 {}\t{name}\n", blob.trim()));
+    let mut child = Command::new("git")
+        .current_dir(&repo)
+        .args(["update-index", "--add", "--index-info"])
+        .stdin(std::process::Stdio::piped())
+        .spawn()?;
+    let lines: String = lines.collect();
+    io::Write::write_all(&mut child.stdin.take().unwrap(), lines.as_bytes())?;
+    assert!(child.wait()?.success());
+    let names: Vec<_> = names.iter().map(PathBuf::from).collect();
+    stage_paths(&repo, &names, false)?;
+    assert_eq!(git(&repo, &["diff", "--cached", "--name-only"]), "");
+    Ok(())
+}
+
+#[test]
+fn the_sides_of_a_conflict_have_the_names_of_what_they_are() -> io::Result<()> {
+    let (_dir, repo, _store) = conflicting()?;
+    let short = |of: &str| git(&repo, &["rev-parse", "--short", of]).trim().to_owned();
+    let id = |of: &str| git(&repo, &["rev-parse", of]).trim().to_owned();
+    let (main, side) = (short("main"), short("side"));
+    let check = |current: [&str; 2], incoming: [&str; 2]| {
+        let found = sides(&repo).unwrap().expect("sides");
+        let found = [found.current, found.incoming];
+        let told = found
+            .each_ref()
+            .map(|side| [side.name.as_str(), &side.about]);
+        assert_eq!(told, [current, incoming]);
+    };
+    assert_eq!(sides(&repo)?, None);
+    let on = ["main", "the branch you are on"];
+    let commit = &*id("side");
+    change_branch(&repo, BranchAction::Merge { commit }).unwrap_err();
+    let merged = format!("the commit that is merged: {side} side");
+    check(on, ["side", &merged]);
+    git(&repo, &["merge", "--abort"]);
+
+    // In a rebase the user's own commit is the incoming one.
+    let onto = format!("where the commits of main are moved to, {side} side");
+    let own = format!("your commit that is moved: {main} main");
+    for how in ["--merge", "--apply"] {
+        let rebase = ["rebase", how, "side"];
+        let rebase = Command::new("git")
+            .current_dir(&repo)
+            .args(rebase)
+            .output()?;
+        assert!(!rebase.status.success());
+        check(["side", &onto], ["main", &own]);
+        git(&repo, &["rebase", "--abort"]);
+    }
+
+    change_branch(&repo, BranchAction::CherryPick { commit }).unwrap_err();
+    let picked = format!("the commit that is picked: {side} side");
+    check(on, [&side, &picked]);
+    git(&repo, &["cherry-pick", "--abort"]);
+
+    fs::write(repo.join("file"), "later\n")?;
+    git(&repo, &["commit", "-qam", "later"]);
+    let commit = &*id("main~1");
+    change_branch(&repo, BranchAction::Revert { commit }).unwrap_err();
+    let before = format!("the text without the commit that is reverted: {main} main");
+    check(on, [&format!("before {main}"), &before]);
+    git(&repo, &["revert", "--abort"]);
+
+    git(&repo, &["switch", "-q", "--detach"]);
+    let commit = &*id("side");
+    change_branch(&repo, BranchAction::Merge { commit }).unwrap_err();
+    let head = short("HEAD");
+    let here = format!("the commit you are on: {head} later");
+    check([&head, &here], ["side", &merged]);
     Ok(())
 }

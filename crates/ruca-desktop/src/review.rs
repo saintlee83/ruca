@@ -6,11 +6,13 @@ pub(crate) mod custom_command;
 pub(crate) mod file;
 mod file_rows;
 mod force_push;
+mod listed;
 mod paused;
 mod pull_policy;
 mod recovery;
 mod remote_actions;
 pub(crate) mod sections;
+mod settling;
 mod shared_commit;
 mod submodules;
 mod totals;
@@ -30,7 +32,7 @@ pub(crate) use recovery::{clean, said};
 use ruca_sessions::Uuid;
 use ruca_workspace::comparison::{self, Revision, Scope, history, numstat::Against};
 use ruca_workspace::folders::{AttachedWorktree, FolderRegistration};
-use ruca_workspace::index::conflict::Resolution;
+use ruca_workspace::index::conflict::{Resolution, markers::Left};
 use ruca_workspace::index::paused::{Leave, Paused, Plan};
 use ruca_workspace::index::remote::{Bring, Online, Operation, transfer_online};
 use ruca_workspace::index::{
@@ -555,8 +557,9 @@ enum Op {
     Unstage(Vec<PathBuf>),
     /// Everything, or these files, without the links the project shares between worktrees.
     StageAll(Option<Vec<PathBuf>>),
-    /// Settles the conflict of one path by what is kept of it.
-    Resolve(PathBuf, Resolution),
+    /// Settles the conflict of one path by what is kept of it. What may be left of the conflict
+    /// in the file was shown and agreed to.
+    Resolve(PathBuf, Resolution, Option<Box<Left>>),
     Discard(Vec<PathBuf>),
     Commit,
     /// Orca's Commit & Push and Commit & Sync: the commit, then each remote operation.
@@ -828,10 +831,7 @@ impl Review {
                     crate::toast::copy(ui.ctx(), id.clone(), "commit hash");
                     ui.close();
                 }
-                if ui.button("Copy commit message").clicked() {
-                    crate::toast::copy(ui.ctx(), subject.clone(), "commit message");
-                    ui.close();
-                }
+                crate::history::page::message_item(ui, worktree, id);
                 if ui.button("Explain changes").clicked() {
                     asked = Some(CommitAsk::Explain(crate::recipes::explain_commit(
                         id, subject,
@@ -1120,9 +1120,8 @@ pub struct Review {
     force_push: force_push::ForcePush,
     /// The commits all repositories of a folder workspace share, by the folder's ID.
     shared: HashMap<String, shared_commit::Shared>,
-    /// Orca's multi-select: the changes picked, by path and section, and the last one picked.
-    picked: Vec<(String, ChangeView)>,
-    picked_anchor: Option<(String, ChangeView)>,
+    listed: listed::Listed,
+    committed: file_rows::Listed,
     /// Orca's Commits section: the commits read, the read in flight and what it was for,
     /// and the filter typed.
     commits: Vec<history::Row>,
@@ -1133,6 +1132,7 @@ pub struct Review {
     branch_query: String,
     /// The skip or abort asked about.
     leaving: Option<(Leave, force_push::Asked<Plan>)>,
+    settling: Option<settling::Settling>,
     /// Orca's Filter files.
     filter: String,
     /// A discard waiting for the user to confirm it.
@@ -1280,10 +1280,12 @@ impl Default for Review {
             commit_agent: None,
             folded: Default::default(),
             leaving: None,
+            settling: None,
             tree: Default::default(),
             branch_query: String::new(),
             commits: vec![],
-            picked: vec![],
+            listed: Default::default(),
+            committed: Default::default(),
             counts: Default::default(),
             filter_off: false,
             comparisons: HashMap::new(),
@@ -1299,7 +1301,6 @@ impl Default for Review {
             totals: Default::default(),
             force_push: Default::default(),
             shared: HashMap::new(),
-            picked_anchor: None,
             commits_job: None,
             commits_for: None,
             commit_filter: String::new(),
@@ -1435,6 +1436,9 @@ impl Review {
                 self.new_branch.clear();
                 switched = Some(Activation::Branch(branch));
             }
+            if let Some((resolution, left)) = done.asks {
+                self.settling = Some((resolution, force_push::Asked::of(*left)));
+            }
             self.outdate();
         }
         self.settle_shared();
@@ -1463,15 +1467,18 @@ impl Review {
         let job = Job::start(ctx, move || {
             let path = resolve(&store)?;
             let result = match op {
-                Op::Stage(paths) => stage_paths(&path, &paths, true).map(|()| String::new()),
-                Op::Unstage(paths) => stage_paths(&path, &paths, false).map(|()| String::new()),
+                Op::Stage(paths) => settling::still_whole(&path, &paths)
+                    .and_then(|()| stage_paths(&path, &paths, true))
+                    .map(|()| String::new()),
+                Op::Unstage(paths) => settling::still_whole(&path, &paths)
+                    .and_then(|()| stage_paths(&path, &paths, false))
+                    .map(|()| String::new()),
                 Op::StageAll(only) => {
                     ruca_workspace::index::stage_worktree(&store, &path, only.as_deref())
                         .map(|()| String::new())
                 }
-                Op::Resolve(file, resolution) => {
-                    ruca_workspace::index::conflict::resolve(&store, &path, &file, resolution)
-                        .map(|()| String::new())
+                Op::Resolve(file, resolution, seen) => {
+                    return settling::run(&store, &path, &file, resolution, seen.as_deref());
                 }
                 Op::Discard(paths) => {
                     ruca_workspace::index::local_files::discard(&store, &path, &paths)
@@ -2167,8 +2174,7 @@ impl Review {
                             if !all {
                                 self.branch_scope = Load::default();
                             }
-                            self.picked.clear();
-                            self.picked_anchor = None;
+                            self.listed.unpick();
                         }
                         let one_commit = self.commit_scope.shown();
                         self.commit_scope.heading(ui);
@@ -2176,6 +2182,9 @@ impl Review {
                             choose_base = true;
                         }
                         let clean = status.staged.is_empty() && status.unstaged.is_empty();
+                        if clean {
+                            self.listed.unpick();
+                        }
                         if clean && !selection.all_changes && !one_commit {
                             controls::empty_state(ui, "No uncommitted changes.");
                             return;
@@ -2197,97 +2206,40 @@ impl Review {
                         if clean || one_commit {
                             return;
                         }
-                        // Orca's Conflicts lead; the files in them leave the other sections.
-                        let conflicted: Vec<Entry> = status
-                            .staged
-                            .iter()
-                            .chain(&status.unstaged)
-                            .filter(|e| e.conflict.is_some())
-                            .cloned()
-                            .collect();
-                        let rest = |list: &[Entry]| -> Vec<Entry> {
-                            list.iter().filter(|e| e.conflict.is_none()).cloned().collect()
-                        };
-                        let (staged_rest, unstaged_rest) = (rest(&status.staged), rest(&status.unstaged));
-                        let wanted = self.filter.trim().to_lowercase();
-                        let keep = |list: Vec<Entry>| -> Vec<Entry> {
-                            list.into_iter()
-                                .filter(|e| wanted.is_empty() || e.path.to_lowercase().contains(&wanted))
-                                .collect()
-                        };
-                        let (conflicted, staged_rest, unstaged_rest) =
-                            (keep(conflicted), keep(staged_rest), keep(unstaged_rest));
-                        uncommitted_matches = !conflicted.is_empty()
-                            || !staged_rest.is_empty()
-                            || !unstaged_rest.is_empty();
-                        if !wanted.is_empty() && !uncommitted_matches {
+                        self.listed.refresh(
+                            (generation, status),
+                            &self.filter,
+                            (&self.tree, *show_tree),
+                            &self.folded,
+                            self.staged_first,
+                        );
+                        uncommitted_matches = !self.listed.is_empty();
+                        let filtered = !self.filter.trim().is_empty();
+                        if filtered && !uncommitted_matches {
                             // All changes waits for committed rows before declaring no match.
                             if !selection.all_changes {
                                 self.no_matches(ui);
                             }
-                            self.picked.clear();
                             return;
                         }
-                        let mut groups = vec![
-                            ("Staged changes", ChangeView::Staged, &staged_rest),
-                            ("Changes", ChangeView::Unstaged, &unstaged_rest),
-                        ];
-                        // Orca's order puts Changes first unless the settings say otherwise.
-                        if !self.staged_first {
-                            groups.reverse();
-                        }
-                        groups.insert(0, ("Conflicts", ChangeView::Unstaged, &conflicted));
-                        let groups: Vec<_> = groups.into_iter().map(|(title, view, entries)| {
-                            let paths: Vec<_> = entries.iter().map(|e| e.path.as_str()).collect();
-                            (title, view, entries, self.tree.rows(title, &paths, *show_tree))
-                        }).collect();
-                        // What is folded away or filtered out is not meant any more.
-                        if !self.picked.is_empty() {
-                            let shown = |wanted: ChangeView| -> HashSet<&str> {
-                                groups.iter()
-                                    .filter(|(title, view, ..)| *view == wanted && !self.folded.contains(title))
-                                    .flat_map(|(.., rows)| rows)
-                                    .filter_map(|row| match row {
-                                        tree::Row::File { path, .. } => Some(*path),
-                                        tree::Row::Folder(_) => None,
-                                    })
-                                    .collect()
-                            };
-                            let (staged, unstaged) = (shown(ChangeView::Staged), shown(ChangeView::Unstaged));
-                            self.picked.retain(|(path, view)| {
-                                let shown = if *view == ChangeView::Staged { &staged } else { &unstaged };
-                                shown.contains(path.as_str())
-                            });
-                        }
                         // Orca's bulk bar for the changes picked.
-                        if !self.picked.is_empty() {
-                            // Staging a conflict would settle it, markers and all.
-                            let files_of = |wanted: ChangeView| -> Vec<&Entry> {
-                                let picked: HashSet<_> = self.picked.iter()
-                                    .filter(|(_, v)| *v == wanted)
-                                    .map(|(path, _)| path)
-                                    .collect();
-                                let section = if wanted == ChangeView::Staged { &status.staged } else { &status.unstaged };
-                                section.iter()
-                                    .filter(|e| picked.contains(&e.path) && e.target().is_some() && e.conflict.is_none())
-                                    .collect()
-                            };
-                            let (to_stage, to_unstage) = (files_of(ChangeView::Unstaged), files_of(ChangeView::Staged));
+                        if !self.listed.picked.is_empty() {
+                            let [to_stage, to_unstage] = self.listed.bulk;
                             // A renamed file has two.
-                            let paths = |files: &[&Entry]| files.iter().flat_map(|e| e.paths()).collect();
+                            let paths = |view| self.listed.chosen(view).flat_map(Entry::paths).collect();
                             ui.add_space(6.0);
                             ui.horizontal(|ui| {
-                                ui.label(egui::RichText::new(format!("{} selected", self.picked.len())).size(12.0));
-                                if !to_stage.is_empty()
-                                    && ui.add_enabled(!working, egui::Button::new(format!("Stage ({})", to_stage.len()))).clicked()
+                                ui.label(egui::RichText::new(format!("{} selected", self.listed.picked.len())).size(12.0));
+                                if to_stage > 0
+                                    && ui.add_enabled(!working, egui::Button::new(format!("Stage ({to_stage})"))).clicked()
                                 {
-                                    request = Some(Op::Stage(paths(&to_stage)));
+                                    request = Some(Op::Stage(paths(ChangeView::Unstaged)));
                                     clear_picked = true;
                                 }
-                                if !to_unstage.is_empty()
-                                    && ui.add_enabled(!working, egui::Button::new(format!("Unstage ({})", to_unstage.len()))).clicked()
+                                if to_unstage > 0
+                                    && ui.add_enabled(!working, egui::Button::new(format!("Unstage ({to_unstage})"))).clicked()
                                 {
-                                    request = Some(Op::Unstage(paths(&to_unstage)));
+                                    request = Some(Op::Unstage(paths(ChangeView::Staged)));
                                     clear_picked = true;
                                 }
                                 if controls::small_icon_button(ui, Icon::Close, "Clear selection").clicked() {
@@ -2295,7 +2247,8 @@ impl Review {
                                 }
                             });
                         }
-                        for (title, view, entries, rows) in &groups {
+                        let mut pressed = None;
+                        for (group, listed::Group { title, view, entries, rows }) in self.listed.groups.iter().enumerate() {
                             let (title, view) = (*title, *view);
                             if entries.is_empty() {
                                 continue;
@@ -2366,7 +2319,7 @@ impl Review {
                                     .clicked()
                                 {
                                     // A filter hides files, and what is hidden stays as it is.
-                                    request = Some(Op::StageAll((!wanted.is_empty()).then(|| {
+                                    request = Some(Op::StageAll(filtered.then(|| {
                                         entries.iter().flat_map(Entry::paths).collect()
                                     })));
                                 }
@@ -2376,6 +2329,7 @@ impl Review {
                                         .clicked()
                                 {
                                     let mut discard = self.submodules.discard(entries.iter());
+                                    let wanted = self.filter.trim().to_lowercase();
                                     let named = |name: &&String| name.to_lowercase().contains(&wanted);
                                     discard.kept.extend(status.nested.iter().filter(named).cloned());
                                     self.discarding = Some(discard);
@@ -2384,7 +2338,22 @@ impl Review {
                             if folded {
                                 continue;
                             }
+                            let mut next = 0;
                             for (place, row) in rows.iter().enumerate() {
+                                if place < next {
+                                    continue;
+                                }
+                                let ctx = ui.ctx().clone();
+                                next = place + listed::skipped(ui, rows, place, |row| {
+                                    let module = match row {
+                                        tree::Row::File { at, .. } => self.submodules.key(&entries[*at], view),
+                                        tree::Row::Folder(_) => None,
+                                    };
+                                    module.is_some() || self.tree.wants(&ctx, title, row)
+                                });
+                                if place < next {
+                                    continue;
+                                }
                                 let (entry, depth) = match row {
                                     tree::Row::File { at, depth, .. } => (&entries[*at], *depth),
                                     tree::Row::Folder(folder) => {
@@ -2399,7 +2368,7 @@ impl Review {
                                         let said = |verb, count| format!("{verb} {} in {}", tree::files(count), folder.path);
                                         let mut actions = ui.new_child(
                                             egui::UiBuilder::new()
-                                                .id_salt((worktree, title, folder.path))
+                                                .id_salt((worktree, title, &folder.path))
                                                 .max_rect(Rect::from_min_max(
                                                     pos2(rect.right() - 70.0, rect.top()),
                                                     pos2(rect.right() - 4.0, rect.bottom()),
@@ -2433,13 +2402,9 @@ impl Review {
                                     }
                                 };
                                 let module = self.submodules.key(entry, view);
-                                if module.is_none() && !self.tree.wants(ui.ctx(), title, row)
-                                    && out_of_view(ui, rows.len(), 24.0)
-                                {
-                                    continue;
-                                }
                                 // A tracked change has a diff to show even when its file is gone.
-                                let picked = self.picked.iter().any(|(p, v)| *p == entry.path && *v == view);
+                                let picked = !self.listed.picked.is_empty()
+                                    && self.listed.picked.contains(&(entry.path.clone(), view));
                                 let active = active_file.filter(|tab| {
                                     entry.path == tab.target.path && entry.source(view) == tab.target.source
                                         && entry.old_path == tab.target.old_path
@@ -2449,7 +2414,7 @@ impl Review {
                                 // release. The same coordinates must not target another path.
                                 let identity = (worktree, title, &entry.path, &entry.old_path, entry.code);
                                 let (rect, response) = ui.push_id(identity, |ui| {
-                                    controls::row(ui, 24.0, picked || active.is_some(), true, fill, &label)
+                                    controls::row(ui, row.height(), picked || active.is_some(), true, fill, &label)
                                 }).inner;
                                 self.tree.keys(title, rows, place, &response);
                                 let response = if entry.openable && comparison::file::valid_path(&entry.path) {
@@ -2548,7 +2513,7 @@ impl Review {
                                                 .clicked()
                                             {
                                                 request =
-                                                    Some(Op::Resolve(target.clone(), resolution));
+                                                    Some(Op::Resolve(target.clone(), resolution, None));
                                             }
                                         }
                                     } else {
@@ -2674,26 +2639,9 @@ impl Review {
                                 let clicked = response.clicked();
                                 // Orca's multi-select: Command adds or takes away, Shift takes a run.
                                 if clicked && !held.alt && (held.command || held.shift) {
-                                    let key = (entry.path.clone(), view);
-                                    if held.shift
-                                        && let Some(from) = self.picked_anchor.as_ref().filter(|(_, v)| *v == view)
-                                        && let Some(a) = rows.iter().position(|row| matches!(row, tree::Row::File { path, .. } if *path == from.0))
-                                    {
-                                        for row in &rows[a.min(place)..=a.max(place)] {
-                                            let tree::Row::File { path, .. } = row else { continue };
-                                            if !self.picked.iter().any(|(p, v)| p == path && *v == view) {
-                                                self.picked.push(((*path).to_owned(), view));
-                                            }
-                                        }
-                                    } else if let Some(at) = self.picked.iter().position(|k| *k == key) {
-                                        self.picked.remove(at);
-                                    } else {
-                                        self.picked.push(key.clone());
-                                    }
-                                    self.picked_anchor = Some(key);
+                                    pressed = Some((group, place, Some(held.shift)));
                                 } else if clicked {
-                                    self.picked.clear();
-                                    self.picked_anchor = Some((entry.path.clone(), view));
+                                    pressed = Some((group, place, None));
                                     activation = Some(entry.open(view, file::Mode::from_click(&response, false)));
                                 }
                                 if let Some(key) = &module
@@ -2702,6 +2650,11 @@ impl Review {
                                     activation = Some(child);
                                 }
                             }
+                        }
+                        match pressed {
+                            Some((group, place, Some(run))) => self.listed.pick(group, place, run),
+                            Some((group, place, None)) => self.listed.begin(group, place),
+                            None => {}
                         }
                     });
                 if self.commit_scope.shown() {
@@ -2758,7 +2711,7 @@ impl Review {
             activation = Some(Activation::Changes);
         }
         if clear_picked {
-            self.picked.clear();
+            self.listed.unpick();
         }
         // Orca's Review conflicts opens the Conflict Review tab.
         if review_conflicts {
@@ -2802,6 +2755,7 @@ impl Review {
         self.discard_dialog(ui.ctx(), target, store);
         self.force_push_dialog(ui.ctx(), target, store);
         self.leave_dialog(ui.ctx(), target, store);
+        activation = self.settling_dialog(ui.ctx(), target, store).or(activation);
         // Orca's Clear Notes, asked first.
         if self.clearing_notes {
             let count = self.notes.get(worktree).map_or(0, Vec::len);

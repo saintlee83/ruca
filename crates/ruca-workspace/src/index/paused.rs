@@ -7,6 +7,9 @@ use super::{
 use crate::{comparison, git, invalid};
 use std::{collections::BTreeSet, fs, io, path::Path, path::PathBuf, time::SystemTime};
 
+mod sides;
+pub use sides::{Side, Sides, sides, stashed};
+
 /// What a stopped operation waits for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum State {

@@ -540,7 +540,7 @@ fn a_conflict_that_is_being_settled_ends_before_the_window_does() -> io::Result<
         actions
     };
     let keep = ruca_workspace::index::conflict::Resolution::KeepFile;
-    let resolving = |name| running(Op::Resolve("file".into(), keep), name);
+    let resolving = |name| running(Op::Resolve("file".into(), keep, None), name);
     let section = Review {
         actions: resolving("section"),
         ..Default::default()

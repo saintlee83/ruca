@@ -15,6 +15,9 @@ use std::{
 };
 use tempfile::TempPath;
 
+pub mod markers;
+use markers::Left;
+
 #[derive(Clone, Copy, PartialEq)]
 pub enum Resolution {
     MarkResolved,
@@ -196,11 +199,39 @@ fn permitted(record: &[u8], path: &Path, resolution: Resolution, present: bool) 
     if allowed { Ok(()) } else { Err(stale()) }
 }
 
+/// Settles the conflict of a file. One that may still have conflict markers in it is refused with
+/// what is [`Left`] of them, unless it is to be deleted.
 pub fn resolve(
     store: &Store,
     worktree: &Path,
     path: &Path,
     resolution: Resolution,
+) -> io::Result<()> {
+    settle(store, worktree, path, resolution, None)
+}
+
+/// [`resolve`] for a file whose user has `seen` what is left in it, and wants it like that.
+pub fn resolve_with(
+    store: &Store,
+    worktree: &Path,
+    resolution: Resolution,
+    seen: &Left,
+) -> io::Result<()> {
+    settle(
+        store,
+        worktree,
+        Path::new(&seen.path),
+        resolution,
+        Some(seen),
+    )
+}
+
+fn settle(
+    store: &Store,
+    worktree: &Path,
+    path: &Path,
+    resolution: Resolution,
+    seen: Option<&Left>,
 ) -> io::Result<()> {
     let mut location = checkout(worktree)?;
     let named = spelling::in_index(worktree, &[path])?.pop().flatten();
@@ -265,6 +296,14 @@ pub fn resolve(
     )?;
     permitted(&status, path, resolution, original.is_some())?;
     let remove = resolution == Resolution::KeepDeletion;
+    if !remove {
+        let literal = local_files::local_components(path)?.join("/");
+        let conflict = unmerged(worktree)?.remove(&literal).ok_or_else(stale)?;
+        let left = markers::left(worktree, &literal, &conflict)?;
+        if let Some(left) = left.filter(|left| Some(left) != seen) {
+            return Err(io::Error::other(left));
+        }
+    }
     // `update-index --add` would lose an executable bit or a link where the filesystem has none.
     // A conflicted file is there to be settled also when it is outside a sparse checkout.
     let change: &[&str] = if remove {
