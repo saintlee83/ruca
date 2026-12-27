@@ -681,6 +681,9 @@ struct Discard {
     unfiltered: Option<Result<Vec<PathBuf>, String>>,
 }
 
+const TOO_MANY: &str = "Nothing was discarded. Ruca discards up to 1,000 files at a time. Filter \
+    the list, or use the button of a folder in the tree view.";
+
 /// Why the list can name more files than `git status`.
 const FILTER_OFF: &str = "This repository's configuration sets up a Git filter. Ruca does not start \
     it to look for changes, so files that use it can be listed here without a change. Discarding \
@@ -1474,7 +1477,7 @@ impl Review {
                         .map(|()| String::new())
                 }
                 Op::Discard(paths) => {
-                    ruca_workspace::index::local_files::discard(&store, &path, &paths)
+                    ruca_workspace::index::local_files::discard_files(&store, &path, &paths)
                         .map(|()| String::new())
                 }
                 Op::Commit => commit_staged(&path, &message),
@@ -1542,6 +1545,11 @@ impl Review {
         else {
             return;
         };
+        if paths.len() > ruca_workspace::index::local_files::MAX_DISCARD {
+            self.discarding = None;
+            crate::toast::warning(ctx, TOO_MANY);
+            return;
+        }
         if unfiltered.is_none() {
             let asked = asking.get_or_insert_with(|| {
                 let (path, files) = (target.path().to_owned(), std::mem::take(modified));

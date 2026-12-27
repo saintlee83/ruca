@@ -3,7 +3,7 @@ use ruca_workspace::{
     BranchAction, Store, canonical_path, change_branch,
     index::{
         conflict::{Resolution, resolve, unmerged},
-        local_files::{discard, nested_repositories},
+        local_files::{discard, discard_files, nested_repositories},
     },
 };
 use std::{
@@ -72,6 +72,36 @@ fn a_discard_keeps_the_files_of_a_folder_that_took_a_deleted_file_s_place() -> i
     discard(&store, &repo, &paths(&["other", "file", "file/deep/notes"]))?;
     assert_eq!(fs::read_to_string(repo.join("file"))?, "base\n");
     assert_eq!(git(&repo, &["status", "--porcelain"]), "");
+    Ok(())
+}
+
+#[test]
+fn a_discard_of_files_leaves_an_untracked_one_that_became_a_folder() -> io::Result<()> {
+    let (_dir, repo, store) = repository()?;
+    fs::write(repo.join("other"), "edited\n")?;
+    fs::write(repo.join("meant"), "text\n")?;
+    git(&repo, &["add", "--intent-to-add", "meant"]);
+    fs::remove_file(repo.join("meant"))?;
+    for name in ["new", "meant"] {
+        fs::create_dir(repo.join(name))?;
+        fs::write(repo.join(name).join("notes"), "only copy\n")?;
+        let refused = discard_files(&store, &repo, &paths(&["other", name])).unwrap_err();
+        let refused = refused.to_string();
+        assert!(refused.starts_with("Nothing was discarded."), "{refused}");
+        assert_eq!(
+            fs::read_to_string(repo.join(name).join("notes"))?,
+            "only copy\n"
+        );
+        assert_eq!(fs::read_to_string(repo.join("other"))?, "edited\n");
+    }
+    fs::write(repo.join("file"), "edited\n")?;
+    fs::write(repo.join("scratch"), "text\n")?;
+    discard_files(&store, &repo, &paths(&["other", "file", "scratch"]))?;
+    assert!(!repo.join("scratch").exists());
+    assert_eq!(fs::read_to_string(repo.join("file"))?, "base\n");
+    // The command line names a folder and means it.
+    discard(&store, &repo, &paths(&["new"]))?;
+    assert!(!repo.join("new").exists());
     Ok(())
 }
 
