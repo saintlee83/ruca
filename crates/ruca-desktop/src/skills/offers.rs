@@ -404,10 +404,12 @@ fn described(file: PathBuf, folder: Option<String>) -> Option<Found> {
 
 /// Claude's skills or commands in one folder, with the name of the plugin that brings them.
 fn claude_files(root: &Root, skills: bool, plugin: Option<&str>) -> Vec<Found> {
-    let files = match skills {
+    let mut files = match skills {
         true => below(root, 1, is_skill),
         false => below(root, COMMANDS_DEEP, is_command),
     };
+    // Claude finds no command there.
+    files.retain(|(_, names)| skills || !names.iter().any(|name| name == "node_modules"));
     // A folder of commands with a SKILL.md is one command, and its other files belong to it.
     let whole: BTreeSet<Vec<String>> = files
         .iter()

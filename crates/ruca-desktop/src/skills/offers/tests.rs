@@ -82,6 +82,7 @@ fn claude_s_commands_have_the_names_and_the_words_claude_gives_them() -> io::Res
     f.write(&format!("{commands}/pack/SKILL.md"), "Packs")?;
     f.write(&format!("{commands}/pack/parts.md"), "")?;
     f.write(&format!("{commands}/pack/more/in.md"), "")?;
+    f.write(&format!("{commands}/node_modules/left/README.md"), "")?;
     // Nothing Claude would run. Whatever is no yes is a no to it.
     for (at, no) in ["\"false\"", "no", "off", "0"].iter().enumerate() {
         let head = format!("---\nuser-invocable: {no}\n---\n");
