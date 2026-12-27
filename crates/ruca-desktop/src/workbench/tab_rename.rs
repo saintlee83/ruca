@@ -164,7 +164,7 @@ impl Tabs {
 }
 
 impl Desktop {
-    pub(super) fn tab_content_input(&self) -> Option<Id> {
+    pub(crate) fn tab_content_input(&self) -> Option<Id> {
         let path = self.workspace.as_ref()?;
         let tabs = self.benches.get(path)?;
         match tabs.front()? {

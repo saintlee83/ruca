@@ -3,7 +3,7 @@
 mod file;
 mod fixed;
 mod mission;
-use eframe::egui::{self, Event, Key, KeyboardShortcut, Modifiers};
+use eframe::egui::{self, Event, Key, KeyboardShortcut, ModifierNames, Modifiers};
 pub(crate) use file::Keybindings;
 pub(crate) use fixed::{FIXED, LINES, STEPS, fixed};
 pub(crate) use mission::Probe;
@@ -176,6 +176,9 @@ pub enum Command {
     PreviousTerminal,
     /// `sidebar.focusWorktreeList`: the keyboard to the workspace list
     FocusWorkspaces,
+    /// The keyboard to the next part of the window, as VS Code's Focus Next Part; Orca has none
+    NextRegion,
+    PreviousRegion,
     /// `tab.close`, which closes the pane in focus first
     CloseTab,
     /// `tab.closeAll`
@@ -365,7 +368,9 @@ pub(crate) fn conditional() -> impl Iterator<Item = Command> {
 /// their usual keys give way to the same ones on another command in the user's file. So do keys
 /// the file has for them: until they came, nothing in it was read for them.
 fn later(command: Command) -> bool {
-    command == Command::OpenPlugins || conditional().any(|c| c == command)
+    use Command::{NextRegion, OpenPlugins, PreviousRegion};
+    matches!(command, OpenPlugins | NextRegion | PreviousRegion)
+        || conditional().any(|c| c == command)
 }
 
 impl Command {
@@ -430,6 +435,8 @@ impl Command {
                 | Self::RecentTab
                 | Self::NextPane
                 | Self::PreviousPane
+                | Self::NextRegion
+                | Self::PreviousRegion
                 | Self::ExpandPane
                 | Self::ToggleBoard
                 | Self::EqualizePanes
@@ -453,6 +460,8 @@ impl Command {
             Self::NextTerminal => "Next terminal tab",
             Self::PreviousTerminal => "Previous terminal tab",
             Self::FocusWorkspaces => "Focus worktree list",
+            Self::NextRegion => "Focus next part of the window",
+            Self::PreviousRegion => "Focus previous part of the window",
             Self::CloseTab => "Close pane or tab",
             Self::CloseAllTabs => "Close all editor tabs",
             Self::ReopenClosedTab => "Reopen closed tab",
@@ -545,10 +554,22 @@ pub fn share(ctx: &egui::Context, chords: &Chords) {
 
 /// The keys of `command` by the bindings [`share`] handed over, or nothing.
 pub fn shared_keys(ctx: &egui::Context, command: Command) -> String {
-    let chords: Chords = ctx
-        .data(|d| d.get_temp(egui::Id::new(SHARED)))
-        .unwrap_or_default();
-    keys(ctx, &chords, command).unwrap_or_default()
+    keys(ctx, &shared(ctx), command).unwrap_or_default()
+}
+
+fn shared(ctx: &egui::Context) -> Chords {
+    ctx.data(|d| d.get_temp(egui::Id::new(SHARED)))
+        .unwrap_or_default()
+}
+
+/// The keys of `command` in words, such as `Cmd+F6`, for a screen reader.
+pub fn spoken(ctx: &egui::Context, command: Command) -> Option<String> {
+    let (modifiers, key) = current(&shared(ctx), command).first()?.keys()?;
+    let (names, mac) = (ModifierNames::NAMES, cfg!(target_os = "macos"));
+    Some(match key {
+        Some(key) => KeyboardShortcut::new(modifiers, key).format(&names, mac),
+        None => format!("{} twice", names.format(&modifiers, mac)),
+    })
 }
 
 pub fn shared_tip(ctx: &egui::Context, label: &str, command: Command) -> String {
@@ -757,6 +778,9 @@ fn defaults() -> Vec<(Command, Modifiers, Key)> {
         (Command::NewMarkdown, command | shift, Key::M),
         (Command::OpenMarkdown, command | shift, Key::O),
         (Command::FocusWorkspaces, command | shift, Key::Num0),
+        // VS Code has F6 without Command. Midnight Commander, htop and byobu need that one.
+        (Command::NextRegion, command, Key::F6),
+        (Command::PreviousRegion, command | shift, Key::F6),
         (Command::DeleteWorkspace, command | shift, Key::Backspace),
         (Command::ToggleDotfiles, command | shift, Key::Period),
         (Command::SwitchChat, command | shift, Key::J),

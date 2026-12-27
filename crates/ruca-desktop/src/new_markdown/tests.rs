@@ -78,6 +78,18 @@ fn first_save_names_the_note_and_preserves_the_split_and_the_existing_target() -
     h.get_by_label("A file with that name already exists.");
     assert_eq!(fs::read_to_string(workspace.join("taken.md"))?, "existing");
     assert!(h.state().has_edits());
+    // The name can be changed at once, and Enter on another control is that one's.
+    assert!(h.ctx.wants_keyboard_input());
+    send(&mut h, "free");
+    h.get_by_label("Cancel").focus();
+    h.run_steps(2);
+    h.key_press(Key::Enter);
+    h.run_steps(3);
+    assert!(h.state().markdown_dialog.is_none());
+    assert!(!workspace.join("free.md").exists());
+    assert!(h.state().has_edits());
+    h.key_press_modifiers(Modifiers::COMMAND, Key::S);
+    h.run_steps(3);
     h.get_by_label("Cancel").click();
     h.run_steps(3);
     assert!(h.state().has_edits());
@@ -124,6 +136,13 @@ fn template_selection_can_cancel_search_and_keep_even_an_empty_template() -> io:
     h.get_by_label("Blank Markdown untitled.md");
     h.key_press(Key::Escape);
     h.run_steps(3);
+    assert!(!workspace.join("untitled.md").exists());
+    create(&mut h);
+    h.get_by_label("Cancel").focus();
+    h.run_steps(2);
+    h.key_press(Key::Enter);
+    h.run_steps(3);
+    assert!(h.state().markdown_dialog.is_none());
     assert!(!workspace.join("untitled.md").exists());
     create(&mut h);
     send(&mut h, "meeting");

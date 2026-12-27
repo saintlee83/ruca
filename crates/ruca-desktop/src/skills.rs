@@ -563,6 +563,7 @@ impl Desktop {
             let idle = page.open.is_none()
                 && page.installs.is_none()
                 && !egui::Popup::is_any_open(ui.ctx())
+                && !crate::focus::in_field(ui.ctx())
                 && ui.memory(|m| m.focused().is_none());
             if leave.clicked()
                 || idle && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape))

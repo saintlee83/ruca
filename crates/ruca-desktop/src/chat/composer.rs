@@ -71,6 +71,7 @@ pub(super) fn composing(ui: &Ui, id: Id) -> bool {
     };
     let mut busy = phase == Phase::Preedit;
     if focused {
+        crate::text_menu::enter_acts(ui.ctx());
         ui.input(|i| {
             for event in &i.events {
                 match event {

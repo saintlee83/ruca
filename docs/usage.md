@@ -40,6 +40,16 @@ With the keyboard, press Tab until the button has the focus, then Enter. The up 
 
 **Undo** and **Redo** in **Edit** act on the text field, file or message that has the keyboard, and on a drawing over a web page. In the explorer, **Undo** takes back up to 50 renames, moves and deletions, one at a time, and **Redo** does them again. A message says what each one did. **Redo** asks before it deletes an item again, and leaves a file that was changed since. A folder goes with everything in it by then, as the question says. The list ends when you open another workspace, paste, duplicate or drop in files, and **Undo** does not take back a new file or folder. If an undo fails, for example because the old name is taken again, free the name outside Explorer, for example in a terminal, and choose **Undo** again. A change in Explorer would be taken back first. If a renamed or moved file, or the folder it came from, is still gone the second time, the step is left out. If something else has the new name by now, or a program put a new file there to save it, Ruca asks before it renames or moves that back. In a terminal both are disabled. On Linux and Windows, Ctrl+Z goes to the program there.
 
+### With the keyboard alone
+
+Command+F6 on macOS, or Ctrl+F6 elsewhere, takes the keyboard to the next part of the window, and with Shift to the one before: the app rail, the sidebar, the workspace board, the tab strip, the tab in front, the right sidebar and the status bar, as far as they show. This also leads out of a terminal, which gets every other key that is no command of Ruca's. Within a part, Tab goes on to the next control. You can [choose other keys](#settings), and a screen reader names them with each terminal. On macOS, a web page shown in the window keeps these keys to itself: click elsewhere first.
+
+A command that shows a panel, such as Explorer, Source Control or the workspace board, takes the keyboard there if you give it with its keys. The same keys give the keyboard back to where it was. Command+B and Command+L, or Ctrl+B and Ctrl+L elsewhere, only show or hide a sidebar: the keyboard stays where it is, unless it is in the sidebar that closes.
+
+Shift+F10 or the Menu key opens the menu of the card, tab or row that has the keyboard. In a terminal the program gets Shift+F10.
+
+Enter and Escape act on what has the keyboard, or on a menu or dialog in front of it. Escape in a terminal goes to the program there, also while the workspace board is open. The Enter or Escape that finishes a syllable or word of an input method, as for Korean, only finishes it, except that Enter also starts a new line in a text of several lines on Linux and Windows.
+
 ### Desktop recovery
 
 **Settings → General → Desktop recovery** lets you save one recovery copy in your profile. The unencrypted copy contains settings, quick commands, review notes and tab locations. Save your files separately. Unwritten changes and unsent chat text stay outside the copy.
@@ -137,7 +147,7 @@ Open **Workspace options** above the list. **Group by** offers Project, Workspac
 Sorted by agent activity or recent activity, workspaces and bots keep their places while the pointer is over their list, the keys are in it, or one of its menus or a drag is open. What a row says stays up to date, and new or deleted workspaces show at once. The list is sorted again when you leave it, after a minute without a movement, or when you choose another order.
 
 - **Pinned** stays at the top. To also see a pinned workspace in its normal group, enable **Keep pinned workspaces in their groups** under **Card display**. Keyboard navigation visits the workspace once.
-- Drag a card to **Pinned** to keep its status, or to a status heading to change it. A collapsed heading leaves the order alone. If dragging changes the sort to Manual, **Back to …** in the notice restores the previous sort. Use **Parent & Children** in a card's menu to nest worktrees and **Status** to move them between statuses. A profile from an earlier Ruca also has the **Workspace board** with a column for each status.
+- Drag a card to **Pinned** to keep its status, or to a status heading to change it. A collapsed heading leaves the order alone. If dragging changes the sort to Manual, **Back to …** in the notice restores the previous sort. Use **Parent & Children** in a card's menu to nest worktrees and **Status** to move them between statuses. A profile from an earlier Ruca also has the **Workspace board** with a column for each status. With the keyboard, Tab goes through its cards, Enter opens one, and its menu changes the status, pins or unpins the workspace, or selects it to change several at once. Escape closes the board while the keyboard is in it or nowhere.
 - **PR status** groups open reviews under In review. Drafts and workspaces without a known review appear in In progress. Done and Closed require a matching branch and commit in the recent review history. Results depend on GitHub access and the available page of reviews.
 - **Card display** controls title style, project badges, activity summaries, notes, ports, links and agent density. **PR focused** leads with a matching PR title. Open a compact card’s **+N** row for its remaining agents. A folded parent summarizes its descendants.
 - **Hide sleeping** filters inactive workspaces. **Sleep** in a workspace menu asks before stopping its terminal panes, including running commands. Editor, chat and browser tabs stay open. Open the workspace again to start one fresh configured shell. Ruca does not replay the stopped commands.
@@ -886,6 +896,8 @@ These have usual keys:
 | Replace in editor | Command+Option+F | Ctrl+H | In a file that can be edited |
 | Toggle word wrap | Option+Z | Alt+Z | In a file or a diff |
 | Copy context | Command+Option+C | Ctrl+Alt+C | In a file with selected text |
+| Focus next part of the window | Command+F6 | Ctrl+F6 | Anywhere, also in a terminal, but not while a menu or a dialog is open. [Which parts there are](#with-the-keyboard-alone) |
+| Focus previous part of the window | Command+Shift+F6 | Ctrl+Shift+F6 | The same |
 
 On macOS, Option+Z writes a character. Ruca takes it only where that is `Ω`, or `z` as with a Korean keyboard. If your keyboard layout writes another character with it, such as `ż`, you still get that one: choose another key for **Toggle word wrap**. The same goes for a syllable that you have not finished with an input method. Any keys you choose yourself with Option or Alt, and without Command or Ctrl, no longer write their character.
 

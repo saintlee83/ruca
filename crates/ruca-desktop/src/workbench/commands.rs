@@ -90,9 +90,12 @@ impl Desktop {
         };
         let several = pane.is_some_and(|split| split.leaves().len() > 1);
         match command {
-            // The palette is open. The system acts on the keys of the second. The last two want
-            // a number, which no row gives.
+            // The palette is open, and has taken the keyboard from where the next two would go on.
+            // The system acts on the keys of the fourth. The last two want a number, which no row
+            // gives.
             Command::JumpPalette
+            | Command::NextRegion
+            | Command::PreviousRegion
             | Command::SwitchInputSource
             | Command::SelectTab(_)
             | Command::SelectWorkspace(_) => false,
@@ -264,7 +267,7 @@ impl Desktop {
         }
         ctx.request_repaint();
         match command {
-            Command::Checks => return self.toggle_activity(Activity::Checks),
+            Command::Checks => return self.toggle_activity(ctx, Activity::Checks),
             Command::ToggleChildren => return self.toggle_children(),
             Command::DeleteWorkspace => return self.delete_listed(ctx),
             Command::BotItemBack => return self.leave_bot_item(),

@@ -604,7 +604,33 @@ fn show(ctx: &Context, state: &mut State, mut menu: Menu) -> bool {
     !pass
 }
 
+fn enter_key() -> Id {
+    Id::new("text-field-enter")
+}
+
+/// Enter does more than write a line in the field that has the keyboard in this pass.
+pub(crate) fn enter_acts(ctx: &Context) {
+    let pass = ctx.cumulative_pass_nr();
+    ctx.data_mut(|d| d.insert_temp(enter_key(), pass));
+}
+
+/// Tells the window's adapter whether Enter writes a line in the field an input method types in.
+/// It keeps the Enter that ends a syllable from every other one.
+fn lines(ctx: &Context) {
+    if !ctx.input(|i| i.events.iter().any(|e| matches!(e, Event::Ime(_)))) {
+        return;
+    }
+    let field = ctx.memory(|m| m.focused());
+    if let Some(field) = field.and_then(|id| ctx.read_response(id))
+        && text(&field).is_some_and(|drawn| drawn.galley.job.break_on_newline)
+    {
+        let acts = ctx.data(|d| d.get_temp(enter_key())) == Some(ctx.cumulative_pass_nr());
+        egui_winit::keys::writes_lines(ctx, field.id, !acts);
+    }
+}
+
 fn end(ctx: &Context) {
+    lines(ctx);
     let mut state = State::load(ctx);
     let hidden = state.pointer.take();
     let covered = hidden.is_some();
