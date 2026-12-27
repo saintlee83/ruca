@@ -82,6 +82,9 @@ fn child_toggle_rolls_up_hidden_descendant_unread_without_selecting_the_parent()
     app.workspace = Some(root.join("other"));
     app.metadata.get_mut(&root.join("deep")).unwrap().unread = true;
     let mut h = paint(app);
+    // What names the action already does not get the state as well.
+    crate::fold_words::install(&h.ctx);
+    h.run_steps(2);
     assert!(
         h.query_by_label("Hide 2 child workspaces").is_some(),
         "missing child count in disclosure"
@@ -193,12 +196,12 @@ fn child_counts_prioritize_one_status_per_workspace_and_include_hidden_chat() ->
     let told = |h: &Window, title: &str| card(h, title).unwrap().accesskit_node().label();
     assert!(!title_dot(&h, "Parent", p.unread));
     assert_eq!(told(&h, "Parent").as_deref(), Some("Parent"));
-    let waiting = "Direct, unread, waiting for you";
+    let waiting = "Direct, waiting for you, unread";
     assert_eq!(told(&h, "Direct").as_deref(), Some(waiting));
     // The project tells it of all of them while it is folded.
     h.state_mut().collapsed.insert(root.clone());
     h.run_steps(2);
-    h.get_by_label("project, unread, waiting for you, working");
+    h.get_by_label("project, waiting for you, unread, working");
     h.state_mut().collapsed.remove(&root);
     h.run_steps(2);
     let toggle = h.get_by_label("Hide 2 child workspaces");
@@ -215,7 +218,7 @@ fn child_counts_prioritize_one_status_per_workspace_and_include_hidden_chat() ->
         "1 needs attention, 1 working\n4 agents: 1 needs attention, 2 working, 1 idle\n2 unread workspaces"
     );
     assert!(title_dot(&h, "Parent", p.unread));
-    let waiting = "Parent, unread, waiting for you";
+    let waiting = "Parent, waiting for you, unread";
     assert_eq!(told(&h, "Parent").as_deref(), Some(waiting));
     assert_eq!(h.state().unread_threads(), 2);
     // Keep the count and full accessible status in a narrow pinned card.
@@ -737,7 +740,8 @@ fn why_a_scan_failed_is_read_and_copied_by_key() -> io::Result<()> {
     let app = h.state_mut();
     let beta = app.store.add(&folder)?;
     app.projects.push(beta.clone());
-    let why: Vec<_> = (0..40).map(|n| format!("fatal: line {n}")).collect();
+    let mut why: Vec<_> = (0..40).map(|n| format!("fatal: line {n}")).collect();
+    why[20] += " of https://ada:hunter2@example.com/repo.git";
     let listing = Listing {
         failed: Some(why.join("\n")),
         ..Default::default()
@@ -763,6 +767,8 @@ fn why_a_scan_failed_is_read_and_copied_by_key() -> io::Result<()> {
     let node = h.get_by_label(mark);
     let told = node.accesskit_node().description().unwrap();
     assert!(told.contains("scan worktrees. fatal: line 0\n") && told.contains("line 39"));
+    // The same words are shown and copied.
+    assert!(told.contains("line 20 of https://example.com/repo.git"));
     node.focus();
     h.run_steps(2);
     press(&mut h, Key::Enter);

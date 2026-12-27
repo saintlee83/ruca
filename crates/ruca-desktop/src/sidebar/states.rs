@@ -108,23 +108,27 @@ pub(super) fn pull_look(standing: Option<Standing>, p: &Palette) -> (Icon, Color
         Some(Standing::Closed) => (Icon::named("GitPullRequestClosed"), p.destructive),
         Some(Standing::Draft) => (Icon::named("GitPullRequestDraft"), p.muted_foreground),
         Some(Standing::Open) => (Icon::GitPullRequest, p.status_success),
-        None => (Icon::GitPullRequest, p.muted_foreground),
+        // Not the shape of an open one: all that is known is that the user linked it.
+        None => (Icon::named("Link"), p.muted_foreground),
     }
 }
 
-/// A card for a screen reader. What is not said is not so.
+/// A card for a screen reader. What is not said is not so, or not known. What waits for the user
+/// comes first: many listen to the first words only and go on.
 pub(super) fn words(card: &Card, checks: Option<Status>) -> String {
     let mut words = card.title.to_owned();
     let mut say = |word: &str| {
         words.push_str(", ");
         words.push_str(word);
     };
-    if card.unread {
-        say("unread");
+    let mut marks = [
+        card.unread.then_some("unread"),
+        State::of(card).map(State::word),
+    ];
+    if card.waiting {
+        marks.reverse();
     }
-    if let Some(state) = State::of(card) {
-        say(state.word());
-    }
+    marks.into_iter().flatten().for_each(&mut say);
     if card.pinned {
         say("pinned");
     }
@@ -154,7 +158,7 @@ pub(super) fn words(card: &Card, checks: Option<Status>) -> String {
 
 impl Desktop {
     /// A header for a screen reader: its name, then of the workspaces that it hides while it is
-    /// folded what is unread and what goes on, then a failure.
+    /// folded what waits, is unread and works, then a failure.
     pub(super) fn header_words<'a>(
         &self,
         name: &str,
@@ -170,8 +174,8 @@ impl Desktop {
             waiting |= agents.iter().any(|a| a.status == "Needs attention");
         }
         let said = [
-            unread.then_some("unread"),
             waiting.then_some(State::Waiting.word()),
+            unread.then_some("unread"),
             working.then_some(State::Working.word()),
             failed,
         ];

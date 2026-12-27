@@ -18,6 +18,8 @@ pub(crate) struct ListKeys {
     marked: Option<Marked>,
     /// The mark was used on a card that is out of sight, which comes into view instead.
     pub(crate) reveal: bool,
+    /// The list was told to scroll, which egui draws one frame late.
+    asked: bool,
 }
 
 struct Marked {
@@ -119,7 +121,13 @@ impl ListKeys {
             last.kept && moved && !seen
         });
         let come = same.is_none() || before.reveal || pushed;
-        if come {
+        // Told again before that is drawn, the list would scroll twice as far.
+        self.reveal = come && before.asked;
+        self.asked = come && !before.asked;
+        if self.reveal {
+            ui.ctx().request_repaint();
+        }
+        if self.asked {
             let room = view.span();
             let margin = ((room - rect.height()) / 2.0).clamp(0.0, HEADER);
             let bottom = rect.bottom().min(rect.top() + room);
@@ -149,7 +157,7 @@ impl ListKeys {
         self.marked = Some(Marked {
             place: place.clone(),
             at,
-            kept: seen || come,
+            kept: seen || come || before.asked,
             words,
         });
     }

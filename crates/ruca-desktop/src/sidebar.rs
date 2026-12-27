@@ -942,7 +942,9 @@ impl Listing {
     /// [`scan_failure`]'s card.
     fn trouble(&self) -> Option<(&'static str, &'static str, String)> {
         if let Some(failed) = &self.failed {
-            return Some(("failed", "Couldn't scan worktrees", failed.clone()));
+            // Git can name an address with its password there, and this is shown and copied.
+            let failed = ruca_workspace::redact::shown(failed);
+            return Some(("failed", "Couldn't scan worktrees", failed));
         }
         let lines: Vec<_> = self
             .left_out

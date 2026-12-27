@@ -33,8 +33,12 @@ fn a_card_is_told_in_few_words_and_one_order() {
     card.pull = Some((12, None));
     assert_eq!(
         said(&card, Some(Status::Passing)),
-        "Topic, unread, waiting for you, pinned, pull request #12"
+        "Topic, waiting for you, unread, pinned, pull request #12"
     );
+    // Nothing but that goes before what is unread.
+    card.waiting = false;
+    assert!(said(&card, None).starts_with("Topic, unread, working, "));
+    card.waiting = true;
     for (standing, word) in [
         (Standing::Draft, "draft"),
         (Standing::Open, "open"),
@@ -48,7 +52,7 @@ fn a_card_is_told_in_few_words_and_one_order() {
     card.unnamed = Some(("why", false));
     assert_eq!(
         said(&card, Some(Status::Failing)),
-        "Topic, unread, waiting for you, pinned, pull request #12 merged, checks failing, \
+        "Topic, waiting for you, unread, pinned, pull request #12 merged, checks failing, \
          delete failed, naming failed"
     );
     card.unnamed = Some(("why", true));
@@ -103,15 +107,17 @@ fn every_state_has_a_shape_of_its_own() {
     ];
     let checks = checks.map(|c| shapes(&|painter, at, p| paint_checks(painter, at, c, p)));
     different(checks.to_vec());
+    // One that is not known must not look like an open one.
     let pulls = [
-        Standing::Draft,
-        Standing::Open,
-        Standing::Closed,
-        Standing::Merged,
+        None,
+        Some(Standing::Draft),
+        Some(Standing::Open),
+        Some(Standing::Closed),
+        Some(Standing::Merged),
     ];
     let pulls = pulls.map(|standing| {
         shapes(&|painter, at, p| {
-            let (icon, ink) = pull_look(Some(standing), p);
+            let (icon, ink) = pull_look(standing, p);
             let at = Rect::from_center_size(at, vec2(11., 11.));
             icons::paint(painter, at, icon, ink);
         })

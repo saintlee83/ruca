@@ -244,12 +244,10 @@ impl Toggle {
         );
         hit.widget_info(|| WidgetInfo::labeled(WidgetType::Button, true, &name));
         let detail = summary.description();
-        ui.ctx().accesskit_node_builder(hit.id, |node| {
-            node.set_expanded(!card.folded);
-            if !detail.is_empty() {
-                node.set_description(detail.clone());
-            }
-        });
+        if !detail.is_empty() {
+            ui.ctx()
+                .accesskit_node_builder(hit.id, |node| node.set_description(detail.clone()));
+        }
         let hit = hit.on_hover_text(if detail.is_empty() {
             name
         } else {

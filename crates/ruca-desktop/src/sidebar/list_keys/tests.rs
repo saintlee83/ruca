@@ -265,6 +265,31 @@ fn a_list_that_changes_keeps_the_marked_card_in_view() -> io::Result<()> {
 }
 
 #[test]
+fn what_comes_before_a_jump_is_drawn_does_not_send_the_list_too_far() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let mut h = list(root.path())?;
+    let project = h.state().projects[0].clone();
+    let rows = (0..60).map(|n| workspace(&project, &format!("new {n}")));
+    h.state_mut().workspaces.splice(0..0, rows);
+    h.run_steps(3);
+    let jump = |h: &mut Window| {
+        mark(h, 0);
+        h.state_mut().list_cursor = Some(h.state().card_order[25].clone());
+        h.run_steps(1);
+    };
+    jump(&mut h);
+    h.input_mut().events.push(down(Key::ArrowDown));
+    h.run_steps(5);
+    assert!(marks(&h, "new 26"));
+    jump(&mut h);
+    let row = workspace(&project, "newest");
+    h.state_mut().workspaces.insert(0, row);
+    h.run_steps(5);
+    assert!(marks(&h, "new 25"));
+    Ok(())
+}
+
+#[test]
 fn a_key_is_for_the_card_that_was_marked_when_it_was_pressed() -> io::Result<()> {
     let root = tempfile::tempdir()?;
     let mut h = list(root.path())?;

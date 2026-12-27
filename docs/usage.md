@@ -130,11 +130,11 @@ The mark at the front of a card shows what goes on in the workspace. Each state 
 | Triangle | A shell or a chat is open |
 | Empty ring | None of these |
 
-A dot before the mark means that something in the workspace is unread. The icon of a pull request shows whether it is a draft, open, closed or merged, and the sign after its number how its checks stand: a tick if they pass, a cross if they fail, an exclamation mark if one needs action, a ring while they run and a dash if they were cancelled.
+A dot before the mark means that something in the workspace is unread. The icon of a pull request shows whether it is a draft, open, closed or merged. A chain link means that you linked it and Ruca has not read its state. The sign after its number shows how its checks stand: a tick if they pass, a cross if they fail, an exclamation mark if one needs action, a ring while they run and a dash if they were cancelled.
 
 **Focus worktree list** (Command+Shift+0 on macOS, Ctrl+Shift+0 elsewhere) marks the card of the open workspace. The arrow keys, Home and End move the mark, and the list scrolls with it. Enter opens the marked workspace. Command+Backspace on macOS, Ctrl+Backspace elsewhere, and the forward Delete key ask about deleting it. Escape or a click takes the mark away. If you scrolled the marked card out of sight, a key that opens or deletes only brings it back: press it again.
 
-A screen reader reads each card as its name, then what applies of unread, what goes on, pinned, the pull request and what failed. It reads the card that you mark with the keys, too, but does not interrupt you when a card changes later. For a header it adds whether it is expanded, and while it is collapsed whether something under it is unread, works or waits for you.
+A screen reader reads each card as its name, then what applies of these: an agent waits for you, unread, what else goes on, pinned, the pull request and what failed. It reads the card that you mark with the keys, too, but does not interrupt you when a card changes later. For a header it adds whether it is expanded, and while it is collapsed whether something under it waits for you, is unread or works.
 
 If Ruca cannot read the worktrees of a project, a warning sign follows the project’s name. Click it to try again, or point at it to see why. With the keyboard, press Tab until it has the focus, then Enter: a menu shows Git’s words, **Retry scan** and **Copy details**. A right-click opens the same menu.
 
