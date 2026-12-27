@@ -176,6 +176,60 @@ fn changes_mode_keeps_the_actual_buffer_selection_and_save_target_in_both_layout
 }
 
 #[test]
+fn a_line_asked_for_while_the_changes_load_stays_in_view_and_typing_goes_on() -> io::Result<()> {
+    for side in [false, true] {
+        let temp = tempfile::tempdir()?;
+        let mut h = fixture(temp.path())?;
+        h.state_mut().settings.split_diff = side;
+        // The first change is out of view at the top, and far from the line.
+        let text = |changed: &str| {
+            let (before, after) = ("line\n".repeat(99), "line\n".repeat(300));
+            format!("{before}{changed}\n{after}")
+        };
+        let repo = temp.path().join("project");
+        fs::write(repo.join("right.txt"), text("old"))?;
+        git(&repo, &["add", "right.txt"]);
+        git(&repo, &["commit", "-qm", "long"]);
+        click_source(&mut h, "right.txt");
+        command(&mut h, Key::A);
+        type_text(&mut h, &text("new"));
+        // The frame that asks Git for the comparison is the one that is asked for the line.
+        let root = h.state().workspace.clone().unwrap();
+        let file = Path::new("right.txt");
+        let line = crate::terminal::SourcePosition::from_one_based(300, None).unwrap();
+        let ctx = h.ctx.clone();
+        let app = h.state_mut();
+        let tabs = app.benches.get_mut(&root).unwrap();
+        tabs.changes.entry(file.into()).or_default();
+        app.go_to(&ctx, &root, file, line);
+        h.step();
+        // The cursor is there at once, and what is typed before Git answers stays at it.
+        let at = "new\n".len() + 298 * "line\n".len();
+        assert_eq!(selection(&h, "right.txt"), at..at);
+        type_text(&mut h, "x");
+        let deadline = Instant::now() + Duration::from_secs(30);
+        while h.query_by_label_contains("Unsaved edits").is_none() {
+            assert!(Instant::now() < deadline, "the comparison never came");
+            h.step();
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        h.run_steps(20);
+        assert_eq!(selection(&h, "right.txt"), at + 1..at + 1);
+        let doc = &h.state().explorer.as_ref().unwrap().documents;
+        let doc = doc.iter().find(|doc| doc.path == file).unwrap();
+        assert_eq!(doc.text.find('x'), Some(at));
+        let id = editor_view::id(&root, file).with("changes-scroll");
+        let shown = |h: &Window| h.ctx.data(|d| d.get_temp::<egui::Vec2>(id));
+        let row = h.ctx.read_response(source(&h, "right.txt").id).unwrap();
+        let pane = row.interact_rect.height();
+        let lines = shown(&h).unwrap().y / (row.rect.height() / 402.);
+        assert!((250. ..300.).contains(&lines), "{lines} of {pane}");
+        assert_eq!(h.state().benches[&root].changes.len(), 1);
+    }
+    Ok(())
+}
+
+#[test]
 fn changes_mode_selects_the_match_clicked_in_the_search() -> io::Result<()> {
     let temp = tempfile::tempdir()?;
     let mut h = fixture(temp.path())?;

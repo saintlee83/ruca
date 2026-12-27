@@ -412,6 +412,7 @@ impl Tasks {
                     .hint_text(hint)
                     .desired_width(width),
             );
+            crate::find::page_field(&response, &list.draft);
             if response.changed() {
                 list.search_at = Some(Instant::now() + SEARCH_DELAY);
                 list.selected = None;

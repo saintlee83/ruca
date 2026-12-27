@@ -290,6 +290,7 @@ impl Browser {
                     .desired_width((ui.available_width() - 90.0).clamp(50.0, 240.0)),
             )
             .on_hover_text("Press Enter to search Linear.");
+        crate::find::page_field(&field, &self.draft);
         if field.lost_focus()
             && ui.input(|i| i.key_pressed(egui::Key::Enter))
             && self.draft.trim() != self.term

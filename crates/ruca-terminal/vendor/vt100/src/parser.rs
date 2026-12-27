@@ -3,6 +3,7 @@
 pub struct Parser<CB: crate::Callbacks = ()> {
     parser: vte::Parser,
     osc: crate::osc::Boundaries,
+    pictures: crate::picture::Pictures,
     screen: crate::screen::WrappedScreen<CB>,
     after_question: bool,
 }
@@ -58,6 +59,7 @@ impl<CB: crate::Callbacks> Parser<CB> {
         Self {
             parser: vte::Parser::new(),
             osc: crate::osc::Boundaries::default(),
+            pictures: crate::picture::Pictures::default(),
             screen: crate::screen::WrappedScreen {
                 screen,
                 callbacks,
@@ -69,7 +71,25 @@ impl<CB: crate::Callbacks> Parser<CB> {
 
     /// Processes the contents of the given byte string, and updates the
     /// in-memory terminal state.
-    pub fn process(&mut self, bytes: &[u8]) {
+    pub fn process(&mut self, mut bytes: &[u8]) {
+        use crate::picture::Taken;
+        while !bytes.is_empty() {
+            let (count, taken) = self.pictures.feed(bytes);
+            let (read, rest) = bytes.split_at(count);
+            bytes = rest;
+            match taken {
+                Taken::Text => self.process_text(read),
+                Taken::Data => {}
+                Taken::Picture(kind, data) => self.screen.callbacks.picture(
+                    &mut self.screen.screen,
+                    kind,
+                    data,
+                ),
+            }
+        }
+    }
+
+    fn process_text(&mut self, bytes: &[u8]) {
         let normalized = self.osc.feed(bytes);
         let mut bytes = normalized.as_ref();
         while !bytes.is_empty() {
@@ -106,23 +126,32 @@ impl<CB: crate::Callbacks> Parser<CB> {
 
     /// Processes a snapshot of the screen that did not come from the program.
     /// It may arrive in the middle of a sequence of the program, such as a
-    /// long clipboard write, and neither ends it nor becomes part of it.
+    /// long clipboard write, and neither ends it nor becomes part of it. It
+    /// names no pictures: those on the screen stay where it shows the same
+    /// text and cursor as before.
     pub fn process_snapshot(&mut self, bytes: &[u8]) {
+        let shown = self.screen.screen.take_shown();
+        let pictures = core::mem::take(&mut self.pictures);
         let parser = core::mem::take(&mut self.parser);
         let osc = core::mem::take(&mut self.osc);
         let after_question = core::mem::take(&mut self.after_question);
         // Nor does it lead where the program's text does.
         self.screen.screen.set_link("");
         self.process(bytes);
+        self.screen.screen.put_shown(shown);
+        self.pictures = pictures;
         self.parser = parser;
         self.osc = osc;
         self.after_question = after_question;
     }
 
-    /// Forgets a sequence whose rest was missed.
-    pub fn drop_partial_sequence(&mut self) {
+    /// Forgets a sequence whose rest was missed. The output goes on with
+    /// `bytes`, which are still to be processed: when they start in the data
+    /// of a picture, that is no text.
+    pub fn drop_partial_sequence(&mut self, bytes: &[u8]) {
         self.parser = vte::Parser::new();
         self.osc = crate::osc::Boundaries::default();
+        self.pictures = crate::picture::Pictures::starting_in(bytes);
         self.after_question = false;
     }
 
@@ -252,5 +281,231 @@ impl embedded_io::Write for Parser {
 impl embedded_io::WriteReady for Parser {
     fn write_ready(&mut self) -> core::result::Result<bool, Self::Error> {
         Ok(true)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{PictureString, Screen};
+    use alloc::{format, string::String, vec::Vec};
+
+    /// All that a program can say beside its text.
+    #[derive(Default)]
+    struct Heard(Vec<String>);
+
+    impl crate::Callbacks for Heard {
+        fn audible_bell(&mut self, _: &mut Screen) {
+            self.0.push("bell".into());
+        }
+        fn set_window_title(&mut self, _: &mut Screen, title: &[u8]) {
+            self.0.push(format!("title {title:?}"));
+        }
+        fn copy_to_clipboard(
+            &mut self,
+            _: &mut Screen,
+            _: &[u8],
+            data: &[u8],
+        ) {
+            self.0.push(format!("copy {data:?}"));
+        }
+        fn unhandled_char(&mut self, _: &mut Screen, c: char) {
+            self.0.push(format!("char {c:?}"));
+        }
+        fn unhandled_control(&mut self, _: &mut Screen, b: u8) {
+            self.0.push(format!("control {b}"));
+        }
+        fn unhandled_escape(
+            &mut self,
+            _: &mut Screen,
+            first: Option<u8>,
+            second: Option<u8>,
+            b: u8,
+        ) {
+            self.0.push(format!("escape {first:?} {second:?} {b}"));
+        }
+        fn unhandled_csi(
+            &mut self,
+            _: &mut Screen,
+            first: Option<u8>,
+            second: Option<u8>,
+            params: &[&[u16]],
+            c: char,
+        ) {
+            self.0
+                .push(format!("csi {first:?} {second:?} {params:?} {c}"));
+        }
+        fn unhandled_osc(&mut self, _: &mut Screen, params: &[&[u8]]) {
+            // Of a picture only its data is missing.
+            let picture = matches!(params, [b"1337", name, ..]
+                if name.starts_with(b"F") || name.starts_with(b"Multi"));
+            if !picture {
+                self.0.push(format!("osc {params:?}"));
+            }
+        }
+    }
+
+    const PARTS: [&[u8]; 58] = [
+        b"\x1b",
+        b"\x1b_G",
+        b"\x1b_",
+        b"\x1b_G a=T,f=100;",
+        b"\x1b_Ga=T;",
+        b"\x1b_tmux status",
+        b"\x1b^private",
+        b"\x1bXstart",
+        b"\x1bk",
+        b"\x1bP",
+        b"\x1bPq",
+        b"\x1bP0;1;0q\"1;1;9;9",
+        b"\x1bP1$r0m",
+        b"\x1bP+q544e",
+        b"\x1bP>|tmux 3.6",
+        b"\x1bP1000p",
+        b"\x1bPtmux;",
+        b"\x1b]1337;File=inline=1:",
+        b"\x1b]1337;File=name=\xed\x95\x9c\xea\xb0\x9c;inline=1:",
+        b"\x1b]1337;MultipartFile=inline=1",
+        b"\x1b]1337;FilePart=",
+        b"\x1b]1337;FileEnd",
+        b"\x1b]1337;FileX",
+        b"\x1b]1337;CurrentDir=/a",
+        b"\x1b]1337;SetMark",
+        b"\x1b]1337;RemoteHost=me@here",
+        b"\x1b]0;\xed\x95\x9c\xea\xb0\x9c \xf0\x9f\x90\x9c",
+        b"\x1b]52;c;QUJD",
+        b"\x1b]8;;http://a.b/",
+        b"\x1b]133;A",
+        b"\x1b]633;P;Cwd=/a",
+        b"\x07",
+        b"\x1b\\",
+        b"\x9c",
+        b"\xc2\x9c",
+        b"\x90",
+        b"\x9d",
+        b"\x9f",
+        b"\x18",
+        b"\x1a",
+        b"\x00",
+        b"\x7f",
+        b"\r\n",
+        b"\n",
+        b" ",
+        b"QUJD+/==",
+        b"#1!25~$-??",
+        b"the next text",
+        b"\xed\x95\x9c\xea\xb0\x9c\xec\xa0\x90",
+        b"\xf0\x9f\x90\x9c\xf0\x9f\x98\x80",
+        b"\xf0\x9f\x90",
+        b"\x1b[31m",
+        b"\x1b[H\x1b[2J",
+        b"\x1b[?1049h",
+        b"\x1b[?1049l",
+        b"\x1b[?u",
+        b"\x1b[?0u",
+        b"\x1b[2;3r",
+    ];
+
+    /// The output of every program goes through [`Pictures`]. Where nobody
+    /// gives a picture cells, all of it must be as vte alone reads it.
+    ///
+    /// [`Pictures`]: crate::picture::Pictures
+    #[test]
+    fn a_picture_changes_nothing_of_the_output_around_it() {
+        let mut seed = 1u32;
+        let mut random = |below: usize| {
+            seed ^= seed << 13;
+            seed ^= seed >> 17;
+            seed ^= seed << 5;
+            seed as usize % below
+        };
+        let size = |n| core::num::NonZeroU16::new(n).unwrap();
+        let make = || {
+            Parser::new_with_callbacks(size(5), size(20), 9, Heard::default())
+        };
+        let shown = |parser: &mut Parser<Heard>| {
+            parser.screen_mut().set_scrollback(9);
+            let above = parser.screen().contents();
+            parser.screen_mut().set_scrollback(0);
+            let state = parser.screen().state_formatted();
+            (state, above, core::mem::take(&mut parser.callbacks_mut().0))
+        };
+        for _ in 0..20_000 {
+            let mut output = Vec::new();
+            for _ in 0..1 + random(9) {
+                match random(9) {
+                    0 => output.push(u8::try_from(random(256)).unwrap()),
+                    _ => output.extend_from_slice(PARTS[random(PARTS.len())]),
+                }
+            }
+            let (mut with, mut without) = (make(), make());
+            let mut rest = &output[..];
+            while !rest.is_empty() {
+                let cut = [rest.len(), 1, 1 + random(rest.len())][random(3)];
+                let (read, next) = rest.split_at(cut);
+                with.process(read);
+                without.process_text(read);
+                rest = next;
+            }
+            let text = String::from_utf8_lossy(&output);
+            assert_eq!(shown(&mut with), shown(&mut without), "{text:?}");
+        }
+    }
+
+    #[test]
+    fn a_picture_ends_where_its_string_does() {
+        struct Took(Vec<(PictureString, String)>);
+        impl crate::Callbacks for Took {
+            fn picture(
+                &mut self,
+                _: &mut Screen,
+                kind: PictureString,
+                data: Vec<u8>,
+            ) {
+                self.0.push((kind, String::from_utf8(data).unwrap()));
+            }
+        }
+        let (sixel, iterm, kitty) = (
+            PictureString::Sixel,
+            PictureString::Iterm,
+            PictureString::Kitty,
+        );
+        for (output, picture, text) in [
+            ("\x1bP0;1q#1 ~\x1b\\a", Some((sixel, "0;1q#1 ~")), "a"),
+            ("\x1bPq~\x1b[1ma", Some((sixel, "q~")), "a"),
+            ("\x1bPq~\x07\x1b\\a", None, "a"),
+            (
+                "\x1b]1337;File=a b:QU\r\nJD\x07a",
+                Some((iterm, "File=a b:QU\r\nJD")),
+                "a",
+            ),
+            (
+                "\x1b]1337;FilePart=QUJD\x1b\\a",
+                Some((iterm, "FilePart=QUJD")),
+                "a",
+            ),
+            ("\x1b]1337;File=:QU JD\x07a", None, "a"),
+            ("\x1b_Ga=T;QUJD\x1b\\a", Some((kitty, "a=T;QUJD")), "a"),
+            // Somebody else printed between its parts.
+            ("\x1b_Ga=T;QU no JDQUJD\x1b\\a", None, "a"),
+            ("\x1b_Ga=T;QU\x18a", None, "a"),
+            ("\x1b_Git log\x1b\\a", None, "a"),
+        ] {
+            for cut in 0..output.len() {
+                let mut parser = Parser::new_with_callbacks(
+                    Parser::DEFAULT_ROWS,
+                    Parser::DEFAULT_COLS,
+                    0,
+                    Took(Vec::new()),
+                );
+                parser.process(&output.as_bytes()[..cut]);
+                parser.process(&output.as_bytes()[cut..]);
+                let took = parser.callbacks().0.iter();
+                let took: Vec<_> =
+                    took.map(|(kind, data)| (*kind, &**data)).collect();
+                assert_eq!(took, Vec::from_iter(picture), "{output:?} {cut}");
+                assert_eq!(parser.screen().contents(), text, "{output:?}");
+            }
+        }
     }
 }

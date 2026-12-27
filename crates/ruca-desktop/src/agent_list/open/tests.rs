@@ -321,7 +321,9 @@ fn a_second_agent_in_a_terminal_can_have_the_session_too() {
     };
     assert!(matches!(look(), Found::Nowhere));
     let program = temp.path().join("copilot");
-    fs::copy("/bin/bash", &program).unwrap();
+    // Not by this process: what another test starts meanwhile would hold the file open for writing.
+    let copied = Command::new("cp").arg("/bin/bash").arg(&program).status();
+    assert!(copied.unwrap().success());
     // Each starts another one itself.
     let start = |name: &str| {
         let ready = temp.path().join(name);

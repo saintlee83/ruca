@@ -229,6 +229,9 @@ pub struct Snapshot {
     pub cleared_at: Option<u64>,
     /// Some when the live PTY owner answers keyboard queries and tracks modes.
     pub keyboard_flags: Option<u8>,
+    /// The size of a cell in points by which the live PTY owner gives cells to the pictures that
+    /// programs print. Without it they take none.
+    pub cell: Option<[f32; 2]>,
     pub rows: u16,
     pub cols: u16,
     pub bytes: Vec<u8>,
@@ -249,8 +252,8 @@ pub struct Store {
     /// Sessions that exited or were stopped, as listed: nothing in that record changes any more.
     ended: Arc<Mutex<HashMap<Uuid, Placed>>>,
     closing: Arc<AtomicBool>,
-    /// The colors that new terminals are shown in.
-    colors: Arc<Mutex<Option<ruca_terminal::ViewColors>>>,
+    /// How new terminals are shown.
+    view: Arc<Mutex<ruca_terminal::View>>,
 }
 struct WorkerProcess {
     pid: u32,
@@ -265,6 +268,7 @@ pub struct Session {
     has_mode_reset: bool,
     has_keyboard: bool,
     has_clear: bool,
+    has_pictures: bool,
 }
 #[derive(Clone, Copy)]
 enum Purpose<'a> {
@@ -393,13 +397,13 @@ impl Store {
             root,
             ended: Default::default(),
             closing: Default::default(),
-            colors: Default::default(),
+            view: Default::default(),
         })
     }
-    /// The colors of the window's terminals, for this store and its copies: a program can ask
-    /// for them before the window shows its session for the first time.
-    pub fn set_view_colors(&self, colors: ruca_terminal::ViewColors) {
-        *self.colors.lock().unwrap_or_else(|e| e.into_inner()) = Some(colors);
+    /// How the window shows its terminals, for this store and its copies: a program can ask for
+    /// it before the window shows its session for the first time.
+    pub fn set_view(&self, view: ruca_terminal::View) {
+        *self.view.lock().unwrap_or_else(|e| e.into_inner()) = view;
     }
     /// To set when this process is about to end, for this store and its copies: nothing further
     /// starts by itself, and what waits for room under the terminal limit gives up. Ending it
@@ -665,13 +669,14 @@ impl Store {
                 .map_or_else(|| "Shell".to_owned(), |s| s.to_string_lossy().into_owned())
         });
         let directory = self.root.join(id.to_string());
+        let view = *self.view.lock().unwrap_or_else(|e| e.into_inner());
         let initialized = (|| -> io::Result<()> {
             let db = connect(&init.join("session.sqlite3"), true)?;
             db.execute_batch("PRAGMA journal_mode=WAL;
                 CREATE TABLE session(id INTEGER PRIMARY KEY CHECK(id=1), cwd BLOB NOT NULL, title TEXT NOT NULL, created INTEGER NOT NULL, state TEXT NOT NULL, code INTEGER, error TEXT, stop INTEGER NOT NULL DEFAULT 0,
                      rows INTEGER NOT NULL DEFAULT 24, cols INTEGER NOT NULL DEFAULT 80, revision INTEGER NOT NULL DEFAULT 0, position INTEGER NOT NULL DEFAULT 0, screen BLOB NOT NULL DEFAULT X'',
                      reset_pending INTEGER, reset_at INTEGER, keyboard_flags INTEGER, desktop_workspace BLOB,
-                     clear_requests INTEGER, cleared_at INTEGER);
+                     clear_requests INTEGER, cleared_at INTEGER, picture_cell TEXT);
                 CREATE TABLE output(end INTEGER PRIMARY KEY, data BLOB NOT NULL);
                 CREATE TABLE input_resets(position INTEGER PRIMARY KEY);
                 CREATE TRIGGER remember_reset AFTER UPDATE OF reset_at ON session
@@ -687,10 +692,6 @@ impl Store {
                 CREATE TABLE size(id INTEGER PRIMARY KEY CHECK(id=1), rows INTEGER NOT NULL, cols INTEGER NOT NULL);
                 CREATE TABLE view(id INTEGER PRIMARY KEY CHECK(id=1), shown TEXT NOT NULL);").map_err(db_err)?;
             if interactive_workspace {
-                let view = ruca_terminal::View {
-                    focused: None,
-                    colors: *self.colors.lock().unwrap_or_else(|e| e.into_inner()),
-                };
                 db.execute(
                     "INSERT INTO view VALUES(1,?)",
                     [serde_json::to_string(&view)?],
@@ -779,6 +780,10 @@ impl Store {
                     .env("TERM_PROGRAM_VERSION", env!("CARGO_PKG_VERSION"))
                     .env_remove("NO_COLOR")
                     .env_remove("CODEX_CI");
+                // Whether a Windows console lets pictures through is not known.
+                if cfg!(unix) && view.cell.is_some() {
+                    show_pictures(&mut command, &boot.argv);
+                }
                 let profile = Path::new(&boot.profile);
                 let named = env::var_os(agent_report::PLUGIN_VARIABLE);
                 agent_report::offer_plugin(&mut command, profile, named);
@@ -857,8 +862,13 @@ impl Session {
             && db
                 .column_exists(None, "session", "cleared_at")
                 .map_err(db_err)?;
+        let has_pictures = has_clear
+            && db
+                .column_exists(None, "session", "picture_cell")
+                .map_err(db_err)?;
         Ok(Session {
             has_clear,
+            has_pictures,
             has_keyboard,
             has_mode_reset,
             worker: None,
@@ -980,14 +990,16 @@ impl Session {
             .ok_or_else(|| invalid("missing session screen"))
     }
     pub fn screen_since(&self, revision: u64) -> io::Result<Option<Snapshot>> {
-        let sql = if self.has_clear {
-            "SELECT revision,rows,cols,screen,position,reset_at,keyboard_flags,cleared_at FROM session WHERE revision<>?"
+        let sql = if self.has_pictures {
+            "SELECT revision,rows,cols,screen,position,reset_at,keyboard_flags,cleared_at,picture_cell FROM session WHERE revision<>?"
+        } else if self.has_clear {
+            "SELECT revision,rows,cols,screen,position,reset_at,keyboard_flags,cleared_at,NULL FROM session WHERE revision<>?"
         } else if self.has_keyboard {
-            "SELECT revision,rows,cols,screen,position,reset_at,keyboard_flags,NULL FROM session WHERE revision<>?"
+            "SELECT revision,rows,cols,screen,position,reset_at,keyboard_flags,NULL,NULL FROM session WHERE revision<>?"
         } else if self.has_mode_reset {
-            "SELECT revision,rows,cols,screen,position,reset_at,NULL,NULL FROM session WHERE revision<>?"
+            "SELECT revision,rows,cols,screen,position,reset_at,NULL,NULL,NULL FROM session WHERE revision<>?"
         } else {
-            "SELECT revision,rows,cols,screen,position,NULL,NULL,NULL FROM session WHERE revision<>?"
+            "SELECT revision,rows,cols,screen,position,NULL,NULL,NULL,NULL FROM session WHERE revision<>?"
         };
         self.db
             .query_row(sql, [i64::try_from(revision).unwrap_or(-1)], |r| {
@@ -997,6 +1009,9 @@ impl Session {
                     reset_at: r.get(5)?,
                     keyboard_flags: r.get(6)?,
                     cleared_at: r.get(7)?,
+                    cell: r
+                        .get::<_, Option<String>>(8)?
+                        .and_then(|cell| serde_json::from_str(&cell).ok()),
                     rows: r.get(1)?,
                     cols: r.get(2)?,
                     bytes: r.get(3)?,
@@ -1099,8 +1114,15 @@ impl Session {
     pub fn transcript_with_cursor(&self) -> io::Result<(u64, Vec<u8>, Option<u64>)> {
         let tx = self.db.unchecked_transaction().map_err(db_err)?;
         let cleared = self.cleared_at()?;
-        let (first, data) = self.output_between(cleared, i64::MAX as u64)?;
-        let first = if first > cleared { first } else { 0 };
+        let (mut first, mut data) = self.output_between(cleared, i64::MAX as u64)?;
+        if first > cleared {
+            // What is left of a picture is no text.
+            let rest = ruca_terminal::picture_rest(&data);
+            data.drain(..rest);
+            first += rest as u64;
+        } else {
+            first = 0;
+        }
         let counted:bool=tx.query_row("SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='journal_cursor')",[],|row|row.get(0)).map_err(db_err)?;
         let completed = if counted {
             Some(
@@ -1328,6 +1350,21 @@ pub fn run_pty_worker_if_requested() -> bool {
         eprintln!("ruca-session worker: {e}");
     }
     true
+}
+
+/// Tells the agents that know Ruca for no terminal with pictures that it is one, as Orca does.
+/// What the user set for them stays.
+fn show_pictures(command: &mut Command, argv: &[OsString]) {
+    let agent = ruca_terminal::agents::program(argv).and_then(ruca_terminal::agents::agent_id);
+    // Every terminal, for one that is typed into a shell. The other name would mean more to others.
+    let claude = Some(("CLAUDE_CODE_FORCE_TERMINAL_IMAGES", "1"));
+    let codex = (agent == Some("codex")).then_some(("KITTY_WINDOW_ID", "0"));
+    for (name, value) in claude.into_iter().chain(codex) {
+        let chosen = command.get_envs().any(|(key, _)| key == name) || env::var_os(name).is_some();
+        if !chosen {
+            command.env(name, value);
+        }
+    }
 }
 
 /// Text for history viewers, without live-terminal control sequences.

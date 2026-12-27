@@ -1,6 +1,12 @@
 //! A unified diff in one galley: colored ink per line and a full-width tint behind changes.
 
 pub(crate) mod alignment;
+pub(crate) mod edit;
+mod find;
+#[cfg(test)]
+pub(crate) use find::note_open as note_open_find;
+pub(crate) use find::open_field as open_find;
+pub(crate) use find::takes_escape as find_takes_escape;
 mod header;
 mod hunks;
 pub(crate) mod ink;
@@ -469,6 +475,8 @@ pub(crate) fn preview_of(path: &std::path::Path) -> Option<Preview> {
 
 pub struct DiffView {
     text: String,
+    /// The same text has the same one.
+    id: egui::Id,
     lines: Vec<Line>,
     /// Laid out once per palette and scale; a 256 KiB patch is too large to lay out per frame.
     galley: Option<Laid>,
@@ -484,6 +492,8 @@ pub struct DiffView {
     reveal: Option<usize>,
     /// The height of a row and how far this was scrolled, when it was last drawn.
     place: Option<(f32, f32)>,
+    /// The line to have at the top the next time, and how far it is scrolled past.
+    kept: Option<(usize, f32)>,
     /// Where the last step between changes went, or the file last gone to.
     at: Option<usize>,
     /// Whether a line's menu offers to note something about it.
@@ -519,7 +529,16 @@ pub struct DiffView {
     picked: Option<Lines>,
     /// The file's path was asked for.
     copied: bool,
+    pub edits: edit::Edits,
+    /// The line of the patch to go on with in the editor, or a header.
+    editing: Option<usize>,
     rooms: Vec<rooms::Room>,
+    /// The search of a tab with one file, whether that shows only a part of the diff, and the
+    /// match gone to in this frame.
+    search: find::Search,
+    pub truncated: bool,
+    gone: Option<find::Hit>,
+    matches: find::Matches,
 }
 
 impl DiffView {
@@ -527,6 +546,7 @@ impl DiffView {
         let lines = classify(&text);
         let projection = Projection::new(&text, &lines, false);
         Self {
+            id: egui::Id::new(&text),
             lines,
             text,
             projection,
@@ -543,6 +563,7 @@ impl DiffView {
             sides: None,
             reveal: None,
             place: None,
+            kept: None,
             at: None,
             notes: false,
             comments: ranges::State::default(),
@@ -555,7 +576,13 @@ impl DiffView {
             picker: None,
             picked: None,
             copied: false,
+            edits: Default::default(),
+            editing: None,
             rooms: vec![],
+            search: Default::default(),
+            truncated: false,
+            gone: None,
+            matches: Default::default(),
         }
         .indexed()
     }
@@ -638,7 +665,9 @@ impl DiffView {
         }
     }
 
-    pub(crate) fn waiting_for_patch(&mut self, ui: &Ui, active: bool) {
+    pub(crate) fn waiting_for_patch(&mut self, ui: &mut Ui, active: bool) {
+        // Its bar stays, with the keyboard.
+        self.find(ui, active, false);
         self.comments.waiting(ui, active);
         // An expanded picture stays open over the read.
         self.pictures.enlarge(ui.ctx());
@@ -688,6 +717,16 @@ impl DiffView {
             {
                 self.previewed = Some(self.files[0].1.clone());
             }
+            let label = self.edits.label(&self.files[0].1);
+            let pencil = ui.add_enabled_ui(self.edits.refused.is_none(), |ui| {
+                crate::controls::small_icon_button(ui, crate::icons::Icon::Pencil, &label)
+            });
+            if pencil.inner.on_disabled_hover_text(&label).clicked() {
+                self.editing = Some(header);
+            }
+            if self.edits.unsaved {
+                ui.weak("Unsaved edits in the editor");
+            }
             whitespace_button(ui);
             self.sync_whitespace(ui.ctx());
             for (forward, icon, title) in [
@@ -722,11 +761,17 @@ impl DiffView {
                 ui.horizontal(whitespace_button);
             }
             self.sync_whitespace(ui.ctx());
+            self.find(ui, active, true);
             if step_pressed(ui, active) {
                 self.step(!ui.input(|i| i.modifiers.shift));
             }
+            if edit::pressed(ui, active) {
+                self.editing = self.files.first().map(|file| file.0);
+            }
             self.prepare(ui, width);
+            self.show_match(ui, width);
         }
+        self.comments.edits = self.edits_lines();
         self.pictures.enlarge(ui.ctx());
         for room in &mut self.rooms {
             room.band = None;
@@ -752,6 +797,7 @@ impl DiffView {
         let mut asked = None;
         let row = row_height(ui);
         let area = egui::ScrollArea::new([true, !self.section]);
+        let area = self.at_match(ui, area, galley.size().y);
         let scrolled = self
             .kept_place(area, looked, row)
             .auto_shrink([false, false])
@@ -773,6 +819,8 @@ impl DiffView {
                     let mut first_row = true;
                     let mut pictures = vec![];
                     let mut rooms = vec![];
+                    // The characters of the line in the rows above, and the match gone to.
+                    let (mut before, mut found) = (0, None);
                     for placed in &galley.rows {
                         let top = origin.y + placed.pos.y;
                         let bottom = top + placed.row.size.y;
@@ -819,6 +867,7 @@ impl DiffView {
                                 (self.folded.contains(&file.0), self.viewed.contains(&file.0)),
                                 self.previews.as_deref(),
                                 self.picker.is_some(),
+                                self.edits,
                                 false,
                             )
                             .or(action.take());
@@ -841,11 +890,18 @@ impl DiffView {
                                 tint,
                             ));
                         }
+                        let own = kept.get(index).filter(|_| view.fold(index).is_none());
+                        let own = (own.copied(), None);
+                        let row = (placed, before);
+                        let now = self.matches.paint(&mut shapes, row, origin, clip, own);
+                        found = found.or(now);
+                        before += placed.row.glyphs.len();
                         if placed.row.ends_with_newline {
-                            index += 1;
+                            (index, before) = (index + 1, 0);
                         }
                     }
                     ui.painter().set(tints, Shape::Vec(shapes));
+                    self.matches.follow(ui, found);
                     for (line, band) in pictures {
                         self.pictures.show(ui, line, band, false);
                     }
@@ -891,7 +947,10 @@ impl DiffView {
 
     /// The line at the top, and how far it is scrolled past, if the rows are about to have
     /// another height. The page around the sections keeps its own place.
-    fn looked_at(&self, ui: &Ui) -> Option<(usize, f32)> {
+    fn looked_at(&mut self, ui: &Ui) -> Option<(usize, f32)> {
+        if let Some(kept) = self.kept.take() {
+            return Some(kept);
+        }
         let (_, offset) = (self.place).filter(|at| !self.section && at.0 != row_height(ui))?;
         let (line, top) = self.line_at(offset - 8.0)?;
         Some((line, offset - top))
@@ -904,7 +963,7 @@ impl DiffView {
         looked: Option<(usize, f32)>,
         row: f32,
     ) -> egui::ScrollArea {
-        match looked.and_then(|(line, below)| Some(self.place(line)? + below.min(row))) {
+        match looked.and_then(|(line, below)| Some(self.place(line)? + below.min(8.0 + row))) {
             Some(offset) => area.vertical_scroll_offset(offset),
             None => area,
         }
@@ -948,7 +1007,12 @@ impl DiffView {
     }
 
     fn gutter(&self) -> f32 {
-        if self.marked() { ranges::GUTTER } else { 12.0 }
+        let pencils = if self.notes && self.edits.on_disk {
+            ranges::PENCIL
+        } else {
+            0.0
+        };
+        pencils + if self.marked() { ranges::GUTTER } else { 12.0 }
     }
 
     fn inline(&mut self, ui: &Ui, p: Palette, width: f32) -> Arc<Galley> {
@@ -1028,6 +1092,12 @@ impl DiffView {
     fn show_sides(&mut self, ui: &mut Ui, p: Palette, active: bool) -> Option<Note> {
         let looked = self.looked_at(ui);
         let columns = self.columns(ui, p);
+        let old = if self.picker.is_some() {
+            ranges::GUTTER
+        } else {
+            12.0
+        };
+        let gutters = [old, self.gutter()];
         let view = self.shown.as_ref().expect("prepared");
         let Shown {
             raw: kept, folds, ..
@@ -1061,6 +1131,8 @@ impl DiffView {
         let margin = if self.section { 0.0 } else { 8.0 };
         let line = row_height(ui);
         let vertical = egui::ScrollArea::vertical().auto_shrink([false, false]);
+        let high = columns[0].size().y.max(columns[1].size().y);
+        let vertical = self.at_match(ui, vertical, high);
         let mut vertical = self.kept_place(vertical, looked, line);
         // Move the shared viewport directly. Neither horizontal scroll area
         // should consume a tree or F7 request before the other column is drawn.
@@ -1101,7 +1173,7 @@ impl DiffView {
                                     ui.horizontal_top(|ui| {
                                         let marked =
                                             self.picker.is_some() || side == 1 && self.notes;
-                                        ui.add_space(if marked { ranges::GUTTER } else { 12.0 });
+                                        ui.add_space(gutters[side]);
                                         let label = egui::Label::new(galley.clone());
                                         ui.skip_ahead_auto_ids(self.refreshes);
                                         let origin = ui.add(label.selectable(true)).rect.min;
@@ -1117,6 +1189,7 @@ impl DiffView {
                                         });
                                         let lines = [&sides.removed, &sides.modified][side];
                                         let mut shapes = Vec::new();
+                                        let mut found = None;
                                         for (row, placed) in galley.rows.iter().enumerate() {
                                             let top = origin.y + placed.pos.y;
                                             let span = top..=top + placed.row.size.y;
@@ -1136,8 +1209,24 @@ impl DiffView {
                                             {
                                                 shapes.push(Shape::rect_filled(band, 0, tint));
                                             }
+                                            // An unchanged line is one of both sides.
+                                            let mut own = [lines, &sides.modified].into_iter();
+                                            let own = own
+                                                .find_map(|lines| lines.get(row).copied()?)
+                                                .filter(|at| view.fold(*at).is_none())
+                                                .filter(|at| view.room(*at).is_none())
+                                                .and_then(|at| kept.get(at).copied());
+                                            let now = self.matches.paint(
+                                                &mut shapes,
+                                                (placed, 0),
+                                                origin,
+                                                clip,
+                                                (own, Some(side)),
+                                            );
+                                            found = found.or(now);
                                         }
                                         ui.painter().set(tints, Shape::Vec(shapes));
+                                        self.matches.follow(ui, found);
                                         if let (Some(picker), Some(surface)) =
                                             (&mut self.picker, &surface)
                                         {
@@ -1179,6 +1268,7 @@ impl DiffView {
                         (self.folded.contains(&file.0), self.viewed.contains(&file.0)),
                         self.previews.as_deref(),
                         self.picker.is_some(),
+                        self.edits,
                         true,
                     )
                     .or(action.take());
@@ -1240,10 +1330,12 @@ pub(crate) fn pointer_held(ctx: &egui::Context) -> bool {
 }
 
 /// `editor.nextChange` or its reverse, read where a diff is in view and only while nothing else
-/// has the keyboard: a program in a terminal beside the diff has its own use for the key.
+/// but the diff's own search has the keyboard: a program in a terminal beside the diff has its
+/// own use for the key.
 fn step_pressed(ui: &Ui, active: bool) -> bool {
+    let free = |id| id == find::field(ui);
     active
-        && ui.memory(|memory| memory.focused().is_none())
+        && ui.memory(|memory| memory.focused().is_none_or(free))
         && ui.input(|i| i.key_pressed(egui::Key::F7))
 }
 

@@ -36,8 +36,8 @@ pub(crate) fn ime_navigation(ui: &Ui, composing: &mut bool, owns_keyboard: bool)
     })
 }
 
-/// Says `text` to a screen reader, once it has stayed the same for a moment.
-pub(crate) fn say(ui: &Ui, id: Id, text: &str) {
+/// Whether `text` has stayed the same for a moment, so that a screen reader is to say it.
+fn settled(ui: &Ui, id: Id, text: &str) -> bool {
     let now = ui.input(|i| i.time);
     let since = ui.data_mut(|d| {
         let said = d.get_temp_mut_or_insert_with(id, || (String::new(), now));
@@ -51,6 +51,20 @@ pub(crate) fn say(ui: &Ui, id: Id, text: &str) {
         ui.ctx()
             .request_repaint_after(std::time::Duration::from_secs_f64(wait));
     }
+    wait <= 0.
+}
+
+/// Has a screen reader say what a label shows, too, once it has stayed the same for a moment.
+pub(crate) fn say_label(label: &Response, ui: &Ui, text: &str) {
+    if settled(ui, label.id, text) && !text.is_empty() {
+        let live = egui::accesskit::Live::Polite;
+        (ui.ctx()).accesskit_node_builder(label.id, |node| node.set_live(live));
+    }
+}
+
+/// Says `text` to a screen reader, once it has stayed the same for a moment.
+pub(crate) fn say(ui: &Ui, id: Id, text: &str) {
+    let settled = settled(ui, id, text);
     ui.interact(
         Rect::from_min_size(ui.cursor().min, vec2(0., 0.)),
         id,
@@ -59,7 +73,7 @@ pub(crate) fn say(ui: &Ui, id: Id, text: &str) {
     ui.ctx().accesskit_node_builder(id, |node| {
         node.set_role(egui::accesskit::Role::Label);
         node.set_live(egui::accesskit::Live::Polite);
-        if wait <= 0. {
+        if settled {
             node.set_value(text);
         }
     });

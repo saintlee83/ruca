@@ -1,5 +1,5 @@
 //! One set of controls per logical file, spanning both columns in split mode.
-use super::{DiffView, File, Preview, preview_of, theme};
+use super::{DiffView, File, Preview, edit::Edits, preview_of, theme};
 use crate::icons::{self, Icon};
 use eframe::egui::{self, Rect, Sense, Ui, WidgetInfo, WidgetType, pos2, vec2};
 use std::path::Path;
@@ -9,13 +9,16 @@ pub(super) enum Action {
     Viewed(usize),
     Preview(String),
     Copy,
+    Edit(usize),
     /// Unchanged lines to show, by their place in the patch.
     Lines(std::ops::Range<usize>),
 }
 
 impl DiffView {
     pub(super) fn apply(&mut self, action: Option<Action>) {
+        self.editing = self.comments.edited.take().or(self.editing);
         match action {
+            Some(Action::Edit(header)) => self.editing = Some(header),
             Some(Action::Fold(header)) => self.fold(header, !self.folded.contains(&header)),
             Some(Action::Viewed(header)) => self.set_viewed(header, !self.viewed.contains(&header)),
             Some(Action::Preview(path)) => self.previewed = Some(path),
@@ -50,6 +53,7 @@ pub(super) fn preview(previews: Option<&Path>, path: &str) -> Option<(Icon, &'st
     })
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(super) fn draw(
     ui: &mut Ui,
     band: Rect,
@@ -57,6 +61,7 @@ pub(super) fn draw(
     (folded, viewed): (bool, bool),
     previews: Option<&Path>,
     copies: bool,
+    edits: Edits,
     split: bool,
 ) -> Option<Action> {
     let (header, path, added, removed) = file;
@@ -73,6 +78,7 @@ pub(super) fn draw(
     let check = reserve(if wide { 72.0 } else { 20.0 });
     let preview = preview(previews, path).map(|button| (button, reserve(22.0)));
     let copy = copies.then(|| reserve(22.0));
+    let pencil = reserve(22.0);
     let fill = p.hover(p.background);
     // In split mode cover the pair of raw diff headers with one full-width
     // path. Horizontal scrolling in either half leaves its controls in place.
@@ -191,6 +197,27 @@ pub(super) fn draw(
         && button(spot, "copy", Icon::Copy, &format!("Copy path of {path}"))
     {
         action = Some(Action::Copy);
+    }
+    let sense = match edits.refused {
+        Some(_) => Sense::hover(),
+        None => Sense::click(),
+    };
+    let hit = ui.interact(pencil, id.with("edit"), sense);
+    let label = edits.label(path);
+    hit.widget_info(|| WidgetInfo::labeled(WidgetType::Button, edits.refused.is_none(), &label));
+    let ink = match edits.refused {
+        Some(_) => p.muted_foreground.gamma_multiply(0.45),
+        None if hit.hovered() => p.foreground,
+        None => p.muted_foreground,
+    };
+    let place = Rect::from_center_size(pencil.center(), vec2(13.0, 13.0));
+    icons::paint(ui.painter(), place, Icon::Pencil, ink);
+    if edits.unsaved {
+        ui.painter()
+            .circle_filled(place.right_top() + vec2(0.0, 3.0), 3.0, p.git_modified);
+    }
+    if hit.on_hover_text(label).clicked() {
+        action = Some(Action::Edit(*header));
     }
     action
 }

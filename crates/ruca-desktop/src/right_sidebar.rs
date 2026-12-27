@@ -1035,7 +1035,7 @@ impl Desktop {
                         let drag = outside.or_else(|| file_drop::over_tree(ui, &workspace));
                         let drag_in_view = drag.filter(|at| view.contains(*at));
                         if let Some(at) = drag_in_view {
-                            tree_drag::scroll_at_edge(ui, at);
+                            tree_drag::scroll_at_edge(ui, at, 1);
                         }
                         let over = drag_in_view
                             .filter(|at| at.y >= top.y)
@@ -1066,6 +1066,19 @@ impl Desktop {
             .collect();
         // A row to scroll to or to rename in can still come with the next list.
         let listed = |path: &Path| order.iter().any(|(row, ..)| row == path);
+        // A folder that a link led to was picked. The file in front can be a picked one too, and
+        // comes to the front again and again.
+        if explorer.settled()
+            && let Some(path) = scroll_to.as_ref().filter(|path| !listed(path))
+            && self.tree_selection.contains(path)
+            && self.shown_file.as_ref() != Some(path)
+        {
+            let text = format!(
+                "{} has no row in the Explorer. It is hidden there, or its folder has more entries than the Explorer lists.",
+                path.display()
+            );
+            crate::toast::info(ui.ctx(), text);
+        }
         if !explorer.settled() {
             self.tree_scroll = scroll_to.filter(|path| !listed(path));
         } else if let Some((path, name)) = renaming.take_if(|(path, _)| !listed(path))

@@ -394,6 +394,33 @@ fn text_far_from_the_view_is_let_go_and_its_marks_stay() {
     assert!(stack.viewed.is_empty());
 }
 
+#[test]
+fn the_change_last_gone_to_is_the_same_one_after_lines_above_it_changed() {
+    let patch = |above: &str, now: &str| {
+        let same: String = (1..20).map(|n| format!(" line {n}\n")).collect();
+        let count = 21 + above.lines().count();
+        format!(
+            "diff --git a/f b/f\n--- a/f\n+++ b/f\n@@ -1,21 +1,{count} @@\n{above}{same}-old\n+{now}\n end\n"
+        )
+    };
+    let read = |text: String| {
+        let view = Box::new(DiffView::section(text, "f"));
+        let truncated = false;
+        Ok(Read { view, truncated })
+    };
+    let mut stack = Stack::of(&patch("", "new"));
+    let change = patch("", "new").lines().position(|line| line == "-old");
+    stack.at = change.map(|line| (0, line));
+    // Also when the change itself is another one, as after an edit of it.
+    for (above, now) in [("+one\n+two\n", "new"), ("+one\n", "newer")] {
+        let text = patch(above, now);
+        let change = text.lines().position(|line| line == "-old");
+        stack.take(0, read(text));
+        let at = stack.at.unwrap().1;
+        assert_eq!(Some(at), change, "{now}");
+    }
+}
+
 /// Two files with conflicts, one of them settled for this side.
 fn conflicts() -> (tempfile::TempDir, PathBuf) {
     let (tmp, path) = repo();
@@ -816,3 +843,5 @@ fn another_comparison_of_the_checkout_starts_with_its_folders_open() {
     new.follow(old);
     assert!(new.tree.closed.is_empty());
 }
+
+mod find;

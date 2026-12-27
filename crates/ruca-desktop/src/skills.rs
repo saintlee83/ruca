@@ -574,11 +574,12 @@ impl Desktop {
             .inner_margin(egui::Margin::symmetric(24, 12))
             .show(ui, |ui| {
                 ui.horizontal(|ui| {
-                    ui.add(
+                    let field = ui.add(
                         egui::TextEdit::singleline(&mut page.search)
                             .hint_text("Search skills")
                             .desired_width(240.0),
                     );
+                    crate::find::page_field(&field, &page.search);
                     // Orca's agent filter.
                     for (agent, label) in [
                         (None, "All"),

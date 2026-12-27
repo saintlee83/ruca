@@ -239,12 +239,14 @@ impl Dashboard {
                         format!("Run status · {}", self.status.label()),
                     )
                 });
-            ui.add(
-                egui::TextEdit::singleline(&mut self.query)
-                    .hint_text("Search runs")
-                    .desired_width(max.min(170.)),
-            )
-            .on_hover_text("Search by automation, bot, workspace or chat ID.");
+            let field = ui
+                .add(
+                    egui::TextEdit::singleline(&mut self.query)
+                        .hint_text("Search runs")
+                        .desired_width(max.min(170.)),
+                )
+                .on_hover_text("Search by automation, bot, workspace or chat ID.");
+            crate::find::page_field(&field, &self.query);
             if (self.scope.is_some()
                 || self.status != Status::All
                 || self.days != 0

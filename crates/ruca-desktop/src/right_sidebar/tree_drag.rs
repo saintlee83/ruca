@@ -2,7 +2,7 @@
 //! program: it scrolls at its edges, opens a folder the drag rests on, and shows where files from
 //! outside land.
 use crate::explorer::Row;
-use eframe::egui::{Context, Id, Pos2, Rect, Ui, style::ScrollAnimation, vec2};
+use eframe::egui::{Context, Id, Pos2, Rect, Ui, Vec2, style::ScrollAnimation};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -21,23 +21,25 @@ pub(super) fn from_outside(ui: &Ui, panel: Rect) -> Option<Pos2> {
     (on_top && panel.contains(at)).then_some(at)
 }
 
-/// Scrolls the list in `ui` while a drag is near the top or bottom of what is in view, the
-/// faster the nearer.
-pub(super) fn scroll_at_edge(ui: &Ui, at: Pos2) {
+/// Scrolls the list in `ui` while a drag is near one of the ends of what is in view, the faster
+/// the nearer: `axis` is 0 for a row of tabs and 1 for a column.
+pub(crate) fn scroll_at_edge(ui: &Ui, at: Pos2, axis: usize) {
     let (view, list) = (ui.clip_rect(), ui.min_rect());
-    let edge = EDGE.min(view.height() / 2.0);
-    let up = edge - (at.y - view.top());
-    let down = edge - (view.bottom() - at.y);
-    let (depth, way) = if up > 0.0 && list.top() < view.top() {
-        (up, 1.0)
-    } else if down > 0.0 && list.bottom() > view.bottom() {
-        (down, -1.0)
+    let edge = EDGE.min(view.size()[axis] / 2.0);
+    let back = edge - (at[axis] - view.min[axis]);
+    let on = edge - (view.max[axis] - at[axis]);
+    let (depth, way) = if back > 0.0 && list.min[axis] < view.min[axis] {
+        (back, 1.0)
+    } else if on > 0.0 && list.max[axis] > view.max[axis] {
+        (on, -1.0)
     } else {
         return;
     };
     // Orca's step for each of 60 frames in a second.
-    let step = (1.25 + depth / edge * 9.0) * 60.0 * ui.input(|i| i.stable_dt.min(0.05));
-    ui.scroll_with_delta_animation(vec2(0.0, way * step), ScrollAnimation::none());
+    let speed = (1.25 + depth.min(edge) / edge * 9.0) * 60.0;
+    let mut by = Vec2::ZERO;
+    by[axis] = way * speed * ui.input(|i| i.stable_dt.min(0.05));
+    ui.scroll_with_delta_animation(by, ScrollAnimation::none());
     ui.ctx().request_repaint();
 }
 

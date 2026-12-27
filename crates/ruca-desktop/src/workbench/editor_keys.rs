@@ -1,12 +1,13 @@
 //! What Orca's editor does by a key of its own: Find and Replace, the steps through the
 //! matches, Word Wrap and Copy Context. The gutter's menu names lines the same way.
 use super::{
-    Command, Desktop, Tab, editor_view, egui, go_to_line, is_markdown, preview_find, text_layout,
-    typing, ui_focus_release,
+    Command, Desktop, Page, Tab, editor_view, egui, go_to_line, is_markdown, preview_find,
+    text_layout, typing, ui_focus_release,
 };
 use crate::{
+    diff,
     document::Document,
-    find::{self, Find, Step},
+    find::{self, Ask, Find, Step},
     shortcuts, text_menu, toast,
 };
 use egui::{
@@ -94,7 +95,7 @@ pub(super) fn find_bar(
                 let at = find::line_start(&doc.text, line);
                 Some(at..at)
             }
-            None => find.step(&found, steps > 0),
+            None => find.go(&found, steps > 0),
         };
     }
     if keys.is_some() && idle {
@@ -333,8 +334,62 @@ impl Desktop {
         ctx.request_repaint();
     }
 
+    /// Whether a terminal beside the tab in front has the keyboard, or an input method that
+    /// writes in some tab.
+    fn keys_elsewhere(&self, ctx: &Context) -> bool {
+        if self.page != Page::Workbench {
+            return false;
+        }
+        let tabs = self.workspace.as_ref().and_then(|w| self.benches.get(w));
+        let mut panes = (tabs.into_iter())
+            .flat_map(|tabs| tabs.terminals())
+            .flat_map(|split| split.leaves());
+        let typing = panes.any(|pane| ctx.memory(|m| m.has_focus(pane.input_id())));
+        typing || self.tab_ime_owner.is_some()
+    }
+
+    /// Passes a request on to the page or the tab in front, whose search takes it: that of a
+    /// diff, or the field of a list.
+    pub(super) fn find_in_front(&self, ctx: &Context, ask: Ask) {
+        if !self.keys_elsewhere(ctx) {
+            find::ask(ctx, find::Place::Front, ask);
+        }
+    }
+
+    /// How many matches the keys pressed now go forward, or back if it is negative. A command
+    /// the user gave one of them keeps it, and so does Source Control, whose key on a Mac is one
+    /// of them, until the search is `open`.
+    fn steps_pressed(&self, ctx: &Context, open: bool) -> isize {
+        let chords = &self.settings.shortcuts;
+        let mut count = 0;
+        for &(_, modifiers, key) in shortcuts::STEPS {
+            let gives_way = |command| {
+                open && command == Command::SourceControl && !shortcuts::modified(chords, command)
+            };
+            if shortcuts::holders(chords, modifiers, Some(key)).all(gives_way) {
+                let pressed = shortcuts::take(ctx, modifiers, key) as isize;
+                count += if modifiers.shift { -pressed } else { pressed };
+            }
+        }
+        count
+    }
+
+    /// The same keys in a diff, on this page or another one.
+    fn step_in_diff(&self, ctx: &Context) {
+        let open = diff::open_find(ctx);
+        let other = ctx.memory(|m| m.focused()).filter(|id| Some(*id) != open);
+        let typing = other.is_some_and(|id| TextEdit::load_state(ctx, id).is_some());
+        if typing || self.keys_elsewhere(ctx) || Popup::is_any_open(ctx) {
+            return;
+        }
+        let count = self.steps_pressed(ctx, open.is_some());
+        if count != 0 {
+            self.find_in_front(ctx, Ask::Step(count));
+        }
+    }
+
     /// Monaco's keys for the next and the previous match. They need no open bar, and leave the
-    /// keyboard where it is. A command the user gave one of them keeps it.
+    /// keyboard where it is.
     pub(super) fn step_keys(&mut self, ctx: &Context) {
         // Seldom, so that nothing below costs a frame anything.
         let key = |event: &Event| {
@@ -348,6 +403,9 @@ impl Desktop {
         };
         if !ctx.input(|i| i.events.iter().any(key)) || self.tab_ime_owner.is_some() {
             return;
+        }
+        if self.page != Page::Workbench || self.diff_in_front() {
+            return self.step_in_diff(ctx);
         }
         let Some((id, doc)) = self.front_file() else {
             return;
@@ -367,18 +425,7 @@ impl Desktop {
         if preview && !open {
             return;
         }
-        let chords = &self.settings.shortcuts;
-        let mut count = 0;
-        for &(_, modifiers, key) in shortcuts::STEPS {
-            // On a Mac one of them shows Source Control. It is the search's while that is open.
-            let gives_way = |command| {
-                open && command == Command::SourceControl && !shortcuts::modified(chords, command)
-            };
-            if shortcuts::holders(chords, modifiers, Some(key)).all(gives_way) {
-                let pressed = shortcuts::take(ctx, modifiers, key) as isize;
-                count += if modifiers.shift { -pressed } else { pressed };
-            }
-        }
+        let count = self.steps_pressed(ctx, open);
         if count == 0 {
             return;
         }

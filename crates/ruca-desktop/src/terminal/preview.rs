@@ -1,9 +1,10 @@
 //! Reuse the pane's parser for a read-only preview. Never attach another
 //! client, resize the PTY, replay control sequences or acknowledge activity.
-use super::{Marks, Screen, Terminal, paint_grid, terminal_colors, theme};
+use super::{Marks, Screen, Terminal, paint_grid, pictures, terminal_colors, theme};
 use crate::{Desktop, Navigation, Page, controls};
 use eframe::egui::{self, Context, Id, RichText, Ui, Vec2, vec2};
 use ruca_sessions::Uuid;
+use ruca_terminal::Pictures;
 use std::path::{Path, PathBuf};
 
 #[cfg(test)]
@@ -66,7 +67,13 @@ impl Crop {
     }
 }
 
-fn grid(ui: &mut Ui, screen: &Screen, available: Vec2) {
+fn grid(
+    ui: &mut Ui,
+    screen: &Screen,
+    held: &Pictures,
+    shown: &mut pictures::Shown,
+    available: Vec2,
+) {
     let mut font = theme::terminal_font(ui.ctx());
     let (rows, cols) = screen.size();
     let measure =
@@ -82,10 +89,11 @@ fn grid(ui: &mut Ui, screen: &Screen, available: Vec2) {
     let colors = terminal_colors(ui);
     let painter = ui.painter_at(rect);
     painter.rect_filled(rect, 0, colors.background);
+    let at = (rect.min, cell);
+    let pictures = shown.layer(ui.ctx(), (screen, held), Some(area), at, &colors.ansi);
     paint_grid(
         &painter,
-        rect.min,
-        cell,
+        at,
         &font,
         (screen, Some(area)),
         &Marks {
@@ -94,6 +102,7 @@ fn grid(ui: &mut Ui, screen: &Screen, available: Vec2) {
             active: None,
         },
         &colors,
+        &pictures,
     );
     if area.rows < rows.get() || area.cols < cols.get() {
         ui.weak(format!(
@@ -179,9 +188,10 @@ impl Desktop {
                         )
                         .truncate(),
                     );
-                    terminal
-                        .session
-                        .with_screen(|screen| grid(ui, screen, vec2(width, height)));
+                    let shown = &mut terminal.pictures.borrow_mut();
+                    terminal.session.with_pictures(|screen, held| {
+                        grid(ui, screen, held, shown, vec2(width, height));
+                    });
                 } else {
                     ui.label("This terminal has closed.");
                 }

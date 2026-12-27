@@ -1,12 +1,14 @@
 //! An editor-local view of uncommitted changes. The file tab, its actual
 //! input, undo stack, selection and save/close handlers stay in place.
+mod from_diff;
+pub(super) use from_diff::unsaved;
 mod layout;
 use super::{Desktop, Icon, Page, Tab, controls, egui, preview_find};
 use crate::{document::Document, job::Job, tabs::Tabs};
 use egui::{Context, Id, Ui};
 use layout::Display;
 use ruca_workspace::comparison::{editor, file::valid_path};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 pub(super) fn available(root: &Path, doc: &Document, untitled: bool) -> bool {
     if untitled || doc.read_only || !valid_path(&crate::slash_path(&doc.path)) {
@@ -128,6 +130,11 @@ pub(crate) struct Mode {
     job: Option<Job<Head>>,
     head: Option<Result<Head, String>>,
     shown: bool,
+    /// The editor was sent to a place in the text, which shows once Git has read, and not the
+    /// first change.
+    pub sought: bool,
+    /// What Git calls the file, if a diff told it. The disk can spell the name in another way.
+    named: Option<PathBuf>,
 }
 
 struct Head {
@@ -138,6 +145,12 @@ struct Head {
 }
 
 impl Mode {
+    /// Ends the read of a view out of sight, and asks Git again once it is back. What it showed
+    /// stays until then: with fewer rows it could not come back where it was.
+    pub(crate) fn rest(&mut self) {
+        (self.generation, self.job) = (None, None);
+    }
+
     pub(super) fn prepare(
         &mut self,
         ui: &mut Ui,
@@ -150,12 +163,17 @@ impl Mode {
             // Dropping the old receiver ensures an out-of-date Git read
             // cannot replace a newer HEAD or a different file.
             let root = root.to_owned();
-            let file = doc.path.clone();
+            let file = self.named.clone().unwrap_or_else(|| doc.path.clone());
             // A refresh can supersede the first read before it can be drawn.
             // Only a displayed baseline consumes the initial reveal.
             let reveal = !self.shown;
             self.generation = Some(generation);
-            self.head = None;
+            if self.job.is_none()
+                && let Some(Ok(head)) = &mut self.head
+            {
+                // Only what is asked for from now on is asked of the new rows, too.
+                head.display.at_cursor = false;
+            }
             self.job = Some(Job::start(ui.ctx(), move || {
                 let original = editor::read(&root, &file)?;
                 let new = original.bytes.is_none();
@@ -171,7 +189,11 @@ impl Mode {
         }
         if let Some(result) = self.job.as_ref().and_then(Job::poll) {
             self.job = None;
-            self.head = Some(result.map_err(|e| e.to_string()));
+            let mut head = result.map_err(|e| e.to_string());
+            if let (Some(Ok(old)), Ok(new)) = (self.head.take(), &mut head) {
+                new.display.keep(old.display);
+            }
+            self.head = Some(head);
         }
         let mut limited = false;
         ui.horizontal(|ui| {
@@ -239,6 +261,9 @@ impl Mode {
         }
         let head = self.head.as_mut()?.as_mut().ok()?;
         self.shown = true;
+        if std::mem::take(&mut self.sought) {
+            head.display.seek_cursor();
+        }
         Some(&mut head.display)
     }
 }
