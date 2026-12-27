@@ -2,7 +2,7 @@
 //! the agent did, as Orca's "Read CHANGELOG.md" lines do.
 
 use super::{
-    Provider,
+    Provider, decided,
     edits::{self, Edit},
     opened_pulls,
     outputs::{self, Output},
@@ -12,14 +12,18 @@ use super::{
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+pub(super) mod long;
 pub(super) mod opencode;
 
-/// At most this many are kept per turn; later ones are dropped.
-pub const LIMIT: usize = 200;
+pub use long::{cut_off, placed};
+
+/// At most this many are kept per turn; later ones are dropped. Long before that, `long` gives
+/// up older ones.
+pub const LIMIT: usize = 10_000;
 /// The most characters of `Step::target`, before the `…` of one that was cut.
 const LINE: usize = 200;
 /// The most bytes that the whole commands of a turn take together, and again the diffs of its
-/// edits, and the characters that stay of each one before them.
+/// edits, and the characters that stay of each one before them, fewer in a turn of many steps.
 const WHOLE: usize = 512 * 1024;
 const START: usize = 1024;
 
@@ -76,6 +80,10 @@ pub struct Step {
     /// if nobody can tell whether the agent read it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub steer: Option<Steer>,
+    /// What the agent program decided by itself or warned of, with its words in `action` and
+    /// `target`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub notice: Option<decided::Notice>,
     /// The picture the agent made, kept with those of the chat's messages.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub image: Option<super::Uuid>,
@@ -105,6 +113,9 @@ pub struct Step {
     /// The MCP server whose tool was called, where the tool's name does not say it as Claude's do.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub server: Option<String>,
+    /// How many bytes of the turn's answer came before it: see [`Step::after`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub after: Option<usize>,
 }
 
 impl Step {
@@ -143,15 +154,17 @@ impl Step {
 
 /// Leaves the older commands and diffs of a turn their start once the newer ones fill the room for
 /// whole ones: the steps are written again with each event, and read with each look at the chat.
-pub(super) fn bound(steps: &mut [Step]) {
-    fn from_the_end(steps: &mut [Step], room: &mut usize, diffs: &mut usize) {
+fn bound(steps: &mut [Step]) {
+    // The starts have to fit into the same room again.
+    let start = (WHOLE / steps.len().max(1)).clamp(LINE, START);
+    fn from_the_end(steps: &mut [Step], start: usize, room: &mut usize, diffs: &mut usize) {
         for step in steps.iter_mut().rev() {
             if let Some(agent) = &mut step.agent {
-                from_the_end(&mut agent.steps, room, diffs);
+                from_the_end(&mut agent.steps, start, room, diffs);
             }
             if let Some(edit) = &mut step.edit {
                 if edit.patch.len() > *diffs {
-                    edit.cut_at(START);
+                    edit.cut_at(start);
                 }
                 *diffs = diffs.saturating_sub(edit.patch.len());
             }
@@ -159,7 +172,7 @@ pub(super) fn bound(steps: &mut [Step]) {
                 continue;
             };
             if full.text.len() > *room
-                && let Some((end, _)) = full.text.char_indices().nth(START)
+                && let Some((end, _)) = full.text.char_indices().nth(start)
             {
                 full.text.truncate(end);
                 full.cut = true;
@@ -167,7 +180,7 @@ pub(super) fn bound(steps: &mut [Step]) {
             *room = room.saturating_sub(full.text.len());
         }
     }
-    from_the_end(steps, &mut { WHOLE }, &mut { WHOLE });
+    from_the_end(steps, start, &mut { WHOLE }, &mut { WHOLE });
 }
 
 /// Whether the path of such a call is where it looked or ran, not what it was for.
@@ -363,6 +376,7 @@ pub(super) fn merge(steps: &mut Vec<Step>, found: Vec<Step>) -> bool {
                     started_ms: kept.started_ms.or(step.started_ms),
                     ended_ms: kept.ended_ms.or(step.ended_ms),
                     image: kept.image.or(step.image),
+                    after: kept.after,
                     returned: std::mem::take(&mut kept.returned),
                     withheld: kept.withheld.take(),
                     gave,

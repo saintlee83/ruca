@@ -119,10 +119,8 @@ impl Results {
             let mut parts = vec![pattern.find_iter(&as_shown(prompt)).count()];
             for piece in pieces(steers, reply) {
                 parts.push(reply_count(piece.answer, &pattern));
-                let steer = piece
-                    .steer
-                    .map(|step| pattern.find_iter(&as_shown(&step.target)).count());
-                parts.extend(steer);
+                let steer = |step: &Step| pattern.find_iter(&as_shown(&step.target)).count();
+                parts.push(piece.steer.map_or(0, steer));
             }
             parts
         };
@@ -463,6 +461,22 @@ impl Find {
         rows.binary_search_by_key(&turn, |r| r.turn)
             .ok()
             .map(|i| &rows[i])
+    }
+
+    /// The message with the match it is at, by its turn and part, until that has been shown.
+    pub(super) fn leads_to(&self) -> Option<(u64, usize)> {
+        let row = self
+            .results
+            .as_ref()
+            .filter(|_| self.reveal)?
+            .at(self.index)?;
+        let mut before = self.index - row.first;
+        let part = row.parts.iter().position(|count| {
+            let here = before < *count;
+            before = before.saturating_sub(*count);
+            here
+        });
+        Some((row.turn, part?))
     }
 
     pub(super) fn expand(&self, turn: u64, part: usize) -> bool {

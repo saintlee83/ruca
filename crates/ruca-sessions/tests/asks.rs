@@ -23,6 +23,8 @@ use std::{
 mod bots;
 #[path = "asks/mcp.rs"]
 mod mcp;
+#[path = "asks/notices.rs"]
+mod notices;
 #[path = "asks/queues.rs"]
 mod queues;
 #[path = "asks/steers.rs"]

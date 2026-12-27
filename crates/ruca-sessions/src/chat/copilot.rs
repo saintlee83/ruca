@@ -679,6 +679,7 @@ impl Chats {
                         live.settle_reply(answer.len(), &taken);
                     }
                     if tool(&mut taken, update, crate::now()) {
+                        steps::long::place(&mut taken, answer.len());
                         self.store_steps(sid, &mut taken)?;
                     }
                 }

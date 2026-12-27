@@ -12,7 +12,7 @@ const PREFETCH: f32 = 600.;
 const JUMP: f32 = 48.;
 const FOLLOW: f32 = 4.;
 /// Turns this close to the view are drawn too: their room is right before they are seen.
-const NEAR: f32 = 200.;
+pub(super) const NEAR: f32 = 200.;
 
 #[derive(Clone, Copy, PartialEq)]
 enum Direction {
@@ -70,6 +70,14 @@ pub(super) struct Geometry {
     all: bool,
     /// How much the turns above the view have grown since the frame before.
     pub(super) grown: f32,
+    /// The same of what stands in the turn that is drawn, as far as that is above the view.
+    pub(super) inside: f32,
+    /// And that of the turn that begins above the view and ends in it or below.
+    within: f32,
+    /// Whether a turn folds in this frame.
+    pub(super) folds: bool,
+    /// Where the chat begins on the screen.
+    origin: f32,
     blocked: bool,
     restore: Option<Anchor>,
     shift: Option<f32>,
@@ -90,14 +98,30 @@ impl Geometry {
         }
     }
 
-    /// How far that turn has moved.
+    /// How far what is in view has moved with that turn, or in it.
     pub(super) fn moved(&self) -> f32 {
-        self.shift.unwrap_or_default()
+        self.shift.unwrap_or_default() + self.within
+    }
+
+    /// How far to scroll to see the same again, after it has moved by so much. If there is less
+    /// below it now, egui has already gone from there to the end, which is `offset` then.
+    pub(super) fn back(&self, by: f32, offset: f32, view: egui::Rect, content: f32) -> f32 {
+        let from = if by != 0. && offset >= content - view.height() {
+            offset.max(view.top() - self.origin)
+        } else {
+            offset
+        };
+        from + by
     }
 
     /// Whether what is out of sight has to be drawn as well.
     pub(super) fn whole(&self) -> bool {
         self.all || self.blocked
+    }
+
+    /// Whether the turn was drawn before as things stand.
+    pub(super) fn knows(&self, number: u64) -> bool {
+        self.old(number).is_some()
     }
 
     /// Find unfolds what it looks through: that room is not kept.
@@ -107,6 +131,7 @@ impl Geometry {
 
     pub(super) fn turn(&mut self, number: u64, top: f32, origin: f32) {
         let content_y = top - origin;
+        self.origin = origin;
         self.rows.push(Anchor { number, content_y });
         if let Some(anchor) = self.restore.filter(|a| a.number == number) {
             self.shift = Some(content_y - anchor.content_y);
@@ -150,12 +175,16 @@ impl Geometry {
         edge: [bool; 2],
         (top, size): (f32, egui::Vec2),
     ) {
+        let inside = std::mem::take(&mut self.inside);
         let old = self.old(t.number);
         let old = old.filter(|m| m.width == ui.available_width());
         if let Some(was) = old.map(|m| m.size.y)
             && top - self.grown + was <= ui.clip_rect().top()
         {
             self.grown += size.y - was;
+        } else {
+            self.grown += inside;
+            self.within += inside;
         }
         self.measured.push(Measured {
             number: t.number,
@@ -426,10 +455,16 @@ impl Transcript {
         let limit = (shown.content_size.y - viewport.height()).max(0.);
         // At the end the scroll area itself follows what grows.
         let grown = self.view.detached.then_some(shown.inner.grown);
+        if shown.inner.folds && grown.is_none() {
+            // The scroll area has the new end from now on, and this frame shows the old one.
+            ui.ctx().request_discard("a turn folds");
+        }
         if let Some(shift) = shown.inner.shift.or(grown).filter(|d| d.abs() > 0.5) {
             // The actual prior row is the anchor, even if the older page
             // also gained content at the end while its read was pending.
-            state.offset.y = (state.offset.y + shift).clamp(0., limit);
+            let content = shown.content_size.y;
+            let to = shown.inner.back(shift, state.offset.y, viewport, content);
+            state.offset.y = to.clamp(0., limit);
             state.store(ui.ctx(), shown.id);
             self.view.scroll = Some((shown.id, state.offset.y));
             ui.ctx()
@@ -694,4 +729,4 @@ pub(super) fn local_time(ms: u64, now: &jiff::Zoned) -> Option<(String, String)>
 }
 
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;

@@ -22,16 +22,25 @@ impl Fixture {
         self.root.path().join("sessions")
     }
 
+    /// A program with this text.
+    fn program(&self, name: &str, text: &str) -> io::Result<PathBuf> {
+        let written = self.root.path().join("written");
+        fs::write(&written, text)?;
+        fs::set_permissions(&written, fs::Permissions::from_mode(0o700))?;
+        // Not by this process: what another test starts meanwhile would hold the file open for
+        // writing, and Linux does not run it then.
+        let program = self.dir().join(name);
+        let copied = Command::new("cp").arg(&written).arg(&program).status();
+        assert!(copied?.success());
+        Ok(program)
+    }
+
     /// A stand-in for an agent, which keeps the arguments it was given.
     fn agent(&self, name: &str, script: &str) -> io::Result<Program> {
-        let executable = self.dir().join(name);
         let dir = self.dir();
         let dir = dir.display();
-        fs::write(
-            &executable,
-            format!("#!/bin/sh\necho \"$*\" >> '{dir}/asked'\n{script}\n"),
-        )?;
-        fs::set_permissions(&executable, fs::Permissions::from_mode(0o700))?;
+        let text = format!("#!/bin/sh\necho \"$*\" >> '{dir}/asked'\n{script}\n");
+        let executable = self.program(name, &text)?;
         let env = vec![("OWNER_SETTING".to_owned(), "kept".to_owned())];
         Ok(Program { executable, env })
     }
@@ -141,7 +150,7 @@ fn opencode_1_is_not_told_of_the_folder_ruca_was_started_in() -> io::Result<()> 
 import os, sys
 told = os.environ.get("PWD", "nothing")
 print("1.19.6" if sys.argv[1] == "--version" and told == "nothing" else "local/" + told)"#;
-    fs::write(&agent.executable, script)?;
+    f.program("opencode", script)?;
     agent.env.push(("PWD".into(), "project".into()));
     let models = f.ask(Provider::OpenCode, &agent)?;
     assert_eq!(models, listed(&[("local/nothing", "local/nothing")]));

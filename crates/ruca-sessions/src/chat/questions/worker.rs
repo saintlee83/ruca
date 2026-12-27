@@ -5,8 +5,8 @@ use super::{
     params, protocol, thread,
 };
 use crate::chat::{
-    Conversation, RESULT_LIMIT, claude_said, codex_server::FRAME_LIMIT, context_usage, limits,
-    live, mcp_servers, rewind, steps, stopped, usage, wire,
+    Conversation, RESULT_LIMIT, claude_said, codex_server::FRAME_LIMIT, context_usage, decided,
+    limits, live, mcp_servers, rewind, steps, stopped, usage, wire,
 };
 use rusqlite::{Transaction, TransactionBehavior};
 use serde_json::{Value, json};
@@ -282,6 +282,10 @@ impl Turn<'_> {
         let mut context = context_usage::Tracker::new(&self.chats.db, self.chat);
         let mut limit = limits::Detector::default();
         let mut taken = Vec::new();
+        let decided = decided::Tracker {
+            db: &self.chats.db,
+            turn: self.sid,
+        };
         let mut answer = String::new();
         let mut live = live::Writer::new(&self.chats.store, self.sid, Provider::Claude);
         loop {
@@ -302,8 +306,11 @@ impl Turn<'_> {
                     .observe(Provider::Claude, &frame);
                 continue;
             }
+            // Hooks run before the session is told.
+            let hook = frame["subtype"].as_str().filter(|_| kind == "system");
+            let hook = hook.is_some_and(|told| told.starts_with("hook_"));
             if (matches!(kind, "assistant" | "user" | "result")
-                || frame.get("session_id").is_some())
+                || frame.get("session_id").is_some() && !hook)
                 && (self.native.is_none() || frame["session_id"].as_str() != self.native.as_deref())
             {
                 return Err(invalid("Claude frame belongs to another session"));
@@ -341,6 +348,11 @@ impl Turn<'_> {
                     }
                 }
                 "result" => {
+                    // An older Claude tells only here that a hook kept the message from it.
+                    if decided.observe(&mut taken, Provider::Claude, &frame, answer.len()) {
+                        steps::long::place(&mut taken, answer.len());
+                        self.chats.store_steps(self.sid, &mut taken)?;
+                    }
                     if frame["is_error"] != false || frame["subtype"] != "success" {
                         let text = frame["result"].as_str().unwrap_or("");
                         limit.record(self.chats, Provider::Claude, self.sid, text);
@@ -352,7 +364,7 @@ impl Turn<'_> {
                         .as_str()
                         .ok_or_else(|| invalid("Invalid Claude answer"))?;
                     // It repeats the last message.
-                    if !answer.trim_end().ends_with(result.trim_end()) {
+                    if !decided::is_held(&frame) && !decided::repeats(&answer, result) {
                         add(&mut answer, result, false)?;
                     }
                     capture.observe(Provider::Claude, &frame);
@@ -366,11 +378,17 @@ impl Turn<'_> {
                     )
                     .map_err(db_err)?;
                     tx.commit().map_err(db_err)?;
+                    if let Some(why) = decided::refused(&taken, &answer) {
+                        return Err(io::Error::other(why));
+                    }
                     return Ok(capture);
                 }
                 _ => {}
             }
-            if steps::observe(&mut taken, Provider::Claude, &frame, crate::now()) {
+            let mut changed = decided.observe(&mut taken, Provider::Claude, &frame, answer.len());
+            changed |= steps::observe(&mut taken, Provider::Claude, &frame, crate::now());
+            if changed {
+                steps::long::place(&mut taken, answer.len());
                 self.chats.store_steps(self.sid, &mut taken)?;
             }
             live.settle(answer.len(), &taken);

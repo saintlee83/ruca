@@ -129,6 +129,28 @@ fn told(h: &Window) -> String {
 }
 
 #[test]
+fn what_is_said_after_a_tool_grows_below_it() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let (mut h, turn) = window(root.path())?;
+    turn.says("m1", "Before");
+    until(&mut h, "the first words", |h| count(h, "Before") == 1);
+    let ran = Step {
+        action: "Ran".into(),
+        target: "make".into(),
+        after: Some(6),
+        ..Step::default()
+    };
+    turn.set("running", "Before", &[ran]);
+    turn.keeps("m1", 6);
+    turn.says("m2", "Behind");
+    until(&mut h, "the words after it", |h| count(h, "Behind") == 1);
+    let all = painted(&h);
+    let places = ["Working", "Before", "Ran make", "Behind"].map(|words| all.find(words));
+    assert!(places.is_sorted() && places[0].is_some(), "{all}");
+    Ok(())
+}
+
+#[test]
 fn a_reply_grows_and_stands_there_once_when_it_is_whole() -> io::Result<()> {
     let root = tempfile::tempdir()?;
     let (mut h, turn) = window(root.path())?;
@@ -288,6 +310,40 @@ fn a_reply_that_broke_off_is_shown_as_one_and_answers_nothing() -> io::Result<()
     again.get_by_label(fork);
     // A screen reader hears all that can be seen.
     assert!(told(&again).ends_with(": Done. Half a sentence"));
+    Ok(())
+}
+
+#[test]
+fn words_that_broke_off_are_not_answered_with_those_before_a_tool() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let (mut h, turn) = window(root.path())?;
+    let ran = Step {
+        action: "Ran".into(),
+        target: "make".into(),
+        after: Some(6),
+        ..Step::default()
+    };
+    let steer = ruca_sessions::chat::steps::Steer {
+        after: 6,
+        ..Default::default()
+    };
+    let steered = Step {
+        action: "Steered".into(),
+        target: "One more".into(),
+        steer: Some(steer),
+        ..Step::default()
+    };
+    turn.keeps("", 6);
+    turn.says("m2", "Behind it");
+    for (step, shown) in [(ran, "Behind it"), (steered, "One more")] {
+        turn.set("interrupted", "Before", &[step]);
+        until(&mut h, "the end", |h| {
+            count(h, shown) == 1 && count(h, "cut off") == 1
+        });
+        assert!(h.query_by_label("Reply to Claude").is_none(), "{shown}");
+        // The turn has a whole message to go on from.
+        h.get_by_label("Fork from this response");
+    }
     Ok(())
 }
 

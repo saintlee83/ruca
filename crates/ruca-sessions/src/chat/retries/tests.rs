@@ -52,6 +52,9 @@ fn each_agent_says_in_its_own_words_that_it_waits() {
     let busy = codex(said);
     assert_eq!((busy.cause, busy.tries), (Cause::ServerBusy, Some((3, 5))));
     assert!(busy.said.unwrap().ends_with("url: http://a.test/"));
+    // What it warns of while it waits does not end that.
+    let warned = json!({"type":"item.completed","item":{"type":"error","message":"Old"}});
+    assert_eq!(told(Provider::Codex, &warned, NOW), None);
     // Not every number of three digits is one of a rate limit's.
     let said = "Reconnecting... 1/5 (exceeded retry limit)";
     assert_eq!(codex(said).cause, Cause::Failed);
