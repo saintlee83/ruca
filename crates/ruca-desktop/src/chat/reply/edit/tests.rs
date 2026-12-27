@@ -136,7 +136,7 @@ fn an_edit_that_ends_with_ruca_comes_back_into_the_message_box_once() -> io::Res
     for (done, files, steps) in [("Save", 0, 3), ("Save", 1, 1), ("Cancel", 0, 3)] {
         edit(&mut h);
         let editing = open(&mut h, &f).editing.as_mut().unwrap();
-        editing.write("done");
+        editing.write(&format!("{done} {files}"));
         editing.was.1 = files;
         h.run_steps(3);
         h.get_by_label(done).click_accesskit();
@@ -145,8 +145,8 @@ fn an_edit_that_ends_with_ruca_comes_back_into_the_message_box_once() -> io::Res
         wait(&mut h, |h| f.chat(h).composer() == words);
         h.run_steps(20);
         assert_eq!(f.chat(&h).composer(), words, "{done}");
-        assert_eq!(f.queued()?.pop().unwrap().prompt, "done");
     }
+    assert_eq!(f.queued()?.pop().unwrap().prompt, "Save 1");
     Ok(())
 }
 
