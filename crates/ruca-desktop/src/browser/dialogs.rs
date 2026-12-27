@@ -38,6 +38,8 @@ pub(super) struct Asked {
     text: String,
     /// The button that agrees.
     accept: String,
+    /// It comes from what the user just chose, so it is asked even while the page is being left.
+    chosen: bool,
     answer: Option<Answer>,
 }
 
@@ -59,6 +61,7 @@ impl Asked {
             message: short(message),
             text: short(text),
             accept: "OK".into(),
+            chosen: false,
             answer: Some(Box::new(answer)),
         }
     }
@@ -89,6 +92,21 @@ impl Asked {
         Self::wants(confirm, origin, what, link, open)
     }
 
+    /// Loading a page again that came from a form sends the form to `site` again.
+    pub fn resend(site: &Url, answer: impl FnOnce(bool) + 'static) -> Self {
+        let site = site.origin().ascii_serialization();
+        let message = format!(
+            "To show this page, Ruca has to send a form to {site} again. An order or a payment made with it could be made twice."
+        );
+        let mut asked = Self::new(Kind::Confirm, None, &message, "", move |yes| {
+            answer(yes.is_some());
+        });
+        asked.title = "Send the form again?".into();
+        asked.accept = "Send Again".into();
+        asked.chosen = true;
+        asked
+    }
+
     /// Ruca's own words about what a page wants, which name the site and the link.
     fn wants(
         (kind, title, accept): (Kind, &str, &str),
@@ -109,7 +127,7 @@ impl Asked {
         asked
     }
 
-    fn reply(&mut self, accepted: bool) {
+    pub fn reply(&mut self, accepted: bool) {
         if let Some(answer) = self.answer.take() {
             answer(accepted.then_some(self.text.as_str()));
         }
@@ -144,7 +162,8 @@ impl Dialogs {
     /// One dialog at a time: a second frame's is dismissed, as in Orca.
     pub fn ask(&mut self, asked: Asked) {
         let leaving = self.left.is_some_and(|at| at.elapsed() < LEAVING);
-        if self.quiet || leaving || self.open.is_some() {
+        let unheard = if leaving { !asked.chosen } else { self.quiet };
+        if unheard || self.open.is_some() {
             return;
         }
         self.count += 1;
@@ -270,7 +289,10 @@ impl Dialogs {
 
     fn answer(&mut self, accepted: bool) {
         if let Some(mut open) = self.open.take() {
-            self.quiet = open.stop;
+            self.quiet |= open.stop;
+            if !accepted {
+                self.stay();
+            }
             open.asked.reply(accepted);
         }
     }

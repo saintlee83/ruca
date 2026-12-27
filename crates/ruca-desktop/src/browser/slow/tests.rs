@@ -1,6 +1,6 @@
 use super::{
     super::{
-        Browser, Told,
+        Action, Browser, Told,
         dialogs::{Asked, Kind},
         embedded_tests::{Window, page},
         preview,
@@ -225,9 +225,18 @@ fn stop_leaves_the_page_that_was_there_in_use() -> io::Result<()> {
     assert!(!browser.loading && browser.failure.is_none() && browser.page.wanted.is_none());
     assert_eq!(browser.saved_address(), Some(HOME));
     assert_eq!(browser.url, HOME);
-    let asked = Asked::new(Kind::Alert, None, "Still here", "", |_| ());
-    browser.page.dialogs.ask(asked);
-    assert!(browser.page.dialogs.waiting());
+    let heard = |browser: &mut Browser| {
+        let asked = Asked::new(Kind::Alert, None, "Still here", "", |_| ());
+        browser.page.dialogs.ask(asked);
+        browser.page.dialogs.waiting()
+    };
+    assert!(heard(browser));
+    // So does a page that came and goes on loading.
+    let mut slow = Slow::new()?;
+    slow.tell(Told::Started(APP.into()));
+    let ctx = slow.h.ctx.clone();
+    slow.browser().apply(&ctx, Action::Stop);
+    assert!(heard(slow.browser()));
     Ok(())
 }
 

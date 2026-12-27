@@ -152,10 +152,8 @@ impl Browser {
             Back | Forward | Reload | HardReload | Stop => {
                 self.page.dialogs.leave();
                 if action == Stop {
-                    if self.pending.is_some() {
-                        // The page before it stays in use.
-                        self.page.dialogs.stay();
-                    }
+                    // The page in view stays in use.
+                    self.page.dialogs.stay();
                     self.loading = false;
                     self.page.wanted = None;
                 }
@@ -182,6 +180,21 @@ impl Browser {
         address(raw).ok()
     }
 
+    /// Whether the address field has the focus, and whether it still shows the page's address,
+    /// all of it selected, as in a new tab at its home page. Then it may follow the page: nothing
+    /// is typed in it, and no part of it is marked to be copied.
+    pub(super) fn address_focus(&self, ctx: &Context) -> (bool, bool) {
+        let field = self
+            .address_input
+            .filter(|id| ctx.memory(|m| m.has_focus(*id)));
+        let follows = field.is_some_and(|id| {
+            self.address() == Some(self.url.as_str())
+                && !self.suggest.open()
+                && suggest::all_selected(ctx, id, &self.url)
+        });
+        (field.is_some(), follows)
+    }
+
     /// Also gives the address to open in a new tab, and whether that tab comes to the front.
     pub(super) fn receive(
         &mut self,
@@ -190,14 +203,9 @@ impl Browser {
     ) -> (bool, Option<(Url, bool)>) {
         let eligible =
             owner.is_some() && self.page.owner.as_deref() == owner && self.page.shown.is_some();
-        let field = self
-            .address_input
-            .filter(|id| ctx.memory(|m| m.has_focus(*id)));
-        // An address that is only selected, as in a new tab at its home page, follows the page.
-        let kept =
-            field.filter(|_| self.address() == Some(self.url.as_str()) && !self.suggest.open());
-        let editing = field.is_some() && kept.is_none();
-        let before = kept.map(|_| self.url.clone());
+        let (focused, follows) = self.address_focus(ctx);
+        let editing = focused && !follows;
+        let before = follows.then(|| self.url.clone());
         let mut activate = false;
         let mut popup = None;
         while let Some(event) = self.page.told.as_ref().and_then(|rx| rx.try_recv().ok()) {
@@ -330,8 +338,8 @@ impl Browser {
                 }
             }
         }
-        if let Some(field) = kept
-            && before.as_ref() != Some(&self.url)
+        if let (Some(before), Some(field)) = (before, self.address_input)
+            && before != self.url
         {
             suggest::select(ctx, field, 0, &self.url);
         }

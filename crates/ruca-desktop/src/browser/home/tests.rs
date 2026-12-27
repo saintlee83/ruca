@@ -1,3 +1,5 @@
+#[cfg(target_os = "macos")]
+use super::super::Told;
 use super::*;
 use crate::{Desktop, Store, settings::Pane, shortcuts::Command, tests::window};
 use egui::accesskit::Role;
@@ -115,12 +117,9 @@ fn every_new_tab_starts_at_the_home_page_and_a_tab_with_a_past_does_not() -> io:
     Ok(())
 }
 
+/// A new tab at the home page, whose address is selected, and what its page tells.
 #[cfg(target_os = "macos")]
-#[test]
-fn a_selected_home_page_address_follows_a_redirect_and_typed_words_stay() -> io::Result<()> {
-    use super::super::Told;
-    let root = tempfile::tempdir()?;
-    let mut h = window(root.path())?;
+fn opened(h: &mut Harness<'static, Desktop>) -> (Uuid, std::sync::mpsc::Sender<Told>) {
     let path = h.state().workspace.clone().unwrap();
     let (tx, rx) = std::sync::mpsc::channel();
     let tabs = h.state_mut().benches.get_mut(&path).unwrap();
@@ -130,27 +129,128 @@ fn a_selected_home_page_address_follows_a_redirect_and_typed_words_stay() -> io:
     };
     tabs.reveal(tab);
     h.run_steps(3);
-    let tabs = h.state_mut().benches.get_mut(&path).unwrap();
-    let page = &mut tabs.browser_pages.open(id).page;
+    let page = &mut browser(h, id).page;
     page.wanted = None;
     page.told = Some(rx);
     page.shown = page.place;
+    assert!(focused(h));
+    (id, tx)
+}
+
+#[cfg(target_os = "macos")]
+fn browser<'a>(h: &'a mut Harness<'static, Desktop>, id: Uuid) -> &'a mut Browser {
+    let path = h.state().workspace.clone().unwrap();
+    let tabs = h.state_mut().benches.get_mut(&path).unwrap();
+    tabs.browser_pages.open(id)
+}
+
+#[cfg(target_os = "macos")]
+fn focused(h: &Harness<'static, Desktop>) -> bool {
     let field = front(h.state()).address_input.unwrap();
-    assert!(h.ctx.memory(|m| m.has_focus(field)));
-    tx.send(Told::Started("http://localhost:3000/login".into()))
-        .unwrap();
-    h.run_steps(3);
+    h.ctx.memory(|m| m.has_focus(field))
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn a_selected_home_page_address_follows_a_redirect_and_typed_words_stay() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let mut h = window(root.path())?;
+    let (_, tx) = opened(&mut h);
+    let go = |h: &mut Harness<'static, Desktop>, to: &str| {
+        tx.send(Told::Started(format!("{HOME}{to}"))).unwrap();
+        h.run_steps(3);
+    };
+    go(&mut h, "login");
     assert_eq!(front(h.state()).url, "http://localhost:3000/login");
-    assert!(h.ctx.memory(|m| m.has_focus(field)));
+    assert!(focused(&h));
     // All of it is still selected.
     let text = egui::Event::Text("other".into());
     h.input_mut().events.push(text);
     h.run_steps(2);
     assert_eq!(front(h.state()).url, "other");
-    tx.send(Told::Started("http://localhost:3000/more".into()))
+    go(&mut h, "more");
+    assert_eq!(front(h.state()).url, "other");
+
+    // A part that is marked to be copied stays, and so does the mark.
+    let (_, tx) = opened(&mut h);
+    let field = front(h.state()).address_input.unwrap();
+    super::super::suggest::select(&h.ctx, field, 7, HOME);
+    let marked = |h: &Harness<'static, Desktop>| {
+        let state = TextEdit::load_state(&h.ctx, field).unwrap();
+        state
+            .cursor
+            .char_range()
+            .map(|range| range.as_sorted_char_range())
+    };
+    let mark = marked(&h);
+    tx.send(Told::Started("http://localhost:3000/login".into()))
         .unwrap();
     h.run_steps(3);
-    assert_eq!(front(h.state()).url, "other");
+    assert_eq!(front(h.state()).url, HOME);
+    assert_eq!(marked(&h), mark);
+    assert_eq!(
+        front(h.state()).address(),
+        Some("http://localhost:3000/login")
+    );
+    Ok(())
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn hangul_typed_at_once_replaces_the_home_page_s_address_while_the_page_comes() -> io::Result<()> {
+    use egui::{Event::Ime, ImeEvent};
+    let root = tempfile::tempdir()?;
+    let mut h = window(root.path())?;
+    let (_, tx) = opened(&mut h);
+    h.input_mut().events.push(Ime(ImeEvent::Enabled));
+    h.step();
+    tx.send(Told::Started("http://localhost:3000/login".into()))
+        .unwrap();
+    h.input_mut()
+        .events
+        .push(Ime(ImeEvent::Preedit("ㅎ".into())));
+    h.run_steps(2);
+    tx.send(Told::Finished("http://localhost:3000/login".into()))
+        .unwrap();
+    h.input_mut()
+        .events
+        .push(Ime(ImeEvent::Preedit("하".into())));
+    h.run_steps(2);
+    h.input_mut()
+        .events
+        .push(Ime(ImeEvent::Commit("한".into())));
+    h.run_steps(2);
+    assert_eq!(front(h.state()).url, "한");
+    Ok(())
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn a_home_page_opens_once_its_server_runs_unless_the_user_types() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let mut h = window(root.path())?;
+    let ctx = h.ctx.clone();
+    for typing in [false, true] {
+        let (id, tx) = opened(&mut h);
+        tx.send(Told::Failed {
+            url: Some(HOME.into()),
+            domain: "NSURLErrorDomain".into(),
+            code: -1004,
+            shown: None,
+        })
+        .unwrap();
+        if typing {
+            let text = egui::Event::Text("other".into());
+            h.input_mut().events.push(text);
+        }
+        h.run_steps(3);
+        h.get_by_label("Waiting for this workspace’s server on port 3000…");
+        assert!(focused(&h));
+        let browser = browser(&mut h, id);
+        browser.servers = vec![3000];
+        browser.servers_updated(&ctx, Some(std::time::Instant::now()));
+        assert_eq!(browser.page.wanted.is_none(), typing);
+    }
     Ok(())
 }
 

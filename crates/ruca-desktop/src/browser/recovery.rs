@@ -173,11 +173,10 @@ impl Browser {
         let Some((port, since)) = self.failure.as_ref().and_then(|failure| failure.wait) else {
             return;
         };
+        let (focused, follows) = self.address_focus(ctx);
         if self.servers.contains(&port)
             && scan.is_some_and(|at| at > since)
-            && !self
-                .address_input
-                .is_some_and(|id| ctx.memory(|m| m.has_focus(id)))
+            && (!focused || follows)
         {
             self.retry();
             // Retry once per explicit request, even when something else has

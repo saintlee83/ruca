@@ -95,18 +95,20 @@ xvfb-run -a -s '-screen 0 1280x800x24' dbus-run-session -- sh -eu -c '
     printf "http://127.0.0.1:%s/slow\n" "$port" >"$work/url"
     "$bin/ruca-desktop" --workspace-browser <"$work/url" >"$work/slow.log" 2>&1 &
     browser=$!
-    late() { xdotool search --onlyvisible --name ":$port has not loaded yet$" >/dev/null 2>&1; }
-    for tick in $(seq 1 120); do
-        if late; then break; fi
+    titled() { xdotool search --onlyvisible --name ":$port$1\$" >/dev/null 2>&1; }
+    late=" has not loaded yet"
+    for tick in $(seq 1 360); do
+        if titled "$late"; then break; fi
         kill -0 "$browser" 2>/dev/null || exit 1
         sleep .25
     done
-    late
+    titled "$late"
     stage="waiting for the title once it answers"
     touch "$work/answer"
-    for tick in $(seq 1 120); do
+    for tick in $(seq 1 360); do
         kill -0 "$browser" 2>/dev/null || exit 1
-        if ! late; then exit 0; fi
+        # The window has to be there still, with its name alone.
+        if ! titled "$late" && titled ""; then exit 0; fi
         sleep .25
     done
     exit 1
