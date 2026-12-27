@@ -19,7 +19,9 @@ use eframe::egui::{
     Stroke, Ui, WidgetInfo, WidgetType, pos2, vec2,
 };
 use ignore::gitignore::{Gitignore, GitignoreBuilder};
+use ruca_workspace::spelling;
 use std::collections::{HashSet, VecDeque};
+use std::ffi::OsStr;
 use std::io;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
@@ -84,20 +86,35 @@ fn walk(root: &Path) -> impl Iterator<Item = PathBuf> + '_ {
 
 /// The Markdown files of the workspace, at most as many as [`files`] lists. As in Orca, notes
 /// that Git ignores are among them, and folders with a dot, except `.github`, are not.
-pub(crate) fn notes(root: &Path) -> Vec<PathBuf> {
+pub(crate) fn notes<'a>(
+    root: &'a Path,
+    stop: &'a AtomicBool,
+) -> impl Iterator<Item = PathBuf> + use<'a> {
     let mut walk = ignore::WalkBuilder::new(root);
     walk.standard_filters(false).filter_entry(|entry| {
-        let name = entry.file_name().as_encoded_bytes();
         let folder = entry.file_type().is_some_and(|kind| kind.is_dir());
-        let left_out = name.starts_with(b".") && name != b".github" || name == b"node_modules";
-        entry.depth() == 0 || !folder || !left_out
+        entry.depth() == 0 || !folder || has_notes(entry.file_name())
     });
+    let files = regular(root, &walk).take_while(|_| !stop.load(Ordering::Relaxed));
+    files.filter(|path| is_note(path)).take(MAX_FILES)
+}
+
+/// Whether notes in a folder of this name are found.
+fn has_notes(folder: &OsStr) -> bool {
+    let name = folder.as_encoded_bytes();
+    name == b".github" || !name.starts_with(b".") && name != b"node_modules"
+}
+
+/// Whether [`notes`] finds a file with this path in the workspace.
+pub(crate) fn finds_note(path: &Path) -> bool {
+    is_note(path) && path.parent().into_iter().flatten().all(has_notes)
+}
+
+/// Whether the name is one of a Markdown file.
+pub(crate) fn is_note(path: &Path) -> bool {
     let kinds = ["md", "mdx", "markdown"];
-    let note = |path: &PathBuf| {
-        let kind = path.extension();
-        kind.is_some_and(|kind| kinds.iter().any(|known| kind.eq_ignore_ascii_case(known)))
-    };
-    regular(root, &walk).filter(note).take(MAX_FILES).collect()
+    let kind = path.extension();
+    kind.is_some_and(|kind| kinds.iter().any(|known| kind.eq_ignore_ascii_case(known)))
 }
 
 /// The regular files that are found, by path in `root`. Symbolic links are not followed.
@@ -362,10 +379,10 @@ fn file_rows(root: &Path, files: &[PathBuf], recent: &[PathBuf], query: &str) ->
     let mut rows = vec![];
     let typed = Path::new(query);
     if typed.is_absolute()
-        && let Ok(inside) = typed.strip_prefix(root)
-        && root.join(inside).is_file()
+        && let Some(inside) = spelling::within(root, typed)
+        && root.join(&inside).is_file()
     {
-        rows.push((inside.to_owned(), "Open file"));
+        rows.push((spelling::on_disk(root, &inside), "Open file"));
     }
     let recent: Vec<&PathBuf> = recent
         .iter()
@@ -626,9 +643,12 @@ impl Search {
         Some(hit.place(text))
     }
 
-    /// Another file was opened instead.
-    pub(crate) fn opened(&mut self, path: &Path) {
-        self.chosen.take_if(|hit| hit.path != path);
+    /// Drops the match if another file than its own was opened, which now has the name `path`.
+    pub(crate) fn opened(&mut self, told: &Path, path: &Path) {
+        self.chosen.take_if(|hit| hit.path != told);
+        if let Some(hit) = &mut self.chosen {
+            path.clone_into(&mut hit.path);
+        }
     }
 
     /// Ends a scan that nobody sees. The panel starts it again when it comes back.
@@ -2091,6 +2111,11 @@ mod tests {
         let typed = root.path().join("main.rs").display().to_string();
         let (rows, _) = file_rows(root.path(), &files, &recent, &typed);
         assert_eq!(rows[0], (PathBuf::from("main.rs"), "Open file"));
+        if cfg!(not(target_os = "linux")) {
+            // The disk finds it in any letter case, and tells its name.
+            let (rows, _) = file_rows(root.path(), &files, &recent, &typed.to_uppercase());
+            assert_eq!(rows[0], (PathBuf::from("main.rs"), "Open file"));
+        }
         let (rows, _) = file_rows(root.path(), &files, &recent, "/elsewhere/main.rs");
         assert!(rows.iter().all(|(_, section)| *section != "Open file"));
     }

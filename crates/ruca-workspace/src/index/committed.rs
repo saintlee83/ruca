@@ -66,7 +66,10 @@ pub fn blame_at(worktree: &Path, path: &Path, known: Option<&str>) -> io::Result
     {
         return Err(invalid("Choose a registered Git worktree root"));
     }
-    blame(&repo, path, known)
+    let named = crate::spelling::in_index(worktree, &[path])?
+        .pop()
+        .flatten();
+    blame(&repo, named.as_deref().unwrap_or(path), known)
 }
 
 /// An invalid selector is an input error. Missing history or local objects have a wire-result kind.

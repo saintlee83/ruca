@@ -33,6 +33,7 @@ mod import;
 pub mod index;
 pub mod migration;
 pub mod slack;
+pub mod spelling;
 pub mod ssh_config;
 pub use index::{
     BranchAction, GitInspect, SequenceOperation, change_branch, commit_staged, inspect_git,

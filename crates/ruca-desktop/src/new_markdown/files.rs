@@ -5,7 +5,7 @@ use crate::{
 };
 use cap_fs_ext::{DirExt, FollowSymlinks, MetadataExt, OpenOptionsFollowExt};
 use cap_std::fs::{Dir, File, OpenOptions};
-use ruca_workspace::file_import::publish::move_new;
+use ruca_workspace::{file_import::publish::move_new, spelling};
 use std::{
     io::{self, Write},
     path::{Component, Path, PathBuf},
@@ -210,7 +210,7 @@ pub(super) fn destination(
         return Err(outside());
     }
     let relative = if folder.is_absolute() {
-        folder.strip_prefix(workspace).map_err(|_| outside())?
+        &spelling::within(workspace, folder).ok_or_else(outside)?
     } else {
         folder
     };
@@ -219,7 +219,7 @@ pub(super) fn destination(
     for part in relative.components() {
         let part = match part {
             Component::CurDir => continue,
-            Component::Normal(name) if !name.eq_ignore_ascii_case(".git") => name,
+            Component::Normal(name) if !spelling::is_git(name) => name,
             _ => return Err(outside()),
         };
         path.push(part);

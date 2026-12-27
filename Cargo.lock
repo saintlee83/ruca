@@ -5525,6 +5525,7 @@ dependencies = [
  "tempfile",
  "tokio",
  "toml_edit 0.20.2",
+ "unicode-normalization",
  "uuid",
  "which",
  "windows-sys 0.61.2",

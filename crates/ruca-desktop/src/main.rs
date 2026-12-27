@@ -1124,6 +1124,7 @@ struct Desktop {
     tree_row: usize,
     file_copy: right_sidebar::file_copy::FileCopy,
     note_index: workbench::note_links::NoteIndex,
+    note_moves: workbench::note_moves::NoteMoves,
     note_pictures: workbench::note_pictures::NotePictures,
     /// What was renamed, moved or deleted in the explorer of the open workspace.
     tree_history: right_sidebar::steps::History,
@@ -1477,6 +1478,7 @@ impl Desktop {
             tree_keys: false,
             file_copy: Default::default(),
             note_index: Default::default(),
+            note_moves: Default::default(),
             note_pictures: Default::default(),
             tree_history: Default::default(),
             bin: right_sidebar::put_back::system(),
@@ -1787,6 +1789,7 @@ impl Desktop {
     /// Builds the workspace's tab strip the first time it is opened: the strip of the last run
     /// without what is gone since, followed by sessions started elsewhere.
     fn restore_sessions(&mut self, workspace: &Path) -> io::Result<()> {
+        self.respell_tabs(workspace);
         if let Some(tabs) = self.benches.get_mut(workspace) {
             // The explorer and its watcher are new on every visit. A working
             // file may have changed while this workspace was not observed.
@@ -1807,6 +1810,7 @@ impl Desktop {
         let known = owners.restore(&self.sessions, workspace, &mut self.legacy_pane_owners)?;
         let strip = self.saved_strip(workspace, known, true)?;
         self.benches.insert(workspace.to_owned(), strip);
+        self.respell_tabs(workspace);
         Ok(())
     }
 
@@ -2140,12 +2144,8 @@ impl Desktop {
         self.open_failed = None;
         match chosen {
             "Open anyway" | "Retry" => {
-                self.open_document_in_group(
-                    path.clone(),
-                    second,
-                    previews,
-                    chosen == "Open anyway",
-                );
+                let anyway = chosen == "Open anyway";
+                let path = self.open_document_in_group(path, second, previews, anyway);
                 if !previews {
                     self.focus_opened_file(ctx, &workspace, &path);
                 }
@@ -3800,6 +3800,7 @@ impl Desktop {
         self.follow_disk(ctx);
         self.poll_file_paste(ctx);
         self.poll_note_pictures(ctx);
+        self.read_headings(ctx);
         #[cfg(unix)]
         self.sync_agent_hooks(ctx);
         if ruca_sessions::chat::shell_env::take_fresh() {
@@ -4030,6 +4031,7 @@ impl Desktop {
         self.file_copy.finish_frame(ctx);
         self.finish_put_back(ctx);
         self.finish_trash();
+        self.note_moves_frame(ctx);
         focus::finish(ctx, self.app_menu.is_open(ctx));
         // At most once a second: a sidebar drag changes the state on every frame. A window
         // about to close has no later frame to save in.
@@ -4058,6 +4060,7 @@ impl eframe::App for Desktop {
         self.chat_text.finish();
         self.file_copy.finish_writes();
         self.note_pictures.finish();
+        self.note_moves.finish();
         self.finish_deletion();
         self.end_rewinds();
         self.finish_conflicts();

@@ -1,16 +1,21 @@
 //! The notes a `[[Note]]` can lead to: which there are in the workspace, and the list of them
-//! below the caret while such a link is typed.
-use super::{controls, egui, theme, typing::Edit};
+//! below the caret while such a link is typed. Behind a `#` it lists the headings of the note.
+use super::{Desktop, controls, egui, theme, typing::Edit};
 use crate::{
+    document::{self, Document},
     job::Job,
-    markdown::{self, notes::MAX_TARGET, notes::Notes},
+    markdown::{
+        self,
+        notes::{Heading, MAX_TARGET, Notes, written},
+    },
     search,
 };
 use egui::{Context, Event, Key, Ui, text::CCursor, text_edit::TextEditOutput, vec2};
 use std::{
+    io,
     ops::Range,
     path::{Path, PathBuf},
-    sync::Arc,
+    sync::{Arc, atomic::AtomicBool},
     time::{Duration, Instant},
 };
 
@@ -29,6 +34,18 @@ pub(crate) struct NoteIndex {
     stale: bool,
     listing: Option<Job<(Notes, Duration)>>,
     rested: Option<Instant>,
+    headings: Headings,
+}
+
+/// The headings of the note that a link being typed leads to, read off the UI thread.
+#[derive(Default)]
+struct Headings {
+    note: PathBuf,
+    /// The note has to be read, for the first time or again.
+    due: bool,
+    /// As last read.
+    list: Option<Arc<Vec<Heading>>>,
+    reading: Option<Job<Vec<Heading>>>,
 }
 
 impl NoteIndex {
@@ -58,7 +75,8 @@ impl NoteIndex {
                 let root = root.to_owned();
                 self.listing = Some(Job::start(ctx, move || {
                     let began = Instant::now();
-                    let notes = Notes::new(search::notes(&root));
+                    let notes = search::notes(&root, &AtomicBool::default()).collect();
+                    let notes = Notes::new(notes);
                     Ok((notes, began.elapsed()))
                 }));
             } else {
@@ -67,6 +85,65 @@ impl NoteIndex {
         }
         self.notes.clone()
     }
+
+    /// The headings of `note`, read `anew` or as they are known. None until they are.
+    fn headings(&mut self, ctx: &Context, note: &Path, anew: bool) -> Option<Arc<Vec<Heading>>> {
+        let headings = &mut self.headings;
+        if headings.note != note {
+            *headings = Headings {
+                note: note.to_owned(),
+                ..Default::default()
+            };
+        }
+        if anew || headings.list.is_none() && headings.reading.is_none() {
+            headings.due = true;
+            ctx.request_repaint();
+        }
+        headings.list.clone()
+    }
+}
+
+impl Desktop {
+    /// Reads the headings that a list in an editor asked for, with the note's unsaved edits.
+    pub(crate) fn read_headings(&mut self, ctx: &Context) {
+        let headings = &mut self.note_index.headings;
+        if let Some(read) = headings.reading.as_ref().and_then(Job::poll) {
+            headings.reading = None;
+            // A note that cannot be read has none to choose from.
+            headings.list = Some(Arc::new(read.unwrap_or_default()));
+        }
+        let Some(explorer) = self.explorer.as_ref().filter(|_| headings.due) else {
+            return;
+        };
+        headings.due = false;
+        let note = headings.note.clone();
+        let mut open = explorer.documents.iter();
+        let draft = open.find(|doc| doc.path == note && doc.dirty());
+        let (draft, root) = (draft.map(|doc| doc.text.clone()), explorer.root.clone());
+        headings.reading = Some(Job::start(ctx, move || {
+            let text = match draft {
+                Some(text) => text,
+                None => read(&root, &note)?,
+            };
+            Ok(markdown::notes::headings(&text))
+        }));
+    }
+}
+
+/// The text of a note, as long as the editor takes it.
+pub(super) fn read(root: &cap_std::fs::Dir, note: &Path) -> io::Result<String> {
+    Document::decode_original(&document::read_file(root, note, document::MAX_BYTES)?)
+}
+
+/// What the list offers.
+#[derive(Clone)]
+struct Row {
+    name: String,
+    /// What tells it from others of the name.
+    detail: String,
+    /// What is written for it.
+    with: String,
+    heading: bool,
 }
 
 /// The list below the caret.
@@ -80,10 +157,14 @@ pub(super) struct Offer {
     off: bool,
     /// What the rows are for.
     query: String,
+    /// How much of that is before the heading being typed, and the note whose headings are listed.
+    before: usize,
+    headed: Option<PathBuf>,
     notes: Option<Arc<Notes>>,
-    rows: Vec<usize>,
-    /// How many notes there are for it in all.
-    total: usize,
+    headings: Option<Arc<Vec<Heading>>>,
+    rows: Vec<Row>,
+    /// Says how many more there are.
+    more: Option<String>,
     marked: usize,
     /// The marked row may be out of view.
     moved: bool,
@@ -147,24 +228,32 @@ impl Offer {
                 self.off = true;
             }
             _ => {
-                let (notes, note) = (self.notes.take()?, self.rows[self.marked]);
+                let row = self.rows.swap_remove(self.marked);
+                let offer = std::mem::take(self);
                 // Another program may have written the file since.
-                let start = begun(text, caret.start).filter(|start| Some(*start) == self.start);
-                *self = Self::default();
-                return Some(accept(text, start?, caret.end, notes.link(note)));
+                let start = begun(text, caret.start).filter(|start| Some(*start) == offer.start)?;
+                if !row.heading {
+                    return Some(accept(text, start, caret.end, &row.with, &['#', '|']));
+                }
+                let note = &offer.query[..offer.before];
+                let same = text[start..caret.start].starts_with(note);
+                let start = start + note.len();
+                return same.then(|| accept(text, start, caret.end, &row.with, &['|']));
             }
         }
         None
     }
 
-    /// Looks again at the target the caret is in. It has to be `typed` for the list to open.
+    /// Looks again at the target the caret is in, which is one of the document `own`. It has to
+    /// be `typed` for the list to open.
     pub fn update(
         &mut self,
+        ctx: &Context,
         text: &str,
         caret: Option<usize>,
-        typed: bool,
-        composing: bool,
-        notes: impl FnOnce(bool) -> Option<Arc<Notes>>,
+        [typed, composing]: [bool; 2],
+        index: &mut NoteIndex,
+        [root, own]: [&Path; 2],
     ) {
         let begun = caret.and_then(|caret| Some((begun(text, caret)?, caret)));
         let fresh = begun.map(|(start, _)| start) != self.start;
@@ -184,41 +273,75 @@ impl Offer {
         }
         let query = &text[start..caret];
         self.chars = query.chars().count();
-        let Some(notes) = notes(fresh) else {
+        index.stale |= fresh;
+        let Some(notes) = index.get(ctx, root) else {
             return;
         };
-        let known = self.notes.as_ref();
+        // One that is all heading leads to one of its own document.
+        let headed = match query.strip_prefix('#') {
+            Some(heading) => Some((own, heading)),
+            None => notes
+                .headed(query)
+                .map(|(note, heading)| (&*note.path, heading)),
+        };
+        let headings = headed.and_then(|(note, _)| {
+            let anew = self.headed.as_deref() != Some(note);
+            index.headings(ctx, note, anew)
+        });
+        self.headed = headed.map(|(note, _)| note.to_owned());
         let same = self.query == query;
-        if same && known.is_some_and(|known| Arc::ptr_eq(known, &notes)) {
+        if same
+            && known(&self.notes) == Some(Arc::as_ptr(&notes))
+            && known(&self.headings) == known(&headings)
+        {
             return;
         }
-        let (rows, total) = notes.offer(query, ROWS);
+        let heading = headed.map_or("", |(_, heading)| heading);
+        let mut rows = vec![];
+        let titles = headings.as_deref().map_or(0, |list| {
+            let (found, total) = titled(list, heading);
+            rows.extend(found);
+            total
+        });
+        let room = ROWS - rows.len();
+        let (found, named) = notes.offer(query, room);
+        rows.extend(found.into_iter().map(|at| {
+            let note = notes.get(at);
+            Row {
+                name: note.name().to_owned(),
+                detail: note.shown.clone(),
+                with: written(notes.link(at)),
+                heading: false,
+            }
+        }));
         if rows.is_empty() && composing && !self.rows.is_empty() {
             // Half a syllable is in no name yet.
             return;
         }
-        // The same note stays marked when only the files were listed again.
-        let marked = known
-            .filter(|_| same && !self.rows.is_empty())
-            .and_then(|known| {
-                let path = &known.get(self.rows[self.marked]).path;
-                rows.iter().position(|row| notes.get(*row).path == *path)
-            });
+        // The same row stays marked when only the files were listed again.
+        let marked = self.rows.get(self.marked).filter(|_| same).and_then(|old| {
+            let new = |row: &Row| (&row.name, &row.detail) == (&old.name, &old.detail);
+            rows.iter().position(new)
+        });
         self.marked = marked.unwrap_or_default();
         self.moved = true;
+        self.more = if titles > ROWS {
+            Some(format!("{ROWS} of {titles} headings"))
+        } else {
+            (named > room).then(|| format!("{room} of {named} notes"))
+        };
+        self.before = query.len() - heading.len();
         self.query = query.to_owned();
-        (self.rows, self.total, self.notes) = (rows, total, Some(notes));
+        (self.rows, self.notes, self.headings) = (rows, Some(notes), headings);
     }
 
     /// Draws the list at the target in the field `output`. Tells whether a row was pressed,
     /// which is then the marked one.
     pub fn show(&mut self, ui: &Ui, output: &TextEditOutput) -> bool {
-        let (Some(notes), Some(caret)) = (&self.notes, output.state.cursor.char_range()) else {
+        let caret = output.state.cursor.char_range();
+        let Some(caret) = caret.filter(|_| !self.rows.is_empty()) else {
             return false;
         };
-        if self.rows.is_empty() {
-            return false;
-        }
         let place = |at: usize| {
             let at = output.galley.pos_from_cursor(CCursor::new(at));
             at.translate(output.galley_pos.to_vec2())
@@ -255,16 +378,16 @@ impl Offer {
             egui::ScrollArea::vertical()
                 .max_height(8. * (ROW + 1.))
                 .show(ui, |ui| {
-                    for (index, note) in self.rows.iter().map(|at| notes.get(*at)).enumerate() {
+                    for (index, offered) in self.rows.iter().enumerate() {
                         let marked = index == self.marked;
-                        let label = format!("{}, {}", note.name(), note.shown);
+                        let label = format!("{}, {}", offered.name, offered.detail);
                         let (rect, row) = controls::row(ui, ROW, marked, true, fill, &label);
                         let middle = rect.left_center();
                         let used = controls::text(
                             ui,
                             middle + vec2(8., 0.),
                             rect.width() * 0.6,
-                            note.name(),
+                            &offered.name,
                             theme::sans(13.),
                             p.foreground,
                         );
@@ -272,7 +395,7 @@ impl Offer {
                             ui,
                             middle + vec2(18. + used, 0.),
                             rect.width() - used - 26.,
-                            &note.shown,
+                            &offered.detail,
                             theme::sans(11.5),
                             p.muted_foreground,
                         );
@@ -287,8 +410,7 @@ impl Offer {
                         }
                     }
                 });
-            if self.total > self.rows.len() {
-                let more = format!("{} of {} notes", self.rows.len(), self.total);
+            if let Some(more) = &self.more {
                 ui.horizontal(|ui| {
                     // In line with the names.
                     ui.add_space(8.);
@@ -310,15 +432,38 @@ impl Offer {
     }
 }
 
-/// Puts `target` in the place of the one from `start` on. The rest of an old one goes with it,
-/// but not its heading or its other text. The caret goes behind the link.
-fn accept(text: &str, start: usize, caret: usize, target: &str) -> Edit {
+fn known<T>(list: &Option<Arc<T>>) -> Option<*const T> {
+    list.as_ref().map(Arc::as_ptr)
+}
+
+/// The first of the headings for one of which `typed` is written, those that begin with it before
+/// those that hold it, and how many there are in all.
+fn titled(headings: &[Heading], typed: &str) -> (Vec<Row>, usize) {
+    let typed = search::fold(typed.trim());
+    let place = |heading: &Heading| search::fold(&heading.title).find(&typed);
+    let found = headings.iter().filter_map(|h| Some((place(h)? > 0, h)));
+    let mut found: Vec<_> = found.collect();
+    found.sort_by_key(|(inside, _)| *inside);
+    let rows = found.iter().take(ROWS).map(|(_, heading)| Row {
+        name: heading.title.clone(),
+        detail: format!("Heading {}", heading.level),
+        with: heading.name.clone(),
+        heading: true,
+    });
+    (rows.collect(), found.len())
+}
+
+/// Puts `target` in the place of the one from `start` on. The rest of an old one goes with it up
+/// to one of `kept`: a heading or its other text. The caret goes behind the link.
+fn accept(text: &str, start: usize, caret: usize, target: &str, kept: &[char]) -> Edit {
     let rest = text[caret..].split(['\n', '\r']).next().unwrap_or_default();
     let close = rest.find(['[', ']']);
     let close = close.filter(|close| rest[*close..].starts_with("]]"));
     let (end, with) = match close {
         Some(close) => {
-            let old = rest[..close].find(['#', '|']).unwrap_or(close);
+            let old = rest[..close].find(kept).unwrap_or(close);
+            // In a table the other text is behind `\|`.
+            let old = old - usize::from(old < close && rest[..old].ends_with('\\'));
             (
                 caret + close + 2,
                 format!("{target}{}]]", &rest[old..close]),

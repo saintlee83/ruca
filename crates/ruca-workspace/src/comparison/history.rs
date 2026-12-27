@@ -1,14 +1,11 @@
 //! Read-only Git Graph queries. Resolve choices from local refs and keep
 //! revision arguments separate from Git's path and option parsers.
-use super::{
-    command, current_head,
-    file::{AS_NAMED, valid_path},
-    root,
-};
+use super::{command, current_head, file::valid_path, root};
 use crate::{
     Changes,
     changes::{bounded_output, complete_patch},
     invalid,
+    spelling::AS_NAMED,
 };
 use std::{
     collections::BTreeSet,

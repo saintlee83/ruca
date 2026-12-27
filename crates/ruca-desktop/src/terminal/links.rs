@@ -3,6 +3,7 @@
 use super::{Link, cells::Line};
 use cap_std::fs::Dir;
 use regex::Regex;
+use ruca_workspace::spelling;
 use std::{
     ops::Range,
     path::{Component, Path, PathBuf},
@@ -72,7 +73,7 @@ fn ordinary(name: &std::ffi::OsStr) -> bool {
     if name.to_string_lossy().contains(':') || name.to_string_lossy().ends_with(['.', ' ']) {
         return false;
     }
-    !name.eq_ignore_ascii_case(".git")
+    !spelling::is_git(name)
 }
 
 impl Workspace<'_> {
@@ -87,9 +88,9 @@ impl Workspace<'_> {
         }
         let printed = Path::new(name);
         let relative = if printed.is_absolute() {
-            printed.strip_prefix(self.path).ok()?.to_owned()
+            spelling::within(self.path, printed)?
         } else {
-            cwd.strip_prefix(self.path).ok()?.join(printed)
+            spelling::within(self.path, cwd)?.join(printed)
         };
         let mut path = PathBuf::new();
         for component in relative.components() {
@@ -105,8 +106,12 @@ impl Workspace<'_> {
         if relative != path && self.root.canonicalize(&relative).ok()? != path {
             return None;
         }
-        let source = Source { path, position };
-        source.available(self.root).then_some(source)
+        let mut source = Source { path, position };
+        // An agent composes Hangul that the disk can keep in parts.
+        source.available(self.root).then(|| {
+            source.path = spelling::on_disk(self.path, &source.path);
+            source
+        })
     }
 }
 

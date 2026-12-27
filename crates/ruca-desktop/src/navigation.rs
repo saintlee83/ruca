@@ -148,19 +148,34 @@ impl Desktop {
         }
     }
 
+    /// Opens a file told by the tree, Git, a search or an agent, and returns the name that its tab
+    /// has.
     pub(crate) fn open_document_in_group(
         &mut self,
-        path: PathBuf,
+        told: PathBuf,
         second: bool,
         previews: bool,
         read_only: bool,
-    ) {
+    ) -> PathBuf {
         self.page = crate::Page::Workbench;
-        self.search.opened(&path);
         let Some(workspace) = &self.workspace else {
-            return;
+            return told;
         };
         let tabs = self.benches.entry(workspace.clone()).or_default();
+        let path = match &self.explorer {
+            Some(explorer) => explorer.spelled(&told),
+            None => told.clone(),
+        };
+        if path != told {
+            // What was asked for the file before it opens goes to the name it has.
+            if self.previews.remove(&told) {
+                self.previews.insert(path.clone());
+            }
+            if let Some(mode) = tabs.changes.remove(&told) {
+                tabs.changes.insert(path.clone(), mode);
+            }
+        }
+        self.search.opened(&told, &path);
         // Show Beside has no second strip yet. Promote its visible tab
         // only after an open succeeds, including Retry and Open anyway.
         // An existing tab in the first group still belongs to that group.
@@ -179,11 +194,11 @@ impl Desktop {
             && !self.search.waits_for(&path)
             && !tabs.changes.contains_key(&path)
         {
-            reveal(tabs, Tab::Image(path));
-            return;
+            reveal(tabs, Tab::Image(path.clone()));
+            return path;
         }
         let Some(e) = self.explorer.as_mut() else {
-            return;
+            return path;
         };
         let fresh = !e.documents.iter().any(|d| d.path == path);
         let slot = tabs
@@ -224,7 +239,7 @@ impl Desktop {
             };
             self.open_failed = Some(FailedOpen {
                 workspace: workspace.clone(),
-                path,
+                path: path.clone(),
                 second,
                 previews,
                 why,
@@ -240,21 +255,22 @@ impl Desktop {
                 if !replaced && let Some(at) = tabs.diff_preview(second) {
                     tabs.replace_tab(at, Tab::File(path.clone()));
                     tabs.focus(at);
-                    tabs.preview = Some(path);
-                    return;
+                    tabs.preview = Some(path.clone());
+                    return path;
                 }
                 if replaced && let Some(at) = slot {
                     tabs.replace_tab(at, Tab::File(path.clone()));
                     tabs.focus(at);
-                    tabs.preview = Some(path);
-                    return;
+                    tabs.preview = Some(path.clone());
+                    return path;
                 }
                 tabs.preview = Some(path.clone());
             } else if !previews && tabs.preview.as_ref() == Some(&path) {
                 tabs.preview = None;
             }
-            reveal(tabs, Tab::File(path));
+            reveal(tabs, Tab::File(path.clone()));
         }
+        path
     }
 
     pub fn finish_navigation(&mut self, ctx: &egui::Context) {
@@ -458,13 +474,8 @@ impl Desktop {
                         Some("The linked file is no longer available in this workspace.".into());
                     return;
                 }
-                let path = file.path;
-                self.open_document_in_group(
-                    path.clone(),
-                    second,
-                    self.settings.preview_tabs,
-                    false,
-                );
+                let previews = self.settings.preview_tabs;
+                let path = self.open_document_in_group(file.path, second, previews, false);
                 if let Some(position) = file.position
                     && let Some(tabs) = self.benches.get(&workspace)
                     && matches!(tabs.front(), Some(Tab::File(open)) if *open == path)
@@ -480,7 +491,7 @@ impl Desktop {
                 second,
             } => {
                 if self.workspace.as_ref() == Some(&workspace) {
-                    self.open_document_in_group(path.clone(), second, false, false);
+                    let path = self.open_document_in_group(path, second, false, false);
                     self.focus_opened_file(ctx, &workspace, &path);
                 }
             }

@@ -5,7 +5,7 @@ use super::{
     history::valid_id,
     line, root,
 };
-use crate::{changes::bounded_bytes, invalid};
+use crate::{changes::bounded_bytes, invalid, spelling::AS_NAMED};
 use std::{
     io::{self, Read},
     path::Path,
@@ -38,7 +38,7 @@ fn pull_object(repo: &Path, base: Option<&str>, head: &str, path: &str) -> io::R
         Some(base) => format!("{}:{path}", line(repo, &["merge-base", base, head])?),
         None => format!("{head}:{path}"),
     };
-    line(repo, &["cat-file", "-t", &object])?;
+    line(repo, &["-c", AS_NAMED, "cat-file", "-t", &object])?;
     Ok(object)
 }
 
@@ -83,7 +83,9 @@ pub fn read(
                 })?,
             _ => return Err(invalid("Invalid Git object ID.")),
         };
-        bounded_bytes(command(&repo).args(["cat-file", "blob", &object]), LIMIT)?
+        let mut git = command(&repo);
+        git.args(["-c", AS_NAMED, "cat-file", "blob", &object]);
+        bounded_bytes(&mut git, LIMIT)?
     };
     if truncated {
         return Err(invalid("This file is over 16 MiB, too large to show."));

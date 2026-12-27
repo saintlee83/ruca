@@ -33,14 +33,30 @@ fn list(h: &mut Window) {
     }
 }
 
+/// Goes on until the headings of a note are in the list.
+fn headed(h: &mut Window) {
+    let until = Instant::now() + Duration::from_secs(10);
+    while !rows(h).iter().any(|row| row.contains(" (Heading ")) {
+        assert!(Instant::now() < until, "the headings were never read");
+        std::thread::sleep(Duration::from_millis(5));
+        h.run_steps(1);
+    }
+}
+
 /// The names in the list below the caret, the marked one with a `>`.
 fn rows(h: &Window) -> Vec<String> {
     let rows = h.query_all_by_role(Role::Button);
     let rows = rows.filter_map(|node| {
         let label = node.accesskit_node().label()?;
         let (name, path) = label.split_once(", ")?;
-        path.contains(".m").then_some(())?;
+        let heading = path.starts_with("Heading ");
+        (heading || path.contains(".m")).then_some(())?;
         let marked = node.accesskit_node().toggled() == Some(egui::accesskit::Toggled::True);
+        let name = if heading {
+            format!("{name} ({path})")
+        } else {
+            name.to_owned()
+        };
         Some(format!("{}{name}", if marked { ">" } else { "" }))
     });
     rows.collect()
@@ -406,5 +422,106 @@ fn a_korean_name_is_found_as_it_is_typed_on_a_mac() -> io::Result<()> {
     set(&mut h, "start.md", "|");
     mac.types(&mut h, &korean("[[회의⌫⌫"), 1);
     assert_eq!(rows(&h), [">회사", "회의"]);
+    Ok(())
+}
+
+#[test]
+fn the_headings_of_a_note_are_listed_behind_its_name() -> io::Result<()> {
+    let temp = tempfile::tempdir()?;
+    let mut h = workspace(temp.path(), "start.md", "", &["docs/Plan.md", "C# x.md"])?;
+    let plan = "---\ntitle: x\n---\n# Part one\n\n## The *second* part\n\n```\n# code\n```\n\n# a_b *c* [d]\n";
+    let folder = h.state().workspace.clone().unwrap();
+    fs::write(folder.join("docs/Plan.md"), plan)?;
+    set(&mut h, "start.md", "See |\n");
+    write(&mut h, "[[plan#");
+    headed(&mut h);
+    let all = [
+        ">Part one (Heading 1)",
+        "The second part (Heading 2)",
+        "a_b c [d] (Heading 1)",
+    ];
+    assert_eq!(rows(&h), all);
+    write(&mut h, "part");
+    assert_eq!(rows(&h), all[..2], "the first begins with it");
+    press(&mut h, DOWN);
+    press(&mut h, ENTER);
+    // The name stays as it was written.
+    assert_eq!(shown(&h, "start.md"), "See [[plan#The second part]]|\n");
+    assert!(source(&h, "start.md").has_focus());
+    press(&mut h, UNDO);
+    assert_eq!(shown(&h, "start.md"), "See [[plan#part|]]\n");
+
+    // Another heading takes the place of the old one, and the other text stays.
+    for (before, typed, after) in [
+        (
+            "[[docs/Plan#|Old#x|text]]",
+            "a_",
+            "[[docs/Plan#a_b c d|text]]",
+        ),
+        (
+            "|a|\n|-|\n|[[Plan#|\\|text]]|",
+            "p",
+            "|a|\n|-|\n|[[Plan#Part one\\|text]]|",
+        ),
+    ] {
+        // The caret is behind the `#`.
+        let at = before.find("#|").unwrap() + 1;
+        let text = [&before[..at], &before[at + 1..]].concat();
+        h.state_mut().explorer.as_mut().unwrap().documents[1].text = text;
+        let caret = before[..at].chars().count();
+        super::brackets::select(&mut h, "start.md", caret, caret);
+        write(&mut h, typed);
+        headed(&mut h);
+        press(&mut h, ENTER);
+        assert_eq!(texts(&h)[1], after);
+    }
+
+    // A `#` in the name of a note is one too, and the headings of a note that is gone are none.
+    set(&mut h, "start.md", "|");
+    write(&mut h, "[[C#");
+    assert_eq!(rows(&h), [">C# x"]);
+    press(&mut h, ENTER);
+    assert_eq!(shown(&h, "start.md"), "[[C# x.md]]|");
+    fs::remove_file(folder.join("docs/Plan.md"))?;
+    set(&mut h, "start.md", "|");
+    write(&mut h, "[[Plan#");
+    h.run_steps(30);
+    assert_eq!(rows(&h), [""; 0]);
+    Ok(())
+}
+
+#[test]
+fn the_headings_of_the_document_itself_are_listed_and_followed() -> io::Result<()> {
+    let temp = tempfile::tempdir()?;
+    let mut h = workspace(temp.path(), "start.md", "", &["Other.md"])?;
+    let long = "A line.\n\n".repeat(60);
+    // Not saved yet.
+    set(
+        &mut h,
+        "start.md",
+        &format!("|\n\n# First\n\n{long}# 둘째 Part\n\nBelow it.\n\n{long}"),
+    );
+    write(&mut h, "[[#");
+    headed(&mut h);
+    assert_eq!(rows(&h), [">First (Heading 1)", "둘째 Part (Heading 1)"]);
+    write(&mut h, "part");
+    press(&mut h, ENTER);
+    let text = texts(&h)[1].to_owned();
+    assert!(
+        text.starts_with("[[#둘째 Part]]\n"),
+        "{:?}",
+        text.lines().next()
+    );
+
+    if let Some(field) = h.ctx.memory(|m| m.focused()) {
+        h.ctx.memory_mut(|m| m.surrender_focus(field));
+    }
+    h.state_mut().previews.insert("start.md".into());
+    h.run_steps(4);
+    h.get_by_label("#둘째 Part").click();
+    h.run_steps(30);
+    assert_eq!(h.state().error, None);
+    let top = h.get_by_label("Below it.").rect().top();
+    assert!((0.0..260.0).contains(&top), "it is drawn at {top}");
     Ok(())
 }

@@ -6,6 +6,7 @@ use crate::document::{Document, FileIdentity};
 use crate::job::Job;
 use cap_std::fs::{Dir, OpenOptions};
 use listing::{Listed, Reader};
+use ruca_workspace::spelling;
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsString;
 use std::fs;
@@ -221,21 +222,40 @@ const MARKS_LIMIT: Duration = Duration::from_secs(60);
 /// Git's marks of the workspace's changed, untracked and ignored paths. Best effort: outside
 /// a repository, or without Git, there are none. An error only when Git took longer than `limit`.
 fn git_marks(workspace: &Path, limit: Duration) -> io::Result<BTreeMap<PathBuf, char>> {
-    let out = sparse::comparing(workspace).and_then(|mut git| {
-        git.args([
-            "status",
-            "--porcelain=v1",
-            "-z",
-            "--ignored=matching",
-            "--untracked-files=normal",
-        ]);
-        ruca_workspace::output_within(&mut git, limit)
-    });
-    match out {
-        Ok(out) if out.status.success() => Ok(marks_of(&String::from_utf8_lossy(&out.stdout))),
-        Err(e) if e.kind() == io::ErrorKind::TimedOut => Err(e),
-        _ => Ok(BTreeMap::new()),
+    let read = |untracked: &str| {
+        let out = sparse::comparing(workspace).and_then(|mut git| {
+            git.args(["status", "--porcelain=v1", "-z", "--ignored=matching"])
+                .arg(untracked);
+            ruca_workspace::output_within(&mut git, limit)
+        });
+        match out {
+            Ok(out) if out.status.success() => Ok(marks_of(&String::from_utf8_lossy(&out.stdout))),
+            Err(e) if e.kind() == io::ErrorKind::TimedOut => Err(e),
+            _ => Ok(BTreeMap::new()),
+        }
+    };
+    let mut marks = read("--untracked-files=normal")?;
+    if leave_out_doubles(workspace, &mut marks) {
+        // A folder that Git has under another name is new as a whole then, and hides in it which
+        // files are.
+        marks = read("--untracked-files=all")?;
+        leave_out_doubles(workspace, &mut marks);
     }
+    // The tree has its names from the disk, which can differ from Git's.
+    let rows = spelling::all_on_disk(workspace, marks.keys().map(PathBuf::as_path));
+    Ok(rows.zip(marks.values().copied()).collect())
+}
+
+/// Takes out what is only new because Git has it under another name. Whether that was a folder.
+fn leave_out_doubles(workspace: &Path, marks: &mut BTreeMap<PathBuf, char>) -> bool {
+    let new = marks.iter().filter(|(_, mark)| **mark == 'U');
+    let doubles = spelling::doubles(workspace, new.filter_map(|(path, _)| path.to_str()));
+    let doubles = doubles.unwrap_or_default().into_iter();
+    let doubles: Vec<PathBuf> = doubles.map(PathBuf::from).collect();
+    for path in &doubles {
+        marks.remove(path);
+    }
+    doubles.iter().any(|path| workspace.join(path).is_dir())
 }
 
 /// Reads `git status --porcelain=v1 -z` into a mark per path.
@@ -627,26 +647,15 @@ impl Explorer {
         Some(doc)
     }
 
-    /// The name of a file as the tree has it. Git can tell it in other letter case, or with
-    /// Hangul composed that the disk keeps in parts, and one file must not open twice.
+    /// The name under which a file opens. Git, an agent or the user can tell it in other letter
+    /// case, or with Hangul composed that the disk keeps in parts, and one file must not open
+    /// twice.
     pub(crate) fn spelled(&self, path: &Path) -> PathBuf {
-        let names = |path: &Path| path.iter().map(copy::reserved_name).collect::<Vec<_>>();
-        let on_disk = |path: &Path| {
-            // A link is not followed, wherever it leads.
-            let found = self.root.symlink_metadata(path);
-            found.ok().filter(|found| found.is_file())?;
-            let full = self.path.join(path).canonicalize().ok()?;
-            let inside = full.strip_prefix(self.path.canonicalize().ok()?).ok()?;
-            (names(inside) == names(path)).then(|| inside.to_owned())
-        };
-        let Some(file) = on_disk(path) else {
-            return path.to_owned();
-        };
-        // It can be open already, by the name that Git gave.
-        let open = self.documents.iter().map(|doc| &doc.path);
-        let mut open = open.filter(|open| names(open) == names(path));
-        let open = open.find(|open| on_disk(open).as_ref() == Some(&file));
-        open.cloned().unwrap_or(file)
+        let mut open = self.documents.iter().map(|doc| &doc.path);
+        // It can be open by the name that it had until something wrote it anew.
+        let open = open.find(|open| spelling::one_file(&self.path, open, path));
+        open.cloned()
+            .unwrap_or_else(|| spelling::on_disk(&self.path, path))
     }
 
     /// The same because the user asked for it, who is told when the workspace cannot be read.
@@ -696,8 +705,15 @@ impl Explorer {
         // shortcut: an entry created at `to` between this check and the move is replaced; use a
         // no-replace rename to lift it.
         // A deleted file can still own the destination in an unsaved editor.
+        let names = |path: &Path| path.iter().map(copy::reserved_name).collect::<PathBuf>();
+        let owned = |doc: &Document| {
+            doc.path.starts_with(&to)
+                || !doc.path.starts_with(from)
+                    && names(&doc.path).starts_with(names(&to))
+                    && self.root.symlink_metadata(&doc.path).is_err()
+        };
         if self.root.symlink_metadata(&to).is_ok() && !self.respelled(from, &to)?
-            || self.documents.iter().any(|doc| doc.path.starts_with(&to))
+            || self.documents.iter().any(owned)
         {
             return Err(io::Error::other("That name is taken in this folder."));
         }

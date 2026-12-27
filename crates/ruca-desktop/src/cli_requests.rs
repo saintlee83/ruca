@@ -16,7 +16,7 @@ use ruca_sessions::{
     Info, Uuid,
     desktop::{self, Command, Done, Pane},
 };
-use ruca_workspace::{Project, Store, canonical_path};
+use ruca_workspace::{Project, Store, canonical_path, spelling};
 use std::{
     collections::BTreeMap,
     io,
@@ -179,7 +179,7 @@ fn find_change(project: &Project, workspace: &Path, path: &Path, staged: bool) -
         ));
     }
     // A deleted file has no canonical path. Git's own list decides what is in the workspace.
-    let name = path.strip_prefix(workspace).unwrap_or(path);
+    let name = spelling::within(workspace, path).unwrap_or_else(|| path.to_owned());
     let name = name.to_str().ok_or_else(|| outside(path))?;
     let name = if cfg!(windows) {
         name.replace('\\', "/")
@@ -361,12 +361,12 @@ impl Desktop {
         match what {
             What::File(file) => {
                 let second = self.active_group(&workspace);
-                self.open_document_in_group(file.path.clone(), second, false, false);
+                let path = self.open_document_in_group(file.path, second, false, false);
                 if self.error.is_none() && self.open_failed.is_none() {
                     if let Some(position) = file.position {
-                        self.go_to(ctx, &workspace, &file.path, position);
+                        self.go_to(ctx, &workspace, &path, position);
                     }
-                    self.focus_opened_file(ctx, &workspace, &file.path);
+                    self.focus_opened_file(ctx, &workspace, &path);
                 }
             }
             What::Diff(target) => {
@@ -423,7 +423,8 @@ impl Desktop {
             }
             What::File(file) => file,
         };
-        let path = file.path;
+        let tree = self.explorer.as_ref().filter(|_| active);
+        let path = tree.map_or_else(|| file.path.clone(), |e| e.spelled(&file.path));
         if is_picture(&path) {
             tabs.insert_behind(Tab::Image(path));
             return Ok(false);
