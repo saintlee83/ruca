@@ -66,6 +66,7 @@ mod tests {
             "/w/\u{1112}\u{1161}\u{11ab}.txt",
             "/w/one\ntwo",
             "/w/9:41.png",
+            "/w/100%.txt",
         ]
         .map(PathBuf::from);
         for text in [
@@ -75,6 +76,7 @@ mod tests {
             "file:///w/It's%20a%20note.md\r\nfile:///w/%ED%95%9C.txt",
             "one\ntwo",
             "9/41.png",
+            "100%.txt\nfile:///w/100%25.txt",
         ] {
             assert!(only_names(text, &files), "{text}");
         }
@@ -84,6 +86,7 @@ mod tests {
             "/other/It's a note.md",
             "https://example.org/It's a note.md",
             "file:///other/\u{d55c}.txt",
+            "file://host/w/100%25.txt",
             "one\ntwo\nthree",
         ] {
             assert!(!only_names(text, &files), "{text}");

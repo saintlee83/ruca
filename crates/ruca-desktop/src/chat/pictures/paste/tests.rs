@@ -703,6 +703,13 @@ fn what_is_typed_or_pasted_with_nothing_focused_goes_to_the_new_chat_in_front() 
         !draft(h, 1).pictures.is_empty() && draft(h, 1).pictures.ready()
     });
     assert!(draft(&h, 0).composer().is_empty() && draft(&h, 0).pictures.is_empty());
+    leave(&mut h);
+    let file = root.path().join("a.txt");
+    fs::write(&file, "a")?;
+    let files = copied(&h, &[file]);
+    h.input_mut().events.push(files);
+    h.run_steps(3);
+    assert!(!draft(&h, 1).documents.is_empty() && draft(&h, 0).documents.is_empty());
 
     // Lists that have the keys without a focus keep them.
     leave(&mut h);

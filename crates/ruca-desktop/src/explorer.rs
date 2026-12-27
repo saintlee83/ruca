@@ -134,9 +134,30 @@ fn copy_in(from: &Path, to: &Path) -> io::Result<()> {
         }
         Ok(())
     } else if meta.is_file() {
-        fs::copy(from, to).map(drop)
+        fs::copy(from, to)?;
+        #[cfg(target_os = "macos")]
+        unlock(to)?;
+        Ok(())
     } else {
         Ok(())
+    }
+}
+
+/// The copy of a file that is locked in the Finder is locked too, so that it could neither get
+/// its name nor be taken away again.
+#[cfg(target_os = "macos")]
+fn unlock(file: &Path) -> io::Result<()> {
+    use std::os::{macos::fs::MetadataExt, unix::ffi::OsStrExt};
+    let flags = file.symlink_metadata()?.st_flags();
+    let locks = libc::UF_IMMUTABLE | libc::UF_APPEND;
+    if flags & locks == 0 {
+        return Ok(());
+    }
+    let file = std::ffi::CString::new(file.as_os_str().as_bytes())?;
+    // SAFETY: the path is a C string that outlives the call.
+    match unsafe { libc::chflags(file.as_ptr(), flags & !locks) } {
+        0 => Ok(()),
+        _ => Err(io::Error::last_os_error()),
     }
 }
 
@@ -168,7 +189,8 @@ pub fn import(workspace: &Path, source: &Path, folder: &Path) -> io::Result<Path
     }
     let stage = tempfile::Builder::new()
         .prefix(".ruca-import-")
-        .tempdir_in(&into)?;
+        .tempdir_in(&into)
+        .map_err(failed)?;
     let copy = stage.path().join(name);
     copy_in(source, &copy).map_err(failed)?;
     for number in 0..10_000 {
@@ -182,7 +204,7 @@ pub fn import(workspace: &Path, source: &Path, folder: &Path) -> io::Result<Path
         }
         match ruca_workspace::rename_new(&copy, &target) {
             Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
-            done => return done.map(|()| folder.join(free)),
+            done => return done.map(|()| folder.join(free)).map_err(failed),
         }
     }
     Err(io::Error::other(format!(
@@ -992,6 +1014,34 @@ mod tests {
             .collect::<io::Result<_>>()?;
         left.sort();
         assert_eq!(left, ["docs", "note copy 2.md", "note copy.md", "note.md"]);
+        Ok(())
+    }
+
+    #[test]
+    #[cfg(target_os = "macos")]
+    fn a_file_locked_in_the_finder_is_copied_in_unlocked() -> io::Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let (root, outside) = (tmp.path().join("w"), tmp.path().join("o"));
+        fs::create_dir(&root)?;
+        fs::create_dir_all(outside.join("kit"))?;
+        let locked = ["note.md", "kit/a.txt"].map(|name| outside.join(name));
+        let lock = |flag: &str| {
+            let mut chflags = std::process::Command::new("chflags");
+            assert!(chflags.arg(flag).args(&locked).status().unwrap().success());
+        };
+        for file in &locked {
+            fs::write(file, "n")?;
+        }
+        lock("uchg");
+        let copied = ["note.md", "kit"].map(|name| import(&root, &outside.join(name), "".as_ref()));
+        lock("nouchg");
+        for file in copied {
+            assert!(root.join(file?).exists());
+        }
+        for name in ["note.md", "kit/a.txt"] {
+            fs::write(root.join(name), "changed")?;
+        }
+        assert_eq!(fs::read_dir(&root)?.count(), 2);
         Ok(())
     }
 

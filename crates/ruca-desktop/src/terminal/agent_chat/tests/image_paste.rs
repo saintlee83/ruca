@@ -304,13 +304,9 @@ fn copied_files_are_typed_as_quoted_paths_and_no_name_presses_a_key() -> io::Res
         };
         let mut typed = format!("ls {start}{}{end}-l", words(&good));
         assert_eq!(owner.input(), typed.as_bytes());
-        let chips: Vec<_> = owner
-            .pane(&h)
-            .images
-            .iter()
-            .map(|chip| &chip.path)
-            .collect();
-        assert_eq!(chips, [&shot]);
+        wait_for_chip(&mut h, &owner);
+        let chips = owner.pane(&h).images.iter().map(|chip| &chip.path);
+        assert_eq!(chips.collect::<Vec<_>>(), [&shot]);
 
         // Enter, the end of a bracketed paste and other control keys are never typed.
         let bad =
@@ -330,6 +326,31 @@ fn copied_files_are_typed_as_quoted_paths_and_no_name_presses_a_key() -> io::Res
         let paste = files(&h, &good, "it's a note");
         assert_eq!(paste, Event::Paste("it's a note".into()));
     }
+    Ok(())
+}
+
+/// Nothing ever writes to the pipe, so that reading it for a preview would not end.
+#[cfg(unix)]
+#[test]
+fn a_file_that_cannot_be_read_does_not_hold_the_window() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let (mut app, path) = window(root.path())?;
+    let owner = Fixture::new(&app, &path)?;
+    let pane = owner.terminal(&app, "agent")?;
+    app.benches
+        .insert(path, Tabs::new(vec![Tab::Terminal(Split::Leaf(pane))], 0));
+    let mut h = terminal_window(app);
+    let copied = ["a.png", "pipe.png"].map(|name| root.path().join(name));
+    fs::write(&copied[0], png()?)?;
+    let mut mkfifo = std::process::Command::new("mkfifo");
+    assert!(mkfifo.arg(&copied[1]).status()?.success());
+    let marker = files(&h, &copied, "a.png\npipe.png");
+    h.input_mut().events.push(marker);
+    h.step();
+    assert_eq!(owner.input(), words(&copied).as_bytes());
+    wait_for_chip(&mut h, &owner);
+    let chips = owner.pane(&h).images.iter().map(|chip| &chip.path);
+    assert_eq!(chips.collect::<Vec<_>>(), [&copied[0]]);
     Ok(())
 }
 

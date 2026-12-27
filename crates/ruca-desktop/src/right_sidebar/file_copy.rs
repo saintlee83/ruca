@@ -256,14 +256,22 @@ impl Desktop {
         let worker = std::thread::Builder::new()
             .name("explorer-import".into())
             .spawn(move || {
-                let (mut copied, mut failed) = (vec![], Ok(()));
+                let (mut copied, mut failed) = (vec![], vec![]);
                 for source in sources {
                     match crate::explorer::import(&root, &source, &folder) {
                         Ok(path) => copied.push(path),
-                        Err(e) => failed = Err(e),
+                        Err(e) => failed.push(e.to_string()),
                     }
                 }
-                (copied, failed)
+                let more = failed.len().saturating_sub(1);
+                let done = failed.into_iter().next().map_or(Ok(()), |mut why| {
+                    if more > 0 {
+                        let items = if more == 1 { "item was" } else { "items were" };
+                        why += &format!("\n{more} more {items} not copied either.");
+                    }
+                    Err(io::Error::other(why))
+                });
+                (copied, done)
             })?;
         self.file_copy.pending = Some(Pending {
             workspace: workspace.to_owned(),

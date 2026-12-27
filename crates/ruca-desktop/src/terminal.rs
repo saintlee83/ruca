@@ -21,6 +21,7 @@ mod search;
 mod selection;
 mod session_title;
 mod work;
+use crate::job::Job;
 use crate::terminal_session::{Attachment, Copied};
 use crate::theme;
 pub(crate) use agent_state::AgentSession;
@@ -145,6 +146,8 @@ pub struct Terminal {
     pub note: Option<(&'static str, Instant)>,
     /// Recent pasted and dropped images, newest last.
     images: Vec<Chip>,
+    /// Pictures whose paths were typed, which are still read.
+    previews: Vec<Job<Vec<std::path::PathBuf>>>,
     pasted: Option<Box<image_paste::Images>>,
     /// Orca's search choices: Case sensitive and Regex.
     pub find_case: bool,
@@ -377,6 +380,7 @@ impl Terminal {
             retry: None,
             note: None,
             images: vec![],
+            previews: vec![],
             pasted: None,
             find_case: false,
             find_regex: false,
@@ -661,25 +665,7 @@ impl Terminal {
         self.error = (words.len() < paths.len()).then(|| {
             "A path was not typed: its name holds characters that are not safe in a shell.".into()
         });
-        // Pictures are kept as chips over the pane, their bytes registered once. More than the
-        // last four are never shown.
-        let pictures = paths.iter().rev().filter(|path| {
-            let picture = path
-                .extension()
-                .and_then(|e| e.to_str())
-                .is_some_and(|e| ["png", "jpg", "jpeg"].contains(&e.to_ascii_lowercase().as_str()));
-            picture && std::fs::metadata(path).is_ok_and(|m| m.len() < 20 << 20)
-        });
-        let pictures: Vec<_> = pictures.take(4).collect();
-        for path in pictures.into_iter().rev() {
-            if let Ok(bytes) = std::fs::read(path) {
-                ctx.include_bytes(image_uri(path), bytes);
-                self.remember_image(Chip {
-                    path: path.to_owned(),
-                    preview: None,
-                });
-            }
-        }
+        self.preview_images(ctx, paths);
         if !words.is_empty() {
             self.paste(&(words.join(" ") + " "));
         }
@@ -1453,6 +1439,34 @@ impl Terminal {
             }
         }
         (opened, response)
+    }
+
+    /// Reads the pictures among `paths`, their bytes registered once, to keep them as chips over
+    /// the pane. They can be on a slow disk, or have to be downloaded first.
+    fn preview_images(&mut self, ctx: &egui::Context, paths: &[std::path::PathBuf]) {
+        let picture = |path: &&std::path::PathBuf| {
+            let kind = path.extension().and_then(|e| e.to_str());
+            kind.is_some_and(|e| ["png", "jpg", "jpeg"].contains(&e.to_ascii_lowercase().as_str()))
+        };
+        let pictures: Vec<_> = paths.iter().filter(picture).cloned().collect();
+        if pictures.is_empty() {
+            return;
+        }
+        let draw = ctx.clone();
+        self.previews.push(Job::start(ctx, move || {
+            let small = |path: &std::path::PathBuf| {
+                std::fs::metadata(path).is_ok_and(|m| m.is_file() && m.len() < 20 << 20)
+            };
+            // More than the last four are never shown.
+            let read = pictures.into_iter().rev().filter(small).take(4);
+            let read = read.filter_map(|path| {
+                draw.include_bytes(image_uri(&path), std::fs::read(&path).ok()?);
+                Some(path)
+            });
+            let mut read: Vec<_> = read.collect();
+            read.reverse();
+            Ok(read)
+        }));
     }
 
     fn remember_image(&mut self, chip: Chip) {

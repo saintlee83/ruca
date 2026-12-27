@@ -222,6 +222,18 @@ impl Terminal {
     }
 
     pub(super) fn finish_image(&mut self) {
+        for job in std::mem::take(&mut self.previews) {
+            let Some(read) = job.poll() else {
+                self.previews.push(job);
+                continue;
+            };
+            for path in read.unwrap_or_default() {
+                self.remember_image(Chip {
+                    path,
+                    preview: None,
+                });
+            }
+        }
         let Some(images) = &mut self.pasted else {
             return;
         };

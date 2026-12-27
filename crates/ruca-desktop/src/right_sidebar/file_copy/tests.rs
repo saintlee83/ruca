@@ -747,11 +747,15 @@ fn files_copied_in_another_app_are_pasted_beside_what_is_there_and_stay_there() 
     assert_eq!(held, None, "a held key pastes once");
 
     // One that is gone is named, and the others still come.
-    let event = copied_outside(&h, &[outside.join("gone.txt"), files[0].clone()]);
+    let gone = ["gone.txt", "lost.txt"].map(|name| outside.join(name));
+    let event = copied_outside(&h, &[&gone[..], &files[..1]].concat());
     h.input_mut().events.push(event.unwrap());
     finish(&mut h);
     let error = h.state().error.clone().unwrap_or_default();
-    assert!(error.contains("gone.txt"), "{error}");
+    assert!(
+        error.contains("gone.txt") && error.contains("1 more item was not"),
+        "{error}"
+    );
     assert!(dir.join("alpha copy 3.rs").exists());
 
     // The field of a rename has the keyboard, so the name is typed there.
