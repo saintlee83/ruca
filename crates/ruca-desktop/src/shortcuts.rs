@@ -5,7 +5,7 @@ mod fixed;
 mod mission;
 use eframe::egui::{self, Event, Key, KeyboardShortcut, Modifiers};
 pub(crate) use file::Keybindings;
-pub(crate) use fixed::{FIXED, STEPS, fixed};
+pub(crate) use fixed::{FIXED, LINES, STEPS, fixed};
 pub(crate) use mission::Probe;
 use serde::{Deserialize, Serialize};
 use std::{collections::BTreeMap, sync::LazyLock};

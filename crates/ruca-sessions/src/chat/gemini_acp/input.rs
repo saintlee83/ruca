@@ -101,7 +101,8 @@ fn inside(name: &str, folder: &Path, search: bool) -> bool {
         Err(_) if !search => false,
         Err(_) => {
             let odd = name.contains("..") || name.contains('*') || name.len() > 255;
-            !odd && Path::new(name).is_relative()
+            // On Windows a name that begins with a slash is no absolute path, but leads elsewhere.
+            !odd && !Path::new(name).has_root()
         }
     }
 }

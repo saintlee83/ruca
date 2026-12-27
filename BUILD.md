@@ -63,7 +63,7 @@ cargo clippy --locked --workspace --all-targets -- -D warnings
 cargo test --locked --workspace
 ```
 
-Use the commands below to build and verify without the app. The `backend-release` alias selects 16 of the 19 workspace crates and builds 10 headless executables. Install Git and the OpenSSL CLI to run the integration tests that use temporary repositories and local TLS.
+Use the commands below to build and verify without the app. The `backend-release` alias selects 16 of the 19 workspace crates and builds 10 headless executables. Install Git and the OpenSSL CLI to run the integration tests that use temporary repositories and local TLS. Some of them look at what happens while no way to pull is set, so they fail if your own Git configuration sets `pull.rebase` or `pull.ff`. Git for Windows sets the first.
 
 ```sh
 cargo backend-lint

@@ -407,7 +407,10 @@ fn codex_is_asked_by_a_plain_name_or_by_the_file() -> io::Result<()> {
              [[skills.config]]\nname = 'named'\nenabled = false\n"
         ),
     )?;
-    let link = |label: &str, file: &Path| format!("[${label}]({})", file.display());
+    let link = |label: &str, file: &Path| {
+        let file = ruca_workspace::canonical_path(file).unwrap();
+        format!("[${label}]({})", file.display())
+    };
     let found = f.offers(Provider::Codex, "repo");
     let texts: Vec<_> = found.iter().map(|offer| offer.text(true)).collect();
     assert_eq!(

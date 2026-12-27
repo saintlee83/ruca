@@ -1,6 +1,7 @@
 //! What the source editor's keys do beyond a plain text field, as in Orca: Enter keeps the
 //! indentation, brackets and quotes close themselves, and the lines of a selection are moved,
-//! indented, commented, duplicated and deleted.
+//! indented, commented, duplicated and deleted. Without a selection, a whole line is copied,
+//! cut and pasted.
 //!
 //! They are taken from the input before egui's field is drawn, and each is one step of the
 //! field's own undo. Everything else is left to egui: pasted text, and all that an input
@@ -15,6 +16,7 @@ use egui::{
     Context, Event, EventFilter, Id, ImeEvent, Key, TextEdit, Ui,
     text::{CCursor, CCursorRange},
     text_edit::TextEditOutput,
+    text_selection::LabelSelectionState,
 };
 use language::Language;
 use std::ops::Range;
@@ -34,6 +36,15 @@ enum Aid {
     /// The caret stays in the upper copy, or goes to the lower one.
     Duplicate(bool),
     Delete,
+    /// A new line comes in above the caret's, or below it, wherever in it the caret is.
+    Insert(bool),
+    IndentLines,
+    SelectLine,
+    /// These two take the whole line when nothing is selected.
+    Copy,
+    Cut,
+    /// The line these took comes in above the caret's.
+    PasteLine,
     /// One for the list of notes below the caret.
     Note(Key),
 }
@@ -65,6 +76,11 @@ impl Aid {
             let c = typed.next().filter(|c| "()[]{}\"'`".contains(*c))?;
             return typed.next().is_none().then_some(Self::Type(c));
         }
+        match event {
+            Event::Copy => return Some(Self::Copy),
+            Event::Cut => return Some(Self::Cut),
+            _ => {}
+        }
         let Event::Key {
             key,
             pressed: true,
@@ -77,6 +93,7 @@ impl Aid {
         let command = modifiers.command || modifiers.ctrl;
         Some(match key {
             Key::Enter if !command => Self::Enter,
+            Key::Enter if modifiers.command && !modifiers.alt => Self::Insert(modifiers.shift),
             Key::Tab if modifiers.shift => Self::Outdent,
             Key::Tab => Self::Indent,
             Key::Backspace if modifiers.is_none() => Self::Backspace,
@@ -91,6 +108,15 @@ impl Aid {
                 }
             }
             Key::K if modifiers.command && modifiers.shift && !modifiers.alt => Self::Delete,
+            // With Alt these write a bracket on many keyboards.
+            Key::CloseBracket if modifiers.command && !modifiers.alt && !modifiers.shift => {
+                Self::IndentLines
+            }
+            Key::OpenBracket if modifiers.command && !modifiers.alt && !modifiers.shift => {
+                Self::Outdent
+            }
+            // Only comes here once no command has it: by default it is the right sidebar's.
+            Key::L if modifiers.command && !modifiers.alt && !modifiers.shift => Self::SelectLine,
             _ => return None,
         })
     }
@@ -118,8 +144,14 @@ struct State {
     chosen: bool,
 }
 
+/// The line last copied without a selection, as it went to the clipboard.
+fn copied_line() -> Id {
+    Id::new("editor-copied-line")
+}
+
 /// Does the keys of this frame that are not left to the field. Tells whether one was an edit.
-pub(super) fn keys(ui: &mut Ui, id: Id, path: &Path, text: &mut String) -> bool {
+/// Of a text that is `read_only` they can only copy and select.
+pub(super) fn keys(ui: &mut Ui, id: Id, path: &Path, text: &mut String, read_only: bool) -> bool {
     let kept = id.with("typing");
     let state = ui.data_mut(|d| d.remove_temp::<State>(kept));
     // Behind a dialog the keys are the dialog's, whose Enter must not be lost.
@@ -184,7 +216,17 @@ pub(super) fn keys(ui: &mut Ui, id: Id, path: &Path, text: &mut String) -> bool 
             continue;
         }
         let aid = state.offer.takes(&event).map(Aid::Note);
-        let aid = aid.or_else(|| Aid::of(&event));
+        let aid = aid.or_else(|| match &event {
+            Event::Paste(text) => {
+                let line = ui.data(|d| d.get_temp::<String>(copied_line()));
+                (line.as_ref() == Some(text)).then_some(Aid::PasteLine)
+            }
+            event => Aid::of(event),
+        });
+        let aid = match aid {
+            Some(Aid::Copy | Aid::Cut) if read_only => Some(Aid::Copy),
+            aid => aid.filter(|aid| !read_only || *aid == Aid::SelectLine),
+        };
         let aid = aid.filter(|_| state.composed == Composed::Nothing);
         // egui takes what an input method sent before any other key of a frame, and drops some
         // of those. Before a key here it must have done all others: it alone knows where the
@@ -421,6 +463,16 @@ impl Aid {
         let before = caret(ui.ctx(), id, text);
         let [anchor, head] = [before.secondary, before.primary].map(|c| byte(text, c.index));
         let select = anchor.min(head)..anchor.max(head);
+        if matches!(self, Self::Copy | Self::Cut) {
+            // A label can have a selection while the keyboard is here, and is copied then.
+            if !select.is_empty() || LabelSelectionState::load(ui.ctx()).has_selection() {
+                ui.data_mut(|d| d.remove_temp::<String>(copied_line()));
+                return Done::Left;
+            }
+            let line = text[line_at(text, head)].to_owned() + "\n";
+            ui.data_mut(|d| d.insert_temp(copied_line(), line.clone()));
+            ui.ctx().copy_text(line);
+        }
         let language = Language::of(path);
         let blank = state.blank.take() == Some(before.primary.index);
         let edit = match self {
@@ -431,6 +483,49 @@ impl Aid {
             Self::Move(up) => move_lines(text, select, up),
             Self::Duplicate(up) => duplicate_lines(text, select, up),
             Self::Delete => delete_lines(text, select, head),
+            Self::Cut => {
+                let edit = delete_lines(text, select, head);
+                Edit {
+                    select: edit.range.start..edit.range.start,
+                    ..edit
+                }
+            }
+            Self::Copy => return Done::Nothing,
+            Self::PasteLine => {
+                let line = ui.data(|d| d.get_temp::<String>(copied_line()));
+                // Over a selection it is text like any other.
+                let Some(line) = line.filter(|_| select.is_empty()) else {
+                    return Done::Left;
+                };
+                let start = line_start(text, head);
+                let with = line.trim_end_matches('\n').to_owned() + newline(text, head);
+                Edit {
+                    range: start..start,
+                    select: head + with.len()..head + with.len(),
+                    with,
+                }
+            }
+            Self::Insert(above) => {
+                let line = line_at(text, head);
+                let end = if above {
+                    line.start.checked_sub(1).map(|at| line_at(text, at).end)
+                } else {
+                    Some(line.end)
+                };
+                match end {
+                    Some(end) => enter(text, end..end, &language, blank && !above),
+                    None => Edit {
+                        range: 0..0,
+                        with: newline(text, 0).to_owned(),
+                        select: 0..0,
+                    },
+                }
+            }
+            Self::IndentLines => indent_lines(text, select, Step::of(text, &language)),
+            Self::SelectLine => {
+                let end = next_line(text, select.end).unwrap_or(text.len());
+                Changes(vec![]).select(text, line_start(text, select.start)..end)
+            }
             Self::Type(c) if select.is_empty() => {
                 let at = select.start;
                 let behind = text[at..].chars().count();
@@ -489,8 +584,9 @@ impl Aid {
             },
         };
         // Two equal lines change places, too, and the caret goes along.
-        let changed = apply(ui.ctx(), id, text, edit, head < anchor);
-        if self == Self::Enter {
+        let backwards = head < anchor && self != Self::SelectLine;
+        let changed = apply(ui.ctx(), id, text, edit, backwards);
+        if matches!(self, Self::Enter | Self::Insert(_)) {
             state.blank = Some(caret(ui.ctx(), id, text).primary.index);
         }
         if changed || matches!(self, Self::Type(_)) {
@@ -733,10 +829,16 @@ fn indent(text: &str, select: Range<usize>, step: Step) -> Edit {
             select: caret..caret,
         };
     }
+    indent_lines(text, select, step)
+}
+
+fn indent_lines(text: &str, select: Range<usize>, step: Step) -> Edit {
+    // Empty lines are left alone, but not the one the caret is in.
+    let caret = select.is_empty();
     shift(text, select, |line| {
         let lead = lead(line);
         let with = step.to_next(lead, lead.len());
-        (!line.is_empty()).then_some((0, with))
+        (caret || !line.is_empty()).then_some((0, with))
     })
 }
 
