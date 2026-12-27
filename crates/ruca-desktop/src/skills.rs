@@ -43,7 +43,8 @@ pub(crate) fn home() -> Option<PathBuf> {
 pub(crate) struct Own {
     pub home: Option<PathBuf>,
     /// Where `CLAUDE_CONFIG_DIR` and `CODEX_HOME` put what is otherwise in `.claude` and `.codex`
-    /// of the home folder.
+    /// of the home folder. A relative one is another folder in each place an agent runs in, so
+    /// nothing is looked for or copied there, nor in the home folder, where the agent does not look.
     claude: Option<PathBuf>,
     codex: Option<PathBuf>,
 }
@@ -54,7 +55,7 @@ impl Own {
             (!cfg!(test))
                 .then(|| std::env::var_os(variable).map(PathBuf::from))
                 .flatten()
-                .filter(|folder| folder.is_absolute())
+                .filter(|folder| !folder.as_os_str().is_empty())
         };
         Self {
             home: home(),
@@ -86,7 +87,9 @@ impl Own {
                 _ => &None,
             };
             if let Some(moved) = moved {
-                places.push((place(moved, "skills", false), agent));
+                if moved.is_absolute() {
+                    places.push((place(moved, "skills", false), agent));
+                }
             } else if let Some(home) = &self.home {
                 places.push((place(home, folder, false), agent));
             }
@@ -359,7 +362,8 @@ fn listing(own: &Own, workspace: Option<&Path>) -> Listing {
     let mut found = discover(own, workspace);
     let folder = |moved: &Option<PathBuf>, usual| {
         let usual = || own.home.as_ref().map(|home| home.join(usual));
-        moved.clone().or_else(usual)
+        let at = moved.clone().or_else(usual);
+        at.filter(|at| at.is_absolute())
     };
     let claude = folder(&own.claude, ".claude")
         .map_or_else(Vec::new, |at| plugin_sources::folders(&at, workspace));
@@ -1090,6 +1094,14 @@ mod tests {
         let folders: Vec<_> = places.iter().map(|(place, _)| place.path()).collect();
         assert_eq!(folders[..2], [at("claude/skills"), at("codex/skills")]);
         assert_eq!(folders.len(), 6);
+        // A relative one is no one folder, and the usual one is not read then.
+        let relative = Own {
+            claude: Some("claude".into()),
+            ..own.clone()
+        };
+        let places = relative.places(None);
+        let folders: Vec<_> = places.iter().map(|(place, _)| place.path()).collect();
+        assert_eq!(folders, [at("codex/skills"), at("home/.agents/skills")]);
         // A workspace whose folder is the user's own has it once.
         let within = Own {
             claude: Some(at("work/.claude")),
