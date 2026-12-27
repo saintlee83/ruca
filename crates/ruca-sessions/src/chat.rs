@@ -1549,7 +1549,7 @@ impl Chats {
             for frame in early {
                 if let Ok(Some(e)) = started.event(&frame) {
                     mcp.observe(provider, &e);
-                    if decided.observe(&mut taken, provider, &e) {
+                    if decided.observe(&mut taken, provider, &e, 0) {
                         steps::long::place(&mut taken, 0);
                         let _ = self.store_steps(sid, &mut taken);
                     }
@@ -1664,7 +1664,7 @@ impl Chats {
                 limit.observe(provider, &e);
                 waiting.observe(&self.db, sid, provider, &e);
                 let told = taken.len();
-                let mut changed = decided.observe(&mut taken, provider, &e);
+                let mut changed = decided.observe(&mut taken, provider, &e, answer.len());
                 changed |= reader.observe(&mut taken, provider, &e, crate::now());
                 changed |= outputs::saved(&mut taken, provider, &e, put.as_deref());
                 if changed {
@@ -1775,9 +1775,9 @@ impl Chats {
                 }
                 self.codex_turn_reached(sid, thread_id.as_deref(), &mut rollout)?;
                 if provider == Provider::OpenCode {
-                    let was = (ty == "text").then(|| answer.clone());
-                    answer_dirty |= open_code.update(&e, &mut answer, &mut completed)?;
-                    if was.is_some_and(|was| steps::long::moved(&mut taken, &was, &answer)) {
+                    let new = open_code.update(&e, &mut answer, &mut completed, &mut taken)?;
+                    answer_dirty |= new.is_some();
+                    if new == Some(true) {
                         self.store_steps(sid, &mut taken)?;
                     }
                 }

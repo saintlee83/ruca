@@ -235,8 +235,15 @@ pub(super) struct Tracker<'a> {
 }
 
 impl Tracker<'_> {
-    /// Adds what the event tells to the steps. Whether there was anything new.
-    pub fn observe(&self, steps: &mut Vec<Step>, provider: Provider, e: &Value) -> bool {
+    /// Adds what the event tells to the steps, `said` bytes into the answer. Whether there was
+    /// anything new.
+    pub fn observe(
+        &self,
+        steps: &mut Vec<Step>,
+        provider: Provider,
+        e: &Value,
+        said: usize,
+    ) -> bool {
         let found = match provider {
             Provider::Claude => claude(e),
             Provider::Codex => codex(e).into_iter().collect(),
@@ -249,9 +256,13 @@ impl Tracker<'_> {
                 let mut told = since_message(steps).iter().filter(|step| holds(step));
                 !told.any(|told| e["type"] == "result" || same(told, &step))
             } else {
-                let notices = steps.iter().filter(|step| step.notice.is_some()).count();
-                let full = notices >= MANY || steps.len() >= 2 * LIMIT;
-                let told = steps.iter().any(|told| same(told, &step));
+                // Each marks another answer, which would else be taken for a word on the way.
+                let back = sent_back(&step);
+                let counts = |step: &&Step| step.notice.is_some() && !sent_back(step);
+                let notices = steps.iter().filter(counts).count();
+                let full = notices >= MANY && !back || steps.len() >= 2 * LIMIT;
+                let here = |told: &Step| !back || told.after.is_none_or(|after| after == said);
+                let told = steps.iter().any(|told| same(told, &step) && here(told));
                 !(full || told || step.notice == Some(Notice::Warned) && self.known(&step))
             };
             if new {

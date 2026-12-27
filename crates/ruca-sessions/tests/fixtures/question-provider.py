@@ -31,8 +31,8 @@ def usage(cached):
             "cache_read_input_tokens": cached, "output_tokens": 2}
 
 
-def finish(text):
-    emit({"type": "result", "subtype": "success", "is_error": False,
+def finish(text, **more):
+    emit({**more, "type": "result", "subtype": "success", "is_error": False,
           "session_id": thread, "result": text,
           "usage": {"input_tokens": 1, "output_tokens": 2},
           "modelUsage": {"claude-opus-5-5": {"contextWindow": 200000}}})
@@ -87,6 +87,10 @@ if mode in ("provider-killed", "worker-killed", "ended"):
 if mode == "held":
     said = "UserPromptSubmit operation blocked by hook:\n[check]: Frozen\n\n\nOriginal prompt: held"
     outcome = {"kind": "blocked_by_hook"}
+    if Path("older").exists():
+        # An older Claude has only the words, and only here.
+        finish(said, num_turns=0)
+        sys.exit(0)
     emit({"type": "system", "subtype": "informational", "level": "warning", "content": said,
           "prevent_continuation": True, "session_id": thread, "prompt_submit_outcome": {**outcome, "reason": "Frozen"}})
     emit({"type": "result", "subtype": "success", "is_error": False, "num_turns": 0,
