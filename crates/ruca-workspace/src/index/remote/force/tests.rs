@@ -1,4 +1,5 @@
 use super::*;
+use crate::index::remote::Bring;
 use std::{cell::RefCell, fs, path::PathBuf, process::Command};
 
 thread_local! {
@@ -10,7 +11,7 @@ fn plan(path: &Path) -> io::Result<Plan> {
     super::plan(path, &Online::default())
 }
 
-fn git(path: &Path, args: &[&str]) -> String {
+pub(in crate::index) fn git(path: &Path, args: &[&str]) -> String {
     let output = Command::new("git")
         .current_dir(path)
         .args(args)
@@ -25,14 +26,14 @@ fn git(path: &Path, args: &[&str]) -> String {
     text.trim_end().to_owned()
 }
 
-fn save(path: &Path, subject: &str) -> String {
+pub(in crate::index) fn save(path: &Path, subject: &str) -> String {
     fs::write(path.join(subject), subject).unwrap();
     git(path, &["add", "."]);
     git(path, &["commit", "-qm", subject]);
     git(path, &["rev-parse", "HEAD"])
 }
 
-fn clone(root: &Path, name: &str) -> PathBuf {
+pub(in crate::index) fn clone(root: &Path, name: &str) -> PathBuf {
     git(root, &["clone", "-q", "remote.git", name]);
     let path = crate::canonical_path(&root.join(name)).unwrap();
     for (key, value) in [
@@ -46,7 +47,7 @@ fn clone(root: &Path, name: &str) -> PathBuf {
 }
 
 /// A remote with `main` and `topic`, and a clone where the pushed commit of `topic` was replaced.
-fn rewritten() -> (tempfile::TempDir, PathBuf) {
+pub(in crate::index) fn rewritten() -> (tempfile::TempDir, PathBuf) {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();
     git(root, &["init", "-q", "--bare", "-b", "main", "remote.git"]);
@@ -62,14 +63,14 @@ fn rewritten() -> (tempfile::TempDir, PathBuf) {
     (dir, path)
 }
 
-fn there(root: &Path, branch: &str) -> String {
+pub(in crate::index) fn there(root: &Path, branch: &str) -> String {
     git(&root.join("remote.git"), &["rev-parse", branch])
 }
 
 #[test]
 fn a_plan_names_the_commits_it_replaces_and_sends_what_was_committed_since() -> io::Result<()> {
     let (dir, path) = rewritten();
-    assert!(offered(&path)?);
+    assert_eq!(counterpart(&path)?, Counterpart::Rewritten);
     let plan = plan(&path)?;
     assert_eq!(
         (&*plan.branch, &*plan.remote, &*plan.target, plan.default),
@@ -105,7 +106,7 @@ fn a_stopped_git_am_waits_for_no_other_commits_and_is_not_pushed_or_pulled() -> 
     am.current_dir(&path).arg("am").arg(&patch);
     assert!(!am.output()?.status.success());
 
-    let pull = Operation::Pull { ff_only: true };
+    let pull = Operation::Update(Bring::Configured);
     let push = Operation::Push {
         force_with_lease: false,
     };
@@ -162,7 +163,10 @@ fn commits_nobody_fetched_are_never_replaced() -> io::Result<()> {
     git(&path, &["fetch", "-q"]);
     assert!(shown.send(&path, &Online::default()).is_err());
     assert_eq!(there(dir.path(), "topic"), theirs);
-    assert_eq!(plan(&path)?.replaced, 2);
+    // Now it is known, and still nothing that the user took off.
+    assert_eq!(counterpart(&path)?, Counterpart::Shared);
+    let refused = plan(&path).err().unwrap().to_string();
+    assert!(refused.contains("did not take off topic"), "{refused}");
     Ok(())
 }
 
@@ -188,11 +192,16 @@ fn another_history_or_branch_than_the_one_shown_is_not_pushed() -> io::Result<()
 fn the_default_branch_and_a_branch_the_remote_lacks_are_not_offered() -> io::Result<()> {
     let (dir, path) = rewritten();
     git(&path, &["switch", "-qc", "unpublished"]);
-    assert!(!offered(&path)?);
+    assert_eq!(counterpart(&path)?, Counterpart::None);
     assert!(plan(&path).is_err());
     git(&path, &["switch", "-q", "main"]);
-    assert!(!offered(&path)?);
+    assert_eq!(counterpart(&path)?, Counterpart::Shared);
     assert!(plan(&path)?.default);
+    git(
+        &path,
+        &["commit", "-q", "--amend", "--allow-empty", "-m", "anew"],
+    );
+    assert_eq!(counterpart(&path)?, Counterpart::RewrittenDefault);
     // The remote's word counts, not a name, and not what was last fetched.
     git(
         &dir.path().join("remote.git"),
@@ -271,10 +280,10 @@ fn a_replaced_or_grafted_commit_does_not_hide_what_is_lost() -> io::Result<()> {
 #[test]
 fn subjects_are_named_in_every_encoding() -> io::Result<()> {
     let (_dir, path) = rewritten();
-    git(&path, &["switch", "-q", "--detach", "origin/topic"]);
+    git(&path, &["reset", "-q", "--hard", "origin/topic"]);
     git(&path, &["commit", "-q", "--allow-empty", "-m", "caf\u{e9}"]);
-    git(&path, &["push", "-q", "origin", "HEAD:topic"]);
-    git(&path, &["switch", "-q", "topic"]);
+    git(&path, &["push", "-q", "origin", "topic"]);
+    git(&path, &["reset", "-q", "--hard", "main"]);
     git(&path, &["config", "i18n.logOutputEncoding", "ISO-8859-1"]);
     let plan = plan(&path)?;
     assert_eq!((plan.replaced, plan.latest.len()), (2, 2));
@@ -371,6 +380,7 @@ fn a_shallow_clone_that_cuts_off_a_merged_branch_says_so() -> io::Result<()> {
     ];
     git(dir.path(), &args);
     let shallow = crate::canonical_path(&dir.path().join("shallow"))?;
+    git(&shallow, &["config", "user.email", "ada@example.invalid"]);
     git(&shallow, &["reset", "-q", "--hard", "HEAD^1"]);
     // The histories meet, and still two of the merged commits are not known here.
     git(&shallow, &["merge-base", "origin/topic", "HEAD"]);
@@ -379,5 +389,113 @@ fn a_shallow_clone_that_cuts_off_a_merged_branch_says_so() -> io::Result<()> {
     git(&path, &["reset", "-q", "--hard", "HEAD^1"]);
     let whole = plan(&path)?;
     assert_eq!((whole.replaced, whole.at_least), (4, false));
+    Ok(())
+}
+
+/// Adds a commit of someone else to `topic` on the remote.
+fn someone_pushes(root: &Path) {
+    let other = clone(root, "colleague");
+    git(&other, &["config", "user.email", "bo@example.invalid"]);
+    git(&other, &["switch", "-q", "topic"]);
+    save(&other, "theirs");
+    git(&other, &["push", "-q", "origin", "topic"]);
+}
+
+#[test]
+fn only_what_the_user_took_off_the_branch_can_be_replaced() -> io::Result<()> {
+    type Way = (&'static str, fn(&Path, &Path), Counterpart);
+    let ways: [Way; 9] = [
+        ("a reset of own commits", |_, _| {}, Counterpart::Rewritten),
+        (
+            "an amend",
+            |_, path| {
+                git(path, &["reset", "-q", "--hard", "origin/topic"]);
+                git(path, &["commit", "-q", "--amend", "-m", "again"]);
+                save(path, "more");
+            },
+            Counterpart::Rewritten,
+        ),
+        (
+            "a rebase, also over a commit of someone else",
+            |root, path| {
+                someone_pushes(root);
+                git(path, &["reset", "-q", "--hard", "origin/topic"]);
+                git(path, &["pull", "-q", "--ff-only"]);
+                git(path, &["switch", "-q", "main"]);
+                save(path, "newer");
+                git(path, &["switch", "-q", "topic"]);
+                git(path, &["rebase", "-q", "main"]);
+                save(path, "more");
+            },
+            Counterpart::Rewritten,
+        ),
+        (
+            "a rebase in another worktree",
+            |root, path| {
+                git(path, &["reset", "-q", "--hard", "origin/topic"]);
+                git(path, &["switch", "-q", "main"]);
+                save(path, "newer");
+                let linked = root.join("linked");
+                git(path, &["worktree", "add", "-q", "../linked", "topic"]);
+                git(&linked, &["rebase", "-q", "main"]);
+                git(path, &["worktree", "remove", "../linked"]);
+                git(path, &["switch", "-q", "topic"]);
+            },
+            Counterpart::Rewritten,
+        ),
+        (
+            "a reset of a commit of someone else",
+            |root, path| {
+                someone_pushes(root);
+                git(path, &["reset", "-q", "--hard", "origin/topic"]);
+                git(path, &["pull", "-q", "--ff-only"]);
+                git(path, &["reset", "-q", "--hard", "HEAD~1"]);
+                git(path, &["commit", "-q", "--amend", "-m", "again"]);
+            },
+            Counterpart::Shared,
+        ),
+        (
+            "a push by someone else after the rebase",
+            |root, path| {
+                someone_pushes(root);
+                git(path, &["fetch", "-q"]);
+            },
+            Counterpart::Shared,
+        ),
+        (
+            "nothing but commits",
+            |_, path| {
+                git(path, &["reset", "-q", "--hard", "origin/topic"]);
+                save(path, "more");
+            },
+            Counterpart::Shared,
+        ),
+        (
+            "a branch made anew",
+            |_, path| {
+                git(path, &["switch", "-qC", "side", "main"]);
+                git(path, &["branch", "-q", "-D", "topic"]);
+                git(path, &["branch", "-q", "-m", "topic"]);
+            },
+            Counterpart::Shared,
+        ),
+        (
+            "no log of the branch",
+            |_, path| {
+                git(
+                    path,
+                    &["reflog", "expire", "--expire=now", "refs/heads/topic"],
+                );
+            },
+            Counterpart::Shared,
+        ),
+    ];
+    for (what, make, expected) in ways {
+        let (dir, path) = rewritten();
+        make(dir.path(), &path);
+        assert_eq!(counterpart(&path)?, expected, "{what}");
+        let replaces = plan(&path).is_ok_and(|plan| plan.replaced > 0);
+        assert_eq!(replaces, expected == Counterpart::Rewritten, "{what}");
+    }
     Ok(())
 }

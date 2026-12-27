@@ -40,6 +40,7 @@ enum Reason {
     NoBranch,
     Locked,
     Changes,
+    Untracked,
     Conflict,
     Unfinished,
     Diverged,
@@ -85,6 +86,9 @@ impl Reason {
             }
             Self::Changes => {
                 "Files with uncommitted changes are in the way. Commit or discard them first."
+            }
+            Self::Untracked => {
+                "Files that Git does not track are in the way of new ones with the same names. Move or rename them first."
             }
             Self::Conflict => "The pull stopped at a conflict. Resolve it, then continue or abort.",
             Self::Unfinished => {
@@ -439,6 +443,8 @@ fn of_line(line: &str) -> Option<Reason> {
             Reason::Network
         } else if has(&["nable to create '"]) && has(&[".lock': File exists"]) {
             Reason::Locked
+        } else if has(&["untracked working tree files would be overwritten by "]) {
+            Reason::Untracked
         } else if has(&[
             "would be overwritten by merge",
             "would be overwritten by checkout",

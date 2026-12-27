@@ -30,7 +30,8 @@ pub(super) struct Context {
     pub branch: Option<String>,
     commit: Option<Attempt>,
     push: Option<Attempt>,
-    resolving: bool,
+    /// Git changes files for it, and would leave them half done if the window took its pipes away.
+    settles: bool,
     pub online: Arc<Online>,
 }
 
@@ -69,7 +70,18 @@ impl Context {
             branch,
             commit,
             push,
-            resolving: matches!(op, Op::Resolve(..)),
+            settles: match op {
+                Op::Remote(then) | Op::CommitThen(then) => {
+                    then.iter().any(|op| matches!(op, Operation::Update(_)))
+                }
+                Op::Resolve(..)
+                | Op::RebaseFromBase(_)
+                | Op::Merge(..)
+                | Op::Rebase(..)
+                | Op::Continue(_)
+                | Op::Leave(_) => true,
+                _ => false,
+            },
             online: Arc::default(),
         }
     }
@@ -91,6 +103,8 @@ pub(super) struct Actions {
     pending: Option<(Context, Job<Outcome>)>,
     latest: Option<Result<String, String>>,
     committed_before_error: bool,
+    /// A push was to follow the pull that failed.
+    pushes: bool,
     failure: Option<Failure>,
     details: bool,
     fix: bool,
@@ -138,7 +152,9 @@ impl Actions {
     }
 
     pub fn finish_resolving(&self) {
-        if let Some((_, job)) = self.pending.as_ref().filter(|(of, _)| of.resolving) {
+        if let Some((of, job)) = self.pending.as_ref().filter(|(of, _)| of.settles) {
+            // It is not to wait for a server first.
+            of.online.stop();
             job.settle(std::time::Duration::from_secs(10));
         }
     }
@@ -193,6 +209,7 @@ impl Actions {
             }
             Ok(Outcome::RemoteError(op, error)) => {
                 let push = matches!(op, Operation::Push { .. });
+                self.pushes = !push && context.push.is_some();
                 (context.push.take().filter(|_| push), error)
             }
             Err(error) => (context.commit.take(), error),
@@ -230,7 +247,9 @@ impl Actions {
         });
     }
 
-    pub fn notice(&mut self, ui: &mut Ui, worktree: &Path) {
+    /// What the last attempt said, and what the user then chose to do about it.
+    pub fn notice(&mut self, ui: &mut Ui, worktree: &Path) -> Option<Op> {
+        let mut chosen = None;
         if self.committed_before_error {
             ui.label("The commit succeeded locally.");
         }
@@ -238,13 +257,22 @@ impl Actions {
             Some(Ok(text)) if !text.is_empty() => {
                 ui.label(egui::RichText::new(text).size(12.0).weak());
             }
-            Some(Err(error)) if error == remote::PULL_DIVERGED => {
-                super::pull_policy::show(ui, worktree);
+            Some(Err(error))
+                if [remote::PULL_DIVERGED, remote::PULL_REWRITTEN].contains(&error.as_str()) =>
+            {
+                let rewritten = error == remote::PULL_REWRITTEN;
+                let how = super::pull_policy::show(ui, worktree, rewritten, self.pushes);
+                let push = self.pushes.then_some(super::remote_actions::PUSH);
+                chosen = how.map(|how| {
+                    Op::Remote([Operation::Update(how)].into_iter().chain(push).collect())
+                });
             }
             Some(Err(error)) => said(ui, error),
             _ => {}
         }
-        let Some(failure) = &self.failure else { return };
+        let Some(failure) = &self.failure else {
+            return chosen;
+        };
         let mut dismiss = false;
         ui.push_id(failure.id, |ui| {
             ui.horizontal(|ui| {
@@ -275,6 +303,7 @@ impl Actions {
             self.failure = None;
             self.details = false;
         }
+        chosen
     }
 }
 

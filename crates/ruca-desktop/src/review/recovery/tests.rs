@@ -459,7 +459,7 @@ fn a_stopped_sync_never_offers_a_commit_or_push_fix_for_a_failed_pull() {
         message: "submitted".into(),
         ..Default::default()
     };
-    let pull = Operation::Pull { ff_only: true };
+    let pull = Operation::Update(remote::Bring::Configured);
     let push = Operation::Push {
         force_with_lease: false,
     };

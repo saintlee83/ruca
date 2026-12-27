@@ -49,6 +49,7 @@ fn settle(h: &mut Window) {
             && review.counts_job.is_none()
             && review.commits_job.is_none()
             && review.sequence.is_none()
+            && !review.force_push.busy()
             && h.query_by_label("More remote actions")
                 .is_some_and(|item| !item.accesskit_node().is_disabled())
         {
@@ -123,7 +124,7 @@ fn a_refused_sync_shows_the_reason_and_copies_each_command_without_running_it() 
     settle(&mut h);
     h.get_by_label("Pull needs a policy");
     h.get_by_label("Diverged");
-    h.get_by_label_contains("Ruca only fast-forwards");
+    h.get_by_label_contains("do not say how to bring them together");
     assert!(h.query_by_label("Fix with AI").is_none());
     for (action, command) in [
         (
@@ -203,5 +204,53 @@ fn pull_from_the_menu_cannot_deliver_a_late_refusal_to_another_workspace() -> io
     h.get_by_label("Branch second");
     assert!(h.query_by_label("Pull needs a policy").is_none());
     assert!(h.query_by_label_contains("divergent branches").is_none());
+    Ok(())
+}
+
+#[test]
+fn a_sync_goes_on_once_the_user_chose_how_and_then_by_the_setting() -> io::Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let (mut h, repo, _) = fixture(tmp.path())?;
+    let remote = tmp.path().join("remote.git");
+    git(tmp.path(), &["init", "-q", "--bare", "remote.git"]);
+    git(
+        &repo,
+        &["remote", "add", "origin", remote.to_str().unwrap()],
+    );
+    for (key, value) in [
+        ("user.name", "Test"),
+        ("user.email", "test@example.invalid"),
+        ("commit.gpgSign", "false"),
+    ] {
+        git(&repo, &["config", key, value]);
+    }
+    let head = || git(&repo, &["rev-parse", "HEAD"]);
+    let own = head();
+    h.get_by_label("Sync").click();
+    settle(&mut h);
+    assert_eq!(head(), own);
+    h.get_by_label("Merge now").click();
+    settle(&mut h);
+    assert!(h.query_by_label("Pull needs a policy").is_none());
+    h.get_by_label_contains("Merged ./upstream. Pushed origin/main.");
+    assert_eq!(git(&repo, &["rev-parse", "HEAD^1"]), own);
+    assert_eq!(git(&remote, &["rev-parse", "main"]), head());
+
+    // With a setting nothing is asked. The branch tracks the local one again.
+    git(&repo, &["reset", "-q", "--hard", &own]);
+    git(&repo, &["branch", "--set-upstream-to=upstream"]);
+    git(&repo, &["update-ref", "-d", "refs/remotes/origin/main"]);
+    git(&repo, &["config", "pull.rebase", "true"]);
+    h.state_mut().review.invalidate();
+    settle(&mut h);
+    h.get_by_label("More remote actions").click();
+    h.run_steps(3);
+    h.get_by_label("Pull").click();
+    settle(&mut h);
+    h.get_by_label_contains("Pulled ./upstream.");
+    assert_eq!(
+        git(&repo, &["rev-parse", "HEAD^"]),
+        git(&repo, &["rev-parse", "upstream"])
+    );
     Ok(())
 }

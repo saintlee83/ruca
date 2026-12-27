@@ -1,8 +1,10 @@
 //! Owner-invoked network operations. Only configured remote names reach Git as destinations.
 mod failure;
 pub mod force;
+mod update;
 
 pub use failure::{Failure, brief, sentence, why};
+pub use update::Bring;
 
 use super::{check_oid, checkout, repository};
 use crate::{git, invalid};
@@ -141,6 +143,11 @@ pub(super) fn branch(path: &Path) -> io::Result<String> {
 /// Stable, credential-free text for a rejected fast-forward-only pull.
 pub const PULL_DIVERGED: &str = "Pull needs a Git pull policy for divergent branches.";
 
+/// What [`Operation::Update`] says where the remote still has the commits that the user's own
+/// rebase or amend replaced, so that a pull would bring them back.
+pub const PULL_REWRITTEN: &str =
+    "The remote still has the commits this branch had before you rewrote it.";
+
 /// The parts of a transfer that wait for its server. Only those can be stopped.
 #[derive(Default)]
 pub struct Online {
@@ -229,6 +236,10 @@ fn run_with(path: &Path, args: &[&str], online: Option<&Online>) -> io::Result<(
         }
     }
     cmd.env("GIT_MERGE_AUTOEDIT", "no");
+    if args[0] == "rebase" {
+        // The messages stay as Git prepares them, as when a rebase is continued.
+        cmd.env("GIT_EDITOR", "true");
+    }
     failure::explained(path, cmd, args, None, |mut cmd| match online {
         Some(online) => online.finish(cmd),
         None => cmd.status(),
@@ -299,11 +310,18 @@ pub(crate) fn stop(child: &mut Child) {
     let _ = child.wait();
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Operation {
     Fetch,
-    Pull { ff_only: bool },
-    Push { force_with_lease: bool },
+    /// What `git pull` does. Nothing can stop it.
+    Pull {
+        ff_only: bool,
+    },
+    /// Fetches the branch, which can be stopped, and then brings it in.
+    Update(Bring),
+    Push {
+        force_with_lease: bool,
+    },
 }
 
 #[derive(Serialize)]
@@ -503,7 +521,9 @@ fn destination(
             });
             if push {
                 if is_base
-                    || m != current && (remote == "origin" || Some(remote) != tracked.as_deref())
+                    // A branch that follows another local one is published under its own name.
+                    || m != current
+                        && (matches!(remote, "origin" | ".") || Some(remote) != tracked.as_deref())
                 {
                     remote = "origin";
                 } else {
@@ -579,8 +599,8 @@ pub fn transfer(
     transfer_online(path, op, selected, selected_branch, None)
 }
 
-/// [`transfer`] that `online` can stop while it waits for the server: a fetch, a push, and of a
-/// fast-forward pull its fetch. The error is then of the kind `Interrupted` and says how things
+/// [`transfer`] that `online` can stop while it waits for the server: a fetch, a push, and of an
+/// update its fetch. The error is then of the kind `Interrupted` and says how things
 /// are.
 pub fn transfer_online(
     path: &Path,
@@ -640,25 +660,7 @@ pub fn transfer_online(
         Operation::Pull { ff_only } => {
             let refmap = tracking_refspec(path, remote)?.map(|spec| format!("--refmap={spec}"));
             let mut args = vec!["pull", "--no-recurse-submodules"];
-            // Only the fetch leaves the files alone, so it goes first and can be stopped. The pull
-            // is then from this repository, and does the rest as the user's configuration says.
-            let mut from = [remote, dest];
-            let fetched;
-            if ff_only && online.is_some() {
-                let mut args = vec!["fetch", "--no-recurse-submodules"];
-                args.extend(refmap.as_deref());
-                args.extend(["--", remote, dest]);
-                run_online(
-                    &args,
-                    "The pull was stopped while it was fetching. Your files and local branches are as they were.",
-                )?;
-                // By its ID, as another fetch can write the file anew.
-                fetched = lines(path, &["rev-parse", "--verify", "FETCH_HEAD^{commit}"])?;
-                check_oid(&fetched)?;
-                from = [".", &fetched];
-            } else {
-                args.extend(refmap.as_deref());
-            }
+            args.extend(refmap.as_deref());
             if ff_only {
                 args.push("--ff-only");
             } else if config(path, &format!("branch.{current}.rebase"))?.is_none()
@@ -667,9 +669,22 @@ pub fn transfer_online(
             {
                 args.push("--no-rebase");
             }
-            args.push("--");
-            args.extend(from);
+            args.extend(["--", remote, dest]);
             run(path, &args)?;
+        }
+        Operation::Update(how) => {
+            let refmap = tracking_refspec(path, remote)?.map(|spec| format!("--refmap={spec}"));
+            let mut args = vec!["fetch", "--no-recurse-submodules"];
+            args.extend(refmap.as_deref());
+            // By its whole name, as the remote can have a tag that is called the same.
+            let source = format!("refs/heads/{dest}");
+            args.extend(["--", remote, &source]);
+            // Only this leaves the files alone, so only this can be stopped.
+            run_online(
+                &args,
+                "The pull was stopped while it was fetching. Your files and local branches are as they were.",
+            )?;
+            update::bring_in(path, &current, (remote, dest), how)?;
         }
         Operation::Push { force_with_lease } => {
             let destination = format!("refs/heads/{dest}");
@@ -1144,7 +1159,7 @@ mod pull_policy_tests {
         };
         let stopped = Err(io::ErrorKind::Interrupted);
         assert_eq!(transfer(Operation::Fetch), stopped);
-        assert_eq!(transfer(Operation::Pull { ff_only: true }), stopped);
+        assert_eq!(transfer(Operation::Update(Bring::Configured)), stopped);
         // The server has it all, so this was not stopped.
         let push = Operation::Push {
             force_with_lease: false,
