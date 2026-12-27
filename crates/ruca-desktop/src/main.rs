@@ -2581,9 +2581,11 @@ impl Desktop {
                         "asking" => "is waiting for you.",
                         _ => return,
                     };
-                    let key = info.cwd.to_str();
-                    let muted =
-                        key.is_some_and(|k| self.settings.muted_workspaces.iter().any(|m| m == k));
+                    // On Windows a chat has its folder in another form than a workspace.
+                    let cwd = ruca_workspace::simplified_path(&info.cwd);
+                    let muted = cwd
+                        .to_str()
+                        .is_some_and(|k| self.settings.muted_workspaces.iter().any(|m| m == k));
                     let wanted = match state {
                         "asking" => self.settings.notify_needs_input,
                         _ => self.settings.notify_complete,
@@ -2598,15 +2600,11 @@ impl Desktop {
                         || "Chat".to_owned(),
                         |t| t.split_whitespace().collect::<Vec<_>>().join(" "),
                     );
-                    let place = info
-                        .cwd
-                        .file_name()
-                        .unwrap_or(info.cwd.as_os_str())
-                        .to_owned();
+                    let place = cwd.file_name().unwrap_or(cwd.as_os_str()).to_owned();
                     let thread = activity::ThreadKey::Chat(info.id);
                     let urgent = state != "completed";
                     let news = format!("{title} {said}");
-                    quiet.push((news, place, info.cwd.clone(), thread, urgent));
+                    quiet.push((news, place, cwd.to_owned(), thread, urgent));
                 })
                 .unwrap_or(since);
             self.chat_watch = (Some(std::time::Instant::now()), latest);

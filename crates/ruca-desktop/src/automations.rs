@@ -1177,6 +1177,10 @@ impl Desktop {
         let now = runs.iter().map(|run| run.session).collect();
         let before = std::mem::replace(&mut self.automations.waiting, now);
         runs.into_iter()
+            .map(|run| WaitingRun {
+                workspace: simplified_path(&run.workspace).to_owned(),
+                ..run
+            })
             .filter(|run| {
                 let muted = |key| self.settings.muted_workspaces.iter().any(|m| m == key);
                 !before.contains(&run.session)
