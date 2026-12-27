@@ -324,7 +324,7 @@ fn opening_and_collapsing_one_parent_row_never_stages_its_children() -> io::Resu
     h.get_by_label("Untracked · deps/lib one/new/note.txt");
     h.get_by_label("Unstaged · deps/lib one/file.txt").click();
     wait(&mut h, "+working content");
-    assert!(h.state().review.picked.is_empty());
+    assert!(h.state().review.listed.picked.is_empty());
     h.get_by_label("Collapse unstaged submodule deps/lib one")
         .click();
     h.run_steps(3);

@@ -1,5 +1,6 @@
 //! The commits of the checked-out branch, newest first, and the diff of one of them.
 
+mod asking;
 mod graph;
 pub(crate) mod page;
 pub(crate) use graph::{CommitDiff, Graph, Open, rows::matches};
@@ -8,6 +9,7 @@ use crate::controls::{self, RowFill};
 use crate::diff::Stack;
 use crate::job::Job;
 use crate::theme;
+use asking::{Answer, Asking};
 use eframe::egui::{self, Margin, pos2};
 use ruca_workspace::comparison::history::{self, Details, Row, Scope};
 use ruca_workspace::comparison::whole;
@@ -20,45 +22,6 @@ const LIMIT: usize = 200;
 const LANE: f32 = 7.0;
 /// The widest drawing given room: lanes beyond it run under the text.
 const LANES: usize = 40;
-
-/// Orca's commit actions in the Git Graph.
-enum GraphAction {
-    Checkout(String),
-    Branch(String, String),
-    CherryPick(String),
-    Revert(String),
-}
-
-impl GraphAction {
-    fn start(self, worktree: &Path, ctx: &egui::Context) -> Job<String> {
-        use ruca_workspace::index::{BranchAction, change_branch};
-        let path = worktree.to_owned();
-        Job::start(ctx, move || match self {
-            GraphAction::Checkout(commit) => {
-                change_branch(&path, BranchAction::Detach { commit: &commit })
-                    .map(|_| format!("Checked out {}.", &commit[..commit.len().min(8)]))
-            }
-            GraphAction::Branch(name, commit) => {
-                change_branch(
-                    &path,
-                    BranchAction::CreateAndSwitch {
-                        name: &name,
-                        start: &commit,
-                    },
-                )?;
-                Ok(format!("Created {name}."))
-            }
-            GraphAction::CherryPick(commit) => {
-                change_branch(&path, BranchAction::CherryPick { commit: &commit })
-                    .map(|_| format!("Cherry-picked {}.", &commit[..commit.len().min(8)]))
-            }
-            GraphAction::Revert(commit) => {
-                change_branch(&path, BranchAction::Revert { commit: &commit })
-                    .map(|_| format!("Reverted {}.", &commit[..commit.len().min(8)]))
-            }
-        })
-    }
-}
 
 /// Paints one line of the graph's drawing from `left`, with the lines above and below it to
 /// tell whether a lane reaches the commit or leaves it.
@@ -125,12 +88,12 @@ pub(super) struct History {
     error: Option<String>,
     /// Orca's Explain changes, asked from a commit's menu.
     explain: Option<String>,
-    /// Orca's Git Graph tab: the commits filtered, a commit action under way, what the last
-    /// one said, and the branch being named for Create branch here.
+    /// Orca's Git Graph tab: the commits filtered, a commit action that waits to be confirmed,
+    /// one under way, and what the last one said.
     filter: String,
+    confirm: Option<Asking>,
     action: Option<Job<String>>,
     notice: Option<Result<String, String>>,
-    naming: Option<(String, String)>,
 }
 
 impl History {
@@ -151,17 +114,12 @@ impl History {
             error: None,
             explain: None,
             filter: String::new(),
+            confirm: None,
             action: None,
             notice: None,
-            naming: None,
         };
         pane.load(None, ctx);
         pane
-    }
-
-    fn act(&mut self, ctx: &egui::Context, action: GraphAction) {
-        self.notice = None;
-        self.action = Some(action.start(&self.path, ctx));
     }
 
     fn load(&mut self, commit: Option<String>, ctx: &egui::Context) {
@@ -285,29 +243,19 @@ impl History {
             }
             None => {}
         }
-        // Orca's Create branch here: the name, then Create.
-        let mut create = None;
-        if let Some((commit, name)) = &mut self.naming {
-            controls::toolbar(ui, p.card, |ui| {
-                ui.label(format!("New branch at {}", &commit[..commit.len().min(8)]));
-                ui.add(
-                    egui::TextEdit::singleline(name)
-                        .hint_text("Branch name")
-                        .desired_width(180.0),
-                );
-                if controls::ghost_button(ui, !name.trim().is_empty(), "Create").clicked() {
-                    create = Some(GraphAction::Branch(name.trim().to_owned(), commit.clone()));
-                }
-                if controls::ghost_button(ui, true, "Cancel").clicked() {
-                    create = Some(GraphAction::Checkout(String::new()));
-                }
-            });
-        }
-        if let Some(action) = create {
-            self.naming = None;
-            if !matches!(&action, GraphAction::Checkout(c) if c.is_empty()) {
-                self.act(ui.ctx(), action);
+        let answer = self.confirm.as_mut().and_then(|asking| {
+            egui::Frame::new()
+                .inner_margin(Margin::symmetric(12, 4))
+                .show(ui, |ui| asking.show(ui, &self.path))
+                .inner
+        });
+        match answer {
+            Some(Answer::Confirmed(action)) => {
+                (self.confirm, self.notice) = (None, None);
+                self.action = Some(action);
             }
+            Some(Answer::Cancelled) => self.confirm = None,
+            None => {}
         }
         if self.rows.is_empty() && self.error.is_none() {
             controls::empty_state(ui, "No commits yet.");
@@ -320,7 +268,7 @@ impl History {
         };
         let mut selection = None;
         let mut explain = None;
-        let (mut acted, mut naming) = (None, None);
+        let mut acted = None;
         let wanted = self.filter.trim().to_lowercase();
         egui::ScrollArea::vertical()
             .auto_shrink([false, false])
@@ -377,31 +325,16 @@ impl History {
                                     ui.ctx().copy_text(row.id.clone());
                                     ui.close();
                                 }
-                                if ui.button("Copy commit message").clicked() {
-                                    ui.ctx().copy_text(row.subject.clone());
-                                    ui.close();
-                                }
+                                page::message_item(ui, &self.path, &row.id);
                                 ui.separator();
                                 let busy = self.action.is_some();
-                                for (label, make) in [
-                                    (
-                                        "Checkout",
-                                        GraphAction::Checkout as fn(String) -> GraphAction,
-                                    ),
-                                    ("Cherry-pick", GraphAction::CherryPick),
-                                    ("Revert", GraphAction::Revert),
-                                ] {
-                                    if ui.add_enabled(!busy, egui::Button::new(label)).clicked() {
-                                        acted = Some(make(row.id.clone()));
-                                        ui.close();
-                                    }
-                                }
-                                if ui
-                                    .add_enabled(!busy, egui::Button::new("Create branch here…"))
-                                    .clicked()
-                                {
-                                    naming = Some((row.id.clone(), String::new()));
-                                    ui.close();
+                                if let Some(action) = asking::menu(ui, &row.id, row.merge, busy) {
+                                    acted = Some(Asking::new(
+                                        ui.ctx(),
+                                        &self.path,
+                                        action,
+                                        &row.subject,
+                                    ));
                                 }
                                 ui.separator();
                                 if ui.button("Explain changes").clicked() {
@@ -423,11 +356,8 @@ impl History {
         if explain.is_some() {
             self.explain = explain;
         }
-        if let Some(action) = acted {
-            self.act(ui.ctx(), action);
-        }
-        if naming.is_some() {
-            self.naming = naming;
+        if acted.is_some() {
+            self.confirm = acted;
         }
     }
 
@@ -443,7 +373,7 @@ mod picture_tests;
 #[cfg(test)]
 mod tests {
     use super::*;
-    use egui_kittest::kittest::Queryable;
+    use egui_kittest::kittest::{NodeT, Queryable};
     use std::time::{Duration, Instant};
 
     fn git(path: &Path, args: &[&str]) {
@@ -484,7 +414,8 @@ mod tests {
         }
         std::fs::write(path.join("file"), "one\n")?;
         git(path, &["add", "."]);
-        git(path, &["commit", "-qm", "Count the engine"]);
+        let message = ["-m", "Count the engine", "-m", "It was slow."];
+        git(path, &[&["commit", "-q"][..], &message].concat());
         for graph in [false, true] {
             read(&mut h, path, graph);
             h.get_by_label_contains("Ada Lovelace Count the engine")
@@ -492,10 +423,16 @@ mod tests {
             h.run_steps(3);
             h.get_by_label("Copy commit message").click();
             h.step();
-            let copied = h.output().platform_output.commands.iter().any(
-                |c| matches!(c, egui::OutputCommand::CopyText(text) if text == "Count the engine"),
-            );
-            assert!(copied, "{:?}", h.output().platform_output.commands);
+            // The list has the first line of it alone.
+            let whole = "Count the engine\n\nIt was slow.";
+            let until = Instant::now() + Duration::from_secs(60);
+            while !(h.output().platform_output.commands.iter())
+                .any(|c| matches!(c, egui::OutputCommand::CopyText(text) if text == whole))
+            {
+                assert!(Instant::now() < until, "the message was not copied");
+                std::thread::sleep(Duration::from_millis(5));
+                h.step();
+            }
             h.run_steps(3);
             git(path, &["update-ref", "refs/remotes/origin/main", "main"]);
             h.get_by_label_contains("Ada Lovelace Count the engine")
@@ -605,14 +542,8 @@ mod tests {
         let older = history::recent(path, 2)?.remove(1).id;
         std::fs::write(path.join("file"), "unsaved work\n")?;
         let make = || {
-            let action = GraphAction::Branch("topic".into(), older.clone());
-            let job = action.start(path, &Default::default());
-            loop {
-                if let Some(result) = job.poll() {
-                    break result;
-                }
-                std::thread::sleep(Duration::from_millis(5));
-            }
+            let action = asking::GraphAction::Branch("topic".into(), older.clone());
+            action.run(path, &history::head(path)?)
         };
         make().unwrap_err();
         assert_eq!(
@@ -627,6 +558,74 @@ mod tests {
             std::fs::read_to_string(path.join("file"))?.trim_end(),
             "one"
         );
+        Ok(())
+    }
+
+    #[test]
+    fn the_history_asks_before_it_changes_the_checkout() -> std::io::Result<()> {
+        let root = tempfile::tempdir()?;
+        let path = root.path();
+        git(path, &["init", "-q", "-b", "main"]);
+        for text in ["one", "two"] {
+            git(path, &["commit", "-q", "--allow-empty", "-m", text]);
+        }
+        let mut h = egui_kittest::Harness::builder()
+            .with_size(egui::vec2(900.0, 600.0))
+            .build_ui_state(
+                |ui, pane: &mut Option<History>| {
+                    if let Some(pane) = pane {
+                        pane.show(ui, false);
+                    }
+                },
+                None,
+            );
+        crate::configure_style(&h.ctx);
+        read(&mut h, path, false);
+        let on = || history::head(path).unwrap().branch;
+        fn wait(h: &mut egui_kittest::Harness<'_, Option<History>>, done: impl Fn() -> bool) {
+            let until = Instant::now() + Duration::from_secs(60);
+            while !done() {
+                assert!(Instant::now() < until, "still waiting");
+                std::thread::sleep(Duration::from_millis(5));
+                h.step();
+            }
+        }
+        for (menu, confirm) in [
+            ("Checkout", "Confirm Checkout"),
+            ("Cherry-pick", "Confirm Cherry-pick"),
+            ("Revert", "Confirm Revert"),
+            ("Create branch here…", "Create"),
+            ("Checkout", "Confirm Checkout"),
+        ] {
+            assert_eq!(on().as_deref(), Some("main"));
+            h.get_by_label_contains("Ada Lovelace one")
+                .click_secondary();
+            h.run_steps(3);
+            h.get_by_label(menu).click();
+            h.run_steps(3);
+            h.get_by_label(confirm);
+            h.key_press(egui::Key::Escape);
+            h.run_steps(3);
+            assert!(h.query_by_label(confirm).is_none(), "{menu}");
+        }
+        assert!(h.state().as_ref().unwrap().action.is_none());
+        h.get_by_label_contains("Ada Lovelace one")
+            .click_secondary();
+        h.run_steps(3);
+        h.get_by_label("Checkout").click();
+        h.run_steps(3);
+        let until = Instant::now() + Duration::from_secs(60);
+        while h
+            .get_by_label("Confirm Checkout")
+            .accesskit_node()
+            .is_disabled()
+        {
+            assert!(Instant::now() < until, "what is checked out was not read");
+            std::thread::sleep(Duration::from_millis(5));
+            h.step();
+        }
+        h.get_by_label("Confirm Checkout").click();
+        wait(&mut h, || on().is_none());
         Ok(())
     }
 

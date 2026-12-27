@@ -2,15 +2,15 @@
 //! Remote URL of the editor's gutter.
 use crate::{job::Job, toast};
 use eframe::egui::{Context, Id, OpenUrl, Ui};
-use ruca_workspace::index::hosted::published_commit_url;
+use ruca_workspace::{comparison::history::metadata, index::hosted::published_commit_url};
 use std::{
     io,
     path::Path,
     sync::{Arc, Mutex},
 };
 
-/// The search for an address, which is copied or else opened.
-type Asked = (Arc<Mutex<Job<String>>>, bool);
+/// The search for an address, or for what else is copied under the name given.
+type Asked = (Arc<Mutex<Job<String>>>, Option<&'static str>);
 
 fn asked() -> Id {
     Id::new("open-commit-in-browser")
@@ -18,7 +18,7 @@ fn asked() -> Id {
 
 pub(crate) fn ask(
     ctx: &Context,
-    copy: bool,
+    copy: Option<&'static str>,
     find: impl FnOnce() -> io::Result<String> + Send + 'static,
 ) {
     let job = Arc::new(Mutex::new(Job::start(ctx, find)));
@@ -28,14 +28,27 @@ pub(crate) fn ask(
 pub(super) fn menu_item(ui: &mut Ui, path: &Path, commit: &str) {
     if ui.button("Open commit in browser").clicked() {
         let (path, commit) = (path.to_owned(), commit.to_owned());
-        ask(ui.ctx(), false, move || {
-            published_commit_url(&path, &commit)
+        ask(ui.ctx(), None, move || published_commit_url(&path, &commit));
+        ui.close();
+    }
+}
+
+/// Copies the whole message of a commit, of which a list has only the first line.
+pub(crate) fn message_item(ui: &mut Ui, path: &Path, commit: &str) {
+    if ui.button("Copy commit message").clicked() {
+        let (path, commit) = (path.to_owned(), commit.to_owned());
+        ask(ui.ctx(), Some("commit message"), move || {
+            let details = metadata(&path, &commit)?;
+            if details.message_truncated {
+                return Err(io::Error::other("The message is too large to copy."));
+            }
+            Ok(details.message)
         });
         ui.close();
     }
 }
 
-/// Opens or copies the page asked for last, once Git told which remote has the commit.
+/// Opens or copies what was asked for last, once Git told it.
 pub(crate) fn open_asked(ctx: &Context) {
     let Some((job, copy)) = ctx.data(|d| d.get_temp::<Asked>(asked())) else {
         return;
@@ -45,8 +58,10 @@ pub(crate) fn open_asked(ctx: &Context) {
     };
     ctx.data_mut(|d| d.remove::<Asked>(asked()));
     match found {
-        Ok(url) if copy => toast::copy(ctx, url, "remote URL"),
-        Ok(url) => ctx.open_url(OpenUrl::new_tab(url)),
+        Ok(found) => match copy {
+            Some(what) => toast::copy(ctx, found, what),
+            None => ctx.open_url(OpenUrl::new_tab(found)),
+        },
         Err(error) => toast::info(ctx, error.to_string()),
     }
 }

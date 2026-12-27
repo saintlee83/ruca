@@ -7523,7 +7523,7 @@ mod tests {
             .or_default()
             .reveal(Tab::Conflicts);
         conflicts::tests::wait(&mut harness, "1 unresolved conflicts");
-        harness.get_by_label("Accept Incoming").click();
+        harness.get_by_label("Accept Incoming: feature").click();
         conflicts::tests::wait(&mut harness, "Mark resolved");
         assert_eq!(std::fs::read_to_string(repo.join("file"))?, "feature\n");
         harness.get_by_label("Mark resolved").click();
@@ -7578,7 +7578,7 @@ mod tests {
             .reveal(Tab::Conflicts);
         conflicts::tests::wait(&mut harness, "not UTF-8");
         // Nothing offers to rewrite it: its bytes would not survive.
-        assert!(harness.query_by_label("Accept Incoming").is_none());
+        assert!(harness.query_by_label_contains("Accept Incoming").is_none());
         assert_eq!(std::fs::read(repo.join("file"))?, before);
         Ok(())
     }
@@ -7633,7 +7633,7 @@ mod tests {
             .or_default()
             .reveal(Tab::Conflicts);
         conflicts::tests::wait(&mut harness, "This is a link");
-        assert!(harness.query_by_label("Accept Incoming").is_none());
+        assert!(harness.query_by_label_contains("Accept Incoming").is_none());
         assert_eq!(std::fs::read_to_string(&outside)?, markers);
         Ok(())
     }
@@ -11276,7 +11276,10 @@ mod tests {
             prompt.starts_with("Resolve the current merge conflicts"),
             "{prompt}"
         );
-        assert!(prompt.contains("\"gone\" (Deleted by them)"), "{prompt}");
+        assert!(
+            prompt.contains("\"gone\" (Deleted by the incoming side)"),
+            "{prompt}"
+        );
         harness.state_mut().agent_launch = None;
         harness.run_steps(2);
         let hover = |harness: &mut egui_kittest::Harness<'_, Desktop>, row: &str| {
@@ -11315,6 +11318,7 @@ mod tests {
         };
 
         // A file both sides changed is resolved as it stands; it has no other way out here.
+        write("both", "ours and theirs\n")?;
         hover(&mut harness, "both");
         assert!(harness.query_by_label("Stage both").is_none());
         assert!(harness.query_by_label("Keep both deleted").is_none());

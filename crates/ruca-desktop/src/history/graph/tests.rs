@@ -4,7 +4,10 @@ use crate::{
     tabs::{Tab, Tabs},
 };
 use egui::{Event, Key, Modifiers, PointerButton, accesskit::Role};
-use egui_kittest::{Harness, kittest::Queryable};
+use egui_kittest::{
+    Harness,
+    kittest::{NodeT, Queryable},
+};
 use ruca_workspace::Store;
 use std::{
     fs,
@@ -44,6 +47,13 @@ fn repo(root: &Path) -> io::Result<PathBuf> {
     let path = root.join("project");
     fs::create_dir(&path)?;
     git(&path, &["init", "-q", "-b", "main"]);
+    for (key, value) in [
+        ("user.name", "Jay Lee"),
+        ("user.email", "author@example.invalid"),
+        ("commit.gpgSign", "false"),
+    ] {
+        git(&path, &["config", key, value]);
+    }
     ruca_workspace::canonical_path(&path)
 }
 
@@ -67,7 +77,8 @@ fn wait(h: &mut Window, label: &str, ready: impl Fn(&Window) -> bool) {
 fn settled(h: &mut Window) {
     wait(h, "the graph", |h| {
         let graph = graph(h);
-        graph.listing.is_none() && graph.reading.is_none()
+        let looking = graph.listing.is_some() || graph.following.is_some() || graph.stale;
+        !looking && graph.reading.is_none()
     });
 }
 
@@ -463,6 +474,7 @@ fn ref_and_commit_menu_reads_use_the_clicked_id_and_cancel_does_not_checkout() -
     h.run_steps(3);
     click(&mut h, "Checkout");
     h.get_by_label("Confirm Checkout");
+    h.get_by_label_contains("Root commit. No branch is checked out then.");
     // Escape somewhere else does not answer it.
     h.get_by_role_and_label(eframe::egui::accesskit::Role::Button, "Tasks")
         .focus();
@@ -546,14 +558,236 @@ fn a_deleted_ref_has_no_stale_files_and_the_filter_can_recover() -> io::Result<(
     git(&path, &["tag", "-d", "initial-tag"]);
     click(&mut h, "Refresh commits");
     settled(&mut h);
-    h.get_by_label_contains("chosen branch or tag is unavailable");
-    assert!(h.query_by_label("The full root message").is_none());
-    assert!(h.query_by_label("Open diff").is_none());
-    click(&mut h, "Chosen branches");
-    click(&mut h, "All branches");
-    settled(&mut h);
-    h.get_by_label("Open diff");
+    // The commit is still there, and so is what is shown of it.
+    h.get_by_label_contains("It shows all branches again");
+    h.get_by_label("All branches");
+    h.get_by_label("The full root message");
+    assert_eq!(graph(&h).scope, Scope::All);
     assert!(graph(&h).error.is_none());
+    assert_eq!(
+        graph(&h)
+            .page
+            .rows
+            .iter()
+            .filter(|r| !r.id.is_empty())
+            .count(),
+        4
+    );
+    Ok(())
+}
+
+/// Tells the window that something in the repository changed, as the end of an action does.
+fn changed(h: &mut Window) {
+    h.state_mut().review.invalidate();
+    h.run_steps(3);
+    settled(h);
+}
+
+#[test]
+fn the_graph_follows_what_happens_to_the_repository_and_keeps_its_place() -> io::Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let path = repo(tmp.path())?;
+    let commit = |text: &str| git(&path, &["commit", "-q", "--allow-empty", "-m", text]);
+    for number in 0..90 {
+        commit(&format!("Revision {number:02}"));
+    }
+    let mut h = window(tmp.path(), &path)?;
+    // At its top it shows the new commit there.
+    commit("On top");
+    changed(&mut h);
+    assert_eq!(graph(&h).offset.y, 0.0);
+    let top = git(&path, &["rev-parse", "HEAD"]);
+    h.get_by_label(&label(&top, "On top"));
+    // Further down everything stays where it is, whatever comes in above.
+    h.state_mut().graphs.get_mut(&path).unwrap().offset.y = 1200.0;
+    h.run_steps(4);
+    let id = git(&path, &["rev-parse", "HEAD~55"]);
+    let row = label(&id, "Revision 35");
+    click(&mut h, &row);
+    settled(&mut h);
+    let place = h.get_by_label(&row).rect().center().y;
+    let ids = |h: &Window| graph(h).page.rows.len();
+    let before = ids(&h);
+    commit("Mine");
+    let far = git(&path, &["rev-parse", "HEAD~3"]);
+    git(&path, &["update-ref", "refs/remotes/origin/far", &far]);
+    changed(&mut h);
+    assert_eq!(ids(&h), before + 1);
+    let of = |h: &Window, name: &str| {
+        let mut refs = graph(h).page.refs.iter();
+        refs.find(|r| r.name == name).map(|r| r.id.clone())
+    };
+    assert_eq!(of(&h, "refs/remotes/origin/far"), Some(far));
+    assert_eq!(graph(&h).selected.as_ref(), Some(&id));
+    assert!((h.get_by_label(&row).rect().center().y - place).abs() < 1.0);
+    git(&path, &["switch", "-qc", "topic"]);
+    changed(&mut h);
+    assert_eq!(graph(&h).page.head.branch.as_deref(), Some("topic"));
+    assert!((h.get_by_label(&row).rect().center().y - place).abs() < 1.0);
+    // So does the place that a filter leaves.
+    let offset = graph(&h).offset.y;
+    let g = h.state_mut().graphs.get_mut(&path).unwrap();
+    g.before_search = Some((Some(id.clone()), g.offset));
+    commit("Under a filter");
+    changed(&mut h);
+    let kept = graph(&h).before_search.as_ref().unwrap().1.y;
+    assert!(kept > offset && kept == graph(&h).offset.y);
+    h.state_mut().graphs.get_mut(&path).unwrap().before_search = None;
+    // Nothing is read again where nothing moved.
+    let rows = graph(&h).page.rows.as_ptr();
+    changed(&mut h);
+    assert_eq!(graph(&h).page.rows.as_ptr(), rows);
+    // What happened while the tab was away shows when it comes back.
+    click(&mut h, "Open diff");
+    commit("Meanwhile");
+    click(&mut h, "Git Graph");
+    settled(&mut h);
+    let last = git(&path, &["rev-parse", "HEAD"]);
+    assert_eq!(graph(&h).page.rows[0].id, last);
+    Ok(())
+}
+
+#[test]
+fn a_look_that_failed_is_forgotten_after_the_next_one_and_looks_have_a_rest() -> io::Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let (mut h, path) = fixture(tmp.path())?;
+    let (head, away) = (path.join(".git/HEAD"), path.join(".git/away"));
+    fs::rename(&head, &away)?;
+    changed(&mut h);
+    h.get_by_label_contains(LOST);
+    fs::rename(&away, &head)?;
+    changed(&mut h);
+    assert!(h.query_by_label_contains(LOST).is_none());
+    // In a large repository a look takes long, and one follows the other while an agent works.
+    let rest = Duration::from_secs(3600);
+    h.state_mut().graphs.get_mut(&path).unwrap().rested = Instant::now() + rest;
+    h.state_mut().review.invalidate();
+    h.run_steps(5);
+    assert!(graph(&h).stale && graph(&h).following.is_none());
+    h.state_mut().graphs.get_mut(&path).unwrap().rested = Instant::now();
+    settled(&mut h);
+    Ok(())
+}
+
+#[test]
+fn a_question_of_the_graph_is_void_once_another_branch_is_checked_out() -> io::Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let (mut h, path) = fixture(tmp.path())?;
+    git(&path, &["checkout", "-q", "--", "side"]);
+    let side = git(&path, &["rev-parse", "side"]);
+    git(&path, &["branch", "other", "initial-tag"]);
+    changed(&mut h);
+    let ask = |h: &mut Window, menu: &str, confirm: &str| {
+        h.get_by_label(&label(&side, "Add side")).click_secondary();
+        h.run_steps(3);
+        click(h, menu);
+        wait(h, "the question", |h| {
+            let button = h.query_by_label(confirm);
+            button.is_some_and(|button| !button.accesskit_node().is_disabled())
+        });
+    };
+    ask(&mut h, "Cherry-pick", "Confirm Cherry-pick");
+    h.get_by_label_contains("onto main? Add side");
+    git(&path, &["switch", "-q", "other"]);
+    let before = git(&path, &["rev-parse", "HEAD"]);
+    click(&mut h, "Confirm Cherry-pick");
+    settled(&mut h);
+    wait(&mut h, "the refusal", |h| {
+        h.query_by_label_contains("What is checked out changed since")
+            .is_some()
+    });
+    assert_eq!(git(&path, &["rev-parse", "HEAD"]), before);
+    // Asked again it names the branch of now, and does it.
+    settled(&mut h);
+    ask(&mut h, "Cherry-pick", "Confirm Cherry-pick");
+    h.get_by_label_contains("onto other? Add side");
+    click(&mut h, "Confirm Cherry-pick");
+    wait(&mut h, "the commit", |h| {
+        h.query_by_label_contains("Cherry-picked").is_some()
+    });
+    assert_eq!(git(&path, &["rev-parse", "HEAD~1"]), before);
+    Ok(())
+}
+
+#[test]
+fn a_merge_commit_has_no_cherry_pick_and_no_revert() -> io::Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let (mut h, path) = fixture(tmp.path())?;
+    let head = git(&path, &["rev-parse", "HEAD"]);
+    let side = git(&path, &["rev-parse", "side"]);
+    for (id, subject, off) in [(head, "Merge subject", true), (side, "Add side", false)] {
+        h.get_by_label(&label(&id, subject)).click_secondary();
+        h.run_steps(3);
+        for entry in ["Cherry-pick", "Revert"] {
+            let node = h.get_by_label(entry).accesskit_node();
+            assert_eq!(node.is_disabled(), off, "{entry} of {subject}");
+            let why = node.description().unwrap_or_default();
+            assert_eq!(why.contains("merge commit"), off, "{why}");
+        }
+        h.key_press(Key::Escape);
+        h.run_steps(3);
+    }
+    Ok(())
+}
+
+#[test]
+fn a_branch_in_the_graph_can_be_checked_out() -> io::Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let (mut h, path) = fixture(tmp.path())?;
+    git(&path, &["checkout", "-q", "--", "side"]);
+    let side = git(&path, &["rev-parse", "side"]);
+    let start = git(&path, &["rev-parse", "initial-tag"]);
+    git(&path, &["remote", "add", "origin", "."]);
+    for (name, at) in [("side", &side), ("far", &start)] {
+        git(
+            &path,
+            &["update-ref", &format!("refs/remotes/origin/{name}"), at],
+        );
+    }
+    changed(&mut h);
+    let on = || git(&path, &["branch", "--show-current"]);
+    let menu = |h: &mut Window, commit: (&str, &str), name: &str| {
+        click(h, &label(commit.0, commit.1));
+        settled(h);
+        click(h, name);
+        h.query_by_label("Check out").is_some()
+    };
+    let head = git(&path, &["rev-parse", "HEAD"]);
+    // Not of the branch that is checked out, nor of a remote's where there is a local one.
+    assert!(!menu(&mut h, (&head, "Merge subject"), "Branch main"));
+    h.key_press(Key::Escape);
+    h.run_steps(3);
+    assert!(!menu(&mut h, (&side, "Add side"), "Remote origin/side"));
+    h.key_press(Key::Escape);
+    h.run_steps(3);
+    let confirm = |h: &mut Window, said: &str| {
+        click(h, "Check out");
+        wait(h, "the question", |h| {
+            h.query_by_label_contains(said).is_some()
+        });
+        click(h, "Confirm Check out");
+    };
+    assert!(menu(&mut h, (&side, "Add side"), "Branch side"));
+    confirm(&mut h, "Check out side? Now it is main.");
+    wait(&mut h, "the branch", |_| on() == "side");
+    settled(&mut h);
+    assert!(menu(&mut h, (&start, "Root commit"), "Remote origin/far"));
+    confirm(
+        &mut h,
+        "Check out origin/far as a new local branch? Now it is side.",
+    );
+    wait(&mut h, "the new branch", |_| on() == "far");
+    assert_eq!(git(&path, &["rev-parse", "HEAD"]), start);
+    settled(&mut h);
+    // A branch that moved since is not what was asked about.
+    git(&path, &["branch", "-f", "side", "main"]);
+    assert!(menu(&mut h, (&side, "Add side"), "Branch side"));
+    confirm(&mut h, "Check out side? Now it is far.");
+    wait(&mut h, "the refusal", |h| {
+        h.query_by_label_contains("side changed since this was asked")
+            .is_some()
+    });
+    assert_eq!(on(), "far");
     Ok(())
 }
 

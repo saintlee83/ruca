@@ -2,7 +2,10 @@
 //! behavior. Here the list remains mounted while details load independently.
 mod details;
 pub(super) mod rows;
-use super::{GraphAction, Job, LIMIT};
+use super::{
+    Job, LIMIT,
+    asking::{self, Answer, Asking, GraphAction},
+};
 use crate::{controls, icons::Icon, review::file, theme};
 use eframe::egui::{self, Align, Ui};
 use ruca_workspace::comparison::history::{self, Details, Page, Scope};
@@ -10,6 +13,7 @@ use std::{
     collections::BTreeSet,
     io,
     path::{Path, PathBuf},
+    time::{Duration, Instant},
 };
 
 pub(crate) use details::CommitDiff;
@@ -22,13 +26,21 @@ pub(crate) enum Open {
     Changed,
 }
 
+/// The pause after a look for changes is this many times as long as the look took: in a large
+/// repository Git goes through all commits for one.
+const REST: u32 = 4;
+
+/// What the text says that is shown while the last look for changes failed.
+const LOST: &str = "Could not follow the branches.";
+
 enum Request {
     Select(String),
     Filter(String),
     Parent(String),
     Retry(String),
     CopyMessage(String),
-    Mutation(GraphAction),
+    /// An action, and the subject of the commit it is about.
+    Mutation(GraphAction, String),
     Open(Open),
 }
 
@@ -48,6 +60,15 @@ pub(crate) struct Graph {
     limit: usize,
     page: Page,
     listing: Option<Job<Page>>,
+    /// A look for branches or a checkout that moved since the list was read. Nothing shows it.
+    following: Option<Job<Option<Page>>>,
+    /// Something changed since the last look.
+    stale: bool,
+    /// When the last look began, and when the next one can.
+    looked: Instant,
+    rested: Instant,
+    /// The frame this was last drawn in, and the state of the worktree it was drawn for.
+    drawn: Option<(u64, u64)>,
     error: Option<String>,
     selected: Option<String>,
     reading: Option<Job<Details>>,
@@ -58,7 +79,7 @@ pub(crate) struct Graph {
     reveal: bool,
     focus: bool,
     last_active: Option<u64>,
-    confirm: Option<GraphAction>,
+    confirm: Option<Asking>,
     mutation: Option<Job<String>>,
     notice: Option<Result<String, String>>,
 }
@@ -74,6 +95,11 @@ impl Graph {
             limit: LIMIT,
             page: Page::default(),
             listing: None,
+            following: None,
+            stale: false,
+            looked: Instant::now(),
+            rested: Instant::now(),
+            drawn: None,
             error: None,
             selected: None,
             reading: None,
@@ -94,22 +120,52 @@ impl Graph {
 
     fn load(&mut self, ctx: &egui::Context) {
         self.error = None;
+        self.following = None;
+        self.stale = false;
         let (path, scope, limit) = (self.path.clone(), self.scope.clone(), self.limit);
         self.listing = Some(Job::start(ctx, move || history::list(&path, &scope, limit)));
+    }
+
+    /// Looks for what a commit, a pull, a fetch or a checkout moved, one look at a time.
+    fn follow(&mut self, ctx: &egui::Context, state: u64) {
+        let frame = ctx.cumulative_frame_nr();
+        let current = |(at, of): (u64, u64)| frame.saturating_sub(at) <= 1 && of == state;
+        // It was read as it was opened.
+        self.stale |= !self.drawn.is_none_or(current);
+        self.drawn = Some((frame, state));
+        let busy = self.listing.is_some() || self.following.is_some() || self.mutation.is_some();
+        if self.stale && !busy {
+            let rest = self.rested.saturating_duration_since(Instant::now());
+            if rest > Duration::ZERO {
+                ctx.request_repaint_after(rest);
+                return;
+            }
+            self.stale = false;
+            self.looked = Instant::now();
+            let (path, scope, limit) = (self.path.clone(), self.scope.clone(), self.limit);
+            let seen = self.page.seen;
+            self.following = Some(Job::start(ctx, move || {
+                history::list_changed(&path, &scope, limit, seen)
+            }));
+        }
     }
 
     fn select(&mut self, ctx: &egui::Context, id: Option<String>) {
         // Dropping the previous receiver makes late replies harmless, even
         // when the user selects A, B and A again before the first read ends.
-        self.selected = id.clone();
+        self.selected = id;
         self.copy_message = false;
         self.confirm = None;
         self.details = None;
-        self.reading = id.map(|id| {
+        self.read(ctx);
+        ctx.request_repaint();
+    }
+
+    fn read(&mut self, ctx: &egui::Context) {
+        self.reading = self.selected.clone().map(|id| {
             let path = self.path.clone();
             Job::start(ctx, move || history::details(&path, &id))
         });
-        ctx.request_repaint();
     }
 
     fn reconcile(&mut self, ctx: &egui::Context, force: bool) {
@@ -160,23 +216,7 @@ impl Graph {
             self.listing = None;
             match result {
                 Ok(page) => {
-                    if let Some(id) = &self.selected {
-                        let wanted = self.filter.trim().to_lowercase();
-                        let previous = rows::top(&self.page.rows, id, &wanted);
-                        let next = rows::top(&page.rows, id, &wanted);
-                        if let (Some(previous), Some(next)) = (previous, next) {
-                            self.offset.y = (self.offset.y + next - previous).max(0.0);
-                        }
-                    }
-                    if let Some(id) = &self.selected
-                        && self.page.rows.iter().any(|row| &row.id == id)
-                        && !page.rows.iter().any(|row| &row.id == id)
-                    {
-                        self.notice =
-                            Some(Err("The selected commit is no longer in this graph.".into()));
-                        self.reveal = true;
-                    }
-                    self.page = page;
+                    self.reveal |= self.take(page);
                     if let Some(parent) = self.requested_parent.take() {
                         self.parent(ctx, parent);
                     } else {
@@ -191,11 +231,65 @@ impl Graph {
                 }
             }
         }
+        if let Some(result) = self.following.as_ref().and_then(Job::poll) {
+            self.following = None;
+            self.rested = Instant::now() + REST * self.looked.elapsed();
+            if matches!(&self.notice, Some(Err(text)) if text.starts_with(LOST)) {
+                self.notice = None;
+            }
+            match result {
+                Ok(Some(page)) => {
+                    self.error = None;
+                    let selected = self.selected.clone();
+                    self.take(page);
+                    self.reconcile(ctx, false);
+                    if self.selected == selected {
+                        // Its branches can be others now. What is shown stays until then.
+                        self.read(ctx);
+                    }
+                }
+                Ok(None) => {}
+                Err(error) => {
+                    self.notice = Some(Err(format!("{LOST} {error}")));
+                }
+            }
+        }
         if let Some(result) = self.reading.as_ref().and_then(Job::poll) {
             self.reading = None;
             self.details = Some(result);
         }
         changed
+    }
+
+    /// Puts another page in the place of this one, with the rows in view where they were. Tells
+    /// whether the commit that is selected is gone.
+    fn take(&mut self, page: Page) -> bool {
+        let wanted = self.filter.trim().to_lowercase();
+        self.offset.y = rows::moved(&self.page.rows, &page.rows, self.offset.y, &wanted);
+        // The place to go back to once the filter is cleared.
+        if let Some((_, offset)) = &mut self.before_search {
+            offset.y = rows::moved(&self.page.rows, &page.rows, offset.y, "");
+        }
+        let has = |page: &Page| {
+            page.rows
+                .iter()
+                .any(|row| Some(&row.id) == self.selected.as_ref())
+        };
+        let gone = has(&self.page) && !has(&page);
+        if gone {
+            self.notice = Some(Err("The selected commit is no longer in this graph.".into()));
+        }
+        if page.scope != self.scope {
+            let all = page.scope == Scope::All;
+            self.scope = page.scope.clone();
+            self.notice = Some(Err(if all {
+                "What the graph was filtered by is gone. It shows all branches again.".into()
+            } else {
+                "A branch or tag that the graph was filtered by is gone.".into()
+            }));
+        }
+        self.page = page;
+        gone
     }
 
     fn change_scope(&mut self, scope: Scope, ctx: &egui::Context) {
@@ -360,6 +454,7 @@ impl Graph {
         ui: &mut Ui,
         active: bool,
         workspaces: &[ruca_workspace::Workspace],
+        state: u64,
     ) -> Option<Open> {
         let ctx = ui.ctx().clone();
         let frame = ctx.cumulative_frame_nr();
@@ -375,6 +470,7 @@ impl Graph {
             self.copy_message = false;
         }
         let changed = self.poll(&ctx);
+        self.follow(&ctx, state);
         self.toolbar(ui);
         self.confirmation(ui);
         if let Some(result) = &self.notice {
@@ -431,7 +527,9 @@ impl Graph {
                 }
                 self.copy_message = true;
             }
-            Some(Request::Mutation(action)) => self.confirm = Some(action),
+            Some(Request::Mutation(action, subject)) => {
+                self.confirm = Some(Asking::new(&ctx, &self.path, action, &subject));
+            }
             Some(Request::Open(open)) => {
                 self.confirm = None;
                 if let Open::Commit(id) = &open

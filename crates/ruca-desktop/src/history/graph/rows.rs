@@ -1,11 +1,11 @@
 use super::*;
 use crate::{
     controls::RowFill,
-    focus,
     history::{LANE, LANES, lanes, page},
 };
 use egui::{Key, Rect, pos2, vec2};
 use history::Row;
+use std::collections::HashMap;
 
 pub(crate) fn matches(row: &Row, filter: &str) -> bool {
     !row.id.is_empty()
@@ -16,19 +16,33 @@ pub(crate) fn matches(row: &Row, filter: &str) -> bool {
             || row.refs.to_lowercase().contains(filter))
 }
 
-pub(super) fn top(rows: &[Row], id: &str, filter: &str) -> Option<f32> {
+/// The commits that match with where their rows begin.
+fn tops<'a>(rows: &'a [Row], filter: &str) -> impl Iterator<Item = (&'a str, f32)> {
     let mut y = 0.0;
-    for row in rows {
+    rows.iter().filter_map(move |row| {
+        let top = y;
         if matches(row, filter) {
-            if row.id == id {
-                return Some(y);
-            }
             y += 24.0;
-        } else if filter.is_empty() && row.id.is_empty() {
+            return Some((&*row.id, top));
+        }
+        if filter.is_empty() && row.id.is_empty() {
             y += 12.0;
         }
+        None
+    })
+}
+
+/// Where a list that was scrolled to `offset` has to be once `new` rows take the place of the
+/// `old` ones, by the first commit in view that both have. At its top it stays there.
+pub(super) fn moved(old: &[Row], new: &[Row], offset: f32, filter: &str) -> f32 {
+    if offset <= 0.0 {
+        return offset;
     }
-    None
+    let new: HashMap<_, _> = tops(new, filter).collect();
+    tops(old, filter)
+        .filter(|(_, top)| *top >= offset)
+        .find_map(|(id, top)| Some(offset + new.get(id)? - top))
+        .map_or(offset, |offset| offset.max(0.0))
 }
 
 pub(super) fn menu(
@@ -36,6 +50,7 @@ pub(super) fn menu(
     path: &Path,
     id: &str,
     subject: &str,
+    merge: bool,
     busy: bool,
 ) -> Option<Request> {
     let mut request = None;
@@ -61,26 +76,8 @@ pub(super) fn menu(
         )));
     }
     ui.separator();
-    for (label, make) in [
-        (
-            "Checkout",
-            GraphAction::Checkout as fn(String) -> GraphAction,
-        ),
-        ("Cherry-pick", GraphAction::CherryPick),
-        ("Revert", GraphAction::Revert),
-    ] {
-        if ui.add_enabled(!busy, egui::Button::new(label)).clicked() {
-            request = Some(Request::Mutation(make(id.to_owned())));
-        }
-    }
-    if ui
-        .add_enabled(!busy, egui::Button::new("Create branch here…"))
-        .clicked()
-    {
-        request = Some(Request::Mutation(GraphAction::Branch(
-            String::new(),
-            id.to_owned(),
-        )));
+    if let Some(action) = asking::menu(ui, id, merge, busy) {
+        request = Some(Request::Mutation(action, subject.to_owned()));
     }
     if request.is_some() {
         ui.close();
@@ -90,44 +87,14 @@ pub(super) fn menu(
 
 impl Graph {
     pub(super) fn confirmation(&mut self, ui: &mut Ui) {
-        let Some(action) = &mut self.confirm else {
-            return;
-        };
-        let mut submit = false;
-        let mut cancel = false;
-        ui.horizontal_wrapped(|ui| {
-            let (verb, id) = match action {
-                GraphAction::Branch(name, id) => {
-                    ui.label(format!("New branch at {}", &id[..8]));
-                    ui.add(
-                        egui::TextEdit::singleline(name)
-                            .desired_width(155.0)
-                            .hint_text("Branch name"),
-                    );
-                    submit =
-                        controls::primary_button(ui, !name.trim().is_empty(), "Create").clicked();
-                    if submit {
-                        *name = name.trim().to_owned();
-                    }
-                    ("", id)
-                }
-                GraphAction::Checkout(id) => ("Checkout", id),
-                GraphAction::CherryPick(id) => ("Cherry-pick", id),
-                GraphAction::Revert(id) => ("Revert", id),
-            };
-            if !verb.is_empty() {
-                ui.label(format!("{verb} {}?", &id[..8]));
-                submit = controls::primary_button(ui, true, &format!("Confirm {verb}")).clicked();
+        let asking = self.confirm.as_mut();
+        match asking.and_then(|asking| asking.show(ui, &self.path)) {
+            Some(Answer::Confirmed(mutation)) => {
+                (self.confirm, self.notice) = (None, None);
+                self.mutation = Some(mutation);
             }
-            cancel = controls::ghost_button(ui, true, "Cancel").clicked()
-                || !focus::elsewhere(ui.ctx(), ui.clip_rect())
-                    && ui.input(|i| i.key_pressed(Key::Escape));
-        });
-        if cancel {
-            self.confirm = None;
-        } else if submit && let Some(action) = self.confirm.take() {
-            self.notice = None;
-            self.mutation = Some(action.start(&self.path, ui.ctx()));
+            Some(Answer::Cancelled) => self.confirm = None,
+            None => {}
         }
     }
 
@@ -304,8 +271,8 @@ impl Graph {
                     }
                     response.context_menu(|ui| {
                         let busy = self.mutation.is_some();
-                        request =
-                            menu(ui, &self.path, &row.id, &row.subject, busy).or(request.take());
+                        request = menu(ui, &self.path, &row.id, &row.subject, row.merge, busy)
+                            .or(request.take());
                     });
                 }
                 if self.page.more && self.limit < 1000 {

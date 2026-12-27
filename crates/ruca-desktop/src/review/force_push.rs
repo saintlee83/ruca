@@ -38,6 +38,15 @@ impl<T> Asked<T> {
             focus: true,
         }
     }
+
+    /// The same where it is known already.
+    pub(super) fn of(plan: T) -> Self {
+        Self {
+            reading: None,
+            plan: Some(Ok(plan)),
+            focus: true,
+        }
+    }
 }
 
 pub(super) enum Answer<T> {
