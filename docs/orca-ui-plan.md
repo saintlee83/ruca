@@ -252,10 +252,10 @@ Editor surfaces that are visible by default and UI-only — 18 tasks (S 5 · M 1
 - ✓ [S] Add zoom, pan, actual size, Copy as PNG and more formats to the image viewer — `workbench/picture.rs, image_decode/` — GIF and animated WebP use bounded playback. SVG rerenders at the displayed resolution in the image tab. A changed picture shows Original and Modified in the Changes review, a file's diff, a commit and a pull request whose commits are on this computer, and **Expand image** opens one side large.
 - ✓ [S] Offer Open with default app for audio and video — `workbench.rs`
 - ✓ [M] Save pasted or dropped pictures beside a Markdown file and link them — `workbench/note_pictures.rs` — Also picture files copied in a file manager, on macOS and Linux. A taken name gets "copy". Undo removes the link and keeps the file.
-- ◐ [M] Link notes with `[[Note]]` and complete their names — `markdown/notes.rs, markdown/notes/moved.rs, workbench/note_links.rs, workbench/note_moves.rs` — Links open in the preview, with headings and other text, also to a heading of the same document. Names and headings are completed. After a rename or move in the explorer Ruca asks whether to update the links, and Undo takes them back. Coloring them in the source is missing.
+- ◐ [M] Link notes with `[[Note]]` and complete their names — `markdown/notes.rs, markdown/notes/moved.rs, workbench/note_links.rs, workbench/note_moves.rs` — Links open in the preview, with headings and other text, also to a heading of the same document. Names and headings are completed. After a rename or move in the explorer Ruca asks whether to update the links, and Undo takes them back. Coloring them in the source is missing. A path with another Markdown ending finds the note too.
 - ✓ [M] Light the cursor's line and the other places of a word, and mark characters that mislead — `workbench/editor_look.rs`, `workbench/editor_look/misleading.rs`
 - ◐ [M] Show the problems of JSON files — `workbench/json_problems.rs`, `workbench/json_problems/syntax.rs` — syntax errors and duplicate keys; schemas left out, since Orca downloads them.
-- ✓ [M] Copy, cut, paste, add, indent and select whole lines by key — `workbench/typing.rs`, `shortcuts/fixed.rs` — Cmd/Ctrl+L stays the right sidebar's, as in Orca, unless it is given up.
+- ✓ [M] Copy, cut, paste, add, indent and select whole lines by key — `workbench/typing.rs`, `shortcuts/fixed.rs`, `text_menu.rs` — Copy and Cut take the line from the menu of a right-click too. Cmd/Ctrl+L stays the right sidebar's, as in Orca, unless it is given up.
 
 ### 14. Source Control panel
 
@@ -338,7 +338,7 @@ Agents panel and session moves, built on chat vault and transcript APIs — 10 t
 - ✓ [M] Page the Agents list by last activity, scan CLI transcripts, add Refresh — `right_sidebar.rs agents_panel, agent_list/transcripts.rs, agent_list/transcripts/resume.rs` — Lists the store's history and the history files of Claude, Codex, Gemini, Copilot and OpenCode, including OpenCode's SQLite database and Codex's compressed `.jsonl.zst` files, with resume in a terminal. Sessions of Claude and Codex can also go on in a new chat, in a fork of the session.
 - ✓ [M] Sort local session search, load additional matches and show the index status in Agents and Session Search settings — `agent_list/search.rs, settings.rs`.
 - ✓ [M] Group sessions by project, folder or agent, filter by provider and hide empty sessions — `agent_list/view.rs, right_sidebar.rs`.
-- ◐ [L] Add the session row menu, details on hover and drag to resume — `right_sidebar.rs, workbench/agent_drop.rs, agent_list/open.rs, agent_list/keys.rs, agent_list/transcripts/resume.rs, agent_list/transcripts/log.rs, agent_list/transcripts/subagents.rs` — A click goes to the terminal or chat that has the session open, and asks where that is not certain. Rows show that they are open. The menu has Jump to Original Pane, Open Log and Resume in New Chat. The search field takes the arrows and Enter, and Claude's subagents are listed under their session. Deleting provider history remains an open decision.
+- ◐ [L] Add the session row menu, details on hover and drag to resume — `right_sidebar.rs, workbench/agent_drop.rs, agent_list/open.rs, agent_list/keys.rs, agent_list/transcripts/resume.rs, agent_list/transcripts/log.rs, agent_list/transcripts/subagents.rs` — A click goes to the terminal or chat that has the session open, and asks where that is not certain. Rows show that they are open. The menu has Jump to Original Pane, Open Log and Resume in New Chat. The search field takes the arrows and Enter, and Claude's subagents are listed under their session. Deleting provider history remains an open decision. Codex sessions include the plans of Plan mode.
 - ✓ [M] Hand off recent turns or the full transcript from Agents and review the prompt before launching — `launch/handoff.rs`.
 - ✓ [L] Add Fork Agent Session into a new worktree — `workbench/agent_fork.rs` — Review the context, create a separate worktree and start with an unsent draft.
 - ✓ [S] Add Continue in terminal for a chat — `chat.rs`
@@ -376,7 +376,7 @@ Default-visible shell surfaces with existing local backend — 11 tasks (S 4 · 
 - ✓ [M] Add the first-launch onboarding shell and the agent surface step — `new onboarding.rs, main.rs`
 - ✓ [M] Add default agent, theme and notification onboarding steps — `onboarding.rs, notify/sound.rs` — Onboarding and notification settings share presets, custom file selection and sound previews.
 - ✓ [M] Add the GitHub tasks onboarding step — `onboarding/task_sources.rs, onboarding.rs` — Onboarding shows GitHub CLI sign-in status and checks the applicable Linear environment setting locally. Verify live access in Tasks.
-- ✓ [M] Add the onboarding checklist row and Getting started modal — `onboarding/checklist.rs, mac_menu.rs` — The local checklist opens from the sidebar, General settings or macOS Help. It can reopen setup and return to the original workbench.
+- ✓ [M] Add the onboarding checklist row and Getting started modal — `onboarding/checklist.rs, mac_menu.rs` — The local checklist opens from the sidebar, General settings or macOS Help. It can reopen setup and return to the original workbench. It has eight steps, with a task source and a setup script. The steps for a browser tab and a task source stay done.
 - ✓ [S] Word the Stats page as Orca's with Tracking since — `settings.rs` — Tracking since uses the viewer’s local calendar date.
 
 ### 21. Browser tab basics
@@ -547,13 +547,13 @@ Turn details need ruca_sessions to keep more of each provider's stream — 20 ta
 Orca hides both entries by default; local discovery and the ruca-artifacts store need no account — 10 tasks (S 2 · M 7 · L 1)
 
 - ✓ [M] Add the Skills page and its hidden-by-default row — `main.rs Page, sidebar.rs, new skills.rs`
-- ◐ [L] Discover skills in agent roots and list them with sources — `skills.rs`, `skills/codex_plugins.rs` — Searches `.claude`, `.codex`, and `.agents` in the home directory and workspace, and the skills of enabled Claude and Codex plugins. Codex plugins come from the `[plugins."name@market"]` entries of `config.toml` and the cached version Codex loads. Ruca bundles no skills. Not listed: Codex plugins installed through a ChatGPT account, whose on/off state is not on disk, and ones enabled only by system-wide Codex config.
+- ◐ [L] Discover skills in agent roots and list them with sources — `skills.rs`, `skills/codex_plugins.rs` — Searches `.claude`, `.codex`, and `.agents` in the home directory and workspace, or where `CLAUDE_CONFIG_DIR` and `CODEX_HOME` put the first two (a relative value offers no such folder of the user), and the skills of enabled Claude and Codex plugins. Codex plugins come from the `[plugins."name@market"]` entries of `config.toml` and the cached version Codex loads. Ruca bundles no skills. Not listed: Codex plugins installed through a ChatGPT account, whose on/off state is not on disk, and ones enabled only by system-wide Codex config.
 - ✓ [S] Add skills views, agent filter and empty/error states — `skills.rs`
 - ◐ [S] Add skill row actions and the details dialog — `skills.rs` — View details, Manage installs, Reveal file and Copy path are available. Deleting is on hold, and sharing needs Orca Cloud.
-- ✓ [M] Add skills selection mode — `skills.rs` — Manage installs and Copy paths; deleting is on hold.
+- ✓ [M] Add skills selection mode — `skills.rs` — Manage installs and Copy paths; the selection stays when the search changes. Deleting is on hold.
 - ✓ [M] Add Manage installs with install targets — `skills/installs.rs`, `skill_copy.rs`
 - ✓ [M] Add the Artifacts page, its row and empty states — `new artifacts.rs, main.rs, Cargo.toml`
-- ✓ [M] Add the artifacts table with search and filters — `artifacts.rs`
+- ✓ [M] Add the artifacts table with search and filters — `artifacts.rs` — A failed reading keeps the rows. The artifacts of a Git worktree are found again when the number of its disk changes.
 - ✓ [M] Use the artifact row menu, select several rows and confirm deletion of the reviewed versions — `artifacts.rs`.
 - ✓ [M] Open an artifact detail drawer with preview and paged source — `artifacts.rs`. HTML and Markdown use a static reader that skips active content.
 
