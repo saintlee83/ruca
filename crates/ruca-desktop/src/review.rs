@@ -6,8 +6,10 @@ pub(crate) mod custom_command;
 pub(crate) mod file;
 mod file_rows;
 mod force_push;
+mod paused;
 mod pull_policy;
 mod recovery;
+mod remote_actions;
 pub(crate) mod sections;
 mod shared_commit;
 mod submodules;
@@ -28,7 +30,8 @@ use ruca_sessions::Uuid;
 use ruca_workspace::comparison::{self, Revision, Scope, history, numstat::Against};
 use ruca_workspace::folders::{AttachedWorktree, FolderRegistration};
 use ruca_workspace::index::conflict::Resolution;
-use ruca_workspace::index::remote::{Online, Operation, transfer_online};
+use ruca_workspace::index::paused::{Leave, Paused, Plan};
+use ruca_workspace::index::remote::{Bring, Online, Operation, transfer_online};
 use ruca_workspace::index::{
     BranchAction, GitInspect, SequenceOperation, change_branch, inspect_git,
 };
@@ -573,7 +576,8 @@ enum Op {
     /// Replays the checked-out branch onto the named one.
     Rebase(String, String),
     Continue(SequenceOperation),
-    Abort(SequenceOperation),
+    /// Skips or aborts, as it was shown and agreed to.
+    Leave(Box<Plan>),
 }
 
 /// The branch a checkout is switched to.
@@ -654,19 +658,6 @@ enum Pick {
     Rebase,
 }
 
-/// The merge, rebase, cherry-pick, revert or `git am` Git stopped in the middle of, as
-/// `conflict_operation` names it.
-fn sequence(name: &str) -> Option<(&'static str, SequenceOperation)> {
-    match name {
-        "merge" => Some(("Merge", SequenceOperation::Merge)),
-        "rebase" => Some(("Rebase", SequenceOperation::Rebase)),
-        "cherry-pick" => Some(("Cherry-pick", SequenceOperation::CherryPick)),
-        "revert" => Some(("Revert", SequenceOperation::Revert)),
-        "git am" => Some(("Git am", SequenceOperation::Am)),
-        _ => None,
-    }
-}
-
 #[derive(Debug, Default, PartialEq)]
 struct Status {
     branch: String,
@@ -734,6 +725,13 @@ enum CommitAsk {
 }
 
 impl Review {
+    /// Whether every file of the diff in view is read. Until then, each one moves those below it.
+    #[cfg(test)]
+    pub(crate) fn settled(&self) -> bool {
+        let read = self.patch.as_ref().is_some_and(|p| !p.stack.reading());
+        read && !self.diff.busy() && self.diff.result.is_some()
+    }
+
     /// Orca's Commits section: the latest commits of the checked-out branch, filtered, each
     /// opening in the history, with Orca's commit menu.
     fn commits_section(&mut self, ui: &mut Ui, worktree: &Path) -> Option<CommitAsk> {
@@ -859,7 +857,9 @@ fn remote(
     for operation in operations {
         let verb = match operation {
             Operation::Fetch => "Fetched",
-            Operation::Pull { .. } => "Pulled",
+            Operation::Update(Bring::Merge) => "Merged",
+            Operation::Update(Bring::Rebase) => "Rebased onto",
+            Operation::Pull { .. } | Operation::Update(Bring::Configured) => "Pulled",
             Operation::Push { .. } => "Pushed",
         };
         let target = transfer_online(path, *operation, None, None, Some(online));
@@ -1127,8 +1127,8 @@ pub struct Review {
     commit_filter: String,
     /// Orca's branch search in the branch picker.
     branch_query: String,
-    /// When Abort was pressed once: Orca's Abort asks for a second press.
-    abort_armed: Option<std::time::Instant>,
+    /// The skip or abort asked about.
+    leaving: Option<(Leave, force_push::Asked<Plan>)>,
     /// Orca's Filter files.
     filter: String,
     /// A discard waiting for the user to confirm it.
@@ -1139,8 +1139,8 @@ pub struct Review {
     new_branch: String,
     pick: Pick,
     /// The operation Git stopped in the middle of, read after every status.
-    sequence: Option<Job<&'static str>>,
-    stopped: Option<(&'static str, SequenceOperation)>,
+    sequence: Option<Job<Option<Paused>>>,
+    stopped: Option<Paused>,
     /// Remarks on lines of the diff by worktree, kept until they are sent to an agent or
     /// cleared. Another worktree's lines and sessions are not theirs.
     pub notes: HashMap<PathBuf, Vec<Note>>,
@@ -1268,7 +1268,7 @@ impl Default for Review {
             staged_first: false,
             commit_agent: None,
             folded: Default::default(),
-            abort_armed: None,
+            leaving: None,
             branch_query: String::new(),
             commits: vec![],
             picked: vec![],
@@ -1496,9 +1496,10 @@ impl Review {
                 Op::Continue(kind) => {
                     change_branch(&path, BranchAction::Continue(kind)).map(|_| "Continued.".into())
                 }
-                Op::Abort(kind) => {
-                    change_branch(&path, BranchAction::Abort(kind)).map(|_| "Aborted.".into())
-                }
+                Op::Leave(plan) => plan.run(&path).map(|_| match plan.leave {
+                    Leave::Skip => "Skipped.".into(),
+                    Leave::Abort => "Aborted.".into(),
+                }),
             };
             result.map(recovery::Outcome::Done)
         });
@@ -1613,7 +1614,6 @@ impl Review {
             self.parsed = None;
             self.sequence = None;
             self.stopped = None;
-            self.abort_armed = None;
             self.counts_job = None;
             self.counts_for = None;
             self.counts.clear();
@@ -1627,7 +1627,7 @@ impl Review {
             // A status that changed may mean a merge or a rebase stopped, or went on.
             let path = worktree.to_owned();
             self.sequence = Some(Job::start(ctx, move || {
-                ruca_workspace::index::activity::conflict_operation(&path)
+                ruca_workspace::index::paused::read(&path)
             }));
         }
         if let Some((_, status)) = &self.parsed {
@@ -1635,7 +1635,7 @@ impl Review {
         }
         if let Some(result) = self.sequence.as_ref().and_then(Job::poll) {
             self.sequence = None;
-            self.stopped = result.ok().and_then(sequence);
+            self.stopped = result.ok().flatten();
         }
         // Leave at most one line count read in flight. If it finishes after a newer
         // status arrived, request that generation now instead of waiting for a repaint.
@@ -1675,6 +1675,7 @@ impl Review {
             self.actions.busy() || self.submitting_pull(worktree) || self.shares_commit(worktree);
         // A force push asks first; whether it commits before.
         let mut force = None;
+        let mut leave = None;
         let mut ask_pull = None;
         let mut request = None;
         let mut draft = false;
@@ -1766,7 +1767,8 @@ impl Review {
                         .desired_width(f32::INFINITY),
                 );
                 // Orca's Command-Enter commits from the message.
-                let command_enter = field.has_focus() && !self.actions.has_dialog()
+                let command_enter = field.has_focus()
+                    && !self.actions.has_dialog()
                     && ui.memory(|memory| memory.top_modal_layer().is_none())
                     && ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::Enter));
                 // Orca's Generate commit message, by the Source Control agent.
@@ -1804,11 +1806,25 @@ impl Review {
                 } else {
                     None
                 };
-                let (upstream, ahead, behind) = parsed
-                    .map(|s| tracking_of(&s.tracking))
-                    .map(|(u, a, b)| (u.map(str::to_owned), a, b))
-                    .unwrap_or((None, 0, 0));
-                let detached = parsed.is_some_and(|s| s.branch.starts_with("HEAD (no branch)"));
+                let mut standing = remote_actions::Standing::default();
+                if let Some((generation, status)) = &self.parsed {
+                    let (upstream, ahead, behind) = tracking_of(&status.tracking);
+                    let stopped = self.stopped.as_ref();
+                    standing = remote_actions::Standing {
+                        detached: status.branch.starts_with("HEAD (no branch)"),
+                        paused: stopped.map(|stopped| paused::name(stopped.kind)),
+                        upstream: upstream.is_some(),
+                        ahead,
+                        behind,
+                        there: Default::default(),
+                    };
+                    if standing.differs() {
+                        let there = self.force_push.there(ui.ctx(), worktree, *generation);
+                        standing.there = there;
+                    } else {
+                        self.force_push.forget();
+                    }
+                }
                 ui.add_enabled_ui(!working, |ui| {
                     ui.horizontal_wrapped(|ui| {
                         let commit = controls::primary_button(ui, blocked.is_none(), "Commit");
@@ -1826,104 +1842,24 @@ impl Review {
                             "More commit and remote actions",
                         );
                         egui::Popup::menu(&more).show(|ui| {
-                            let push = upstream.is_some() && !detached;
-                            for (label, then, needs) in [
-                                (
-                                    "Commit & Push",
-                                    vec![Operation::Push {
-                                        force_with_lease: false,
-                                    }],
-                                    push,
-                                ),
-                                (
-                                    "Commit & Sync",
-                                    vec![
-                                        Operation::Pull { ff_only: true },
-                                        Operation::Push {
-                                            force_with_lease: false,
-                                        },
-                                    ],
-                                    push,
-                                ),
-                            ] {
-                                let item = ui.add_enabled(
-                                    blocked.is_none() && needs,
-                                    egui::Button::new(label),
-                                );
-                                let item = if !needs {
-                                    item.on_disabled_hover_text(
-                                        "Publish the branch first to push commits",
-                                    )
-                                } else {
-                                    item
-                                };
-                                if item.clicked() {
-                                    request = Some(Op::CommitThen(then));
-                                    ui.close();
-                                }
-                            }
-                            // Orca's Commit & Force Push, where the remote has commits that
-                            // the branch dropped or rewrote.
-                            let generation = self.status.generation;
-                            if push
-                                && behind > 0
-                                && self.force_push.offered(ui.ctx(), worktree, generation)
-                            {
-                                let item = egui::Button::new("Commit & Force Push…")
-                                    .wrap_mode(egui::TextWrapMode::Extend);
+                            let follow = standing.after_commit().unwrap_or_else(|why| {
+                                ui.weak(why);
+                                vec![]
+                            });
+                            for (label, then) in follow {
+                                let item =
+                                    egui::Button::new(label).wrap_mode(egui::TextWrapMode::Extend);
                                 if ui.add_enabled(blocked.is_none(), item).clicked() {
-                                    force = Some(true);
+                                    if then == [remote_actions::FORCE] {
+                                        force = Some(true);
+                                    } else {
+                                        request = Some(Op::CommitThen(then));
+                                    }
                                     ui.close();
                                 }
                             }
                         });
-                        // Orca's one remote action, picked by where the branch stands.
-                        let (label, operation, why) = if detached {
-                            (
-                                "Fetch",
-                                vec![Operation::Fetch],
-                                "Check out a branch before pushing commits".to_owned(),
-                            )
-                        } else if upstream.is_none() {
-                            (
-                                "Publish Branch",
-                                vec![Operation::Push {
-                                    force_with_lease: false,
-                                }],
-                                "Publish the branch to its remote".to_owned(),
-                            )
-                        } else if ahead > 0 && behind > 0 {
-                            (
-                                "Sync",
-                                vec![
-                                    Operation::Pull { ff_only: true },
-                                    Operation::Push {
-                                        force_with_lease: false,
-                                    },
-                                ],
-                                format!("{behind} to pull and {ahead} to push"),
-                            )
-                        } else if behind > 0 {
-                            (
-                                "Pull",
-                                vec![Operation::Pull { ff_only: true }],
-                                format!("{behind} commits to pull"),
-                            )
-                        } else if ahead > 0 {
-                            (
-                                "Push",
-                                vec![Operation::Push {
-                                    force_with_lease: false,
-                                }],
-                                format!("{ahead} commits to push"),
-                            )
-                        } else {
-                            (
-                                "Fetch",
-                                vec![Operation::Fetch],
-                                "Up to date with its upstream".to_owned(),
-                            )
-                        };
+                        let (label, operation, why) = standing.primary();
                         if controls::ghost_button(ui, true, label)
                             .on_hover_text(why)
                             .clicked()
@@ -1933,35 +1869,16 @@ impl Review {
                         let remote =
                             controls::small_icon_button(ui, Icon::Ellipsis, "More remote actions");
                         egui::Popup::menu(&remote).show(|ui| {
-                            for (label, operation) in [
-                                (
-                                    "Push",
-                                    vec![Operation::Push {
-                                        force_with_lease: false,
-                                    }],
-                                ),
-                                (
-                                    "Force Push…",
-                                    vec![Operation::Push {
-                                        force_with_lease: true,
-                                    }],
-                                ),
-                                ("Pull", vec![Operation::Pull { ff_only: true }]),
-                                (
-                                    "Sync",
-                                    vec![
-                                        Operation::Pull { ff_only: true },
-                                        Operation::Push {
-                                            force_with_lease: false,
-                                        },
-                                    ],
-                                ),
-                                ("Fetch", vec![Operation::Fetch]),
-                            ] {
+                            for (label, operation) in standing.menu() {
                                 if ui.button(label).clicked() {
                                     request = Some(Op::Remote(operation));
                                     ui.close();
                                 }
+                            }
+                            if !standing.rebases() {
+                                let why = standing.primary().2;
+                                ui.weak(why);
+                                return;
                             }
                             ui.separator();
                             if ui.button("Rebase from Base").clicked() {
@@ -1976,85 +1893,20 @@ impl Review {
                 });
                 self.actions.stop_offer(ui);
                 ask_pull = self.pull_offer(ui, worktree, !working);
-                if let Some((name, kind)) = self.stopped {
-                    // Orca's operation row: what is under way, its conflicts, and the way on.
-                    let doing = match name {
-                        "Merge" => "Merging",
-                        "Rebase" => "Rebasing",
-                        "Cherry-pick" => "Cherry-picking",
-                        "Revert" => "Reverting",
-                        "Git am" => "Applying patches",
-                        other => other,
-                    };
-                    let conflicted: Vec<(String, String)> = self
-                        .parsed
-                        .iter()
-                        .flat_map(|(_, s)| s.staged.iter().chain(&s.unstaged))
-                        .filter_map(|e| Some((e.path.clone(), e.conflict.clone()?)))
-                        .collect();
-                    ui.label(egui::RichText::new(doing).size(13.0).strong());
-                    if !conflicted.is_empty() {
-                        egui::Frame::new()
-                            .stroke((1.0, p.status_warning))
-                            .corner_radius(6)
-                            .inner_margin(Margin::same(8))
-                            .show(ui, |ui| {
-                                ui.label(egui::RichText::new("Conflicts").size(12.5).strong());
-                                ui.label(
-                                    egui::RichText::new(format!("{name}: {} unresolved", conflicted.len()))
-                                        .size(12.0),
-                                );
-                                ui.label(
-                                    egui::RichText::new(
-                                        "Resolved files move back to normal changes after they leave the live conflict state.",
-                                    )
-                                    .size(11.5)
-                                    .weak(),
-                                );
-                                ui.horizontal(|ui| {
-                                    if controls::ghost_button(ui, !working, "Resolve with AI").clicked() {
-                                        let prompt = crate::recipes::resolve_conflicts(
-                                            &worktree.display().to_string(),
-                                            &name.to_lowercase(),
-                                            &conflicted,
-                                        );
-                                        ask_agent = Some(("resolveConflicts", prompt));
-                                    }
-                                    if controls::ghost_button(ui, true, "Review conflicts").clicked() {
-                                        review_conflicts = true;
-                                    }
-                                });
-                            });
+                match self.operation_row(ui, worktree, working) {
+                    Some(paused::Ask::Continue(kind)) => request = Some(Op::Continue(kind)),
+                    Some(paused::Ask::Leave(way)) => leave = Some(way),
+                    Some(paused::Ask::Agent(prompt)) => {
+                        ask_agent = Some(("resolveConflicts", prompt));
                     }
-                    ui.add_enabled_ui(!working, |ui| {
-                        ui.horizontal(|ui| {
-                            if conflicted.is_empty() && controls::ghost_button(ui, true, "Continue").clicked() {
-                                request = Some(Op::Continue(kind));
-                            }
-                            // Orca's Abort asks for a second press.
-                            let armed = self
-                                .abort_armed
-                                .is_some_and(|at| at.elapsed() < std::time::Duration::from_secs(4));
-                            let label = if armed {
-                                "Select again to abort".to_owned()
-                            } else {
-                                format!("Abort {}", name.to_lowercase())
-                            };
-                            if controls::ghost_button(ui, true, &label).clicked() {
-                                if armed {
-                                    self.abort_armed = None;
-                                    request = Some(Op::Abort(kind));
-                                } else {
-                                    self.abort_armed = Some(std::time::Instant::now());
-                                }
-                            }
-                            if armed {
-                                ui.ctx().request_repaint_after(std::time::Duration::from_millis(500));
-                            }
-                        });
-                    });
+                    Some(paused::Ask::Conflicts) => review_conflicts = true,
+                    None => {}
                 }
-                self.actions.notice(ui, worktree);
+                let on = self.parsed.as_ref().filter(|_| self.stopped.is_none());
+                let on = on.map(|(_, status)| &*status.branch);
+                if let Some(chosen) = self.actions.notice(ui, worktree, on) {
+                    request = Some(chosen);
+                }
             });
 
         let fill = RowFill {
@@ -2882,11 +2734,7 @@ impl Review {
             self.outdate();
         }
         if let Some(Op::Remote(operations)) = &request
-            && let [
-                Operation::Push {
-                    force_with_lease: true,
-                },
-            ] = operations[..]
+            && *operations == [remote_actions::FORCE]
         {
             request = None;
             force = Some(false);
@@ -2896,6 +2744,9 @@ impl Review {
         }
         if let Some(commits) = force {
             self.ask_force_push(ui.ctx(), target, store, commits);
+        }
+        if let Some(way) = leave {
+            self.ask_leave(ui.ctx(), target, store, way);
         }
         if draft
             && !self.actions.busy()
@@ -2910,6 +2761,7 @@ impl Review {
         }
         self.discard_dialog(ui.ctx(), target, store);
         self.force_push_dialog(ui.ctx(), target, store);
+        self.leave_dialog(ui.ctx(), target, store);
         // Orca's Clear Notes, asked first.
         if self.clearing_notes {
             let count = self.notes.get(worktree).map_or(0, Vec::len);
@@ -2926,18 +2778,8 @@ impl Review {
             self.enter_pulls(worktree, || Pulls::open(worktree, ui.ctx()));
             activation = Some(Activation::Changes);
         }
-        match ask_pull {
-            Some(create_pull::Ask::Compose) => {
-                self.enter_pulls(worktree, || Pulls::compose(worktree, ui.ctx()));
-                activation = Some(Activation::Changes);
-            }
-            Some(create_pull::Ask::Open(number)) => {
-                self.leave_pulls();
-                self.history = None;
-                self.github = Some(Pulls::opened(worktree, None, number, ui.ctx()));
-                activation = Some(Activation::Changes);
-            }
-            None => {}
+        if let Some(ask) = ask_pull {
+            activation = Some(self.show_pull(ui.ctx(), worktree, ask));
         }
         if let Some(view) = open_view {
             self.committed_only = false;
@@ -3713,7 +3555,8 @@ mod tests {
             assert!(std::time::Instant::now() < deadline);
             std::thread::sleep(std::time::Duration::from_millis(10));
         }
-        assert_eq!(review.stopped.map(|(name, _)| name), Some("Merge"));
+        let stopped = review.stopped.as_ref().map(|stopped| stopped.kind);
+        assert_eq!(stopped, Some(SequenceOperation::Merge));
         review.poll_status_details(&ctx, path);
         assert!(review.sequence.is_none() && review.counts_job.is_none());
 
@@ -3846,15 +3689,6 @@ mod tests {
         assert_eq!(
             parse_status("## No commits yet on main\0").branch,
             "No commits yet on main"
-        );
-    }
-
-    #[test]
-    fn only_a_known_operation_is_named() {
-        assert!(sequence("unknown").is_none());
-        assert_eq!(
-            sequence("cherry-pick").map(|(name, _)| name),
-            Some("Cherry-pick")
         );
     }
 }

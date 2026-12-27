@@ -1,6 +1,6 @@
 mod clone_target;
 mod prepared;
-mod progress;
+pub(crate) mod progress;
 pub use prepared::PreparedProject;
 pub use progress::CloneProgress;
 mod saved_clone;

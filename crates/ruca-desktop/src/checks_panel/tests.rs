@@ -14,6 +14,7 @@ fn branch() -> Branch {
         head: Some(HEAD.into()),
         card_pull: None,
         link: None,
+        removable: false,
     }
 }
 
@@ -227,7 +228,7 @@ fn fixture() -> Harness<'static, Fixture> {
         .build_state(
             |ctx, state: &mut Fixture| {
                 egui::CentralPanel::default().show(ctx, |ui| {
-                    if let Some(link) = state.checks.show(ui) {
+                    if let Some(link) = state.checks.show(ui, |_| ()) {
                         state.opened = Some(link);
                     }
                 });
@@ -838,4 +839,103 @@ fn checks_that_could_not_be_refreshed_stay_and_say_when_they_were_read() {
         assert!(!note(&h) && h.query_by_label("Build, failure").is_none());
         h.get_by_label("Could not load checks");
     }
+}
+
+#[test]
+fn a_merged_workspace_is_only_offered_for_deletion_and_the_main_checkout_never() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let repo = root.path().join("repo");
+    std::fs::create_dir(&repo)?;
+    let git = |args: &[&str]| {
+        let status = std::process::Command::new("git")
+            .args(["-c", "user.name=t", "-c", "user.email=t@example.invalid"])
+            .args(args)
+            .current_dir(&repo)
+            .env("HOME", root.path())
+            .env("GIT_CONFIG_GLOBAL", root.path().join("none"))
+            .status();
+        assert!(status.unwrap().success());
+    };
+    git(&["init", "-q", "-b", "main"]);
+    git(&["commit", "-q", "--allow-empty", "-m", "first"]);
+    let store = ruca_workspace::Store::new(root.path().join("state"));
+    let project = store.add(&repo)?;
+    let topic = store.create_worktree(&project, "topic", Some(&root.path().join("topic")))?;
+    let mut app = Desktop::new(store)?;
+    app.select_project(Some(project.clone()), Some(topic.path.clone()));
+    let mut h = Harness::builder()
+        .with_size(egui::vec2(900.0, 800.0))
+        .build_state(
+            |ctx, app: &mut Desktop| {
+                egui::CentralPanel::default().show(ctx, |ui| app.checks_panel(ui, None));
+                app.prompt_dialog(ctx);
+            },
+            app,
+        );
+    crate::configure_style(&h.ctx);
+    let head = topic.head.clone().unwrap();
+    let show = |h: &mut Harness<'_, Desktop>, path: &Path, state, sha: &str| {
+        let app = h.state_mut();
+        let row = app.workspaces.iter().find(|w| w.path == path).cloned();
+        let row = row.unwrap();
+        let name = row.branch.clone().unwrap();
+        app.checks.branch = Some(app.checked_branch(&project.path, &row, &name));
+        let mut pull = pull();
+        (pull.state, pull.sha) = (state, sha.to_owned());
+        app.checks.accept(View::Pull(
+            pull,
+            Err(io::Error::other("The checks do not matter here.")),
+        ));
+        h.run_steps(3);
+        h.query_by_label("Delete workspace").is_some()
+    };
+    assert!(!show(&mut h, &topic.path, "Open", &head));
+    assert!(!show(&mut h, &topic.path, "Closed", &head));
+    // Work went on after the merge.
+    assert!(!show(&mut h, &topic.path, "Merged", HEAD));
+    assert!(!show(&mut h, &project.path, "Merged", &head));
+
+    assert!(show(&mut h, &topic.path, "Merged", &head));
+    let deadline = Instant::now() + Duration::from_secs(90);
+    let wait = |h: &mut Harness<'_, Desktop>, done: fn(&Desktop) -> bool| {
+        while !done(h.state()) {
+            assert!(Instant::now() < deadline);
+            std::thread::sleep(Duration::from_millis(5));
+            h.step();
+        }
+        h.run_steps(2);
+    };
+    // The read of the pane moves the button when it fails.
+    wait(&mut h, |app| {
+        let pane = app.checks.pane.as_ref();
+        pane.is_some_and(|(_, pane)| !pane.busy())
+    });
+    h.get_by_label("Delete workspace").click();
+    h.run_steps(1);
+    wait(&mut h, |app| app.prompt.is_some());
+    let Some(crate::sidebar::Prompt::Delete(plan, ..)) = &h.state().prompt else {
+        panic!("another dialog opened")
+    };
+    assert_eq!(plan.workspace.path, topic.path);
+    h.get_by_label("Cancel").click();
+    h.run_steps(3);
+    assert!(h.state().prompt.is_none() && topic.path.is_dir());
+    Ok(())
+}
+
+#[test]
+fn only_a_branch_without_a_pull_request_is_offered_a_new_one() {
+    let offered = |checks: &Checks| checks.without_pull().map(Path::to_owned);
+    let mut checks = Checks {
+        branch: Some(branch()),
+        ..Default::default()
+    };
+    assert_eq!(offered(&checks), None);
+    checks.accept(View::NoPull);
+    assert_eq!(offered(&checks), Some("demo".into()));
+    checks.branch.as_mut().unwrap().link = chosen(23, true);
+    assert_eq!(offered(&checks), None);
+    checks.branch.as_mut().unwrap().link = None;
+    checks.accept(failed_view(failure()));
+    assert_eq!(offered(&checks), None);
 }

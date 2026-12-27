@@ -57,7 +57,7 @@ fn git_s_own_lines_name_the_reason_and_nothing_else_does() {
         (FETCH, "fatal: couldn't find remote ref refs/heads/gone".into(), NoBranch),
         (FETCH, "error: cannot lock ref 'refs/remotes/origin/main': Unable to create '/r/.git/refs/remotes/origin/main.lock': File exists.\n\nAnother git process seems to be running".into(), Locked),
         (PULL, "error: Your local changes to the following files would be overwritten by merge:\n\tfile\nPlease commit your changes or stash them before you merge.\nAborting".into(), Changes),
-        (PULL, "error: The following untracked working tree files would be overwritten by merge:\n\tfile\nAborting".into(), Changes),
+        (PULL, "error: The following untracked working tree files would be overwritten by merge:\n\tfile\nAborting".into(), Untracked),
         (PULL, "error: cannot pull with rebase: You have unstaged changes.\nerror: Please commit or stash them.".into(), Changes),
         (&["pull"], "CONFLICT (content): Merge conflict in file\nAutomatic merge failed; fix conflicts and then commit the result.".into(), Conflict),
         (PULL, "error: You have not concluded your merge (MERGE_HEAD exists).\nhint: x\nfatal: Exiting because of unfinished merge.".into(), Unfinished),

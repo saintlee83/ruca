@@ -1,6 +1,7 @@
 //! Read the queue policy and membership for one PR's verified repository, base branch and head.
 mod change;
 use super::{details::Api, instance::Target, invalid, valid_check_head};
+pub(in crate::github) use change::Pr;
 pub use change::{Change, change};
 use serde::Deserialize;
 use serde_json::{Value, json};

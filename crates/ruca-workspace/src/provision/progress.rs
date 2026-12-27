@@ -1,9 +1,10 @@
-//! A clone that says how far it is, and why it failed without the login in its address.
+//! How far Git says it is. And a clone that says so, and why it failed without the login in its
+//! address.
 use super::watch;
 use crate::git;
 use std::{ffi::OsStr, io, path::Path, sync::atomic::AtomicBool};
 
-/// How far a clone is, as Git counts it: each phase from the start.
+/// How far a clone or a checkout is, as Git counts it: each phase from the start.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct CloneProgress {
     pub phase: &'static str,
@@ -40,7 +41,7 @@ pub(super) fn clone(
         stop,
         &mut |said| {
             // Git writes over a line of progress with the next one.
-            let now = lines(said).rev().find_map(parse);
+            let now = last(said);
             if let Some(now) = now.filter(|_| now != shown) {
                 shown = Some(now);
                 progress(now);
@@ -55,6 +56,20 @@ pub(super) fn clone(
         output.status,
         reason(&output.stderr, &source.to_string_lossy())
     )))
+}
+
+/// How far Git was when it last said so.
+pub(crate) fn last(said: &[u8]) -> Option<CloneProgress> {
+    lines(said).rev().find_map(parse)
+}
+
+/// What Git said apart from how far it was.
+pub(crate) fn without(said: &[u8]) -> Vec<u8> {
+    said.split_inclusive(|byte| matches!(byte, b'\r' | b'\n'))
+        .filter(|line| last(line).is_none())
+        .flatten()
+        .copied()
+        .collect()
 }
 
 fn lines(said: &[u8]) -> impl DoubleEndedIterator<Item = &str> {

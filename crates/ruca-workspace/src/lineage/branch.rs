@@ -37,7 +37,7 @@ pub(crate) fn plain(repo: &Path) -> Command {
 }
 
 /// What Git printed, or None when it ended with 1, its answer for "no" or "nothing".
-pub(super) fn ask(repo: &Path, args: &[&str]) -> io::Result<Option<String>> {
+pub(crate) fn ask(repo: &Path, args: &[&str]) -> io::Result<Option<String>> {
     let out = plain(repo).args(args).output()?;
     if out.status.code() == Some(1) {
         return Ok(None);

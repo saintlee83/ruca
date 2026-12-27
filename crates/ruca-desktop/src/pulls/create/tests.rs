@@ -224,6 +224,8 @@ struct App {
     repo: PathBuf,
     /// The page last asked to be opened in the browser.
     page: Option<String>,
+    /// The Checks panel's button in place of Source Control.
+    checks: bool,
 }
 
 struct Fixture {
@@ -265,6 +267,7 @@ impl Fixture {
             store: Store::new(root.path().join("state")),
             repo: repo.clone(),
             page: None,
+            checks: false,
         };
         let window = Harness::builder()
             .with_size(egui::vec2(1200.0, 900.0))
@@ -273,6 +276,10 @@ impl Fixture {
                     egui::SidePanel::right("source")
                         .exact_width(420.0)
                         .show(ctx, |ui| {
+                            if app.checks {
+                                let _ = app.review.offer_pull(ui, &app.repo);
+                                return;
+                            }
                             let target = PanelTarget::Direct(&app.repo);
                             app.review.panel(ui, target, &app.store, &mut false, None);
                         });
@@ -443,6 +450,24 @@ fn an_unpublished_branch_is_pushed_and_created_once_on_a_double_click() {
         json!({"head": "feature", "base": "main", "title": "Count to two by hand",
                "body": "Because.", "draft": false})
     );
+}
+
+#[test]
+fn the_checks_panel_opens_the_same_form() {
+    if !isolated("the_checks_panel_opens_the_same_form") {
+        return;
+    }
+    let mut f = Fixture::new();
+    f.window.state_mut().checks = true;
+    f.compose(PUSH);
+    // It is the one of Source Control, with what was typed.
+    f.window.state_mut().checks = false;
+    f.window.run_steps(3);
+    let title = (f.window).get_by_role_and_label(egui::accesskit::Role::TextInput, "Title");
+    assert_eq!(title.value().as_deref(), Some("Count to two by hand"));
+    f.confirm(PUSH, 1);
+    f.wait_created();
+    assert_eq!(f.sent().len(), 1);
 }
 
 #[test]

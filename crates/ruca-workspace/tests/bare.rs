@@ -1,7 +1,7 @@
 //! Projects that are bare repositories: they have worktrees and no main checkout.
 use ruca_workspace::{
     Store, canonical_path,
-    index::remote::{Online, Operation, transfer, transfer_online},
+    index::remote::{Bring, Online, Operation, transfer, transfer_online},
 };
 use std::{
     fs, io,
@@ -214,7 +214,8 @@ fn fetching_and_pulling_in_a_mirror_leaves_its_branches_alone() -> io::Result<()
     let pull = Operation::Pull { ff_only: true };
     // There is nothing new on its branch, so only what comes along could change.
     transfer(&path, pull, None, Some("feature"))?;
-    assert!(transfer_online(&path, pull, None, Some("main"), Some(&Online::default())).is_err());
+    let update = Operation::Update(Bring::Configured);
+    assert!(transfer_online(&path, update, None, Some("main"), Some(&Online::default())).is_err());
     assert!(transfer(&path, pull, None, Some("main")).is_err());
     assert_eq!(
         (at("kept"), at("main"), at("feature")),
