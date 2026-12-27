@@ -16,7 +16,7 @@ use std::{
 };
 
 const AGENT: &str = r#"#!/bin/sh
-cat >/dev/null &
+[ -t 0 ] || read -r prompt
 ls > "$TEST_ROOT/agent"
 echo started >> "$TEST_ROOT/starts"
 printf '{"type":"result","subtype":"success","is_error":false,"session_id":"2bf93430-f394-4fc1-8769-bb49ee59e99a","result":"done"}\n'
@@ -179,9 +179,10 @@ fn the_agent_starts_in_the_worktree_its_script_set_up() -> io::Result<()> {
     let out = f.scheduler(&job, &["--once"]).output()?;
     assert!(out.status.success(), "{out:?}");
     wait("the run did not finish", || {
-        f.latest(&job).state == "completed"
+        !matches!(&*f.latest(&job).state, "queued" | "running")
     });
     let run = f.latest(&job);
+    assert_eq!((&*run.state, run.error.as_deref()), ("completed", None));
     // Once, in the run's own worktree, and before the agent.
     assert_eq!(Path::new(f.read("setups").trim_end()), run.workspace);
     assert!(run.workspace != f.project && f.worktrees() == 2);

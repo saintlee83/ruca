@@ -143,7 +143,7 @@ for line in sys.stdin:
          else {"id": said["id"], "result": result})
     if method == "turn/start":
         def tell(kind, **more):
-            emit({"method": kind, "params": {"threadId": params["threadId"], **more}})
+            emit({"method": kind, "params": {"threadId": params["threadId"], "turnId": "t", **more}})
         tell("turn/started", turn={"id": "t"})
         run(params["threadId"], params["input"][-1]["text"], lambda text: tell(
             "item/completed", item={"type": "agentMessage", "id": "m", "text": text}))

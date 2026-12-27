@@ -460,7 +460,7 @@ The `/` list shows what the agent of the chat finds itself, from the project's f
 | Agent | In the list | Written as |
 | --- | --- | --- |
 | Claude | Skills, your commands in `.claude/commands` of the project and of your home folder, and those of enabled plugins | `/name`, for a skill the name of its folder; a command in a subfolder is `/folder:name` |
-| Codex | Skills | `$name`, or `[$name](file)` if several skills have the name or Codex does not take it as it is |
+| Codex | Skills | `$name`, or that name as a link to the skill's file if several skills have the name or Codex does not take it as it is |
 | Copilot | Skills | `/name` |
 | OpenCode | Skills | In words, as in "Use the name skill": in a chat OpenCode loads a skill that it is asked for, and reads a `/` command as text |
 | Gemini | None, as Gemini runs no skill by name here | |
