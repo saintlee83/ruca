@@ -44,6 +44,7 @@ pub(crate) use tab_switcher::TabSwitcher;
 
 use crate::Page;
 use crate::controls;
+use crate::editor_text;
 use crate::find::{self, Step};
 use crate::icons::{self, Icon};
 use crate::job::Job;
@@ -2682,8 +2683,7 @@ impl Desktop {
     ) {
         let p = theme::palette(ui.ctx());
         // Orca's editor font, for the code and its highlighting alike.
-        let size = egui::TextStyle::Monospace.resolve(ui.style()).size;
-        let font = theme::editor_font(ui.ctx(), size);
+        let font = editor_text::font(ui.ctx());
         ui.style_mut()
             .text_styles
             .insert(egui::TextStyle::Monospace, font);
@@ -3325,8 +3325,12 @@ impl Desktop {
         let rows = ((ui.available_height() - 20.0) / row_height).max(16.0) as usize;
         // The gutter is as wide as the last line's number.
         let lines = known.map_or_else(|| doc.text.matches('\n').count() + 1, |l| l.end().line);
-        let digits = lines.to_string().len().max(2) as f32;
-        let gutter = digits * ui.fonts(|fonts| fonts.glyph_width(&font, '0')) + 16.0;
+        let digits = lines.to_string().len().max(2);
+        // Large numbers of large text are smaller than it.
+        let room = word_wrap::GUTTER - 16.0;
+        let number = editor_text::fitting(ui.ctx(), &font, digits, room);
+        let digit = ui.fonts(|fonts| fonts.glyph_width(&number, '0'));
+        let gutter = (digits as f32 * digit).min(room) + 16.0;
         // Colors follow the file's extension. After an edit the whole text is read again.
         // shortcut: larger files stay plain, a worker would take seconds for each edit, read only what changed to lift the limit.
         let language = doc
@@ -3468,7 +3472,9 @@ impl Desktop {
                 kept.colors
                     .update(ui, &laid.galley.job, language.as_deref());
                 let shown = text_layout::rows_in_view(&output, clip);
-                kept.paint(ui, marks, &output, shown.clone());
+                // What was there before is a label, whose operators would look different.
+                let ligatures = !changes && editor_text::ligatures(ui.ctx());
+                kept.paint(ui, marks, &output, shown.clone(), ligatures);
                 ui.set_clip_rect(clip);
                 wrap.drawn(ui, &mut output, laid);
                 crate::text_menu::drawn(&output, markdown);
@@ -3543,7 +3549,7 @@ impl Desktop {
                                 pos2(wrap.edge - 12.0, rect.center().y),
                                 egui::Align2::RIGHT_CENTER,
                                 line,
-                                font.clone(),
+                                number.clone(),
                                 p.muted_foreground,
                             );
                             // Orca's gutter menu on the line's number.
@@ -4110,7 +4116,7 @@ impl Desktop {
                 .is_some_and(|id| ctx.memory(|m| m.has_focus(id)))
     }
 
-    /// Command with plus, minus or zero sizes a focused picture, terminal
+    /// Command with plus, minus or zero sizes a focused picture, terminal, editor
     /// or chat. The whole window takes the shortcut otherwise.
     fn zoom_keys(&mut self, ctx: &egui::Context) {
         let Some(step) = picture::zoom_step(ctx) else {
@@ -4129,7 +4135,11 @@ impl Desktop {
                 if split.focused().focused && split.focused().chat_visible());
         let chat = !self.settings.chat_appearance.match_terminal
             && (in_pane || self.composer_has_keyboard(ctx));
-        let note = if chat {
+        let note = if self.editor_has_keyboard(ctx) {
+            let size = &mut self.settings.editor_font_size;
+            *size = editor_text::step(*size, step);
+            format!("Editor text {size}px")
+        } else if chat {
             let size = self.settings.chat_appearance.step(step);
             format!("Chat text {size}px")
         } else if terminal {

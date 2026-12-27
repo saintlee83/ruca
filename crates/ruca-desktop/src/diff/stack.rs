@@ -149,7 +149,7 @@ struct Goal {
     place: Place,
 }
 
-/// The same for a page that is left, to come back to it.
+/// The same for a page that is left, to come back to it: the file, and how many rows below.
 #[derive(Clone)]
 struct Left(String, f64);
 
@@ -381,7 +381,7 @@ impl Stack {
     fn looked_at(&self) -> Option<Goal> {
         let laid = self.tops.len() == self.sections.len() + 1;
         let away = laid && self.offset >= 1.0;
-        self.goal.or_else(|| away.then(|| self.anchor(0.0, 0)))
+        self.goal.or_else(|| away.then(|| self.anchor(0.0)))
     }
 
     fn go(&mut self, section: usize, line: usize, top: usize) {
@@ -551,11 +551,13 @@ impl Stack {
     }
 
     /// What stays in place while the heights around it change.
-    fn anchor(&self, height: f64, frame: u64) -> Goal {
+    fn anchor(&self, height: f64) -> Goal {
         let mut section = self.section_at(self.offset);
+        // Another page may have been open since this one was drawn.
+        let last = self.sections.iter().filter_map(|s| s.fitted).max();
         let known = |i: &usize| {
             let section = &self.sections[*i];
-            section.height.is_some() && section.fitted.is_some_and(|last| last + 1 >= frame)
+            section.height.is_some() && section.fitted.is_some() && section.fitted == last
         };
         // Of a file whose height is only guessed, or from an earlier layout, the end is in the
         // wrong place, so rather a header after it, unless its own is still in view.
@@ -591,7 +593,7 @@ impl Stack {
         {
             self.goal = Some(Goal {
                 section,
-                place: Place::Distance(distance),
+                place: Place::Distance(distance * f64::from(self.row)),
             });
         }
     }
@@ -602,8 +604,7 @@ impl Stack {
         if self.tops.len() != self.sections.len() + 1 {
             self.stack_up();
         }
-        let frame = ui.ctx().cumulative_pass_nr();
-        let Goal { section, place } = self.goal.unwrap_or_else(|| self.anchor(height, frame));
+        let Goal { section, place } = self.goal.unwrap_or_else(|| self.anchor(height));
         let line = |stack: &Self, line| {
             let view = stack.sections[section].view.as_ref()?;
             view.place(line).map(f64::from)
@@ -646,11 +647,10 @@ impl Stack {
         view
     }
 
-    /// The line of the patch so far below a section's start, past its header, and how far
-    /// below that line's own start.
+    /// The line of the patch so far below a section's start, and how far below that line's own
+    /// start.
     fn line_at(&self, section: usize, distance: f64) -> Option<(usize, f64)> {
-        let view = self.sections[section].view.as_ref();
-        let view = view.filter(|_| distance > f64::from(self.row))?;
+        let view = self.sections[section].view.as_ref()?;
         let (line, top) = view.line_at(distance as f32)?;
         Some((line, distance - f64::from(top)))
     }
@@ -949,8 +949,7 @@ impl Stack {
             return None;
         }
         let ctx = ui.ctx().clone();
-        let font = theme::editor_font(&ctx, 12.5);
-        self.row = ui.fonts(|fonts| fonts.row_height(&font));
+        self.row = super::row_height(ui);
         if self.seen.is_none() && preferences::starts_collapsed(&ctx) {
             self.fold_all(true);
             if let Some((i, _)) = self.at {
@@ -986,9 +985,10 @@ impl Stack {
         let view = self.settle(ui, content.size());
         let given = self.offset as f32;
         self.seen = Some(given);
-        let Goal { section, place } = self.anchor(0.0, 0);
+        let Goal { section, place } = self.anchor(0.0);
         if let Place::Distance(distance) = place {
-            let left = Left(self.files[section].1.clone(), distance);
+            let rows = distance / f64::from(self.row);
+            let left = Left(self.files[section].1.clone(), rows);
             ctx.data_mut(|data| data.insert_temp(id, left));
         }
         let mut note = None;
@@ -1199,7 +1199,7 @@ impl DiffView {
     }
 
     /// How far down a line of the patch was laid out.
-    fn place(&self, line: usize) -> Option<f32> {
+    pub(super) fn place(&self, line: usize) -> Option<f32> {
         let raw = &self.shown.as_ref()?.raw;
         let mut line = raw.iter().position(|raw| *raw == line)?;
         let galley = if self.split {
@@ -1221,7 +1221,7 @@ impl DiffView {
     }
 
     /// The line of the patch that was laid out so far down, and where it starts.
-    fn line_at(&self, height: f32) -> Option<(usize, f32)> {
+    pub(super) fn line_at(&self, height: f32) -> Option<(usize, f32)> {
         let raw = &self.shown.as_ref()?.raw;
         let galley = if self.split {
             &self.sides.as_ref()?.1

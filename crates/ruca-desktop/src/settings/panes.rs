@@ -4,7 +4,8 @@ use super::{
     group, named, quiet, row, scrollback, shortcuts, theme, worked_for,
 };
 use crate::{
-    job::Job, review::custom_command, shortcuts::Command, terminal::feel::settings as feel,
+    editor_text, fonts, job::Job, review::custom_command, shortcuts::Command,
+    terminal::feel::settings as feel,
 };
 
 impl Desktop {
@@ -250,38 +251,32 @@ impl Desktop {
                     );
                 },
             );
-            row(ui, "Font family", "", |ui| {
-                named(
-                    ui.add(
-                        egui::TextEdit::singleline(&mut self.settings.terminal_font_family)
-                            .hint_text("JetBrains Mono (built-in)")
-                            .desired_width(200.0),
-                    ),
-                    "Font family",
-                );
-                end_row_before_combo(ui);
-                let chooser = egui::ComboBox::from_id_salt("terminal-font-weight")
-                    .selected_text(self.settings.terminal_font_weight.clone())
-                    .show_ui(ui, |ui| {
-                        for weight in ["Regular", "Medium", "SemiBold", "Bold"] {
-                            ui.selectable_value(
-                                &mut self.settings.terminal_font_weight,
-                                weight.to_owned(),
-                                weight,
-                            );
-                        }
-                    });
-                controls::name(&chooser.response, "Font weight");
-            });
-            let family = self.settings.terminal_font_family.trim();
-            if !family.is_empty() && !theme::terminal_family_found(ui.ctx()) {
-                quiet(
+            let about = "Choose an installed font or type its name and press Enter.";
+            row(ui, "Font family", about, |ui| {
+                let family = &mut self.settings.terminal_font_family;
+                fonts::field(
                     ui,
-                    &format!(
-                        "No {family} {} font file was found; the built-in font is used.",
-                        self.settings.terminal_font_weight
-                    ),
+                    "Font family",
+                    "JetBrains Mono (built-in)",
+                    200.0,
+                    family,
                 );
+            });
+            row(ui, "Font weight", "", |ui| {
+                end_row_before_combo(ui);
+                let family = &self.settings.terminal_font_family;
+                let weight = &mut self.settings.terminal_font_weight;
+                fonts::weight(ui, "Font weight", family, "Regular", weight);
+            });
+            let outcomes = fonts::outcomes(ui.ctx());
+            let note = fonts::note(
+                &self.settings.terminal_font_family,
+                &self.settings.terminal_font_weight,
+                outcomes.terminal,
+                "The built-in font",
+            );
+            if let Some(note) = note.filter(|_| !outcomes.loading) {
+                quiet(ui, &note);
             }
             use crate::terminal::Ligatures;
             let modes = [
@@ -567,28 +562,7 @@ impl Desktop {
         });
         // Orca's Editor.
         group(ui, "Editor", |ui| {
-            row(
-                ui,
-                "Editor font family",
-                "Font used by file editors and diff views. Leave empty to follow the terminal font.",
-                |ui| {
-                    named(
-                        ui.add(
-                            egui::TextEdit::singleline(&mut self.settings.editor_font_family)
-                                .hint_text("Same as terminal font")
-                                .desired_width(220.0),
-                        ),
-                        "Editor font family",
-                    );
-                },
-            );
-            let family = self.settings.editor_font_family.trim();
-            if !family.is_empty() && !theme::editor_family_found(ui.ctx()) {
-                ui.colored_label(
-                    ui.visuals().warn_fg_color,
-                    format!("No {family} font file was found; the terminal font is used."),
-                );
-            }
+            editor_text::settings(ui, &mut self.settings);
             controls::switch_row(ui, &mut self.settings.word_wrap, "Editor word wrap");
             quiet(
                 ui,

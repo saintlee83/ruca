@@ -1,5 +1,5 @@
 //! Orca's terminal themes: the palettes it ships, the user's imported ones and their color
-//! overrides, and reading Ghostty, Kitty and Warp configs into themes. The built-in palettes
+//! overrides, and reading Warp's themes. The built-in palettes
 //! are Orca's (MIT), most of them from the apps they are named after.
 
 use serde::{Deserialize, Serialize};
@@ -93,125 +93,27 @@ pub fn hex(value: &str) -> Option<u32> {
     (digits.len() == 6).then(|| u32::from_str_radix(digits, 16).ok())?
 }
 
-/// Orca's Import themes: the colors of Ghostty's config, kitty.conf or every Warp theme, as
-/// themes named after them; or why there was nothing to import.
-pub fn import(source: &str) -> Result<Vec<CustomTheme>, String> {
-    let home = std::env::var_os("HOME")
-        .map(std::path::PathBuf::from)
-        .ok_or("No home folder to look in.")?;
-    let read = |paths: &[std::path::PathBuf]| {
-        paths
-            .iter()
-            .find_map(|path| std::fs::read_to_string(path).ok())
-    };
-    let theme = |name: &str, palette: Option<Palette>| {
-        palette.map(|palette| CustomTheme {
-            name: name.to_owned(),
-            palette,
+/// Every Warp theme as a theme of its name, or why there was nothing to import.
+pub fn from_warp_folder() -> std::io::Result<Vec<CustomTheme>> {
+    let none = || std::io::Error::other("No Warp themes found on this computer.");
+    let home = crate::skills::home().ok_or_else(none)?;
+    let entries = std::fs::read_dir(home.join(".warp/themes")).map_err(|_| none())?;
+    let themes: Vec<CustomTheme> = entries
+        .flatten()
+        .map(|entry| entry.path())
+        .filter(|path| path.extension().is_some_and(|e| e == "yaml" || e == "yml"))
+        .filter_map(|path| {
+            let name = path.file_stem()?.to_string_lossy().into_owned();
+            let palette = from_warp(&std::fs::read_to_string(&path).ok()?)?;
+            Some(CustomTheme { name, palette })
         })
-    };
-    match source {
-        "ghostty" => {
-            let paths = [
-                home.join(".config/ghostty/config"),
-                home.join("Library/Application Support/com.mitchellh.ghostty/config"),
-            ];
-            let config = read(&paths).ok_or("No Ghostty config found on this computer.")?;
-            let found = theme("Ghostty", from_ghostty(&config));
-            found
-                .map(|t| vec![t])
-                .ok_or_else(|| "The Ghostty config sets no colors.".into())
-        }
-        "kitty" => {
-            let config = read(&[home.join(".config/kitty/kitty.conf")])
-                .ok_or("No kitty.conf found on this computer.")?;
-            let found = theme("Kitty", from_kitty(&config));
-            found
-                .map(|t| vec![t])
-                .ok_or_else(|| "kitty.conf sets no colors.".into())
-        }
-        _ => {
-            let entries = std::fs::read_dir(home.join(".warp/themes"))
-                .map_err(|_| "No Warp themes found on this computer.".to_owned())?;
-            let themes: Vec<CustomTheme> = entries
-                .flatten()
-                .map(|entry| entry.path())
-                .filter(|path| path.extension().is_some_and(|e| e == "yaml" || e == "yml"))
-                .filter_map(|path| {
-                    let name = path.file_stem()?.to_string_lossy().into_owned();
-                    theme(&name, from_warp(&std::fs::read_to_string(&path).ok()?))
-                })
-                .collect();
-            if themes.is_empty() {
-                Err("No Warp themes found on this computer.".into())
-            } else {
-                Ok(themes)
-            }
-        }
-    }
+        .collect();
+    (!themes.is_empty()).then_some(themes).ok_or_else(none)
 }
 
 /// The palette a theme file starts from: Ghostty's, which Ruca draws with by default.
 fn base() -> Palette {
     BUILT_IN[0].palette()
-}
-
-/// A Ghostty config's colors: `background`, `foreground`, `cursor-color`,
-/// `selection-background` and `palette = N=#rrggbb`. None when it sets no color.
-pub fn from_ghostty(config: &str) -> Option<Palette> {
-    let mut palette = base();
-    let mut any = false;
-    for line in config.lines() {
-        let Some((key, value)) = line.split_once('=') else {
-            continue;
-        };
-        let (key, value) = (key.trim(), value.trim());
-        let slot = match key {
-            "background" => Some(&mut palette.background),
-            "foreground" => Some(&mut palette.foreground),
-            "cursor-color" => Some(&mut palette.cursor),
-            "selection-background" => Some(&mut palette.selection),
-            "palette" => value
-                .split_once('=')
-                .and_then(|(n, _)| n.trim().parse::<usize>().ok())
-                .and_then(|n| palette.ansi.get_mut(n)),
-            _ => None,
-        };
-        let value = value.rsplit('=').next().unwrap_or(value);
-        if let (Some(slot), Some(color)) = (slot, hex(value)) {
-            *slot = color;
-            any = true;
-        }
-    }
-    any.then_some(palette)
-}
-
-/// A kitty.conf's colors: `background`, `foreground`, `cursor`, `selection_background` and
-/// `color0` to `color15`.
-pub fn from_kitty(config: &str) -> Option<Palette> {
-    let mut palette = base();
-    let mut any = false;
-    for line in config.lines() {
-        let mut words = line.split_whitespace();
-        let (Some(key), Some(value)) = (words.next(), words.next()) else {
-            continue;
-        };
-        let slot = match key {
-            "background" => Some(&mut palette.background),
-            "foreground" => Some(&mut palette.foreground),
-            "cursor" => Some(&mut palette.cursor),
-            "selection_background" => Some(&mut palette.selection),
-            other => other
-                .strip_prefix("color")
-                .and_then(|n| n.parse::<usize>().ok())
-                .and_then(|n| palette.ansi.get_mut(n)),
-        };
-        if let (Some(slot), Some(color)) = (slot, hex(value)) {
-            *slot = color;
-            any = true;
-        }
-    }
-    any.then_some(palette)
 }
 
 /// A Warp theme's YAML: `background`, `foreground`, `accent` for the cursor, and
@@ -599,21 +501,15 @@ mod tests {
     use super::*;
 
     #[test]
-    fn configs_of_other_terminals_read_as_palettes() {
-        let ghostty = "background = #101010\npalette = 1=#ff0000\ntheme = something\n";
-        let read = from_ghostty(ghostty).unwrap();
-        assert_eq!((read.background, read.ansi[1]), (0x101010, 0xff0000));
-        assert_eq!(read.foreground, base().foreground);
-        let kitty = "# a comment\nforeground #eeeeee\ncolor15 #fafafa\nfont_size 12\n";
-        let read = from_kitty(kitty).unwrap();
-        assert_eq!((read.foreground, read.ansi[15]), (0xeeeeee, 0xfafafa));
+    fn a_warp_theme_reads_as_a_palette() {
         let warp = "accent: '#00ff00'\nbackground: '#000000'\nterminal_colors:\n  normal:\n    red: '#aa0000'\n  bright:\n    red: '#ff5555'\n";
         let read = from_warp(warp).unwrap();
         assert_eq!(
             (read.cursor, read.ansi[1], read.ansi[9]),
             (0x00ff00, 0xaa0000, 0xff5555)
         );
-        assert_eq!(from_kitty("font_size 12"), None);
+        assert_eq!(read.foreground, base().foreground);
+        assert_eq!(from_warp("name: Empty"), None);
     }
 
     #[test]

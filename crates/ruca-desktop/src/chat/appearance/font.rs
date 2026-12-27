@@ -1,6 +1,6 @@
 //! Resolve a chat-only face without changing the interface, editor or
 //! terminal family. Font lookup runs only after a name has been committed.
-use crate::{job::Job, terminal, theme};
+use crate::{fonts, job::Job, terminal, theme};
 use eframe::egui::{Context, FontData, FontDefinitions, FontFamily, Id};
 use std::{
     io,
@@ -24,7 +24,7 @@ struct Lookup {
 }
 
 enum Progress {
-    Pending(Job<Vec<u8>>),
+    Pending(Job<FontData>),
     Failed,
     Applied(u64),
 }
@@ -32,10 +32,11 @@ enum Progress {
 impl Lookup {
     fn start(ctx: &Context, name: &str) -> Self {
         let family = name.to_owned();
+        let worker = ctx.clone();
         let job = Job::start(ctx, move || {
-            theme::find_font(&family, "Regular")
-                .and_then(terminal::read_font)
-                .ok_or_else(|| io::Error::other("Chat font unavailable"))
+            let found = fonts::load(&worker, &family, "Regular");
+            let found = found.map(|(font, _)| font);
+            found.map_err(|_| io::Error::other("Chat font unavailable"))
         });
         Self {
             name: name.to_owned(),
@@ -140,9 +141,9 @@ pub(super) fn resolve(ctx: &Context, name: &str) -> (FontFamily, Status) {
     let mut progress = request.state.lock().unwrap();
     match &*progress {
         Progress::Pending(job) => match job.poll() {
-            Some(Ok(bytes)) => {
+            Some(Ok(font)) => {
                 let mut defs = ctx.fonts(|fonts| fonts.lock().fonts.definitions().clone());
-                replace(&mut defs, Some((face, FontData::from_owned(bytes))));
+                replace(&mut defs, Some((face, font)));
                 ctx.set_fonts(defs);
                 *progress = Progress::Applied(frame);
                 ctx.request_repaint();

@@ -24,6 +24,7 @@ mod stack;
 pub(crate) use stack::Stack;
 mod tree;
 mod unchanged;
+use crate::editor_text;
 use crate::job::Job;
 use crate::theme::{self, Palette};
 use eframe::egui::{self, Color32, Galley, Rect, Shape, Ui, text::LayoutJob};
@@ -322,8 +323,9 @@ fn sides(
     out
 }
 
-/// A laid-out text, kept for the palette, the scale and the width it was laid out with.
-type Laid = (Palette, u32, u32, Arc<Galley>);
+/// A laid-out text, kept for the palette it was laid out with, one character in its font, its
+/// width and the height of its lines.
+type Laid = (Palette, Arc<Galley>, [u32; 2], Arc<Galley>);
 
 /// Orca's Diff word wrap, as the settings have it.
 pub fn set_wrap(ctx: &egui::Context, on: bool) {
@@ -378,7 +380,7 @@ fn line_ink(kind: Line, p: &Palette) -> Color32 {
     }
 }
 
-/// Lays out what `job` makes with the diff's font, once for each palette, scale and width.
+/// Lays out what `job` makes with the diff's font, once for each palette, font and width.
 fn laid_as(
     cache: &mut Option<Laid>,
     ui: &Ui,
@@ -386,21 +388,30 @@ fn laid_as(
     width: f32,
     job: impl FnOnce(egui::FontId) -> LayoutJob,
 ) -> Arc<Galley> {
-    let scale = ui.ctx().pixels_per_point().to_bits();
+    let font = editor_text::diff_font(ui.ctx());
+    // egui lays it out anew when the glyphs have moved: on another scale, or in another font.
+    let probe =
+        ui.fonts(|fonts| fonts.layout_no_wrap("0".into(), font.clone(), Color32::PLACEHOLDER));
+    let line = editor_text::Line::of(ui.ctx(), &font);
     // Rounded so a pane that settles by a fraction of a point keeps its layout.
-    let wide = width.round().to_bits();
-    if let Some((palette, at, w, galley)) = cache
+    let size = [width.round(), line.height].map(f32::to_bits);
+    if let Some((palette, kept, at, galley)) = cache
         && *palette == p
-        && *at == scale
-        && *w == wide
+        && Arc::ptr_eq(kept, &probe)
+        && *at == size
     {
         return galley.clone();
     }
-    let mut job = job(theme::editor_font(ui.ctx(), 12.5));
+    let mut job = job(font.clone());
     job.wrap.max_width = width;
-    let galley = ui.fonts(|fonts| fonts.layout_job(job));
-    *cache = Some((p, scale, wide, galley.clone()));
+    let galley = editor_text::laid(ui.ctx(), job, &font);
+    *cache = Some((p, probe, size, galley.clone()));
     galley
+}
+
+fn row_height(ui: &Ui) -> f32 {
+    let font = editor_text::diff_font(ui.ctx());
+    editor_text::Line::of(ui.ctx(), &font).height
 }
 
 /// The tint behind a changed line.
@@ -447,6 +458,8 @@ pub struct DiffView {
     sides: Option<(Sides, Option<Laid>, Option<Laid>)>,
     /// The line to bring to the top the next time the diff is drawn.
     reveal: Option<usize>,
+    /// The height of a row and how far this was scrolled, when it was last drawn.
+    place: Option<(f32, f32)>,
     /// Where the last step between changes went, or the file last gone to.
     at: Option<usize>,
     /// Whether a line's menu offers to note something about it.
@@ -502,6 +515,7 @@ impl DiffView {
             section: false,
             sides: None,
             reveal: None,
+            place: None,
             at: None,
             notes: false,
             comments: ranges::State::default(),
@@ -691,6 +705,7 @@ impl DiffView {
                 None
             };
         }
+        let looked = self.looked_at(ui);
         let galley = self.inline(ui, p, width);
         let (marked, gutter) = (self.marked(), self.gutter());
         let view = self.shown.as_ref().expect("prepared");
@@ -702,7 +717,10 @@ impl DiffView {
         let content = self.room(ui);
         let margin = if self.section { 0.0 } else { 8.0 };
         let mut asked = None;
-        egui::ScrollArea::new([true, !self.section])
+        let row = row_height(ui);
+        let area = egui::ScrollArea::new([true, !self.section]);
+        let scrolled = self
+            .kept_place(area, looked, row)
             .auto_shrink([false, false])
             .show(ui, |ui| {
                 ui.set_clip_rect(ui.clip_rect().intersect(content));
@@ -820,8 +838,30 @@ impl DiffView {
                 ui.scroll_to_rect_animation(rect, target.align, target.animation);
             }
         }
+        self.place = Some((row, scrolled.state.offset.y));
         self.apply(action);
         note
+    }
+
+    /// The line at the top, and how far it is scrolled past, if the rows are about to have
+    /// another height. The page around the sections keeps its own place.
+    fn looked_at(&self, ui: &Ui) -> Option<(usize, f32)> {
+        let (_, offset) = (self.place).filter(|at| !self.section && at.0 != row_height(ui))?;
+        let (line, top) = self.line_at(offset - 8.0)?;
+        Some((line, offset - top))
+    }
+
+    /// Keeps that line at the top.
+    fn kept_place(
+        &self,
+        area: egui::ScrollArea,
+        looked: Option<(usize, f32)>,
+        row: f32,
+    ) -> egui::ScrollArea {
+        match looked.and_then(|(line, below)| Some(self.place(line)? + below.min(row))) {
+            Some(offset) => area.vertical_scroll_offset(offset),
+            None => area,
+        }
     }
 
     /// Settles what is shown, before it is laid out `width` wide.
@@ -936,6 +976,7 @@ impl DiffView {
     /// Draws the old side and the new side in two columns that scroll down together. A
     /// line longer than its column is reached by scrolling that column sideways.
     fn show_sides(&mut self, ui: &mut Ui, p: Palette, active: bool) -> Option<Note> {
+        let looked = self.looked_at(ui);
         let columns = self.columns(ui, p);
         let view = self.shown.as_ref().expect("prepared");
         let Shown {
@@ -968,7 +1009,9 @@ impl DiffView {
         // must never intercept a click on a tree row at the same height.
         let content = self.room(ui);
         let margin = if self.section { 0.0 } else { 8.0 };
-        let mut vertical = egui::ScrollArea::vertical().auto_shrink([false, false]);
+        let line = row_height(ui);
+        let vertical = egui::ScrollArea::vertical().auto_shrink([false, false]);
+        let mut vertical = self.kept_place(vertical, looked, line);
         // Move the shared viewport directly. Neither horizontal scroll area
         // should consume a tree or F7 request before the other column is drawn.
         if let Some(target) = reveal.and_then(|row| first.rows.get(row)) {
@@ -1122,7 +1165,8 @@ impl DiffView {
         if section {
             body(ui);
         } else {
-            vertical.show(ui, body);
+            let scrolled = vertical.show(ui, body);
+            self.place = Some((line, scrolled.state.offset.y));
         }
         self.apply(action);
         note
