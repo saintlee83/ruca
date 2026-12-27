@@ -256,7 +256,7 @@ The editor also helps while you type, as Orca’s does:
 - **Option+Up** and **Option+Down** move the selected lines, and with Shift they duplicate them. Elsewhere the key is Alt. **Command+Shift+K**, or **Ctrl+Shift+K**, deletes the lines.
 - **Command+Enter**, or **Ctrl+Enter**, adds a line below that of the cursor, and with Shift one above it. The cursor can be anywhere in its line.
 - **Command+]** and **Command+[**, or **Ctrl+]** and **Ctrl+[**, move the line of the cursor, or the selected lines, one step in or out.
-- **Copy** and **Cut** take the whole line when nothing is selected. **Paste** then puts it above the line of the cursor. In a file that is read-only, Cut only copies.
+- **Copy** and **Cut** take the whole line when nothing is selected, with the keys and from the menu of a right-click. **Paste** then puts it above the line of the cursor. In a file that is read-only, Cut only copies.
 - **Command+L**, or **Ctrl+L**, shows the right sidebar, as in Orca. If you give **Toggle right sidebar** other keys or none, it selects the line of the cursor in an editor, and each press adds the next one.
 
 Each of these is one step for **Undo**. A command that already has one of these keys under **Settings → Shortcuts** keeps it. Only **Next pane**, **Previous pane** and **Expand or restore pane** leave theirs to the text. Text that you paste, or compose with an input method, is taken as it is. To reach other controls with the keyboard, press Escape first, then Tab.

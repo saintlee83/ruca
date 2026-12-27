@@ -348,6 +348,17 @@ fn source_context_menu_edits_the_selection_it_was_opened_on() -> io::Result<()> 
     command(&mut h, Key::Z);
     h.run_steps(3);
     assert_eq!(text(&h), "first\nsecond\nthird");
+    // Without a selection it is the line, as with the keys.
+    click_source(&mut h, "source.md");
+    let at = source_cursor(&h, "third");
+    right_click(&mut h, at + vec2(5., 0.));
+    choose(&mut h, "Copy");
+    assert_eq!(super::find_keys::copied(&h).as_deref(), Some("third\n"));
+    let at = source_cursor(&h, "second");
+    right_click(&mut h, at + vec2(5., 0.));
+    choose(&mut h, "Cut");
+    h.run_steps(2);
+    assert_eq!(text(&h), "first\nthird");
     click_source(&mut h, "other.txt");
     let at = source(&h, "other.txt").interact_rect.left_top() + vec2(75., 15.);
     right_click(&mut h, at);

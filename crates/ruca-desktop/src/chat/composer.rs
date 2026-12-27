@@ -329,7 +329,7 @@ pub(super) fn show(
                         .show(ui)
                 })
                 .inner;
-            crate::text_menu::drawn(&output, markdown);
+            crate::text_menu::drawn(&output, markdown, false);
             if picker {
                 // Else egui takes the focus away for Tab and Escape before the list sees them.
                 // Shift+Tab goes back, as does Tab onward from a list without a row.

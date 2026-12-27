@@ -42,6 +42,7 @@ struct Field {
     secret: bool,
     images: bool,
     markdown: bool,
+    lines: bool,
 }
 
 /// The text of a field as this pass drew it.
@@ -51,6 +52,8 @@ struct Drawn {
     galley: Arc<Galley>,
     at: Pos2,
     markdown: bool,
+    /// Copy and Cut take the whole line when nothing is selected, as their keys do there.
+    lines: bool,
 }
 
 /// A replacement in a field's text, in characters, and the selection it leaves.
@@ -131,7 +134,8 @@ pub(crate) fn install(ctx: &Context) {
     }
 }
 
-/// The same entries at the top of an editable field's own context menu.
+/// The same entries at the top of an editable field's own context menu, which it has for what is
+/// selected.
 pub(crate) fn entries(ui: &mut Ui, field: &Response) {
     let field = Field {
         id: field.id,
@@ -139,6 +143,7 @@ pub(crate) fn entries(ui: &mut Ui, field: &Response) {
         secret: false,
         images: false,
         markdown: is_markdown(ui.ctx(), field.id),
+        lines: false,
     };
     let mut state = State::load(ui.ctx());
     if let Some(action) = field.rows(ui, &state, None, None) {
@@ -165,14 +170,15 @@ fn drawn_key() -> Id {
     Id::new("text-field-menu-drawn")
 }
 
-/// Tells the menu the text of a field that draws more than its text, and whether the field
-/// takes Markdown.
-pub(crate) fn drawn(output: &TextEditOutput, markdown: bool) {
+/// Tells the menu the text of a field that draws more than its text, whether the field takes
+/// Markdown, and whether its keys copy whole lines.
+pub(crate) fn drawn(output: &TextEditOutput, markdown: bool, lines: bool) {
     let field = Drawn {
         id: output.response.id,
         galley: output.galley.clone(),
         at: output.galley_pos,
         markdown,
+        lines,
     };
     output.response.ctx.data_mut(|d| {
         d.get_temp_mut_or_default::<Vec<Drawn>>(drawn_key())
@@ -204,6 +210,7 @@ fn text(field: &Response) -> Option<Drawn> {
                 galley: text.galley.clone(),
                 at: text.pos,
                 markdown: false,
+                lines: false,
             })
         })
     })
@@ -243,8 +250,12 @@ impl Field {
             (Action::Learn, word.is_some(), true),
             (Action::Open(Group::Format), marks, true),
             (Action::Open(Group::Insert), marks, true),
-            (Action::Cut, self.editable && !self.secret, selected),
-            (Action::Copy, !self.secret, selected),
+            (
+                Action::Cut,
+                self.editable && !self.secret,
+                selected || self.lines,
+            ),
+            (Action::Copy, !self.secret, selected || self.lines),
             (Action::Paste, self.editable, paste),
             (Action::SelectAll, true, true),
         ];
@@ -738,6 +749,7 @@ fn open(ctx: &Context, state: &mut State, pressed: Option<Id>) {
         secret,
         images: image_paste::takes_images(ctx, response.id),
         markdown: is_markdown(ctx, response.id),
+        lines: told(ctx, response.id).is_some_and(|field| field.lines),
     };
     let row = keyboard
         .then(|| field.actions(ctx, state).find(|(_, enabled)| *enabled))
