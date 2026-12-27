@@ -499,8 +499,15 @@ mod tests {
             "@@ -10,4 +20,4 @@\n same\n-gone\n-too\n+here\n+there\n last\n@@ -40 +50 @@\n-a\n+b\n";
         let rows = || vec![json!({"filename":"f","status":"modified","patch":patch})];
         let (one, two) = ("11 (deleted line)", "12 (deleted line)");
-        for split in [false, true] {
+        for (split, line_height) in [(false, 1.), (true, 1.), (false, 1.8), (true, 1.8)] {
             let mut h = page(rows(), split);
+            let settings = crate::state::Settings {
+                editor_font_size: if line_height > 1. { 20. } else { 13. },
+                editor_line_height: line_height,
+                ..Default::default()
+            };
+            crate::editor_text::share(&h.ctx, &settings);
+            h.run_steps(3);
             let mut cases = vec![
                 ("20", "22", (20, false), (22, false), "f:20-22"),
                 ("22", "21", (21, false), (22, false), "f:21-22"),

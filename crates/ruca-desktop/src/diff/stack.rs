@@ -80,7 +80,7 @@ impl Bar {
             _ if matches!(whole, Whole::Pull(_)) && file.patch.is_none() && !picture() => {
                 if lines > 0 {
                     (
-                        "GitHub leaves out the diff of this file because it is large.",
+                        "GitHub leaves out this diff because the file or the pull request is large.",
                         true,
                     )
                 } else if file.record.starts_with("renamed ") {
@@ -233,6 +233,8 @@ pub(crate) struct Stack {
     stray: Option<Box<DiffView>>,
     /// The sections with the two ends of the selected text.
     selected: Option<(usize, usize)>,
+    /// The section and card with what has the keyboard, and that itself.
+    typing: Option<(usize, u64, Id)>,
     pub split: bool,
     pub notes: bool,
     pub previews: Option<PathBuf>,
@@ -319,6 +321,7 @@ impl Stack {
             pictures: Default::default(),
             stray: None,
             selected: None,
+            typing: None,
             split: false,
             notes: false,
             previews: None,
@@ -334,11 +337,13 @@ impl Stack {
         self.sections.is_empty()
     }
 
-    /// Goes on with the note and the closed folders of the page before, and counts the reads it
-    /// still has running.
+    /// Goes on with the note of the page before, and counts the reads it still has running. Of
+    /// a pull request the closed folders stay closed too.
     pub fn follow(&mut self, mut old: Self) {
         self.reads = old.reads.clone();
-        self.tree.closed = std::mem::take(&mut old.tree.closed);
+        if matches!(self.whole, Whole::Pull(_)) {
+            self.tree.closed = std::mem::take(&mut old.tree.closed);
+        }
         self.stray = old.leave();
     }
 
@@ -438,6 +443,7 @@ impl Stack {
             Some(Seek { section, ..seek })
         });
         self.selected = (self.selected).and_then(|(from, end)| Some((to(&from)?, to(&end)?)));
+        self.typing = (self.typing).and_then(|(i, card, id)| Some((to(&i)?, card, id)));
         self.goal = looked.and_then(|goal| {
             // Without its file the page stays at the next one that is left.
             let next = (goal.section..moved.len()).find(|i| moved[*i].is_some());
@@ -526,11 +532,18 @@ impl Stack {
     /// keeps its height. Leaves the ones whose file is not here.
     pub fn set_cards(&mut self, cards: &mut HashMap<String, Vec<Card>>) {
         let folded = &self.folded;
-        for (i, section) in self.sections.iter_mut().enumerate() {
-            let mut now = cards.remove(&section.file.path).unwrap_or_default();
-            // Something said before the file got its name.
+        let own = (self.sections.iter())
+            .map(|section| cards.remove(&section.file.path).unwrap_or_default());
+        let own: Vec<_> = own.collect();
+        for ((i, section), mut now) in self.sections.iter_mut().enumerate().zip(own) {
+            // Something said before the file got its name. Its line is not one of this file, as
+            // another one can have the name now.
             if let Some(old) = &section.file.old_path {
-                now.extend(cards.remove(old).unwrap_or_default());
+                let before = cards.remove(old).unwrap_or_default().into_iter();
+                now.extend(before.map(|card| Card {
+                    under: None,
+                    ..card
+                }));
             }
             let known: HashMap<_, _> = section.cards.iter().map(|c| (c.key, c.drawn)).collect();
             for card in &mut now {
@@ -838,7 +851,9 @@ impl Stack {
     }
 
     fn held(&self, i: usize) -> bool {
-        self.in_selection(i) || (self.sections[i].view.as_ref()).is_some_and(|view| view.held())
+        self.in_selection(i)
+            || self.typing.is_some_and(|(section, ..)| section == i)
+            || (self.sections[i].view.as_ref()).is_some_and(|view| view.held())
     }
 
     fn in_selection(&self, i: usize) -> bool {
@@ -1169,6 +1184,8 @@ impl Stack {
         }
         let ctx = ui.ctx().clone();
         self.row = super::row_height(ui);
+        let focused = ctx.memory(|memory| memory.focused());
+        self.typing = self.typing.filter(|(.., id)| focused == Some(*id));
         if self.seen.is_none() && preferences::starts_collapsed(&ctx) {
             self.fold_all(true);
             if let Some((i, _)) = self.at {
@@ -1299,11 +1316,12 @@ impl Stack {
                 .max_rect(room.shrink2(vec2(12.0, 0.0)))
                 .layout(layout);
             let ui = &mut ui.new_child(builder.id_salt((&file.path, file.kind, "foot")));
+            let path = &self.files[i].1;
             clicked = button.is_some_and(|label| {
                 let button = controls::ghost_button(ui, true, label);
-                let name = || format!("{label}: {}", file.path);
+                let name = || format!("{label}: {path}");
                 button.widget_info(|| WidgetInfo::labeled(WidgetType::Button, true, name()));
-                button.on_hover_text(&file.path).clicked()
+                button.on_hover_text(path).clicked()
             });
             let text = egui::RichText::new(text).size(12.0);
             let text = if failed {
@@ -1326,22 +1344,25 @@ impl Stack {
     }
 
     /// Draws what stands between the lines of a section. What is less than a view away is drawn
-    /// once, out of sight, so that its height is known before it comes into view.
+    /// once, out of sight, so that its height is known before it comes into view. One that is
+    /// typed in is always drawn, or egui would take the keyboard from it.
     fn draw_cards(&mut self, ui: &mut Ui, i: usize, content: Rect, around: &mut dyn Around) {
         let near = content.expand2(vec2(0.0, content.height()));
         let section = &mut self.sections[i];
         let Some(view) = &section.view else { return };
+        let focused = ui.memory(|memory| memory.focused());
         let mut moved = false;
         let mut next = 0usize;
         for room in &view.rooms {
             let Some(band) = room.band else { continue };
+            let key = room.card.key;
+            let typing = self.typing.is_some_and(|(_, card, _)| card == key);
             let seen = band.intersects(content);
-            if !seen && (room.card.drawn.is_some() || !band.intersects(near)) {
+            if !seen && !typing && (room.card.drawn.is_some() || !band.intersects(near)) {
                 continue;
             }
             let min = band.min + vec2(ranges::GUTTER, 6.0);
             let width = (band.width() - ranges::GUTTER - 12.0).clamp(1.0, CARD);
-            let key = room.card.key;
             // The same IDs whichever cards are drawn before it.
             ui.skip_ahead_auto_ids((key as usize).wrapping_sub(next));
             next = (key as usize).wrapping_add(1);
@@ -1350,10 +1371,18 @@ impl Stack {
                 .max_rect(Rect::from_min_size(min, vec2(width, f32::INFINITY)))
                 .layout(Layout::top_down(Align::Min));
             // Tab must not lead to what is not seen.
-            builder.disabled = !seen;
+            builder.disabled = !seen && !typing;
             let mut child = ui.new_child(builder);
             child.set_clip_rect(ui.clip_rect().intersect(band));
             around.card(&mut child, key, room.placed);
+            let shown = child.min_rect().intersect(content);
+            let inside = |id: &Id| {
+                let found = ui.ctx().read_response(*id);
+                found.is_some_and(|found| found.rect.intersects(shown))
+            };
+            if let Some(id) = focused.filter(inside) {
+                self.typing = Some((i, key, id));
+            }
             let height = (child.min_rect().height() + 12.0).ceil();
             if let Some(card) = section.cards.iter_mut().find(|card| card.key == key)
                 && card.drawn != Some(height)

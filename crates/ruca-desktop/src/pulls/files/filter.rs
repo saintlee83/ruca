@@ -1,6 +1,6 @@
 //! Which files the tree lists. As in Orca, the page beside it still has all of them.
 
-use crate::{controls, icons::Icon};
+use crate::{chat::hidden, controls, icons::Icon};
 use eframe::egui::{self, Ui};
 use ruca_workspace::comparison::whole::File;
 use std::collections::BTreeSet;
@@ -82,7 +82,8 @@ impl Filter {
             .show(ui, |ui| {
                 for extension in extensions {
                     let mut shown = !self.excluded.contains(&extension);
-                    if ui.checkbox(&mut shown, &extension).changed() {
+                    let label = hidden::reveal(&extension);
+                    if ui.checkbox(&mut shown, label).changed() {
                         changed = true;
                         if shown {
                             self.excluded.remove(&extension);
@@ -146,5 +147,16 @@ mod tests {
         filter.hide_viewed = true;
         assert_eq!(kept(&filter), [1, 3]);
         assert!(filter.active() && !Filter::default().active());
+    }
+
+    #[test]
+    fn hidden_characters_of_an_extension_are_written_out() {
+        use egui_kittest::{Harness, kittest::Queryable};
+        let files = [listed(&json!({"filename":"a.\u{202e}sr","status":"added"})).unwrap()];
+        let mut filter = Filter::default();
+        let h = Harness::new_ui(|ui| {
+            filter.menu(ui, &files);
+        });
+        h.get_by_label(".⟨U+202E⟩sr");
     }
 }

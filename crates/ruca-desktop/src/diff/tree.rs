@@ -90,7 +90,7 @@ impl Tree {
         reveal: bool,
     ) -> Option<usize> {
         let p = &theme::palette(ui.ctx());
-        if self.nodes.is_empty() {
+        if self.nodes.is_empty() && self.only.as_ref().is_none_or(|only| !only.is_empty()) {
             self.nodes = nodes(files, self.only.as_ref());
         }
         let current = at.and_then(|line| files.iter().rposition(|f| f.0 <= line));

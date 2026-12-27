@@ -38,7 +38,7 @@ pub(super) struct Files {
     /// How many rows of `data` are in `listed`.
     taken: usize,
     listed: Vec<File>,
-    /// How many of them GitHub lists without their diff because it is large.
+    /// How many of them GitHub lists with changed lines, but without their diff.
     unlisted: usize,
     page: Option<Stack>,
     /// The page of the revision before, until this one has files.
@@ -217,11 +217,11 @@ impl Files {
         match self.unlisted {
             0 => {}
             1 => {
-                ui.weak("GitHub leaves out the diff of 1 large file. Load it below its name.");
+                ui.weak("GitHub leaves out the diff of 1 file. Load it below its name.");
             }
             n => {
                 ui.weak(format!(
-                    "GitHub leaves out the diffs of {n} large files. Load them below their names."
+                    "GitHub leaves out the diffs of {n} files. Load them below their names."
                 ));
             }
         }
@@ -502,7 +502,7 @@ mod tests {
         wait(&mut h, "Modified new.png: 5 × 5");
         h.get_by_label("Original new.png: No preview");
         go(&mut h, "big.txt");
-        h.get_by_label("GitHub leaves out the diff of 1 large file. Load it below its name.");
+        h.get_by_label("GitHub leaves out the diff of 1 file. Load it below its name.");
         assert!(h.query_by_label_contains("+large").is_none());
         click(&mut h, "Load diff: big.txt");
         wait(&mut h, "+large");
@@ -716,6 +716,42 @@ mod tests {
         assert!(h.query_by_label("Body 4").is_none());
         click(&mut h, "Expand a.rs");
         // The field and its text.
+        assert_eq!(h.get_all_by_value("Still true").count(), 2);
+    }
+
+    #[test]
+    fn a_reply_keeps_the_keyboard_while_its_thread_is_out_of_view() {
+        let body: String = (1..=300).map(|n| format!("+line {n}\n")).collect();
+        let patch = format!("@@ -0,0 +1,300 @@\n{body}");
+        let rows = vec![json!({"filename":"a.rs","status":"added","patch":patch})];
+        let sides = ["b", "a"].map(|id| id.repeat(40));
+        let mut h = window_at(
+            Path::new("offline"),
+            sides,
+            rows,
+            vec![thread(1, json!({}))],
+        );
+        click(&mut h, "Reply");
+        let write = |h: &mut Harness<'static, Pane>, text: &str| {
+            h.input_mut().events.push(egui::Event::Text(text.into()));
+            h.run_steps(3);
+        };
+        let scroll = |h: &mut Harness<'static, Pane>, by: f32| {
+            let over = egui::Event::PointerMoved(egui::pos2(800., 500.));
+            let wheel = egui::Event::MouseWheel {
+                unit: egui::MouseWheelUnit::Point,
+                delta: egui::vec2(0., by),
+                modifiers: Default::default(),
+            };
+            h.input_mut().events.extend([over, wheel]);
+            h.run_steps(20);
+        };
+        write(&mut h, "Still");
+        scroll(&mut h, -3000.);
+        assert!(h.query_by_label("Comment on a.rs:1").is_none());
+        write(&mut h, " true");
+        scroll(&mut h, 3000.);
+        h.get_by_label("Comment on a.rs:1");
         assert_eq!(h.get_all_by_value("Still true").count(), 2);
     }
 

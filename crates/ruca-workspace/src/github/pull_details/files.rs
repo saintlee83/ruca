@@ -62,9 +62,15 @@ fn hunks(text: &str) -> &str {
 
 /// The changes between two versions that no repository here has. Git needs one, so they get
 /// one of their own, where no setting or attribute of the workspace changes a byte of them.
-fn compared(versions: [&[u8]; 2]) -> io::Result<Changes> {
+/// `new` is the object that GitHub lists for the second one.
+fn compared(versions: [&[u8]; 2], new: Option<&str>) -> io::Result<Changes> {
     let dir = tempfile::tempdir()?;
-    let run = |args: &[&str]| git::checked(comparison::command(dir.path()).args(args).output()?);
+    let run = |args: &[&str]| {
+        let mut git = comparison::command(dir.path());
+        // The IDs of GitHub's objects, whatever new repositories get here.
+        git.env("GIT_DEFAULT_HASH", "sha1").args(args);
+        git::checked(git.output()?)
+    };
     // Not a bare one, which Git can be set to refuse.
     run(&["init", "--quiet", "--template="])?;
     for (name, bytes) in ["old", "new"].into_iter().zip(versions) {
@@ -72,6 +78,12 @@ fn compared(versions: [&[u8]; 2]) -> io::Result<Changes> {
     }
     let ids = run(&["hash-object", "-w", "--no-filters", "old", "new"])?;
     let ids = String::from_utf8_lossy(&ids);
+    if new.is_some_and(|new| ids.split_whitespace().next_back() != Some(new)) {
+        // For a link GitHub sends the file it leads to, for a submodule a description.
+        return Err(invalid(
+            "GitHub did not send this file as it is in the pull request, as happens with links and submodules. Open the files on GitHub to see its changes.",
+        ));
+    }
     let mut git = comparison::command(dir.path());
     git.args(["diff", "--no-ext-diff", "--no-textconv", "--no-color"]);
     git.args(file::AROUND).args(ids.split_whitespace());
@@ -150,12 +162,12 @@ impl Revision {
                 })?;
             read(left, file.old_path.as_ref().unwrap_or(&file.path))?
         };
-        let new = if file.record.starts_with("removed ") {
-            vec![]
-        } else {
-            read(&self.head, &file.path)?
-        };
-        compared([&old, &new])
+        if file.record.starts_with("removed ") {
+            return compared([&old, &[]], None);
+        }
+        let new = read(&self.head, &file.path)?;
+        let listed = file.record.split(' ').next_back();
+        compared([&old, &new], listed.filter(|id| id.len() == 40))
     }
 }
 

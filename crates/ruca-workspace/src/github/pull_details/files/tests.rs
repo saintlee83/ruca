@@ -20,17 +20,19 @@ fn numbered(range: std::ops::Range<u32>) -> String {
     range.map(|n| format!("line {n}\n")).collect()
 }
 
+fn run(path: &Path, args: &[&str]) -> String {
+    let mut git = git::git(path);
+    git.args(["-c", "user.name=Test", "-c", "commit.gpgSign=false"]);
+    git.args(["-c", "user.email=test@example.invalid"]);
+    let out = git::checked(git.args(args).output().unwrap()).unwrap();
+    String::from_utf8(out).unwrap().trim().to_owned()
+}
+
 /// A branch that left main before main went on, and the commits of both.
 fn repo() -> (tempfile::TempDir, std::path::PathBuf, Revision) {
     let tmp = tempfile::tempdir().unwrap();
     let path = crate::canonical_path(tmp.path()).unwrap();
-    let git = |args: &[&str]| {
-        let mut git = git::git(&path);
-        git.args(["-c", "user.name=Test", "-c", "commit.gpgSign=false"]);
-        git.args(["-c", "user.email=test@example.invalid"]);
-        let out = git::checked(git.args(args).output().unwrap()).unwrap();
-        String::from_utf8(out).unwrap().trim().to_owned()
-    };
+    let git = |args: &[&str]| run(&path, args);
     let write = |name: &str, text: &str| fs::write(path.join(name), text).unwrap();
     let commit = || {
         git(&["add", "-A"]);
@@ -101,6 +103,39 @@ fn a_patch_left_out_comes_from_local_commits_with_the_lines_github_has() {
         changes.text
     );
     assert!(changes.text.starts_with("@@ ") && !changes.truncated);
+    // Something else in the place of the file is of this repository only.
+    let (file, other) = ("topic:new name.txt", "main:old name.txt");
+    run(&path, &["replace", file, other]);
+    let again = revision.file_patch(&path, &renamed()).unwrap();
+    assert_eq!(again.text, changes.text);
+}
+
+#[test]
+fn a_local_patch_has_the_lines_around_it_that_github_shows_or_there_is_none() {
+    let tmp = tempfile::tempdir().unwrap();
+    let path = crate::canonical_path(tmp.path()).unwrap();
+    run(&path, &["init", "-q", "-b", "main"]);
+    run(&path, &["config", "diff.indentHeuristic", "false"]);
+    let block = |name: &str| format!("\n/*\n * {name}\n */\n{name}\n");
+    let commit = |text: String| {
+        fs::write(path.join("f"), text).unwrap();
+        run(&path, &["add", "f"]);
+        run(&path, &["commit", "-qm", "Change"]);
+        run(&path, &["rev-parse", "HEAD"])
+    };
+    let base = commit(format!("a\n{}", block("c")));
+    let head = commit(format!("a\n{}{}", block("b"), block("c")));
+    let revision = revision(&base, &head);
+    let text = revision.file_patch(&path, &row("modified", "f"));
+    let text = text.unwrap().text;
+    // Without the last line, on which GitHub would refuse a comment.
+    assert!(text.starts_with("@@ -1,5 +1,10 @@\n a\n \n+/*\n"), "{text}");
+
+    // Of a part of the history Git finds an older merge base than GitHub.
+    let pull = || file::pull(&path, [&base, &head], "f", None);
+    assert!(pull().is_ok());
+    fs::write(path.join(".git/shallow"), format!("{base}\n")).unwrap();
+    assert!(pull().is_err());
 }
 
 fn fetch(file: &File, replies: Vec<(u16, Vec<u8>)>) -> (io::Result<Changes>, Vec<Request>) {
@@ -118,6 +153,7 @@ fn fetch(file: &File, replies: Vec<(u16, Vec<u8>)>) -> (io::Result<Changes>, Vec
 fn a_patch_whose_commits_are_not_here_is_made_from_both_versions_on_github() {
     let mut file = renamed();
     file.path = "a#b?/new\n100%.txt".to_owned();
+    file.record = "renamed 814f4a422927b82f5f8a43f8fab6d3839e3983f2".to_owned();
     let left = json!({"merge_base_commit":{"sha":"d".repeat(40)}});
     let (old, new) = ("one\r\ntwo\n", "one\ntwo\n");
     let replies = vec![
@@ -148,7 +184,13 @@ fn a_patch_whose_commits_are_not_here_is_made_from_both_versions_on_github() {
 
 #[test]
 fn a_new_or_deleted_file_has_one_version_and_an_error_is_passed_on() {
-    let (changes, requests) = fetch(&row("added", "new"), vec![(200, "a\nb\n".into())]);
+    let mut file = row("added", "new");
+    let sent = || vec![(200, "a\nb\n".into())];
+    // GitHub follows a link, whose own text is what the pull request changes.
+    let (changes, _) = fetch(&file, sent());
+    assert!(changes.is_err_and(|error| error.to_string().contains("happens with links")));
+    file.record = "added 422c2b7ab3b3c668038da977e4e93a5fc623169c".to_owned();
+    let (changes, requests) = fetch(&file, sent());
     assert_eq!(hunks(&changes.unwrap().text), "@@ -0,0 +1,2 @@\n+a\n+b\n");
     assert_eq!(requests.len(), 1);
     let left = json!({"merge_base_commit":{"sha":"d".repeat(40)}}).to_string();

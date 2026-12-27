@@ -1,7 +1,7 @@
 use super::{super::Position, *};
 use crate::diff::Projection;
 use egui_kittest::{Harness, kittest::Queryable};
-use ruca_workspace::github::pull_details::{Revision, files::listed as row};
+use ruca_workspace::github::pull_details::{Revision, files::listed as row_of};
 use serde_json::{Value, json};
 
 fn pull(rows: &[Value]) -> Stack {
@@ -9,7 +9,7 @@ fn pull(rows: &[Value]) -> Stack {
         "base":{"sha":"b".repeat(40),"repo":{"full_name":"owner/repo"}}});
     let list = List {
         whole: Whole::Pull(Revision::from_item("owner/repo", 7, &item).unwrap()),
-        files: rows.iter().filter_map(row).collect(),
+        files: rows.iter().filter_map(row_of).collect(),
         truncated: false,
     };
     Stack::new(Path::new("nowhere"), list)
@@ -85,7 +85,7 @@ fn a_file_without_a_patch_says_why_and_is_read_on_request_only() {
     ]);
     stack.viewed.insert(0);
     let mut h = window(stack, &[]);
-    h.get_by_label("GitHub leaves out the diff of this file because it is large.");
+    h.get_by_label("GitHub leaves out this diff because the file or the pull request is large.");
     h.get_by_label("This file was renamed. GitHub lists no changed lines in it.");
     h.get_by_label_contains("the file is binary or empty");
     h.get_by_label_contains("+b");
@@ -140,6 +140,9 @@ fn hidden_characters_are_written_out_and_the_comment_keeps_the_real_name() {
     h.run_steps(1);
     let copied = egui::OutputCommand::CopyText(name.to_owned());
     assert!(h.output().platform_output.commands.contains(&copied));
+    let left_out = json!({"filename":name,"status":"modified","additions":9,"deletions":0});
+    let h = window(pull(&[left_out]), &[]);
+    h.get_by_label(&format!("Load diff: {shown}"));
 }
 
 const PATCH: &str = "@@ -10,4 +20,4 @@\n same\n-gone\n-too\n+here\n+there\n last\n";
@@ -154,8 +157,8 @@ fn cards_stand_below_their_lines_in_both_layouts_and_apart_if_there_is_none() {
         ]);
         stack.split = split;
         let cards = [
-            // Of the file's old name, and on the old side.
-            ("old.rs", 1, at(11, true), 30.0),
+            // On the old side.
+            ("new.rs", 1, at(11, true), 30.0),
             ("new.rs", 2, at(22, false), 60.0),
             // An unchanged line by its old number.
             ("new.rs", 3, at(13, true), 30.0),
@@ -201,14 +204,76 @@ fn cards_stand_below_their_lines_in_both_layouts_and_apart_if_there_is_none() {
 }
 
 #[test]
-fn the_page_stays_at_its_line_when_a_card_comes_above_it() {
+fn a_card_is_only_at_a_line_of_the_file_that_has_its_name_now() {
+    let row = |name: &str, status: &str, before: Option<&str>| {
+        json!({"filename":name,"previous_filename":before,"status":status,"sha":"c",
+            "additions":1,"deletions":0,"patch":"@@ -0,0 +1 @@\n+b"})
+    };
+    let moved = row("lib/util.rs", "renamed", Some("util.rs"));
+    let cards = [("util.rs", 1, at(1, false), 30.0)];
+    let mut h = window(pull(std::slice::from_ref(&moved)), &cards);
+    // Said of the old name, it is at no line of the new one.
+    assert!(rect(&h, "card 1 false").top() < rect(&h, "Comment on lib/util.rs:1").top());
+    // Another file with that name comes with a later page.
+    let stack = &mut h.state_mut().0;
+    let next = row("util.rs", "added", None);
+    let list = List {
+        whole: stack.whole.clone(),
+        files: [moved, next].iter().filter_map(row_of).collect(),
+        truncated: false,
+    };
+    stack.refresh(list);
+    let card = Card::new(1, at(1, false));
+    stack.set_cards(&mut HashMap::from([("util.rs".to_owned(), vec![card])]));
+    finish(&mut h);
+    assert!(rect(&h, "Comment on util.rs:1").top() < rect(&h, "card 1 true").top());
+}
+
+/// Eighty new lines in one file.
+fn long() -> Stack {
     let body: String = (1..=80).map(|n| format!("+line {n}\n")).collect();
-    let patch = format!("@@ -0,0 +1,80 @@\n{body}");
+    pull(&[
+        json!({"filename":"f","status":"added","sha":"c","additions":80,"deletions":0,
+            "patch":format!("@@ -0,0 +1,80 @@\n{body}")}),
+    ])
+}
+
+#[test]
+fn another_text_size_leaves_a_card_its_room_and_the_page_at_its_line() {
+    let mut settings = crate::state::Settings::default();
     for split in [false, true] {
-        let mut stack = pull(&[
-            json!({"filename":"f","status":"added","sha":"c","additions":80,"deletions":0,
-                "patch":patch}),
-        ]);
+        let mut stack = long();
+        stack.split = split;
+        let cards = [("f", 1, at(3, false), 200.0), ("f", 2, at(14, false), 60.0)];
+        let mut h = window(stack, &cards);
+        h.state_mut().0.goal = Some(Goal {
+            section: 0,
+            place: Place::Line(12),
+        });
+        h.run_steps(3);
+        let (above, below) = ("Comment on f:14", "Comment on f:15");
+        let room = |h: &Pull| rect(h, below).top() - rect(h, above).bottom();
+        let (before, row) = (room(&h), h.state().0.row);
+        for (size, height) in [(24.0, 1.0), (24.0, 1.8), (13.0, 1.0)] {
+            settings.editor_font_size = size;
+            settings.editor_line_height = height;
+            crate::editor_text::share(&h.ctx, &settings);
+            h.run_steps(4);
+            let stack = &h.state().0;
+            assert_eq!(stack.row > row, size > 13.0);
+            // The page draws its rows in whole points.
+            assert!((rect(&h, above).height() - stack.row).abs() <= 0.5);
+            assert!((room(&h) - before).abs() < 0.1, "{split} {size} {height}");
+            assert!(rect(&h, above).bottom() <= rect(&h, "card 2 true").top());
+            assert_eq!(stack.line_at(0, stack.offset).unwrap().0, 12);
+        }
+    }
+}
+
+#[test]
+fn the_page_stays_at_its_line_when_a_card_comes_above_it() {
+    for split in [false, true] {
+        let mut stack = long();
         stack.split = split;
         let cards = [("f", 1, at(3, false), 40.0), ("f", 2, at(70, false), 500.0)];
         let mut h = window(stack, &cards);

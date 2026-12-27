@@ -278,10 +278,11 @@ pub(super) fn since(
 
 /// What GitHub shows around a change whatever the user's own Git is set to. It takes comments
 /// on these lines only.
-pub(crate) const AROUND: [&str; 3] = [
+pub(crate) const AROUND: [&str; 4] = [
     "--unified=3",
     "--inter-hunk-context=0",
     "--diff-algorithm=default",
+    "--indent-heuristic",
 ];
 
 /// One file of a pull request, from commits that are on this computer.
@@ -295,10 +296,17 @@ pub(crate) fn pull(
         return Err(invalid("Invalid workspace file path."));
     }
     let root = root(worktree)?;
+    if line(&root, &["rev-parse", "--is-shallow-repository"])? == "true" {
+        // Without the whole history Git can take an older commit for the merge base.
+        return Err(invalid("Only a part of the history is on this computer."));
+    }
+    // GitHub does not know what `git replace` puts in the place of an object here.
+    const AS_COMMITTED: &str = "--no-replace-objects";
     // GitHub compares with the merge base, not with what the base branch is now.
-    let base = line(&root, &["merge-base", base, head])?;
+    let base = line(&root, &[AS_COMMITTED, "merge-base", base, head])?;
     let mut git = command(&root);
-    git.args(PATCH).args(AROUND).args([&base, head, "--"]);
+    git.arg(AS_COMMITTED).args(PATCH).args(AROUND);
+    git.args([&base, head, "--"]);
     verified(git, path, old_path, bounded_output)
 }
 
