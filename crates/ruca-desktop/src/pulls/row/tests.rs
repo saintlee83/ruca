@@ -184,6 +184,33 @@ fn a_row_asks_for_a_reviewer_and_says_when_the_list_is_behind() {
 }
 
 #[test]
+fn the_dialog_is_read_again_on_request_and_after_the_merge_queue() {
+    let (mut ui, sent, _reply) = window(960.0, &[pull("a")]);
+    open(&mut ui, "a");
+    let failed = |pulls: &Pulls| pulls.of_row.as_ref().unwrap().error.is_some();
+    click(&mut ui, "Refresh");
+    wait(&mut ui, failed);
+    ui.get_by_label("Retry");
+    // It says when that brings another commit than the one before.
+    answer(&mut ui, "c");
+    ui.get_by_label_contains("There are new commits since the list was read.");
+
+    let dialog = ui.state_mut().of_row.as_mut().unwrap();
+    dialog.detail.as_mut().unwrap().lifecycle.left_queue = true;
+    wait(&mut ui, failed);
+    let mut merged = header("c");
+    merged.item["state"] = "closed".into();
+    merged.item["merged"] = true.into();
+    let dialog = ui.state_mut().of_row.as_mut().unwrap();
+    dialog.error = None;
+    dialog.take(merged);
+    ui.run_steps(3);
+    ui.get_by_label("Merged into main");
+    assert!(ui.query_by_label("Merge pull request").is_none());
+    assert!(!failed(ui.state()) && sent.lock().unwrap().is_empty());
+}
+
+#[test]
 fn escape_closes_the_question_first_and_a_closed_pull_request_has_no_button() {
     let mut closed = pull("a");
     closed["number"] = 8.into();

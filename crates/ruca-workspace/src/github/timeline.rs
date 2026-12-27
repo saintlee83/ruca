@@ -2,8 +2,8 @@
 //! query that says more about those comments, and a fault in it leaves the rest of that answer alone.
 
 use super::{
-    full_name,
-    manage::{graph_data, graph_operation, graph_response},
+    HttpFailure, full_name,
+    manage::{GraphFailure, graph_data, graph_operation, graph_response},
 };
 use serde_json::{Value, json};
 use std::io;
@@ -126,30 +126,44 @@ pub(super) fn joined(
     vars: &Value,
     token: Option<&str>,
 ) -> io::Result<(Value, bool)> {
-    let mut whole = true;
-    let first = graph_response(base, &query(events), None, vars.clone(), token);
-    let first = first.and_then(|mut reply| {
-        // One can name an item of an organization that has not admitted this account.
-        if let Some(errors) = reply.get_mut("errors").and_then(Value::as_array_mut) {
-            let all = errors.len();
-            errors.retain(|error| {
-                let path = error["path"].as_array().into_iter().flatten();
-                !path.into_iter().any(|step| step == "timelineItems")
-            });
-            whole = errors.len() == all;
-        }
-        graph_data(reply)
-    });
+    let first = graph_response(base, &query(events), None, vars.clone(), token).and_then(sifted);
     match first {
         // An error can take what is around it along.
-        Ok(data) if whole || !lost(&data["repository"]) => Ok((data, whole)),
-        Err(error) if events.is_empty() || error.kind() == io::ErrorKind::PermissionDenied => {
-            Err(error)
-        }
+        Ok((data, whole)) if whole || !lost(&data["repository"]) => Ok((data, whole)),
+        Err(error) if events.is_empty() || refused(&error) => Err(error),
         _ => Ok((
             graph_operation(base, &query(""), None, vars.clone(), token)?,
             false,
         )),
+    }
+}
+
+/// The data of an answer without the errors in its events, and whether there were none.
+fn sifted(mut reply: Value) -> io::Result<(Value, bool)> {
+    let mut whole = true;
+    // One can name an item of an organization that has not admitted this account.
+    if let Some(errors) = reply.get_mut("errors").and_then(Value::as_array_mut) {
+        let all = errors.len();
+        errors.retain(|error| {
+            let path = error["path"].as_array().into_iter().flatten();
+            !path.into_iter().any(|step| step == "timelineItems")
+        });
+        whole = errors.len() == all;
+    }
+    Ok((graph_data(reply)?, whole))
+}
+
+/// Whether GitHub would refuse this account any query now. A missing scope is not that: it can be
+/// one that only the events need.
+fn refused(error: &io::Error) -> bool {
+    let cause = error.get_ref();
+    match cause.and_then(|cause| cause.downcast_ref::<GraphFailure>()) {
+        Some(GraphFailure::AuthRequired | GraphFailure::RateLimited) => true,
+        Some(_) => false,
+        None => {
+            let status = cause.and_then(|cause| cause.downcast_ref::<HttpFailure>());
+            error.kind() == io::ErrorKind::PermissionDenied || status.is_some_and(|s| s.0 == 429)
+        }
     }
 }
 
@@ -169,8 +183,9 @@ pub(super) fn read(
     whole: bool,
 ) -> Timeline {
     let mut pages = vec![];
-    let mut cut = !whole;
-    let mut take = |found: &Value| {
+    let mut cut = false;
+    let mut take = |found: &Value, whole: bool| {
+        cut |= !whole;
         let items = &found["timelineItems"];
         if found["number"] != number || !items["nodes"].is_array() {
             cut = true;
@@ -188,15 +203,16 @@ pub(super) fn read(
         cut |= pages.len() == PAGES;
         (pages.len() < PAGES).then(|| before.to_owned())
     };
-    let mut before = take(found);
+    let mut before = take(found, whole);
     while let (Some(cursor), Some((owner, name))) = (&before, repo.split_once('/')) {
         let query = format!(
             "query($owner:String!,$repo:String!,$number:Int!,$before:String!){{{}}}",
             item(",before:$before")
         );
         let vars = json!({"owner":owner,"repo":name,"number":number,"before":cursor});
-        let data = graph_operation(base, &query, None, vars, token).unwrap_or_default();
-        before = take(&data["repository"]["issueOrPullRequest"]);
+        let page = graph_response(base, &query, None, vars, token).and_then(sifted);
+        let (data, whole) = page.unwrap_or_default();
+        before = take(&data["repository"]["issueOrPullRequest"], whole);
     }
     let mut events: Vec<_> = pages.into_iter().rev().flatten().collect();
     events.sort_by(|a, b| a.at.cmp(&b.at));
@@ -246,13 +262,14 @@ fn linked(found: &Value, repo: &str) -> Option<Subject> {
 }
 
 fn event(node: &Value, repo: &str) -> Option<Event> {
-    let named = |name: &str| {
+    let only = |name: String| {
         Some(Subject {
-            name: line(name),
+            name,
             title: String::new(),
             url: None,
         })
     };
+    let named = |name: &str| only(line(name));
     let person = |who: &Value| match who["login"].as_str() {
         Some(login) => named(login),
         None if matches!(who["__typename"].as_str(), Some("Team" | "EnterpriseTeam")) => {
@@ -280,7 +297,7 @@ fn event(node: &Value, repo: &str) -> Option<Event> {
         "RenamedTitleEvent" => {
             let title = |field: &str| node[field].as_str().map(line);
             let (from, to) = (title("previousTitle")?, title("currentTitle")?);
-            (Kind::Renamed, named(&format!("“{from}” to “{to}”")))
+            (Kind::Renamed, only(format!("“{from}” to “{to}”")))
         }
         "ClosedEvent" => match node["stateReason"].as_str() {
             Some("COMPLETED") => (Kind::Completed, item("closer")),
@@ -433,10 +450,39 @@ mod tests {
             let (timeline, _) = run(late.clone(), vec![step]);
             assert!(timeline.cut && timeline.events.len() == 1);
         }
+        // A fault in one event of a page costs that one.
+        let early = found(
+            vec![Value::Null, node("ReopenedEvent", "2", json!({}))],
+            None,
+        );
+        let (_, early) = reply(early);
+        let mut early: Value = serde_json::from_str(&early).unwrap();
+        let path = json!([
+            "repository",
+            "issueOrPullRequest",
+            "timelineItems",
+            "nodes",
+            0
+        ]);
+        early["errors"] = json!([{"type":"FORBIDDEN","path":path}]);
+        let (timeline, _) = run(late.clone(), vec![(200, early.to_string())]);
+        assert!(timeline.cut && timeline.events.len() == 2);
         // No more than so many are read.
         let more = || reply(found(vec![], Some("again")));
         let (timeline, requests) = run(late, (1..PAGES).map(|_| more()).collect());
         assert!(timeline.cut && requests.len() == PAGES - 1);
+    }
+
+    #[test]
+    fn a_long_title_is_named_whole_beside_the_one_before() {
+        let (from, to) = ("a".repeat(256), "b".repeat(256));
+        let titles = json!({"previousTitle":from,"currentTitle":to});
+        let (timeline, _) = run(
+            found(vec![node("RenamedTitleEvent", "1", titles)], None),
+            vec![],
+        );
+        let said = &timeline.events[0].subject.as_ref().unwrap().name;
+        assert_eq!(*said, format!("“{from}” to “{to}”"));
     }
 
     #[test]
@@ -479,16 +525,25 @@ mod tests {
         let (read, requests) = ask(vec![fault(good.clone())]);
         assert_eq!(read.unwrap(), (good, false));
         assert_eq!(requests.len(), 1);
-        // The fault took the item along, or GitHub took too long for all of it.
+        // The fault took the item along, GitHub took too long for all of it, or the account lacks
+        // a scope for the events.
         let rest = json!({"rest":2});
         let lost = fault(json!({"rest":1,"repository":{"issueOrPullRequest":null}}));
-        for first in [lost, (502, "{}".into())] {
+        let error = |kind: &str| (200, json!({"errors":[{"type":kind}]}).to_string());
+        for first in [lost, (502, "{}".into()), error("INSUFFICIENT_SCOPES")] {
             let again = (200, json!({"data":rest}).to_string());
             let (read, requests) = ask(vec![first, again]);
             assert_eq!(read.unwrap(), (rest.clone(), false));
             assert_eq!(requests[1].payload["query"], "query{rest }");
         }
-        let (refused, requests) = ask(vec![(401, "{}".into())]);
-        assert!(refused.is_err() && requests.len() == 1);
+        for refusal in [
+            (401, "{}".into()),
+            (429, "{}".into()),
+            error("RATE_LIMITED"),
+        ] {
+            // A second request would find no server, and fail with that instead.
+            let (read, requests) = ask(vec![refusal]);
+            assert!(refused(&read.unwrap_err()) && requests.len() == 1);
+        }
     }
 }

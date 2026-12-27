@@ -90,7 +90,8 @@ struct List {
 impl List {
     /// Reads the names, unless those that are here are young and from the same account.
     fn open(&mut self, ctx: &egui::Context, paths: &[&Path], remote: Remote, kind: Kind) {
-        if self.reading.is_some() {
+        // One that ended after the list was closed is from then, and maybe another account.
+        if (self.reading.as_ref()).is_some_and(|job| job.poll().is_none()) {
             return;
         }
         self.error = None;
@@ -370,6 +371,38 @@ mod tests {
             choose("-label:bug", Field::Label, "bug"),
             "-label:bug label:bug"
         );
+    }
+
+    #[test]
+    fn a_read_that_ended_while_the_list_was_closed_is_made_again() {
+        let ctx = egui::Context::default();
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while ctx.has_requested_repaint() {
+            assert!(Instant::now() < deadline);
+            let _ = ctx.run(Default::default(), |_| {});
+        }
+        let old = || {
+            let mut read = Names::default();
+            read.choices.names = vec!["old".into()];
+            Ok(Arc::new(read))
+        };
+        let mut list = List {
+            reading: Some(Job::start(&ctx, old)),
+            ..Default::default()
+        };
+        // The worker asks for a frame once its result is there.
+        while !ctx.has_requested_repaint() {
+            assert!(Instant::now() < deadline);
+            std::thread::yield_now();
+        }
+        // No project, so nothing is asked of GitHub.
+        list.open(&ctx, &[], Remote::Origin, Kind::Label);
+        while list.reading.is_some() {
+            assert!(Instant::now() < deadline);
+            std::thread::yield_now();
+            list.poll();
+        }
+        assert!(list.kept.unwrap().1.choices.names.is_empty());
     }
 
     #[test]

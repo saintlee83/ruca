@@ -66,7 +66,8 @@ pub struct Marks {
     pub notes: HashMap<String, Note>,
     /// Whether the account may edit the title and the description. None is not known.
     pub may_edit: Option<bool>,
-    pub timeline: Arc<Timeline>,
+    /// What happened in between, if that was asked for.
+    pub timeline: Option<Arc<Timeline>>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -163,12 +164,19 @@ impl State {
 }
 
 impl Revision {
-    /// The state of every review thread, and the reactions of `nodes`, at most `LIMIT`.
-    pub fn marks(&self, path: &Path, nodes: &[String]) -> io::Result<Marks> {
-        self.marks_at(&self.origin(path)?, token(path)?.as_deref(), nodes)
+    /// The state of every review thread, and the reactions of `nodes`, at most `LIMIT`. `events`
+    /// tells whether to read what happened in between too.
+    pub fn marks(&self, path: &Path, nodes: &[String], events: bool) -> io::Result<Marks> {
+        self.marks_at(&self.origin(path)?, token(path)?.as_deref(), nodes, events)
     }
 
-    fn marks_at(&self, base: &str, token: Option<&str>, nodes: &[String]) -> io::Result<Marks> {
+    fn marks_at(
+        &self,
+        base: &str,
+        token: Option<&str>,
+        nodes: &[String],
+        events: bool,
+    ) -> io::Result<Marks> {
         let mut marks = Marks::default();
         let (owner, repo) = repository(base)?.split_once('/').ok_or_else(incomplete)?;
         let mut after = Value::Null;
@@ -176,12 +184,9 @@ impl Revision {
             let vars = json!({"owner":owner,"repo":repo,"number":self.number,"after":after});
             let query = |events: &str| THREADS.replace("EVENTS", events);
             // What happened in between comes along with the first page.
-            let events = if page == 1 {
-                timeline::of_pull()
-            } else {
-                String::new()
-            };
-            let (data, whole) = timeline::joined(base, query, &events, &vars, token)?;
+            let events = events && page == 1;
+            let asked = events.then(timeline::of_pull).unwrap_or_default();
+            let (data, whole) = timeline::joined(base, query, &asked, &vars, token)?;
             let found = &data["repository"];
             let pull = &found["pullRequest"];
             if !found["nameWithOwner"]
@@ -192,9 +197,10 @@ impl Revision {
                 return Err(invalid("GitHub returned a different pull request."));
             }
             marks.may_edit = pull["viewerCanUpdate"].as_bool();
-            if page == 1 {
+            if events {
                 let item = (&*self.repo, self.number);
-                marks.timeline = Arc::new(timeline::read(base, token, item, pull, whole));
+                let timeline = timeline::read(base, token, item, pull, whole);
+                marks.timeline = Some(Arc::new(timeline));
             }
             let threads = &pull["reviewThreads"];
             for thread in threads["nodes"].as_array().ok_or_else(incomplete)? {
@@ -371,15 +377,16 @@ mod tests {
             (200, page("Owner/Repo", "T2", false)),
             (200, groups.to_string()),
         ];
-        let read = |origin: &str| {
+        let read = |origin: &str, events| {
             let base = format!("{origin}/repos/owner/repo");
-            selected().marks_at(&base, Some("fixture"), &["gone".into(), "C".into()])
+            selected().marks_at(&base, Some("fixture"), &["gone".into(), "C".into()], events)
         };
-        let (marks, requests) = serve(steps, read);
+        let (marks, requests) = serve(steps, |origin| read(origin, true));
         let marks = marks.unwrap();
         let asked = |at: usize| requests[at].payload["query"].as_str().unwrap();
         assert!(asked(0).contains("timelineItems") && !asked(1).contains("timelineItems"));
-        assert_eq!(marks.timeline.events[0].kind, timeline::Kind::Merged);
+        let kind = marks.timeline.unwrap().events[0].kind;
+        assert_eq!(kind, timeline::Kind::Merged);
         assert_eq!(requests[1].payload["variables"]["after"], "next");
         assert!(marks.threads["root-T1"].resolved && !marks.threads["root-T2"].resolved);
         assert_eq!(marks.threads["root-T2"].node, "T2");
@@ -393,7 +400,16 @@ mod tests {
         };
         assert_eq!(marks.notes["C"], note(true, None));
         assert_eq!(marks.notes["D"], note(false, Some("spam")));
-        let (other, _) = serve(vec![(200, page("other/repo", "T1", false))], read);
+        // For the comments after the first hundred, the events are not read once more.
+        let steps = vec![
+            (200, page("Owner/Repo", "T1", false)),
+            (200, groups.to_string()),
+        ];
+        let (marks, requests) = serve(steps, |origin| read(origin, false));
+        let asked = requests[0].payload["query"].as_str().unwrap();
+        assert!(!asked.contains("timelineItems") && marks.unwrap().timeline.is_none());
+        let steps = vec![(200, page("other/repo", "T1", false))];
+        let (other, _) = serve(steps, |origin| read(origin, true));
         assert!(other.is_err());
     }
 

@@ -218,11 +218,6 @@ impl Conversation {
             || (comments::edits(ctx, path, &rev.url()).lock().unwrap()).sending()
     }
 
-    /// Has what stands around the comments read again, after a change made here.
-    pub(super) fn reread(&mut self) {
-        self.marked = false;
-    }
-
     /// When the first comment that is not read yet was written, at the earliest.
     fn read_until(&self) -> Option<&str> {
         [&self.comments, &self.reviews, &self.threads]
@@ -384,8 +379,11 @@ impl Conversation {
         let mut edits = edits.lock().unwrap();
         let mut place = None;
         let items = timeline(&self.comments.rows, &self.reviews.rows, &self.threads.rows);
-        if !items.is_empty() {
+        // The page shows what happened, also when there is no comment.
+        if page || !items.is_empty() {
             marks.notice(ui);
+        }
+        if !items.is_empty() {
             picks.filter(ui, &marks, &items, links.is_some());
             if let Some(links) = links.as_deref_mut().filter(|_| !page) {
                 picks.batch(&shared, ui, &marks, header, links, &items);
@@ -398,7 +396,7 @@ impl Conversation {
         // More that was read can change the height of what is out of view.
         let read = self.comments.version + self.reviews.version + self.threads.version;
         let many = (items.len() > MANY).then(|| read + marks.known.notes.len() as u64);
-        let timeline = marks.known.timeline.clone();
+        let timeline = marks.known.timeline.clone().unwrap_or_default();
         let mut between = page.then(|| Between::new(&timeline, "", self.read_until()));
         let mut tools = Tools {
             markdown: &mut self.markdown,

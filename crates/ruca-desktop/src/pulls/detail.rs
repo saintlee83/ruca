@@ -6,7 +6,7 @@ use super::{
     edit,
     files::{Files, Viewed},
     lifecycle::{Conflict, Lifecycle},
-    line_comment,
+    line_comment, marks,
     merge::Merge,
     people,
     runs::Runs,
@@ -124,9 +124,7 @@ impl Detail {
 
     /// The merge state and the changes to it in the Checks panel.
     pub(super) fn sidebar_actions(&mut self, ui: &mut Ui, path: &Path) {
-        if people::apply(ui.ctx(), &mut self.header, self.loaded) {
-            self.conversation.reread();
-        }
+        people::apply(ui.ctx(), &mut self.header, self.loaded);
         // What is below keeps its identity as the stack is read.
         ui.push_id("stack", |ui| self.stack.show(ui, path, &self.header, true));
         self.lifecycle
@@ -172,7 +170,9 @@ impl Detail {
     ) -> (bool, Option<String>) {
         let p = theme::palette(ui.ctx());
         if people::apply(ui.ctx(), &mut self.header, self.loaded) {
-            self.conversation.reread();
+            // It has happened now too.
+            let marks = marks::marks(ui.ctx(), path, self.revision());
+            marks.lock().unwrap().reread();
         }
         let rev = &self.header.revision;
         let item = &self.header.item;

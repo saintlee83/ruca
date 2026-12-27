@@ -63,7 +63,8 @@ fn window(panel: bool) -> Harness<'static, Conversation> {
         event(5, false, Kind::Merged),
     ];
     let marks = marks::marks(&ui.ctx, path, &header().revision);
-    marks.lock().unwrap().known.timeline = Arc::new(Timeline { events, cut: false });
+    let timeline = Arc::new(Timeline { events, cut: false });
+    marks.lock().unwrap().known.timeline = Some(timeline);
     ui.run_steps(3);
     ui
 }

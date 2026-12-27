@@ -52,12 +52,19 @@ impl<'a> Between<'a> {
 
     fn draw(&self, ui: &mut Ui, events: &[Event], shows: impl Fn(&Event) -> bool) {
         let events: Vec<_> = events.iter().filter(|event| shows(event)).collect();
-        for run in events.chunk_by(|a, b| {
-            let day = |event: &Event| event.at.get(..10).map(str::to_owned);
-            a.kind == b.kind && a.actor == b.actor && day(a) == day(b)
-        }) {
-            line(ui, run);
+        // They take one ID in any case. More would give what is below them another one, which
+        // loses the keyboard and an open menu there.
+        if events.is_empty() {
+            ui.skip_ahead_auto_ids(1);
+            return;
         }
+        ui.scope(|ui| {
+            for run in events.chunk_by(|a, b| {
+                a.kind == b.kind && a.actor == b.actor && a.at.get(..10) == b.at.get(..10)
+            }) {
+                line(ui, run);
+            }
+        });
     }
 }
 
@@ -125,6 +132,8 @@ fn link(ui: &mut Ui, subject: &Subject, name: &str) {
 fn line(ui: &mut Ui, run: &[&Event]) {
     let (id, rect) = ui.allocate_space(vec2(ui.available_width(), HEIGHT));
     if !ui.is_rect_visible(rect) && !controls::all_needed(ui.ctx()) {
+        // As many as one that is drawn takes.
+        ui.skip_ahead_auto_ids(1);
         return;
     }
     let Some(last) = run.last() else { return };
@@ -290,6 +299,71 @@ mod tests {
         // One reference says its title too.
         let one = timeline(vec![event(Kind::Linked, "2026-01-01T08:00:00Z", "#12")]);
         window(one, &[], "", None).get_by_label("#12 Fix it");
+    }
+
+    #[test]
+    fn what_is_below_keeps_its_id_whichever_events_there_are_and_are_drawn() {
+        let below = |count: u8, scrolled: f32, tab: bool| {
+            let day = |n| format!("2026-01-{n:02}T08:00:00Z");
+            let events = (1..=count).map(|n| event(Kind::Reopened, &day(n), ""));
+            let events = timeline(events.collect());
+            let mut input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    Default::default(),
+                    vec2(400., 200.),
+                )),
+                ..Default::default()
+            };
+            input.events.extend(tab.then_some(egui::Event::Key {
+                key: egui::Key::Tab,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: Default::default(),
+            }));
+            let mut id = None;
+            // No screen reader, which would have every line drawn.
+            let _ = egui::Context::default().run(input, |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    let area = egui::ScrollArea::vertical().vertical_scroll_offset(scrolled);
+                    area.show(ui, |ui| {
+                        let mut between = Between::new(&events, "", None);
+                        between.until(ui, "2026-02-01T08:00:00Z", |_| true);
+                        id = Some(ui.button("Reply").id);
+                    });
+                });
+            });
+            id.unwrap()
+        };
+        let before = below(0, 0.0, false);
+        for (count, scrolled, tab) in [
+            (20, 0.0, false),
+            (20, 300.0, false),
+            (20, 0.0, true),
+            (1, 0.0, false),
+        ] {
+            assert_eq!(
+                below(count, scrolled, tab),
+                before,
+                "{count} {scrolled} {tab}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_line_out_of_sight_takes_as_many_ids_as_one_that_is_drawn() {
+        let after = |clip| {
+            let mut id = None;
+            let _ = egui::Context::default().run(Default::default(), |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    ui.set_clip_rect(clip);
+                    line(ui, &[&event(Kind::Linked, "2026-01-01T08:00:00Z", "#12")]);
+                    id = Some(ui.next_auto_id());
+                });
+            });
+            id.unwrap()
+        };
+        assert_eq!(after(egui::Rect::NOTHING), after(egui::Rect::EVERYTHING));
     }
 
     #[test]

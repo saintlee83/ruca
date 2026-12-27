@@ -36,7 +36,7 @@ pub(super) struct Marks {
     reading: Option<Job<marks::Marks>>,
     /// The comments whose reactions were asked for since the page was read.
     asked: HashSet<String>,
-    /// Everything is to be read again, also when there is no comment.
+    /// The threads and what happened are to be read again, also when there is no comment.
     again: bool,
     error: Option<String>,
     /// The thread or comment being changed. Only one is sent at a time.
@@ -44,6 +44,9 @@ pub(super) struct Marks {
     problem: Option<(String, String)>,
     #[cfg(test)]
     fake: Option<Fake>,
+    /// Whether the last read asked for what happened too.
+    #[cfg(test)]
+    events: bool,
 }
 
 pub(super) fn marks(ctx: &egui::Context, path: &Path, rev: &Revision) -> Arc<Mutex<Marks>> {
@@ -82,6 +85,7 @@ impl Marks {
                     // A read that began before the change can carry the state before it.
                     if self.reading.take().is_some() {
                         self.asked.clear();
+                        self.again = true;
                     }
                 }
                 Err(error) => self.problem = Some((node, error.to_string())),
@@ -97,7 +101,9 @@ impl Marks {
                 Ok(read) => {
                     self.known.threads = read.threads;
                     self.known.may_edit = read.may_edit;
-                    self.known.timeline = read.timeline;
+                    if read.timeline.is_some() {
+                        self.known.timeline = read.timeline;
+                    }
                     self.known.reactions.extend(read.reactions);
                     self.known.notes.extend(read.notes);
                 }
@@ -119,15 +125,25 @@ impl Marks {
         if missing.is_empty() && !self.again {
             return;
         }
-        self.again = false;
+        // The comments after the first hundred come without what happened, which is here by then.
+        let events = std::mem::take(&mut self.again);
+        #[cfg(test)]
+        {
+            self.events = events;
+        }
         self.asked.extend(missing.iter().cloned());
         let (path, rev) = (path.to_owned(), rev.clone());
-        self.reading = Some(Job::start(ctx, move || rev.marks(&path, &missing)));
+        self.reading = Some(Job::start(ctx, move || rev.marks(&path, &missing, events)));
     }
 
     /// False when GitHub said that the account may not edit the pull request.
     pub fn may_edit(&self) -> bool {
         self.known.may_edit != Some(false)
+    }
+
+    /// Has what happened read again, after a change made here.
+    pub fn reread(&mut self) {
+        self.again = true;
     }
 
     fn retry(&mut self) {
@@ -284,11 +300,11 @@ impl Marks {
         self.problem(ui, node);
     }
 
-    /// Why resolved states and reactions are missing, over the comments that lack them.
+    /// Why resolved states, reactions and events are missing, over the comments that lack them.
     pub fn notice(&mut self, ui: &mut Ui) {
         let Some(error) = &self.error else { return };
         ui.weak(format!(
-            "Could not read reactions, resolved threads, hidden comments and which are yours. {error}"
+            "Could not read reactions, resolved threads, hidden comments, which are yours and what happened between them. {error}"
         ));
         if controls::ghost_button(ui, true, "Read them again").clicked() {
             self.retry();

@@ -41,26 +41,28 @@ impl Dialog {
     }
 
     fn take(&mut self, header: Header) {
-        self.detail = Some(match self.detail.take() {
+        let mut detail = match self.detail.take() {
             Some(before) => before.on_return(header),
-            None => {
-                let mut detail = Detail::new(header, Tab::default());
-                let now = &detail.revision().head;
-                if (self.head.as_ref()).is_some_and(|seen| !seen.eq_ignore_ascii_case(now)) {
-                    detail.merge.notice = Some(
-                        "There are new commits since the list was read. Look at them before you merge."
-                            .into(),
-                    );
-                }
-                detail
-            }
-        });
+            None => Detail::new(header, Tab::default()),
+        };
+        let now = &detail.revision().head;
+        let seen = self.head.replace(now.clone());
+        if seen.is_some_and(|seen| !seen.eq_ignore_ascii_case(now)) {
+            detail.merge.notice.get_or_insert_with(|| {
+                "There are new commits since the list was read. Look at them before you merge."
+                    .into()
+            });
+        }
+        self.detail = Some(detail);
     }
 
     /// Whether the dialog was closed.
     fn show(&mut self, ctx: &egui::Context, path: &Path) -> bool {
+        // A pull request that left the merge queue is likely merged.
+        let left_queue = |detail: &Detail| detail.lifecycle.left_queue;
+        let due = self.error.is_none() && self.detail.as_ref().is_none_or(left_queue);
         match self.reading.as_ref().map(Job::poll) {
-            None if self.detail.is_none() && self.error.is_none() => self.read(ctx, path),
+            None if due => self.read(ctx, path),
             Some(Some(result)) => {
                 self.reading = None;
                 match result {
@@ -93,7 +95,6 @@ impl Dialog {
                                 ui.colored_label(p.destructive, why);
                             }
                             ui.colored_label(p.destructive, error.to_string());
-                            again = controls::ghost_button(ui, true, "Retry").clicked();
                             return;
                         }
                         let Some(detail) = &mut self.detail else {
@@ -115,7 +116,16 @@ impl Dialog {
                             detail.row_actions(ui, path);
                         });
                     });
-                closed = controls::ghost_button(ui, true, "Close").clicked();
+                ui.horizontal(|ui| {
+                    closed = controls::ghost_button(ui, true, "Close").clicked();
+                    let name = if self.error.is_some() {
+                        "Retry"
+                    } else {
+                        "Refresh"
+                    };
+                    let idle = self.reading.is_none();
+                    again = controls::ghost_button(ui, idle, name).clicked();
+                });
             });
         if again {
             self.read(ctx, path);
