@@ -92,13 +92,23 @@ fn copy(profile: &Path, bytes: &[u8]) -> io::Result<String> {
     Ok(name)
 }
 
+/// Whether [`copy`] gives such a name. A file that a person or a sync tool put beside its own is
+/// not Ruca's to remove.
+fn is_copy(name: &str) -> bool {
+    let time = name.strip_prefix(COPY);
+    time.and_then(|time| time.strip_suffix(".json"))
+        .is_some_and(|time| {
+            time.len() == 21 && time.bytes().all(|b| b.is_ascii_digit() || b == b'-')
+        })
+}
+
 /// Removes the oldest copies, and never `new`, whatever the clock said when it was made.
 fn prune(profile: &Path, new: &str) {
     let mut copies: Vec<String> = fs::read_dir(profile)
         .into_iter()
         .flatten()
         .filter_map(|entry| entry.ok()?.file_name().into_string().ok())
-        .filter(|name| name.starts_with(COPY) && name.ends_with(".json") && name != new)
+        .filter(|name| is_copy(name) && name != new)
         .collect();
     copies.sort_unstable();
     for old in copies.iter().rev().skip(COPIES - 1) {
@@ -197,14 +207,29 @@ impl WindowWrites {
         let _guard = lock(profile)?;
         let current = self.on_disk(profile)?;
         if current.as_ref() != Some(&bytes) {
-            if !same(current.as_deref(), self.last.as_deref()) {
+            // With values left out there is no `last`, and a file that is gone looks the same.
+            if self.left_out || !same(current.as_deref(), self.last.as_deref()) {
                 let disk = self.look(current.as_deref());
                 return Err(Trouble::Choice(disk, Instant::now()));
             }
-            replace(profile, &bytes)?;
+            self.swap(profile, current.as_deref(), &bytes)?;
         }
         self.last = Some(bytes);
         self.settled();
+        Ok(())
+    }
+
+    /// Puts `bytes` in the place of `known`, which the file held a moment ago. An editor or a sync
+    /// tool does not take the lock, and the disk can take long to write, so the file is looked
+    /// at once more right before.
+    fn swap(&self, profile: &Path, known: Option<&[u8]>, bytes: &[u8]) -> Result<(), Trouble> {
+        let new = unnamed(profile, bytes)?;
+        let now = self.on_disk(profile)?;
+        if now.as_deref() != known {
+            let disk = self.look(now.as_deref());
+            return Err(Trouble::Choice(disk, Instant::now()));
+        }
+        new.persist(profile.join(FILE)).map_err(io::Error::from)?;
         Ok(())
     }
 
@@ -218,24 +243,19 @@ impl WindowWrites {
             Some(theirs) if *theirs != bytes => Some(copy(profile, theirs)?),
             _ => None,
         };
-        // An editor or a sync tool does not take the lock.
-        let replaced = self.on_disk(profile).and_then(|now| {
-            if now != theirs {
-                return Err(Trouble::failed(
-                    "The file changed again just now. Try again.",
-                ));
-            }
-            Ok(replace(profile, &bytes)?)
-        });
+        let replaced = self.swap(profile, theirs.as_deref(), &bytes);
         if let Some(name) = &kept {
             match replaced {
                 Ok(()) => prune(profile, name),
-                Err(_) => _ = fs::remove_file(profile.join(name)),
+                // A network folder can report a failure after it replaced the file.
+                Err(_) if self.on_disk(profile).is_ok_and(|now| now == theirs) => {
+                    let _ = fs::remove_file(profile.join(name));
+                }
+                Err(_) => {}
             }
         }
         replaced?;
         self.last = Some(bytes);
-        self.left_out = false;
         self.aside = None;
         self.settled();
         Ok(kept)
@@ -253,14 +273,20 @@ impl WindowWrites {
 
     fn settled(&mut self) {
         self.stored = Some(Instant::now());
+        self.left_out = false;
         self.ahead = false;
         self.trouble = None;
         self.refused = None;
     }
 
+    /// Whether more than the times of activity would be lost without another write.
+    fn owes(&self, saved: &Saved, now: &Saved) -> bool {
+        self.ahead || !still(saved, now)
+    }
+
     /// Whether nothing but the times of activity moved since a recent write.
     fn can_wait(&self, saved: &Saved, now: &Saved) -> bool {
-        !self.ahead && self.stored.is_some_and(|at| at.elapsed() < ACTIVITY) && still(saved, now)
+        self.stored.is_some_and(|at| at.elapsed() < ACTIVITY) && !self.owes(saved, now)
     }
 }
 
@@ -375,7 +401,7 @@ impl Desktop {
             return;
         }
         let now = self.state_now(&ctx);
-        let lost = self.window_writes.ahead || !still(&self.saved, &now);
+        let lost = self.window_writes.owes(&self.saved, &now);
         // The times of activity that were waiting go with it. What stopped saving may be over,
         // and a newer file is still not written over.
         self.window_writes.ahead = true;

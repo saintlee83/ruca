@@ -82,6 +82,8 @@ fn close(h: &mut Window) -> bool {
     h.run_steps(1);
     let commands = &h.output().viewport_output[&ViewportId::ROOT].commands;
     let goes = !commands.contains(&ViewportCommand::CancelClose);
+    // What it asks can be seen, also in a window that was minimized.
+    assert!(goes || commands.contains(&ViewportCommand::Minimized(false)));
     h.run_steps(2);
     goes
 }
@@ -185,7 +187,14 @@ fn a_choice_for_the_other_version_can_be_taken_back() -> io::Result<()> {
 fn only_the_last_few_copies_stay() -> io::Result<()> {
     let root = tempfile::tempdir()?;
     let profile = root.path();
-    fs::write(profile.join("desktop.recovery.json"), "mine")?;
+    let others = [
+        "desktop.recovery.json",
+        "desktop.replaced-mine.json",
+        "desktop.replaced-2020-01-01-000000-000 2.json",
+    ];
+    for name in others {
+        fs::write(profile.join(name), "mine")?;
+    }
     let mut writes = WindowWrites::default();
     let mut kept = vec![];
     for at in 0..COPIES + 2 {
@@ -202,14 +211,14 @@ fn only_the_last_few_copies_stay() -> io::Result<()> {
     for (name, theirs) in left {
         assert_eq!(&fs::read_to_string(profile.join(name))?, theirs);
     }
-    assert!(profile.join("desktop.recovery.json").exists());
     // A clock that was set back does not cost the copy just made.
-    let ahead = format!("{COPY}9999.json");
+    let ahead = format!("{COPY}9999-01-01-000000-000.json");
     fs::write(profile.join(&ahead), "")?;
     fs::write(profile.join(FILE), "{}")?;
     let new = writes.keep(profile, &Saved::default()).unwrap().unwrap();
     assert!(copies(profile).contains(&new) && copies(profile).contains(&ahead));
     assert_eq!(copies(profile).len(), COPIES);
+    assert!(others.iter().all(|name| profile.join(name).exists()));
     Ok(())
 }
 
@@ -346,9 +355,18 @@ fn values_left_out_at_the_start_are_reset_only_by_the_user() -> io::Result<()> {
     h.state_mut().finish_window_writes();
     assert_eq!(fs::read_to_string(profile.join(FILE))?, newer);
     assert!(copies(&profile).is_empty());
+    // The close request that follows is not asked about again.
+    assert!(close(&mut h));
 
     let mut h = window_as_is(root.path())?;
     change(&mut h, 80);
+    // Nor by the file going away for a while.
+    fs::remove_file(profile.join(FILE))?;
+    later(&mut h);
+    h.get_by_label_contains("was moved or deleted");
+    assert!(!profile.join(FILE).exists());
+    fs::write(profile.join(FILE), newer)?;
+    later(&mut h);
     press(&mut h, "Save without them");
     assert_eq!(zoom(&profile, FILE), 80);
     assert_eq!(
@@ -367,7 +385,17 @@ fn window_as_is(root: &Path) -> io::Result<Window> {
     let app = Desktop::new(Store::new(root.join("state")))?;
     let mut h = Harness::builder()
         .with_size(egui::vec2(1280.0, 800.0))
-        .build_state(|ctx, app: &mut Desktop| app.show(ctx), app);
+        .build_state(
+            |ctx, app: &mut Desktop| {
+                let waited = app.next.is_some();
+                app.show(ctx);
+                // Something new on screen has egui lay out the frame again.
+                if waited && app.next.is_none() {
+                    ctx.request_discard("test");
+                }
+            },
+            app,
+        );
     crate::configure_style(&h.ctx);
     h.run_steps(3);
     Ok(h)
@@ -412,8 +440,12 @@ fn quitting_asks_while_another_version_is_on_disk() -> io::Result<()> {
 fn quitting_asks_only_about_what_would_be_lost() -> io::Result<()> {
     let root = tempfile::tempdir()?;
     let (mut h, profile) = saved(root.path())?;
-    // Nothing new here: the file changed by hand simply opens next time.
+    // Nothing new here but a time of activity: the file changed by hand simply opens next time.
     fs::write(profile.join(FILE), THEIRS)?;
+    let app = h.state_mut();
+    let workspace = app.workspace.clone().unwrap();
+    app.benches.get_mut(&workspace).unwrap().last_activity_at = Some(1);
+    app.window_writes.stored = None;
     assert!(close(&mut h));
     h.state_mut().finish_window_writes();
     assert_eq!(fs::read_to_string(profile.join(FILE))?, THEIRS);

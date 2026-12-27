@@ -4087,6 +4087,7 @@ impl eframe::App for Desktop {
             }
             self.mac_menu_action(ctx);
             if lifecycle::quit_asked() {
+                single_instance::bring_forward(ctx);
                 self.form = None;
                 self.next = Some(Navigation::Quit);
             }

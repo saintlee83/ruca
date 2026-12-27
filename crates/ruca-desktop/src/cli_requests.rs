@@ -534,7 +534,7 @@ impl Desktop {
             // The strip on disk may be newer than the one known here.
             self.save_now(ctx).map_err(|why| {
                 format!(
-                    "Nothing was changed, as Ruca cannot save its tabs. {why} Look at its window."
+                    "Nothing was changed, as Ruca cannot save its tabs. {why} Look at its window, then try again."
                 )
             })?;
         }

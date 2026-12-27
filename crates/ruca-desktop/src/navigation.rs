@@ -262,7 +262,8 @@ impl Desktop {
 
     pub fn finish_navigation(&mut self, ctx: &egui::Context) {
         let requested = ctx.input(|i| i.viewport().close_requested());
-        if !requested && self.next.is_none() {
+        // A frame that egui lays out twice took what was next the first time.
+        if !requested && self.next.is_none() && ctx.current_pass_index() == 0 {
             self.stays_open();
         }
         // Let the transfer finish or roll back before closing this process or
@@ -304,6 +305,8 @@ impl Desktop {
             }
             if dirty {
                 ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+                // A minimized window can be closed too, and would ask where nobody sees it.
+                crate::single_instance::bring_forward(ctx);
                 self.form = None;
                 self.next = Some(Navigation::Close);
             }

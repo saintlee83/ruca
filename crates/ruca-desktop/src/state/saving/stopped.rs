@@ -166,7 +166,7 @@ impl Desktop {
         } else if let Some(name) = &writes.aside {
             let copy = self.store.profile_dir().join(name);
             let text = format!(
-                "The next start reads desktop.json as it is on disk. This window leaves that file alone and saves into {}",
+                "The next start reads desktop.json as it is on disk, or starts with the defaults if it is gone. This window leaves that file alone and saves into {}",
                 copy.display()
             );
             let ways: &[_] = &[
@@ -237,6 +237,9 @@ impl Desktop {
             Err(Trouble::Busy(_)) => {
                 writes.refused = Some("Another Ruca window is saving. Try again in a moment.");
             }
+            Err(Trouble::Choice(..)) => {
+                writes.refused = Some("The file changed again just now. Try again.");
+            }
             Err(trouble) => writes.refused = Some(trouble.says()),
         }
     }
@@ -270,7 +273,8 @@ impl Desktop {
             self.window_writes.trouble = None;
             self.save_state(ctx);
         }
-        self.window_writes.trouble.is_some()
+        let writes = &self.window_writes;
+        writes.trouble.is_some() && writes.owes(&self.saved, &self.state_now(ctx))
     }
 
     /// Whether the system must not end this process at once.

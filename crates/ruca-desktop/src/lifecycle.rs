@@ -88,7 +88,6 @@ unsafe extern "C-unwind" fn should_terminate(
         return NSApplicationTerminateReply::TerminateNow;
     }
     ASKED.store(true, Ordering::Relaxed);
-    bring_forward();
     if let Some(ctx) = WINDOW.get() {
         ctx.request_repaint();
     }

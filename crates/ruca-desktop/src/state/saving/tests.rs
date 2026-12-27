@@ -6,7 +6,7 @@ use egui_kittest::kittest::Queryable;
 pub(super) fn copies(profile: &Path) -> Vec<String> {
     let entries = fs::read_dir(profile).unwrap();
     let names = entries.map(|entry| entry.unwrap().file_name().into_string().unwrap());
-    let mut names: Vec<_> = names.filter(|name| name.starts_with(COPY)).collect();
+    let mut names: Vec<_> = names.filter(|name| is_copy(name)).collect();
     names.sort_unstable();
     names
 }
@@ -150,6 +150,24 @@ fn unique_tempfiles_and_exact_bytes_protect_an_external_edit() -> io::Result<()>
         Err(Trouble::Choice(Disk::Gone, _))
     ));
     assert!(!dir.join(FILE).exists());
+    Ok(())
+}
+
+#[test]
+fn what_comes_while_the_new_file_is_written_is_not_written_over() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let dir = root.path();
+    let writes = WindowWrites::default();
+    writes.swap(dir, None, b"{}").unwrap();
+    for (known, disk) in [(None, "{}"), (Some(&b"{}"[..]), r#"{"from_afar": 1}"#)] {
+        fs::write(dir.join(FILE), disk)?;
+        assert!(matches!(
+            writes.swap(dir, known, b"[]"),
+            Err(Trouble::Choice(Disk::Changed, _))
+        ));
+        assert_eq!(fs::read_to_string(dir.join(FILE))?, disk);
+    }
+    assert_eq!(fs::read_dir(dir)?.count(), 1);
     Ok(())
 }
 
