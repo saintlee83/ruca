@@ -6,7 +6,7 @@ use super::{
     edit,
     files::{Files, Viewed},
     lifecycle::{Conflict, Lifecycle},
-    line_comment,
+    line_comment, marks,
     merge::Merge,
     people,
     runs::Runs,
@@ -132,6 +132,21 @@ impl Detail {
         (self.merge).show(ui, &self.header, self.lifecycle.methods());
     }
 
+    /// The people, the merge state and the changes to them in the dialog of a list row.
+    pub(super) fn row_actions(&mut self, ui: &mut Ui, path: &Path) {
+        people::apply(ui.ctx(), &mut self.header, self.loaded);
+        // Who reviewed is not read for this, only who is asked to.
+        let reviews = Pages {
+            loaded: true,
+            ..Default::default()
+        };
+        people::show(ui, path, &self.header, &reviews);
+        ui.separator();
+        self.lifecycle
+            .show(ui, path, &self.header, &mut self.merge, true);
+        (self.merge).show(ui, &self.header, self.lifecycle.methods());
+    }
+
     pub(super) fn sidebar_comments(
         &mut self,
         ui: &mut Ui,
@@ -154,7 +169,11 @@ impl Detail {
         mut links: Option<&mut crate::issues::workspaces::Links>,
     ) -> (bool, Option<String>) {
         let p = theme::palette(ui.ctx());
-        people::apply(ui.ctx(), &mut self.header, self.loaded);
+        if people::apply(ui.ctx(), &mut self.header, self.loaded) {
+            // It has happened now too.
+            let marks = marks::marks(ui.ctx(), path, self.revision());
+            marks.lock().unwrap().reread();
+        }
         let rev = &self.header.revision;
         let item = &self.header.item;
         if let Some(comment) = line_comment::collect(ui.ctx(), rev) {

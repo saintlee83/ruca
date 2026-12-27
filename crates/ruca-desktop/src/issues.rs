@@ -1,15 +1,18 @@
 //! Tasks keeps each provider's lists separate and discards them on workspace changes.
 
 mod board;
+mod filters;
 mod gitlab;
 mod jira;
 pub(crate) mod jump;
 mod linear;
+mod original;
 pub(crate) mod pick;
 pub(crate) mod projects;
 pub(crate) mod scope;
 pub(crate) mod search;
 pub(crate) mod table;
+pub(crate) mod timeline;
 pub(crate) mod workspaces;
 
 use crate::controls::{self, RowFill};
@@ -441,7 +444,7 @@ impl Tasks {
                     let ready = pulls.can_refresh();
                     let submit = pulls
                         .search()
-                        .is_some_and(|search| search.field(ui, path, ready));
+                        .is_some_and(|search| search.field(ui, &[path], Remote::Origin, ready));
                     if refresh(ui, ready) || submit {
                         pulls.reload(ui.ctx());
                     }
@@ -455,7 +458,7 @@ impl Tasks {
                     let submit = issues.open.is_none()
                         && ui
                             .push_id(("issue-search", issues.remote), |ui| {
-                                issues.search.field(ui, path, ready)
+                                issues.search.field(ui, &[path], issues.remote, ready)
                             })
                             .inner;
                     if refresh(ui, ready) || submit {
@@ -883,7 +886,7 @@ impl Issues {
                                     let at = cells.status.expand2(egui::vec2(5., -10.));
                                     let button = people::hit(ui, at, item, "state", &state_label);
                                     editor.states(ui, &button, path, item, issue.state);
-                                    let tools = cells.tools();
+                                    let tools = cells.tools(2);
                                     editor.row(
                                         ui,
                                         tools,

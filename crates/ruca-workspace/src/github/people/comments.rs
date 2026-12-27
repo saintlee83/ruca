@@ -7,9 +7,10 @@ use crate::github::{
     manage::graph_operation,
     pull_details::{
         Collection,
-        marks::{Note, read_nodes},
+        marks::{LIMIT, NODES, Note, read_nodes, told},
     },
     read_json, request,
+    timeline::{self, Timeline},
 };
 use reqwest::Method;
 use serde_json::{Value, json};
@@ -31,16 +32,49 @@ fn text(item: &Value) -> &str {
     item["body"].as_str().unwrap_or_default()
 }
 
+/// What GitHub says of each comment, by node, and what happened if that was asked for.
+pub type Notes = (HashMap<String, Note>, Option<Timeline>);
+
 impl Item {
     /// What GitHub says of `nodes`, the comments on the page of this item, at most
-    /// [`crate::github::pull_details::marks::LIMIT`]. It says nothing without an account.
-    pub fn notes(&self, path: &Path, nodes: &[String]) -> io::Result<HashMap<String, Note>> {
+    /// [`LIMIT`], and `events` tells whether to read what happened in between too. It says nothing
+    /// without an account.
+    pub fn notes(&self, path: &Path, nodes: &[String], events: bool) -> io::Result<Notes> {
         let selected = self.selection(path)?;
         self.check_account(path)?;
         let Some(token) = selected.token.as_deref() else {
-            return Ok(HashMap::new());
+            return Ok(Default::default());
         };
-        Ok(read_nodes(&selected.target.base, Some(token), nodes)?.1)
+        self.notes_at(&selected.target.base, token, nodes, events)
+    }
+
+    fn notes_at(
+        &self,
+        base: &str,
+        token: &str,
+        nodes: &[String],
+        events: bool,
+    ) -> io::Result<Notes> {
+        let token = Some(token);
+        let repo = self.repository();
+        let Some((owner, name)) = repo.split_once('/').filter(|_| events) else {
+            return Ok((read_nodes(base, token, nodes)?.1, None));
+        };
+        let ids = &nodes[..nodes.len().min(LIMIT)];
+        let vars = json!({"ids":ids,"owner":owner,"repo":name,"number":self.number()});
+        let query = |events: &str| {
+            // GitHub refuses a query that names a variable and does not use it.
+            let more = if events.is_empty() {
+                ""
+            } else {
+                ",$owner:String!,$repo:String!,$number:Int!"
+            };
+            format!("query($ids:[ID!]!{more}){{{NODES} {events}}}")
+        };
+        let (data, whole) = timeline::joined(base, query, &timeline::of_item(), &vars, token)?;
+        let found = &data["repository"]["issueOrPullRequest"];
+        let events = timeline::read(base, token, (repo, self.number()), found, whole);
+        Ok((told(&data)?.1, Some(events)))
     }
 
     /// Puts `after` in the place of the text of `shown`. Sends at most one request that writes,
@@ -343,11 +377,43 @@ mod tests {
     }
 
     #[test]
+    fn events_come_with_the_notes_in_one_request_also_when_there_is_no_comment() {
+        let event = json!({"__typename":"ReopenedEvent","createdAt":"2026-01-01T08:00:00Z"});
+        let found = json!({"number":7,"timelineItems":{"pageInfo":{},"nodes":[event]}});
+        let read = |nodes: &[String], events| {
+            let own: Vec<_> = (nodes.iter())
+                .map(|id| json!({"id":id,"viewerDidAuthor":true,"viewerCanUpdate":true}))
+                .collect();
+            let data = json!({"nodes":own,"repository":{"issueOrPullRequest":found}});
+            let step = (200, json!({"data":data}).to_string());
+            serve(vec![step], |origin| {
+                let base = format!("{origin}/repos/owner/repo");
+                on_issue()
+                    .notes_at(&base, "fixture", nodes, events)
+                    .unwrap()
+            })
+        };
+        for nodes in [vec!["C".to_owned()], vec![]] {
+            let ((notes, timeline), requests) = read(&nodes, true);
+            assert_eq!(notes.len(), nodes.len());
+            assert_eq!(timeline.unwrap().events.len(), 1);
+            assert_eq!(
+                requests[0].payload["variables"],
+                json!({"ids":nodes,"owner":"owner","repo":"repo","number":7})
+            );
+        }
+        let ((notes, timeline), requests) = read(&["C".to_owned()], false);
+        assert!(notes["C"].own && timeline.is_none());
+        let asked = requests[0].payload["query"].as_str().unwrap();
+        assert!(!asked.contains("timelineItems") && !asked.contains("$owner"));
+    }
+
+    #[test]
     fn a_page_read_by_another_account_changes_nothing() {
         // Its remote is not looked at before the path, which does not exist.
         let path = Path::new("missing-checkout");
         let shown = shown(Collection::Comments);
         assert!(on_pull().edit_comment(path, &shown, "After").is_err());
-        assert!(on_issue().notes(path, &["C".into()]).is_err());
+        assert!(on_issue().notes(path, &["C".into()], true).is_err());
     }
 }

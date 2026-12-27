@@ -1,8 +1,12 @@
 //! Each Tasks view keeps its input separate from the query and page sent to GitHub.
 
+use super::filters::Filters;
 use crate::{controls, icons::Icon, theme};
 use eframe::egui::{self, RichText, Ui};
-use ruca_workspace::github::work_items::tasks::{Kind, Page, Query, is_operator};
+use ruca_workspace::github::{
+    issues::Remote,
+    work_items::tasks::{Kind, Page, Query, is_operator},
+};
 use std::path::Path;
 
 /// The submitted search of each GitHub list, kept for the next launch.
@@ -30,6 +34,7 @@ pub(crate) struct Search {
     pages: u32,
     total: Option<u64>,
     error: Option<String>,
+    pub(super) filters: Filters,
 }
 
 impl Search {
@@ -42,6 +47,7 @@ impl Search {
             pages: 1,
             total: None,
             error: None,
+            filters: Filters::default(),
         }
     }
 
@@ -85,6 +91,7 @@ impl Search {
     pub fn loaded(&mut self, page: &Page) {
         self.pages = page.pages;
         self.total = page.total;
+        self.filters.saw(page.rows.iter());
     }
 
     pub fn list_key(&self) -> (u32, &str) {
@@ -138,8 +145,9 @@ impl Search {
         self.apply(text)
     }
 
-    /// Return true only when explicitly submitting a query or choosing a preset.
-    pub fn field(&mut self, ui: &mut Ui, path: &Path, enabled: bool) -> bool {
+    /// Return true only when explicitly submitting a query or choosing a filter. `paths` are the
+    /// checkouts whose `remote` is searched.
+    pub fn field(&mut self, ui: &mut Ui, paths: &[&Path], remote: Remote, enabled: bool) -> bool {
         let pr = self.applied.kind() == Kind::PullRequest;
         let hint = if pr {
             "Search GitHub PRs"
@@ -150,7 +158,7 @@ impl Search {
         let search = ui
             .add(
                 egui::TextEdit::singleline(&mut self.draft)
-                    .id_salt((path, hint))
+                    .id_salt((paths.first(), hint))
                     .hint_text(hint)
                     .desired_width(width),
             )
@@ -161,9 +169,21 @@ impl Search {
         let enter = search.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
         let mut submit = enabled && enter;
         let mut preset = None;
+        let mut chosen = None;
         ui.add_enabled_ui(enabled, |ui| {
             submit |= controls::icon_button(ui, Icon::Search, "Search GitHub").clicked();
-            ui.menu_button("Filters", |ui| {
+            let button = ui.button("Filters");
+            let menu = egui::Popup::menu(&button)
+                .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside);
+            let shown = menu.show(|ui| {
+                let (open, choice) = self.filters.show(ui, &self.applied, paths, remote);
+                if choice.is_some() {
+                    chosen = choice;
+                    ui.close();
+                }
+                if open {
+                    return;
+                }
                 let mut choose = |ui: &mut Ui, name: &str, query: &'static str| {
                     if ui.button(name).clicked() {
                         preset = Some(query);
@@ -184,12 +204,20 @@ impl Search {
                 }
                 choose(ui, "Assigned to me", "assignee:@me");
                 ui.separator();
+                self.filters.entries(ui, pr, paths, remote);
+                ui.separator();
                 ui.label(RichText::new("Combine filters in the search field").weak());
                 ui.monospace("author:octocat label:\"help wanted\"");
                 ui.monospace("label:bug (crash OR hang)");
             });
+            if shown.is_none() {
+                self.filters.close();
+            }
         });
-        if let Some(query) = preset {
+        if let Some(text) = chosen {
+            self.filters.close();
+            self.apply(text)
+        } else if let Some(query) = preset {
             self.preset(query)
         } else {
             submit && self.apply(self.draft.clone())
@@ -318,7 +346,8 @@ mod tests {
                 |ui, search: &mut Search| {
                     let p = theme::palette(ui.ctx());
                     controls::toolbar(ui, p.card, |ui| {
-                        search.field(ui, Path::new("workspace"), true);
+                        let paths = [Path::new("workspace")];
+                        search.field(ui, &paths, Remote::Origin, true);
                     });
                     search.navigation(ui);
                 },
@@ -395,6 +424,83 @@ mod tests {
         issues.get_by_label("Closed").click();
         issues.run_steps(3);
         assert_eq!(issues.state().applied.terms(), ["is:closed"]);
+    }
+
+    #[test]
+    fn people_and_labels_chosen_from_a_list_are_written_into_the_search() {
+        let mut ui = controls(Kind::PullRequest);
+        let labels = ["bug", "help wanted", "say \"hi\""];
+        let open = |ui: &mut Harness<Search>, list: &str| {
+            ui.get_by_label("Filters").click();
+            ui.run_steps(3);
+            ui.get_by_label(list).click();
+            ui.run_steps(3);
+            ui.state_mut().filters.offer(true, Ok(&labels));
+            ui.run_steps(2);
+        };
+        open(&mut ui, "Label…");
+        // What is written in the field but not sent is no part of the search.
+        ui.state_mut().draft = "unfinished".into();
+        ui.input_mut().events.push(egui::Event::Text("HELP".into()));
+        ui.run_steps(3);
+        assert!(ui.query_by_label("bug").is_none());
+        ui.get_by_label("help wanted").click();
+        ui.run_steps(3);
+        assert_eq!(ui.state().draft, r#"label:"help wanted""#);
+        assert!(ui.query_by_label("Back to filters").is_none(), "it closed");
+        // The chosen one is on top, and another choice adds to it.
+        open(&mut ui, "Label…");
+        let top = |name: &str| ui.get_by_label(name).rect().top();
+        assert!(top("help wanted") < top("bug"));
+        ui.get_by_label("say \"hi\"").click();
+        ui.run_steps(3);
+        let both = [r#"label:"help wanted""#, r#"label:"say \"hi\"""#];
+        assert_eq!(ui.state().applied.terms(), both);
+        assert_eq!(ui.state().draft, both.join(" "));
+        // Chosen again, it goes.
+        open(&mut ui, "Label…");
+        ui.get_by_label("help wanted").click();
+        ui.run_steps(3);
+        assert_eq!(ui.state().applied.terms(), &both[1..]);
+
+        open(&mut ui, "Reviewer…");
+        ui.get_by_label("Reviewed by").click();
+        ui.run_steps(3);
+        ui.get_by_label("Yourself (@me)").click();
+        ui.run_steps(3);
+        assert_eq!(ui.state().applied.terms(), [both[1], "reviewed-by:@me"]);
+    }
+
+    #[test]
+    fn a_name_can_be_typed_when_github_does_not_give_the_list() {
+        let mut ui = controls(Kind::Issue);
+        ui.state_mut().loaded(&Page {
+            rows: vec![serde_json::json!({"user":{"login":"helper[bot]"}})],
+            pages: 1,
+            total: None,
+            access: None,
+        });
+        ui.get_by_label("Filters").click();
+        ui.run_steps(3);
+        assert!(ui.query_by_label("Reviewer…").is_none());
+        ui.get_by_label("Author…").click();
+        ui.run_steps(3);
+        let refused = "GitHub returned HTTP 403";
+        ui.state_mut().filters.offer(false, Err(refused));
+        ui.run_steps(2);
+        ui.get_by_label(refused);
+        ui.get_by_label("Retry");
+        // Who wrote what is on the page is known without the list.
+        ui.get_by_label("app/helper");
+        ui.input_mut()
+            .events
+            .push(egui::Event::Text("@octocat".into()));
+        ui.run_steps(2);
+        ui.get_by_label("Use “octocat”");
+        ui.key_press(egui::Key::Enter);
+        ui.run_steps(3);
+        assert_eq!(ui.state().draft, "author:octocat");
+        ui.get_by_label("author:octocat ×");
     }
 
     #[test]

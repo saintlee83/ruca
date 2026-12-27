@@ -55,9 +55,9 @@ impl Query {
     /// Send qualifiers, phrases, AND, OR, NOT and groups as typed. A joined query
     /// becomes one group, so no part of it can leave this repository or kind.
     pub fn parse(kind: Kind, raw: &str) -> io::Result<Self> {
-        if raw.len() > 1024 || raw.chars().any(char::is_control) || raw.contains('\\') {
+        if raw.len() > 1024 || raw.chars().any(char::is_control) {
             return Err(invalid(
-                "Use up to 1024 bytes of single-line GitHub search text without backslashes.",
+                "Use up to 1024 bytes of single-line GitHub search text.",
             ));
         }
         let mut items: Vec<String> = vec![];
@@ -238,7 +238,12 @@ impl Query {
         Ok((selection.target.slug, result))
     }
 
-    fn read_at(&self, base: &str, page: u32, token: Option<&str>) -> io::Result<Page> {
+    pub(in crate::github) fn read_at(
+        &self,
+        base: &str,
+        page: u32,
+        token: Option<&str>,
+    ) -> io::Result<Page> {
         if page == 0 {
             return Err(invalid("GitHub pages start at 1."));
         }
@@ -277,6 +282,7 @@ impl Query {
 
 const UNFINISHED: &str = "Close each parenthesis and put a term on both sides of AND and OR and after NOT. Quote these words to search for them as text.";
 const QUOTES: &str = "Put a whole phrase or value in quotes, as in label:\"help wanted\".";
+const ESCAPES: &str = "Use a backslash only in quotes, before a quote or another backslash.";
 const ALL_STATES: &str =
     "Put state:all before the rest of the search, outside AND, OR, NOT and parentheses.";
 
@@ -302,7 +308,14 @@ fn words(raw: &str) -> io::Result<Vec<String>> {
     let mut words = vec![];
     let mut word = String::new();
     let mut quoted = false;
-    for c in raw.chars() {
+    let mut chars = raw.chars();
+    while let Some(c) = chars.next() {
+        if c == '\\' {
+            let next = chars.next().filter(|c| quoted && matches!(c, '"' | '\\'));
+            word.push(c);
+            word.push(next.ok_or_else(|| invalid(ESCAPES))?);
+            continue;
+        }
         if c == '"' {
             quoted = !quoted;
         }
@@ -379,11 +392,40 @@ fn qualifier(list: Kind, word: &str) -> io::Result<String> {
 }
 
 fn valid_value(word: &str) -> bool {
-    if let Some(phrase) = word.strip_prefix('"').and_then(|s| s.strip_suffix('"')) {
-        !phrase.trim().is_empty() && !phrase.contains('"')
-    } else {
-        !word.is_empty() && !word.contains('"')
+    plain(word).is_some()
+}
+
+/// What a value says without its quotes, or nothing if it is not one whole value.
+fn plain(value: &str) -> Option<String> {
+    let Some(phrase) = value.strip_prefix('"') else {
+        return (!value.is_empty() && !value.contains('"')).then(|| value.to_owned());
+    };
+    let (mut text, mut chars) = (String::new(), phrase.chars());
+    loop {
+        match chars.next()? {
+            '"' => break,
+            '\\' => text.push(chars.next()?),
+            c => text.push(c),
+        }
     }
+    (chars.next().is_none() && !text.trim().is_empty()).then_some(text)
+}
+
+/// The name that a `term` such as `label:"help wanted"` asks for with `key`.
+pub fn named(term: &str, key: &str) -> Option<String> {
+    plain(term.strip_prefix(key)?.strip_prefix(':')?)
+}
+
+/// The term that asks for `name` with `key`. GitHub reads other signs than these only in quotes.
+pub fn term(key: &str, name: &str) -> String {
+    let simple = name.starts_with(|c: char| c.is_ascii_alphanumeric())
+        && (name.bytes())
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'/'));
+    if simple || name == "@me" && key != "label" {
+        return format!("{key}:{name}");
+    }
+    let name = name.replace('\\', "\\\\").replace('"', "\\\"");
+    format!("{key}:\"{name}\"")
 }
 
 /// Preserve branch names on the unfiltered PR list without fetching every PR separately.
@@ -484,6 +526,32 @@ mod tests {
             r#""Error: message" repo:other/project"#,
         ] {
             assert!(Query::parse(Kind::Issue, malformed).is_err());
+        }
+    }
+
+    #[test]
+    fn a_name_is_written_so_that_it_stays_one_value_and_is_read_back_whole() {
+        for (name, written) in [
+            ("good-first_issue", "label:good-first_issue"),
+            ("help wanted", r#"label:"help wanted""#),
+            ("area: UI (web)", r#"label:"area: UI (web)""#),
+            ("일반", r#"label:"일반""#),
+            ("@me", r#"label:"@me""#),
+            (r#"say "hi" repo:a/b"#, r#"label:"say \"hi\" repo:a/b""#),
+            (r"tail\", r#"label:"tail\\""#),
+        ] {
+            let term = term("label", name);
+            assert_eq!(term, written);
+            let raw = format!("{term} save");
+            let query = Query::parse(Kind::Issue, &raw).unwrap();
+            assert_eq!(query.terms(), [term.as_str(), "save"]);
+            assert_eq!(named(&term, "label").as_deref(), Some(name));
+        }
+        assert_eq!(term("author", "@me"), "author:@me");
+        assert_eq!(term("author", "app/robot"), "author:app/robot");
+        assert_eq!(named("-label:bug", "label"), None);
+        for raw in [r"a\b", r#""a\"#, r#"label:"a\n""#, r#"label:"a\" repo:x/y"#] {
+            assert!(Query::parse(Kind::Issue, raw).is_err(), "{raw}");
         }
     }
 

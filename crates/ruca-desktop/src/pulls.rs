@@ -13,6 +13,7 @@ mod merge;
 mod people;
 mod picks;
 mod replies;
+mod row;
 mod runs;
 mod sidebar;
 mod stack;
@@ -195,6 +196,8 @@ pub(super) struct Pulls {
     /// Changes keeps its existing open-pull list, without the Tasks search controls.
     pub(crate) search: Option<Search>,
     detail: Option<detail::Detail>,
+    /// The dialog that a row of the list opened.
+    of_row: Option<row::Dialog>,
     /// The repository the first read must still find at the origin.
     expected: Option<String>,
     viewed: files::Viewed,
@@ -302,7 +305,7 @@ impl Pulls {
         let mut close = false;
         egui::Frame::new().inner_margin(12).show(ui, |ui| {
             ui.heading("Project removed");
-            if let Some(detail) = &self.detail {
+            if let Some(detail) = self.acting() {
                 let rev = detail.revision();
                 ui.label(format!("{} #{}", rev.repo, rev.number));
             }
@@ -610,7 +613,7 @@ impl Pulls {
 
     /// Sends the merge or state change the user just confirmed, once.
     fn send_confirmed(&mut self, ctx: &egui::Context) -> bool {
-        let Some(detail) = &mut self.detail else {
+        let Some(detail) = self.acting() else {
             return false;
         };
         if let Some((reviewed, strategy)) = detail.merge.confirmed.take() {
@@ -637,6 +640,7 @@ impl Pulls {
         }
         self.shown = pass;
         let page = self.contents(ui, split, links);
+        self.row_dialog(ui.ctx());
         self.browse.take().or(page)
     }
 
@@ -853,6 +857,7 @@ impl Pulls {
             current: p.accent,
         };
         let mut selection = None;
+        let mut asked = None;
         self.badges.poll();
         let wide = links.is_some() && self.order.header(ui, true, 8.);
         if wide {
@@ -912,8 +917,10 @@ impl Pulls {
                             if wide {
                                 use table::Item;
                                 let mut cells = table::columns(full);
-                                if let Some(people) = &row.people {
-                                    people.tools(ui, cells.tools(), &self.path);
+                                if let Some(people) = &row.people
+                                    && people.tools(ui, cells.tools(3), &self.path)
+                                {
+                                    asked = Some(self.dialog(row));
                                 }
                                 let data = table::Data {
                                     detail: &summary,
@@ -927,8 +934,10 @@ impl Pulls {
                                 );
                             } else {
                                 if let Some(people) = &row.people {
-                                    let tools = rect.with_min_x(rect.right() - 48.);
-                                    people.tools(ui, tools, &self.path);
+                                    let tools = rect.with_min_x(rect.right() - 72.);
+                                    if people.tools(ui, tools, &self.path) {
+                                        asked = Some(self.dialog(row));
+                                    }
                                     rect.set_right(tools.left() - 4.);
                                 }
                                 let mut x = rect.left() + 10.0;
@@ -971,6 +980,9 @@ impl Pulls {
                         }
                     });
             });
+        if asked.is_some() {
+            self.of_row = asked;
+        }
         if let Some((n, checks)) = selection {
             self.open_checks = checks.then_some(n);
             self.load(Read::Pull(n), ui.ctx());

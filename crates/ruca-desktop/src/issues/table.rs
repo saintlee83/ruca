@@ -163,9 +163,9 @@ pub(crate) fn columns(row: Rect) -> Columns {
 }
 
 impl Columns {
-    /// Room for two small buttons after the title.
-    pub(crate) fn tools(&mut self) -> Rect {
-        let x = self.title.right() - 48.;
+    /// Room for so many small buttons after the title.
+    pub(crate) fn tools(&mut self, buttons: u8) -> Rect {
+        let x = self.title.right() - 24. * f32::from(buttons);
         let tools = self.title.with_min_x(x);
         self.title.set_right(x - 6.);
         tools
