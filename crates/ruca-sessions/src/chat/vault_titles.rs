@@ -20,6 +20,22 @@ pub struct SessionTitle<'a> {
     kind: &'static str,
 }
 
+/// Codex is told of a skill by `[$name](its file)`. Its name says it.
+fn named_skills(text: &str) -> String {
+    let mut parts = text.split("[$");
+    let mut told = parts.next().unwrap_or_default().to_owned();
+    for part in parts {
+        let link = part
+            .split_once("](")
+            .filter(|(name, _)| !name.contains(char::is_whitespace));
+        match link.and_then(|(name, rest)| Some((name, rest.split_once(')')?.1))) {
+            Some((name, rest)) => told.extend(["$", name, rest]),
+            None => told.extend(["[$", part]),
+        }
+    }
+    told
+}
+
 /// One bounded line without the markup providers wrap around injected context.
 pub fn display_title(value: &str) -> Option<String> {
     display_text(value, 96)
@@ -79,7 +95,7 @@ pub(super) fn display_text(value: &str, max: usize) -> Option<String> {
     if hidden.is_empty() {
         visible.push_str(&value[offset..]);
     }
-    let clean = visible
+    let clean = named_skills(&visible)
         .split(|c: char| c.is_whitespace() || c.is_control())
         .filter(|s| !s.is_empty())
         .collect::<Vec<_>>()
