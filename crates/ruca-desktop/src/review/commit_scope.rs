@@ -367,7 +367,7 @@ impl Review {
                         notes,
                     );
                     asked = row.map(Ask::Row).or(asked.take());
-                    if commit.list.truncated || files.len() > MAX_ROWS {
+                    if commit.list.truncated {
                         ui.weak("Only the first part of the commit is shown.");
                     }
                 }

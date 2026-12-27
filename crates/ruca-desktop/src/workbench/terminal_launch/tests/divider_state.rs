@@ -470,7 +470,7 @@ fn changing_the_front_tab_keeps_the_visible_side_diffs_scroll_state() {
         0,
     );
     tabs.show_beside(2);
-    let mut diff = crate::diff::DiffView::new(format!(
+    let mut diff = crate::diff::Stack::of(&format!(
         "diff --git a/test b/test\n--- a/test\n+++ b/test\n@@ -0,0 +1,300 @@\n{}",
         "+line\n".repeat(300)
     ));
@@ -487,9 +487,9 @@ fn changing_the_front_tab_keeps_the_visible_side_diffs_scroll_state() {
             |ctx| {
                 egui::CentralPanel::default().show(ctx, |ui| {
                     Divider::beside(panel).show(ui, egui::Frame::NONE, &mut ratio, |ui| {
-                        // CommitDiff scopes its plain DiffView to the workspace and SHA.
+                        // CommitDiff scopes its files to the workspace and SHA.
                         ui.push_id((path, &commit), |ui| {
-                            diff.show_active(ui, false);
+                            diff.show(ui, false);
                             scroll = Some(ui.make_persistent_id(Id::new("scroll_area")));
                         });
                     });

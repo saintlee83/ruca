@@ -216,7 +216,7 @@ impl Desktop {
         self.board_header(ui);
         ui.add_space(8.0);
         let p = theme::palette(ui.ctx());
-        let wanted = self.board_search.trim().to_lowercase();
+        let wanted = crate::search::fold(self.board_search.trim());
         let marks = sidebar::project_marks(&self.projects);
         let hidden = &self.settings.hidden_projects;
         let names = self.settings.card_project_name
@@ -248,7 +248,7 @@ impl Desktop {
                 let branch = item.workspace.branch.as_deref().unwrap_or_default();
                 [item.title.as_str(), item.project.name.as_str(), branch]
                     .iter()
-                    .any(|text| text.to_lowercase().contains(&wanted))
+                    .any(|text| crate::search::fold(text).contains(&wanted))
             })
             .collect();
         let colors: Vec<(String, Option<[u8; 3]>)> = self

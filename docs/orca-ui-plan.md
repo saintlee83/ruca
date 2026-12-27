@@ -90,11 +90,11 @@ Cards are the main list content; all items reuse existing metadata, lineage and 
 
 Default-visible navigation surfaces that only read data the desktop already holds — 9 tasks (S 1 · M 8 · L 0)
 
-- ✓ [M] Rank palette matches, show Recent Workspaces, status and See more rows — `sidebar.rs jump_palette, controls.rs palette`
+- ✓ [M] Rank palette matches, show Recent Workspaces, status and See more rows — `sidebar/palette.rs, sidebar/palette/, controls.rs palette` — Words match in any order across project, workspace and branch. Single settings, typed web addresses and a project filter are included, and only commands that do something are listed. Without Orca's typo tolerance, highlighting and list of site endings.
 - ✓ [M] Add Current Tab, Open Tabs and Recent Chats & Terminals sections — `sidebar/recent_tabs.rs` — The jump palette shows six recent tabs, expands the list and resolves a tab by workspace and key.
 - ✓ [M] Add the Actions & Settings section — `sidebar.rs, shortcuts.rs, settings.rs`
-- ✓ [S] Add Create worktree "query" and Go to project rows — `sidebar.rs jump_palette`
-- ✓ [M] Complete Go to file: recents first, more-matches note, loading and 50,000-file notes, key hints, absolute paths — `search.rs QuickOpen`
+- ✓ [S] Add Create worktree "query" and Go to project rows — `sidebar/palette.rs`
+- ✓ [M] Complete Go to file: recents first, more-matches note, loading and 50,000-file notes, key hints, absolute paths — `search.rs QuickOpen` — Accepts `name.rs:42` and `name.rs:42:7`, also with a path. A file name with a colon goes first.
 - ✓ [M] Show a Switch Tab overlay on Ctrl+Tab with a Tab order setting — `tabs.rs recent, shortcuts.rs, settings.rs`
 - ✓ [M] Open the workspace board as a sidebar drawer with status lanes and counts — `board.rs, sidebar.rs`
 - ✓ [M] Add board search, New workspace in status, pin drop and box selection — `board.rs`
@@ -225,8 +225,8 @@ Visible panel; tree data and file ops already exist — 10 tasks (S 2 · M 8 · 
 - ✓ [M] Add the Names filter to the tree — `explorer.rs`
 - ✓ [M] Add Contents mode with case, word, regex and include/exclude globs — `search.rs grep`
 - ✓ [M] Complete the explorer row menu and edit names inline — `explorer/copy.rs, right_sidebar/file_copy.rs` — Local copy and paste, View File and inline renaming are available. Download applies to remote files only.
-- ✓ [M] Add multi-select, keyboard navigation, batch delete and undo — `explorer.rs, right_sidebar.rs, right_sidebar/put_back.rs` — Each workspace keeps its own last change to undo.
-- ✓ [M] Drag rows onto folders and import dropped OS files — `explorer.rs`
+- ✓ [M] Add multi-select, keyboard navigation, batch delete and undo — `right_sidebar/tree.rs, right_sidebar/steps.rs, right_sidebar/put_back.rs` — Undo and Redo cover the last 50 renames, moves and deletions of the open workspace, not new files.
+- ✓ [M] Drag rows onto folders and import dropped OS files — `right_sidebar/tree_drag.rs, workbench/file_drop.rs` — A closed folder opens under a resting drag, the tree scrolls at its edges, and files from outside show where they land.
 - ◐ [M] Group ports, show processes, Stop Process and details as Orca's — `ports.rs` — SSH forwarding is part of the deferred remote work.
 
 ### 13. Editor and Markdown
@@ -270,7 +270,7 @@ Visible panel; all Git operations exist in ruca_workspace::index — 13 tasks (S
 
 Review surfaces; only the notes store is new local backend — 7 tasks (S 0 · M 4 · L 3)
 
-- ✓ [L] Split the All Changes diff into collapsible file sections with a tree and Viewed marks — `diff/sections.rs, diff/header.rs` — Both layouts retain manual folding and Viewed for unchanged, complete patches in the same scope.
+- ✓ [L] Split the All Changes diff into collapsible file sections with a tree and Viewed marks — `diff/stack.rs`, `diff/sections.rs`, `comparison/whole.rs` — One page holds every changed file, new ones included. Each is read near the view, and very large or generated ones on request. Folding and Viewed stay for files that did not change. The page lists up to 20,000 files.
 - ✓ [L] Add the Conflict Review tab — `conflicts/navigation.rs` — Previous and Next wrap through conflict regions in the review or the source editor. It reads and settles off the UI thread, offers what fits each kind of conflict, and leaves a file to the editor when its markers are not certain.
 - ✓ [L] Move Git Graph into its own tab with filter, details, ref and commit actions — `history/graph.rs` — Follow commit parents, inspect refs and open per-commit or per-file diffs without losing the selected row.
 - ✓ [M] Persist review notes per worktree with ranges, edit and whole-file notes — `diff/ranges.rs, review.rs` — Quote modified lines within one hunk and retain the range when copying or handing notes to an agent.
@@ -692,7 +692,7 @@ This phase covers relevant changes from the 178 feature commits Orca added betwe
 #### New features
 
 - ✓ [S] Source Control header button to switch list and tree view (replaces View as tree in the menu) — `review.rs, state.rs` — The profile keeps the chosen layout across workspaces and restarts.
-- ✓ [M] Give Explorer one search field for file names and text — `right_sidebar.rs, search.rs` — Filename results have file actions. The app keeps up to 64 workspace drafts in memory and delays text scans by 300 ms.
+- ✓ [M] Give Explorer one search field for file names and text — `right_sidebar.rs, search.rs` — Filename results have file actions. The app keeps up to 64 workspace drafts in memory and delays text scans by 300 ms. Text search runs on up to four threads and lists matches as they arrive, one row each. It stops at 2,000 matches or 60 s and says so, and names the files not searched. A click selects the match, and Command+Shift+F takes the selected text.
 - ✓ [M] One-click Sync for local-only commits on the base branch: backup branch, compare-and-swap move, Undo — `ruca-workspace, main.rs` — For a base branch that is not checked out, Ruca supports fast-forward, Sync, Undo, and Stop checking. The setting defaults to off. While it is on, the base is fetched before a workspace is created (at most 60 seconds, then the copy fetched earlier is used), and a checked-out base without tracked changes is updated with `merge --ff-only`. A shallow clone offers Unshallow, which runs in a terminal tab.
 - ✓ [M] Activity keeps read rows: Unreads toggle, mark read/unread, Clear, Select All/None/Read/Unread, J/K/Enter/U/E/X keys — `activity.rs, activity/inbox.rs` — The terminal thread list supports range selection and scoped keyboard actions. Cleared items return on new activity.
 - ✓ [M] Reply to a bot item from Activity — `bots/needs.rs`. A local owner comment requires an explicit save against the displayed revision.

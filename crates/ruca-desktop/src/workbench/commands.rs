@@ -7,6 +7,12 @@ use eframe::egui::{Context, TextEdit};
 #[cfg(test)]
 mod tests;
 
+/// The tabs that Next and Previous terminal tab step through in `run_command`: terminals and
+/// chats.
+fn is_terminal(tab: &Tab) -> bool {
+    matches!(tab, Tab::Terminal(_) | Tab::Starting(_)) || tab.kind() == Tab::Chat.kind()
+}
+
 impl Desktop {
     /// The panes of the terminal in front, in the tab group that has the keyboard.
     fn front_panes(&self) -> Option<&Split<Terminal>> {
@@ -24,12 +30,13 @@ impl Desktop {
         }
     }
 
-    /// Whether one of [`shortcuts::conditional`] has something to act on now. The palette
-    /// lists it only then.
+    /// Whether one of [`shortcuts::conditional`] has something to act on now.
     pub(crate) fn acts(&self, command: Command) -> bool {
-        if self.page != Page::Workbench {
-            return false;
-        }
+        self.page == Page::Workbench && self.has_target(command)
+    }
+
+    /// [`Self::acts`] once the workspace is in front.
+    fn has_target(&self, command: Command) -> bool {
         let pane = |able: fn(&Split<Terminal>) -> bool| self.front_panes().is_some_and(able);
         let tabs = self.workspace.as_ref().and_then(|w| self.benches.get(w));
         let beside = |right| tabs.is_some_and(|t| t.neighbor(t.front, right).is_some());
@@ -56,6 +63,144 @@ impl Desktop {
             Command::NewAgentTab(_) => self.workspace.is_some() && self.startable(command),
             _ => true,
         }
+    }
+
+    /// Whether the palette lists a command, as Orca's does: only if it does something when it
+    /// is chosen. What opens something in the workspace does from every page. What acts on the
+    /// tab or the pane in front does only where that is seen.
+    pub(crate) fn palette_lists(&self, command: Command) -> bool {
+        use ruca_workspace::ProjectKind::Git;
+        let tabs = self.workspace.as_ref().and_then(|w| self.benches.get(w));
+        let front = tabs.filter(|_| self.page == Page::Workbench);
+        // Another tab of the strip in front that a step can go to.
+        let step = |wanted: &dyn Fn(&Tab) -> bool| {
+            front.is_some_and(|tabs| {
+                let strip = tabs.active_indices();
+                let mut others = strip.into_iter().filter(|at| *at != tabs.front);
+                others.any(|at| wanted(&tabs.list[at]))
+            })
+        };
+        let tab = front.and_then(|tabs| tabs.front());
+        let pane = match tab {
+            Some(Tab::Terminal(split)) => Some(split),
+            _ => None,
+        };
+        let several = pane.is_some_and(|split| split.leaves().len() > 1);
+        match command {
+            // The palette is open. The system acts on the keys of the second. The last two want
+            // a number, which no row gives.
+            Command::JumpPalette
+            | Command::SwitchInputSource
+            | Command::SelectTab(_)
+            | Command::SelectWorkspace(_) => false,
+            Command::Settings
+            | Command::OpenPlugins
+            | Command::ToggleSidebar
+            | Command::ToggleSleeping
+            | Command::FocusWorkspaces
+            | Command::CollapseProjects => true,
+            Command::NewWorkspace => {
+                let project = self.project.as_ref();
+                let able = |p| self.is_git() || self.folder_group(p).is_some();
+                self.creation.is_none() && project.is_some_and(able)
+            }
+            Command::HistoryBack => self.visited_at > 0,
+            Command::HistoryForward => self.visited_at + 1 < self.visited.len(),
+            Command::PreviousWorkspace | Command::NextWorkspace => {
+                self.card_order.len() > 1 && self.visible_workspace_position().is_some()
+            }
+            Command::ToggleBoard => self.settings.workspace_board,
+            Command::OpenTasks => {
+                self.page != Page::Tasks && self.projects.iter().any(|p| p.kind == Git)
+            }
+            Command::NewTerminal
+            | Command::NewBrowser
+            | Command::NewBrowserSplitRight
+            | Command::NewMarkdown
+            | Command::OpenMarkdown
+            | Command::QuickOpen
+            | Command::Search
+            | Command::Explorer
+            | Command::Ports => self.workspace.is_some(),
+            Command::NewAgent => self.workspace.is_some() && !self.agents.is_empty(),
+            Command::SourceControl => {
+                self.workspace.is_some() && (self.is_git() || self.has_folder_tools())
+            }
+            Command::RenameWorkspace => {
+                let open = self.workspace.as_ref();
+                open.is_some_and(|open| self.workspaces.iter().any(|w| w.path == *open))
+            }
+            Command::ReopenClosedTab => tabs.is_some_and(|tabs| !tabs.closed.is_empty()),
+            Command::SendReviewNotes => {
+                let open = self.workspace.as_ref();
+                open.is_some_and(|open| self.review.unsent_notes(open))
+            }
+            Command::Checks | Command::QuickCommands | Command::NewAgentTab(_) => {
+                self.has_target(command)
+            }
+            Command::ToggleRightSidebar => self.page == Page::Workbench,
+            Command::CloseTab | Command::RenameTab => tab.is_some(),
+            Command::CloseAllTabs => front.is_some_and(|tabs| {
+                (0..tabs.list.len()).any(|at| super::tab_closing::Scope::Editors.includes(tabs, at))
+            }),
+            Command::NextTab | Command::PreviousTab | Command::RecentTab => step(&|_| true),
+            Command::NextSameType | Command::PreviousSameType => {
+                tab.is_some_and(|tab| step(&|other| other.kind() == tab.kind()))
+            }
+            Command::NextTerminal | Command::PreviousTerminal => step(&is_terminal),
+            Command::SplitRight | Command::SplitDown => pane.is_some(),
+            Command::NextPane | Command::PreviousPane | Command::ExpandPane => several,
+            Command::ToggleChangesView => self.changes_file().is_some(),
+            Command::GoToLine => matches!(tab, Some(Tab::File(_))),
+            Command::Find => matches!(
+                tab,
+                Some(
+                    Tab::Terminal(_)
+                        | Tab::File(_)
+                        | Tab::Draft(_)
+                        | Tab::Chat
+                        | Tab::Conversation(..)
+                        | Tab::Room(..)
+                )
+            ),
+            Command::ClearTerminal
+            | Command::EqualizePanes
+            | Command::SetPaneTitle
+            | Command::ClearPaneTitle
+            | Command::CopySessionId
+            | Command::SwitchChat
+            | Command::MoveTabLeft
+            | Command::MoveTabRight
+            | Command::ToggleChildren
+            | Command::DeleteWorkspace
+            | Command::ToggleDotfiles
+            | Command::BotItemBack => self.acts(command),
+        }
+    }
+
+    /// Runs a command the palette lists. The keys of a command stay with the page in front,
+    /// but a row was asked for by its name: what belongs to the workspace goes there first.
+    pub(crate) fn run_listed(&mut self, ctx: &Context, command: Command) {
+        let stays = match command {
+            Command::Settings
+            | Command::OpenPlugins
+            | Command::OpenTasks
+            | Command::NewWorkspace
+            | Command::ToggleSidebar => true,
+            Command::ToggleSleeping => self.project_sidebar_visible(),
+            _ => false,
+        };
+        if self.page != Page::Workbench && !stays {
+            self.page = Page::Workbench;
+            if matches!(
+                command,
+                Command::Explorer | Command::SourceControl | Command::Ports | Command::Checks
+            ) {
+                // It was out of sight: the command shows it, and does not hide it.
+                self.right_sidebar_open = false;
+            }
+        }
+        self.run_command(ctx, command);
     }
 
     /// The commands whose keys stay with what has the keyboard: there is nothing to act on, or

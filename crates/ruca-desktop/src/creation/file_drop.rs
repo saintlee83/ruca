@@ -42,7 +42,7 @@ pub(crate) fn append(
     Ok(())
 }
 
-/// Gives the dialog's dropped files to the field under the pointer. The system reports no
+/// Gives the dialog's dropped files to the field under the pointer. The system can report no
 /// pointer during a drag from another app, so elsewhere they go to the first field shown.
 pub(crate) fn fields<const N: usize>(
     ui: &Ui,

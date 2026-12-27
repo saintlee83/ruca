@@ -2,8 +2,8 @@ use super::*;
 use crate::state::Settings;
 use egui_kittest::{Harness, kittest::Queryable};
 
-const SPACE: &str = "diff --git a/demo.rs b/demo.rs\n--- a/demo.rs\n+++ b/demo.rs\n@@ -10 +20 @@\n-   한글\t\n+한글 \n";
-const MIXED: &str = concat!(
+pub(super) const SPACE: &str = "diff --git a/demo.rs b/demo.rs\n--- a/demo.rs\n+++ b/demo.rs\n@@ -10 +20 @@\n-   한글\t\n+한글 \n";
+pub(super) const MIXED: &str = concat!(
     "diff --git a/demo.rs b/demo.rs\n--- a/demo.rs\n+++ b/demo.rs\n",
     "@@ -8,4 +17,4 @@\n-   title\n-same  inside\n-\tpair\n-delete\n",
     "+intro\n+title   \n+same inside\n+pair   \n"
@@ -11,7 +11,7 @@ const MIXED: &str = concat!(
 
 type Window = Harness<'static, DiffView>;
 
-fn window(patch: &str, split: bool, tree: bool) -> Window {
+fn window(patch: &str, split: bool) -> Window {
     let mut view = DiffView::new(patch.to_owned());
     view.split = split;
     view.notes = true;
@@ -29,13 +29,7 @@ fn window(patch: &str, split: bool, tree: bool) -> Window {
             view,
         );
     crate::configure_style(&h.ctx);
-    begin_frame(
-        &h.ctx,
-        &Settings {
-            diff_tree_visible: tree,
-            ..Settings::default()
-        },
-    );
+    begin_frame(&h.ctx, &Settings::default());
     h.run_steps(4);
     h
 }
@@ -48,7 +42,7 @@ fn click(h: &mut Window, label: &str) {
 #[test]
 fn mixed_replacements_preserve_raw_targets_in_visual_order_and_internal_spaces() {
     for split in [false, true] {
-        let mut h = window(MIXED, split, false);
+        let mut h = window(MIXED, split);
         assert!(h.state().matches_patch(MIXED));
         let shown = h.state().shown.as_ref().unwrap();
         assert_eq!(&shown.raw[4..], &[8, 9, 5, 10, 11, 7]);
@@ -105,53 +99,6 @@ fn mixed_replacements_preserve_raw_targets_in_visual_order_and_internal_spaces()
             h.get_by_label(&format!("Add note on demo.rs:{line}"));
         }
     }
-}
-
-#[test]
-fn folder_visibility_and_bulk_fold_are_window_choices_not_review_marks() {
-    let patch = format!("{}{MIXED}", SPACE.replace("demo.rs", "first.rs"));
-    for split in [false, true] {
-        let mut h = window(&patch, split, false);
-        assert!(h.query_by_label("demo.rs  +4 −4").is_none());
-        click(&mut h, "Show file tree");
-        click(&mut h, "Mark first.rs as viewed");
-        click(&mut h, "demo.rs  +4 −4");
-        let selected = h.state().at;
-        assert_eq!(selected, Some(h.state().files[1].0));
-        click(&mut h, "Hide file tree");
-        click(&mut h, "Whitespace Off");
-        click(&mut h, "Collapse All");
-        assert_eq!(h.state().folded.len(), 2);
-        assert_eq!(h.state().viewed, [0].into());
-        assert_eq!(h.state().at, selected);
-        click(&mut h, "Show file tree");
-        click(&mut h, "demo.rs  +4 −4");
-        assert_eq!(h.state().folded, [0].into());
-        assert_eq!(h.state().viewed, [0].into());
-        // A newly mounted patch inherits the window choices only.
-        *h.state_mut() = DiffView::new(patch.clone());
-        h.run_steps(3);
-        assert_eq!(h.state().folded.len(), 2);
-        assert!(h.state().viewed.is_empty());
-        h.get_by_label("Hide file tree");
-        click(&mut h, "Expand All");
-        assert!(h.state().folded.is_empty());
-        *h.state_mut() = DiffView::for_file(SPACE.to_owned(), "demo.rs");
-        h.run_steps(3);
-        assert!(h.query_by_label("Hide file tree").is_none());
-        assert!(h.query_by_label("Collapse All").is_none());
-        h.get_by_label("Whitespace On");
-        click(&mut h, "Whitespace On");
-        click(&mut h, "Next change");
-        assert_eq!(h.state().at, Some(0));
-        click(&mut h, "Whitespace Off");
-        click(&mut h, "Next change");
-        assert_eq!(h.state().at, Some(4));
-    }
-    let h = window(&patch, false, true);
-    h.get_by_label("Hide file tree");
-    h.get_by_label("first.rs  +1 −1");
-    assert!(h.state().folded.is_empty() && h.state().viewed.is_empty());
 }
 
 #[test]
@@ -237,36 +184,6 @@ fn settings_search_persists_both_diff_preferences_and_leaves_editor_whitespace_a
 }
 
 #[test]
-fn collapsing_a_folder_only_hides_its_tree_rows_and_never_a_similarly_named_sibling() {
-    let text = ["src/main.rs", "src/ui/main.rs", "src.rs", "src2/main.rs"]
-        .map(|path| SPACE.replace("demo.rs", path))
-        .join("");
-    let mut h = window(&text, true, true);
-    click(&mut h, "Mark src/ui/main.rs as viewed");
-    click(&mut h, "src2/main.rs  +1 −1");
-    let selected = h.state().at;
-    let viewed = h.state().viewed.clone();
-    let folded = h.state().folded.clone();
-    click(&mut h, "Collapse folder src/ui");
-    click(&mut h, "Collapse folder src");
-    assert!(h.query_by_label("src/main.rs  +1 −1").is_none());
-    h.get_by_label("src.rs  +1 −1");
-    h.get_by_label("src2/main.rs  +1 −1");
-    h.get_by_label("Mark src/main.rs as viewed");
-    click(&mut h, "Hide file tree");
-    click(&mut h, "Show file tree");
-    click(&mut h, "Expand folder src");
-    h.get_by_label("Expand folder src/ui");
-    assert_eq!(h.state().at, selected);
-    assert_eq!(h.state().viewed, viewed);
-    assert_eq!(h.state().folded, folded);
-    click(&mut h, "Expand folder src/ui");
-    click(&mut h, "✔ src/ui/main.rs  +1 −1");
-    h.get_by_label("Collapse src/ui/main.rs");
-    assert_eq!(h.state().viewed, viewed);
-}
-
-#[test]
 fn the_display_retains_each_sides_exact_payload_even_in_repeated_and_shifted_blocks() {
     let examples = [
         vec!["first", "a", "b", "a", "last"],
@@ -309,4 +226,18 @@ fn the_display_retains_each_sides_exact_payload_even_in_repeated_and_shifted_blo
             assert!(view.matches_patch(&text));
         }
     }
+}
+
+#[test]
+fn a_file_tab_has_its_own_steps_and_no_bar_for_several_files() {
+    let mut h = window(SPACE, false);
+    *h.state_mut() = DiffView::for_file(SPACE.to_owned(), "demo.rs");
+    h.run_steps(3);
+    assert!(h.query_by_label("Show file tree").is_none());
+    assert!(h.query_by_label("Collapse All").is_none());
+    click(&mut h, "Next change");
+    assert_eq!(h.state().at, Some(0));
+    click(&mut h, "Whitespace Off");
+    click(&mut h, "Next change");
+    assert_eq!(h.state().at, Some(4));
 }

@@ -1099,11 +1099,12 @@ impl Terminal {
             self.preedit.clear();
         }
         let dropped = ui.input(|i| i.raw.dropped_files.clone());
-        // The pointer stands still during a drop from another app, so the last known place decides.
+        // Where the system tells nothing of the pointer during a drop from another app, the last
+        // known place decides. What lies over the pane, as a dialog, keeps the drop from it.
         let here = ui
             .ctx()
             .pointer_latest_pos()
-            .map_or(focused, |pos| rect.contains(pos));
+            .map_or(focused, |_| ui.rect_contains_pointer(rect));
         if running && here && !dropped.is_empty() {
             let paths = dropped.iter().filter_map(|file| file.path.as_deref());
             let words: Vec<String> = paths.clone().filter_map(shell_word).collect();

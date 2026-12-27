@@ -435,7 +435,7 @@ fn explorer_close_and_restart_are_deferred_during_an_active_paste() -> io::Resul
         let (release, wait) = std::sync::mpsc::channel();
         let worker = std::thread::spawn(move || {
             wait.recv_timeout(Duration::from_secs(5)).unwrap();
-            Ok(Vec::new())
+            (vec![], Ok(()))
         });
         h.state_mut().file_copy.pending = Some(Pending {
             workspace: dir,
@@ -630,12 +630,27 @@ fn files_dropped_from_the_system_are_copied_in_off_the_ui_thread() -> io::Result
     assert_eq!(fs::read_to_string(dir.join("target/new.txt"))?, "new");
     assert_eq!(fs::read_to_string(dir.join("alpha.rs"))?, "alpha");
     fs::write(outside.join("alpha.rs"), "later")?;
-    drop(&mut h, &["alpha.rs"]);
-    assert_eq!(
-        h.state().error.as_deref(),
-        Some("alpha.rs is already there.")
-    );
-    assert_eq!(fs::read_to_string(dir.join("target/alpha.rs"))?, "theirs");
+    fs::write(outside.join("other.txt"), "other")?;
+    let workspace = h.state().workspace.clone().unwrap();
+    h.state_mut().change_entry(Prompt::Rename {
+        workspace,
+        path: "alpha.rs".into(),
+        name: "gamma.rs".into(),
+    })?;
+    // One that is refused leaves the steps of Undo alone. One that comes in beside it ends them.
+    for (names, undo) in [
+        (&["alpha.rs"][..], true),
+        (&["other.txt", "alpha.rs"], false),
+    ] {
+        drop(&mut h, names);
+        assert_eq!(
+            h.state().error.as_deref(),
+            Some("alpha.rs is already there.")
+        );
+        assert_eq!(fs::read_to_string(dir.join("target/alpha.rs"))?, "theirs");
+        assert_eq!(h.state().tree_can_undo(), undo, "{names:?}");
+    }
+    assert_eq!(fs::read_to_string(dir.join("target/other.txt"))?, "other");
     Ok(())
 }
 
@@ -651,7 +666,7 @@ fn a_folder_stays_while_dropped_files_are_copied_into_it() -> io::Result<()> {
         importing: Some("target/deep".into()),
         worker: std::thread::spawn(move || {
             let _ = wait.recv();
-            Ok(vec![])
+            (vec![], Ok(()))
         }),
     });
     let workspace = h.state().workspace.clone().unwrap();

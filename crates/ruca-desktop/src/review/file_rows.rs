@@ -11,7 +11,7 @@ pub(super) fn filter(files: &mut Vec<File<'_>>, wanted: &str) {
     files.retain(|file| holds(file.path) || file.old.is_some_and(holds));
 }
 
-/// Draws the first of `files`, changed by `source`, and says what a click asked for.
+/// Draws `files`, changed by `source`, and says what a click asked for.
 pub(super) fn show(
     ui: &mut Ui,
     worktree: &Path,
@@ -29,17 +29,22 @@ pub(super) fn show(
     let owner = egui::Id::new((worktree, format!("{source:?}")));
     let mut clicked = None;
     let mut last_folder = None;
-    for change in files.iter().take(MAX_ROWS) {
+    for change in files {
         let File { path, old, lines } = *change;
         let (text, indent) = if show_tree && let Some((folder, name)) = path.rsplit_once('/') {
             if last_folder != Some(folder) {
-                Review::folder_row(ui, folder, fill, &p);
+                if !out_of_view(ui, files.len(), 22.0) {
+                    Review::folder_row(ui, folder, fill, &p);
+                }
                 last_folder = Some(folder);
             }
             (name, 18.0)
         } else {
             (path, 0.0)
         };
+        if out_of_view(ui, files.len(), 24.0) {
+            continue;
+        }
         let label = format!("Committed {path}");
         let active =
             active_file.filter(|tab| tab.target.path == path && tab.target.source == *source);

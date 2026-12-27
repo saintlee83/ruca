@@ -609,16 +609,18 @@ impl State {
                 }
             }
             if let Some(drag) = self.drag {
-                if let Some(pos) = released.map(|pair| pair.0).or(pointer)
-                    && let Some((at, zero)) = surface.endpoint(pos)
-                {
-                    self.selected = drag.span(at, zero, &self.points);
+                if let Some(pos) = released.map(|pair| pair.0).or(pointer) {
+                    // Once its file is scrolled away, the lines are those chosen until then.
+                    let end = surface.endpoint(pos);
+                    if let Some((at, zero)) = end {
+                        self.selected = drag.span(at, zero, &self.points);
+                    }
                     if released.is_some()
                         && drag.gutter
                         && let Some(span) = self.selected
                     {
-                        request = Some((span, surface.clip.clamp(pos)));
-                    } else if down && drag.gutter {
+                        request = Some((span, end.map_or(pos, |_| surface.clip.clamp(pos))));
+                    } else if down && drag.gutter && end.is_some() {
                         surface.auto_scroll(ui, pos);
                     }
                 }
@@ -675,6 +677,10 @@ impl State {
         if self.draft.is_some() {
             ui.input_mut(|i| i.consume_key(Modifiers::COMMAND | Modifiers::SHIFT, Key::A));
         }
+        self.compose(ui)
+    }
+
+    fn compose(&mut self, ui: &Ui) -> Option<Note> {
         let (open, save) = self.draft.as_mut()?.show(ui);
         if save || !open {
             let draft = self.draft.take()?;
@@ -684,5 +690,19 @@ impl State {
             }
         }
         None
+    }
+
+    /// Goes on with a note whose lines are not here to be drawn.
+    pub fn compose_alone(&mut self, ui: &Ui, active: bool) -> Option<Note> {
+        self.begin_frame(ui, active);
+        if !active || !ui.is_enabled() || ui.memory(|m| m.top_modal_layer().is_some()) {
+            return None;
+        }
+        self.compose(ui)
+    }
+
+    /// Whether a note or a selection of lines would end if this was not drawn.
+    pub fn held(&self) -> bool {
+        self.draft.is_some() || self.drag.is_some() || self.selected.is_some()
     }
 }

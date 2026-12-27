@@ -41,8 +41,10 @@ fn ready(h: &mut Window) {
     let deadline = Instant::now() + Duration::from_secs(12);
     loop {
         h.run_steps(3);
-        let loaded = &h.state().review.diff;
-        if !loaded.busy() && loaded.result.is_some() {
+        let review = &h.state().review;
+        let loaded = &review.diff;
+        let shown = review.patch.as_ref();
+        if !loaded.busy() && loaded.result.is_some() && shown.is_some_and(|p| !p.stack.reading()) {
             if let Some(Err(err)) = &loaded.result {
                 panic!("diff error: {err}");
             }
@@ -195,17 +197,8 @@ fn diff_preferences_do_not_restage_the_patch_or_change_other_files_review_state(
         )
     };
     let initial = snapshot();
-    let original = h
-        .state()
-        .review
-        .diff
-        .result
-        .as_ref()
-        .unwrap()
-        .as_ref()
-        .unwrap()
-        .text
-        .clone();
+    let text = |h: &Window| h.state().review.patch.as_ref().unwrap().stack.text();
+    let original = text(&h);
     assert!(original.contains("+  base  "));
     assert!(h.query_by_label_contains("+  base  ").is_none());
     click(&mut h, "Mark guide.md as viewed");
@@ -223,15 +216,7 @@ fn diff_preferences_do_not_restage_the_patch_or_change_other_files_review_state(
     h.get_by_label("Unmark guide.md as viewed");
     h.get_by_label("Expand guide.md");
     assert!(h.query_by_label_contains("+  base  ").is_none());
-    assert!(
-        h.state()
-            .review
-            .patch
-            .as_ref()
-            .unwrap()
-            .view
-            .matches_patch(&original)
-    );
+    assert_eq!(text(&h), original);
     click(&mut h, "Staged");
     ready(&mut h);
     h.get_by_label_contains("+bravo");

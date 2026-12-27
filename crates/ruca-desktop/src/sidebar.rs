@@ -6,6 +6,7 @@ mod card_drop;
 pub(crate) mod cleanup;
 pub(crate) mod display;
 mod options;
+pub(crate) mod palette;
 pub(crate) mod picked;
 mod sections;
 mod visibility;
@@ -39,6 +40,7 @@ use crate::controls::{self, RowFill};
 use crate::icons::{self, Icon};
 use crate::job::Job;
 use crate::navigation::Navigation;
+use crate::search::fold;
 use crate::shortcuts::{self, Command};
 use crate::state::workspaces::{Group, Sort};
 use crate::tabs::Tab;
@@ -495,12 +497,12 @@ pub(crate) static NO_METADATA: BTreeMap<PathBuf, Metadata> = BTreeMap::new();
 
 /// Whether a card belongs in a list narrowed to `filter`.
 fn matches(filter: &str, project: &Project, card: &Card) -> bool {
-    let filter = filter.trim().to_lowercase();
+    let filter = fold(filter.trim());
     filter.is_empty()
         || [Some(project.name.as_str()), Some(card.title), card.detail]
             .into_iter()
             .flatten()
-            .any(|text| text.to_lowercase().contains(&filter))
+            .any(|text| fold(text).contains(&filter))
 }
 
 /// Where a card dragged from `from` lands among `rows`, the cards' rectangles from the top,
@@ -633,47 +635,6 @@ fn descends_from(path: &Path, ancestor: &Path, parents: &BTreeMap<&Path, &Path>)
 
 /// The key the Sort changed to Manual toast's Back is read back under.
 pub(crate) const BACK_TO_SORT: &str = "sidebar-manual-sort-switch";
-
-/// What a row of the jump palette goes to.
-enum Jump {
-    Workspace(Project, PathBuf),
-    /// A tab can move or close before a dirty editor has been saved.
-    Tab(TabTarget),
-    Bot(crate::bots::Visit),
-    Task(crate::issues::jump::Target),
-    MoreTabs,
-    Command(Command),
-    Settings(crate::settings::Pane),
-    Project(Project),
-    /// A new worktree named after the query.
-    Create(String),
-    /// Orca's See more, which lists every workspace that matches.
-    More,
-}
-
-/// How well `query` names something, best first: its title starts with it, a word of the
-/// title does, the title holds it, or one of `others` does. `None` is no match; an empty
-/// query matches everything alike.
-fn rank(query: &str, title: &str, others: &[&str]) -> Option<u8> {
-    if query.is_empty() {
-        return Some(0);
-    }
-    let title = title.to_lowercase();
-    if title.starts_with(query) {
-        Some(0)
-    } else if title
-        .split(|c: char| !c.is_alphanumeric())
-        .any(|word| word.starts_with(query))
-    {
-        Some(1)
-    } else if title.contains(query) {
-        Some(2)
-    } else if others.iter().any(|o| o.to_lowercase().contains(query)) {
-        Some(3)
-    } else {
-        None
-    }
-}
 
 fn plural(n: usize, one: &str, many: &str) -> String {
     format!("{n} {}", if n == 1 { one } else { many })
@@ -2256,11 +2217,8 @@ impl Desktop {
     fn sidebar_body(&mut self, ui: &mut Ui) {
         let p = theme::palette(ui.ctx());
         // A folder dropped on the sidebar is added as a project, through the guard that asks
-        // about unsaved files first.
-        let over = ui
-            .ctx()
-            .pointer_latest_pos()
-            .is_some_and(|pos| ui.max_rect().contains(pos));
+        // about unsaved files first. One dropped on a dialog over it is not.
+        let over = ui.rect_contains_pointer(ui.max_rect());
         // Orca's drop overlay while something is dragged over the sidebar.
         let hovering = ui.input(|i| !i.raw.hovered_files.is_empty());
         if over && hovering {
@@ -3900,349 +3858,6 @@ impl Desktop {
         self.card_order.iter().position(|card| card == on)
     }
 
-    /// `worktree.palette`: type part of a name, pick a workspace of any project.
-    pub(crate) fn jump_palette(&mut self, ctx: &egui::Context) {
-        if self.page == crate::Page::Workbench
-            && self.palette.is_none()
-            && let Some(workspace) = &self.workspace
-            && let Some(tab) = self.benches.get(workspace).and_then(|tabs| tabs.front())
-        {
-            self.recent_tabs.visit(workspace, tab);
-        }
-        if self.palette.is_some() && self.settings.bots.enabled {
-            self.bot_list.refresh(ctx, &self.sessions);
-        }
-        let changes_available = self.palette.is_some() && self.changes_file().is_some();
-        // The commands with nothing to act on now.
-        let idle: Vec<Command> = match self.palette {
-            Some(_) => shortcuts::conditional()
-                .filter(|c| !self.acts(*c))
-                .collect(),
-            None => vec![],
-        };
-        let line_available = self.page == crate::Page::Workbench
-            && matches!(self.front_tab(), Some(crate::tabs::Tab::File(_)));
-        let Some(query) = &mut self.palette else {
-            return;
-        };
-        let git = |project: &Project| project.kind == ProjectKind::Git;
-        let mut found: Vec<Jump> = vec![];
-        let more = self.palette_more;
-        // Orca's skeleton stands in while the projects' worktree lists are first read: till
-        // they come, finding nothing is no answer yet.
-        let read = |project: &Project| self.listings.contains_key(&project.path);
-        let loading = self.listings_job.is_some() && !self.projects.iter().all(read);
-        let (chosen, closed) = controls::palette(
-            ctx,
-            "jump-palette",
-            "Jump to...",
-            "No matches",
-            Some(loading),
-            query,
-            |query| {
-                let wanted = query.trim().to_lowercase();
-                let mut rows: Vec<controls::PaletteRow> = vec![];
-                let mut add = |rows: &mut Vec<controls::PaletteRow>,
-                               jump: Jump,
-                               section: &'static str,
-                               title: String,
-                               detail: String,
-                               tag: Option<&'static str>| {
-                    found.push(jump);
-                    rows.push(controls::PaletteRow {
-                        title,
-                        detail,
-                        section: Some(section),
-                        tag,
-                    });
-                };
-                // Every project's worktrees: the open project's are live, the rest as last read.
-                let entries: Vec<(&Project, &Workspace, Card)> = self
-                    .projects
-                    .iter()
-                    .flat_map(|project| {
-                        // Spelled out: the palette's text is borrowed from the window too.
-                        let (workspaces, metadata) = match self.listings.get(&project.path) {
-                            _ if self.project.as_ref() == Some(project) => {
-                                (&self.workspaces[..], &self.metadata)
-                            }
-                            Some(listing) => (&listing.workspaces[..], &listing.metadata),
-                            None => (&[][..], &NO_METADATA),
-                        };
-                        workspaces.iter().map(move |w| {
-                            (project, w, Card::of(w, metadata.get(&w.path), git(project)))
-                        })
-                    })
-                    .collect();
-                let section = if wanted.is_empty() {
-                    "Recent Chats & Terminals"
-                } else {
-                    "Open Tabs"
-                };
-                let tabs = self.recent_tabs.matches(
-                    &self.benches,
-                    &entries,
-                    self.workspace.as_deref(),
-                    &wanted,
-                );
-                let cap = if self.recent_tabs.expanded.as_deref() == Some(&wanted) {
-                    usize::MAX
-                } else if wanted.is_empty() {
-                    6
-                } else {
-                    8
-                };
-                let rest = tabs.len().saturating_sub(cap);
-                for tab in tabs.into_iter().take(cap) {
-                    add(
-                        &mut rows,
-                        Jump::Tab(tab.target),
-                        section,
-                        tab.title,
-                        tab.detail,
-                        tab.current.then_some("Current Tab"),
-                    );
-                }
-                if rest > 0 {
-                    add(
-                        &mut rows,
-                        Jump::MoreTabs,
-                        section,
-                        "See more tabs".to_owned(),
-                        format!("{rest} more"),
-                        None,
-                    );
-                }
-                let tag = |w: &Workspace, project: &Project| {
-                    if self.workspace.as_ref() == Some(&w.path) {
-                        Some("Current")
-                    } else if w.is_main && git(project) {
-                        Some("primary")
-                    } else {
-                        None
-                    }
-                };
-                // Orca's Recent Workspaces lead an empty query: the last visited, newest first.
-                let mut recent: Vec<&PathBuf> = vec![];
-                if wanted.is_empty() {
-                    for (_, path) in self.visited.iter().rev() {
-                        if self.workspace.as_ref() != Some(path)
-                            && !recent.contains(&path)
-                            && recent.len() < 5
-                        {
-                            recent.push(path);
-                        }
-                    }
-                    for path in &recent {
-                        if let Some((project, w, card)) =
-                            entries.iter().find(|(_, w, _)| &&w.path == path)
-                        {
-                            let jump = Jump::Workspace((*project).clone(), w.path.clone());
-                            let title = card.title.to_owned();
-                            let tag = tag(w, project);
-                            add(
-                                &mut rows,
-                                jump,
-                                "Recent Workspaces",
-                                title,
-                                project.name.clone(),
-                                tag,
-                            );
-                        }
-                    }
-                }
-                // The rest, best matches first, until See more shows them all.
-                let mut ranked: Vec<(u8, &(&Project, &Workspace, Card))> = entries
-                    .iter()
-                    .filter(|(_, w, _)| !recent.contains(&&w.path))
-                    .filter_map(|entry| {
-                        let (project, w, card) = entry;
-                        let others = [
-                            w.branch.as_deref().unwrap_or_default(),
-                            project.name.as_str(),
-                        ];
-                        Some((rank(&wanted, card.title, &others)?, entry))
-                    })
-                    .collect();
-                ranked.sort_by_key(|(score, _)| *score);
-                let cap = if more { usize::MAX } else { 8 };
-                for (_, (project, w, card)) in ranked.iter().take(cap) {
-                    let jump = Jump::Workspace((*project).clone(), w.path.clone());
-                    let tag = tag(w, project);
-                    add(
-                        &mut rows,
-                        jump,
-                        "Workspaces",
-                        card.title.to_owned(),
-                        project.name.clone(),
-                        tag,
-                    );
-                }
-                if ranked.len() > cap {
-                    let rest = format!("{} more", ranked.len() - cap);
-                    add(
-                        &mut rows,
-                        Jump::More,
-                        "Workspaces",
-                        "See more".to_owned(),
-                        rest,
-                        None,
-                    );
-                }
-                if !wanted.is_empty() {
-                    if let Some(path) = self.workspace.as_deref()
-                        && self.project.as_ref().is_some_and(git)
-                    {
-                        for hit in self.tasks.palette_hits(path, query) {
-                            add(
-                                &mut rows,
-                                Jump::Task(hit.target),
-                                "Tasks",
-                                hit.title,
-                                hit.detail,
-                                None,
-                            );
-                        }
-                    }
-                    let mut bots = self
-                        .bot_list
-                        .visible(&self.settings)
-                        .filter_map(|item| {
-                            let detail = item.description();
-                            let score = rank(
-                                &wanted,
-                                &item.bot.role.name,
-                                &[&item.bot.role.purpose, &detail, "bot"],
-                            )?;
-                            Some((score, item, detail))
-                        })
-                        .collect::<Vec<_>>();
-                    bots.sort_by_key(|(score, _, _)| *score);
-                    for (_, item, detail) in bots {
-                        let detail = match item.new_suggestions() {
-                            Some(new) => format!("{new} · {detail}"),
-                            None => detail,
-                        };
-                        let visit = crate::bots::Visit::home(item.bot.id, item.bot.cwd.clone());
-                        add(
-                            &mut rows,
-                            Jump::Bot(visit),
-                            "Bots",
-                            item.bot.role.name.clone(),
-                            detail,
-                            item.status(),
-                        );
-                    }
-                    // Orca's Actions & Settings: commands with their keys, then settings pages.
-                    for (command, keys) in shortcuts::listed(&self.settings.shortcuts) {
-                        // Keys the system acts on, and a board this profile lacks, run nothing.
-                        let runs = match command {
-                            Command::SwitchInputSource => false,
-                            Command::ToggleChangesView => changes_available,
-                            Command::GoToLine => line_available,
-                            Command::ToggleBoard => self.settings.workspace_board,
-                            _ => !idle.contains(&command),
-                        };
-                        if runs && rank(&wanted, command.title(), &[]).is_some() {
-                            let keys = keys
-                                .first()
-                                .map(|keys| shortcuts::said(ctx, keys))
-                                .unwrap_or_default();
-                            let title = command.title().to_owned();
-                            add(
-                                &mut rows,
-                                Jump::Command(command),
-                                "Actions & Settings",
-                                title,
-                                keys,
-                                None,
-                            );
-                        }
-                    }
-                    for pane in crate::settings::Pane::all() {
-                        if rank(&wanted, pane.title(), &["settings"]).is_some() {
-                            let title = format!("Settings: {}", pane.title());
-                            add(
-                                &mut rows,
-                                Jump::Settings(pane),
-                                "Actions & Settings",
-                                title,
-                                String::new(),
-                                None,
-                            );
-                        }
-                    }
-                    // Orca's Go to rows for projects, and a worktree named after the query.
-                    for project in &self.projects {
-                        if rank(&wanted, &project.name, &[]).is_some() {
-                            let title = format!("Go to {}", project.name);
-                            let jump = Jump::Project(project.clone());
-                            add(&mut rows, jump, "Projects", title, String::new(), None);
-                        }
-                    }
-                    if self.project.as_ref().is_some_and(git) {
-                        let title = format!("Create worktree \"{}\"", query.trim());
-                        let jump = Jump::Create(query.trim().to_owned());
-                        add(
-                            &mut rows,
-                            jump,
-                            "Create workspace",
-                            title,
-                            String::new(),
-                            None,
-                        );
-                    }
-                }
-                rows
-            },
-        );
-        let chosen = chosen.and_then(|index| found.into_iter().nth(index));
-        if let Some(Jump::MoreTabs) = chosen {
-            self.recent_tabs.expanded = Some(query.trim().to_lowercase());
-            ctx.request_repaint();
-            return;
-        }
-        if let Some(Jump::More) = chosen {
-            // Stays open, with every match.
-            self.palette_more = true;
-            return;
-        }
-        if chosen.is_some() || closed {
-            self.palette = None;
-            self.palette_more = false;
-            self.recent_tabs.expanded = None;
-            ctx.data_mut(|d| d.remove::<usize>(egui::Id::new("jump-palette")));
-        }
-        match chosen {
-            Some(Jump::More | Jump::MoreTabs) | None => {}
-            Some(Jump::Workspace(project, path)) => {
-                if self.workspace.as_ref() != Some(&path) {
-                    self.next = Some(Navigation::Open(project, path));
-                }
-            }
-            Some(Jump::Task(target)) => self.open_palette_task(ctx, target),
-            Some(Jump::Bot(visit)) => self.request_bot(visit),
-            Some(Jump::Tab(target)) => self.request_open_tab(target),
-            Some(Jump::Command(command)) => {
-                self.run_command(ctx, command);
-                self.palette_handoff(egui::Id::new("jump-palette"));
-            }
-            Some(Jump::Settings(pane)) => {
-                self.open_settings(ctx, Some(pane));
-            }
-            Some(Jump::Project(project)) => {
-                let path = project.path.clone();
-                self.next = Some(Navigation::Open(project, path));
-            }
-            Some(Jump::Create(name)) => {
-                self.open_worktree_form();
-                if let Some(Form::Worktree { branch, .. }) = &mut self.form {
-                    *branch = name;
-                }
-            }
-        }
-    }
-
     /// Shows the open prompt and carries out its answer.
     pub(crate) fn prompt_dialog(&mut self, ctx: &egui::Context) {
         if self.deletion_dialog(ctx) {
@@ -4314,6 +3929,11 @@ impl Desktop {
                 (false, false, self.trashing.is_some())
             }
             _ => (false, false, false),
+        };
+        let since = if self.tree_history.deletes_a_folder_again() {
+            "A folder goes with all that is in it now, also what was added after Undo put it back. "
+        } else {
+            ""
         };
         let force_label = match prompt {
             Prompt::Missing(_) => "Drop registration",
@@ -4519,15 +4139,15 @@ impl Desktop {
                     Prompt::TrashMany { paths, .. } => {
                         ui.heading(format!("Move {} items to trash?", paths.len()));
                         controls::path_list(ui, paths);
-                        let back = "They can be put back from the system trash.";
-                        quiet(ui, if busy { THROWING } else { back }.into());
+                        let back = format!("{since}They can be put back from the system trash.");
+                        quiet(ui, if busy { THROWING.into() } else { back });
                         (Some("Move to trash"), true)
                     }
                     Prompt::Trash { path, .. } => {
                         ui.heading("Move to trash?");
                         ui.monospace(path.display().to_string());
-                        let back = "It can be put back from the system trash.";
-                        quiet(ui, if busy { THROWING } else { back }.into());
+                        let back = format!("{since}It can be put back from the system trash.");
+                        quiet(ui, if busy { THROWING.into() } else { back });
                         (Some("Move to trash"), true)
                     }
                     Prompt::DeleteQuickCommand(command) => {
@@ -4823,7 +4443,7 @@ impl Desktop {
         // A read that began before still has it.
         self.rows_stale |= self.rows_job.is_some();
         self.search.forget(path);
-        self.tree_undo.remove(path);
+        self.tree_history.forget(path);
         self.forget_workspace(path);
         // Only after the checkout is gone: a refused removal leaves its sessions running.
         if let Some(tabs) = self.benches.remove(path) {
@@ -4897,12 +4517,6 @@ mod tests {
         assert!(descends_from(Path::new("/c"), Path::new("/a"), &parents));
         assert!(!descends_from(Path::new("/a"), Path::new("/c"), &parents));
         assert!(!descends_from(Path::new("/x"), Path::new("/a"), &parents));
-        assert_eq!(rank("", "anything", &[]), Some(0));
-        assert_eq!(rank("fe", "feature", &[]), Some(0));
-        assert_eq!(rank("lo", "fix login", &[]), Some(1));
-        assert_eq!(rank("gin", "fix login", &[]), Some(2));
-        assert_eq!(rank("api", "fix login", &["api-server"]), Some(3));
-        assert_eq!(rank("zz", "fix login", &["api"]), None);
         assert_eq!(
             agents_summary(["Working"; 3].into_iter()),
             "All 3 agents working"

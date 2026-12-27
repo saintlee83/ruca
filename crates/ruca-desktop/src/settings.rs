@@ -179,7 +179,7 @@ impl Pane {
 
     /// The single settings a search lists, by the names they are drawn with: a search result
     /// scrolls to the one drawn with its name.
-    fn settings(self) -> &'static [&'static str] {
+    pub(crate) fn settings(self) -> &'static [&'static str] {
         match self {
             Self::Integrations => &[
                 "Task sources",
@@ -379,7 +379,7 @@ impl Pane {
         }
     }
 
-    fn matches_setting(self, setting: &str, wanted: &str) -> bool {
+    pub(crate) fn matches_setting(self, setting: &str, wanted: &str) -> bool {
         if self == Self::Git
             && setting == "Jira issue key case"
             && "jira issue key branch naming uppercase lowercase".contains(wanted)
@@ -436,9 +436,9 @@ impl Pane {
         setting.to_lowercase().contains(wanted)
     }
 
-    /// Whether the section's name or the settings it holds mention `wanted`, in lower case.
-    fn matches(self, wanted: &str) -> bool {
-        let words = match self {
+    /// The words a section is found by, besides its name and its settings.
+    pub(crate) fn words(self) -> &'static str {
+        match self {
             Self::General => {
                 "updates check workspace directory folder per project confirmations open in apps editor"
             }
@@ -477,9 +477,13 @@ impl Pane {
             Self::Stats => "activity usage agents started time",
             Self::Advanced => "diagnostics doctor git token disk",
             Self::Plugins => "plugin extension worker theme pack install local only this computer",
-        };
+        }
+    }
+
+    /// Whether the section's name or the settings it holds mention `wanted`, in lower case.
+    fn matches(self, wanted: &str) -> bool {
         self.title().to_lowercase().contains(wanted)
-            || words.contains(wanted)
+            || self.words().contains(wanted)
             || self
                 .settings()
                 .iter()

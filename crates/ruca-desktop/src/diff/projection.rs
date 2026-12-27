@@ -267,22 +267,27 @@ impl Projection {
         !self.starts.is_empty()
     }
 
-    pub fn step(&self, from: Option<usize>, forward: bool) -> Option<(usize, usize)> {
+    /// The run of changes next to `from`, or the first one in this direction, by its first line
+    /// and by one two lines above, for what leads up to it.
+    pub fn next(&self, from: Option<usize>, forward: bool) -> Option<(usize, usize)> {
         let position = from.and_then(|raw| {
             self.rows
                 .iter()
                 .position(|row| row.raw == raw || row.old == Some(raw))
         });
-        let next = if forward {
-            position
-                .and_then(|at| self.starts.iter().find(|&&i| i > at))
-                .or(self.starts.first())
-        } else {
-            position
-                .and_then(|at| self.starts.iter().rev().find(|&&i| i < at))
-                .or(self.starts.last())
+        let next = match (position, forward) {
+            (Some(at), true) => self.starts.iter().find(|&&i| i > at),
+            (Some(at), false) => self.starts.iter().rev().find(|&&i| i < at),
+            (None, true) => self.starts.first(),
+            (None, false) => self.starts.last(),
         }?;
         Some((self.rows[*next].raw, self.rows[next.saturating_sub(2)].raw))
+    }
+
+    /// The same, starting over past either end.
+    pub fn step(&self, from: Option<usize>, forward: bool) -> Option<(usize, usize)> {
+        self.next(from, forward)
+            .or_else(|| self.next(None, forward))
     }
 
     /// `opened` holds the unchanged lines shown again; `None` folds none at all.

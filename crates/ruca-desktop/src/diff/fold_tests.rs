@@ -1,9 +1,9 @@
 use super::*;
 use egui_kittest::{Harness, kittest::Queryable};
 
-const A: &str = "diff --git a/one b/one\nindex 101..202 100644\n--- a/one\n+++ b/one\n@@ -1 +1,2 @@\n-original one\n+changed one\n+another one\n";
-const B: &str = "diff --git a/two b/two\nindex 303..404 100644\n--- a/two\n+++ b/two\n@@ -3,2 +3 @@\n-original two\n-another two\n+changed two\n";
-const C: &str = "diff --git a/three b/three\nold mode 100644\nnew mode 100755\n";
+pub(super) const A: &str = "diff --git a/one b/one\nindex 101..202 100644\n--- a/one\n+++ b/one\n@@ -1 +1,2 @@\n-original one\n+changed one\n+another one\n";
+pub(super) const B: &str = "diff --git a/two b/two\nindex 303..404 100644\n--- a/two\n+++ b/two\n@@ -3,2 +3 @@\n-original two\n-another two\n+changed two\n";
+pub(super) const C: &str = "diff --git a/three b/three\nold mode 100644\nnew mode 100755\n";
 
 type Window = Harness<'static, DiffView>;
 
@@ -44,32 +44,6 @@ fn visible(h: &Window, name: &str, expected: bool) {
 }
 
 #[test]
-fn split_marking_folds_both_sides_and_tree_navigation_keeps_the_check() {
-    let mut h = window(&format!("{A}{B}"), true);
-    visible(&h, "one", true);
-    visible(&h, "two", true);
-    click(&mut h, "Mark one as viewed");
-    visible(&h, "one", false);
-    visible(&h, "two", true);
-    h.get_by_label("Expand one");
-    h.get_by_label("Unmark one as viewed");
-    click(&mut h, "Show file tree");
-    click(&mut h, "✔ one  +2 −1");
-    visible(&h, "one", true);
-    h.get_by_label("Unmark one as viewed");
-    click(&mut h, "Collapse one");
-    visible(&h, "one", false);
-    click(&mut h, "Unmark one as viewed");
-    visible(&h, "one", true);
-    click(&mut h, "Mark two as viewed");
-    visible(&h, "one", true);
-    visible(&h, "two", false);
-    click(&mut h, "Expand two");
-    visible(&h, "two", true);
-    h.get_by_label("Unmark two as viewed");
-}
-
-#[test]
 fn a_single_section_keeps_its_header_and_display_modes_share_both_flags() {
     let mut h = window(A, true);
     assert_eq!(crate::focus::tests::nameless(&h), [""; 0]);
@@ -89,24 +63,6 @@ fn a_single_section_keeps_its_header_and_display_modes_share_both_flags() {
     click(&mut h, "Collapse one");
     visible(&h, "one", false);
     h.get_by_label("Mark one as viewed");
-}
-
-#[test]
-fn f7_opens_the_next_section_after_rows_above_it_were_removed() {
-    let mut h = window(&format!("{A}{B}{C}"), true);
-    click(&mut h, "Mark two as viewed");
-    click(&mut h, "Mark one as viewed");
-    h.key_press(egui::Key::F7);
-    h.run_steps(3);
-    visible(&h, "one", true);
-    visible(&h, "two", false);
-    click(&mut h, "Collapse one");
-    h.key_press(egui::Key::F7);
-    h.run_steps(3);
-    visible(&h, "one", false);
-    visible(&h, "two", true);
-    h.get_by_label("Unmark two as viewed");
-    assert_eq!(h.state().at, Some(A.lines().count() + 5));
 }
 
 #[test]
@@ -167,46 +123,6 @@ fn quoted_paths_and_names_with_a_literal_diff_separator_have_independent_control
     click(&mut h, &format!("Mark {path} as viewed"));
     h.get_by_label("Mark folder b/item as viewed");
     h.get_by_label(&format!("Unmark {path} as viewed"));
-}
-
-#[test]
-fn a_long_section_list_still_routes_overlay_clicks_to_the_right_files() {
-    let text = (0..32)
-        .map(|i| A.replace("one", &format!("part{i:02}")))
-        .collect::<String>();
-    let mut h = window(&text, true);
-    click(&mut h, "Mark part00 as viewed");
-    click(&mut h, "Show file tree");
-    let row = h.get_by_label("part12  +2 −1").rect();
-    assert!(
-        h.ctx.screen_rect().contains(row.center()),
-        "tree row {row:?}"
-    );
-    click(&mut h, "part12  +2 −1");
-    assert_eq!(h.state().at, Some(h.state().files[12].0));
-    h.get_by_label("Mark part12 as viewed");
-    let header = h.state().files[23].0;
-    assert!(h.state_mut().reveal("part23"));
-    h.run_steps(4);
-    click(&mut h, "Mark part23 as viewed");
-    assert_eq!(h.state().viewed, [0, header].into());
-    assert!(h.state().folded.contains(&header));
-    visible(&h, "part23", false);
-}
-
-#[test]
-fn repeated_filenames_in_different_directories_have_separate_paths_and_checks() {
-    let source = A.replace("one", "src/shared.rs");
-    let tests = A.replace("one", "tests/shared.rs");
-    let mut h = window(&format!("{source}{tests}"), true);
-    click(&mut h, "Mark tests/shared.rs as viewed");
-    visible(&h, "src/shared.rs", true);
-    visible(&h, "tests/shared.rs", false);
-    click(&mut h, "Show file tree");
-    h.get_by_label("src/shared.rs  +2 −1");
-    click(&mut h, "✔ tests/shared.rs  +2 −1");
-    visible(&h, "tests/shared.rs", true);
-    h.get_by_label("Unmark tests/shared.rs as viewed");
 }
 
 #[test]

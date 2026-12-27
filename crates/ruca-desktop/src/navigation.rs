@@ -154,6 +154,7 @@ impl Desktop {
         read_only: bool,
     ) {
         self.page = crate::Page::Workbench;
+        self.search.opened(&path);
         let Some(workspace) = &self.workspace else {
             return;
         };
@@ -171,7 +172,8 @@ impl Desktop {
             }
             tabs.reveal_in_group(tab, second);
         };
-        if crate::workbench::is_picture(&path) {
+        // A match in the text of an SVG file cannot be shown in its picture.
+        if crate::workbench::is_picture(&path) && !self.search.waits_for(&path) {
             reveal(tabs, Tab::Image(path));
             return;
         }
