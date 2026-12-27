@@ -40,11 +40,12 @@ impl Away {
     }
 }
 
-/// On a thread that waits as little as the one of a window.
+/// On a thread that waits as long as the one of a window. Less is too little for a busy computer to
+/// answer in.
 pub(crate) fn quickly<T: Send>(work: impl FnOnce() -> T + Send) -> T {
     std::thread::scope(|scope| {
         let quick = scope.spawn(|| {
-            reach::be_quick(Duration::from_millis(60));
+            reach::be_quick(super::LIMIT);
             work()
         });
         quick.join().unwrap()

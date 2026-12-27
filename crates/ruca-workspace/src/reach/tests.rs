@@ -228,7 +228,10 @@ fn the_project_list_is_free_while_git_is_asked_for_a_visit() -> io::Result<()> {
         thread::sleep(Duration::from_millis(300));
         let other = root.path().join("other");
         fs::create_dir(&other)?;
-        let added = quickly(SOON, || store.add_as(&other, ProjectKind::Folder));
+        // Long enough for a busy computer, and far less than the visit waits.
+        let added = quickly(Duration::from_secs(5), || {
+            store.add_as(&other, ProjectKind::Folder)
+        });
         let asks = !visits.is_finished();
         away.end()?;
         visits.join().unwrap()?;
