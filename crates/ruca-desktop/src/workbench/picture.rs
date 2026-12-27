@@ -342,7 +342,14 @@ impl Desktop {
             );
             ui.data_mut(|d| d.insert_temp(id, view));
             if copy {
-                ui.ctx().copy_image((**image).clone());
+                let mut image = (**image).clone();
+                // The clipboard wants the colors as they are. egui keeps them multiplied with
+                // their alpha, and hands on what it is given.
+                for pixel in &mut image.pixels {
+                    let [r, g, b, a] = pixel.to_srgba_unmultiplied();
+                    *pixel = Color32::from_rgba_premultiplied(r, g, b, a);
+                }
+                ui.ctx().copy_image(image);
                 // A bottom-right toast would occlude controls in a split pane.
                 let end = ui.input(|i| i.time) + 2.;
                 ui.data_mut(|d| d.insert_temp(id.with("copied"), end));

@@ -51,8 +51,8 @@ fn whereabouts(path: &Path, place: &Place) -> String {
     }
 }
 
-/// The lines that say what goes.
-fn goes(plan: &Registration, terminals: usize) -> Vec<String> {
+/// The lines that say what goes with Git's registration.
+fn goes(plan: &Registration) -> Vec<String> {
     let mut lines = vec!["Git's registration of this worktree".to_owned()];
     if !plan.staged.is_empty() {
         lines.push(format!(
@@ -71,13 +71,6 @@ fn goes(plan: &Registration, terminals: usize) -> Vec<String> {
             plan.missing.admin.display()
         ));
     }
-    if terminals > 0 {
-        lines.push(format!(
-            "{}, which will be stopped",
-            plural(terminals, "open terminal", "open terminals")
-        ));
-    }
-    lines.push("What Ruca keeps for it: its name, notes, links, review notes and open tabs".into());
     lines
 }
 
@@ -108,11 +101,16 @@ impl Forget {
 
     /// The button has its place from the start, as for a forced deletion.
     pub(super) fn offered(&self) -> bool {
-        !matches!(self.step, Step::Refused(_))
+        !matches!(self.step, Step::Refused(_)) && !self.away()
     }
 
     pub(super) fn ready(&self) -> bool {
-        matches!(self.step, Step::Ready(_))
+        matches!(self.step, Step::Ready(_)) && !self.away()
+    }
+
+    /// Whether its disk seems only to be not connected, so that dropping it is not offered.
+    fn away(&self) -> bool {
+        matches!(&self.step, Step::Ready(plan) if matches!(plan.place, Place::Disk(_)))
     }
 
     /// Lets what has begun end, when no frame will come any more. Whether Git forgot it.
@@ -174,7 +172,12 @@ impl Forget {
                 quiet(ui, text.into());
             });
         };
-        ui.heading(format!("Drop the missing workspace {}?", self.title));
+        let away = self.away();
+        ui.heading(if away {
+            format!("The disk of {} seems to be away", self.title)
+        } else {
+            format!("Drop the missing workspace {}?", self.title)
+        });
         ui.monospace(self.path().display().to_string());
         if let Some(failed) = &self.failed {
             ui.colored_label(p.destructive, failed);
@@ -189,8 +192,25 @@ impl Forget {
         if let Some(runs) = &self.runs {
             ui.colored_label(p.destructive, format!("Take care: {runs}."));
         }
-        ui.label("This goes for good:");
-        for line in goes(plan, self.terminals.len()) {
+        let mut lines = goes(plan);
+        if away {
+            ui.label(format!(
+                "Ruca drops nothing of a workspace on a disk that is away. If the disk is gone for good, run git worktree remove \"{}\" in the project. Then this goes for good:",
+                self.path().display()
+            ));
+        } else {
+            ui.label("This goes for good:");
+            if !self.terminals.is_empty() {
+                lines.push(format!(
+                    "{}, which will be stopped",
+                    plural(self.terminals.len(), "open terminal", "open terminals")
+                ));
+            }
+            lines.push(
+                "What Ruca keeps for it: its name, notes, links, review notes and open tabs".into(),
+            );
+        }
+        for line in lines {
             ui.label(
                 RichText::new(format!("•  {line}"))
                     .size(13.0)
