@@ -84,7 +84,7 @@ fn quoted(name: &str) -> String {
 
 /// What to say of an automation that is due and of which something stored cannot be read.
 pub(super) fn unread(chats: &Chats, run: &Dispatch) -> Option<String> {
-    let why = run.unread()?;
+    let why = run.unread()?.trim_end_matches('.');
     let name = match chats.schedule_by_id(run.schedule) {
         Ok(job) => quoted(&job.name),
         Err(_) => "An automation".to_owned(),

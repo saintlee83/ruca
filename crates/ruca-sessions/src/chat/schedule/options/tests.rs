@@ -246,7 +246,7 @@ fn one_that_cannot_be_read_does_not_stop_the_others() -> io::Result<()> {
     };
     // The oldest time comes first in each pass.
     let first = "UPDATE bot_schedules SET next_ms=next_ms-1000 WHERE id=?";
-    let unreadable = "UPDATE bots SET role='{' WHERE id=?";
+    let unreadable = "UPDATE bots SET role='{'||role WHERE id=?";
     let passed = "UPDATE schedule_run_options SET state='passed' WHERE chat=?";
     let claimed = |claim: Option<Claim>| {
         let run = claim.unwrap().dispatch;
@@ -285,6 +285,14 @@ fn one_that_cannot_be_read_does_not_stop_the_others() -> io::Result<()> {
     set(unreadable, checked.bot);
     assert_eq!(claimed(chats.claim_checked()?), (next.id, true));
     assert_eq!(claimed(chats.claim_checked()?), (checked.id, false));
+    // It does not go on, so no pass comes sooner for it, until it is mended.
+    assert!(!chats.precheck_pending()?);
+    set(
+        "UPDATE bots SET role=substr(role,2) WHERE id=?",
+        checked.bot,
+    );
+    assert!(chats.precheck_pending()?);
+    set(unreadable, checked.bot);
 
     // One that waits after its precheck does not hold back what is due either. No worker is there.
     set(back, due.id);
@@ -296,5 +304,18 @@ fn one_that_cannot_be_read_does_not_stop_the_others() -> io::Result<()> {
     assert_eq!(runs.len(), 2);
     assert_eq!(runs[0].schedule, due.id);
     assert!(runs[0].chat.is_some() && runs[1].unread().is_some());
+
+    // A database that is busy or full is the fault of none of them, unlike an ID that is none.
+    let fails = |code| {
+        let e = || rusqlite::Error::SqliteFailure(rusqlite::ffi::Error::new(code), None);
+        chats.first_claim([("a".into(), 1, ())], |()| Err(db_err(e())))
+    };
+    use rusqlite::ffi::{SQLITE_BUSY, SQLITE_CONSTRAINT, SQLITE_CORRUPT, SQLITE_FULL};
+    for code in [SQLITE_BUSY, SQLITE_CORRUPT, SQLITE_FULL] {
+        let tx = chats.db.unchecked_transaction().unwrap();
+        assert!(fails(code).is_err());
+        drop(tx);
+    }
+    assert_eq!(claimed(fails(SQLITE_CONSTRAINT)?), (Uuid::nil(), false));
     Ok(())
 }

@@ -67,9 +67,9 @@ fn fault(e: io::Error) -> Fault {
     }
 }
 
-/// Starts the agent of this run once its setup script ended well. This host has no scheduler
-/// that would, and the script ends with the process that started it.
-fn start_after_setup(profile: PathBuf, run: Uuid, worker: Arc<Executable>) {
+/// Starts the agent of this run of `schedule` once its setup script ended well. This host has no
+/// scheduler that would, and the script ends with the process that started it.
+fn start_after_setup(profile: PathBuf, schedule: Uuid, run: Uuid, worker: Arc<Executable>) {
     std::thread::spawn(move || {
         let failed = |why: &dyn std::fmt::Display| {
             eprintln!("ruca-host: could not start an automation after its setup: {why}");
@@ -77,11 +77,14 @@ fn start_after_setup(profile: PathBuf, run: Uuid, worker: Arc<Executable>) {
         let next = |worker: &Path| -> io::Result<bool> {
             let chats = ruca_sessions::Store::at(&profile)?.chats()?;
             let runs = chats.dispatch_checked(worker)?;
-            if let Some(why) = runs.iter().find_map(|run| run.unread()) {
+            // Another one that cannot be read is not this run's trouble.
+            let mut own = runs.iter().filter(|run| run.schedule == schedule);
+            if let Some(why) = own.find_map(|run| run.unread()) {
                 return Err(io::Error::other(why.to_owned()));
             }
             Ok(chats.run_setup_of(run)?.is_some_and(|setup| setup.active))
         };
+        let mut told = String::new();
         loop {
             std::thread::sleep(Duration::from_secs(1));
             let worker = match worker.check() {
@@ -93,7 +96,11 @@ fn start_after_setup(profile: PathBuf, run: Uuid, worker: Arc<Executable>) {
                 Ok(false) => return,
                 // As the scheduler does: a busy database is no reason to leave the run waiting.
                 Err(e) => {
-                    failed(&e);
+                    let why = e.to_string();
+                    if why != told {
+                        failed(&why);
+                        told = why;
+                    }
                     std::thread::sleep(Duration::from_secs(4));
                 }
             }
@@ -339,7 +346,7 @@ impl Grants {
                     .run_schedule_once(&job, request_id, worker)
                     .map_err(fault)?;
                 if job.options.setup.is_some() {
-                    start_after_setup(store.profile_dir().to_owned(), run, program.clone());
+                    start_after_setup(store.profile_dir().to_owned(), id, run, program.clone());
                 }
                 let chat = chats.run_chat(run).map_err(fault)?;
                 Ok(json!({"chat":chat,"runId":run,"automationId":id}))

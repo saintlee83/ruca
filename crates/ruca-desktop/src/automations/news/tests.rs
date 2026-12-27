@@ -224,13 +224,16 @@ fn one_that_cannot_be_read_is_told_once() -> io::Result<()> {
         slot_ms: 1,
         event: None,
         chat: None,
-        error: Some("Unknown agent".into()),
+        error: Some("Unknown agent.".into()),
     };
     let app = h.state_mut();
     let why = unread(&app.sessions.chats()?, &run);
     app.automation_unread(why.clone());
     let said = app.error.take().unwrap();
-    assert!(said.contains("cannot start: Unknown agent."), "{said}");
+    assert!(
+        said.contains("cannot start: Unknown agent. Other"),
+        "{said}"
+    );
     app.automation_unread(why.clone());
     assert_eq!(app.error, None);
     // It was mended, and broke again.

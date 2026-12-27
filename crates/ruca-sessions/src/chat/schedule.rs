@@ -82,10 +82,11 @@ struct Claim {
 }
 
 impl Claim {
-    fn unread(schedule: &str, slot_ms: u64, error: io::Error) -> io::Result<Self> {
-        Ok(Self {
+    fn unread(schedule: &str, slot_ms: u64, error: io::Error) -> Self {
+        Self {
             dispatch: Dispatch {
-                schedule: schedule.parse().map_err(io::Error::other)?,
+                // Its ID can be what cannot be read.
+                schedule: schedule.parse().unwrap_or_default(),
                 slot_ms,
                 event: None,
                 chat: None,
@@ -95,8 +96,28 @@ impl Claim {
             reservation: None,
             worktree: None,
             precheck: false,
-        })
+        }
     }
+}
+
+/// Whether the database itself failed, and not what one of its rows holds.
+fn of_database(e: &io::Error) -> bool {
+    use rusqlite::ErrorCode::*;
+    let e = e.get_ref().and_then(|e| e.downcast_ref());
+    matches!(
+        e.and_then(rusqlite::Error::sqlite_error_code),
+        Some(
+            DatabaseBusy
+                | DatabaseLocked
+                | DiskFull
+                | SystemIoFailure
+                | DatabaseCorrupt
+                | NotADatabase
+                | ReadOnly
+                | CannotOpen
+                | OutOfMemory
+        )
+    )
 }
 
 /// How far a clock is corrected in passing. A schedule that waits longer than its cadence allows by
@@ -588,7 +609,7 @@ impl Chats {
 
     /// The first of these, each with its schedule and time, that starts now. One that cannot be read
     /// must not hold back the others: what its claim wrote is undone, and it is told of only when
-    /// none of them starts. Caller holds the transaction.
+    /// none of them starts. A database that fails is the fault of none. Caller holds the transaction.
     fn first_claim<R>(
         &self,
         rows: impl IntoIterator<Item = (String, u64, R)>,
@@ -605,18 +626,32 @@ impl Chats {
                         return Ok(claimed);
                     }
                 }
+                Err(e) if of_database(&e) => return Err(e),
                 Err(e) => {
-                    // A full disk can have ended the whole transaction: that is no fault of this one.
-                    if run("ROLLBACK TO claim; RELEASE claim").is_err() {
-                        return Err(e);
-                    }
+                    run("ROLLBACK TO claim; RELEASE claim")?;
                     unread = unread.or(Some((schedule, slot_ms, e)));
                 }
             }
         }
-        unread
-            .map(|(schedule, slot_ms, e)| Claim::unread(&schedule, slot_ms, e))
-            .transpose()
+        Ok(unread.map(|(schedule, slot_ms, e)| Claim::unread(&schedule, slot_ms, e)))
+    }
+
+    /// Whether one of these runs, each with its schedule, can be read with its automation and bot.
+    /// The others do not go on.
+    fn any_readable(&self, runs: Vec<(String, String)>) -> io::Result<bool> {
+        let read = |run: &str, schedule: &str| {
+            self.info(run.parse().map_err(io::Error::other)?)?;
+            let job = self.schedule_by_id(schedule.parse().map_err(io::Error::other)?)?;
+            self.bot(job.bot)
+        };
+        for (run, schedule) in runs {
+            match read(&run, &schedule) {
+                Ok(_) => return Ok(true),
+                Err(e) if of_database(&e) => return Err(e),
+                Err(_) => {}
+            }
+        }
+        Ok(false)
     }
 
     /// The run of a schedule that is due, unless its last run or its conversation still works.

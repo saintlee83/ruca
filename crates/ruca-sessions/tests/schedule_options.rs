@@ -14,7 +14,7 @@ use std::{
     ffi::OsString,
     fs, io,
     path::{Path, PathBuf},
-    process::{Command, Output},
+    process::{Child, Command, Output},
     time::{Duration, Instant},
 };
 
@@ -60,6 +60,15 @@ fn alive(pid: &str) -> bool {
         .unwrap();
     let state = String::from_utf8_lossy(&out.stdout).trim().to_owned();
     !state.is_empty() && !state.starts_with('Z')
+}
+
+/// A scheduler that goes on until the test ends, however it does.
+struct Stop(Child);
+impl Drop for Stop {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
 }
 
 fn fixture() -> io::Result<Fixture> {
@@ -252,6 +261,88 @@ fn a_timeout_and_a_pause_stop_the_precheck_with_everything_it_started() -> io::R
     );
     assert_eq!(f.worktrees(), 1);
     assert!(!f.root.join("agent").exists());
+    Ok(())
+}
+
+#[test]
+fn the_scheduler_waits_for_a_precheck_beside_one_it_cannot_read_and_tells_that_once()
+-> io::Result<()> {
+    let f = fixture()?;
+    let add = |name: &str, precheck: &str| {
+        let cwd = f.root.join(name);
+        fs::create_dir(&cwd)?;
+        f.chats.save_schedule(
+            Save::Create { enabled: true },
+            Target::Workspace {
+                cwd: &cwd,
+                provider: Provider::Claude,
+            },
+            name,
+            "Audit",
+            Timing::Interval(3600),
+            Some(Options {
+                precheck: Some(Precheck {
+                    command: precheck.into(),
+                    timeout_seconds: 60,
+                }),
+                ..Default::default()
+            }),
+        )
+    };
+    let (broken, other) = (add("broken", "true")?, add("other", "sleep 3")?);
+    let set = |sql: &str, id: Uuid| {
+        let changed = f.db.execute(sql, [id.to_string()]).unwrap();
+        assert_eq!(changed, 1, "{sql}");
+    };
+    // The precheck of its run just passed when it could no longer be read.
+    assert!(f.dispatch(&broken).status.success());
+    let run = f.latest(broken.id);
+    wait("the run did not finish", || {
+        f.latest(broken.id).state == "completed"
+    });
+    set(
+        "UPDATE schedule_run_options SET state='passed' WHERE chat=?",
+        run.id,
+    );
+    set(
+        "UPDATE bot_work SET created=unixepoch()*1000 WHERE chat=?",
+        run.id,
+    );
+    set("UPDATE bots SET role='{'||role WHERE id=?", broken.bot);
+    fs::remove_file(f.root.join("agent"))?;
+    let out = f.dispatch(&other);
+    // It says that not all is well.
+    assert!(!out.status.success());
+    let told: Vec<serde_json::Value> = serde_json::from_slice(&out.stdout)?;
+    let of = |id: Uuid| {
+        told.iter()
+            .filter(move |run| run["schedule"] == id.to_string())
+    };
+    assert_eq!(of(broken.id).count(), 1, "{told:?}");
+    assert_eq!(of(other.id).count(), 2, "{told:?}");
+    wait("no agent started after the precheck", || {
+        f.root.join("agent").exists()
+    });
+
+    // The one that keeps running does not repeat it, also not beside what starts.
+    let said = f.root.join("said");
+    let mut scheduler = f.ruca();
+    let scheduler = scheduler.arg("scheduler").stdout(fs::File::create(&said)?);
+    let scheduler = Stop(scheduler.spawn()?);
+    let lines = || {
+        let said = fs::read_to_string(&said).unwrap();
+        let of = |id: Uuid| said.lines().filter(|l| l.contains(&id.to_string())).count();
+        (of(broken.id), of(other.id))
+    };
+    wait("it was not told", || lines().0 == 1);
+    wait("the last run did not finish", || {
+        f.latest(other.id).state == "completed"
+    });
+    drop(f.due(&other));
+    wait("the next one did not start", || lines().1 == 2);
+    std::thread::sleep(Duration::from_secs(2));
+    drop(scheduler);
+    assert_eq!(lines(), (1, 2));
     Ok(())
 }
 

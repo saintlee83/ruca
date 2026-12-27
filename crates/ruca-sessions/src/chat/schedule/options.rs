@@ -386,20 +386,28 @@ impl Chats {
         }))
     }
 
-    /// Whether a precheck or a setup still runs or its run waits to go on, so the next pass should be soon.
+    /// Whether a precheck or a setup still runs or its run waits to go on, so the next pass should be
+    /// soon. One that cannot be read does not go on.
     pub fn precheck_pending(&self) -> io::Result<bool> {
         if self.setup_pending()? {
             return Ok(true);
         }
-        self.db
-            .query_row(
-                "SELECT EXISTS(SELECT 1 FROM schedule_run_options r JOIN bot_work w ON w.chat=r.chat
-                    WHERE r.state IN ('waiting','running','passed') AND w.created+r.precheck_seconds*1000+?>?)
-                 AND NOT EXISTS(SELECT 1 FROM scheduler_blocked)",
-                params![CHECK_MARGIN_MS, now()],
-                |r| r.get(0),
-            )
-            .map_err(db_err)
+        let runs = |states| -> io::Result<Vec<(String, String)>> {
+            self.db
+                .prepare(&format!(
+                    "SELECT r.chat,r.schedule FROM schedule_run_options r JOIN bot_work w ON w.chat=r.chat
+                     WHERE r.state IN ({states}) AND w.created+r.precheck_seconds*1000+?>?
+                     AND NOT EXISTS(SELECT 1 FROM scheduler_blocked)"
+                ))
+                .map_err(db_err)?
+                .query_map(params![CHECK_MARGIN_MS, now()], |r| {
+                    Ok((r.get(0)?, r.get(1)?))
+                })
+                .map_err(db_err)?
+                .collect::<rusqlite::Result<_>>()
+                .map_err(db_err)
+        };
+        Ok(!runs("'waiting','running'")?.is_empty() || self.any_readable(runs("'passed'")?)?)
     }
 
     /// How long a claimed run may take until its agent starts.
