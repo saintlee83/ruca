@@ -7,6 +7,9 @@ use super::{
 use crate::{comparison, git, invalid};
 use std::{collections::BTreeSet, fs, io, path::Path, path::PathBuf, time::SystemTime};
 
+mod sides;
+pub use sides::{Side, Sides, sides, stashed};
+
 /// What a stopped operation waits for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum State {
@@ -74,10 +77,13 @@ impl Admin<'_> {
     }
 
     fn named(&self, commit: &str) -> Option<String> {
+        if commit.is_empty() {
+            return None;
+        }
         let show = ["log", "-1", "--no-show-signature", "--no-color"];
         let how = ["--encoding=UTF-8", "--format=%h %s", commit, "--"];
         let named = self.ask(&[show, how].concat());
-        (!commit.is_empty() && !named.is_empty()).then_some(named)
+        (!named.is_empty()).then_some(named)
     }
 
     /// Whether what is staged differs from `tree`.

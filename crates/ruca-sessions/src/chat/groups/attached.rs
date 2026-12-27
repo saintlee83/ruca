@@ -74,6 +74,7 @@ impl Chats {
         if files.len() > files::MAX {
             return Err(invalid("Choose up to 16 files"));
         }
+        check_text(msg)?;
         let g = msg.group.to_string();
         let room = msg.room.unwrap_or(msg.group).to_string();
         self.require_group_room(&g, &room)?;
@@ -82,6 +83,9 @@ impl Chats {
         }
         // Refused before anything is copied, and looked at again by `publish`.
         let targets = self.recipients(msg, true)?;
+        if let Some(quoted) = msg.reply_to {
+            self.group_post(&g, &room, quoted)?;
+        }
         let size: u64 = files.iter().map(|(_, bytes)| bytes.len() as u64).sum();
         let needed = size * targets.len() as u64;
         // shortcut: each member keeps its own copy, share one per room once agents can be let into two folders.

@@ -266,8 +266,8 @@ impl Notes {
         &self.list[at]
     }
 
-    /// The note called `name`, if there is one, or why it is not clear which. As in Orca, the
-    /// ending does not matter in a name without a folder.
+    /// The note called `name`, if there is one, or why it is not clear which. As in Orca, another
+    /// ending of Markdown leads there too.
     fn named(&self, name: &str) -> Option<Result<usize, &'static str>> {
         let mut name = name.trim();
         while let Some(rest) = name.strip_prefix("./") {
@@ -276,6 +276,7 @@ impl Notes {
         let key = fold(name);
         let [paths, stems, names] = &self.known;
         let found = paths.get(&key).or_else(|| stems.get(&key));
+        let found = found.or_else(|| stems.get(without_kind(&key)?));
         let found = found.or_else(|| names.get(&key));
         let found = found.or_else(|| names.get(without_kind(&key)?))?;
         let exact = |at: &&usize| {

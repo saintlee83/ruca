@@ -162,14 +162,18 @@ fn only_the_bot_s_own_turns_have_its_tools_and_skills() -> io::Result<()> {
         tools.len() == 1
     };
 
+    // What the list of the message box asks for.
+    let offered = |chat: Uuid| chats.skills_of_chat(chat).unwrap().is_some();
+
     let home = chats.open_bot_thread(bot, "home")?;
-    assert!(has(turn(home)));
+    assert!(has(turn(home)) && offered(home));
     // The login shell lends only what a tool of this turn names.
     chats.save_bot_tool(bot, None, &web("key", &[("X-Key", "KEY")]))?;
     let lent = chats.lent_to_tools(turn(home), |name| Some(name.to_owned()))?;
     assert_eq!(lent, [("RUCA_BOT_TOOL_SHELL_KEY".into(), "KEY".into())]);
     chats.remove_bot_tool(bot, &web("key", &[("X-Key", "KEY")]))?;
-    assert!(!has(turn(chats.create(root.path(), Provider::Claude)?)));
+    let other = chats.create(root.path(), Provider::Claude)?;
+    assert!(!has(turn(other)) && !offered(other));
     let group = chats.create(root.path(), Provider::Claude)?;
     sql(
         "INSERT INTO bot_group_chats VALUES('r','g',?,'x',?)",
@@ -194,15 +198,15 @@ fn only_the_bot_s_own_turns_have_its_tools_and_skills() -> io::Result<()> {
     );
     assert!(!has(handed));
     // The owner goes on in that chat.
-    assert!(has(turn(work)));
+    assert!(has(turn(work)) && offered(work));
 
     let look = task("Look around");
     sql("INSERT INTO bot_look_chats VALUES(?)", &[&look.to_string()]);
     chats.set_permission(look, Some("ask"))?;
     let looked = turn(look);
-    assert!(!has(looked));
+    assert!(!has(looked) && !offered(look));
     chats.set_permission(look, Some("accept-edits"))?;
-    assert!(has(looked));
+    assert!(has(looked) && offered(look));
     Ok(())
 }
 

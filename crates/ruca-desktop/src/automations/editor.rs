@@ -887,7 +887,7 @@ pub(super) fn editor_for(row: &Row) -> Editor {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::tests::window;
+    use crate::{automations::settled, tests::window};
     use egui_kittest::kittest::Queryable;
     use ruca_sessions::chat::bots::Role;
 
@@ -957,7 +957,7 @@ mod tests {
             Timing::Interval(3600),
         )?;
         app.page = crate::Page::Automations;
-        h.run_steps(4);
+        settled(&mut h);
         h.get_by_role_and_label(Role::Button, "Last run");
         h.get_by_role_and_label(Role::Button, "Nightly audit")
             .click();
@@ -995,7 +995,7 @@ mod tests {
                 "First prompt",
                 Timing::Interval(3600),
             )?;
-            let (rows, _) = super::super::read(&chats)?;
+            let (rows, ..) = super::super::read(&chats)?;
             let workspace = rows.iter().find(|r| r.schedule.id == helper.id).unwrap();
             assert!(workspace.bot.is_none());
             let row = rows.iter().find(|r| r.schedule.id == original.id).unwrap();
@@ -1037,7 +1037,7 @@ mod tests {
         let sibling = editor.save(&chats, &app.store, &places, &providers)?;
         assert_eq!(sibling.bot, before.bot);
         assert_ne!(sibling.id, before.id);
-        let (rows, bots) = super::super::read(&chats)?;
+        let (rows, bots, _) = super::super::read(&chats)?;
         let mut edit = editor_for(
             rows.iter()
                 .find(|row| row.schedule.id == before.id)
@@ -1061,7 +1061,7 @@ mod tests {
         assert_eq!(chats.bot(bot)?.role.name, "Developer");
         assert_eq!(chats.bot(bot)?.provider, Provider::Claude);
         assert!(edit.save(&chats, &app.store, &places, &providers).is_err());
-        let (rows, _) = super::super::read(&chats)?;
+        let (rows, ..) = super::super::read(&chats)?;
         let row = rows.iter().find(|row| row.schedule.id == after.id).unwrap();
         assert_eq!(row.bot.as_ref().unwrap().id, bot);
         let edit = editor_for(row);
@@ -1092,7 +1092,7 @@ mod tests {
         editor.timezone = "Asia/Seoul".into();
         editor.start_paused = true;
         let before = editor.save(&chats, &app.store, &places, &providers)?;
-        let (rows, _) = super::super::read(&chats)?;
+        let (rows, ..) = super::super::read(&chats)?;
         let mut edited = editor_for(&rows[0]);
         assert!(edited.preset == Preset::Weekdays);
         edited.name = "Meeting".into();
@@ -1101,12 +1101,12 @@ mod tests {
         assert_eq!(saved.timezone.as_deref(), Some("Asia/Seoul"));
         assert_eq!(saved.schedule.as_deref(), Some("05  09 * * 1-5"));
         assert_eq!(saved.next_ms, before.next_ms);
-        let (rows, _) = super::super::read(&chats)?;
+        let (rows, ..) = super::super::read(&chats)?;
         let mut follow = editor_for(&rows[0]);
         follow.timezone.clear();
         let saved = follow.save(&chats, &app.store, &places, &providers)?;
         assert_eq!(saved.timezone, None);
-        let (rows, _) = super::super::read(&chats)?;
+        let (rows, ..) = super::super::read(&chats)?;
         let mut stale = editor_for(&rows[0]);
         assert!(stale.timezone.is_empty());
         stale.minute = 30;
@@ -1138,7 +1138,7 @@ mod tests {
             role("Inspector"),
         )?;
         app.page = crate::Page::Automations;
-        h.run_steps(4);
+        settled(&mut h);
         h.get_by_label("Weekday repo audit").click();
         h.run_steps(3);
         // A Modal's row takes one pointer event in each pass, not a whole click.
@@ -1176,9 +1176,10 @@ mod tests {
         assert!(!stored[0].enabled);
         assert!(chats.prompts(bot)?.is_empty());
         assert!(chats.list()?.is_empty());
+        settled(&mut h);
         h.get_by_label("Inspector · Codex");
         h.state_mut().automation_for_bot(bot);
-        h.run_steps(4);
+        settled(&mut h);
         h.get_by_label("Bot target · Inspector");
         h.get_by_label("Cancel").click();
         h.run_steps(3);
@@ -1215,7 +1216,7 @@ mod tests {
         };
         assert_eq!(saved.options, expected);
         let reopen = || {
-            let (rows, _) = super::super::read(&chats).unwrap();
+            let (rows, ..) = super::super::read(&chats).unwrap();
             editor_for(rows.iter().find(|r| r.schedule.id == saved.id).unwrap())
         };
         let mut edit = reopen();
@@ -1273,9 +1274,9 @@ mod tests {
             }),
         )?;
         h.state_mut().page = crate::Page::Automations;
-        h.state_mut().automations.listed = None;
+        h.state_mut().automations.read_at = None;
         h.state_mut().automations.selected = Some(saved.id);
-        h.run_steps(4);
+        settled(&mut h);
         for text in ["12 hours", "Enabled, 60s", "--model opus", "Fresh each run"] {
             h.get_by_label(text);
         }
@@ -1322,7 +1323,7 @@ mod tests {
         h.state_mut().projects = store.list()?;
         h.state_mut().listings_stale = true;
         crate::provision::tests::until(&mut h, |app| {
-            app.listings.contains_key(&project.path) && app.listings_job.is_none()
+            app.listings.contains_key(&project.path) && app.readings.idle()
         });
         let app = h.state();
         let places = app.automation_places();
@@ -1346,7 +1347,7 @@ mod tests {
         let saved = editor.save(&chats, &store, &places, &[provider])?;
         assert!(saved.new_run.is_some());
         assert_eq!(chats.bot(saved.bot)?.cwd, project.path.canonicalize()?);
-        let (rows, _) = super::super::read(&chats)?;
+        let (rows, ..) = super::super::read(&chats)?;
         assert!(editor_for(&rows[0]).new_run);
         Ok(())
     }
@@ -1395,12 +1396,12 @@ mod tests {
         editor.reuse_session = true;
         let saved = editor.save(&chats, &store, &places, &providers)?;
         assert!(saved.options.terminal && saved.options.reuse_session);
-        let (rows, _) = super::super::read(&chats)?;
+        let (rows, ..) = super::super::read(&chats)?;
         let mut edit = editor_for(&rows[0]);
         assert!(edit.terminal && edit.reuse_session);
-        h.state_mut().automations.listed = None;
+        h.state_mut().automations.read_at = None;
         h.state_mut().automations.selected = Some(saved.id);
-        h.run_steps(4);
+        settled(&mut h);
         h.get_by_label("Terminal");
         // An agent that never says it, and hooks turned off since.
         edit.provider = Provider::Gemini;

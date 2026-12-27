@@ -62,6 +62,8 @@ pub(crate) struct Opening {
     pub chat: Option<Composer>,
     /// The issue command, which runs beside the setup and the agent.
     pub issue: Option<String>,
+    /// The chosen comments of a pull request that the first prompt quotes.
+    pub taken: Option<crate::pulls::Taken>,
     setup: Option<(String, bool)>,
 }
 
@@ -89,7 +91,7 @@ impl Opening {
     }
 
     pub(super) fn launch(
-        self,
+        mut self,
         app: &mut Desktop,
         ctx: &egui::Context,
         target: Target,
@@ -99,6 +101,12 @@ impl Opening {
         let variables = target.project.script_variables(&target.workspace.path);
         let variables = variables.map(|(name, value)| (name.into(), value)).to_vec();
         let path = &target.workspace.path;
+        // From here on a chat has its messages, at least as a draft.
+        if self.chat.is_some()
+            && let Some(taken) = self.taken.take()
+        {
+            taken.done();
+        }
         if let Some(command) = self.issue {
             app.start_script_terminal(ctx, path, path, "Issue command", command, variables.clone());
         }
@@ -131,6 +139,7 @@ impl Opening {
             }
             if let Some(launch) = app.session_starts.get_mut(before) {
                 launch.title = title;
+                launch.taken = self.taken;
             }
         }
     }

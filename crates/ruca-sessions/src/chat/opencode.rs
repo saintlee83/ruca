@@ -215,12 +215,15 @@ pub(super) fn window(
 pub(super) struct Parts(IndexMap<String, String>);
 
 impl Parts {
+    /// `None` if the answer stays as it is. Else whether steps moved, as a part before them was
+    /// written anew.
     pub(super) fn update(
         &mut self,
         event: &Value,
         answer: &mut String,
         completed: &mut bool,
-    ) -> io::Result<bool> {
+        steps: &mut [steps::Step],
+    ) -> io::Result<Option<bool>> {
         let p = &event["part"];
         match event["type"].as_str() {
             Some("error") => {
@@ -247,19 +250,20 @@ impl Parts {
                     .ok_or_else(|| invalid("invalid OpenCode text part ID"))?;
                 if let Some(old) = self.0.get_mut(id) {
                     if old == text {
-                        return Ok(false);
+                        return Ok(None);
                     }
                     if answer.len() - old.len() + text.len() > RESULT_LIMIT {
                         return Err(invalid("assistant response exceeds 1 MiB"));
                     }
                     *old = text.to_owned();
-                    answer.clear();
+                    let was = std::mem::take(answer);
                     for (i, part) in self.0.values().enumerate() {
                         if i > 0 {
                             answer.push('\n');
                         }
                         answer.push_str(part);
                     }
+                    return Ok(Some(steps::long::moved(steps, &was, answer)));
                 } else {
                     let separator = usize::from(!self.0.is_empty());
                     if self.0.len() >= 8192 || answer.len() + separator + text.len() > RESULT_LIMIT
@@ -272,10 +276,10 @@ impl Parts {
                     answer.push_str(text);
                     self.0.insert(id.to_owned(), text.to_owned());
                 }
-                return Ok(true);
+                return Ok(Some(false));
             }
             _ => (),
         }
-        Ok(false)
+        Ok(None)
     }
 }

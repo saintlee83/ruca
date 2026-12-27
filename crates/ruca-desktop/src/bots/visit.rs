@@ -17,7 +17,7 @@ use std::{
 
 pub(crate) struct Visit {
     pub(super) bot: Uuid,
-    folder: PathBuf,
+    pub(crate) folder: PathBuf,
     target: Target,
     /// Asked for by a `ruca://` link, which any web page can hold.
     pub(super) linked: bool,

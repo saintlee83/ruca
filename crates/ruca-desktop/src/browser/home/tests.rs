@@ -78,6 +78,8 @@ fn every_new_tab_starts_at_the_home_page_and_a_tab_with_a_past_does_not() -> io:
     // The page of a workspace without tabs.
     h.state_mut().benches.get_mut(&path).unwrap().list.clear();
     h.state_mut().landing_query = "Browser".into();
+    // Its search field takes the keyboard first.
+    h.run_steps(2);
     h.key_press(Key::Enter);
     h.run_steps(3);
     assert!(at_home(front(h.state())));

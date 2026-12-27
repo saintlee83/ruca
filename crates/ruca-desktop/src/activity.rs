@@ -35,6 +35,8 @@ pub(crate) struct Thread {
     pub(crate) status: &'static str,
     pub(crate) unread: bool,
     quiet_since: Option<std::time::Instant>,
+    /// When something last happened in it.
+    at: Option<u64>,
 }
 
 impl Thread {
@@ -100,6 +102,7 @@ impl Desktop {
                         status: status(terminal),
                         unread: self.inbox.unread(terminal),
                         quiet_since: terminal.idle_since,
+                        at: terminal.changed_ms,
                     });
                 }
             }
@@ -267,6 +270,7 @@ impl Desktop {
             .auto_shrink([false, false])
             .show(ui, |ui| {
                 let mut heading = None;
+                let now = crate::sidebar::now_ms();
                 for thread in &threads {
                     let group = view.heading(thread, &places);
                     if let Some((key, label)) = group
@@ -339,10 +343,20 @@ impl Desktop {
                             p.unread,
                         );
                     }
+                    let ago = thread
+                        .at
+                        .map_or_else(String::new, |at| crate::chat::ago(at, now));
+                    let ago = ui.painter().text(
+                        egui::pos2(rect.right() - 8.0, rect.top() + 13.0),
+                        egui::Align2::RIGHT_CENTER,
+                        ago,
+                        theme::sans(11.0),
+                        p.muted_foreground,
+                    );
                     controls::text(
                         ui,
                         egui::pos2(rect.left() + 28.0, rect.top() + 13.0),
-                        rect.width() - 36.0,
+                        rect.width() - 42.0 - ago.width(),
                         &thread.title,
                         theme::sans(13.0),
                         p.foreground,
@@ -370,6 +384,9 @@ impl Desktop {
                             RichText::new(format!("{} · {}", thread.agent, thread.status))
                                 .size(12.0),
                         );
+                        if let Some((_, full)) = thread.at.and_then(crate::chat::moment) {
+                            ui.label(RichText::new(full).size(11.5).weak());
+                        }
                         ui.label(
                             RichText::new(thread.workspace.display().to_string())
                                 .size(11.5)
@@ -506,7 +523,14 @@ impl Desktop {
         if self.next.is_some() {
             return true;
         }
-        if !workspace.is_dir() {
+        if let ThreadKey::Chat(id) = key
+            && self.told_of_automation(id)
+        {
+            self.open_automation(id);
+            return true;
+        }
+        // One whose disk does not answer is not gone.
+        if ruca_workspace::reach::answers(&workspace).is_ok() && !workspace.is_dir() {
             return false;
         }
         if self.workspace.as_ref() == Some(&workspace) {
@@ -652,6 +676,8 @@ impl Desktop {
             self.inbox
                 .marked_unread
                 .retain(|pane| !panes.contains(pane));
+            let before = &mut self.inbox.native.before;
+            before.retain(|id, _| !panes.contains(&ThreadKey::Chat(*id)));
         } else {
             self.inbox.marked_unread.extend(&panes);
         }

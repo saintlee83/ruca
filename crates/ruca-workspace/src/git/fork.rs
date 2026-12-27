@@ -42,8 +42,7 @@ impl Store {
             .filter(|p| p.is_absolute())
             .ok_or_else(|| invalid("Choose an absolute worktree directory."))?;
         if destination.components().any(|c| {
-            matches!(c, std::path::Component::ParentDir)
-                || c.as_os_str().eq_ignore_ascii_case(".git")
+            matches!(c, std::path::Component::ParentDir) || crate::spelling::is_git(c.as_os_str())
         }) {
             return Err(invalid("Choose a worktree directory outside Git metadata."));
         }
@@ -60,7 +59,7 @@ impl Store {
             && (target.starts_with(&project.path) || target.starts_with(&source.path))
             || target
                 .components()
-                .any(|c| c.as_os_str().eq_ignore_ascii_case(".git"))
+                .any(|c| crate::spelling::is_git(c.as_os_str()))
         {
             return Err(invalid(
                 "Choose a worktree directory outside the source checkout.",

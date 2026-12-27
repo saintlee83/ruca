@@ -250,14 +250,13 @@ fn a_precheck_that_has_not_started_waits_for_the_pause_to_end() -> io::Result<()
 #[cfg(unix)]
 #[test]
 fn nothing_else_starts_a_paused_bot_and_accepted_work_is_kept() -> io::Result<()> {
-    use std::os::unix::fs::PermissionsExt;
     if std::env::var_os("RUCA_PAUSE_FIXTURE").is_some() {
         return paused_bot_is_refused();
     }
     let root = tempfile::tempdir()?;
     let claude = root.path().join("claude");
     std::fs::write(&claude, "#!/bin/sh\nexit 0\n")?;
-    std::fs::set_permissions(&claude, std::fs::Permissions::from_mode(0o700))?;
+    crate::program::executable(&claude)?;
     std::fs::write(root.path().join("worker"), "")?;
     let output = std::process::Command::new(std::env::current_exe()?)
         .env_clear()
@@ -464,6 +463,32 @@ fn paused_bot_is_refused() -> io::Result<()> {
     assert_eq!(held()?.0, before.0 + 2);
     let failed = |task: &bots::Task| task.state == "failed" && task.error.is_some();
     assert!(chats.work(bot, 2)?.iter().all(failed));
+    Ok(())
+}
+
+#[test]
+fn a_task_is_not_interrupted_while_its_files_are_stored() -> io::Result<()> {
+    let (_root, chats, bot) = setup(Provider::Codex)?;
+    let task = chats.insert_task(&chats.bot(bot)?, "task")?;
+    let ago = |table: &str, column: &str, seconds: u64| {
+        let sql = format!("UPDATE {table} SET {column}=?");
+        chats.db.execute(&sql, [now() - seconds * 1000]).unwrap();
+    };
+    let state = || chats.work(bot, 1).unwrap().remove(0).state;
+    ago("bot_work", "created", 300);
+    assert_eq!(state(), "interrupted");
+    crate::chat::attachments::store(&chats.db, task, "a.pdf", b"%PDF")?;
+    ago("chat_attachments", "updated", 30);
+    assert_eq!(state(), "queued");
+    // The clock was set back meanwhile.
+    chats
+        .db
+        .execute("UPDATE bot_work SET created=?", [now() + 3_600_000])
+        .unwrap();
+    assert_eq!(state(), "queued");
+    // Whoever sent it is gone.
+    ago("chat_attachments", "updated", 90);
+    assert_eq!(state(), "interrupted");
     Ok(())
 }
 

@@ -98,7 +98,23 @@ impl Status {
     }
 }
 
-fn stamp(ms: u64) -> String {
+/// Whether the run still holds back the next one. A question in a chat does not.
+pub(super) fn works(run: &Run) -> bool {
+    let status = Status::of(run);
+    status == Status::Running || status == Status::Waiting && run.in_terminal
+}
+
+/// When a run started and, for a late one, for which time.
+pub(super) fn started(run: &Run) -> String {
+    let at = stamp(run.created_ms);
+    if run.created_ms.saturating_sub(run.slot_ms) > crate::chat::automation_runs::LATE_MS {
+        format!("{at}\nDue {}", stamp(run.slot_ms))
+    } else {
+        at
+    }
+}
+
+pub(super) fn stamp(ms: u64) -> String {
     i64::try_from(ms)
         .ok()
         .and_then(|value| jiff::Timestamp::from_millisecond(value).ok())
@@ -534,8 +550,9 @@ fn entry(ui: &mut Ui, row: &Row, run: &Run, bots: &[BotTarget], now: u64, height
     controls::hairline_below(ui, rect);
     response
         .on_hover_text(format!(
-            "{title}\n{}\n{started}\n{}",
+            "{title}\n{}\n{}\n{}",
             run.workspace.display(),
+            self::started(run),
             run.chat
         ))
         .clicked()
@@ -554,11 +571,7 @@ pub(super) fn latest(ui: &mut Ui, row: &Row, now: u64) -> Option<Ask> {
     );
     let click = ui
         .link(RichText::new(label).color(status.ink(&theme::palette(ui.ctx()))))
-        .on_hover_text(format!(
-            "{}\n{}",
-            stamp(run.created_ms),
-            run.workspace.display()
-        ));
+        .on_hover_text(format!("{}\n{}", started(run), run.workspace.display()));
     click.clicked().then(|| Ask::Inspect(Key::of(row, run)))
 }
 
@@ -579,7 +592,7 @@ pub(super) fn rail(ui: &mut Ui, row: &Row, now: u64) -> Option<Ask> {
             .push_id(run.id, |ui| {
                 ui.link(label).on_hover_text(format!(
                     "{}\n{}",
-                    stamp(run.created_ms),
+                    started(run),
                     run.workspace.display()
                 ))
             })

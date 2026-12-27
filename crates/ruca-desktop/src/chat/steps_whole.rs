@@ -1,6 +1,6 @@
 //! What a step really did. Its row has room for one line, so all of a command, a file's path from
 //! the workspace and where a search looked show under the pointer and once the step is unfolded.
-use super::{FileAction, appearance, controls, edit_cards, egui, hidden, steps::Step};
+use super::{FileAction, appearance, controls, edit_cards, egui, hidden, steps::Step, timing};
 use egui::{Color32, FontId, Label, RichText, TextStyle, Ui, text::LayoutJob};
 use std::path::Path;
 
@@ -64,6 +64,29 @@ pub(super) fn given(step: &Step) -> bool {
     !step.target.is_empty() && (step.action != "Called" || step.mcp().is_none())
 }
 
+/// The start of it, for a line. A first line that looks harmless must not pass for the whole
+/// command.
+fn start(step: &Step) -> String {
+    let lines = step.told().0.contains('\n') && !step.target.ends_with('…');
+    let more = if lines { " …" } else { "" };
+    hidden::reveal(&step.target) + more
+}
+
+/// The step in one line of words, as its row has it.
+pub(super) fn line(step: &Step, live: bool, cwd: &Path) -> String {
+    let mut words = vec![hidden::reveal(timing::verb(step, live))];
+    if let Some((server, tool)) = step.mcp() {
+        let server = hidden::reveal(server);
+        words.push(format!(
+            "{} of the MCP server {server}",
+            hidden::reveal(tool)
+        ));
+    }
+    words.extend(given(step).then(|| start(step)));
+    words.extend(place(step, cwd).map(|place| format!("in {place}")));
+    words.join(" ")
+}
+
 /// All of it, under the pointer.
 fn whole(ui: &mut Ui, step: &Step, cwd: &Path) {
     let p = appearance::palette(ui);
@@ -108,10 +131,7 @@ pub(super) fn target(ui: &mut Ui, step: &Step, room: f32, cwd: &Path, row: &mut 
     }
     let named = pieces.len();
     if given(step) {
-        // A first line that looks harmless must not pass for the whole command.
-        let lines = step.told().0.contains('\n') && !step.target.ends_with('…');
-        let more = if lines { " …" } else { "" };
-        pieces.push((hidden::reveal(&step.target) + more, &code, p.foreground));
+        pieces.push((start(step), &code, p.foreground));
     }
     if let Some(place) = place(step, cwd) {
         pieces.push(("in".into(), &plain, p.muted_foreground));

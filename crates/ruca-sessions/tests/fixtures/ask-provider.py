@@ -133,6 +133,16 @@ def reply():
     return said["response"]
 
 
+def held(said):
+    """As Claude 2.1.358 tells that a hook kept a message from the model."""
+    outcome = {"kind": "blocked_by_hook"}
+    said = f"UserPromptSubmit operation blocked by hook:\n[check]: Frozen\n\n\nOriginal prompt: {said}"
+    emit(type="system", subtype="informational", level="warning", content=said,
+         prevent_continuation=True, prompt_submit_outcome={**outcome, "reason": "Frozen"})
+    emit(type="result", subtype="success", is_error=False, num_turns=0, result=said,
+         prompt_ending=outcome)
+
+
 if option("--permission-prompt-tool") is None:
     assert "--input-format" not in sys.argv
     sys.stdin.read()
@@ -246,6 +256,27 @@ elif mode in ("steer-tool", "steer-old"):
             {"type": "tool_result", "tool_use_id": "toolu_1", "content": "ok"}]})
         lifecycle(first, "started")
         lifecycle(second, "started")
+elif mode == "held":
+    held(mode)
+    sys.exit(0)
+elif mode == "steer-held":
+    late = steered()
+    finish("first")
+    lifecycle(late, "started")
+    held("one more")
+    sys.exit(0)
+elif mode == "models":
+    emit(type="system", subtype="hook_response", hook_name="SessionStart:startup", outcome="error",
+         exit_code=1, stderr="broken")
+    say("One")
+    models = {"original_model": "claude-opus-5-6", "fallback_model": "claude-sonnet-5-6"}
+    emit(type="system", subtype="model_fallback", trigger="overloaded", **models)
+    emit(type="assistant", parent_tool_use_id=None, message={"content": [
+        {"type": "tool_use", "id": "toolu_1", "name": "Bash", "input": {"command": "make"}}]})
+    say("Two")
+    # All of a message that two models wrote.
+    finish("OneTwo")
+    sys.exit(0)
 elif mode in ("steer-late", "steer-failed"):
     late = steered()
     if mode == "steer-late":

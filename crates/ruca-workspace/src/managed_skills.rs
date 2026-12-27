@@ -135,10 +135,9 @@ impl<'a> Root<'a> {
             .and_then(|p| canonical_path(&p).ok())
             .as_ref()
             == Some(&root)
-            || root.ancestors().any(|p| {
-                p.file_name()
-                    .is_some_and(|n| n.eq_ignore_ascii_case(".git"))
-            })
+            || root
+                .ancestors()
+                .any(|p| p.file_name().is_some_and(crate::spelling::is_git))
             || profile.starts_with(&agent)
             || (root.starts_with(&profile) && !root.starts_with(profile.join("worktrees")))
         {

@@ -57,6 +57,7 @@ pub use provision::{
 };
 #[cfg(unix)]
 pub use provision::{rename_into, rename_out};
+pub mod reach;
 pub mod redact;
 pub mod references;
 pub mod repo_hooks;
@@ -254,9 +255,18 @@ fn invalid(message: impl Into<String>) -> io::Error {
 /// thread briefly shares this process's open files, so a lock just released here can still look
 /// held for a moment; that is retried for up to a second.
 fn try_lock_settled(file: &fs::File) -> io::Result<()> {
-    let until = std::time::Instant::now() + std::time::Duration::from_secs(1);
+    lock_within(file, false, std::time::Duration::from_secs(1))
+}
+
+fn lock_within(file: &fs::File, shared: bool, limit: std::time::Duration) -> io::Result<()> {
+    let until = std::time::Instant::now() + limit;
     loop {
-        match file.try_lock() {
+        let taken = if shared {
+            file.try_lock_shared()
+        } else {
+            file.try_lock()
+        };
+        match taken {
             Err(fs::TryLockError::WouldBlock) if std::time::Instant::now() < until => {
                 std::thread::sleep(std::time::Duration::from_millis(5));
             }
@@ -604,6 +614,7 @@ impl Store {
         path: &Path,
         archived: bool,
     ) -> io::Result<Workspace> {
+        reach::answers(path)?;
         let path = canonical_path(path)?;
         let row = workspaces(project)?
             .into_iter()
@@ -769,7 +780,7 @@ impl Store {
         change: impl FnOnce(&mut Catalog) -> io::Result<(T, bool)>,
     ) -> io::Result<T> {
         let lock = self.catalog_lock()?;
-        lock.lock()?;
+        reach::lock_catalog(&lock, false)?;
         let (previous, mut catalog) = self.read_catalog()?;
         let (result, changed) = change(&mut catalog)?;
         if !changed {

@@ -1,6 +1,6 @@
 use super::*;
 use crate::Store;
-use std::{fs, os::unix::fs::PermissionsExt, path::Path};
+use std::{fs, path::Path};
 
 /// macOS can take many seconds to check a script before its first run.
 const PATIENT: Duration = Duration::from_secs(90);
@@ -22,16 +22,20 @@ impl Fixture {
         self.root.path().join("sessions")
     }
 
+    /// A program with this text.
+    fn program(&self, name: &str, text: &str) -> io::Result<PathBuf> {
+        let program = self.dir().join(name);
+        fs::write(&program, text)?;
+        crate::program::executable(&program)?;
+        Ok(program)
+    }
+
     /// A stand-in for an agent, which keeps the arguments it was given.
     fn agent(&self, name: &str, script: &str) -> io::Result<Program> {
-        let executable = self.dir().join(name);
         let dir = self.dir();
         let dir = dir.display();
-        fs::write(
-            &executable,
-            format!("#!/bin/sh\necho \"$*\" >> '{dir}/asked'\n{script}\n"),
-        )?;
-        fs::set_permissions(&executable, fs::Permissions::from_mode(0o700))?;
+        let text = format!("#!/bin/sh\necho \"$*\" >> '{dir}/asked'\n{script}\n");
+        let executable = self.program(name, &text)?;
         let env = vec![("OWNER_SETTING".to_owned(), "kept".to_owned())];
         Ok(Program { executable, env })
     }
@@ -141,7 +145,7 @@ fn opencode_1_is_not_told_of_the_folder_ruca_was_started_in() -> io::Result<()> 
 import os, sys
 told = os.environ.get("PWD", "nothing")
 print("1.19.6" if sys.argv[1] == "--version" and told == "nothing" else "local/" + told)"#;
-    fs::write(&agent.executable, script)?;
+    f.program("opencode", script)?;
     agent.env.push(("PWD".into(), "project".into()));
     let models = f.ask(Provider::OpenCode, &agent)?;
     assert_eq!(models, listed(&[("local/nothing", "local/nothing")]));

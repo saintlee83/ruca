@@ -82,6 +82,12 @@ impl Chats {
         self.bot_plugin(bot).join(SKILLS)
     }
 
+    /// The same for the bot whose skills the owner's next message in `chat` starts with.
+    pub fn skills_of_chat(&self, chat: Uuid) -> io::Result<Option<PathBuf>> {
+        let bot = self.lending_bot_of_chat(chat)?;
+        Ok(bot.map(|bot| self.bot_skills_folder(bot)))
+    }
+
     pub(super) fn bot_skill_names(&self, bot: Uuid) -> io::Result<Vec<String>> {
         let listed = match self.bot_skills_folder(bot).read_dir() {
             Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(vec![]),

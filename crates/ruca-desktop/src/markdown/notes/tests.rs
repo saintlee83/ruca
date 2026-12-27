@@ -129,6 +129,10 @@ fn a_name_leads_to_the_one_note_it_can_mean() {
         ("docs/plan", "docs/Plan.md", None),
         ("./docs/Plan.md", "docs/Plan.md", None),
         ("docs\\Plan", "docs/Plan.md", None),
+        // Another ending than the file has.
+        ("docs/Plan.mdx", "docs/Plan.md", None),
+        ("Plan.mdx#Goal", "Plan.md", Some("Goal")),
+        ("docs/deep/only.markdown", "docs/deep/Only.mdx", None),
         ("setup guide", "docs/Setup Guide.markdown", None),
         ("Only # One two ", "docs/deep/Only.mdx", Some("One two")),
         ("Only#", "docs/deep/Only.mdx", None),
@@ -151,6 +155,7 @@ fn a_name_leads_to_the_one_note_it_can_mean() {
         ("../Plan", MISSING),
         ("docs/../Plan", MISSING),
         ("/Plan.md", MISSING),
+        ("docs/Plan.txt", MISSING),
         ("https://a.example", MISSING),
         ("#Heading", MISSING),
         ("a[b]", MISSING),
@@ -161,6 +166,11 @@ fn a_name_leads_to_the_one_note_it_can_mean() {
     let two = index(&["a/Note.md", "b/Note.md"]);
     assert_eq!(two.find("Note").err(), Some(SEVERAL));
     assert_eq!(two.find("b/Note").unwrap().0.path, Path::new("b/Note.md"));
+    // The file that has the ending goes before another one.
+    let kinds = index(&["a/Note.md", "a/Note.mdx"]);
+    let path = |target| kinds.find(target).map(|(note, _)| note.shown.as_str());
+    assert_eq!(path("a/Note.mdx"), Ok("a/Note.mdx"));
+    assert_eq!(path("a/Note.markdown"), Err(SEVERAL));
 }
 
 #[test]

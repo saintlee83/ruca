@@ -402,6 +402,7 @@ fn an_unsaved_edit_outlives_a_refusal_other_pages_and_a_change_on_github() {
     ui.state_mut().header = header(8);
     ui.run_steps(3);
     assert!(!field(&ui).contains(&"Name it. Now".to_owned()));
+    assert_eq!(crate::unsent::remembered(&ui.ctx), [URL]);
     ui.state_mut().header = header(7);
     // The thread is resolved and its comment changed meanwhile, and the filter leaves it out.
     resolve(&ui, 1, true);
@@ -428,6 +429,7 @@ fn an_unsaved_edit_outlives_a_refusal_other_pages_and_a_change_on_github() {
     ui.run_steps(3);
     assert!(ui.query_by_label("Lost.").is_none());
     assert!(ui.query_by_label("Cancel edit").is_none());
+    assert!(crate::unsent::remembered(&ui.ctx).is_empty());
 }
 
 #[test]

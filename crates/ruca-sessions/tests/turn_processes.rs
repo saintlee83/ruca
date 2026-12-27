@@ -7,12 +7,15 @@ use ruca_sessions::{
 use std::{
     collections::{BTreeMap, BTreeSet},
     env, fs, io,
-    os::unix::fs::{PermissionsExt, symlink},
+    os::unix::fs::symlink,
     path::{Path, PathBuf},
     process::{Child, Command},
     thread,
     time::{Duration, Instant},
 };
+
+#[path = "fixtures/program.rs"]
+mod program;
 
 const WORKER: &str = env!("CARGO_BIN_EXE_ruca-session");
 const STARTED: [&str; 5] = ["group", "deaf", "shell", "left", "daemon"];
@@ -26,7 +29,7 @@ fn alone(name: &str, test: fn(&World) -> io::Result<()>) -> io::Result<()> {
     let dir = root.path().canonicalize()?;
     let agent = dir.join("agent");
     fs::write(&agent, include_bytes!("fixtures/leaving-agent.py"))?;
-    fs::set_permissions(&agent, fs::Permissions::from_mode(0o700))?;
+    program::executable(&agent)?;
     fs::create_dir(dir.join("bin"))?;
     for name in ["claude", "codex", "gemini", "copilot", "opencode"] {
         symlink(&agent, dir.join("bin").join(name))?;

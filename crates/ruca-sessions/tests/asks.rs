@@ -12,17 +12,21 @@ use ruca_sessions::{
 use serde_json::{Value, json};
 use std::{
     env, fs, io,
-    os::unix::fs::PermissionsExt,
     path::{Path, PathBuf},
     process::Command,
     thread,
     time::{Duration, Instant},
 };
 
+#[path = "fixtures/program.rs"]
+mod program;
+
 #[path = "asks/bots.rs"]
 mod bots;
 #[path = "asks/mcp.rs"]
 mod mcp;
+#[path = "asks/notices.rs"]
+mod notices;
 #[path = "asks/queues.rs"]
 mod queues;
 #[path = "asks/steers.rs"]
@@ -41,7 +45,7 @@ fn alone(name: &str, test: fn(&Chat) -> io::Result<()>) -> io::Result<()> {
     let dir = root.path().canonicalize()?;
     let claude = dir.join("claude");
     fs::write(&claude, include_bytes!("fixtures/ask-provider.py"))?;
-    fs::set_permissions(&claude, fs::Permissions::from_mode(0o700))?;
+    program::executable(&claude)?;
     let path = env::join_paths(
         std::iter::once(dir.clone()).chain(env::split_paths(&env::var_os("PATH").unwrap())),
     )

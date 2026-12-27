@@ -134,7 +134,7 @@ impl Store {
         inspect: impl FnOnce(&[Project]) -> io::Result<T>,
     ) -> io::Result<T> {
         let lock = self.catalog_lock()?;
-        lock.lock_shared()?;
+        crate::reach::lock_catalog(&lock, true)?;
         inspect(&self.list()?)
     }
     pub fn clone_under(

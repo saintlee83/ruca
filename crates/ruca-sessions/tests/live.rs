@@ -13,6 +13,9 @@ use std::{
     time::{Duration, Instant},
 };
 
+#[path = "fixtures/program.rs"]
+mod program;
+
 const RECORDING: &str = include_str!("fixtures/opencode-run-1.19.6.jsonl");
 /// Writes its reply in halves, and waits before the second one for a file.
 const CLAUDE: &str = r#"#!/bin/sh -f
@@ -65,7 +68,7 @@ fn alone(name: &str, program: &str, script: &str) -> io::Result<()> {
     fs::write(dir.join("recording"), RECORDING)?;
     let program = dir.join("bin").join(program);
     fs::write(&program, script)?;
-    fs::set_permissions(&program, fs::Permissions::from_mode(0o700))?;
+    program::executable(&program)?;
     let path = env::var_os("PATH").unwrap();
     let path = iter::once(dir.join("bin")).chain(env::split_paths(&path));
     let output = Command::new(env::current_exe()?)
@@ -211,6 +214,8 @@ fn with_a_command(provider: Provider) -> io::Result<()> {
     };
     assert_eq!(turn.answer, answer);
     assert_eq!(turn.steps.len(), 1);
+    // The command began before the words were whole.
+    assert_eq!(turn.steps[0].after(), Some(0));
     assert_eq!(turn.steps[0].output.as_deref(), Some("built a\nbuilt b"));
     Ok(())
 }

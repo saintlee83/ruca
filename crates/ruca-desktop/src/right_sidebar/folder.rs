@@ -34,7 +34,7 @@ pub(crate) struct Panel {
 
 pub(crate) struct Visit {
     folder: FolderRegistration,
-    item: AttachedWorktree,
+    pub(crate) item: AttachedWorktree,
     action: Option<Activation>,
 }
 

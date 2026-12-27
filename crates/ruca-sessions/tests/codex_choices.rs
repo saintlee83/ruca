@@ -6,10 +6,12 @@ use ruca_sessions::{
 };
 use std::{
     fs, io,
-    os::unix::fs::PermissionsExt,
     process::Command,
     time::{Duration, Instant},
 };
+
+#[path = "fixtures/program.rs"]
+mod program;
 
 #[test]
 fn opening_queued_and_resumed_prompts_use_the_created_pair_until_explicitly_reassigned()
@@ -29,7 +31,7 @@ echo '{"type":"item.completed","item":{"type":"agent_message","text":"Received"}
 echo '{"type":"turn.completed","usage":{}}'
 "#,
     )?;
-    fs::set_permissions(&cli, fs::Permissions::from_mode(0o700))?;
+    program::executable(&cli)?;
     let run = |args: &[&str]| -> io::Result<()> {
         let out = Command::new(env!("CARGO_BIN_EXE_ruca-session"))
             .env_clear()

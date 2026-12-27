@@ -366,6 +366,7 @@ impl Desktop {
             title: None,
             quick: None,
             review_notes: None,
+            taken: None,
             result,
         });
     }
@@ -406,6 +407,9 @@ impl Desktop {
                 return;
             }
         };
+        if let Some(taken) = launch.taken {
+            taken.done();
+        }
         tabs.asleep = false;
         // The setting may have changed while the worker was starting.
         terminal.set_scrollback_rows(self.settings.scrollback_rows);
@@ -586,6 +590,7 @@ mod tests {
 
     #[test]
     fn review_note_ranges_wait_until_the_requested_terminal_is_installed() -> io::Result<()> {
+        use crate::pulls::{chosen, taken};
         use crate::{diff::Note, review::Delivery};
         let tmp = tempfile::tempdir()?;
         let (mut app, workspace) = window(tmp.path())?;
@@ -601,16 +606,19 @@ mod tests {
                 sent: false,
             }],
         );
+        let ctx = egui::Context::default();
         let queue = |app: &mut Desktop| {
             let send = request(app, &workspace, false);
-            app.session_starts.last_mut().unwrap().review_notes =
-                Some(Delivery::new(&app.review.notes[&workspace]));
+            let launch = app.session_starts.last_mut().unwrap();
+            launch.review_notes = Some(Delivery::new(&app.review.notes[&workspace]));
+            launch.taken = Some(taken(&ctx));
             send
         };
         let failed = queue(&mut app);
         assert!(failed.send(Err(io::Error::other("no terminal"))).is_ok());
         finish(&mut app, 0);
         assert!(!app.review.notes[&workspace][0].sent);
+        assert_eq!(chosen(&ctx), 1);
 
         let cancelled = queue(&mut app);
         let index = app.benches[&workspace].front;
@@ -618,11 +626,13 @@ mod tests {
         assert!(cancelled.send(Ok(terminal(&app, &workspace)?)).is_ok());
         finish(&mut app, 0);
         assert!(!app.review.notes[&workspace][0].sent);
+        assert_eq!(chosen(&ctx), 1);
 
         let ready = queue(&mut app);
         assert!(ready.send(Ok(terminal(&app, &workspace)?)).is_ok());
         finish(&mut app, 0);
         assert!(app.review.notes[&workspace][0].sent);
+        assert_eq!(chosen(&ctx), 0);
         Ok(())
     }
 

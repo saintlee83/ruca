@@ -1,11 +1,11 @@
 //! Whole-worktree staging preserves unresolved entries and configured untracked shared links.
-use super::{activity, checkout};
+use super::{LISTED, activity, checkout};
 use crate::{Project, ProjectKind, Store, git, invalid, repo_hooks::read_single_config, spelling};
 use cap_fs_ext::DirExt;
 use cap_std::fs::Dir;
 use std::{
     collections::BTreeSet,
-    io::{self, Read, Seek, Write},
+    io::{self, Read},
     path::{Path, PathBuf},
     process::{Command, Stdio},
 };
@@ -21,7 +21,7 @@ pub(crate) fn normalized(value: &str) -> Option<String> {
         && !value.chars().any(char::is_control)
         && !value
             .split('/')
-            .any(|s| s.is_empty() || s == "." || s == ".." || s.eq_ignore_ascii_case(".git")))
+            .any(|s| s.is_empty() || s == "." || s == ".." || spelling::is_git(s.as_ref())))
     .then(|| value.to_owned())
 }
 
@@ -96,7 +96,7 @@ pub fn is_shared_link(root: &Dir, relative: &str) -> io::Result<bool> {
     let mut dir = root.try_clone()?;
     let mut parts = relative.split('/').peekable();
     while let Some(name) = parts.next() {
-        if name.is_empty() || name == "." || name == ".." || name.eq_ignore_ascii_case(".git") {
+        if name.is_empty() || name == "." || name == ".." || spelling::is_git(name.as_ref()) {
             return Err(invalid("Invalid shared link path"));
         }
         if parts.peek().is_none() {
@@ -159,19 +159,6 @@ pub fn stage(
 ) -> io::Result<()> {
     let mut add = checkout(worktree)?;
     let _activity = activity::begin(worktree)?;
-    let conflicts = listed(
-        git::git(worktree),
-        &[
-            "diff",
-            "--no-ext-diff",
-            "--no-textconv",
-            "--relative",
-            "--no-renames",
-            "--name-only",
-            "-z",
-            "--diff-filter=U",
-        ],
-    )?;
     let mut paths = listed(
         git::git(worktree),
         &[
@@ -205,6 +192,20 @@ pub fn stage(
             paths.insert(name.clone());
         }
     }
+    // They are asked for last: a merge that stops meanwhile must not have its conflicts settled.
+    let conflicts = listed(
+        git::git(worktree),
+        &[
+            "diff",
+            "--no-ext-diff",
+            "--no-textconv",
+            "--relative",
+            "--no-renames",
+            "--name-only",
+            "-z",
+            "--diff-filter=U",
+        ],
+    )?;
     paths.retain(|p| !conflicts.contains(p));
     if let Some(only) = only {
         let only: BTreeSet<_> = only
@@ -216,23 +217,13 @@ pub fn stage(
     if paths.is_empty() {
         return Ok(());
     }
-    // NUL-separated literal names preserve punctuation and non-UTF-8 filenames. Git publishes one
-    // index transaction, even when the worktree has both tracked and untracked changes.
-    let mut input = tempfile::tempfile()?;
-    for path in paths {
-        input.write_all(&path)?;
-        input.write_all(&[0])?;
-    }
-    input.rewind()?;
+    // Git publishes one index transaction, even when the worktree has both tracked and untracked
+    // changes.
     git::checked(
-        add.args([
-            "--literal-pathspecs",
-            "add",
-            "--pathspec-from-file=-",
-            "--pathspec-file-nul",
-        ])
-        .stdin(input)
-        .output()?,
+        add.args(["--literal-pathspecs", "add"])
+            .args(LISTED)
+            .stdin(super::listed(paths.iter().map(Vec::as_slice))?)
+            .output()?,
     )?;
     Ok(())
 }

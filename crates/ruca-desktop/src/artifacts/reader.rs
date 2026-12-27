@@ -51,7 +51,12 @@ impl Reader {
 
     pub(crate) fn tab(&mut self, ui: &mut Ui, workspace: &Path) -> bool {
         let mut back = false;
-        if !self.store.directory_is_current(workspace).unwrap_or(false) {
+        // One failed look says nothing about it: the next one does.
+        if self
+            .store
+            .directory_is_current(workspace)
+            .is_ok_and(|same| !same)
+        {
             self.unavailable = true;
         }
         // Recheck immediately on return, including after revocation from
@@ -63,10 +68,10 @@ impl Reader {
             .is_none_or(|old| pass.saturating_sub(old) > 1);
         if !self.unavailable && (returned || self.checked.elapsed() >= Duration::from_secs(10)) {
             self.checked = Instant::now();
-            self.unavailable = !self
-                .store
-                .show(&self.row.slug)
-                .is_ok_and(|row| row.revision == self.row.revision);
+            self.unavailable = match self.store.show(&self.row.slug) {
+                Ok(row) => row.revision != self.row.revision,
+                Err(e) => e.kind() == std::io::ErrorKind::NotFound,
+            };
         }
         egui::Frame::new().inner_margin(16).show(ui, |ui| {
             if self.unavailable {

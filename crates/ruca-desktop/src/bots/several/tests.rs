@@ -443,6 +443,50 @@ fn the_key_that_ends_a_syllable_does_not_save_a_bots_name() -> io::Result<()> {
 }
 
 #[test]
+fn a_click_elsewhere_saves_a_bots_name_and_escape_gives_it_up() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let (mut h, [alpine, _, zebra]) = three(root.path())?;
+    let chats = h.state().sessions.chats()?;
+    let name = || chats.bot(zebra).unwrap().role.name;
+    h.state_mut().renaming_bot = Some((zebra, " Okapi ".into()));
+    h.run_steps(3);
+    click(&mut h, "Alpine", Modifiers::NONE);
+    assert_eq!(name(), "Okapi");
+    assert!(h.state().renaming_bot.is_none());
+    // The click does what it is for all the same.
+    wait(&mut h, |h| match h.state().front_tab() {
+        Some(Tab::Conversation(chat, _)) => chats.bot_of_chat(*chat).unwrap() == Some(alpine),
+        _ => false,
+    });
+    h.state_mut().renaming_bot = Some((zebra, "Not this".into()));
+    h.run_steps(3);
+    key(&mut h, Modifiers::NONE, Key::Escape);
+    assert!(h.state().renaming_bot.is_none());
+    h.state_mut().renaming_bot = Some((zebra, "  ".into()));
+    h.run_steps(3);
+    click(&mut h, "Middle", Modifiers::NONE);
+    assert!(h.state().renaming_bot.is_none());
+    assert_eq!(name(), "Okapi");
+    Ok(())
+}
+
+#[test]
+fn a_click_elsewhere_saves_the_syllable_that_is_still_typed() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let (mut h, [_, _, zebra]) = three(root.path())?;
+    h.state_mut().renaming_bot = Some((zebra, String::new()));
+    h.run_steps(3);
+    let typing = egui::ImeEvent::Preedit("한".into());
+    let typing = [egui::ImeEvent::Enabled, typing].map(Event::Ime);
+    h.input_mut().events.extend(typing);
+    h.run_steps(2);
+    click(&mut h, "Middle", Modifiers::NONE);
+    let name = h.state().sessions.chats()?.bot(zebra)?.role.name;
+    assert_eq!(name, "한");
+    Ok(())
+}
+
+#[test]
 fn a_renamed_bot_is_found_by_its_new_name_at_once() -> io::Result<()> {
     let root = tempfile::tempdir()?;
     let (mut h, [_, _, zebra]) = three(root.path())?;

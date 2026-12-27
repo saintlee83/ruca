@@ -12,7 +12,10 @@ use ruca_sessions::{
     },
 };
 use serde_json::Value;
-use std::{fs, io, os::unix::fs::PermissionsExt, path::Path, process::Command};
+use std::{fs, io, path::Path, process::Command};
+
+#[path = "fixtures/program.rs"]
+mod program;
 
 const VALUE: &str = "s3cret-value";
 
@@ -28,7 +31,7 @@ impl World {
         fs::create_dir(root.path().join("bin"))?;
         let exe = root.path().join("bin").join(agent);
         fs::write(&exe, include_bytes!("fixtures/tool-agent.py"))?;
-        fs::set_permissions(&exe, fs::Permissions::from_mode(0o700))?;
+        program::executable(&exe)?;
         let chats = Store::at(&root.path().join("profile"))?.chats()?;
         let role = Role {
             name: "Planner".into(),

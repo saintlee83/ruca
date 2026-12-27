@@ -250,12 +250,9 @@ fn sidebar_activity_includes_an_old_home_and_omitted_results_after_one_hundred_c
     )?;
     let first = chats.bot_activity(bot, Filter::All, None, 100)?;
     assert!(first.next_after.is_some());
-    assert!(
-        !first
-            .entries
-            .iter()
-            .any(|e| e.session_id == home || e.session_id == old)
-    );
+    // The one at work comes first there, however old it is.
+    assert_eq!(first.entries[0].session_id, home);
+    assert!(!first.entries.iter().any(|e| e.session_id == old));
 
     let mut view = Catalog::default();
     let visible = |view: &Catalog, show, sort| {

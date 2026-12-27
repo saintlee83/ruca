@@ -3,6 +3,7 @@
 use super::*;
 use ruca_workspace::lineage::cleanup;
 use std::{
+    collections::BTreeSet,
     panic::{AssertUnwindSafe, catch_unwind},
     sync::{
         atomic::{AtomicBool, AtomicUsize, Ordering},
@@ -108,6 +109,7 @@ pub(super) fn start(
     store: crate::Store,
     sessions: ruca_sessions::Store,
     projects: Vec<Project>,
+    silent: BTreeSet<PathBuf>,
     only: Option<Only>,
 ) -> Reads<Found> {
     Reads::start(ctx, move |out| {
@@ -122,6 +124,11 @@ pub(super) fn start(
         for project in projects.into_iter().filter(|p| p.kind == ProjectKind::Git) {
             if out.stop.load(Ordering::Relaxed) {
                 return;
+            }
+            if silent.contains(&project.path) {
+                let why = ruca_workspace::reach::no_answer(&project.path);
+                out.send(Found::Project(project, Err(why)));
+                continue;
             }
             let mut listed =
                 store

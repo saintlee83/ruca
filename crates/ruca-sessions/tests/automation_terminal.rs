@@ -15,11 +15,13 @@ use ruca_sessions::{
 use std::{
     ffi::OsString,
     fs, io,
-    os::unix::fs::PermissionsExt,
     path::PathBuf,
     process::Command,
     time::{Duration, Instant},
 };
+
+#[path = "fixtures/program.rs"]
+mod program;
 
 const PROMPT: &str = "- Audit \"it\" $(touch made) `touch made`; it's fine\n두 번째";
 
@@ -110,7 +112,7 @@ fn fixture() -> io::Result<Fixture> {
     }
     for (name, text) in [("claude", CLAUDE), ("codex", CODEX)] {
         fs::write(bin.join(name), text)?;
-        fs::set_permissions(bin.join(name), fs::Permissions::from_mode(0o700))?;
+        program::executable(bin.join(name))?;
     }
     let profile = root.join("profile");
     let store = Store::at(&profile)?;
@@ -452,7 +454,7 @@ fn opencode_2_is_chosen_like_in_a_chat_and_keeps_its_own_arguments() -> io::Resu
     };
     let install = |name| {
         fs::write(bin.join(name), OPENCODE)?;
-        fs::set_permissions(bin.join(name), fs::Permissions::from_mode(0o700))
+        program::executable(bin.join(name))
     };
     install("opencode2")?;
     runs(&second);

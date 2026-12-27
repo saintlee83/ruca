@@ -409,7 +409,10 @@ impl Desktop {
                     self.review
                         .delivered(&workspace, batch.included(&launch.prompt));
                 }
-                if let Some(taken) = launch.pull_request.and_then(|target| target.taken) {
+                // An emptied prompt tells nobody of them.
+                if let Some(taken) = launch.pull_request.and_then(|target| target.taken)
+                    && !launch.prompt.trim().is_empty()
+                {
                     taken.done();
                 }
             }
@@ -444,16 +447,17 @@ impl Desktop {
                             second,
                             None,
                         );
-                        if let Some(batch) = launch.review_notes
-                            && let Some(start) = self
-                                .session_starts
-                                .get_mut(next)
-                                .filter(|s| s.workspace == workspace)
+                        if let Some(start) = self
+                            .session_starts
+                            .get_mut(next)
+                            .filter(|s| s.workspace == workspace)
                         {
-                            start.review_notes = Some(batch.included(prompt));
-                        }
-                        if let Some(taken) = launch.pull_request.and_then(|target| target.taken) {
-                            taken.done();
+                            start.review_notes =
+                                launch.review_notes.map(|batch| batch.included(prompt));
+                            start.taken = launch
+                                .pull_request
+                                .and_then(|target| target.taken)
+                                .filter(|_| !prompt.is_empty());
                         }
                     }
                     Err(e) => {

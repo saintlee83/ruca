@@ -13,6 +13,9 @@ use std::{
     time::{Duration, Instant},
 };
 
+#[path = "fixtures/program.rs"]
+mod program;
+
 const NAME: &str = "a_long_output_is_kept_whole_and_a_wait_shows_until_the_turn_goes_on";
 
 #[test]
@@ -37,7 +40,7 @@ there again
 say '{"type":"stream_event","event":{"type":"message_start"},'$s'}'
 there go
 for call in a b; do
-  say '{"type":"assistant",'$s',"message":{"content":[{"type":"tool_use","id":"'$call'","name":"Bash","input":{"command":"make"}}]}}'
+  say '{"type":"assistant",'$s',"message":{"content":[{"type":"text","text":"Step '$call'"},{"type":"tool_use","id":"'$call'","name":"Bash","input":{"command":"make"}}]}}'
 done
 file=$HOME/.claude/projects/-work/$id/tool-results/b1.txt
 say '{"type":"user",'$s',"message":{"content":[{"type":"tool_result","tool_use_id":"a","content":"<persisted-output>\nOutput too large (223.5KB). Full output saved to: '"$file"'\n\nPreview (first 2KB):\n1\n...\n</persisted-output>"}]}}'
@@ -45,7 +48,7 @@ say '{"type":"user",'$s',"message":{"content":[{"type":"tool_result","tool_use_i
 say '{"type":"result","subtype":"success","is_error":false,'$s',"result":"done"}'
 "#,
     )?;
-    fs::set_permissions(&claude, fs::Permissions::from_mode(0o700))?;
+    program::executable(&claude)?;
     let output = Command::new(env::current_exe()?)
         .env_clear()
         .env("RUCA_OUTPUT_FIXTURE", "1")
@@ -103,7 +106,14 @@ fn exercise() -> io::Result<()> {
     until(&|| Ok(turn()?.state != "running"))?;
 
     let turn = turn()?;
-    assert_eq!((&*turn.state, &*turn.answer), ("completed", "done"));
+    let answer = "Step a\n\nStep b\n\ndone";
+    assert_eq!((&*turn.state, &*turn.answer), ("completed", answer));
+    // Each call stands after the words before it.
+    let places: Vec<_> = turn.steps.iter().map(|step| step.after()).collect();
+    assert_eq!(
+        places,
+        [Some("Step a".len()), Some("Step a\n\nStep b".len())]
+    );
     let [saved, failed] = &turn.steps[..] else {
         panic!("{turn:?}")
     };

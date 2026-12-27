@@ -3,17 +3,19 @@
 
 use ruca_sessions::{
     Store, Uuid,
-    chat::{Chats, Provider, context_usage::ContextUsage, questions::Offer},
+    chat::{Chats, Provider, context_usage::ContextUsage, decided, questions::Offer},
 };
 use serde_json::Value;
 use std::{
     fs, io,
-    os::unix::fs::PermissionsExt,
     path::{Path, PathBuf},
     process::Command,
     thread,
     time::{Duration, Instant},
 };
+
+#[path = "fixtures/program.rs"]
+mod program;
 
 struct Fixture {
     chats: Chats,
@@ -33,7 +35,7 @@ impl Fixture {
         fs::create_dir(&bin)?;
         let file = bin.join("claude");
         fs::write(&file, include_bytes!("fixtures/question-provider.py"))?;
-        fs::set_permissions(file, fs::Permissions::from_mode(0o700))?;
+        program::executable(file)?;
         let chats = Store::at(&profile)?.chats()?;
         let chat = chats.create(&work, Provider::Claude)?;
         Ok(Self {
@@ -343,6 +345,29 @@ fn a_first_turn_keeps_its_session_however_it_ends_after_a_response() -> io::Resu
         assert!(f.chats.thread(f.chat)?.is_some(), "{mode}");
         let found = Store::at(&f.profile)?.stopped_chats(&Default::default())?;
         assert_eq!(found.len(), offered, "{mode}");
+    }
+    Ok(())
+}
+
+#[test]
+fn a_message_that_a_hook_kept_from_claude_is_not_answered() -> io::Result<()> {
+    for older in [false, true] {
+        let f = Fixture::new()?;
+        if older {
+            fs::write(f.work.join("older"), "")?;
+        }
+        f.send("held")?;
+        let turn = f.settled()?;
+        assert_eq!(
+            (&*turn.state, &*turn.answer, turn.error.as_deref()),
+            ("failed", "", Some("Blocked by hook: Frozen")),
+            "{older}"
+        );
+        let told: Vec<_> = turn.steps.iter().map(decided::words).collect();
+        let failed = "Claude SessionStart:startup hook failed (exit code 1): broken";
+        assert_eq!(told, [failed, "Blocked by hook: Frozen"]);
+        assert!(turn.steps.iter().all(|step| step.after() == Some(0)));
+        assert!(f.chats.thread(f.chat)?.is_some());
     }
     Ok(())
 }

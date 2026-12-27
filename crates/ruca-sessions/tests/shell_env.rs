@@ -13,12 +13,14 @@ use ruca_sessions::{
 };
 use std::{
     env, fs, io,
-    os::unix::fs::PermissionsExt,
     path::Path,
     process::Command,
     thread,
     time::{Duration, Instant},
 };
+
+#[path = "fixtures/program.rs"]
+mod program;
 
 const SECRET: &str = "do-not-store-this";
 
@@ -60,7 +62,7 @@ if [ "$1" = api ]; then echo '{"data":{"id":"ses_df3f4eacdffeClPVXyHyCfall7"}}';
     ] {
         let path = dir.join(name);
         fs::write(&path, text)?;
-        fs::set_permissions(&path, fs::Permissions::from_mode(0o700))?;
+        program::executable(&path)?;
     }
     fs::write(dir.join("profile.sh"), "")?;
     let recording = include_str!("fixtures/opencode-run-2.2.7.jsonl");

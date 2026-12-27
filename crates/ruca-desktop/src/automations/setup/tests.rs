@@ -1,5 +1,5 @@
 //! A real temporary repository. No script, scheduler or agent is started.
-use crate::{Desktop, Page, configure_style};
+use crate::{Desktop, Page, automations::settled, configure_style};
 use eframe::egui;
 use egui_kittest::{Harness, kittest::Queryable};
 use ruca_sessions::{
@@ -78,7 +78,7 @@ fn window(root: &Path, script: &str) -> io::Result<(Window, PathBuf, Schedule)> 
         .with_size(egui::vec2(1280., 1000.))
         .build_state(|ctx, app: &mut Desktop| app.show(ctx), app);
     configure_style(&h.ctx);
-    h.run_steps(4);
+    settled(&mut h);
     Ok((h, repo, job))
 }
 
@@ -115,8 +115,8 @@ fn press(h: &mut Window, label: &str) {
 fn edit(h: &mut Window, job: Uuid, text: &str) {
     let page = &mut h.state_mut().automations;
     page.selected = Some(job);
-    page.listed = None;
-    h.run_steps(4);
+    page.read_at = None;
+    settled(h);
     h.get_by_label("Edit").click();
     h.run_steps(4);
     wait(h, text);
@@ -244,8 +244,8 @@ fn a_run_shows_what_its_setup_printed_and_can_be_stopped() -> io::Result<()> {
     };
     let failed = run(1, "failed", Some("Setup exited with code 1."))?;
     let running = run(2, "running", None)?;
-    h.state_mut().automations.listed = None;
-    h.run_steps(4);
+    h.state_mut().automations.read_at = None;
+    settled(&mut h);
     h.get_by_label("Runs").click();
     h.run_steps(4);
     let open = |h: &mut Window, run: Uuid| {

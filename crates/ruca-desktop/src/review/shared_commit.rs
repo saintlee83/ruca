@@ -127,6 +127,7 @@ impl Review {
                 (State::Done, Some(section)) => {
                     if let Some((_, status)) = &mut section.parsed {
                         status.staged.clear();
+                        section.listed.forget();
                     }
                 }
                 _ => {}

@@ -452,7 +452,8 @@ impl Chats {
     pub fn work(&self, bot: Uuid, limit: u16) -> io::Result<Vec<Task>> {
         self.bot(bot)?;
         let mut q=self.db.prepare("SELECT w.chat,w.title,w.created,w.error,sw.schedule,sw.slot,h.id,h.parent,
-            EXISTS(SELECT 1 FROM chats c JOIN bots b ON b.id=w.bot WHERE c.id=w.chat AND c.cwd<>b.cwd)
+            EXISTS(SELECT 1 FROM chats c JOIN bots b ON b.id=w.bot WHERE c.id=w.chat AND c.cwd<>b.cwd),
+            (SELECT max(updated) FROM chat_attachments WHERE chat=w.chat)
             FROM bot_work w LEFT JOIN scheduled_work sw ON sw.chat=w.chat LEFT JOIN bot_handoffs h ON h.child=w.chat
             WHERE w.bot=? ORDER BY w.created DESC,w.chat LIMIT ?").map_err(db_err)?;
         let mut rows = q
@@ -486,6 +487,11 @@ impl Chats {
                 None
             };
             let start_wait = self.start_wait(&id, row.get(8).map_err(db_err)?)?;
+            // Its files are stored before the first turn, and a large one can take this long.
+            let (waiting_since, start_wait) = match row.get::<_, Option<u64>>(9).map_err(db_err)? {
+                Some(stored) => (stored, start_wait.max(60_000)),
+                None => (created_ms, start_wait),
+            };
             let outcome = self.run_outcome(&id)?;
             let terminal = self.terminal_run(&id)?.map(|run| (run.state, run.error));
             let (state, error) = terminal.or(latest).unwrap_or_else(|| {
@@ -493,7 +499,7 @@ impl Chats {
                     outcome
                 } else if startup_error.is_some() {
                     "failed"
-                } else if event.is_none() && now().abs_diff(created_ms) > start_wait {
+                } else if event.is_none() && now().abs_diff(waiting_since) > start_wait {
                     "interrupted"
                 } else {
                     "queued"

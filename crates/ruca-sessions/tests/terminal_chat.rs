@@ -9,11 +9,14 @@ use ruca_sessions::{
 };
 use std::{
     fs, io,
-    os::unix::fs::{PermissionsExt, symlink},
+    os::unix::fs::symlink,
     path::Path,
     thread,
     time::{Duration, Instant},
 };
+
+#[path = "fixtures/program.rs"]
+mod program;
 
 struct Worker(Session);
 impl Drop for Worker {
@@ -25,7 +28,7 @@ impl Drop for Worker {
 
 fn script(path: &Path, body: &str) -> io::Result<()> {
     fs::write(path, format!("#!/bin/sh -f\n{body}\n"))?;
-    fs::set_permissions(path, fs::Permissions::from_mode(0o700))
+    program::executable(path)
 }
 
 fn wait(session: &Session, marker: &str) -> io::Result<()> {

@@ -3,11 +3,13 @@
 use serde_json::Value;
 use std::{
     fs,
-    os::unix::fs::PermissionsExt,
     path::Path,
     process::Command,
     time::{Duration, Instant},
 };
+
+#[path = "fixtures/program.rs"]
+mod program;
 
 #[test]
 fn local_event_receipts_survive_restart_and_two_dispatchers_start_one_saved_task() {
@@ -23,7 +25,7 @@ case "$prompt" in *SOURCE_METADATA*) exit 13;; esac
 echo start >> calls
 echo '{"type":"result","subtype":"success","is_error":false,"session_id":"b5252e3e-5c3c-47a0-b154-142650a05e12","result":"ran saved task"}'
 "#).unwrap();
-    fs::set_permissions(&provider, fs::Permissions::from_mode(0o700)).unwrap();
+    program::executable(&provider).unwrap();
     let path = std::env::join_paths(
         std::iter::once(bin).chain(std::env::split_paths(&std::env::var_os("PATH").unwrap())),
     )

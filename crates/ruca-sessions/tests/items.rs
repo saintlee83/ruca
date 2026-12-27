@@ -5,6 +5,10 @@ use std::{
 };
 use uuid::Uuid;
 
+#[cfg(unix)]
+#[path = "fixtures/program.rs"]
+mod program;
+
 fn command(home: &Path, args: &[&str]) -> Command {
     let mut c = Command::new(env!("CARGO_BIN_EXE_ruca-session"));
     c.current_dir(home)
@@ -185,7 +189,7 @@ fn owner_board_tracks_chat_scope_states_comments_retries_and_competing_edits() {
 #[cfg(unix)]
 #[test]
 fn named_bot_thread_runs_in_workspace_with_its_role_and_is_searchable() {
-    use std::{fs, os::unix::fs::PermissionsExt};
+    use std::fs;
     let temp = tempfile::tempdir().unwrap();
     let home = temp.path();
     fs::create_dir(home.join("bin")).unwrap();
@@ -195,7 +199,7 @@ set -eu
 cat > captured-prompt
 printf '%s\n' '{"type":"result","subtype":"success","is_error":false,"session_id":"18236ff9-edfa-4ba3-9b54-6130c83ab620","result":"offline fixture response"}'
 "#).unwrap();
-    fs::set_permissions(&script, fs::Permissions::from_mode(0o700)).unwrap();
+    program::executable(&script).unwrap();
     let bot = register(home, "thread role");
     let foreign = register(home, "other role");
     call(

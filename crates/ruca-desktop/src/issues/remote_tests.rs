@@ -341,6 +341,11 @@ fn switching_workspaces_retains_only_the_drafts_of_each_remote() {
     h.run_steps(4);
     let parked = &h.state().tasks.drafts[&original];
     assert!(parked.active.is_some() && parked.other.is_some());
+    // Quitting knows of both.
+    let mut places = vec![];
+    h.state().tasks.unsent(&mut places);
+    assert_eq!(places.len(), 2, "{places:?}");
+    assert!(places.contains(&"New issue".to_owned()) && places.iter().any(|at| at.contains('7')));
     h.get_by_label("New issue");
     assert!(h.query_by_label("Resume issue draft").is_none());
     assert!(h.query_by_label("team/app").is_none());
@@ -432,8 +437,16 @@ fn pull_request_linear_and_jira_drafts_wait_in_their_own_workspace() {
     tasks.linear = linear::Tasks::drafting("My Linear issue");
     tasks.jira = jira::Tasks::drafting("My Jira issue");
 
+    let unsent = |tasks: &Tasks| {
+        let mut places = vec![];
+        tasks.unsent(&mut places);
+        places
+    };
+    assert_eq!(unsent(&tasks), ["New pull request: My pull request"]);
+
     tasks.select_workspace(second);
     assert!(tasks.pulls.is_none());
+    assert_eq!(unsent(&tasks), ["New pull request: My pull request"]);
     assert_eq!(tasks.linear.draft_title(), None);
     assert_eq!(tasks.jira.draft_title(), "");
 

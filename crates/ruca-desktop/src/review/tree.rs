@@ -7,27 +7,27 @@ use std::{
     collections::{HashMap, HashSet},
 };
 
-pub(super) enum Row<'a> {
-    Folder(Folder<'a>),
+pub(super) enum Row {
+    Folder(Folder),
     File {
         /// Its place in the list.
         at: usize,
-        path: &'a str,
+        path: String,
         depth: usize,
     },
 }
 
-pub(super) struct Folder<'a> {
-    pub path: &'a str,
+pub(super) struct Folder {
+    pub path: String,
     /// The end of the path that the folder above does not say.
-    name: &'a str,
+    name: String,
     depth: usize,
     /// The places of the files under it, also those further down.
     pub files: Vec<usize>,
     open: bool,
 }
 
-impl Row<'_> {
+impl Row {
     fn depth(&self) -> usize {
         match self {
             Self::Folder(folder) => folder.depth,
@@ -35,11 +35,18 @@ impl Row<'_> {
         }
     }
 
+    pub(super) fn height(&self) -> f32 {
+        match self {
+            Self::Folder(_) => 22.0,
+            Self::File { .. } => 24.0,
+        }
+    }
+
     /// A deleted file can have the name of a new folder.
     fn key(&self) -> String {
         match self {
             Self::Folder(folder) => format!("{}/", folder.path),
-            Self::File { path, .. } => (*path).to_owned(),
+            Self::File { path, .. } => path.clone(),
         }
     }
 }
@@ -81,6 +88,8 @@ pub(super) fn files(count: usize) -> String {
 pub(super) struct Folds {
     /// The folded folders of each section.
     closed: HashMap<String, HashSet<String>>,
+    /// Another one after each folder that was folded or unfolded.
+    pub version: u64,
     wanted: Option<Wanted>,
 }
 
@@ -94,7 +103,7 @@ struct Wanted {
 
 impl Folds {
     /// The rows of the files at `paths`: only the files unless they are shown as a `tree`.
-    pub(super) fn rows<'a>(&self, section: &str, paths: &[&'a str], tree: bool) -> Vec<Row<'a>> {
+    pub(super) fn rows(&self, section: &str, paths: &[&str], tree: bool) -> Vec<Row> {
         let mut order: Vec<usize> = (0..paths.len()).collect();
         let mut rows = Vec::with_capacity(paths.len());
         if tree {
@@ -103,7 +112,7 @@ impl Folds {
         } else {
             rows.extend(order.into_iter().map(|at| Row::File {
                 at,
-                path: paths[at],
+                path: paths[at].to_owned(),
                 depth: 0,
             }));
         }
@@ -112,13 +121,13 @@ impl Folds {
 
     /// Adds the rows of the files in `order`, whose folder takes the first `from` bytes of
     /// their paths and is `depth` folders down.
-    fn inside<'a>(
+    fn inside(
         &self,
         section: &str,
-        paths: &[&'a str],
+        paths: &[&str],
         order: &[usize],
         (from, depth): (usize, usize),
-        rows: &mut Vec<Row<'a>>,
+        rows: &mut Vec<Row>,
     ) {
         let closed = self.closed.get(section);
         let closed = |path: &str| closed.is_some_and(|closed| closed.contains(path));
@@ -126,7 +135,11 @@ impl Folds {
         while let Some(&at) = order.get(next) {
             let path = paths[at];
             let Some((name, _)) = step(&path[from..]) else {
-                rows.push(Row::File { at, path, depth });
+                rows.push(Row::File {
+                    at,
+                    path: path.to_owned(),
+                    depth,
+                });
                 next += 1;
                 continue;
             };
@@ -146,8 +159,8 @@ impl Folds {
             }
             let here = rows.len();
             rows.push(Row::Folder(Folder {
-                path: &path[..end],
-                name: &path[from..end],
+                path: path[..end].to_owned(),
+                name: path[from..end].to_owned(),
                 depth,
                 files: vec![],
                 open,
@@ -162,9 +175,10 @@ impl Folds {
     }
 
     fn toggle(&mut self, section: &str, folder: &Folder) {
+        self.version += 1;
         let closed = self.closed.entry(section.to_owned()).or_default();
         if folder.open {
-            closed.insert(folder.path.to_owned());
+            closed.insert(folder.path.clone());
             return;
         }
         // Another folder of its row may have been folded when that had one of its own.
@@ -172,7 +186,7 @@ impl Folds {
         for (at, _) in folder.path.match_indices('/').filter(|(at, _)| *at > above) {
             closed.remove(&folder.path[..at]);
         }
-        closed.remove(folder.path);
+        closed.remove(&folder.path);
     }
 
     /// Whether the keys go to this row. It has to be drawn then, or it loses the focus: the row
@@ -232,7 +246,7 @@ impl Folds {
         }
     }
 
-    /// Draws the folder at `at` of `rows`. Where it is, unless that is out of view.
+    /// Draws the row at `at` of `rows` if it is a folder, and says where it is.
     pub(super) fn folder(
         &mut self,
         ui: &mut Ui,
@@ -244,12 +258,9 @@ impl Folds {
         let Row::Folder(folder) = &rows[at] else {
             return None;
         };
-        if !self.wants(ui.ctx(), section, &rows[at]) && out_of_view(ui, rows.len(), 22.0) {
-            return None;
-        }
         let p = theme::palette(ui.ctx());
-        let id = Id::new(("changed-folder", worktree, section, folder.path));
-        let (rect, response) = controls::keyed_row(ui, id, 22.0, fill, folder.path);
+        let id = Id::new(("changed-folder", worktree, section, &folder.path));
+        let (rect, response) = controls::keyed_row(ui, id, rows[at].height(), fill, &folder.path);
         let count = files(folder.files.len());
         ui.ctx().accesskit_node_builder(id, |node| {
             node.set_expanded(folder.open);
@@ -272,7 +283,10 @@ impl Folds {
             icons::paint(ui.painter(), at, icon, p.muted_foreground);
         }
         let mut x = left + 34.0;
-        for (text, size) in [(folder.name, 12.5), (&folder.files.len().to_string(), 11.0)] {
+        for (text, size) in [
+            (&folder.name, 12.5),
+            (&folder.files.len().to_string(), 11.0),
+        ] {
             let room = rect.right() - 74.0 - x;
             let ink = p.muted_foreground;
             x += 8.0 + controls::text(ui, pos2(x, middle), room, text, theme::sans(size), ink);
@@ -282,4 +296,4 @@ impl Folds {
 }
 
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;

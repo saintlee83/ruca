@@ -181,7 +181,7 @@ fn the_import_picker_works_wherever_the_project_sidebar_is_visible() -> io::Resu
     ] {
         let root = tempfile::tempdir()?;
         let mut h = window(root.path())?;
-        h.state_mut().skills.home = None;
+        h.state_mut().skills.own.home = None;
         h.state_mut().settings.app_rail = page == Page::Workbench;
         h.state_mut().page = page;
         h.run_steps(3);
