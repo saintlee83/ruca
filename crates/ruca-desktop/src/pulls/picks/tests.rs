@@ -436,6 +436,8 @@ fn an_edit_of_a_comment_that_is_gone_stays_until_it_is_dropped() {
     edit(&mut ui);
     ui.state_mut().conversation = Conversation::fixture(vec![]);
     ui.run_steps(3);
+    // What it says about a failed read moves the buttons.
+    read(&mut ui);
     ui.get_by_label("Unsent edit of comment #1");
     ui.get_by_label("Name it. Now");
     click(&mut ui, "Cancel edit");

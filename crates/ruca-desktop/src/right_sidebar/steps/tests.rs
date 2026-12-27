@@ -227,9 +227,10 @@ fn the_dialog_of_redo_still_looks_once_the_list_ended_or_a_part_is_done() -> io:
     redo(&mut h);
     let from = root.path().join("dropped");
     fs::write(&from, "dropped")?;
-    let ctx = h.ctx.clone();
+    // The test's own path can be another name of it: a link on macOS, a short name on Windows.
+    let (ctx, here) = (h.ctx.clone(), h.state().workspace.clone().unwrap());
     h.state_mut()
-        .import_entries(&ctx, &dir, vec![from], PathBuf::new())?;
+        .import_entries(&ctx, &here, vec![from], PathBuf::new())?;
     let deadline = Instant::now() + Duration::from_secs(90);
     while h.state().tree_can_redo() {
         assert!(Instant::now() < deadline, "the files never arrived");

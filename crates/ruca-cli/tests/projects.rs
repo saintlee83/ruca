@@ -1058,7 +1058,7 @@ fn removing_a_worktree_checks_the_tip_local_files_and_children_and_retains_the_b
     git(&alpha, &["branch", "left", &left]);
     // It names a script of the desktop's own settings as well.
     fs::remove_file(root.join("main/orca.yaml")).unwrap();
-    let main = fs::canonicalize(root.join("main")).unwrap();
+    let main = ruca_workspace::canonical_path(&root.join("main")).unwrap();
     let local = serde_json::json!({"local_archive": {main.to_str().unwrap(): "touch ../ran"}});
     let saved = serde_json::json!({ "settings": local }).to_string();
     fs::write(root.join("profile/desktop.json"), saved).unwrap();
