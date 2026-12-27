@@ -35,8 +35,8 @@ fn after_a_rebase_from_the_base_the_old_commits_can_be_replaced() -> io::Result<
     );
     let url = remote.to_str().unwrap();
     git(&path, &["remote", "add", "origin", url]);
-    git(&path, &["checkout", "-q", "file"]);
     identity(&path);
+    git(&path, &["checkout", "-q", "file"]);
     git(&path, &["push", "-q", "-u", "origin", "main", "topic"]);
     fs::write(other.join("newer"), "newer\n")?;
     git(&other, &["add", "newer"]);
