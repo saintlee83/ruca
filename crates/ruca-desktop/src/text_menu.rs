@@ -7,6 +7,7 @@
 //! committed, and neither a dialog nor a popover behind the menu closes with it.
 mod markdown;
 mod spelling;
+pub(crate) use markdown::longest;
 
 use crate::terminal::image_paste;
 use eframe::egui::{

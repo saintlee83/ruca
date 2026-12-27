@@ -1,8 +1,8 @@
 //! Pad the live editor's *layout* for deletions and wrapped HEAD lines.
 //! No prefix, filler, old text or synthetic newline enters the text buffer
 //! or the selection/undo model, including while an IME is composing.
-use crate::{egui, theme, workbench::disk_change::lines::Lines};
-use egui::{Galley, Id, Rect, Shape, Ui, pos2, vec2};
+use crate::{editor_text, egui, theme, workbench::disk_change::lines::Lines};
+use egui::{Galley, Id, Rect, Shape, Ui, pos2, text::LayoutJob, vec2};
 use std::sync::{Arc, Weak};
 
 // Orca bounds the number of lines per side and the combined UTF-16 length.
@@ -43,7 +43,8 @@ impl Plan {
         let new = galley.text();
         let lines = Lines::comparing(old, new, crate::diff::show_whitespace(ui.ctx()));
         let font = egui::TextStyle::Monospace.resolve(ui.style());
-        let height = ui.fonts(|fonts| fonts.row_height(&font));
+        let line = editor_text::Line::of(ui.ctx(), &font);
+        let height = line.height;
         let mut offsets = Vec::with_capacity(galley.rows.len());
         let mut bands = vec![];
         let mut extra = 0.;
@@ -69,13 +70,10 @@ impl Plan {
             {
                 0.
             } else if wrap.is_finite() {
-                let text = lines.original(old, left);
-                ui.fonts(|f| {
-                    f.layout(text.to_owned(), font.clone(), egui::Color32::WHITE, wrap)
-                        .size()
-                        .y
-                })
-                .max(height)
+                let text = lines.original(old, left).to_owned();
+                let mut job = LayoutJob::simple(text, font.clone(), egui::Color32::WHITE, wrap);
+                job.sections[0].format.line_height = line.set();
+                ui.fonts(|f| f.layout_job(job)).size().y.max(height)
             } else {
                 height
             };
@@ -166,6 +164,7 @@ impl Display {
             egui::TextStyle::Monospace.resolve(ui.style()),
             ui.ctx().pixels_per_point().to_bits(),
         ));
+        // Another font or height lays the text out anew, which `source` tells.
         let made = |plan: &Plan| plan.key == key && plan.source.as_ptr() == Arc::as_ptr(&galley);
         if !self.plan.as_ref().is_some_and(made) {
             // A paste can cross the render limit *during* this frame.
@@ -230,6 +229,11 @@ impl Display {
         }
         let p = theme::palette(ui.ctx());
         let font = egui::TextStyle::Monospace.resolve(ui.style());
+        let line = editor_text::Line::of(ui.ctx(), &font);
+        let lift = line.lift(ui.ctx());
+        // Between the numbers and the text there is room for this much.
+        let sign = editor_text::fitting(ui.ctx(), &font, 1, 9.);
+        let margin = origin.x - output.response.rect.left();
         let mut left = clip;
         let mut right = clip;
         if left_width > 0. {
@@ -254,10 +258,10 @@ impl Display {
                     p.git_added.gamma_multiply(0.14),
                 ));
                 ui.painter().with_clip_rect(right).text(
-                    pos2(edge - 9., y),
-                    egui::Align2::LEFT_TOP,
+                    pos2(edge - 9., y + line.height / 2.),
+                    egui::Align2::LEFT_CENTER,
                     "+",
-                    font.clone(),
+                    sign.clone(),
                     p.git_added,
                 );
             }
@@ -282,17 +286,19 @@ impl Display {
                 egui::UiBuilder::new()
                     .id_salt(("editor-original", self.version, band.old))
                     .max_rect(Rect::from_min_size(
-                        pos2(x, y),
+                        pos2(x, y + lift),
                         vec2(plan.wrap, band.height),
                     )),
             );
             let mut shown = rect.intersect(clip);
             old.set_clip_rect(shown);
+            let digits = number.chars().count();
+            let small = editor_text::fitting(ui.ctx(), &font, digits, margin - 3.);
             old.painter().text(
-                pos2(edge - left_width - 3., y),
-                egui::Align2::RIGHT_TOP,
+                pos2(edge - left_width - 3., y + line.height / 2.),
+                egui::Align2::RIGHT_CENTER,
                 number,
-                font.clone(),
+                small,
                 p.muted_foreground,
             );
             shown.min.x = shown.left().max(edge - left_width - 1.);
@@ -303,8 +309,11 @@ impl Display {
             } else {
                 p.foreground
             };
-            let label = egui::Label::new(egui::RichText::new(text).font(font.clone()).color(ink))
-                .selectable(true);
+            let text = egui::RichText::new(text)
+                .font(font.clone())
+                .color(ink)
+                .line_height(line.set());
+            let label = egui::Label::new(text).selectable(true);
             let response = old.add(if plan.wrap.is_finite() {
                 label.wrap()
             } else {

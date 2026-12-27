@@ -1,6 +1,7 @@
 use crate::controls;
 use crate::icons::{self, Icon};
 use crate::job::Job;
+use crate::terminal::image_paste;
 use crate::theme;
 use eframe::egui::{self, Align, Frame, Layout, Margin, RichText};
 use ruca_sessions::{
@@ -1527,8 +1528,14 @@ impl Chat {
                                 self.picker.quiet = Some(self.prompt.clone());
                             }
                             let can_paste = editable && ui.is_enabled() && self.editing.is_none();
-                            let image_paste = can_paste && !composing && paste_owner
+                            let files = paste_owner.filter(|_| can_paste).and_then(|owner| {
+                                image_paste::pasted_files(ui.ctx(), field_id, Some(owner))
+                            });
+                            let image_paste = files.is_some() || can_paste && !composing && paste_owner
                                 .is_some_and(|owner| self.pictures.paste(ui, field_id, owner));
+                            if let Some(files) = files {
+                                self.attach_paths(ui.ctx(), documents, files);
+                            }
                             let here = picker::Here {
                                 agent,
                                 busy: active || submitting,
@@ -1627,9 +1634,14 @@ impl Chat {
                             self.recovery.edited(ui, field_id, &self.prompt);
                             if can_paste && let Some(owner)=paste_owner
                                 && self.walk.types(ui.ctx())
-                                && !composer::has_preedit(ui, field_id)
                             {
-                                crate::terminal::image_paste::arm_chat(ui.ctx(), field_id, owner);
+                                // A chat that takes pictures only gets the names of other files.
+                                let takes = if documents.is_some() {
+                                    |_: &[PathBuf]| true
+                                } else {
+                                    |files: &[PathBuf]| files.iter().all(|f| attach::is_picture(f))
+                                };
+                                image_paste::arm_chat(ui.ctx(), field_id, owner, takes);
                             }
                             if before_edit.is_some_and(|text|text!=self.prompt) {
                                 self.transcript.dismiss(self.current);

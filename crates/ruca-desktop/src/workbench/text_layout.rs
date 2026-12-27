@@ -6,6 +6,7 @@ mod colors;
 mod paint;
 
 use super::egui;
+use crate::editor_text::Line;
 use colors::Colors;
 use egui::{
     Color32, Context, FontId, Galley, Id, Rect, Ui,
@@ -38,6 +39,7 @@ pub(super) struct Layout {
     pub conflicts: bool,
     /// One character in the same font. egui lays it out anew when its glyphs have moved.
     probe: Arc<Galley>,
+    line: Line,
     wrap: f32,
 }
 
@@ -92,14 +94,16 @@ impl Layout {
         let probe = ui.fonts(|fonts| {
             fonts.layout_no_wrap("0".to_owned(), font.clone(), Color32::PLACEHOLDER)
         });
-        let old = old.filter(|old| Arc::ptr_eq(&old.probe, &probe));
+        let line = Line::of(ui.ctx(), &font);
+        let old =
+            old.filter(|old| Arc::ptr_eq(&old.probe, &probe) && old.line.height == line.height);
         if let Some(old) = old
             && old.wrap == wrap
             && old.text() == text
         {
             return old.clone();
         }
-        let mut rows = Rows::new(ui, font, wrap);
+        let mut rows = Rows::new(ui, font, line, wrap);
         // The lines the edit touched, without the newline after the last one.
         let (mut from, mut to) = (0, text.len());
         let mut lines = HashMap::new();
@@ -176,6 +180,10 @@ impl Layout {
         self.galley.text()
     }
 
+    pub fn row_height(&self) -> f32 {
+        self.line.height
+    }
+
     /// Where a row begins; the one after the last begins where the text ends.
     pub fn start(&self, row: usize) -> Place {
         self.starts[row]
@@ -211,6 +219,7 @@ impl Layout {
 struct Rows<'a> {
     ui: &'a Ui,
     font: FontId,
+    line: Line,
     wrap: f32,
     pixels_per_point: f32,
     placed: Vec<PlacedRow>,
@@ -220,10 +229,11 @@ struct Rows<'a> {
 }
 
 impl<'a> Rows<'a> {
-    fn new(ui: &'a Ui, font: FontId, wrap: f32) -> Self {
+    fn new(ui: &'a Ui, font: FontId, line: Line, wrap: f32) -> Self {
         Self {
             ui,
             font,
+            line,
             wrap,
             pixels_per_point: ui.ctx().pixels_per_point(),
             placed: vec![],
@@ -274,7 +284,8 @@ impl<'a> Rows<'a> {
             let part = end.map_or(text, |end| &text[..cut + end]);
             let mut job = LayoutJob::default();
             job.wrap.max_width = self.wrap;
-            let format = TextFormat::simple(self.font.clone(), Color32::PLACEHOLDER);
+            let mut format = TextFormat::simple(self.font.clone(), Color32::PLACEHOLDER);
+            format.line_height = self.line.set();
             // A section for each line: within one, egui kerns the first character of a line
             // with the last one of the line above.
             let mut lines = part.split_inclusive('\n');
@@ -314,6 +325,7 @@ impl<'a> Rows<'a> {
     fn finish(self, text: &str, probe: Arc<Galley>) -> Layout {
         let Self {
             font,
+            line,
             wrap,
             pixels_per_point,
             placed,
@@ -341,6 +353,7 @@ impl<'a> Rows<'a> {
             starts: Arc::new(starts),
             conflicts,
             probe,
+            line,
             wrap,
         }
     }

@@ -192,7 +192,7 @@ impl Surface {
         )
     }
 
-    fn endpoint(&self, pos: Pos2) -> Option<(usize, bool)> {
+    pub fn endpoint(&self, pos: Pos2) -> Option<(usize, bool)> {
         let band = self
             .rows
             .iter()
@@ -208,7 +208,7 @@ impl Surface {
         Some((index, band.first && pos.x <= self.text_left + 1.0))
     }
 
-    fn auto_scroll(&self, ui: &Ui, pos: Pos2) {
+    pub fn auto_scroll(&self, ui: &Ui, pos: Pos2) {
         let distance = if pos.y < self.clip.top() + 14.0 {
             self.clip.top() + 14.0 - pos.y
         } else if pos.y > self.clip.bottom() - 14.0 {
@@ -219,6 +219,19 @@ impl Surface {
         let step = distance.clamp(-42.0, 42.0) * ui.input(|i| i.stable_dt.min(0.05)) * 30.0;
         ui.scroll_with_delta(vec2(0.0, step));
         ui.ctx().request_repaint();
+    }
+
+    /// Tints the chosen ones of the lines in view.
+    pub fn highlight(&self, ui: &Ui, chosen: impl Fn(usize) -> bool) {
+        let tint = theme::palette(ui.ctx()).link.gamma_multiply(0.13);
+        for row in self
+            .rows
+            .iter()
+            .filter(|row| row.index.is_some_and(&chosen))
+        {
+            ui.painter()
+                .rect_filled(row.rect.intersect(self.clip), 0, tint);
+        }
     }
 }
 
@@ -488,19 +501,7 @@ impl State {
         if self.draft.is_none() && !self.drag.is_some_and(|d| d.gutter) {
             return;
         }
-        let p = theme::palette(ui.ctx());
-        for row in &surface.rows {
-            if row
-                .index
-                .is_some_and(|index| span.contains(index) && self.points[index].is_some())
-            {
-                ui.painter().rect_filled(
-                    row.rect.intersect(surface.clip),
-                    0,
-                    p.link.gamma_multiply(0.13),
-                );
-            }
-        }
+        surface.highlight(ui, |at| span.contains(at) && self.points[at].is_some());
     }
 
     fn begin_frame(&mut self, ui: &Ui, active: bool) {

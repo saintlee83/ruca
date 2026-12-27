@@ -17,7 +17,7 @@ use super::{
     round_button, selection, transcript,
     walk::{self, Walk},
 };
-use crate::{controls, icons::Icon, job::Job, toast};
+use crate::{controls, icons::Icon, job::Job, terminal::image_paste, toast};
 use audience::Audience;
 use eframe::egui::{self, Align, Frame, Layout, Margin, RichText, Ui};
 use ruca_sessions::{
@@ -1047,7 +1047,15 @@ impl Room {
             .corner_radius(12)
             .inner_margin(8)
             .show(ui, |ui| {
-                let pasted = editable && !ime && self.pictures.paste(ui, field, to.id);
+                let files = image_paste::pasted_files(ui.ctx(), field, Some(to.id));
+                let files = files.filter(|_| editable);
+                let pasted =
+                    files.is_some() || editable && !ime && self.pictures.paste(ui, field, to.id);
+                if let Some(files) = files {
+                    let (pictures, documents) = (&mut self.pictures, &mut self.documents);
+                    let taken = attach::paths(ui.ctx(), Some(to), files, pictures, documents);
+                    self.notice = taken.err().map(|error| error.to_string());
+                }
                 self.documents.rows(ui, Some(to), editable);
                 if !self.pictures.is_empty() {
                     self.pictures.draft_row(ui, editable);
@@ -1062,8 +1070,8 @@ impl Room {
                     workspace.behavior.markdown,
                 )
                 .is_some();
-                if editable && self.walk.types(ui.ctx()) && !composer::has_preedit(ui, field) {
-                    crate::terminal::image_paste::arm_chat(ui.ctx(), field, to.id);
+                if editable && self.walk.types(ui.ctx()) {
+                    image_paste::arm_chat(ui.ctx(), field, to.id, |_| true);
                 }
                 let audience = audience::of(&self.draft, &current.members, replies, true);
                 ui.horizontal(|ui| {

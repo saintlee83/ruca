@@ -321,6 +321,29 @@ pub(super) fn insert(ctx: &Context, id: Id, text: &mut String, range: Range<usiz
     apply(ctx, id, text, edit, head < anchor);
 }
 
+/// Does `changes`, which are in the order of the text, as one step of the field's own undo.
+/// What is selected stays with its text, unless `select` names something else in the new one.
+/// Tells whether the text is another one now.
+pub(crate) fn change(
+    ctx: &Context,
+    id: Id,
+    text: &mut String,
+    changes: Vec<(Range<usize>, String)>,
+    select: Option<Range<usize>>,
+) -> bool {
+    if changes.is_empty() {
+        return false;
+    }
+    let changes = Changes(changes);
+    let select = select.unwrap_or_else(|| {
+        let (select, _) = selected(ctx, id, text);
+        let end = changes.moved(select.end, !select.is_empty());
+        changes.moved(select.start, false)..end
+    });
+    let edit = changes.select(text, select);
+    apply(ctx, id, text, edit, false)
+}
+
 /// The characters selected in the field `id`, in bytes of its text, and the end that moves.
 pub(super) fn selected(ctx: &Context, id: Id, text: &str) -> (Range<usize>, usize) {
     let range = caret(ctx, id, text);
@@ -328,8 +351,16 @@ pub(super) fn selected(ctx: &Context, id: Id, text: &str) -> (Range<usize>, usiz
     (start..end, byte(text, range.primary.index))
 }
 
+/// [`selected`], but an end in the middle of a `\r\n` stays there: a match can end there, too.
+pub(super) fn selected_exactly(ctx: &Context, id: Id, text: &str) -> Range<usize> {
+    let [start, end] = caret(ctx, id, text)
+        .sorted_cursors()
+        .map(|c| exact(text, c.index));
+    start..end
+}
+
 /// Whether egui's field may do something with the event that a later key depends on.
-fn acts(event: &Event) -> bool {
+pub(super) fn acts(event: &Event) -> bool {
     match event {
         // Without a modifier it is the text after it that is typed.
         Event::Key {
@@ -495,13 +526,18 @@ fn apply(ctx: &Context, id: Id, text: &mut String, edit: Edit, backwards: bool) 
     !same
 }
 
-/// Where a character begins, or the `\r\n` it would otherwise be in the middle of.
-fn byte(text: &str, char: usize) -> usize {
+/// Where a character begins.
+fn exact(text: &str, char: usize) -> usize {
     let mut chars = text.chars();
     if char > 0 {
         chars.nth(char - 1);
     }
-    let at = text.len() - chars.as_str().len();
+    text.len() - chars.as_str().len()
+}
+
+/// The same, or the `\r\n` it would otherwise be in the middle of.
+fn byte(text: &str, char: usize) -> usize {
+    let at = exact(text, char);
     let split = text[..at].ends_with('\r') && text[at..].starts_with('\n');
     at - usize::from(split)
 }

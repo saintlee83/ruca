@@ -21,6 +21,8 @@ struct Page {
     stack: Stack,
     saved: Vec<Note>,
     scroll: Option<Id>,
+    /// Another page is open.
+    away: bool,
 }
 
 type Window = Harness<'static, Page>;
@@ -31,6 +33,9 @@ fn window(stack: Stack) -> Window {
         .build_state(
             |ctx, page: &mut Page| {
                 egui::CentralPanel::default().show(ctx, |ui| {
+                    if page.away {
+                        return;
+                    }
                     page.saved.extend(page.stack.show(ui, true));
                     page.scroll = Some(ui.make_persistent_id(Id::new("scroll_area")));
                 });
@@ -39,6 +44,7 @@ fn window(stack: Stack) -> Window {
                 stack,
                 saved: vec![],
                 scroll: None,
+                away: false,
             },
         );
     crate::configure_style(&h.ctx);
@@ -489,17 +495,97 @@ fn another_layout_keeps_the_line_at_the_top() {
     }
 }
 
+/// Another size and line height of the text, as the settings have them.
+fn set_text(h: &Window, size: f32, line_height: f32) {
+    let settings = Settings {
+        editor_font_size: size,
+        editor_line_height: line_height,
+        ..Default::default()
+    };
+    crate::editor_text::share(&h.ctx, &settings);
+}
+
+#[test]
+fn another_text_size_keeps_the_line_at_the_top() {
+    let patch = long("one") + &added("two") + &long("three") + &added("four");
+    for (wrap, split, tree) in [
+        (false, false, false),
+        (true, false, true),
+        (false, true, false),
+        (false, true, true),
+    ] {
+        let mut h = page(&patch, split);
+        crate::diff::set_wrap(&h.ctx, wrap);
+        if tree {
+            show_tree(&mut h);
+        }
+        h.state_mut().stack.fold(0, true);
+        // Right below its header, and with the next file in view.
+        for down in [28.0, 700.0] {
+            assert!(h.state_mut().stack.reveal("two"));
+            h.run_steps(3);
+            scroll(&mut h, down);
+            h.run_steps(2);
+            let line = top_line(&h);
+            for (size, line_height) in [(32.0, 2.0), (8.0, 1.0), (13.0, 1.6), (13.0, 1.0)] {
+                for away in [false, true] {
+                    h.state_mut().away = away;
+                    h.run_steps(2);
+                    set_text(&h, size, line_height);
+                    h.run_steps(2);
+                    h.state_mut().away = false;
+                    h.run_steps(3);
+                    let about = format!("{size} {line_height} {away} {wrap} {split} {down}");
+                    assert_eq!(top_line(&h), line, "{about}");
+                    set_text(&h, 13.0, 1.0);
+                    h.run_steps(3);
+                    assert_eq!(top_line(&h), line, "and back: {about}");
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn another_text_size_keeps_the_line_while_more_files_are_read() {
+    let (_tmp, path) = repo();
+    let mut h = window(Stack::new(&path, listed(&path)));
+    assert!(h.state_mut().stack.reveal("f20"));
+    finish(&mut h, |_| {});
+    scroll(&mut h, 200.0);
+    let line = top_line(&h);
+    assert!(line.starts_with("+f20 line"), "{line}");
+    let before = read(&h);
+    for size in [30.0, 8.0, 13.0] {
+        set_text(&h, size, 1.0);
+        finish(&mut h, |h| assert_eq!(top_line(h), line, "{size}"));
+    }
+    assert!(read(&h) > before);
+    // The page is made anew after another one, whose files come first again.
+    let stack = Stack::new(&path, listed(&path));
+    let left = std::mem::replace(&mut h.state_mut().stack, stack);
+    drop(left);
+    set_text(&h, 26.0, 1.0);
+    finish(&mut h, |_| {});
+    assert_eq!(top_line(&h), line);
+}
+
 #[test]
 fn a_file_above_the_view_has_another_height_in_another_layout() {
     let mut h = page(&(long("one") + &long("two") + &long("three")), false);
-    assert!(h.state_mut().stack.reveal("two"));
-    h.run_steps(3);
-    crate::diff::set_wrap(&h.ctx, true);
-    h.run_steps(3);
-    let top = header(&h, "two");
-    scroll(&mut h, -100.0);
-    let now = header(&h, "two");
-    assert!((now - top - 100.0).abs() < 1.5, "{top} to {now}");
+    for change in [
+        |h: &Window| crate::diff::set_wrap(&h.ctx, true),
+        |h: &Window| set_text(h, 24.0, 1.5),
+    ] {
+        assert!(h.state_mut().stack.reveal("two"));
+        h.run_steps(3);
+        change(&h);
+        h.run_steps(3);
+        let top = header(&h, "two");
+        scroll(&mut h, -100.0);
+        let now = header(&h, "two");
+        assert!((now - top - 100.0).abs() < 1.5, "{top} to {now}");
+    }
 }
 
 #[test]
@@ -720,4 +806,13 @@ fn collapsing_a_folder_only_hides_its_tree_rows_and_never_a_similarly_named_sibl
     click(&mut h, "✔ src/ui/main.rs  +1 −1");
     h.get_by_label("Collapse src/ui/main.rs");
     assert_eq!(h.state().stack.viewed, viewed);
+}
+
+#[test]
+fn another_comparison_of_the_checkout_starts_with_its_folders_open() {
+    let mut old = Stack::of(MIXED);
+    old.tree.closed.insert("src".to_owned());
+    let mut new = Stack::of(MIXED);
+    new.follow(old);
+    assert!(new.tree.closed.is_empty());
 }

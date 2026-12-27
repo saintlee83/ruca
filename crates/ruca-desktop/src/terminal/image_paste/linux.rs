@@ -3,9 +3,10 @@
 mod wayland;
 mod x11;
 
-use super::{MAX_BYTES, Reader};
+use super::{MAX_BYTES, Reader, files::listed};
 use std::{
     io,
+    path::PathBuf,
     time::{Duration, Instant},
 };
 
@@ -14,28 +15,56 @@ const TRANSFER_TIMEOUT: Duration = Duration::from_secs(4);
 
 pub(super) fn offer(ctx: &crate::egui::Context) -> io::Result<Option<Reader>> {
     let wayland = egui_winit::clipboard::uses_wayland(ctx);
-    // Only the metadata handshake runs before the next input event. A
-    // stalled display server cannot block this window indefinitely or pile
+    Ok(probe(move || discover(wayland, select))?.flatten())
+}
+
+/// The files that were copied in a file manager. Its text for them is a list of paths or of
+/// addresses, so no other text is worth asking the display server for.
+pub(super) fn files(ctx: &crate::egui::Context, text: &str) -> Vec<PathBuf> {
+    if !(text.is_empty() || text.starts_with('/') || text.starts_with("file:")) {
+        return Vec::new();
+    }
+    let wayland = egui_winit::clipboard::uses_wayland(ctx);
+    let read = move || match discover(wayland, list)? {
+        Some(read) => Ok(listed(&read()?).unwrap_or_default()),
+        None => Ok(Vec::new()),
+    };
+    // Without them the text is pasted.
+    probe(read).ok().flatten().unwrap_or_default()
+}
+
+/// What `work` finds out from the display server, if it does so in time.
+fn probe<T: Send + 'static>(
+    work: impl FnOnce() -> io::Result<T> + Send + 'static,
+) -> io::Result<Option<T>> {
+    // Only the metadata handshake and a list of files run before the next input
+    // event. A stalled display server cannot block this window indefinitely or pile
     // up probes. Without a known image offer let the native text path run.
     static PROBE: std::sync::Mutex<()> = std::sync::Mutex::new(());
     let (send, recv) = std::sync::mpsc::sync_channel(1);
     std::thread::Builder::new()
         .name("clipboard-targets".into())
         .spawn(move || {
-            if let Ok(_probe) = PROBE.try_lock() {
-                let _ = send.send(discover(wayland));
+            if let Ok(probe) = PROBE.try_lock() {
+                let found = work();
+                // The next probe can follow at once.
+                drop(probe);
+                let _ = send.send(found);
             }
         })?;
     match recv.recv_timeout(OFFER_TIMEOUT) {
-        Ok(Ok(offer)) => Ok(offer),
+        Ok(Ok(found)) => Ok(Some(found)),
         Ok(Err(error)) if error.kind() == io::ErrorKind::Interrupted => Err(error),
         _ => Ok(None),
     }
 }
 
-fn discover(wayland: bool) -> io::Result<Option<Reader>> {
+/// Picks one of the types that are offered.
+type Pick = fn(&[String]) -> Option<usize>;
+
+fn discover(wayland: bool, pick: Pick) -> io::Result<Option<Reader>> {
     if wayland && std::env::var_os("WAYLAND_SOCKET").is_none() {
-        match wayland::offer() {
+        match wayland::offer(pick) {
             // A compositor may not offer data control. XWayland can still
             // expose the selection through its regular clipboard bridge.
             Err(e) if e.kind() == io::ErrorKind::Unsupported => {}
@@ -43,7 +72,7 @@ fn discover(wayland: bool) -> io::Result<Option<Reader>> {
         }
     }
     if std::env::var_os("DISPLAY").is_some() {
-        x11::offer()
+        x11::offer(pick)
     } else {
         Ok(None)
     }
@@ -66,6 +95,16 @@ fn select(types: &[String]) -> Option<usize> {
         return None;
     }
     ["image/png", "image/jpeg", "image/tiff", "image/bmp"]
+        .iter()
+        .find_map(|accepted| {
+            types
+                .iter()
+                .position(|mime| mime.eq_ignore_ascii_case(accepted))
+        })
+}
+
+fn list(types: &[String]) -> Option<usize> {
+    ["text/uri-list", "x-special/gnome-copied-files"]
         .iter()
         .find_map(|accepted| {
             types
@@ -98,6 +137,7 @@ mod tests {
     #[test]
     fn image_offers_give_precedence_to_text_and_never_guess_other_formats() {
         let _native_signature: fn(&crate::egui::Context) -> io::Result<Option<Reader>> = offer;
+        let _files: fn(&crate::egui::Context, &str) -> Vec<PathBuf> = files;
         for text in [
             "UTF8_STRING",
             "STRING",
@@ -111,5 +151,14 @@ mod tests {
         assert_eq!(select(&["image/tiff".into()]), Some(0));
         assert_eq!(select(&["text/html".into(), "image/svg+xml".into()]), None);
         assert_eq!(select(&[]), None);
+        let types = [
+            "UTF8_STRING",
+            "x-special/gnome-copied-files",
+            "text/uri-list",
+        ];
+        let types = types.map(String::from);
+        assert_eq!(list(&types), Some(2));
+        assert_eq!(list(&types[..2]), Some(1));
+        assert_eq!(list(&["text/plain".into()]), None);
     }
 }

@@ -51,6 +51,17 @@ pub(crate) const FIXED: &[(&str, Modifiers, Key)] = &[
     ("Open the context menu", Modifiers::SHIFT, Key::F10),
 ];
 
+/// Monaco's keys for the matches of a search, Shift for the one before. They are listed with the
+/// others, but a command can have them, which they give way to.
+pub(crate) const STEPS: &[(&str, Modifiers, Key)] = &[
+    ("Next match in the editor", Modifiers::NONE, Key::F3),
+    #[cfg(target_os = "macos")]
+    ("Next match in the editor", COMMAND, Key::G),
+    ("Previous match in the editor", Modifiers::SHIFT, Key::F3),
+    #[cfg(target_os = "macos")]
+    ("Previous match in the editor", SHIFTED, Key::G),
+];
+
 /// What these keys always do, if they are such keys.
 pub(crate) fn fixed(modifiers: Modifiers, key: Option<Key>) -> Option<&'static str> {
     let key = unshifted(key?, modifiers);

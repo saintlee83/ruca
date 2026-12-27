@@ -10,6 +10,8 @@ use egui::{
 
 /// What stays in view on either side of the cursor, as in Monaco.
 const ROOM: f32 = 30.;
+/// The most room for line numbers: a margin of egui is no wider than 127 points.
+pub(super) const GUTTER: f32 = 115.;
 
 pub(super) struct WordWrap {
     pub on: bool,
@@ -24,8 +26,22 @@ pub(super) struct WordWrap {
     dragged: bool,
     /// How much further the pane has to scroll sideways.
     sideways: f32,
-    /// How far down the line at the top is, once lines begin or cease to be wrapped.
+    /// How far down the line at the top is, once lines begin or cease to be wrapped, or the
+    /// text has another size.
     top: Option<f32>,
+    /// How much wider the text has become with that.
+    wider: f32,
+}
+
+/// The row at the top of the pane, and what its place depends on.
+#[derive(Clone, Copy)]
+struct Top {
+    wrapped: bool,
+    /// The height of a row, and the width of a digit in it.
+    text: [f32; 2],
+    /// The first character of the row, and how far down it is.
+    index: usize,
+    y: f32,
 }
 
 impl WordWrap {
@@ -34,6 +50,7 @@ impl WordWrap {
     pub fn new(ui: &Ui, scroll: Id, on: bool, left: f32, gutter: f32) -> Self {
         let pane = ui.available_rect_before_wrap();
         let margin = Margin {
+            // `GUTTER` is as much as fits here.
             left: (12.0 + gutter) as i8,
             // Beyond a line that is not wrapped there is room for a fold's marker and the scroll bar.
             right: if on { 12 } else { 36 },
@@ -61,6 +78,7 @@ impl WordWrap {
             dragged: false,
             sideways: 0.,
             top: None,
+            wider: 1.,
         }
     }
 
@@ -130,26 +148,38 @@ impl WordWrap {
         }
     }
 
-    /// Notes the row at the top, and finds it again when the lines were wrapped otherwise.
+    /// Notes the row at the top, and finds it again when the lines were wrapped otherwise or
+    /// have another height.
     fn keep_top(&mut self, ui: &Ui, output: &TextEditOutput, laid: &Layout) {
         let (galley, id) = (&output.galley, self.scroll.with("top"));
-        let before = ui.data(|d| d.get_temp::<(bool, usize, f32)>(id));
-        if let Some((on, index, y)) = before
-            && on != self.on
+        let font = egui::TextStyle::Monospace.resolve(ui.style());
+        let text = [
+            laid.row_height(),
+            ui.fonts(|fonts| fonts.glyph_width(&font, '0')),
+        ];
+        let before = ui.data(|d| d.get_temp::<Top>(id));
+        if let Some(before) = before
+            && (before.wrapped != self.on || before.text != text)
         {
+            self.wider = text[1] / before.text[1].max(0.1);
             let at = CCursor {
-                index,
+                index: before.index,
                 prefer_next_row: true,
             };
             let scrolled = self.pane.top() - ui.max_rect().top();
             let end = ui.min_rect().height() - self.pane.height();
-            let top = scrolled + galley.pos_from_cursor(at).top() - y;
+            let top = scrolled + galley.pos_from_cursor(at).top() - before.y;
             self.top = Some(top.min(end).max(0.));
         }
         let top = self.pane.top() - output.galley_pos.y;
         let row = galley.rows.partition_point(|row| row.max_y() <= top);
         let row = row.min(galley.rows.len() - 1);
-        let first = (self.on, laid.start(row).char, galley.rows[row].min_y());
+        let first = Top {
+            wrapped: self.on,
+            text,
+            index: laid.start(row).char,
+            y: galley.rows[row].min_y(),
+        };
         ui.data_mut(|d| d.insert_temp(id, first));
     }
 
@@ -253,13 +283,14 @@ impl WordWrap {
             let left = if self.on && self.top.is_some() {
                 0.
             } else {
-                (before.x + self.sideways).max(0.)
+                (before.x * self.wider + self.sideways).max(0.)
             };
             *offset = vec2(left, self.top.unwrap_or(before.y));
             *offset != before
         });
         if self.top.is_some() {
-            ui.ctx().request_discard("word wrap was switched");
+            ui.ctx()
+                .request_discard("lines are wrapped otherwise or have another height");
         }
         if moved {
             ui.ctx().request_repaint();

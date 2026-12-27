@@ -1,4 +1,4 @@
-//! One review comment on one line of the reviewed revision.
+//! One review comment on a line, or several in a row, of the reviewed revision.
 
 use super::{Header, Revision, access, reply::account};
 use crate::{
@@ -20,6 +20,8 @@ pub struct LineComment {
     /// Counted on the old side for a deleted line, otherwise on the new side.
     pub line: u32,
     pub left: bool,
+    /// The first line of several, and whether that one is counted on the old side.
+    pub start: Option<(u32, bool)>,
     pub body: String,
 }
 
@@ -51,11 +53,15 @@ pub enum Sent {
 impl LineComment {
     /// GitHub moves `line` and `commit_id` along with new commits, never the originals.
     fn is(&self, item: &Value, revision: &Revision, author: u64) -> bool {
+        let side = |left| if left { "LEFT" } else { "RIGHT" };
+        let first = self.start.map(|(line, _)| u64::from(line));
         item["user"]["id"] == author
             && item["in_reply_to_id"].is_null()
             && item["path"] == self.file.as_str()
             && item["original_line"] == self.line
-            && item["side"] == if self.left { "LEFT" } else { "RIGHT" }
+            && item["side"] == side(self.left)
+            && item["original_start_line"].as_u64() == first
+            && (self.start).is_none_or(|(_, left)| item["start_side"] == side(left))
             && item["original_commit_id"]
                 .as_str()
                 .is_some_and(|id| id.eq_ignore_ascii_case(&revision.head))
@@ -158,7 +164,7 @@ impl Revision {
             commit: &self.head,
             file: &comment.file,
             line: comment.line,
-            start: None,
+            start: comment.start,
             left: comment.left,
             body: &comment.body,
         };
@@ -194,7 +200,7 @@ impl Revision {
                     .get_ref()
                     .and_then(|e| e.downcast_ref::<HttpFailure>());
                 Sent::Refused(if status.is_some_and(|status| status.0 == 422) {
-                    "GitHub does not accept a comment on this line. If you have a pending review on GitHub, submit or discard it first.".into()
+                    "GitHub does not accept a comment on this place. If you have a pending review on GitHub, submit or discard it first.".into()
                 } else {
                     error.to_string()
                 })
@@ -224,6 +230,7 @@ mod tests {
             file: "src/new name.rs".into(),
             line: 12,
             left,
+            start: None,
             body: "Name it.\n\nPlease.".into(),
         }
     }
@@ -279,6 +286,45 @@ mod tests {
                     .all(|r| r.headers.contains("authorization: bearer local-test"))
             );
         }
+    }
+
+    #[test]
+    fn several_lines_are_sent_with_both_ends_and_found_again_by_them() {
+        let revision = Revision::from_item("owner/repo", 7, &pull('a')).unwrap();
+        let several = |start| LineComment {
+            start: Some(start),
+            ..comment(false)
+        };
+        let steps = vec![
+            (200, json!([])),
+            (200, json!({"id":9})),
+            (200, pull('a')),
+            (201, json!({"id":50})),
+        ];
+        let steps = steps
+            .into_iter()
+            .map(|(s, v): (u16, Value)| (s, v.to_string()));
+        let (sent, requests) = serve(steps.collect(), |origin| {
+            let base = format!("{origin}/repos/owner/repo");
+            revision.comment_at(&base, Some("local-test"), &several((14, true)), None)
+        });
+        assert!(matches!(sent, Sent::Posted(_)));
+        let payload = &requests[3].payload;
+        assert_eq!(
+            (&payload["start_line"], &payload["start_side"]),
+            (&json!(14), &json!("LEFT"))
+        );
+        assert_eq!(
+            (&payload["line"], &payload["side"]),
+            (&json!(12), &json!("RIGHT"))
+        );
+        let mut item = listed(41);
+        assert!(!several((10, false)).is(&item, &revision, 9));
+        item["original_start_line"] = 10.into();
+        item["start_side"] = "RIGHT".into();
+        assert!(several((10, false)).is(&item, &revision, 9));
+        assert!(!several((10, true)).is(&item, &revision, 9));
+        assert!(!comment(false).is(&item, &revision, 9));
     }
 
     #[test]

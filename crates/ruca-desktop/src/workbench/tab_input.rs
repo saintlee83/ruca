@@ -1,7 +1,7 @@
 //! egui hands every widget the entire frame's events. If input is batched
 //! around a tab shortcut, let the original field finish the prefix first.
 //! Deliver the command and its keyboard suffix on the next paint only.
-use super::{Command, Desktop, Page, PathBuf, Tab, egui};
+use super::{Command, Desktop, Page, PathBuf, Tab, egui, go_to_line};
 use egui::{Context, Event, Id};
 
 /// Last composition transition and whether this pass carries a commit.
@@ -126,6 +126,10 @@ impl Desktop {
                     | Command::ReopenClosedTab
                     | Command::CloseTab
                     | Command::CloseAllTabs
+                    // These move the keyboard, or read what is selected.
+                    | Command::Find
+                    | Command::ReplaceInEditor
+                    | Command::CopyContext
             )
         {
             return false;
@@ -137,7 +141,10 @@ impl Desktop {
         ) else {
             return false;
         };
-        if !self.owns_tab_input(owner) || egui::TextEdit::load_state(ctx, owner).is_none() {
+        let find = matches!(tab, Tab::File(file)
+            if go_to_line::in_find(ctx, self.benches[workspace].editor_id(workspace, file)));
+        if !(find || self.owns_tab_input(owner)) || egui::TextEdit::load_state(ctx, owner).is_none()
+        {
             return false;
         }
         let Some(tail) = ctx.input_mut(|input| {

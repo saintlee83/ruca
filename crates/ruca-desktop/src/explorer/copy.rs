@@ -476,7 +476,7 @@ impl Destination {
 
 /// Match Orca's "name copy.ext", "name copy 2.ext" and so on. Retain a
 /// leading dot and never truncate a UTF-8 character in a bounded name.
-fn candidate(name: &str, number: usize) -> String {
+pub(super) fn candidate(name: &str, number: usize) -> String {
     if number == 0 {
         return name.to_owned();
     }

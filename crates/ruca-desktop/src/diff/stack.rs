@@ -1,18 +1,24 @@
 //! The changed files of a comparison under each other, as one page. Every file is a view of its
 //! own, read when it comes near.
-use super::{DiffView, File, Note, pointer_held, preferences, step_pressed, tree::Tree};
-use crate::{controls, job::Job, theme};
+use super::{
+    Card, DiffView, File, Lines, Note, pointer_held, preferences, ranges, step_pressed, tree::Tree,
+};
+use crate::{chat::hidden, controls, job::Job, theme, toast};
 use eframe::egui::{
     self, Align, Context, Id, Layout, Rect, Ui, UiBuilder, Vec2, WidgetInfo, WidgetType,
     scroll_area::{ScrollArea, State},
     text_selection::LabelSelectionState,
     vec2,
 };
-use ruca_workspace::comparison::{
-    numstat,
-    whole::{self, Kind, List, Whole},
+use ruca_workspace::{
+    Changes,
+    comparison::{
+        numstat,
+        whole::{self, Kind, List, Whole},
+    },
 };
 use std::{
+    borrow::Cow,
     collections::{BTreeSet, HashMap},
     io,
     ops::Range,
@@ -30,6 +36,20 @@ const LARGE: u64 = 10_000;
 const LARGE_FILE: u64 = 256 * 1024;
 /// The room of what is said below a header.
 const FOOT: f32 = 36.0;
+/// The widest that something between the lines is.
+const CARD: f32 = 860.0;
+
+/// What the page around adds to the files.
+pub(crate) trait Around {
+    /// Draws one of the cards given to [`Stack::set_cards`], and whether it is at its own line.
+    fn card(&mut self, ui: &mut Ui, key: u64, placed: bool);
+    fn above_tree(&mut self, ui: &mut Ui);
+}
+
+impl Around for () {
+    fn card(&mut self, _: &mut Ui, _: u64, _: bool) {}
+    fn above_tree(&mut self, _: &mut Ui) {}
+}
 
 enum Patch {
     Unread,
@@ -57,6 +77,24 @@ impl Bar {
             .map_or(0, |(added, removed)| u64::from(added) + u64::from(removed));
         let picture = || crate::workbench::is_picture(Path::new(&file.path));
         let (text, opens) = match file.kind {
+            _ if matches!(whole, Whole::Pull(_)) && file.patch.is_none() && !picture() => {
+                if lines > 0 {
+                    (
+                        "GitHub leaves out this diff because the file or the pull request is large.",
+                        true,
+                    )
+                } else if file.record.starts_with("renamed ") {
+                    (
+                        "This file was renamed. GitHub lists no changed lines in it.",
+                        false,
+                    )
+                } else {
+                    (
+                        "GitHub lists no changed lines: the file is binary or empty, or only its mode changed.",
+                        false,
+                    )
+                }
+            }
             Kind::Repository => (
                 "This folder is a repository of its own. Open it as a workspace to see its changes.",
                 false,
@@ -94,6 +132,8 @@ struct Section {
     fitted: Option<u64>,
     /// The text that was let go, to know it again.
     left: Option<Id>,
+    /// What stands between its lines.
+    cards: Vec<Card>,
 }
 
 impl Section {
@@ -108,6 +148,7 @@ impl Section {
             body: 0.0,
             fitted: None,
             left: None,
+            cards: vec![],
         }
     }
 
@@ -149,7 +190,7 @@ struct Goal {
     place: Place,
 }
 
-/// The same for a page that is left, to come back to it.
+/// The same for a page that is left, to come back to it: the file, and how many rows below.
 #[derive(Clone)]
 struct Left(String, f64);
 
@@ -192,21 +233,69 @@ pub(crate) struct Stack {
     stray: Option<Box<DiffView>>,
     /// The sections with the two ends of the selected text.
     selected: Option<(usize, usize)>,
+    /// The section and card with what has the keyboard, and that itself.
+    typing: Option<(usize, u64, Id)>,
     pub split: bool,
     pub notes: bool,
     pub previews: Option<PathBuf>,
     pub previewed: Option<String>,
+    /// The file and lines of the review comment that is being written.
+    pub chosen: Option<(String, Lines)>,
+    /// Those that one was asked for.
+    pub picked: Option<(String, Lines)>,
+}
+
+/// The name of a file as this page tells it. In a pull request it is a stranger's: what does
+/// not show is written out.
+fn named<'a>(whole: &Whole, path: &'a str) -> Cow<'a, str> {
+    match whole {
+        Whole::Pull(_) => hidden::reveal(path)
+            .replace(char::is_control, "\u{fffd}")
+            .into(),
+        _ => path.into(),
+    }
 }
 
 /// The header alone. A name's line breaks would be lines of the patch.
-fn heading(file: &whole::File) -> String {
-    let clean = |path: &str| path.replace(char::is_control, "\u{fffd}");
+fn heading(whole: &Whole, file: &whole::File) -> String {
+    let clean = |path: &str| named(whole, path).replace(char::is_control, "\u{fffd}");
     let path = clean(&file.path);
     if file.kind == Kind::Conflict {
         return format!("diff --cc {path}\n");
     }
     let old = file.old_path.as_deref().map_or(path.clone(), clean);
     format!("diff --git a/{old} b/{path}\n")
+}
+
+fn view_of(whole: &Whole, file: &whole::File, text: String) -> DiffView {
+    let name = named(whole, &file.path);
+    let mut view = DiffView::section(text, &name);
+    if matches!(whole, Whole::Pull(_)) {
+        view.commentable(&name);
+    }
+    view
+}
+
+/// GitHub's patch below what Git says before it, with what does not show written out.
+fn pull_text(whole: &Whole, file: &whole::File, patch: &str) -> String {
+    let mut text = heading(whole, file);
+    let old = named(whole, file.old_path.as_deref().unwrap_or(&file.path));
+    let path = named(whole, &file.path);
+    text += &match file.record.split(' ').next().unwrap_or_default() {
+        "added" => "new file\n".to_owned(),
+        "removed" => "deleted file\n".to_owned(),
+        "renamed" => format!("rename from {old}\nrename to {path}\n"),
+        "copied" => format!("copy from {old}\ncopy to {path}\n"),
+        _ => String::new(),
+    };
+    for line in patch.split_inclusive('\n') {
+        // A line ending is a change of its own, which the diff shows.
+        let end = ["\r\n", "\n"].into_iter().find(|end| line.ends_with(end));
+        let end = end.unwrap_or_default();
+        text += &hidden::reveal(&line[..line.len() - end.len()]);
+        text += end;
+    }
+    text
 }
 
 impl Stack {
@@ -232,10 +321,13 @@ impl Stack {
             pictures: Default::default(),
             stray: None,
             selected: None,
+            typing: None,
             split: false,
             notes: false,
             previews: None,
             previewed: None,
+            chosen: None,
+            picked: None,
         };
         stack.refresh(list);
         stack
@@ -245,9 +337,13 @@ impl Stack {
         self.sections.is_empty()
     }
 
-    /// Goes on with the note of the page before, and counts the reads it still has running.
-    pub fn follow(&mut self, old: Self) {
+    /// Goes on with the note of the page before, and counts the reads it still has running. Of
+    /// a pull request the closed folders stay closed too.
+    pub fn follow(&mut self, mut old: Self) {
         self.reads = old.reads.clone();
+        if matches!(self.whole, Whole::Pull(_)) {
+            self.tree.closed = std::mem::take(&mut old.tree.closed);
+        }
         self.stray = old.leave();
     }
 
@@ -347,6 +443,7 @@ impl Stack {
             Some(Seek { section, ..seek })
         });
         self.selected = (self.selected).and_then(|(from, end)| Some((to(&from)?, to(&end)?)));
+        self.typing = (self.typing).and_then(|(i, card, id)| Some((to(&i)?, card, id)));
         self.goal = looked.and_then(|goal| {
             // Without its file the page stays at the next one that is left.
             let next = (goal.section..moved.len()).find(|i| moved[*i].is_some());
@@ -370,10 +467,96 @@ impl Stack {
                     (None, Some(file)) => (file.2, file.3),
                     (None, None) => (0, 0),
                 };
-                (i, section.file.path.clone(), added, removed)
+                let name = named(&self.whole, &section.file.path);
+                (i, name.into_owned(), added, removed)
             })
             .collect();
         self.tree.reset();
+    }
+
+    /// Goes to a file as a click in the tree does.
+    pub fn reveal(&mut self, path: &str) -> bool {
+        let find = |old| {
+            (self.sections.iter()).position(|Section { file, .. }| match old {
+                false => file.path == path,
+                true => file.old_path.as_deref() == Some(path),
+            })
+        };
+        let found = find(false).or_else(|| find(true));
+        if let Some(i) = found {
+            self.go(i, 0, 0);
+        }
+        found.is_some()
+    }
+
+    /// The file at the top of the view, unless that is the page's start.
+    pub fn top(&self) -> Option<&str> {
+        let goal = self.looked_at()?;
+        Some(&self.sections[goal.section].file.path)
+    }
+
+    /// The files marked as viewed, by their place in the list.
+    pub fn viewed(&self) -> &BTreeSet<usize> {
+        &self.viewed
+    }
+
+    /// Tells which of the files that joined the list after `from` others were viewed. Those
+    /// start folded, and so do all if the others are.
+    pub fn joined(&mut self, from: usize, viewed: impl Fn(&str) -> bool) {
+        let folded = self.folded.len() == from && self.viewed.len() < from;
+        for i in from..self.sections.len() {
+            let viewed = viewed(&self.sections[i].file.path);
+            if viewed {
+                self.viewed.insert(i);
+            }
+            if viewed || folded {
+                self.fold(i, true);
+            }
+        }
+    }
+
+    /// Lists only these files in the tree, by their place, or all of them.
+    pub fn list_only(&mut self, files: Option<BTreeSet<usize>>) {
+        self.tree.list_only(files);
+    }
+
+    pub fn reread_pictures(&mut self) {
+        for section in &mut self.sections {
+            if let Some(view) = &mut section.view {
+                view.reread_pictures();
+            }
+        }
+    }
+
+    /// Takes what is to stand between the lines, by the path of its file. What stays the same
+    /// keeps its height. Leaves the ones whose file is not here.
+    pub fn set_cards(&mut self, cards: &mut HashMap<String, Vec<Card>>) {
+        let folded = &self.folded;
+        let own = (self.sections.iter())
+            .map(|section| cards.remove(&section.file.path).unwrap_or_default());
+        let own: Vec<_> = own.collect();
+        for ((i, section), mut now) in self.sections.iter_mut().enumerate().zip(own) {
+            // Something said before the file got its name. Its line is not one of this file, as
+            // another one can have the name now.
+            if let Some(old) = &section.file.old_path {
+                let before = cards.remove(old).unwrap_or_default().into_iter();
+                now.extend(before.map(|card| Card {
+                    under: None,
+                    ..card
+                }));
+            }
+            let known: HashMap<_, _> = section.cards.iter().map(|c| (c.key, c.drawn)).collect();
+            for card in &mut now {
+                card.drawn = known.get(&card.key).copied().flatten();
+            }
+            // One in view gets its new height from its layout, which keeps the lines in place.
+            if section.fitted.is_none() && !folded.contains(&i) {
+                let sum = |cards: &[Card]| cards.iter().map(Card::height).sum::<f32>();
+                let more = sum(&now) - sum(&section.cards);
+                section.height = section.height.map(|height| height + more);
+            }
+            section.cards = now;
+        }
     }
 
     /// The place at the top of the view, unless that is the page's start: what is new there
@@ -381,7 +564,7 @@ impl Stack {
     fn looked_at(&self) -> Option<Goal> {
         let laid = self.tops.len() == self.sections.len() + 1;
         let away = laid && self.offset >= 1.0;
-        self.goal.or_else(|| away.then(|| self.anchor(0.0, 0)))
+        self.goal.or_else(|| away.then(|| self.anchor(0.0)))
     }
 
     fn go(&mut self, section: usize, line: usize, top: usize) {
@@ -516,6 +699,7 @@ impl Stack {
         if self.folded.contains(&i) {
             return row;
         }
+        let cards: f32 = section.cards.iter().map(Card::height).sum();
         let rows = match (&section.patch, section.file.lines) {
             (Patch::Failed(_), _) => 0,
             (Patch::Unread, _) if section.bar.is_some() => 0,
@@ -524,7 +708,7 @@ impl Stack {
             _ if section.file.kind == Kind::Untracked => 5 + section.file.size.unwrap_or(0) / 40,
             _ => 5,
         };
-        row + (rows as f64 * row).max(f64::from(FOOT))
+        row + (rows as f64 * row).max(f64::from(FOOT)) + f64::from(cards)
     }
 
     fn stack_up(&mut self) {
@@ -551,11 +735,13 @@ impl Stack {
     }
 
     /// What stays in place while the heights around it change.
-    fn anchor(&self, height: f64, frame: u64) -> Goal {
+    fn anchor(&self, height: f64) -> Goal {
         let mut section = self.section_at(self.offset);
+        // Another page may have been open since this one was drawn.
+        let last = self.sections.iter().filter_map(|s| s.fitted).max();
         let known = |i: &usize| {
             let section = &self.sections[*i];
-            section.height.is_some() && section.fitted.is_some_and(|last| last + 1 >= frame)
+            section.height.is_some() && section.fitted.is_some() && section.fitted == last
         };
         // Of a file whose height is only guessed, or from an earlier layout, the end is in the
         // wrong place, so rather a header after it, unless its own is still in view.
@@ -591,7 +777,7 @@ impl Stack {
         {
             self.goal = Some(Goal {
                 section,
-                place: Place::Distance(distance),
+                place: Place::Distance(distance * f64::from(self.row)),
             });
         }
     }
@@ -602,8 +788,7 @@ impl Stack {
         if self.tops.len() != self.sections.len() + 1 {
             self.stack_up();
         }
-        let frame = ui.ctx().cumulative_pass_nr();
-        let Goal { section, place } = self.goal.unwrap_or_else(|| self.anchor(height, frame));
+        let Goal { section, place } = self.goal.unwrap_or_else(|| self.anchor(height));
         let line = |stack: &Self, line| {
             let view = stack.sections[section].view.as_ref()?;
             view.place(line).map(f64::from)
@@ -614,7 +799,12 @@ impl Stack {
                 let looked = self.line_at(section, distance);
                 let changed = self.fit(ui, section, size.x);
                 let looked = looked.filter(|_| changed);
-                let now = looked.and_then(|(at, below)| Some(line(self, at)? + below.min(row)));
+                let now = looked.and_then(|(at, below)| {
+                    let view = self.sections[section].view.as_ref()?;
+                    // Of a line only its first row, but all of what stands below it.
+                    let most = if view.has_room(at) { below } else { row };
+                    Some(line(self, at)? + below.min(most))
+                });
                 now.unwrap_or(distance)
             }
             Place::Line(at) => {
@@ -646,11 +836,10 @@ impl Stack {
         view
     }
 
-    /// The line of the patch so far below a section's start, past its header, and how far
-    /// below that line's own start.
+    /// The line of the patch so far below a section's start, and how far below that line's own
+    /// start.
     fn line_at(&self, section: usize, distance: f64) -> Option<(usize, f64)> {
-        let view = self.sections[section].view.as_ref();
-        let view = view.filter(|_| distance > f64::from(self.row))?;
+        let view = self.sections[section].view.as_ref()?;
         let (line, top) = view.line_at(distance as f32)?;
         Some((line, distance - f64::from(top)))
     }
@@ -662,7 +851,9 @@ impl Stack {
     }
 
     fn held(&self, i: usize) -> bool {
-        self.in_selection(i) || (self.sections[i].view.as_ref()).is_some_and(|view| view.held())
+        self.in_selection(i)
+            || self.typing.is_some_and(|(section, ..)| section == i)
+            || (self.sections[i].view.as_ref()).is_some_and(|view| view.held())
     }
 
     fn in_selection(&self, i: usize) -> bool {
@@ -680,9 +871,11 @@ impl Stack {
         let foot = self.foot(i).map_or(0.0, |_| FOOT);
         let waits = foot > 0.0 && self.sections[i].waits();
         let marks = (self.folded.contains(&i), self.viewed.contains(&i));
+        let whole = &self.whole;
         let section = &mut self.sections[i];
         let view = section.view.get_or_insert_with(|| {
-            let mut view = DiffView::section(heading(&section.file), &section.file.path);
+            let text = heading(whole, &section.file);
+            let mut view = view_of(whole, &section.file, text);
             if let Some(file) = view.files.first_mut() {
                 (file.2, file.3) = section.file.lines.unwrap_or_default();
             }
@@ -692,6 +885,14 @@ impl Stack {
         (view.split, view.notes) = (self.split, self.notes);
         view.previews.clone_from(&self.previews);
         view.pictures.share(&self.pictures);
+        if let Some(picker) = &mut view.picker {
+            let chosen = self.chosen.as_ref();
+            let here = chosen.filter(|(path, _)| *path == section.file.path);
+            picker.chosen = here.map(|(_, lines)| *lines);
+        }
+        // Until its lines are here, what belongs to them would stand below the header.
+        let coming = matches!(section.patch, Patch::Unread) && section.bar.is_none();
+        view.set_rooms(if coming { &[] } else { &section.cards });
         view.prepare(ui, width);
         section.body = view.measure(ui, width);
         section.fitted = Some(frame);
@@ -761,7 +962,9 @@ impl Stack {
                 section.patch = Patch::Failed(error.to_string());
                 section.height = None;
                 // The next patch may be another one.
-                self.viewed.remove(&i);
+                if !matches!(self.whole, Whole::Pull(_)) {
+                    self.viewed.remove(&i);
+                }
                 if let Some(old) = old.filter(|old| old.noting()) {
                     self.stray = Some(old);
                 }
@@ -795,7 +998,8 @@ impl Stack {
             }
             (_, old) => {
                 let left = section.left.take();
-                if left.is_some_and(|left| left != Id::new(&read.view.text)) {
+                let same = left.is_none_or(|left| left == Id::new(&read.view.text));
+                if !same && !matches!(self.whole, Whole::Pull(_)) {
                     self.viewed.remove(&i);
                 }
                 let marks = (self.folded.contains(&i), self.viewed.contains(&i));
@@ -889,14 +1093,29 @@ impl Stack {
         );
         Job::start(ctx, move || {
             let _turn = turn;
-            let patch = whole.read(&worktree, &file)?;
-            let text = if patch.text.is_empty() {
-                heading(&file)
-            } else {
-                patch.text
+            let picture =
+                file.patch.is_none() && crate::workbench::is_picture(Path::new(&file.path));
+            let mut patch = match &whole {
+                Whole::Pull(_) if picture => Changes {
+                    text: "Binary files differ\n".to_owned(),
+                    truncated: false,
+                },
+                _ => whole.read(&worktree, &file)?,
             };
-            let mut view = DiffView::section(text, &file.path);
-            view.compare_pictures(&worktree, &whole.source(&file));
+            if matches!(whole, Whole::Pull(_)) {
+                patch.text = pull_text(&whole, &file, &patch.text);
+            } else if patch.text.is_empty() {
+                patch.text = heading(&whole, &file);
+            }
+            let mut view = view_of(&whole, &file, patch.text);
+            match &whole {
+                Whole::Pull(pull) if picture => {
+                    let name = named(&whole, &file.path);
+                    view.show_picture(&worktree, &name, pull.picture(&file));
+                }
+                Whole::Pull(_) => {}
+                _ => view.compare_pictures(&worktree, &whole.source(&file)),
+            }
             view.sync_whitespace(&window);
             view.marks = Some(view.projection.marks(&view.text, &view.lines));
             Ok(Read {
@@ -933,6 +1152,7 @@ impl Stack {
             }
         }
         far.sort_unstable();
+        let pull = matches!(self.whole, Whole::Pull(_));
         while text > TEXT
             && let Some((_, i)) = far.pop()
         {
@@ -940,17 +1160,32 @@ impl Stack {
             text -= view_size(section);
             section.left = section.view.as_ref().map(|view| Id::new(&view.text));
             (section.view, section.patch) = (None, Patch::Unread);
+            if pull && section.file.patch.is_none() {
+                // It may have come from GitHub, which is asked for it on request only.
+                section.bar = Bar::new(&self.whole, &section.file);
+                section.height = None;
+            }
         }
     }
 
     /// Draws the page. Reports a note the user wrote for one of its lines.
     pub fn show(&mut self, ui: &mut Ui, active: bool) -> Option<Note> {
+        self.show_with(ui, active, &mut ())
+    }
+
+    pub fn show_with(
+        &mut self,
+        ui: &mut Ui,
+        active: bool,
+        around: &mut dyn Around,
+    ) -> Option<Note> {
         if self.is_empty() {
             return None;
         }
         let ctx = ui.ctx().clone();
-        let font = theme::editor_font(&ctx, 12.5);
-        self.row = ui.fonts(|fonts| fonts.row_height(&font));
+        self.row = super::row_height(ui);
+        let focused = ctx.memory(|memory| memory.focused());
+        self.typing = self.typing.filter(|(.., id)| focused == Some(*id));
         if self.seen.is_none() && preferences::starts_collapsed(&ctx) {
             self.fold_all(true);
             if let Some((i, _)) = self.at {
@@ -972,8 +1207,8 @@ impl Stack {
         if tree {
             let at = self.at.map(|(i, _)| i);
             let reveal = self.goal.is_some_and(|g| matches!(g.place, Place::Line(_)));
-            let p = theme::palette(&ctx);
-            let chosen = (self.tree).show(ui, &p, &self.files, &self.viewed, at, reveal);
+            let above = |ui: &mut Ui| around.above_tree(ui);
+            let chosen = (self.tree).show(ui, above, &self.files, &self.viewed, at, reveal);
             if let Some(i) = chosen {
                 self.go(i, 0, 0);
             }
@@ -986,9 +1221,10 @@ impl Stack {
         let view = self.settle(ui, content.size());
         let given = self.offset as f32;
         self.seen = Some(given);
-        let Goal { section, place } = self.anchor(0.0, 0);
+        let Goal { section, place } = self.anchor(0.0);
         if let Place::Distance(distance) = place {
-            let left = Left(self.files[section].1.clone(), distance);
+            let rows = distance / f64::from(self.row);
+            let left = Left(self.files[section].1.clone(), rows);
             ctx.data_mut(|data| data.insert_temp(id, left));
         }
         let mut note = None;
@@ -999,7 +1235,7 @@ impl Stack {
             .show_viewport(ui, |ui, _| {
                 ui.set_height(self.tops[count] as f32);
                 ui.set_clip_rect(ui.clip_rect().intersect(content));
-                note = self.draw(ui, content, &view, active);
+                note = self.draw(ui, content, &view, active, around);
             });
         let near = self.within(self.offset - height, self.offset + 2.0 * height);
         self.start_reads(&ctx, view, near.clone());
@@ -1013,6 +1249,7 @@ impl Stack {
         content: Rect,
         view: &Range<usize>,
         active: bool,
+        around: &mut dyn Around,
     ) -> Option<Note> {
         let noting = |section: &Section| section.view.as_ref().is_some_and(|v| v.noting());
         let writes = self.sections.iter().position(noting);
@@ -1032,14 +1269,18 @@ impl Stack {
             }
             // The same IDs whichever sections are before it.
             ui.skip_ahead_auto_ids(salt.wrapping_sub(next));
-            next = salt.wrapping_add(1);
+            next = salt.wrapping_add(2);
             let mut child = ui.new_child(UiBuilder::new().max_rect(rect));
+            let mut cards = ui.new_child(UiBuilder::new().max_rect(rect));
             if away {
                 child.set_clip_rect(rect);
             }
             // One note at a time, wherever it is.
             let active = active && !stray && writes.is_none_or(|writes| writes == i);
             note = self.draw_section(&mut child, i, rect, active).or(note);
+            if !away {
+                self.draw_cards(&mut cards, i, content, around);
+            }
         }
         if let Some(stray) = &mut self.stray {
             note = stray.comments.compose_alone(ui, active).or(note);
@@ -1061,6 +1302,12 @@ impl Stack {
         if let Some(path) = view.previewed.take() {
             self.previewed = Some(path);
         }
+        if let Some(lines) = view.picked.take() {
+            self.picked = Some((section.file.path.clone(), lines));
+        }
+        if std::mem::take(&mut view.copied) {
+            toast::copy(ui.ctx(), &section.file.path, "file path");
+        }
         let mut clicked = false;
         if let Some((text, button, failed)) = self.foot(i) {
             let file = &self.sections[i].file;
@@ -1070,11 +1317,12 @@ impl Stack {
                 .max_rect(room.shrink2(vec2(12.0, 0.0)))
                 .layout(layout);
             let ui = &mut ui.new_child(builder.id_salt((&file.path, file.kind, "foot")));
+            let path = &self.files[i].1;
             clicked = button.is_some_and(|label| {
                 let button = controls::ghost_button(ui, true, label);
-                let name = || format!("{label}: {}", file.path);
+                let name = || format!("{label}: {path}");
                 button.widget_info(|| WidgetInfo::labeled(WidgetType::Button, true, name()));
-                button.on_hover_text(&file.path).clicked()
+                button.on_hover_text(path).clicked()
             });
             let text = egui::RichText::new(text).size(12.0);
             let text = if failed {
@@ -1094,6 +1342,59 @@ impl Stack {
             ui.ctx().request_repaint();
         }
         note
+    }
+
+    /// Draws what stands between the lines of a section. What is less than a view away is drawn
+    /// once, out of sight, so that its height is known before it comes into view. One that is
+    /// typed in is always drawn, or egui would take the keyboard from it.
+    fn draw_cards(&mut self, ui: &mut Ui, i: usize, content: Rect, around: &mut dyn Around) {
+        let near = content.expand2(vec2(0.0, content.height()));
+        let section = &mut self.sections[i];
+        let Some(view) = &section.view else { return };
+        let focused = ui.memory(|memory| memory.focused());
+        let mut moved = false;
+        let mut next = 0usize;
+        for room in &view.rooms {
+            let Some(band) = room.band else { continue };
+            let key = room.card.key;
+            let typing = self.typing.is_some_and(|(_, card, _)| card == key);
+            let seen = band.intersects(content);
+            if !seen && !typing && (room.card.drawn.is_some() || !band.intersects(near)) {
+                continue;
+            }
+            let min = band.min + vec2(ranges::GUTTER, 6.0);
+            let width = (band.width() - ranges::GUTTER - 12.0).clamp(1.0, CARD);
+            // The same IDs whichever cards are drawn before it.
+            ui.skip_ahead_auto_ids((key as usize).wrapping_sub(next));
+            next = (key as usize).wrapping_add(1);
+            let mut builder = UiBuilder::new()
+                .id_salt(("card", key))
+                .max_rect(Rect::from_min_size(min, vec2(width, f32::INFINITY)))
+                .layout(Layout::top_down(Align::Min));
+            // Tab must not lead to what is not seen.
+            builder.disabled = !seen && !typing;
+            let mut child = ui.new_child(builder);
+            child.set_clip_rect(ui.clip_rect().intersect(band));
+            around.card(&mut child, key, room.placed);
+            let shown = child.min_rect().intersect(content);
+            let inside = |id: &Id| {
+                let found = ui.ctx().read_response(*id);
+                found.is_some_and(|found| found.rect.intersects(shown))
+            };
+            if let Some(id) = focused.filter(inside) {
+                self.typing = Some((i, key, id));
+            }
+            let height = (child.min_rect().height() + 12.0).ceil();
+            if let Some(card) = section.cards.iter_mut().find(|card| card.key == key)
+                && card.drawn != Some(height)
+            {
+                card.drawn = Some(height);
+                moved = true;
+            }
+        }
+        if moved {
+            ui.ctx().request_repaint();
+        }
     }
 }
 
@@ -1116,6 +1417,7 @@ impl Stack {
             size: None,
             record: text.clone(),
             written: None,
+            patch: None,
         });
         let list = List {
             whole: Whole::Unstaged,
@@ -1128,15 +1430,6 @@ impl Stack {
             section.patch = Patch::Read { truncated: false };
         }
         stack
-    }
-
-    /// Goes to a file as a click in the tree does.
-    pub fn reveal(&mut self, path: &str) -> bool {
-        let found = self.files.iter().position(|file| file.1 == path);
-        if let Some(i) = found {
-            self.go(i, 0, 0);
-        }
-        found.is_some()
     }
 
     pub fn noting_on(note: Note) -> Self {
@@ -1162,6 +1455,8 @@ impl Stack {
     }
 }
 
+#[cfg(test)]
+mod pull_tests;
 #[cfg(test)]
 mod tests;
 
@@ -1199,7 +1494,7 @@ impl DiffView {
     }
 
     /// How far down a line of the patch was laid out.
-    fn place(&self, line: usize) -> Option<f32> {
+    pub(super) fn place(&self, line: usize) -> Option<f32> {
         let raw = &self.shown.as_ref()?.raw;
         let mut line = raw.iter().position(|raw| *raw == line)?;
         let galley = if self.split {
@@ -1221,7 +1516,7 @@ impl DiffView {
     }
 
     /// The line of the patch that was laid out so far down, and where it starts.
-    fn line_at(&self, height: f32) -> Option<(usize, f32)> {
+    pub(super) fn line_at(&self, height: f32) -> Option<(usize, f32)> {
         let raw = &self.shown.as_ref()?.raw;
         let galley = if self.split {
             &self.sides.as_ref()?.1
@@ -1230,17 +1525,29 @@ impl DiffView {
         };
         let rows = &galley.as_ref()?.3.rows;
         let within = rows.partition_point(|row| row.pos.y <= height);
-        let (mut line, mut top) = (0, 0.0);
-        for pair in rows.get(..within)?.windows(2) {
-            if pair[0].row.ends_with_newline {
-                (line, top) = (line + 1, pair[1].pos.y);
+        let shown = |line: usize| {
+            if !self.split {
+                return Some(line);
             }
-        }
-        if self.split {
             let sides = &self.sides.as_ref()?.0;
             let side = |lines: &[Option<usize>]| lines.get(line).copied().flatten();
-            line = side(&sides.modified).or_else(|| side(&sides.removed))?;
+            side(&sides.modified).or_else(|| side(&sides.removed))
+        };
+        // What stands below a line counts as a part of it.
+        let below = |line| {
+            let rows = self.shown.as_ref().zip(shown(line));
+            rows.is_some_and(|(rows, line)| rows.room(line).is_some())
+        };
+        let (mut line, mut top, mut next) = (0, 0.0, 0);
+        for pair in rows.get(..within)?.windows(2) {
+            if pair[0].row.ends_with_newline {
+                next += 1;
+                if !below(next) {
+                    (line, top) = (next, pair[1].pos.y);
+                }
+            }
         }
+        let line = shown(line)?;
         Some((*raw.get(line)?, top))
     }
 
@@ -1262,6 +1569,7 @@ impl DiffView {
 
     /// Whether something would end if this was not drawn: a note, a selection or a large picture.
     fn held(&self) -> bool {
-        self.comments.held() || self.pictures.large()
+        let picks = self.picker.as_ref().is_some_and(|picker| picker.dragging());
+        self.comments.held() || self.pictures.large() || picks
     }
 }
