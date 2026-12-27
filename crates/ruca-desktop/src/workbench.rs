@@ -3429,6 +3429,11 @@ impl Desktop {
                 // press can place the caret. Only the front document can mutate, and not
                 // one opened anyway: its edits could never be saved.
                 let source = id.with("source");
+                let caret = |ui: &Ui| {
+                    egui::TextEdit::load_state(ui.ctx(), source)
+                        .and_then(|state| state.cursor.char_range())
+                };
+                let before = caret(ui);
                 let typed =
                     focused && typing::keys(ui, source, &doc.path, &mut doc.text, doc.read_only);
                 let mut background;
@@ -3446,8 +3451,9 @@ impl Desktop {
                     && ui.memory(|m| m.has_focus(id.with("source")))
                     && !egui::Popup::is_any_open(ui.ctx())
                     && markdown_notes::shortcut(ui);
-                let caret = egui::TextEdit::load_state(ui.ctx(), id.with("source"))
-                    .and_then(|state| state.cursor.char_range());
+                let caret = caret(ui);
+                // One of `typing`'s keys only selects.
+                let keyed = typed || caret != before;
                 let mut output = egui::TextEdit::multiline(text)
                     .id(id.with("source"))
                     .code_editor()
@@ -3514,7 +3520,7 @@ impl Desktop {
                 if folding {
                     folds.uncover(ui, &output);
                 }
-                wrap.follow(parent, &output, caret, typed || folds.follow() || jumped);
+                wrap.follow(parent, &output, caret, keyed || folds.follow() || jumped);
                 let response = output.response.labelled_by(title);
                 if focused && response.changed() {
                     edited = true;
@@ -3702,7 +3708,12 @@ impl Desktop {
                     ui.set_clip_rect(clip);
                 }
                 let painter = ui.painter_at(text_clip);
+                // The ends of the selection are known. In a long line it takes a while to find them.
                 let ends = look.ends;
+                let place = |at: usize| {
+                    let known = ends.iter().flatten().find(|end| end.char == at);
+                    known.map_or_else(|| laid.place(at), |end| *end)
+                };
                 painter.set(marks, egui::Shape::Vec(look.finish(ui, text_clip, shapes)));
                 if let Some(line) = toggled {
                     folds.toggle(line, &output.galley, &mut output.state);
@@ -3725,6 +3736,8 @@ impl Desktop {
                     });
                     let [from, to] = gone.unwrap_or([from, to]);
                     wrap.reveal(parent, from, to);
+                    // The cursor and its line were painted before it went there.
+                    ui.ctx().request_repaint();
                 }
                 // egui's field collapses the selection on a right press: the one from before
                 // is put back, for the menu to act on.
@@ -3752,7 +3765,7 @@ impl Desktop {
                     let end = output
                         .galley
                         .pos_from_cursor(egui::text::CCursor::new(last));
-                    let [from, to] = range.sorted_cursors().map(|at| laid.place(at.index));
+                    let [from, to] = range.sorted_cursors().map(|at| place(at.index));
                     (added_to_chat, selection_note) = markdown_notes::Source {
                         path: &doc.path,
                         text,
@@ -3767,12 +3780,10 @@ impl Desktop {
                 // The next step starts from where the cursor is, focused or not.
                 let caret = output.state.cursor.char_range()?;
                 if let Some(find) = &mut view.find {
-                    let [start, end] = caret.sorted_cursors().map(|at| laid.place(at.index).byte);
+                    let [start, end] = caret.sorted_cursors().map(|at| place(at.index).byte);
                     find.cursor = start..end;
                 }
-                let caret = caret.primary.index;
-                let known = ends.and_then(|ends| ends.into_iter().find(|end| end.char == caret));
-                Some(known.unwrap_or_else(|| laid.place(caret)))
+                Some(place(caret.primary.index))
             },
         );
         wrap.finish(ui);

@@ -1,7 +1,7 @@
 //! Reads JSON the way Monaco does: it goes on behind an error, to find those after it too.
 //! There is no recursion, since a file can open millions of brackets.
 use regex::Regex;
-use std::{collections::HashSet, ops::Range, sync::LazyLock};
+use std::{borrow::Cow, collections::HashSet, ops::Range, sync::LazyLock};
 
 /// Reading ends with this many problems. The list shows no more, as Orca's does.
 pub(super) const MOST: usize = 100;
@@ -66,6 +66,13 @@ pub(super) fn problems(text: &str, comments: bool) -> Vec<Problem> {
     found
 }
 
+/// The key a string stands for: `"\u0061"` is `"a"`, too.
+fn key(string: &str) -> Cow<'_, str> {
+    let escaped = string.contains('\\');
+    let read = escaped.then(|| serde_json::from_str(string).ok()).flatten();
+    read.map_or(Cow::Borrowed(string.trim_matches('"')), Cow::Owned)
+}
+
 impl<'a> Reader<'a> {
     fn problem(&mut self, at: Range<usize>, warning: bool, message: &'static str) {
         // One place has one problem, the first that was found.
@@ -86,7 +93,7 @@ impl<'a> Reader<'a> {
         // What is open, a brace or a bracket, with a number of its own.
         let mut open: Vec<(bool, u32)> = vec![];
         let mut opened = 0;
-        let mut keys: HashSet<(u32, &'a str)> = HashSet::new();
+        let mut keys: HashSet<(u32, Cow<'a, str>)> = HashSet::new();
         let (mut token, mut at) = self.token();
         if token == Token::End {
             return;
@@ -185,11 +192,10 @@ impl<'a> Reader<'a> {
                     !goes_on
                 }
                 (Next::Key { .. }, Token::String) => {
-                    let key = (
-                        open.last().map_or(0, |(_, own)| *own),
-                        &self.text[at.clone()],
-                    );
-                    if !keys.insert(key) {
+                    let object = open.last().map_or(0, |(_, own)| *own);
+                    let key = key(&self.text[at.clone()]);
+                    // Files without comments have them behind this key, as often as they like.
+                    if key != "//" && !keys.insert((object, key)) {
                         self.problem(at.clone(), true, "Duplicate object key.");
                     }
                     next = Next::Colon;
@@ -401,7 +407,7 @@ mod tests {
 
     #[test]
     fn each_problem_is_named_at_its_place() {
-        let cases: [(&str, &[(&str, &str)]); 21] = [
+        let cases: [(&str, &[(&str, &str)]); 23] = [
             ("", &[]),
             ("\n", &[]),
             ("{\"한\": [1, \"\\u00e9\\n\", {}]}\r\n", &[]),
@@ -415,6 +421,13 @@ mod tests {
                 "{\"a\": 1, \"a\": 2}",
                 &[("\"a\"", "Duplicate object key.")],
             ),
+            // It is what a key stands for that counts.
+            (
+                "{\"/\\u0061\": 1, \"\\/a\": 2, \"\\\\u0061\": 3}",
+                &[("\"\\/a\"", "Duplicate object key.")],
+            ),
+            // How a file without comments has them.
+            ("{\"//\": \"one\", \"//\": \"two\"}", &[]),
             // The same key in another object.
             ("[{\"a\": 1}, {\"a\": {\"a\": 2}}]", &[]),
             (

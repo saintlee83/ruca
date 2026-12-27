@@ -7,6 +7,9 @@ use unicode_normalization::UnicodeNormalization as _;
 
 /// How much of a line is read on both sides, in bytes, to tell what a character is there for.
 const MARGIN: usize = 200;
+/// How far around a fullwidth sign a letter of Chinese, Japanese or Korean is looked for, also in
+/// other lines: `10：00～12：00` has none of its own.
+const NEAR: usize = 1000;
 
 // The letters of a script in one row, and what each looks like below it.
 const CYRILLIC: [&str; 2] = [
@@ -167,8 +170,13 @@ pub(super) fn find(text: &str, part: Range<usize>, alike: bool) -> Vec<Mark> {
     if !text[part.clone()].contains(suspect) {
         return vec![];
     }
-    let line = around(text, part.clone(), MARGIN);
-    let (from, text) = (line.start, &text[line]);
+    let near = text.floor_char_boundary(part.start.saturating_sub(NEAR))
+        ..text.ceil_char_boundary((part.end + NEAR).min(text.len()));
+    // A row can end with its line break, behind which another line begins.
+    let end = part.end - usize::from(text[part.clone()].ends_with('\n'));
+    let line = around(text, part.start..end, MARGIN);
+    let (whole, from, text) = (text, line.start, &text[line]);
+    let near = whole[near].contains(wide);
     let wide = text.contains(wide) || !text.contains(|c: char| c.is_ascii_alphanumeric());
     // Letters that no Latin one looks like: words beside them are written in that script.
     let cyrillic = |c: char| matches!(c, '\u{400}'..='\u{52F}') && like(c).is_none();
@@ -185,13 +193,15 @@ pub(super) fn find(text: &str, part: Range<usize>, alike: bool) -> Vec<Mark> {
             end = at + word.len().max(c.len_utf8());
         }
         let why = if line_break(c) {
-            let ends_line = c == '\r' && text[at + 1..].starts_with('\n');
+            let ends_line = c == '\r' && whole[from + at + 1..].starts_with('\n');
             (!ends_line).then_some(Why::Hidden(Kind::Control))
         } else if let Some(name) = space(c) {
             (c != '\u{3000}' || !wide).then_some(Why::Space(name))
         } else if alike && let Some((like, name)) = like(c) {
             let misleads = match c {
-                '\u{FF01}'..='\u{FF5E}' => !wide,
+                '\u{FF01}'..='\u{FF5E}' => !wide && !near,
+                // The character sets of the three languages have these signs, too.
+                '\u{2010}' | '\u{2212}' | '\u{2215}' | '\u{2223}' | '\u{2236}' => !wide,
                 '\u{400}'..='\u{52F}' => latin || !cyrillic,
                 '\u{370}'..='\u{58F}' if c.is_alphabetic() => latin,
                 _ => true,
@@ -215,14 +225,18 @@ pub(super) fn find(text: &str, part: Range<usize>, alike: bool) -> Vec<Mark> {
 mod tests {
     use super::*;
 
+    /// What is said of `text`, whose lines are read one by one, each with its line break.
     fn said(text: &str, alike: bool) -> Vec<String> {
-        let found = find(text, 0..text.len(), alike).into_iter();
-        found
-            .map(|mark| {
-                assert!(text[mark.at..].starts_with(mark.char));
-                mark.to_string()
-            })
-            .collect()
+        let mut at = 0;
+        let rows = text.split_inclusive('\n').flat_map(|line| {
+            at += line.len();
+            find(text, at - line.len()..at, alike)
+        });
+        rows.map(|mark| {
+            assert!(text[mark.at..].starts_with(mark.char));
+            mark.to_string()
+        })
+        .collect()
     }
 
     #[test]
@@ -236,12 +250,14 @@ mod tests {
             "\u{1112}\u{1161}\u{11AB}\u{1100}\u{1173}\u{11AF}.txt",
             "調用（foo）　次の行：「カタカナ」、ＡＢＣ！",
             "ＡＢＣ　１２３",
+            "# 予定\n10：00～12：00\nTEL：03‐1234−5678、比分 3∶2",
+            "ok: 'OK！',\ncancel: '취소',",
             "👨\u{200D}👩\u{200D}👧 👩🏽\u{200D}💻 🏳\u{FE0F}\u{200D}🌈 1\u{FE0F}\u{20E3} ❤\u{FE0F} 🇰🇷",
             "// Сообщение о росте, а также HTTP-запрос",
             "Δx = α + β·ν, μs, π, λ",
             "می\u{200C}خواهم \u{200F}שלום",
             "naïve café – “quoted” … ½ × 3² → ½",
-            "a\tb\r\nc",
+            "a\tb\r\nc\r\n",
         ] {
             assert_eq!(said(text, true), [""; 0], "{text:?}");
         }
@@ -275,6 +291,20 @@ mod tests {
                 "\u{441} = 1",
                 "U+0441 Cyrillic letter: it looks like c (U+0063)",
             ),
+            // The Russian is in the line below.
+            (
+                "\u{441} = 1\n// имя",
+                "U+0441 Cyrillic letter: it looks like c (U+0063)",
+            ),
+            // In code a wide space is one, whatever the lines beside it are written in.
+            (
+                "a =\u{3000}1;\n// 주석",
+                "U+3000 ideographic space: it is not an ordinary space",
+            ),
+            (
+                "a \u{2212} 1;\n// 주석",
+                "U+2212 minus sign: it looks like - (U+002D)",
+            ),
             ("f\u{3BF}o", "U+03BF Greek letter: it looks like o (U+006F)"),
             (
                 "a \u{2212} b",
@@ -301,12 +331,13 @@ mod tests {
 
     #[test]
     fn a_part_is_read_with_the_line_around_it() {
-        let text = "한글 \u{FF08}\nfoo\u{FF08}\u{200B}";
-        let marks = |part: Range<usize>| find(text, part, true).len();
-        // The Hangul is in the line of the first one only.
+        let text = format!("한글 \u{2212}{}\nfoo\u{FF08}\u{200B}", " ".repeat(NEAR));
+        let marks = |part: Range<usize>| find(&text, part, true).len();
+        // The Hangul is in the line of the first one, and far from the second.
         assert_eq!(marks(7..10), 0);
-        assert_eq!(marks(11..17), 1);
-        assert_eq!(marks(17..20), 1);
-        assert_eq!(marks(11..20), 2);
+        let foo = 11 + NEAR;
+        assert_eq!(marks(foo..foo + 6), 1);
+        assert_eq!(marks(foo + 6..foo + 9), 1);
+        assert_eq!(marks(foo..foo + 9), 2);
     }
 }

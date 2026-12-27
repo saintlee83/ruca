@@ -1,8 +1,9 @@
 //! The keys that act on whole lines, wherever in them the caret is.
 use super::{
+    brackets::select,
     find_keys::copied,
     typing::{COMMAND, NONE, Press, SHIFT, UNDO, compose, open, press, set, shown, table},
-    *,
+    word_wrap, *,
 };
 use crate::shortcuts::{Bound, Chord};
 
@@ -24,6 +25,13 @@ fn clip(h: &mut Window, event: Event) -> Option<String> {
 fn read_only(h: &mut Window, on: bool) {
     let explorer = h.state_mut().explorer.as_mut().unwrap();
     explorer.documents[1].read_only = on;
+}
+
+/// Cmd/Ctrl+L usually shows the right sidebar, as in Orca.
+fn give_up_sidebar_key(h: &mut Window) {
+    let keys = &mut h.state_mut().settings.shortcuts;
+    let sidebar = shortcuts::name(Command::ToggleRightSidebar);
+    keys.insert(sidebar, Bound::Many(vec![]));
 }
 
 #[test]
@@ -136,9 +144,7 @@ fn the_keys_wait_for_an_input_method_and_give_way_to_commands() -> io::Result<()
     press(&mut h, SELECT);
     assert!(h.state().right_sidebar_open);
     assert_eq!(shown(&h, "code.rs"), "one\nt|wo\nthree\n");
-    let keys = &mut h.state_mut().settings.shortcuts;
-    let sidebar = shortcuts::name(Command::ToggleRightSidebar);
-    keys.insert(sidebar, Bound::Many(vec![]));
+    give_up_sidebar_key(&mut h);
     for read in [true, false] {
         read_only(&mut h, read);
         for (before, after) in [
@@ -171,4 +177,35 @@ fn the_keys_wait_for_an_input_method_and_give_way_to_commands() -> io::Result<()
     assert_eq!(texts(&h)[1], "one\ntwo");
     press(&mut h, (NONE, Key::Escape));
     Ok(())
+}
+
+#[test]
+fn the_view_goes_along_as_lines_are_selected() -> io::Result<()> {
+    for wrap in [true, false] {
+        let dir = tempfile::tempdir()?;
+        let mut h = word_wrap::open(dir.path(), &"line\n".repeat(300), wrap)?;
+        give_up_sidebar_key(&mut h);
+        select(&mut h, word_wrap::NAME, 0, 0);
+        for _ in 0..100 {
+            press(&mut h, SELECT);
+        }
+        h.run_steps(20);
+        let selected = shown(&h, word_wrap::NAME);
+        assert!(selected.starts_with('^') && selected.find('|') == Some(501));
+        // The line behind them is in view.
+        let pane = word_wrap::pane(&h);
+        assert!(
+            pane.y_range()
+                .contains(word_wrap::number(&h, 101).center().y)
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn a_letter_typed_with_ctrl_and_alt_cuts_no_line() {
+    let ctx = egui::Context::default();
+    let cut = |keys| egui_winit::clipboard::copy_cut_event(&ctx, Key::X, None, keys, false);
+    assert_eq!(cut(COMMAND), Some(Event::Cut));
+    assert_eq!(cut(COMMAND | Modifiers::ALT), None);
 }

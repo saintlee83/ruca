@@ -67,7 +67,7 @@ fn pattern(ctx: &Context, id: Id, text: &str, word: bool, case: bool) -> Option<
 pub(super) struct Look {
     id: Id,
     p: theme::Palette,
-    /// The start and end of the selection. In a long line it takes a while to find them.
+    /// The start and end of the selection.
     pub ends: Option<[Place; 2]>,
     /// The line with the cursor, unless something is selected.
     line: Option<usize>,
@@ -230,7 +230,7 @@ impl Look {
                 let at = place(start..end, 6.);
                 let color = problem.color(&self.p);
                 self.over.push(wave(at, color));
-                let said = vec![problem.message.to_owned()];
+                let said = vec![problem.to_string()];
                 say(&mut self.said, self.pointer, at, said);
             }
         }

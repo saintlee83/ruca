@@ -24,7 +24,9 @@ events. No clipboard contents are captured by this hook.
 
 Command+Option+C, or Ctrl+Alt+C elsewhere, is no Copy command but a key press
 like any other: the editor and Explorer have a shortcut on it, and Settings
-could not record it as long as it arrived without its key.
+could not record it as long as it arrived without its key. The same goes for X:
+Ctrl+Alt+X writes a letter on a Polish keyboard, and Cut takes a whole line in
+the editor when nothing is selected.
 
 If Wayland has no native file clipboard backend, an explicit Explorer
 copy requests a single keyed fingerprint of the text already on the

@@ -85,6 +85,18 @@ fn until(h: &mut Window, mut done: impl FnMut(&Window) -> bool) {
     panic!("this did not come");
 }
 
+/// Goes on as the window does, until no frame is asked for at once.
+fn settle(h: &mut Window) {
+    for _ in 0..200 {
+        h.step();
+        let window = &h.output().viewport_output[&egui::ViewportId::ROOT];
+        if window.repaint_delay > Duration::ZERO {
+            return;
+        }
+    }
+    panic!("there is always another frame");
+}
+
 #[test]
 fn the_line_with_the_cursor_and_the_other_places_of_a_word_are_marked() -> io::Result<()> {
     let dir = tempfile::tempdir()?;
@@ -264,9 +276,13 @@ fn the_problems_of_a_json_file_are_marked_and_lead_to_their_places() -> io::Resu
     let red = palette(&h).destructive;
     until(&mut h, |h| h.query_by_label("JSON problems (1)").is_some());
     assert_eq!(waves(&h, red), 1);
+    let first = band(&h)[0][0].y;
     h.get_by_label("JSON problems (1)").click();
     h.run_steps(4);
     h.get_by_label("2:9  Trailing comma.").click();
+    settle(&mut h);
+    // The lit line goes along, though nothing had to scroll.
+    assert!(band(&h)[0][0].y > first + 5.);
     h.run_steps(4);
     assert!(h.query_by_label("2:9  Trailing comma.").is_none());
     assert!(source(&h, "data.json").has_focus());
@@ -309,8 +325,20 @@ fn the_problems_of_a_json_file_are_marked_and_lead_to_their_places() -> io::Resu
     assert_eq!([waves(&h, red), waves(&h, warning)], [0, 2]);
     h.get_by_label("JSON problems (2)").click();
     h.run_steps(4);
-    h.get_by_label("2:11  Duplicate object key.");
-    h.get_by_label("2:17  Trailing comma.");
+    h.get_by_label("2:11  Warning: Duplicate object key.");
+    h.get_by_label("2:17  Warning: Trailing comma.");
+    // The lines are counted once, and not in each frame.
+    let id = editor_view::id(
+        h.state().workspace.as_ref().unwrap(),
+        Path::new("tsconfig.json"),
+    );
+    let places = |h: &Window| {
+        let kept = text_layout::Kept::load(&h.ctx, id);
+        kept.problems.places.expect("the list is open")
+    };
+    let counted = places(&h);
+    h.run_steps(3);
+    assert!(Arc::ptr_eq(&counted, &places(&h)));
     // No other file is read as JSON.
     let mut h = open(&dir.path().join("three"), "code.rs", "{,}")?;
     h.run_steps(8);

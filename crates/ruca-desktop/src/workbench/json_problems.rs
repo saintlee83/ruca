@@ -15,6 +15,7 @@ use egui::{
 };
 use regex::Regex;
 use std::{
+    fmt,
     ops::Range,
     path::Path,
     sync::{Arc, LazyLock, Mutex, PoisonError},
@@ -61,6 +62,8 @@ struct Work {
 #[derive(Clone, Default)]
 pub(crate) struct Problems {
     pub found: Arc<Vec<Problem>>,
+    /// The lines and columns they begin in, counted once the list is open: that reads the text.
+    pub places: Option<Arc<Vec<[usize; 2]>>>,
     /// The text they lie in, and whether they were read from just this one.
     text: Option<Arc<LayoutJob>>,
     fresh: bool,
@@ -88,6 +91,7 @@ impl Problems {
             if let Some(found) = job {
                 // A worker that failed would fail again.
                 self.found = Arc::new(found.unwrap_or_default());
+                self.places = None;
                 self.text = Some(text.clone());
                 self.fresh = true;
                 self.work = None;
@@ -97,6 +101,7 @@ impl Problems {
         if let Some(before) = self.text.replace(text.clone()) {
             if !Arc::ptr_eq(&before, text) && before.text != text.text {
                 self.follow(&before.text, &text.text);
+                self.places = None;
                 self.fresh = false;
                 self.changed = now;
             }
@@ -137,7 +142,7 @@ impl Problems {
     }
 
     /// Orca's button in the corner of `pane`, with the list of problems behind it.
-    pub fn show(&self, ui: &mut Ui, id: Id, pane: Rect, text: &str) {
+    pub fn show(&mut self, ui: &mut Ui, id: Id, pane: Rect, text: &str) {
         if self.found.is_empty() {
             return;
         }
@@ -172,20 +177,12 @@ impl Problems {
                     ui.weak(format!("The first {count} are shown."));
                 }
                 ScrollArea::vertical().max_height(256.).show(ui, |ui| {
-                    let (mut line, mut column, mut counted) = (1, 1, 0);
-                    for problem in self.found.iter() {
+                    let places = self
+                        .places
+                        .get_or_insert_with(|| Arc::new(places(text, &self.found)));
+                    for (problem, [line, column]) in self.found.iter().zip(places.iter()) {
                         let start = problem.at.start;
-                        let Some(passed) = text.get(counted..start) else {
-                            continue;
-                        };
-                        if let Some(last) = passed.rfind('\n') {
-                            line += passed.bytes().filter(|byte| *byte == b'\n').count();
-                            column = 1 + passed[last + 1..].chars().count();
-                        } else {
-                            column += passed.chars().count();
-                        }
-                        counted = start;
-                        let said = format!("{line}:{column}  {}", problem.message);
+                        let said = format!("{line}:{column}  {problem}");
                         let icon = if problem.warning {
                             Icon::AlertTriangle
                         } else {
@@ -199,6 +196,31 @@ impl Problems {
                     }
                 });
             });
+    }
+}
+
+/// The line and the column each problem begins in, counted from one.
+fn places(text: &str, found: &[Problem]) -> Vec<[usize; 2]> {
+    let (mut line, mut column, mut counted) = (1, 1, 0);
+    let place = |problem: &Problem| {
+        let passed = text.get(counted..problem.at.start).unwrap_or_default();
+        counted = problem.at.start;
+        if let Some(last) = passed.rfind('\n') {
+            line += passed.matches('\n').count();
+            column = 1 + passed[last + 1..].chars().count();
+        } else {
+            column += passed.chars().count();
+        }
+        [line, column]
+    };
+    found.iter().map(place).collect()
+}
+
+/// Not only its color tells a warning from an error.
+impl fmt::Display for Problem {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let warning = if self.warning { "Warning: " } else { "" };
+        write!(f, "{warning}{}", self.message)
     }
 }
 
