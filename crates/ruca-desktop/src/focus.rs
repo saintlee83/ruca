@@ -141,12 +141,16 @@ pub fn menu_key(response: &Response, popup: Id) {
 /// Whether the pointer or, with the keys in use, the focus is in `rect`: for the buttons a row
 /// shows only then. The focus is the one of the last frame, so that Tab finds them drawn.
 pub fn within(ui: &Ui, rect: Rect) -> bool {
-    ui.rect_contains_pointer(rect)
-        || ui.data_mut(|d| {
-            let state = d.get_temp_mut_or_default::<State>(state_id());
-            let held = state.last.filter(|_| state.keys);
-            held.is_some_and(|h| h.layer == ui.layer_id() && rect.contains(h.rect.center()))
-        })
+    ui.rect_contains_pointer(rect) || keys_within(ui, rect)
+}
+
+/// Whether the keys are in use and the focus is in `rect`.
+pub fn keys_within(ui: &Ui, rect: Rect) -> bool {
+    ui.data_mut(|d| {
+        let state = d.get_temp_mut_or_default::<State>(state_id());
+        let held = state.last.filter(|_| state.keys);
+        held.is_some_and(|h| h.layer == ui.layer_id() && rect.contains(h.rect.center()))
+    })
 }
 
 /// Marks a handle that is only dragged by the pointer but has keys of its own, so that Tab

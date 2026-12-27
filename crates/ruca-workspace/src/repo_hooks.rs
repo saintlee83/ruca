@@ -41,6 +41,9 @@ pub struct Hooks {
     pub setup: Option<CommandText>,
     pub archive: Option<CommandText>,
     pub issue_command: Option<CommandText>,
+    /// The issue command of the repository, also where this profile has its own in its place.
+    #[serde(skip)]
+    pub shared_issue_command: Option<CommandText>,
 }
 
 pub(crate) fn read(dir: &Dir, name: &str, limit: usize) -> io::Result<Option<String>> {
@@ -143,17 +146,18 @@ fn worktree_of(project: &Project, target: &Path) -> io::Result<PathBuf> {
     Ok(target)
 }
 
-/// The part of the desktop's own settings that decides about a project's setup script.
+/// The part of the desktop's own settings that decides which scripts run for a project.
 #[derive(Default, Deserialize)]
 #[serde(default)]
 struct Desktop {
-    settings: DesktopSetup,
+    settings: DesktopScripts,
 }
 #[derive(Default, Deserialize)]
 #[serde(default)]
-struct DesktopSetup {
+struct DesktopScripts {
     local_setup: BTreeMap<String, String>,
     skip_setup: BTreeSet<String>,
+    local_archive: BTreeMap<String, String>,
 }
 fn command(source: &'static str, value: Option<String>) -> io::Result<Option<CommandText>> {
     let Some(text) = value else { return Ok(None) };
@@ -193,6 +197,7 @@ impl Store {
             setup: command("orca.yaml", cfg.scripts.setup)?,
             archive: command("orca.yaml", cfg.scripts.archive)?,
             issue_command: command("orca.yaml", cfg.issue_command)?,
+            shared_issue_command: None,
         })
     }
 
@@ -211,11 +216,20 @@ impl Store {
                 .setup
             }
         };
-        let issue_command = self.issue_command_or(project, || Ok(source.issue_command))?;
+        let (own, shared_only) = self.issue_override(project)?;
+        let own = command("ruca profile", own)?;
+        let shared =
+            self.repository_issue_command(project, shared_only, || Ok(source.issue_command));
+        let shared = match own {
+            // Its own command stands whatever the repository's files hold.
+            Some(_) => shared.unwrap_or_default(),
+            None => shared?,
+        };
         Ok(Hooks {
             setup: command("orca.yaml", setup)?,
             archive: command("orca.yaml", source.scripts.archive)?,
-            issue_command,
+            issue_command: own.or_else(|| shared.clone()),
+            shared_issue_command: shared,
         })
     }
     /// The project's own `orca.yaml`: as it is in the main checkout, or without one, as in a bare
@@ -233,6 +247,22 @@ impl Store {
             Err(e) => Err(e),
         }
     }
+    fn desktop_scripts(&self) -> io::Result<DesktopScripts> {
+        match fs::read(self.profile_dir().join("desktop.json")) {
+            Ok(saved) => Ok(serde_json::from_slice::<Desktop>(&saved)?.settings),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(DesktopScripts::default()),
+            Err(e) => Err(e),
+        }
+    }
+    /// The script to run before a worktree of the project is deleted: the desktop's local one, or
+    /// else the one in the project's own `orca.yaml`.
+    pub fn archive_script(&self, project: &Project) -> io::Result<Option<CommandText>> {
+        let key = project.path.to_string_lossy();
+        match self.desktop_scripts()?.local_archive.remove(key.as_ref()) {
+            Some(local) => command("local settings", Some(local)),
+            None => command(CONFIG, self.project_config(project)?.scripts.archive),
+        }
+    }
     /// What sets up a new worktree of the project: the desktop's local script or the one in the
     /// worktree's `orca.yaml`, and nothing for a project whose setup is Never.
     fn setup_script(
@@ -240,11 +270,7 @@ impl Store {
         project: &Project,
         shared: impl FnOnce() -> io::Result<Config>,
     ) -> io::Result<Option<CommandText>> {
-        let mut desktop = match fs::read(self.profile_dir().join("desktop.json")) {
-            Ok(saved) => serde_json::from_slice::<Desktop>(&saved)?.settings,
-            Err(e) if e.kind() == io::ErrorKind::NotFound => DesktopSetup::default(),
-            Err(e) => return Err(e),
-        };
+        let mut desktop = self.desktop_scripts()?;
         let key = project.path.to_string_lossy();
         if desktop.skip_setup.contains(key.as_ref()) {
             return Ok(None);
@@ -293,6 +319,14 @@ impl Store {
         if let Some(text) = command("ruca profile", profile)? {
             return Ok(Some(text));
         }
+        self.repository_issue_command(project, shared_only, shared)
+    }
+    fn repository_issue_command(
+        &self,
+        project: &Project,
+        shared_only: bool,
+        shared: impl FnOnce() -> io::Result<Option<String>>,
+    ) -> io::Result<Option<CommandText>> {
         let primary = Dir::open_ambient_dir(&project.path, cap_std::ambient_authority())?;
         let local = if shared_only {
             None

@@ -8,7 +8,6 @@ use crate::{
     job::Job,
     recipes,
     review::{self, CommitAgent},
-    state::Settings,
     theme,
 };
 use eframe::egui::{self, RichText, Ui};
@@ -25,7 +24,7 @@ use std::{
     },
 };
 
-/// What the window lends every form for a new pull request, wherever it is shown.
+/// What the window lends every form for a new pull request, wherever it is shown, for its project.
 #[derive(Clone, Default)]
 pub(crate) struct Writing {
     pub(super) agent: Option<CommitAgent>,
@@ -38,14 +37,19 @@ impl Writing {
     pub(crate) fn begin_frame(
         ctx: &egui::Context,
         agent: Option<CommitAgent>,
-        settings: &Settings,
+        (as_draft, open): (bool, bool),
     ) {
         let writing = Self {
             agent,
-            as_draft: settings.pull_as_draft,
-            open: settings.open_created_pull,
+            as_draft,
+            open,
         };
         writing.lend(ctx);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn drafts(ctx: &egui::Context) -> bool {
+        Self::of(ctx).as_draft
     }
 
     pub(super) fn lend(self, ctx: &egui::Context) {

@@ -1,6 +1,6 @@
 //! Observe Ruca mutations across processes without taking Git's own index lock.
 use super::{checkout, git};
-use crate::{canonical_path, default_profile_dir, invalid};
+use crate::{canonical_path, default_profile_dir, git::adding::Watch, invalid};
 use cap_fs_ext::{DirExt, FollowSymlinks, OpenOptionsFollowExt};
 use cap_std::fs::{Dir, OpenOptions};
 use sha2::{Digest, Sha256};
@@ -9,6 +9,7 @@ use std::{
     io,
     path::{Path, PathBuf},
     process::Command,
+    time::Duration,
 };
 
 fn records(profile: &Path, create: bool) -> io::Result<Dir> {
@@ -83,12 +84,13 @@ const ADD_HELD: &str = "RUCA_WORKTREE_ADD_HELD";
 /// Run this profile's `git worktree add`s in one repository one at a time, for the lifetime of the
 /// returned file: an add reads the other linked checkouts' metadata while another add writes its own.
 /// `add` is that Git command. A worktree created from its hooks goes ahead without the lock: the
-/// add holding it waits for its hook, so it writes nothing meanwhile.
+/// add holding it waits for its hook, so it writes nothing meanwhile. `watch` can end the wait.
 // shortcut: other profiles and plain `git worktree add` runs still overlap; take Git's own lock if they matter.
 pub(crate) fn serialize_worktree_add(
     profile: &Path,
     repo: &Path,
     add: &mut Command,
+    watch: Option<&Watch>,
 ) -> io::Result<Option<File>> {
     let key = format!("{}.worktree-add", name(repo)?);
     let held = profile.join("git-activity").join(&key);
@@ -97,7 +99,17 @@ pub(crate) fn serialize_worktree_add(
     }
     let dir = records(profile, true)?;
     let file = marker(&dir, &key, true)?;
-    file.lock()?;
+    match watch {
+        None => file.lock()?,
+        Some(watch) => loop {
+            match file.try_lock() {
+                Ok(()) => break,
+                Err(TryLockError::WouldBlock) => watch.stopped()?,
+                Err(TryLockError::Error(e)) => return Err(e),
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        },
+    }
     add.env(ADD_HELD, held);
     Ok(Some(file))
 }

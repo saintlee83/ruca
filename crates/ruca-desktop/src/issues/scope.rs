@@ -280,6 +280,8 @@ impl Batch {
                 .map(|p| p.pages)
                 .max()
                 .unwrap_or(1);
+            let read = self.results.values().filter_map(|v| v.as_ref().ok());
+            self.search.filters.saw(read.flat_map(|page| &page.rows));
             self.search.loaded(&Page {
                 pages,
                 rows: vec![],
@@ -396,8 +398,9 @@ impl Batch {
             ) {
                 kind = choice;
             }
-            reload =
-                self.search.field(ui, &selected[0].path, !loading) || super::refresh(ui, !loading);
+            let paths: Vec<_> = selected.iter().map(|p| p.path.as_path()).collect();
+            reload = self.search.field(ui, &paths, Remote::Origin, !loading)
+                || super::refresh(ui, !loading);
         });
         if kind != self.kind {
             let mut next = Self::new(selected, kind);

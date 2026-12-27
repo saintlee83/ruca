@@ -66,7 +66,7 @@ fn window() -> (Window, Sent, mpsc::Sender<io::Result<State>>) {
         }))
     });
     wait(&mut ui, |marks| marks.error.is_some());
-    ui.get_by_label_contains("Could not read reactions and resolved threads.");
+    ui.get_by_label_contains("Could not read reactions, resolved threads, hidden");
     with(&ui, |marks| {
         marks.error = None;
         marks.known.threads.insert(
@@ -120,7 +120,12 @@ fn a_thread_is_resolved_once_and_its_answer_stays_with_its_pull_request() {
     ui.run_steps(5);
     assert!(ui.query_by_label("Resolved").is_none());
     *ui.state_mut() = page(7);
-    wait(&mut ui, |marks| marks.sending.is_none());
+    // The note about the failed read moves the row below it.
+    wait(&mut ui, |marks| {
+        marks.sending.is_none() && marks.error.is_some()
+    });
+    ui.get_by_label("Resolved · 1").click();
+    ui.run_steps(30);
     ui.get_by_label("Resolved");
     ui.get_by_label("Unresolve");
     assert_eq!(
@@ -199,6 +204,52 @@ fn only_a_known_no_hides_the_editors_also_without_a_comment() {
     // This read fails, so it is not known any more.
     wait(&mut ui, |marks| marks.error.is_some());
     ui.get_by_label("Edit description");
-    // There is no reaction or thread to miss, so nothing is said about them.
-    assert!(ui.query_by_label("Read them again").is_none());
+    // What happened to it is missing too, so that is said.
+    ui.get_by_label("Read them again");
+}
+
+#[test]
+fn what_happened_is_read_once_and_alone_after_a_change() {
+    let ctx = egui::Context::default();
+    let mut marks = Marks::default();
+    let rev = page(7).header.revision;
+    let nodes: Vec<_> = (0..=LIMIT).map(|n| n.to_string()).collect();
+    let poll = |marks: &mut Marks, fresh| {
+        let nodes = nodes.iter().map(String::as_str);
+        marks.poll(&ctx, Path::new(PATH), &rev, fresh, nodes);
+    };
+    // How many comments were asked for by then, and whether what happened was too.
+    let asked = |marks: &mut Marks, fresh| {
+        poll(marks, fresh);
+        // As if it were answered.
+        (marks.reading.take()).map(|_| (marks.asked.len(), marks.events))
+    };
+    assert_eq!(asked(&mut marks, true), Some((LIMIT, true)));
+    assert_eq!(asked(&mut marks, false), Some((LIMIT + 1, false)));
+    assert_eq!(asked(&mut marks, false), None);
+    marks.reread();
+    assert_eq!(asked(&mut marks, false), Some((LIMIT + 1, true)));
+    assert_eq!(asked(&mut marks, false), None);
+
+    // A reaction that arrives during a read has all of it read once more.
+    poll(&mut marks, true);
+    let (_hold, held) = mpsc::channel::<()>();
+    marks.reading = Some(Job::start(&ctx, move || {
+        let _ = held.recv();
+        Ok(Default::default())
+    }));
+    let state = || {
+        Ok(State {
+            resolved: None,
+            reactions: vec![],
+        })
+    };
+    marks.sending = Some(("1".into(), Job::start(&ctx, state)));
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while marks.sending.is_some() {
+        assert!(Instant::now() < deadline);
+        std::thread::yield_now();
+        poll(&mut marks, false);
+    }
+    assert_eq!((marks.asked.len(), marks.events), (LIMIT, true));
 }

@@ -1042,6 +1042,11 @@ pub fn segmented<T: Copy + PartialEq>(ui: &mut Ui, current: T, options: &[(T, &s
                             if p.dark { p.accent } else { p.background },
                         );
                     }
+                    if response.has_focus() {
+                        let ring = Stroke::new(1.0, p.ring);
+                        let inside = egui::StrokeKind::Inside;
+                        ui.painter().rect_stroke(rect, RADIUS - 2, ring, inside);
+                    }
                     let color = if active || response.hovered() {
                         p.foreground
                     } else {

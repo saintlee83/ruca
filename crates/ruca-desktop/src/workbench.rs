@@ -2590,6 +2590,9 @@ impl Desktop {
                             .or_default()
                             .reveal(Tab::Chat);
                     }
+                    Some(crate::review::Ask::Explorer(file)) => {
+                        self.show_in_explorer(ui.ctx(), &path, file);
+                    }
                     Some(crate::review::Ask::Preview(file)) => {
                         // Orca's preview to the side: the diff stays in view beside what opens.
                         // It is this tab, which is not the front one once a preview has opened.
@@ -4065,18 +4068,27 @@ impl Desktop {
     /// Orca's Source Control agent: the one the settings name, else the default agent, else
     /// the first agent offered that can write a commit message headless.
     pub(crate) fn commit_agent(&self) -> Option<crate::review::CommitAgent> {
-        if self.settings.source_control_agent == crate::review::custom_command::CHOICE {
+        self.commit_agent_in(None)
+    }
+
+    /// The same for the project at `project`, which can have a choice of its own.
+    pub(crate) fn commit_agent_in(
+        &self,
+        project: Option<&Path>,
+    ) -> Option<crate::review::CommitAgent> {
+        let writer = self.settings.writer(project);
+        if writer.agent == crate::review::custom_command::CHOICE {
             return Some(crate::review::CommitAgent {
                 id: crate::review::custom_command::NAME,
                 program: PathBuf::new(),
                 model: None,
-                command: Some(self.settings.source_control_command.clone()),
+                command: Some(writer.command.to_owned()),
                 runs: self.agent_runs.clone(),
             });
         }
         let able = |id: &str| crate::review::headless_args(id, None).is_some();
         let named = |id: &str| self.agents.iter().find(|a| a.id == id && able(a.id));
-        let agent = match self.settings.source_control_agent.trim() {
+        let agent = match writer.agent.trim() {
             "" => self
                 .agent_preferences
                 .default_tui_agent
@@ -4092,7 +4104,7 @@ impl Desktop {
             .map(|p| p.trim())
             .filter(|p| !p.is_empty())
             .map_or_else(|| agent.executable.clone(), PathBuf::from);
-        let model = self.settings.source_control_model.trim();
+        let model = writer.model.trim();
         Some(crate::review::CommitAgent {
             id: agent.id,
             program,

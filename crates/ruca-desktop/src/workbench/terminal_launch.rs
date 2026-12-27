@@ -129,27 +129,29 @@ impl Desktop {
         }
     }
 
-    /// Setup is always a standalone command. Return its persistent session
-    /// ID only after a terminal worker has been started successfully.
-    pub(crate) fn start_setup_terminal(
+    /// Setup is always a standalone command, and so is an issue command. Return its persistent
+    /// session ID only after a terminal worker has been started successfully.
+    pub(crate) fn start_script_terminal(
         &mut self,
         ctx: &egui::Context,
-        workspace: PathBuf,
+        workspace: &Path,
+        folder: &Path,
+        title: &str,
         script: String,
         variables: Variables,
     ) -> std::sync::mpsc::Receiver<Uuid> {
         let sessions = self.sessions.clone();
-        let owner = workspace.clone();
+        let (owner, folder) = (workspace.to_owned(), folder.to_owned());
         let rows = self.settings.scrollback_rows;
         let (tx, rx) = std::sync::mpsc::channel();
         let result = Job::start(ctx, move || {
             let argv = ["/bin/sh".into(), "-c".into(), script.into()];
-            let terminal = Terminal::open(&sessions, &owner, &owner, &argv, &variables, rows)?;
+            let terminal = Terminal::open(&sessions, &owner, &folder, &argv, &variables, rows)?;
             let _ = tx.send(terminal.id());
             Ok(terminal)
         });
-        self.queue_terminal(workspace, None, false, None, result);
-        self.session_starts.last_mut().unwrap().title = Some("Setup".into());
+        self.queue_terminal(workspace.to_owned(), None, false, None, result);
+        self.session_starts.last_mut().unwrap().title = Some(title.to_owned());
         ctx.request_repaint();
         rx
     }

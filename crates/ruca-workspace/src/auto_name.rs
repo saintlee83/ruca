@@ -38,6 +38,17 @@ pub(crate) struct Record {
     identity: Uuid,
     original: String,
     state: State,
+    /// Why no agent named it, as the desktop tells the user.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    failure: Option<String>,
+}
+
+impl Record {
+    /// Why a workspace that is on `branch` still waits for a name.
+    pub(crate) fn failure(&self, branch: Option<&str>) -> Option<&str> {
+        let waits = self.state == State::Failed && branch == Some(&self.original);
+        self.failure.as_deref().filter(|_| waits)
+    }
 }
 
 pub struct Target {
@@ -87,6 +98,7 @@ pub(crate) fn remember(
         identity: Uuid::new_v4(),
         original: branch.clone(),
         state: State::Pending,
+        failure: None,
     };
     catalog
         .worktree_lineage
@@ -205,13 +217,27 @@ impl Target {
     }
 
     pub fn failed(&self, store: &Store) -> io::Result<bool> {
+        self.fail(store, None)
+    }
+
+    /// The same, and keeps `why` for the user to see until it has a name.
+    pub fn failed_because(&self, store: &Store, why: String) -> io::Result<bool> {
+        self.fail(store, Some(why))
+    }
+
+    fn fail(&self, store: &Store, why: Option<String>) -> io::Result<bool> {
         store.change_catalog_if(|catalog| {
             let current = self.current(catalog)?;
             if !current.eligible() {
                 return Ok((false, false));
             }
-            self.record(catalog)?.state = State::Failed;
-            Ok((true, current != State::Failed))
+            let record = self.record(catalog)?;
+            let news = why.is_some() && record.failure != why;
+            if news {
+                record.failure = why;
+            }
+            record.state = State::Failed;
+            Ok((true, news || current != State::Failed))
         })
     }
 
