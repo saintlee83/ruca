@@ -1,6 +1,6 @@
 # Desktop UI implementation plan
 
-On December 27, 2026, **449 of 497 planned desktop UI tasks were complete (90.3%)**. Another 43 were partially implemented and 5 had yet to start. Each task counts once, regardless of size. These counts cover 37 phases. The original feature audit below used a different unit of measurement.
+On December 27, 2026, **456 of 505 planned desktop UI tasks were complete (90.3%)**. Another 43 were partially implemented and 5 had yet to start. Each task counts once, regardless of size. These counts cover 37 phases. The original feature audit below used a different unit of measurement.
 
 The November 30, 2026 audit grouped the user-facing features in Orca’s renderer (`ref/orca`) into 13 areas. A second reviewer checked each area against Ruca’s `orca-ui-rebuild` branch. Even a small difference in wording or layout counted as a partial match. The table records that initial audit. The numbered phases below track subsequent work.
 
@@ -50,7 +50,7 @@ Visible everywhere and UI-only; later phases reuse toasts, confirm dialogs, keyc
 
 ### 2. Sidebar list chrome and project rows
 
-The default view of the app; backend already exists for every item — 13 tasks (S 11 · M 2 · L 0)
+The default view of the app; backend already exists for every item — 14 tasks (S 12 · M 2 · L 0)
 
 - ✓ [S] Word the Search row, add provider icons and Hide from sidebar to the Tasks and Automations rows — `sidebar.rs sidebar_nav, state.rs, settings.rs` — Uses Orca's wording when there are no bots.
 - ✓ [S] Title the ungrouped list Workspaces, toggle Expand/Collapse all and show Cmd+N on New workspace — `sidebar.rs`, `sidebar/options.rs`.
@@ -65,6 +65,7 @@ The default view of the app; backend already exists for every item — 13 tasks 
 - ✓ [M] Replace the filter field with a Show > Projects checklist — `sidebar.rs options popover`
 - ✓ [S] Mark a project whose worktree scan failed, with Retry scan and Copy diagnostics — `sidebar.rs load_listings`
 - ✓ [S] Add Docs, Changelog, Discord, X and Restart to the Help menu — `sidebar.rs sidebar_toolbar` — Ruca has no Discord or X destination for the menu.
+- ✓ [S] Step to the next and previous workspace from the other pages and with the sidebar closed — `sidebar.rs step_workspace`, `sidebar/sections.rs listed_order` — Settings keeps the keys to itself.
 
 ### 3. Workspace cards
 
@@ -104,7 +105,7 @@ Default-visible navigation surfaces that only read data the desktop already hold
 
 Daily-use workbench chrome, UI-only on top of tabs.rs — 13 tasks (S 8 · M 4 · L 1)
 
-- ✓ [S] Show scroll chevrons and a thumb on an overflowing strip, scroll while dragging — `workbench.rs tab_strip`
+- ✓ [S] Show scroll chevrons and a thumb on an overflowing strip, scroll while dragging — `workbench.rs tab_strip`, `right_sidebar/tree_drag.rs` — A plain wheel scrolls the strip too. A dragged tab scrolls only the strip it is over.
 - ✓ [S] Show a tab hover card with program and icon — `workbench.rs tab_buttons`
 - ✓ [S] Edit a terminal or standalone chat title inline and keep it across moves and restarts — `workbench/tab_rename.rs, tabs.rs, state.rs`. A permanent file tab edits the filename.
 - ✓ [S] Add Tab Color swatches — `workbench.rs, state.rs SavedTabs`
@@ -138,7 +139,7 @@ Completes the workbench layout model before other surfaces open into it — 13 t
 
 ### 7. Terminal input, links and appearance
 
-Terminal fidelity and terminal settings; UI-only except vt100 callbacks — 12 tasks (S 3 · M 6 · L 3)
+Terminal fidelity and terminal settings; UI-only except vt100 callbacks — 14 tasks (S 3 · M 7 · L 4)
 
 - ✓ [M] Open a link action popover on plain click, with hover hint and middle-click — `terminal.rs resolve, workbench.rs`
 - ✓ [S] Ask once whether terminal links open in Ruca or the system browser; add link routing settings — `workbench.rs, settings.rs, state.rs`
@@ -151,7 +152,9 @@ Terminal fidelity and terminal settings; UI-only except vt100 callbacks — 12 t
 - ✓ [M] Apply scrollback limits to open and new panes alongside word separators and Option as Alt — `settings/scrollback.rs, terminal_session.rs`.
 - ✓ [M] Save pasted or dropped images and show them as pane chips — `terminal/image_paste.rs` — Image-only paste works on macOS, Windows and X11. Wayland support depends on the available clipboard protocol or bridge. On macOS and Linux, files copied in a file manager are pasted as quoted paths.
 - ✓ [L] Blink the cursor and read OSC 9;4 progress — `terminal.rs, terminal_session.rs`
-- ◐ [L] Hear what terminal programs say and ask — `terminal/links/given.rs`, `terminal/cursor.rs`, `ruca-terminal view.rs` — OSC 8 links open like printed ones and show their target. Programs set the cursor shape and get focus reports, colors and theme changes, but never the pane's own shell. Shift+click extends a selection. Open: pictures in the terminal, and focus, colors and the automatic cursor reset on Windows.
+- ◐ [L] Hear what terminal programs say and ask — `terminal/links/given.rs`, `terminal/cursor.rs`, `ruca-terminal view.rs` — OSC 8 links open like printed ones and show their target. Programs set the cursor shape and get focus reports, colors and theme changes, but never the pane's own shell. Shift+click extends a selection. Open: focus, colors and the automatic cursor reset on Windows.
+- ✓ [L] Show pictures that programs print with Sixel, iTerm2 inline images or kitty graphics, with Orca's **Inline images** setting — `ruca-terminal/src/pictures.rs`, `vendor/vt100/src/picture.rs`, `terminal/pictures.rs` — Animations show their first frame. Files that the output names are not read.
+- ✓ [M] Open printed folders and paths of other workspaces — `terminal/links/scope.rs`, `terminal/links/paths.rs`, `workbench/printed_path.rs` — A folder is selected in the Explorer, and a path in another workspace opens there. `~/`, quoted names and names broken by the pane's edge are understood. A worker asks the disk, and the target is shown before a click counts.
 
 ### 8. New workspace dialog
 
@@ -231,7 +234,7 @@ Visible panel; tree data and file ops already exist — 10 tasks (S 2 · M 8 · 
 
 ### 13. Editor and Markdown
 
-Editor surfaces that are visible by default and UI-only — 15 tasks (S 5 · M 9 · L 1)
+Editor surfaces that are visible by default and UI-only — 18 tasks (S 5 · M 12 · L 1)
 
 - ✓ [L] Add folding, bracket matching and higher limits to the code editor — `workbench/folding.rs, workbench/brackets.rs, workbench/text_layout.rs, workbench/go_to_line.rs, document.rs` — The editor folds indented blocks from the gutter, highlights bracket pairs and jumps between them. The regular edit limit is 4 MiB with syntax coloring through 256 KiB, read on a worker. An edit lays out only the lines it changed, and only the characters in view are painted. Control+G or "Go to line/column" takes a line or `line:column`. Monaco's fold keys belong to tab switching here.
 - ✓ [M] Add typing aids to the source editor — `workbench/typing.rs, workbench/typing/language.rs, shortcuts/fixed.rs` — Enter keeps the indentation and opens blocks, Tab and Shift+Tab move the selected lines, Cmd/Ctrl+/ comments them, brackets and quotes close themselves, and lines are moved, duplicated and deleted with Monaco's keys. Each is one undo step, and composed or pasted text is left alone. Not included: closing `<`, doc comment continuation, indenting again on `}`.
@@ -248,6 +251,9 @@ Editor surfaces that are visible by default and UI-only — 15 tasks (S 5 · M 9
 - ✓ [S] Offer Open with default app for audio and video — `workbench.rs`
 - ✓ [M] Save pasted or dropped pictures beside a Markdown file and link them — `workbench/note_pictures.rs` — Also picture files copied in a file manager, on macOS and Linux. A taken name gets "copy". Undo removes the link and keeps the file.
 - ◐ [M] Link notes with `[[Note]]` and complete their names — `markdown/notes.rs, workbench/note_links.rs` — Links open in the preview, with headings and other text. Completing headings and updating links after a rename are missing.
+- ✓ [M] Light the cursor's line and the other places of a word, and mark characters that mislead — `workbench/editor_look.rs`, `workbench/editor_look/misleading.rs`
+- ◐ [M] Show the problems of JSON files — `workbench/json_problems.rs`, `workbench/json_problems/syntax.rs` — syntax errors and duplicate keys; schemas left out, since Orca downloads them.
+- ✓ [M] Copy, cut, paste, add, indent and select whole lines by key — `workbench/typing.rs`, `shortcuts/fixed.rs` — Cmd/Ctrl+L stays the right sidebar's, as in Orca, unless it is given up.
 
 ### 14. Source Control panel
 
@@ -269,9 +275,11 @@ Visible panel; all Git operations exist in ruca_workspace::index — 13 tasks (S
 
 ### 15. Diffs, Git graph and review notes
 
-Review surfaces; only the notes store is new local backend — 7 tasks (S 0 · M 4 · L 3)
+Review surfaces; only the notes store is new local backend — 9 tasks (S 0 · M 6 · L 3)
 
 - ✓ [L] Split the All Changes diff into collapsible file sections with a tree and Viewed marks — `diff/stack.rs`, `diff/sections.rs`, `comparison/whole.rs` — One page holds every changed file, new ones included. Each is read near the view, and very large or generated ones on request. Folding and Viewed stay for files that did not change. The page lists up to 20,000 files.
+- ✓ [M] Correct a line of a diff in the editor — `diff/edit.rs`, `workbench/changes_mode/from_diff.rs` — A pencil beside a line of the unstaged changes or in a file's header, and Enter after F7, open the file in the editor's Changes view with the cursor in that line. What cannot be edited says why, and a dot marks unsaved edits. Unlike Orca, the diff has no text field of its own.
+- ✓ [M] Find in every diff and on every page with a search field — `diff/find.rs`, `diff/stack/find.rs`, `find/ask.rs`, `find/removed.rs` — Command+F searches both sides of one file's diff, of all changes, a commit and a pull request's files, and the removed lines of a file's Changes view. Files that were not searched are counted. Review comments between the lines are not searched.
 - ✓ [L] Add the Conflict Review tab — `conflicts/navigation.rs` — Previous and Next wrap through conflict regions in the review or the source editor. It reads and settles off the UI thread, offers what fits each kind of conflict, and leaves a file to the editor when its markers are not certain.
 - ✓ [L] Move Git Graph into its own tab with filter, details, ref and commit actions — `history/graph.rs` — Follow commit parents, inspect refs and open per-commit or per-file diffs without losing the selected row.
 - ✓ [M] Persist review notes per worktree with ranges, edit and whole-file notes — `diff/ranges.rs, review.rs` — Quote modified lines within one hunk and retain the range when copying or handing notes to an agent.

@@ -12,6 +12,9 @@ pub type ViewColors = [u32; 19];
 pub struct View {
     pub focused: Option<bool>,
     pub colors: Option<ViewColors>,
+    /// The width and height of a cell in points, where the window shows the pictures that
+    /// programs print. Without it they are left out, and no program hears that there could be any.
+    pub cell: Option<[f32; 2]>,
 }
 
 /// The process group that reads the terminal key by key now. There is none while the terminal
@@ -206,6 +209,7 @@ mod tests {
         View {
             focused: Some(focused),
             colors: Some(colors),
+            cell: None,
         }
     }
 

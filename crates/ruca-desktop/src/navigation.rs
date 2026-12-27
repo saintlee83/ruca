@@ -45,6 +45,8 @@ pub enum Navigation {
         second: bool,
         file: crate::terminal::Source,
     },
+    /// Where a path printed in a terminal leads, besides a file of the pane's workspace.
+    Place(crate::terminal::LinkedPlace),
     /// Explicit file opens from a particular strip are permanent, not previews.
     FileInGroup {
         workspace: PathBuf,
@@ -172,8 +174,11 @@ impl Desktop {
             }
             tabs.reveal_in_group(tab, second);
         };
-        // A match in the text of an SVG file cannot be shown in its picture.
-        if crate::workbench::is_picture(&path) && !self.search.waits_for(&path) {
+        // A match or a change in the text of an SVG file cannot be shown in its picture.
+        if crate::workbench::is_picture(&path)
+            && !self.search.waits_for(&path)
+            && !tabs.changes.contains_key(&path)
+        {
             reveal(tabs, Tab::Image(path));
             return;
         }
@@ -311,6 +316,7 @@ impl Desktop {
             | Navigation::TerminalFile { .. }
             | Navigation::Directory(_)
             | Navigation::Reload => None,
+            Navigation::Place(place) if self.workspace.as_ref() == Some(&place.workspace) => None,
             Navigation::CloseFile { path, .. } => e
                 .documents
                 .iter()
@@ -467,6 +473,7 @@ impl Desktop {
                 }
                 self.focus_opened_file(ctx, &workspace, &path);
             }
+            Navigation::Place(place) => self.visit_place(ctx, place),
             Navigation::FileInGroup {
                 workspace,
                 path,

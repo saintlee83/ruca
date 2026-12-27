@@ -13,6 +13,10 @@ pub use keyboard::KeyboardModes;
 mod paste;
 pub use paste::paste;
 #[cfg(feature = "pty")]
+mod pictures;
+#[cfg(feature = "pty")]
+pub use pictures::{Image, Picture, Pictures, Pixels};
+#[cfg(feature = "pty")]
 mod pty;
 #[cfg(feature = "pty")]
 pub use pty::{Change, PtySession, clear, reset_input_modes};
@@ -22,8 +26,8 @@ mod view;
 pub use view::{View, ViewColors, fixed_color};
 #[cfg(feature = "pty")]
 pub use vt100::{
-    Callbacks, Color, CursorStyle, MouseProtocolEncoding, MouseProtocolMode, Parser, Screen,
-    normalize_osc_terminators,
+    Callbacks, Cell, Color, CursorStyle, MouseProtocolEncoding, MouseProtocolMode, Parser,
+    PictureString, Screen, Strip, normalize_osc_terminators, picture_rest,
 };
 
 /// Run a command (or the system shell for empty argv) on the caller's terminal.
