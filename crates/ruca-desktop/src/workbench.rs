@@ -39,7 +39,7 @@ mod text_layout;
 pub(crate) mod typing;
 mod word_wrap;
 pub(crate) use tab_closing::{ClosingTabs, ReturnInput};
-pub(crate) use tab_input::QueuedSwitch;
+pub(crate) use tab_input::{QueuedSwitch, composition};
 pub(crate) use tab_menu::reference as tab_reference;
 pub(crate) use tab_rename::TabRename;
 pub(crate) use tab_switcher::TabSwitcher;
@@ -990,16 +990,16 @@ impl Desktop {
             egui::CentralPanel::default()
                 .frame(controls::surface(p.background))
                 .show(ctx, |ui| {
-                    self.guarded(ui, "page", |app, ui| {
-                        match (app.page, app.workspace.clone()) {
-                            (Page::Settings, _) => app.settings_page(ui),
-                            (Page::Tasks, Some(path)) => app.tasks_page(ui, path),
-                            (Page::Automations, Some(path)) => app.automations_page(ui, &path),
-                            (Page::Skills, _) => app.skills_page(ui),
-                            (Page::Artifacts, Some(path)) => app.artifacts_page(ui, &path),
-                            _ => controls::empty_state(ui, "Open a workspace first."),
-                        }
-                    })
+                    let page = |app: &mut Self, ui: &mut Ui| match (app.page, app.workspace.clone())
+                    {
+                        (Page::Settings, _) => app.settings_page(ui),
+                        (Page::Tasks, Some(path)) => app.tasks_page(ui, path),
+                        (Page::Automations, Some(path)) => app.automations_page(ui, &path),
+                        (Page::Skills, _) => app.skills_page(ui),
+                        (Page::Artifacts, Some(path)) => app.artifacts_page(ui, &path),
+                        _ => controls::empty_state(ui, "Open a workspace first."),
+                    };
+                    find::offer(ctx, find::Place::Front, || self.guarded(ui, "page", page))
                 });
             self.finish_tab_rename(ctx);
             return;
@@ -1253,6 +1253,7 @@ impl Desktop {
         let escape = free
             && !(self.page == Page::Artifacts && self.artifacts.owns_escape())
             && !(self.page == Page::Skills && self.skills.owns_escape())
+            && crate::diff::open_find(ui.ctx()).is_none()
             && ui.input(|i| i.key_pressed(egui::Key::Escape));
         ui.horizontal_centered(|ui| {
             // The window buttons reach over the start of the bar when the list is hidden.
@@ -2149,12 +2150,20 @@ impl Desktop {
         } else {
             Color32::TRANSPARENT
         };
+        let tabs = self.benches.get(&path);
+        let front = tabs.is_some_and(|tabs| tabs.front == index);
+        let ctx = ui.ctx().clone();
         let card = controls::card(fill, edge)
             .inner_margin(inset)
             .outer_margin(gap)
             .show(ui, |ui| {
                 ui.set_min_size(ui.available_size());
-                self.tab_body(ui, path, index, groups);
+                let draw = || self.tab_body(ui, path, index, groups);
+                if front {
+                    find::offer(&ctx, find::Place::Front, draw)
+                } else {
+                    draw()
+                }
             });
         controls::round_card(ui, card.response.rect - gap, edge);
     }
@@ -3478,10 +3487,14 @@ impl Desktop {
                     output.state.clear_undoer();
                 }
                 parent.expand_to_include_rect(ui.min_rect());
+                let mut gone = None;
+                let find = view.find.as_mut();
                 if let Some(view) = display.as_mut() {
                     let mut backdrop = vec![];
-                    view.paint(parent, &output, left_width, wrap.edge, &mut backdrop);
+                    gone = view.paint(parent, &output, left_width, wrap.edge, &mut backdrop, find);
                     parent.painter().set(comparison, egui::Shape::Vec(backdrop));
+                } else if let Some(find) = find {
+                    find.removed = find::Removed::default();
                 }
                 if folding {
                     folds.step_over(ui, &mut output, caret);
@@ -3514,7 +3527,6 @@ impl Desktop {
                     clip.y_range(),
                 ));
                 let mut toggled = None;
-                let highlight = Color32::from_rgb(0xfa, 0xcc, 0x15);
                 let mut shapes = vec![];
                 let rows = &output.galley.rows;
                 let seen = text_clip.translate(-origin).x_range();
@@ -3650,20 +3662,7 @@ impl Desktop {
                         for m in found[first..].iter().take_while(|m| m.start < end) {
                             let mark =
                                 Rect::from_x_y_ranges(edge(m.start)..=edge(m.end), rect.y_range());
-                            shapes.push(egui::Shape::rect_filled(
-                                mark,
-                                2.0,
-                                highlight.gamma_multiply(0.25),
-                            ));
-                            // The current match is outlined: a stronger fill would hide it.
-                            if current.as_ref() == Some(m) {
-                                shapes.push(egui::Shape::rect_stroke(
-                                    mark,
-                                    2.0,
-                                    (1.0, highlight),
-                                    egui::StrokeKind::Outside,
-                                ));
-                            }
+                            find::mark(&mut shapes, mark, current.as_ref() == Some(m));
                         }
                     }
                     if let Some((at, said, blame)) = &inline
@@ -3709,6 +3708,7 @@ impl Desktop {
                         let at = output.galley.pos_from_cursor(CCursor::new(at));
                         at.translate(origin)
                     });
+                    let [from, to] = gone.unwrap_or([from, to]);
                     wrap.reveal(parent, from, to);
                 }
                 // egui's field collapses the selection on a right press: the one from before
@@ -4212,6 +4212,14 @@ impl Desktop {
             }
             return;
         }
+        if command == Command::Find && self.page != Page::Workbench {
+            self.find_in_front(ctx, find::Ask::Open);
+            return;
+        }
+        if command == Command::Find && self.finds_activity(ctx) {
+            find::ask(ctx, find::Place::Activity, find::Ask::Open);
+            return;
+        }
         if self.page != Page::Workbench
             && !matches!(
                 command,
@@ -4469,6 +4477,9 @@ impl Desktop {
                     if let Some(room) = self.bot_list.rooms.get_mut(id) {
                         room.open_find();
                     }
+                }
+                Some(Tab::Changes | Tab::Diff(_) | Tab::CommitDiff(_) | Tab::Graph) => {
+                    self.find_in_front(ctx, find::Ask::Open);
                 }
                 _ => {}
             },

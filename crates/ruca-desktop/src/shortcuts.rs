@@ -472,7 +472,7 @@ impl Command {
             Self::ToggleWordWrap => "Toggle word wrap",
             Self::CopyContext => "Copy context",
             Self::GoToLine => "Go to line/column",
-            Self::Find => "Find in terminal, file, chat or Explorer",
+            Self::Find => "Find in terminal, file, diff, chat or Explorer",
             Self::ToggleSidebar => "Toggle left sidebar",
             Self::ToggleRightSidebar => "Toggle right sidebar",
             Self::Explorer => "Show Explorer",

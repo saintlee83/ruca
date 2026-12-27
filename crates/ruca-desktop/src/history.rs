@@ -257,11 +257,12 @@ impl History {
         let changed = controls::toolbar(ui, p.card, |ui| {
             let changed = ui.checkbox(&mut self.graph, label).changed();
             // Orca's Filter commits.
-            ui.add(
+            let field = ui.add(
                 egui::TextEdit::singleline(&mut self.filter)
                     .hint_text("Filter commits")
                     .desired_width(200.0),
             );
+            crate::find::page_field(&field, &self.filter);
             if self.action.is_some() {
                 ui.spinner();
             }

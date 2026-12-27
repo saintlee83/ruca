@@ -89,6 +89,18 @@ impl DiffView {
         }
     }
 
+    /// Shows the unchanged lines around one of them that is hidden. Reports whether it was.
+    pub(super) fn uncover(&mut self, line: usize) -> bool {
+        let folds = self.shown.iter().flat_map(|shown| &shown.folds);
+        let hidden = folds.map(|fold| &fold.raw).find(|raw| raw.contains(&line));
+        let Some(Range { start, end }) = hidden.cloned() else {
+            return false;
+        };
+        let from = line.saturating_sub(MOST / 2).max(start);
+        self.open_lines(from..end.min(from + MOST));
+        true
+    }
+
     pub(super) fn open_lines(&mut self, lines: Range<usize>) {
         self.opened.push(lines);
         self.comments.reset();

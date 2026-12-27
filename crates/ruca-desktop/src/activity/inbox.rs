@@ -171,6 +171,9 @@ impl Inbox {
         if std::mem::take(&mut self.focus) {
             focus.request_focus();
         }
+        if focus.has_focus() {
+            super::has_keyboard(ui.ctx());
+        }
         if rows.is_empty() || !focus.has_focus() || egui::Popup::is_any_open(ui.ctx()) {
             return (false, None);
         }

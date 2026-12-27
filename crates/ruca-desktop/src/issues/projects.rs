@@ -200,6 +200,7 @@ impl Projects {
                         .hint_text("Filter projects, paste a URL or enter owner/number")
                         .desired_width((ui.available_width() - 84.0).max(110.0)),
                 );
+                crate::find::page_field(&field, &self.input);
                 let reference = self.input.trim();
                 let valid = reference.contains('/');
                 let submit = field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
@@ -470,6 +471,7 @@ impl Selection {
                             .hint_text("GitHub search, e.g. assignee:@me is:open")
                             .desired_width((ui.available_width() - 230.0).clamp(112.0, 440.0)),
                     );
+                    crate::find::page_field(&field, &self.draft);
                     if field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Escape)) {
                         self.draft = applied.to_owned();
                     }

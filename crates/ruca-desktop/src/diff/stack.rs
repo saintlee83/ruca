@@ -3,6 +3,7 @@
 use super::{
     Card, DiffView, File, Lines, Note,
     edit::{self, Edit},
+    find::{Search, Spot},
     pointer_held, preferences, ranges, step_pressed,
     tree::Tree,
 };
@@ -28,6 +29,8 @@ use std::{
     path::{Path, PathBuf},
     sync::Arc,
 };
+
+mod find;
 
 /// Files read at the same time.
 const READS: usize = 4;
@@ -184,6 +187,8 @@ enum Place {
     Line(usize),
     /// So far below the start of a line, or that distance while the line is not shown.
     Below(usize, f64, f64),
+    /// Wherever this match is seen best.
+    Found(Spot),
 }
 
 /// The top of the view, by what is there.
@@ -250,6 +255,9 @@ pub(crate) struct Stack {
     pub chosen: Option<(String, Lines)>,
     /// Those that one was asked for.
     pub picked: Option<(String, Lines)>,
+    search: Search,
+    /// How many files of the comparison are not in the list, or not yet.
+    pub unlisted: usize,
 }
 
 /// The name of a file as this page tells it. In a pull request it is a stranger's: what does
@@ -308,6 +316,28 @@ fn pull_text(whole: &Whole, file: &whole::File, patch: &str) -> String {
     text
 }
 
+/// Whether a picture is shown in the place of lines.
+fn pictured(file: &whole::File) -> bool {
+    file.patch.is_none() && crate::workbench::is_picture(Path::new(&file.path))
+}
+
+/// Reads the patch of a file as it is shown.
+fn patch_of(worktree: &Path, whole: &Whole, file: &whole::File) -> io::Result<Changes> {
+    let mut patch = match whole {
+        Whole::Pull(_) if pictured(file) => Changes {
+            text: "Binary files differ\n".to_owned(),
+            truncated: false,
+        },
+        _ => whole.read(worktree, file)?,
+    };
+    if matches!(whole, Whole::Pull(_)) {
+        patch.text = pull_text(whole, file, &patch.text);
+    } else if patch.text.is_empty() {
+        patch.text = heading(whole, file);
+    }
+    Ok(patch)
+}
+
 impl Stack {
     pub fn new(worktree: &Path, list: List) -> Self {
         let mut stack = Self {
@@ -340,6 +370,8 @@ impl Stack {
             edit: None,
             chosen: None,
             picked: None,
+            search: Search::default(),
+            unlisted: 0,
         };
         stack.refresh(list);
         stack
@@ -349,10 +381,11 @@ impl Stack {
         self.sections.is_empty()
     }
 
-    /// Goes on with the note of the page before, and counts the reads it still has running. Of
-    /// a pull request the closed folders stay closed too.
+    /// Goes on with the note and the search of the page before, and counts the reads it still has
+    /// running. Of a pull request the closed folders stay closed too.
     pub fn follow(&mut self, mut old: Self) {
         self.reads = old.reads.clone();
+        self.search = std::mem::take(&mut old.search).again();
         if matches!(self.whole, Whole::Pull(_)) {
             self.tree.closed = std::mem::take(&mut old.tree.closed);
         }
@@ -382,6 +415,7 @@ impl Stack {
 
     /// Reads everything again as it comes near, whether or not it seems to have changed.
     pub fn outdate(&mut self) {
+        self.search.outdate();
         for section in &mut self.sections {
             section.stale = true;
         }
@@ -432,6 +466,7 @@ impl Stack {
             }
         }
         let to = |i: &usize| moved.get(*i).copied().flatten();
+        self.search.moved(to, |i| !changed.contains(i));
         let keep = |marks: &BTreeSet<usize>| marks.iter().filter_map(to).collect();
         (self.folded, self.viewed) = (keep(&self.folded), keep(&self.viewed));
         for i in changed.iter().filter_map(to) {
@@ -778,6 +813,7 @@ impl Stack {
             // Less than this is the scroll area's own rounding.
             if (now - seen).abs() > 1.0 {
                 self.goal = None;
+                self.search.stop();
             }
             return;
         }
@@ -827,6 +863,7 @@ impl Stack {
                 self.fit(ui, section, size.x);
                 line(self, at).map_or(distance, |top| top + below)
             }
+            Place::Found(spot) => self.found_at(ui, section, spot, size),
         };
         let view = loop {
             self.stack_up();
@@ -842,7 +879,7 @@ impl Stack {
                 break view;
             }
         };
-        if self.sections[section].height.is_some() {
+        if self.sections[section].height.is_some() && !self.awaits(section, place) {
             self.goal = None;
         }
         view
@@ -906,6 +943,7 @@ impl Stack {
         // Until its lines are here, what belongs to them would stand below the header.
         let coming = matches!(section.patch, Patch::Unread) && section.bar.is_none();
         view.set_rooms(if coming { &[] } else { &section.cards });
+        view.matches = self.search.matches(i, view.id);
         view.prepare(ui, width);
         section.body = view.measure(ui, width);
         section.fitted = Some(frame);
@@ -1011,7 +1049,7 @@ impl Stack {
             }
             (_, old) => {
                 let left = section.left.take();
-                let same = left.is_none_or(|left| left == Id::new(&read.view.text));
+                let same = left.is_none_or(|left| left == read.view.id);
                 if !same && !matches!(self.whole, Whole::Pull(_)) {
                     self.viewed.remove(&i);
                 }
@@ -1038,6 +1076,7 @@ impl Stack {
             (file.2, file.3) = lines;
             (self.files[i].2, self.files[i].3) = lines;
         }
+        self.search.shown(i, view.id);
         section.view = Some(view);
         self.sync_marks(i);
     }
@@ -1106,20 +1145,8 @@ impl Stack {
         );
         Job::start(ctx, move || {
             let _turn = turn;
-            let picture =
-                file.patch.is_none() && crate::workbench::is_picture(Path::new(&file.path));
-            let mut patch = match &whole {
-                Whole::Pull(_) if picture => Changes {
-                    text: "Binary files differ\n".to_owned(),
-                    truncated: false,
-                },
-                _ => whole.read(&worktree, &file)?,
-            };
-            if matches!(whole, Whole::Pull(_)) {
-                patch.text = pull_text(&whole, &file, &patch.text);
-            } else if patch.text.is_empty() {
-                patch.text = heading(&whole, &file);
-            }
+            let picture = pictured(&file);
+            let patch = patch_of(&worktree, &whole, &file)?;
             let mut view = view_of(&whole, &file, patch.text);
             match &whole {
                 Whole::Pull(pull) if picture => {
@@ -1171,7 +1198,7 @@ impl Stack {
         {
             let section = &mut self.sections[i];
             text -= view_size(section);
-            section.left = section.view.as_ref().map(|view| Id::new(&view.text));
+            section.left = section.view.as_ref().map(|view| view.id);
             (section.view, section.patch) = (None, Patch::Unread);
             if pull && section.file.patch.is_none() {
                 // It may have come from GitHub, which is asked for it on request only.
@@ -1212,6 +1239,7 @@ impl Stack {
         if let Some(fold) = fold {
             self.fold_all(fold);
         }
+        self.find(ui, active);
         if step_pressed(ui, active) {
             let forward = !ui.input(|i| i.modifiers.shift);
             self.step(&ctx, forward);
@@ -1226,7 +1254,9 @@ impl Stack {
         self.advance(&ctx);
         if tree {
             let at = self.at.map(|(i, _)| i);
-            let reveal = self.goal.is_some_and(|g| matches!(g.place, Place::Line(_)));
+            let reveal = self
+                .goal
+                .is_some_and(|g| matches!(g.place, Place::Line(_) | Place::Found(_)));
             let above = |ui: &mut Ui| around.above_tree(ui);
             let chosen = (self.tree).show(ui, above, &self.files, &self.viewed, at, reveal);
             if let Some(i) = chosen {
@@ -1257,6 +1287,9 @@ impl Stack {
                 ui.set_clip_rect(ui.clip_rect().intersect(content));
                 note = self.draw(ui, content, &view, active, around);
             });
+        if self.goal.is_none() {
+            self.search.sideways = false;
+        }
         let near = self.within(self.offset - height, self.offset + 2.0 * height);
         self.start_reads(&ctx, view, near.clone());
         self.tidy(&near, ctx.cumulative_pass_nr());

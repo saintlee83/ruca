@@ -816,3 +816,5 @@ fn another_comparison_of_the_checkout_starts_with_its_folders_open() {
     new.follow(old);
     assert!(new.tree.closed.is_empty());
 }
+
+mod find;
