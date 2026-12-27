@@ -1,7 +1,7 @@
 //! The conversation of an agent that runs in a terminal, drawn as a chat draws its own. It is
 //! only shown: the turns are handed in for every frame, and nothing can be done to them here.
 use super::{
-    FileAction, Uuid, Workspace, appearance, controls, edit_cards, egui, find, github_links,
+    FileAction, Uuid, Workspace, appearance, controls, edit_cards, egui, ended, find, github_links,
     is_active, message, order, outputs, pictures, reply, span, steers, subagents, timing,
     transcript, walk, worked,
 };
@@ -41,6 +41,7 @@ pub(crate) struct Shown<'a> {
 pub(crate) struct View {
     find: find::Find,
     walk: walk::Walk,
+    ended: ended::Ended,
     pictures: pictures::Pictures,
     markdown: egui_commonmark::CommonMarkCache,
     folds: subagents::Folds,
@@ -129,6 +130,18 @@ impl View {
             .style
             .clone()
             .unwrap_or_else(|| place.appearance.resolve(ui.ctx(), place.width));
+        // The history can be behind what the agent itself reports, so that alone tells the end.
+        let works = shown.works || shown.waits;
+        self.ended.begin(ui.ctx(), Some(Uuid::nil()));
+        self.ended.read(
+            Uuid::nil(),
+            [ended::Seen {
+                place: 0,
+                id: Id::NULL,
+                end: (!works).then(|| format!("{:?} is done", shown.agent)),
+            }],
+        );
+        self.ended.tell(ui);
         if self.find.open {
             let source = Some(find::Source::Turns(shown.turns.clone()));
             let first = shown.turns.first().map_or(0, |turn| turn.number);

@@ -1,6 +1,7 @@
 //! A room drawn on its own over a scratch profile. No agent is started: the scripted worker is
 //! a folder, which cannot run, and answers are written straight into the store.
 use super::*;
+use crate::controls::spoken::tests::heard;
 use cap_std::fs::Dir;
 use egui_kittest::{
     Harness,
@@ -914,5 +915,40 @@ fn a_room_waits_for_selected_text_and_goes_on_from_the_end() -> io::Result<()> {
     f.h.key_press(egui::Key::Escape);
     f.h.run_steps(5);
     assert!(seen(&f, "Over") && f.h.state().room.at_end);
+    Ok(())
+}
+
+#[test]
+fn a_member_s_answer_that_ends_in_view_is_said() -> io::Result<()> {
+    let mut f = fixture(false)?;
+    let [sage, ivy] = f.bots;
+    f.post("Old", &[(sage, "completed", "Long ago", None)])?;
+    f.post(
+        "New",
+        &[(sage, "running", "", None), (ivy, "running", "", None)],
+    )?;
+    f.refresh();
+    let said = |f: &mut Fixture, count: usize| {
+        let limit = Instant::now() + Duration::from_secs(60);
+        let mut said = vec![];
+        while said.len() < count {
+            assert!(Instant::now() < limit, "{said:?}");
+            said.extend(heard(&mut f.h, 1));
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        said.extend(heard(&mut f.h, 8));
+        said
+    };
+    assert_eq!(said(&mut f, 0), [""; 0]);
+    let end = |f: &Fixture, bot: Uuid, state: &str, error: Option<&str>| {
+        let sql = "UPDATE turns SET state=?,error=? WHERE state='running' AND chat IN \
+                   (SELECT chat FROM bot_group_chats WHERE bot=?)";
+        let changed = f.db.execute(sql, params![state, error, bot.to_string()]);
+        assert_eq!(changed.unwrap(), 1);
+    };
+    end(&f, sage, "completed", None);
+    assert_eq!(said(&mut f, 1), ["Sage finished"]);
+    end(&f, ivy, "failed", Some("No such model"));
+    assert_eq!(said(&mut f, 1), ["Ivy failed: No such model"]);
     Ok(())
 }

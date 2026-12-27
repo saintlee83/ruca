@@ -42,6 +42,7 @@ pub(crate) mod details;
 pub(crate) mod documents;
 pub(crate) mod drafts;
 mod edit_cards;
+mod ended;
 mod files;
 mod find;
 mod fork;
@@ -199,6 +200,7 @@ pub(super) struct Chat {
     live: live::Lives,
     growing: crate::markdown::growing::Growing,
     walk: walk::Walk,
+    ended: ended::Ended,
     appearance: Option<appearance::Resolved>,
     error: Option<String>,
     /// Why a send failed, until its conversation is on screen.
@@ -509,6 +511,7 @@ impl Default for Chat {
             live: Default::default(),
             growing: Default::default(),
             walk: Default::default(),
+            ended: Default::default(),
             appearance: None,
             error: None,
             failed: Default::default(),
@@ -677,6 +680,9 @@ impl Chat {
             self.rail.changed();
             let active = latest.last().filter(|t| is_active(t)).map(|t| t.session);
             self.older_active = Some(active.is_some());
+            let who = self.list.iter().find(|c| c.id == id);
+            let who = who.map_or(self.provider, |c| c.provider);
+            self.ended.turns(id, &format!("{who:?}"), latest);
             self.transcript.observe(id, latest);
             self.transcript
                 .refresh(id, self.before, &mut self.turns, fresh);
@@ -1024,7 +1030,9 @@ impl Chat {
         if self.live.fetch() {
             self.updated = None;
         }
+        self.ended.begin(ui.ctx(), self.current);
         let look = self.look(ui.ctx(), sessions, cwd);
+        self.ended.tell(ui);
         if self.live.update(ui.ctx(), sessions, &self.turns) {
             self.transcript.reflow();
         }
