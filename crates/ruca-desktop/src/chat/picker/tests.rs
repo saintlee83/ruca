@@ -299,7 +299,9 @@ fn tab_leaves_the_box_backwards_and_from_a_list_without_a_row() -> io::Result<()
     assert_eq!(h.state().composer(), "See @ma");
     h.ctx.memory_mut(|m| m.request_focus(field));
     write(&mut h, "/no-such-thing");
-    h.get_by_label("No matching commands or skills");
+    wait(&mut h, |h| {
+        h.query_by_label("No matching commands or skills").is_some()
+    });
     assert!(writing(&h));
     press(&mut h, Key::Tab);
     assert!(!writing(&h));
