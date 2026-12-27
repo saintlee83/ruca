@@ -193,6 +193,35 @@ fn zoom_starts_at_fit_and_pan_is_per_image_and_retained_across_tab_switches() ->
 }
 
 #[test]
+fn a_copy_keeps_the_colors_of_half_transparent_pixels() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let (mut h, dir) = window(root.path())?;
+    let mut png = io::Cursor::new(Vec::new());
+    image::RgbaImage::from_pixel(4, 3, image::Rgba([250, 100, 0, 128]))
+        .write_to(&mut png, image::ImageFormat::Png)
+        .unwrap();
+    let svg = std::str::from_utf8(fixtures::SVG).unwrap();
+    let svg = svg.replace(r#""red""#, r##""#fa6400" fill-opacity="0.5""##);
+    for (name, bytes) in [
+        ("glass.png", png.into_inner()),
+        ("glass.svg", svg.into_bytes()),
+    ] {
+        fs::write(dir.join(name), bytes)?;
+        open(&mut h, name);
+        h.get_by_label("Copy as PNG").click();
+        h.step();
+        let copy = copied(&h).expect("a copied picture");
+        // Eight bits a color cannot give back every value once it was multiplied.
+        for pixel in &copy.pixels {
+            for (got, was) in pixel.to_array().into_iter().zip([250, 100, 0, 128]) {
+                assert!(got.abs_diff(was) <= 2, "{name}: {pixel:?}");
+            }
+        }
+    }
+    Ok(())
+}
+
+#[test]
 fn failed_preview_is_read_only_until_a_successful_reload_then_context_copy_is_full_size()
 -> io::Result<()> {
     let root = tempfile::tempdir()?;
