@@ -26,6 +26,7 @@ pub(crate) mod note_pictures;
 mod preview_find;
 mod printed_path;
 mod quick;
+mod strip_filling;
 mod tab_closing;
 #[cfg(test)]
 mod tab_flow_tests;
@@ -41,6 +42,7 @@ mod terminal_reopen;
 mod text_layout;
 pub(crate) mod typing;
 mod word_wrap;
+pub(crate) use strip_filling::Filling;
 pub(crate) use tab_closing::{ClosingTabs, ReturnInput};
 pub(crate) use tab_input::{QueuedSwitch, composition};
 pub(crate) use tab_menu::reference as tab_reference;
@@ -536,8 +538,7 @@ fn tab_button(
         } else if tab.working {
             let time = ui.input(|i| i.time);
             icons::spinner(painter, glyph(x).center(), p.muted_foreground, time);
-            ui.ctx()
-                .request_repaint_after(std::time::Duration::from_millis(50));
+            crate::status_bar::animate(ui.ctx(), std::time::Duration::from_millis(50));
             x += 16.0;
         }
         let icon_ink = if tab.active {
@@ -660,12 +661,23 @@ impl Desktop {
         };
         let git = self.is_git();
         let tabs = self.benches.entry(workspace.clone()).or_default();
-        let documents = self.explorer.as_ref().map_or(&[][..], |e| &e.documents);
+        if let Some(explorer) = &mut self.explorer {
+            for index in [Some(tabs.front), tabs.beside()].into_iter().flatten() {
+                if let Some(Tab::File(path)) = tabs.list.get(index) {
+                    explorer.open_expected(path);
+                }
+            }
+        }
+        let explorer = self.explorer.as_ref();
+        let documents = explorer.map_or(&[][..], |e| &e.documents);
+        // Without its folder, a workspace keeps the tabs of its files.
+        let expects = |path: &PathBuf| explorer.is_none_or(|e| e.expects(path));
         // A renamed, removed or externally replaced note no longer belongs to the creator.
-        tabs.untitled
-            .retain(|path, note| documents.iter().any(|d| &d.path == path && note.owns(d)));
+        tabs.untitled.retain(|path, note| {
+            expects(path) || documents.iter().any(|d| &d.path == path && note.owns(d))
+        });
         tabs.retain(|tab| match tab {
-            Tab::File(path) => documents.iter().any(|d| &d.path == path),
+            Tab::File(path) => expects(path) || documents.iter().any(|d| &d.path == path),
             Tab::Changes | Tab::Diff(_) | Tab::CommitDiff(_) => git,
             _ => true,
         });
@@ -726,12 +738,12 @@ impl Desktop {
         };
         match tabs.list.get(index) {
             Some(Tab::File(path)) => {
-                if let Some(explorer) = &mut self.explorer
-                    && explorer.close_saved(path)
-                {
+                let mut explorer = self.explorer.as_mut();
+                if explorer.as_mut().is_none_or(|e| e.close_saved(path)) {
                     let path = path.clone();
                     let closed = tabs.close(index);
-                    let removed = tabs.untitled.remove(&path).is_some_and(|note| {
+                    let note = tabs.untitled.remove(&path).zip(explorer);
+                    let removed = note.is_some_and(|(note, explorer)| {
                         note.close(explorer, &path).unwrap_or_else(|err| {
                             self.error = Some(err.to_string());
                             false
@@ -766,6 +778,7 @@ impl Desktop {
 
     /// Orca's Sleep: stops the workspace's terminals and closes their tabs; the rest stay.
     pub(crate) fn sleep_workspace(&mut self, workspace: &Path) {
+        self.fill_all_now();
         let Some(tabs) = self.benches.get_mut(workspace) else {
             return;
         };
@@ -1539,7 +1552,10 @@ impl Desktop {
                 (_, true, _) => Some("Done".to_owned()),
                 _ => None,
             };
-            let missing = file.is_some_and(|path| !workspace.join(path).exists());
+            let missing = file.is_some_and(|path| {
+                let unread = |e: &crate::explorer::Explorer| e.why_not_open(path).is_some();
+                self.explorer.as_ref().is_some_and(unread) || !workspace.join(path).exists()
+            });
             let document = file.and_then(|path| {
                 self.explorer
                     .as_ref()?

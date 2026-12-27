@@ -535,6 +535,7 @@ fn pane_body(
 ) -> Option<(Uuid, Action)> {
     let p = theme::palette(ui.ctx());
     let mut action = None;
+    terminal.come(ui.ctx());
     // The terminal surface starts right under its bar.
     ui.spacing_mut().item_spacing.y = 0.0;
     // Orca's E′ header heads every pane of a split, and a lone pane once it has a name; the
@@ -961,8 +962,8 @@ fn header(
                         let at = glyph(ui);
                         let time = ui.input(|i| i.time);
                         crate::icons::spinner(ui.painter(), at.center(), lead_ink, time);
-                        ui.ctx()
-                            .request_repaint_after(std::time::Duration::from_millis(50));
+                        let next = std::time::Duration::from_millis(50);
+                        crate::status_bar::animate(ui.ctx(), next);
                     }
                     if let Some(agent) = terminal.running_agent() {
                         let at = glyph(ui);

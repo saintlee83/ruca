@@ -667,6 +667,8 @@ Drag a divider to resize panes or tab groups. With the keyboard on a divider or 
 
 When you switch back to a chat, you can continue typing at the previous cursor position. Finish composing a character in the terminal before switching panes if you want to keep it. Ruca cancels unfinished terminal input when the pane loses focus.
 
+When you open a workspace for the first time after a start, all its tabs are there at once. Their terminals and files are read one after another, those in view first. What you type in a terminal that is still being read goes to that terminal. A tab whose file is missing or cannot be read stays, crossed out, and opens the file once that is possible. Close the tab if you no longer need it.
+
 Reopen a closed tab with Command+Shift+T on macOS or Ctrl+Shift+T elsewhere. Reopening a closed terminal starts a fresh shell. Its previous command and output stay out of the new shell. [Settings and tab workflows](orca-ui-plan.md#settings-and-tab-workflows)
 
 A busy pane asks for confirmation before closing. Cancel returns to the same pane. **Stop and close** or **Stop agent** affects the selected session. A program that detached itself can go on, as described for [Stop in a chat](#agent-chat). If a full-screen program left the cursor hidden or the mouse in application mode, choose **Reset Terminal** to recover the normal grid while keeping the shell and scrollback. For an older worker, the reset applies to the current view only.

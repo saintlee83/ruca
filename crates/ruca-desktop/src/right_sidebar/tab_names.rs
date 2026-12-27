@@ -65,6 +65,9 @@ impl Desktop {
                 continue;
             }
             if let Some(explorer) = &mut self.explorer {
+                if explorer.expects(&told) && explorer.close_saved(&told) {
+                    explorer.expect(path.clone());
+                }
                 let at = |path: &Path| explorer.documents.iter().position(|doc| doc.path == path);
                 match (at(&told), at(&path)) {
                     // Edits in either text are the user's to keep.

@@ -1,13 +1,20 @@
 mod directory;
+mod reader;
 use crate::job::Job;
 pub(crate) use directory::decode as decode_uri_path;
 use eframe::egui;
+#[cfg(test)]
+pub(crate) use reader::READS;
+pub(crate) use reader::Reader;
+use reader::{Cursor, Followed, Read, Told};
 use ruca_sessions::{Info, Session, State, Store, Uuid, agent_report};
 use ruca_terminal::{Callbacks, KeyboardModes, Parser, PictureString, Pictures, Screen, View};
 use std::{
+    collections::VecDeque,
     io,
     num::NonZeroU16,
     path::{Path, PathBuf},
+    sync::Arc,
     time::{Duration, Instant},
 };
 
@@ -18,13 +25,28 @@ pub(super) fn scrollback_rows(rows: usize) -> usize {
     rows.clamp(*SCROLLBACK_RANGE.start(), *SCROLLBACK_RANGE.end())
 }
 
+/// How long one frame may put the output of the terminals in view through their emulators, and that
+/// of all the others. By time, not size: an optimized build takes in 30 to 60 MiB of usual
+/// output in a second, but only 2 MiB of lines with a single letter.
+pub(super) const IN_VIEW: Duration = Duration::from_millis(10);
+pub(super) const OUT_OF_VIEW: Duration = Duration::from_millis(4);
+/// How much goes through before the next look at the clock.
+const PART: usize = 4096;
+
 pub(super) struct Attachment {
-    pub session: Session,
+    session: Arc<Followed>,
     parser: Parser<Titles>,
     position: u64,
     revision: u64,
     reset_at: Option<u64>,
     cleared_at: Option<u64>,
+    /// What was read and is not all on the screen yet, and how long one look may work on it.
+    coming: Option<Coming>,
+    pub time: Duration,
+    /// Counts the changes of the screen.
+    changes: u64,
+    /// How the session stood once all that was read by then was on the screen.
+    state: Result<Info, String>,
     owner_keyboard: Option<u8>,
     /// What a running session says about output it cannot save now.
     pub unsaved: Option<String>,
@@ -34,8 +56,19 @@ pub(super) struct Attachment {
     /// When the session last printed something that was not the echo of typing.
     pub output_at: Option<Instant>,
     input_at: Option<Instant>,
-    /// Attachment, resize, input or output, including echoes that do not count as agent work.
-    pub active_at: Instant,
+}
+
+/// A read on its way through the emulator.
+struct Coming {
+    screen: ruca_sessions::Snapshot,
+    first: u64,
+    bytes: Vec<u8>,
+    /// Where the output was reset or, for true, cleared.
+    changes: VecDeque<(u64, bool)>,
+    done: usize,
+    /// The owner's screen is taken over at the end, whatever its output makes of this one.
+    whole: bool,
+    info: Result<Info, String>,
 }
 
 /// What a program copied with OSC 52.
@@ -167,31 +200,46 @@ fn after_reset_request(parser: &mut Parser<Titles>, owner_accepted: bool) {
     }
 }
 
-/// Every reset matters. Otherwise shell lines between two interrupted TUIs
-/// land on the alternate screen, where they never enter normal scrollback.
-/// Of the clears only the last one leaves a trace.
-fn replay(
-    parser: &mut Parser<Titles>,
-    first: u64,
-    bytes: &[u8],
-    resets: &[u64],
-    cleared: Option<u64>,
-) {
-    let resets = resets.iter().map(|&at| (at, false));
-    let mut changes: Vec<_> = resets.chain(cleared.map(|at| (at, true))).collect();
-    changes.sort_unstable();
-    let mut cursor = 0;
-    for (at, clear) in changes {
-        let end = at.saturating_sub(first).min(bytes.len() as u64) as usize;
-        parser.process(&bytes[cursor..end]);
-        if clear {
-            ruca_terminal::clear(parser);
-        } else {
-            reset_modes(parser);
+impl Coming {
+    /// Every reset matters. Otherwise shell lines between two interrupted TUIs
+    /// land on the alternate screen, where they never enter normal scrollback.
+    /// Of the clears only the last one leaves a trace.
+    fn new(read: ruca_sessions::Replay, cleared: Option<u64>, info: Result<Info, String>) -> Self {
+        let resets = read.resets.iter().map(|&at| (at, false));
+        let mut changes: Vec<_> = resets.chain(cleared.map(|at| (at, true))).collect();
+        changes.sort_unstable();
+        Self {
+            screen: read.screen,
+            first: read.first,
+            bytes: read.bytes,
+            changes: changes.into(),
+            done: 0,
+            whole: false,
+            info,
         }
-        cursor = end;
     }
-    parser.process(&bytes[cursor..]);
+
+    /// Goes on with at most `room` bytes. Whether that was all.
+    fn replay(&mut self, parser: &mut Parser<Titles>, room: usize) -> bool {
+        let stop = self.done.saturating_add(room).min(self.bytes.len());
+        while let Some(&(at, clear)) = self.changes.front() {
+            let end = at.saturating_sub(self.first).min(self.bytes.len() as u64) as usize;
+            if end > stop {
+                break;
+            }
+            parser.process(&self.bytes[self.done..end]);
+            if clear {
+                ruca_terminal::clear(parser);
+            } else {
+                reset_modes(parser);
+            }
+            self.done = end;
+            self.changes.pop_front();
+        }
+        parser.process(&self.bytes[self.done..stop]);
+        self.done = stop;
+        stop == self.bytes.len()
+    }
 }
 
 impl Attachment {
@@ -253,12 +301,21 @@ impl Attachment {
     }
 
     pub(super) fn new(session: Session, rows: usize, cwd: &Path) -> io::Result<Self> {
+        let mut view = Self::over(Followed::open(session), rows, cwd);
+        view.update()?;
+        Ok(view)
+    }
+    /// Stands for a session that is not read yet.
+    pub(super) fn unread(id: Uuid, cwd: &Path) -> Self {
+        Self::over(Followed::unread(id), 0, cwd)
+    }
+    fn over(session: Arc<Followed>, rows: usize, cwd: &Path) -> Self {
         let titles = Titles {
             2: directory::Directory::new(cwd),
             9: Pictures::for_window(),
             ..Default::default()
         };
-        let mut view = Self {
+        Self {
             session,
             parser: Parser::new_with_callbacks(
                 NonZeroU16::new(24).unwrap(),
@@ -270,47 +327,154 @@ impl Attachment {
             revision: u64::MAX,
             reset_at: None,
             cleared_at: None,
+            coming: None,
+            time: Duration::MAX,
+            changes: 0,
+            state: Err("The session was not read yet.".into()),
             owner_keyboard: None,
             unsaved: None,
             requested_size: None,
             told: View::default(),
             output_at: None,
             input_at: None,
-            active_at: Instant::now(),
-        };
-        view.update()?;
-        Ok(view)
+        }
+    }
+    pub(super) fn id(&self) -> Uuid {
+        self.session.id
+    }
+    /// Asks something of the session itself, or has it do something.
+    pub(super) fn with<T>(&self, f: impl FnOnce(&mut Session) -> io::Result<T>) -> io::Result<T> {
+        self.session.with(f)
+    }
+    /// What the session's agent reported since the last ask, looked for `now` or as the reader
+    /// found it.
+    pub(super) fn told(&self, now: bool) -> Option<Told> {
+        self.session.told(now)
+    }
+    /// From now on `reader` looks for output, and this only takes what it found.
+    pub(super) fn follow(&self, reader: &Arc<Reader>) {
+        self.session.follow(reader, self.cursor());
+    }
+    /// It is on the screen in this pass, as itself or as a chat that shows what waits to be sent.
+    pub(super) fn drawn(&self, ctx: &egui::Context, chat: bool) {
+        self.session.drawn(ctx.cumulative_pass_nr(), chat);
+    }
+    pub(super) fn in_view(&self, ctx: &egui::Context) -> bool {
+        self.session.in_view(ctx.cumulative_pass_nr())
+    }
+    /// Whether something was read that is not on the screen yet.
+    pub(super) fn behind(&self) -> bool {
+        self.coming.is_some() || self.session.waiting()
+    }
+    fn cursor(&self) -> Cursor {
+        Cursor {
+            revision: self.revision,
+            position: self.position,
+            reset_at: self.reset_at,
+        }
     }
     fn update(&mut self) -> io::Result<()> {
-        let Some(ruca_sessions::Replay {
-            screen: s,
-            first,
-            bytes,
-            resets,
-        }) = self
-            .session
-            .replay_since(self.revision, self.position, self.reset_at)?
-        else {
+        if self.coming.is_none() {
+            let read = match self.session.take(self.cursor()) {
+                Some(read) => read,
+                None if self.session.followed() => return Ok(()),
+                None => self.session.read(self.cursor()),
+            };
+            if let Err(e) = self.begin(read) {
+                self.state = Err(e.to_string());
+                self.session.went_on(self.cursor());
+                return Err(e);
+            }
+        }
+        self.go_on();
+        if self.coming.is_none() {
+            self.session.went_on(self.cursor());
+        }
+        Ok(())
+    }
+    /// All that was printed and reported until now is taken in, for what is decided by it.
+    pub(super) fn catch_up(&mut self) -> io::Result<()> {
+        self.session.ask();
+        let time = std::mem::replace(&mut self.time, Duration::MAX);
+        let mut done = self.update();
+        if self.session.followed() {
+            done = self.begin(self.session.read(self.cursor()));
+            self.go_on();
+            self.session.went_on(self.cursor());
+        }
+        self.time = time;
+        done
+    }
+    fn begin(&mut self, read: Read) -> io::Result<()> {
+        let info = read.info.map_err(|e| e.to_string());
+        let Some(replay) = read.replay? else {
+            self.state = info;
             return Ok(());
         };
-        let size = (
-            NonZeroU16::new(s.rows).ok_or_else(|| io::Error::other("invalid saved rows"))?,
-            NonZeroU16::new(s.cols).ok_or_else(|| io::Error::other("invalid saved columns"))?,
-        );
+        let s = &replay.screen;
+        let size = [s.rows, s.cols].map(|side| NonZeroU16::new(side).unwrap_or(NonZeroU16::MIN));
+        let size = (size[0], size[1]);
         let changed = self.parser.screen().size() != size;
         if changed {
             self.parser.set_size(size.0, size.1);
         }
         let known = self.parser.callbacks_mut();
         known.9.set_cell(s.cell);
-        if first != self.position {
+        let missing = replay.first != self.position;
+        if missing {
             // Output is missing, and with it perhaps the answer and the rest of a copy.
             (known.7, known.8) = (None, true);
             known.9.drop_partial();
-            self.parser.drop_partial_sequence(&bytes);
+            self.parser.drop_partial_sequence(&replay.bytes);
         }
         let cleared = s.cleared_at.filter(|at| Some(*at) > self.cleared_at);
-        replay(&mut self.parser, first, &bytes, &resets, cleared);
+        // Recover exact cursor, colors and screen when reattaching or missing journal bytes.
+        let whole = self.revision == u64::MAX
+            || changed
+            || missing
+            || replay.first + replay.bytes.len() as u64 != s.position
+            // The line that was kept came from this screen, not from the owner's.
+            || cleared.is_some();
+        // What was printed before this window attached is not news.
+        if self.revision != u64::MAX && s.position != self.position {
+            self.printed();
+        }
+        self.coming = Some(Coming {
+            whole,
+            ..Coming::new(replay, cleared, info)
+        });
+        Ok(())
+    }
+    /// What is printed right after a key press is mostly its echo, not a program at work.
+    fn printed(&mut self) {
+        let now = Instant::now();
+        let typed = self
+            .input_at
+            .is_some_and(|at| now.duration_since(at) < Duration::from_secs(1));
+        if !typed {
+            self.output_at = Some(now);
+        }
+    }
+    fn go_on(&mut self) {
+        let Some(mut coming) = self.coming.take() else {
+            return;
+        };
+        self.changes += 1;
+        let began = Instant::now();
+        while !coming.replay(&mut self.parser, PART) {
+            if began.elapsed() >= self.time {
+                self.coming = Some(coming);
+                self.printed();
+                return;
+            }
+        }
+        let Coming {
+            screen: s,
+            first,
+            whole,
+            info,
+            ..
+        } = coming;
         let pictures = self.parser.callbacks_mut().9.take_came();
         if self.revision == u64::MAX {
             // Said, rung and copied before this window followed the session.
@@ -323,17 +487,11 @@ impl Attachment {
         }
         self.reset_at = s.reset_at;
         self.cleared_at = s.cleared_at;
-        // Recover exact cursor, colors and screen when reattaching or missing journal bytes.
-        if self.revision == u64::MAX
-            || changed
-            || first != self.position
-            || first + bytes.len() as u64 != s.position
-            // The line that was kept came from this screen, not from the owner's.
-            || cleared.is_some()
+        if whole
             // The owner says how many rows they took.
             || pictures && self.parser.screen().state_formatted().as_bytes() != s.bytes
             // The screen goes on while its output cannot be saved.
-            || self.session.info()?.error.is_some()
+            || info.as_ref().is_ok_and(|info| info.error.is_some())
         {
             self.parser.process_snapshot(&s.bytes);
         }
@@ -343,31 +501,21 @@ impl Attachment {
         if self.owner_keyboard.is_some() || self.revision == u64::MAX || first != self.position {
             self.parser.callbacks_mut().5.clear();
         }
-        // What is printed right after a key press is mostly its echo, not a program at work,
-        // and what was printed before this window attached is not news.
-        if self.revision != u64::MAX && s.position != self.position {
-            self.active_at = Instant::now();
-            let typed = self
-                .input_at
-                .is_some_and(|at| self.active_at.duration_since(at) < Duration::from_secs(1));
-            if !typed {
-                self.output_at = Some(self.active_at);
-            }
-        }
         self.revision = s.revision;
         self.position = s.position;
-        Ok(())
+        self.state = info;
     }
     pub(super) fn status(&mut self) -> io::Result<Option<String>> {
         self.update()?;
-        let info = self.session.info()?;
+        let info = self.state.as_ref();
+        let info = info.map_err(|e| io::Error::other(e.clone()))?;
         self.unsaved = None;
         Ok(match info.state {
             State::Running | State::Starting => {
-                self.unsaved = info.error;
+                self.unsaved = info.error.clone();
                 None
             }
-            _ => Some(info.error.unwrap_or_else(|| match info.exit_code {
+            _ => Some(info.error.clone().unwrap_or_else(|| match info.exit_code {
                 Some(c) => format!("exit {c}"),
                 None => format!("{:?}", info.state),
             })),
@@ -375,20 +523,20 @@ impl Attachment {
     }
     pub(super) fn resize(&mut self, rows: u16, cols: u16) -> io::Result<()> {
         if self.requested_size != Some((rows, cols)) {
-            self.session.resize(rows, cols)?;
+            self.with(|session| session.resize(rows, cols))?;
             self.requested_size = Some((rows, cols));
-            self.active_at = Instant::now();
+            self.session.stir(false);
         }
         Ok(())
     }
     pub(super) fn tell_view(&mut self, view: View) -> io::Result<()> {
         if self.told != view {
-            self.session.set_view(&view)?;
-            self.active_at = Instant::now();
+            self.with(|session| session.set_view(&view))?;
+            self.session.stir(false);
             if self.told != View::default() && self.parser.callbacks().8 {
                 // What the program draws anew for it is not work either. Out of sight that is
                 // seen a second later, at the next look.
-                self.input_at = Some(self.active_at + Duration::from_secs(1));
+                self.input_at = Some(Instant::now() + Duration::from_secs(1));
             }
             self.told = view;
         }
@@ -413,8 +561,9 @@ impl Attachment {
         self.parser.process(text.as_bytes());
     }
 
+    /// Another number after each change of what the screen holds.
     pub(super) fn screen_revision(&self) -> u64 {
-        self.revision
+        self.changes
     }
 
     pub(super) fn visit_lines(&self, visit: &mut dyn FnMut(&str)) {
@@ -439,21 +588,27 @@ impl Attachment {
         s.set_scrollback(s.scrollback().saturating_add_signed(lines));
     }
     pub(super) fn reset_input_modes(&mut self) -> io::Result<()> {
-        let accepted = self.session.request_input_mode_reset()?;
+        let accepted = self.with(|session| session.request_input_mode_reset())?;
         after_reset_request(&mut self.parser, accepted);
-        self.active_at = Instant::now();
+        self.session.stir(false);
         Ok(())
     }
     /// Drops the output here at once, and has the session's owner drop what it keeps for a new
     /// size of the pane, another window and the next start.
     pub(super) fn clear(&mut self) -> io::Result<()> {
         ruca_terminal::clear(&mut self.parser);
-        self.session.request_clear().map(drop)
+        self.session.stir(false);
+        self.with(|session| session.request_clear()).map(drop)
     }
     pub(super) fn send(&mut self, bytes: &[u8]) -> io::Result<()> {
-        self.active_at = Instant::now();
-        self.input_at = Some(self.active_at);
-        self.session.send(bytes)
+        self.input_at = Some(Instant::now());
+        let sent = self.with(|session| session.send(bytes));
+        self.session.stir(true);
+        sent
+    }
+    /// Something else was sent, whose answer is to show soon.
+    pub(super) fn sent(&self) {
+        self.session.stir(true);
     }
 }
 
@@ -589,6 +744,35 @@ fn all_lines(s: &Screen) -> Vec<String> {
 
 #[cfg(test)]
 mod tests {
+    /// In pieces, which must make no difference.
+    fn replay(
+        parser: &mut Parser<Titles>,
+        first: u64,
+        bytes: &[u8],
+        resets: &[u64],
+        cleared: Option<u64>,
+    ) {
+        let screen = ruca_sessions::Snapshot {
+            revision: 0,
+            position: 0,
+            reset_at: None,
+            cleared_at: None,
+            keyboard_flags: None,
+            cell: None,
+            rows: 24,
+            cols: 80,
+            bytes: vec![],
+        };
+        let read = ruca_sessions::Replay {
+            screen,
+            first,
+            bytes: bytes.to_vec(),
+            resets: resets.to_vec(),
+        };
+        let mut coming = Coming::new(read, cleared, Err(String::new()));
+        while !coming.replay(parser, 7) {}
+    }
+
     use super::*;
 
     #[test]
@@ -622,7 +806,9 @@ mod tests {
     }
 
     /// A session whose worker is the test: it writes to the database, and holds the lock.
-    fn own_session(cwd: &Path) -> io::Result<(Session, rusqlite::Connection, std::fs::File)> {
+    pub(super) fn own_session(
+        cwd: &Path,
+    ) -> io::Result<(Session, rusqlite::Connection, std::fs::File)> {
         let sessions = Store::at(&cwd.join("profile"))?;
         assert!(sessions.start(cwd, &[], cwd).is_err());
         let id = sessions.list()?[0].id;

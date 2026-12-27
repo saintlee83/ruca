@@ -1723,8 +1723,7 @@ fn worktree_card(
                 .collect();
             painter.add(egui::Shape::line(points, (1.4, p.status_warning)));
             // An agent works for minutes: do not draw the whole window at the display's rate.
-            ui.ctx()
-                .request_repaint_after(std::time::Duration::from_millis(50));
+            crate::status_bar::animate(ui.ctx(), std::time::Duration::from_millis(50));
         } else if line.status == "Needs attention" {
             icons::paint(&painter, status, Icon::Bell, p.status_warning);
         } else if line.status == "Idle" {
@@ -1757,8 +1756,7 @@ fn worktree_card(
             )
             .on_hover_text(format!("Prompt cache expires in {clock}"));
             room -= shown.width() + 6.0;
-            ui.ctx()
-                .request_repaint_after(std::time::Duration::from_secs(1));
+            crate::status_bar::animate(ui.ctx(), std::time::Duration::from_secs(1));
         }
         controls::text(
             ui,
@@ -4483,6 +4481,7 @@ impl Desktop {
         self.search.forget(path);
         self.tree_history.forget(path);
         self.forget_workspace(path);
+        let _ = self.fill_now(path);
         // Only after the checkout is gone: a refused removal leaves its sessions running.
         if let Some(tabs) = self.benches.remove(path) {
             for terminal in tabs.terminals().flat_map(|split| split.leaves()) {

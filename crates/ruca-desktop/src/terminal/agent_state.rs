@@ -4,7 +4,7 @@ use super::Terminal;
 use crate::agent_list::transcripts::resume;
 use ruca_sessions::{
     Uuid,
-    agent_report::{OPENCODE, Report, Reports, State, TERMINAL_AGENT},
+    agent_report::{OPENCODE, Report, State, TERMINAL_AGENT},
     chat::Provider,
     resources,
 };
@@ -51,7 +51,7 @@ impl AgentSession {
 }
 
 pub(super) struct Reported {
-    reports: Reports,
+    report: Option<Report>,
     /// The setting is on: a report from before it was turned off says nothing.
     pub on: bool,
     at: Instant,
@@ -68,7 +68,7 @@ pub(super) struct Reported {
 impl Default for Reported {
     fn default() -> Self {
         Self {
-            reports: Reports::default(),
+            report: None,
             on: true,
             at: Instant::now(),
             over: false,
@@ -82,21 +82,39 @@ impl Default for Reported {
 impl Reported {
     /// The state that still holds.
     fn state(&mut self, output: Option<Instant>) -> Option<State> {
-        let report = self.reports.current().filter(|_| self.on)?;
-        let state = report.state;
-        if report.agent == OPENCODE {
-            // Its plugin tells of every answer and interruption.
-            return Some(state);
-        }
-        let typed = self.typed.is_some_and(|at| at > self.at);
-        let quiet = output.map_or(self.at, |at| at.max(self.at)).elapsed();
+        let state = self.report.as_ref().filter(|_| self.on)?.state;
         self.over |= match state {
             // The answer is a key. What it prints next tells the rest.
-            State::Waiting => typed,
-            State::Working => quiet >= if typed { INTERRUPTED } else { LAPSE },
-            State::Idle | State::Done => false,
+            State::Waiting => !self.tells_all() && self.typed_since(),
+            _ => self.lapses(output).is_some_and(|at| Instant::now() >= at),
         };
         (!self.over).then_some(state)
+    }
+
+    /// Whether the agent tells of every answer and interruption, as OpenCode's plugin does.
+    fn tells_all(&self) -> bool {
+        self.report.as_ref().is_some_and(|r| r.agent == OPENCODE)
+    }
+
+    fn typed_since(&self) -> bool {
+        self.typed.is_some_and(|at| at > self.at)
+    }
+
+    /// When its word that it works holds no more, if nothing else comes.
+    pub(super) fn lapses(&self, output: Option<Instant>) -> Option<Instant> {
+        let report = self.report.as_ref().filter(|_| self.on && !self.over)?;
+        if report.state != State::Working || self.tells_all() {
+            return None;
+        }
+        let quiet_since = output.map_or(self.at, |at| at.max(self.at));
+        Some(
+            quiet_since
+                + if self.typed_since() {
+                    INTERRUPTED
+                } else {
+                    LAPSE
+                },
+        )
     }
 }
 
@@ -113,13 +131,16 @@ impl Terminal {
         {
             return Some(said);
         }
-        let new = self.reported.reports.poll(&self.session.session);
-        if new.is_some() {
-            // When it was written: a key pressed since then has answered it.
-            let now = Instant::now();
-            let age = self.reported.reports.age();
-            self.reported.at = now.checked_sub(age).unwrap_or(now);
-            self.reported.over = false;
+        let mut new = None;
+        // A message typed in its chat must not reach another conversation or a question.
+        if let Some(told) = self.session.told(self.chat_visible()) {
+            self.reported.report = told.report;
+            new = told.news;
+            if new.is_some() {
+                // When it was written: a key pressed since then has answered it.
+                self.reported.at = told.written;
+                self.reported.over = false;
+            }
         }
         let state = self.reported.state(self.session.output_at)?;
         Some((state, new == Some(true)))
@@ -134,8 +155,10 @@ impl Terminal {
         }
         let known = self.reported.by_hand;
         if known.is_none_or(|(pid, born)| resources::birth(pid) != Some(born)) {
-            let found = resources::find_programs(&self.session.session, TERMINAL_AGENT);
-            self.reported.by_hand = found.first().copied();
+            let found = self
+                .session
+                .with(|session| Ok(resources::find_programs(session, TERMINAL_AGENT)));
+            self.reported.by_hand = found.ok().and_then(|found| found.first().copied());
             if self.reported.by_hand.is_none() {
                 self.session.forget_said();
             }
@@ -145,7 +168,7 @@ impl Terminal {
 
     /// The state the pane's agent told last, whether or not it still holds.
     pub(super) fn last_word(&self) -> Option<State> {
-        let report = self.reported.reports.current();
+        let report = self.reported.report.as_ref();
         let told = report.filter(|_| self.reported.on).map(|r| r.state);
         told.or_else(|| {
             self.session
@@ -183,7 +206,7 @@ impl Terminal {
     /// The agent the pane was started with, or else one that was started by hand in its shell
     /// and still runs.
     pub fn running_agent(&self) -> Option<&'static str> {
-        let reported = self.reported.reports.current();
+        let reported = self.reported.report.as_ref();
         let reported = reported.filter(|_| self.reported.on && !self.ended);
         let by_hand = self.reported.by_hand.filter(|_| !self.ended);
         self.agent()
@@ -195,10 +218,10 @@ impl Terminal {
     /// with. None while no agent is known to run here.
     pub(crate) fn agent_session(&self) -> Option<AgentSession> {
         let agent = self.running_agent().filter(|_| !self.ended)?;
-        let report = self.reported.reports.current();
+        let report = self.reported.report.as_ref();
         let report = report.filter(|report| self.reported.on && report.agent == agent);
         let kept = self.conversation && self.agent().is_some();
-        let mut open = AgentSession::told(agent, report.as_ref(), kept);
+        let mut open = AgentSession::told(agent, report, kept);
         // OpenCode that reports without naming one shows its start page or a menu.
         if open.id.is_none() && kept && (agent != OPENCODE || report.is_none()) {
             let argv = self.argv.as_deref().unwrap_or_default();
@@ -223,7 +246,7 @@ impl Terminal {
     /// The conversation an agent whose history a chat can show says it has open here, and its
     /// report. One that another agent runs is not the pane's.
     pub(super) fn told_chat(&self) -> Option<(Provider, String, Report)> {
-        let report = self.reported.reports.current()?;
+        let report = self.reported.report.clone()?;
         let provider = match report.agent {
             "claude" => Provider::Claude,
             "copilot" => Provider::Copilot,
@@ -238,7 +261,7 @@ impl Terminal {
     /// Why its agent has to be left alone. What it last asked counts until it says something
     /// else, whatever was typed: Enter would accept what it still offers.
     pub(super) fn occupied(&mut self) -> Option<&'static str> {
-        let last = self.reported.reports.current()?.state;
+        let last = self.reported.report.as_ref()?.state;
         let state = self.reported.state(self.session.output_at);
         if last == State::Waiting {
             Some(

@@ -59,6 +59,10 @@ the events of the original. winit also swallows Enter, Tab and the arrow
 keys that end a syllable, and leaves nothing here that would tell them from
 the Enter that only confirms Japanese or Chinese text.
 
+macOS and X11 tell when other windows cover all of a window. egui has no
+place for that, so `occluded` tells it: Ruca then asks for no frames of its
+animations, which would be drawn in full though nobody sees them.
+
 The local edits are in src/clipboard.rs, src/lib.rs, and the license paths
 and objc2 in Cargo.toml. Cargo excludes this dependency from the workspace.
 The hooks can be retired when upstream exposes ordered non-text pastes, the

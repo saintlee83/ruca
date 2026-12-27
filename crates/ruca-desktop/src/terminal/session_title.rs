@@ -431,6 +431,13 @@ impl Follow {
         self.id
     }
 
+    /// When to look for a new title next. What was `printed` last can be of a turn whose title
+    /// the agent still thinks about.
+    pub(super) fn next(&self, printed: Instant) -> Option<Instant> {
+        let looked = self.checked?;
+        (looked < printed + 2 * EVERY).then_some(looked + EVERY)
+    }
+
     fn poll(&mut self, ctx: &egui::Context) {
         if let Some(job) = &self.job {
             let Some(result) = job.poll() else { return };
@@ -571,7 +578,10 @@ impl Terminal {
         }
         // shortcut: Windows cannot tell; it needs the console mode of the program there.
         #[cfg(any(target_os = "macos", target_os = "linux"))]
-        return ruca_sessions::resources::reads_keys(&self.session.session);
+        return self
+            .session
+            .with(|session| Ok(ruca_sessions::resources::reads_keys(session)))
+            .unwrap_or(false);
         #[cfg(not(any(target_os = "macos", target_os = "linux")))]
         true
     }

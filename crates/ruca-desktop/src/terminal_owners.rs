@@ -29,8 +29,17 @@ impl Owners {
     ) -> Self {
         let mut owners = Owners::default();
         for (path, tabs) in benches {
-            for pane in tabs.terminals().flat_map(|split| split.leaves()) {
-                owners.open.insert(pane.id(), path.clone());
+            for split in tabs.terminals() {
+                let multiple = matches!(split, Split::Branch { .. });
+                for pane in split.leaves() {
+                    if pane.is_opening() {
+                        // Another strip may have it, which is decided as if both were closed.
+                        let saved = owners.saved.entry(pane.id()).or_default();
+                        saved.push((path.clone(), multiple));
+                    } else {
+                        owners.open.insert(pane.id(), path.clone());
+                    }
+                }
             }
         }
         for (key, tabs) in &saved.workspaces {
@@ -50,6 +59,10 @@ impl Owners {
                     }
                 }
             }
+        }
+        // A tie must end the same whichever of two strips is opened first.
+        for claims in owners.saved.values_mut() {
+            claims.sort_by(|(a, _), (b, _)| a.as_os_str().cmp(b.as_os_str()));
         }
         for (id, key) in legacy {
             owners.saved.insert(*id, vec![(PathBuf::from(key), false)]);

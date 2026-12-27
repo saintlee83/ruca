@@ -2600,7 +2600,7 @@ impl Chat {
                                     "running" | "queued" => {
                                         // Orca's live clock while the turn works.
                                         ui.horizontal(|ui| {
-                                            ui.add(egui::Spinner::new().size(12.0));
+                                            controls::at_work(ui);
                                             let since = now_ms.saturating_sub(t.created_ms);
                                             let waits =
                                                 self.retry.as_ref().filter(|(turn, retry)| {
@@ -3098,7 +3098,7 @@ fn compaction_row(ui: &mut egui::Ui, label: &str, failed: bool, running: bool, w
     } else if running {
         // Orca's shimmer, as a slow pulse toward the full ink.
         let phase = (ui.input(|i| i.time) * 3.0).sin() as f32 * 0.5 + 0.5;
-        ui.ctx().request_repaint_after(Duration::from_millis(33));
+        crate::status_bar::animate(ui.ctx(), Duration::from_millis(33));
         theme::mix(p.foreground, phase * 0.6, p.muted_foreground)
     } else {
         p.muted_foreground

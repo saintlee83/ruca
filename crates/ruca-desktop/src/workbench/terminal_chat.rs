@@ -11,7 +11,14 @@ impl Desktop {
         index: usize,
         source: TerminalChat,
     ) {
+        // A terminal that is still read may be the one of this chat.
+        let tab = self.benches.get(&workspace);
+        let key = tab.and_then(|tabs| Some(tabs.list.get(index)?.key()));
+        let key = self.fill_tabs(&workspace, Vec::from_iter(key)).pop();
         let Some(tabs) = self.benches.get_mut(&workspace) else {
+            return;
+        };
+        let Some(index) = key.and_then(|key| tabs.index_of(&key)) else {
             return;
         };
         if let Some(pending) = self.session_starts.iter().find_map(|launch| {

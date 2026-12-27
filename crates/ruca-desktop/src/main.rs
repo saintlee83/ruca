@@ -913,6 +913,8 @@ struct Desktop {
     explorer: Option<Explorer>,
     /// The tab strip of each workspace opened in this window.
     benches: HashMap<PathBuf, tabs::Tabs>,
+    /// The strips of `benches` that are still read.
+    fillings: HashMap<PathBuf, workbench::Filling>,
     legacy_pane_owners: BTreeMap<ruca_sessions::Uuid, String>,
     sidebar_open: bool,
     right_sidebar_open: bool,
@@ -992,6 +994,9 @@ struct Desktop {
     /// When every terminal was last looked at, and whether any was still running then.
     polled_at: std::time::Instant,
     sessions_live: bool,
+    /// Reads what the terminals print beside the frames. Tests read it themselves, but for those
+    /// of this.
+    reader: Option<std::sync::Arc<terminal_session::Reader>>,
     sleeping: sidebar::sleeping::Presence,
     /// Whether the window follows changes made on disk; flow tests change files themselves
     /// and turn it on only to check this.
@@ -1305,6 +1310,7 @@ impl Desktop {
             workspace: None,
             explorer: None,
             benches: HashMap::new(),
+            fillings: HashMap::new(),
             legacy_pane_owners: saved.legacy_pane_owners.clone(),
             sidebar_open: !saved.sidebar_hidden,
             right_sidebar_open: !saved.right_sidebar_hidden,
@@ -1374,6 +1380,7 @@ impl Desktop {
             visited_at: 0,
             polled_at: std::time::Instant::now(),
             sessions_live: false,
+            reader: (!cfg!(test)).then(Default::default),
             sleeping: Default::default(),
             follows_disk: !cfg!(test),
             watched: None,
@@ -1790,40 +1797,54 @@ impl Desktop {
     /// without what is gone since, followed by sessions started elsewhere.
     fn restore_sessions(&mut self, workspace: &Path) -> io::Result<()> {
         self.respell_tabs(workspace);
-        if let Some(tabs) = self.benches.get_mut(workspace) {
-            // The explorer and its watcher are new on every visit. A working
-            // file may have changed while this workspace was not observed.
-            for tab in &mut tabs.list {
-                match tab {
-                    Tab::Diff(view) => view.reload(),
-                    Tab::File(path) => {
-                        if let Some(explorer) = &mut self.explorer {
-                            let _ = explorer.preview(path.clone());
-                        }
-                    }
-                    _ => {}
-                }
-            }
-            return Ok(());
-        }
         let owners = self.terminal_owners();
-        let known = owners.restore(&self.sessions, workspace, &mut self.legacy_pane_owners)?;
-        let strip = self.saved_strip(workspace, known, true)?;
+        let (mut strip, first) = match self.benches.remove(workspace) {
+            Some(strip) => (strip, None),
+            None => {
+                let first = self.saved.workspace_tabs(workspace).is_none();
+                (self.saved_strip(workspace, None)?, Some(first))
+            }
+        };
+        // The explorer and its watcher are new on every visit. A working
+        // file may have changed while this workspace was not observed.
+        for tab in &mut strip.list {
+            match tab {
+                Tab::Diff(view) if first.is_none() => view.reload(),
+                Tab::File(path) => {
+                    if let Some(explorer) = &mut self.explorer {
+                        explorer.expect(path.clone());
+                    }
+                }
+                _ => {}
+            }
+        }
+        let unread =
+            strip.list.iter().any(Tab::terminal_opens) && !self.fillings.contains_key(workspace);
+        if first.is_some() || unread {
+            self.fill_strip(workspace, &mut strip, owners, first == Some(true));
+        }
         self.benches.insert(workspace.to_owned(), strip);
         self.respell_tabs(workspace);
+        if self.reader.is_none() {
+            if let Some(explorer) = &mut self.explorer {
+                explorer.open_all_expected();
+            }
+            return self.fill_now(workspace);
+        }
         Ok(())
     }
 
-    /// The strip a workspace was left with, around its `known` sessions. Without a `visit`,
-    /// nothing may get lost for a reason the user does not see: files are left unread, and a
-    /// pane whose state is not certain is an error.
+    /// The strip a workspace was left with. For a visit its terminals are only places, which
+    /// [`Self::fill_strip`] fills. Around the `known` sessions nothing may get lost for a reason
+    /// the user does not see: a pane whose state is not certain is an error.
     fn saved_strip(
         &mut self,
         workspace: &Path,
-        known: Vec<ruca_sessions::Info>,
-        visit: bool,
+        known: Option<Vec<ruca_sessions::Info>>,
     ) -> io::Result<tabs::Tabs> {
         use state::SavedTab;
+        let visit = known.is_none();
+        let known = known.unwrap_or_default();
         let here = workspace.canonicalize()?;
         let mut ended: std::collections::HashSet<_> = known
             .iter()
@@ -1832,7 +1853,6 @@ impl Desktop {
             .collect();
         let mut running = running_sessions(known);
         let saved = self.saved.workspace_tabs(workspace).cloned();
-        let first_visit = saved.is_none();
         let saved = saved.unwrap_or_default();
         let mut list = Vec::new();
         let mut unread = None;
@@ -1857,10 +1877,12 @@ impl Desktop {
             match tab {
                 SavedTab::Terminal(shape) => {
                     let key = shape.leaves()[0].to_string();
-                    // A running session comes back with Orca's note; one that ended keeps its
-                    // place with its output and the card to start it again.
                     let mut showing_chat = false;
                     let split = shape.filter_map(&mut |id| {
+                        let chat = saved.terminal_chats.contains(&id);
+                        if visit {
+                            return Some(Terminal::opening(id, workspace, chat));
+                        }
                         let restored = match running.iter().position(|r| *r == id) {
                             Some(at) => {
                                 running.remove(at);
@@ -1870,24 +1892,17 @@ impl Desktop {
                             None => return None,
                         };
                         let rows = self.settings.scrollback_rows;
-                        let attached = self.sessions.open(id);
-                        let attached =
-                            attached.and_then(|s| Terminal::attach_with_scrollback(s, rows));
-                        let mut terminal = match attached {
-                            Ok(terminal) => terminal,
-                            Err(e) => {
-                                unread = Some((id, e));
-                                return None;
+                        let place = (chat && !showing_chat).then_some(here.as_path());
+                        match terminal::opening::reopen(&self.sessions, id, rows, restored, place) {
+                            Ok(terminal) => {
+                                showing_chat |= terminal.chat_visible();
+                                Some(terminal)
                             }
-                        };
-                        if restored {
-                            let now = std::time::Instant::now();
-                            terminal.note = Some(("--- session restored ---", now));
-                            if !showing_chat && saved.terminal_chats.contains(&id) {
-                                showing_chat = terminal.show_chat(&here).is_ok();
+                            Err(e) => {
+                                unread = Some(e);
+                                None
                             }
                         }
-                        Some(terminal)
                     });
                     if let Some(split) = split {
                         // A retired first session can change a surviving split's tab key.
@@ -1902,15 +1917,7 @@ impl Desktop {
                 SavedTab::File(path) if workbench::is_picture(Path::new(&path)) => {
                     list.push(Tab::Image(path.into()));
                 }
-                SavedTab::File(path) if !visit => list.push(Tab::File(path.into())),
-                SavedTab::File(path) => {
-                    // A file that is gone or no longer opens simply has no tab.
-                    if let Some(explorer) = &mut self.explorer
-                        && explorer.preview(PathBuf::from(&path)).is_ok()
-                    {
-                        list.push(Tab::File(path.into()));
-                    }
-                }
+                SavedTab::File(path) => list.push(Tab::File(path.into())),
                 SavedTab::Image(path) => list.push(Tab::Image(path.into())),
                 // Pages, the old session page and the board, now a drawer, are not tabs any more.
                 SavedTab::NewSession
@@ -1973,17 +1980,11 @@ impl Desktop {
             });
             match attached {
                 Ok(pane) => list.extend(pane.map(|t| Tab::Terminal(split::Split::Leaf(t)))),
-                Err(e) => unread = Some((id, e)),
+                Err(e) => unread = Some(e),
             }
         }
-        if let Some((id, e)) = unread {
-            if !visit {
-                return Err(e);
-            }
-            // The other panes come back without it.
-            self.error = Some(format!(
-                "Terminal session {id} could not be reopened: {e}. Nothing of it was changed. If it still runs, attach it from Session history in the + menu."
-            ));
+        if let Some(e) = unread {
+            return Err(e);
         }
         // A pane comes back under the name it was given.
         for tab in &mut list {
@@ -2007,14 +2008,7 @@ impl Desktop {
         }
         let front = front.min(list.len().saturating_sub(1));
         let mut strip = tabs::Tabs::new(list, front);
-        // A saved empty strip records a deliberate close. A launch already requested
-        // while creating a worktree also owns its first tab.
         strip.last_activity_at = saved.last_activity_at;
-        strip.initial_shell = visit
-            && first_visit
-            && !self.save_locked
-            && strip.list.is_empty()
-            && !self.opening_terminal(workspace);
         // A tab that did not come back leaves the side empty; `beside` checks the rest.
         strip.side = side;
         if front_restored && !saved.side_ratio.is_auto() {
@@ -2279,7 +2273,7 @@ impl Desktop {
                             saved.active_panes.insert(active.id(), active.expanded);
                         }
                         for pane in split.leaves() {
-                            if pane.chat_visible() {
+                            if pane.keeps_chat() {
                                 saved.terminal_chats.push(pane.id());
                             }
                         }
@@ -2490,12 +2484,10 @@ impl Desktop {
     /// Looks at every terminal about once a second, shown or not, so that tabs and cards can
     /// say which are at work and which finished out of sight.
     fn poll_sessions(&mut self, ctx: &egui::Context) {
+        let (terminals_came, chats_came) = self.follow_terminals(ctx);
         let second = std::time::Duration::from_secs(1);
         let wait = second.saturating_sub(self.polled_at.elapsed());
-        if !wait.is_zero() {
-            if self.sessions_live {
-                ctx.request_repaint_after(wait);
-            }
+        if !wait.is_zero() && !terminals_came && !chats_came {
             return;
         }
         let since_output = self.polled_at;
@@ -2513,8 +2505,12 @@ impl Desktop {
             for tab in &mut tabs.list {
                 let Tab::Terminal(split) = tab else { continue };
                 for terminal in split.leaves_mut() {
+                    if terminal.is_opening() {
+                        continue;
+                    }
                     let place = path.file_name().unwrap_or(path.as_os_str());
                     terminal.follow_agent(self.settings.agent_status_hooks);
+                    terminal.still_seen(ctx);
                     let finished = terminal.poll();
                     terminal.follow_title(ctx);
                     terminal.follow_view(ctx);
@@ -2553,7 +2549,7 @@ impl Desktop {
         }
         // Orca's notice for chats too: a turn that completed or failed since the last look.
         let every = std::time::Duration::from_secs(3);
-        if self.chat_watch.0.is_none_or(|at| at.elapsed() >= every) {
+        if chats_came || self.chat_watch.0.is_none_or(|at| at.elapsed() >= every) {
             let since = self.chat_watch.1;
             let latest = self
                 .chat_completions
@@ -2595,9 +2591,7 @@ impl Desktop {
             self.chat_watch = (Some(std::time::Instant::now()), latest);
         }
         self.sessions_live = live;
-        if live {
-            ctx.request_repaint_after(second);
-        }
+        self.rest_terminals(ctx);
         self.announce(ctx, &quiet);
     }
 
@@ -3809,6 +3803,7 @@ impl Desktop {
             // Git may have failed for the lack of a helper that it finds now.
             self.read_again(ctx);
         }
+        self.fill_strips(ctx);
         self.poll_sessions(ctx);
         self.poll_transcript_chat(ctx);
         // After the look at the terminals, which tells whether one is at work.
@@ -4037,9 +4032,13 @@ impl Desktop {
         // At most once a second: a sidebar drag changes the state on every frame. A window
         // about to close has no later frame to save in.
         let closing = ctx.input(|i| i.viewport().close_requested());
-        if closing || self.saved_at.elapsed() >= std::time::Duration::from_secs(1) {
-            self.saved_at = std::time::Instant::now();
+        // Only with a look at the terminals: every other frame asks for the one that does both.
+        let second = std::time::Duration::from_secs(1);
+        if closing || self.polled_at.saturating_duration_since(self.saved_at) >= second {
+            self.saved_at = self.polled_at;
             self.save_state(ctx);
+        } else {
+            ctx.request_repaint_after(second.saturating_sub(self.polled_at.elapsed()));
         }
     }
 }

@@ -114,6 +114,11 @@ impl Tab {
         matches!(self, Tab::Terminal(split) if split.leaves().iter().any(|t| t.id() == id))
     }
 
+    /// Whether a session of it is still read.
+    pub fn terminal_opens(&self) -> bool {
+        matches!(self, Tab::Terminal(split) if split.leaves().iter().any(|t| t.is_opening()))
+    }
+
     /// The same tab for the strip's purposes: the same file, or the same one-of-a-kind tab.
     /// Terminal tabs are never the same.
     fn same(&self, other: &Tab) -> bool {
