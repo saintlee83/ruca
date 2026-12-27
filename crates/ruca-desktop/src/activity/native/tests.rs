@@ -186,6 +186,7 @@ fn native_read_marks_cannot_address_a_terminal_with_the_same_uuid() -> io::Resul
                 turn: Some(n),
                 state: state.into(),
                 asking: false,
+                created_ms: None,
                 finished_ms: None,
             },
         )]
@@ -229,6 +230,7 @@ fn a_mark_as_read_leaves_the_answer_that_no_row_showed_yet() -> io::Result<()> {
                 turn: Some(1),
                 state: state.into(),
                 asking: false,
+                created_ms: None,
                 finished_ms,
             },
         )]
@@ -263,6 +265,7 @@ fn a_fast_first_turn_is_unread_even_when_no_poll_caught_it_running() {
                     String::new()
                 },
                 asking: false,
+                created_ms: finished,
                 finished_ms: finished,
             },
         )]
@@ -487,6 +490,7 @@ fn threads_out_of_sight_are_not_laid_out() -> io::Result<()> {
                 turn: Some(1),
                 state: "completed".into(),
                 asking: false,
+                created_ms: None,
                 finished_ms: None,
             };
             (*id, path.clone(), snapshot)

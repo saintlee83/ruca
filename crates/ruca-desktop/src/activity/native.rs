@@ -25,7 +25,8 @@ pub(super) struct Feed {
     last: Option<Instant>,
     started: Started,
     read_through: HashMap<Uuid, u64>,
-    /// As [`super::Inbox::chats_read`] of the run before, until the chat is first looked at.
+    /// As [`super::Inbox::chats_read`] of the run before, until the chat is first looked at, and of
+    /// a chat that cannot be found any more.
     pub(super) before: BTreeMap<Uuid, Option<u64>>,
 }
 
@@ -48,6 +49,7 @@ struct Cached {
     snapshot: Snapshot,
     unseen: bool,
     changed: Instant,
+    /// Of what was so before the window came, when its turn was written.
     changed_ms: u64,
 }
 
@@ -57,14 +59,17 @@ impl Cached {
     }
 
     /// When it ended, or else began to work or to ask.
-    // shortcut: a turn that ran before the window came has the time of its first look, read
-    // `turns.created` here once that is not enough.
-    fn at(&self) -> Option<u64> {
-        if self.working() {
-            Some(self.changed_ms)
-        } else {
-            self.snapshot.finished_ms
-        }
+    fn at(&self) -> u64 {
+        let ended = self.snapshot.finished_ms.filter(|_| !self.working());
+        ended.unwrap_or(self.changed_ms)
+    }
+
+    /// The last turn that was read in it.
+    fn through(&self) -> u64 {
+        // Turns are numbered over all chats, so there may be none with the number before.
+        let waits = self.unseen || self.working();
+        let turn = self.snapshot.turn.unwrap_or(0);
+        turn.saturating_sub(u64::from(waits))
     }
 
     fn status(&self) -> &'static str {
@@ -125,6 +130,8 @@ impl Feed {
                     old
                 }
                 old => {
+                    let now = now_ms();
+                    let created = snapshot.created_ms.filter(|_| old.is_none());
                     // A fast first turn can go straight from empty to complete.
                     // A promoted draft may even finish before its first poll.
                     let new_result = match self.before.remove(&id) {
@@ -137,7 +144,6 @@ impl Feed {
                         }
                     };
                     // One read later than now was read before the clock was set back.
-                    let now = now_ms();
                     let already_seen = snapshot
                         .finished_ms
                         .zip(self.read_through.get(&id))
@@ -150,7 +156,7 @@ impl Feed {
                             && !matches!(snapshot.state.as_str(), "queued" | "running"),
                         snapshot,
                         changed: Instant::now(),
-                        changed_ms: now,
+                        changed_ms: created.unwrap_or(now),
                     }
                 }
             };
@@ -159,6 +165,11 @@ impl Feed {
             }
             self.rows.insert(id, next);
         }
+        // One that cannot be found for now, as its folder is not there, may come back.
+        let gone = previous
+            .into_iter()
+            .map(|(id, chat)| (id, Some(chat.through())));
+        self.before.extend(gone);
     }
 }
 
@@ -174,14 +185,17 @@ impl super::Inbox {
     /// marked unread has none.
     pub(crate) fn chats_read(&self) -> BTreeMap<Uuid, Option<u64>> {
         let mut read = self.native.before.clone();
-        read.extend(self.native.rows.iter().map(|(id, chat)| {
-            let turn = chat.snapshot.turn.unwrap_or(0);
-            // Turns are numbered over all chats, so there may be none with the number before.
-            let waits = chat.unseen || chat.working();
-            let through = turn.saturating_sub(u64::from(waits));
-            let marked = self.marked_unread.contains(&ThreadKey::Chat(*id));
-            (*id, (!marked).then_some(through))
-        }));
+        read.extend(
+            self.native
+                .rows
+                .iter()
+                .map(|(id, chat)| (*id, Some(chat.through()))),
+        );
+        for (id, through) in &mut read {
+            if self.marked_unread.contains(&ThreadKey::Chat(*id)) {
+                *through = None;
+            }
+        }
         read
     }
 
@@ -428,7 +442,7 @@ impl Desktop {
                 status: chat.status(),
                 unread: self.inbox.chat_unread(id, chat),
                 quiet_since: Some(chat.changed),
-                at: chat.at(),
+                at: Some(chat.at()),
             };
             (row, chat.snapshot.turn.is_some())
         })

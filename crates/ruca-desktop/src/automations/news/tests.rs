@@ -9,7 +9,8 @@ fn trouble(h: &Window<'_>, name: &str, what: What) -> Trouble {
     Trouble {
         schedule: Uuid::new_v4(),
         name: name.into(),
-        workspace: h.state().workspace.clone().unwrap(),
+        // As a bot has it, which on Windows is not as Ruca writes a workspace's.
+        workspace: std::fs::canonicalize(h.state().workspace.as_ref().unwrap()).unwrap(),
         run: Uuid::new_v4(),
         what,
     }
@@ -51,19 +52,35 @@ fn a_stop_of_all_automations_is_said_on_every_page_with_the_way_to_go_on() -> io
     pause(&mut h, PauseReason::UncleanHostDeath, 2);
     assert!(said(&h).is_empty());
 
-    chats.pause_scheduler()?;
-    pause(&mut h, PauseReason::Pressure, 3);
+    let file = h.state().store.profile_dir().join("sessions/chats.sqlite3");
+    let stop = "INSERT INTO scheduler_pause(id,since_ms,reason) VALUES(1,3,'unclean_host_death')";
+    let db = rusqlite::Connection::open(file).unwrap();
+    db.execute(stop, []).unwrap();
+    pause(&mut h, PauseReason::UncleanHostDeath, 3);
     h.get_by_label("Resume automations").click();
     h.run_steps(3);
     assert_eq!(chats.scheduler_status()?, None);
     assert!(said(&h).is_empty());
+    assert!(h.state().page == Page::Workbench);
 
+    // The user paused them since the card came: they stay so, and the page says it.
+    db.execute(stop, []).unwrap();
     pause(&mut h, PauseReason::UncleanHostDeath, 4);
+    chats.pause_scheduler()?;
+    h.get_by_label("Resume automations").click();
+    h.run_steps(3);
+    let reason = chats.scheduler_status()?.map(|pause| pause.reason);
+    assert_eq!(reason, Some(PauseReason::Operator));
+    assert!(h.state().page == Page::Automations);
+    chats.resume_scheduler_state()?;
+    h.state_mut().page = Page::Workbench;
+
+    pause(&mut h, PauseReason::UncleanHostDeath, 5);
     h.get_by_label("Show automations").click();
     h.run_steps(3);
     assert!(h.state().page == Page::Automations);
     // Someone resumed them elsewhere.
-    pause(&mut h, PauseReason::UncleanHostDeath, 5);
+    pause(&mut h, PauseReason::UncleanHostDeath, 6);
     let ctx = h.ctx.clone();
     h.state_mut().automations_paused(&ctx, None);
     assert!(said(&h).is_empty());
@@ -97,6 +114,14 @@ fn a_run_that_could_not_start_is_told_once_and_leads_to_its_automation() -> io::
     };
     tell(&mut h, &[anew]);
     assert_eq!(said(&h), ["An automation could not start"]);
+    // The next one hangs: that is other news.
+    let hangs = Trouble {
+        run: Uuid::new_v4(),
+        what: What::StillWorks { since_ms: now_ms() },
+        ..audit.clone()
+    };
+    tell(&mut h, &[hangs]);
+    assert_eq!(said(&h), ["An automation waits"]);
 
     // A click on its notification.
     h.state_mut().page = Page::Workbench;
@@ -114,7 +139,9 @@ fn several_become_one_notice_and_a_run_that_waited_leaves_it() -> io::Result<()>
     let since_ms = now_ms() - 2 * 3_600_000;
     let waits = trouble(&h, "Digest", What::StillWorks { since_ms });
     tell(&mut h, std::slice::from_ref(&waits));
-    h.get_by_label_contains("“Digest” was due 2h ago");
+    // The notice stays, so it tells no age.
+    let due = format!("“Digest” is due since {}", runs::stamp(since_ms));
+    h.get_by_label_contains(&due);
     let names = ["A", "B", "C"].map(|name| trouble(&h, name, FAILED));
     let all: Vec<_> = std::iter::once(waits).chain(names.clone()).collect();
     tell(&mut h, &all);
@@ -171,5 +198,18 @@ fn a_window_behind_others_sends_one_notification_for_a_pass() -> io::Result<()> 
         });
         assert_eq!(sent().len(), count);
     }
+    Ok(())
+}
+
+#[test]
+fn a_notice_shows_the_start_of_a_long_name_and_what_it_hides() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let h = window(root.path())?;
+    let name = format!("Nightly\u{202e}{}", "x".repeat(150));
+    let long = trouble(&h, &name, FAILED);
+    let shown = format!("“Nightly⟨U+202E⟩{}…” could not start.", "x".repeat(45));
+    assert!(words(std::slice::from_ref(&long)).1.starts_with(&shown));
+    let all = [long, trouble(&h, "A", FAILED)];
+    assert!(words(&all).1.starts_with("“Nightly⟨U+202E⟩xxx"));
     Ok(())
 }

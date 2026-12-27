@@ -13,7 +13,7 @@ const LATE_START_TOLERANCE_MS: u64 = 2 * 60 * 1000;
 const CHECK_MARGIN_MS: u64 = 75_000;
 pub const MAX_PRECHECK_SECONDS: u32 = 600;
 const MAX_PRECHECK_BYTES: usize = 16 * 1024;
-pub(super) const MISSED: &str = "This run could not start within its missed-run grace: Ruca was closed, the computer was asleep or the run before it still worked.";
+pub(super) const MISSED: &str = "This run could not start within its missed-run grace, for example because Ruca was closed, the computer was asleep, automations were paused or the run before it still worked.";
 pub(super) const CHANGED: &str = "The automation changed before this run could launch.";
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]

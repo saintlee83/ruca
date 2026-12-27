@@ -467,6 +467,15 @@ fn a_click_elsewhere_saves_a_bots_name_and_escape_gives_it_up() -> io::Result<()
     click(&mut h, "Middle", Modifiers::NONE);
     assert!(h.state().renaming_bot.is_none());
     assert_eq!(name(), "Okapi");
+    // A syllable that is still typed is part of the name.
+    h.state_mut().renaming_bot = Some((zebra, String::new()));
+    h.run_steps(3);
+    let typing = egui::ImeEvent::Preedit("한".into());
+    let typing = [egui::ImeEvent::Enabled, typing].map(Event::Ime);
+    h.input_mut().events.extend(typing);
+    h.run_steps(2);
+    click(&mut h, "Middle", Modifiers::NONE);
+    assert_eq!(name(), "한");
     Ok(())
 }
 

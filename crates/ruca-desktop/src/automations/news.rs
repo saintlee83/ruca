@@ -1,7 +1,9 @@
 //! What automations did not do, said wherever the user is: that none starts any more, that one
 //! could not start, and that one waits for its last run.
-use super::{View, paused_notice};
-use crate::{Desktop, activity::ThreadKey, notify, sidebar::now_ms, status_bar, toast};
+use super::{View, paused_notice, runs, simplified_path};
+use crate::{
+    Desktop, activity::ThreadKey, chat::hidden, notify, sidebar::now_ms, status_bar, toast,
+};
 use eframe::egui;
 use ruca_sessions::{
     Uuid,
@@ -18,14 +20,17 @@ const SHOW: &str = "automations-show";
 const NEWS: &str = "automations-news";
 /// How often one says so that fails to start each time, or works for hours each time.
 const AGAIN: Duration = Duration::from_secs(24 * 60 * 60);
+/// As much of an automation's name as a notice shows, which can be 200 characters long.
+const NAME: usize = 60;
 
 pub(super) struct News {
     /// Runs claimed before this were seen, or not, when Ruca was open last.
     since: u64,
     /// When the pause began that the card was shown for.
     paused: Option<u64>,
-    /// The run each automation was last told of, and when.
-    told: HashMap<Uuid, (Uuid, Instant)>,
+    /// The run each automation was last told of, and when: apart for one that could not start and
+    /// for one that still works.
+    told: HashMap<(Uuid, bool), (Uuid, Instant)>,
     /// What the notice in the window says.
     shown: Vec<Trouble>,
 }
@@ -51,36 +56,48 @@ impl News {
     /// Once for each run, and not for each of many that go alike.
     fn tells(&mut self, trouble: &Trouble) -> bool {
         let again = !matches!(trouble.what, What::NotStarted { again: false });
+        let works = matches!(trouble.what, What::StillWorks { .. });
         let tell = self
             .told
-            .get(&trouble.schedule)
+            .get(&(trouble.schedule, works))
             .is_none_or(|(run, at)| *run != trouble.run && (!again || at.elapsed() >= AGAIN));
         if tell {
             let told = (trouble.run, Instant::now());
-            self.told.insert(trouble.schedule, told);
+            self.told.insert((trouble.schedule, works), told);
         }
         tell
     }
 }
 
+/// The name in a notice. An agent can have given it.
+fn quoted(name: &str) -> String {
+    let mut shown = hidden::reveal(name);
+    if let Some((end, _)) = shown.char_indices().nth(NAME) {
+        shown.truncate(end);
+        shown.push('…');
+    }
+    format!("“{shown}”")
+}
+
 /// A title, and what happened with what to do about it.
 fn words(troubles: &[Trouble]) -> (String, String) {
     if let [Trouble { name, what, .. }] = troubles {
+        let name = quoted(name);
         return match what {
             What::NotStarted { .. } => (
                 "An automation could not start".into(),
-                format!("“{name}” could not start. Its last run says why."),
+                format!("{name} could not start. Its last run says why."),
             ),
             What::StillWorks { since_ms } => (
                 "An automation waits".into(),
                 format!(
-                    "“{name}” was due {} ago, but its last run still works. Look at that run, or stop it there.",
-                    crate::chat::ago(*since_ms, now_ms())
+                    "{name} is due since {}, but its last run still works. Look at that run, or stop it there.",
+                    runs::stamp(*since_ms)
                 ),
             ),
         };
     }
-    let names: Vec<_> = troubles.iter().map(|t| format!("“{}”", t.name)).collect();
+    let names: Vec<_> = troubles.iter().map(|t| quoted(&t.name)).collect();
     let listed = names[..names.len().min(3)].join(", ");
     let more = match names.len() {
         0..=3 => String::new(),
@@ -97,7 +114,8 @@ fn words(troubles: &[Trouble]) -> (String, String) {
 impl Desktop {
     /// Whether this is an automation, no chat, that a notification was about.
     pub(crate) fn told_of_automation(&self, id: Uuid) -> bool {
-        self.automations.news.told.contains_key(&id)
+        let mut told = self.automations.news.told.keys();
+        told.any(|(automation, _)| *automation == id)
     }
 
     /// Says that no automation starts by itself any more, unless the user chose that. The card
@@ -140,7 +158,7 @@ impl Desktop {
         fresh.retain(|trouble| news.tells(trouble));
         let s = &self.settings;
         fresh.retain(|trouble| {
-            let path = &trouble.workspace;
+            let path = simplified_path(&trouble.workspace);
             let muted = |key| s.muted_workspaces.iter().any(|m| m == key);
             s.notify_complete
                 && !path.to_str().is_some_and(muted)
@@ -161,7 +179,7 @@ impl Desktop {
         if let Some(first) = fresh.first()
             && !status_bar::foreground(ctx)
         {
-            let path = first.workspace.clone();
+            let path = simplified_path(&first.workspace).to_owned();
             let place = path.file_name().unwrap_or(path.as_os_str()).to_owned();
             let about = ThreadKey::Chat(first.schedule);
             self.announce(ctx, &[(words(&fresh).1, place, path, about, true)]);
@@ -170,20 +188,29 @@ impl Desktop {
 
     /// Follows the buttons of both.
     pub(super) fn follow_automation_notices(&mut self, ctx: &egui::Context) {
+        let mut show = toast::acted(ctx, SHOW);
         if toast::acted(ctx, RESUME) {
-            let resumed = self
-                .sessions
-                .chats()
-                .and_then(|c| c.resume_scheduler_state());
-            if let Err(e) = resumed {
-                self.error = Some(format!("Automations: {e}"));
-                self.automations.news.paused = None;
+            let resumed = self.sessions.chats().and_then(|chats| {
+                // Someone paused them on purpose since the card came: the page says so.
+                let chosen = (chats.scheduler_status()?)
+                    .is_some_and(|pause| pause.reason == PauseReason::Operator);
+                if !chosen {
+                    chats.resume_scheduler_state()?;
+                }
+                Ok(chosen)
+            });
+            match resumed {
+                Ok(chosen) => show |= chosen,
+                Err(e) => {
+                    self.error = Some(format!("Automations: {e}"));
+                    self.automations.news.paused = None;
+                }
             }
             // What is due starts now, not at the next pass.
             self.dispatched_at = None;
             self.automations.read_at = None;
         }
-        if toast::acted(ctx, SHOW) {
+        if show {
             self.page = crate::Page::Automations;
             self.automations.view = View::Automations;
         }

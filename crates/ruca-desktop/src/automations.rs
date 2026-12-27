@@ -400,7 +400,7 @@ fn next_run(row: &Row, now: u64) -> String {
 fn next_run_time(row: &Row, now: u64) -> String {
     let at = runs::stamp(row.schedule.next_ms);
     if held(row, now) {
-        format!("Due since {at}. It starts once the last run has ended.")
+        format!("Due since {at}. It waits for the last run to end.")
     } else if row.schedule.enabled {
         at
     } else {
@@ -895,8 +895,8 @@ impl Desktop {
             }
         }
         // The dialog, opened new, from a template, or on an automation to change.
-        // A bot can be newer than the list.
-        let read = page.read_at.is_some() && page.reading.is_none();
+        // A bot can be newer than the list, so it is looked for in what was just read.
+        let read = refresh != runs::Refresh::None;
         let requested = page.requested_bot.take_if(|_| read);
         if let Some(id) = requested {
             match page
@@ -1407,6 +1407,35 @@ mod tests {
         h.state_mut().automations.read_at = None;
         settled(&mut h);
         assert_eq!(h.state().automations.paused, Some(PauseReason::Operator));
+        Ok(())
+    }
+
+    #[test]
+    fn a_bots_automation_opens_however_long_each_read_takes() -> io::Result<()> {
+        let root = tempfile::tempdir()?;
+        let mut h = crate::tests::window(root.path())?;
+        let role = ruca_sessions::chat::bots::Role {
+            name: "Scout".into(),
+            purpose: "Watch".into(),
+            watches: None,
+            does: None,
+            reports: None,
+        };
+        let cwd = h.state().workspace.clone().unwrap();
+        let chats = h.state().sessions.chats()?;
+        let bot = chats.register_bot(&cwd, Provider::Claude, role)?;
+        h.state_mut().automation_for_bot(bot);
+        let until = Instant::now() + Duration::from_secs(20);
+        while h.state().automations.editor.is_none() {
+            assert!(Instant::now() < until, "the dialog never opened");
+            h.step();
+            let page = &mut h.state_mut().automations;
+            if page.reading.is_some() {
+                page.read_at = Instant::now().checked_sub(Duration::from_secs(6));
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(h.state().automations.error, None);
         Ok(())
     }
 

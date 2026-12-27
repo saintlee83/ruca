@@ -35,10 +35,11 @@ impl Chats {
                 && run.session.is_none()
                 && run.error.as_deref() != Some(setup::STOPPED)
         };
-        let mut found = Vec::new();
-        for job in self.schedules(None)? {
+        let trouble = |job: Schedule| -> io::Result<Option<Trouble>> {
             let runs = self.schedule_history(job.id, 2)?;
-            let Some(run) = runs.first() else { continue };
+            let Some(run) = runs.first() else {
+                return Ok(None);
+            };
             let bot = self.bot(job.bot)?;
             let what = if unstarted(run) && run.created_ms >= since {
                 What::NotStarted {
@@ -54,17 +55,19 @@ impl Chats {
                     since_ms: job.next_ms,
                 }
             } else {
-                continue;
+                return Ok(None);
             };
-            found.push(Trouble {
+            Ok(Some(Trouble {
                 schedule: job.id,
                 name: job.name,
                 workspace: bot.cwd,
                 run: run.id,
                 what,
-            });
-        }
-        Ok(found)
+            }))
+        };
+        // One that cannot be read must not hold back the others.
+        let found = self.schedules(None)?.into_iter().map(trouble);
+        Ok(found.filter_map(|found| found.ok().flatten()).collect())
     }
 }
 

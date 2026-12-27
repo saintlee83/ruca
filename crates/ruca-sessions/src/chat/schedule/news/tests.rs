@@ -4,7 +4,7 @@ use crate::chat::schedule::local::{Save, Target, Timing};
 const HOUR: u64 = 3_600_000;
 
 struct Fixture {
-    _root: tempfile::TempDir,
+    root: tempfile::TempDir,
     chats: Chats,
     job: Schedule,
 }
@@ -24,11 +24,7 @@ fn fixture() -> io::Result<Fixture> {
         Timing::Interval(3600),
         None,
     )?;
-    Ok(Fixture {
-        _root: root,
-        chats,
-        job,
-    })
+    Ok(Fixture { root, chats, job })
 }
 
 impl Fixture {
@@ -109,5 +105,28 @@ fn a_run_that_works_on_for_long_past_the_next_time_is_told() -> io::Result<()> {
     // It ended: the next pass starts what is due.
     f.set("UPDATE turns SET state='completed'", &[]);
     assert_eq!(f.troubles(0), []);
+    Ok(())
+}
+
+#[test]
+fn one_that_cannot_be_read_does_not_silence_the_others() -> io::Result<()> {
+    let f = fixture()?;
+    let cwd = f.root.path().join("other");
+    std::fs::create_dir(&cwd)?;
+    let target = Target::Workspace {
+        cwd: &cwd,
+        provider: Provider::Claude,
+    };
+    let new = Save::Create { enabled: true };
+    let timing = Timing::Interval(3600);
+    let other = f
+        .chats
+        .save_schedule(new, target, "Other", "Other", timing, None)?;
+    f.chats.reserve_run(&other, 1, true)?;
+    let run = f.run(1, Some("the agent is not installed"));
+    let role = "UPDATE bots SET role='{' WHERE id=?";
+    f.set(role, &[&other.bot.to_string()]);
+    let told = What::NotStarted { again: false };
+    assert_eq!(f.troubles(0), [(run, told)]);
     Ok(())
 }

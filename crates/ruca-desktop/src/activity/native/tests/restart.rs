@@ -131,8 +131,63 @@ fn a_clock_that_was_set_back_hides_no_answer() {
         turn: Some(2),
         state: "completed".into(),
         asking: false,
+        created_ms: Some(1),
         finished_ms: Some(now_ms()),
     };
     feed.accept(vec![(id, "work".into(), snapshot)], None);
     assert!(feed.rows[&id].unseen);
+}
+
+#[test]
+fn a_chat_that_is_gone_for_a_while_keeps_its_mark() {
+    let [read, unread, marked] = [(); 3].map(|()| Uuid::new_v4());
+    let before = BTreeMap::from([(read, Some(2)), (unread, Some(1)), (marked, None)]);
+    let mut inbox = crate::activity::Inbox::after(&before);
+    inbox.marked_unread.insert(ThreadKey::Chat(marked));
+    let look = |id: Uuid| {
+        let snapshot = Snapshot {
+            terminal: None,
+            cwd: "work".into(),
+            provider: "codex",
+            turn: Some(2),
+            state: "completed".into(),
+            asking: false,
+            created_ms: Some(1),
+            // Before Ruca was opened.
+            finished_ms: Some(2),
+        };
+        (id, "work".into(), snapshot)
+    };
+    let all = || Vec::from([read, unread, marked].map(look));
+    inbox.native.accept(all(), None);
+    assert_eq!(inbox.chats_read(), before);
+    // Its folder is on a disk that is not there.
+    inbox.native.accept(vec![], None);
+    assert_eq!(inbox.chats_read(), before);
+    inbox.native.accept(all(), None);
+    assert_eq!(inbox.chats_read(), before);
+    let unseen = |id: Uuid| inbox.native.rows[&id].unseen;
+    assert_eq!([read, unread].map(unseen), [false, true]);
+}
+
+#[test]
+fn a_turn_without_an_end_has_the_time_it_was_written() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let mut h = crate::tests::window(root.path())?;
+    let app = h.state_mut();
+    let path = app.workspace.clone().unwrap();
+    let chats = [turn(app, &path, "Cut off")?, turn(app, &path, "Works")?];
+    add(app, chats[0], "interrupted", 5000, None);
+    // Far ahead, so that no worker is looked for.
+    let ahead = now_ms() + 3_600_000;
+    add(app, chats[1], "running", ahead, None);
+    let mut tabs = vec![Tab::Browser];
+    tabs.extend(chats.map(|id| Tab::Conversation(id, "Chat".into())));
+    app.benches.insert(path, Tabs::new(tabs, 0));
+    refresh(&mut h);
+    let threads = h.state().threads();
+    let at = |id| threads.iter().find(|t| t.key == ThreadKey::Chat(id));
+    let at = chats.map(|id| at(id).unwrap().at);
+    assert_eq!(at, [Some(5000), Some(ahead)]);
+    Ok(())
 }
