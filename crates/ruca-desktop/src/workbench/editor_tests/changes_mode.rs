@@ -278,6 +278,35 @@ fn changes_mode_tracks_matching_brackets_in_the_live_draft_after_removed_lines()
 }
 
 #[test]
+fn changes_mode_marks_the_line_and_the_word_beside_removed_lines() -> io::Result<()> {
+    for side in [false, true] {
+        let temp = tempfile::tempdir()?;
+        let mut h = fixture(temp.path())?;
+        h.state_mut().settings.split_diff = side;
+        click_source(&mut h, "right.txt");
+        command(&mut h, Key::A);
+        let draft = "shared\n값 = shared;";
+        type_text(&mut h, draft);
+        toggle(&mut h);
+        wait(&mut h, "removed");
+        brackets::select(&mut h, "right.txt", 12, 12);
+        let pane = source(&h, "right.txt").interact_rect;
+        let words = look::boxes(&h, theme::palette(&h.ctx).wash(0.35));
+        assert_eq!(words.len(), 2, "{words:?}");
+        assert!(words.iter().all(|word| pane.contains(word.center())));
+        let edges = look::band(&h);
+        let [top, bottom] = [edges[0][0].y, edges[1][0].y];
+        assert!(
+            (top..bottom).contains(&words[1].center().y),
+            "{edges:?} {words:?}"
+        );
+        assert!(!(top..bottom).contains(&words[0].center().y));
+        assert_eq!(texts(&h), ["# Header\n", draft]);
+    }
+    Ok(())
+}
+
+#[test]
 fn changes_mode_scrolls_both_sides_beside_their_numbers_unless_diffs_are_wrapped() -> io::Result<()>
 {
     let painted = |h: &Window, text: &str| {

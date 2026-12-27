@@ -243,8 +243,21 @@ The editor also helps while you type, as Orca’s does:
 - **Command+/** on macOS, or **Ctrl+/** elsewhere, turns the selected lines into comments and back. Nothing happens in a file whose language has no comments.
 - **Brackets and quotes** close themselves. Type the closing one, and the cursor steps over it. Backspace between the two removes both, as long as you have not left them. With text selected, an opening one goes around it. A quote does not close itself inside a word, a string or a comment.
 - **Option+Up** and **Option+Down** move the selected lines, and with Shift they duplicate them. Elsewhere the key is Alt. **Command+Shift+K**, or **Ctrl+Shift+K**, deletes the lines.
+- **Command+Enter**, or **Ctrl+Enter**, adds a line below that of the cursor, and with Shift one above it. The cursor can be anywhere in its line.
+- **Command+]** and **Command+[**, or **Ctrl+]** and **Ctrl+[**, move the line of the cursor, or the selected lines, one step in or out.
+- **Copy** and **Cut** take the whole line when nothing is selected. **Paste** then puts it above the line of the cursor. In a file that is read-only, Cut only copies.
+- **Command+L**, or **Ctrl+L**, shows the right sidebar, as in Orca. If you give **Toggle right sidebar** other keys or none, it selects the line of the cursor in an editor, and each press adds the next one.
 
-Each of these is one step for **Undo**. A command that already has one of these keys under **Settings → Shortcuts** keeps it. Text that you paste, or compose with an input method, is taken as it is. To reach other controls with the keyboard, press Escape first, then Tab.
+Each of these is one step for **Undo**. A command that already has one of these keys under **Settings → Shortcuts** keeps it. Only **Next pane**, **Previous pane** and **Expand or restore pane** leave theirs to the text. Text that you paste, or compose with an input method, is taken as it is. To reach other controls with the keyboard, press Escape first, then Tab.
+
+The editor marks some places in the text by itself:
+
+- The line of the cursor is lit, and its number is brighter. With text selected it is not.
+- While the text has the keyboard, the other places of the word at the cursor get a thin frame. If you select text within one line, up to 200 characters, its other places do, also inside other words. Capitals make no difference then, unless **Match Case** is on in the search.
+- **Characters that mislead** stand in a box: invisible ones, those that change the direction of the text, unusual spaces, and ones that look like another, such as a Cyrillic `а` in a Latin word. Rest the pointer on the box to read which it is. Ordinary Korean, Japanese and Chinese text and emoji are not marked. A wide sign such as `；` is only marked in a line that has no such text. In Markdown, characters that look like others are not marked.
+- **JSON** files have a wavy line below each error, and the button **JSON problems** in the lower right corner lists the first 100. Click one to go to its place. The text is read again half a second after you change it. Files such as `tsconfig.json`, `.jsonc` and those in `.vscode` may have comments, and a comma after the last item is only a warning there. Ruca does not check a file against a schema: Orca downloads those.
+
+None of these marks is saved or changes the text.
 
 **Settings → Input & Editing → Editor** has the size, font, weight, line height and ligatures of the text. While an editor has the keyboard, Command+Plus, Command+Minus and Command+0 change the size of its text, and otherwise that of the window. Elsewhere the key is Ctrl. The size, font, weight and line height are for diffs, too. Only editors join operators such as `=>` to one sign. When one of these settings changes, the line at the top stays where it is.
 

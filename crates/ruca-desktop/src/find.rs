@@ -179,6 +179,18 @@ impl Find {
             .build()
     }
 
+    /// What finds a text elsewhere in a file: as a word of its own and written the same, or
+    /// also inside others and with or without capitals.
+    pub(crate) fn elsewhere(text: &str, word: bool, case: bool) -> Option<regex::Regex> {
+        let find = Self {
+            query: text.to_owned(),
+            word,
+            case,
+            ..Self::default()
+        };
+        find.pattern().ok()
+    }
+
     /// Searches for `text`, which was selected in the document.
     pub fn take(&mut self, text: &str) {
         self.query = if self.regex {
