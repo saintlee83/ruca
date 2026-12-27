@@ -1,15 +1,22 @@
-//! A Codex turn that can ask the user, over `codex app-server`, as Orca runs its Codex chats. One
-//! process runs one turn. What it reports is put in the words of `codex exec --json`, so that all
-//! that reads a turn stays the same, and both go on with the same threads and session files.
+//! A Codex turn over `codex app-server`, as Orca runs its Codex chats: one that can ask the user,
+//! and one in Full access, which asks nobody. One process runs one turn. What it reports is put in
+//! the words of `codex exec --json`, so that all that reads a turn stays the same, and both go on
+//! with the same threads and session files.
+//!
+//! These stay on `exec`: a Codex that cannot do this or did not confirm the mode, a turn with a
+//! run's own arguments or a look around, a task from another bot, a chat that keeps to Codex's own
+//! settings, a mode that asks where nobody can answer, a turn with `CODEX_API_KEY`, and the short
+//! calls of `quick`.
 use super::{
     BufReader, Chats, Command, Conversation, Provider, Stdio, Store, Uuid,
     asks::codex::Asker,
     copilot::read_version,
-    invalid,
+    invalid, last_words,
     subagents::{self, State},
 };
 use serde_json::{Value, json};
 use std::{
+    collections::VecDeque,
     env,
     io::{self, BufRead, Read, Write},
     path::PathBuf,
@@ -23,13 +30,19 @@ use std::{
 pub(super) const OLDEST: super::copilot::Version = (0, 180, 0);
 /// A diff or an image comes in one line.
 pub(super) const FRAME_LIMIT: usize = 32 * 1024 * 1024;
+/// Of a longer one that tells of a step.
+pub(super) const TOO_LONG: &str =
+    "Codex did something here that is too long to show, such as deleting a very large file";
 const OPENING: Duration = Duration::from_secs(60);
 const CLOSING: Duration = Duration::from_secs(10);
 /// The id of the request that starts the turn.
 const TURN: u64 = 3;
 const MCP_STATUS: &str = "mcpServer/startupStatus/updated";
-/// How many of these are kept from before the thread is open.
+/// How many of these are kept from before the thread is open, and frames of its turns from before
+/// it is known which one has the message.
 const EARLY: usize = 1024;
+/// The only variable with a login that `exec` takes and the app-server passes over.
+const KEY: &str = "CODEX_API_KEY";
 /// Not read here, and long or many.
 const UNREAD: [&str; 6] = [
     "turn/diff/updated",
@@ -40,11 +53,12 @@ const UNREAD: [&str; 6] = [
     "command/exec/outputDelta",
 ];
 
-/// The sandbox of a permission mode in which Codex asks for what goes past it.
-pub(super) fn sandbox(permission: Option<&str>) -> Option<&'static str> {
+/// The sandbox of a permission mode, and whether Codex asks for what goes past it.
+pub(super) fn mode(permission: Option<&str>) -> Option<(&'static str, bool)> {
     match permission {
-        Some("ask") => Some("read-only"),
-        Some("accept-edits") => Some("workspace-write"),
+        Some("ask") => Some(("read-only", true)),
+        Some("accept-edits") => Some(("workspace-write", true)),
+        Some("full-access") => Some(("danger-full-access", false)),
         _ => None,
     }
 }
@@ -54,7 +68,11 @@ type Pipes = (ChildStdin, BufReader<ChildStdout>);
 pub(super) struct Opened {
     pub child: Child,
     pub pipes: Pipes,
+    /// The end of what it prints beside its answers.
+    pub stderr: JoinHandle<String>,
     pub thread: String,
+    /// Whether the turn may ask the user.
+    pub asks: bool,
     /// What it told of MCP servers before it answered, for `Server::event`.
     pub early: Vec<Value>,
 }
@@ -146,8 +164,9 @@ pub(super) fn fork(
 }
 
 /// Opens the chat's thread in an app-server with the program and environment of `exec`. None
-/// where this Codex cannot run the turn so; nothing was sent to the model then. `config` is what
-/// `exec` has as options for the bot's own tools.
+/// where this Codex cannot run the turn so, or not with the same rights where nobody is asked;
+/// nothing was sent to the model then. `config` is what `exec` has as options for the bot's own
+/// tools.
 pub(super) fn open(
     chats: &Chats,
     chat: &Conversation,
@@ -156,30 +175,40 @@ pub(super) fn open(
     previous: Option<&str>,
     (permission, model): (Option<&str>, Option<&str>),
 ) -> io::Result<Option<Opened>> {
-    let Some(sandbox) = sandbox(permission) else {
+    let Some((sandbox, asks)) = mode(permission) else {
         return Ok(None);
     };
+    if !asks && has_key(exec) {
+        return Ok(None);
+    }
     let (mut child, mut pipes) = spawn(chats, chat, exec, config)?;
-    let mut params = json!({"model":model,"sandbox":sandbox,
-        "approvalPolicy":"on-request","approvalsReviewer":"user",
-        "cwd":env::current_dir()?.to_str()});
+    // With RUST_LOG set, its log fills the pipe before the thread is open.
+    let stderr = last_words(child.stderr.take().unwrap());
+    let policy = if asks { "on-request" } else { "never" };
+    let mut params = json!({"model":model,"sandbox":sandbox,"approvalPolicy":policy});
+    if asks {
+        params["approvalsReviewer"] = "user".into();
+    }
     let method = match previous {
         Some(id) => {
             params["threadId"] = id.into();
             params["excludeTurns"] = true.into();
+            params["cwd"] = env::current_dir()?.to_str().into();
             "thread/resume"
         }
+        // It starts in the folder it runs in. One named here would become a trusted project in
+        // the user's settings, with the servers and hooks its own settings start.
         None => "thread/start",
     };
     let (send, opened) = mpsc::channel();
     thread::spawn(move || {
-        let thread = handshake(&mut pipes, method, params);
+        let thread = handshake(&mut pipes, method, params, asks);
         let _ = send.send(thread.map(|thread| (thread, pipes)));
     });
     let opened = opened.recv_timeout(OPENING);
     let checked = match opened {
         Ok(Ok(((thread, early), pipes))) => {
-            check(&thread, sandbox).map(|id| Some((id, early, pipes)))
+            check(&thread, sandbox, asks).map(|id| Some((id?, early, pipes)))
         }
         _ => Ok(None),
     };
@@ -187,7 +216,9 @@ pub(super) fn open(
         Ok(Some((thread, early, pipes))) => Ok(Some(Opened {
             child,
             pipes,
+            stderr,
             thread,
+            asks,
             early,
         })),
         refused => {
@@ -198,10 +229,37 @@ pub(super) fn open(
     }
 }
 
-fn handshake(pipes: &mut Pipes, method: &str, params: Value) -> io::Result<(Value, Vec<Value>)> {
+/// Whether a line over the limit tells that a step ended, or None if it is not about a step and
+/// cannot be left out. Codex tells all of a file that it deleted.
+pub(super) fn step_ended(line: &[u8]) -> Option<bool> {
+    let tells = |method: &str| line.starts_with(format!("{{\"method\":\"{method}\"").as_bytes());
+    let ended = tells("item/completed");
+    (ended || tells("item/started")).then_some(ended)
+}
+
+/// Whether the turn has a key of its own, with which `exec` would run it.
+fn has_key(exec: &Command) -> bool {
+    let own = exec.get_envs().find(|(name, _)| *name == KEY);
+    let key = own.map_or_else(|| env::var_os(KEY), |(_, key)| key.map(ToOwned::to_owned));
+    key.is_some_and(|key| !key.is_empty())
+}
+
+fn handshake(
+    pipes: &mut Pipes,
+    method: &str,
+    params: Value,
+    asks: bool,
+) -> io::Result<(Value, Vec<Value>)> {
     let mut early = Vec::new();
     if !greet(pipes, &mut early)? {
-        return Err(invalid("This Codex cannot ask the user"));
+        return Err(invalid("This Codex cannot run a chat"));
+    }
+    if !asks {
+        let login = json!({"refreshToken":false});
+        let login = call(pipes, &mut early, 4, "account/read", login)?;
+        if login["account"].is_null() && login["requiresOpenaiAuth"] == true {
+            return Err(invalid("Not logged in, which `exec` says at once"));
+        }
     }
     let thread = call(pipes, &mut early, 2, method, params)?;
     Ok((thread, early))
@@ -263,23 +321,30 @@ fn call(
 
 const REVIEWED: &str = "Codex would let its own reviewer answer for you in this chat, so Ruca did not go on. Set approvals_reviewer to user in Codex's settings, or ask who manages them, then send the message again.";
 
-/// The id of the opened thread, if it asks the user and holds to the chat's permission mode.
-fn check(opened: &Value, sandbox: &str) -> io::Result<String> {
-    if opened["approvalsReviewer"] != "user" {
-        return Err(invalid(REVIEWED));
-    }
+/// The id of the opened thread, if it holds to the chat's permission mode and asks the user where
+/// the mode does. None where Full access is not what it opened with, so that `exec` runs the turn.
+fn check(opened: &Value, sandbox: &str, asks: bool) -> io::Result<Option<String>> {
     let kind = opened["sandbox"]["type"].as_str();
-    let held = kind == Some("readOnly")
-        || (kind == Some("workspaceWrite") && sandbox == "workspace-write");
-    if opened["approvalPolicy"] != "on-request" || !held {
-        return Err(invalid(
-            "Codex did not take this chat's permission mode, so the message was not sent. Choose another mode, or check Codex's settings.",
-        ));
+    let policy = &opened["approvalPolicy"];
+    if !asks {
+        if *policy != "never" || kind != Some("dangerFullAccess") {
+            return Ok(None);
+        }
+    } else if opened["approvalsReviewer"] != "user" {
+        return Err(invalid(REVIEWED));
+    } else {
+        let held = kind == Some("readOnly")
+            || (kind == Some("workspaceWrite") && sandbox == "workspace-write");
+        if *policy != "on-request" || !held {
+            return Err(invalid(
+                "Codex did not take this chat's permission mode, so the message was not sent. Choose another mode, or check Codex's settings.",
+            ));
+        }
     }
     opened["thread"]["id"]
         .as_str()
         .filter(|id| Provider::Codex.valid_session(id))
-        .map(str::to_owned)
+        .map(|id| Some(id.to_owned()))
         .ok_or_else(|| invalid("invalid provider session ID"))
 }
 
@@ -297,9 +362,33 @@ pub(super) fn input(prompt: &str, images: &[PathBuf]) -> Value {
 pub(super) struct Server {
     thread: String,
     asker: Asker,
+    asks: bool,
     /// The tokens of the whole thread, which `exec` reports too.
     spent: Value,
+    /// Codex's turn with the user's message, and the one that runs now.
+    first: Value,
+    turn: Value,
+    /// What turns did before Codex said which one has the message.
+    early: VecDeque<Value>,
+    goal: Goal,
     pub over: bool,
+}
+
+/// The goal a thread can work at. Codex begins a turn for it whenever none runs.
+#[derive(Default)]
+struct Goal {
+    /// Whether there is one to work at, and the turn that said so last.
+    active: bool,
+    told: Value,
+    /// The turn has ended, and the next one is to come.
+    rests: bool,
+}
+
+impl Goal {
+    /// Whether there is more to do after `turn`. What the next one says can come before it begins.
+    fn goes_on(&self, turn: &Value) -> bool {
+        self.active || !(self.told.is_null() || self.told == *turn)
+    }
 }
 
 impl Server {
@@ -307,7 +396,7 @@ impl Server {
     pub fn start(
         store: Store,
         turn: (Uuid, Uuid),
-        thread: String,
+        (thread, asks): (String, bool),
         pipe: ChildStdin,
         prompt: &str,
         images: &[PathBuf],
@@ -315,14 +404,27 @@ impl Server {
     ) -> (Self, JoinHandle<io::Result<()>>) {
         let params = json!({"threadId":thread,"input":input(prompt, images),"effort":effort});
         let start = json!({"id":TURN,"method":"turn/start","params":params});
-        let (asker, writing) = Asker::start(store, turn, thread.clone(), pipe, start);
+        let (asker, writing) = Asker::start(store, turn, (thread.clone(), asks), pipe, start);
         let server = Self {
             thread,
             asker,
+            asks,
             spent: Value::Null,
+            first: Value::Null,
+            turn: Value::Null,
+            early: VecDeque::new(),
+            goal: Goal::default(),
             over: false,
         };
         (server, writing)
+    }
+
+    /// The next frame that waited until Codex said which turn has the message.
+    pub fn waited(&mut self) -> Option<Value> {
+        if self.first.is_null() {
+            return None;
+        }
+        self.early.pop_front()
     }
 
     /// The event with which `codex exec --json` says the same, if it does. What became of a
@@ -333,6 +435,10 @@ impl Server {
         }
         let (method, params) = (frame["method"].as_str(), &frame["params"]);
         let Some(method) = method else {
+            if frame["id"] == TURN {
+                self.first = frame["result"]["turn"]["id"].clone();
+                self.turn = self.first.clone();
+            }
             return match frame["error"]["message"].as_str() {
                 Some(said) if frame["id"] == TURN => Err(io::Error::other(said)),
                 // A yes says only that the message waits for the model.
@@ -341,8 +447,9 @@ impl Server {
             };
         };
         let reviewer = &params["threadSettings"]["approvalsReviewer"];
-        if method == "item/autoApprovalReview/started"
-            || (method == "thread/settings/updated" && *reviewer != "user")
+        if self.asks
+            && (method == "item/autoApprovalReview/started"
+                || (method == "thread/settings/updated" && *reviewer != "user"))
         {
             return Err(invalid(REVIEWED));
         }
@@ -350,8 +457,38 @@ impl Server {
         if params["threadId"] != self.thread {
             return Ok(inside(method, params));
         }
+        // As `exec` does, leave out what is not of the message's turn, or of one that its goal
+        // goes on with: Codex can begin one for an older goal before it has the message.
+        if let Some(turn) = turn_of(method, params) {
+            if self.first.is_null() {
+                if self.early.len() == EARLY {
+                    return Err(invalid("Codex did not say which turn has the message"));
+                }
+                self.early.push_back(frame.clone());
+                return Ok(None);
+            }
+            if *turn != self.turn {
+                return Ok(None);
+            }
+        }
         Ok(match method {
-            "turn/started" => Some(json!({"type":"thread.started","thread_id":self.thread})),
+            "turn/started" => {
+                if std::mem::take(&mut self.goal.rests) {
+                    // `exec` leaves a goal from before this message to the next one too.
+                    if params["turn"]["rootTurnId"] != self.first {
+                        self.over = true;
+                        return Ok(None);
+                    }
+                    self.turn = params["turn"]["id"].clone();
+                }
+                Some(json!({"type":"thread.started","thread_id":self.thread}))
+            }
+            "thread/goal/updated" | "thread/goal/cleared" => {
+                self.goal.told = params["turnId"].clone();
+                self.goal.active = params["goal"]["status"] == "active";
+                self.over |= self.goal.rests && !self.goal.goes_on(&self.turn);
+                None
+            }
             "thread/tokenUsage/updated" => {
                 self.spent = params["tokenUsage"]["total"].clone();
                 None
@@ -365,7 +502,8 @@ impl Server {
             "item/started" if params["item"]["type"] == "userMessage" => {
                 Some(steered(&params["item"]["clientId"], "started"))
             }
-            // Not for a subagent's thread, whose compaction leaves the chat's history as it was.
+            // Of any turn, but not of a subagent's thread, whose compaction leaves the chat's
+            // history as it was.
             "item/started" | "item/completed" if params["item"]["type"] == "contextCompaction" => {
                 Some(json!({"type":method.replace('/', "."),
                     "item":{"type":"context_compaction","id":params["item"]["id"]}}))
@@ -373,15 +511,16 @@ impl Server {
             "item/started" | "item/completed" => told(method, params),
             // It waits before it asks its model again.
             "error" if params["willRetry"] == true => {
-                let error = &params["error"];
-                let mut said = error["message"].as_str().unwrap_or("").to_owned();
-                if let Some(why) = error["additionalDetails"].as_str() {
-                    said = format!("{said} ({why})");
-                }
+                let said = said(&params["error"]).unwrap_or_default();
                 Some(json!({"type":"error","message":said}))
             }
             "turn/completed" if params["turn"]["status"] == "completed" => {
-                self.over = true;
+                // The modes that ask take one turn at a time, also for a goal.
+                self.goal.rests = !self.asks && self.goal.goes_on(&self.turn);
+                self.over = !self.goal.rests;
+                if self.goal.rests {
+                    self.asker.rests();
+                }
                 let spent = &self.spent;
                 Some(json!({"type":"turn.completed","usage":{
                     "input_tokens":spent["inputTokens"],
@@ -390,13 +529,33 @@ impl Server {
                     "reasoning_output_tokens":spent["reasoningOutputTokens"]}}))
             }
             "turn/completed" => {
-                let said = params["turn"]["error"]["message"].as_str();
-                let said = said.unwrap_or("Codex stopped before the turn was done");
+                let said = said(&params["turn"]["error"]);
+                let said = said.unwrap_or_else(|| "Codex stopped before the turn was done".into());
                 Some(json!({"type":"turn.failed","error":{"message":said}}))
             }
             _ => None,
         })
     }
+}
+
+/// The turn that something belongs to which the chat shows, or which ends it.
+fn turn_of<'a>(method: &str, params: &'a Value) -> Option<&'a Value> {
+    match method {
+        "item/started" | "item/completed" if params["item"]["type"] == "contextCompaction" => None,
+        "item/started" | "item/completed" | "turn/plan/updated" | "error" => {
+            Some(&params["turnId"])
+        }
+        "turn/completed" => Some(&params["turn"]["id"]),
+        _ => None,
+    }
+}
+
+/// An error as `exec` words it.
+fn said(error: &Value) -> Option<String> {
+    let said = error["message"].as_str()?;
+    let why = error["additionalDetails"].as_str();
+    let why = why.filter(|why| !why.is_empty());
+    Some(why.map_or(said.to_owned(), |why| format!("{said} ({why})")))
 }
 
 /// The start or the end of an item.
@@ -459,7 +618,13 @@ fn item(item: &Value) -> Option<Value> {
         "fileChange" => {
             let changes = item["changes"].as_array().into_iter().flatten();
             let changes: Vec<_> = changes
-                .map(|change| json!({"path":change["path"],"kind":change["kind"]["type"]}))
+                .map(|change| {
+                    // Once it is made, the file is where it was moved to.
+                    let to = &change["kind"]["move_path"];
+                    let moved = status == "completed" && !to.is_null();
+                    json!({"path":if moved { to } else { &change["path"] },
+                        "kind":change["kind"]["type"],"moved":to,"diff":change["diff"]})
+                })
                 .collect();
             json!({"type":"file_change","id":id,"status":status,"changes":changes})
         }

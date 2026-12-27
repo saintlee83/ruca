@@ -13,7 +13,7 @@ pub(super) const MAX_DEPTH: usize = 6;
 const PORTABLE: &str = "https://agent-plugins.org/schemas/";
 
 /// A config, or nothing when it is missing, too large or broken.
-fn config(path: &Path) -> Value {
+pub(super) fn config(path: &Path) -> Value {
     let small = path
         .metadata()
         .is_ok_and(|m| m.is_file() && m.len() <= MAX_METADATA);
@@ -25,7 +25,7 @@ fn config(path: &Path) -> Value {
 }
 
 /// The main checkout of the linked worktree `folder`.
-fn main_checkout(folder: &Path) -> Option<PathBuf> {
+pub(super) fn main_checkout(folder: &Path) -> Option<PathBuf> {
     let pointer = std::fs::read_to_string(folder.join(".git")).ok()?;
     let own = folder.join(pointer.trim().strip_prefix("gitdir: ")?);
     let common = std::fs::read_to_string(own.join("commondir")).ok()?;

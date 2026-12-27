@@ -38,10 +38,15 @@ if provider == "gemini":
         assert session["params"]["sessionId"] == native
         update(native, "replayed previous answer")
         emit(id=session["id"], result={})
+        # Before 0.68.0 it goes on telling the old messages.
+        update(native, "replayed late")
     else:
         assert session["method"] == "session/new"
         emit(id=session["id"], result={"sessionId":native})
     request = receive()
+    while request["method"].startswith("_"):
+        emit(id=request["id"], error={"code":-32601,"message":"Method not found"})
+        request = receive()
     assert request["method"] == "session/prompt" and request["params"]["sessionId"] == native
     blocks = request["params"]["prompt"]
     assert blocks[-1]["type"] == "text" and all(b["type"] == "image" for b in blocks[:-1])

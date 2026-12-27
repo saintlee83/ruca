@@ -2,7 +2,7 @@
 //! the prompt itself carries the quote, just like a saved queue entry.
 
 use super::{Provider, Queued, Uuid, controls, icons, theme};
-use crate::icons::Icon;
+use crate::{icons::Icon, skills::offers::Offer};
 use eframe::egui::{self, Align, Layout, RichText, Ui};
 use ruca_sessions::chat::{
     files,
@@ -14,9 +14,9 @@ use std::{
     time::{Duration, Instant},
 };
 
-/// Keep Orca's provider command tokens and discovered skills at the start
+/// Keep Orca's provider command tokens and the agent's own commands and skills at the start
 /// of the prompt. A path such as /src/app.rs is still ordinary message text.
-pub(super) fn command(provider: Provider, text: &str, skills: &[String]) -> bool {
+pub(super) fn command(provider: Provider, text: &str, offers: &[Offer]) -> bool {
     let Some(name) = text
         .split_whitespace()
         .next()
@@ -36,7 +36,8 @@ pub(super) fn command(provider: Provider, text: &str, skills: &[String]) -> bool
         Provider::Copilot => "compact",
         Provider::Unsupported => "",
     };
-    builtins.split_whitespace().any(|cmd| cmd == name) || skills.iter().any(|skill| skill == name)
+    let offered = |offer: &Offer| offer.is_command() && offer.name == name;
+    builtins.split_whitespace().any(|cmd| cmd == name) || offers.iter().any(offered)
 }
 
 struct Target {
@@ -725,7 +726,7 @@ mod tests {
         let mut chat = Chat::of(Uuid::new_v4());
         chat.turns.push(turn());
         chat.pick_reply(42, Some(Provider::Codex));
-        chat.skill_names = Some((Instant::now(), Default::default(), vec!["ship".into()]));
+        chat.offered = crate::chat::picker::Offered::commands(chat.provider, &["ship"]);
         for command in ["/review", "/compact context", "/ship now"] {
             chat.prompt = command.to_owned();
             assert_eq!(chat.outgoing(), (command.to_owned(), None));

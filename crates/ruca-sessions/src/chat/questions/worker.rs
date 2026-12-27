@@ -275,9 +275,9 @@ impl Turn<'_> {
         Ok(())
     }
 
-    fn run(&mut self, previous: Option<&str>, prompt: String) -> io::Result<usage::Capture> {
+    fn run(&mut self, previous: Option<&str>, said: Vec<Value>) -> io::Result<usage::Capture> {
         self.send(&json!({"type":"user","parent_tool_use_id":null,
-            "message":{"role":"user","content":[{"type":"text","text":prompt}]}}))?;
+            "message":{"role":"user","content":said}}))?;
         let mut capture = usage::Capture::default();
         let mut context = context_usage::Tracker::new(&self.chats.db, self.chat);
         let mut limit = limits::Detector::default();
@@ -376,7 +376,7 @@ impl Chats {
         chat: &Conversation,
         sid: Uuid,
         previous: Option<&str>,
-        prompt: String,
+        said: Vec<Value>,
         mut cmd: Command,
     ) -> io::Result<()> {
         self.check_question_owner(chat.id, sid)?;
@@ -436,7 +436,7 @@ impl Chats {
                 candidate: None,
                 pending: None,
             };
-            turn.run(previous, prompt)
+            turn.run(previous, said)
         })();
         let (status, cut) = stopped::end(&mut child, &outcome)?;
         if cut {

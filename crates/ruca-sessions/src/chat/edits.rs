@@ -61,17 +61,21 @@ impl Edit {
         edit
     }
 
-    fn keep(&mut self, mut patch: String) {
+    fn keep(&mut self, patch: String) {
         // Without file headers, the first character alone tells a line's kind.
         let count = |sign| patch.lines().filter(|line| line.starts_with(sign)).count();
         (self.added, self.removed) = (count('+'), count('-'));
-        let end = patch.char_indices().nth(PATCH_LIMIT).map(|(end, _)| end);
-        self.cut = end.is_some();
-        if let Some(end) = end {
-            patch.truncate(end);
-            patch.push('…');
+        (self.patch, self.cut) = (patch, false);
+        self.cut_at(PATCH_LIMIT);
+    }
+
+    /// Leaves at most `limit` characters of the diff.
+    pub(super) fn cut_at(&mut self, limit: usize) {
+        if let Some((end, _)) = self.patch.char_indices().nth(limit) {
+            self.patch.truncate(end);
+            self.patch.push('…');
+            self.cut = true;
         }
-        self.patch = patch;
     }
 
     pub(super) fn settle(&mut self, outcome: Outcome, failed: bool) {
@@ -107,6 +111,21 @@ fn whole(content: &str) -> String {
         push(&mut patch, '+', content.lines());
     }
     patch
+}
+
+/// The diff of a change that Codex's app-server tells of. `codex exec` names only the file.
+pub(super) fn codex(kind: Kind, change: &Value) -> String {
+    let diff = change["diff"].as_str().unwrap_or("");
+    match kind {
+        // Of a file that is new or gone it gives the content.
+        Kind::Added => whole(diff),
+        Kind::Deleted => rewritten(diff, ""),
+        Kind::Edited => {
+            let place = change["moved"].as_str().unwrap_or("");
+            let lines = diff.strip_suffix(&format!("\n\nMoved to: {place}"));
+            hunks(lines.unwrap_or(diff))
+        }
+    }
 }
 
 /// The edit a tool call of Claude or Gemini asks for. Its result decides whether it was made.

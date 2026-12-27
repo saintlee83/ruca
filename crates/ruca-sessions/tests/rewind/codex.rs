@@ -92,15 +92,21 @@ fn both_ways_of_running_go_on_from_a_fork_that_ends_before_the_message() -> io::
             assert_eq!(opened[1]["sandbox"], "read-only");
 
             // Back beyond the fork, and on with `exec`.
-            chat.chats()?.set_permission(chat.id, Some("full-access"))?;
+            chat.chats()?.set_permission(chat.id, None)?;
             chat.rewind(&two)?;
             assert_eq!(chat.send("other")?.answer, "one other");
             let ran = rows(chat, "argv.jsonl")?.pop().unwrap();
             let ran: Vec<_> = ran.as_array().unwrap().iter().collect();
-            assert!(ran.contains(&&json!("--dangerously-bypass-approvals-and-sandbox")));
+            assert!(ran.contains(&&json!("exec")));
             assert_eq!(ran[ran.len() - 2], &json!(chat.thread()?.unwrap()));
             assert_eq!(forks(chat)?[1]["threadId"], first);
+            // In Full access the app-server takes over.
+            chat.chats()?.set_permission(chat.id, Some("full-access"))?;
             assert_eq!(chat.send("more")?.answer, "one other more");
+            let asked = rows(chat, "asked.jsonl")?;
+            let opened = &asked[asked.len() - 2][1];
+            assert_eq!(opened["threadId"], chat.thread()?.unwrap());
+            assert_eq!(opened["sandbox"], "danger-full-access");
             assert_eq!(forks(chat)?.len(), 2);
             assert_eq!(fs::read(session(chat, &first)?)?, kept);
 

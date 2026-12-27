@@ -1,7 +1,7 @@
-//! What an agent that speaks the Agent Client Protocol asks before it uses a tool: Copilot, and
-//! Gemini in a turn with pictures. A request is kept as its `method` and `params`, with what the
-//! call told about itself before. A yes is its `allow_once`. What it offers as `allow_always` is
-//! not taken, since nothing says how far that reaches.
+//! What an agent that speaks the Agent Client Protocol asks before it uses a tool: Copilot and
+//! Gemini. A request is kept as its `method` and `params`, with what the call told about itself
+//! before. A yes is its `allow_once`. What it offers as `allow_always` is not taken, since nothing
+//! says how far that reaches.
 use super::codex::{Desk, Said};
 use super::*;
 use crate::chat::{copilot, edits};
@@ -10,6 +10,9 @@ use std::collections::HashMap;
 pub(super) const METHOD: &str = "session/request_permission";
 /// What a call says of itself. An update leaves out what did not change.
 const TOLD: [&str; 5] = ["title", "kind", "rawInput", "locations", "content"];
+
+/// The most calls whose words are kept at once. One more is asked for with what its request says.
+const CALLS: usize = 256;
 
 /// The one answer that allows this call and nothing later.
 fn once(params: &Value) -> Option<&str> {
@@ -64,6 +67,9 @@ pub(super) fn read(request: &Value) -> Result<Wants, &'static str> {
         return Err("it does not say what would be done");
     }
     let bare = input.is_empty();
+    // Gemini names an MCP tool's server only here.
+    let server = &call["_meta"]["gemini-cli"]["mcp"]["server_name"];
+    input.extend(text(server).map(|name| ("server".to_owned(), name)));
     // The request can name a server's tool without its server, where the call did not.
     input.extend(text(&request["announced"]).map(|name| ("tool".to_owned(), name)));
     // A field of a later version is shown as it is.
@@ -207,6 +213,9 @@ impl Asker {
         }
         if matches!(update["status"].as_str(), Some("completed" | "failed")) {
             self.calls.remove(id);
+            return;
+        }
+        if self.calls.len() >= CALLS && !self.calls.contains_key(id) {
             return;
         }
         let call = self.calls.entry(id.to_owned()).or_insert(json!({}));

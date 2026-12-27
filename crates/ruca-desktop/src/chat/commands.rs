@@ -297,17 +297,13 @@ impl Chat {
     }
 
     /// Orca's row: the command, then what it does.
-    pub(super) fn command_label(ui: &egui::Ui, row: &Row) -> egui::text::LayoutJob {
+    pub(super) fn command_label(ui: &egui::Ui, name: &str, about: &str) -> egui::text::LayoutJob {
         let mut job = egui::text::LayoutJob::default();
         let font = egui::FontId::proportional(13.0);
         let plain = |color| egui::TextFormat::simple(font.clone(), color);
+        job.append(name, 0.0, plain(ui.visuals().text_color()));
         job.append(
-            &format!("/{}", row.name),
-            0.0,
-            plain(ui.visuals().text_color()),
-        );
-        job.append(
-            &format!(" {}", row.about),
+            &format!(" {about}"),
             5.0,
             plain(ui.visuals().weak_text_color()),
         );

@@ -2,10 +2,10 @@
 //! response of the main thread says what the model read; the totals of a turn count that
 //! context once for each model call, so they are never used here.
 //!
-//! Claude's stream gives both numbers, and so does Gemini's protocol for turns with pictures.
-//! Codex keeps them in its session file, which `codex_rollout` follows. OpenCode gives each step's
-//! tokens, and its API or commands the model that answered and that model's window. Gemini's other turns end
-//! with totals only.
+//! Claude's stream gives both numbers, and so does Gemini's protocol. Codex keeps them in its
+//! session file, which `codex_rollout` follows. OpenCode gives each step's tokens, and its API or
+//! commands the model that answered and that model's window. A Gemini turn without the protocol
+//! ends with totals only.
 use super::{
     Chats, Connection, Provider, Uuid, codex::has_table, db_err, delegation::Agent,
     idle_compaction, opencode, params, usage::count,
