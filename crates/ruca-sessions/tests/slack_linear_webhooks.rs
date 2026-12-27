@@ -13,6 +13,10 @@ use std::{
     time::Duration,
 };
 
+#[cfg(unix)]
+#[path = "fixtures/program.rs"]
+mod program;
+
 const SECRET: &[u8] = b"fixture local signing key";
 const ORG: &str = "136d80b1-babf-4367-93c2-4b431574f406";
 const TEAM: &str = "44379f36-89cd-4c9d-8fa5-63f7a5ba2819";
@@ -180,7 +184,6 @@ fn ack(status: &str) -> (u16, Value) {
 
 #[cfg(unix)]
 fn dispatch_saved(chats: &ruca_sessions::chat::Chats, bot: Uuid, root: &Path) -> io::Result<()> {
-    use std::os::unix::fs::PermissionsExt;
     let bin = root.join("local-bin");
     fs::create_dir(&bin)?;
     let exe = bin.join("claude");
@@ -191,7 +194,7 @@ cat > received.prompt
 printf '%s\n' '{"type":"result","subtype":"success","is_error":false,"session_id":"29901047-94d6-4037-8d90-1836a1069902","result":"done"}'
 "#,
     )?;
-    fs::set_permissions(&exe, fs::Permissions::from_mode(0o700))?;
+    program::executable(&exe)?;
     let path = std::env::join_paths(
         std::iter::once(bin).chain(std::env::split_paths(&std::env::var_os("PATH").unwrap())),
     )

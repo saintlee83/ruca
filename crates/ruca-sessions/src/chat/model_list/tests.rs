@@ -1,6 +1,6 @@
 use super::*;
 use crate::Store;
-use std::{fs, os::unix::fs::PermissionsExt, path::Path};
+use std::{fs, path::Path};
 
 /// macOS can take many seconds to check a script before its first run.
 const PATIENT: Duration = Duration::from_secs(90);
@@ -24,14 +24,9 @@ impl Fixture {
 
     /// A program with this text.
     fn program(&self, name: &str, text: &str) -> io::Result<PathBuf> {
-        let written = self.root.path().join("written");
-        fs::write(&written, text)?;
-        fs::set_permissions(&written, fs::Permissions::from_mode(0o700))?;
-        // Not by this process: what another test starts meanwhile would hold the file open for
-        // writing, and Linux does not run it then.
         let program = self.dir().join(name);
-        let copied = Command::new("cp").arg(&written).arg(&program).status();
-        assert!(copied?.success());
+        fs::write(&program, text)?;
+        crate::program::executable(&program)?;
         Ok(program)
     }
 

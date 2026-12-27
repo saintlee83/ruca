@@ -16,10 +16,12 @@ use ruca_sessions::{
 };
 use std::{
     fs, io,
-    os::unix::fs::PermissionsExt,
     process::Command,
     time::{Duration, Instant},
 };
+
+#[path = "fixtures/program.rs"]
+mod program;
 
 struct World {
     root: tempfile::TempDir,
@@ -36,7 +38,7 @@ impl World {
         fs::create_dir(at("bin"))?;
         let agent = at("bin").join(name);
         fs::write(&agent, script)?;
-        fs::set_permissions(&agent, fs::Permissions::from_mode(0o700))?;
+        program::executable(&agent)?;
         let chats = Store::at(&at("profile"))?.chats()?;
         let bot = chats.register_bot(
             &at("app").canonicalize()?,

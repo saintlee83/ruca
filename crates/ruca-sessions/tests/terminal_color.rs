@@ -6,11 +6,13 @@ use ruca_sessions::{State, Store, Uuid};
 use ruca_terminal::{Color, Parser};
 use std::{
     fs,
-    os::unix::fs::PermissionsExt,
     process::Command,
     thread,
     time::{Duration, Instant},
 };
+
+#[path = "fixtures/program.rs"]
+mod program;
 
 #[test]
 fn managed_terminals_isolate_parent_log_preferences_and_keep_startup_overrides() {
@@ -36,7 +38,7 @@ printf '\033[38;2;12;34;56mA\033[38;5;141mB\033[0m|%s|%s' "$FORCE_COLOR" "$CLICO
 "#,
         )
         .unwrap();
-        fs::set_permissions(&file, fs::Permissions::from_mode(0o700)).unwrap();
+        program::executable(&file).unwrap();
     }
     let launch = |name: &str, force: &str, cli: &str, override_after_launch: bool| {
         let mut command = Command::new(env!("CARGO_BIN_EXE_ruca-session"));

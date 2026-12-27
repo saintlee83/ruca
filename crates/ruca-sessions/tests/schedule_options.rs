@@ -13,11 +13,13 @@ use ruca_sessions::{
 use std::{
     ffi::OsString,
     fs, io,
-    os::unix::fs::PermissionsExt,
     path::{Path, PathBuf},
     process::{Command, Output},
     time::{Duration, Instant},
 };
+
+#[path = "fixtures/program.rs"]
+mod program;
 
 struct Fixture {
     _temp: tempfile::TempDir,
@@ -83,7 +85,7 @@ for arg in "$@"; do printf '%s\n' "$arg"; done > "$TEST_ROOT/agent"
 printf '{"type":"result","subtype":"success","is_error":false,"session_id":"2bf93430-f394-4fc1-8769-bb49ee59e99a","result":"done"}\n'
 "#,
     )?;
-    fs::set_permissions(&agent, fs::Permissions::from_mode(0o700))?;
+    program::executable(&agent)?;
     let path = std::env::join_paths(
         std::iter::once(bin).chain(std::env::split_paths(&std::env::var_os("PATH").unwrap())),
     )

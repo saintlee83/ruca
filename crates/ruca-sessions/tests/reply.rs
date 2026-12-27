@@ -4,10 +4,12 @@ use ruca_sessions::chat::{Provider, reply::Quote};
 use serde_json::Value;
 use std::{
     fs, io,
-    os::unix::fs::PermissionsExt,
     process::Command,
     time::{Duration, Instant},
 };
+
+#[path = "fixtures/program.rs"]
+mod program;
 
 #[test]
 fn direct_and_queued_replies_reach_the_provider_once_and_survive_a_restart() -> io::Result<()> {
@@ -24,7 +26,7 @@ echo '{"type":"item.completed","item":{"type":"agent_message","text":"Saved resp
 echo '{"type":"turn.completed","usage":{}}'
 "#,
     )?;
-    fs::set_permissions(&provider, fs::Permissions::from_mode(0o700))?;
+    program::executable(&provider)?;
     let run = |args: &[&str]| -> io::Result<String> {
         let output = Command::new(env!("CARGO_BIN_EXE_ruca-session"))
             .env("RUCA_HOME", cwd.join("profile"))

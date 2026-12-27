@@ -7,7 +7,10 @@ use ruca_sessions::{
         mentions::{Mention, Target},
     },
 };
-use std::{fs, os::unix::fs::PermissionsExt, process::Command, thread, time::Duration};
+use std::{fs, process::Command, thread, time::Duration};
+
+#[path = "fixtures/program.rs"]
+mod program;
 
 #[test]
 fn the_named_commands_read_from_a_turn_even_where_nothing_may_be_written() {
@@ -34,7 +37,7 @@ printf '{"type":"result","subtype":"success","is_error":false,"session_id":"e518
 "#,
     )
     .unwrap();
-    fs::set_permissions(&claude, fs::Permissions::from_mode(0o700)).unwrap();
+    program::executable(&claude).unwrap();
     let exe = env!("CARGO_BIN_EXE_ruca-session");
     let store = Store::at(&root.join("profile")).unwrap();
     let chats = store.chats().unwrap();

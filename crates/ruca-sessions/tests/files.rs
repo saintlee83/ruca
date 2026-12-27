@@ -1,7 +1,10 @@
 //! An agent gets to a file of its message by the line about it, and may read it there.
 #![cfg(unix)]
 use ruca_sessions::{Store, chat::Provider};
-use std::{fs, os::unix::fs::PermissionsExt, process::Command};
+use std::{fs, process::Command};
+
+#[path = "fixtures/program.rs"]
+mod program;
 
 #[test]
 fn a_turn_may_read_the_file_of_its_message() {
@@ -19,7 +22,7 @@ printf '{"type":"result","subtype":"success","is_error":false,"session_id":"e518
 "#,
     )
     .unwrap();
-    fs::set_permissions(&claude, fs::Permissions::from_mode(0o700)).unwrap();
+    program::executable(&claude).unwrap();
     let store = Store::at(&root.join("profile")).unwrap();
     let chats = store.chats().unwrap();
     let chat = chats.create(&root, Provider::Claude).unwrap();

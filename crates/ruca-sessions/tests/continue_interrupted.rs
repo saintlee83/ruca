@@ -7,13 +7,15 @@ use ruca_sessions::{
 use rusqlite::params;
 use std::{
     env, fs, io,
-    os::unix::fs::PermissionsExt,
     path::Path,
     process::Command,
     sync::Barrier,
     thread,
     time::{Duration, Instant},
 };
+
+#[path = "fixtures/program.rs"]
+mod program;
 
 #[test]
 fn simultaneous_continue_clicks_resume_only_the_cut_thread_once() -> io::Result<()> {
@@ -35,7 +37,7 @@ echo '{"type":"item.completed","item":{"type":"agent_message","text":"Finished"}
 echo '{"type":"turn.completed","usage":{}}'
 "#,
     )?;
-    fs::set_permissions(&executable, fs::Permissions::from_mode(0o700))?;
+    program::executable(&executable)?;
     let output = Command::new(env::current_exe()?)
         .env_clear()
         .env("RUCA_CONTINUE_FIXTURE", "1")

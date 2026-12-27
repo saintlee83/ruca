@@ -10,6 +10,9 @@ pub mod desktop;
 pub mod gitlab_issues;
 pub mod legacy_restore;
 mod private;
+#[cfg(all(test, unix))]
+#[path = "../tests/fixtures/program.rs"]
+mod program;
 pub use private::approved_installation;
 pub mod resources;
 pub mod stop;

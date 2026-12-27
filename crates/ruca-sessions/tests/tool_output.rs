@@ -13,6 +13,9 @@ use std::{
     time::{Duration, Instant},
 };
 
+#[path = "fixtures/program.rs"]
+mod program;
+
 const NAME: &str = "a_long_output_is_kept_whole_and_a_wait_shows_until_the_turn_goes_on";
 
 #[test]
@@ -45,7 +48,7 @@ say '{"type":"user",'$s',"message":{"content":[{"type":"tool_result","tool_use_i
 say '{"type":"result","subtype":"success","is_error":false,'$s',"result":"done"}'
 "#,
     )?;
-    fs::set_permissions(&claude, fs::Permissions::from_mode(0o700))?;
+    program::executable(&claude)?;
     let output = Command::new(env::current_exe()?)
         .env_clear()
         .env("RUCA_OUTPUT_FIXTURE", "1")

@@ -8,12 +8,14 @@ use ruca_sessions::{
 use rusqlite::{Connection, params};
 use std::{
     env, fs, io,
-    os::unix::fs::PermissionsExt,
     path::{Path, PathBuf},
     process::Command,
     thread,
     time::{Duration, Instant},
 };
+
+#[path = "fixtures/program.rs"]
+mod program;
 
 #[path = "rewind/cli_session.rs"]
 mod cli_session;
@@ -42,7 +44,7 @@ fn alone(name: &str, test: fn(&Chat) -> io::Result<()>) -> io::Result<()> {
     for (name, program) in agents {
         let agent = dir.join(name);
         fs::write(&agent, program)?;
-        fs::set_permissions(&agent, fs::Permissions::from_mode(0o700))?;
+        program::executable(&agent)?;
     }
     let path = env::join_paths(
         std::iter::once(dir.clone()).chain(env::split_paths(&env::var_os("PATH").unwrap())),
