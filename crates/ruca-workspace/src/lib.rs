@@ -501,6 +501,12 @@ impl Store {
                     .ok_or_else(|| invalid("Unknown sparse preset"))
             })
             .transpose()?;
+        if dirs.is_some() && project.is_bare() && git::adding::version(&project.path)? < (2, 36) {
+            // It would take every worktree for a bare one from then on.
+            return Err(invalid(
+                "A sparse preset for a bare repository needs Git 2.36 or newer. With an older Git its other worktrees would stop working.",
+            ));
+        }
         let files = git::adding::Files {
             dirs: dirs.map(Vec::as_slice),
             watch,
