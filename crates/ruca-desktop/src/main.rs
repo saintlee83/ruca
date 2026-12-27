@@ -1731,7 +1731,7 @@ impl Desktop {
             self.tree_anchor = None;
             self.tree_keys = false;
             // As in Orca, what was done in the last workspace is not undone in this one.
-            self.tree_history = Default::default();
+            self.tree_history.end();
         }
         // The file palette lists the workspace it was opened in.
         self.quick_open = None;

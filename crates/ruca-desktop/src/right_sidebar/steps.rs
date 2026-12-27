@@ -43,6 +43,8 @@ pub(crate) struct History {
     future: Vec<Step>,
     /// The change under way or the open dialog is the next step: a redo, or else an undo.
     pub(super) asked: Option<bool>,
+    /// That step, until its dialog closes: the dialog can outlast the list, and the first try.
+    under_way: Option<Step>,
     /// What was gone when it was last to be moved back.
     pub(super) gone: Option<PathBuf>,
 }
@@ -63,7 +65,7 @@ impl History {
 
     /// The exact path that the step under way gives an entry back.
     pub(super) fn asked_for(&self, now: &Path) -> Option<&PathBuf> {
-        match self.next(self.asked?)? {
+        match self.under_way.as_ref()? {
             Step::Moved(moved) if moved.now == now => Some(&moved.was),
             _ => None,
         }
@@ -71,11 +73,7 @@ impl History {
 
     /// What the open dialog deletes if it is Redo's.
     pub(super) fn deletes_again(&self) -> &[Restored] {
-        let next = self
-            .asked
-            .filter(|redo| *redo)
-            .and_then(|_| self.next(true));
-        match next {
+        match &self.under_way {
             Some(Step::Restored(rows)) => rows,
             _ => &[],
         }
@@ -87,15 +85,33 @@ impl History {
         self.deletes_again().iter().any(folder)
     }
 
+    /// The dialog that carries out `step`, or the change itself, begins.
+    pub(super) fn begin(&mut self, redo: bool, step: Step) {
+        self.asked = Some(redo);
+        self.under_way = Some(step);
+    }
+
+    /// A dialog that was cancelled carries out no step.
+    pub(super) fn closed(&mut self) {
+        self.asked = None;
+        self.under_way = None;
+    }
+
+    /// Nothing before this can be undone or redone. An open dialog keeps to what it was opened for.
+    pub(crate) fn end(&mut self) {
+        *self = Self {
+            under_way: self.under_way.take(),
+            ..Default::default()
+        };
+    }
+
     /// Adds a change that was made. One that carried out the next step goes to the other side,
     /// and after any other there is nothing to redo.
     pub(crate) fn add(&mut self, workspace: &Path, root: Identity, step: Step) {
         let made_in = Some((workspace.to_owned(), root));
         if self.made_in != made_in {
-            *self = Self {
-                made_in,
-                ..Default::default()
-            };
+            self.end();
+            self.made_in = made_in;
         }
         let redo = self.asked.take();
         let next = redo.and_then(|redo| self.next(redo));
@@ -139,7 +155,7 @@ impl History {
     /// Lets go of the changes in a workspace that Ruca no longer has.
     pub(crate) fn forget(&mut self, workspace: &Path) {
         if self.made_in.as_ref().is_some_and(|(at, _)| at == workspace) {
-            *self = Self::default();
+            self.end();
         }
     }
 }
@@ -190,9 +206,9 @@ impl Desktop {
             self.tree_history.leave_out(true);
             return;
         }
-        let paths = rows.into_iter().map(|(path, _)| path).collect();
+        let paths = rows.iter().map(|(path, _)| path.clone()).collect();
         self.prompt = trash_prompt(workspace, paths);
-        self.tree_history.asked = Some(true);
+        self.tree_history.begin(true, Step::Restored(rows));
     }
 }
 
