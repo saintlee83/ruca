@@ -3,7 +3,7 @@ use crate::icons::{self, Icon};
 use crate::job::Job;
 use crate::terminal::image_paste;
 use crate::theme;
-use eframe::egui::{self, Align, Frame, Layout, Margin, RichText};
+use eframe::egui::{self, Align, Frame, Layout, Margin, Rangef, RichText};
 use ruca_sessions::{
     Store, TerminalChat, Uuid,
     chat::{
@@ -58,6 +58,7 @@ pub(crate) mod model_choice;
 pub(crate) mod model_lists;
 pub(crate) mod naming;
 mod notices;
+mod order;
 mod outputs;
 mod picker;
 mod pictures;
@@ -208,6 +209,7 @@ pub(super) struct Chat {
     owner: Option<Uuid>,
     /// The finished turns whose steps are unfolded.
     unfolded: std::collections::HashSet<u64>,
+    order: order::Order,
     edit_cards: edit_cards::EditCards,
     outputs: outputs::Outputs,
     /// What the agent of a running turn waits for before it asks its model again.
@@ -513,6 +515,7 @@ impl Default for Chat {
             asks: Default::default(),
             owner: None,
             unfolded: Default::default(),
+            order: Default::default(),
             edit_cards: Default::default(),
             outputs: Default::default(),
             retry: None,
@@ -2110,6 +2113,9 @@ impl Chat {
                                 .filter(|_| self.behavior.mark_new);
                             self.bot_cards.omitted(ui);
                             self.bot_cards.after(ui, None, &local_now);
+                            let offset = ui.clip_rect().top() - origin;
+                            let busy = blocked || self.walk.marks();
+                            let reader = order::Reader::new(ui, field_id, busy, follows, offset);
                             for t in &self.turns {
                                 self.walk.start(ui);
                                 let top = ui.cursor().top();
@@ -2295,46 +2301,83 @@ impl Chat {
                                 let running = t.state == "running" || t.state == "queued";
                                 let mut open = false;
                                 self.walk.start(ui);
-                                if !t.steps.is_empty() || t.finished_ms.is_some() {
-                                    open = running || self.unfolded.contains(&t.number);
-                                    if worked(ui, t, open).clicked()
-                                        && !running
-                                        && !self.unfolded.remove(&t.number)
-                                    {
-                                        self.unfolded.insert(t.number);
+                                let pieces = steers::pieces(&t.steps, &t.answer);
+                                let ends = steers::last(&pieces, running);
+                                if let Some((turn, part)) = self.find.leads_to()
+                                    && turn == t.number
+                                    && order::hides(&pieces, ends, part)
+                                {
+                                    self.unfolded.insert(turn);
+                                }
+                                // From its start on, so that nothing moves with the first step.
+                                if t.state == "running"
+                                    || !t.steps.is_empty()
+                                    || t.finished_ms.is_some()
+                                {
+                                    let newer = last != Some(t.number);
+                                    let folds = &mut geometry;
+                                    open = self.order.open(ui, t, top, reader, newer, folds)
+                                        || self.unfolded.contains(&t.number);
+                                    if worked(ui, t, open).clicked() && !running {
+                                        self.order.close(t.number);
+                                        self.unfolded.remove(&t.number);
+                                        self.unfolded.extend((!open).then_some(t.number));
                                     }
+                                }
+                                let folds = ui.cursor().top() - top;
+                                let whole = order::begin(ui, &geometry, t.number, open)
+                                    || self.walk.marks();
+                                let place = ui.id();
+                                macro_rules! steps {
+                                    ($ui:expr, $index:expr, $piece:expr) => {
+                                        let id = place.with(("steps", $index));
+                                        let shown = $piece.steps.clone();
+                                        if let Some(mut part) = order::Part::new($ui, id, whole) {
+                                            let ui = &mut *part;
+                                            if open {
+                                                let mut steps = subagents::Steps {
+                                                    turn: t,
+                                                    cwd: &folder,
+                                                    leading: style.leading,
+                                                    previews: self.behavior.link_previews,
+                                                    folds: &mut self.subagents,
+                                                    cards: &mut self.edit_cards,
+                                                    outputs: &mut self.outputs,
+                                                    sessions,
+                                                    markdown: &mut self.markdown,
+                                                    action: &mut self.file_action,
+                                                    pictures: &mut self.pictures,
+                                                    assets,
+                                                };
+                                                steps.between(ui, shown.clone(), running, whole);
+                                                let at = (t.session, shown.start);
+                                                let viewed = &t.steps[shown.clone()];
+                                                self.pictures.viewed(ui, assets, at, viewed);
+                                            }
+                                            self.pictures.made(ui, assets, t, shown);
+                                        }
+                                    };
                                 }
                                 // A message that went into the turn stands where the agent read it,
                                 // also while the steps are folded.
-                                let pieces = steers::pieces(&t.steps, &t.answer);
-                                for (index, piece) in pieces.iter().enumerate() {
+                                let mut steered = 0;
+                                for (index, piece) in pieces[..=ends].iter().enumerate() {
                                     if index > 0 {
                                         self.walk.start(ui);
                                     }
-                                    if open {
-                                        let mut steps = subagents::Steps {
-                                            turn: t,
-                                            cwd: &folder,
-                                            leading: style.leading,
-                                            previews: self.behavior.link_previews,
-                                            folds: &mut self.subagents,
-                                            cards: &mut self.edit_cards,
-                                            outputs: &mut self.outputs,
-                                            sessions,
-                                            markdown: &mut self.markdown,
-                                            action: &mut self.file_action,
-                                            pictures: &mut self.pictures,
-                                            assets,
-                                        };
-                                        let shown = piece.steps.clone();
-                                        steps.part(ui, &t.steps, shown, &mut vec![], running);
-                                        let at = (t.session, piece.steps.start);
-                                        let shown = &t.steps[piece.steps.clone()];
-                                        self.pictures.viewed(ui, assets, at, shown);
+                                    steered += usize::from(piece.steer.is_some());
+                                    steps!(ui, index, piece);
+                                    if index == ends {
+                                        break;
                                     }
-                                    self.pictures.made(ui, assets, t, piece.steps.clone());
-                                    let Some(step) = piece.steer else { break };
-                                    if !piece.answer.is_empty() {
+                                    let id = place.with(("words", index));
+                                    let part = steers::answer_part(index);
+                                    let shown = open || !order::hides(&pieces, ends, part);
+                                    if shown
+                                        && !piece.answer.is_empty()
+                                        && let Some(mut room) = order::Part::new(ui, id, whole)
+                                    {
+                                        let ui = &mut *room;
                                         let message = message::Message::new(
                                             (t.session, index),
                                             style.leading,
@@ -2345,13 +2388,13 @@ impl Chat {
                                         let answer = self.find.message(
                                             ui,
                                             t.number,
-                                            steers::answer_part(index),
+                                            part,
                                             find::Body::Reply(piece.answer, &message),
                                             |ui| message.show(ui, &mut self.markdown, piece.answer),
                                         );
                                         self.walk.message(
                                             ui,
-                                            walk::name(t.number, steers::answer_part(index)),
+                                            walk::name(t.number, part),
                                             &format!("{agent:?}"),
                                             None,
                                             find::Body::Reply(piece.answer, &message),
@@ -2372,13 +2415,14 @@ impl Chat {
                                             self.file_action = Some(action);
                                         }
                                     }
+                                    let Some(step) = piece.steer else { continue };
                                     let fate = if step.failed {
                                         steers::Fate::Unknown
                                     } else {
                                         steers::Fate::Read(step.started_ms)
                                     };
                                     let images = step.steer.as_ref().map_or(&[][..], |s| &s.images);
-                                    to(ui, index + 1);
+                                    to(ui, steered);
                                     open_find |= steers::Bubble {
                                         id: step.id.as_deref(),
                                         turn: t,
@@ -2399,16 +2443,17 @@ impl Chat {
                                         fate,
                                     );
                                 }
-                                // The store keeps a turn's first steps only.
-                                if open && t.steps.len() >= steps::LIMIT {
+                                if open && steps::cut_off(&t.steps) {
                                     ui.label(
                                         RichText::new("Later steps are not shown.")
                                             .size(12.0)
                                             .color(p.muted_foreground),
                                     );
                                 }
-                                let answer_part = steers::answer_part(pieces.len() - 1);
-                                let rest = pieces.last().map_or("", |piece| piece.answer);
+                                let folds = Rangef::new(folds, ui.cursor().top() - top);
+                                let mut more = None;
+                                let answer_part = steers::answer_part(ends);
+                                let rest = pieces[ends].answer;
                                 // What the agent did say, for all that takes it for its words.
                                 let said = if unfinished {
                                     steers::last_reply(stored)
@@ -2416,11 +2461,13 @@ impl Chat {
                                     rest
                                 };
                                 if !rest.is_empty() {
+                                    let words = place.with(("words", ends));
+                                    let ui = &mut *order::Part::last(ui, words);
                                     if running {
                                         self.growing.update(rest, unfinished);
                                     }
                                     let message = message::Message::new(
-                                        t.session,
+                                        (t.session, ends),
                                         style.leading,
                                         p,
                                         cwd,
@@ -2480,6 +2527,10 @@ impl Chat {
                                     if reply {
                                         reply_to = Some((t.number, Some(agent)));
                                     }
+                                    if let Some(piece) = pieces.get(ends + 1) {
+                                        steps!(ui, ends + 1, piece);
+                                        more = Some(ui.cursor().top() - top);
+                                    }
                                     // Orca's hover actions on a reply.
                                     let area = answer.rect.union(egui::Rect::from_min_size(
                                         answer.rect.left_bottom(),
@@ -2514,6 +2565,17 @@ impl Chat {
                                                     "message",
                                                 );
                                             }
+                                            if pieces[..ends].iter().any(|p| !p.answer.is_empty())
+                                                && controls::small_icon_button(
+                                                    ui,
+                                                    Icon::Files,
+                                                    "Copy whole reply",
+                                                )
+                                                .clicked()
+                                            {
+                                                let all = t.answer.clone();
+                                                crate::toast::copy(ui.ctx(), all, "reply");
+                                            }
                                             if self.rewind.offered
                                                 && !running
                                                 && self.fork.button(ui)
@@ -2532,6 +2594,8 @@ impl Chat {
                                         });
                                     }
                                 }
+                                let stood = order::Stood { folds, more };
+                                let folded = self.order.stood(ui, t, stood);
                                 if running && last == Some(t.number) {
                                     for (index, steer) in self.queue_state.steers.iter().enumerate()
                                     {
@@ -2539,7 +2603,7 @@ impl Chat {
                                         if t.steps.iter().any(|step| step.id == id) {
                                             continue;
                                         }
-                                        to(ui, pieces.len() + index);
+                                        to(ui, steered + 1 + index);
                                         open_find |= steers::Bubble {
                                             id: id.as_deref(),
                                             turn: t,
@@ -2641,6 +2705,8 @@ impl Chat {
                                 self.bot_cards.after(ui, Some(t.number), &local_now);
                                 let rect = drawn.min_rect();
                                 parent.advance_cursor_after_rect(rect);
+                                geometry.inside =
+                                    folded.unwrap_or_else(|| order::end(parent, &geometry));
                                 geometry.measure(parent, stored, edge, (top, rect.size()));
                             }
                             self.transcript.later(ui, &mut geometry);
@@ -3038,7 +3104,22 @@ fn worked(ui: &mut egui::Ui, turn: &Turn, open: bool) -> egui::Response {
         egui::vec2(ui.available_width(), galley.size().y + 10.0),
         egui::Sense::click(),
     );
-    response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, &text));
+    response.widget_info(|| {
+        let fold = egui::WidgetType::CollapsingHeader;
+        egui::WidgetInfo::selected(fold, true, open, &text)
+    });
+    ui.ctx().accesskit_node_builder(response.id, |node| {
+        let count = |test: fn(&steps::Step) -> bool| turn.steps.iter().filter(|s| test(s)).count();
+        let (all, failed) = (
+            count(|step| step.steer.is_none()),
+            count(|step| step.failed),
+        );
+        let mut said = format!("{all} {}", if all == 1 { "step" } else { "steps" });
+        if failed > 0 {
+            said += &format!(", {failed} failed");
+        }
+        node.set_description(said);
+    });
     let ink = if response.hovered() {
         p.foreground
     } else {
@@ -3143,6 +3224,18 @@ fn compaction_row(ui: &mut egui::Ui, label: &str, failed: bool, running: bool, w
     }
 }
 
+fn icon(step: &steps::Step) -> Icon {
+    match step.action.as_str() {
+        "Ran" | "Monitor" => Icon::Terminal,
+        "Searched" => Icon::Search,
+        "Fetched" => Icon::Globe,
+        "Workflow" => Icon::Bot,
+        action if action.contains("image") => Icon::named("FileImage"),
+        ruca_sessions::chat::timing::THOUGHT => Icon::named("Brain"),
+        _ => Icon::File,
+    }
+}
+
 /// One tool call: what was done, then to what, in code type.
 fn step_line(
     ui: &mut egui::Ui,
@@ -3212,15 +3305,7 @@ fn step_line(
             });
         return;
     }
-    let icon = match step.action.as_str() {
-        "Ran" | "Monitor" => Icon::Terminal,
-        "Searched" => Icon::Search,
-        "Fetched" => Icon::Globe,
-        "Workflow" => Icon::Bot,
-        action if action.contains("image") => Icon::named("FileImage"),
-        ruca_sessions::chat::timing::THOUGHT => Icon::named("Brain"),
-        _ => Icon::File,
-    };
+    let icon = icon(step);
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 6.0;
         let (rect, _) = ui.allocate_exact_size(egui::vec2(14.0, 18.0), egui::Sense::hover());

@@ -371,6 +371,7 @@ impl Turn<'_> {
                 _ => {}
             }
             if steps::observe(&mut taken, Provider::Claude, &frame, crate::now()) {
+                steps::long::place(&mut taken, answer.len());
                 self.chats.store_steps(self.sid, &mut taken)?;
             }
             live.settle(answer.len(), &taken);

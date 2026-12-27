@@ -659,6 +659,7 @@ impl Chats {
             context.observe(Provider::Gemini, update);
             waiting.observe(&self.db, sid, Provider::Gemini, update);
             if calls.observe(&mut taken, update, crate::now()) {
+                steps::long::place(&mut taken, answer.len());
                 self.store_steps(sid, &mut taken)?;
             }
             // What it said before is a whole message now.

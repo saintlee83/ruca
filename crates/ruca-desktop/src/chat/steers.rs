@@ -1,13 +1,14 @@
 //! Messages that went into a turn while it ran, drawn in the place where the agent read them.
 use super::{
-    Quote, Store, Turn, appearance, controls, egui, files, find, folded, pictures, queue, reply,
-    transcript, walk,
+    Quote, Store, Turn, appearance, controls, egui, files, find, folded, is_active, pictures,
+    queue, reply, transcript, walk,
 };
 use egui::{Align, Frame, Layout, Margin, RichText, Ui};
 use ruca_sessions::chat::steps::Step;
 use std::{collections::HashSet, ops::Range};
 
-/// What a turn did up to a message it was sent, or to its end.
+/// What a turn did up to a message it was sent, or to its end. Where it is known what came between
+/// its steps, also up to where each passage ends.
 pub(super) struct Piece<'a> {
     pub steps: Range<usize>,
     pub answer: &'a str,
@@ -18,20 +19,25 @@ pub(super) fn pieces<'a>(steps: &'a [Step], answer: &'a str) -> Vec<Piece<'a>> {
     let (mut from, mut said) = (0, 0);
     let mut pieces = vec![];
     for (index, step) in steps.iter().enumerate() {
-        let Some(steer) = &step.steer else { continue };
-        let until = steer.after.clamp(said, answer.len());
+        let Some(after) = step.after() else { continue };
+        let until = after.clamp(said, answer.len());
         // Never inside a character, whatever the stored turn says.
         let until = if answer.is_char_boundary(until) {
             until
         } else {
             said
         };
+        let words = answer[said..until].trim_matches('\n');
+        let steer = Some(step).filter(|step| step.steer.is_some());
+        if steer.is_none() && words.trim().is_empty() {
+            continue;
+        }
         pieces.push(Piece {
             steps: from..index,
-            answer: answer[said..until].trim_matches('\n'),
-            steer: Some(step),
+            answer: words,
+            steer,
         });
-        (from, said) = (index + 1, until);
+        (from, said) = (index + usize::from(steer.is_some()), until);
     }
     let rest = &answer[said..];
     pieces.push(Piece {
@@ -46,11 +52,18 @@ pub(super) fn pieces<'a>(steps: &'a [Step], answer: &'a str) -> Vec<Piece<'a>> {
     pieces
 }
 
+/// The piece with the turn's last words. A turn that is over can have done more after them.
+pub(super) fn last(pieces: &[Piece], running: bool) -> usize {
+    let end = pieces.len() - 1;
+    let before = pieces.iter().rev().nth(1);
+    let more = pieces[end].answer.trim().is_empty() && before.is_some_and(|p| p.steer.is_none());
+    end - usize::from(more && !running)
+}
+
 /// What the agent said last, after all it read.
 pub(super) fn last_reply(turn: &Turn) -> &str {
-    pieces(&turn.steps, &turn.answer)
-        .pop()
-        .map_or("", |piece| piece.answer)
+    let pieces = pieces(&turn.steps, &turn.answer);
+    pieces[last(&pieces, is_active(turn))].answer
 }
 
 /// The messages of a turn in the order they are shown, for Find: its prompt is part 0, then the

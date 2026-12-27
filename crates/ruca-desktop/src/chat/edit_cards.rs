@@ -403,7 +403,7 @@ impl Rollup {
             added: 0,
             removed: 0,
             // The store keeps a turn's first steps only, so later edits are missing.
-            partial: turn.steps.len() >= super::steps::LIMIT || omitted(&turn.steps),
+            partial: super::steps::cut_off(&turn.steps) || omitted(&turn.steps),
             files: vec![],
         };
         edits(&turn.steps, &mut vec![], &mut |place, edit| {

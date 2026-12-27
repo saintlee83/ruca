@@ -298,10 +298,10 @@ fn a_turn_of_long_commands_stays_small_enough_to_be_written_with_each_event() ->
     let chats = Store::at(&root.path().join("profile"))?.chats()?;
     let turn = turn(&chats, root.path())?;
     let script = format!("cat <<EOF\n{}EOF", "a line\n".repeat(1100));
-    let mut steps = vec![steps::step("Ran", &script); LIMIT];
+    let mut steps = vec![steps::step("Ran", &script); 200];
     chats.store_steps(turn, &mut steps)?;
     let kept = read(&chats, turn);
-    assert_eq!(kept[LIMIT - 1].told(), (&*script, false));
+    assert_eq!(kept[199].told(), (&*script, false));
     assert!(kept[0].told().1 && script.starts_with(kept[0].told().0));
     assert!(serde_json::to_string(&kept)?.len() < 900 * 1024);
     Ok(())

@@ -199,6 +199,8 @@ fn with_a_command(provider: Provider) -> io::Result<()> {
     };
     assert_eq!(turn.answer, answer);
     assert_eq!(turn.steps.len(), 1);
+    // The command began before the words were whole.
+    assert_eq!(turn.steps[0].after(), Some(0));
     assert_eq!(turn.steps[0].output.as_deref(), Some("built a\nbuilt b"));
     Ok(())
 }

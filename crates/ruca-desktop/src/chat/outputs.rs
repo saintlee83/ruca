@@ -98,7 +98,13 @@ impl Outputs {
                     to_end: !over || step.failed,
                     ..make(ui.ctx())
                 });
-                if view.said != *said || view.whole != step.whole {
+                let shorter = said.strip_suffix('…');
+                if view.said.len() > said.len()
+                    && shorter.is_some_and(|start| view.said.starts_with(start))
+                {
+                    // A long turn has given up the rest of it, which is still here.
+                    (view.said, view.whole) = (said.clone(), step.whole);
+                } else if view.said != *said || view.whole != step.whole {
                     let new = make(ui.ctx());
                     if view.printing {
                         view.go_on(new);
