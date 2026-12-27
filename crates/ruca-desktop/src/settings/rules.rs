@@ -2,7 +2,7 @@
 //! Control AI and hosted-review defaults of a repository, and its scripts beside the setup.
 use super::{
     group, named, quiet, row,
-    scripts::{GroupSetup, Names, Script},
+    scripts::{GROUP_KEY, GroupSetup, Names, Script},
 };
 use crate::{
     Desktop, Project, ProjectKind, Store, controls, egui, review::custom_command, state::Settings,
@@ -10,7 +10,11 @@ use crate::{
 use eframe::egui::{RichText, Ui};
 use ruca_workspace::repo_hooks::Hooks;
 use serde::{Deserialize, Serialize};
-use std::{collections::BTreeMap, io, path::Path};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    io,
+    path::Path,
+};
 
 #[cfg(test)]
 mod tests;
@@ -90,6 +94,18 @@ impl Settings {
         )
     }
 
+    /// Trust is for a script of one project, and ends with it, also when the CLI removed it.
+    pub(crate) fn end_trust(&mut self, projects: &[Project]) {
+        let there: BTreeSet<_> = projects.iter().map(|p| p.path.to_string_lossy()).collect();
+        for trusted in [
+            &mut self.setup_scripts,
+            &mut self.archive_scripts,
+            &mut self.issue_commands,
+        ] {
+            trusted.retain(|key, _| key.starts_with(GROUP_KEY) || there.contains(&**key));
+        }
+    }
+
     /// Nothing of a project that was removed waits for one that is added at its path later.
     pub(crate) fn forget_rules(&mut self, project: &Path) {
         let key = &*project.to_string_lossy();
@@ -137,11 +153,16 @@ const RECIPES: &str = "Action recipes";
 const DRAFT: &str = "Draft by default";
 const OPEN: &str = "Open pull request after creation";
 const ARCHIVE_TITLE: &str = "Archive script";
-const ISSUE_TITLE: &str = "GitHub issue command";
+const ISSUE_TITLE: &str = "Custom GitHub issue command";
 const GROUP_TITLE: &str = "Folder group setup";
 
 /// The settings of a project's page as the searches list them, by the name drawn there, and more
 /// words each is found by.
+const ROWS: [(For, &[(&str, &str)]); 3] = [
+    (For::All, FOR_ALL),
+    (For::Git, FOR_GIT),
+    (For::Group, FOR_GROUP),
+];
 const FOR_ALL: &[(&str, &str)] = &[
     (AGENT, "source control ai commit message provider"),
     (MODEL, "source control ai"),
@@ -162,28 +183,47 @@ const FOR_GIT: &[(&str, &str)] = &[
 
 const FOR_GROUP: &[(&str, &str)] = &[(GROUP_TITLE, "workspace project group hook local script")];
 
+/// The projects whose page has a row.
+#[derive(Clone, Copy)]
+pub(crate) enum For {
+    All,
+    Git,
+    Group,
+}
+
+impl For {
+    pub(crate) fn has(self, app: &Desktop, project: &Project) -> bool {
+        match self {
+            Self::All => true,
+            Self::Git => project.kind == ProjectKind::Git,
+            Self::Group => app
+                .folder_group(project)
+                .is_some_and(|group| group.parent_path.is_some()),
+        }
+    }
+}
+
 /// Those a project's page has.
 pub(crate) fn rows(
     app: &Desktop,
     project: &Project,
-) -> impl Iterator<Item = (&'static str, &'static str)> + use<> {
-    let git = project.kind == ProjectKind::Git;
-    let group = app.folder_group(project);
-    let grouped = group.is_some_and(|group| group.parent_path.is_some());
-    let shown = [(FOR_ALL, true), (FOR_GIT, git), (FOR_GROUP, grouped)].into_iter();
-    shown
-        .filter(|(_, there)| *there)
-        .flat_map(|(rows, _)| rows)
-        .copied()
+) -> impl Iterator<Item = (&'static str, &'static str)> {
+    let shown = ROWS.into_iter().filter(move |(of, _)| of.has(app, project));
+    shown.flat_map(|(_, rows)| rows).copied()
 }
 
-/// Those that mention `wanted`, in lower case.
-pub(crate) fn found(app: &Desktop, project: &Project, wanted: &str) -> Vec<&'static str> {
-    let mut rows: Vec<_> = rows(app, project).collect();
-    rows.retain(|(name, words)| {
+/// Those that mention `wanted`, in lower case. Looked for once, not for each project.
+pub(crate) fn found(wanted: &str) -> Vec<(For, &'static str)> {
+    let mentions = |(name, words): &&(&str, &str)| {
         !wanted.is_empty() && (name.to_lowercase().contains(wanted) || words.contains(wanted))
-    });
-    rows.into_iter().map(|(name, _)| name).collect()
+    };
+    ROWS.iter()
+        .flat_map(|(of, rows)| {
+            rows.iter()
+                .filter(mentions)
+                .map(move |(name, _)| (*of, *name))
+        })
+        .collect()
 }
 
 /// The rules on a project's page, saved with it.

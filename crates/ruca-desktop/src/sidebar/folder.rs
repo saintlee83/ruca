@@ -61,6 +61,11 @@ impl FolderForm {
         if let Some(choice) = &mut self.setup {
             ui.add_space(8.0);
             creation::setup_rows(ui, choice, false, false);
+            // Not the folder that is chosen above.
+            if let Some(root) = &self.group.parent_path {
+                let place = format!("Setup runs in {}.", root.display());
+                ui.add(Label::new(RichText::new(place).size(12.).weak()).wrap());
+            }
         }
         self.group.parent_path.is_some() || !self.path.trim().is_empty()
     }
@@ -192,6 +197,7 @@ mod tests {
         let base = root.join("group");
         fs::create_dir(&base)?;
         fs::write(base.join("notes"), "untouched")?;
+        fs::write(base.join("orca.yaml"), "scripts:\n  setup: echo ready\n")?;
         let group = store.create_group("Group", None, Some(&base))?;
         let mut app = Desktop::new(store)?;
         app.new_folder_in(&group.id);
@@ -209,6 +215,9 @@ mod tests {
         form.name = "새 작업".into();
         form.path = root.display().to_string();
         h.run_steps(4);
+        // Not in the folder that was typed.
+        let place = format!("Setup runs in {}.", base.display());
+        assert_eq!(h.query_by_label(&place).is_some(), cfg!(unix));
         h.get_by_label("Add workspace").click();
         h.run_steps(4);
         h.get_by_label_contains("inside this project group");

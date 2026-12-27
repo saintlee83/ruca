@@ -242,21 +242,30 @@ fn the_searches_find_every_row_of_a_project_s_page_and_land_on_it() -> io::Resul
     let store = h.state().store.clone();
     store.move_group_project(&project.path, Some(&group.id), None)?;
     h.state_mut().groups = store.groups()?;
-    let rows: Vec<_> = rows(h.state(), &project).collect();
-    assert_eq!(rows.len(), FOR_ALL.len() + FOR_GIT.len() + 1);
+    let found = |h: &Window, project: &Project, wanted: &str| {
+        let mut found = found(wanted);
+        found.retain(|(of, _)| of.has(h.state(), project));
+        found.into_iter().map(|(_, name)| name).collect::<Vec<_>>()
+    };
     let ctx = h.ctx.clone();
-    for (name, _) in rows {
-        let app = h.state_mut();
-        app.open_project_setting(&ctx, project.clone(), name);
-        h.run_steps(2);
-        let landed = matches!(&h.state().settings_target, Some((_, Some(_))));
-        assert!(landed, "{name}");
-        // A plain folder has no more than it can use.
-        assert!(found(h.state(), &project, &name.to_lowercase()).contains(&name));
-    }
+    // A plain folder has no more than it can use.
     let folder = h.state().projects[0].clone();
-    assert!(found(h.state(), &folder, "draft by default").is_empty());
-    assert_eq!(found(h.state(), &folder, "source control agent"), [AGENT]);
+    let whole = FOR_ALL.len() + FOR_GIT.len() + 1;
+    for (project, count) in [(&project, whole), (&folder, FOR_ALL.len())] {
+        let rows: Vec<_> = rows(h.state(), project).collect();
+        assert_eq!(rows.len(), count);
+        for (name, _) in rows {
+            let app = h.state_mut();
+            app.open_project_setting(&ctx, project.clone(), name);
+            h.run_steps(2);
+            let landed = matches!(&h.state().settings_target, Some((_, Some(_))));
+            assert!(landed, "{name}");
+            assert!(found(&h, project, &name.to_lowercase()).contains(&name));
+        }
+    }
+    assert!(found(&h, &folder, "draft by default").is_empty());
+    assert_eq!(found(&h, &folder, "source control agent"), [AGENT]);
+    assert!(found(&h, &project, "").is_empty());
 
     h.state_mut().open_settings(&ctx, None);
     h.state_mut().leave_project_page(&ctx);
@@ -346,5 +355,56 @@ fn a_group_s_setup_is_the_group_s_and_its_review_this_window_s() -> io::Result<(
     let other = Some((CommandSource::LocalOnly, "of the CLI"));
     store.set_group_setup(&id, other, RunPolicy::RunByDefault)?;
     assert_eq!(offered(&h), Some(("of the CLI".to_owned(), false)));
+    Ok(())
+}
+
+/// The CLI and a paired device can write both, and a text field draws nothing for these.
+#[test]
+fn a_local_text_shows_the_characters_its_field_hides() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let mut h = window(root.path())?;
+    let project = repository(&mut h, root.path(), "repo")?;
+    let store = h.state().store.clone();
+    store.set_issue_command(&project.path, Some("echo \u{202e}bye".into()))?;
+    h.set_size(egui::vec2(1280.0, 6000.0));
+    open(&mut h, &project);
+    h.get_by_label("This command has hidden characters:");
+    h.get_by_label("echo ⟨U+202E⟩bye");
+    own(&mut h).issue.local = Some("echo bye\r\nagain".into());
+    h.run_steps(2);
+    assert!(h.query_by_label_contains("hidden characters").is_none());
+    Ok(())
+}
+
+#[test]
+fn trust_and_unsaved_edits_end_with_a_project_that_the_cli_removed() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let mut h = window(root.path())?;
+    let project = repository(&mut h, root.path(), "repo")?;
+    let key = project.path.to_string_lossy().into_owned();
+    let app = h.state_mut();
+    let settings = &mut app.settings;
+    for trusted in [
+        &mut settings.setup_scripts,
+        &mut settings.archive_scripts,
+        &mut settings.issue_commands,
+    ] {
+        trusted.insert(key.clone(), "echo".into());
+    }
+    let group = crate::settings::scripts::group_key("team");
+    settings.setup_scripts.insert(group.clone(), "echo".into());
+    let page = app.project_page(project.clone());
+    app.unsaved_projects.push(page);
+    app.refresh(None);
+    assert_eq!(app.settings.setup_scripts.len(), 2);
+    assert_eq!(app.settings.issue_commands.len(), 1);
+    assert_eq!(app.unsaved_projects.len(), 1);
+
+    app.store.remove(&project.path)?;
+    app.refresh(None);
+    let settings = &app.settings;
+    assert_eq!(settings.setup_scripts.keys().collect::<Vec<_>>(), [&group]);
+    assert!(settings.archive_scripts.is_empty() && settings.issue_commands.is_empty());
+    assert!(app.unsaved_projects.is_empty());
     Ok(())
 }

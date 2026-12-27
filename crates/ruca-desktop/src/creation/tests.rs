@@ -72,7 +72,7 @@ fn asked(app: &Desktop, name: &str) -> NewWorktree {
     }
 }
 
-fn finish(app: &mut Desktop, ctx: &egui::Context) {
+pub(super) fn finish(app: &mut Desktop, ctx: &egui::Context) {
     let deadline = Instant::now() + Duration::from_secs(30);
     while app.creation.is_some() {
         app.finish_creation(ctx);

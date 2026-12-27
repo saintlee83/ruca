@@ -1600,6 +1600,10 @@ impl Desktop {
                 .as_ref()
                 .is_some_and(|p| p.kind == ProjectKind::Git && same);
         self.projects = projects;
+        self.settings.end_trust(&self.projects);
+        let there = |path: &Path| self.projects.iter().any(|p| p.path == path);
+        self.unsaved_projects
+            .retain(|page| there(&page.project.path));
         self.groups = self.store.groups().unwrap_or_default();
         self.listings_stale = true;
         if let Some(project) = project.clone().filter(|_| stays) {

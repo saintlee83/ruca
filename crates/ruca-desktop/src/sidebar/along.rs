@@ -74,7 +74,8 @@ impl Script {
             ui.label(RichText::new(title).size(13.0).strong());
             quiet(ui, self.source);
         });
-        monospaced(ui, (title, "script"), &self.text);
+        let script = crate::chat::hidden::reveal(&self.text);
+        monospaced(ui, (title, "script"), &script);
         if !cfg!(unix) {
             quiet(ui, "It needs a POSIX shell and does not run on Windows.");
             return;

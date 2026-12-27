@@ -679,7 +679,7 @@ fn a_setting_of_the_open_project_s_page_is_found_after_the_general_one() -> io::
     assert_eq!(pages(&app, "draft default"), [general, own]);
     assert_eq!(
         pages(&app, "issue command"),
-        [row("GitHub issue command", "shop")]
+        [row("Custom GitHub issue command", "shop")]
     );
     Ok(())
 }

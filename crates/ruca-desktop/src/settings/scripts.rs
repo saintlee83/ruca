@@ -26,14 +26,21 @@ pub(super) struct Names {
     pub none: &'static str,
 }
 
-/// The text field of a script. Whether it was edited.
+/// The text field of a script, which the CLI or a paired device may have written. Whether it was
+/// edited.
 fn edit(ui: &mut egui::Ui, names: &Names, text: &mut String) -> bool {
     let field = egui::TextEdit::multiline(text)
         .font(egui::TextStyle::Monospace)
         .desired_rows(4)
         .desired_width(f32::INFINITY)
         .hint_text(names.hint);
-    named(ui.add(field), names.field).changed()
+    let edited = named(ui.add(field), names.field).changed();
+    // The field draws nothing where they are.
+    if crate::chat::hidden::reveal(text) != text.replace("\r\n", "\n") {
+        ui.weak(format!("This {} has hidden characters:", names.what));
+        script_preview(ui, names.field, text);
+    }
+    edited
 }
 
 /// Which of the two runs, and its text. Whether that changed.
@@ -228,9 +235,11 @@ pub(crate) struct GroupSetup {
     pub(super) typed: bool,
 }
 
-/// The key a group's reviewed setup is kept under, which no project's path is like.
+/// What the key of a group's reviewed setup begins with, and no project's path does.
+pub(super) const GROUP_KEY: &str = "group:";
+
 pub(crate) fn group_key(id: &str) -> String {
-    format!("group:{id}")
+    format!("{GROUP_KEY}{id}")
 }
 
 impl GroupSetup {

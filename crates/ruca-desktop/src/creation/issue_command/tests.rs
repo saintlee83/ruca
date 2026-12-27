@@ -1,13 +1,18 @@
 use super::*;
 use crate::{
-    Form,
-    creation::{Opening, Target, tests::fixture},
+    Desktop, Form, Navigation, configure_style,
+    creation::{
+        Opening, Target,
+        tests::{finish, fixture},
+    },
     issues::{Start, workspaces::Task},
 };
+use egui_kittest::{Harness, kittest::Queryable};
 use ruca_sessions::State;
 use ruca_workspace::lineage::Checkout;
 use std::{
     fs, io,
+    path::Path,
     time::{Duration, Instant},
 };
 
@@ -33,6 +38,26 @@ fn source(url: &str, script: &str) -> Source {
         }),
         ..Source::default()
     }
+}
+
+/// What the `count` terminals of a workspace printed, once all of them have ended.
+fn printed(app: &Desktop, workspace: &Path, count: usize) -> io::Result<String> {
+    let deadline = Instant::now() + Duration::from_secs(90);
+    let ended = loop {
+        let mut rows = app.sessions.list()?;
+        rows.retain(|row| row.cwd == workspace && row.state == State::Exited);
+        if rows.len() == count {
+            break rows;
+        }
+        assert!(Instant::now() < deadline, "{:?}", app.sessions.list()?);
+        std::thread::sleep(Duration::from_millis(20));
+    };
+    let mut printed = String::new();
+    for row in ended {
+        let transcript = app.sessions.open(row.id)?.transcript()?;
+        printed += &ruca_sessions::plain_transcript(&transcript);
+    }
+    Ok(printed)
 }
 
 #[test]
@@ -161,21 +186,7 @@ fn a_repository_s_command_waits_for_consent_and_never_sees_the_issue_s_text() ->
         app.session_starts[0].title.as_deref(),
         Some("Issue command")
     );
-    let deadline = Instant::now() + Duration::from_secs(90);
-    let ended = loop {
-        let mut rows = app.sessions.list()?;
-        rows.retain(|row| row.cwd == path && row.state == State::Exited);
-        if rows.len() == 2 {
-            break rows;
-        }
-        assert!(Instant::now() < deadline, "{:?}", app.sessions.list()?);
-        std::thread::sleep(Duration::from_millis(20));
-    };
-    let mut printed = String::new();
-    for row in ended {
-        let transcript = app.sessions.open(row.id)?.transcript()?;
-        printed += &ruca_sessions::plain_transcript(&transcript);
-    }
+    let printed = printed(&app, &path, 2)?;
     let path = path.display();
     assert_eq!(printed, format!("<{ISSUE}><{path}><{path}>"));
     assert!(!ran.exists());
@@ -198,5 +209,107 @@ fn a_repository_s_command_waits_for_consent_and_never_sees_the_issue_s_text() ->
     // Also where the repository's file cannot be read.
     fs::write(project.path.join("orca.yaml"), "scripts: [")?;
     assert_eq!(open(&mut app).issue_choice().unwrap().script, "echo own");
+    Ok(())
+}
+
+/// The dialog as a user goes through it, to the terminals of the workspace.
+#[test]
+fn create_runs_the_command_that_was_shown_and_only_once_in_the_new_workspace() -> io::Result<()> {
+    let temp = tempfile::tempdir()?;
+    let app = fixture(temp.path())?;
+    let project = app.project.clone().unwrap();
+    let key = project.path.to_string_lossy().into_owned();
+    let yaml = |command: &str| {
+        let text = format!("issueCommand: |\n  {command}\n");
+        fs::write(project.path.join("orca.yaml"), text)
+    };
+    let shown = "echo {{issue}} >> ran; pwd";
+    yaml(shown)?;
+    let mut h = Harness::builder()
+        .with_size(egui::vec2(1280.0, 1400.0))
+        .build_state(|ctx, app: &mut Desktop| app.show(ctx), app);
+    configure_style(&h.ctx);
+    h.run_steps(2);
+    let ctx = h.ctx.clone();
+    let ask = |h: &mut Harness<'_, Desktop>, name: &str| {
+        h.state_mut()
+            .open_worktree_form_with_shell(Some(project.clone()), true);
+        let Some(Form::Worktree {
+            source,
+            setup,
+            branch,
+            ..
+        }) = &mut h.state_mut().form
+        else {
+            panic!("no form")
+        };
+        let start = Start {
+            task: Some(linked(ISSUE)),
+            branch: name.into(),
+            prompt: String::new(),
+        };
+        (*branch, _) = source.use_task(&ctx, start, setup);
+        assert!(!source.issue_choice().unwrap().run);
+        h.run_steps(4);
+        // Advanced opened for it.
+        h.get_by_label_contains(shown);
+    };
+    let press = |h: &mut Harness<'_, Desktop>, label: &str| {
+        h.get_by_role_and_label(egui::accesskit::Role::CheckBox, label)
+            .click();
+        h.run_steps(2);
+    };
+    // One frame, so that nothing is opened yet.
+    let create = |h: &mut Harness<'_, Desktop>| {
+        h.get_by_label("Create").click();
+        h.step();
+        let app = h.state_mut();
+        assert!(app.form.is_none() && app.session_starts.is_empty());
+        // The shell of the machine has no part in this.
+        app.creation.as_mut().expect("a creation").argv = vec!["true".into()];
+    };
+
+    // Not without being asked for, nor once it is cancelled, whether or not the files are there.
+    for (name, command) in [
+        ("unasked", None),
+        ("cancelled", Some("echo 42 >> ran; pwd")),
+    ] {
+        ask(&mut h, name);
+        if command.is_some() {
+            press(&mut h, "Run issue command");
+        }
+        create(&mut h);
+        let app = h.state_mut();
+        let job = app.creation.as_ref().unwrap();
+        assert_eq!(job.opening.issue.as_deref(), command);
+        job.progress.cancel();
+        finish(app, &ctx);
+        assert!(app.next.is_none() && app.session_starts.is_empty());
+        assert!(app.settings.issue_commands.is_empty());
+    }
+
+    ask(&mut h, "issue-42");
+    press(&mut h, "Run issue command");
+    press(&mut h, "Always trust this command");
+    // Pulled while the dialog was open: neither run nor trusted.
+    yaml("echo other >> ran")?;
+    create(&mut h);
+    let app = h.state_mut();
+    finish(app, &ctx);
+    let Some(Navigation::Created(made)) = app.next.take() else {
+        panic!("{:?}", app.creation_error)
+    };
+    let path = made.workspace.path.clone();
+    app.open_created(&ctx, *made);
+    let titles = app
+        .session_starts
+        .iter()
+        .map(|start| start.title.as_deref());
+    assert_eq!(titles.collect::<Vec<_>>(), [Some("Issue command"), None]);
+    let printed = printed(app, &path, 2)?;
+    assert_eq!(printed.trim(), path.display().to_string());
+    assert_eq!(fs::read_to_string(path.join("ran"))?, "42\n");
+    assert!(!project.path.join("ran").exists());
+    assert_eq!(app.settings.issue_commands[&key], shown);
     Ok(())
 }

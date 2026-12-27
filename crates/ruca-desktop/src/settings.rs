@@ -1215,9 +1215,10 @@ impl Desktop {
                         }
                         // Orca's Projects: a page per project.
                         let mut projects = self.projects.clone();
+                        let rows = rules::found(&wanted);
                         projects.retain(|p| {
                             p.name.to_lowercase().contains(&wanted)
-                                || !rules::found(self, p, &wanted).is_empty()
+                                || rows.iter().any(|(of, _)| of.has(self, p))
                         });
                         if !projects.is_empty() {
                             shown = true;
@@ -1273,10 +1274,13 @@ impl Desktop {
                                 self.open_project_page(ui.ctx(), project.clone());
                             }
                             ui.add_space(4.0);
-                            for setting in rules::found(self, &project, &wanted) {
+                            for (of, setting) in &rows {
+                                if !of.has(self, &project) {
+                                    continue;
+                                }
                                 if found_row(ui, fill, setting).clicked() {
                                     self.settings_sub = None;
-                                    self.settings_target = Some((setting.to_owned(), None));
+                                    self.settings_target = Some(((*setting).to_owned(), None));
                                     self.open_project_page(ui.ctx(), project.clone());
                                 }
                                 ui.add_space(2.0);

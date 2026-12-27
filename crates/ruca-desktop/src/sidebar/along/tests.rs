@@ -101,6 +101,16 @@ fn the_script_runs_only_when_it_was_ticked_and_is_trusted_only_as_it_was_read() 
 }
 
 #[test]
+fn a_script_shows_the_characters_that_would_hide_what_it_does() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let (mut h, topic) = window(root.path())?;
+    archive_script(root.path(), "echo \u{202e}bye")?;
+    ask(&mut h, &topic.path);
+    assert!(says(&h, "echo ⟨U+202E⟩bye"));
+    Ok(())
+}
+
+#[test]
 fn a_failed_script_keeps_the_workspace_and_shows_its_output_and_a_way_without_it() -> io::Result<()>
 {
     let root = tempfile::tempdir()?;
