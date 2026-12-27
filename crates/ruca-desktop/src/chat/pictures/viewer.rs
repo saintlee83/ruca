@@ -1,7 +1,7 @@
 use super::{
     Job, Load, Ready, Uuid, controls,
     mark::{Mark, Note},
-    theme,
+    out, theme,
 };
 use crate::icons::Icon;
 use eframe::egui::{self, Color32, Key, Modifiers, Pos2, Rect, TextureHandle, Ui, Vec2, vec2};
@@ -118,10 +118,12 @@ impl Viewer {
         let ctx = host.ctx();
         let theme = theme::palette(ctx);
         let editing = self.edit.is_some();
-        let escape = ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape));
+        // The keys go to the picture's menu while that is open.
+        let menu = egui::Popup::is_any_open(ctx);
+        let escape = !menu && ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape));
         let mut close = false;
         let mut navigate = None;
-        if !editing && count > 1 {
+        if !editing && !menu && count > 1 {
             navigate = ctx.input_mut(|i| {
                 if i.consume_key(Modifiers::NONE, Key::ArrowLeft) {
                     Some(false)
@@ -202,6 +204,7 @@ impl Viewer {
                                 .small()
                                 .weak(),
                         );
+                        out::buttons(ui, photo);
                     });
                     if notes.is_none() && can_copy {
                         ui.separator();
@@ -247,6 +250,7 @@ impl Viewer {
                 response.widget_info(|| {
                     egui::WidgetInfo::labeled(egui::WidgetType::Image, true, "Image preview")
                 });
+                out::held(&response, photo);
                 ui.painter().rect_filled(rect, 7.0, theme.wash(0.045));
                 match photo {
                     Load::Failed(error) => {

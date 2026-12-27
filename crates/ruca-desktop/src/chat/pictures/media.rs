@@ -4,7 +4,7 @@
 pub(in crate::chat) mod local;
 pub(in crate::chat) mod text;
 
-use super::{Gallery, Job, Load, Pictures, Ready, Viewer, controls, data, egui, theme, tile};
+use super::{Gallery, Job, Load, Pictures, Ready, Viewer, controls, data, egui, out, theme, tile};
 use crate::{icons::Icon, image_decode::Revision, terminal::LinkWorkspace, toast};
 use egui::{Context, Id, TextureHandle, Ui};
 use local::Kind;
@@ -331,6 +331,11 @@ impl Media {
                     self.clicked = Some(response.id);
                 }
                 let opener = response.id;
+                out::menu(&response, || {
+                    let root = local::root(scope.files);
+                    let (path, revision) = (path.clone(), photo.revision.clone());
+                    move || image(&root?, &path, &revision)
+                });
                 response.on_hover_text(path.display().to_string());
                 self.visible.push(Slide {
                     message,

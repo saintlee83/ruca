@@ -149,6 +149,7 @@ pub(super) fn replace(ui: &Ui, id: Id, text: &mut String, at: Range<usize>, new:
     let after = cursor(text[..end].chars().count());
     state.cursor.set_char_range(Some(after));
     state.store(ui.ctx(), id);
+    ui.data_mut(|d| d.insert_temp(id.with("markdown-reveal"), true));
     ui.ctx().request_repaint();
 }
 

@@ -57,8 +57,12 @@ pub(super) struct Walk {
     menu: bool,
     /// The arrows went here in the last frame.
     moved: Option<Id>,
-    /// The mark has stopped the view from following new output.
+    /// The mark or a selection has stopped the view from following new output.
     paused: bool,
+    selected: bool,
+    /// How far the view is scrolled, and whether that is new.
+    offset: f32,
+    scrolled: bool,
     /// Typed at a message, for the composer once it has the focus, and the pass that is.
     typed: (u64, Vec<Event>),
 }
@@ -160,11 +164,12 @@ impl Walk {
                 let id = self.id(marked);
                 ctx.memory_mut(|m| m.surrender_focus(id));
             }
-            // The scroll bar may be what is pressed.
+            // The scroll bar may be what is pressed. A selection ends with any press.
             let at = ctx.input(|i| i.pointer.interact_pos());
-            self.paused &= !at
-                .zip(self.view)
-                .is_some_and(|(at, view)| view.contains(at));
+            self.paused &= self.selected
+                || !at
+                    .zip(self.view)
+                    .is_some_and(|(at, view)| view.contains(at));
             self.held = None;
             self.moved = None;
             return false;
@@ -416,9 +421,12 @@ impl Walk {
     }
 
     /// Whether the view follows new output, which it does so far by `following`. Not while an
-    /// earlier message is marked, which that would carry away: afterwards it goes on from the end.
-    pub fn follows(&mut self, following: bool) -> bool {
-        if self.held.is_some() && self.marked != self.messages.last().map(|m| m.name) {
+    /// earlier message is marked or text is `selected`, which that would carry away: afterwards
+    /// it goes on from the end.
+    pub fn follows(&mut self, ctx: &Context, following: bool, selected: bool) -> bool {
+        self.selected = selected;
+        let marked = self.held.is_some() && self.marked != self.messages.last().map(|m| m.name);
+        if marked || selected || self.paused && pressing(ctx) {
             self.paused |= following;
             return false;
         }
@@ -474,6 +482,8 @@ impl Walk {
         if page != 0. {
             ui.scroll_with_delta(egui::vec2(0., page * ui.clip_rect().height()));
         }
+        let offset = ui.clip_rect().top() - ui.max_rect().top();
+        self.scrolled = (offset - std::mem::replace(&mut self.offset, offset)).abs() > 0.5;
         self.first = Self::widgets(ui);
     }
 
@@ -533,6 +543,15 @@ impl Walk {
         if place(&self.messages) != place(&self.drawing) {
             ctx.request_repaint();
         }
+        // By the scroll bar or a jump to a match. Older turns above leave the messages in place.
+        if self.paused && self.scrolled {
+            let stays = |now: &Drawn| {
+                let same = |m: &&Drawn| m.name == now.name;
+                let before = self.messages.iter().find(same);
+                before.is_some_and(|m| (m.rect.top() - now.rect.top()).abs() < 1.)
+            };
+            self.paused = self.drawing.iter().any(stays);
+        }
         let before = std::mem::replace(&mut self.messages, std::mem::take(&mut self.drawing));
         self.view = Some(ui.clip_rect());
         self.menu = false;
@@ -584,6 +603,19 @@ impl Walk {
             ctx.memory_mut(|m| m.request_focus(stop));
         }
     }
+}
+
+/// Whether the pointer may be about to select text, or a word with a second click.
+fn pressing(ctx: &Context) -> bool {
+    let again = ctx.options(|o| o.input_options.max_double_click_delay) as f32;
+    let (down, click) = ctx.input(|i| {
+        let down = i.pointer.any_down() || i.pointer.any_released();
+        (down, i.pointer.time_since_last_click())
+    });
+    if click < again {
+        ctx.request_repaint_after_secs(again - click);
+    }
+    down || click < again
 }
 
 /// Whether the event writes something, but for a plain letter.

@@ -10,11 +10,11 @@ use super::{
     FileAction, Workspace, appearance, attach, composer,
     documents::{Destination, Documents},
     find::{self, Find},
-    folded,
+    folded, hidden,
     message::Message,
     picker::Picker,
     pictures::{self, Pictures},
-    round_button, transcript,
+    round_button, selection, transcript,
     walk::{self, Walk},
 };
 use crate::{controls, icons::Icon, job::Job, toast};
@@ -674,6 +674,7 @@ impl Room {
         let writable = self.editable() && !viewing && self.current.is_some();
         self.walk
             .begin(ui, self.field(), writable, workspace.active, false);
+        let region = selection::begin(ui, self.field(), writable, workspace.active);
         let dock = egui::TopBottomPanel::bottom(ui.id().with(("room-dock", self.room)))
             .frame(Frame::new().inner_margin(Margin::symmetric(16, 10)))
             .show_separator_line(false);
@@ -700,7 +701,8 @@ impl Room {
         }
         // A jump to a match must win over following new answers.
         let finding = self.find.destination().is_some();
-        let follows = self.walk.follows(self.at_end);
+        let selected = selection::live(ui.ctx(), self.field());
+        let follows = self.walk.follows(ui.ctx(), self.at_end, selected);
         let output = egui::ScrollArea::vertical()
             .id_salt(("room", self.room))
             .auto_shrink(false)
@@ -727,6 +729,18 @@ impl Room {
         }
         self.height = height;
         self.pictures.finish(ui);
+        if let Some(quote) = selection::end(ui, region) {
+            let (mut quote, removed) = hidden::strip(&quote, None, None);
+            if let Some(removed) = removed {
+                toast::info(ui.ctx(), removed.notice());
+            }
+            if !self.draft.trim().is_empty() && !self.draft.ends_with("\n\n") {
+                quote.insert_str(0, "\n\n");
+            }
+            let end = self.draft.len();
+            composer::replace(ui, self.field(), &mut self.draft, end..end, &quote);
+            self.focus = true;
+        }
     }
 
     fn field(&self) -> egui::Id {
@@ -954,8 +968,14 @@ impl Room {
             self.reply_to = Some(post);
             let mention = format!("@{name} ");
             if !self.draft.starts_with(&mention) {
+                // A quote stays one, and the names in it ask nobody.
+                let line = if self.draft.starts_with('>') {
+                    "\n"
+                } else {
+                    ""
+                };
                 // With the cursor behind all of it, where the words go on.
-                let draft = format!("{mention}{}", self.draft);
+                let draft = format!("{mention}{line}{}", self.draft);
                 let all = 0..self.draft.len();
                 composer::replace(ui, self.field(), &mut self.draft, all, &draft);
             }
@@ -1106,6 +1126,7 @@ impl Room {
             crate::workbench::file_drop::composer(ui, area, cwd, field, to.id);
         }
         if send {
+            selection::clear(ui.ctx(), field);
             self.send(ui.ctx(), to, replies);
         }
         if stop_all {

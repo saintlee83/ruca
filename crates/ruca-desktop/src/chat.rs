@@ -59,9 +59,9 @@ mod notices;
 mod outputs;
 mod picker;
 mod pictures;
-pub(crate) use pictures::pasted_picture;
 #[cfg(target_os = "macos")]
 pub(crate) use pictures::picked_picture;
+pub(crate) use pictures::{out as picture_out, pasted_picture};
 mod plan;
 mod queue;
 mod rail;
@@ -69,6 +69,7 @@ mod recall;
 mod reply;
 pub(crate) mod rewind;
 pub(crate) mod room;
+mod selection;
 mod sending;
 pub(crate) mod shell_variables;
 mod side;
@@ -275,7 +276,7 @@ impl Chat {
     /// Text added to the composer, waiting to be sent.
     pub(crate) fn add_to_composer(&mut self, text: &str) {
         let text = self.strip_added(text, None, None);
-        if !self.prompt.trim().is_empty() {
+        if !self.prompt.trim().is_empty() && !self.prompt.ends_with("\n\n") {
             self.prompt.push_str("\n\n");
         }
         self.prompt.push_str(&text);
@@ -1327,6 +1328,9 @@ impl Chat {
         // While a queued message is edited in its row, typing beside it is not for another one.
         let idle = workspace.active && self.editing.is_none() && !self.asks.trails(ui.ctx());
         self.walk.begin(ui, field_id, editable, idle, asked);
+        // Not only while it is editable: what is added while a message goes out stays behind.
+        let takes = replyable && !viewing && !self.rewind.returns_to(self.current);
+        let region = selection::begin(ui, field_id, takes, workspace.active);
         // The composer stays at the bottom edge; the conversation scrolls above it.
         egui::TopBottomPanel::bottom(ui.id().with("chat-composer"))
             .frame(Frame::new().fill(p.background).inner_margin(Margin {
@@ -1538,9 +1542,11 @@ impl Chat {
                             let list = ui.scope(|ui| self.picker(ui, field_id, sessions, workspace, &here)).inner;
                             self.recall(ui, field_id, sessions, &here, list);
                             let focused = ui.memory(|m| m.has_focus(field_id));
-                            // Cancel a reply before Esc can interrupt a running turn.
+                            // Cancel a reply before Esc can interrupt a running turn. A selection
+                            // goes before both, by egui.
                             if !viewing && (active || self.replies.selected(self.current))
                                 && !composing && !self.find.open
+                                && !selection::live(ui.ctx(), field_id)
                                 && (focused || ui.memory(|m| m.focused().is_none()))
                                 && !egui::Popup::is_any_open(ui.ctx())
                                 && ui.input_mut(|i| {
@@ -2012,7 +2018,8 @@ impl Chat {
                 if jump {
                     self.walk.go_to_end();
                 }
-                let follows = self.walk.follows(self.transcript.follows());
+                let selected = selection::live(ui.ctx(), field_id);
+                let follows = (self.walk).follows(ui.ctx(), self.transcript.follows(), selected);
                 let scrolls = self.walk.scrolls();
                 let salt = ("conversation-history", self.current, self.before);
                 let mut area = egui::ScrollArea::vertical()
@@ -2629,6 +2636,13 @@ impl Chat {
         }
 
         self.pictures.finish(ui);
+        if let Some(quote) = selection::end(ui, region) {
+            let end = self.prompt.len();
+            self.add_to_composer(&quote);
+            let added = self.prompt.split_off(end);
+            composer::replace(ui, field_id, &mut self.prompt, end..end, &added);
+            self.replies.focus = true;
+        }
 
         // Handle both Continue and its own Retry before draft submission
         // and automatic queue dispatch. Never borrow the text or attachments.
@@ -2747,6 +2761,8 @@ impl Chat {
         if send {
             self.continuation.dismiss();
             self.transcript.dismiss(self.current);
+            // The view goes on to what was sent.
+            selection::clear(ui.ctx(), field_id);
         }
         // The next messages queued here are the user's own.
         self.held &= self.updated.is_none() || !self.queued.is_empty();

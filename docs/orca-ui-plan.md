@@ -1,6 +1,6 @@
 # Desktop UI implementation plan
 
-On December 27, 2026, **440 of 488 planned desktop UI tasks were complete (90.2%)**. Another 43 were partially implemented and 5 had yet to start. Each task counts once, regardless of size. These counts cover 37 phases. The original feature audit below used a different unit of measurement.
+On December 27, 2026, **441 of 489 planned desktop UI tasks were complete (90.2%)**. Another 43 were partially implemented and 5 had yet to start. Each task counts once, regardless of size. These counts cover 37 phases. The original feature audit below used a different unit of measurement.
 
 The November 30, 2026 audit grouped the user-facing features in Orca’s renderer (`ref/orca`) into 13 areas. A second reviewer checked each area against Ruca’s `orca-ui-rebuild` branch. Even a small difference in wording or layout counted as a partial match. The table records that initial audit. The numbered phases below track subsequent work.
 
@@ -280,7 +280,7 @@ Review surfaces; only the notes store is new local backend — 7 tasks (S 0 · M
 
 ### 16. Chat transcript
 
-Native chat is visible by default; these are UI-only or read existing turn data — 18 tasks (S 8 · M 10 · L 0)
+Native chat is visible by default; these are UI-only or read existing turn data — 19 tasks (S 8 · M 11 · L 0)
 
 - ✓ [M] Open each chat in its own tab named after the chat — `chat.rs, tabs.rs, main.rs chat_panes`
 - ✓ [M] Add the chat settings gear with Width and the Chat appearance settings — `chat/appearance.rs` — Choose fonts, size, code size, contrast, line height, width and terminal theme matching.
@@ -300,6 +300,7 @@ Native chat is visible by default; these are UI-only or read existing turn data 
 - ✓ [S] Offer Continue after an interrupted turn — `chat/continuation.rs` — Continue targets the latest eligible interrupted thread and preserves the draft, quote, goal and attachments.
 - ✓ [S] Preview an HTML page in a chat's code block — `chat/message/html.rs` — Text and structure only, without CSS, pictures or form fields. Orca renders the page in a sandboxed frame.
 - ◐ [M] Show reply images, a gallery and text attachment previews — `chat/pictures/media.rs` — The gallery groups available message images and the images Codex generates, which are kept with the chat. Images that Codex, Claude, OpenCode or Gemini open in the workspace show below the turn's steps. Images that tools return, such as an MCP server's screenshot, show below the tool's step, and a subagent's unfolded row shows its own. Preview text and stored images on demand. Gemini hands over no tool images, only a note that there was one.
+- ✓ [M] Add selected chat text to the message box, and copy or save chat pictures — `chat/selection.rs`, `chat/pictures/out.rs` — Add to chat stands beside the selection, in its context menu and on Command/Ctrl+Shift+A, up to 32 KiB. A selection ends when one end of it scrolls out of the window. Copy Image keeps transparency and takes the first frame of an animated picture. Save Image As… writes the original bytes.
 
 ### 17. Chat composer
 

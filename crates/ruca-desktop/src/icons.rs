@@ -36,6 +36,7 @@ icons! {
     Minus = "Minus",
     Undo = "Undo2",
     Reply = "Reply",
+    Quote = "Quote",
     Close = "X",
     ChevronRight = "ChevronRight",
     ChevronLeft = "ChevronLeft",

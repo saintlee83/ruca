@@ -135,7 +135,7 @@ impl View {
         }
         // A jump to a match must win over following new answers.
         let finding = self.find.destination().is_some();
-        let follows = self.walk.follows(scroll.is_none());
+        let follows = self.walk.follows(ui.ctx(), scroll.is_none(), false);
         let mut area = egui::ScrollArea::vertical()
             .id_salt(composer.with("transcript"))
             .auto_shrink(false)
