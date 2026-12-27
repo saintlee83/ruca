@@ -113,6 +113,19 @@ impl CommonMarkViewerInternal {
     }
 }
 
+/// How many automatic IDs were given since `before`. egui does not tell, so they are counted back.
+fn ids_since(ui: &mut Ui, before: Id) -> Option<usize> {
+    const MOST: usize = 1 << 16;
+    let mut ids = 0;
+    while ids < MOST && ui.next_auto_id() != before {
+        // It wraps, so this is one less.
+        ui.skip_ahead_auto_ids(usize::MAX);
+        ids += 1;
+    }
+    ui.skip_ahead_auto_ids(ids);
+    (1..MOST).contains(&ids).then_some(ids)
+}
+
 fn parser_options_math(is_math_enabled: bool) -> pulldown_cmark::Options {
     if is_math_enabled {
         parser_options() | pulldown_cmark::Options::ENABLE_MATH
@@ -197,6 +210,70 @@ impl CommonMarkViewerInternal {
         });
 
         (re, std::mem::take(&mut self.checkbox_events))
+    }
+
+    /// Draws a document whose blocks are known. One that `skips` tells of takes the room it had
+    /// when it was drawn last, and its widgets the same IDs as if it was there.
+    pub(crate) fn show_blocks(
+        &mut self,
+        ui: &mut egui::Ui,
+        cache: &mut CommonMarkCache,
+        options: &CommonMarkOptions,
+        blocks: &mut [crate::Block],
+        skips: &mut dyn FnMut(&crate::Block, egui::Rect) -> bool,
+    ) -> egui::InnerResponse<()> {
+        let max_width = options.max_width(ui);
+        let layout = egui::Layout::left_to_right(egui::Align::BOTTOM).with_main_wrap(true);
+        ui.allocate_ui_with_layout(egui::vec2(max_width, 0.0), layout, |ui| {
+            ui.spacing_mut().item_spacing.x = 0.0;
+            let height = ui.text_style_height(&TextStyle::Body);
+            ui.set_row_height(height);
+            let left = ui.max_rect().left();
+            let frame = (ui.max_rect().width(), ui.pixels_per_point());
+            let all = blocks.len();
+            for (at, block) in blocks.iter_mut().enumerate() {
+                let top = ui.cursor().top();
+                if let Some(room) = block.room.filter(|room| room.frame == frame) {
+                    let row = room.next.0 + top..=room.next.1 + top;
+                    let taken = egui::Rect::from_x_y_ranges(left..=left + room.width, top..=*row.end());
+                    if skips(block, taken) {
+                        ui.expand_to_include_x(taken.right());
+                        // The line that the block after it begins with.
+                        ui.advance_cursor_after_rect(egui::Rect::from_x_y_ranges(left..=left, row));
+                        ui.skip_ahead_auto_ids(room.ids - 1);
+                        self.curr_table += room.tables;
+                        self.line.should_not_start_newline_forced = false;
+                        continue;
+                    }
+                }
+                let (before, tables) = (ui.next_auto_id(), self.curr_table);
+                let len = block.events.len();
+                let more = (at + 1 < all).then_some((pulldown_cmark::Event::SoftBreak, 0..0));
+                let events = block.events.iter().cloned().chain(more);
+                let mut events = events.enumerate().peekable();
+                while let Some((index, (e, src_span))) = events.next_if(|(index, _)| *index < len) {
+                    if events.peek().is_none() {
+                        self.line.should_end_newline_forced = false;
+                    }
+                    self.process_event(ui, &mut events, e, src_span, cache, options, max_width);
+                    if at == 0 && index == 0 {
+                        self.line.should_not_start_newline_forced = false;
+                    }
+                }
+                let next = ui.cursor();
+                // Otherwise the next one goes on in its last line.
+                let whole = next.left() == left && !self.list.is_inside_a_list();
+                block.room = ids_since(ui, before).filter(|_| whole && !block.moves).map(|ids| {
+                    crate::Room {
+                        frame,
+                        width: ui.min_rect().right() - left,
+                        next: (next.top() - top, next.bottom() - top),
+                        ids,
+                        tables: self.curr_table - tables,
+                    }
+                });
+            }
+        })
     }
 
     pub(crate) fn show_scrollable(

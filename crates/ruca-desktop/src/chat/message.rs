@@ -5,10 +5,14 @@ pub(crate) mod links;
 use crate::{
     controls,
     icons::Icon,
-    markdown::page::{Page, Site, tell_address},
+    markdown::{
+        growing::Growing,
+        page::{Page, Site, tell_address},
+    },
     theme, toast,
 };
 use eframe::egui::{self, Align, Id, Layout, RichText, Ui};
+use pulldown_cmark::{Event, Tag};
 use std::{
     path::{Path, PathBuf},
     sync::{
@@ -116,6 +120,39 @@ impl Message {
         cache: &mut egui_commonmark::CommonMarkCache,
         text: &str,
     ) -> egui::Response {
+        self.draw(ui, cache, |page, ui, cache| page.show(ui, cache, text))
+    }
+
+    /// Draws one that is still written. With `all`, what is out of sight is laid out too.
+    pub fn grow(
+        &self,
+        ui: &mut Ui,
+        cache: &mut egui_commonmark::CommonMarkCache,
+        text: &mut Growing,
+        all: bool,
+    ) -> egui::Response {
+        // Find measures all of it, disabled, and goes to places out of sight.
+        let all = all || !ui.is_enabled() || self.0.unfold.load(Ordering::Relaxed);
+        let clip = ui.clip_rect();
+        self.draw(ui, cache, |page, ui, cache| {
+            page.show_blocks(ui, cache, &mut text.blocks, &mut |block, rect| {
+                let skips = !all && !clip.intersects(rect);
+                if skips {
+                    let code = |event: &&Event| matches!(event, Event::Start(Tag::CodeBlock(_)));
+                    let codes = block.events().filter(code).count();
+                    self.0.block.fetch_add(codes, Ordering::Relaxed);
+                }
+                skips
+            })
+        })
+    }
+
+    fn draw<R>(
+        &self,
+        ui: &mut Ui,
+        cache: &mut egui_commonmark::CommonMarkCache,
+        show: impl FnOnce(Page, &mut Ui, &mut egui_commonmark::CommonMarkCache) -> R,
+    ) -> egui::Response {
         // Find may lay the reply out again on an invisible layer.
         self.0.block.store(0, Ordering::Relaxed);
         let info = egui::UiStackInfo::default()
@@ -132,7 +169,7 @@ impl Message {
             first: 0,
             unfold: self.0.unfold.load(Ordering::Relaxed),
         };
-        let shown = ui.scope_builder(scope, |ui| page.show(ui, cache, text));
+        let shown = ui.scope_builder(scope, |ui| show(page, ui, cache));
         // The cache also draws other pages, whose links and code would lose their buttons.
         cache.render_link = None;
         cache.render_code_block = None;

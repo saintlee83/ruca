@@ -5,6 +5,7 @@ use super::{Command, Provider, Store, Uuid, asks::opencode::Asker, invalid, suba
 use reqwest::blocking::{Client, Response};
 use serde_json::{Value, json};
 use std::{
+    collections::HashSet,
     io::{self, BufRead, BufReader, Read},
     path::PathBuf,
     process::{Child, ChildStdout},
@@ -236,6 +237,7 @@ impl Server {
             session: api.session.clone(),
             asker,
             state: state.clone(),
+            running: HashSet::new(),
             line: vec![],
             read: 0,
         };
@@ -282,6 +284,8 @@ pub(super) struct Events {
     session: String,
     asker: Asker,
     state: Arc<State>,
+    /// The commands that were told while they run.
+    running: HashSet<String>,
     line: Vec<u8>,
     read: usize,
 }
@@ -367,6 +371,10 @@ impl Events {
                 }
                 return line("error", "error", &error);
             }
+            "message.part.delta" if told["field"] == "text" => {
+                let part = json!({"id":told["partID"],"delta":told["delta"]});
+                return line("text_delta", "part", &part);
+            }
             "message.part.updated" => {
                 let part = &told["part"];
                 match (part["type"].as_str()?, part["state"]["status"].as_str()) {
@@ -377,6 +385,15 @@ impl Events {
                     ("step-finish", _) => return line("step_finish", "part", part),
                     ("text", _) if part["time"]["end"].is_number() => {
                         return line("text", "part", part);
+                    }
+                    // The user's own text has no time. What follows is for `live`.
+                    ("text", _) if part["time"]["start"].is_number() => {
+                        return line("text_part", "part", part);
+                    }
+                    ("tool", Some("running")) if part["tool"] == "bash" => {
+                        let first = self.running.insert(part["id"].to_string());
+                        let kind = if first { "tool_use" } else { "tool_output" };
+                        return line(kind, "part", part);
                     }
                     ("tool", status) if told_of(part, status) => {
                         return line("tool_use", "part", part);

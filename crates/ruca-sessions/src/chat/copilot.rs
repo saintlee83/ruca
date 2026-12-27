@@ -8,7 +8,7 @@ use super::{
     db_err,
     edits::{Edit, Kind, Outcome},
     images::Message,
-    invalid,
+    invalid, live,
     model_list::Listed,
     options::Options,
     params, steps, subagents, wire,
@@ -635,7 +635,7 @@ impl Chats {
         let mut answer = String::new();
         let mut taken: Vec<steps::Step> = Vec::new();
         let mut apart = false;
-        let mut last_update: Option<Instant> = None;
+        let mut live = live::Writer::new(&self.store, sid, Provider::Copilot);
         let prompt = json!({"sessionId":session,"prompt":blocks});
         if !full_access && self.asks_enabled(sid)? {
             let input = std::mem::replace(&mut peer.input, Box::new(io::sink()));
@@ -668,15 +668,16 @@ impl Chats {
                     }
                     answer.push_str(gap);
                     answer.push_str(text);
-                    if last_update.is_none_or(|at| at.elapsed() >= Duration::from_millis(200)) {
-                        store(&answer)?;
-                        last_update = Some(Instant::now());
-                    }
+                    live.message(live::REPLY, &format!("{gap}{text}"));
                 }
                 "agent_thought_chunk" => save(&mut saved)?,
                 "tool_call" | "tool_call_update" => {
                     save(&mut saved)?;
-                    apart = true;
+                    // What it said before is a whole message now.
+                    if !std::mem::replace(&mut apart, true) {
+                        store(&answer)?;
+                        live.settle_reply(answer.len(), &taken);
+                    }
                     if tool(&mut taken, update, crate::now()) {
                         self.store_steps(sid, &mut taken)?;
                     }
@@ -693,6 +694,7 @@ impl Chats {
             }
             Ok(())
         });
+        // Also what it had not finished when it broke off: nothing tells where a message ends.
         store(&answer)?;
         let result = outcome?;
         save(&mut saved)?;

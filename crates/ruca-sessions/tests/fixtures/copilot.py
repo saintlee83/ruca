@@ -174,6 +174,13 @@ while True:
         if text == "wait":
             Path("waiting").write_text(str(os.getpid()))
             time.sleep(600)
+        if text == "breaks":
+            Path("worker").write_text(str(os.getppid()))
+            say("Half a ")
+            say("sentence")
+            while not Path("go").exists():
+                time.sleep(0.01)
+            sys.exit(1)
         emit(id=90, method="session/request_permission", params={"sessionId": session, "options": [
             {"optionId": "yes", "kind": "allow_once"}, {"optionId": "no", "kind": "reject_once"}]})
         outcome = receive()["result"]["outcome"]

@@ -3,8 +3,8 @@
 //! before anything of the message was sent, so no message is sent twice.
 use super::{
     Chats, Conversation, Provider, RESULT_LIMIT, Uuid, approvals, asks::acp::Asker,
-    codex_server::FRAME_LIMIT, context_usage, copilot, delegation, images, invalid, retries, steps,
-    stopped, usage, wire,
+    codex_server::FRAME_LIMIT, context_usage, copilot, delegation, images, invalid, live, retries,
+    steps, stopped, usage, wire,
 };
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 use crate::resources::turn_tree::TurnTree;
@@ -638,7 +638,7 @@ impl Chats {
         let mut calls = tools::Calls::default();
         let mut waiting = retries::Waiting::default();
         let mut context = context_usage::Tracker::new(&self.db, chat);
-        let mut last_update: Option<Instant> = None;
+        let mut live = live::Writer::new(&self.store, sid, Provider::Gemini);
         let store = |text: &str| {
             let store = "UPDATE turns SET answer=? WHERE session=?";
             self.keep(store, params![text, sid.to_string()])
@@ -661,8 +661,13 @@ impl Chats {
             if calls.observe(&mut taken, update, crate::now()) {
                 self.store_steps(sid, &mut taken)?;
             }
+            // What it said before is a whole message now.
             if update["toolCallId"].is_string() {
-                reply = answer.len();
+                if answer.len() > reply {
+                    store(&answer)?;
+                    reply = answer.len();
+                }
+                live.settle_reply(reply, &taken);
             }
             if update["sessionUpdate"] == "agent_message_chunk"
                 && update["content"]["type"] == "text"
@@ -682,18 +687,17 @@ impl Chats {
                 // The reply broke off, and this is the start of another try.
                 if update["_meta"]["reset"] == true {
                     answer.truncate(reply);
+                    live.settle_reply(reply, &taken);
                 }
                 if answer.len() + text.len() > RESULT_LIMIT {
                     return Err(invalid("assistant response exceeds 1 MiB"));
                 }
                 answer.push_str(text);
-                if last_update.is_none_or(|at| at.elapsed() >= Duration::from_millis(200)) {
-                    store(&answer)?;
-                    last_update = Some(Instant::now());
-                }
+                live.message(live::REPLY, text);
             }
             Ok(())
         });
+        // Also what it had not finished when it broke off: nothing tells where a message ends.
         store(&answer)?;
         let result = outcome?;
         match result["stopReason"].as_str() {
