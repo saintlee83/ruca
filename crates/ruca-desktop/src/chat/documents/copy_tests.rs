@@ -148,14 +148,14 @@ fn only_a_regular_file_within_the_limits_is_copied() -> io::Result<()> {
     let path = root.path().join("big.bin");
     let source = |path: &Path| source::Source::chosen(Path::new("/elsewhere"), path.into());
     let refused = |path: &Path, room| {
-        let refused = source(path).unwrap().copy(room).err();
+        let refused = source(path).unwrap().copy(None, room).err();
         refused.expect("it is refused").to_string()
     };
     fs::File::create(&path)?.set_len(MAX_BYTES + 1)?;
     assert!(refused(&path, u64::MAX).contains("up to 50 MB"));
     fs::File::create(&path)?.set_len(9)?;
     assert!(refused(&path, 8).contains("8 B is left"));
-    assert!(source(&path)?.copy(9).is_ok());
+    assert!(source(&path)?.copy(None, 9).is_ok());
     assert!(refused(root.path(), 9).contains("regular local file"));
     #[cfg(unix)]
     {

@@ -14,6 +14,9 @@ pub enum Action {
         /// Include a completed PNG or JPEG attachment from this chat.
         #[arg(long = "attach-image")]
         images: Vec<Uuid>,
+        /// Give the agent a copy of a completed attachment of this chat, of any type.
+        #[arg(long = "attach-file")]
+        files: Vec<Uuid>,
         #[arg(long)]
         prompt: Option<String>,
     },
@@ -115,7 +118,11 @@ pub fn run(chats: &Chats, a: Action) -> io::Result<()> {
             chat,
             prompt,
             images,
-        } => json!(chats.queue_add_with_images(chat, read_prompt(prompt)?, &images)?),
+            files,
+        } => {
+            let prompt = read_prompt(prompt)? + &chats.stored_file_notes(chat, &files)?;
+            json!(chats.queue_add_with_images(chat, prompt, &images)?)
+        }
         Action::List { chat } => json!(chats.queue_list(chat)?),
         Action::Review { chat } => json!(chats.queue_review(chat)?),
         Action::Pause { chat, version } => json!(chats.set_queue_paused(chat, true, &version)?),

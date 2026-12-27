@@ -8,7 +8,8 @@ pub(crate) use audience::Replies;
 
 use super::{
     FileAction, Workspace, appearance, attach, composer,
-    documents::{Destination, Documents},
+    documents::{Copies, Destination, Documents},
+    files,
     find::{self, Find},
     folded, hidden,
     message::Message,
@@ -140,11 +141,19 @@ enum Sent {
     Unknown,
 }
 
+/// Names and bytes.
+type Attached = Vec<(String, Arc<[u8]>)>;
+
+fn attached(files: Vec<pictures::File>) -> Attached {
+    let files = files.into_iter();
+    files.map(|file| (file.name, file.bytes)).collect()
+}
+
 /// Posts once. After an error only the request ID is looked up: the bots may already run.
 fn deliver(
     store: &Store,
     message: groups::Message,
-    images: &[(String, Arc<[u8]>)],
+    (images, copies): (&Attached, &Attached),
     worker: &Path,
 ) -> Sent {
     let chats = match store.chats() {
@@ -156,8 +165,7 @@ fn deliver(
         message.room.unwrap_or(message.group),
         message.request,
     );
-    let text = message.text.clone();
-    let post = match chats.post_group_with_images(message, images, worker) {
+    let post = match chats.post_group_with_files(message, images, copies, worker) {
         Ok(post) => post,
         Err(error) => match chats.group_post_of(group, room, request) {
             Ok(Some(post)) => post,
@@ -171,7 +179,7 @@ fn deliver(
             .is_ok_and(|thread| thread.title == NEW_THREAD && thread.revision == Some(1))
     {
         // Only a name: the post stands whether or not it takes.
-        let _ = chats.rename_group_thread(group, room, 1, &text);
+        let _ = chats.rename_group_thread(group, room, 1, &post.text);
     }
     Sent::Posted(post)
 }
@@ -182,7 +190,7 @@ fn reachable(token: &str, cwd: &Path, readers: &[(String, PathBuf)]) -> io::Resu
     let here = real(cwd);
     match readers.iter().find(|(_, folder)| real(folder) != here) {
         Some((name, _)) => Err(io::Error::other(format!(
-            "{name} works in another folder and cannot open {token}. Use Review contents to include the file’s text, or remove the file."
+            "{name} works in another folder and cannot open {token}. Attach a copy, use Review contents to include the file’s text, or remove the file."
         ))),
         None => Ok(()),
     }
@@ -552,6 +560,13 @@ impl Room {
                     return;
                 }
             };
+        if ids.is_empty() && files.has_copies() {
+            self.notice = Some(
+                "Copies of files go only to the bots that answer. Choose who replies, or remove the files."
+                    .to_owned(),
+            );
+            return;
+        }
         let readers: Vec<_> = ids
             .iter()
             .filter_map(|id| current.bots.get(id))
@@ -589,23 +604,21 @@ impl Room {
                     if let Some(token) = files.reference() {
                         reachable(token, &cwd, &readers)?;
                     }
-                    let text = files.prepare(&store.chats()?, None, message.text.clone())?;
+                    let chats = store.chats()?;
+                    let copies = files.copies(&chats)?;
+                    let text = files.prepare(&chats, None, message.text.clone())?;
                     let (text, pictures) = pictures::prepare(text, pictures)?;
                     if text.len() > groups::TEXT_LIMIT {
                         return Err(io::Error::other(
                             "The message and the text of its files exceed 64 KiB. Shorten the message or remove a file.",
                         ));
                     }
-                    let pictures: Vec<_> = pictures
-                        .into_iter()
-                        .map(|picture| (picture.name, picture.bytes))
-                        .collect();
-                    Ok((text, pictures))
+                    Ok((text, attached(pictures), attached(copies)))
                 };
                 Ok(match composed() {
-                    Ok((text, pictures)) => {
+                    Ok((text, pictures, copies)) => {
                         message.text = text;
-                        deliver(&store, message, &pictures, &worker)
+                        deliver(&store, message, (&pictures, &copies), &worker)
                     }
                     Err(error) => Sent::Refused(error.to_string()),
                 })
@@ -637,8 +650,7 @@ impl Room {
             workspace,
             chat: None,
             identity: None,
-            // Its agents have a chat each.
-            copies: false,
+            copies: Copies::Bots,
             sessions,
         };
         self.pictures.keep_pastes(Some(to.id));
@@ -816,13 +828,19 @@ impl Room {
                                     self.pictures
                                         .saved_row(ui, sessions, chat, ids, &post.text, None);
                                 }
+                                files::rows(ui, &post.files);
                                 let key = find::part(post.sequence, 0);
                                 let searching = self.find.expand(key, 0);
-                                let fold = folded(&post.text).filter(|_| !searching);
+                                // Find marks what it counts, in a file's name too.
+                                let shown = match searching {
+                                    true => &post.text,
+                                    false => post.words(),
+                                };
+                                let fold = folded(shown).filter(|_| !searching);
                                 let whole = self.unfolded.contains(&post.sequence);
                                 let text = match &fold {
                                     Some(start) if !whole => start,
-                                    _ => &post.text,
+                                    _ => shown,
                                 };
                                 let said =
                                     self.find

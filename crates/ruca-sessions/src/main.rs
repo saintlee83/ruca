@@ -298,11 +298,14 @@ enum ChatAction {
         /// Include a completed PNG or JPEG attachment from this chat.
         #[arg(long = "attach-image")]
         images: Vec<Uuid>,
+        /// Give the agent a copy of a completed attachment of this chat, of any type.
+        #[arg(long = "attach-file")]
+        files: Vec<Uuid>,
         /// Allow interactive one-time decisions for this Gemini image turn only.
         #[arg(long, requires = "images")]
         interactive_approvals: bool,
         /// Enable Claude AskUserQuestion for this personal text turn only. Other tool requests are refused.
-        #[arg(long, conflicts_with_all = ["images", "attachments", "interactive_approvals"])]
+        #[arg(long, conflicts_with_all = ["images", "files", "attachments", "interactive_approvals"])]
         interactive_questions: bool,
         #[arg(long)]
         prompt: Option<String>,
@@ -668,10 +671,12 @@ fn chat(store: &Store, action: ChatAction) -> io::Result<()> {
             wait,
             attachments,
             images,
+            files,
             interactive_approvals,
             interactive_questions,
         } => {
             let prompt = attachment_cli::with_text(&chats, id, read_prompt(prompt)?, &attachments)?;
+            let prompt = prompt + &chats.stored_file_notes(id, &files)?;
             let exe = env::current_exe()?;
             let number = if interactive_questions {
                 chats.send_with_interactive_questions(id, &prompt, &exe)?

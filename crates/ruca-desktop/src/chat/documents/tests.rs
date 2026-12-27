@@ -460,7 +460,7 @@ fn destination_and_approval_are_rechecked_before_delivery_and_selection_stays_bo
         id: Id::new(id),
         chat: Some(id),
         identity: Some(identity(&chats.info(id)?)),
-        copies: true,
+        copies: Copies::Chat,
         sessions: &store,
         workspace: Workspace {
             changed_files: true,
@@ -651,13 +651,25 @@ fn pasted_text_follows_a_new_draft_to_another_provider_and_into_a_bots_draft() -
             _ => Provider::Claude,
         };
     });
-    // The file was chosen for the other destination; the paste is the draft's own text.
+    // The files were chosen for the other destination; the paste is the draft's own text.
     let (items, prompt) = chat(&mut h, &|_| ());
     assert_eq!((items, prompt.as_str()), (1, ""));
     h.get_by_label_contains("Pasted text · ");
-    let (items, prompt) = chat(&mut h, &|chat| chat.start_with_bot(Uuid::new_v4()));
-    assert_eq!(items, 0);
-    assert_eq!(prompt, long);
+    let bot = Uuid::new_v4();
+    chat(&mut h, &|chat| {
+        let file = Source::Workspace("notes.txt".into());
+        chat.documents.insert(file, None).unwrap();
+        chat.bot = Some(bot);
+    });
+    let (items, prompt) = chat(&mut h, &|_| ());
+    assert_eq!((items, prompt.as_str()), (1, ""));
+    // The bot's first message takes files as every other does.
+    let (items, _) = chat(&mut h, &|chat| {
+        let file = Source::External("/elsewhere/notes.txt".into());
+        chat.documents.insert(file, None).unwrap();
+    });
+    assert_eq!(items, 2);
+    h.get_by_label("Attach a copy");
     Ok(())
 }
 

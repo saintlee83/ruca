@@ -27,6 +27,7 @@ mod asks;
 pub(crate) mod attach;
 mod automation_runs;
 mod background;
+mod bot_task;
 pub(crate) use background::Queues;
 pub(crate) mod behavior;
 pub(crate) mod bot_cards;
@@ -1012,11 +1013,9 @@ impl Chat {
         };
         self.subagents
             .refresh(ui.ctx(), sessions, self.current, look);
-        // Neither a bot nor a goal takes attachments, nor does a chat that can no longer be
-        // written to: a long paste goes back into the draft, unless it is being sent.
-        if self.pending.is_none()
-            && (self.bot.is_some() || self.goal_mode || self.documents.homeless())
-        {
+        // A goal takes no attachments, nor does a chat that can no longer be written to: a long
+        // paste goes back into the draft, unless it is being sent.
+        if self.pending.is_none() && (self.goal_mode || self.documents.homeless()) {
             self.return_pasted();
         }
         let removed = self.documents.removed.take();
@@ -1076,7 +1075,7 @@ impl Chat {
         {
             self.permission = Some("ask".to_owned());
         }
-        let supports_images = (self.current.is_none() && self.bot.is_none()) || replyable;
+        let supports_images = self.current.is_none() || replyable;
         // The request stays with the specific draft chip. Revalidation
         // also prevents a reused pane from attaching it to a different host.
         let paste_owner =
@@ -1084,7 +1083,10 @@ impl Chat {
                 let account = selected
                     .and_then(|c| c.account.as_ref())
                     .map(|a| a.name.as_str());
-                self.pictures.paste_scope(cwd, self.current, agent, account)
+                let id = self.pictures.paste_scope(cwd, self.current, agent, account);
+                // What is chosen for one bot is not for the next.
+                let bot = self.bot.filter(|_| self.current.is_none());
+                bot.map_or(id, |bot| id.with(bot))
             });
         self.pictures.keep_pastes(paste_owner);
         let attached = self.recovery.attach(
@@ -1109,17 +1111,17 @@ impl Chat {
         {
             self.error = Some(e.to_string());
         }
-        let documents =
-            paste_owner
-                .filter(|_| self.bot.is_none())
-                .map(|id| documents::Destination {
-                    id,
-                    workspace,
-                    chat: self.current,
-                    identity: selected.map(documents::identity),
-                    copies: agent != Provider::Unsupported,
-                    sessions,
-                });
+        let documents = paste_owner.map(|id| documents::Destination {
+            id,
+            workspace,
+            chat: self.current,
+            identity: selected.map(documents::identity),
+            copies: match agent {
+                Provider::Unsupported => documents::Copies::Nobody,
+                _ => documents::Copies::Chat,
+            },
+            sessions,
+        });
         let reviewing = self.documents.begin(ui, documents);
         let viewing = reviewing
             || self.pictures.begin(
@@ -2868,13 +2870,15 @@ impl Chat {
                     if current.is_none()
                         && let Some(id) = bot
                     {
-                        let work = chats.run_task(
+                        let worker = std::env::current_exe()?;
+                        return bot_task::send(
+                            &chats,
                             id,
-                            &(prompt + &notes),
-                            false,
-                            &std::env::current_exe()?,
-                        )?;
-                        return Ok(work.0);
+                            prompt,
+                            (&notes, copies),
+                            images,
+                            &worker,
+                        );
                     }
                     if current.is_none() {
                         provider.executable()?;

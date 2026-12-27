@@ -126,6 +126,13 @@ pub(super) fn validate_prompt<'a>(name: &'a str, prompt: &str) -> io::Result<&'a
     Ok(name)
 }
 
+/// What a task is listed as: the start of its message, or its files.
+fn task_title(prompt: &str) -> String {
+    let shown = mentions::shown(prompt);
+    let words: Vec<_> = shown.split_whitespace().collect();
+    words.join(" ").chars().take(80).collect()
+}
+
 impl Chats {
     pub fn register_bot(&self, cwd: &Path, provider: Provider, role: Role) -> io::Result<Uuid> {
         let id = Uuid::new_v4();
@@ -311,27 +318,42 @@ impl Chats {
             if prompt.trim().is_empty() || prompt.len() > PROMPT_LIMIT {
                 return Err(invalid("send a nonempty task up to 128 KiB"));
             }
-            (
-                mentions::shown(prompt)
-                    .split_whitespace()
-                    .collect::<Vec<_>>()
-                    .join(" ")
-                    .chars()
-                    .take(80)
-                    .collect(),
-                prompt.to_owned(),
-            )
+            (task_title(prompt), prompt.to_owned())
         };
+        self.send_task(&bot, &title, |chat| {
+            self.submit_task(chat, &prompt, worker, None)
+        })
+    }
+
+    /// The same where the message has files, which need the task's chat before it is sent: `send`
+    /// stores them there and sends it. `prompt` names the task, as its words or its files do.
+    pub fn run_task_with<T>(
+        &self,
+        id: Uuid,
+        prompt: &str,
+        send: impl FnOnce(Uuid) -> io::Result<T>,
+    ) -> io::Result<(Uuid, T)> {
+        let bot = self.bot(id)?;
+        bot.provider.executable()?;
+        self.send_task(&bot, &task_title(prompt), send)
+    }
+
+    fn send_task<T>(
+        &self,
+        bot: &Bot,
+        title: &str,
+        send: impl FnOnce(Uuid) -> io::Result<T>,
+    ) -> io::Result<(Uuid, T)> {
         let tx = self.db.unchecked_transaction().map_err(db_err)?;
-        let chat = self.insert_task(&bot, &title)?;
+        let chat = self.insert_task(bot, title)?;
         tx.commit().map_err(db_err)?;
-        let sent = self.submit_task(chat, &prompt, worker, None);
+        let sent = send(chat);
         if sent.is_err() {
             // The caller still has the message, and each try makes its own task. One that cannot
             // be removed, or that was written to from elsewhere meanwhile, shows its error.
             let _ = self.remove_unsent_task(&chat.to_string());
         }
-        sent.map(|turn| (chat, turn))
+        sent.map(|sent| (chat, sent))
     }
 
     fn remove_unsent_task(&self, chat: &str) -> io::Result<()> {

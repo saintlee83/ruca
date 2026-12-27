@@ -1076,3 +1076,96 @@ fn coordinate_exits_with_an_error_unless_the_run_completed() {
         }
     }
 }
+
+#[test]
+fn each_bot_of_a_room_may_read_its_own_copy_of_a_file_and_no_other() {
+    use ruca_sessions::chat::{
+        bots::settings::Settings,
+        files,
+        groups::{Audience, Message},
+    };
+    // The store looks for the agent on PATH, which a test cannot set for its own process.
+    let Some(root) = std::env::var_os("RUCA_GROUP_FILES_TEST").map(PathBuf::from) else {
+        let f = Fixture::new();
+        let name = "each_bot_of_a_room_may_read_its_own_copy_of_a_file_and_no_other";
+        let path = f.cmd(&[]);
+        let path = path.get_envs().find(|(name, _)| *name == "PATH").unwrap();
+        let child = Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", name])
+            .env("PATH", path.1.unwrap())
+            .env("HOME", f.path("home"))
+            .env("RUCA_HOME", f.path("home/profile"))
+            .env(
+                "RUCA_GROUP_FILES_TEST",
+                f.dir.path().canonicalize().unwrap(),
+            )
+            .output()
+            .unwrap();
+        let text = String::from_utf8_lossy(&child.stdout);
+        assert!(child.status.success(), "{text}");
+        return;
+    };
+    let store = ruca_sessions::Store::at(&root.join("home/profile")).unwrap();
+    let chats = store.chats().unwrap();
+    let bots = ["a", "b"].map(|name| {
+        let role = ruca_sessions::chat::bots::Role {
+            name: name.into(),
+            purpose: "Synthetic group fixture.".into(),
+            watches: None,
+            does: None,
+            reports: None,
+        };
+        let provider = ruca_sessions::chat::Provider::Claude;
+        chats
+            .register_bot(&root.join(name), provider, role)
+            .unwrap()
+    });
+    // One that would have to ask for anything else gets to its file as well.
+    let strict = Settings {
+        permission: Some("ask".into()),
+        ..Default::default()
+    };
+    chats.set_bot_settings(bots[1], &strict).unwrap();
+    let group = chats.create_group("Review", &bots).unwrap().id;
+    let message = Message {
+        group: group.parse().unwrap(),
+        room: None,
+        revision: 1,
+        request: Uuid::new_v4(),
+        text: "Read it".into(),
+        audience: Audience::All,
+        reply_to: None,
+    };
+    let bytes: std::sync::Arc<[u8]> = b"PK\x03\x04\0\xff"[..].into();
+    let file = [("my book.xlsx".to_owned(), bytes.clone())];
+    let worker = Path::new(env!("CARGO_BIN_EXE_ruca-session"));
+    let post = chats
+        .post_group_with_files(message, &[], &file, worker)
+        .unwrap();
+    let mut folders = vec![];
+    for (bot, name) in bots.iter().zip(["a", "b"]) {
+        let reply = post.replies.iter().find(|r| r.bot == bot.to_string());
+        let chat: Uuid = reply.unwrap().chat.parse().unwrap();
+        let end = Instant::now() + Duration::from_secs(90);
+        while chats.history(chat, None, 1).unwrap()[0].state != "completed" {
+            assert!(Instant::now() < end, "{name}");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        let input = fs::read_to_string(root.join(name).join("latest-input")).unwrap();
+        let (_, files) = files::split(input.trim_end());
+        assert_eq!(fs::read(&files[0].path).unwrap(), *bytes);
+        let folder = root.join("home/profile/sessions/chat-files");
+        let folder = folder.join(chat.to_string());
+        assert!(Path::new(&files[0].path).starts_with(&folder));
+        folders.push((name, folder));
+    }
+    for (name, own) in &folders {
+        let arguments = fs::read_to_string(root.join(name).join("arguments")).unwrap();
+        for (_, folder) in &folders {
+            let allowed = arguments.contains(&format!("Read(/{}/**)", folder.display()));
+            assert_eq!(allowed, folder == own, "{arguments}");
+        }
+        let asks = arguments.contains("--permission-mode default");
+        assert_eq!(asks, *name == "b", "{arguments}");
+    }
+}

@@ -583,3 +583,49 @@ fn a_folder_that_no_option_can_name_is_refused() {
     chats.grant_files(&mut cmd, Provider::Claude, chat);
     assert_eq!(cmd.get_args().len(), 0);
 }
+
+#[test]
+fn a_stored_file_can_go_along_again_and_stays_when_it_does_not() {
+    let root = tempfile::tempdir().unwrap();
+    let (chats, chat) = chats(root.path());
+    // Another program stores under a name of its own.
+    let id = attachments::store(&chats.db, chat, "a \"b\"`.pdf", b"%PDF").unwrap();
+    let line = chats.stored_file_notes(chat, &[id]).unwrap();
+    let file = split(&line).1.remove(0);
+    assert_eq!((file.name.as_str(), file.id), ("a _b__.pdf", id));
+    // An agent that may write anywhere can have changed its copy.
+    fs::write(&file.path, "changed").unwrap();
+    assert_eq!(chats.stored_file_notes(chat, &[id]).unwrap(), line);
+    assert_eq!(fs::read(&file.path).unwrap(), b"%PDF");
+    let place = Path::new(&file.path).parent().unwrap();
+    assert_eq!(fs::read_dir(place).unwrap().count(), 1);
+    // The message was not sent. What the user stored is not cleaned up for that.
+    let old = "UPDATE chat_attachments SET updated=1";
+    chats.db.execute(old, []).unwrap();
+    chats.tidy_unsent_files().unwrap();
+    chats.tidy_files();
+    assert_eq!(stored(&chats, chat), [id]);
+    assert!(Path::new(&file.path).exists());
+
+    let part = chats.attachment_start(chat, "part", 2, None).unwrap().id;
+    let other = chats.create(root.path(), Provider::Claude).unwrap();
+    let elsewhere = attachments::store(&chats.db, other, "c", b"c").unwrap();
+    let next = attachments::store(&chats.db, chat, "d", b"four").unwrap();
+    let many: Vec<_> = (0..=MAX).map(|_| Uuid::new_v4()).collect();
+    for (ids, why) in [
+        (&[next, id, next][..], "different files"),
+        (&many, "up to 16"),
+        (&[next, part], "Commit the upload"),
+        (&[next, elsewhere], "Unknown attachment"),
+    ] {
+        let refused = chats.stored_file_notes(chat, ids).unwrap_err().to_string();
+        assert!(refused.contains(why), "{refused}");
+    }
+    // Two bytes are claimed by the upload that is not finished.
+    attachments::DISK.set(Some(attachments::SPARE + 5));
+    let refused = chats.stored_file_notes(chat, &[next]).unwrap_err();
+    attachments::DISK.set(None);
+    assert!(refused.to_string().contains("nearly full"), "{refused}");
+    let of_chat = place.parent().unwrap();
+    assert_eq!(fs::read_dir(of_chat).unwrap().count(), 1);
+}

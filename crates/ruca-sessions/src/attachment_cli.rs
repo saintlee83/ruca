@@ -95,11 +95,12 @@ pub fn run(chats: &Chats, action: Action) -> io::Result<()> {
             output(chats.attachment_append(chat, id, offset, &part)?)
         }
         Action::Upload { chat, file, sha256 } => {
-            let mut input = File::open(&file)?;
-            let m = input.metadata()?;
-            if !m.is_file() {
+            // Asked before it is opened, as a pipe without a writer would keep `open` waiting.
+            if !file.metadata()?.is_file() {
                 return Err(io::Error::other("Choose a regular attachment file"));
             }
+            let mut input = File::open(&file)?;
+            let m = input.metadata()?;
             let name = file
                 .file_name()
                 .and_then(|n| n.to_str())
@@ -110,11 +111,18 @@ pub fn run(chats: &Chats, action: Action) -> io::Result<()> {
                 let mut buf = vec![0; WRITE_CHUNK];
                 loop {
                     let n = input.read(&mut buf)?;
-                    if n == 0 {
+                    if n == 0 || offset + n as u64 > m.len() {
+                        offset += n as u64;
                         break;
                     }
                     chats.attachment_append(chat, item.id, offset, &buf[..n])?;
                     offset += n as u64;
+                }
+                let now = input.metadata()?;
+                if offset != m.len() || now.len() != m.len() || now.modified()? != m.modified()? {
+                    return Err(io::Error::other(
+                        "The file changed while it was stored. Try again once nothing writes to it.",
+                    ));
                 }
                 chats.attachment_commit(chat, item.id)
             })();

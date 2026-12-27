@@ -434,8 +434,19 @@ fn paused_bot_is_refused() -> io::Result<()> {
     for _ in 0..2 {
         let gone = root.path().join("gone");
         assert!(chats.run_task(bot, "Hello", false, &gone).is_err());
+        let sent = chats.run_task_with(bot, "Hello", |chat| {
+            crate::chat::attachments::store(&chats.db, chat, "a.pdf", b"%PDF")?;
+            chats.send(chat, "Hello", &gone)
+        });
+        assert!(sent.is_err());
     }
     assert_eq!(held()?, before);
+    let files = "SELECT count(*) FROM chat_attachments";
+    let files: u64 = chats
+        .db
+        .query_row(files, [], |r| r.get(0))
+        .map_err(db_err)?;
+    assert_eq!(files, 0);
     // One that got another message meanwhile keeps it.
     chats
         .db
