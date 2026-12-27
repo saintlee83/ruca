@@ -408,6 +408,10 @@ impl Find {
     /// Draws the bar over the editor and reports what was asked for.
     pub fn bar(&mut self, ui: &mut Ui, found: &[Range<usize>], focused: bool) -> Option<Step> {
         let p = theme::palette(ui.ctx());
+        // The editor below is part of the same column. A menu above has closed already.
+        let elsewhere =
+            crate::focus::elsewhere(ui.ctx(), ui.max_rect()) || crate::focus::in_menu(ui.ctx());
+        let list = crate::focus::claimed(ui.ctx());
         let query_id = ui.make_persistent_id("find-query");
         let replace_id = ui.make_persistent_id("find-replacement");
         if !focused {
@@ -444,11 +448,11 @@ impl Find {
             if field.lost_focus() && enter {
                 step = Some(if back { Step::Previous } else { Step::Next });
                 field.request_focus();
-            } else if focused && !field.has_focus() && ui.memory(|m| m.focused().is_none()) {
+            } else if focused && !list && ui.memory(|m| m.focused().is_none()) {
                 field.request_focus();
             }
             step = pressed.or(step);
-            if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+            if !elsewhere && ui.input(|i| i.key_pressed(egui::Key::Escape)) {
                 step = Some(Step::Close);
             }
         });

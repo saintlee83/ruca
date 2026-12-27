@@ -143,7 +143,7 @@ impl Store {
         }
         if target
             .components()
-            .any(|c| c.as_os_str().eq_ignore_ascii_case(".git"))
+            .any(|c| crate::spelling::is_git(c.as_os_str()))
             || git::inside_git_dir(&around)?
         {
             return refused("inside Git metadata".into());

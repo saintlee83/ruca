@@ -484,3 +484,24 @@ fn a_reader_is_left_alone_and_one_at_the_end_follows() -> io::Result<()> {
     }
     Ok(())
 }
+
+#[test]
+fn a_running_turn_says_that_the_disk_is_full_until_there_is_room() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let (mut h, turn) = window(root.path())?;
+    let free = |bytes| DISK.lock().unwrap().insert(turn.session, bytes);
+    free(LITTLE_ROOM);
+    turn.says("m1", "Hello");
+    until(&mut h, "the first words", |h| count(h, "Hello") == 1);
+    assert_eq!(count(&h, "The disk has only"), 0);
+    free(3 << 20);
+    until(&mut h, "the full disk", |h| {
+        count(h, "The disk has only 3.0 MB left.") == 1
+    });
+    free(1 << 30);
+    until(&mut h, "room", |h| count(h, "The disk has only") == 0);
+    let store = Store::at(&root.path().join("profile"))?;
+    let real = Reader::new(&store, turn.session).room();
+    assert!(real.is_some_and(|free| free > 0));
+    Ok(())
+}

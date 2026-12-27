@@ -1,12 +1,16 @@
 //! The workspaces of every project as cards in a column per status.
 
 use crate::controls::{self, RowFill};
+use crate::focus;
 use crate::icons::{self, Icon};
 use crate::navigation::Navigation;
+use crate::regions::Region;
 use crate::sidebar::project_badges;
 use crate::theme;
 use crate::{Desktop, sidebar};
-use eframe::egui::{self, Frame, Margin, RichText, Sense, Ui, pos2, vec2};
+use eframe::egui::{
+    self, Frame, Margin, RichText, Sense, Ui, containers::panel::PanelState, pos2, vec2,
+};
 use ruca_workspace::workspace_meta::Patch;
 use ruca_workspace::{Project, Workspace};
 
@@ -92,7 +96,8 @@ fn parse_color(hex: &str) -> Option<[u8; 3]> {
 /// What dropping cards on the board does.
 enum Drop {
     Status(Option<String>),
-    Pin,
+    /// Pins them, or with false lets them go.
+    Pin(bool),
 }
 
 impl Desktop {
@@ -103,16 +108,26 @@ impl Desktop {
         }
         let quiet = self.form.is_none() && self.prompt.is_none() && self.palette.is_none();
         let quiet = quiet && ctx.memory(|m| m.top_modal_layer().is_none());
+        let quiet = quiet && !focus::in_menu(ctx) && !self.tree_has_keys(ctx);
         let quiet = quiet && !crate::diff::find_takes_escape(ctx);
-        if quiet && ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+        let id = egui::Id::new("workspace-board");
+        let area = PanelState::load(ctx, id).map_or(egui::Rect::NOTHING, |panel| panel.rect);
+        // Escape for what is typed elsewhere, such as Vim in a terminal, stays there.
+        if quiet
+            && !focus::elsewhere(ctx, area)
+            && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape))
+        {
             self.board_open = false;
+            self.panel_escaped(ctx, Region::Board);
             return;
         }
         let p = theme::palette(ctx);
-        egui::SidePanel::left("workspace-board")
+        // In a narrow window it leaves room for what is beside it, as Orca's sidebars do.
+        let most = (ctx.available_rect().width() - 320.0).clamp(280.0, 1400.0);
+        egui::SidePanel::left(id)
             .frame(controls::surface(p.background).inner_margin(Margin::symmetric(12, 10)))
-            .default_width(760.0)
-            .width_range(420.0..=1400.0)
+            .default_width(760.0_f32.min(most))
+            .width_range(420.0_f32.min(most)..=most)
             .show(ctx, |ui| self.board(ui));
     }
 
@@ -288,7 +303,7 @@ impl Desktop {
             );
         });
         if let Some(cards) = pin_drop {
-            dropped = Some(((*cards).clone(), Drop::Pin));
+            dropped = Some(((*cards).clone(), Drop::Pin(true)));
         }
         ui.add_space(8.0);
         let selection_key = egui::Id::new("board-box-start");
@@ -397,6 +412,11 @@ impl Desktop {
                                                     &label,
                                                 );
                                                 let card = card.interact(Sense::click_and_drag());
+                                                if self.workspace.as_ref()
+                                                    == Some(&item.workspace.path)
+                                                {
+                                                    self.regions.card = Some(card.id);
+                                                }
                                                 // A box over the board takes what shows, not what is
                                                 // scrolled behind a header.
                                                 if ui.is_rect_visible(rect) {
@@ -515,9 +535,22 @@ impl Desktop {
                                                         }
                                                     }
                                                     ui.separator();
-                                                    if !item.pinned && ui.button("Pin").clicked() {
-                                                        dropped =
-                                                            Some((carried.clone(), Drop::Pin));
+                                                    let pin =
+                                                        if item.pinned { "Unpin" } else { "Pin" };
+                                                    if ui.button(pin).clicked() {
+                                                        dropped = Some((
+                                                            carried.clone(),
+                                                            Drop::Pin(!item.pinned),
+                                                        ));
+                                                        ui.close();
+                                                    }
+                                                    let pick = if selected {
+                                                        "Deselect"
+                                                    } else {
+                                                        "Select"
+                                                    };
+                                                    if ui.button(pick).clicked() {
+                                                        toggled = Some(item.workspace.path.clone());
                                                         ui.close();
                                                     }
                                                 });
@@ -594,8 +627,8 @@ impl Desktop {
                         status: Some(status.clone().unwrap_or_default()),
                         ..Default::default()
                     },
-                    Drop::Pin if !item.pinned => Patch {
-                        pinned: Some(true),
+                    Drop::Pin(pinned) if *pinned != item.pinned => Patch {
+                        pinned: Some(*pinned),
                         ..Default::default()
                     },
                     _ => continue,
@@ -760,6 +793,89 @@ mod tests {
         let beside = pos2(shown.left() - 4.0, over.y);
         let taken = boxed(&mut h, beside, vec2(60.0, 80.0));
         assert!((2..5).contains(&taken), "{taken}");
+        Ok(())
+    }
+
+    #[test]
+    fn a_card_is_pinned_let_go_and_selected_from_its_menu_by_keys() -> std::io::Result<()> {
+        use egui_kittest::kittest::Queryable;
+        let root = tempfile::tempdir()?;
+        let mut h = crate::tests::window(root.path())?;
+        h.state_mut().board_open = true;
+        h.run_steps(3);
+        let card = h.state().regions.card.unwrap();
+        let path = h.state().workspace.clone().unwrap();
+        let choose = |h: &mut egui_kittest::Harness<'_, Desktop>, entry: &str| {
+            h.ctx.memory_mut(|m| m.request_focus(card));
+            h.run_steps(2);
+            h.key_press_modifiers(egui::Modifiers::SHIFT, egui::Key::F10);
+            h.run_steps(4);
+            h.get_by_label(entry).focus();
+            h.run_steps(2);
+            h.key_press(egui::Key::Enter);
+            h.run_steps(4);
+        };
+        choose(&mut h, "Pin");
+        choose(&mut h, "Unpin");
+        choose(&mut h, "Pin");
+        choose(&mut h, "Select");
+        assert!(h.state().board_selected.contains(&path));
+        choose(&mut h, "Deselect");
+        assert!(h.state().board_selected.is_empty());
+        // Escape closes the menu, and only then the board.
+        h.key_press_modifiers(egui::Modifiers::SHIFT, egui::Key::F10);
+        h.run_steps(4);
+        for (menu, board) in [(false, true), (false, false)] {
+            h.key_press(egui::Key::Escape);
+            h.run_steps(4);
+            assert_eq!(egui::Popup::is_any_open(&h.ctx), menu);
+            assert_eq!(h.state().board_open, board);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn escape_in_a_field_beside_the_board_leaves_it_open() -> std::io::Result<()> {
+        use egui_kittest::kittest::Queryable;
+        let root = tempfile::tempdir()?;
+        let mut h = crate::tests::window(root.path())?;
+        h.state_mut().right_sidebar_open = true;
+        h.state_mut().board_open = true;
+        h.state_mut().search.find();
+        h.run_steps(5);
+        assert!(h.ctx.wants_keyboard_input());
+        h.key_press(egui::Key::Escape);
+        h.run_steps(3);
+        assert!(h.state().board_open);
+        // Nor does it get the Escape that closes a menu of the sidebar, which is drawn first.
+        let sidebar = egui::Id::new("project-navigation");
+        let sidebar = PanelState::load(&h.ctx, sidebar).unwrap().rect;
+        h.get_all_by_label_contains("project")
+            .filter(|node| sidebar.contains(node.rect().center()))
+            .max_by(|a, b| a.rect().top().total_cmp(&b.rect().top()))
+            .unwrap()
+            .click_secondary();
+        h.run_steps(4);
+        assert!(egui::Popup::is_any_open(&h.ctx));
+        h.key_press(egui::Key::Escape);
+        h.run_steps(3);
+        assert!(!egui::Popup::is_any_open(&h.ctx));
+        assert!(h.state().board_open);
+        Ok(())
+    }
+
+    #[test]
+    fn the_board_leaves_room_in_a_narrow_window() -> std::io::Result<()> {
+        let root = tempfile::tempdir()?;
+        let mut h = crate::tests::window(root.path())?;
+        h.state_mut().right_sidebar_open = false;
+        for (width, room) in [(1000.0, 300.0), (640.0, 40.0), (1000.0, 300.0)] {
+            h.set_size(vec2(width, 700.0));
+            cards(&mut h, root.path(), 8);
+            let id = egui::Id::new("workspace-board");
+            let board = PanelState::load(&h.ctx, id).unwrap().rect;
+            assert!(width - board.right() >= room, "{width} {board:?}");
+        }
         Ok(())
     }
 

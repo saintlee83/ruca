@@ -153,6 +153,33 @@ fn a_name_that_a_disk_takes_for_git_s_folder_is_refused() {
     }
 }
 
+#[test]
+fn nothing_new_goes_where_a_disk_has_git_s_folder() -> io::Result<()> {
+    let (dir, store, path) = repo();
+    git(&path, &["commit", "-qm", "first", "--allow-empty"]);
+    let project = store.add(&path)?;
+    let around = canonical_path(dir.path())?;
+    store.set_default_create_parent(Some(around.join("new")))?;
+    let names = [".git", ".g\u{200c}it", "\u{feff}.GIT", "GIT~1", ".git. "];
+    for name in names.iter().filter(|name| is_git(name.as_ref())) {
+        let below = format!("{name}/hooks");
+        let told = |e: io::Error| e.to_string();
+        let git_s = |e: io::Error| told(e).contains("Git metadata");
+        assert_eq!(crate::index::scoped::normalized(&below), None, "{name:?}");
+        let presets = store.sparse_preset(&path, "docs", Some(std::slice::from_ref(&below)));
+        assert!(presets.is_err(), "{name:?}");
+        let made = store.create_named_project(name, crate::ProjectKind::Folder);
+        assert!(made.is_err(), "{name:?}");
+        let target = store.new_project_target(&around.join(name));
+        assert_eq!(target.map_err(told), Err("Destination is reserved".into()));
+        let folder = store.set_worktree_folder(&path, Some(&around.join(&below)));
+        assert!(folder.is_err_and(git_s), "{name:?}");
+        let worktree = store.create_worktree(&project, "topic", Some(&around.join(name)));
+        assert!(worktree.is_err_and(git_s), "{name:?}");
+    }
+    Ok(())
+}
+
 /// Git composes the names it reads from the disk, and keeps the letter case of the commit.
 #[test]
 fn git_is_asked_by_the_name_it_has() -> io::Result<()> {

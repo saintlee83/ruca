@@ -250,14 +250,13 @@ fn a_precheck_that_has_not_started_waits_for_the_pause_to_end() -> io::Result<()
 #[cfg(unix)]
 #[test]
 fn nothing_else_starts_a_paused_bot_and_accepted_work_is_kept() -> io::Result<()> {
-    use std::os::unix::fs::PermissionsExt;
     if std::env::var_os("RUCA_PAUSE_FIXTURE").is_some() {
         return paused_bot_is_refused();
     }
     let root = tempfile::tempdir()?;
     let claude = root.path().join("claude");
     std::fs::write(&claude, "#!/bin/sh\nexit 0\n")?;
-    std::fs::set_permissions(&claude, std::fs::Permissions::from_mode(0o700))?;
+    crate::program::executable(&claude)?;
     std::fs::write(root.path().join("worker"), "")?;
     let output = std::process::Command::new(std::env::current_exe()?)
         .env_clear()

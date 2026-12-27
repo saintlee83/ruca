@@ -3,12 +3,14 @@
 use serde_json::Value;
 use std::{
     fs,
-    os::unix::fs::PermissionsExt,
     path::Path,
     process::{Command, Output, Stdio},
     time::{Duration, Instant},
 };
 use uuid::Uuid;
+
+#[path = "fixtures/program.rs"]
+mod program;
 
 fn check(output: Output, expect_success: bool) -> String {
     assert_eq!(
@@ -87,7 +89,7 @@ case "$PWD" in
 esac
 printf '{"type":"result","subtype":"success","is_error":false,"session_id":"%s","result":"%s"}\n' "$id" "$answer"
 "#).unwrap();
-    fs::set_permissions(&cli, fs::Permissions::from_mode(0o700)).unwrap();
+    program::executable(&cli).unwrap();
     let path = std::env::join_paths([
         root.join("bin").as_path(),
         Path::new("/usr/bin"),
@@ -315,7 +317,7 @@ fn a_task_handed_to_gemini_does_not_get_the_whole_environment() {
     }
     let cli = root.join("bin/gemini");
     fs::write(&cli, include_bytes!("fixtures/gemini.py")).unwrap();
-    fs::set_permissions(&cli, fs::Permissions::from_mode(0o700)).unwrap();
+    program::executable(&cli).unwrap();
     let path = std::env::join_paths(
         std::iter::once(root.join("bin"))
             .chain(std::env::split_paths(&std::env::var_os("PATH").unwrap())),

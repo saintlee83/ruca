@@ -4,12 +4,14 @@ use ruca_sessions::{Store, Uuid, chat::Provider};
 use std::{
     collections::BTreeSet,
     env, fs, io,
-    os::unix::fs::PermissionsExt,
     path::Path,
     process::Command,
     thread,
     time::{Duration, Instant},
 };
+
+#[path = "fixtures/program.rs"]
+mod program;
 
 #[test]
 fn only_turns_whose_worker_died_are_offered_and_each_only_until_it_is_answered() -> io::Result<()> {
@@ -31,7 +33,7 @@ case "$prompt" in
 esac
 "#,
     )?;
-    fs::set_permissions(&claude, fs::Permissions::from_mode(0o700))?;
+    program::executable(&claude)?;
     let output = Command::new(env::current_exe()?)
         .env_clear()
         .env("RUCA_STOPPED_FIXTURE", "1")

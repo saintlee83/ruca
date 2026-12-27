@@ -499,7 +499,7 @@ pub(super) fn add_worktree(
     }
     if dest
         .components()
-        .any(|c| c.as_os_str().eq_ignore_ascii_case(".git"))
+        .any(|c| crate::spelling::is_git(c.as_os_str()))
     {
         return Err(invalid("A worktree cannot be placed inside Git metadata"));
     }

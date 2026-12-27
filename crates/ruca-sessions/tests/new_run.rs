@@ -9,11 +9,13 @@ use ruca_sessions::chat::{
 };
 use std::{
     fs, io,
-    os::unix::fs::PermissionsExt,
     path::Path,
     process::Command,
     time::{Duration, Instant},
 };
+
+#[path = "fixtures/program.rs"]
+mod program;
 
 fn git(repo: &Path, args: &[&str]) {
     let out = Command::new("git")
@@ -55,7 +57,7 @@ pwd >> "$RUN_LOG"
 printf '{"type":"result","subtype":"success","is_error":false,"session_id":"2bf93430-f394-4fc1-8769-bb49ee59e99a","result":"done"}\n'
 "#,
     )?;
-    fs::set_permissions(&agent, fs::Permissions::from_mode(0o700))?;
+    program::executable(&agent)?;
     let path = std::env::join_paths(
         std::iter::once(bin).chain(std::env::split_paths(&std::env::var_os("PATH").unwrap())),
     )

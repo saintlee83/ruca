@@ -156,3 +156,58 @@ fn checklist_empty_profile_opens_the_add_project_form_without_creating_anything(
     assert!(h.state().onboarding.is_none() && h.state().projects.is_empty());
     Ok(())
 }
+
+#[test]
+fn the_step_for_a_browser_tab_stays_done_when_the_tab_is_closed() -> io::Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let mut h = crate::tests::window(tmp.path())?;
+    let path = h.state().workspace.clone().unwrap();
+    // The window of the tests begins with one.
+    let tabs = h.state_mut().benches.get_mut(&path).unwrap();
+    while let Some(at) =
+        (tabs.list.iter()).position(|tab| matches!(tab, Tab::Browser | Tab::BrowserPage(_)))
+    {
+        tabs.close(at);
+    }
+    h.run_steps(3);
+    open(&mut h);
+    h.get_by_label("✓ Open a browser tab");
+    Ok(())
+}
+
+#[test]
+fn the_guide_leads_to_task_sources_and_to_the_setup_script_of_the_project() -> io::Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let mut h = crate::tests::window(tmp.path())?;
+    open(&mut h);
+    click(&mut h, "○ Connect a task source");
+    click(&mut h, "Set up task sources");
+    h.get_by_label("Set up task sources");
+    // Found once, there or in the guide, it stays done.
+    let onboarding = h.state_mut().onboarding.as_mut().unwrap();
+    assert!(onboarding.guide.is_none());
+    onboarding.github = Some(super::super::GitHub::Connected);
+    h.run_steps(2);
+    h.state_mut().onboarding = None;
+    h.run_steps(2);
+    open(&mut h);
+    h.get_by_label("✓ Connect a task source");
+
+    // A plain folder has no setup script.
+    click(&mut h, "○ Automate workspace setup");
+    h.get_by_label("Add Git project");
+    h.state_mut().projects[0].kind = ProjectKind::Git;
+    h.run_steps(2);
+    click(&mut h, "Setup script settings");
+    let page = h.state().settings_project.as_ref().unwrap();
+    let project = page.project.path.to_string_lossy().into_owned();
+    assert!(h.state().onboarding.is_none() && h.state().page == Page::Settings);
+    let app = h.state_mut();
+    assert!(!app.has_setup_script());
+    let script = "npm ci".to_owned();
+    app.settings.local_setup.insert(project.clone(), script);
+    assert!(app.has_setup_script());
+    app.settings.skip_setup.insert(project);
+    assert!(!app.has_setup_script());
+    Ok(())
+}

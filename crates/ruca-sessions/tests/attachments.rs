@@ -115,9 +115,12 @@ fn durable_chunk_uploads_are_chat_scoped_and_retries_preserve_bytes() {
 }
 
 #[cfg(unix)]
+#[path = "fixtures/program.rs"]
+mod program;
+
+#[cfg(unix)]
 #[test]
 fn selected_text_attachment_reaches_the_actual_provider_worker() {
-    use std::os::unix::fs::PermissionsExt;
     let root = tempfile::tempdir().unwrap();
     let profile = root.path().join("profile");
     let bin = root.path().join("bin");
@@ -129,7 +132,7 @@ printf '%s\n' "$@" > supplied-args
 cat > supplied-prompt
 printf '%s\n' '{"type":"thread.started","thread_id":"a09d1b0d-1f5b-4fe4-81e7-007fc9397e0e"}' '{"type":"item.completed","item":{"type":"agent_message","text":"accepted"}}' '{"type":"turn.completed","usage":{}}'
 "#).unwrap();
-    fs::set_permissions(&provider, fs::Permissions::from_mode(0o700)).unwrap();
+    program::executable(&provider).unwrap();
     let path = std::env::join_paths(
         std::iter::once(bin).chain(std::env::split_paths(&std::env::var_os("PATH").unwrap())),
     )
@@ -192,7 +195,7 @@ printf '%s\n' '{"type":"thread.started","thread_id":"a09d1b0d-1f5b-4fe4-81e7-007
 #[cfg(unix)]
 #[test]
 fn queued_prompt_edits_are_revision_bound_and_two_senders_receive_one_turn() {
-    use std::{os::unix::fs::PermissionsExt, sync::Barrier, thread};
+    use std::{sync::Barrier, thread};
     let root = tempfile::tempdir().unwrap();
     let profile = root.path().join("profile");
     let bin = root.path().join("bin");
@@ -203,7 +206,7 @@ set -eu
 cat >> queue-input
 printf '%s\n' '{"type":"thread.started","thread_id":"00ed62ff-353e-4c07-8257-c80d7623e7c9"}' '{"type":"item.completed","item":{"type":"agent_message","text":"ok"}}' '{"type":"turn.completed","usage":{}}'
 "#).unwrap();
-    fs::set_permissions(&provider, fs::Permissions::from_mode(0o700)).unwrap();
+    program::executable(&provider).unwrap();
     let path = std::env::join_paths(
         std::iter::once(bin).chain(std::env::split_paths(&std::env::var_os("PATH").unwrap())),
     )

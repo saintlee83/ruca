@@ -1,6 +1,6 @@
 //! Manage installs: in which agents' skills folders the chosen skills are, and adding them to
 //! another. Nothing is ever replaced or removed there; Reveal opens the folder for that.
-use super::{ROOTS, Skill, agent_name};
+use super::{Own, Skill, agent_name};
 use crate::{controls, job::Job, theme, toast};
 use eframe::egui::{self, RichText, Ui};
 use ruca_workspace::skill_copy::{self, Held, Place};
@@ -101,7 +101,7 @@ impl Installs {
     pub fn new(
         ctx: &egui::Context,
         chosen: &[&Skill],
-        home: Option<&Path>,
+        own: &Own,
         workspace: Option<&Path>,
     ) -> Self {
         let mut skills: Vec<(String, PathBuf)> = vec![];
@@ -126,20 +126,14 @@ impl Installs {
                 left.join(", ")
             )
         });
-        let workspace = workspace.filter(|w| Some(*w) != home);
         let name = workspace.map_or_else(String::new, super::workspace_name);
-        let targets = [(home, "Global", false), (workspace, name.as_str(), true)]
+        let targets = own
+            .places(workspace)
             .into_iter()
-            .filter_map(|(base, scope, confined)| Some((base?, scope, confined)))
-            .flat_map(|(base, scope, confined)| {
-                ROOTS.map(|(folder, agent)| Target {
-                    label: format!("{scope} · {}", agent_name(agent)),
-                    place: Place {
-                        base: base.to_owned(),
-                        folder,
-                        confined,
-                    },
-                })
+            .map(|(place, agent)| {
+                let scope = if place.confined { &name } else { "Global" };
+                let label = format!("{scope} · {}", agent_name(agent));
+                Target { label, place }
             })
             .collect();
         let mut installs = Self {

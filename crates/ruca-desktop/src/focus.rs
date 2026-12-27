@@ -64,6 +64,8 @@ struct State {
     asked: Option<LayerId>,
     /// Something had the focus when the frame began.
     taken: bool,
+    /// A menu was open when the frame began.
+    menu: bool,
 }
 
 fn state_id() -> Id {
@@ -97,6 +99,7 @@ pub fn taken(ctx: &Context) -> bool {
 /// focus out of sight. Called before anything is drawn.
 pub fn begin(ctx: &Context) {
     let taken = ctx.memory(|m| m.focused().is_some());
+    let menu = Popup::is_any_open(ctx);
     let keys = ctx.input(|i| {
         i.events.iter().rev().find_map(|event| match event {
             egui::Event::Key { pressed: true, .. } | egui::Event::AccessKitActionRequest(_) => {
@@ -112,6 +115,7 @@ pub fn begin(ctx: &Context) {
         let state = d.get_temp_mut_or_default::<State>(state_id());
         state.keys = keys.unwrap_or(state.keys);
         state.taken = taken;
+        state.menu = menu;
         state.reveal.take()
     });
     if let Some(id) = reveal {
@@ -122,6 +126,52 @@ pub fn begin(ctx: &Context) {
         };
         ctx.input_mut(|i| i.events.push(egui::Event::AccessKitActionRequest(request)));
     }
+}
+
+fn state(ctx: &Context) -> State {
+    ctx.data(|d| d.get_temp(state_id())).unwrap_or_default()
+}
+
+/// Whether a control or field outside `area` had the keyboard when the frame began. A pressed
+/// Escape is then for that one, although nothing seems to have the keyboard any more: egui takes
+/// the focus away for the key before anything is drawn.
+pub fn elsewhere(ctx: &Context, area: Rect) -> bool {
+    state(ctx).last.is_some_and(|held| {
+        held.layer.order != egui::Order::Background || !area.shrink(1.0).intersects(held.rect)
+    })
+}
+
+/// Whether a text field or a terminal had the keyboard when the frame began.
+pub fn in_field(ctx: &Context) -> bool {
+    state(ctx).last.is_some_and(|held| held.typing)
+}
+
+/// Whether a menu is open, or was until Escape closed it in this frame.
+pub fn in_menu(ctx: &Context) -> bool {
+    state(ctx).menu || Popup::is_any_open(ctx)
+}
+
+/// Takes the Escape that has closed a menu, so that it does nothing to what is drawn next.
+pub fn spend_escape(ctx: &Context) {
+    if state(ctx).menu && !Popup::is_any_open(ctx) {
+        ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape));
+    }
+}
+
+/// Whether the keys are in use, and not the pointer.
+pub fn keys_used(ctx: &Context) -> bool {
+    state(ctx).keys
+}
+
+/// The first stop of the window that shows in `area` and that no rect of `but` holds. What is
+/// scrolled away lies behind the parts beside it.
+pub fn first_in(ctx: &Context, area: Rect, but: &[Rect]) -> Option<Id> {
+    let stops = stops(ctx, LayerId::background()).into_iter();
+    let free = |at| area.contains(at) && !but.iter().any(|rect| rect.contains(at));
+    stops.map(|(id, _)| id).find(|id| {
+        let seen = ctx.read_response(*id).map(|r| r.interact_rect);
+        seen.is_some_and(|rect| rect.is_positive() && free(rect.center()))
+    })
 }
 
 /// Counts what opens next as opened with the keys: a double-tap of a modifier has no key event.

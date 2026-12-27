@@ -1,7 +1,7 @@
 //! Settings is an app page. It never creates, replaces or closes a workspace tab.
 use super::Pane;
-use crate::{Desktop, Page};
-use eframe::egui::{self, Id, Key, Modifiers};
+use crate::{Desktop, Page, focus};
+use eframe::egui::{self, Id, Key, Modifiers, containers::panel::PanelState};
 use std::{
     path::PathBuf,
     time::{Duration, Instant},
@@ -216,7 +216,12 @@ impl Desktop {
         if !shortcuts {
             self.settings_visit.confirm_escape = None;
         }
-        let covered = self.rebinding.is_some()
+        // Escape in a field of the page is for that field.
+        let nav = PanelState::load(ui.ctx(), egui::Id::new("settings-navigation"));
+        let elsewhere = nav.is_some_and(|nav| focus::elsewhere(ui.ctx(), nav.rect));
+        let field = elsewhere && focus::in_field(ui.ctx());
+        let covered = field
+            || self.rebinding.is_some()
             || self.form.is_some()
             || self.prompt.is_some()
             || self.palette.is_some()
@@ -361,10 +366,21 @@ mod tests {
         assert!(h.state().settings_search.is_empty());
         h.get_by_label("Shortcuts").click();
         h.run_steps(3);
+        // In a field of the page it is that field's.
+        let fields = h.get_all_by_role(egui::accesskit::Role::TextInput);
+        fields
+            .max_by(|a, b| a.rect().left().total_cmp(&b.rect().left()))
+            .unwrap()
+            .focus();
+        h.run_steps(2);
+        h.key_press(Key::Escape);
+        h.run_steps(3);
+        let again = "Press ESC again to exit settings";
+        assert!(h.query_by_label(again).is_none());
         h.key_press(Key::Escape);
         h.run_steps(3);
         assert_eq!(h.state().page, Page::Settings);
-        h.get_by_label("Press ESC again to exit settings");
+        h.get_by_label(again);
         h.key_press(Key::Escape);
         h.run_steps(3);
         assert_eq!(h.state().page, Page::Workbench);

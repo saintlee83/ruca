@@ -58,7 +58,6 @@ fn a_turn_gets_the_baseline_and_the_named_and_an_account_only_what_is_open() {
 #[cfg(unix)]
 mod shells {
     use super::*;
-    use std::os::unix::fs::PermissionsExt;
 
     /// A fake login shell: `profile` runs, then the command Ruca gave it.
     fn run(profile: &str, limit: u64) -> io::Result<(Result<Variables, &'static str>, Duration)> {
@@ -68,7 +67,7 @@ mod shells {
             &shell,
             format!("#!/bin/sh\n[ \"$1\" = -ilc ] || exit 9\n{profile}\neval \"$2\"\n"),
         )?;
-        fs::set_permissions(&shell, fs::Permissions::from_mode(0o700))?;
+        crate::program::executable(&shell)?;
         let started = Instant::now();
         let found = capture(&shell, Duration::from_secs(limit));
         Ok((found, started.elapsed()))

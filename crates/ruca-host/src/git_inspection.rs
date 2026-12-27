@@ -365,7 +365,7 @@ fn path(s: &str) -> Result<&Path, Fault> {
         || s.len() > 4096
         || s.contains(['\\', ':', '\0'])
         || s.split('/')
-            .any(|v| matches!(v, "" | "." | "..") || v.eq_ignore_ascii_case(".git"))
+            .any(|v| matches!(v, "" | "." | "..") || ruca_workspace::spelling::is_git(v.as_ref()))
     {
         return Err(INVALID);
     }

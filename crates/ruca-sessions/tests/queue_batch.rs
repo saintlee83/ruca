@@ -14,11 +14,13 @@ use serde_json::{Value, json};
 use std::{
     ffi::OsString,
     fs, io,
-    os::unix::fs::PermissionsExt,
     path::{Path, PathBuf},
     process::{Command, Output, Stdio},
     time::{Duration, Instant},
 };
+
+#[path = "fixtures/program.rs"]
+mod program;
 
 struct Fixture {
     chats: Chats,
@@ -55,7 +57,7 @@ else
 fi
 "#,
         )?;
-        fs::set_permissions(&exe, fs::Permissions::from_mode(0o700))?;
+        program::executable(&exe)?;
         let path = std::env::join_paths([bin.as_path(), Path::new("/usr/bin"), Path::new("/bin")])
             .unwrap();
         let chats = Store::at(&home)?.chats()?;

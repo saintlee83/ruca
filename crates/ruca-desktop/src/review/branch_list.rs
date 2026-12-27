@@ -9,7 +9,7 @@ use std::{io, path::Path};
 pub(crate) struct Branch {
     pub name: String,
     /// The commit the branch points at.
-    pub(super) head: String,
+    pub(crate) head: String,
     pub current: bool,
     /// Checked out in another worktree, where Git refuses a second checkout.
     pub elsewhere: bool,

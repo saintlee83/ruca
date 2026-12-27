@@ -62,6 +62,7 @@ mod pulls;
 mod rail;
 mod reach;
 mod recipes;
+mod regions;
 mod remote;
 mod review;
 mod right_sidebar;
@@ -1088,6 +1089,8 @@ struct Desktop {
     recent_tabs: sidebar::RecentTabs,
     /// Orca's Switch Tab while Ctrl is held: the row marked in its order.
     switcher: Option<workbench::TabSwitcher>,
+    /// The keyboard's way from one part of the window to the next.
+    regions: regions::Regions,
     /// Orca's workspace board drawer, what its search holds, and the cards selected on it.
     board_open: bool,
     board_search: String,
@@ -1456,6 +1459,7 @@ impl Desktop {
             jump: Default::default(),
             recent_tabs: Default::default(),
             switcher: None,
+            regions: Default::default(),
             board_open: false,
             board_search: String::new(),
             board_selected: Default::default(),
@@ -2599,9 +2603,11 @@ impl Desktop {
                         "asking" => "is waiting for you.",
                         _ => return,
                     };
-                    let key = info.cwd.to_str();
-                    let muted =
-                        key.is_some_and(|k| self.settings.muted_workspaces.iter().any(|m| m == k));
+                    // On Windows a chat has its folder in another form than a workspace.
+                    let cwd = ruca_workspace::simplified_path(&info.cwd);
+                    let muted = cwd
+                        .to_str()
+                        .is_some_and(|k| self.settings.muted_workspaces.iter().any(|m| m == k));
                     let wanted = match state {
                         "asking" => self.settings.notify_needs_input,
                         _ => self.settings.notify_complete,
@@ -2616,15 +2622,11 @@ impl Desktop {
                         || "Chat".to_owned(),
                         |t| t.split_whitespace().collect::<Vec<_>>().join(" "),
                     );
-                    let place = info
-                        .cwd
-                        .file_name()
-                        .unwrap_or(info.cwd.as_os_str())
-                        .to_owned();
+                    let place = cwd.file_name().unwrap_or(cwd.as_os_str()).to_owned();
                     let thread = activity::ThreadKey::Chat(info.id);
                     let urgent = state != "completed";
                     let news = format!("{title} {said}");
-                    quiet.push((news, place, info.cwd.clone(), thread, urgent));
+                    quiet.push((news, place, cwd.to_owned(), thread, urgent));
                 })
                 .unwrap_or(since);
             self.chat_watch = (Some(std::time::Instant::now()), latest);
@@ -3800,6 +3802,7 @@ impl Desktop {
             return;
         }
         focus::begin(ctx);
+        self.front_escape(ctx);
         self.app_menu_frame(ctx);
         self.later_launches(ctx);
         self.poll_open_files(ctx);
@@ -3995,6 +3998,8 @@ impl Desktop {
             // Out of sight the list keeps no keyboard: Delete workspace would act on its card.
             self.list_cursor = None;
         }
+        // An Escape that closed a menu of what is drawn so far is not for the rest.
+        focus::spend_escape(ctx);
         if self.page == Page::Workbench {
             self.board_drawer(ctx);
         }
@@ -4007,6 +4012,7 @@ impl Desktop {
         } else {
             self.search.out_of_sight();
         }
+        focus::spend_escape(ctx);
         terminal::claude_panel::begin_frame(ctx, self.settings.claude_diff_panel_notice_seen);
         self.creation_panel(ctx);
         self.workbench(ctx);
@@ -4071,6 +4077,7 @@ impl Desktop {
         self.file_copy.finish_frame(ctx);
         self.finish_put_back(ctx);
         self.finish_trash();
+        self.move_region(ctx);
         self.note_moves_frame(ctx);
         focus::finish(ctx, self.app_menu.is_open(ctx));
         // At most once a second: a sidebar drag changes the state on every frame. A window
@@ -5893,7 +5900,7 @@ mod tests {
         )?;
         let mut harness = window(root.path())?;
         let app = harness.state_mut();
-        app.skills.home = Some(home);
+        app.skills.own.home = Some(home);
         app.page = Page::Skills;
         wait_for(&mut harness, "1 skill");
         harness.get_by_label("Global skills");
@@ -7514,7 +7521,7 @@ mod tests {
             .or_default()
             .reveal(Tab::Conflicts);
         conflicts::tests::wait(&mut harness, "1 unresolved conflicts");
-        harness.get_by_label("Accept Incoming").click();
+        harness.get_by_label("Accept Incoming: feature").click();
         conflicts::tests::wait(&mut harness, "Mark resolved");
         assert_eq!(std::fs::read_to_string(repo.join("file"))?, "feature\n");
         harness.get_by_label("Mark resolved").click();
@@ -7569,7 +7576,7 @@ mod tests {
             .reveal(Tab::Conflicts);
         conflicts::tests::wait(&mut harness, "not UTF-8");
         // Nothing offers to rewrite it: its bytes would not survive.
-        assert!(harness.query_by_label("Accept Incoming").is_none());
+        assert!(harness.query_by_label_contains("Accept Incoming").is_none());
         assert_eq!(std::fs::read(repo.join("file"))?, before);
         Ok(())
     }
@@ -7624,7 +7631,7 @@ mod tests {
             .or_default()
             .reveal(Tab::Conflicts);
         conflicts::tests::wait(&mut harness, "This is a link");
-        assert!(harness.query_by_label("Accept Incoming").is_none());
+        assert!(harness.query_by_label_contains("Accept Incoming").is_none());
         assert_eq!(std::fs::read_to_string(&outside)?, markers);
         Ok(())
     }
@@ -11267,7 +11274,10 @@ mod tests {
             prompt.starts_with("Resolve the current merge conflicts"),
             "{prompt}"
         );
-        assert!(prompt.contains("\"gone\" (Deleted by them)"), "{prompt}");
+        assert!(
+            prompt.contains("\"gone\" (Deleted by the incoming side)"),
+            "{prompt}"
+        );
         harness.state_mut().agent_launch = None;
         harness.run_steps(2);
         let hover = |harness: &mut egui_kittest::Harness<'_, Desktop>, row: &str| {
@@ -11306,6 +11316,7 @@ mod tests {
         };
 
         // A file both sides changed is resolved as it stands; it has no other way out here.
+        write("both", "ours and theirs\n")?;
         hover(&mut harness, "both");
         assert!(harness.query_by_label("Stage both").is_none());
         assert!(harness.query_by_label("Keep both deleted").is_none());

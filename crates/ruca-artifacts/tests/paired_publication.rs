@@ -203,3 +203,46 @@ fn expiry_during_a_live_update_rolls_back_without_reissuing_the_link() {
     );
     assert!(g.status(None).unwrap().link.is_none());
 }
+
+#[test]
+fn a_new_number_of_the_disk_keeps_the_items_and_the_history_of_a_source() {
+    let home = tempfile::tempdir().unwrap();
+    let root = tempfile::tempdir().unwrap();
+    std::fs::write(root.path().join(".git"), "gitdir: elsewhere").unwrap();
+    if root.path().metadata().unwrap().created().is_err() {
+        eprintln!("skipped: this disk does not say when a folder was made");
+        return;
+    }
+    let owner = || Artifacts::at(home.path(), root.path()).unwrap();
+    let epoch = uuid::Uuid::new_v4().to_string();
+    let origin = PublicOrigin::parse("http://127.0.0.1:8034").unwrap();
+    let open = || Publication::open(owner(), "a", &epoch, origin.clone(), 60).unwrap();
+    let g = open();
+    let (_, first) = g.apply(A::Publish(doc("first")), None, || Ok(())).unwrap();
+    g.apply(A::Share(doc("second")), Some(&first.condition), || Ok(()))
+        .unwrap();
+    drop(g);
+    let db = rusqlite::Connection::open(home.path().join("published-artifacts.sqlite3")).unwrap();
+    for table in [
+        "artifact_folders",
+        "artifact_publish_items",
+        "artifact_publish_history",
+        "artifacts",
+    ] {
+        let set = format!("UPDATE {table} SET scope=CAST('9'||scope AS BLOB)");
+        db.execute(&set, []).unwrap();
+    }
+    let g = open();
+    // It is not the first host that grants this source.
+    assert!(g.apply(A::Publish(doc("third")), None, || Ok(())).is_err());
+    let slug = first.metadata.unwrap().slug;
+    let old = g.status(Some(&slug)).unwrap();
+    assert_eq!(
+        old.link.unwrap().share_url,
+        first.link.unwrap().share_url,
+        "the old link goes on"
+    );
+    g.apply(A::Delete(&slug), Some(&old.condition), || Ok(()))
+        .unwrap();
+    assert!(owner().show(&slug).is_err());
+}

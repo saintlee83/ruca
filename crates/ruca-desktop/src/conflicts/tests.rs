@@ -194,21 +194,21 @@ fn each_kind_of_conflict_offers_what_can_settle_it() {
             b"12",
             text,
             &["Keep file", "Keep deleted"],
-            "The incoming side deleted",
+            "Deleted by the incoming side",
         ),
         (
             "deleted-by-us",
             b"13",
             text,
             &["Keep file", "Keep deleted"],
-            "The current side deleted",
+            "Deleted by the current side",
         ),
         (
             "deleted-gone",
             b"12",
             None,
             &["Keep deleted"],
-            "The incoming side deleted",
+            "Deleted by the incoming side",
         ),
         (
             "both-deleted",
@@ -338,7 +338,7 @@ fn the_page_follows_a_merge_that_ends_outside_ruca() {
     let index = format!("100644 {blob} 1\tfile\n100644 {blob} 2\tfile\n");
     git(&repo, &["update-index", "--index-info"], &index);
     h.state_mut().state += 1;
-    wait(&mut h, "file  ·  Deleted by them");
+    wait(&mut h, "file  ·  Deleted by the incoming side");
     h.get_by_label("Keep file");
 }
 
@@ -376,7 +376,8 @@ fn a_conflict_is_read_and_settled_with_either_side_or_both() {
             start: 1,
             end: 5,
             current: "mine\n".into(),
-            incoming: "theirs\n".into()
+            incoming: "theirs\n".into(),
+            names: ["HEAD".into(), "feature".into()],
         }]
     );
     assert_eq!(settle(text, &found[0], Take::Current), "a\nmine\nz\n");
@@ -385,6 +386,38 @@ fn a_conflict_is_read_and_settled_with_either_side_or_both() {
     // A diff3 base is left out of both sides.
     let base = "<<<<<<< HEAD\nmine\n||||||| base\nold\n=======\ntheirs\n>>>>>>> x\n";
     assert_eq!(split(base, WIDTH).found[0].current, "mine\n");
+}
+
+#[test]
+fn in_a_rebase_your_own_commit_has_the_name_of_your_branch() {
+    let root = tempfile::tempdir().unwrap();
+    let repo = repository(root.path(), &[]);
+    for (key, value) in [("user.name", "t"), ("user.email", "t@example.invalid")] {
+        git(&repo, &["config", key, value], "");
+    }
+    let commit = |text: &str| {
+        fs::write(repo.join("file"), format!("{text}\n")).unwrap();
+        git(&repo, &["add", "file"], "");
+        git(&repo, &["commit", "-qm", text], "");
+    };
+    commit("base");
+    git(&repo, &["switch", "-qc", "topic"], "");
+    commit("my work");
+    git(&repo, &["switch", "-q", "main"], "");
+    commit("their work");
+    let mut rebase = Command::new("git");
+    rebase.current_dir(&repo).args(["rebase", "main", "topic"]);
+    assert!(!rebase.output().unwrap().status.success());
+    let mut h = page(root.path(), &repo);
+    // Git calls these HEAD, which is not what was checked out, and the commit.
+    wait(&mut h, "Accept Current: main");
+    h.get_by_label("Current: main");
+    h.get_by_label("Incoming: topic");
+    h.get_by_label_contains("Incoming is topic, your commit that is moved:");
+    h.get_by_label("Accept Incoming: topic").click();
+    wait(&mut h, "Mark resolved");
+    let kept = fs::read_to_string(repo.join("file")).unwrap();
+    assert_eq!(kept, "my work\n");
 }
 
 /// Gives a conflicted file other sides than [`repository`] does.

@@ -9,11 +9,13 @@ use ruca_sessions::chat::{
 };
 use std::{
     fs, io,
-    os::unix::fs::PermissionsExt,
     path::{Path, PathBuf},
     process::Command,
     time::{Duration, Instant},
 };
+
+#[path = "fixtures/program.rs"]
+mod program;
 
 const AGENT: &str = r#"#!/bin/sh
 [ -t 0 ] || read -r prompt
@@ -75,7 +77,7 @@ fn fixture() -> io::Result<Fixture> {
     ruca_workspace::Store::new(profile.clone()).add(&project)?;
     for name in ["claude", "codex"] {
         fs::write(bin.join(name), AGENT)?;
-        fs::set_permissions(bin.join(name), fs::Permissions::from_mode(0o700))?;
+        program::executable(bin.join(name))?;
     }
     let chats = ruca_sessions::Store::at(&profile)?.chats()?;
     let db = rusqlite::Connection::open(profile.join("sessions/chats.sqlite3")).unwrap();

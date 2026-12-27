@@ -281,6 +281,16 @@ fn narrow_drawers_recover_the_list_and_revisited_tabs_refuse_unpublished_content
     h.get_by_label("Open in Ruca Browser").click();
     h.run_steps(3);
     h.get_by_label("Overview & 결과");
+    // It stays while the database cannot be read.
+    let database = (h.state().store.profile_dir()).join("published-artifacts.sqlite3");
+    let kept = std::fs::read(&database)?;
+    std::fs::write(&database, "not a database")?;
+    for page in [Page::Artifacts, Page::Workbench] {
+        h.state_mut().page = page;
+        h.run_steps(3);
+    }
+    h.get_by_label("Overview & 결과");
+    std::fs::write(&database, kept)?;
     h.state_mut().page = Page::Artifacts;
     h.run_steps(3);
     store.unpublish(&row.slug, row.revision)?;
@@ -297,6 +307,8 @@ fn a_failed_reading_of_the_list_is_told_until_the_next_one_works() -> io::Result
     let temp = tempfile::tempdir()?;
     let (mut h, store, _) = fixture(temp.path())?;
     let folder = h.state().workspace.clone().unwrap();
+    h.get_by_label("Report").click();
+    h.run_steps(3);
     std::fs::write(
         temp.path().join("published-artifacts.sqlite3"),
         "not a database",
@@ -306,7 +318,10 @@ fn a_failed_reading_of_the_list_is_told_until_the_next_one_works() -> io::Result
     let page = &mut h.state_mut().artifacts;
     page.error = Some("Deleted 0 of 1.".into());
     page.refresh(&ctx, &unreadable);
-    assert!(page.unlisted.is_some() && page.listed.is_empty());
+    assert!(page.unlisted.is_some());
+    // What was read before stays, with the artifact that is open.
+    assert_eq!(page.listed.len(), 2);
+    assert!(page.open.is_some());
     page.refresh(&ctx, &store);
     assert_eq!(page.listed.len(), 2);
     assert_eq!(page.unlisted, None);
