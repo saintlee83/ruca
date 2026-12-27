@@ -108,7 +108,7 @@ fn replaced(dest: &Path, made: &fs::File) -> bool {
 }
 
 impl Watch<'_> {
-    pub(super) fn stopped(&self) -> io::Result<()> {
+    pub(crate) fn stopped(&self) -> io::Result<()> {
         if self.stop.load(Ordering::Relaxed) {
             return Err(io::Error::new(
                 ErrorKind::Interrupted,

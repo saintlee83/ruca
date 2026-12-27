@@ -489,6 +489,43 @@ fn who_waits_for_a_stopped_creation_finds_its_name_free() {
 }
 
 #[test]
+fn a_creation_that_waits_for_another_one_can_be_stopped() {
+    let f = waiting();
+    let (stop, never) = (AtomicBool::new(false), AtomicBool::new(false));
+    let make = |name: &str, stop: &AtomicBool| {
+        let watch = Watch {
+            stop,
+            progress: &|_| (),
+            written: &|| (),
+        };
+        let at = f.at(name);
+        f.store
+            .create_worktree_watched(&f.project, name, Some(&at), None, None, false, &watch)
+    };
+    std::thread::scope(|scope| {
+        let first = scope.spawn(|| make("first", &never));
+        wait_for(&f.at("started"));
+        let next = scope.spawn(|| make("next", &stop));
+        wait_for(&f.at("next"));
+        std::thread::sleep(Duration::from_millis(100));
+        stop.store(true, Ordering::Relaxed);
+        let limit = Instant::now() + Duration::from_secs(20);
+        while !next.is_finished() && Instant::now() < limit {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let (waited, gone) = (!next.is_finished(), !f.at("next").exists());
+        // Before anything can fail, as the first would wait for ever.
+        fs::write(f.at("go"), "").unwrap();
+        let stopped = next.join().unwrap().unwrap_err();
+        assert!(!waited && gone, "it heard only when it was its turn");
+        assert_eq!(stopped.kind(), ErrorKind::Interrupted, "{stopped}");
+        first.join().unwrap().unwrap();
+    });
+    let branches = ["branch", "--format=%(refname:short)"];
+    assert_eq!(run(&f.project.path, &branches), "first\nmain");
+}
+
+#[test]
 fn a_hook_is_not_stopped_and_what_it_says_is_kept_without_the_progress() {
     let f = Fixture::new(folders);
     f.hook("touch ../runs; while [ ! -e ../go ]; do sleep 0.05; done; echo 'no luck' >&2; exit $(cat ../go)");
