@@ -658,3 +658,28 @@ fn nothing_opens_from_a_typed_address_until_it_is_chosen() -> io::Result<()> {
     }
     Ok(())
 }
+
+#[test]
+fn a_setting_of_the_open_project_s_page_is_found_after_the_general_one() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let mut app = app(root.path(), &[SHOP, ("other", &[("main", "", "main")])])?;
+    let pages = |app: &Desktop, typed: &str| {
+        let rows = found(app, typed, &[]);
+        let rows = rows.into_iter().filter_map(|(jump, row)| match jump {
+            Jump::Settings(..) | Jump::ProjectSetting(..) => Some((row.title, row.detail)),
+            _ => None,
+        });
+        rows.collect::<Vec<_>>()
+    };
+    let row = |title: &str, page: &str| (title.to_owned(), format!("Settings: {page}"));
+    let general = row("Draft by default", "Git & Source Control");
+    assert_eq!(pages(&app, "draft default"), std::slice::from_ref(&general));
+    app.project = Some(app.projects[0].clone());
+    let own = row("Draft by default", "shop");
+    assert_eq!(pages(&app, "draft default"), [general, own]);
+    assert_eq!(
+        pages(&app, "issue command"),
+        [row("Custom GitHub issue command", "shop")]
+    );
+    Ok(())
+}

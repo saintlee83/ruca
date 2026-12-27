@@ -200,10 +200,14 @@ impl Desktop {
             firsts.extend(sent.iter().map(|(id, own)| (chat(*id), *own)));
         }
         if on && !firsts.is_empty() {
-            let agent = self.commit_agent();
             let waiting = self.waiting_setups.iter();
             let waiting: Vec<_> = waiting.map(|w| w.target.workspace.path.clone()).collect();
             for (first, own) in firsts {
+                let project = match &first {
+                    First::Chat(_, id) => self.chat_project(*id),
+                    First::Terminal(folder, _) => self.rules_in(folder),
+                };
+                let agent = self.commit_agent_in(project);
                 // A custom command, which Ruca can't limit, only runs when the user does
                 // something. Another program, an automation or a paired device can send too.
                 if !own && agent.as_ref().is_some_and(|agent| agent.command.is_some()) {
@@ -212,7 +216,7 @@ impl Desktop {
                 let request = Request {
                     store: self.store.clone(),
                     first,
-                    agent: agent.clone(),
+                    agent,
                     waiting: waiting.clone(),
                     busy: self.workspace_naming.busy.clone(),
                     off: self.workspace_naming.off.clone(),

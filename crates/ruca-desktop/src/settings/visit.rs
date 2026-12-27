@@ -176,6 +176,19 @@ impl Desktop {
         self.settings_target = Some((setting.to_owned(), None));
     }
 
+    /// The same on a project's page.
+    pub(crate) fn open_project_setting(
+        &mut self,
+        ctx: &egui::Context,
+        project: crate::Project,
+        setting: &str,
+    ) {
+        self.open_settings(ctx, None);
+        self.settings_sub = None;
+        self.open_project_page(ctx, project);
+        self.settings_target = Some((setting.to_owned(), None));
+    }
+
     pub(crate) fn close_settings(&mut self, ctx: &egui::Context) {
         if self.page != Page::Settings {
             return;

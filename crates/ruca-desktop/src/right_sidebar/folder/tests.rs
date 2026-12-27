@@ -661,3 +661,37 @@ fn stage_all_rechecks_the_attachment_even_if_the_sidebar_is_still_open() -> io::
     );
     Ok(())
 }
+
+/// Each repository of a folder can be another project, with rules of its own.
+#[test]
+fn an_attached_repository_s_changes_are_written_with_its_own_project_s_rules() -> io::Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let (mut app, folder) = fixture(tmp.path())?;
+    let reg = app.store.folder_registration(&folder)?;
+    let rows = app.store.folder_worktrees(&reg)?.available;
+    let item = rows.iter().find(|item| item.project.name == "api").unwrap();
+    app.settings.source_control_agent = crate::review::custom_command::CHOICE.into();
+    app.settings.source_control_command = "general".into();
+    let own = serde_json::from_str(r#"{"command": "of api", "draft": true}"#)?;
+    let key = item.project.path.to_string_lossy().into_owned();
+    app.settings.project_rules.insert(key, own);
+    let ctx = egui::Context::default();
+    configure_style(&ctx);
+    let used = |app: &Desktop| {
+        let agent = app.review.commit_agent.clone();
+        (
+            agent.unwrap().command.unwrap(),
+            crate::pulls::Writing::drafts(&ctx),
+        )
+    };
+    let _ = ctx.run(Default::default(), |ctx| {
+        egui::CentralPanel::default().show(ctx, |ui| {
+            app.attached_changes(ui, &reg, item, false);
+            assert_eq!(used(&app), ("of api".to_owned(), true));
+            let web = rows.iter().find(|item| item.project.name == "web");
+            app.attached_changes(ui, &reg, web.unwrap(), false);
+            assert_eq!(used(&app), ("general".to_owned(), false));
+        });
+    });
+    Ok(())
+}

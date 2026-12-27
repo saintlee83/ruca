@@ -1056,7 +1056,23 @@ fn removing_a_worktree_checks_the_tip_local_files_and_children_and_retains_the_b
     );
     assert!(alpha.exists());
     git(&alpha, &["branch", "left", &left]);
-    ok(root, &remove);
+    // It names a script of the desktop's own settings as well.
+    fs::remove_file(root.join("main/orca.yaml")).unwrap();
+    let main = fs::canonicalize(root.join("main")).unwrap();
+    let local = serde_json::json!({"local_archive": {main.to_str().unwrap(): "touch ../ran"}});
+    let saved = serde_json::json!({ "settings": local }).to_string();
+    fs::write(root.join("profile/desktop.json"), saved).unwrap();
+    let removed = Command::new(env!("CARGO_BIN_EXE_ruca"))
+        .current_dir(root)
+        .env("RUCA_HOME", root.join("profile"))
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env("GIT_CONFIG_GLOBAL", root.join("empty-config"))
+        .args(remove)
+        .output()
+        .unwrap();
+    let told = String::from_utf8_lossy(&removed.stderr);
+    assert!(removed.status.success(), "{told}");
+    assert!(told.contains("archive script did not run"), "{told}");
     assert!(!alpha.exists());
     // Nobody was shown the script here.
     assert!(!root.join("ran").exists());

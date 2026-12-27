@@ -41,6 +41,7 @@ use crate::icons::{self, Icon};
 use crate::job::Job;
 use crate::navigation::Navigation;
 use crate::search::fold;
+use crate::settings::{rules, scripts, setup};
 use crate::shortcuts::{self, Command};
 use crate::state::workspaces::{Group, Sort};
 use crate::tabs::Tab;
@@ -68,7 +69,8 @@ use std::path::{Path, PathBuf};
 /// one per line.
 pub(crate) struct ProjectPage {
     pub icon: marks::Editor,
-    pub setup: crate::settings::setup::Editor,
+    pub setup: setup::Editor,
+    pub own: rules::Editor,
     pub mcp: crate::settings::mcp::Configs,
     pub project: Project,
     /// It has worktrees only, and nothing goes into its own folder.
@@ -2703,7 +2705,7 @@ impl Desktop {
                         }
                         if ui.button("New folder workspace…").clicked() {
                             request_prompt =
-                                Some(Prompt::Folder(Box::new(folder::FolderForm::new(group))));
+                                Some(Prompt::Folder(Box::new(self.folder_form(group))));
                             ui.close();
                         }
                         if ui.button("New subgroup").clicked() {
@@ -3643,7 +3645,9 @@ impl Desktop {
                 GroupChange::Move(path, group) => store
                     .move_group_project(&path, group.as_deref(), None)
                     .map(drop),
-                GroupChange::Delete(id) => store.delete_group(&id),
+                GroupChange::Delete(id) => store.delete_group(&id).inspect(|()| {
+                    self.settings.setup_scripts.remove(&scripts::group_key(&id));
+                }),
             };
             match done.and_then(|()| store.groups()) {
                 Ok(groups) => self.groups = groups,
@@ -3799,9 +3803,15 @@ impl Desktop {
             .first()
             .filter(|agent| Some(agent.id) == default);
         // A setup script is a shell script, read here so that what runs is what was shown.
-        let setup = has_sh
-            .then(|| self.setup_editor(&target).choice())
-            .flatten();
+        let (mut setup, mut source) = (None, crate::creation::Source::default());
+        if has_sh {
+            let hooks = self.project_hooks(&target);
+            let own = self.store.repo_settings(&target.path).ok();
+            let own = own.and_then(|own| own.issue_command);
+            let issue = rules::issue_command(&self.settings, &target, hooks.clone(), own);
+            source.issue_command = issue.choice();
+            setup = setup::Editor::with(hooks, &self.settings, &target).choice();
+        }
         self.form = Some(Form::Worktree {
             project: target.clone(),
             name: String::new(),
@@ -3817,7 +3827,7 @@ impl Desktop {
             note: String::new(),
             full_access: true,
             from_issue: false,
-            source: Default::default(),
+            source,
             existing_branch: false,
             more: (false, false),
         });
@@ -4239,7 +4249,7 @@ impl Desktop {
         let result = match self.prompt.take() {
             Some(Prompt::Notes(notes)) => self.save_activity_notes(notes),
             Some(Prompt::Sleep(plan)) => self.confirm_sleep(plan),
-            Some(Prompt::Folder(draft)) => draft.submit(self),
+            Some(Prompt::Folder(draft)) => draft.submit(ctx, self),
             Some(Prompt::Visibility(draft)) => {
                 draft.save(self);
                 Ok(())
@@ -4289,6 +4299,7 @@ impl Desktop {
                 self.settings.local_setup.remove(key.as_ref());
                 self.settings.skip_setup.remove(key.as_ref());
                 self.settings.parallel_setup.remove(key.as_ref());
+                self.settings.forget_rules(&project.path);
                 // Added again it must show, and the filter must not keep an empty list.
                 self.settings.hidden_projects.retain(|p| *p != key);
                 self.settings.project_filter.retain(|p| *p != key);
@@ -4318,9 +4329,15 @@ impl Desktop {
                     .collect()
             })
             .unwrap_or_default();
+        let git = project.kind == ProjectKind::Git;
+        let hooks = git.then(|| self.project_hooks(&project));
+        let setup = hooks.clone();
+        let setup = setup.map(|hooks| setup::Editor::with(hooks, &self.settings, &project));
+        let issue = base.as_ref().and_then(|s| s.issue_command.clone());
         let mut page = ProjectPage {
             icon: marks::Editor::read(&self.settings, &project),
-            setup: self.setup_editor(&project),
+            setup: setup.unwrap_or_default(),
+            own: rules::Editor::read(self, &project, hooks, issue),
             mcp: Default::default(),
             shared: base
                 .as_ref()

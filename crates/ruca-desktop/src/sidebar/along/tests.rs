@@ -101,6 +101,16 @@ fn the_script_runs_only_when_it_was_ticked_and_is_trusted_only_as_it_was_read() 
 }
 
 #[test]
+fn a_script_shows_the_characters_that_would_hide_what_it_does() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let (mut h, topic) = window(root.path())?;
+    archive_script(root.path(), "echo \u{202e}bye")?;
+    ask(&mut h, &topic.path);
+    assert!(says(&h, "echo ⟨U+202E⟩bye"));
+    Ok(())
+}
+
+#[test]
 fn a_failed_script_keeps_the_workspace_and_shows_its_output_and_a_way_without_it() -> io::Result<()>
 {
     let root = tempfile::tempdir()?;
@@ -368,5 +378,31 @@ fn delete_all_stops_when_a_workspace_comes_up_below_while_it_runs() -> io::Resul
     }
     assert!(says(&h, "are not the ones you confirmed any more"));
     assert!(says(&h, "3 workspaces are nested under it."));
+    Ok(())
+}
+
+#[test]
+fn a_local_script_runs_in_place_of_the_repository_s_and_is_asked_about_too() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let (root, ran) = (root.path(), root.path().join("ran"));
+    let (mut h, topic) = window(root)?;
+    archive_script(root, "echo shared >> ../ran")?;
+    let project = h.state().project.clone().unwrap();
+    let key = project.path.to_string_lossy().into_owned();
+    let settings = &mut h.state_mut().settings;
+    let trusted = "echo shared >> ../ran".to_owned();
+    settings.archive_scripts.insert(key.clone(), trusted);
+    let local = "echo local >> ../ran".to_owned();
+    settings.local_archive.insert(key.clone(), local.clone());
+    ask(&mut h, &topic.path);
+    assert!(says(&h, "echo local") && says(&h, "local settings") && !says(&h, "echo shared"));
+    // That the other was trusted says nothing about this one.
+    assert_eq!(ticked(&h), (false, false));
+    tick(&mut h, RUN);
+    tick(&mut h, "Always trust");
+    delete(&mut h, "Delete");
+    assert!(!topic.path.exists());
+    assert_eq!(fs::read_to_string(&ran)?, "local\n");
+    assert_eq!(h.state().settings.archive_scripts[&key], local);
     Ok(())
 }

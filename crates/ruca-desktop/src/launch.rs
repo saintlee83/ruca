@@ -83,7 +83,7 @@ impl Desktop {
     /// Orca's launch dialog for a Source Control AI action: the picker on the default agent's
     /// setup, with Orca's prompt passed through the action's recipe, to read and change.
     pub(crate) fn open_agent_action(&mut self, workspace: PathBuf, action: &str, prompt: &str) {
-        let template = self.settings.action_recipes.get(action).map(String::as_str);
+        let template = self.settings.recipe(self.rules_in(&workspace), action);
         let mut launch = AgentLaunch::new(workspace);
         launch.prompt = crate::recipes::render(template, prompt);
         launch.recovery = matches!(action, "fixCommitFailure" | "fixPushFailure");

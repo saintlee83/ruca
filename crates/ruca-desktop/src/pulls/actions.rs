@@ -267,11 +267,7 @@ impl Desktop {
         // Never offer a terminal command in the wrong project or branch.
         // The regular creation form rechecks the PR SHA before checkout.
         let mut start = request.review.start(&request.title);
-        let template = self
-            .settings
-            .action_recipes
-            .get(request.recipe)
-            .map(String::as_str);
+        let template = self.settings.recipe(Some(&project.path), request.recipe);
         start.prompt = crate::recipes::render(template, &prompt);
         self.start_task_in(ctx, Some(project), start);
         toast::info(

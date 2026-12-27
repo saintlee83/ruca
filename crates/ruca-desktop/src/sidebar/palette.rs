@@ -10,7 +10,7 @@ pub(super) use index::Index;
 pub(super) use matching::{Field, Hit, Place, Query};
 
 use crate::controls::{self, PaletteRow};
-use crate::settings::Pane;
+use crate::settings::{Pane, rules};
 use crate::shortcuts::{self, Chord, Command};
 use crate::sidebar::TabTarget;
 use crate::tabs::Tab;
@@ -51,6 +51,8 @@ enum Jump {
     Command(Command),
     /// A page of the settings, and which of its settings.
     Settings(Pane, Option<&'static str>),
+    /// One setting of a project's page.
+    ProjectSetting(Project, &'static str),
     Project(Project),
     /// A web address that was typed.
     Address(url::Url),
@@ -459,9 +461,10 @@ impl Desktop {
     /// Orca's Actions & Settings: the commands with their keys, the pages of the settings and
     /// each single setting.
     fn found_actions(&self, ctx: &egui::Context, query: &Query, most: usize) -> Section {
-        enum Action {
+        enum Action<'a> {
             Command(Command, Vec<Chord>),
             Setting(&'static Setting),
+            Own(&'a Project, &'static str),
         }
         let commands = shortcuts::listed(&self.settings.shortcuts)
             .into_iter()
@@ -485,11 +488,25 @@ impl Desktop {
             })?;
             Some((hit, Action::Setting(setting)))
         });
-        let mut found: Vec<(Hit, Action)> = commands.chain(settings).collect();
+        // Those of the open project only: every project has them.
+        let own = self.project.iter().flat_map(|project| {
+            let page = Field::of(&format!("Settings: {}", project.name));
+            rules::rows(self, project).filter_map(move |(name, words)| {
+                let shown = Field::of(name);
+                let names = [(&shown, Place::Name), (&page, Place::About)];
+                let hit = query.touches(&shown).then(|| Hit::of(query, &names));
+                let hit = hit.flatten().map(Hit::intent).or_else(|| {
+                    let known = query.whole.len() > 2 && words.contains(&*query.whole);
+                    known.then_some(Hit::LAST)
+                })?;
+                Some((hit, Action::Own(project, name)))
+            })
+        });
+        let mut found: Vec<(Hit, Action)> = commands.chain(settings).chain(own).collect();
         // A command that fits goes before the settings, which are many: `terminal` brings New
         // terminal tab before the ten settings that start so.
         found.sort_by_key(|(hit, action)| {
-            let setting = matches!(action, Action::Setting(_));
+            let setting = !matches!(action, Action::Command(..));
             (hit.partly, hit.inside, setting, hit.class, *hit)
         });
         Section::of(
@@ -510,6 +527,11 @@ impl Desktop {
                         None => PaletteRow::new(page, ""),
                     };
                     (Jump::Settings(*pane, *name), row)
+                }
+                Action::Own(project, name) => {
+                    let page = format!("Settings: {}", project.name);
+                    let row = PaletteRow::new(name, page);
+                    (Jump::ProjectSetting(project.clone(), name), row)
                 }
             },
         )
@@ -536,6 +558,7 @@ impl Desktop {
             }
             Jump::Settings(pane, None) => self.open_settings(ctx, Some(pane)),
             Jump::Settings(pane, Some(name)) => self.open_setting(ctx, pane, name),
+            Jump::ProjectSetting(project, name) => self.open_project_setting(ctx, project, name),
             Jump::Project(project) => {
                 let path = project.path.clone();
                 self.next = Some(Navigation::Open(project, path));
