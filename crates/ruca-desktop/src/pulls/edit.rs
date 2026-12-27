@@ -190,7 +190,7 @@ fn finish(
                 }
                 ui.weak(format!("GitHub · {}#{}", item.repository(), item.number()));
                 if writing {
-                    ui.spinner();
+                    crate::motion::spinner(ui);
                     ui.weak("Saving…");
                 }
             })

@@ -201,7 +201,7 @@ impl Detail {
                     }
                 }
                 let Some(content) = &self.content else {
-                    ui.spinner();
+                    crate::motion::spinner(ui);
                     return;
                 };
                 let data = match content {

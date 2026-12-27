@@ -257,7 +257,7 @@ impl Draft {
         let (mut send, mut discard) = (false, false);
         ui.horizontal(|ui| {
             if busy {
-                ui.spinner();
+                crate::motion::spinner(ui);
                 ui.weak(if self.unconfirmed {
                     "Checking GitHub…"
                 } else {

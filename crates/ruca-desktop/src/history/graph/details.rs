@@ -61,7 +61,7 @@ impl Graph {
         let id = self.selected.as_ref()?;
         let details = match &self.details {
             None => {
-                ui.spinner();
+                crate::motion::spinner(ui);
                 return None;
             }
             Some(Err(error)) => {
@@ -245,7 +245,7 @@ impl CommitDiff {
             });
             match &mut self.view {
                 None => {
-                    ui.spinner();
+                    crate::motion::spinner(ui);
                 }
                 Some(Err(error)) => {
                     ui.colored_label(ui.visuals().error_fg_color, error.to_string());

@@ -2685,7 +2685,7 @@ impl Chat {
                                     "running" | "queued" => {
                                         // Orca's live clock while the turn works.
                                         ui.horizontal(|ui| {
-                                            ui.add(egui::Spinner::new().size(12.0));
+                                            ui.add(crate::motion::Spinner::new().size(12.0));
                                             let since = now_ms.saturating_sub(t.created_ms);
                                             let waits =
                                                 self.retry.as_ref().filter(|(turn, retry)| {

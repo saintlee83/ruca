@@ -313,7 +313,7 @@ impl Pulls {
                 ui.colored_label(theme::palette(ui.ctx()).destructive, error.to_string());
                 close = controls::ghost_button(ui, true, "Close").clicked();
             } else {
-                ui.spinner();
+                crate::motion::spinner(ui);
                 ui.label("Waiting for GitHub to confirm the submitted change…");
             }
         });
@@ -683,7 +683,7 @@ impl Pulls {
                 table::loading(ui, true);
             } else {
                 ui.add_space(24.0);
-                ui.vertical_centered(|ui| ui.spinner());
+                ui.vertical_centered(crate::motion::spinner);
             }
             return None;
         }

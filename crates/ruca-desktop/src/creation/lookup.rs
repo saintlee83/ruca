@@ -517,7 +517,7 @@ impl Lookup {
         let wait = self.pending.is_some().then_some("Loading the item");
         controls::say_loading(ui, ui.id().with("lookup"), wait, &end);
         if self.pending.is_some() {
-            ui.spinner();
+            crate::motion::spinner(ui);
         }
         if let Some(error) = &self.error {
             ui.colored_label(ui.visuals().error_fg_color, error);

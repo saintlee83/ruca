@@ -194,7 +194,7 @@ impl History {
         if let Some(job) = &self.pending {
             let Some(reply) = job.poll() else {
                 ui.add_space(24.0);
-                ui.vertical_centered(|ui| ui.spinner());
+                ui.vertical_centered(crate::motion::spinner);
                 return;
             };
             self.pending = None;
@@ -268,7 +268,7 @@ impl History {
             );
             crate::find::page_field(&field, &self.filter);
             if self.action.is_some() {
-                ui.spinner();
+                crate::motion::spinner(ui);
             }
             changed
         });

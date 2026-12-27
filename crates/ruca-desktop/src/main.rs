@@ -3408,7 +3408,7 @@ impl Desktop {
                         let worktree = matches!(form, Form::Worktree { .. });
                         let submit = controls::primary_button(ui, submittable, label);
                         if busy {
-                            ui.add(egui::Spinner::new().size(14.0));
+                            ui.add(crate::motion::Spinner::new().size(14.0));
                         }
                         if worktree {
                             let keys = ui.ctx().format_shortcut(&egui::KeyboardShortcut::new(

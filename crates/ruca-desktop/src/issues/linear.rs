@@ -309,7 +309,7 @@ impl Tasks {
                             .changed();
                     }
                     if self.loading.is_some() {
-                        ui.spinner();
+                        crate::motion::spinner(ui);
                     } else if let Some(e) = &self.error {
                         ui.label(e.to_string());
                         if ui.button("Retry teams").clicked() {

@@ -221,7 +221,7 @@ impl Panel {
             .map_or(0, |s| s.rows.attached.len() + s.rows.missing.len());
         controls::bar(ui, 30., 10., p.sidebar, |ui| {
             if self.pending.is_some() {
-                ui.spinner();
+                crate::motion::spinner(ui);
                 ui.label("Reading worktrees…");
                 return;
             }

@@ -1845,7 +1845,7 @@ impl Desktop {
                 ui.label(RichText::new("Import repositories from folder").size(16.0).strong());
                 let Some(found) = &import.found else {
                     ui.horizontal(|ui| {
-                        ui.spinner();
+                        crate::motion::spinner(ui);
                         ui.label(format!("Scanning... {}", import.root.display()));
                     });
                     if ui.button("Stop scan").clicked() {
@@ -2423,7 +2423,7 @@ impl Desktop {
         if self.provision.is_some() {
             controls::strip(ui, 28.0, 8.0, |ui| {
                 ui.add_space(8.0);
-                ui.add(egui::Spinner::new().size(12.0));
+                ui.add(crate::motion::Spinner::new().size(12.0));
                 ui.add(
                     Label::new(RichText::new("Setting up repository…").size(12.0).weak())
                         .selectable(false),
@@ -2846,7 +2846,7 @@ impl Desktop {
                 {
                     controls::strip(ui, 26.0, 0.0, |ui| {
                         ui.add_space(26.0);
-                        ui.add(egui::Spinner::new().size(11.0));
+                        ui.add(crate::motion::Spinner::new().size(11.0));
                         ui.label(RichText::new("Loading workspaces…").size(12.0).weak());
                     });
                 }
@@ -4231,7 +4231,7 @@ impl Desktop {
                             ui.close();
                         }
                         if self.trashing.is_some() {
-                            ui.spinner();
+                            crate::motion::spinner(ui);
                         }
                     },
                 );

@@ -375,7 +375,7 @@ impl Home {
         }
         let Some(board) = &self.board else {
             if self.error.is_none() {
-                ui.spinner();
+                crate::motion::spinner(ui);
             }
             return None;
         };

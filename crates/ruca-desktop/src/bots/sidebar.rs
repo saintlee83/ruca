@@ -222,7 +222,7 @@ impl Desktop {
         }
         if self.bot_list.loading() {
             ui.horizontal(|ui| {
-                ui.add(egui::Spinner::new().size(12.));
+                ui.add(crate::motion::Spinner::new().size(12.));
                 ui.weak("Loading bots…");
             });
             return;

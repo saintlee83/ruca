@@ -71,7 +71,7 @@ impl Picker {
                         self.pending =
                             Some(Job::start(ui.ctx(), move || dest.options(&path, kind)));
                     }
-                    ui.spinner();
+                    crate::motion::spinner(ui);
                 }
                 Some(Err(error)) => {
                     ui.colored_label(theme::palette(ui.ctx()).destructive, error.to_string());
@@ -339,7 +339,7 @@ impl Dialog {
                     egui::Layout::left_to_right(egui::Align::Center),
                     |ui| {
                         if self.checking.is_some() {
-                            ui.add(egui::Spinner::new().size(16.));
+                            ui.add(crate::motion::Spinner::new().size(16.));
                             ui.weak("Checking GitHub account and repository…");
                         } else if let Some(error) = self.check_error.as_ref() {
                             let ink = theme::palette(ui.ctx()).destructive;
@@ -371,7 +371,7 @@ impl Dialog {
                 ui.separator();
                 ui.horizontal(|ui| {
                     if busy {
-                        ui.spinner();
+                        crate::motion::spinner(ui);
                         ui.weak("Creating issue…");
                     } else if self.has_draft()
                         && controls::ghost_button(ui, true, "Discard draft").clicked()

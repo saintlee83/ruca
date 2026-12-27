@@ -87,7 +87,7 @@ impl Updates {
             .open(&mut open)
             .show(ctx, |ui| {
                 if self.pending.is_some() {
-                    ui.spinner();
+                    crate::motion::spinner(ui);
                 }
                 if let Some(m) = &self.message {
                     ui.label(m);

@@ -183,7 +183,7 @@ impl Finder {
         let wait = self.found.is_none().then_some(&*wait);
         controls::say_loading(ui, field.id, wait, &end);
         let Some(found) = &self.found else {
-            ui.spinner();
+            crate::motion::spinner(ui);
             let wait = self.due.map_or(Duration::ZERO, |due| {
                 due.saturating_duration_since(Instant::now())
             });

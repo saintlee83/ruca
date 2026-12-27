@@ -275,7 +275,7 @@ impl Media {
                 .count()
                 >= 2
             {
-                egui::Spinner::new().paint_at(ui, rect.shrink(24.));
+                crate::motion::Spinner::new().paint_at(ui, rect.shrink(24.));
                 return;
             }
             let (draw, root, name) = (ui.ctx().clone(), local::root(scope.files), path.clone());
@@ -299,7 +299,7 @@ impl Media {
         ui.painter()
             .rect_filled(rect, 6., ui.visuals().code_bg_color);
         match &cached.thumb {
-            Load::Reading(_) => egui::Spinner::new().paint_at(ui, rect.shrink(24.)),
+            Load::Reading(_) => crate::motion::Spinner::new().paint_at(ui, rect.shrink(24.)),
             Load::Failed(why) => {
                 ui.painter().text(
                     rect.center(),
@@ -415,7 +415,7 @@ impl Pictures {
             files.poll();
             match files {
                 Load::Reading(_) => {
-                    ui.spinner();
+                    crate::motion::spinner(ui);
                 }
                 Load::Failed(error) => {
                     ui.colored_label(ui.visuals().error_fg_color, error.as_str());

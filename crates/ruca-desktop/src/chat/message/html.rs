@@ -65,7 +65,7 @@ pub(super) fn show(ui: &mut Ui, block: Id, code: &str) {
         match &page.read {
             Some(read) => read.show(ui, false, &mut 0),
             None => {
-                ui.spinner();
+                crate::motion::spinner(ui);
             }
         }
     });

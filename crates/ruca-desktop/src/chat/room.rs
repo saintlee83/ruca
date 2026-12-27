@@ -826,7 +826,7 @@ impl Room {
         if self.more {
             ui.vertical_centered(|ui| {
                 if self.earlier.is_some() {
-                    ui.spinner();
+                    crate::motion::spinner(ui);
                 } else {
                     earlier = controls::ghost_button(ui, true, "Load earlier messages").clicked();
                 }

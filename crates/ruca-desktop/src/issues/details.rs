@@ -362,7 +362,7 @@ impl Details {
             ui.heading("Project removed");
             destination(ui, issue);
             if self.writing() {
-                ui.spinner();
+                crate::motion::spinner(ui);
                 ui.label("Waiting for GitHub to confirm the submitted change…");
                 return;
             }
@@ -514,7 +514,7 @@ impl Details {
                             facts(ui, &self.fields);
                             if self.busy() {
                                 ui.horizontal(|ui| {
-                                    ui.spinner();
+                                    crate::motion::spinner(ui);
                                     ui.weak(format!("Loading {kind}…"));
                                 });
                             }
@@ -682,7 +682,7 @@ impl Details {
                 }
             }
             if let Some((intent, _)) = &self.pending {
-                ui.spinner();
+                crate::motion::spinner(ui);
                 ui.weak(match intent {
                     Action::Read(_) => "Loading conversation…",
                     Action::Save => "Saving description…",

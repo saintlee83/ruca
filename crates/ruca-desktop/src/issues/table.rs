@@ -245,7 +245,7 @@ pub(crate) fn loading(ui: &mut Ui, pulls: bool) {
     ui.add_space(8.);
     ui.horizontal(|ui| {
         ui.add_space(12.);
-        ui.add(egui::Spinner::new().size(14.));
+        ui.add(crate::motion::Spinner::new().size(14.));
         ui.weak(if pulls {
             "Loading pull requests…"
         } else {

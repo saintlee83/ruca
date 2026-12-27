@@ -199,7 +199,7 @@ impl Item {
         }
         match &self.load {
             Load::Reading(_) => {
-                ui.spinner();
+                crate::motion::spinner(ui);
                 ui.add(Label::new(RichText::new(name).small()).truncate());
             }
             Load::Ready(ready) => {

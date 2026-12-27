@@ -384,7 +384,7 @@ impl ForceDelete {
         };
         let busy = |ui: &mut Ui, text: &str| {
             ui.horizontal(|ui| {
-                ui.add(egui::Spinner::new().size(12.0));
+                ui.add(crate::motion::Spinner::new().size(12.0));
                 quiet(ui, text);
             });
         };

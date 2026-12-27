@@ -1423,7 +1423,7 @@ impl Desktop {
                     );
                     ui.add_space(6.0);
                     if busy {
-                        ui.add(egui::Spinner::new().size(12.0));
+                        ui.add(crate::motion::Spinner::new().size(12.0));
                         ui.add_space(6.0);
                     }
                     if shown {

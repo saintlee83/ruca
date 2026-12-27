@@ -810,7 +810,7 @@ fn thumb(ui: &mut Ui, shot: &Shot) {
             ui.add(egui::Image::new(&picture.thumb).max_size(egui::vec2(80.0, 40.0)));
         }
         Shot::Saving(_) => {
-            ui.spinner();
+            crate::motion::spinner(ui);
         }
         Shot::Missing => {
             ui.weak("No picture");

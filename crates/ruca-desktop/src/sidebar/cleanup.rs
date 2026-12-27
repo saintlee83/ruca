@@ -675,7 +675,7 @@ fn pick_step(ui: &mut Ui, pick: &mut Pick, height: f32) -> Option<Asked> {
         if pick.scan.is_some() {
             let total = pick.rows.len();
             let read = pick.rows.iter().filter(|r| r.evidence.is_some()).count();
-            ui.add(egui::Spinner::new().size(12.0));
+            ui.add(crate::motion::Spinner::new().size(12.0));
             quiet(
                 ui,
                 if read == total && total > 0 {
@@ -837,7 +837,7 @@ fn confirm_step(ui: &mut Ui, confirm: &mut Confirm, height: f32) -> Option<Asked
         };
     } else {
         ui.horizontal(|ui| {
-            ui.add(egui::Spinner::new().size(14.0));
+            ui.add(crate::motion::Spinner::new().size(14.0));
             ui.heading("Checking what would be lost…");
         });
         let read = confirm.items.iter().filter(|i| i.state.is_some()).count();

@@ -844,7 +844,7 @@ impl Desktop {
                             let icon =
                                 Rect::from_center_size(pos2(left + 21.0, middle), vec2(14.0, 14.0));
                             if row.opening && slow {
-                                egui::Spinner::new().paint_at(ui, icon);
+                                crate::motion::Spinner::new().paint_at(ui, icon);
                             } else {
                                 icons::paint(
                                     ui.painter(),
@@ -1302,7 +1302,7 @@ impl Desktop {
                     });
                 now = controls::small_icon_button(ui, Icon::Refresh, "Refresh").clicked();
                 if self.agent_list.loading() {
-                    ui.spinner();
+                    crate::motion::spinner(ui);
                 }
             });
         });

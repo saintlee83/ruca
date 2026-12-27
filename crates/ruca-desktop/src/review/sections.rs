@@ -208,7 +208,7 @@ impl Review {
         }
         if self.status.result.is_none() {
             ui.add_space(8.0);
-            ui.vertical_centered(|ui| ui.spinner());
+            ui.vertical_centered(crate::motion::spinner);
             ui.add_space(8.0);
             return (open, switched);
         }

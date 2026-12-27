@@ -390,7 +390,7 @@ impl Desktop {
                 .show(ctx, |ui| {
                     ui.set_width(420.0);
                     ui.horizontal(|ui| {
-                        ui.add(egui::Spinner::new().size(14.0));
+                        ui.add(crate::motion::Spinner::new().size(14.0));
                         ui.heading("Deleting worktree…");
                     });
                     ui.monospace(deletion.path.display().to_string());
