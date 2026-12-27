@@ -24,6 +24,8 @@ use std::{
 mod compaction;
 #[path = "asks/codex_full_access.rs"]
 mod full_access;
+#[path = "asks/codex_notices.rs"]
+mod notices;
 #[path = "asks/codex_pictures.rs"]
 mod pictures;
 #[path = "asks/retries.rs"]

@@ -73,6 +73,12 @@ if Path("log").exists():
     # What RUST_LOG brings before the thread is open.
     sys.stderr.write("INFO a line of the log\n" * 20000)
     sys.stderr.flush()
+if Path("warns").exists():
+    # As Codex 0.180.0 warns of its configuration, before and after there is a thread.
+    ignored = "Codex is ignoring 1 unrecognized configuration setting.\n  user (/x/config.toml): `y` is ignored."
+    emit({"method": "configWarning", "params": {"summary": ignored, "details": None}})
+    emit({"method": "deprecationNotice", "params": {"summary": "`old` is deprecated.", "details": "Use `new`."}})
+    emit({"method": "warning", "params": {"threadId": HELPER, "message": "of another thread"}})
 emit({"method": "thread/started", "params": {"thread": {"id": THREAD}}})
 emit({"method": "mcpServer/startupStatus/updated", "params": {
     "threadId": THREAD, "name": "early", "status": "ready", "error": None, "failureReason": None}})
@@ -98,6 +104,7 @@ if mode == "goal-before":
 if mode == "early-end":
     # The answer to the start can come after all of a turn that is short.
     params = {"threadId": THREAD, "turnId": "t"}
+    emit({"method": "model/rerouted", "params": {**params, "fromModel": "a", "toModel": "b"}})
     emit({"method": "item/completed", "params": {
         **params, "item": {"type": "agentMessage", "id": "m", "text": "done"}}})
     emit({"method": "turn/completed", "params": {**params, "turn": {
@@ -342,6 +349,23 @@ elif mode == "compact":
     compact()
 elif mode == "picture":
     picture()
+elif mode == "notices":
+    def hooked(event, status, kind, text, **of):
+        tell("hook/completed", **of, run={"eventName": event, "status": status, "entries": [{"kind": kind, "text": text}]})
+    if Path("warns").exists():
+        tell("warning", message=ignored)
+    hooked("userPromptSubmit", "failed", "error", "hook exited with code 1")
+    hooked("userPromptSubmit", "blocked", "feedback", "of a helper", thread=HELPER)
+    hooked("userPromptSubmit", "blocked", "feedback", "of an older turn", turnId="g")
+    tell("item/completed", item={"type": "webSearch", "id": "w1", "query": "one"})
+    tell("model/rerouted", fromModel="gpt-5.6", toModel="gpt-5.2", reason="highRiskCyberActivity")
+    tell("item/completed", item={"type": "webSearch", "id": "w2", "query": "two"})
+elif mode == "held":
+    # As Codex 0.180.0 ends the turn of a message that a hook kept from the model.
+    tell("hook/completed", run={"eventName": "userPromptSubmit", "status": "blocked", "entries": [
+        {"kind": "feedback", "text": "You've hit your usage limit of deploys. Try again at 3pm."}]})
+    tell("turn/completed", turn={"id": "t", "status": "completed", "error": None})
+    sys.exit(0 if not sys.stdin.readline() else 1)
 elif mode == "retry":
     # As Codex 0.180.0 tells that a request was refused, also one of its helper's.
     refused = {"message": "Reconnecting... 2/5", "additionalDetails": "last status: 429 Too Many Requests",

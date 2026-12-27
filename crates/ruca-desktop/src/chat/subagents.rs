@@ -4,7 +4,7 @@
 use super::{
     FileAction, Turn, appearance,
     bot_cards::Target,
-    controls,
+    controls, decided,
     edit_cards::{EditCards, Place, flip, landed},
     egui, hidden, listed, message,
     outputs::Outputs,
@@ -390,6 +390,8 @@ impl Steps<'_> {
                 if let Some(open) = self.cards.card(ui, card, edit, self.cwd) {
                     *self.action = Some(open);
                 }
+            } else if step.notice.is_some() {
+                decided::row(ui, step);
             } else if step.action == steps::MESSAGE {
                 self.words(ui, step.detail.as_deref().unwrap_or(""), place);
             } else {

@@ -1,0 +1,153 @@
+use super::*;
+use crate::chat::{
+    Provider,
+    rewind::tests::{Fixture, Window, click, wait},
+    steps,
+};
+use egui::accesskit::Live;
+use egui_kittest::kittest::{NodeT, Queryable};
+use ruca_sessions::chat::steps::Steer;
+use std::io;
+
+const HELD: &str = "Blocked by hook: Frozen";
+
+fn notice(kind: Notice, action: &str, target: &str) -> Step {
+    Step {
+        notice: Some(kind),
+        ..step(action, target)
+    }
+}
+
+fn step(action: &str, target: &str) -> Step {
+    Step {
+        action: action.into(),
+        target: target.into(),
+        ..Step::default()
+    }
+}
+
+/// How the turn of the message ended, and whether it did so just now.
+fn ended(
+    f: &Fixture,
+    prompt: &str,
+    (answer, error): (&str, Option<&str>),
+    steps: &[Step],
+    now: bool,
+) {
+    let state = if error.is_some() {
+        "failed"
+    } else {
+        "completed"
+    };
+    let at = if now { timing::now_ms() } else { 1 };
+    let steps = serde_json::to_string(steps).unwrap();
+    let sql = "UPDATE turns SET state=?,answer=?,error=?,steps=?,finished=? WHERE prompt=?";
+    let row = rusqlite::params![state, answer, error, steps, at, prompt];
+    assert_eq!(f.db.execute(sql, row).unwrap(), 1);
+}
+
+fn picture(f: &Fixture) -> io::Result<Uuid> {
+    let path = f.root.path().join("a.png");
+    image::RgbaImage::new(8, 8).save(&path).unwrap();
+    let bytes = std::fs::read(path)?;
+    let chats = f.sessions.chats()?;
+    let image = chats.attachment_start(f.id, "a.png", bytes.len() as u64, None)?;
+    chats.attachment_append(f.id, image.id, 0, &bytes)?;
+    chats.attachment_commit(f.id, image.id)?;
+    let sql = "UPDATE turns SET image_ids=? WHERE prompt='Third question'";
+    let ids = serde_json::to_string(&[image.id])?;
+    f.db.execute(sql, [ids]).unwrap();
+    Ok(image.id)
+}
+
+/// The rows that say it, and the screen reader's announcements.
+fn told(h: &Window, text: &str) -> (usize, usize) {
+    let all: Vec<_> = h.query_all_by_label(text).collect();
+    let live = all
+        .iter()
+        .filter(|n| n.accesskit_node().live() != Live::Off);
+    let live = live.count();
+    (all.len() - live, live)
+}
+
+#[test]
+fn a_message_that_a_hook_kept_from_the_agent_returns_with_its_pictures() -> io::Result<()> {
+    let f = Fixture::new(Provider::Claude)?;
+    let image = picture(&f)?;
+    let steps = [
+        notice(Notice::Warned, "Claude warning", "Old\u{202e}"),
+        notice(Notice::Held, "Blocked by hook", "Frozen"),
+    ];
+    ended(&f, "Third question", ("", Some(HELD)), &steps, true);
+    let mut h = f.window();
+    h.state_mut().prompt = "A draft".to_owned();
+    // Its steps are folded, and it is said once.
+    wait(&mut h, |h| told(h, HELD) == (1, 1));
+    assert!(h.query_by_label_contains("Failed").is_none());
+    assert_eq!(told(&h, "Claude warning: Old⟨U+202E⟩").0, 1);
+
+    // No room for its picture: nothing changes.
+    let ctx = h.ctx.clone();
+    let chats = f.sessions.chats()?;
+    let kept = |_| pictures::Kept::read(&ctx, &chats, f.id, image, "");
+    let full = (0..pictures::MAX).map(kept).collect::<io::Result<_>>()?;
+    h.state_mut().pictures.give_back(Some(f.id), true, full);
+    h.run_steps(2);
+    click(&mut h, "Edit message");
+    wait(&mut h, |h| h.state().error.is_some());
+    assert_eq!(h.state().composer(), "A draft");
+    assert_eq!(h.state().pictures.count(), pictures::MAX);
+
+    let mut h = f.window();
+    h.state_mut().prompt = "A draft".to_owned();
+    h.run_steps(2);
+    click(&mut h, "Edit message");
+    wait(&mut h, |h| h.state().decided.returning.is_none());
+    assert_eq!(h.state().composer(), "A draft\n\nThird question");
+    assert_eq!(h.state().pictures.count(), 1);
+    // Nothing was sent, and nothing went away.
+    assert!(h.state().pending.is_none());
+    assert_eq!(chats.history(f.id, None, 9)?.len(), 3);
+    Ok(())
+}
+
+#[test]
+fn a_message_kept_from_a_running_turn_returns_and_old_notices_are_no_news() -> io::Result<()> {
+    let f = Fixture::new(Provider::Claude)?;
+    let steer = Step {
+        steer: Some(Steer {
+            images: vec![],
+            after: 5,
+        }),
+        ..step(steps::STEERED, "One more")
+    };
+    let held = notice(Notice::Held, "Blocked by hook", "Frozen");
+    let steps = [step("Ran", "make"), steer, held];
+    ended(&f, "Third question", ("First", None), &steps, false);
+    let switched = notice(Notice::Decided, "Claude switched models", "a → b");
+    let steps = [step("Ran", "one"), switched, step("Ran", "two")];
+    ended(&f, "Second question", ("Done", None), &steps, false);
+    let mut h = f.window();
+    wait(&mut h, |h| told(h, HELD).0 == 1);
+    // Longer than it takes to announce one.
+    let start = std::time::Instant::now();
+    while start.elapsed().as_millis() < 800 {
+        h.run_steps(1);
+    }
+    assert_eq!(told(&h, HELD), (1, 0));
+    // Folded, only what the agent decided is there; else it stands where it happened.
+    let switched = "Claude switched models: a → b";
+    assert_eq!(told(&h, switched), (1, 0));
+    assert!(h.query_by_label("one").is_none());
+    let turn = h.state().turns[1].number;
+    h.state_mut().unfolded.insert(turn);
+    h.run_steps(3);
+    assert_eq!(told(&h, switched), (1, 0));
+    let top = |label: &str| h.get_by_label(label).rect().top();
+    assert!(top("one") < top(switched) && top(switched) < top("two"));
+
+    click(&mut h, "Edit message");
+    wait(&mut h, |h| h.state().decided.returning.is_none());
+    assert_eq!(h.state().composer(), "One more");
+    Ok(())
+}
