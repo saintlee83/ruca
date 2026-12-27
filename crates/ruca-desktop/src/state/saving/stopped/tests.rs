@@ -325,9 +325,13 @@ fn values_left_out_at_the_start_are_reset_only_by_the_user() -> io::Result<()> {
     press(&mut h, "Save without them");
     assert_eq!(zoom(&profile, FILE), 80);
     assert_eq!(
-        fs::read_to_string(profile.join(&only_copy(&profile)))?,
+        fs::read_to_string(profile.join(only_copy(&profile)))?,
         newer
     );
+    // The same file again is then a change like any other.
+    fs::write(profile.join(FILE), newer)?;
+    change(&mut h, 90);
+    h.get_by_label("Load the version on disk");
     Ok(())
 }
 

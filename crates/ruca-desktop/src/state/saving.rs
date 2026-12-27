@@ -235,6 +235,7 @@ impl WindowWrites {
         }
         replaced?;
         self.last = Some(bytes);
+        self.left_out = false;
         self.aside = None;
         self.settled();
         Ok(kept)
