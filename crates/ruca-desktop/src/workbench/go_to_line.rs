@@ -59,6 +59,14 @@ pub(super) fn share_fields(ctx: &Context, id: Id, own: [Id; 5]) {
     ctx.data_mut(|d| d.insert_temp(fields(id), own));
 }
 
+/// Whether one of Find's own fields has the keyboard.
+pub(super) fn in_find(ctx: &Context, id: Id) -> bool {
+    let own = ctx.data(|d| d.get_temp::<[Id; 5]>(fields(id)));
+    let focused = ctx.memory(|m| m.focused());
+    own.zip(focused)
+        .is_some_and(|(own, focused)| own[3..].contains(&focused))
+}
+
 impl Desktop {
     /// Whether the keys are the editor's: a shell and other fields have their own use of them.
     pub(super) fn line_shortcut_available(&self, ctx: &Context) -> bool {
@@ -75,6 +83,23 @@ impl Desktop {
             ctx.data(|d| d.get_temp::<[Id; 5]>(own))
                 .is_some_and(|own| own.contains(&field))
         })
+    }
+
+    /// Whether the text of the editor in front has the keyboard, or its Find bar. A rendered
+    /// note is no code.
+    pub(super) fn code_has_keyboard(&self, ctx: &Context) -> bool {
+        let (Page::Workbench, Some(root), Some(Tab::File(file))) =
+            (&self.page, &self.workspace, self.front_tab())
+        else {
+            return false;
+        };
+        let own = fields(self.benches[root].editor_id(root, file));
+        let own = ctx.data(|d| d.get_temp::<[Id; 5]>(own));
+        let focused = ctx.memory(|m| m.focused());
+        own.zip(focused)
+            .is_some_and(|([source, _, _, query, replacement], field)| {
+                [source, query, replacement].contains(&field)
+            })
     }
 
     /// Has the editor in front show the place a query names.

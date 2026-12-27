@@ -1,6 +1,6 @@
 use super::*;
 use crate::browser::{
-    Told, Uuid,
+    Action, Told, Uuid,
     embedded_tests::{Window, page},
 };
 use egui::{Event, Key, Modifiers};
@@ -261,5 +261,67 @@ fn a_link_leaves_for_another_app_only_after_the_user_read_where_to() -> io::Resu
     assert!(h.query_by_label("Cancel").is_none());
     click(&mut h, "OK");
     assert_eq!(opened.get(), 1);
+    Ok(())
+}
+
+#[test]
+fn a_form_is_sent_again_only_once_the_user_agreed_to_the_site() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let mut h = crate::tests::window(root.path())?;
+    let (path, id, told) = loaded(&mut h);
+    h.run_steps(2);
+    let ctx = h.ctx.clone();
+    let site = Url::parse("https://shop.example:8443/pay?card=1").unwrap();
+    let sent = Rc::new(RefCell::new(Vec::new()));
+    let resend = || {
+        let sent = sent.clone();
+        let answer = move |yes| sent.borrow_mut().push(yes);
+        told.send(Told::Dialog(Asked::resend(&site, answer)))
+            .unwrap();
+    };
+    // Reload does the same, but without a web view, as here, it opens the address anew.
+    let go = |h: &mut Window| {
+        let tabs = h.state_mut().benches.get_mut(&path).unwrap();
+        tabs.browser_pages.open(id).apply(&ctx, Action::Back);
+    };
+    let title = "Send the form again?";
+    // The user asked for it, so a page that was silenced or is being left does not matter.
+    dialogs(&mut h, &path, id).quiet = true;
+    go(&mut h);
+    resend();
+    h.run_steps(6);
+    h.get_by_label(title);
+    h.get_by_label_contains("send a form to https://shop.example:8443 again.");
+    assert!(sent.borrow().is_empty());
+    click(&mut h, "Cancel");
+    assert_eq!(*sent.borrow(), [false]);
+    // The page stays, as silent as it was. One that was not silenced is heard at once.
+    assert!(std::mem::take(&mut dialogs(&mut h, &path, id).quiet));
+    let heard = Heard::default();
+    told.send(asked(Kind::Confirm, &heard)).unwrap();
+    h.run_steps(6);
+    h.get_by_label("Words of the page");
+    click(&mut h, "Cancel");
+    go(&mut h);
+    resend();
+    h.run_steps(6);
+    click(&mut h, "Send Again");
+    assert_eq!(*sent.borrow(), [false, true]);
+    // Now the page goes, and says no more.
+    told.send(asked(Kind::Confirm, &heard)).unwrap();
+    h.run_steps(2);
+    assert_eq!(*heard.borrow(), [None, None]);
+    // A silenced page cannot go on asking by itself, and going elsewhere sends nothing.
+    let dialogs = dialogs(&mut h, &path, id);
+    (dialogs.quiet, dialogs.left) = (true, None);
+    resend();
+    h.run_steps(3);
+    assert!(h.query_by_label(title).is_none());
+    go(&mut h);
+    resend();
+    h.run_steps(3);
+    h.get_by_label(title);
+    go(&mut h);
+    assert_eq!(*sent.borrow(), [false, true, false, false]);
     Ok(())
 }

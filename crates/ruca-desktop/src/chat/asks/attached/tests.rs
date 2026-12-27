@@ -381,6 +381,45 @@ fn a_picture_is_pasted_beside_words_that_are_still_composed() -> io::Result<()> 
 }
 
 #[test]
+fn copied_files_go_to_the_answer_or_the_message_that_has_the_keyboard() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let f = Fixture::new(root.path())?;
+    let asked = json!({"questions":[{"question":"Why?","options":[{"label":"A"},{"label":"B"}]}]});
+    let item = f.ask("AskUserQuestion", asked);
+    let png = raster(ImageFormat::Png, 13, 17);
+    let files = [
+        file(root.path(), "메모.bin", b"notes")?,
+        file(root.path(), "shot.png", &png)?,
+    ];
+    let mut h = f.window(root.path());
+    image_paste::install_image_paste(&h.ctx);
+    until(&mut h, "the card", |h| says(h, "Why?"));
+    let paste = |h: &mut Window| {
+        image_paste::copy_files(&h.ctx, &files);
+        let event = clipboard::paste_event(&h.ctx, Some("메모.bin\nshot.png".into()), false);
+        h.input_mut().events.push(event.unwrap());
+        h.run_steps(3);
+    };
+    write(&mut h, FIELD, "See");
+    paste(&mut h);
+    until(&mut h, "the files", |h| {
+        says(h, "메모.bin · 5 B") && h.query_by_label_contains("shot.png · ").is_some()
+    });
+    assert!(h.state().documents.is_empty() && h.state().pictures.is_empty());
+    let composer = h.state().composer_input.unwrap();
+    h.ctx.memory_mut(|m| m.request_focus(composer));
+    h.run_steps(3);
+    paste(&mut h);
+    assert!(!h.state().documents.is_empty() && !h.state().pictures.is_empty());
+    assert_eq!(h.state().composer(), "");
+    press(&mut h, "Submit");
+    until(&mut h, "the answer", |_| f.answer(&item).is_some());
+    let answer = f.answer(&item).unwrap();
+    assert_eq!(brought(&answer, 0, &[b"notes", &png])?, "See");
+    Ok(())
+}
+
+#[test]
 fn a_card_is_not_changed_while_its_files_are_sent() -> io::Result<()> {
     let root = tempfile::tempdir()?;
     let f = Fixture::new(root.path())?;

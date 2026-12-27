@@ -532,6 +532,13 @@ pub struct Access {
     pub(crate) token: Option<String>,
 }
 
+impl Access {
+    /// Whether requests carry a sign-in, for which GitHub allows far more of them.
+    pub fn signed_in(&self) -> bool {
+        self.token.is_some()
+    }
+}
+
 /// Without the token.
 impl std::fmt::Debug for Access {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {

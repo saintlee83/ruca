@@ -11,13 +11,20 @@ contains no text. The application cannot reconstruct its position among
 earlier and later keystrokes after the next frame starts. On macOS, Linux
 and Windows, Ruca's terminal can opt into an empty paste event in that
 position and verify its target and clipboard ownership before saving an
-image. The hook records whether a viewport uses Wayland so mixed Linux
-sessions select the renderer’s backend. No native handle is retained.
+image. The hook also sees the text: a file manager puts the names of copied
+files there, and a widget that takes files gets the same empty event in
+their place. A paste that a menu requests goes the same way. The hook
+records whether a viewport uses Wayland so mixed Linux sessions select the
+renderer’s backend. No native handle is retained.
 
 Copy and Cut also lose their original key and modifiers during translation.
 An opted-in terminal can consume the matching physical key, repeat flag and
 event-time modifiers for one frame. Editors still receive ordinary Copy/Cut
 events. No clipboard contents are captured by this hook.
+
+Command+Option+C, or Ctrl+Alt+C elsewhere, is no Copy command but a key press
+like any other: the editor and Explorer have a shortcut on it, and Settings
+could not record it as long as it arrived without its key.
 
 If Wayland has no native file clipboard backend, an explicit Explorer
 copy requests a single keyed fingerprint of the text already on the

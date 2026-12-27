@@ -139,6 +139,12 @@ pub struct Settings {
     pub format_on_save: bool,
     /// Orca's editor font family for editors and diffs; empty follows the terminal font.
     pub editor_font_family: String,
+    /// Orca's editor typography, for diffs as well. No weight is the regular one of the editor's
+    /// own font, or that of the terminal's.
+    pub editor_font_size: f32,
+    pub editor_font_weight: String,
+    pub editor_line_height: f32,
+    pub editor_ligatures: crate::terminal::Ligatures,
     /// Orca's Default Markdown view: `source` or `preview`.
     pub markdown_view: String,
     /// Orca's Show Whitespace in the editor.
@@ -200,6 +206,8 @@ pub struct Settings {
     pub hidden_bots: Vec<String>,
     /// Orca's Default search engine for the browser's address bar.
     pub search_engine: String,
+    /// Orca's Default home page, which new browser tabs open; empty for an empty tab.
+    pub browser_home_page: String,
     /// Orca's Default zoom, in percent, for the embedded macOS pages.
     pub browser_default_zoom: u16,
     /// Optional idle interval for releasing untouched, hidden macOS pages.
@@ -552,6 +560,10 @@ impl Default for Settings {
             autosave_delay_ms: 1000,
             format_on_save: true,
             editor_font_family: String::new(),
+            editor_font_size: crate::editor_text::SIZE,
+            editor_font_weight: String::new(),
+            editor_line_height: 1.0,
+            editor_ligatures: crate::terminal::Ligatures::Off,
             diff_show_whitespace: false,
             diff_tree_visible: false,
             diff_word_wrap: false,
@@ -584,6 +596,7 @@ impl Default for Settings {
             onboarding_step: 0,
             checklist_hidden: false,
             search_engine: "google".to_owned(),
+            browser_home_page: String::new(),
             browser_default_zoom: 100,
             browser_idle_hours: None,
             bots_folded: false,

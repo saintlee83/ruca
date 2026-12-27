@@ -202,7 +202,7 @@ fn sign(mark: Mark) -> char {
 }
 
 /// The longest run of `sign` in `text`.
-fn longest(text: &str, sign: char) -> usize {
+pub(crate) fn longest(text: &str, sign: char) -> usize {
     text.split(|c| c != sign).map(str::len).max().unwrap_or(0)
 }
 

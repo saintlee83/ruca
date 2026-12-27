@@ -45,7 +45,12 @@ impl Colors {
             *self = Self::default();
             return;
         };
-        let theme = CodeTheme::from_style(ui.style());
+        // Not `from_style`: that is another one in each font, and the colors would be read again.
+        let theme = if ui.visuals().dark_mode {
+            CodeTheme::dark(12.)
+        } else {
+            CodeTheme::light(12.)
+        };
         if self.language != language || self.theme.as_ref() != Some(&theme) {
             *self = Self {
                 language: language.to_owned(),

@@ -479,7 +479,9 @@ fn switching_workspace_faces_under_the_same_font_id_invalidates_cached_measureme
         let mut replacement = egui::FontDefinitions::default();
         crate::terminal::register_fonts(
             &mut replacement,
-            Some(include_bytes!("../../../assets/Geist.ttf").to_vec()),
+            Some(egui::FontData::from_static(include_bytes!(
+                "../../../assets/Geist.ttf"
+            ))),
         );
         theme::set_editor_family(ctx, false);
         ctx.set_fonts(replacement);

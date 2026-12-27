@@ -31,7 +31,7 @@ const REACTIONS: [(&str, &str, &str); 8] = [
 
 #[derive(Default)]
 pub(super) struct Marks {
-    known: marks::Marks,
+    pub(super) known: marks::Marks,
     reading: Option<Job<marks::Marks>>,
     /// The comments whose reactions were asked for since the page was read.
     asked: HashSet<String>,
@@ -176,6 +176,11 @@ impl Marks {
         if let Some((_, problem)) = self.problem.as_ref().filter(|(at, _)| at == node) {
             ui.colored_label(theme::palette(ui.ctx()).destructive, problem);
         }
+    }
+
+    /// Whether the thread that starts with comment `root` is known to be resolved.
+    pub fn resolved(&self, root: &str) -> bool {
+        (self.known.threads.get(root)).is_some_and(|thread| thread.resolved)
     }
 
     /// Whether the thread that starts with comment `root` is resolved, and the button for it.

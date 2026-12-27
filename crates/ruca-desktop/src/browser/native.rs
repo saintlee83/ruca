@@ -117,6 +117,7 @@ struct Observer {
     // Identity only. A failure belonging to a superseded navigation must
     // never overwrite the state of its successor.
     current: Cell<*const WKNavigation>,
+    host: Rc<Host>,
 }
 
 define_class!(
@@ -130,7 +131,7 @@ define_class!(
     unsafe impl NSObjectProtocol for RucaBrowserNavigation {}
 
     impl RucaBrowserNavigation {
-        // Forward everything except the three extra callbacks below to
+        // Forward everything except the four extra callbacks below to
         // wry. In particular it still decides all navigation and downloads.
         #[unsafe(method(respondsToSelector:))]
         fn responds(&self, selector: Sel) -> bool {
@@ -163,7 +164,12 @@ define_class!(
         #[unsafe(method(webView:didStartProvisionalNavigation:))]
         fn starting(&self, view: &WKWebView, navigation: Option<&WKNavigation>) {
             self.ivars().current.set(navigation.map_or(std::ptr::null(),std::ptr::from_ref));
-            self.ivars().sink.tell(Told::Provisional(address(view)));
+            self.ivars().sink.tell(Told::Provisional(address(view), self.ivars().host.form.get()));
+        }
+
+        #[unsafe(method(webView:didReceiveServerRedirectForProvisionalNavigation:))]
+        fn redirected(&self, view: &WKWebView, _navigation: Option<&WKNavigation>) {
+            self.ivars().sink.tell(Told::Redirected(address(view), self.ivars().host.form.get()));
         }
 
         #[unsafe(method(webView:didFailProvisionalNavigation:withError:))]
@@ -248,6 +254,7 @@ impl Native {
             clicked: Box::new(move || clicks.clicked()),
             local,
             alone: false,
+            form: Cell::default(),
         });
         // The delegate that follows keeps this one.
         let _links = RucaBrowserLinks::install(view, host.clone())?;
@@ -258,6 +265,7 @@ impl Native {
             original,
             sink: sink.clone(),
             current: Cell::new(std::ptr::null()),
+            host: host.clone(),
         });
         let observer: Retained<RucaBrowserNavigation> = unsafe { msg_send![super(this), init] };
         unsafe { web.setNavigationDelegate(Some(ProtocolObject::from_ref(&*observer))) };

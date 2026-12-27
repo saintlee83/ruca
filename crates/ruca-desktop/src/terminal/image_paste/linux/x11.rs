@@ -168,7 +168,7 @@ fn receive(
     }
 }
 
-pub(super) fn offer() -> io::Result<Option<Reader>> {
+pub(super) fn offer(pick: super::Pick) -> io::Result<Option<Reader>> {
     let (connection, screen) = RustConnection::connect(None).map_err(io::Error::other)?;
     let window = connection.generate_id().map_err(io::Error::other)?;
     let root = connection.setup().roots[screen].root;
@@ -246,7 +246,7 @@ pub(super) fn offer() -> io::Result<Option<Reader>> {
             Ok(String::from_utf8_lossy(&reply.name).into_owned())
         })
         .collect::<io::Result<Vec<_>>>()?;
-    let Some(index) = super::select(&names) else {
+    let Some(index) = pick(&names) else {
         return Ok(None);
     };
     let target = ids[index];

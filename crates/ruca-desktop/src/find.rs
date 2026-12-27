@@ -3,14 +3,21 @@
 use crate::controls;
 use crate::icons::Icon;
 use crate::theme;
-use eframe::egui::{self, Ui, text::LayoutJob};
+use eframe::egui::{
+    self, Ui,
+    text::{CCursor, CCursorRange, LayoutJob},
+};
 use std::ops::Range;
 use std::sync::{Arc, Weak};
+
+/// The longest text that is taken from the document into the query, in bytes. A file can be a
+/// single line.
+pub const LONGEST: usize = 2_000;
 
 /// A search, by what it asked for and the layout of the text it was made in.
 #[derive(Clone)]
 struct Search {
-    asked: (String, [bool; 3]),
+    asked: (String, [bool; 4]),
     text: Weak<LayoutJob>,
     found: Arc<Vec<Range<usize>>>,
 }
@@ -19,15 +26,17 @@ struct Search {
 pub struct Find {
     pub query: String,
     pub replacement: String,
-    /// The match stepped to last, as a byte range of the document.
-    pub current: Option<Range<usize>>,
-    /// The byte the editor's cursor was at when it was last drawn.
-    pub cursor: usize,
+    /// What the editor has selected, or where its cursor is, in bytes of the document.
+    pub cursor: Range<usize>,
     /// Orca's Match Case, Match Whole Word, Use Regular Expression and Preserve Case.
     pub case: bool,
     pub word: bool,
     pub regex: bool,
     pub preserve_case: bool,
+    /// The query was taken from the text, in which `:42` is no line to go to.
+    literal: bool,
+    /// The field to give the keyboard to next: the replacement's, or the query's.
+    pub focus: Option<bool>,
     last: Option<Search>,
 }
 
@@ -111,7 +120,8 @@ impl Find {
             regex::escape(&self.query)
         };
         let body = if self.word {
-            format!(r"\b(?:{body})\b")
+            // As the search through files does it: `call()` ends where no word goes on, too.
+            format!(r"\b{{start-half}}(?:{body})\b{{end-half}}")
         } else {
             body
         };
@@ -123,10 +133,25 @@ impl Find {
             .build()
     }
 
+    /// Searches for `text`, which was selected in the document.
+    pub fn take(&mut self, text: &str) {
+        self.query = if self.regex {
+            regex::escape(text)
+        } else {
+            text.to_owned()
+        };
+        self.literal = true;
+    }
+
+    /// The line to go to that was typed instead of a text.
+    pub fn line(&self) -> Option<usize> {
+        line_query(&self.query).filter(|_| !self.literal)
+    }
+
     /// The byte ranges of `text` the query finds; none for a line query or a pattern that
     /// does not compile.
     pub fn found(&self, text: &str) -> Vec<Range<usize>> {
-        if self.query.is_empty() || line_query(&self.query).is_some() {
+        if self.query.is_empty() || self.line().is_some() {
             return vec![];
         }
         let Ok(pattern) = self.pattern() else {
@@ -141,6 +166,12 @@ impl Find {
             .collect()
     }
 
+    /// What decides which matches there are, apart from the text.
+    pub fn asked(&self) -> (String, [bool; 4]) {
+        let options = [self.case, self.word, self.regex, self.literal];
+        (self.query.clone(), options)
+    }
+
     /// The same, kept while neither the question nor the text changes. `laid` is the
     /// layout of `text`, if it has one yet.
     pub fn found_in(
@@ -148,7 +179,7 @@ impl Find {
         text: &str,
         laid: Option<&Arc<LayoutJob>>,
     ) -> Arc<Vec<Range<usize>>> {
-        let asked = (self.query.clone(), [self.case, self.word, self.regex]);
+        let asked = self.asked();
         if let (Some(laid), Some(last)) = (laid, &self.last)
             && last.asked == asked
             && last.text.as_ptr() == Arc::as_ptr(laid)
@@ -169,10 +200,9 @@ impl Find {
         self.last = None;
     }
 
-    /// What a match is replaced with: a regular expression's groups filled in, and the
-    /// match's casing kept with Preserve Case.
-    /// What replaces the match at `range` of `text`. A regex's groups are read from the
-    /// whole text there, so what the pattern reads around its match still holds.
+    /// What replaces the match at `range` of `text`: a regular expression's groups filled in,
+    /// and the match's casing kept with Preserve Case. The groups are read from the whole
+    /// text there, so what the pattern reads around its match still holds.
     /// `pattern` is the search compiled once for the whole replacement; none for plain text.
     fn replacement_for(
         &self,
@@ -205,63 +235,38 @@ impl Find {
         }
     }
 
-    /// Moves to the match after or before the current one, or the cursor when no match is
-    /// current, and wraps around at the ends.
+    /// Which of the matches is the one selected in the document.
+    pub fn current(&self, found: &[Range<usize>]) -> Option<usize> {
+        let at = found.binary_search_by_key(&self.cursor.start, |m| m.start);
+        at.ok().filter(|at| found[*at] == self.cursor)
+    }
+
+    /// Moves to the match after or before what is selected, and wraps around at the ends.
     pub fn step(&mut self, found: &[Range<usize>], forward: bool) -> Option<Range<usize>> {
-        let from = match &self.current {
-            Some(current) if found.contains(current) => {
-                if forward {
-                    current.end
-                } else {
-                    current.start
-                }
-            }
-            _ => self.cursor,
-        };
         let next = if forward {
-            found.iter().find(|m| m.start >= from).or(found.first())
+            let next = found.partition_point(|m| m.start < self.cursor.end);
+            found.get(next).or(found.first())
         } else {
-            found.iter().rev().find(|m| m.end <= from).or(found.last())
-        };
-        self.current = next.cloned();
-        self.current.clone()
+            let next = found.partition_point(|m| m.end <= self.cursor.start);
+            found[..next].last().or(found.last())
+        }?;
+        self.cursor = next.clone();
+        Some(next.clone())
     }
 
-    /// Replaces the current match and moves to the next one. Without a current match it only
-    /// moves, so the first press shows what the second will change.
-    pub fn replace(&mut self, text: &mut String) -> Option<Range<usize>> {
-        let found = self.found(text);
-        if let Some(current) = self.current.take().filter(|c| found.contains(c)) {
-            let pattern = self.regex.then(|| self.pattern().ok()).flatten();
-            let with = self.replacement_for(pattern.as_ref(), text, current.clone());
-            text.replace_range(current.clone(), &with);
-            self.cursor = current.start + with.len();
-        }
-        let found = self.found(text);
-        self.step(&found, true)
-    }
-
-    /// Replaces every match and reports how many there were.
-    pub fn replace_all(&mut self, text: &mut String) -> usize {
-        let found = self.found(text);
-        // Each replacement is read from the text as it was, before any of them is made.
+    /// What `matches` of `text` are replaced with. Each is read from the text as it is, before
+    /// any of them is replaced.
+    pub fn replacements(
+        &self,
+        text: &str,
+        matches: &[Range<usize>],
+    ) -> Vec<(Range<usize>, String)> {
         let pattern = self.regex.then(|| self.pattern().ok()).flatten();
-        let replaced: Vec<String> = found
-            .iter()
-            .map(|range| self.replacement_for(pattern.as_ref(), text, range.clone()))
-            .collect();
-        // In one pass: moving the rest of a large file for each match would freeze the window.
-        let mut out = String::with_capacity(text.len());
-        let mut at = 0;
-        for (range, with) in found.iter().zip(replaced) {
-            out.push_str(&text[at..range.start]);
-            out.push_str(&with);
-            at = range.end;
-        }
-        out.push_str(&text[at..]);
-        *text = out;
-        self.current = None;
-        found.len()
+        let with = |range: &Range<usize>| {
+            let with = self.replacement_for(pattern.as_ref(), text, range.clone());
+            (range.clone(), with)
+        };
+        matches.iter().map(with).collect()
     }
 
     /// Draws the bar over the editor and reports what was asked for.
@@ -275,6 +280,22 @@ impl Find {
                 m.surrender_focus(replace_id);
             });
         }
+        if let Some(replacement) = self.focus.take()
+            && focused
+        {
+            let (id, text) = if replacement {
+                (replace_id, &self.replacement)
+            } else {
+                (query_id, &self.query)
+            };
+            ui.memory_mut(|m| m.request_focus(id));
+            // What is typed next takes the place of what is there.
+            let mut state = egui::TextEdit::load_state(ui.ctx(), id).unwrap_or_default();
+            let all = [0, text.chars().count()].map(CCursor::new);
+            let all = CCursorRange::two(all[0], all[1]);
+            state.cursor.set_char_range(Some(all));
+            state.store(ui.ctx(), id);
+        }
         let mut step = None;
         controls::bar(ui, 30.0, 8.0, p.card, |ui| {
             ui.spacing_mut().item_spacing.x = 4.0;
@@ -286,20 +307,15 @@ impl Find {
                     .hint_text("Find, or :line")
                     .desired_width(180.0),
             );
+            self.literal &= !field.changed();
             // Orca's toggles beside the field.
-            let mut changed = field.changed();
             for (on, short, name) in [
                 (&mut self.case, "Aa", "Match Case"),
                 (&mut self.word, "ab", "Match Whole Word"),
                 (&mut self.regex, ".*", "Use Regular Expression"),
             ] {
-                changed |= ui
-                    .toggle_value(on, egui::RichText::new(short).monospace().size(11.0))
-                    .on_hover_text(name)
-                    .changed();
-            }
-            if changed {
-                self.current = None;
+                ui.toggle_value(on, egui::RichText::new(short).monospace().size(11.0))
+                    .on_hover_text(name);
             }
             // The bar opens with the keyboard in it, and Enter keeps it there.
             if field.lost_focus() && enter {
@@ -308,12 +324,8 @@ impl Find {
             } else if focused && !field.has_focus() && ui.memory(|m| m.focused().is_none()) {
                 field.request_focus();
             }
-            let position = self
-                .current
-                .as_ref()
-                .and_then(|current| found.iter().position(|m| m == current));
-            let count = match (position, found.len()) {
-                _ if self.query.is_empty() || line_query(&self.query).is_some() => String::new(),
+            let count = match (self.current(found), found.len()) {
+                _ if self.query.is_empty() || self.line().is_some() => String::new(),
                 _ if self.regex && self.pattern().is_err() => "Invalid regular expression".into(),
                 (_, 0) => "No results".into(),
                 (Some(at), total) => format!("{} of {total}", at + 1),
@@ -370,33 +382,74 @@ impl Find {
 mod tests {
     use super::*;
 
+    /// Where the matches begin and end.
+    fn places(find: &Find, text: &str) -> Vec<(usize, usize)> {
+        let found = find.found(text);
+        found.iter().map(|at| (at.start, at.end)).collect()
+    }
+
+    fn replace_all(find: &Find, text: &mut String) -> usize {
+        let all = find.replacements(text, &find.found(text));
+        let count = all.len();
+        let ctx = egui::Context::default();
+        crate::workbench::typing::change(&ctx, egui::Id::NULL, text, all, None);
+        count
+    }
+
     #[test]
-    fn matches_step_wrap_and_are_replaced_one_at_a_time_or_all_at_once() {
-        let mut text = String::from("Añ one\nONE two\none\n");
+    fn matches_step_from_the_selection_and_wrap() {
+        let text = "Añ one\nONE two\none\n";
         let mut find = Find {
             query: "one".into(),
-            replacement: "three".into(),
             ..Default::default()
         };
-        let found = find.found(&text);
+        let found = find.found(text);
         // Offsets are bytes: `ñ` takes two.
         assert_eq!(found, [4..7, 8..11, 16..19]);
-        find.cursor = 9;
+        find.cursor = 9..9;
+        assert_eq!(find.current(&found), None);
         assert_eq!(find.step(&found, true), Some(16..19));
+        assert_eq!(find.current(&found), Some(2));
         assert_eq!(find.step(&found, true), Some(4..7));
         assert_eq!(find.step(&found, false), Some(16..19));
+        assert_eq!(find.step(&found, false), Some(8..11));
+        // It goes on from wherever the cursor is put meanwhile, on either side of a selection.
+        find.cursor = 5..17;
+        assert_eq!(find.clone().step(&found, true), Some(4..7));
+        assert_eq!(find.step(&found, false), Some(16..19));
         assert_eq!(find.step(&[], true), None);
-
-        // The first press only shows the match; the next one changes it and moves on.
-        find.cursor = 0;
-        assert_eq!(find.replace(&mut text), Some(4..7));
-        assert_eq!(text, "Añ one\nONE two\none\n");
-        assert_eq!(find.replace(&mut text), Some(10..13));
-        assert_eq!(text, "Añ three\nONE two\none\n");
-        assert_eq!(find.replace_all(&mut text), 2);
-        assert_eq!(text, "Añ three\nthree two\nthree\n");
         find.query.clear();
-        assert!(find.found(&text).is_empty());
+        assert!(find.found(text).is_empty());
+    }
+
+    #[test]
+    fn a_whole_word_can_begin_or_end_with_a_sign() {
+        let mut find = Find {
+            query: "call()".into(),
+            word: true,
+            ..Default::default()
+        };
+        assert_eq!(places(&find, "call(); recall() call()x"), [(0, 6)]);
+        find.query = "$call".into();
+        assert_eq!(places(&find, "$call $calls 1$call"), [(0, 5)]);
+        find.query = "한글".into();
+        assert_eq!(places(&find, "한글, 한글을"), [(0, 6)]);
+    }
+
+    #[test]
+    fn a_text_taken_from_the_document_is_found_as_it_is() {
+        let mut find = Find::default();
+        find.take(":80");
+        assert_eq!(find.line(), None);
+        assert_eq!(places(&find, "host:80"), [(4, 7)]);
+        find.regex = true;
+        find.take("a.b(");
+        assert_eq!(places(&find, "axb( a.b("), [(5, 9)]);
+        // The longest one that is taken still makes a pattern.
+        find.regex = false;
+        let longest = "Kß".repeat(LONGEST / 3);
+        find.take(&longest);
+        assert_eq!(find.found(&longest).len(), 1);
     }
 
     #[test]
@@ -423,31 +476,27 @@ mod tests {
         find.query = "e(rr)or".into();
         find.replacement = "f$1y".into();
         find.preserve_case = true;
-        assert_eq!(find.replace_all(&mut text), 3);
+        assert_eq!(replace_all(&find, &mut text), 3);
         assert_eq!(text, "Frry frry FRRY");
         // A pattern that reads around its match keeps that reading when it replaces.
         find.preserve_case = false;
         find.query = r"\B(foo)".into();
         find.replacement = "bar".into();
         let mut text = String::from("xfoo foo");
-        assert_eq!(find.replace_all(&mut text), 1);
+        assert_eq!(replace_all(&find, &mut text), 1);
         assert_eq!(text, "xbar foo");
-        let mut text = String::from("xfoo");
-        find.replace(&mut text);
-        find.replace(&mut text);
-        assert_eq!(text, "xbar");
     }
 
     #[test]
     fn replacing_many_matches_in_a_large_file_takes_one_pass() {
         let mut text = "a ".repeat(crate::document::MAX_BYTES / 4);
-        let mut find = Find {
+        let find = Find {
             query: "a".into(),
             replacement: "bcd".into(),
             ..Default::default()
         };
         let start = std::time::Instant::now();
-        let count = find.replace_all(&mut text);
+        let count = replace_all(&find, &mut text);
         assert_eq!(count, crate::document::MAX_BYTES / 4);
         assert_eq!(text, "bcd ".repeat(count));
         // One move of the rest for each match took minutes.
@@ -456,14 +505,14 @@ mod tests {
 
     #[test]
     fn a_line_s_end_is_found_before_either_line_ending() {
-        let mut find = Find {
+        let find = Find {
             query: "(one).*$".into(),
             regex: true,
             replacement: "$1".into(),
             ..Default::default()
         };
         let mut text = String::from("one x\r\none y\n");
-        assert_eq!(find.replace_all(&mut text), 2);
+        assert_eq!(replace_all(&find, &mut text), 2);
         assert_eq!(text, "one\r\none\n");
     }
 

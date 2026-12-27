@@ -41,7 +41,7 @@ fn bind(h: &mut Window, key: Key, modifiers: Modifiers) {
         .insert(shortcuts::name(action), chord.into());
 }
 
-fn fixture(root: &Path) -> io::Result<Window> {
+pub(super) fn fixture(root: &Path) -> io::Result<Window> {
     let repo = root.join("project");
     fs::create_dir(&repo)?;
     git(&repo, &["init", "-q", "-b", "main"]);
@@ -68,7 +68,7 @@ fn fixture(root: &Path) -> io::Result<Window> {
     Ok(h)
 }
 
-fn wait(h: &mut Window, text: &str) {
+pub(super) fn wait(h: &mut Window, text: &str) {
     let deadline = Instant::now() + Duration::from_secs(10);
     let mut was_visible = false;
     loop {
@@ -89,7 +89,7 @@ fn wait(h: &mut Window, text: &str) {
     }
 }
 
-fn toggle(h: &mut Window) {
+pub(super) fn toggle(h: &mut Window) {
     h.key_press(Key::F8);
     h.run_steps(3);
 }

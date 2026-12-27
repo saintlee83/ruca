@@ -118,7 +118,7 @@ fn only_the_toolbar_starts_the_picker_and_anything_else_ends_it() -> io::Result<
     let ends: [fn(&mut Window, &Sender<Told>); 5] = [
         |h, _| h.key_press(Key::Escape),
         |_, tx| tx.send(Told::Shortcut(Action::StopPicking)).unwrap(),
-        |_, tx| tx.send(Told::Provisional(None)).unwrap(),
+        |_, tx| tx.send(Told::Provisional(None, false)).unwrap(),
         |h, _| {
             // The window's own frame does this for a tab that was not drawn.
             for tabs in h.state_mut().benches.values_mut() {
@@ -692,7 +692,7 @@ fn a_page_that_goes_on_or_gives_no_picture_starts_no_drawing() -> io::Result<()>
     let mut h = window(root.path())?;
     let (path, id, tx) = page(&mut h, "https://example.org/a");
     for end in [
-        Told::Provisional(None),
+        Told::Provisional(None, false),
         Told::Captured(0, None),
         Told::Shortcut(Action::StopPicking),
     ] {

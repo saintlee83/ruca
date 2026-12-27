@@ -1,30 +1,43 @@
-//! Orca's Open commit in browser, from the menus of the history and of the graph.
+//! Orca's Open commit in browser, from the menus of the history and of the graph, and its Copy
+//! Remote URL of the editor's gutter.
 use crate::{job::Job, toast};
 use eframe::egui::{Context, Id, OpenUrl, Ui};
 use ruca_workspace::index::hosted::published_commit_url;
 use std::{
+    io,
     path::Path,
     sync::{Arc, Mutex},
 };
 
-type Asked = Arc<Mutex<Job<String>>>;
+/// The search for an address, which is copied or else opened.
+type Asked = (Arc<Mutex<Job<String>>>, bool);
 
 fn asked() -> Id {
     Id::new("open-commit-in-browser")
 }
 
+pub(crate) fn ask(
+    ctx: &Context,
+    copy: bool,
+    find: impl FnOnce() -> io::Result<String> + Send + 'static,
+) {
+    let job = Arc::new(Mutex::new(Job::start(ctx, find)));
+    ctx.data_mut(|d| d.insert_temp::<Asked>(asked(), (job, copy)));
+}
+
 pub(super) fn menu_item(ui: &mut Ui, path: &Path, commit: &str) {
     if ui.button("Open commit in browser").clicked() {
         let (path, commit) = (path.to_owned(), commit.to_owned());
-        let job = Job::start(ui.ctx(), move || published_commit_url(&path, &commit));
-        ui.data_mut(|d| d.insert_temp::<Asked>(asked(), Arc::new(Mutex::new(job))));
+        ask(ui.ctx(), false, move || {
+            published_commit_url(&path, &commit)
+        });
         ui.close();
     }
 }
 
-/// Opens the page asked for last, once Git told which remote has the commit.
+/// Opens or copies the page asked for last, once Git told which remote has the commit.
 pub(crate) fn open_asked(ctx: &Context) {
-    let Some(job) = ctx.data(|d| d.get_temp::<Asked>(asked())) else {
+    let Some((job, copy)) = ctx.data(|d| d.get_temp::<Asked>(asked())) else {
         return;
     };
     let Some(found) = job.lock().unwrap().poll() else {
@@ -32,6 +45,7 @@ pub(crate) fn open_asked(ctx: &Context) {
     };
     ctx.data_mut(|d| d.remove::<Asked>(asked()));
     match found {
+        Ok(url) if copy => toast::copy(ctx, url, "remote URL"),
         Ok(url) => ctx.open_url(OpenUrl::new_tab(url)),
         Err(error) => toast::info(ctx, error.to_string()),
     }

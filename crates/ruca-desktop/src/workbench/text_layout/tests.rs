@@ -317,7 +317,7 @@ fn painted(
             let job = kept.layout.as_ref().unwrap().galley.job.clone();
             kept.colors.update(ui, &job, Some(language));
             let shown = paint::rows_in_view(&output, ui.clip_rect());
-            kept.paint(ui, field, &output, shown);
+            kept.paint(ui, field, &output, shown, false);
             let ours = ui.ctx().graphics(|layers| {
                 let list = layers.get(ui.layer_id()).unwrap();
                 list.all_entries().find_map(|entry| match &entry.shape {
@@ -423,7 +423,7 @@ fn of_a_long_row_only_what_is_in_view_is_painted_and_where_egui_paints_it() {
                     .layouter(&mut layouter)
                     .show(ui);
                 let clip = output.text_clip_rect.expand(1.).intersect(ui.clip_rect());
-                kept.paint(ui, field, &output, 0..2);
+                kept.paint(ui, field, &output, 0..2, false);
                 let whole = egui_s(ui, &text, f32::INFINITY);
                 let ours = ui.ctx().graphics(|layers| {
                     let list = layers.get(ui.layer_id()).unwrap();

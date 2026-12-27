@@ -357,7 +357,8 @@ pub enum ReviewAction<'a> {
         commit: &'a str,
         file: &'a str,
         line: u32,
-        start: Option<u32>,
+        /// The first line of several, and whether it is counted on the old side.
+        start: Option<(u32, bool)>,
         left: bool,
         body: &'a str,
     },
@@ -407,18 +408,17 @@ impl ReviewAction<'_> {
                     || file.contains('\0')
                     || file.split('/').any(|s| matches!(s, "" | "." | ".."))
                     || line == 0
-                    || start.is_some_and(|n| n == 0 || n >= line)
+                    || start.is_some_and(|(n, old)| n == 0 || old == left && n >= line)
                 {
                     return Err(invalid(
                         "Expected a relative PR file path and positive diff lines in ascending order",
                     ));
                 }
-                let side = if left { "LEFT" } else { "RIGHT" };
-                let mut data =
-                    json!({"commit_id":commit, "path":file, "line":line, "side":side, "body":body});
-                if let Some(start) = start {
+                let side = |left| if left { "LEFT" } else { "RIGHT" };
+                let mut data = json!({"commit_id":commit, "path":file, "line":line, "side":side(left), "body":body});
+                if let Some((start, old)) = start {
                     data["start_line"] = start.into();
-                    data["start_side"] = side.into();
+                    data["start_side"] = side(old).into();
                 }
                 ("comments".to_owned(), Some(data))
             }
@@ -828,8 +828,14 @@ mod tests {
             left: true,
             body: "first\nsecond",
         };
-        assert!(inline(Some(8)).payload(12).is_err());
-        let (suffix, payload) = inline(Some(6)).payload(12).unwrap();
+        assert!(inline(Some((8, true))).payload(12).is_err());
+        let (_, mixed) = inline(Some((9, false))).payload(12).unwrap();
+        let mixed = mixed.unwrap();
+        assert_eq!(
+            (&mixed["start_line"], &mixed["start_side"]),
+            (&json!(9), &json!("RIGHT"))
+        );
+        let (suffix, payload) = inline(Some((6, true))).payload(12).unwrap();
         assert_eq!(suffix, "/12/comments");
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let base = format!(
