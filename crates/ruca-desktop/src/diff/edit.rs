@@ -4,6 +4,7 @@ use super::{DiffView, Line, alignment, locate, ranges};
 use crate::toast;
 use eframe::egui::{self, Context, Key, Modifiers};
 use ruca_workspace::comparison::file::Source;
+use std::collections::HashMap;
 
 /// What a diff offers of this.
 #[derive(Clone, Copy)]
@@ -76,21 +77,42 @@ impl Edit {
         let now: Vec<_> = text.split('\n').map(ranges::bare).collect();
         let at = self.known.partition_point(|(line, _)| *line < self.line);
         let still = |(line, text): &(usize, String)| now.get(line - 1) == Some(&text.as_str());
-        if self.known.iter().take(at + 1).all(still) {
+        // Where the diff leaves out lines above, others like these can have come to their place.
+        let all_above = at + 1 == self.line;
+        let checked = if all_above { at + 1 } else { self.known.len() };
+        if self.known.iter().take(checked).all(still) {
             return (self.line.min(now.len()), true);
         }
-        let known: Vec<_> = self.known.iter().map(|(_, text)| text.as_str()).collect();
-        let pairs = alignment::matches(&known, &now);
-        let after = pairs.partition_point(|(old, _)| *old < at);
-        // As far below the last line before it that is still there, but not beyond the next one.
-        let above = after.checked_sub(1).map(|i| pairs[i]);
-        let mut to = above.map_or(at, |(old, new)| new + at - old);
-        if let Some((old, new)) = pairs.get(after) {
-            to = if *old == at { *new } else { to.min(*new) };
-        }
-        let to = to.min(now.len() - 1);
-        (to + 1, known.get(at).is_none_or(|text| now[to] == *text))
+        // What is there only once, before and now, says how far the lines around it moved.
+        let (from, before) = once(self.known.iter().map(|(line, text)| (line - 1, &**text)));
+        let (to, after) = once(now.iter().copied().enumerate());
+        let pairs = alignment::matches(&before, &after);
+        let pairs: Vec<_> = pairs.iter().map(|(a, b)| (from[*a], to[*b])).collect();
+        let line = self.line - 1;
+        let next = pairs.partition_point(|(old, _)| *old < line);
+        let above = next.checked_sub(1).map(|i| pairs[i]);
+        let below = pairs.get(next).copied();
+        let near = [above, below].into_iter().flatten();
+        let near = near.min_by_key(|(old, _)| old.abs_diff(line));
+        let guess = near.map_or(line, |(old, new)| (new + line).saturating_sub(old));
+        let last = below.map_or(now.len() - 1, |(_, new)| new);
+        let first = above.map_or(0, |(_, new)| new + 1);
+        let text = self.known.get(at).filter(|known| known.0 == self.line);
+        let same = (first..=last).filter(|to| text.is_some_and(|(_, text)| now[*to] == *text));
+        let same = same.min_by_key(|to| to.abs_diff(guess));
+        let to = same.unwrap_or(guess.clamp(first.min(last), last));
+        (to + 1, same.is_some() || text.is_none())
     }
+}
+
+/// The lines that no other is like, each after its place.
+fn once<'a>(lines: impl Iterator<Item = (usize, &'a str)>) -> (Vec<usize>, Vec<&'a str>) {
+    let lines: Vec<_> = lines.collect();
+    let mut count = HashMap::new();
+    for (_, text) in &lines {
+        *count.entry(*text).or_insert(0) += 1;
+    }
+    lines.into_iter().filter(|l| count[l.1] == 1).unzip()
 }
 
 impl DiffView {
@@ -150,7 +172,11 @@ impl DiffView {
         let (header, path, ..) = self.files.first()?;
         let line = |at| Some(locate(&self.text, &self.lines, at, Some(path))?.1);
         let line = if asked == *header {
-            let first = || line(self.projection.next(None, true)?.0);
+            let first = || {
+                let shown = self.projection.next(None, true).map(|change| change.0);
+                // Changed spaces alone can be left out of what is shown.
+                line(shown.or_else(|| super::changes(&self.lines).first().copied())?)
+            };
             self.at.and_then(line).or_else(first)?
         } else {
             line(asked)?
@@ -163,11 +189,19 @@ impl DiffView {
     }
 }
 
-/// Enter goes on in the editor with the change that F7 went to, read as that key is.
+/// Enter goes on in the editor with the change that F7 went to, read as that key is. Called in
+/// every frame: a field above that the same Enter ends has given up the keyboard by now.
 pub(super) fn pressed(ui: &egui::Ui, active: bool) -> bool {
+    let free = ui.memory(|memory| memory.focused().is_none() && memory.top_modal_layer().is_none())
+        && !egui::Popup::is_any_open(ui.ctx());
+    let (id, frame) = (ui.id().with("enter-edits"), ui.ctx().cumulative_frame_nr());
+    let before = ui.data(|data| data.get_temp::<u64>(id));
+    if free {
+        ui.data_mut(|data| data.insert_temp(id, frame));
+    }
     active
-        && ui.memory(|memory| memory.focused().is_none() && memory.top_modal_layer().is_none())
-        && !egui::Popup::is_any_open(ui.ctx())
+        && free
+        && before.is_some_and(|before| before + 1 == frame)
         && ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Enter))
 }
 

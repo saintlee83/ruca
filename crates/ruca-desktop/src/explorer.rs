@@ -630,14 +630,23 @@ impl Explorer {
     /// The name of a file as the tree has it. Git can tell it in other letter case, or with
     /// Hangul composed that the disk keeps in parts, and one file must not open twice.
     pub(crate) fn spelled(&self, path: &Path) -> PathBuf {
-        let on_disk = || {
+        let names = |path: &Path| path.iter().map(copy::reserved_name).collect::<Vec<_>>();
+        let on_disk = |path: &Path| {
+            // A link is not followed, wherever it leads.
+            let found = self.root.symlink_metadata(path);
+            found.ok().filter(|found| found.is_file())?;
             let full = self.path.join(path).canonicalize().ok()?;
             let inside = full.strip_prefix(self.path.canonicalize().ok()?).ok()?;
-            let names = |path: &Path| path.iter().map(copy::reserved_name).collect::<Vec<_>>();
-            // Not where a link leads.
             (names(inside) == names(path)).then(|| inside.to_owned())
         };
-        on_disk().unwrap_or_else(|| path.to_owned())
+        let Some(file) = on_disk(path) else {
+            return path.to_owned();
+        };
+        // It can be open already, by the name that Git gave.
+        let open = self.documents.iter().map(|doc| &doc.path);
+        let mut open = open.filter(|open| names(open) == names(path));
+        let open = open.find(|open| on_disk(open).as_ref() == Some(&file));
+        open.cloned().unwrap_or(file)
     }
 
     /// The same because the user asked for it, who is told when the workspace cannot be read.

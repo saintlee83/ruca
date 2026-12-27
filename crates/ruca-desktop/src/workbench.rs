@@ -675,8 +675,8 @@ impl Desktop {
                 tabs.list.push(Tab::File(document.path.clone()));
             }
         }
-        // Only visible editors need a live Git read or an aligned display.
-        // A hidden tab retains its mode and rechecks HEAD when shown again.
+        // Only visible editors need a live Git read. A hidden tab retains
+        // what it showed and rechecks HEAD when shown again.
         let secondary = tabs.beside();
         for (file, mode) in &mut tabs.changes {
             if ![Some(tabs.front), secondary]

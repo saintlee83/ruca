@@ -1044,6 +1044,9 @@ impl Stack {
                         let place = Place::Below(line, below, distance);
                         self.goal = Some(Goal { section: i, place });
                     }
+                    if let Some((_, line)) = self.at.as_mut().filter(|at| at.0 == i) {
+                        *line = read.view.moved_change(&old, *line);
+                    }
                     read.view.restore_sections(&old, truncated, read.truncated);
                     read.view.keep_pictures(&mut old);
                     read.view
@@ -1246,9 +1249,10 @@ impl Stack {
             let forward = !ui.input(|i| i.modifiers.shift);
             self.step(&ctx, forward);
         }
-        if let Some((i, line)) = self.at
+        let there = (self.at).is_some_and(|(i, _)| self.sections[i].view.is_some());
+        if edit::pressed(ui, active && there)
+            && let Some((i, line)) = self.at
             && let Some(view) = &mut self.sections[i].view
-            && edit::pressed(ui, active)
         {
             (view.at, view.editing) = (Some(line), Some(0));
             self.edit = view.take_edit(&ctx);
@@ -1624,13 +1628,18 @@ impl DiffView {
         (below <= now.len() && after.all(same)).then(|| now.len() - below)
     }
 
+    /// The same for the change last gone to. If it changed as well, it is the nearest one now.
+    fn moved_change(&self, old: &Self, at: usize) -> usize {
+        let near = || (super::changes(&self.lines).into_iter()).min_by_key(|c| c.abs_diff(at));
+        self.moved_line(old, at).or_else(near).unwrap_or(at)
+    }
+
     /// Has the lines of the patch before at the same place, in a tab of one file.
     pub(crate) fn stay(&mut self, old: &Self) {
-        let moved = |line| self.moved_line(old, line);
-        let at = old.at.map(|at| moved(at).unwrap_or(at));
+        let at = old.at.map(|at| self.moved_change(old, at));
         let Some((_, offset)) = old.place else { return };
         let top = old.line_at(offset - 8.0);
-        let kept = top.and_then(|(line, top)| Some((moved(line)?, offset - top)));
+        let kept = top.and_then(|(line, top)| Some((self.moved_line(old, line)?, offset - top)));
         (self.at, self.reveal, self.kept) = (at, None, kept);
     }
 

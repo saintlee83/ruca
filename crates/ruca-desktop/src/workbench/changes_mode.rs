@@ -8,7 +8,7 @@ use crate::{document::Document, job::Job, tabs::Tabs};
 use egui::{Context, Id, Ui};
 use layout::Display;
 use ruca_workspace::comparison::{editor, file::valid_path};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 pub(super) fn available(root: &Path, doc: &Document, untitled: bool) -> bool {
     if untitled || doc.read_only || !valid_path(&crate::slash_path(&doc.path)) {
@@ -133,6 +133,8 @@ pub(crate) struct Mode {
     /// The editor was sent to a place in the text, which shows once Git has read, and not the
     /// first change.
     pub sought: bool,
+    /// What Git calls the file, if a diff told it. The disk can spell the name in another way.
+    named: Option<PathBuf>,
 }
 
 struct Head {
@@ -143,13 +145,10 @@ struct Head {
 }
 
 impl Mode {
-    /// Lets go of what a view out of sight does not need. It comes back where it was.
+    /// Ends the read of a view out of sight, and asks Git again once it is back. What it showed
+    /// stays until then: with fewer rows it could not come back where it was.
     pub(crate) fn rest(&mut self) {
-        *self = Self {
-            shown: self.shown,
-            sought: self.sought,
-            ..Default::default()
-        };
+        (self.generation, self.job) = (None, None);
     }
 
     pub(super) fn prepare(
@@ -164,11 +163,17 @@ impl Mode {
             // Dropping the old receiver ensures an out-of-date Git read
             // cannot replace a newer HEAD or a different file.
             let root = root.to_owned();
-            let file = doc.path.clone();
+            let file = self.named.clone().unwrap_or_else(|| doc.path.clone());
             // A refresh can supersede the first read before it can be drawn.
             // Only a displayed baseline consumes the initial reveal.
             let reveal = !self.shown;
             self.generation = Some(generation);
+            if self.job.is_none()
+                && let Some(Ok(head)) = &mut self.head
+            {
+                // Only what is asked for from now on is asked of the new rows, too.
+                head.display.at_cursor = false;
+            }
             self.job = Some(Job::start(ui.ctx(), move || {
                 let original = editor::read(&root, &file)?;
                 let new = original.bytes.is_none();
@@ -186,7 +191,6 @@ impl Mode {
             self.job = None;
             let mut head = result.map_err(|e| e.to_string());
             if let (Some(Ok(old)), Ok(new)) = (self.head.take(), &mut head) {
-                // The rows stay as they are laid out, as after a save.
                 new.display.keep(old.display);
             }
             self.head = Some(head);
