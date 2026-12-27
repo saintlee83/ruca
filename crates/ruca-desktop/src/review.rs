@@ -2249,18 +2249,15 @@ impl Review {
                         }
                         // Orca's bulk bar for the changes picked.
                         if !self.picked.is_empty() {
+                            // Staging a conflict would settle it, markers and all.
                             let files_of = |wanted: ChangeView| -> Vec<&Entry> {
-                                self.picked
-                                    .iter()
+                                let picked: HashSet<_> = self.picked.iter()
                                     .filter(|(_, v)| *v == wanted)
-                                    .filter_map(|(path, _)| {
-                                        let section = if wanted == ChangeView::Staged {
-                                            &status.staged
-                                        } else {
-                                            &status.unstaged
-                                        };
-                                        section.iter().find(|e| e.path == *path && e.target().is_some())
-                                    })
+                                    .map(|(path, _)| path)
+                                    .collect();
+                                let section = if wanted == ChangeView::Staged { &status.staged } else { &status.unstaged };
+                                section.iter()
+                                    .filter(|e| picked.contains(&e.path) && e.target().is_some() && e.conflict.is_none())
                                     .collect()
                             };
                             let (to_stage, to_unstage) = (files_of(ChangeView::Unstaged), files_of(ChangeView::Staged));

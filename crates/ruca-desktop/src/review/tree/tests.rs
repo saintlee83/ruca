@@ -110,12 +110,16 @@ fn a_folded_folder_stays_folded_while_the_files_around_it_change() {
 
 type Panel = Harness<'static, (Review, bool)>;
 
-fn git(repo: &Path, args: &[&str]) -> String {
+fn run(repo: &Path, args: &[&str]) -> std::process::Output {
     let who = ["-c", "user.name=t", "-c", "user.email=t@example.invalid"];
     let mut git = Command::new("git");
     git.env("GIT_CONFIG_GLOBAL", repo.join("no-config"))
         .env("GIT_CONFIG_NOSYSTEM", "1");
-    let out = git.current_dir(repo).args(who).args(args).output().unwrap();
+    git.current_dir(repo).args(who).args(args).output().unwrap()
+}
+
+fn git(repo: &Path, args: &[&str]) -> String {
+    let out = run(repo, args);
     assert!(out.status.success(), "{args:?}");
     String::from_utf8(out.stdout).unwrap()
 }
@@ -151,7 +155,11 @@ fn settled(h: &mut Panel, done: impl Fn(&Panel) -> bool) {
     loop {
         h.run_steps(2);
         let review = &h.state().0;
-        let reads = review.actions.busy() || review.status.busy() || review.counts_job.is_some();
+        // What each of them brings can move the rows.
+        let reads = review.actions.busy()
+            || review.status.busy()
+            || review.sequence.is_some()
+            || review.counts_job.is_some();
         if !reads && review.counts_for.is_some() && done(h) {
             return;
         }
@@ -266,6 +274,36 @@ fn a_file_that_is_folded_away_is_not_selected_any_more() -> io::Result<()> {
     // It does not come back with them.
     click(&mut h, "src");
     h.get_by_label("1 selected");
+    Ok(())
+}
+
+#[test]
+fn the_bulk_bar_leaves_a_conflict_to_its_own_row() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let (mut h, repo) = panel(root.path(), &["both", "other"])?;
+    git(&repo, &["add", "both"]);
+    git(&repo, &["commit", "-qm", "one"]);
+    git(&repo, &["branch", "side"]);
+    for branch in ["side", "main"] {
+        git(&repo, &["switch", "-q", branch]);
+        std::fs::write(repo.join("both"), branch)?;
+        git(&repo, &["commit", "-qam", branch]);
+    }
+    assert!(!run(&repo, &["merge", "-q", "side"]).status.success());
+    h.state_mut().0.invalidate();
+    settled(&mut h, |h| h.query_by_label("Conflicts, 1 files").is_some());
+    for file in ["both", "other"] {
+        let held = egui::Modifiers::COMMAND;
+        h.get_by_label(file).click_modifiers(held);
+        h.run_steps(3);
+    }
+    h.get_by_label("2 selected");
+    click(&mut h, "Stage (1)");
+    settled(&mut h, |h| {
+        h.query_by_label("Staged changes, 1 files").is_some()
+    });
+    let status = git(&repo, &["status", "--short"]);
+    assert_eq!(status, "UU both\nA  other\n");
     Ok(())
 }
 

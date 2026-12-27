@@ -56,11 +56,14 @@ impl<Keys: Default> HeldOrder<Keys> {
             )
         });
         // A row's menu lies over the list, and a drag can leave it.
-        let busy = before.is_some() && (pressed || egui::Popup::is_any_open(ctx));
-        self.visit = (pointer || keyboard || busy).then(|| Visit {
+        let menu = before.is_some() && egui::Popup::is_any_open(ctx);
+        let drag = before.is_some() && pressed;
+        self.visit = (pointer || keyboard || menu || drag).then(|| Visit {
             sorted,
+            // A touch that the system takes over never ends for egui, so a button that is down
+            // does nothing by itself.
             stirred: before
-                .filter(|_| !(busy || pointer && moved || keyboard && typed))
+                .filter(|_| !(menu || (pointer || drag) && moved || keyboard && typed))
                 .map_or(now, |visit| visit.stirred),
             pass,
         });

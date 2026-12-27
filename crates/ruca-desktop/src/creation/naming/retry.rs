@@ -3,24 +3,6 @@ use super::*;
 use crate::sidebar::saves::AfterSave;
 use ruca_workspace::{Project, Workspace, workspace_meta::Metadata};
 
-/// The first message of the chats in `folder` that says what the work is, where Ruca did not
-/// keep the one it tried to name the workspace after.
-pub(super) fn first_work(
-    sessions: &ruca_sessions::Store,
-    folder: &Path,
-) -> io::Result<Option<String>> {
-    const MOST: u16 = 16;
-    let chats = sessions.chats()?;
-    for chat in chats.list_in(folder)?.iter().rev() {
-        let turns = chats.history(chat.id, Some(u64::from(MOST) + 1), MOST)?;
-        let mut said = turns.into_iter().rev().map(|turn| turn.prompt);
-        if let Some(first) = said.find(|prompt| tells_work(prompt)) {
-            return Ok(Some(first.chars().take(4000).collect()));
-        }
-    }
-    Ok(None)
-}
-
 impl Desktop {
     /// Why the workspace still has the name Ruca made up, and whether it is being named again.
     pub(crate) fn unnamed(

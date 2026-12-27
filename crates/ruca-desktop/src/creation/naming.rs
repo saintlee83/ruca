@@ -85,12 +85,16 @@ impl First {
         match self {
             Self::Chat(sessions, id) => sessions.chats()?.work_prompt(id, tells_work),
             Self::Terminal(_, text) => Ok(Some(text).filter(|text| tells_work(text))),
-            Self::Again(sessions, folder) => match retry::first_work(&sessions, &folder)? {
-                None => Err(io::Error::other(
-                    "Ruca does not have its first prompt any more. Rename it, or send the first prompt of another chat or terminal.",
-                )),
-                text => Ok(text),
-            },
+            Self::Again(sessions, folder) => {
+                // As the chats spell it, which is not as the workspaces do on Windows.
+                let folder = folder.canonicalize()?;
+                match sessions.chats()?.first_work_in(&folder, tells_work)? {
+                    None => Err(io::Error::other(
+                        "Ruca does not have its first prompt any more. Rename it, or send the first prompt of another chat or terminal.",
+                    )),
+                    text => Ok(text),
+                }
+            }
         }
     }
 }
@@ -193,8 +197,8 @@ impl Request {
             }
             let why: String = redact::shown(&e.to_string()).chars().take(300).collect();
             // The card only lacks its mark when this cannot be kept.
-            let _ = target.failed_because(&self.store, why);
-            io::Error::other(format!("Couldn’t name {}: {e}", target.original()))
+            let _ = target.failed_because(&self.store, why.clone());
+            io::Error::other(format!("Couldn’t name {}: {why}", target.original()))
         })
     }
 }

@@ -573,6 +573,50 @@ mod window {
     }
 
     #[test]
+    fn try_again_asks_the_project_s_own_agent() -> io::Result<()> {
+        let (mut f, at) = failed(false)?;
+        let script = f.root.path().join("bin/claude");
+        let app = f.h.state_mut();
+        // The general one is not there any more.
+        app.agents.clear();
+        let own = serde_json::json!({
+            "agent": review::custom_command::CHOICE,
+            "command": format!("'{}'", script.display()),
+        });
+        let project = app.project.clone().unwrap().path;
+        let project = project.to_string_lossy().into_owned();
+        let rules = &mut app.settings.project_rules;
+        rules.insert(project, serde_json::from_value(own)?);
+        again(&mut f, &at);
+        assert_eq!((f.runs(), f.shown(&at).0), (2, Some("Fix it".into())));
+        Ok(())
+    }
+
+    #[test]
+    fn a_secret_that_the_agent_printed_is_neither_told_nor_kept() -> io::Result<()> {
+        let mut f = Fixture::new()?;
+        f.write(
+            "bin/claude",
+            "#!/bin/sh\ncat >/dev/null\n\
+             echo 'refused by https://me:hunter2@example.test/' >&2\nexit 1\n",
+        );
+        let at = f.workspace("workspace-1")?;
+        f.send(&at, "Fix the login page", true)?;
+        f.settled();
+        f.h.run_steps(2);
+        let refused = "claude could not write a name: refused by";
+        f.h.get_by_label_contains(&format!("Couldn’t name workspace-1: {refused}"));
+        assert!(f.h.query_by_label_contains("hunter2").is_none());
+        let app = f.h.state();
+        let project = app.project.clone().unwrap();
+        let rows = app.store.workspaces(&project, false)?;
+        let mut details = app.store.workspace_details(&project, &rows)?;
+        let kept = details.remove(&at.path).unwrap().unnamed.unwrap();
+        assert!(kept.starts_with(refused) && !kept.contains("hunter2"));
+        Ok(())
+    }
+
+    #[test]
     fn after_a_restart_the_first_message_of_its_chats_is_used() -> io::Result<()> {
         let (mut f, at) = failed(false)?;
         // A second chat, which has not said what it is about.

@@ -180,6 +180,11 @@ fn an_open_menu_and_a_drag_keep_the_order_past_the_list() -> io::Result<()> {
     visit(&mut h, "main", 60);
     h.run_steps(2);
     assert_eq!(order(&h), ["review", "main", "side"]);
+    // Nobody tells that it ended, as when the system takes over a touch.
+    h.input_mut().time = Some(561.0);
+    h.run_steps(2);
+    assert!(h.ctx.input(|i| i.pointer.any_down()));
+    assert_eq!(order(&h), ["main", "review", "side"]);
     Ok(())
 }
 
