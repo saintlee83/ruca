@@ -1,6 +1,6 @@
 # Desktop UI implementation plan
 
-On December 27, 2026, **449 of 497 planned desktop UI tasks were complete (90.3%)**. Another 43 were partially implemented and 5 had yet to start. Each task counts once, regardless of size. These counts cover 37 phases. The original feature audit below used a different unit of measurement.
+On December 27, 2026, **450 of 498 planned desktop UI tasks were complete (90.4%)**. Another 43 were partially implemented and 5 had yet to start. Each task counts once, regardless of size. These counts cover 37 phases. The original feature audit below used a different unit of measurement.
 
 The November 30, 2026 audit grouped the user-facing features in Orca’s renderer (`ref/orca`) into 13 areas. A second reviewer checked each area against Ruca’s `orca-ui-rebuild` branch. Even a small difference in wording or layout counted as a partial match. The table records that initial audit. The numbered phases below track subsequent work.
 
@@ -168,7 +168,7 @@ The main create flow; every field reuses Store creation, refs, hooks and presets
 - ✓ [M] Add a searchable sparse preset popover and an inline preset editor with folder browsing — `main.rs, sidebar.rs`
 - ✓ [S] Add Create more and an in-dialog error card with Reopen draft — `main.rs finish_creation` — Errors appear in a toast with Reopen draft.
 - ✓ [L] Show a chat composer while a worktree is being created — `creation/composer.rs`, `chat/creation.rs`. Queued prompts wait for the checkout and any required setup. Unsent text remains a draft.
-- ✓ [M] Name an unnamed workspace and its branch after the first prompt — `creation/naming.rs`, `terminal/work.rs`, `auto_name/made_up.rs` in ruca-workspace — A setting, off by default. The folder keeps its name. In a terminal, a typed prompt counts only where the agent's own reports say that it took it.
+- ✓ [M] Name an unnamed workspace and its branch after the first prompt — `creation/naming.rs`, `creation/naming/retry.rs`, `sidebar/naming_mark.rs`, `terminal/work.rs`, `auto_name/made_up.rs` in ruca-workspace — A setting, off by default. The folder keeps its name. In a terminal, a typed prompt counts only where the agent's own reports say that it took it. After a failure the card keeps a mark with the reason, Try again and Dismiss.
 - ✓ [M] Run a project's issue command in a workspace created from a GitHub or GitLab issue — `creation/issue_command.rs`, `creation/setup.rs` — Runs in its own terminal, only after the user agrees to its exact text. macOS and Linux only.
 
 ### 9. Adding projects, groups and folders
@@ -252,13 +252,14 @@ Editor surfaces that are visible by default and UI-only — 15 tasks (S 5 · M 9
 
 ### 14. Source Control panel
 
-Visible panel; all Git operations exist in ruca_workspace::index — 13 tasks (S 2 · M 10 · L 1)
+Visible panel; all Git operations exist in ruca_workspace::index — 14 tasks (S 3 · M 10 · L 1)
 
 - ✓ [M] Show ahead/behind, Not published, detached badge and a More actions menu — `review.rs, review/base_ref.rs` — The actions menu includes Change Base Ref and Notes.
 - ✓ [M] Add tree view with folder actions and a Filter files field — `review.rs`
 - ✓ [S] Add a Conflicts section, collapsible sections and Discard all — `review.rs`
 - ✓ [L] Open individual diffs from change rows with counts, icons and a context menu — `review/file.rs, workbench/file_diff.rs` — Click for a preview, double-click to keep the tab or use Alt-click for a side group.
-- ✓ [M] Multi-select changes with a bulk bar — `review.rs`
+- ✓ [M] Multi-select changes with a bulk bar — `review.rs` — A file that is folded away or filtered out is not selected any more.
+- ✓ [S] Open a changed file in Ruca's own explorer, with the system's file manager as its own item — `right_sidebar/reveal.rs`, `review/file.rs` — Of a deleted file, the closest folder that is left is shown.
 - ✓ [M] Add the Commit split button, Cmd+Enter and failure dialogs — `review/recovery.rs`, `review/force_push.rs`, `index/remote/failure.rs` — Failed commits and failed post-commit pushes have separate recovery actions. Commit & Force Push and Force Push ask each time and name the commits they replace. A failed push, pull or fetch says why in one sentence with Git's own words, without credentials.
 - ✓ [M] Pick one smart remote action with reasons, Rebase from Base and pull policy — `review/remote_actions.rs, review/pull_policy.rs, index/remote/update.rs` — Pull and Sync follow Git's settings. Without one, the panel offers a merge or a rebase for this once. After a rebase of pushed commits the action is Force Push, which is offered only if nobody else loses a commit.
 - ✓ [M] Search local and remote branches in the branch picker with Orca's blockers — `review.rs`
@@ -486,7 +487,7 @@ Settings > Plugins is visible to everyone; local install, enable and inspect exi
 
 Visible sidebar features waiting on small new records (activity time, origin, hidden flag, icons, progress) — 18 tasks (S 0 · M 15 · L 3)
 
-- ✓ [M] Record visits, terminal output and chat completion times and offer Recent and Project sorts — `sidebar/sections.rs`, `state/workspaces.rs`.
+- ✓ [M] Record visits, terminal output and chat completion times and offer Recent and Project sorts — `sidebar/sections.rs`, `sidebar/held_order.rs`, `state/workspaces.rs` — Workspaces, projects and bots keep their places while the pointer or the keys are at the list.
 - ✓ [L] Group by None, Workspace status, PR status or Project and show Pinned first — `sidebar/sections.rs`. A second display of a pin still has one keyboard position.
 - ✓ [M] Record desktop, CLI, paired and automation creation sources, filter them and show the active filter count — `lineage/origins.rs`, `sidebar/options.rs`.
 - ✓ [M] Choose a card style, layout, agent row density and visible properties — `sidebar/display.rs`.
@@ -700,7 +701,7 @@ This phase covers relevant changes from the 178 feature commits Orca added betwe
 
 #### New features
 
-- ✓ [S] Source Control header button to switch list and tree view (replaces View as tree in the menu) — `review.rs, state.rs` — The profile keeps the chosen layout across workspaces and restarts.
+- ✓ [S] Source Control header button to switch list and tree view (replaces View as tree in the menu) — `review.rs`, `review/tree.rs`, `state.rs` — The profile keeps the chosen layout across workspaces and restarts. Folders nest, share a row when nothing is beside them, and fold by click and arrow keys.
 - ✓ [M] Give Explorer one search field for file names and text — `right_sidebar.rs, search.rs` — Filename results have file actions. The app keeps up to 64 workspace drafts in memory and delays text scans by 300 ms. Text search runs on up to four threads and lists matches as they arrive, one row each. It stops at 2,000 matches or 60 s and says so, and names the files not searched. A click selects the match, and Command+Shift+F takes the selected text.
 - ✓ [M] One-click Sync for local-only commits on the base branch: backup branch, compare-and-swap move, Undo — `ruca-workspace, main.rs` — For a base branch that is not checked out, Ruca supports fast-forward, Sync, Undo, and Stop checking. The setting defaults to off. While it is on, the base is fetched before a workspace is created (at most 60 seconds, then the copy fetched earlier is used), and a checked-out base without tracked changes is updated with `merge --ff-only`. A shallow clone offers Unshallow, which runs in a terminal tab.
 - ✓ [M] Activity keeps read rows: Unreads toggle, mark read/unread, Clear, Select All/None/Read/Unread, J/K/Enter/U/E/X keys — `activity.rs, activity/inbox.rs` — The terminal thread list supports range selection and scoped keyboard actions. Cleared items return on new activity.
