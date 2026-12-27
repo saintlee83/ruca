@@ -9158,7 +9158,7 @@ mod tests {
         type_text(&mut harness, ":3");
         harness.key_press(egui::Key::Enter);
         harness.run_steps(3);
-        assert_eq!(harness.state().find.as_ref().unwrap().cursor, 8);
+        assert_eq!(harness.state().find.as_ref().unwrap().cursor, 8..8);
 
         harness.key_press(egui::Key::Escape);
         harness.run_steps(2);
@@ -9215,7 +9215,7 @@ mod tests {
         harness.run_steps(4);
         harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::F);
         harness.run_steps(3);
-        assert_eq!(harness.state().find.as_ref().unwrap().cursor, 14);
+        assert_eq!(harness.state().find.as_ref().unwrap().cursor, 8..14);
         assert_eq!(harness.state().error, None);
         Ok(())
     }

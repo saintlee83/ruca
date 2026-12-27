@@ -22,6 +22,10 @@ An opted-in terminal can consume the matching physical key, repeat flag and
 event-time modifiers for one frame. Editors still receive ordinary Copy/Cut
 events. No clipboard contents are captured by this hook.
 
+Command+Option+C, or Ctrl+Alt+C elsewhere, is no Copy command but a key press
+like any other: the editor and Explorer have a shortcut on it, and Settings
+could not record it as long as it arrived without its key.
+
 If Wayland has no native file clipboard backend, an explicit Explorer
 copy requests a single keyed fingerprint of the text already on the
 clipboard. Only the fingerprint survives the platform frame. A later

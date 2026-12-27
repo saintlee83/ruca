@@ -1185,7 +1185,8 @@ fn is_cut_command(modifiers: egui::Modifiers, keycode: egui::Key) -> bool {
 
 fn is_copy_command(modifiers: egui::Modifiers, keycode: egui::Key) -> bool {
     keycode == egui::Key::Copy
-        || (modifiers.command && keycode == egui::Key::C)
+        // With Alt it is a shortcut of the application: Copy Context, or an Explorer row's path.
+        || (modifiers.command && !modifiers.alt && keycode == egui::Key::C)
         || (cfg!(target_os = "windows") && modifiers.ctrl && keycode == egui::Key::Insert)
 }
 

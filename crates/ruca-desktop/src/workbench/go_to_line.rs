@@ -59,6 +59,14 @@ pub(super) fn share_fields(ctx: &Context, id: Id, own: [Id; 5]) {
     ctx.data_mut(|d| d.insert_temp(fields(id), own));
 }
 
+/// Whether one of Find's own fields has the keyboard.
+pub(super) fn in_find(ctx: &Context, id: Id) -> bool {
+    let own = ctx.data(|d| d.get_temp::<[Id; 5]>(fields(id)));
+    let focused = ctx.memory(|m| m.focused());
+    own.zip(focused)
+        .is_some_and(|(own, focused)| own[3..].contains(&focused))
+}
+
 impl Desktop {
     /// Whether the keys are the editor's: a shell and other fields have their own use of them.
     pub(super) fn line_shortcut_available(&self, ctx: &Context) -> bool {

@@ -815,7 +815,8 @@ impl Desktop {
                 .show(ui, |ui| {
                     // Bound where they apply, so a terminal keeps the same keys.
                     let mut shown = "";
-                    for &(title, modifiers, key) in shortcuts::FIXED {
+                    let rows = shortcuts::FIXED.iter().chain(shortcuts::STEPS);
+                    for &(title, modifiers, key) in rows {
                         // Only the usual keys of each.
                         if std::mem::replace(&mut shown, title) == title {
                             continue;

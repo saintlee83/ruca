@@ -238,6 +238,15 @@ fn explorer_path_shortcuts_use_highlighted_rows_and_replace_file_copy() -> io::R
         };
         assert_eq!(copied(&h), Some(expected.as_str()));
         assert!(!h.state().file_copy.can_paste());
+        // A key that is still down when it is pressed again only repeats.
+        h.input_mut().events.push(Event::Key {
+            key: Key::C,
+            physical_key: None,
+            modifiers: held,
+            pressed: false,
+            repeat: false,
+        });
+        h.step();
     }
     Ok(())
 }

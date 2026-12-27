@@ -60,6 +60,9 @@ impl Desktop {
             Command::DeleteWorkspace => self.list_position().is_some(),
             Command::ToggleDotfiles => self.tree_shown(),
             Command::BotItemBack => self.bot_item_shown(),
+            Command::ReplaceInEditor | Command::ToggleWordWrap | Command::CopyContext => {
+                self.has_editor_target(command)
+            }
             Command::NewAgentTab(_) => self.workspace.is_some() && self.startable(command),
             _ => true,
         }
@@ -174,7 +177,10 @@ impl Desktop {
             | Command::ToggleChildren
             | Command::DeleteWorkspace
             | Command::ToggleDotfiles
-            | Command::BotItemBack => self.acts(command),
+            | Command::BotItemBack
+            | Command::ReplaceInEditor
+            | Command::ToggleWordWrap
+            | Command::CopyContext => self.acts(command),
         }
     }
 
@@ -211,6 +217,7 @@ impl Desktop {
         let pane = self.front_panes().map(Split::focused);
         // A pane's chat and its find bar are fields of its own.
         let elsewhere = field.is_some_and(|id| pane.is_none_or(|pane| !pane.owns_field(id)));
+        let editor = self.editor_has_keyboard(ctx);
         let mut away: Vec<Command> = shortcuts::conditional()
             .filter(|command| {
                 let has_keyboard = match command {
@@ -222,6 +229,9 @@ impl Desktop {
                     | Command::SwitchChat => !elsewhere,
                     Command::DeleteWorkspace => focused.is_none(),
                     Command::ToggleDotfiles => self.tree_has_keys(ctx),
+                    Command::ReplaceInEditor | Command::ToggleWordWrap | Command::CopyContext => {
+                        editor
+                    }
                     _ => true,
                 };
                 !has_keyboard || !self.acts(*command)
@@ -247,6 +257,9 @@ impl Desktop {
             Command::ToggleChildren => return self.toggle_children(),
             Command::DeleteWorkspace => return self.delete_listed(ctx),
             Command::BotItemBack => return self.leave_bot_item(),
+            Command::ReplaceInEditor | Command::ToggleWordWrap | Command::CopyContext => {
+                return self.run_in_editor(ctx, command);
+            }
             Command::ToggleDotfiles => {
                 self.settings.show_dotfiles = !self.settings.show_dotfiles;
                 return;
