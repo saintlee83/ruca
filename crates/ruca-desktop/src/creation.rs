@@ -411,7 +411,9 @@ impl Desktop {
     pub(crate) fn finishes_checkout(&mut self, ctx: &egui::Context, requested: bool) -> bool {
         let waited = matches!(
             self.next,
-            Some(Navigation::Close | Navigation::Restart | Navigation::Recover(_))
+            Some(
+                Navigation::Close | Navigation::Quit | Navigation::Restart | Navigation::Recover(_)
+            )
         );
         let Some(job) = &self.creation else {
             return false;

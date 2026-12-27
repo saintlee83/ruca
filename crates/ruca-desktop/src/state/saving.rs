@@ -1,35 +1,47 @@
-//! Save the tab layout and desktop preferences as one file. Failed writes
-//! leave both the previous version and the live window available for Retry.
+//! Save the tab layout and desktop preferences as one file. What cannot be written stays in the
+//! window and is tried again. What somebody else put into the file is written over only by the
+//! user's choice, and is copied first.
 use super::{FILE, Saved, SavedTab};
 mod recovery;
 pub(crate) use recovery::Repair;
 mod salvage;
+mod stopped;
 #[cfg(test)]
 mod tests;
 use crate::{Desktop, egui};
 use std::{
     fs,
-    io::{self, Read, Write},
+    io::{self, Write},
     path::Path,
     time::{Duration, Instant},
 };
+use stopped::{Disk, Quit, Trouble};
 
 const LOCK: &str = "desktop.json.lock";
 /// How long the time a workspace was last active may wait. It moves every second while a program
 /// prints, and each write waits for the disk on the UI thread.
 const ACTIVITY: Duration = Duration::from_secs(60);
+/// The version a choice did not take, beside the file under the time of the choice.
+const COPY: &str = "desktop.replaced-";
+const COPIES: usize = 5;
 
 #[derive(Default)]
 pub(crate) struct WindowWrites {
     // Exact input, including fields unknown to this build. A retry must
     // never replace another window's newer snapshot.
     last: Option<Vec<u8>>,
-    /// Values that cannot be read were left out: the next save keeps a copy of the file.
-    dropped: bool,
+    /// Values of the file could not be read, so this window shows defaults in their place.
+    left_out: bool,
     /// `Desktop::saved` holds a tab that the file does not.
     ahead: bool,
     stored: Option<Instant>,
-    stopped: Option<&'static str>,
+    trouble: Option<Trouble>,
+    /// Why the last choice about it could not be carried out.
+    refused: Option<&'static str>,
+    /// The user chose the version on disk, which the next start reads. This window saves into
+    /// this copy instead.
+    aside: Option<String>,
+    quit: Quit,
     exit_context: Option<egui::Context>,
     recovery: recovery::Recovery,
 }
@@ -55,12 +67,60 @@ fn lock(profile: &Path) -> io::Result<WindowLock> {
     Ok(WindowLock(file))
 }
 
-pub(super) fn replace(profile: &Path, bytes: &[u8]) -> io::Result<()> {
-    let mut partial = tempfile::NamedTempFile::new_in(profile)?;
-    partial.write_all(bytes)?;
-    partial.as_file().sync_all()?;
-    partial.persist(profile.join(FILE))?;
+/// A file with `bytes` that only its owner can read and that goes again unless it gets a name.
+fn unnamed(profile: &Path, bytes: &[u8]) -> io::Result<tempfile::NamedTempFile> {
+    let mut file = tempfile::NamedTempFile::new_in(profile)?;
+    file.write_all(bytes)?;
+    file.as_file().sync_all()?;
+    Ok(file)
+}
+
+fn put(profile: &Path, name: &str, bytes: &[u8]) -> io::Result<()> {
+    unnamed(profile, bytes)?.persist(profile.join(name))?;
     Ok(())
+}
+
+pub(super) fn replace(profile: &Path, bytes: &[u8]) -> io::Result<()> {
+    put(profile, FILE, bytes)
+}
+
+/// Keeps `bytes` beside the file, and returns under which name.
+fn copy(profile: &Path, bytes: &[u8]) -> io::Result<String> {
+    let time = jiff::Zoned::now().strftime("%Y-%m-%d-%H%M%S-%3f");
+    let name = format!("{COPY}{time}.json");
+    unnamed(profile, bytes)?.persist_noclobber(profile.join(&name))?;
+    Ok(name)
+}
+
+/// Removes the oldest copies, and never `new`, whatever the clock said when it was made.
+fn prune(profile: &Path, new: &str) {
+    let mut copies: Vec<String> = fs::read_dir(profile)
+        .into_iter()
+        .flatten()
+        .filter_map(|entry| entry.ok()?.file_name().into_string().ok())
+        .filter(|name| name.starts_with(COPY) && name.ends_with(".json") && name != new)
+        .collect();
+    copies.sort_unstable();
+    for old in copies.iter().rev().skip(COPIES - 1) {
+        let _ = fs::remove_file(profile.join(old));
+    }
+}
+
+/// Whether both hold the same values, however they are laid out.
+fn same(one: Option<&[u8]>, other: Option<&[u8]>) -> bool {
+    let values = |bytes: Option<&[u8]>| serde_json::from_slice::<serde_json::Value>(bytes?).ok();
+    one == other || values(one).is_some_and(|one| Some(one) == values(other))
+}
+
+/// Whether nothing but the times of activity moved.
+fn still(saved: &Saved, now: &Saved) -> bool {
+    let mut still = now.clone();
+    for (key, strip) in &mut still.workspaces {
+        if let Some(old) = saved.workspaces.get(key) {
+            strip.last_activity_at = old.last_activity_at;
+        }
+    }
+    still == *saved
 }
 
 impl WindowWrites {
@@ -68,13 +128,16 @@ impl WindowWrites {
         let mut writes = Self::default();
         match fs::read(profile.join(FILE)) {
             Ok(bytes) => {
-                let state = serde_json::from_slice(&bytes).ok().or_else(|| {
-                    writes.dropped = true;
-                    salvage::read(&bytes)
-                });
-                if let Some(mut state) = state {
+                let whole = serde_json::from_slice(&bytes).ok();
+                writes.left_out = whole.is_none();
+                if let Some(mut state) = whole.or_else(|| salvage::read(&bytes)) {
                     state.window = state.window.sanitized();
-                    writes.last = Some(bytes);
+                    if writes.left_out {
+                        // Not `last`: a save would take the values that were left out with it.
+                        writes.trouble = Some(Trouble::Choice(Disk::LeftOut, Instant::now()));
+                    } else {
+                        writes.last = Some(bytes);
+                    }
                     return (state, false, writes);
                 }
                 writes.recovery.unreadable(&bytes);
@@ -91,102 +154,154 @@ impl WindowWrites {
         self.exit_context.get_or_insert_with(|| ctx.clone());
     }
 
-    fn store(&mut self, profile: &Path, state: &Saved) -> io::Result<()> {
-        let bytes = serde_json::to_vec_pretty(state)?;
+    /// What the file holds now, or `None` without one.
+    fn on_disk(&self, profile: &Path) -> Result<Option<Vec<u8>>, Trouble> {
+        let path = profile.join(FILE);
+        let most = recovery::LIMIT.max(self.last.as_ref().map_or(0, Vec::len) as u64);
+        match path.symlink_metadata() {
+            Ok(meta) if !meta.is_file() => Err(Trouble::failed(
+                "desktop.json in the profile folder is a link or a folder, and Ruca writes over neither. Put a file in its place to save settings and tabs.",
+            )),
+            Ok(meta) if meta.len() > most => Err(Trouble::failed(
+                "desktop.json in the profile folder is far larger than what Ruca writes. Move it away to save settings and tabs.",
+            )),
+            Ok(_) => Ok(Some(fs::read(path)?)),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+            Err(e) => Err(e.into()),
+        }
+    }
+
+    fn look(&self, current: Option<&[u8]>) -> Disk {
+        let Some(bytes) = current else {
+            return Disk::Gone;
+        };
+        if serde_json::from_slice::<Saved>(bytes).is_ok() {
+            return Disk::Changed;
+        }
+        match salvage::read(bytes) {
+            None => Disk::Unreadable,
+            Some(_) if self.left_out => Disk::LeftOut,
+            Some(_) => Disk::Changed,
+        }
+    }
+
+    fn store(&mut self, profile: &Path, state: &Saved) -> Result<(), Trouble> {
+        let bytes = serde_json::to_vec_pretty(state).map_err(io::Error::from)?;
+        if let Some(name) = &self.aside {
+            put(profile, name, &bytes)?;
+            self.settled();
+            return Ok(());
+        }
         // Serialize the check and rename across Ruca windows. Never wait on
         // another process from the UI thread.
         let _guard = lock(profile)?;
-        let path = profile.join(FILE);
-        let current = match path.symlink_metadata() {
-            Ok(meta) if meta.is_file() => {
-                let limit = self.last.as_ref().map_or(0, Vec::len).max(bytes.len());
-                let mut current = Vec::new();
-                fs::File::open(path)?
-                    .take(limit as u64 + 1)
-                    .read_to_end(&mut current)?;
-                Some(current)
-            }
-            Ok(_) => return Err(io::Error::other("Invalid desktop state file")),
-            Err(e) if e.kind() == io::ErrorKind::NotFound => None,
-            Err(e) => return Err(e),
-        };
+        let current = self.on_disk(profile)?;
         if current.as_ref() != Some(&bytes) {
-            if current != self.last {
-                return Err(io::Error::new(
-                    io::ErrorKind::AlreadyExists,
-                    "Desktop state changed",
-                ));
-            }
-            if let Some(before) = self.last.as_ref().filter(|_| self.dropped) {
-                recovery::archive(profile, before)?;
-                self.dropped = false;
+            if !same(current.as_deref(), self.last.as_deref()) {
+                let disk = self.look(current.as_deref());
+                return Err(Trouble::Choice(disk, Instant::now()));
             }
             replace(profile, &bytes)?;
         }
         self.last = Some(bytes);
-        self.stored = Some(Instant::now());
+        self.settled();
         Ok(())
+    }
+
+    /// Writes `state` over whatever the file holds now, which is copied first. Returns the name
+    /// of that copy.
+    fn keep(&mut self, profile: &Path, state: &Saved) -> Result<Option<String>, Trouble> {
+        let bytes = serde_json::to_vec_pretty(state).map_err(io::Error::from)?;
+        let _guard = lock(profile)?;
+        let theirs = self.on_disk(profile)?;
+        let kept = match &theirs {
+            Some(theirs) if *theirs != bytes => Some(copy(profile, theirs)?),
+            _ => None,
+        };
+        // An editor or a sync tool does not take the lock.
+        let replaced = self.on_disk(profile).and_then(|now| {
+            if now != theirs {
+                return Err(Trouble::failed(
+                    "The file changed again just now. Try again.",
+                ));
+            }
+            Ok(replace(profile, &bytes)?)
+        });
+        if let Some(name) = &kept {
+            match replaced {
+                Ok(()) => prune(profile, name),
+                Err(_) => _ = fs::remove_file(profile.join(name)),
+            }
+        }
+        replaced?;
+        self.last = Some(bytes);
+        self.aside = None;
+        self.settled();
+        Ok(kept)
+    }
+
+    /// Leaves the file as it is from now on, and saves into a copy of this window's own.
+    fn step_aside(&mut self, profile: &Path, state: &Saved) -> Result<(), Trouble> {
+        let bytes = serde_json::to_vec_pretty(state).map_err(io::Error::from)?;
+        let name = copy(profile, &bytes)?;
+        prune(profile, &name);
+        self.aside = Some(name);
+        self.settled();
+        Ok(())
+    }
+
+    fn settled(&mut self) {
+        self.stored = Some(Instant::now());
+        self.ahead = false;
+        self.trouble = None;
+        self.refused = None;
     }
 
     /// Whether nothing but the times of activity moved since a recent write.
     fn can_wait(&self, saved: &Saved, now: &Saved) -> bool {
-        if self.ahead || self.stored.is_none_or(|at| at.elapsed() >= ACTIVITY) {
-            return false;
-        }
-        let mut still = now.clone();
-        for (key, strip) in &mut still.workspaces {
-            if let Some(old) = saved.workspaces.get(key) {
-                strip.last_activity_at = old.last_activity_at;
-            }
-        }
-        still == *saved
+        !self.ahead && self.stored.is_some_and(|at| at.elapsed() < ACTIVITY) && still(saved, now)
     }
 }
 
 impl Desktop {
     pub(crate) fn save_state(&mut self, ctx: &egui::Context) {
-        if self.save_locked || self.window_writes.stopped.is_some() {
+        if self.save_locked {
             return;
         }
-        self.persist_window(ctx, false);
+        let again = match self.window_writes.trouble {
+            Some(trouble) if trouble.waits() => return,
+            Some(Trouble::Busy(_)) | None => false,
+            // The disk has room again, or the file is what this window knows once more.
+            Some(_) => true,
+        };
+        self.persist_window(ctx, again);
+    }
+
+    /// The state as the file gets it. The keybindings file owns the active map. Keep only an
+    /// unmigrated legacy map in desktop.json, even if an external edit is invalid.
+    fn state_now(&self, ctx: &egui::Context) -> Saved {
+        let mut now = self.snapshot(ctx);
+        now.settings.shortcuts.clone_from(&self.keybindings.legacy);
+        now
     }
 
     fn persist_window(&mut self, ctx: &egui::Context, retry: bool) {
-        let mut now = self.snapshot(ctx);
-        // The keybindings file owns the active map. Keep only an unmigrated
-        // legacy map in desktop.json, even if an external edit is invalid.
-        now.settings.shortcuts.clone_from(&self.keybindings.legacy);
-        if !retry && now == self.saved && !self.window_writes.ahead {
+        let now = self.state_now(ctx);
+        let writes = &mut self.window_writes;
+        if !retry && !writes.ahead && (now == self.saved || writes.can_wait(&self.saved, &now)) {
+            // What waited for the lock was taken back.
+            writes.trouble = None;
             return;
         }
-        if !retry && self.window_writes.can_wait(&self.saved, &now) {
-            return;
-        }
-        match self.window_writes.store(self.store.profile_dir(), &now) {
+        match writes.store(self.store.profile_dir(), &now) {
             Ok(()) => {
                 self.saved = now;
-                self.window_writes.ahead = false;
-                self.window_writes.stopped = None;
                 if retry {
                     crate::toast::info(ctx, "Desktop settings and tabs saved.");
                 }
             }
-            Err(error) => {
-                self.window_writes.stopped = Some(match error.kind() {
-                    io::ErrorKind::AlreadyExists => {
-                        "Desktop state changed on disk. Reopen Ruca to load the other version."
-                    }
-                    io::ErrorKind::WouldBlock => {
-                        "Another window is saving. Retry to save these settings and tabs."
-                    }
-                    io::ErrorKind::StorageFull => "Free disk space to save settings and tabs.",
-                    io::ErrorKind::PermissionDenied => {
-                        "Check profile permissions to save settings and tabs."
-                    }
-                    _ => {
-                        "Ruca could not save settings and tabs. Check the profile folder and disk space."
-                    }
-                });
+            Err(trouble) => {
+                writes.trouble = Some(trouble.since(writes.trouble));
                 ctx.request_repaint();
             }
         }
@@ -224,11 +339,17 @@ impl Desktop {
     /// with the one this window knows even when there is nothing new to write.
     pub(crate) fn save_now(&mut self, ctx: &egui::Context) -> Result<(), &'static str> {
         if self.save_locked {
-            return Err("Ruca could not read its saved tabs. Look at its window.");
+            return Err("Ruca could not read its saved tabs.");
         }
         self.window_writes.ahead = true;
+        if self.window_writes.aside.is_some() {
+            return Err(
+                "The next start reads other tabs than this window has. Restart Ruca first.",
+            );
+        }
         self.save_state(ctx);
-        self.window_writes.stopped.map_or(Ok(()), Err)
+        let trouble = self.window_writes.trouble;
+        trouble.map_or(Ok(()), |trouble| Err(trouble.says()))
     }
 
     /// Take the strips and pane names of `now` for workspaces this window has not opened.
@@ -242,31 +363,36 @@ impl Desktop {
         self.save_now(ctx)
     }
 
-    pub(crate) fn saving_notice(&mut self, ctx: &egui::Context) {
-        let Some(detail) = self.window_writes.stopped else {
-            return;
-        };
-        egui::TopBottomPanel::bottom("desktop-saving-stopped").show(ctx, |ui| {
-            ui.horizontal_wrapped(|ui| {
-                ui.strong("Saving stopped");
-                ui.label(detail);
-                if ui.button("Retry saving").clicked() && !self.save_locked {
-                    self.persist_window(ctx, true);
-                }
-            });
-        });
-    }
-
     /// Command-Q can reach on_exit before the periodic save and without
     /// another update or a close_requested event.
     pub(crate) fn finish_window_writes(&mut self) {
-        if let Some(ctx) = self.window_writes.exit_context.take() {
-            self.take_imported_themes(&ctx, std::time::Duration::from_secs(2));
-            // The times of activity that were waiting go with it. What stopped saving may be over,
-            // and a newer file is still not written over.
-            self.window_writes.ahead = true;
-            self.window_writes.stopped = None;
+        let Some(ctx) = self.window_writes.exit_context.take() else {
+            return;
+        };
+        self.take_imported_themes(&ctx, Duration::from_secs(2));
+        if self.save_locked {
+            return;
+        }
+        let now = self.state_now(&ctx);
+        let lost = self.window_writes.ahead || !still(&self.saved, &now);
+        // The times of activity that were waiting go with it. What stopped saving may be over,
+        // and a newer file is still not written over.
+        self.window_writes.ahead = true;
+        self.window_writes.trouble = None;
+        self.save_state(&ctx);
+        // Another Ruca has the lock only while it writes.
+        let until = Instant::now() + Duration::from_secs(2);
+        while matches!(self.window_writes.trouble, Some(Trouble::Busy(_))) && Instant::now() < until
+        {
+            std::thread::sleep(Duration::from_millis(20));
             self.save_state(&ctx);
+        }
+        // It came too late to ask.
+        if lost && self.window_writes.trouble.is_some() && self.window_writes.quit != Quit::Discard
+        {
+            let _ = self
+                .window_writes
+                .step_aside(self.store.profile_dir(), &now);
         }
     }
 }

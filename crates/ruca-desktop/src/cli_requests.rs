@@ -533,7 +533,9 @@ impl Desktop {
         if !matches!(command, Command::Send { .. }) {
             // The strip on disk may be newer than the one known here.
             self.save_now(ctx).map_err(|why| {
-                format!("Nothing was changed, as Ruca cannot save its tabs. {why}")
+                format!(
+                    "Nothing was changed, as Ruca cannot save its tabs. {why} Look at its window."
+                )
             })?;
         }
         let strip = self
@@ -548,7 +550,9 @@ impl Desktop {
         if before.workspaces != after.workspaces || before.pane_names != after.pane_names {
             self.keep_strips(ctx, after).map_err(|why| {
                 let done = result.as_ref().map_or_else(|e| e, |done| &done.message);
-                format!("{done} Ruca could not save that for its next start. {why}")
+                format!(
+                    "{done} Ruca could not save that for its next start. {why} Look at its window."
+                )
             })?;
         }
         result

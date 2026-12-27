@@ -58,7 +58,9 @@ pub enum Navigation {
         workspace: PathBuf,
         path: PathBuf,
     },
+    /// Close the window. On macOS that hides it, and Ruca runs on.
     Close,
+    Quit,
     Restart,
     Recover(crate::state::Repair),
 }
@@ -259,6 +261,9 @@ impl Desktop {
 
     pub fn finish_navigation(&mut self, ctx: &egui::Context) {
         let requested = ctx.input(|i| i.viewport().close_requested());
+        if !requested && self.next.is_none() {
+            self.stays_open();
+        }
         // Let the transfer finish or roll back before closing this process or
         // starting its replacement. The queued close re-enters the normal path.
         // One worktree of a cleanup is deleted to its end too, and one being made is finished.
@@ -272,21 +277,26 @@ impl Desktop {
                 ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
                 if !matches!(
                     self.next,
-                    Some(Navigation::Restart | Navigation::Recover(_))
+                    Some(Navigation::Quit | Navigation::Restart | Navigation::Recover(_))
                 ) {
                     self.next = Some(Navigation::Close);
                 }
             }
             if matches!(
                 self.next,
-                Some(Navigation::Close | Navigation::Restart | Navigation::Recover(_))
+                Some(
+                    Navigation::Close
+                        | Navigation::Quit
+                        | Navigation::Restart
+                        | Navigation::Recover(_)
+                )
             ) {
                 self.stop_archive_scripts();
                 return;
             }
         }
         if requested {
-            let dirty = self.has_edits();
+            let dirty = self.has_edits() || self.closing_quits() && self.saving_holds(ctx);
             #[cfg(target_os = "macos")]
             if !dirty {
                 self.window_close.accept(ctx);
@@ -396,6 +406,18 @@ impl Desktop {
             }
             ctx.request_repaint();
             return;
+        }
+        let quits = match nav {
+            Navigation::Close => self.closing_quits(),
+            Navigation::Quit | Navigation::Restart => true,
+            _ => false,
+        };
+        if quits {
+            if self.saving_holds(ctx) {
+                self.saving_dialog(ctx);
+                return;
+            }
+            self.quit_settled();
         }
         match self.next.take().unwrap() {
             Navigation::AddProject(path) => self.add_project(ctx, path),
@@ -523,6 +545,13 @@ impl Desktop {
                 }
             }
             Navigation::Close => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
+            Navigation::Quit => {
+                #[cfg(target_os = "macos")]
+                {
+                    self.window_close = crate::lifecycle::WindowClose::Exit;
+                }
+                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            }
             Navigation::Recover(choice) => {
                 if let Err(error) = self.repair_desktop(choice).and_then(|_| self.restart(ctx)) {
                     self.error = Some(error.to_string());
@@ -536,6 +565,14 @@ impl Desktop {
             }
         }
         ctx.request_repaint();
+    }
+
+    /// Whether closing the window ends Ruca, and does not just hide it.
+    fn closing_quits(&self) -> bool {
+        #[cfg(target_os = "macos")]
+        return self.window_close == crate::lifecycle::WindowClose::Exit;
+        #[cfg(not(target_os = "macos"))]
+        true
     }
 
     /// Resolve unsaved documents before launching a replacement. Leave this

@@ -71,6 +71,7 @@ pub(crate) fn install() {
         {
             let delegate: &AnyObject = (*delegate).as_ref();
             accept_files(delegate.class());
+            crate::lifecycle::answer_quit(delegate.class());
         }
     });
     // SAFETY: The block takes the notification, and is called on the main thread, where

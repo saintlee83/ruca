@@ -1,11 +1,20 @@
 //! macOS desktop events. The system log can retain these messages, so pass only
 //! fixed labels and compiler source locations. Leave panic and error text out.
 
-use objc2::MainThreadMarker;
-use objc2_app_kit::{NSApplication, NSApplicationActivationPolicy};
+use objc2::{
+    MainThreadMarker,
+    ffi::class_addMethod,
+    runtime::{AnyClass, AnyObject, Imp, Sel},
+    sel,
+};
+use objc2_app_kit::{NSApplication, NSApplicationActivationPolicy, NSApplicationTerminateReply};
 use objc2_foundation::{NSDictionary, NSNumber, NSString, NSUserDefaults, ns_string};
 use std::ffi::{CStr, CString};
 use std::panic;
+use std::sync::{
+    OnceLock,
+    atomic::{AtomicBool, Ordering},
+};
 
 /// Register the terminal-friendly fallback before AppKit creates any input
 /// clients. Registration is process-local and lower priority than a user's
@@ -63,6 +72,56 @@ impl WindowClose {
             }
         }
     }
+}
+
+/// Whether the window has something to ask before Ruca ends, and whether it was told to end.
+static HOLDS: AtomicBool = AtomicBool::new(false);
+static ASKED: AtomicBool = AtomicBool::new(false);
+static WINDOW: OnceLock<eframe::egui::Context> = OnceLock::new();
+
+unsafe extern "C-unwind" fn should_terminate(
+    _: &AnyObject,
+    _: Sel,
+    _: &NSApplication,
+) -> NSApplicationTerminateReply {
+    if !HOLDS.load(Ordering::Relaxed) {
+        return NSApplicationTerminateReply::TerminateNow;
+    }
+    ASKED.store(true, Ordering::Relaxed);
+    bring_forward();
+    if let Some(ctx) = WINDOW.get() {
+        ctx.request_repaint();
+    }
+    NSApplicationTerminateReply::TerminateCancel
+}
+
+/// Command-Q, Quit in the Dock and a logout end the process without a close request. winit's
+/// delegate has no method to answer them: one is added to its class.
+pub(super) fn answer_quit(class: &AnyClass) {
+    type ShouldTerminate =
+        unsafe extern "C-unwind" fn(&AnyObject, Sel, &NSApplication) -> NSApplicationTerminateReply;
+    // SAFETY: AppKit calls the method with the arguments its type encoding names: the
+    // receiver, the selector and an object. It returns an unsigned long.
+    unsafe {
+        let method = std::mem::transmute::<ShouldTerminate, Imp>(should_terminate);
+        class_addMethod(
+            std::ptr::from_ref(class).cast_mut(),
+            sel!(applicationShouldTerminate:),
+            method,
+            c"Q@:@".as_ptr(),
+        );
+    }
+}
+
+/// Call in each frame. A quit is then answered with the window's question, or at once.
+pub(super) fn hold_quit(ctx: &eframe::egui::Context, holds: bool) {
+    WINDOW.get_or_init(|| ctx.clone());
+    HOLDS.store(holds, Ordering::Relaxed);
+}
+
+/// Whether a quit waits for the window's question.
+pub(super) fn quit_asked() -> bool {
+    ASKED.swap(false, Ordering::Relaxed)
 }
 
 /// Show the app again after it was hidden to the Dock. winit focuses only a visible window.
@@ -180,6 +239,34 @@ mod tests {
             assert!(!defaults.boolForKey(disabled));
             assert_eq!(before, defaults.persistentDomainForName(suite));
         })
+    }
+
+    #[test]
+    fn quitting_waits_for_the_question_of_the_window() {
+        use objc2::{AnyThread, ClassType, define_class, msg_send, rc::Retained};
+        use objc2_foundation::NSObject;
+        define_class!(
+            // SAFETY: NSObject has no subclassing requirements, and this type has no state.
+            #[unsafe(super = NSObject)]
+            struct RucaQuitTestDelegate;
+        );
+        answer_quit(RucaQuitTestDelegate::class());
+        // SAFETY: The method takes an application, which it does not use.
+        let quit = || unsafe {
+            let delegate: Retained<RucaQuitTestDelegate> =
+                msg_send![RucaQuitTestDelegate::alloc(), init];
+            let reply: NSApplicationTerminateReply =
+                msg_send![&delegate, applicationShouldTerminate: &*delegate];
+            reply
+        };
+        let ctx = egui::Context::default();
+        assert_eq!(quit(), NSApplicationTerminateReply::TerminateNow);
+        assert!(!quit_asked());
+        hold_quit(&ctx, true);
+        assert_eq!(quit(), NSApplicationTerminateReply::TerminateCancel);
+        assert!(quit_asked() && !quit_asked());
+        hold_quit(&ctx, false);
+        assert_eq!(quit(), NSApplicationTerminateReply::TerminateNow);
     }
 
     fn request_close(h: &mut Harness<'_, Desktop>) -> bool {

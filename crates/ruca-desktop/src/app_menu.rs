@@ -564,8 +564,7 @@ impl Desktop {
             Action::Shortcuts => self.open_settings(ctx, Some(settings::Pane::Shortcuts)),
             Action::Updates => self.updates.open(ctx),
             Action::Restart => self.next = Some(Navigation::Restart),
-            // The window's own close button asks about unsaved files the same way.
-            Action::Quit => ctx.send_viewport_cmd(ViewportCommand::Close),
+            Action::Quit => self.next = Some(Navigation::Quit),
             Action::Find => self.run_command(ctx, Command::Find),
             Action::Workspace => self.run_command(ctx, Command::JumpPalette),
             Action::Board => self.run_command(ctx, Command::ToggleBoard),
