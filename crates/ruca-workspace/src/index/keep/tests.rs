@@ -55,6 +55,35 @@ fn an_ignored_file_is_not_overwritten_by_one_that_comes_in() {
 }
 
 #[test]
+fn a_rebase_does_not_delete_an_ignored_file_that_a_commit_had_for_a_while() {
+    let (_dir, path) = repository(|path| fs::write(path.join("side"), "side").unwrap());
+    fs::write(path.join("env"), "by mistake").unwrap();
+    git(&path, &["add", "--force", "env"]);
+    git(&path, &["commit", "-qm", "env"]);
+    git(&path, &["rm", "-q", "env"]);
+    git(&path, &["commit", "-qm", "untrack"]);
+    fs::write(path.join("env"), "secret").unwrap();
+    let side = git(&path, &["rev-parse", "side"]);
+    let refused = change_branch(&path, BranchAction::Rebase { base: &side });
+    assert!(refused.unwrap_err().to_string().contains(": env. Move"));
+    assert_eq!(fs::read_to_string(path.join("env")).unwrap(), "secret");
+}
+
+#[test]
+fn a_name_in_other_letters_is_the_same_file_where_the_disk_says_so() {
+    let (_dir, path) = repository(|path| fs::write(path.join("Env"), "theirs").unwrap());
+    fs::write(path.join("env"), "mine").unwrap();
+    let side = git(&path, &["rev-parse", "side"]);
+    let merged = change_branch(&path, BranchAction::Merge { commit: &side });
+    assert_eq!(fs::read_to_string(path.join("env")).unwrap(), "mine");
+    // It is another file on Linux.
+    assert_eq!(
+        merged.is_ok(),
+        fs::read_to_string(path.join("Env")).unwrap() == "theirs"
+    );
+}
+
+#[test]
 fn what_git_tracks_or_only_this_side_took_out_is_in_nobodys_way() {
     // A folder of tracked files makes room for a file of its name.
     let (_dir, path) = repository(|path| {
@@ -110,4 +139,23 @@ fn changes_that_were_set_aside_and_do_not_fit_back_are_named() {
     assert!(said.contains(&id[..10]), "{said}");
     assert_eq!(git(&path, &["show", "stash@{0}:base"]), "mine");
     assert_eq!(git(&path, &["rev-parse", "HEAD~1"]), side);
+}
+
+#[test]
+fn a_commit_that_ends_a_merge_names_the_changes_that_do_not_fit_back() {
+    let (_dir, path) = repository(|path| {
+        fs::write(path.join("base"), "theirs").unwrap();
+        fs::write(path.join("both"), "theirs").unwrap();
+    });
+    save(&path, "both");
+    fs::write(path.join("base"), "mine").unwrap();
+    git(&path, &["config", "merge.autoStash", "true"]);
+    let side = git(&path, &["rev-parse", "side"]);
+    change_branch(&path, BranchAction::Merge { commit: &side }).unwrap_err();
+    git(&path, &["add", "both"]);
+    let said = crate::index::commit_staged(&path, "merged").unwrap();
+    assert_eq!(git(&path, &["log", "-1", "--format=%s"]), "merged");
+    assert!(said.contains("Git made the commit, but"), "{said}");
+    let id = git(&path, &["rev-parse", "refs/stash"]);
+    assert!(said.contains(&id[..10]), "{said}");
 }

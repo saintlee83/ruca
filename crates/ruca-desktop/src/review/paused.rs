@@ -74,6 +74,10 @@ fn describe(ui: &mut Ui, plan: &Plan) {
     } else {
         ui.label(match paused.kind {
             SequenceOperation::Rebase => format!("{branch} goes back to where it was before."),
+            _ if plan.stays => {
+                "It ends here. The commits it made stay, because you committed on them meanwhile."
+                    .into()
+            }
             _ => "What it did here so far is taken back.".into(),
         });
         if let Some(last) = &plan.undone {

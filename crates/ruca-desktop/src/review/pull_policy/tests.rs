@@ -229,6 +229,20 @@ fn a_sync_goes_on_once_the_user_chose_how_and_then_by_the_setting() -> io::Resul
     h.get_by_label("Sync").click();
     settle(&mut h);
     assert_eq!(head(), own);
+    // It was asked for this branch, and not while a merge is stopped.
+    let mut shows = |offered: bool| {
+        h.state_mut().review.invalidate();
+        settle(&mut h);
+        assert_eq!(h.query_by_label("Merge now").is_some(), offered);
+    };
+    git(&repo, &["switch", "-qc", "elsewhere"]);
+    shows(false);
+    git(&repo, &["switch", "-q", "main"]);
+    shows(true);
+    git(&repo, &["merge", "-q", "--no-commit", "upstream"]);
+    shows(false);
+    git(&repo, &["merge", "--abort"]);
+    shows(true);
     h.get_by_label("Merge now").click();
     settle(&mut h);
     assert!(h.query_by_label("Pull needs a policy").is_none());

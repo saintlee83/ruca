@@ -252,7 +252,13 @@ pub fn commit_staged(worktree: &Path, message: &str) -> io::Result<String> {
     let _mutation = activity::begin(worktree)?;
     // Git would take it, without the author and message of the patch.
     activity::no_am(worktree, "committing")?;
-    commit_output::run(cmd.args(["commit", "--file"]).arg(file.path()))
+    cmd.args(["commit", "--file"]).arg(file.path());
+    // It ends a merge, and brings back what that set aside. The commit is made all the same.
+    let (said, kept) = keep::aside(worktree, || commit_output::run(&mut cmd));
+    Ok(match kept {
+        Some(kept) => format!("{}\nGit made the commit, but {kept}", said?),
+        None => said?,
+    })
 }
 
 fn check_oid(id: &str) -> io::Result<()> {
@@ -422,7 +428,9 @@ pub fn change_branch(worktree: &Path, action: BranchAction<'_>) -> io::Result<St
         }
         BranchAction::Rebase { base } => {
             let base = pinned_commit(worktree, base)?;
-            keep::ignored_files(worktree, "HEAD", &base)?;
+            // Git would do it, and forget a merge that is not finished.
+            activity::nothing_stopped(worktree)?;
+            keep::from_rebase(worktree, &base)?;
             // Git keeps the messages it prepares, as when a rebase is continued.
             cmd.env("GIT_EDITOR", "true").args(["rebase", &base]);
         }

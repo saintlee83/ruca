@@ -1,8 +1,8 @@
 //! A force push the user agreed to. It is planned against the remote as it is now, shown with
 //! the commits it replaces, and goes out only while both sides are still what was shown.
 use super::{
-    Online, asked, check_oid, checkout, config, lines, push_stopped, push_target, run_with,
-    set_upstream, validate_remote,
+    Online, asked, check_oid, checkout, lines, push_stopped, push_target, run_with, set_upstream,
+    validate_remote,
 };
 use crate::{
     git,
@@ -10,7 +10,7 @@ use crate::{
     invalid,
     lineage::branch::{ask, plain},
 };
-use std::{io, path::Path};
+use std::{collections::HashSet, io, path::Path};
 
 /// How many of the replaced commits a plan names.
 pub const NAMED: usize = 8;
@@ -25,8 +25,6 @@ pub struct Plan {
     /// How many commits on the remote are not in the branch, and the latest of them.
     pub replaced: usize,
     pub latest: Vec<String>,
-    /// They end where a shallow clone does, so there can be more of them.
-    pub at_least: bool,
     /// The one address the remote is pushed to.
     address: String,
     /// The commit the remote's branch is at, and the one checked out.
@@ -72,8 +70,8 @@ pub enum Counterpart {
     None,
     /// Commits the branch builds on, or that someone else added.
     Shared,
-    /// Commits that the user's own rebase, amend or reset took off the branch, and nothing of
-    /// anyone else since. Only these may be pushed over.
+    /// Commits that the user's own rebase, amend or reset took off the branch, and nothing that
+    /// anyone else would lose. Only these may be pushed over.
     Rewritten,
     /// As that, but it is the remote's default branch.
     RewrittenDefault,
@@ -97,12 +95,9 @@ pub fn counterpart(path: &Path) -> io::Result<Counterpart> {
 /// How far back the log of the branch is looked at.
 const MOVES: &str = "--max-count=200";
 
-/// Whether `seen` was in `branch`, now at `head`, until the user took it off. Git's own log of the
-/// branch says so, so it holds after a restart and for what was done in a terminal. A commit that
-/// someone else pushed was never in the branch.
-///
-/// A rebase and an amend put the commits back in another form. After anything else, such as a
-/// reset, all of them must be the user's own.
+/// Whether `seen` was in `branch`, now at `head`, until the user took it off, and nothing of anyone
+/// else would go with it. Git's own log of the branch says so, so it holds after a restart and for
+/// what was done in a terminal. A commit that someone else pushed since was never in the branch.
 pub(super) fn rewritten(path: &Path, branch: &str, head: &str, seen: &str) -> io::Result<bool> {
     let within = |old: &str, new: &str| ask(path, &["merge-base", "--is-ancestor", old, new]);
     if within(seen, head)?.is_some() {
@@ -124,51 +119,84 @@ pub(super) fn rewritten(path: &Path, branch: &str, head: &str, seen: &str) -> io
         .lines()
         .filter_map(|line| line.split_once(' '))
         .collect();
-    // Most often it is a commit of someone else, which one question settles.
-    let mut reached = vec!["rev-list", "--max-count=1", seen, "--not"];
-    reached.extend(moves.iter().map(|(id, _)| *id));
-    reached.push("--");
-    if !history(path, &reached)?.is_empty() {
+    if moves.is_empty() {
         return Ok(false);
     }
-    let mut kept = true;
-    for pair in moves.windows(2) {
-        let ((new, how), (old, _)) = (pair[0], pair[1]);
-        let amended = how.starts_with("commit (amend)");
-        if new == old || how.starts_with("commit") && !amended || within(old, new)?.is_some() {
-            continue;
-        }
-        let rebased = how.contains(" (finish): refs/heads/")
-            || how.starts_with("rebase finished: ")
-            || how == "rewritten during rebase";
-        kept &= amended || rebased;
-        if within(seen, old)?.is_some() {
-            return Ok(kept || own(path, head, seen)?);
-        }
-    }
-    Ok(false)
-}
-
-/// Whether the user wrote all commits of `seen` that `head` has not.
-fn own(path: &Path, head: &str, seen: &str) -> io::Result<bool> {
-    let Some(email) = config(path, "user.email")?.filter(|email| !email.is_empty()) else {
+    // One question for all places the branch was at: which of them build on `seen`.
+    let bottom = format!("^{seen}");
+    let mut above = vec!["rev-list", "--ancestry-path", &bottom];
+    above.extend(moves.iter().map(|(id, _)| *id));
+    above.push("--");
+    let above = history(path, &above)?;
+    let above: HashSet<_> = above.lines().collect();
+    let had = |(id, _): &(&str, &str)| *id == seen || above.contains(id);
+    let Some(last) = moves.iter().position(had) else {
         return Ok(false);
     };
+    for pair in moves[..=last].windows(2) {
+        let ((new, how), (old, _)) = (pair[0], pair[1]);
+        let rebased = how.starts_with("commit")
+            || how.contains(" (finish): refs/heads/")
+            || how.starts_with("rebase finished: ")
+            || how == "rewritten during rebase";
+        if !rebased && new != old && within(old, new)?.is_none() {
+            return spares_others(path, head, seen, false);
+        }
+    }
+    spares_others(path, head, seen, true)
+}
+
+/// Whether the commits of `seen` that `head` has not go on below where a shallow clone ends. Git
+/// takes the last ones it has there for first ones, and rewrites them so.
+fn cut_off(path: &Path, head: &str, seen: &str) -> io::Result<bool> {
+    if lines(path, &["rev-parse", "--is-shallow-repository"])? != "true" {
+        return Ok(false);
+    }
     let not = format!("^{head}");
-    let authors = history(
-        path,
-        &[
-            "log",
-            "--no-show-signature",
-            "--format=%ae",
-            seen,
-            &not,
-            "--",
-        ],
-    )?;
-    Ok(authors
-        .lines()
-        .all(|author| author.eq_ignore_ascii_case(&email)))
+    let first = ["rev-list", "--max-parents=0", "--max-count=1", seen, &not];
+    Ok(!history(path, &[&first[..], &["--"]].concat())?.is_empty())
+}
+
+/// Whether each commit of `seen` that `head` has not is the user's, or is in `head` in another form:
+/// by the same author at the same time, as a rebase and an amend leave it. A rebase can also leave
+/// out the commit of someone else. That it leaves out merges is its way, so they do not count if
+/// the branch was only `rebased`.
+fn spares_others(path: &Path, head: &str, seen: &str, rebased: bool) -> io::Result<bool> {
+    let log = |of: &str, not: &str, format: &str| {
+        let not = format!("^{not}");
+        let show = ["log", "--no-show-signature", "--encoding=UTF-8", format];
+        let merges = rebased.then_some("--no-merges");
+        history(
+            path,
+            &[&show[..], merges.as_slice(), &[of, &not, "--"]].concat(),
+        )
+    };
+    if cut_off(path, head, seen)? {
+        return Ok(false);
+    }
+    // As Git would write it, and not where it only guesses.
+    let me = ["-c", "user.useConfigOnly=true", "var", "GIT_AUTHOR_IDENT"];
+    let me = history(path, &me).unwrap_or_default();
+    let me = me.rsplit_once(' ').and_then(|(me, _)| me.rsplit_once(' '));
+    let me = me.map(|(me, _)| me).filter(|me| !me.ends_with("<>"));
+    let mine = |who: &str| me.is_some_and(|me| who.eq_ignore_ascii_case(me));
+    let gone = log(seen, head, "--format=%an <%ae>%x00%at%x00%cn <%ce>")?;
+    let others = gone.lines().filter_map(|commit| {
+        // Someone else can have rebased a commit of the user.
+        let (written, committer) = commit.rsplit_once('\0')?;
+        let (author, _) = written.split_once('\0')?;
+        (!mine(author) || !mine(committer)).then_some(written)
+    });
+    let others: Vec<_> = others.collect();
+    if others.is_empty() {
+        return Ok(true);
+    }
+    let there = log(head, seen, "--format=%an <%ae>%x00%at")?;
+    let mut there: Vec<_> = there.lines().collect();
+    Ok(others.iter().all(|commit| {
+        let at = there.iter().position(|there| there == commit);
+        at.map(|at| there.swap_remove(at)).is_some()
+    }))
 }
 
 /// Asks the remote where its branch is. A plan is refused where that is not what was last
@@ -221,22 +249,20 @@ pub fn plan(path: &Path, online: &Online) -> io::Result<Plan> {
     );
     let head = commit(path, "HEAD")?;
     let ours = format!("^{head}");
-    let count = |only: Option<&str>| -> io::Result<usize> {
-        let mut args = vec!["rev-list", "--count"];
-        args.extend(only);
-        args.extend([&*seen, &*ours, "--"]);
-        let count = history(path, &args)?.parse();
-        count.map_err(|_| invalid("Git could not count the commits."))
-    };
-    let replaced = count(None)?;
-    if replaced > 0 && !rewritten(path, &branch, &head, &seen)? {
+    let replaced = history(path, &["rev-list", "--count", &seen, &ours, "--"])?;
+    let replaced: usize = replaced
+        .parse()
+        .map_err(|_| invalid("Git could not count the commits."))?;
+    if cut_off(path, &head, &seen)? {
         return Err(invalid(format!(
-            "{there} has commits that you did not take off {branch} yourself, so they are not replaced. Choose Pull to bring them in."
+            "This is a shallow clone, and {there} can have older commits that it does not know and that would be replaced too. Get them first with git fetch --unshallow."
         )));
     }
-    // Git takes the last commits a shallow clone has for first ones.
-    let at_least = lines(path, &["rev-parse", "--is-shallow-repository"])? == "true"
-        && count(Some("--max-parents=0"))? > 0;
+    if replaced > 0 && !rewritten(path, &branch, &head, &seen)? {
+        return Err(invalid(format!(
+            "{there} has commits of someone else, or some that were never in {branch}, so they are not replaced. Choose Pull to bring them in."
+        )));
+    }
     let latest = history(
         path,
         &[
@@ -258,7 +284,6 @@ pub fn plan(path: &Path, online: &Online) -> io::Result<Plan> {
         default,
         replaced,
         latest: latest.lines().map(str::to_owned).collect(),
-        at_least,
         address,
         seen,
         head,

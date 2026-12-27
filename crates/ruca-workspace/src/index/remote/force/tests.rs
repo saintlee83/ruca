@@ -166,7 +166,7 @@ fn commits_nobody_fetched_are_never_replaced() -> io::Result<()> {
     // Now it is known, and still nothing that the user took off.
     assert_eq!(counterpart(&path)?, Counterpart::Shared);
     let refused = plan(&path).err().unwrap().to_string();
-    assert!(refused.contains("did not take off topic"), "{refused}");
+    assert!(refused.contains("commits of someone else"), "{refused}");
     Ok(())
 }
 
@@ -214,9 +214,8 @@ fn the_default_branch_and_a_branch_the_remote_lacks_are_not_offered() -> io::Res
 }
 
 #[test]
-fn a_shallow_clone_does_not_claim_to_know_every_commit_it_replaces() -> io::Result<()> {
-    let (dir, path) = rewritten();
-    assert!(!plan(&path)?.at_least);
+fn a_shallow_clone_replaces_nothing_below_where_it_ends() -> io::Result<()> {
+    let (dir, _) = rewritten();
     let remote = dir.path().join("remote.git").display().to_string();
     let remote = remote.replace('\\', "/");
     let url = format!("file:///{}", remote.trim_start_matches('/'));
@@ -230,18 +229,28 @@ fn a_shallow_clone_does_not_claim_to_know_every_commit_it_replaces() -> io::Resu
     ];
     git(dir.path(), &args);
     let shallow = crate::canonical_path(&dir.path().join("shallow"))?;
-    assert!(!plan(&shallow)?.at_least);
-    // Git writes the amended commit without the parent it does not have.
-    let author = [
-        "-c",
-        "user.name=Ada",
-        "-c",
-        "user.email=ada@example.invalid",
-    ];
-    let amend = ["commit", "-q", "--amend", "--no-gpg-sign", "-m", "again"];
-    git(&shallow, &[&author[..], &amend[..]].concat());
-    let plan = plan(&shallow)?;
-    assert_eq!((plan.replaced, plan.at_least), (1, true));
+    for (key, value) in [
+        ("user.name", "Ada"),
+        ("user.email", "ada@example.invalid"),
+        ("commit.gpgSign", "false"),
+    ] {
+        git(&shallow, &["config", key, value]);
+    }
+    assert_eq!(plan(&shallow)?.replaced, 0);
+    // Git writes the amended commit without the parent it does not have, so that a push of it
+    // would take off all that the branch builds on.
+    let amend = ["commit", "-q", "--amend", "-m", "again"];
+    git(&shallow, &amend);
+    assert_eq!(counterpart(&shallow)?, Counterpart::Shared);
+    let refused = plan(&shallow).err().unwrap().to_string();
+    assert!(refused.contains("git fetch --unshallow"), "{refused}");
+    // Where the whole of what goes is known, it is as in any other clone.
+    git(&shallow, &["reset", "-q", "--hard", "origin/topic"]);
+    save(&shallow, "third");
+    git(&shallow, &["push", "-q", "origin", "topic"]);
+    git(&shallow, &amend);
+    assert_eq!(counterpart(&shallow)?, Counterpart::Rewritten);
+    assert_eq!(plan(&shallow)?.replaced, 1);
     Ok(())
 }
 
@@ -384,27 +393,39 @@ fn a_shallow_clone_that_cuts_off_a_merged_branch_says_so() -> io::Result<()> {
     git(&shallow, &["reset", "-q", "--hard", "HEAD^1"]);
     // The histories meet, and still two of the merged commits are not known here.
     git(&shallow, &["merge-base", "origin/topic", "HEAD"]);
-    let found = plan(&shallow)?;
-    assert_eq!((found.replaced, found.at_least), (2, true));
+    let refused = plan(&shallow).err().unwrap().to_string();
+    assert!(refused.contains("This is a shallow clone"), "{refused}");
     git(&path, &["reset", "-q", "--hard", "HEAD^1"]);
-    let whole = plan(&path)?;
-    assert_eq!((whole.replaced, whole.at_least), (4, false));
+    assert_eq!(plan(&path)?.replaced, 4);
     Ok(())
+}
+
+/// A clone of someone else, on `topic`.
+fn colleague(root: &Path) -> PathBuf {
+    let other = clone(root, "colleague");
+    git(&other, &["config", "user.name", "Bo"]);
+    git(&other, &["config", "user.email", "bo@example.invalid"]);
+    git(&other, &["switch", "-q", "topic"]);
+    other
 }
 
 /// Adds a commit of someone else to `topic` on the remote.
 fn someone_pushes(root: &Path) {
-    let other = clone(root, "colleague");
-    git(&other, &["config", "user.email", "bo@example.invalid"]);
-    git(&other, &["switch", "-q", "topic"]);
+    let other = colleague(root);
     save(&other, "theirs");
     git(&other, &["push", "-q", "origin", "topic"]);
+}
+
+/// Takes `topic` to where the remote has it.
+fn pulls(path: &Path) {
+    git(path, &["reset", "-q", "--hard", "origin/topic"]);
+    git(path, &["pull", "-q", "--ff-only"]);
 }
 
 #[test]
 fn only_what_the_user_took_off_the_branch_can_be_replaced() -> io::Result<()> {
     type Way = (&'static str, fn(&Path, &Path), Counterpart);
-    let ways: [Way; 9] = [
+    let ways: [Way; 14] = [
         ("a reset of own commits", |_, _| {}, Counterpart::Rewritten),
         (
             "an amend",
@@ -455,6 +476,75 @@ fn only_what_the_user_took_off_the_branch_can_be_replaced() -> io::Result<()> {
             Counterpart::Shared,
         ),
         (
+            "a rebase that leaves out a commit of someone else",
+            |root, path| {
+                someone_pushes(root);
+                pulls(path);
+                save(path, "more");
+                git(path, &["rebase", "-q", "--onto", "HEAD~2", "HEAD~1"]);
+            },
+            Counterpart::Shared,
+        ),
+        (
+            "one of two commits of someone else, made in the same second",
+            |root, path| {
+                let other = colleague(root);
+                for name in ["one", "two"] {
+                    fs::write(other.join(name), name).unwrap();
+                    git(&other, &["add", "."]);
+                    let date = "--date=2026-01-01T00:00:00Z";
+                    git(&other, &["commit", "-q", date, "-m", "wip"]);
+                }
+                git(&other, &["push", "-q", "origin", "topic"]);
+                pulls(path);
+                git(path, &["reset", "-q", "--hard", "main"]);
+                git(path, &["cherry-pick", "origin/topic~1"]);
+            },
+            Counterpart::Shared,
+        ),
+        (
+            "a rebase over a merge that someone else made",
+            |root, path| {
+                git(path, &["switch", "-q", "main"]);
+                save(path, "newer");
+                git(path, &["push", "-q", "origin", "main"]);
+                git(path, &["switch", "-q", "topic"]);
+                let other = colleague(root);
+                git(&other, &["merge", "-q", "--no-edit", "origin/main"]);
+                git(&other, &["push", "-q", "origin", "topic"]);
+                pulls(path);
+                git(path, &["rebase", "-q", "main"]);
+            },
+            Counterpart::Rewritten,
+        ),
+        (
+            "a reset of what someone else rebased",
+            |root, path| {
+                let other = colleague(root);
+                let date = "--date=2026-01-01T00:00:00Z";
+                git(&other, &["commit", "-q", "--amend", date, "-m", "first"]);
+                git(&other, &["push", "-q", "--force", "origin", "topic"]);
+                git(path, &["fetch", "-q"]);
+                git(path, &["reset", "-q", "--hard", "origin/topic"]);
+                git(path, &["reset", "-q", "--hard", "main"]);
+                save(path, "instead");
+            },
+            Counterpart::Shared,
+        ),
+        (
+            "a reset of a commit under the same address by another name",
+            |root, path| {
+                let other = colleague(root);
+                git(&other, &["config", "user.email", "ada@example.invalid"]);
+                save(&other, "theirs");
+                git(&other, &["push", "-q", "origin", "topic"]);
+                pulls(path);
+                git(path, &["reset", "-q", "--hard", "HEAD~1"]);
+                save(path, "instead");
+            },
+            Counterpart::Shared,
+        ),
+        (
             "a push by someone else after the rebase",
             |root, path| {
                 someone_pushes(root);
@@ -496,6 +586,36 @@ fn only_what_the_user_took_off_the_branch_can_be_replaced() -> io::Result<()> {
         assert_eq!(counterpart(&path)?, expected, "{what}");
         let replaces = plan(&path).is_ok_and(|plan| plan.replaced > 0);
         assert_eq!(replaces, expected == Counterpart::Rewritten, "{what}");
+    }
+    Ok(())
+}
+
+#[test]
+fn a_branch_is_pushed_under_its_own_name_to_where_git_is_set_to_push() -> io::Result<()> {
+    let (_dir, path) = rewritten();
+    git(&path, &["remote", "add", "fork", "../fork.git"]);
+    for (follows, merge, pushes, expected) in [
+        (".", "main", None, ("origin", "topic")),
+        ("origin", "main", None, ("origin", "topic")),
+        (".", "main", Some("fork"), ("fork", "topic")),
+        ("origin", "main", Some("fork"), ("fork", "topic")),
+        ("origin", "topic", Some("fork"), ("fork", "topic")),
+        // As the branch of a pull request from a fork is set up.
+        ("fork", "other", None, ("fork", "other")),
+    ] {
+        git(&path, &["config", "branch.topic.remote", follows]);
+        let merge = format!("refs/heads/{merge}");
+        git(&path, &["config", "branch.topic.merge", &merge]);
+        for key in ["branch.topic.pushRemote", "remote.pushDefault"] {
+            if let Some(remote) = pushes {
+                git(&path, &["config", key, remote]);
+            }
+            let (_, remote, branch) = push_target(&path)?;
+            assert_eq!((&*remote, &*branch), expected, "{follows} {merge} {key}");
+            if pushes.is_some() {
+                git(&path, &["config", "--unset", key]);
+            }
+        }
     }
     Ok(())
 }

@@ -268,20 +268,16 @@ fn describe(ui: &mut Ui, plan: &Plan, commits: bool) {
             plan.target, plan.remote
         ));
     }
-    let at_least = if plan.at_least { "at least " } else { "" };
     ui.strong(match plan.replaced {
         0 => format!("It replaces no commit on {there}."),
-        1 => format!("It replaces {at_least}1 commit on {there}:"),
-        n => format!("It replaces {at_least}{n} commits on {there}:"),
+        1 => format!("It replaces 1 commit on {there}:"),
+        n => format!("It replaces {n} commits on {there}:"),
     });
     for commit in &plan.latest {
         ui.add(egui::Label::new(egui::RichText::new(commit).monospace()).truncate());
     }
     if plan.replaced > NAMED && !plan.latest.is_empty() {
         ui.label(format!("and {} more", plan.replaced - plan.latest.len()));
-    }
-    if plan.at_least {
-        ui.label("This is a shallow clone, so there can be older ones that it does not know.");
     }
     let gone = if plan.replaced > 0 {
         format!("They are then gone from {there}. ")

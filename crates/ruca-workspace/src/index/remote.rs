@@ -520,15 +520,13 @@ fn destination(
                 b == &format!("{remote}/{m}") || b == &format!("refs/remotes/{remote}/{m}")
             });
             if push {
-                if is_base
-                    // A branch that follows another local one is published under its own name.
-                    || m != current
-                        && (matches!(remote, "origin" | ".") || Some(remote) != tracked.as_deref())
-                {
+                if is_base {
                     remote = "origin";
-                } else {
+                } else if !matches!(remote, "origin" | ".") && tracked.as_deref() == Some(remote) {
                     dest = m;
                 }
+                // Else it follows a branch of origin, of this repository, or of another remote
+                // than it is pushed to, and is published under its own name.
             } else if !is_base {
                 let same_name = format!("refs/remotes/origin/{current}");
                 if remote == "origin"

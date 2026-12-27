@@ -32,6 +32,8 @@ pub(super) struct Context {
     push: Option<Attempt>,
     /// Git changes files for it, and would leave them half done if the window took its pipes away.
     settles: bool,
+    /// The branch that was checked out.
+    on: String,
     pub online: Arc<Online>,
 }
 
@@ -82,6 +84,7 @@ impl Context {
                 | Op::Leave(_) => true,
                 _ => false,
             },
+            on: status.map(|s| s.branch.clone()).unwrap_or_default(),
             online: Arc::default(),
         }
     }
@@ -103,7 +106,8 @@ pub(super) struct Actions {
     pending: Option<(Context, Job<Outcome>)>,
     latest: Option<Result<String, String>>,
     committed_before_error: bool,
-    /// A push was to follow the pull that failed.
+    /// The branch of the pull that failed, and whether a push was to follow.
+    on: String,
     pushes: bool,
     failure: Option<Failure>,
     details: bool,
@@ -210,6 +214,7 @@ impl Actions {
             Ok(Outcome::RemoteError(op, error)) => {
                 let push = matches!(op, Operation::Push { .. });
                 self.pushes = !push && context.push.is_some();
+                self.on = std::mem::take(&mut context.on);
                 (context.push.take().filter(|_| push), error)
             }
             Err(error) => (context.commit.take(), error),
@@ -247,8 +252,9 @@ impl Actions {
         });
     }
 
-    /// What the last attempt said, and what the user then chose to do about it.
-    pub fn notice(&mut self, ui: &mut Ui, worktree: &Path) -> Option<Op> {
+    /// What the last attempt said, and what the user then chose to do about it. A pull is offered
+    /// for `on`, the branch that is free for one, and not for another than it was asked for.
+    pub fn notice(&mut self, ui: &mut Ui, worktree: &Path, on: Option<&str>) -> Option<Op> {
         let mut chosen = None;
         if self.committed_before_error {
             ui.label("The commit succeeded locally.");
@@ -261,7 +267,10 @@ impl Actions {
                 if [remote::PULL_DIVERGED, remote::PULL_REWRITTEN].contains(&error.as_str()) =>
             {
                 let rewritten = error == remote::PULL_REWRITTEN;
-                let how = super::pull_policy::show(ui, worktree, rewritten, self.pushes);
+                let here = on == Some(self.on.as_str());
+                let how = here
+                    .then(|| super::pull_policy::show(ui, worktree, rewritten, self.pushes))
+                    .flatten();
                 let push = self.pushes.then_some(super::remote_actions::PUSH);
                 chosen = how.map(|how| {
                     Op::Remote([Operation::Update(how)].into_iter().chain(push).collect())

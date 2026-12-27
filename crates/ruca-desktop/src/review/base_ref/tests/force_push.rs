@@ -176,6 +176,7 @@ fn a_default_branch_is_not_offered_to_be_replaced() -> io::Result<()> {
         &["remote", "add", "origin", remote.to_str().unwrap()],
     );
     git(&path, &["push", "-q", "-u", "origin", "topic"]);
+    git(&path, &["config", "user.name", "Test"]);
     git(&path, &["config", "user.email", "test@example.invalid"]);
     git(&path, &["remote", "set-head", "origin", "topic"]);
     git(&path, &["reset", "-q", "--soft", "main"]);

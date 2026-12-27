@@ -339,6 +339,8 @@ pub struct Plan {
     pub files: Vec<String>,
     /// The last of the commits that an abort takes off the branch again.
     pub undone: Option<String>,
+    /// An abort leaves the commits it made there, as the user committed on them meanwhile.
+    pub stays: bool,
     head: String,
     /// The size and time of each file, by which a later change to it shows.
     seen: Vec<Option<(u64, Option<SystemTime>)>>,
@@ -363,10 +365,8 @@ pub fn plan(worktree: &Path, leave: Leave) -> io::Result<Plan> {
     };
     let start = git.text(start);
     // Unless it is a rebase, Git leaves the branch where the user committed on it meanwhile.
-    let goes = leave == Leave::Abort
-        && !start.is_empty()
-        && start != head
-        && (rebase || head == git.text(safe));
+    let made = leave == Leave::Abort && !start.is_empty() && start != head;
+    let goes = made && (rebase || head == git.text(safe));
     let seen = |file: &PathBuf| {
         let found = fs::symlink_metadata(worktree.join(file)).ok()?;
         Some((found.len(), found.modified().ok()))
@@ -374,6 +374,7 @@ pub fn plan(worktree: &Path, leave: Leave) -> io::Result<Plan> {
     Ok(Plan {
         leave,
         undone: goes.then(|| git.named(&head)).flatten(),
+        stays: made && !goes,
         seen: files.iter().map(seen).collect(),
         files: files
             .iter()

@@ -1895,7 +1895,9 @@ impl Review {
                     Some(paused::Ask::Conflicts) => review_conflicts = true,
                     None => {}
                 }
-                if let Some(chosen) = self.actions.notice(ui, worktree) {
+                let on = self.parsed.as_ref().filter(|_| self.stopped.is_none());
+                let on = on.map(|(_, status)| &*status.branch);
+                if let Some(chosen) = self.actions.notice(ui, worktree, on) {
                     request = Some(chosen);
                 }
             });

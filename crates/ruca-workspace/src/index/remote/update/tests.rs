@@ -108,9 +108,35 @@ fn a_branch_that_moved_on_here_and_there_goes_by_the_settings() -> io::Result<()
             git(&path, &["config", "--unset", key]);
         }
     }
-    git(&path, &["config", "pull.rebase", "sideways"]);
-    let error = update(&path, Bring::Configured).err().unwrap().to_string();
-    assert!(error.contains("the value sideways"), "{error}");
+    for key in ["pull.rebase", "pull.ff"] {
+        git(&path, &["config", key, "sideways"]);
+        let error = update(&path, Bring::Configured).err().unwrap().to_string();
+        assert!(error.contains("the value sideways"), "{error}");
+        assert_eq!(git(&path, &["rev-parse", "HEAD"]), ours);
+        git(&path, &["config", "--unset", key]);
+    }
+    Ok(())
+}
+
+#[test]
+fn a_merge_that_is_not_finished_is_not_forgotten() -> io::Result<()> {
+    let (_dir, path) = diverged();
+    git(&path, &["config", "rebase.autoStash", "true"]);
+    git(&path, &["switch", "-qc", "side", "HEAD~1"]);
+    save(&path, "side");
+    git(&path, &["switch", "-q", "topic"]);
+    git(&path, &["merge", "-q", "--no-commit", "side"]);
+    let side = git(&path, &["rev-parse", "side"]);
+    for how in [Bring::Merge, Bring::Rebase] {
+        let error = update(&path, how).err().unwrap().to_string();
+        assert!(error.contains("Finish or abort the merge"), "{error}");
+    }
+    let base = git(&path, &["rev-parse", "main"]);
+    let rebase = crate::index::BranchAction::Rebase { base: &base };
+    let error = crate::index::change_branch(&path, rebase).unwrap_err();
+    let error = error.to_string();
+    assert!(error.contains("Finish or abort the merge"), "{error}");
+    assert_eq!(git(&path, &["rev-parse", "MERGE_HEAD"]), side);
     Ok(())
 }
 

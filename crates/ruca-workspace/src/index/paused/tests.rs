@@ -116,23 +116,27 @@ fn a_step_that_failed_for_another_reason_is_done_again() {
     }
     git(&path, &["config", "core.hooksPath", "../hooks"]);
     stops(&path, &["rebase", "main"]);
+    // Git 2.56 stops as it does for a conflict, and only the commit is left to do.
+    let newer = at(&path).skips;
+    let state = if newer { State::Ready } else { State::Failed };
     for _ in 0..2 {
-        assert_eq!(stands(&path), (Some((1, 2)), State::Failed, "one".into()));
-        assert!(!at(&path).skips);
+        assert_eq!(stands(&path), (Some((1, 2)), state, "one".into()));
         go_on(&path, Kind::Rebase).unwrap_err();
     }
-    // What the user staged along with it is not thrown away.
     git(&path, &["config", "core.hooksPath", "../none"]);
-    write(&path, "one", "edited");
-    git(&path, &["add", "one"]);
-    let refused = go_on(&path, Kind::Rebase).unwrap_err().to_string();
-    assert!(
-        refused.contains("not only what this step changes"),
-        "{refused}"
-    );
-    assert_eq!(git(&path, &["show", ":one"]), "edited");
-    fs::write(path.join("one"), "one").unwrap();
-    git(&path, &["add", "one"]);
+    if !newer {
+        // What the user staged along with it is not thrown away.
+        write(&path, "one", "edited");
+        git(&path, &["add", "one"]);
+        let refused = go_on(&path, Kind::Rebase).unwrap_err().to_string();
+        assert!(
+            refused.contains("not only what this step changes"),
+            "{refused}"
+        );
+        assert_eq!(git(&path, &["show", ":one"]), "edited");
+        fs::write(path.join("one"), "one").unwrap();
+        git(&path, &["add", "one"]);
+    }
     // This one is in the way of the second step.
     write(&path, "two", "mine");
     go_on(&path, Kind::Rebase).unwrap_err();
@@ -334,4 +338,26 @@ fn a_pick_that_is_skipped_or_aborted_keeps_other_edits() {
     assert_eq!(shown.undone, None);
     shown.run(&path).unwrap();
     assert_eq!(fs::read_to_string(path.join("base")).unwrap(), "edited\n");
+}
+
+#[test]
+fn an_abort_says_when_the_commits_made_so_far_stay() {
+    let (_dir, path) = repository(&[]);
+    git(&path, &["switch", "-q", "topic"]);
+    save(&path, "one");
+    write(&path, "file", "two");
+    git(&path, &["commit", "-qam", "two"]);
+    save(&path, "three");
+    git(&path, &["switch", "-q", "main"]);
+    stops(&path, &["cherry-pick", "main..topic"]);
+    let shown = plan(&path, Leave::Abort).unwrap();
+    assert!(shown.undone.is_some() && !shown.stays);
+    // Git goes back from nothing that the user built on.
+    write(&path, "file", "own");
+    git(&path, &["commit", "-qam", "own"]);
+    let shown = plan(&path, Leave::Abort).unwrap();
+    assert!(shown.undone.is_none() && shown.stays);
+    shown.run(&path).unwrap();
+    assert_eq!(read(&path).unwrap(), None);
+    assert_eq!(subjects(&path), "own one main base");
 }

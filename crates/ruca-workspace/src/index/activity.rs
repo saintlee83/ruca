@@ -230,6 +230,16 @@ pub(super) fn no_am(worktree: &Path, before: &str) -> io::Result<()> {
     }
 }
 
+/// Refuses while any operation is stopped in the checkout.
+pub(super) fn nothing_stopped(worktree: &Path) -> io::Result<()> {
+    match conflict_operation(worktree)? {
+        "unknown" => Ok(()),
+        name => Err(crate::invalid(format!(
+            "Finish or abort the {name} in progress first."
+        ))),
+    }
+}
+
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;

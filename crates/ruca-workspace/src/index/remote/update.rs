@@ -66,6 +66,14 @@ impl Settings {
         if pull_ff == Some("only") || rebase.is_none() && pull_ff.is_none() {
             return Ok(None);
         }
+        let unknown = |value: &str, what: &str| {
+            Err(invalid(format!(
+                "Git does not know the value {value} that is set for {what} on a pull."
+            )))
+        };
+        if let Some(other) = pull_ff.filter(|ff| !["true", "false"].contains(ff)) {
+            return unknown(other, "fast-forwards");
+        }
         Ok(match rebase {
             Some("true") => Some(vec!["rebase"]),
             Some("merges" | "m") => Some(vec!["rebase", "--rebase-merges"]),
@@ -77,11 +85,7 @@ impl Settings {
                 // The branch can have options of its own for `git merge`, which reads them.
                 _ => Some(vec!["merge"]),
             },
-            Some(other) => {
-                return Err(invalid(format!(
-                    "Git does not know the value {other} that is set for rebasing on a pull."
-                )));
-            }
+            Some(other) => return unknown(other, "rebasing"),
         })
     }
 
@@ -145,7 +149,8 @@ pub(super) fn bring_in(
             "{current} is not checked out any more, so nothing was pulled."
         )));
     }
-    activity::no_am(path, "pulling")?;
+    // As `git pull` does. Git would forget a merge that is not finished as it rebases.
+    activity::nothing_stopped(path)?;
     let forward = [
         "pull",
         "--no-recurse-submodules",
@@ -210,7 +215,7 @@ pub(super) fn bring_in(
     } else {
         // `git pull` also leaves out what the remote once had and has no more. That could be a
         // commit of the user's that someone else took off there, so all of them are kept here.
-        keep::ignored_files(path, &ours, &theirs)?;
+        keep::from_rebase(path, &theirs)?;
     }
     command.push(&theirs);
     keep::uncommitted(path, || run(path, &command))
