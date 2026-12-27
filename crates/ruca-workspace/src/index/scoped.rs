@@ -192,12 +192,13 @@ pub fn stage(
         )?;
         let texts = new.iter().filter_map(|name| std::str::from_utf8(name).ok());
         let doubles = spelling::doubles(worktree, texts)?;
-        // Git names a link as it composes it, whatever its setting says.
+        // The link can be written in one way, and named by Git in the other.
         let configured: BTreeSet<_> = configured.iter().map(|l| spelling::composed(l)).collect();
         for name in &new {
             if let Ok(text) = std::str::from_utf8(name)
                 && (doubles.contains(text)
-                    || configured.contains(text) && is_shared_link(&dir, text)?)
+                    || configured.contains(&spelling::composed(text))
+                        && is_shared_link(&dir, text)?)
             {
                 continue;
             }

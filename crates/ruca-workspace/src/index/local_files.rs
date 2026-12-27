@@ -296,7 +296,7 @@ pub fn discard(store: &Store, worktree: &Path, paths: &[PathBuf]) -> io::Result<
     let root = Dir::open_ambient_dir(worktree, cap_std::ambient_authority())?;
     let protected = Protected::load(&root, store)?;
     let mut tracked: Vec<&Path> = Vec::new();
-    let mut untracked: Vec<PathBuf> = Vec::new();
+    let mut untracked: Vec<&Path> = Vec::new();
     let mut restored = Vec::new();
     // A file that Git has under another name than the disk is not a new one to delete.
     let named = spelling::in_index(worktree, paths)?;
@@ -312,7 +312,7 @@ pub fn discard(store: &Store, worktree: &Path, paths: &[PathBuf]) -> io::Result<
             return Err(invalid("Select fewer UTF-8 tracked paths to discard"));
         }
         if entries.text.is_empty() {
-            untracked.push(spelling::on_disk(worktree, path));
+            untracked.push(path);
         } else {
             for file in entries.text.split_terminator('\0') {
                 check_discard_path(&root, Path::new(file), &protected)?;
@@ -327,7 +327,8 @@ pub fn discard(store: &Store, worktree: &Path, paths: &[PathBuf]) -> io::Result<
     };
     restored.retain(|file| !intended.contains(file));
     tracked.retain(|p| restored.iter().any(|file| file.starts_with(p)));
-    untracked.extend(intended.iter().map(|p| spelling::on_disk(worktree, p)));
+    untracked.extend(intended.iter().map(PathBuf::as_path));
+    let untracked: Vec<_> = spelling::all_on_disk(worktree, untracked.into_iter()).collect();
     // Git's restore deletes a folder that took a tracked file's place, with everything in it.
     for file in &restored {
         if root.symlink_metadata(file).is_ok_and(|m| m.is_dir())

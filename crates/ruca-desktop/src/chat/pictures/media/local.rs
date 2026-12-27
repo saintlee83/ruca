@@ -100,8 +100,26 @@ fn scan(body: &str) -> Vec<String> {
     paths
 }
 
-/// Parse only. Do not probe the filesystem for a path outside the workspace.
-pub(super) fn relative(workspace: &Path, name: &str) -> Option<PathBuf> {
+#[derive(Default)]
+struct Inside;
+impl egui::cache::ComputerMut<(&Path, &str), Option<PathBuf>> for Inside {
+    fn compute(&mut self, (workspace, name): (&Path, &str)) -> Option<PathBuf> {
+        relative(workspace, name)
+    }
+}
+
+/// [`relative`] for a message that is drawn. It asks the disk for a workspace that is spelled in
+/// another way, which is not to be done again for each frame.
+pub(super) fn shown(ctx: &egui::Context, workspace: &Path, name: &str) -> Option<PathBuf> {
+    ctx.memory_mut(|m| {
+        m.caches
+            .cache::<egui::cache::FrameCache<Option<PathBuf>, Inside>>()
+            .get((workspace, name))
+    })
+}
+
+/// Do not probe the filesystem for a path outside the workspace.
+fn relative(workspace: &Path, name: &str) -> Option<PathBuf> {
     if name.is_empty()
         || name.starts_with("//")
         || name.starts_with(r"\\")
@@ -121,7 +139,7 @@ pub(super) fn relative(workspace: &Path, name: &str) -> Option<PathBuf> {
             Component::CurDir => {}
             Component::Normal(part) => {
                 let value = part.to_str()?;
-                if value.eq_ignore_ascii_case(".git")
+                if spelling::is_git(part)
                     || value.contains([':', '\\'])
                     || value.ends_with(['.', ' '])
                 {
@@ -149,7 +167,7 @@ pub(in crate::chat) fn regular(root: &Dir, path: &Path) -> io::Result<cap_std::f
         let Some(Component::Normal(part)) = parts.next() else {
             return Err(denied());
         };
-        if part.eq_ignore_ascii_case(".git") {
+        if spelling::is_git(part) {
             return Err(denied());
         }
         if parts.peek().is_none() {
@@ -233,8 +251,15 @@ fn actual_reads_reject_symlinks_hard_links_and_parent_replacement() -> io::Resul
     if cfg!(target_os = "macos") {
         // An agent can spell the folder in another way than the disk.
         let folder = workspace.to_str().unwrap().to_uppercase();
-        let found = relative(&workspace, &format!("{folder}/sub/a.txt"));
-        assert_eq!(found.as_deref(), Some(Path::new("sub/a.txt")));
+        let (ctx, name) = (egui::Context::default(), format!("{folder}/sub/a.txt"));
+        let found = || shown(&ctx, &workspace, &name);
+        assert_eq!(found().as_deref(), Some(Path::new("sub/a.txt")));
+        // The next frame does not ask the disk again.
+        let away = root.path().join("away");
+        fs::rename(&workspace, &away)?;
+        assert_eq!(relative(&workspace, &name), None);
+        assert_eq!(found().as_deref(), Some(Path::new("sub/a.txt")));
+        fs::rename(&away, &workspace)?;
     }
     symlink(&outside, workspace.join("alias.txt"))?;
     fs::hard_link(&outside, workspace.join("hard.txt"))?;

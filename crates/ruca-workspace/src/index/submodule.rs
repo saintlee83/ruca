@@ -135,6 +135,8 @@ pub fn tracked(worktree: &Path, paths: Vec<String>) -> io::Result<HashSet<String
             .args([
                 "-c",
                 "core.fsmonitor=false",
+                "-c",
+                AS_NAMED,
                 "--literal-pathspecs",
                 "ls-files",
                 "--stage",

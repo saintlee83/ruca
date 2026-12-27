@@ -697,13 +697,15 @@ fn a_row_has_the_mark_of_its_file_however_git_spells_it() -> io::Result<()> {
     git(&["add", "."]);
     // One was committed with its name in parts, and Git lists it a second time.
     fs::write(root.join(apart("파일")), "old")?;
+    fs::create_dir(root.join(apart("자료")))?;
+    fs::write(root.join(apart("자료/글")), "old")?;
     git(&["-c", "core.precomposeunicode=false", "add", "."]);
     git(&["commit", "-qm", "base"]);
     fs::rename(root.join("README.md"), root.join("readme.md"))?;
     fs::rename(root.join("문서/글.md"), root.join(apart("문서/글.md")))?;
     fs::rename(root.join("문서"), root.join(apart("문서")))?;
-    for name in ["readme.md", &apart("문서/글.md"), &apart("새 글")] {
-        fs::write(root.join(name), "new")?;
+    for name in ["readme.md", "문서/글.md", "새 글", "자료/새 글"] {
+        fs::write(root.join(apart(name)), "new")?;
     }
     fs::create_dir(root.join(apart("무시")))?;
     fs::write(root.join(apart("무시/a")), "")?;
@@ -717,10 +719,17 @@ fn a_row_has_the_mark_of_its_file_however_git_spells_it() -> io::Result<()> {
     assert_eq!(mark("새 글", false), Some('U'));
     assert_eq!(mark("무시", true), Some('I'));
     assert_eq!(mark("파일", false), None);
+    assert_eq!(mark("자료/글", false), None);
+    assert_eq!(mark("자료/새 글", false), Some('U'));
     let until = Instant::now() + Duration::from_secs(90);
     let rows = ["무시", "문서"].map(|name| apart(name).into());
-    let ignored = git_ignored(root, rows.into_iter(), until);
-    assert_eq!(ignored, Some(vec![true, false]));
+    let ignored = || git_ignored(root, rows.clone().into_iter(), until);
+    assert_eq!(ignored(), Some(vec![true, false]));
+    // A repository that was not made on a Mac can be without the setting. Git takes the names as
+    // they are then, and ignores nothing by the composed one.
+    git(&["config", "--unset", "core.precomposeunicode"]);
+    assert_eq!(ignored(), Some(vec![false, false]));
+    git(&["config", "core.precomposeunicode", "true"]);
 
     // `ruca file open --diff` takes the name as it is typed.
     for name in ["readme.md".into(), apart("문서/글.md"), apart("새 글")] {

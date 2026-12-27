@@ -219,7 +219,7 @@ pub(super) fn destination(
     for part in relative.components() {
         let part = match part {
             Component::CurDir => continue,
-            Component::Normal(name) if !name.eq_ignore_ascii_case(".git") => name,
+            Component::Normal(name) if !spelling::is_git(name) => name,
             _ => return Err(outside()),
         };
         path.push(part);

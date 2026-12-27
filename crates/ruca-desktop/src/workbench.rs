@@ -4791,6 +4791,12 @@ fn remote_url(
         )
     };
     let commit = git(&["rev-parse", "HEAD"]).ok_or_else(none)?;
+    // The page goes by the name that Git has, which the disk can spell in another way.
+    let named = ruca_workspace::spelling::in_index(workspace, &[file])?.pop();
+    let named = named
+        .flatten()
+        .map(|name| crate::slash_path(&name).into_owned());
+    let file = named.as_deref().unwrap_or(file);
     if let Some(origin) = git(&["remote", "get-url", "origin"])
         && hosted::format_commit_url(Some(&origin), &commit)?.is_none()
         && let Some(url) =

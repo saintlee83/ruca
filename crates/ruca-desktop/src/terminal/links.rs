@@ -73,7 +73,7 @@ fn ordinary(name: &std::ffi::OsStr) -> bool {
     if name.to_string_lossy().contains(':') || name.to_string_lossy().ends_with(['.', ' ']) {
         return false;
     }
-    !name.eq_ignore_ascii_case(".git")
+    !spelling::is_git(name)
 }
 
 impl Workspace<'_> {

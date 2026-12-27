@@ -53,7 +53,7 @@ pub fn valid_path(value: &str) -> bool {
     // every platform. Reject lossy names instead of opening a different file.
     !value.contains(['\0', '\r', '\n', '\u{fffd}'])
         && !value.split('/').any(|part| {
-            part.is_empty() || matches!(part, "." | "..") || part.eq_ignore_ascii_case(".git")
+            part.is_empty() || matches!(part, "." | "..") || spelling::is_git(part.as_ref())
         })
         && (!cfg!(windows) || !value.contains(['\\', ':']))
 }

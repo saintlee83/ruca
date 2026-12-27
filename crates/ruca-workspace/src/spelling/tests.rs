@@ -60,6 +60,8 @@ fn pairs(one_file: bool) -> impl Iterator<Item = [String; 2]> {
             cfg!(target_os = "macos"),
             [hangul.to_owned(), apart(hangul)],
         ),
+        #[cfg(target_os = "macos")]
+        (true, ["ΟΔΟΣ.md", "οδος.md"].map(String::from)),
     ];
     let pairs = pairs.into_iter().filter(move |(one, _)| *one == one_file);
     pairs.map(|(_, pair)| pair)
@@ -112,9 +114,15 @@ fn the_disk_says_how_a_name_is_spelled() -> io::Result<()> {
     let gone = disk.with_file_name("새 글.md");
     assert_eq!(on_disk("문서/새 글.md"), gone);
     assert_eq!(on_disk("../readme.md"), Path::new("../readme.md"));
+    let told = ["LINK", "README.md", "링크"].map(Path::new);
+    std::os::unix::fs::symlink("readme.md", path.join("link"))?;
+    let all: Vec<_> = all_on_disk(&path, told.into_iter()).collect();
+    assert_eq!(all, ["link", "readme.md", &apart("링크")].map(Path::new));
 
     let one_file = |one: &str, other: &str| super::one_file(&path, one.as_ref(), other.as_ref());
     assert!(one_file("README.md", "readme.md"));
+    fs::write(path.join("Straße.md"), "")?;
+    assert!(one_file("Straße.md", "STRASSE.md"));
     assert!(one_file("문서/한글 문서.md", disk.to_str().unwrap()));
     assert!(one_file("문서/없음", &apart("문서/없음")));
     assert!(!one_file("문서/없음", "문서/한글 문서.md"));
@@ -127,12 +135,39 @@ fn the_disk_says_how_a_name_is_spelled() -> io::Result<()> {
     Ok(())
 }
 
+#[test]
+fn a_name_that_a_disk_takes_for_git_s_folder_is_refused() {
+    let mac = [".g\u{200c}it", "\u{feff}.GIT"];
+    let windows = ["GIT~1", ".git. ", ".git::$INDEX_ALLOCATION"];
+    for (names, here) in [
+        (&[".git", ".GIT"][..], true),
+        (&mac[..], cfg!(target_os = "macos")),
+        (&windows[..], cfg!(windows)),
+        (&["git", ".github", ".gitignore", "한글.git"][..], false),
+    ] {
+        for name in names {
+            assert_eq!(is_git(name.as_ref()), here, "{name:?}");
+            let refused = !file::valid_path(&format!("{name}/config"));
+            assert!(refused || !here, "{name:?}");
+        }
+    }
+}
+
 /// Git composes the names it reads from the disk, and keeps the letter case of the commit.
 #[test]
 fn git_is_asked_by_the_name_it_has() -> io::Result<()> {
-    for pair in pairs(true) {
+    let settings: &[_] = match cfg!(target_os = "macos") {
+        true => &["true", "false"],
+        // Git for Windows finds no file in another letter case without the setting.
+        false => &["true"],
+    };
+    let pairs = settings
+        .iter()
+        .flat_map(|set| pairs(true).map(move |pair| (set, pair)));
+    for (folds, pair) in pairs {
         let [told, disk] = pair.each_ref().map(String::as_str);
         let (_dir, store, path) = repo();
+        git(&path, &["config", "core.ignorecase", folds]);
         fs::write(path.join(told), "old\n")?;
         git(&path, &["add", "."]);
         git(&path, &["commit", "-qm", "first"]);
@@ -183,17 +218,31 @@ fn git_is_asked_by_the_name_it_has() -> io::Result<()> {
 #[cfg(target_os = "macos")]
 #[test]
 fn a_file_committed_with_its_name_in_parts_is_no_new_file() -> io::Result<()> {
-    use comparison::{Base, Scope, whole};
+    use comparison::{Base, Scope, picture::Side, whole};
     let (_dir, store, path) = repo();
     let (kept, told) = (apart("한글 문서.md"), "한글 문서.md");
     fs::write(path.join(&kept), "old\n")?;
+    let folder = path.join(apart("문서"));
+    fs::create_dir(&folder)?;
+    fs::write(folder.join("a.md"), "old\n")?;
     git(&path, &["-c", AS_NAMED, "add", "."]);
     git(&path, &["commit", "-qm", "first"]);
     git(&path, &["config", "core.precomposeunicode", "true"]);
     assert_eq!(
         git(&path, &["status", "--porcelain", "-z"]),
-        format!("?? {told}\0")
+        format!("?? 문서/\0?? {told}\0")
     );
+    assert!(status(&path).is_empty());
+    // A file that really is new goes, and no other in its folder.
+    fs::write(folder.join("a.md"), "edited")?;
+    fs::write(folder.join(apart("새 글.md")), "")?;
+    let old = apart("문서/a.md");
+    let new = "문서/새 글.md";
+    assert_eq!(status(&path), [format!(" M {old}"), format!("?? {new}")]);
+    discard(&store, &path, &[new.into()])?;
+    assert_eq!(status(&path), [format!(" M {old}")]);
+    assert_eq!(fs::read_to_string(folder.join("a.md"))?, "edited");
+    discard(&store, &path, &["문서".into()])?;
     assert!(status(&path).is_empty());
     for name in [&*kept, told] {
         fs::write(path.join(&kept), "new\n")?;
@@ -203,6 +252,8 @@ fn a_file_committed_with_its_name_in_parts_is_no_new_file() -> io::Result<()> {
         let whole = whole::list(&path, unstaged, &Base::Primary, Scope::WorkingTree)?;
         let files: Vec<_> = whole.files.iter().map(|file| &file.path).collect();
         assert_eq!(files, [&kept]);
+        let picture = comparison::picture::read(&path, None, &Side::Index, &kept)?;
+        assert_eq!(picture, b"old\n");
         assert_eq!(committed(&path, name).as_deref(), Some("old\n"));
         stage_paths(&path, &[name.into()], true)?;
         assert_eq!(status(&path), [format!("M  {kept}")]);
@@ -213,8 +264,18 @@ fn a_file_committed_with_its_name_in_parts_is_no_new_file() -> io::Result<()> {
     }
     fs::write(path.join(&kept), "new\n")?;
     fs::write(path.join("새 글.md"), "")?;
-    crate::index::scoped::stage(&path, true, &Default::default(), None)?;
-    assert_eq!(status(&path), [format!("M  {kept}"), "A  새 글.md".into()]);
+    // A link that worktrees share stays out, however it is written and Git reads it.
+    std::os::unix::fs::symlink("gone", path.join(apart("링크")))?;
+    for (composes, link) in [("true", "링크".into()), ("false", apart("링크"))] {
+        git(&path, &["config", "core.precomposeunicode", composes]);
+        for shared in ["링크".into(), apart("링크")] {
+            crate::index::scoped::stage(&path, true, &[shared].into(), None)?;
+            let staged = [format!("M  {kept}"), "A  새 글.md".into()];
+            let mut now = status(&path);
+            assert_eq!(now.pop(), Some(format!("?? {link}")));
+            assert_eq!(now, staged);
+        }
+    }
     Ok(())
 }
 
@@ -255,5 +316,13 @@ fn a_conflict_and_a_submodule_are_found_by_the_name_on_the_disk() -> io::Result<
     let read = editor::read(&path, Path::new(&apart("모듈/a.md")))?;
     assert!(read.submodule);
     assert_eq!(read.bytes.as_deref(), Some(&b"old\n"[..]));
+
+    let kept = apart("다른 모듈");
+    let head = git(&sub, &["rev-parse", "HEAD"]);
+    let entry = format!("160000,{head},{kept}");
+    let add = ["update-index", "--add", "--cacheinfo", &entry];
+    git(&path, &[&["-c", AS_NAMED][..], &add].concat());
+    let tracked = crate::index::submodule::tracked(&path, vec![kept.clone()])?;
+    assert_eq!(tracked, HashSet::from([kept]));
     Ok(())
 }

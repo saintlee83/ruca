@@ -222,36 +222,40 @@ const MARKS_LIMIT: Duration = Duration::from_secs(60);
 /// Git's marks of the workspace's changed, untracked and ignored paths. Best effort: outside
 /// a repository, or without Git, there are none. An error only when Git took longer than `limit`.
 fn git_marks(workspace: &Path, limit: Duration) -> io::Result<BTreeMap<PathBuf, char>> {
-    let out = sparse::comparing(workspace).and_then(|mut git| {
-        git.args([
-            "status",
-            "--porcelain=v1",
-            "-z",
-            "--ignored=matching",
-            "--untracked-files=normal",
-        ]);
-        ruca_workspace::output_within(&mut git, limit)
-    });
-    match out {
-        Ok(out) if out.status.success() => Ok(on_rows(
-            workspace,
-            marks_of(&String::from_utf8_lossy(&out.stdout)),
-        )),
-        Err(e) if e.kind() == io::ErrorKind::TimedOut => Err(e),
-        _ => Ok(BTreeMap::new()),
+    let read = |untracked: &str| {
+        let out = sparse::comparing(workspace).and_then(|mut git| {
+            git.args(["status", "--porcelain=v1", "-z", "--ignored=matching"])
+                .arg(untracked);
+            ruca_workspace::output_within(&mut git, limit)
+        });
+        match out {
+            Ok(out) if out.status.success() => Ok(marks_of(&String::from_utf8_lossy(&out.stdout))),
+            Err(e) if e.kind() == io::ErrorKind::TimedOut => Err(e),
+            _ => Ok(BTreeMap::new()),
+        }
+    };
+    let mut marks = read("--untracked-files=normal")?;
+    if leave_out_doubles(workspace, &mut marks) {
+        // A folder that Git has under another name is new as a whole then, and hides in it which
+        // files are.
+        marks = read("--untracked-files=all")?;
+        leave_out_doubles(workspace, &mut marks);
     }
+    // The tree has its names from the disk, which can differ from Git's.
+    let rows = spelling::all_on_disk(workspace, marks.keys().map(PathBuf::as_path));
+    Ok(rows.zip(marks.values().copied()).collect())
 }
 
-/// The marks by the names that the tree has from the disk, which can differ from Git's.
-fn on_rows(workspace: &Path, marks: BTreeMap<PathBuf, char>) -> BTreeMap<PathBuf, char> {
+/// Takes out what is only new because Git has it under another name. Whether that was a folder.
+fn leave_out_doubles(workspace: &Path, marks: &mut BTreeMap<PathBuf, char>) -> bool {
     let new = marks.iter().filter(|(_, mark)| **mark == 'U');
     let doubles = spelling::doubles(workspace, new.filter_map(|(path, _)| path.to_str()));
-    let doubles = doubles.unwrap_or_default();
-    let real = |path: &Path| path.to_str().is_none_or(|path| !doubles.contains(path));
-    let marks_of_rows = marks.iter().filter(|(path, _)| real(path));
-    marks_of_rows
-        .map(|(path, mark)| (spelling::on_disk(workspace, path), *mark))
-        .collect()
+    let doubles = doubles.unwrap_or_default().into_iter();
+    let doubles: Vec<PathBuf> = doubles.map(PathBuf::from).collect();
+    for path in &doubles {
+        marks.remove(path);
+    }
+    doubles.iter().any(|path| workspace.join(path).is_dir())
 }
 
 /// Reads `git status --porcelain=v1 -z` into a mark per path.
