@@ -20,14 +20,14 @@ pub struct SessionTitle<'a> {
     kind: &'static str,
 }
 
-/// Codex is told of a skill by `[$name](its file)`. Its name says it.
+/// Codex is told of a skill by `[$name](its file)`. A title needs no path.
 fn named_skills(text: &str) -> String {
     let mut parts = text.split("[$");
     let mut told = parts.next().unwrap_or_default().to_owned();
     for part in parts {
         let link = part
             .split_once("](")
-            .filter(|(name, _)| !name.contains(char::is_whitespace));
+            .filter(|(name, _)| !name.contains(|c: char| c == ']' || c.is_whitespace()));
         match link.and_then(|(name, rest)| Some((name, rest.split_once(')')?.1))) {
             Some((name, rest)) => told.extend(["$", name, rest]),
             None => told.extend(["[$", part]),

@@ -267,8 +267,13 @@ fn sayable(name: &str) -> bool {
 }
 
 /// The files below the folder that are `wanted`, each with the names that lead to it. Hidden ones
-/// are left out.
-fn below(root: &Root, deep: usize, wanted: fn(&str) -> bool) -> Vec<(PathBuf, Vec<String>)> {
+/// and what is in folders called `without` are left out.
+fn below(
+    root: &Root,
+    deep: usize,
+    wanted: fn(&str) -> bool,
+    without: Option<&str>,
+) -> Vec<(PathBuf, Vec<String>)> {
     let inside = root.inside.iter().filter_map(|to| to.canonicalize().ok());
     let inside: Vec<_> = inside.collect();
     let allowed = |path: &Path| {
@@ -306,7 +311,8 @@ fn below(root: &Root, deep: usize, wanted: fn(&str) -> bool) -> Vec<(PathBuf, Ve
             };
             let Ok(kind) = kind else { continue };
             let is_wanted = kind.is_file() && wanted(&name);
-            if name.starts_with('.') || !(is_wanted || kind.is_dir() && names.len() < deep) {
+            let is_open = kind.is_dir() && names.len() < deep && without != Some(&name);
+            if name.starts_with('.') || !(is_wanted || is_open) {
                 continue;
             }
             let mut names: Vec<String> = names.clone();
@@ -385,7 +391,7 @@ fn folder_name(root: &Path, names: &[String]) -> Option<String> {
 fn nested(roots: Vec<Root>, unnamed: bool) -> Vec<Found> {
     let mut found = vec![];
     for root in roots {
-        for (file, names) in below(&root, codex_plugins::MAX_DEPTH, is_skill) {
+        for (file, names) in below(&root, codex_plugins::MAX_DEPTH, is_skill, None) {
             let folder = folder_name(&root.folder, &names).filter(|_| unnamed);
             found.extend(described(file, folder));
         }
@@ -404,12 +410,11 @@ fn described(file: PathBuf, folder: Option<String>) -> Option<Found> {
 
 /// Claude's skills or commands in one folder, with the name of the plugin that brings them.
 fn claude_files(root: &Root, skills: bool, plugin: Option<&str>) -> Vec<Found> {
-    let mut files = match skills {
-        true => below(root, 1, is_skill),
-        false => below(root, COMMANDS_DEEP, is_command),
+    let files = match skills {
+        true => below(root, 1, is_skill, None),
+        // Claude finds no command in packages.
+        false => below(root, COMMANDS_DEEP, is_command, Some("node_modules")),
     };
-    // Claude finds no command there.
-    files.retain(|(_, names)| skills || !names.iter().any(|name| name == "node_modules"));
     // A folder of commands with a SKILL.md is one command, and its other files belong to it.
     let whole: BTreeSet<Vec<String>> = files
         .iter()

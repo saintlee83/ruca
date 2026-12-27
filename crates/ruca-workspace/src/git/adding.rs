@@ -46,30 +46,39 @@ pub(crate) fn workers(path: &Path) -> &'static [&'static str] {
 const CHOSEN: &str = "ruca-sparse-";
 /// The file in each that is locked for as long as the folder is in use.
 const IN_USE: &str = "ruca-in-use";
+/// All else that Ruca and Git write there, also when they are killed.
+const WRITTEN: [&str; 6] = [
+    "HEAD",
+    "commondir",
+    "config.worktree",
+    "config.worktree.lock",
+    "info/sparse-checkout",
+    "info/sparse-checkout.lock",
+];
 
 /// Removes what a Ruca that was killed left in `common` of the folders that [`chosen`] makes. Its
-/// Git can outlive it and has no lock, so they must also be a day old.
+/// Git can outlive it and has no lock, so they must also be a day old. Each file goes by its name,
+/// and what a hook or anyone else put there stays.
 fn sweep(common: &Path) {
-    let age = |file: &fs::File| {
-        file.metadata()?
-            .modified()?
-            .elapsed()
-            .map_err(io::Error::other)
+    let old = |file: fs::Metadata| {
+        let age = file.modified().ok().and_then(|at| at.elapsed().ok());
+        file.is_file() && age.is_some_and(|age| age > Duration::from_hours(24))
     };
     for entry in fs::read_dir(common).into_iter().flatten().flatten() {
-        if !entry.file_name().to_string_lossy().starts_with(CHOSEN)
-            || !entry.file_type().is_ok_and(|kind| kind.is_dir())
+        let (at, info) = (entry.path(), entry.path().join("info"));
+        let in_use = at.join(IN_USE);
+        if entry.file_name().to_string_lossy().starts_with(CHOSEN)
+            && entry.file_type().is_ok_and(|kind| kind.is_dir())
+            && !info.is_symlink()
+            && in_use.symlink_metadata().is_ok_and(old)
+            // Closed again right away, as Windows deletes no open file.
+            && fs::File::open(&in_use).is_ok_and(|file| file.try_lock().is_ok())
         {
-            continue;
-        }
-        let Ok(in_use) = fs::File::open(entry.path().join(IN_USE)) else {
-            continue;
-        };
-        if age(&in_use).is_ok_and(|age| age > Duration::from_hours(24)) && in_use.try_lock().is_ok()
-        {
-            // Windows deletes no open file.
-            drop(in_use);
-            let _ = fs::remove_dir_all(entry.path());
+            for name in WRITTEN.into_iter().chain([IN_USE]) {
+                let _ = fs::remove_file(at.join(name));
+            }
+            let _ = fs::remove_dir(info);
+            let _ = fs::remove_dir(at);
         }
     }
 }
@@ -139,8 +148,10 @@ pub(crate) fn version(path: &Path) -> io::Result<(u32, u32)> {
 
 fn numbers(says: &str) -> (u32, u32) {
     let says = says.trim_start_matches("git version ");
-    let mut parts = says.split('.').map_while(|part| part.parse().ok());
-    (parts.next().unwrap_or(u32::MAX), parts.next().unwrap_or(0))
+    let parts = says.split(|c: char| !c.is_ascii_digit());
+    let mut parts = parts.map_while(|part| part.parse().ok());
+    let mut next = || parts.next().unwrap_or(u32::MAX);
+    (next(), next())
 }
 
 /// Makes the new worktree at `path` a sparse one of `dirs`. Its files are there already, so this

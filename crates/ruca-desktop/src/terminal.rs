@@ -1859,12 +1859,20 @@ pub(crate) fn shell_word(path: &Path) -> Option<String> {
     if !text.is_empty() && text.chars().all(plain) {
         return Some(text.into_owned());
     }
+    // PowerShell reads no backslash before a quote, and ends the text at a curly one too: the rest
+    // of a file's name would run. Between double quotes they are text everywhere. All of the path
+    // goes there if it can, as PowerShell takes several pieces for several arguments.
+    let ends = |c: char| matches!(c, '\'' | '\u{2018}'..='\u{201b}');
+    if text.contains(ends)
+        && !text.contains('\\')
+        && let Some(word) = windows_word(&text)
+    {
+        return Some(word);
+    }
     let mut word = String::from("'");
     for c in text.chars() {
         match c {
-            // PowerShell reads no backslash before a quote, and ends the text at a curly one too: the
-            // rest of a file's name would run. Between double quotes it is text everywhere.
-            '\'' | '\u{2018}'..='\u{201b}' => word.push_str(&format!("'\"{c}\"'")),
+            c if ends(c) => word.push_str(&format!("'\"{c}\"'")),
             // In fish a backslash can keep single quotes open. In double quotes all read it alike.
             '\\' => word.push_str(r#"'"\\"'"#),
             c => word.push(c),
@@ -2384,8 +2392,9 @@ mod tests {
         assert_eq!(word("/tmp/a-b_c.rs"), "/tmp/a-b_c.rs");
         assert_eq!(word("/tmp/my file.rs"), "'/tmp/my file.rs'");
         assert_eq!(word("it's $HOME"), r#"'it'"'"'s $HOME'"#);
-        // As PowerShell reads quotes, too.
-        assert_eq!(word("\u{2019}; id"), "''\"\u{2019}\"'; id'");
+        // As PowerShell reads quotes, too, and in one piece if nothing else is read there.
+        assert_eq!(word("\u{2019}; $a"), "''\"\u{2019}\"'; $a'");
+        assert_eq!(word("d\u{2019}une; it's"), "\"d\u{2019}une; it's\"");
         assert_eq!(word("한글/경로"), "'한글/경로'");
         // In fish, single quotes around these would stay open or lose a backslash.
         assert_eq!(word(r"a\"), r#"'a'"\\"''"#);
@@ -2393,6 +2402,8 @@ mod tests {
             r"a\",
             r"\'; id; '",
             "\u{2018}; id; \u{201b}",
+            "'; $(id) `id` \"!x\" \u{2019}",
+            r"it's \\\",
             r"a\\b",
             "`id` $(id) \"!x\" *",
             "-n",

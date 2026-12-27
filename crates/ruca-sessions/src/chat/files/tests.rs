@@ -61,8 +61,8 @@ fn a_message_is_told_apart_from_the_lines_about_its_files() {
         assert_eq!(title(&plain[..cut]).as_deref(), Some("Read it"));
     }
     // A link that names a skill for Codex, but no other text.
-    let named = "Use [$a:b](/a long/way/SKILL.md) and [$c](x) for [$HOME, [$a b](c) and [$d](";
-    let told = "Use $a:b and $c for [$HOME, [$a b](c) and [$d](";
+    let named = "Use [$a:b](/a long/way/SKILL.md) and [$c](x) for [$A],[b](c), [$a b](c) and [$d](";
+    let told = "Use $a:b and $c for [$A],[b](c), [$a b](c) and [$d](";
     assert_eq!(title(named).as_deref(), Some(told));
     let only = notes(&both);
     for only in [&only, only.trim(), &only[..60]] {

@@ -547,6 +547,13 @@ fn what_a_killed_ruca_left_in_the_repository_goes_with_the_next_sparse_worktree(
     fs::remove_file(unknown.join(IN_USE)).unwrap();
     let link = repo.join(".git/ruca-sparse-link");
     std::os::unix::fs::symlink(&other, &link).unwrap();
+    // One whose folder leads elsewhere, and one that a hook wrote to.
+    let (leads, _) = folder("ruca-sparse-leads", 25);
+    std::os::unix::fs::symlink("../info", leads.join("info")).unwrap();
+    let chosen_by_hand = repo.join(".git/info/sparse-checkout");
+    fs::write(&chosen_by_hand, "mine").unwrap();
+    let (hooked, _) = folder("ruca-sparse-hooked", 25);
+    fs::write(hooked.join("log"), "").unwrap();
     let dirs = ["docs".to_owned()];
     f.store.sparse_preset(repo, "docs", Some(&dirs)).unwrap();
     let made =
@@ -554,9 +561,11 @@ fn what_a_killed_ruca_left_in_the_repository_goes_with_the_next_sparse_worktree(
             .create_worktree_with(&f.project, "fix", Some(&f.at("fix")), None, Some("docs"));
     assert!(!made.unwrap().path.join("app").exists());
     assert!(!left.exists());
-    for kept in [young, used, other, unknown, link] {
+    for kept in [young, used, other, unknown, link, leads] {
         assert!(kept.join("HEAD").exists(), "{}", kept.display());
     }
+    assert_eq!(fs::read_to_string(chosen_by_hand).unwrap(), "mine");
+    assert!(hooked.join("log").exists() && !hooked.join("HEAD").exists());
 
     // One that is made is in use until it is let go, and then nothing of it stays.
     let head = run(repo, &["rev-parse", "HEAD"]);
@@ -569,6 +578,19 @@ fn what_a_killed_ruca_left_in_the_repository_goes_with_the_next_sparse_worktree(
     assert!(at.exists());
     drop((in_use, temp));
     assert!(!at.exists());
+    // All that Git writes there is known by its name.
+    let (in_use, temp) = chosen(repo, &head, &dirs).unwrap();
+    let at = temp.keep();
+    let add = ["worktree", "add", "-q", "--detach", "../killed"];
+    let made = git(repo).env("GIT_DIR", &at).args(add).status().unwrap();
+    assert!(made.success() && at.join("info/sparse-checkout").exists());
+    in_use
+        .set_modified(std::time::SystemTime::now() - Duration::from_hours(25))
+        .unwrap();
+    // A child of another test can share it for a moment.
+    in_use.unlock().unwrap();
+    sweep(&repo.join(".git"));
+    assert!(!at.exists());
 }
 
 #[test]
@@ -578,7 +600,10 @@ fn an_old_git_is_told_apart_and_gets_the_files_beside_the_chosen_folders_too() {
         ("git version 1.8.3.1\n", (1, 8)),
         ("git version 2.50.1 (Apple Git-155)", (2, 50)),
         ("git version 2.51.GIT", (2, 51)),
-        ("something else", (u32::MAX, 0)),
+        ("git version 2.50 (Apple Git-155)", (2, 50)),
+        ("git version 2.47.1.windows.1\n", (2, 47)),
+        ("git version 3\n", (3, u32::MAX)),
+        ("something else", (u32::MAX, u32::MAX)),
     ] {
         assert_eq!(numbers(says), is, "{says}");
     }

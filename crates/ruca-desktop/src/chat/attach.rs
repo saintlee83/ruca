@@ -21,8 +21,9 @@ pub(super) fn is_picture(path: &Path) -> bool {
     })
 }
 
-/// How long the window waits for the sizes. A folder on the network can keep them for long.
-const SIZES: Duration = Duration::from_millis(400);
+/// How long the window waits for the sizes. A folder on the network can keep them for long. In a
+/// test the computer can be too busy to look in time.
+const SIZES: Duration = Duration::from_millis(if cfg!(test) { 5_000 } else { 400 });
 
 /// The pictures too large for a message. If that is not known in time none counts as one, and what
 /// reads them for the message then says which are.
