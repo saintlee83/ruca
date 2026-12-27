@@ -3,8 +3,9 @@
 use super::detail::Pages;
 use crate::{
     controls,
-    icons::Icon,
+    icons::{self, Icon},
     issues::people::{self, editor},
+    theme,
 };
 use eframe::egui::{self, Ui};
 use ruca_workspace::{
@@ -23,12 +24,14 @@ pub(super) fn item(header: &Header) -> Item {
     Item::Pull(header.revision.clone(), access)
 }
 
-/// Shows a change made here before the page is read again.
-pub(super) fn apply(ctx: &egui::Context, header: &mut Header, loaded: Instant) {
+/// Shows a change made here before the page is read again. True once when it is a new one.
+pub(super) fn apply(ctx: &egui::Context, header: &mut Header, loaded: Instant) -> bool {
     let shared = editor(ctx, &item(header));
     let mut editor = shared.lock().unwrap();
     let updated = header.item["updated_at"].as_str().unwrap_or_default();
+    let mut new = false;
     if let Some(item) = editor.confirmed(ctx, updated, loaded) {
+        new = item["updated_at"] != updated;
         for key in [
             "labels",
             "assignees",
@@ -44,6 +47,7 @@ pub(super) fn apply(ctx: &egui::Context, header: &mut Header, loaded: Instant) {
             }
         }
     }
+    new
 }
 
 /// The title, labels and assignees of a list row.
@@ -52,6 +56,8 @@ pub(super) struct Listed {
     loaded: Instant,
     labels: Vec<String>,
     assignees: Vec<String>,
+    /// Only an open one has reviewers to ask and can be merged.
+    open: bool,
 }
 
 impl Listed {
@@ -61,7 +67,16 @@ impl Listed {
             loaded: Instant::now(),
             labels: names(item, Kind::Label),
             assignees: names(item, Kind::Assignee),
+            open: item["state"] == "open",
         })
+    }
+
+    /// The account that read the list.
+    pub(super) fn access(&self) -> Option<Box<Access>> {
+        match &self.item {
+            Item::Listed(_, access) => access.clone(),
+            _ => None,
+        }
     }
 
     pub(super) fn item(&self) -> Item {
@@ -91,10 +106,21 @@ impl Listed {
             .join(" · ")
     }
 
-    pub(super) fn tools(&self, ui: &mut Ui, rect: egui::Rect, path: &Path) {
+    /// The buttons of the row. True if its reviewers and merge are asked for.
+    pub(super) fn tools(&self, ui: &mut Ui, rect: egui::Rect, path: &Path) -> bool {
+        let (rect, last) = rect.split_left_right_at_x(rect.right() - 24.0);
         let shared = editor(ui.ctx(), &self.item);
         let mut editor = shared.lock().unwrap();
         editor.row(ui, rect, path, &self.item, &self.labels, &self.assignees);
+        if !self.open {
+            return false;
+        }
+        let label = format!("Reviewers and merge of #{}", self.item.number());
+        let at = |side| egui::Rect::from_center_size(last.center(), egui::Vec2::splat(side));
+        let button = people::hit(ui, at(22.0), &self.item, "merge", &label);
+        let ink = theme::palette(ui.ctx()).muted_foreground;
+        icons::paint(ui.painter(), at(14.0), Icon::named("GitMerge"), ink);
+        button.clicked()
     }
 }
 

@@ -502,6 +502,12 @@ impl Store {
                     .ok_or_else(|| invalid("Unknown sparse preset"))
             })
             .transpose()?;
+        if dirs.is_some() && project.is_bare() && git::adding::version(&project.path)? < (2, 36) {
+            // It would take every worktree for a bare one from then on.
+            return Err(invalid(
+                "A sparse preset for a bare repository needs Git 2.36 or newer. With an older Git its other worktrees would stop working.",
+            ));
+        }
         let files = git::adding::Files {
             dirs: dirs.map(Vec::as_slice),
             watch,
@@ -542,17 +548,10 @@ impl Store {
                 files,
             )?
         };
-        // The files are there already. This writes Git's own settings for them, or with an old Git
-        // deletes the other files.
         if let Some(dirs) = dirs {
             let set = (|| {
                 let _mutation = index::activity::begin_in(self.profile_dir(), &workspace.path)?;
-                git::checked(
-                    git::git(&workspace.path)
-                        .args(["sparse-checkout", "set", "--cone", "--"])
-                        .args(dirs)
-                        .output()?,
-                )
+                git::adding::sparse(&workspace.path, dirs)
             })();
             if let Err(e) = set {
                 return Err(io::Error::other(

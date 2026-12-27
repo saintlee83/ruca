@@ -131,6 +131,12 @@ fn a_local_patch_has_the_lines_around_it_that_github_shows_or_there_is_none() {
     // Without the last line, on which GitHub would refuse a comment.
     assert!(text.starts_with("@@ -1,5 +1,10 @@\n a\n \n+/*\n"), "{text}");
 
+    let mut git = comparison::command(&path);
+    git.env("GIT_DIFF_OPTS", "--unified=0").arg("diff");
+    let output = file::around(&mut git).args([&base, &head]).output();
+    let text = String::from_utf8(output.unwrap().stdout).unwrap();
+    assert!(text.contains("@@ -1,5 +1,10 @@\n"), "{text}");
+
     // Of a part of the history Git finds an older merge base than GitHub.
     let pull = || file::pull(&path, [&base, &head], "f", None);
     assert!(pull().is_ok());

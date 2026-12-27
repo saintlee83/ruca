@@ -12,30 +12,7 @@ use std::{
 /// Setup in the dialog's property list: Orca's Run setup, with where the script comes from,
 /// the script itself, then the choices that only matter when it runs.
 pub(crate) fn setup_rows(ui: &mut egui::Ui, choice: &mut SetupChoice, review: bool, agent: bool) {
-    let switch = |ui: &mut egui::Ui, label: &str, note: &str, on: &mut bool| {
-        crate::property_row(ui, label, |ui, _| {
-            ui.label(egui::RichText::new(note).size(11.0).weak());
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                controls::switch(ui, on, label)
-            })
-            .inner
-        })
-    };
-    switch(ui, "Run setup", choice.source, &mut choice.run);
-    // Shown whole: it runs with the user's rights.
-    ui.add_space(4.0);
-    egui::ScrollArea::vertical()
-        .id_salt("setup-script")
-        .max_height(96.0)
-        .show(ui, |ui| {
-            let script = egui::RichText::new(choice.script.as_str());
-            ui.add(egui::Label::new(script.font(theme::mono(12.0)).weak()).wrap());
-        });
-    ui.add_space(4.0);
-    let p = theme::palette(ui.ctx());
-    let end = ui.cursor().top();
-    ui.painter()
-        .hline(ui.max_rect().x_range(), end, p.hairline());
+    ask_row(ui, "Run setup", "setup-script", choice);
     if !choice.run {
         return;
     }
@@ -51,9 +28,40 @@ pub(crate) fn setup_rows(ui: &mut egui::Ui, choice: &mut SetupChoice, review: bo
     }
 }
 
+fn switch(ui: &mut egui::Ui, label: &str, note: &str, on: &mut bool) -> egui::Response {
+    crate::property_row(ui, label, |ui, _| {
+        ui.label(egui::RichText::new(note).size(11.0).weak());
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            controls::switch(ui, on, label)
+        })
+        .inner
+    })
+}
+
+/// Whether a script runs, and all of it: it runs with the user's rights.
+pub(super) fn ask_row(ui: &mut egui::Ui, label: &str, id: &str, choice: &mut SetupChoice) {
+    switch(ui, label, choice.source, &mut choice.run);
+    ui.add_space(4.0);
+    egui::ScrollArea::vertical()
+        .id_salt(id)
+        .max_height(96.0)
+        .show(ui, |ui| {
+            let script = chat::hidden::reveal(&choice.script);
+            let script = egui::RichText::new(script);
+            ui.add(egui::Label::new(script.font(theme::mono(12.0)).weak()).wrap());
+        });
+    ui.add_space(4.0);
+    let p = theme::palette(ui.ctx());
+    let end = ui.cursor().top();
+    ui.painter()
+        .hline(ui.max_rect().x_range(), end, p.hairline());
+}
+
 #[derive(Default)]
 pub(crate) struct Opening {
     pub chat: Option<Composer>,
+    /// The issue command, which runs beside the setup and the agent.
+    pub issue: Option<String>,
     setup: Option<(String, bool)>,
 }
 
@@ -64,7 +72,10 @@ impl Opening {
         agent: Option<&str>,
         mut argv: Vec<OsString>,
     ) -> (Self, Vec<OsString>, Option<String>) {
-        let mut opening = Self { chat, setup: None };
+        let mut opening = Self {
+            chat,
+            ..Self::default()
+        };
         let mut title = None;
         if let Some(choice) = setup.filter(|choice| choice.run) {
             if opening.chat.is_some() || (!choice.wait && agent.is_some()) {
@@ -87,9 +98,13 @@ impl Opening {
     ) {
         let variables = target.project.script_variables(&target.workspace.path);
         let variables = variables.map(|(name, value)| (name.into(), value)).to_vec();
+        let path = &target.workspace.path;
+        if let Some(command) = self.issue {
+            app.start_script_terminal(ctx, path, path, "Issue command", command, variables.clone());
+        }
         if let Some((script, wait)) = self.setup {
-            let path = target.workspace.path.clone();
-            let ready = app.start_setup_terminal(ctx, path, script, variables.clone());
+            let ready =
+                app.start_script_terminal(ctx, path, path, "Setup", script, variables.clone());
             if wait && let Some(composer) = self.chat {
                 app.waiting_setups.push(Waiting {
                     target,

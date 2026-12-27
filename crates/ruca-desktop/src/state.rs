@@ -92,6 +92,16 @@ pub struct Settings {
     /// that a changed one is asked about again.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub archive_scripts: BTreeMap<String, String>,
+    /// Archive scripts of this computer, by project path, in place of the repository's.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub local_archive: BTreeMap<String, String>,
+    /// The issue command trusted for a project's new workspaces, by its path: the exact text
+    /// before the issue's address goes into it.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub issue_commands: BTreeMap<String, String>,
+    /// What a project does differently from the settings here, by its path.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub project_rules: BTreeMap<String, crate::settings::rules::Rules>,
     #[serde(skip_serializing_if = "BTreeSet::is_empty")]
     pub skip_setup: BTreeSet<String>,
     #[serde(skip_serializing_if = "BTreeSet::is_empty")]
@@ -540,6 +550,9 @@ impl Default for Settings {
             setup_scripts: BTreeMap::new(),
             local_setup: BTreeMap::new(),
             archive_scripts: BTreeMap::new(),
+            local_archive: BTreeMap::new(),
+            issue_commands: BTreeMap::new(),
+            project_rules: BTreeMap::new(),
             skip_setup: BTreeSet::new(),
             parallel_setup: BTreeSet::new(),
             autosave: false,

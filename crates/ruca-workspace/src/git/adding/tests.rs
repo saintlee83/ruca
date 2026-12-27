@@ -489,6 +489,146 @@ fn who_waits_for_a_stopped_creation_finds_its_name_free() {
 }
 
 #[test]
+fn a_creation_that_waits_for_another_one_can_be_stopped() {
+    let f = waiting();
+    let (stop, never) = (AtomicBool::new(false), AtomicBool::new(false));
+    let make = |name: &str, stop: &AtomicBool| {
+        let watch = Watch {
+            stop,
+            progress: &|_| (),
+            written: &|| (),
+        };
+        let at = f.at(name);
+        f.store
+            .create_worktree_watched(&f.project, name, Some(&at), None, None, false, &watch)
+    };
+    std::thread::scope(|scope| {
+        let first = scope.spawn(|| make("first", &never));
+        wait_for(&f.at("started"));
+        let next = scope.spawn(|| make("next", &stop));
+        wait_for(&f.at("next"));
+        std::thread::sleep(Duration::from_millis(100));
+        stop.store(true, Ordering::Relaxed);
+        let limit = Instant::now() + Duration::from_secs(20);
+        while !next.is_finished() && Instant::now() < limit {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let (waited, gone) = (!next.is_finished(), !f.at("next").exists());
+        // Before anything can fail, as the first would wait for ever.
+        fs::write(f.at("go"), "").unwrap();
+        let stopped = next.join().unwrap().unwrap_err();
+        assert!(!waited && gone, "it heard only when it was its turn");
+        assert_eq!(stopped.kind(), ErrorKind::Interrupted, "{stopped}");
+        first.join().unwrap().unwrap();
+    });
+    let branches = ["branch", "--format=%(refname:short)"];
+    assert_eq!(run(&f.project.path, &branches), "first\nmain");
+}
+
+#[test]
+fn what_a_killed_ruca_left_in_the_repository_goes_with_the_next_sparse_worktree() {
+    let f = Fixture::new(folders);
+    let repo = &f.project.path;
+    let folder = |name: &str, hours: u64| {
+        let at = repo.join(".git").join(name);
+        fs::create_dir(&at).unwrap();
+        fs::write(at.join("HEAD"), "").unwrap();
+        let file = fs::File::create(at.join(IN_USE)).unwrap();
+        file.set_modified(std::time::SystemTime::now() - Duration::from_hours(hours))
+            .unwrap();
+        (at, file)
+    };
+    let (left, _) = folder("ruca-sparse-left", 25);
+    let (young, _) = folder("ruca-sparse-young", 23);
+    let (used, lock) = folder("ruca-sparse-used", 25);
+    lock.lock().unwrap();
+    let (other, _) = folder("ruca-other", 25);
+    let (unknown, _) = folder("ruca-sparse-unknown", 25);
+    fs::remove_file(unknown.join(IN_USE)).unwrap();
+    let link = repo.join(".git/ruca-sparse-link");
+    std::os::unix::fs::symlink(&other, &link).unwrap();
+    // One whose folder leads elsewhere, and one that a hook wrote to.
+    let (leads, _) = folder("ruca-sparse-leads", 25);
+    std::os::unix::fs::symlink("../info", leads.join("info")).unwrap();
+    let chosen_by_hand = repo.join(".git/info/sparse-checkout");
+    fs::write(&chosen_by_hand, "mine").unwrap();
+    let (hooked, _) = folder("ruca-sparse-hooked", 25);
+    fs::write(hooked.join("log"), "").unwrap();
+    let dirs = ["docs".to_owned()];
+    f.store.sparse_preset(repo, "docs", Some(&dirs)).unwrap();
+    let made =
+        f.store
+            .create_worktree_with(&f.project, "fix", Some(&f.at("fix")), None, Some("docs"));
+    assert!(!made.unwrap().path.join("app").exists());
+    assert!(!left.exists());
+    for kept in [young, used, other, unknown, link, leads] {
+        assert!(kept.join("HEAD").exists(), "{}", kept.display());
+    }
+    assert_eq!(fs::read_to_string(chosen_by_hand).unwrap(), "mine");
+    assert!(hooked.join("log").exists() && !hooked.join("HEAD").exists());
+
+    // One that is made is in use until it is let go, and then nothing of it stays.
+    let head = run(repo, &["rev-parse", "HEAD"]);
+    let (in_use, temp) = chosen(repo, &head, &dirs).unwrap();
+    let at = temp.path().to_owned();
+    in_use
+        .set_modified(std::time::SystemTime::now() - Duration::from_hours(25))
+        .unwrap();
+    sweep(&repo.join(".git"));
+    assert!(at.exists());
+    drop((in_use, temp));
+    assert!(!at.exists());
+    // All that Git writes there is known by its name.
+    let (in_use, temp) = chosen(repo, &head, &dirs).unwrap();
+    let at = temp.keep();
+    let add = ["worktree", "add", "-q", "--detach", "../killed"];
+    let made = git(repo).env("GIT_DIR", &at).args(add).status().unwrap();
+    assert!(made.success() && at.join("info/sparse-checkout").exists());
+    in_use
+        .set_modified(std::time::SystemTime::now() - Duration::from_hours(25))
+        .unwrap();
+    // A child of another test can share it for a moment.
+    in_use.unlock().unwrap();
+    sweep(&repo.join(".git"));
+    assert!(!at.exists());
+}
+
+#[test]
+fn an_old_git_is_told_apart_and_gets_the_files_beside_the_chosen_folders_too() {
+    for (says, is) in [
+        ("git version 2.34.1", (2, 34)),
+        ("git version 1.8.3.1\n", (1, 8)),
+        ("git version 2.50.1 (Apple Git-155)", (2, 50)),
+        ("git version 2.51.GIT", (2, 51)),
+        ("git version 2.50 (Apple Git-155)", (2, 50)),
+        ("git version 2.47.1.windows.1\n", (2, 47)),
+        ("git version 3\n", (3, u32::MAX)),
+        ("something else", (u32::MAX, u32::MAX)),
+    ] {
+        assert_eq!(numbers(says), is, "{says}");
+    }
+    let f = Fixture::new(folders);
+    let repo = &f.project.path;
+    let dirs = ["docs".to_owned(), "app/deep".to_owned()];
+    let made = [("this", false), ("old", true)].map(|(name, old)| {
+        let at = f.at(name);
+        run(
+            repo,
+            &["worktree", "add", "-q", "-b", name, at.to_str().unwrap()],
+        );
+        match old {
+            true => sparse_with(&at, &dirs, true).unwrap(),
+            false => sparse(&at, &dirs).unwrap(),
+        }
+        assert_eq!(run(&at, &["status", "--porcelain"]), "");
+        assert!(at.join("top").exists() && !at.join("lib").exists());
+        ["ls-files -t", "sparse-checkout list"]
+            .map(|args| run(&at, &args.split(' ').collect::<Vec<_>>()))
+    });
+    assert_eq!(made[0], made[1]);
+}
+
+#[test]
 fn a_hook_is_not_stopped_and_what_it_says_is_kept_without_the_progress() {
     let f = Fixture::new(folders);
     f.hook("touch ../runs; while [ ! -e ../go ]; do sleep 0.05; done; echo 'no luck' >&2; exit $(cat ../go)");

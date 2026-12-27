@@ -81,6 +81,8 @@ pub struct WorkspaceDetails {
     pub creation: Option<Creation>,
     pub links: Vec<Reference>,
     pub identity: Option<Arc<WorkspaceIdentity>>,
+    /// Why the workspace still has a name that Ruca made up, when no agent could name it.
+    pub unnamed: Option<String>,
 }
 
 #[derive(PartialEq, Eq)]
@@ -189,10 +191,13 @@ impl Store {
                 let checkout = (owner.kind == ProjectKind::Git)
                     .then(|| Checkout::for_references(&owner.path, &w.path).ok())
                     .flatten();
-                let creation = records
+                let origin = records
                     .and_then(|r| r.origins.get(&w.path))
-                    .filter(|o| !w.is_main && checkout.as_ref() == Some(&o.checkout))
-                    .map(|o| o.creation);
+                    .filter(|o| !w.is_main && checkout.as_ref() == Some(&o.checkout));
+                let creation = origin.map(|o| o.creation);
+                let unnamed = origin
+                    .and_then(|o| o.automatic.as_ref()?.failure(w.branch.as_deref()))
+                    .map(str::to_owned);
                 // Keep the sidebar's cache independent of private agent origins
                 // and validate the canonical URL before offering it as a link.
                 let links = catalog
@@ -211,6 +216,7 @@ impl Store {
                         creation,
                         links,
                         identity,
+                        unnamed,
                     },
                 )
             })

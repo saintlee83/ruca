@@ -1,8 +1,15 @@
 //! GitHub issue conversation, which an item of a GitHub project that is a pull request has too.
-//! Only the two submit buttons can queue a write.
+//! Only the submit buttons can queue a write.
 //! Reading another page or refreshing an issue leaves unsent text alone.
 
-use super::{Issue, Job, Start, controls, images::Images, people, start, theme};
+use super::{
+    Issue, Job, Start,
+    comments::{self, Edits, Notes},
+    controls,
+    images::Images,
+    people, start, theme,
+    timeline::Between,
+};
 use crate::{icons::Icon, pulls::edit, toast};
 use eframe::egui::{self, RichText, Ui};
 use egui_commonmark::CommonMarkCache;
@@ -12,10 +19,15 @@ use ruca_workspace::{
         MAX_REVIEW_BODY,
         issues::{COMMENTS_PER_PAGE, Operation, Remote, Target},
         people::{Change, Kind},
+        pull_details::Collection,
     },
 };
 use serde_json::{Value, json};
-use std::{io, path::Path};
+use std::{
+    collections::{BTreeMap, HashSet},
+    io,
+    path::Path,
+};
 
 #[derive(Default)]
 pub(super) struct Outcome {
@@ -39,7 +51,7 @@ pub(crate) struct Editor {
     pub text: String,
     preview: bool,
     id: Option<ruca_sessions::Uuid>,
-    images: Images,
+    pub(super) images: Images,
 }
 
 /// A text that replaces the one GitHub or Linear has.
@@ -107,11 +119,18 @@ pub(super) struct Details {
     page: u32,
     next: Option<u32>,
     comments: Vec<Value>,
+    /// When the last comment of each page read so far was written.
+    ends: BTreeMap<u32, String>,
     /// A new comment can land after several unread pages. Show the confirmed response
     /// immediately and remove its copy once that page is read.
     posted: Vec<Value>,
     edit: Option<Edit>,
     comment: Editor,
+    /// Those of your own comments.
+    edits: Edits,
+    notes: Notes,
+    /// The comments hidden on GitHub whose text is shown.
+    opened: HashSet<String>,
     leaving: bool,
     refresh_on_resume: bool,
     pending: Option<(Action, Job<Reply>)>,
@@ -145,6 +164,10 @@ impl Details {
             posted: vec![],
             edit: None,
             comment: Editor::default(),
+            edits: Edits::default(),
+            notes: Notes::default(),
+            ends: BTreeMap::new(),
+            opened: HashSet::new(),
             leaving: false,
             refresh_on_resume: false,
             pending: None,
@@ -152,8 +175,12 @@ impl Details {
         }
     }
 
-    pub(super) fn writing(&self) -> bool {
+    fn submitting(&self) -> bool {
         matches!(self.pending, Some((Action::Save | Action::Post, _)))
+    }
+
+    pub(super) fn writing(&self) -> bool {
+        self.submitting() || self.edits.sending()
     }
 
     /// Retain edits and the acknowledgement of any explicit submission.
@@ -162,7 +189,7 @@ impl Details {
         if !self.dirty() && !self.writing() {
             return None;
         }
-        if !self.writing() {
+        if !self.submitting() {
             self.pending = None;
         }
         if matches!(self.error, Some((Action::Read(_), _))) {
@@ -245,9 +272,14 @@ impl Details {
                 self.posted
                     .retain(|new| !self.comments.iter().any(|c| c["id"] == new["id"]));
                 self.page = page;
+                if let Some(last) = self.comments.last() {
+                    let at = comments::written(last).to_owned();
+                    self.ends.insert(page, at);
+                }
                 self.next = value["nextPage"]
                     .as_u64()
                     .and_then(|n| u32::try_from(n).ok());
+                self.notes.again();
                 *issue = refreshed;
             }
             Action::Save => {
@@ -310,11 +342,13 @@ impl Details {
             || self.edit.as_ref().is_some_and(|edit| {
                 edit.original != edit.editor.text || edit.editor.images.sending()
             })
+            || self.edits.unsent().next().is_some()
     }
 
     /// A removed repository is no longer a valid destination. Allow the
     /// user to recover their text without performing another request.
     pub(super) fn detached(&mut self, ui: &mut Ui, issue: &mut Issue) -> bool {
+        self.edits.poll(ui.ctx());
         if self.writing() {
             self.poll(issue, ui.ctx());
         } else {
@@ -351,6 +385,9 @@ impl Details {
             if !self.comment.text.is_empty() {
                 show("comment", &self.comment.text);
             }
+            for text in self.edits.unsent() {
+                show("edited comment", text);
+            }
             ui.separator();
             discard = controls::destructive_button(ui, true, "Discard drafts").clicked();
         });
@@ -366,7 +403,13 @@ impl Details {
         links: &mut super::workspaces::Links,
     ) -> Outcome {
         self.poll(issue, ui.ctx());
+        self.edits.poll(ui.ctx());
+        let updated = issue.updated.clone();
         issue.apply_people(self.remote, ui.ctx());
+        if issue.updated != updated {
+            // What was just changed here has happened too.
+            self.notes.again();
+        }
         if self.refresh_on_resume && !self.busy() {
             self.refresh_on_resume = false;
             if self.error.is_none() {
@@ -654,20 +697,41 @@ impl Details {
                 "No comments on this page."
             });
         }
-        for comment in &self.comments {
-            comment_card(ui, markdown, comment);
-        }
-        if !self.posted.is_empty() {
-            ui.weak("Posted on a later page");
-            for comment in &self.posted {
-                comment_card(ui, markdown, comment);
+        if let Some(item) = issue.item(self.remote) {
+            for rows in [&mut self.comments, &mut self.posted] {
+                self.edits.apply(Collection::Comments, rows);
+                self.notes.poll(ui.ctx(), path, &item, rows);
+            }
+            self.notes.problem(ui);
+            // What happened after the last comment of a page stands on the next one.
+            let end = |page: u32| self.ends.get(&page).map(String::as_str);
+            let first = self.comments.first().map(comments::written);
+            let from = self.page.checked_sub(1).filter(|page| *page > 0);
+            let from = from
+                .and_then(|page| end(page).or(first))
+                .unwrap_or_default();
+            let to = self.next.and(end(self.page));
+            let mut between = Between::new(&self.notes.timeline, from, to);
+            for (at, comment) in self.comments.iter().chain(&self.posted).enumerate() {
+                if at == self.comments.len() {
+                    ui.weak("Posted on a later page");
+                }
+                between.until(ui, comments::written(comment), |_| true);
+                let (edits, notes, opened) = (&mut self.edits, &self.notes, &mut self.opened);
+                comment_card(ui, markdown, path, &item, comment, (edits, notes, opened));
+            }
+            between.finish(ui, |_| true);
+            if !busy {
+                let rows = self.comments.iter().chain(&self.posted);
+                let here = |id| rows.clone().any(|row| row["id"] == id);
+                (self.edits).others(ui, Collection::Comments, here);
             }
         }
         ui.separator();
         ui.strong("Add a comment");
         // A read updates only the conversation. Keep the local draft
         // editable, but gate Post until that request has settled.
-        let writing = self.writing();
+        let writing = self.submitting();
         let field = ui.push_id("comment", |ui| {
             self.comment.show(ui, markdown, writing, "Comment body")
         });
@@ -839,20 +903,34 @@ fn timestamp(value: &str) -> String {
     )
 }
 
-fn comment_card(ui: &mut Ui, markdown: &mut CommonMarkCache, comment: &Value) {
+fn comment_card(
+    ui: &mut Ui,
+    markdown: &mut CommonMarkCache,
+    path: &Path,
+    item: &people::Item,
+    comment: &Value,
+    (edits, notes, opened): (&mut Edits, &Notes, &mut HashSet<String>),
+) {
     let p = theme::palette(ui.ctx());
     controls::card(p.card, p.border)
         .inner_margin(12)
         .show(ui, |ui| {
             ui.set_min_width(ui.available_width());
-            let author = comment["user"]["login"].as_str().unwrap_or("unknown");
-            ui.horizontal_wrapped(|ui| {
-                ui.strong(format!("@{author}"));
-                if let Some(created) = comment["created_at"].as_str() {
-                    ui.weak(timestamp(created));
-                }
-            });
-            render(ui, markdown, comment["body"].as_str().unwrap_or_default());
+            let key = (
+                Collection::Comments,
+                comment["id"].as_u64().unwrap_or_default(),
+            );
+            let node = comment["node_id"].as_str().unwrap_or_default();
+            let note = notes.known.get(node);
+            let own = note.is_some_and(|note| note.own);
+            if comments::heading(ui, comment, "", (&item.url(), key), own) {
+                edits.begin(key, comment, ui.id());
+            }
+            if !edits.show(ui, markdown, path, item, (key, comment))
+                && comments::unfolded(ui, note, node, opened)
+            {
+                render(ui, markdown, comment["body"].as_str().unwrap_or_default());
+            }
         });
 }
 
@@ -1184,6 +1262,99 @@ mod tests {
     }
 
     #[test]
+    fn your_own_comment_is_edited_in_its_place_and_survives_leaving_the_page() {
+        use ruca_workspace::github::pull_details::marks::Note;
+        use std::{
+            sync::{Arc, Mutex, mpsc},
+            time::{Duration, Instant},
+        };
+        let mut ui = fixture();
+        let (reply, replies) = mpsc::channel();
+        let replies = Mutex::new(replies);
+        let sent = Arc::new(Mutex::new(vec![]));
+        let log = sent.clone();
+        let detail = &mut ui.state_mut().detail;
+        detail.comments[0]["node_id"] = "N1".into();
+        detail.edits.fake = Some(Arc::new(move |shown, after| {
+            let text = shown.text.clone();
+            log.lock().unwrap().push((shown.id, text, after.to_owned()));
+            replies.lock().unwrap().recv().unwrap()
+        }));
+        let wait = |ui: &mut Harness<Fixture>, done: &dyn Fn(&Harness<Fixture>) -> bool| {
+            let deadline = Instant::now() + Duration::from_secs(10);
+            while !done(ui) {
+                assert!(Instant::now() < deadline);
+                std::thread::sleep(Duration::from_millis(5));
+                ui.run_steps(1);
+            }
+            ui.run_steps(2);
+        };
+        // The checkout does not exist, so GitHub is not asked. The note about that moves what
+        // is below it, which must not happen during a click.
+        let noted = |ui: &Harness<Fixture>| ui.query_by_label("Read them again").is_some();
+        ui.run_steps(2);
+        wait(&mut ui, &noted);
+        let menu = "Actions for the comment by @bob";
+        ui.get_by_label(menu).click();
+        ui.run_steps(3);
+        assert!(ui.query_by_label("Edit comment").is_none());
+        let note = |own, hidden: Option<&str>| Note {
+            own,
+            hidden: hidden.map(str::to_owned),
+        };
+        let hide = note(false, Some("off-topic"));
+        let detail = &mut ui.state_mut().detail;
+        detail.notes.known.insert("N1".into(), hide);
+        ui.run_steps(3);
+        ui.get_by_label("Hidden on GitHub as off-topic.");
+        assert!(ui.query_by_label("A reply").is_none());
+        let detail = &mut ui.state_mut().detail;
+        detail.notes.known.insert("N1".into(), note(true, None));
+        ui.run_steps(3);
+        ui.get_by_label("Edit comment").click();
+        ui.run_steps(3);
+        assert!(!ui.state().detail.dirty());
+        let typed = egui::Event::Text(" of mine".into());
+        ui.input_mut().events.push(typed);
+        ui.run_steps(3);
+        assert!(ui.state().detail.dirty());
+        ui.get_by_label("Back").click();
+        ui.run_steps(2);
+        ui.get_by_label("Discard unsent changes to this issue?");
+        ui.get_by_label("Keep editing").click();
+        ui.run_steps(2);
+
+        // It stays when the page is left, and while its comment is not there.
+        let detail = std::mem::replace(&mut ui.state_mut().detail, Details::new(0));
+        let mut detail = detail.park().unwrap();
+        detail.refresh_on_resume = false;
+        ui.state_mut().detail = detail;
+        ui.run_steps(3);
+        ui.get_by_label("Unsent edit of comment #1");
+        ui.get_by_label("A reply of mine");
+        let mut read = comment(1);
+        read["node_id"] = "N1".into();
+        let data = ui.state_mut();
+        let page = json!([read]);
+        (data.detail).answer(&mut data.issue, item("Original"), page.clone());
+        ui.run_steps(3);
+        wait(&mut ui, &noted);
+        ui.get_by_label("Save comment").click();
+        ui.run_steps(3);
+        assert!(ui.state().detail.writing() && !ui.state().detail.submitting());
+        reply.send(Ok(json!({"body":"A reply of mine"}))).unwrap();
+        wait(&mut ui, &|ui| !ui.state().detail.writing());
+        // A read that began before the change does not bring the old text back.
+        let data = ui.state_mut();
+        (data.detail).answer(&mut data.issue, item("Original"), page);
+        ui.run_steps(3);
+        ui.get_by_label("A reply of mine");
+        assert!(!ui.state().detail.dirty());
+        let change = (1, "A reply".to_owned(), "A reply of mine".to_owned());
+        assert_eq!(*sent.lock().unwrap(), [change]);
+    }
+
+    #[test]
     fn editing_and_refreshing_preserve_unsaved_text_and_surface_remote_changes() {
         let mut ui = fixture();
         ui.get_by_label("Edit description").click();
@@ -1298,5 +1469,46 @@ mod tests {
         assert_eq!(h.state().issue.body, "Refreshed");
         assert_eq!(h.state().detail.comment.text, "Only on this issue");
         assert!(!h.state().detail.can_refresh_automatically());
+    }
+
+    #[test]
+    fn what_happened_stands_on_the_page_of_the_comments_of_its_time() {
+        use ruca_workspace::github::timeline::{Event, Kind as What, Timeline};
+        let mut ui = fixture();
+        let event = |day: u8, kind| Event {
+            at: format!("2026-01-0{day}T08:00:00Z"),
+            actor: "ada".into(),
+            bot: false,
+            kind,
+            subject: None,
+        };
+        let events = vec![
+            event(1, What::Closed),
+            event(3, What::Reopened),
+            event(5, What::NotPlanned),
+        ];
+        let mut read = |page: u32, day: u8, next: Option<u32>| {
+            let mut one = comment(u64::from(page));
+            one["created_at"] = format!("2026-01-0{day}T08:00:00Z").into();
+            let answer = json!({"issue":item("Original"),"items":[one],"nextPage":next});
+            let data = ui.state_mut();
+            let detail = &mut data.detail;
+            (detail.accept(Action::Read(page), answer, &mut data.issue)).unwrap();
+            detail.notes.timeline = Timeline {
+                events: events.clone(),
+                cut: false,
+            };
+            ui.run_steps(3);
+            [
+                "@ada closed this",
+                "@ada reopened this",
+                "@ada closed this as not planned",
+            ]
+            .map(|label| ui.query_by_label(label).is_some())
+        };
+        assert_eq!(read(1, 2, Some(2)), [true, false, false]);
+        assert_eq!(read(2, 4, Some(3)), [false, true, false]);
+        assert_eq!(read(3, 6, None), [false, false, true]);
+        assert_eq!(read(1, 2, None), [true, true, true]);
     }
 }

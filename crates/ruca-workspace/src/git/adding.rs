@@ -42,11 +42,56 @@ pub(crate) fn workers(path: &Path) -> &'static [&'static str] {
     }
 }
 
+/// How the folders of [`chosen`] begin.
+const CHOSEN: &str = "ruca-sparse-";
+/// The file in each that is locked for as long as the folder is in use.
+const IN_USE: &str = "ruca-in-use";
+/// All else that Ruca and Git write there, also when they are killed.
+const WRITTEN: [&str; 6] = [
+    "HEAD",
+    "commondir",
+    "config.worktree",
+    "config.worktree.lock",
+    "info/sparse-checkout",
+    "info/sparse-checkout.lock",
+];
+
+/// Removes what a Ruca that was killed left in `common` of the folders that [`chosen`] makes. Its
+/// Git can outlive it and has no lock, so they must also be a day old. Each file goes by its name,
+/// and what a hook or anyone else put there stays.
+fn sweep(common: &Path) {
+    let old = |file: fs::Metadata| {
+        let age = file.modified().ok().and_then(|at| at.elapsed().ok());
+        file.is_file() && age.is_some_and(|age| age > Duration::from_hours(24))
+    };
+    for entry in fs::read_dir(common).into_iter().flatten().flatten() {
+        let (at, info) = (entry.path(), entry.path().join("info"));
+        let in_use = at.join(IN_USE);
+        if entry.file_name().to_string_lossy().starts_with(CHOSEN)
+            && entry.file_type().is_ok_and(|kind| kind.is_dir())
+            && !info.is_symlink()
+            && in_use.symlink_metadata().is_ok_and(old)
+            // Closed again right away, as Windows deletes no open file.
+            && fs::File::open(&in_use).is_ok_and(|file| file.try_lock().is_ok())
+        {
+            for name in WRITTEN.into_iter().chain([IN_USE]) {
+                let _ = fs::remove_file(at.join(name));
+            }
+            let _ = fs::remove_dir(info);
+            let _ = fs::remove_dir(at);
+        }
+    }
+}
+
 /// A Git folder that shares the repository of `project` and has `dirs` chosen as its sparse
 /// checkout. `git worktree add` gives a new worktree the choice of the one it runs in, so with this
 /// it writes no other files, and still does all the rest itself, such as running hooks. Git before
-/// 2.36 does not, and writes all of them.
-pub(super) fn chosen(project: &Path, head: &str, dirs: &[String]) -> io::Result<tempfile::TempDir> {
+/// 2.36 does not, and writes all of them. The file goes first, as Windows deletes no open one.
+pub(super) fn chosen(
+    project: &Path,
+    head: &str,
+    dirs: &[String],
+) -> io::Result<(fs::File, tempfile::TempDir)> {
     let folders = checked(
         git(project)
             .args(["rev-parse", "--path-format=absolute"])
@@ -56,13 +101,14 @@ pub(super) fn chosen(project: &Path, head: &str, dirs: &[String]) -> io::Result<
     let (own, common) = git_line(&folders)?
         .split_once('\n')
         .ok_or_else(|| invalid("Expected two Git folders"))?;
+    sweep(Path::new(common));
     // In there, as the user's configuration can go by the place of a repository, and set for
     // example where its hooks are.
-    // shortcut: a few kilobytes stay there if Ruca is killed meanwhile; remove old ones if they add up.
-    let temp = tempfile::Builder::new()
-        .prefix("ruca-sparse-")
-        .tempdir_in(common)?;
+    let temp = tempfile::Builder::new().prefix(CHOSEN).tempdir_in(common)?;
     let at = temp.path();
+    let in_use = fs::File::create_new(at.join(IN_USE))?;
+    // Where a network share has no locks, a leftover stays.
+    let _ = in_use.try_lock();
     fs::write(at.join("HEAD"), format!("{head}\n"))?;
     fs::write(at.join("commondir"), format!("{common}\n"))?;
     // The new worktree takes these over too, but for where the main checkout is.
@@ -91,7 +137,42 @@ pub(super) fn chosen(project: &Path, head: &str, dirs: &[String]) -> io::Result<
     if is_bare(project) {
         checked(change(&["core.bare", "true"])?)?;
     }
-    Ok(temp)
+    Ok((in_use, temp))
+}
+
+/// The first two numbers of the version of Git. One that says something else counts as new.
+pub(crate) fn version(path: &Path) -> io::Result<(u32, u32)> {
+    let says = checked(git(path).arg("--version").output()?)?;
+    Ok(numbers(&String::from_utf8_lossy(&says)))
+}
+
+fn numbers(says: &str) -> (u32, u32) {
+    let says = says.trim_start_matches("git version ");
+    let parts = says.split(|c: char| !c.is_ascii_digit());
+    let mut parts = parts.map_while(|part| part.parse().ok());
+    let mut next = || parts.next().unwrap_or(u32::MAX);
+    (next(), next())
+}
+
+/// Makes the new worktree at `path` a sparse one of `dirs`. Its files are there already, so this
+/// writes Git's own settings for them, or with an old Git deletes the other files.
+pub(crate) fn sparse(path: &Path, dirs: &[String]) -> io::Result<()> {
+    sparse_with(path, dirs, version(path)? < (2, 35))
+}
+
+/// An `old` Git takes the `--cone` of `set` for a folder, and leaves out the files at the top.
+fn sparse_with(path: &Path, dirs: &[String], old: bool) -> io::Result<()> {
+    let run = |args: &[&str], dirs: &[String]| {
+        let mut set = git(path);
+        checked(set.arg("sparse-checkout").args(args).args(dirs).output()?)
+    };
+    if old {
+        run(&["init", "--cone"], &[])?;
+        run(&["set", "--"], dirs)?;
+    } else {
+        run(&["set", "--cone", "--"], dirs)?;
+    }
+    Ok(())
 }
 
 /// Whether something else has come to `dest`, where a folder was `made`. That one is kept open, so
@@ -108,7 +189,7 @@ fn replaced(dest: &Path, made: &fs::File) -> bool {
 }
 
 impl Watch<'_> {
-    pub(super) fn stopped(&self) -> io::Result<()> {
+    pub(crate) fn stopped(&self) -> io::Result<()> {
         if self.stop.load(Ordering::Relaxed) {
             return Err(io::Error::new(
                 ErrorKind::Interrupted,

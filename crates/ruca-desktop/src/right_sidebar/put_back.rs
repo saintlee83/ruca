@@ -283,7 +283,7 @@ impl Desktop {
         });
         let gone = self.tree_history.gone.take();
         // What carries it out takes the exact path from the history.
-        self.tree_history.asked = Some(redo);
+        self.tree_history.begin(redo, Step::Moved(moved.clone()));
         let (name, undo, back) = if redo {
             ("Redo", "redo", "again")
         } else {
@@ -397,9 +397,8 @@ impl Desktop {
     }
 
     pub(crate) fn finish_put_back(&mut self, ctx: &egui::Context) {
-        // A dialog that was cancelled carries out no step.
         if self.prompt.is_none() && self.trashing.is_none() {
-            self.tree_history.asked = None;
+            self.tree_history.closed();
         }
         let Some(result) = self.putting_back.as_ref().and_then(|p| p.job.poll()) else {
             return;

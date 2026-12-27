@@ -495,6 +495,26 @@ fn a_section_folds_keeps_its_draft_and_opens_its_own_workspace_and_diff() -> io:
 }
 
 #[test]
+fn a_change_in_an_attached_repository_is_shown_in_the_explorer_of_its_own_workspace()
+-> io::Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let (mut h, folder) = attached_pair(tmp.path())?;
+    wait(&mut h, "api · main, 2 changes");
+    wait(&mut h, "web · main, 2 changes");
+    let mut rows = h.query_all_by_label("both.txt");
+    rows.nth(1).unwrap().click_secondary();
+    drop(rows);
+    h.run_steps(3);
+    h.get_by_label("Open in File Explorer").click();
+    h.run_steps(4);
+    let app = h.state();
+    assert_eq!(app.workspace, Some(folder.join("web")));
+    assert!(app.activity == Activity::Explorer);
+    assert_eq!(app.tree_selection, [PathBuf::from("both.txt")]);
+    Ok(())
+}
+
+#[test]
 fn a_missing_or_merging_repository_says_so_in_its_own_section() -> io::Result<()> {
     let tmp = tempfile::tempdir()?;
     let (app, folder) = attached_app(tmp.path())?;
@@ -659,5 +679,39 @@ fn stage_all_rechecks_the_attachment_even_if_the_sidebar_is_still_open() -> io::
         fs::read_to_string(api.workspace.path.join("api-only.txt"))?,
         "api"
     );
+    Ok(())
+}
+
+/// Each repository of a folder can be another project, with rules of its own.
+#[test]
+fn an_attached_repository_s_changes_are_written_with_its_own_project_s_rules() -> io::Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let (mut app, folder) = fixture(tmp.path())?;
+    let reg = app.store.folder_registration(&folder)?;
+    let rows = app.store.folder_worktrees(&reg)?.available;
+    let item = rows.iter().find(|item| item.project.name == "api").unwrap();
+    app.settings.source_control_agent = crate::review::custom_command::CHOICE.into();
+    app.settings.source_control_command = "general".into();
+    let own = serde_json::from_str(r#"{"command": "of api", "draft": true}"#)?;
+    let key = item.project.path.to_string_lossy().into_owned();
+    app.settings.project_rules.insert(key, own);
+    let ctx = egui::Context::default();
+    configure_style(&ctx);
+    let used = |app: &Desktop| {
+        let agent = app.review.commit_agent.clone();
+        (
+            agent.unwrap().command.unwrap(),
+            crate::pulls::Writing::drafts(&ctx),
+        )
+    };
+    let _ = ctx.run(Default::default(), |ctx| {
+        egui::CentralPanel::default().show(ctx, |ui| {
+            app.attached_changes(ui, &reg, item, false);
+            assert_eq!(used(&app), ("of api".to_owned(), true));
+            let web = rows.iter().find(|item| item.project.name == "web");
+            app.attached_changes(ui, &reg, web.unwrap(), false);
+            assert_eq!(used(&app), ("general".to_owned(), false));
+        });
+    });
     Ok(())
 }

@@ -364,7 +364,7 @@ fn the_resume_command_is_each_agent_s_own() {
         row.cwd = "/tmp/it's $HOME".into();
         assert_eq!(
             resume::command(&row).unwrap(),
-            format!("cd '/tmp/it'\\''s $HOME' && opencode --session {A}")
+            format!("cd '/tmp/it'\"'\"'s $HOME' && opencode --session {A}")
         );
     }
 }

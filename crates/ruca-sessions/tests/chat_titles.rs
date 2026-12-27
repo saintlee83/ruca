@@ -237,5 +237,18 @@ fn the_work_is_what_the_first_message_that_tells_it_says() -> Result<()> {
     assert_eq!(work()?, None);
     turn("Now the docs")?;
     assert_eq!(work()?, None);
+    // To name the folder later on, its chats are looked through from the oldest on.
+    let folder = root.path().canonicalize()?;
+    let first = || chats.first_work_in(&folder, |text| text.contains(' '));
+    assert_eq!(first()?.as_deref(), Some("Fix the login page"));
+    let older = chats.create(root.path(), Provider::Claude)?;
+    db.execute("UPDATE chats SET created=1 WHERE id=?", [older.to_string()])?;
+    assert_eq!(first()?.as_deref(), Some("Fix the login page"));
+    chats.queue_add(older, "Wait for it".into())?;
+    assert_eq!(first()?.as_deref(), Some("Wait for it"));
+    assert_eq!(
+        chats.first_work_in(&profile.canonicalize()?, |_| true)?,
+        None
+    );
     Ok(())
 }

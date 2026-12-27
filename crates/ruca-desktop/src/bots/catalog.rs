@@ -1,7 +1,7 @@
 //! The sidebar and Jump read the same local snapshot. A refresh never
 //! blocks the frame loop or contacts an agent.
 use super::{AUTOMATIONS, HOME, Preferences};
-use crate::{job::Job, state::Settings};
+use crate::{job::Job, sidebar::held_order::HeldOrder, state::Settings};
 use eframe::egui;
 use ruca_sessions::{
     Store, Uuid,
@@ -155,6 +155,15 @@ pub(crate) struct Listed {
 impl Listed {
     pub(super) fn latest(&self) -> Option<u64> {
         self.entries.first().map(activity)
+    }
+
+    fn place(&self) -> Place {
+        (
+            self.matches(Show::Attention),
+            self.matches(Show::Unread),
+            self.matches(Show::Working),
+            self.latest(),
+        )
     }
 
     pub(super) fn matches(&self, show: Show) -> bool {
@@ -353,7 +362,11 @@ pub(crate) struct Catalog {
     pub(super) nightly: super::memory::nightly::Nightly,
     /// The group rooms opened in this window, with their unsent text.
     pub(crate) rooms: HashMap<Uuid, crate::chat::room::Room>,
+    order: HeldOrder<HashMap<Uuid, Place>>,
 }
+
+/// Whether a bot needs attention, is unread and is at work, and its latest activity.
+type Place = (bool, bool, bool, Option<u64>);
 
 impl Catalog {
     pub(crate) fn restore_panels(&mut self, closed: BTreeSet<Uuid>) {
@@ -414,6 +427,17 @@ impl Catalog {
         })
     }
 
+    /// Keeps the bots where they are while the user is at the list in `ui`.
+    pub(super) fn hold_order(&mut self, ui: &egui::Ui, sort: Sort) {
+        let moves = matches!(sort, Sort::Recent | Sort::Activity);
+        if self.order.holds(ui, egui::Id::new(sort as u8), false) && moves {
+            for row in &self.rows {
+                let place = || row.place();
+                self.order.keys.entry(row.bot.id).or_insert_with(place);
+            }
+        }
+    }
+
     pub(super) fn filtered(
         &self,
         prefs: &Preferences,
@@ -438,20 +462,17 @@ impl Catalog {
             })
             .map(|(index, _)| index)
             .collect();
+        let place = |i: &usize| {
+            let row = &self.rows[*i];
+            let held = self.order.keys.get(&row.bot.id).copied();
+            held.unwrap_or_else(|| row.place())
+        };
         // The store returns newest registrations first. Stable sorting keeps
         // that order for bots whose activity is tied or not yet available.
         match prefs.sort {
             Sort::Name => shown.sort_by_cached_key(|i| self.rows[*i].bot.role.name.to_lowercase()),
-            Sort::Recent => shown.sort_by_key(|i| std::cmp::Reverse(self.rows[*i].latest())),
-            Sort::Activity => shown.sort_by_cached_key(|i| {
-                let item = &self.rows[*i];
-                std::cmp::Reverse((
-                    item.matches(Show::Attention),
-                    item.matches(Show::Unread),
-                    item.matches(Show::Working),
-                    item.latest(),
-                ))
-            }),
+            Sort::Recent => shown.sort_by_cached_key(|i| std::cmp::Reverse(place(i).3)),
+            Sort::Activity => shown.sort_by_cached_key(|i| std::cmp::Reverse(place(i))),
             Sort::Manual => prefs.manual_sort(&self.rows, &mut shown),
             Sort::Created => {}
         }
