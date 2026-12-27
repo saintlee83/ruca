@@ -60,6 +60,7 @@ mod provision;
 mod pulls;
 mod rail;
 mod recipes;
+mod regions;
 mod remote;
 mod review;
 mod right_sidebar;
@@ -1072,6 +1073,8 @@ struct Desktop {
     recent_tabs: sidebar::RecentTabs,
     /// Orca's Switch Tab while Ctrl is held: the row marked in its order.
     switcher: Option<workbench::TabSwitcher>,
+    /// The keyboard's way from one part of the window to the next.
+    regions: regions::Regions,
     /// Orca's workspace board drawer, what its search holds, and the cards selected on it.
     board_open: bool,
     board_search: String,
@@ -1436,6 +1439,7 @@ impl Desktop {
             jump: Default::default(),
             recent_tabs: Default::default(),
             switcher: None,
+            regions: Default::default(),
             board_open: false,
             board_search: String::new(),
             board_selected: Default::default(),
@@ -3762,6 +3766,7 @@ impl Desktop {
 
     fn show(&mut self, ctx: &egui::Context) {
         focus::begin(ctx);
+        self.front_escape(ctx);
         self.app_menu_frame(ctx);
         self.later_launches(ctx);
         self.poll_open_files(ctx);
@@ -3957,6 +3962,8 @@ impl Desktop {
             // Out of sight the list keeps no keyboard: Delete workspace would act on its card.
             self.list_cursor = None;
         }
+        // An Escape that closed a menu of what is drawn so far is not for the rest.
+        focus::spend_escape(ctx);
         if self.page == Page::Workbench {
             self.board_drawer(ctx);
         }
@@ -3969,6 +3976,7 @@ impl Desktop {
         } else {
             self.search.out_of_sight();
         }
+        focus::spend_escape(ctx);
         terminal::claude_panel::begin_frame(ctx, self.settings.claude_diff_panel_notice_seen);
         self.creation_panel(ctx);
         self.workbench(ctx);
@@ -4032,6 +4040,7 @@ impl Desktop {
         self.file_copy.finish_frame(ctx);
         self.finish_put_back(ctx);
         self.finish_trash();
+        self.move_region(ctx);
         self.note_moves_frame(ctx);
         focus::finish(ctx, self.app_menu.is_open(ctx));
         // At most once a second: a sidebar drag changes the state on every frame. A window

@@ -754,3 +754,72 @@ fn a_terminal_beside_a_diff_keeps_the_keys_of_find() -> io::Result<()> {
     assert_eq!(shell.typed(), b"\x1bOR");
     Ok(())
 }
+
+#[test]
+fn a_key_leads_out_of_a_terminal_and_back() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let (mut h, shells) = panes(root.path())?;
+    let input = front(&mut h).focused().input_id();
+    let has = |h: &Window| h.ctx.memory(|m| m.has_focus(input));
+    // What a screen reader says of it are the keys that do so.
+    let says = |h: &Window, keys: &str| {
+        let mut all = h.get_all_by_role(egui::accesskit::Role::Terminal);
+        let told = format!("{keys} leaves the terminal.");
+        all.all(|t| t.accesskit_node().description().as_deref() == Some(&told))
+    };
+    let usual = if cfg!(target_os = "macos") {
+        "Cmd+F6"
+    } else {
+        "Ctrl+F6"
+    };
+    assert!(has(&h) && says(&h, usual));
+    h.key_press_modifiers(Modifiers::COMMAND, Key::F6);
+    h.run_steps(4);
+    assert!(!has(&h));
+    h.key_press_modifiers(Modifiers::COMMAND | Modifiers::SHIFT, Key::F6);
+    h.run_steps(4);
+    assert!(has(&h));
+    bind(&mut h, Command::NextRegion, Key::F9);
+    assert!(says(&h, "F9"));
+    press(&mut h, Key::F9);
+    assert!(!has(&h));
+    assert!(shells.iter().all(|shell| shell.typed().is_empty()));
+    Ok(())
+}
+
+#[test]
+fn escape_reaches_the_program_unless_something_lies_over_its_terminal() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let (mut h, [_, shell]) = panes(root.path())?;
+    let input = front(&mut h).focused().input_id();
+    h.state_mut().board_open = true;
+    h.run_steps(3);
+    h.ctx.memory_mut(|m| m.request_focus(input));
+    h.run_steps(2);
+    press(&mut h, Key::Escape);
+    assert_eq!(shell.typed(), b"\x1b");
+    assert!(h.state().board_open);
+    // Its own menu, and the actions of a link.
+    let at = h.ctx.read_response(input).unwrap().rect.center();
+    h.input_mut().events.push(Event::PointerMoved(at));
+    for pressed in [true, false] {
+        h.input_mut().events.push(Event::PointerButton {
+            pos: at,
+            button: egui::PointerButton::Secondary,
+            pressed,
+            modifiers: Modifiers::NONE,
+        });
+        h.run_steps(2);
+    }
+    assert!(egui::Popup::is_any_open(&h.ctx));
+    press(&mut h, Key::Escape);
+    assert!(!egui::Popup::is_any_open(&h.ctx));
+    let link = crate::terminal::Link::Url("https://example.org".into());
+    h.state_mut().link_actions = Some((link, at));
+    h.run_steps(2);
+    press(&mut h, Key::Escape);
+    assert!(h.state().link_actions.is_none());
+    assert_eq!(shell.typed(), b"\x1b");
+    assert!(h.state().board_open);
+    Ok(())
+}
