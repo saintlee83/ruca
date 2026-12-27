@@ -459,6 +459,8 @@ impl Chat {
                 agent: here.agent,
                 workspace: workspace.cwd.to_owned(),
                 account: account.map(|account| account.name.clone()),
+                chat: self.current.filter(|_| self.owner.is_some()),
+                bot: self.bot.filter(|_| self.current.is_none()),
             };
             // Each list reads them afresh. A command that was pasted is known from one look.
             let age = match slash {

@@ -154,7 +154,7 @@ impl Store {
             Err(e) => Err(e),
         };
         let lock = self.catalog_lock()?;
-        lock.lock()?;
+        crate::reach::lock_catalog(&lock, false)?;
         let original = same(FILE, damaged)?;
         let replacement = match backup {
             Some(shown) => same(BACKUP, shown)?,

@@ -65,6 +65,7 @@ fn a_run_is_named_over_its_message_and_opens_its_automation() -> io::Result<()> 
     h.get_by_label("Open automation").click();
     h.run_steps(4);
     assert!(h.state().page == Page::Automations);
+    crate::automations::settled(&mut h);
     h.get_by_label("Close automation details");
 
     db.execute("DELETE FROM bot_schedules WHERE id=?", [job.id.to_string()])

@@ -1,0 +1,275 @@
+//! A pipe nobody writes to stands for a disk that does not answer: who opens it to read waits in
+//! the kernel, too.
+use super::*;
+use crate::{Project, ProjectKind, Store, workspaces};
+use std::{
+    io::Write,
+    os::unix::fs::OpenOptionsExt,
+    time::{Duration, Instant},
+};
+
+const SOON: Duration = Duration::from_millis(60);
+
+struct Away {
+    head: PathBuf,
+    was: Vec<u8>,
+}
+
+impl Away {
+    fn new(project: &Path) -> io::Result<Self> {
+        Self::of(project.join(".git/HEAD"))
+    }
+
+    fn of(head: PathBuf) -> io::Result<Self> {
+        let was = fs::read(&head)?;
+        fs::remove_file(&head)?;
+        let made = Command::new("mkfifo").arg(&head).status()?;
+        assert!(made.success());
+        Ok(Self { head, was })
+    }
+
+    /// The disk is back, for those that wait too.
+    fn end(self) -> io::Result<()> {
+        let pipe = self.head.with_extension("pipe");
+        fs::rename(&self.head, &pipe)?;
+        fs::write(&self.head, &self.was)?;
+        let mut open = File::options();
+        // It fails when nobody waits.
+        if let Ok(mut pipe) = open.write(true).custom_flags(libc::O_NONBLOCK).open(&pipe) {
+            pipe.write_all(&self.was)?;
+        }
+        fs::remove_file(pipe)
+    }
+}
+
+fn repository(root: &Path) -> io::Result<(Store, Project)> {
+    let repo = root.join("repo");
+    fs::create_dir(&repo)?;
+    let made = Command::new("git")
+        .arg("init")
+        .arg("-q")
+        .arg(&repo)
+        .status()?;
+    assert!(made.success());
+    let store = Store::new(root.join("profile"));
+    let project = store.add(&repo)?;
+    Ok((store, project))
+}
+
+fn probes(path: &Path) -> usize {
+    held(&ASKED).get(path).map_or(0, |folder| folder.probes)
+}
+
+/// On a thread that waits for `limit` at most, as the one of a window.
+fn quickly<T: Send>(limit: Duration, work: impl FnOnce() -> T + Send) -> T {
+    thread::scope(|scope| {
+        let quick = scope.spawn(|| {
+            be_quick(limit);
+            work()
+        });
+        quick.join().unwrap()
+    })
+}
+
+#[test]
+fn a_disk_that_does_not_answer_is_said_so_and_few_threads_wait_for_it() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let (store, project) = repository(root.path())?;
+    let path = &project.path;
+    assert_eq!(workspaces(&project)?.len(), 1);
+    let before = fs::read(root.path().join("profile/projects.json"))?;
+
+    let away = Away::new(path)?;
+    let row = workspace(path);
+    quickly(SOON, || {
+        for _ in 0..PROBES + 2 {
+            assert_eq!(answers(path).unwrap_err().kind(), ErrorKind::TimedOut);
+            assert_eq!(
+                workspaces(&project).unwrap_err().kind(),
+                ErrorKind::TimedOut
+            );
+            // Neither is taken for a workspace that is gone.
+            let refused = store.select_workspace(&project, &row).unwrap_err();
+            assert_eq!(refused.kind(), ErrorKind::TimedOut);
+        }
+        assert_eq!(probes(path), 1);
+        for _ in 0..PROBES + 2 {
+            ask_again(path).unwrap();
+        }
+        assert_eq!(probes(path), PROBES);
+        // Those may be lost, so that a later question asks anew all the same, but not each one.
+        let long_ago = Instant::now().checked_sub(Duration::from_secs(60 * 60));
+        held(&ASKED).get_mut(path).unwrap().asking = long_ago;
+        for _ in 0..3 {
+            assert!(answers(path).is_err());
+        }
+        assert_eq!(probes(path), PROBES + 1);
+        // A click does not wait for that, but does not add one each time either.
+        ask_again(path).unwrap();
+        assert_eq!(probes(path), PROBES + 1);
+        let before = Instant::now().checked_sub(MINUTE);
+        held(&ASKED).get_mut(path).unwrap().asking = before;
+        ask_again(path).unwrap();
+        assert_eq!(probes(path), PROBES + 2);
+    });
+    assert_eq!(fs::read(root.path().join("profile/projects.json"))?, before);
+
+    away.end()?;
+    let until = Instant::now() + Duration::from_secs(30);
+    while probes(path) > 0 {
+        assert!(Instant::now() < until, "a probe still waits");
+        thread::sleep(Duration::from_millis(5));
+    }
+    assert_eq!(workspaces(&project)?.len(), 1);
+    // One that is not there is an answer.
+    answers(&root.path().join("gone"))
+}
+
+fn workspace(path: &Path) -> crate::Workspace {
+    crate::Workspace {
+        path: path.to_owned(),
+        branch: None,
+        head: None,
+        is_main: true,
+    }
+}
+
+#[test]
+fn a_git_that_does_not_end_holds_up_only_its_own_folder() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let path = root.path();
+    let run = |of: &Path, script: &str| output(of, Command::new("sh").args(["-c", script]));
+    let stopped = quickly(SOON, || run(path, "sleep 60").unwrap_err());
+    assert_eq!(stopped.kind(), ErrorKind::TimedOut);
+    // It ended when it was told to, so the next one runs.
+    assert!(run(path, "exit 0")?.status.success());
+    // One that stays, though it was killed.
+    let child = Command::new("sleep").arg("60").spawn()?;
+    held(&STUCK).push((path.to_owned(), Some(Instant::now()), child));
+    assert_eq!(run(path, "exit 0").unwrap_err().kind(), ErrorKind::TimedOut);
+    assert!(run(&path.join("other"), "exit 0")?.status.success());
+    // Not for ever, and not after a click later on.
+    let ago = |past: Duration| {
+        for (of, began, child) in held(&STUCK).iter_mut() {
+            if of == path {
+                *began = Instant::now().checked_sub(past);
+                assert!(matches!(child.try_wait(), Ok(None)));
+            }
+        }
+    };
+    ago(MINUTE);
+    assert!(run(path, "exit 0").is_err());
+    ask_again(path)?;
+    assert!(run(path, "exit 0")?.status.success());
+    ago(2 * MINUTE);
+    assert!(run(path, "exit 0")?.status.success());
+    for (of, _, child) in held(&STUCK).iter_mut() {
+        if of == path {
+            child.kill()?;
+            child.wait()?;
+        }
+    }
+    assert!(run(path, "exit 0")?.status.success());
+    Ok(())
+}
+
+#[test]
+fn a_window_waits_longer_for_what_was_slow_before_and_not_for_one_that_hangs() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let pause = root.path().join("pause");
+    let script = format!("sleep $(cat '{}')", pause.display());
+    let run = || output(root.path(), Command::new("sh").args(["-c", &script]));
+    let quick = || quickly(SOON, run).map_err(|e| e.kind());
+    fs::write(&pause, "1.2")?;
+    assert_eq!(quick().unwrap_err(), ErrorKind::TimedOut);
+    // As the list of the projects reads it, on a thread that can wait.
+    run()?;
+    assert!(quick().is_ok() && quick().is_ok());
+    // Once it was fast, a slow one is not waited for any more.
+    fs::write(&pause, "0")?;
+    run()?;
+    fs::write(&pause, "1.2")?;
+    assert_eq!(quick().unwrap_err(), ErrorKind::TimedOut);
+
+    // One that does not end when it is told to holds up the window for a moment only.
+    let began = Instant::now();
+    let deaf = ["-c", "trap '' TERM; sleep 60"];
+    quickly(SOON, || output(root.path(), Command::new("sh").args(deaf))).unwrap_err();
+    assert!(began.elapsed() < GRACE);
+    Ok(())
+}
+
+#[test]
+fn the_project_list_is_free_while_git_is_asked_for_a_visit() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let (store, project) = repository(root.path())?;
+    let topic = root.path().join("topic");
+    let made = Command::new("git")
+        .arg("-C")
+        .arg(&project.path)
+        .args([
+            "-c",
+            "user.name=Test",
+            "-c",
+            "user.email=test@example.invalid",
+            "commit",
+            "-q",
+            "--allow-empty",
+            "-m",
+            "initial",
+        ])
+        .status()?;
+    assert!(made.success());
+    let row = store.create_worktree(&project, "topic", Some(&topic))?;
+    // Git reads this one for the list, and the look at the disk does not.
+    let away = Away::of(project.path.join(".git/worktrees/topic/gitdir"))?;
+    thread::scope(|scope| {
+        let visits = scope.spawn(|| store.select_workspace(&project, &row));
+        thread::sleep(Duration::from_millis(300));
+        let other = root.path().join("other");
+        fs::create_dir(&other)?;
+        // Long enough for a busy computer, and far less than the visit waits.
+        let added = quickly(Duration::from_secs(5), || {
+            store.add_as(&other, ProjectKind::Folder)
+        });
+        let asks = !visits.is_finished();
+        away.end()?;
+        visits.join().unwrap()?;
+        assert!(asks);
+        added.map(drop)
+    })?;
+    assert_eq!(store.selected_place()?.1, row.path);
+    // One that is deleted meanwhile is not chosen.
+    let there = store.registered(&project, &row.path)?;
+    assert!(there(&project));
+    fs::remove_dir_all(&row.path)?;
+    assert!(!there(&project));
+    Ok(())
+}
+
+#[test]
+fn a_window_does_not_wait_long_for_the_project_list_and_changes_nothing() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let store = Store::new(root.path().join("profile"));
+    let folder = root.path().join("notes");
+    fs::create_dir(&folder)?;
+    store.add(&folder)?;
+    let writer = store.catalog_lock()?;
+    writer.lock()?;
+    let (told, asked) = std::sync::mpsc::channel();
+    let other = store.clone();
+    let path = folder.clone();
+    thread::spawn(move || {
+        be_quick(SOON);
+        let _ = told.send(other.remove(&path));
+    });
+    let refused = asked.recv_timeout(Duration::from_secs(30));
+    let refused = refused.expect("it still waits").unwrap_err();
+    assert_eq!(refused.kind(), ErrorKind::WouldBlock);
+    assert!(refused.to_string().contains("Nothing was changed"));
+    assert_eq!(store.list()?[0].kind, ProjectKind::Folder);
+    writer.unlock()?;
+    store.remove(&folder)?;
+    assert!(store.list()?.is_empty());
+    Ok(())
+}

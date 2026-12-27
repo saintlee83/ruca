@@ -160,9 +160,10 @@ printf '%s\n' '{"type":"thread.started","thread_id":"a09d1b0d-1f5b-4fe4-81e7-007
         "--goal",
         "Keep the API stable",
     ]);
-    fs::write(root.path().join("notes.txt"), "UTF-8 한글").unwrap();
-    let item: Value =
-        serde_json::from_str(&call(&["attachment", "upload", id, "notes.txt"])).unwrap();
+    // The name can neither close a code span nor turn the text behind it.
+    let name = "no`tes\u{202e}.txt";
+    fs::write(root.path().join(name), "UTF-8 한글").unwrap();
+    let item: Value = serde_json::from_str(&call(&["attachment", "upload", id, name])).unwrap();
     call(&[
         "send",
         id,
@@ -174,7 +175,7 @@ printf '%s\n' '{"type":"thread.started","thread_id":"a09d1b0d-1f5b-4fe4-81e7-007
     ]);
     assert_eq!(
         fs::read_to_string(root.path().join("supplied-prompt")).unwrap(),
-        "Conversation goal:\nKeep the API stable\n\nMessage:\nRead this\n\nAttachment: notes.txt\nUTF-8 한글"
+        "Conversation goal:\nKeep the API stable\n\nMessage:\nRead this\n\nAttachment: no_tes_.txt\nUTF-8 한글"
     );
     let args = || fs::read_to_string(root.path().join("supplied-args")).unwrap();
     assert!(args().contains("--model\ntest-model\n"));

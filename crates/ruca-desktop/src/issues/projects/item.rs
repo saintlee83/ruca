@@ -102,6 +102,10 @@ impl Open {
         })
     }
 
+    pub fn unsent(&self, places: &mut Vec<String>) {
+        self.details.unsent(&self.issue, places);
+    }
+
     pub fn busy(&self) -> bool {
         self.details.busy()
     }

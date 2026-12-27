@@ -12,6 +12,7 @@ fn accept(h: &mut Harness<'_, Desktop>, path: &Path, chats: &[(Uuid, &str)], tur
             turn: Some(turn),
             state: state.replace("asking", "running"),
             asking: *state == "asking",
+            created_ms: None,
             finished_ms: None,
         };
         (*id, path.to_owned(), snapshot)

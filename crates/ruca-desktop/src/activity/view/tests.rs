@@ -11,6 +11,7 @@ fn row(path: &str, agent: &'static str, title: &str) -> Thread {
         status: "Idle",
         unread: true,
         quiet_since: None,
+        at: None,
     }
 }
 

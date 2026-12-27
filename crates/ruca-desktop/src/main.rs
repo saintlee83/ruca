@@ -14,6 +14,7 @@ mod bots;
 mod browser;
 mod catalog_recovery;
 mod chat;
+mod chat_recovery;
 mod checks_panel;
 mod cli_requests;
 mod conflicts;
@@ -59,6 +60,7 @@ mod ports;
 mod provision;
 mod pulls;
 mod rail;
+mod reach;
 mod recipes;
 mod remote;
 mod review;
@@ -70,6 +72,7 @@ mod sidebar;
 mod single_instance;
 mod skills;
 mod split;
+mod start_failure;
 mod startup;
 mod state;
 mod status_bar;
@@ -83,6 +86,7 @@ mod terminal_themes;
 mod text_menu;
 mod theme;
 mod toast;
+mod unsent;
 mod updates;
 mod watch;
 mod window_bounds;
@@ -96,6 +100,7 @@ use ruca_terminal::agents::{Agent, installed};
 use ruca_workspace::agent_preferences::Preferences;
 use ruca_workspace::workspace_meta::Metadata;
 use ruca_workspace::{Project, ProjectKind, Store, Workspace};
+use start_failure::StartFailure;
 use std::collections::{BTreeMap, HashMap};
 use std::io;
 use std::path::{Path, PathBuf};
@@ -143,41 +148,33 @@ fn main() -> eframe::Result {
         .nth(1)
         .filter(|arg| !arg.is_empty() && !arg.as_encoded_bytes().starts_with(b"-"))
         .map(|arg| open_files::Open::argument(&arg));
-    let store = Store::open_default();
-    let instance = match &store {
-        Ok(store) => {
-            let limit = ruca_sessions::desktop::ANSWER_LIMIT;
-            match single_instance::claim(store.profile_dir(), open.as_ref(), limit, background) {
-                Ok(single_instance::Claim::Owner(instance)) => Some(*instance),
-                Ok(single_instance::Claim::HandedOver) => return Ok(()),
-                Ok(single_instance::Claim::Unguarded(e)) => {
-                    eprintln!("ruca-desktop: one window per profile is not ensured: {e}");
-                    None
-                }
-                Err(e) => {
-                    eprintln!("ruca-desktop: {e}");
-                    // A Windows GUI program has no console to print to.
-                    if cfg!(windows) {
-                        rfd::MessageDialog::new()
-                            .set_level(rfd::MessageLevel::Error)
-                            .set_title("Ruca")
-                            .set_description(e.to_string())
-                            .show();
-                    }
-                    std::process::exit(1);
-                }
+    // An error is reported in the window.
+    let mut store = Store::open_default();
+    let mut instance = None;
+    if let Ok(found) = &store {
+        let limit = ruca_sessions::desktop::ANSWER_LIMIT;
+        match single_instance::claim(found.profile_dir(), open.as_ref(), limit, background) {
+            Ok(single_instance::Claim::Owner(owner)) => instance = Some(*owner),
+            Ok(single_instance::Claim::HandedOver) => return Ok(()),
+            Ok(single_instance::Claim::Unguarded(e)) => {
+                eprintln!("ruca-desktop: one window per profile is not ensured: {e}");
             }
+            Err(e) => store = Err(e),
         }
-        // Reported when the window is made.
-        Err(_) => None,
-    };
-    #[cfg(target_os = "macos")]
-    {
-        open_files::mac::install();
-        lifecycle::run(|| run_desktop(store, instance, open, background))
     }
+    let run = || run_desktop(store, instance, open, background);
+    #[cfg(target_os = "macos")]
+    let result = {
+        open_files::mac::install();
+        lifecycle::run(run)
+    };
     #[cfg(not(target_os = "macos"))]
-    run_desktop(store, instance, open, background)
+    let result = run();
+    if matches!(result, Err(eframe::Error::AppCreation(_))) {
+        // The window has said why.
+        std::process::exit(1);
+    }
+    result
 }
 
 fn run_desktop(
@@ -219,11 +216,24 @@ fn run_desktop(
             }));
         }
     }
+    // Said on the terminal at once: there may be no display for the window.
+    let mut closed = store.as_ref().err().map(StartFailure::new);
+    let mut failed = None;
     eframe::run_native(
         "ruca",
         options,
         Box::new(|cc| {
-            let mut desktop = Desktop::new(store?)?;
+            ruca_workspace::reach::be_quick(reach::LIMIT);
+            let mut desktop = match store.and_then(Desktop::new) {
+                Ok(desktop) => desktop,
+                Err(e) => {
+                    configure_style(&cc.egui_ctx);
+                    let failure = closed.take().unwrap_or_else(|| StartFailure::new(&e));
+                    failed = Some(e);
+                    // Lets go of the profile too: once it is repaired, another start opens it.
+                    return Ok(Box::new(failure));
+                }
+            };
             #[cfg(target_os = "macos")]
             {
                 desktop.window_close = lifecycle::WindowClose::native();
@@ -255,7 +265,8 @@ fn run_desktop(
             }
             Ok(Box::new(desktop))
         }),
-    )
+    )?;
+    failed.map_or(Ok(()), |e| Err(eframe::Error::AppCreation(e.into())))
 }
 
 fn system_cjk_font() -> Option<PathBuf> {
@@ -328,7 +339,6 @@ pub(crate) fn open_with_default_app(ctx: &egui::Context, path: &Path) {
     sidebar::launch(ctx, command, path, cfg!(windows));
 }
 
-#[cfg(test)]
 fn configure_style(ctx: &egui::Context) {
     configure_shared_style(ctx);
     ctx.set_fonts(app_fonts(None, None));
@@ -688,7 +698,8 @@ fn workspace_destination(
     branch: &str,
 ) -> Option<PathBuf> {
     let root = provision::expand_home(&settings.workspace_directory);
-    if root.as_os_str().is_empty() || !root.has_root() && project.is_bare() {
+    let bare = || ruca_workspace::reach::answers(&project.path).is_ok() && project.is_bare();
+    if root.as_os_str().is_empty() || !root.has_root() && bare() {
         return None;
     }
     // Orca's relative workspace directory is a folder inside each project.
@@ -894,6 +905,8 @@ struct Launch {
     quick: Option<state::QuickCommand>,
     /// A failed or cancelled launch must leave its review notes unsent.
     review_notes: Option<review::Delivery>,
+    /// The same for the chosen comments of a pull request that its prompt quotes.
+    taken: Option<pulls::Taken>,
     result: job::Job<Terminal>,
 }
 
@@ -940,6 +953,8 @@ struct Desktop {
     app_menu: app_menu::AppMenu,
     activity: right_sidebar::Activity,
     review: review::Review,
+    /// The user said that Ruca may end without its unsent GitHub text.
+    unsent_let_go: bool,
     /// What the Source Control agent of this window has at work.
     agent_runs: std::sync::Arc<review::Runs>,
     /// The task lists for the workspace last shown in Tasks.
@@ -1035,7 +1050,8 @@ struct Desktop {
     markdown_dialog: Option<new_markdown::Dialog>,
     /// The worktrees of every project, by project path, as last read in the background.
     listings: HashMap<PathBuf, sidebar::Listing>,
-    listings_job: Option<job::Job<HashMap<PathBuf, sidebar::Listing>>>,
+    readings: sidebar::Readings,
+    reach: reach::Reach,
     /// A sidebar placement awaiting its atomic catalog write.
     ordering: Option<job::Job<sidebar::Placement>>,
     listings_stale: bool,
@@ -1255,6 +1271,7 @@ struct Desktop {
     provision: Option<provision::Provision>,
     clone_folder: Option<provision::CloneFolder>,
     catalog_recovery: catalog_recovery::Recovery,
+    chat_recovery: chat_recovery::Recovery,
     error: Option<String>,
 }
 
@@ -1286,6 +1303,7 @@ impl Desktop {
             .map(|(path, choice)| (PathBuf::from(path), choice.clone()))
             .collect();
         let collapsed = saved.collapsed.iter().map(PathBuf::from).collect();
+        let inbox = activity::Inbox::after(&saved.chats_read);
         let agent_preferences = store.agent_preferences().unwrap_or_default();
         let installed_agents = installed();
         let sessions = ruca_sessions::Store::at(store.profile_dir())?;
@@ -1316,6 +1334,7 @@ impl Desktop {
             },
             settings,
             keybindings,
+            unsent_let_go: false,
             tasks: issues::Tasks::new(saved.task_view, saved.task_source),
             project_tasks: Default::default(),
             // Orca's onboarding opens by itself once, on the first launch.
@@ -1414,7 +1433,8 @@ impl Desktop {
             prompt: None,
             markdown_dialog: None,
             listings: HashMap::new(),
-            listings_job: None,
+            readings: Default::default(),
+            reach: Default::default(),
             ordering: None,
             listings_stale: true,
             rows_job: None,
@@ -1528,7 +1548,7 @@ impl Desktop {
             artifacts: Default::default(),
             new_bot: None,
             renaming_bot: None,
-            inbox: Default::default(),
+            inbox,
             #[cfg(target_os = "macos")]
             dock_badge: String::new(),
             agent_search: String::new(),
@@ -1547,6 +1567,7 @@ impl Desktop {
             provision: None,
             clone_folder: None,
             catalog_recovery: Default::default(),
+            chat_recovery: Default::default(),
             error: None,
         };
         app.bot_list
@@ -1570,30 +1591,37 @@ impl Desktop {
         Ok(app)
     }
 
-    /// Open the workspace that was open last, or the first project's.
-    fn open_selected(&mut self) {
-        if let Ok((p, w)) = self.store.selected_workspace() {
-            self.workspace = Some(w.path);
-            self.refresh(Some(&p.path));
-        } else {
-            self.refresh(None);
-        }
-    }
-
-    fn refresh(&mut self, preferred: Option<&Path>) {
-        let projects = match self.store.list() {
+    /// Reads the project list again, and has the worktrees of all of them read. Whether it could.
+    fn read_projects(&mut self) -> bool {
+        self.projects = match self.store.list() {
             Ok(projects) => projects,
             Err(e) => {
                 self.error = Some(e.to_string());
-                return;
+                return false;
             }
         };
+        self.settings.end_trust(&self.projects);
+        let there = |path: &Path| self.projects.iter().any(|p| p.path == path);
+        self.unsaved_projects
+            .retain(|page| there(&page.project.path));
+        self.groups = self.store.groups().unwrap_or_default();
+        self.listings_stale = true;
+        true
+    }
+
+    fn refresh(&mut self, preferred: Option<&Path>) {
+        if !self.read_projects() {
+            return;
+        }
         let open = self.project.as_ref().map(|p| p.path.as_path());
         let preferred = preferred.or(open);
-        let project = projects
-            .iter()
+        let project = (self.projects.iter())
             .find(|p| Some(p.path.as_path()) == preferred)
-            .or_else(|| projects.first())
+            // Rather one that can be opened.
+            .or_else(|| {
+                let mut projects = self.projects.iter();
+                projects.find(|p| self.readings.silent(&p.path).is_none())
+            })
             .cloned();
         let same = project.as_ref().map(|p| p.path.as_path()) == open;
         // Nothing is listed yet when the window opens.
@@ -1606,13 +1634,6 @@ impl Desktop {
             && project
                 .as_ref()
                 .is_some_and(|p| p.kind == ProjectKind::Git && same);
-        self.projects = projects;
-        self.settings.end_trust(&self.projects);
-        let there = |path: &Path| self.projects.iter().any(|p| p.path == path);
-        self.unsaved_projects
-            .retain(|page| there(&page.project.path));
-        self.groups = self.store.groups().unwrap_or_default();
-        self.listings_stale = true;
         if let Some(project) = project.clone().filter(|_| stays) {
             // The workspace stays as it is while the list is read again.
             self.error = None;
@@ -1661,10 +1682,13 @@ impl Desktop {
                 }
         });
         let known = known.map(|row| (row.workspaces.clone(), row.archived.clone()));
+        let ahead = self.reach.rows(&project.path);
         self.rows_job = None;
-        self.rows_stale = known.is_some();
-        // shortcut: a worktree no list has yet is looked up here, on the UI thread; have what
-        // opens one hand over its rows if that is ever felt.
+        self.rows_stale = known.is_some() || ahead.as_ref().is_some_and(|(_, old)| *old);
+        let known = known.or(ahead.map(|(rows, _)| rows));
+        // shortcut: what opens a worktree without `Desktop::reached` has one that no list has
+        // yet looked up here, on the UI thread, for a few seconds at most; send it that way if
+        // that is ever felt.
         match known.map_or_else(|| self.store.partition_workspaces(project), Ok) {
             Ok(rows) => (self.workspaces, self.archived) = rows,
             Err(e) => {
@@ -1737,7 +1761,8 @@ impl Desktop {
         }
         // The file palette lists the workspace it was opened in.
         self.quick_open = None;
-        self.explorer = match Explorer::open(&path) {
+        let answers = ruca_workspace::reach::answers(&path);
+        self.explorer = match answers.and_then(|()| Explorer::open(&path)) {
             Ok(mut explorer) => {
                 if let Some(shown) = shown {
                     explorer.go_on(shown);
@@ -2354,17 +2379,23 @@ impl Desktop {
                 review_notes.entry(path.to_owned()).or_default().push(note);
             }
         }
-        // Panes of workspaces not opened in this run keep the names they had. A pane in no strip
-        // is gone, unless a tab this version cannot read has it.
+        // Panes of workspaces not opened in this run keep the names they had, and chats what was
+        // read in them. A pane in no strip is gone, unless a tab this version cannot read has it.
         let mut placed = std::collections::HashSet::<&ruca_sessions::Uuid>::new();
         let mut unsure = false;
+        let mut home_chat = false;
         for tab in workspaces.values().flat_map(|strip| &strip.tabs) {
             match tab {
                 SavedTab::Terminal(split) => placed.extend(split.leaves()),
+                SavedTab::Conversation(id, _) => drop(placed.insert(id)),
+                // It does not say which chat it holds.
+                SavedTab::Chat => home_chat = true,
                 SavedTab::Unknown(_) => unsure = true,
                 _ => {}
             }
         }
+        let mut chats_read = self.inbox.chats_read();
+        chats_read.retain(|id, _| unsure || home_chat || placed.contains(id));
         let mut pane_names = self.saved.pane_names.clone();
         pane_names.retain(|id, _| unsure || placed.contains(id));
         let strips = self.benches.values().flat_map(|tabs| tabs.terminals());
@@ -2392,7 +2423,7 @@ impl Desktop {
                     .window
                     .seen(i.viewport(), zoom, wayland.then(|| i.screen_rect().size()))
             }),
-            page: self.page,
+            page: self.reach.page(self.page),
             task_view: self.tasks.view,
             task_queries,
             task_projects,
@@ -2407,6 +2438,7 @@ impl Desktop {
             workspaces,
             legacy_pane_owners: self.legacy_pane_owners.clone(),
             pane_names,
+            chats_read,
             review_comparisons: self
                 .review
                 .comparisons
@@ -2528,6 +2560,9 @@ impl Desktop {
                     }
                     let rang = terminal.rang();
                     terminal.rung |= rang;
+                    if rang {
+                        terminal.changed_ms = Some(now_ms);
+                    }
                     let asked = terminal.asked();
                     terminal.attention |= rang || finished || asked;
                     // The one that says most first: the others about this pane are then left out.
@@ -3761,6 +3796,9 @@ impl Desktop {
     }
 
     fn show(&mut self, ctx: &egui::Context) {
+        if self.chats_held(ctx) {
+            return;
+        }
         focus::begin(ctx);
         self.app_menu_frame(ctx);
         self.later_launches(ctx);
@@ -4003,6 +4041,7 @@ impl Desktop {
         self.open_failed_dialog(ctx);
         self.desktop_recovery(ctx);
         self.catalog_recovery(ctx);
+        self.chat_recovery(ctx);
         // A dialog that is open says its own error in place.
         let quiet = self.form.is_some() || self.prompt.is_some();
         self.storage_notice(ctx, quiet);
@@ -4063,6 +4102,7 @@ impl eframe::App for Desktop {
         self.note_pictures.finish();
         self.note_moves.finish();
         self.finish_deletion();
+        self.chat_recovery.finish();
         self.end_rewinds();
         self.finish_conflicts();
         self.end_creation();
@@ -4089,6 +4129,11 @@ impl eframe::App for Desktop {
                 self.window_view = right_sidebar::tree_drag::finder::view(frame);
             }
             self.mac_menu_action(ctx);
+            if lifecycle::quit_asked() {
+                single_instance::bring_forward(ctx);
+                self.form = None;
+                self.next = Some(Navigation::Quit);
+            }
         }
         self.show(ctx);
         self.window_writes.remember_context(ctx);
@@ -4106,6 +4151,7 @@ impl eframe::App for Desktop {
                     .embed(ctx, frame, self.settings.browser_idle_hours);
             }
             self.window_close.finish_frame();
+            lifecycle::hold_quit(ctx, self.asks_before_quit(ctx));
             self.sync_mac_menu(ctx);
         }
     }
@@ -5243,10 +5289,14 @@ mod tests {
         });
         app.listings.clear();
         app.listings.insert(open.path, Default::default());
-        app.listings_job = Some(job::Job::start(&ctx, move || {
+        app.listings_stale = false;
+        let unread = job::Job::start(&ctx, move || {
             let _ = asked.recv();
-            Ok(HashMap::new())
-        }));
+            Ok(Default::default())
+        });
+        let answered = std::sync::Arc::new(true.into());
+        app.readings = Default::default();
+        (app.readings).start(root.path().join("unread"), unread, answered);
         app.palette = Some("zzz".into());
         harness.run_steps(2);
         assert!(harness.query_by_label("Loading search results").is_some());
@@ -5729,7 +5779,7 @@ mod tests {
         let app = harness.state_mut();
         app.installed_agents = ruca_terminal::agents::installed_on(bin.as_os_str());
         app.page = Page::Automations;
-        harness.run_steps(3);
+        automations::settled(&mut harness);
         harness.get_by_label("Start from a template");
         harness.get_by_label("Weekday repo audit").click();
         harness.run_steps(3);
@@ -5755,6 +5805,7 @@ mod tests {
             "{:?}",
             harness.state().automations_error()
         );
+        automations::settled(&mut harness);
         harness.get_by_label("Weekdays at 09:00");
         harness.get_by_label("Never ran");
         // Paused, it stays paused through an edit.
@@ -5762,7 +5813,7 @@ mod tests {
         let id = chats.schedules(None)?[0].id;
         chats.set_schedule_enabled(id, false)?;
         harness.state_mut().automations_refresh();
-        harness.run_steps(2);
+        automations::settled(&mut harness);
         harness.get_by_label("Weekday repo audit").click();
         harness.run_steps(2);
         harness.get_by_label("Edit").click();

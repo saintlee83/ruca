@@ -4,6 +4,7 @@ use ruca_sessions::{
     chat::{
         Chats,
         attachments::{CHUNK, WRITE_CHUNK},
+        files,
     },
 };
 use serde::Serialize;
@@ -190,7 +191,7 @@ pub fn with_text(
         }
         let s = std::str::from_utf8(&bytes).map_err(io::Error::other)?;
         prompt.push_str("\n\nAttachment: ");
-        prompt.push_str(&item.name);
+        prompt.push_str(&files::name(&item.name));
         prompt.push('\n');
         prompt.push_str(s);
         if prompt.len() > 128 * 1024 {

@@ -202,6 +202,24 @@ fn a_post_that_is_refused_leaves_nothing_of_its_files() -> io::Result<()> {
         f.refuses(stale, &files, "revision changed");
         let many = vec![files[0].clone(); files::MAX + 1];
         f.refuses(f.message("Look"), &many, "up to 16 files");
+        f.chats
+            .db
+            .execute_batch(
+                "CREATE TEMP TRIGGER copied AFTER INSERT ON main.chat_unsent_files
+                 BEGIN SELECT RAISE(ABORT,'copied'); END",
+            )
+            .map_err(db_err)?;
+        let long = "a".repeat(TEXT_LIMIT + 1);
+        f.refuses(f.message(&long), &files, "1–65536 bytes");
+        let reply = Message {
+            reply_to: Some(7),
+            ..f.message("Look")
+        };
+        f.refuses(reply, &files, "Unknown post");
+        f.chats
+            .db
+            .execute_batch("DROP TRIGGER copied")
+            .map_err(db_err)?;
         // Two bots, and for each the stored file and its copy.
         let needed = 4 * files.iter().map(|(_, b)| b.len() as u64).sum::<u64>();
         attachments::DISK.set(Some(attachments::SPARE + needed - 1));

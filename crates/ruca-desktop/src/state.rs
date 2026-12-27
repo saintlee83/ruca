@@ -60,6 +60,9 @@ pub struct Saved {
     pub legacy_pane_owners: BTreeMap<Uuid, String>,
     /// The names the user gave terminal panes, by session.
     pub pane_names: BTreeMap<Uuid, String>,
+    /// The last turn the user read in each open chat; none in one marked unread.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub chats_read: BTreeMap<Uuid, Option<u64>>,
     /// Orca's review notes, kept per worktree until they are cleared.
     pub review_notes: BTreeMap<String, Vec<crate::diff::Note>>,
     /// Local branch comparison choices for each reviewed workspace.
@@ -1107,6 +1110,7 @@ mod tests {
                 },
             )]),
             pane_names: BTreeMap::from([(pane, "server".to_owned())]),
+            chats_read: BTreeMap::from([(pane, Some(7)), (Uuid::new_v4(), None)]),
             window: WindowState {
                 position: Some([-1200.0, 40.0]),
                 size: Some([1100.0, 700.0]),

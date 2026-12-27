@@ -1,12 +1,169 @@
 //! Publish the local catalog before starting optional network reads. A
 //! slow host cannot hold up workspace navigation, links or folder filters.
+//! Each project is read on its own, so that a disk which does not answer holds up no other.
 use super::{Desktop, Job, Listing, PULLS_FRESH, Project, ProjectKind, PullLink, Workspace, egui};
+use ruca_workspace::reach;
 use std::{
+    collections::{BTreeMap, VecDeque},
+    io,
     path::{Path, PathBuf},
-    time::Instant,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+    time::{Duration, Instant},
 };
 
 const READERS: usize = 2;
+/// How many projects are read at the same time. One that takes longer than [`PATIENCE`] leaves
+/// its place to the next, as long as there are not [`MOST`].
+const AT_ONCE: usize = 4;
+const MOST: usize = 16;
+/// How long a disk may take to answer before the list says that it does not.
+const PATIENCE: Duration = Duration::from_secs(3);
+/// When it is asked again after it did not.
+const AGAIN: Duration = Duration::from_secs(15);
+
+struct Reading {
+    job: Job<Listing>,
+    began: Instant,
+    /// Whether the disk has answered. Git can still take a while then.
+    answered: Arc<AtomicBool>,
+    /// Something changed since it began, so the project is read again after it.
+    again: bool,
+    /// And what it read must not be shown.
+    outdated: bool,
+}
+
+/// The projects whose worktrees are being read, each at most once at a time: what hangs on a disk
+/// cannot be ended, and must not collect.
+#[derive(Default)]
+pub(crate) struct Readings {
+    running: BTreeMap<PathBuf, Reading>,
+    waiting: VecDeque<PathBuf>,
+    /// The projects whose disk did not answer, since when, and what was said.
+    away: BTreeMap<PathBuf, (Instant, String)>,
+}
+
+impl Readings {
+    pub(crate) fn start(&mut self, project: PathBuf, job: Job<Listing>, answered: Arc<AtomicBool>) {
+        let reading = Reading {
+            job,
+            began: Instant::now(),
+            answered,
+            again: false,
+            outdated: false,
+        };
+        self.running.insert(project, reading);
+    }
+
+    /// Why nothing is known of the project now, while its disk does not answer.
+    pub(crate) fn silent(&self, project: &Path) -> Option<String> {
+        if let Some((_, why)) = self.away.get(project) {
+            return Some(why.clone());
+        }
+        let reading = self.running.get(project)?;
+        let waits =
+            !reading.answered.load(Ordering::Relaxed) && reading.began.elapsed() >= PATIENCE;
+        waits.then(|| reach::no_answer(project).to_string())
+    }
+
+    /// Whether the project is being read, or will be soon.
+    pub(crate) fn reads(&self, project: &Path) -> bool {
+        self.silent(project).is_none()
+            && (self.running.contains_key(project) || self.waiting.iter().any(|p| p == project))
+    }
+
+    #[cfg(test)]
+    pub(crate) fn idle(&self) -> bool {
+        self.running.is_empty() && self.waiting.is_empty()
+    }
+
+    /// Reads this project again now, ahead of the others.
+    pub(super) fn retry(&mut self, project: &Path) {
+        let _ = reach::ask_again(project);
+        self.away.remove(project);
+        self.waiting.retain(|p| p != project);
+        match self.running.get_mut(project) {
+            Some(reading) => (reading.began, reading.again) = (Instant::now(), true),
+            None => self.waiting.push_front(project.to_owned()),
+        }
+    }
+
+    /// Lets no result in that may be from before a change.
+    pub(super) fn outdate(&mut self) {
+        for reading in self.running.values_mut() {
+            (reading.again, reading.outdated) = (true, true);
+        }
+    }
+
+    /// Reads all of `projects` again, and forgets the others.
+    fn renew(&mut self, projects: &[Project]) {
+        let there = |path: &PathBuf| projects.iter().any(|p| p.path == *path);
+        self.waiting.retain(there);
+        self.away.retain(|path, _| there(path));
+        for Project { path, .. } in projects {
+            match self.running.get_mut(path) {
+                Some(reading) => reading.again = true,
+                None if self.waiting.contains(path) => (),
+                None => self.waiting.push_back(path.clone()),
+            }
+        }
+    }
+
+    /// The projects to begin with now.
+    fn due(&mut self) -> Vec<PathBuf> {
+        for (path, (since, _)) in &self.away {
+            if since.elapsed() >= AGAIN
+                && !self.running.contains_key(path)
+                && !self.waiting.contains(path)
+            {
+                self.waiting.push_back(path.clone());
+            }
+        }
+        let away = &self.away;
+        let busy = self.running.iter().filter(|(path, reading)| {
+            reading.began.elapsed() < PATIENCE && !away.contains_key(*path)
+        });
+        let free = AT_ONCE.saturating_sub(busy.count());
+        // Those that were silent come after the others, and leave places for them.
+        let waiting = self.waiting.make_contiguous();
+        waiting.sort_by_key(|path| away.contains_key(path));
+        let begins = |(at, path): &(usize, &PathBuf)| {
+            let most = MOST - if away.contains_key(*path) { AT_ONCE } else { 0 };
+            *at < free && self.running.len() + at < most
+        };
+        let count = waiting.iter().enumerate().take_while(begins).count();
+        self.waiting.drain(..count).collect()
+    }
+
+    /// When something is to be done here though nothing ended.
+    fn wakes(&self) -> Option<Duration> {
+        let slow = self.running.values().map(|r| (PATIENCE, r.began));
+        let away = self.away.values().map(|(since, _)| (AGAIN, *since));
+        slow.chain(away)
+            .map(|(wait, since)| wait.saturating_sub(since.elapsed()))
+            .filter(|wait| !wait.is_zero())
+            .min()
+    }
+}
+
+fn read(store: &ruca_workspace::Store, project: &Project) -> io::Result<Listing> {
+    let (workspaces, archived, left_out) = store.checkouts(project)?;
+    let details = store.workspace_details(project, &workspaces);
+    Ok(Listing {
+        bare: project.is_bare().then(|| {
+            let hooks = store.repo_hooks(project, None);
+            hooks.map_err(|error| error.to_string())
+        }),
+        metadata: store.project_metadata(project).unwrap_or_default(),
+        details: details.unwrap_or_default(),
+        workspaces,
+        archived,
+        left_out,
+        ..Default::default()
+    })
+}
 
 impl Desktop {
     pub(crate) fn refresh_stale_pull_badges(&mut self) {
@@ -65,11 +222,20 @@ impl Desktop {
     /// Reads the open project's worktrees again after a change, apart from the other
     /// projects', which can be on a slow disk.
     fn load_rows(&mut self, ctx: &egui::Context) {
+        if self.rows_stale
+            && let Some((read, job)) = &self.rows_job
+            && self.project.as_ref().is_some_and(|p| p.path == read.path)
+        {
+            // One that began before the change ends first, for nothing: on a slow disk they
+            // would collect.
+            if job.poll().is_none() {
+                return;
+            }
+        }
         if std::mem::take(&mut self.rows_stale)
             && let Some(project) = self.project.clone()
         {
             let store = self.store.clone();
-            // In place of one that began before the change.
             self.rows_job = Some((
                 project.clone(),
                 Job::start(ctx, move || store.partition_workspaces(&project)),
@@ -110,78 +276,87 @@ impl Desktop {
         }
     }
 
+    fn take_readings(&mut self) {
+        let ended: Vec<_> = (self.readings.running.iter())
+            .filter_map(|(path, reading)| Some((path.clone(), reading.job.poll()?)))
+            .collect();
+        for (path, result) in ended {
+            let reading = self.readings.running.remove(&path);
+            if !self.projects.iter().any(|p| p.path == path) {
+                continue;
+            }
+            if reading.as_ref().is_some_and(|reading| reading.again) {
+                self.readings.waiting.push_back(path.clone());
+            }
+            if reading.is_some_and(|reading| reading.outdated) {
+                continue;
+            }
+            match result {
+                Ok(mut row) => {
+                    // The disk is back, with a list that nobody could read meanwhile.
+                    self.rows_stale |= self.readings.away.remove(&path).is_some()
+                        && self.project.as_ref().is_some_and(|p| p.path == path);
+                    if let Some(previous) = self.listings.remove(&path)
+                        && previous.workspaces == row.workspaces
+                    {
+                        row.pulls = previous.pulls;
+                        row.pulls_job = previous.pulls_job;
+                        row.pulls_at = previous.pulls_at.filter(|at| at.elapsed() < PULLS_FRESH);
+                        row.with_history = previous.with_history;
+                    }
+                    self.listings.insert(path, row);
+                }
+                // What was read before stays, as nothing says that it is gone.
+                Err(e) if e.kind() == io::ErrorKind::TimedOut => {
+                    let why = (Instant::now(), e.to_string());
+                    self.readings.away.insert(path, why);
+                }
+                Err(e) => {
+                    self.readings.away.remove(&path);
+                    self.listings.entry(path).or_default().failed = Some(e.to_string());
+                }
+            }
+        }
+    }
+
     pub(crate) fn load_listings(&mut self, ctx: &egui::Context) {
         self.load_rows(ctx);
         if let Some(worktree) = self.review.pulls_changed.take() {
             self.refresh_after_pull(ctx, &worktree);
         }
-        if let Some(result) = self.listings_job.as_ref().and_then(Job::poll) {
-            self.listings_job = None;
-            match result {
-                Ok(mut rows) => {
-                    for (path, row) in &mut rows {
-                        if let Some(previous) = self.listings.remove(path)
-                            && previous.workspaces == row.workspaces
-                            && row.failed.is_none()
-                        {
-                            row.pulls = previous.pulls;
-                            row.pulls_job = previous.pulls_job;
-                            row.pulls_at =
-                                previous.pulls_at.filter(|at| at.elapsed() < PULLS_FRESH);
-                            row.with_history = previous.with_history;
-                        }
-                    }
-                    self.listings = rows;
-                }
-                Err(error) => self.error = Some(error.to_string()),
-            }
+        self.take_readings();
+        if std::mem::take(&mut self.listings_stale) {
+            self.readings.renew(&self.projects);
+            let there = |path: &PathBuf| self.projects.iter().any(|p| p.path == *path);
+            self.listings.retain(|path, _| there(path));
         }
-        if self.listings_job.is_none() && std::mem::take(&mut self.listings_stale) {
-            let (store, projects) = (self.store.clone(), self.projects.clone());
-            self.listings_job = Some(Job::start(ctx, move || {
-                Ok(projects
-                    .into_iter()
-                    .map(|project| {
-                        let ((workspaces, archived, left_out), failed) =
-                            match store.checkouts(&project) {
-                                Ok(rows) => (rows, None),
-                                Err(error) => (Default::default(), Some(error.to_string())),
-                            };
-                        let metadata = store.project_metadata(&project).unwrap_or_default();
-                        let details = store
-                            .workspace_details(&project, &workspaces)
-                            .unwrap_or_default();
-                        (
-                            project.path.clone(),
-                            Listing {
-                                bare: project.is_bare().then(|| {
-                                    let hooks = store.repo_hooks(&project, None);
-                                    hooks.map_err(|error| error.to_string())
-                                }),
-                                workspaces,
-                                archived,
-                                metadata,
-                                details,
-                                failed,
-                                left_out,
-                                ..Default::default()
-                            },
-                        )
-                    })
-                    .collect())
-            }));
+        for path in self.readings.due() {
+            let Some(project) = self.projects.iter().find(|p| p.path == path).cloned() else {
+                continue;
+            };
+            let (store, answered) = (self.store.clone(), Arc::new(AtomicBool::new(false)));
+            let told = answered.clone();
+            let job = Job::start(ctx, move || {
+                reach::answers(&project.path)?;
+                told.store(true, Ordering::Relaxed);
+                read(&store, &project)
+            });
+            self.readings.start(path, job, answered);
+        }
+        if let Some(wait) = self.readings.wakes() {
+            ctx.request_repaint_after(wait);
         }
         let mut capacity = READERS;
-        for row in self.listings.values_mut() {
+        for (path, row) in &mut self.listings {
             if let Some(result) = row.pulls_job.as_ref().and_then(Job::poll) {
                 row.pulls_job = None;
                 row.pulls_at = Some(Instant::now());
                 row.pulls = result.unwrap_or_default().into();
-            } else if row.pulls_job.is_some() {
+            } else if row.pulls_job.is_some() && self.readings.silent(path).is_none() {
                 capacity = capacity.saturating_sub(1);
             }
         }
-        if capacity == 0 || self.listings_job.is_some() {
+        if capacity == 0 {
             return;
         }
         let history = self.settings.view.group == super::Group::PullRequest;
@@ -193,7 +368,10 @@ impl Desktop {
             let Some(row) = self.listings.get_mut(&project.path) else {
                 continue;
             };
-            if row.pulls_job.is_some()
+            // What is being read may name other branches in a moment.
+            if self.readings.running.contains_key(&project.path)
+                || self.readings.away.contains_key(&project.path)
+                || row.pulls_job.is_some()
                 || row.failed.is_some()
                 || (row.pulls_at.is_some() && (!history || row.with_history))
             {
@@ -272,6 +450,8 @@ mod tests {
                 },
             );
         }
+        // Neither is a project that would be read again.
+        app.listings_stale = false;
         app.review.pulls_changed = Some("merged-worktree".into());
         app.load_listings(&ctx);
         assert!(app.review.pulls_changed.is_none());
@@ -315,6 +495,147 @@ mod tests {
             assert!(Instant::now() < deadline);
             std::thread::sleep(std::time::Duration::from_millis(5));
         }
+    }
+
+    /// A reading that ends when what comes with it is dropped or told to.
+    fn hung(
+        ctx: &egui::Context,
+        ends: impl FnOnce() -> io::Result<Listing> + Send + 'static,
+    ) -> (std::sync::mpsc::Sender<()>, Job<Listing>) {
+        let (end, told) = std::sync::mpsc::channel();
+        let job = Job::start(ctx, move || {
+            let _ = told.recv();
+            ends()
+        });
+        (end, job)
+    }
+
+    #[test]
+    fn projects_are_read_a_few_at_a_time_and_none_twice() {
+        let ctx = egui::Context::default();
+        let project = |n| Project {
+            path: format!("/projects/{n}").into(),
+            name: format!("{n}"),
+            kind: ProjectKind::Git,
+        };
+        let projects: Vec<_> = (0..200).map(project).collect();
+        let mut readings = Readings::default();
+        let mut ends = vec![];
+        let mut begin = |readings: &mut Readings| {
+            readings.renew(&projects);
+            let due = readings.due();
+            for path in &due {
+                let (end, job) = hung(&ctx, || Ok(Default::default()));
+                ends.push(end);
+                readings.start(path.clone(), job, Default::default());
+            }
+            due.len()
+        };
+        assert_eq!((begin(&mut readings), begin(&mut readings)), (AT_ONCE, 0));
+        // Those that take long leave their places, but not without end.
+        for _ in 0..20 {
+            for reading in readings.running.values_mut() {
+                reading.began -= PATIENCE;
+            }
+            begin(&mut readings);
+        }
+        assert_eq!(readings.running.len(), MOST);
+        assert_eq!(readings.waiting.len(), projects.len() - MOST);
+        // One is silent only until its disk has answered. Then it is just slow.
+        let first = &projects[0].path;
+        assert!(readings.silent(first).is_some() && !readings.reads(first));
+        readings.running[first]
+            .answered
+            .store(true, Ordering::Relaxed);
+        assert!(readings.silent(first).is_none() && readings.reads(first));
+        // One that is not a project any more is forgotten.
+        readings.renew(&projects[1..2]);
+        assert!(readings.waiting.is_empty() && readings.running.len() == MOST);
+
+        // Of many on a share that is gone, none takes the place of one that answers.
+        let mut readings = Readings::default();
+        let (live, share) = projects.split_last().unwrap();
+        let silent = |p: &Project| (p.path.clone(), (Instant::now(), String::new()));
+        readings.away = share.iter().map(silent).collect();
+        assert_eq!(begin(&mut readings), AT_ONCE);
+        assert!(readings.running.contains_key(&live.path));
+        for _ in 0..20 {
+            begin(&mut readings);
+        }
+        assert_eq!(readings.running.len(), MOST - AT_ONCE);
+    }
+
+    #[test]
+    fn a_project_that_cannot_be_read_keeps_what_was_known_and_an_older_list_never_comes_last()
+    -> io::Result<()> {
+        let root = tempfile::tempdir()?;
+        let (mut app, other) = app(root.path())?;
+        let ctx = egui::Context::default();
+        let read = |app: &mut Desktop| {
+            let deadline = Instant::now() + Duration::from_secs(60);
+            app.load_listings(&ctx);
+            while !app.readings.running.is_empty() || !app.readings.waiting.is_empty() {
+                assert!(Instant::now() < deadline);
+                std::thread::sleep(Duration::from_millis(5));
+                app.load_listings(&ctx);
+            }
+        };
+        let known = |app: &Desktop| app.listings[&other.path].workspaces.clone();
+        read(&mut app);
+        let rows = known(&app);
+        assert_eq!(rows.len(), 1);
+
+        for (kind, silent) in [
+            (io::ErrorKind::TimedOut, true),
+            (io::ErrorKind::NotConnected, false),
+        ] {
+            let (_, job) = hung(&ctx, move || Err(io::Error::new(kind, "out of reach")));
+            (app.readings).start(other.path.clone(), job, Default::default());
+            read(&mut app);
+            assert_eq!(known(&app), rows);
+            assert_eq!(app.readings.silent(&other.path).is_some(), silent);
+            let failed = app.listings[&other.path].failed.as_deref();
+            assert_eq!(failed, (!silent).then_some("out of reach"));
+        }
+
+        // What began before a change of the order is not shown, and read again after it.
+        let late = || Listing {
+            workspaces: vec![row(Path::new("late"))],
+            ..Default::default()
+        };
+        let (end, job) = hung(&ctx, move || Ok(late()));
+        (app.readings).start(other.path.clone(), job, Default::default());
+        app.readings.outdate();
+        app.load_listings(&ctx);
+        drop(end);
+        let deadline = Instant::now() + Duration::from_secs(60);
+        while !app.readings.idle() {
+            assert!(Instant::now() < deadline);
+            app.load_listings(&ctx);
+            // Not even until the next one has ended.
+            assert_eq!(known(&app), rows);
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(app.listings[&other.path].failed.is_none());
+
+        // The open project is read once at a time too, for all that changes meanwhile.
+        let (end, told) = std::sync::mpsc::channel::<()>();
+        let open = app.project.clone().unwrap();
+        let slow = Job::start(&ctx, move || {
+            let _ = told.recv();
+            Ok((vec![row(Path::new("late"))], vec![]))
+        });
+        app.rows_job = Some((open, slow));
+        for _ in 0..5 {
+            app.rows_stale = true;
+            app.load_rows(&ctx);
+            assert!(app.rows_stale);
+        }
+        let before = app.workspaces.clone();
+        drop(end);
+        settle(&mut app, &ctx);
+        assert_eq!(app.workspaces, before);
+        Ok(())
     }
 
     #[test]

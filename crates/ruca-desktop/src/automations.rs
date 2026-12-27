@@ -4,6 +4,7 @@
 //! workspace, provider and role. Runs always open in their original folder.
 
 mod editor;
+mod news;
 mod runs;
 mod setup;
 use editor::{Editor, editor_for};
@@ -14,7 +15,9 @@ use crate::settings::worktree_base::short;
 use crate::theme;
 use eframe::egui::{self, Margin, RichText, Ui};
 use ruca_sessions::Uuid;
-use ruca_sessions::chat::schedule::{PauseReason, Run, Schedule, WaitingRun, local::BotTarget};
+use ruca_sessions::chat::schedule::{
+    Pause, PauseReason, Run, Schedule, Trouble, WaitingRun, local::BotTarget,
+};
 use ruca_sessions::chat::{Chats, Provider};
 use ruca_workspace::simplified_path;
 use std::io;
@@ -150,8 +153,16 @@ enum Sort {
 
 #[derive(Default)]
 pub(crate) struct Automations {
-    /// Every workspace's automations as last read, and when.
-    listed: Option<(Instant, Vec<Row>)>,
+    /// Every workspace's automations as last read.
+    listed: Option<Vec<Row>>,
+    /// The read under way, and when the last one began. None makes the page read again now, and
+    /// leave out what one that began before that finds.
+    reading: Option<crate::job::Job<Listing>>,
+    read_at: Option<Instant>,
+    /// The user asked for that read.
+    refreshed: bool,
+    /// Why the last read failed. The next one that does not takes it away.
+    read_error: Option<String>,
     /// The create or edit dialog.
     editor: Option<Editor>,
     error: Option<String>,
@@ -163,6 +174,7 @@ pub(crate) struct Automations {
     starting: Vec<crate::job::Job<()>>,
     /// The terminals that already waited for the user at the last pass.
     waiting: std::collections::HashSet<Uuid>,
+    news: news::News,
     bots: Vec<BotTarget>,
     requested_bot: Option<Uuid>,
     view: View,
@@ -180,6 +192,8 @@ pub(crate) struct Pass {
     /// A precheck or a setup script still decides whether its run goes on.
     checking: bool,
     waiting: Vec<WaitingRun>,
+    paused: Option<Pause>,
+    troubles: Vec<Trouble>,
 }
 
 /// Agents of terminal runs get the folder trust any agent gets in Ruca's terminals, no more.
@@ -242,9 +256,11 @@ fn calendar_words(expression: &str) -> Option<String> {
     }
 }
 
+type Listing = (Vec<Row>, Vec<BotTarget>, Option<Pause>);
+
 /// Read by schedule ID, including claims made before a change of target.
 /// The bot's other manual chats cannot crowd a run out of its own history.
-fn read(chats: &Chats) -> io::Result<(Vec<Row>, Vec<BotTarget>)> {
+fn read(chats: &Chats) -> io::Result<Listing> {
     let all = chats.bots()?;
     let paused: Vec<_> = all.iter().filter(|b| b.paused).map(|b| b.id).collect();
     let bots = all
@@ -266,7 +282,7 @@ fn read(chats: &Chats) -> io::Result<(Vec<Row>, Vec<BotTarget>)> {
             runs,
         });
     }
-    Ok((rows, bots))
+    Ok((rows, bots, chats.scheduler_status()?))
 }
 
 /// What the page says while no automation starts, for schedules of every workspace.
@@ -365,12 +381,33 @@ fn target_label(row: &Row) -> String {
         |bot| format!("{} · {:?}", bot.name, row.provider),
     )
 }
+/// The next run is due and waits for the last one to end.
+fn held(row: &Row, now: u64) -> bool {
+    row.schedule.enabled && row.schedule.next_ms <= now && row.runs.first().is_some_and(runs::works)
+}
+
 fn next_run(row: &Row, now: u64) -> String {
     if row.bot_paused && row.schedule.enabled {
         return "Bot paused".into();
     }
+    if held(row, now) {
+        return "After last run".into();
+    }
     next_run_of(&row.schedule, now)
 }
+
+/// The time itself, and what a run that is due waits for.
+fn next_run_time(row: &Row, now: u64) -> String {
+    let at = runs::stamp(row.schedule.next_ms);
+    if held(row, now) {
+        format!("Due since {at}. It waits for the last run to end.")
+    } else if row.schedule.enabled {
+        at
+    } else {
+        "Resume the automation to plan its next run.".into()
+    }
+}
+
 pub(crate) fn next_run_of(schedule: &Schedule, now: u64) -> String {
     if !schedule.enabled {
         "Paused".into()
@@ -389,7 +426,7 @@ impl Desktop {
             self.page = crate::Page::Automations;
             self.automations.view = View::Automations;
             self.automations.requested_bot = Some(bot);
-            self.automations.listed = None;
+            self.automations.read_at = None;
         }
     }
 
@@ -400,19 +437,12 @@ impl Desktop {
             self.automations.view = View::Automations;
             self.automations.dashboard.leave();
             self.automations.selected = Some(id);
-            self.automations.listed = None;
+            self.automations.read_at = None;
         }
     }
 
     pub(crate) fn automations_page(&mut self, ui: &mut Ui, workspace: &Path) {
         let p = theme::palette(ui.ctx());
-        let chats = match self.sessions.chats() {
-            Ok(chats) => chats,
-            Err(e) => {
-                controls::empty_state(ui, &e.to_string());
-                return;
-            }
-        };
         let providers = self.bot_providers();
         let places = self.automation_places();
         let page = &mut self.automations;
@@ -423,7 +453,7 @@ impl Desktop {
         controls::toolbar(ui, p.card, |ui| {
             if ui.available_width() >= 520. {
                 ui.label(RichText::new("Automations").size(14.0).color(p.foreground));
-                let count = page.listed.as_ref().map_or(0, |(_, rows)| rows.len());
+                let count = page.listed.as_ref().map_or(0, Vec::len);
                 ui.label(
                     RichText::new(count.to_string())
                         .size(12.0)
@@ -449,33 +479,48 @@ impl Desktop {
                 }
                 if controls::small_icon_button(ui, crate::icons::Icon::Refresh, "Refresh").clicked()
                 {
-                    refresh = runs::Refresh::Manual;
+                    page.refreshed = true;
+                    page.read_at = None;
                 }
             });
         });
-        if refresh == runs::Refresh::Manual
-            || page
-                .listed
-                .as_ref()
-                .is_none_or(|(at, _)| at.elapsed() >= Duration::from_secs(5))
-        {
-            let found = read(&chats).and_then(|read| Ok((read, chats.scheduler_status()?)));
+        if let Some(found) = page.reading.as_ref().and_then(crate::job::Job::poll) {
+            page.reading = None;
             match found {
-                Ok(((rows, bots), paused)) => {
+                // Something changed since it began.
+                _ if page.read_at.is_none() => {}
+                Ok((rows, bots, paused)) => {
                     page.paused = paused.map(|pause| pause.reason);
-                    page.listed = Some((Instant::now(), rows));
+                    page.listed = Some(rows);
                     page.bots = bots;
-                    if refresh == runs::Refresh::Manual {
+                    page.read_error = None;
+                    refresh = if std::mem::take(&mut page.refreshed) {
                         page.error = None;
+                        runs::Refresh::Manual
                     } else {
-                        refresh = runs::Refresh::History;
-                    }
+                        runs::Refresh::History
+                    };
                 }
-                Err(e) => page.error = Some(e.to_string()),
+                Err(e) => page.read_error = Some(e.to_string()),
             }
-            ui.ctx().request_repaint_after(Duration::from_secs(5));
         }
-        if let Some(error) = &page.error {
+        // The runs of every automation are gone through: not on the window's thread.
+        if page.reading.is_none() {
+            let every = Duration::from_secs(5);
+            let wait = page
+                .read_at
+                .map_or(Duration::ZERO, |at| every.saturating_sub(at.elapsed()));
+            if wait.is_zero() {
+                let sessions = self.sessions.clone();
+                page.read_at = Some(Instant::now());
+                page.reading = Some(crate::job::Job::start(ui.ctx(), move || {
+                    read(&sessions.chats()?)
+                }));
+            } else {
+                ui.ctx().request_repaint_after(wait);
+            }
+        }
+        for error in [&page.error, &page.read_error].into_iter().flatten() {
             egui::Frame::new()
                 .inner_margin(Margin::symmetric(16, 8))
                 .show(ui, |ui| ui.colored_label(p.destructive, error));
@@ -489,11 +534,15 @@ impl Desktop {
                     resume = ui.button("Resume automations").clicked();
                 });
         }
-        let rows = page.listed.as_ref().map_or(&[][..], |(_, rows)| &rows[..]);
+        let rows = page.listed.as_deref().unwrap_or_default();
         let now = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0, |d| d.as_millis() as u64);
-        if page.view == View::Runs {
+        if page.listed.is_none() {
+            if page.read_error.is_none() {
+                ui.centered_and_justified(|ui| ui.spinner());
+            }
+        } else if page.view == View::Runs {
             egui::Frame::new()
                 .inner_margin(Margin::symmetric(16, 12))
                 .show(ui, |ui| {
@@ -569,6 +618,7 @@ impl Desktop {
                             }
                             detail(ui, "Agent", format!("{:?}", row.provider));
                             detail(ui, "Next run", next_run(row, now));
+                            ui.weak(RichText::new(next_run_time(row, now)).size(11.5));
                             let options = &row.schedule.options;
                             let session = if options.reuse_session {
                                 "Reuse the last session"
@@ -748,7 +798,8 @@ impl Desktop {
                                                     RichText::new(cadence(&row.schedule))
                                                         .size(12.5),
                                                 );
-                                                ui.weak(next_run(row, now));
+                                                ui.weak(next_run(row, now))
+                                                    .on_hover_text(next_run_time(row, now));
                                             });
                                             if let Some(action) = runs::latest(ui, row, now) {
                                                 asked = Some(action);
@@ -834,7 +885,8 @@ impl Desktop {
                                                 RichText::new(next_run(row, now))
                                                     .size(12.5)
                                                     .color(p.muted_foreground),
-                                            );
+                                            )
+                                            .on_hover_text(next_run_time(row, now));
                                             ui.end_row();
                                         }
                                     });
@@ -843,7 +895,10 @@ impl Desktop {
             }
         }
         // The dialog, opened new, from a template, or on an automation to change.
-        if let Some(id) = page.requested_bot.take() {
+        // A bot can be newer than the list, so it is looked for in what was just read.
+        let read = refresh != runs::Refresh::None;
+        let requested = page.requested_bot.take_if(|_| read);
+        if let Some(id) = requested {
             match page
                 .bots
                 .iter()
@@ -877,7 +932,11 @@ impl Desktop {
             if close {
                 page.editor = None;
             } else if save {
-                match editor.save(&chats, &self.store, &places, &providers) {
+                let saved_as = self
+                    .sessions
+                    .chats()
+                    .and_then(|chats| editor.save(&chats, &self.store, &places, &providers));
+                match saved_as {
                     Ok(schedule) => {
                         if editor.original.is_some() {
                             page.selected = Some(schedule.id);
@@ -968,28 +1027,29 @@ impl Desktop {
         }
         let changed =
             saved || resume || toggle.is_some() || delete.is_some() || stop_setup.is_some();
-        let result = (|| -> io::Result<()> {
-            if resume {
-                chats.resume_scheduler_state()?;
-                // What is due starts now, not at the next pass.
-                self.dispatched_at = None;
-            }
-            if let Some(run) = stop_setup {
-                chats.stop_setup(run)?;
-            }
-            if let Some(schedule) = toggle {
-                chats.set_reviewed_schedule_enabled(&schedule, !schedule.enabled)?;
-            }
-            if let Some(schedule) = delete {
-                chats.delete_reviewed_schedule(&schedule)?;
-                if page.selected == Some(schedule.id) {
-                    page.selected = None;
-                }
-            }
-            Ok(())
-        })();
         if changed {
-            page.listed = None;
+            let result = (|| -> io::Result<()> {
+                let chats = self.sessions.chats()?;
+                if resume {
+                    chats.resume_scheduler_state()?;
+                    // What is due starts now, not at the next pass.
+                    self.dispatched_at = None;
+                }
+                if let Some(run) = stop_setup {
+                    chats.stop_setup(run)?;
+                }
+                if let Some(schedule) = toggle {
+                    chats.set_reviewed_schedule_enabled(&schedule, !schedule.enabled)?;
+                }
+                if let Some(schedule) = delete {
+                    chats.delete_reviewed_schedule(&schedule)?;
+                    if page.selected == Some(schedule.id) {
+                        page.selected = None;
+                    }
+                }
+                Ok(())
+            })();
+            page.read_at = None;
             page.error = result.err().map(|error| error.to_string());
             ui.ctx().request_repaint();
         }
@@ -1030,7 +1090,7 @@ impl Desktop {
         if done.is_empty() {
             return;
         }
-        self.automations.listed = None;
+        self.automations.read_at = None;
         for result in done {
             if let Err(error) = result {
                 self.automations.error = Some(error.to_string());
@@ -1057,8 +1117,15 @@ impl Desktop {
             return;
         }
         let target = crate::workbench::agent_drop::SessionTarget::NewTab("Automation run".into());
+        let owner = self.bot_owner(&folder);
+        if let Err(e) = &owner
+            && e.kind() == std::io::ErrorKind::TimedOut
+        {
+            self.automations.error = Some(e.to_string());
+            return;
+        }
         // Another process can have made this run's worktree. Its bot works in the project.
-        if self.bot_owner(&folder).is_err()
+        if owner.is_err()
             && let Ok(bot) = self.sessions.chats().and_then(|chats| chats.bot(bot))
             && bot.cwd != folder
         {
@@ -1098,7 +1165,7 @@ impl Desktop {
     /// Reads the automations again on the next frame.
     #[cfg(all(test, unix))]
     pub(crate) fn automations_refresh(&mut self) {
-        self.automations.listed = None;
+        self.automations.read_at = None;
     }
 
     /// What the page last failed with.
@@ -1160,6 +1227,7 @@ impl Desktop {
     pub(crate) fn dispatch_automations(&mut self, ctx: &egui::Context) {
         self.finish_run_now();
         self.finish_nightly_tidy_up(ctx);
+        self.follow_automation_notices(ctx);
         // A test's worker would be the test binary: nothing is ever dispatched there.
         if cfg!(test) {
             return;
@@ -1182,6 +1250,8 @@ impl Desktop {
                     }
                     let news = self.waiting_news(pass.waiting);
                     self.announce(ctx, &news);
+                    self.automations_paused(ctx, pass.paused);
+                    self.automation_troubles(ctx, pass.troubles);
                 }
                 Err(e) => self.error = Some(format!("Automations: {e}")),
             }
@@ -1198,6 +1268,7 @@ impl Desktop {
         let (sessions, store) = (self.sessions.clone(), self.store.clone());
         let behavior = self.settings.chat_behavior;
         let open = self.idle_open_chats();
+        let since = self.automations.news.since();
         #[cfg(unix)]
         let trust =
             (self.settings.agent_workspace_trust).then(|| (self.store.clone(), ctx.clone()));
@@ -1220,10 +1291,30 @@ impl Desktop {
                 started: runs?.iter().any(|run| run.chat.is_some()),
                 checking: chats.precheck_pending()?,
                 waiting: chats.waiting_runs()?,
+                paused: chats.scheduler_status()?,
+                troubles: chats.schedule_troubles(since)?,
             })
         }));
         ctx.request_repaint_after(PASS_EVERY);
     }
+}
+
+/// Lets the page read what it is to show. It does that beside the window's thread.
+#[cfg(test)]
+pub(crate) fn settled(h: &mut egui_kittest::Harness<'_, Desktop>) {
+    let until = Instant::now() + Duration::from_secs(60);
+    loop {
+        h.run_steps(2);
+        let app = h.state();
+        let page = &app.automations;
+        if app.page != crate::Page::Automations || page.read_at.is_some() && page.reading.is_none()
+        {
+            break;
+        }
+        assert!(Instant::now() < until, "the automations were never read");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    h.run_steps(2);
 }
 
 #[cfg(test)]
@@ -1270,13 +1361,138 @@ mod tests {
         let chats = h.state().sessions.chats()?;
         chats.pause_scheduler()?;
         h.state_mut().page = crate::Page::Automations;
-        h.run_steps(4);
+        settled(&mut h);
         h.get_by_label_contains("Automations are paused");
         h.get_by_label("Resume automations").click();
         h.run_steps(4);
+        settled(&mut h);
         assert!(h.query_by_label("Resume automations").is_none());
         assert_eq!(chats.scheduler_status()?, None);
         Ok(())
+    }
+
+    #[test]
+    fn a_read_that_fails_leaves_the_page_as_it_was_and_its_error_goes_with_the_next()
+    -> io::Result<()> {
+        use egui_kittest::kittest::Queryable;
+        use ruca_sessions::chat::schedule::local::{Save, Target, Timing};
+        let root = tempfile::tempdir()?;
+        let mut h = crate::tests::window(root.path())?;
+        let chats = h.state().sessions.chats()?;
+        let target = Target::Workspace {
+            cwd: h.state().workspace.as_deref().unwrap(),
+            provider: Provider::Codex,
+        };
+        let new = Save::Create { enabled: false };
+        chats.save_local_schedule(new, target, "Nightly", "Audit", Timing::Interval(3600))?;
+        h.state_mut().page = crate::Page::Automations;
+        settled(&mut h);
+        h.get_by_label("Nightly");
+        // The database can no longer be opened: a frame that did would have nothing to show.
+        let file = h.state().store.profile_dir().join("sessions/chats.sqlite3");
+        let db = rusqlite::Connection::open(file).unwrap();
+        let version = |v: i64| db.pragma_update(None, "user_version", v).unwrap();
+        let ours = db.pragma_query_value(None, "user_version", |r| r.get(0));
+        version(99);
+        h.state_mut().automations.read_at = None;
+        settled(&mut h);
+        // The notice about the chats does not name the file.
+        let refused = "chats.sqlite3. A newer version of Ruca saved it";
+        h.get_by_label_contains(refused);
+        h.get_by_label("Nightly");
+        version(ours.unwrap());
+        h.state_mut().automations.read_at = None;
+        settled(&mut h);
+        assert!(h.query_by_label_contains(refused).is_none());
+        // What an action failed with stays.
+        h.state_mut().automations.error = Some("Not deleted.".into());
+        h.state_mut().automations.read_at = None;
+        settled(&mut h);
+        h.get_by_label("Not deleted.");
+        // A change while a read is under way: what that one finds is not shown any more.
+        h.state_mut().automations.read_at = None;
+        h.step();
+        chats.pause_scheduler()?;
+        h.state_mut().automations.read_at = None;
+        settled(&mut h);
+        assert_eq!(h.state().automations.paused, Some(PauseReason::Operator));
+        Ok(())
+    }
+
+    #[test]
+    fn a_bots_automation_opens_however_long_each_read_takes() -> io::Result<()> {
+        let root = tempfile::tempdir()?;
+        let mut h = crate::tests::window(root.path())?;
+        let role = ruca_sessions::chat::bots::Role {
+            name: "Scout".into(),
+            purpose: "Watch".into(),
+            watches: None,
+            does: None,
+            reports: None,
+        };
+        let cwd = h.state().workspace.clone().unwrap();
+        let chats = h.state().sessions.chats()?;
+        let bot = chats.register_bot(&cwd, Provider::Claude, role)?;
+        h.state_mut().automation_for_bot(bot);
+        let until = Instant::now() + Duration::from_secs(20);
+        while h.state().automations.editor.is_none() {
+            assert!(Instant::now() < until, "the dialog never opened");
+            h.step();
+            let page = &mut h.state_mut().automations;
+            if page.reading.is_some() {
+                page.read_at = Instant::now().checked_sub(Duration::from_secs(6));
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(h.state().automations.error, None);
+        Ok(())
+    }
+
+    #[test]
+    fn a_run_that_is_due_says_what_it_waits_for() {
+        const HOUR: u64 = 3_600_000;
+        let now = 1_800_000_000_000;
+        let run = |state: &str| Run {
+            id: Uuid::new_v4(),
+            chat: Uuid::new_v4(),
+            bot: Uuid::new_v4(),
+            workspace: PathBuf::from("/w"),
+            slot_ms: now - 3 * HOUR,
+            created_ms: now - 2 * HOUR,
+            turn: None,
+            state: state.into(),
+            error: None,
+            in_terminal: false,
+            session: None,
+        };
+        let mut row = Row {
+            schedule: schedule(Some(3600), None),
+            workspace: PathBuf::from("/w"),
+            provider: Provider::Codex,
+            bot: None,
+            bot_paused: false,
+            runs: vec![run("running")],
+        };
+        row.schedule.next_ms = now - HOUR;
+        assert_eq!(next_run(&row, now), "After last run");
+        let since = runs::stamp(now - HOUR);
+        assert!(next_run_time(&row, now).starts_with(&format!("Due since {since}.")));
+        // A question in a chat holds nothing back, one in a terminal does.
+        for (in_terminal, says) in [(false, "Due"), (true, "After last run")] {
+            row.runs[0] = Run {
+                in_terminal,
+                ..run("waiting")
+            };
+            assert_eq!(next_run(&row, now), says);
+        }
+        row.runs[0] = run("completed");
+        assert_eq!(next_run(&row, now), "Due");
+        row.schedule.next_ms = now + 5 * HOUR;
+        assert_eq!(next_run(&row, now), "in 5h");
+        assert_eq!(next_run_time(&row, now), runs::stamp(now + 5 * HOUR));
+        // And one that started late, for which time it was.
+        let due = format!("\nDue {}", runs::stamp(now - 3 * HOUR));
+        assert!(runs::started(&row.runs[0]).ends_with(&due));
     }
 
     #[test]

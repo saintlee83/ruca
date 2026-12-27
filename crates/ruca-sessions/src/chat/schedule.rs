@@ -9,6 +9,7 @@ mod local_zone;
 pub mod look_around;
 mod management;
 pub(super) mod new_run;
+mod news;
 pub mod options;
 pub(crate) mod precheck;
 mod reuse;
@@ -22,6 +23,7 @@ use calendar::Calendar;
 pub use extra_args::check as check_extra_args;
 pub use guard::{Pause, PauseReason};
 pub use new_run::NewRun;
+pub use news::{Trouble, What};
 pub use options::{Options, Precheck};
 pub use precheck::ended as child_ended;
 pub use reuse::ChatRun;
@@ -76,9 +78,8 @@ const CLOCK_SLACK_MS: u64 = 60_000;
 /// No two time zones are further apart.
 const ZONES_APART_MS: u64 = 26 * 60 * 60 * 1000;
 
-/// What automations, bot items, group rooms and chats gained without a new schema version, which would
-/// lock out an earlier Ruca.
-pub(super) fn added_schema(db: &Connection) -> io::Result<()> {
+/// Whether the database has what [`added_schema`] adds.
+pub(super) fn has_added(db: &Connection) -> io::Result<bool> {
     let ready = db
         .query_row(
             "SELECT count(*)=39 FROM sqlite_master WHERE name IN
@@ -96,9 +97,12 @@ pub(super) fn added_schema(db: &Connection) -> io::Result<()> {
             |r| r.get(0),
         )
         .map_err(db_err)?;
-    if ready {
-        return Ok(());
-    }
+    Ok(ready)
+}
+
+/// What automations, bot items, group rooms and chats gained without a new schema version, which would
+/// lock out an earlier Ruca.
+pub(super) fn added_schema(db: &Connection) -> io::Result<()> {
     // One commit for all of it: each waits for the disk.
     let tx =
         rusqlite::Transaction::new_unchecked(db, TransactionBehavior::Immediate).map_err(db_err)?;
@@ -559,19 +563,22 @@ impl Chats {
             .map_err(db_err)?;
         let mut ready = None;
         for row in due {
+            // It stays due while its last run works, and starts once for its latest slot after that.
+            if self.prior_job_active(&row.0, at)? {
+                continue;
+            }
             let job = self.schedule_by_id(row.0.parse().map_err(io::Error::other)?)?;
-            let active = self.prior_job_active(&row.0, at)?;
-            // As in Orca, a run waits behind the user's turn in its conversation: it stays due.
+            // As in Orca, a run waits behind the user's turn in its conversation too.
             match self.free_conversation(&job) {
-                Err(e) if !active && e.kind() == io::ErrorKind::WouldBlock => continue,
-                Err(e) if !active => return Err(e),
-                _ => {
-                    ready = Some((row, job, active));
+                Err(e) if e.kind() == io::ErrorKind::WouldBlock => continue,
+                Err(e) => return Err(e),
+                Ok(_) => {
+                    ready = Some((row, job));
                     break;
                 }
             }
         }
-        let Some(((id, interval, next, expression, zone), job, active)) = ready else {
+        let Some(((id, interval, next, expression, zone), job)) = ready else {
             tx.commit().map_err(db_err)?;
             return Ok(None);
         };
@@ -594,7 +601,7 @@ impl Chats {
                 |r| r.get(0),
             )
             .map_err(db_err)?;
-        let (chat, worktree) = if active || claimed {
+        let (chat, worktree) = if claimed {
             (None, None)
         } else if job.options.missed(slot, at) {
             self.record_missed_run(&job, slot)?;
@@ -620,8 +627,8 @@ impl Chats {
         }))
     }
 
-    /// Dispatch up to eight time slots and eight pending event tasks. A missing chat means the previous task was still active
-    /// or the slot was past its missed-run grace. A run with a precheck or a setup script appears again when the next of these or its agent starts.
+    /// Dispatch up to eight time slots and eight pending event tasks. A missing chat means the slot was past its missed-run
+    /// grace or ran before. A run with a precheck or a setup script appears again when the next of these or its agent starts.
     pub fn dispatch_due(&self, worker: &Path) -> io::Result<Vec<Dispatch>> {
         // First, for the room it makes. What goes wrong there holds nothing back and is told once.
         let closed = self.close_finished_terminals();
@@ -773,24 +780,11 @@ mod tests {
         let chats = Store::at(&profile).unwrap().chats().unwrap();
         assert!(chats.claim_due(at).unwrap().is_none());
         assert_eq!(chats.schedules(None).unwrap()[0].last_chat, Some(first));
-        // In-flight startup gets its grace period; a later interval can recover.
-        assert!(
-            chats
-                .claim_due(at + 1000)
-                .unwrap()
-                .unwrap()
-                .dispatch
-                .chat
-                .is_none()
-        );
-        let next = chats
-            .claim_due(at + 30_000)
-            .unwrap()
-            .unwrap()
-            .dispatch
-            .chat
-            .unwrap();
-        assert_ne!(first, next);
+        // In-flight startup gets its grace period, and the slots behind it become one run.
+        assert!(chats.claim_due(at + 1000).unwrap().is_none());
+        let next = chats.claim_due(at + 30_000).unwrap().unwrap().dispatch;
+        assert_ne!(first, next.chat.unwrap());
+        assert!(next.slot_ms > at + 29_000);
         chats.set_schedule_enabled(id, false).unwrap();
         assert!(chats.claim_due(at + 60_000).unwrap().is_none());
         assert!(!chats.schedules(None).unwrap()[0].enabled);

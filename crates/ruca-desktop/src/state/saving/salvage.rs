@@ -153,20 +153,17 @@ mod tests {
         let tabs = &saved.workspaces["/w"].tabs;
         let later = SavedTab::Unknown(serde_json::json!({"LaterTab": {"id": 1}}));
         assert!(*tabs == [SavedTab::Chat, later, SavedTab::File("notes".into())]);
-        // Reading alone changes nothing. The first save keeps a copy of the whole file, once.
+        // Nothing is written over it before the user chose, and then a copy of all of it stays.
+        saved.settings.terminal_font_size = 15.;
+        assert!(matches!(
+            writes.store(dir, &saved),
+            Err(Trouble::Choice(Disk::LeftOut, _))
+        ));
         assert_eq!(fs::read_to_string(dir.join(FILE))?, text);
-        for size in [15., 16.] {
-            saved.settings.terminal_font_size = size;
-            writes.store(dir, &saved)?;
-        }
-        let mut copies = vec![];
-        for entry in fs::read_dir(dir)? {
-            let path = entry?.path();
-            if path.to_string_lossy().contains("desktop.unreadable-") {
-                copies.push(fs::read_to_string(path)?);
-            }
-        }
-        assert_eq!(copies, [text]);
+        let copy = writes.keep(dir, &saved).unwrap().unwrap();
+        assert_eq!(fs::read_to_string(dir.join(copy))?, text);
+        saved.settings.terminal_font_size = 16.;
+        writes.store(dir, &saved).unwrap();
         assert!(Saved::load(dir) == (saved, false));
         // What is no JSON object at all still waits for the user's choice.
         for broken in ["{", "[1]", "7"] {

@@ -4,13 +4,14 @@ use std::{
     fs,
     io::{self, ErrorKind, Read, Seek},
     path::{Path, PathBuf},
-    process::{Command, Output, Stdio},
+    process::{Child, Command, Output, Stdio},
     sync::{PoisonError, RwLock},
     time::Duration,
 };
 
 use crate::{
-    Project, ProjectKind, Workspace, canonical_path, diagnostics::locate, directory, invalid,
+    Project, ProjectKind, Workspace, canonical_path, diagnostics::locate, directory,
+    index::remote::GRACE, invalid, reach,
 };
 pub(crate) mod adding;
 use adding::Files;
@@ -98,6 +99,20 @@ pub(super) fn git_at(path: &Path, seen: &Path) -> Command {
 
 /// What the Git of `command` says, unless it has not ended within `limit`: then it is stopped.
 pub fn output_within(command: &mut Command, limit: Duration) -> io::Result<Output> {
+    finish(command, limit, GRACE)?.map_err(|_| {
+        io::Error::new(
+            ErrorKind::TimedOut,
+            format!("Git did not answer within {limit:?}."),
+        )
+    })
+}
+
+/// The same with the child that was stopped, which may not have ended for all that.
+pub(crate) fn finish(
+    command: &mut Command,
+    limit: Duration,
+    grace: Duration,
+) -> io::Result<Result<Output, Child>> {
     use crate::index::remote::{ended_within, stop};
     // Files, not pipes: Git can then be waited for, and stopped, without reading along.
     let (mut out, mut err) = (tempfile::tempfile()?, tempfile::tempfile()?);
@@ -107,22 +122,19 @@ pub fn output_within(command: &mut Command, limit: Duration) -> io::Result<Outpu
     std::os::unix::process::CommandExt::process_group(command, 0);
     let mut child = command.spawn()?;
     let Some(status) = ended_within(&mut child, limit)? else {
-        stop(&mut child);
-        return Err(io::Error::new(
-            ErrorKind::TimedOut,
-            format!("Git did not answer within {limit:?}."),
-        ));
+        stop(&mut child, grace);
+        return Ok(Err(child));
     };
     let read = |file: &mut fs::File| -> io::Result<Vec<u8>> {
         let mut bytes = vec![];
         file.rewind()?;
         file.read_to_end(&mut bytes).map(|_| bytes)
     };
-    Ok(Output {
+    Ok(Ok(Output {
         status,
         stdout: read(&mut out)?,
         stderr: read(&mut err)?,
-    })
+    }))
 }
 
 pub(super) fn checked(output: Output) -> io::Result<Vec<u8>> {
@@ -152,7 +164,9 @@ pub(super) fn git_line(bytes: &[u8]) -> io::Result<&str> {
 }
 
 pub(crate) fn root(path: &Path) -> io::Result<Option<PathBuf>> {
-    let output = match git(path).args(["rev-parse", "--show-toplevel"]).output() {
+    let mut asked = git(path);
+    asked.args(["rev-parse", "--show-toplevel"]);
+    let output = match reach::output(path, &mut asked) {
         Err(e) if e.kind() == ErrorKind::NotFound => {
             for parent in path.ancestors() {
                 if parent.join(".git").try_exists()? {
@@ -224,7 +238,7 @@ pub(crate) fn folder_name(project: &Path) -> Option<&OsStr> {
 pub(crate) fn bare_around(path: &Path) -> io::Result<Option<PathBuf>> {
     let mut asked = git(path);
     asked.args(["rev-parse", "--is-bare-repository", "--git-common-dir"]);
-    let output = match asked.output() {
+    let output = match reach::output(path, &mut asked) {
         // [`root`] says why, as it does for all else that Git refuses here.
         Err(e) if e.kind() == ErrorKind::NotFound => return Ok(None),
         output => output?,
@@ -345,6 +359,7 @@ pub fn workspaces(project: &Project) -> io::Result<Vec<Workspace>> {
 /// The workspaces, and apart from them the worktrees whose path is not UTF-8: the catalog and
 /// the clients cannot name those exactly. Then whether the folder of another one is not there.
 pub fn checkouts(project: &Project) -> io::Result<(Vec<Workspace>, Vec<PathBuf>, bool)> {
+    reach::answers(&project.path)?;
     if project.kind == ProjectKind::Folder {
         let row = Workspace {
             path: directory(&project.path)?,
@@ -355,19 +370,11 @@ pub fn checkouts(project: &Project) -> io::Result<(Vec<Workspace>, Vec<PathBuf>,
         return Ok((vec![row], Vec::new(), false));
     }
     verify_checkout(project)?;
-    let output = git(&project.path)
-        .args(["worktree", "list", "--porcelain", "-z"])
-        .output()?;
+    let ask = |args: &[&str]| reach::output(&project.path, git(&project.path).args(args));
+    let output = ask(&["worktree", "list", "--porcelain", "-z"])?;
     let legacy = !output.status.success() && utf8(&output.stderr)?.contains("unknown switch `z'");
     let (bytes, separator) = if legacy {
-        (
-            checked(
-                git(&project.path)
-                    .args(["worktree", "list", "--porcelain"])
-                    .output()?,
-            )?,
-            b'\n',
-        )
+        (checked(ask(&["worktree", "list", "--porcelain"])?)?, b'\n')
     } else {
         (checked(output)?, b'\0')
     };
@@ -416,11 +423,7 @@ pub fn checkouts(project: &Project) -> io::Result<(Vec<Workspace>, Vec<PathBuf>,
             absent = true;
         } else if !skip && row.path.try_exists()? {
             if row.is_main && project.path.join(".git").is_file() {
-                let git_dir = checked(
-                    git(&project.path)
-                        .args(["rev-parse", "--absolute-git-dir"])
-                        .output()?,
-                )?;
+                let git_dir = checked(ask(&["rev-parse", "--absolute-git-dir"])?)?;
                 if canonical_path(&row.path)? == canonical_path(Path::new(git_line(&git_dir)?))? {
                     row.path.clone_from(&project.path);
                 }

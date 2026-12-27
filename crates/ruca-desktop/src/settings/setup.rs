@@ -274,7 +274,8 @@ impl Desktop {
             .and_then(|listing| listing.bare.clone())
             // Before the first listing they are read here.
             .unwrap_or_else(|| {
-                let hooks = self.store.repo_hooks(project, None);
+                let hooks = self.answers(project);
+                let hooks = hooks.and_then(|()| self.store.repo_hooks(project, None));
                 hooks.map_err(|e| e.to_string())
             })
     }

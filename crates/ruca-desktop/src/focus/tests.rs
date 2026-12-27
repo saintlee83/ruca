@@ -313,6 +313,7 @@ fn every_control_of_a_page_and_of_the_settings_has_a_name() -> io::Result<()> {
     ] {
         h.state_mut().page = page;
         h.run_steps(3);
+        crate::automations::settled(&mut h);
         silent.extend(nameless(&h).into_iter().map(|n| format!("{page:?}: {n}")));
     }
     h.set_size(egui::vec2(1280.0, 4000.0));

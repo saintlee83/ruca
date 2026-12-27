@@ -338,7 +338,7 @@ impl Store {
         registration: &str,
     ) -> io::Result<Option<std::fs::File>> {
         let guard = self.catalog_lock()?;
-        guard.lock_shared()?;
+        crate::reach::lock_catalog(&guard, true)?;
         Ok(self
             .repo_settings_grant_active(project, registration)?
             .then_some(guard))

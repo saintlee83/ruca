@@ -255,6 +255,27 @@ fn the_buttons_of_a_folded_folder_say_how_many_files_they_mean() -> io::Result<(
 }
 
 #[test]
+fn more_files_than_one_discard_takes_are_refused_instead_of_asked_about() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let most = ruca_workspace::index::local_files::MAX_DISCARD;
+    let files: Vec<_> = (0..=most).map(|n| format!("many/{n}")).collect();
+    let files: Vec<_> = files.iter().map(String::as_str).collect();
+    let (mut h, repo) = panel(root.path(), &files)?;
+    click(&mut h, "Discard all");
+    assert!(h.query_by_label("Discard changes?").is_none());
+    let said = crate::toast::said(&h.ctx).concat();
+    assert!(said.contains("up to 1,000 files"), "{said}");
+    std::fs::remove_file(repo.join("many/0"))?;
+    h.state_mut().0.outdate();
+    settled(&mut h, |h| {
+        h.query_all_by_label_contains("1000 files").next().is_some()
+    });
+    click(&mut h, "Discard all");
+    h.get_by_label("Discard changes?");
+    Ok(())
+}
+
+#[test]
 fn a_file_that_is_folded_away_is_not_selected_any_more() -> io::Result<()> {
     let root = tempfile::tempdir()?;
     let (mut h, _) = panel(root.path(), &["src/a", "src/b", "src/c", "x"])?;

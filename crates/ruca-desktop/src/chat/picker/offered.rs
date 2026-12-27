@@ -5,6 +5,7 @@ use crate::{
     skills::offers::{Homes, Offer, offers},
 };
 use eframe::egui;
+use ruca_sessions::Uuid;
 use std::{
     path::PathBuf,
     time::{Duration, Instant},
@@ -20,6 +21,9 @@ pub(in crate::chat) struct Of {
     pub workspace: PathBuf,
     /// The provider account of the chat, which can have a folder of its own.
     pub account: Option<String>,
+    /// The chat if it is a bot's, or the bot that a new one is for: it can have skills of its own.
+    pub chat: Option<Uuid>,
+    pub bot: Option<Uuid>,
 }
 
 #[derive(Default)]
@@ -65,7 +69,12 @@ impl Offered {
                         homes.with(own.map(|account| account.home))
                     }
                 };
-                Ok(offers(of.agent, &homes, &of.workspace))
+                let bot = match (of.chat, of.bot) {
+                    (Some(chat), _) => sessions.chats()?.skills_of_chat(chat)?,
+                    (_, Some(bot)) => Some(sessions.chats()?.bot_skills_folder(bot)),
+                    _ => None,
+                };
+                Ok(offers(of.agent, &homes, &of.workspace, bot))
             }));
         }
     }
@@ -91,6 +100,8 @@ impl Offered {
                 agent,
                 workspace: PathBuf::new(),
                 account: None,
+                chat: None,
+                bot: None,
             }),
             list: names.iter().map(|name| Offer::command(name)).collect(),
             read: Some(Instant::now()),
@@ -139,6 +150,8 @@ mod tests {
             agent,
             workspace: root.path().join(workspace),
             account: None,
+            chat: None,
+            bot: None,
         };
         let (claude, codex) = (Provider::Claude, Provider::Codex);
         let mut offered = Offered::default();
@@ -177,6 +190,8 @@ mod tests {
             agent: Provider::Claude,
             workspace: root.path().to_owned(),
             account: None,
+            chat: None,
+            bot: None,
         };
         let mut offered = Offered::default();
         let mut wait = |age, still, count: usize| {

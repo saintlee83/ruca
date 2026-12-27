@@ -1753,7 +1753,9 @@ impl Desktop {
         );
         known
             .into_iter()
-            .find(|w| w.canonicalize().is_ok_and(|w| w == folder))
+            .find(|w| {
+                w == folder || !self.out_of_reach(w) && w.canonicalize().is_ok_and(|w| w == folder)
+            })
             .unwrap_or_else(|| folder.to_owned())
     }
 }

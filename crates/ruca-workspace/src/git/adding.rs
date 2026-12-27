@@ -243,7 +243,7 @@ impl Watch<'_> {
                     halt(&child, true);
                     match made {
                         Ok(made) if !all() && !replaced(dest, made) => {
-                            stop(&mut child);
+                            stop(&mut child, GRACE);
                             discard(project, dest, made);
                             return Err(stopped);
                         }

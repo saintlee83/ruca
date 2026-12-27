@@ -43,9 +43,10 @@ type Found = (HashSet<String>, BTreeSet<String>);
 #[derive(Default)]
 pub(super) struct Modules {
     identified: Option<u64>,
+    /// These and the next are kept while they are read again: one of them that is offered for a
+    /// discard would refuse them all.
     roots: HashSet<String>,
-    /// Folders with listed files that are repositories of their own, kept while they are read
-    /// again: a file in one that is offered for a discard would refuse them all.
+    /// Folders with listed files that are repositories of their own.
     nested: BTreeSet<String>,
     identifying: Option<(u64, Job<Found>)>,
     expanded: BTreeMap<Key, Children>,
@@ -97,9 +98,9 @@ impl Modules {
             let names: Vec<_> = staged.chain(unstaged).map(|e| e.path.clone()).collect();
             let rows = status.unstaged.iter().filter(|e| e.conflict.is_none());
             let files: Vec<_> = rows.map(|e| e.path.clone()).collect();
-            self.roots.clear();
             if names.is_empty() && files.is_empty() {
                 self.identified = Some(generation);
+                self.roots.clear();
                 self.nested.clear();
                 self.expanded.clear();
             } else {

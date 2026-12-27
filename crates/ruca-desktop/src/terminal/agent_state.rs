@@ -125,6 +125,23 @@ impl Terminal {
         Some((state, new == Some(true)))
     }
 
+    /// Notes when something new happened here, which is how Activity orders it. What only its
+    /// output tells changes with each burst, so that moves it no more than once a minute.
+    pub(super) fn time_news(&mut self, news: bool, moved: bool, reported: Option<(State, bool)>) {
+        let now = crate::sidebar::now_ms();
+        if self.changed_ms.is_none() && matches!(reported, Some((_, false))) {
+            // It was so before this window came.
+            let age = self.reported.at.elapsed().as_millis() as u64;
+            self.changed_ms = Some(now.saturating_sub(age));
+        } else if news
+            || moved
+                && (reported.is_some()
+                    || self.changed_ms.is_none_or(|at| now.abs_diff(at) >= 60_000))
+        {
+            self.changed_ms = Some(now);
+        }
+    }
+
     /// Whether what was said in this shell comes from an agent that runs in it. The processes are
     /// looked through once for each word of an agent that is not known yet.
     fn runs_by_hand(&mut self) -> bool {

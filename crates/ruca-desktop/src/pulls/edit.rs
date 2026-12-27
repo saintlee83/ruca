@@ -11,6 +11,7 @@ use crate::{
         people::{Editor, editor},
     },
     theme,
+    unsent::{Unsent, kept},
 };
 use eframe::egui::{self, RichText, Ui};
 use egui_commonmark::CommonMarkCache;
@@ -25,6 +26,14 @@ use std::{
 };
 
 type Shared = Arc<Mutex<Option<Draft>>>;
+
+impl Unsent for Option<Draft> {
+    fn unsent(&self, page: &str, places: &mut Vec<String>) {
+        if self.as_ref().is_some_and(Draft::changed) {
+            places.push(page.to_owned());
+        }
+    }
+}
 
 /// The item on the page, with the texts as the page shows them.
 pub(crate) struct Subject<'a> {
@@ -61,7 +70,7 @@ fn change(on: &Subject<'_>, part: Part, text: &str) -> Change {
 /// changed yet follows the text on GitHub.
 fn shared(ctx: &egui::Context, path: &Path, on: &Subject<'_>, part: Part) -> Shared {
     let id = egui::Id::new(("item-edit", path, on.item.url(), part.name()));
-    let shared = ctx.data_mut(|d| d.get_temp_mut_or_default::<Shared>(id).clone());
+    let shared: Shared = kept(ctx, id, &on.item.url());
     let latest = part.of(on.shown);
     let saved = shared.lock().unwrap().take_if(|draft| {
         if draft.original == latest || !draft.editor.valid(true) {

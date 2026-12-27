@@ -166,8 +166,9 @@ impl Desktop {
         index.refresh(&self.projects, |project| self.listed(project));
         // Orca's skeleton stands in while the projects' worktree lists are first read: till
         // they come, finding nothing is no answer yet.
-        let read = |project: &Project| self.listings.contains_key(&project.path);
-        let loading = self.listings_job.is_some() && !self.projects.iter().all(read);
+        let loading = self.projects.iter().any(|project| {
+            !self.listings.contains_key(&project.path) && self.readings.reads(&project.path)
+        });
         let nothing = if filter.on.is_empty() {
             "No matches"
         } else {

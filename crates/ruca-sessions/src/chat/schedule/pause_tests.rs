@@ -468,6 +468,32 @@ fn paused_bot_is_refused() -> io::Result<()> {
 }
 
 #[test]
+fn a_task_is_not_interrupted_while_its_files_are_stored() -> io::Result<()> {
+    let (_root, chats, bot) = setup(Provider::Codex)?;
+    let task = chats.insert_task(&chats.bot(bot)?, "task")?;
+    let ago = |table: &str, column: &str, seconds: u64| {
+        let sql = format!("UPDATE {table} SET {column}=?");
+        chats.db.execute(&sql, [now() - seconds * 1000]).unwrap();
+    };
+    let state = || chats.work(bot, 1).unwrap().remove(0).state;
+    ago("bot_work", "created", 300);
+    assert_eq!(state(), "interrupted");
+    crate::chat::attachments::store(&chats.db, task, "a.pdf", b"%PDF")?;
+    ago("chat_attachments", "updated", 30);
+    assert_eq!(state(), "queued");
+    // The clock was set back meanwhile.
+    chats
+        .db
+        .execute("UPDATE bot_work SET created=?", [now() + 3_600_000])
+        .unwrap();
+    assert_eq!(state(), "queued");
+    // Whoever sent it is gone.
+    ago("chat_attachments", "updated", 90);
+    assert_eq!(state(), "interrupted");
+    Ok(())
+}
+
+#[test]
 fn new_chats_start_with_the_bots_settings_and_nothing_gets_more_than_it_had() -> io::Result<()> {
     let (root, chats, bot) = setup(Provider::Codex)?;
     let old = chats.open_bot_thread(bot, "old")?;
