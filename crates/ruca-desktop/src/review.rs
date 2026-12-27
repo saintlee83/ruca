@@ -725,6 +725,13 @@ enum CommitAsk {
 }
 
 impl Review {
+    /// Whether every file of the diff in view is read. Until then, each one moves those below it.
+    #[cfg(test)]
+    pub(crate) fn settled(&self) -> bool {
+        let read = self.patch.as_ref().is_some_and(|p| !p.stack.reading());
+        read && !self.diff.busy() && self.diff.result.is_some()
+    }
+
     /// Orca's Commits section: the latest commits of the checked-out branch, filtered, each
     /// opening in the history, with Orca's commit menu.
     fn commits_section(&mut self, ui: &mut Ui, worktree: &Path) -> Option<CommitAsk> {

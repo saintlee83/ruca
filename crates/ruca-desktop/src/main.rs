@@ -5399,6 +5399,13 @@ mod tests {
         let bench = harness.state_mut().benches.entry(workspace.clone());
         bench.or_default().reveal(Tab::Changes);
         wait_for(&mut harness, "Open Markdown Preview to the Side");
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(60);
+        while !harness.state().review.settled() {
+            assert!(std::time::Instant::now() < until, "the diff was never read");
+            std::thread::sleep(std::time::Duration::from_millis(5));
+            harness.run_steps(1);
+        }
+        harness.run_steps(3);
         harness.get_by_label("Open in Ruca Browser to the Side");
         let offered = harness.get_all_by_label("Open Markdown Preview to the Side");
         assert_eq!(offered.count(), 1);
