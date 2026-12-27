@@ -9,6 +9,7 @@ pub(crate) use audience::Replies;
 use super::{
     FileAction, Workspace, appearance, attach, composer,
     documents::{Copies, Destination, Documents},
+    ended::{self, Ended},
     files,
     find::{self, Find},
     folded, hidden,
@@ -232,6 +233,7 @@ pub(crate) struct Room {
     documents: Documents,
     find: Find,
     walk: Walk,
+    ended: Ended,
     picker: Picker,
     /// Whether the end of the room was in view.
     at_end: bool,
@@ -275,6 +277,7 @@ impl Room {
             documents: Default::default(),
             find: Default::default(),
             walk: Default::default(),
+            ended: Default::default(),
             picker: Default::default(),
             at_end: true,
             unfolded: HashSet::new(),
@@ -383,6 +386,26 @@ impl Room {
         self.observed = None;
     }
 
+    /// The members' answers, for which of them has ended one.
+    fn answers(&self) -> Vec<ended::Seen> {
+        let bots = self.current.as_ref().map(|current| &current.bots);
+        let replies = |post: &Post| {
+            let seen = post.replies.iter().map(|reply| {
+                let bot = reply.bot.parse().ok();
+                let bot = bot.and_then(|id: Uuid| bots?.get(&id));
+                let name = bot.map_or("A bot", |bot| bot.role.name.as_str());
+                let error = self.errors.get(&reply.turn);
+                ended::Seen {
+                    place: post.sequence,
+                    id: egui::Id::new((&reply.chat, reply.turn)),
+                    end: ended::end(name, &reply.state, error.map(String::as_str)),
+                }
+            });
+            seen.collect::<Vec<_>>()
+        };
+        self.posts.values().flat_map(replies).collect()
+    }
+
     fn poll(&mut self, ctx: &egui::Context, sessions: &Store) {
         if let Some(result) = self.reading.as_ref().and_then(Job::poll) {
             self.reading = None;
@@ -395,6 +418,8 @@ impl Room {
                     self.keep(read.posts);
                     self.unseen = read.unseen;
                     self.current = Some(read.snapshot);
+                    let answers = self.answers();
+                    self.ended.read(self.room, answers);
                     self.read_error = None;
                     if let Some((request, post)) = read.checked
                         && self.unconfirmed == Some(request)
@@ -635,7 +660,9 @@ impl Room {
         preferences: &appearance::Preferences,
         replies: &mut BTreeMap<Uuid, Replies>,
     ) {
+        self.ended.begin(ui.ctx(), Some(self.room));
         self.poll(ui.ctx(), sessions);
+        self.ended.tell(ui);
         self.mark_seen(ui.ctx(), sessions);
         let style = preferences.resolve(ui.ctx(), width);
         style.apply(ui);
@@ -799,7 +826,7 @@ impl Room {
         if self.more {
             ui.vertical_centered(|ui| {
                 if self.earlier.is_some() {
-                    ui.spinner();
+                    crate::motion::spinner(ui);
                 } else {
                     earlier = controls::ghost_button(ui, true, "Load earlier messages").clicked();
                 }

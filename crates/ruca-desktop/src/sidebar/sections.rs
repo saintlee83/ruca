@@ -505,7 +505,7 @@ impl Desktop {
         if let Some(job) = self.creation.as_ref().filter(|c| &c.project == project) {
             controls::strip(ui, 28.0, 0.0, |ui| {
                 ui.add_space(8.0);
-                ui.add(egui::Spinner::new().size(12.0));
+                ui.add(crate::motion::Spinner::new().size(12.0));
                 ui.add(
                     Label::new(RichText::new("Creating workspace…").size(12.0).weak())
                         .selectable(false),

@@ -959,10 +959,9 @@ fn header(
                         crate::icons::paint(ui.painter(), at, Icon::Bell, crate::icons::AMBER);
                     } else if terminal.working {
                         let at = glyph(ui);
-                        let time = ui.input(|i| i.time);
+                        let after = std::time::Duration::from_millis(50);
+                        let time = crate::motion::clock(ui.ctx(), after);
                         crate::icons::spinner(ui.painter(), at.center(), lead_ink, time);
-                        ui.ctx()
-                            .request_repaint_after(std::time::Duration::from_millis(50));
                     }
                     if let Some(agent) = terminal.running_agent() {
                         let at = glyph(ui);

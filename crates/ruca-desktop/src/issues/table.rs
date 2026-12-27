@@ -224,13 +224,28 @@ impl Columns {
     }
 }
 
+/// Tells a screen reader once that the list is being read, and then once what came of it: how
+/// many there are, or nothing if that failed.
+pub(crate) fn say(ui: &Ui, pulls: bool, loading: bool, found: Option<usize>) {
+    let what = if pulls { "pull requests" } else { "issues" };
+    let end = match found {
+        Some(1) if pulls => "1 pull request".to_owned(),
+        Some(1) => "1 issue".to_owned(),
+        Some(0) => format!("No {what}"),
+        Some(count) => format!("{count} {what}"),
+        None => format!("The {what} could not be loaded"),
+    };
+    let wait = format!("Loading {what}");
+    controls::say_loading(ui, ui.id().with("list"), loading.then_some(&wait), &end);
+}
+
 /// Static placeholders avoid a continuous animation when a network is slow.
 pub(crate) fn loading(ui: &mut Ui, pulls: bool) {
     let p = theme::palette(ui.ctx());
     ui.add_space(8.);
     ui.horizontal(|ui| {
         ui.add_space(12.);
-        ui.add(egui::Spinner::new().size(14.));
+        ui.add(crate::motion::Spinner::new().size(14.));
         ui.weak(if pulls {
             "Loading pull requests…"
         } else {
@@ -293,6 +308,7 @@ mod tests {
 #[cfg(test)]
 mod rendered {
     use super::*;
+    use crate::controls::spoken::tests::heard;
     use crate::issues::{Issues, Job, workspaces::Links};
     use egui_kittest::{Harness, kittest::Queryable};
     use std::{io, path::Path, sync::mpsc};
@@ -349,5 +365,39 @@ mod rendered {
                 "Loading issues…"
             });
         }
+    }
+
+    #[test]
+    fn a_load_and_its_end_are_said_once_and_a_quiet_refresh_is_not() {
+        let mut h = Harness::builder()
+            .with_size(vec2(960., 640.))
+            .build_ui_state(
+                |ui, issues: &mut Issues| {
+                    let _ = issues.show_list(ui, Path::new("offline"), &mut Links::default());
+                },
+                Issues::default(),
+            );
+        let mut load = |quiet: bool, failed: bool| {
+            let (tx, rx) = mpsc::channel::<()>();
+            let job = Job::start(&h.ctx, move || {
+                let _ = rx.recv_timeout(std::time::Duration::from_secs(10));
+                Err(io::Error::other("no answer"))
+            });
+            let issues = h.state_mut();
+            (issues.pending, issues.quiet) = (Some(job), quiet);
+            let mut said = heard(&mut h, 12);
+            let issues = h.state_mut();
+            issues.pending = None;
+            issues.error = failed.then(|| io::Error::other("no answer"));
+            let one = [serde_json::json!({"number":3,"title":"Zebra"})];
+            issues.rows = crate::issues::parse(if failed { &[] } else { &one });
+            drop(tx);
+            said.extend(heard(&mut h, 12));
+            said
+        };
+        assert_eq!(load(false, false), ["Loading issues", "1 issue"]);
+        assert_eq!(load(true, false), [""; 0]);
+        let failed = "The issues could not be loaded";
+        assert_eq!(load(false, true), ["Loading issues", failed]);
     }
 }

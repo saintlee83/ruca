@@ -42,6 +42,7 @@ pub(crate) mod details;
 pub(crate) mod documents;
 pub(crate) mod drafts;
 mod edit_cards;
+mod ended;
 mod files;
 mod find;
 mod fork;
@@ -201,6 +202,7 @@ pub(super) struct Chat {
     live: live::Lives,
     growing: crate::markdown::growing::Growing,
     walk: walk::Walk,
+    ended: ended::Ended,
     appearance: Option<appearance::Resolved>,
     error: Option<String>,
     /// Why a send failed, until its conversation is on screen.
@@ -511,6 +513,7 @@ impl Default for Chat {
             live: Default::default(),
             growing: Default::default(),
             walk: Default::default(),
+            ended: Default::default(),
             appearance: None,
             error: None,
             failed: Default::default(),
@@ -679,6 +682,9 @@ impl Chat {
             self.rail.changed();
             let active = latest.last().filter(|t| is_active(t)).map(|t| t.session);
             self.older_active = Some(active.is_some());
+            let who = self.list.iter().find(|c| c.id == id);
+            let who = who.map_or(self.provider, |c| c.provider);
+            self.ended.turns(id, &format!("{who:?}"), latest);
             self.transcript.observe(id, latest);
             self.transcript
                 .refresh(id, self.before, &mut self.turns, fresh);
@@ -1026,7 +1032,9 @@ impl Chat {
         if self.live.fetch() {
             self.updated = None;
         }
+        self.ended.begin(ui.ctx(), self.current);
         let look = self.look(ui.ctx(), sessions, cwd);
+        self.ended.tell(ui);
         if self.live.update(ui.ctx(), sessions, &self.turns) {
             self.transcript.reflow();
         }
@@ -2682,7 +2690,7 @@ impl Chat {
                                     "running" | "queued" => {
                                         // Orca's live clock while the turn works.
                                         ui.horizontal(|ui| {
-                                            ui.add(egui::Spinner::new().size(12.0));
+                                            ui.add(crate::motion::Spinner::new().size(12.0));
                                             let since = now_ms.saturating_sub(t.created_ms);
                                             let waits =
                                                 self.retry.as_ref().filter(|(turn, retry)| {
@@ -3196,8 +3204,8 @@ fn compaction_row(ui: &mut egui::Ui, label: &str, failed: bool, running: bool, w
         p.destructive
     } else if running {
         // Orca's shimmer, as a slow pulse toward the full ink.
-        let phase = (ui.input(|i| i.time) * 3.0).sin() as f32 * 0.5 + 0.5;
-        ui.ctx().request_repaint_after(Duration::from_millis(33));
+        let time = crate::motion::clock(ui.ctx(), Duration::from_millis(33));
+        let phase = (time * 3.0).sin() as f32 * 0.5 + 0.5;
         theme::mix(p.foreground, phase * 0.6, p.muted_foreground)
     } else {
         p.muted_foreground

@@ -228,7 +228,7 @@ impl Editor {
                     };
                     ui.ctx().request_repaint();
                 } else {
-                    ui.spinner();
+                    crate::motion::spinner(ui);
                     if controls::ghost_button(ui, true, "Cancel").clicked() {
                         *self = Self::Closed;
                     }
@@ -294,7 +294,7 @@ impl Editor {
                     }
                     ui.ctx().request_repaint();
                 } else {
-                    ui.spinner();
+                    crate::motion::spinner(ui);
                     ui.label("Updating status…");
                 }
             }

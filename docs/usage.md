@@ -241,6 +241,8 @@ In a large repository Git writes the files with four workers at once. To choose 
 
 **Choose task…** accepts the number of an issue or pull request from Origin or Upstream, or a full GitHub.com URL. Press Enter or choose **Load**, review the result and confirm use of another repository if prompted. Escape closes the lookup and keeps the workspace form. **Use task** replaces the proposed branch and prompt. A PR can supply a checkout base only when its repository matches origin or upstream. Ruca checks that the fetched commit still matches the PR. A local branch does not confer permission to push to a fork.
 
+**Add emoji** beside a name opens a grid of emoji. Type to search it by their English names. Tab or the down arrow marks the first one, the arrow keys move the mark and Enter takes the emoji. Escape closes only the grid.
+
 Switching projects keeps a manually entered prompt, the agent surface and the permission choice. A task suggestion stays with its project while the form is open. For a PR checkout, setup starts off and any approval applies only to that review. Returning to the original base restores the earlier setup choice.
 
 Choose **Open in Chat** for a supported agent to keep the first prompt as a draft. **Queue message** during creation explicitly schedules text for the new chat. After checkout, messages enter the chat queue together. Delivery proceeds while the chat is open. If setup is required, the queue waits for a successful exit. **Keep as draft** leaves setup running and prevents automatic delivery. Until the handoff, this draft and its queue live only in the window.
@@ -930,6 +932,14 @@ If your `keybindings.json` already uses one of these keys for another command, t
 On macOS, **Shortcuts → Conflicts** flags shortcuts captured by Mission Control’s desktop switches. This check uses the current layout’s unmodified digit keys. Remap the shortcut in Ruca or change the corresponding entry in System Settings.
 
 Search settings to configure worktree locations and branch prefixes, agents and launch arguments, terminal appearance and scrollback, keyboard shortcuts, quick commands, autosave, line wrapping, preview tabs, and notifications. Each workspace can mute its own notifications. Settings also shows profile activity and checks Git, GitHub credentials, workspace tools, and available disk space. The profile stores the desktop layout in `desktop.json`. If another version of Ruca wrote a value there that this one cannot read, this one uses the default for that value and says so. It saves nothing until you choose **Save without them**, and then keeps a copy of the file as [Desktop recovery](#desktop-recovery) describes.
+
+### Screen readers and less motion
+
+In a list that you search, such as the command palette, **Quick Open**, the menu of <kbd>+</kbd>, the browser's addresses, links to notes and the fonts, the keyboard stays in the field while the arrow keys move a mark through the rows. The same goes for the tab switcher, without a field. A screen reader says the marked row and its place, such as “2 of 12”, once the mark has stayed there for half a second, and says it again only when the mark moves. It also says how many matches there are where Ruca shows that.
+
+If a search or a list of issues or pull requests takes longer than half a second, that is said once, and then what came of it. When an agent ends its turn in a chat that you have in view, a screen reader says so. For the other chats there are the notifications.
+
+Ruca moves less if the system asks for that: with **Reduce motion** in the accessibility settings of macOS, **Animation effects** turned off on Windows, or **Reduce animation** in GNOME. Panels, folds, switches and lists then change at once, and what turns or pulses while something loads stands still. Animated pictures still play. Ruca looks at the setting when it starts and each time its window gets the keyboard.
 
 ### Agent history and handoff
 

@@ -217,7 +217,7 @@ impl Looking {
         if let Some(run) = look.last.as_ref().filter(|_| look.running()) {
             let run = run.id;
             ui.horizontal(|ui| {
-                ui.spinner();
+                crate::motion::spinner(ui);
                 ui.label("Looking around…");
                 if controls::ghost_button(ui, free, "Stop").clicked() {
                     self.write(ui.ctx(), sessions, move |chats| {

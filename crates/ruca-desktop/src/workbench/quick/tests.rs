@@ -298,3 +298,30 @@ fn the_settings_search_edits_the_command_it_shows() -> io::Result<()> {
     h.get_by_label("No commands match this search.");
     Ok(())
 }
+
+#[test]
+fn the_search_says_the_command_that_enter_runs() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let (mut h, _) = split(root.path(), false, false)?;
+    h.state_mut().settings.quick_commands = vec![
+        command("Preview", "echo sample"),
+        command("Check", "npm test"),
+        command("Tidy", "npm run lint"),
+    ];
+    h.run_steps(3);
+    h.get_all_by_label("More quick commands")
+        .next()
+        .unwrap()
+        .focus();
+    h.run_steps(2);
+    h.key_press(egui::Key::Enter);
+    let said = |h: &mut Window| crate::controls::spoken::tests::heard(h, 7);
+    assert_eq!(said(&mut h), ["Preview, 1 of 3"]);
+    h.input_mut().events.push(egui::Event::Text("npm".into()));
+    assert_eq!(said(&mut h), ["Check, 1 of 2"]);
+    h.key_press(egui::Key::ArrowDown);
+    assert_eq!(said(&mut h), ["Tidy, 2 of 2"]);
+    h.input_mut().events.push(egui::Event::Text("x".into()));
+    assert_eq!(said(&mut h), ["No commands match"]);
+    Ok(())
+}

@@ -50,6 +50,7 @@ mod lucide;
 mod mac_menu;
 mod markdown;
 use ruca_workspace::file_metadata;
+mod motion;
 mod navigation;
 mod new_markdown;
 mod notify;
@@ -3447,7 +3448,7 @@ impl Desktop {
                         let worktree = matches!(form, Form::Worktree { .. });
                         let submit = controls::primary_button(ui, submittable, label);
                         if busy {
-                            ui.add(egui::Spinner::new().size(14.0));
+                            ui.add(crate::motion::Spinner::new().size(14.0));
                         }
                         if worktree {
                             let keys = ui.ctx().format_shortcut(&egui::KeyboardShortcut::new(
@@ -4146,6 +4147,7 @@ impl eframe::App for Desktop {
                 self.next = Some(Navigation::Quit);
             }
         }
+        motion::follow(ctx);
         self.show(ctx);
         self.window_writes.remember_context(ctx);
         terminal::finish_paste_frame(ctx);

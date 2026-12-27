@@ -475,7 +475,7 @@ impl Desktop {
         controls::toolbar(ui, p.card, |ui| {
             ui.label(RichText::new("Artifacts").size(14.).color(p.foreground));
             if page.pending.is_some() {
-                ui.spinner();
+                crate::motion::spinner(ui);
                 if ui.small_button("Cancel loading").clicked() {
                     page.pending = None;
                 }

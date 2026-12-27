@@ -48,10 +48,14 @@ mod embedded {
                 // The page in view holds the next one up until the user has answered it.
                 pending.since = Instant::now();
             }
-            // The loading line draws frames all the while, so this needs no timer. A page of the
-            // workspace comes from Ruca itself.
-            if pending.since.elapsed() < AFTER || !matches!(pending.url.scheme(), "http" | "https")
-            {
+            // A page of the workspace comes from Ruca itself.
+            if !matches!(pending.url.scheme(), "http" | "https") {
+                return false;
+            }
+            let wait = AFTER.saturating_sub(pending.since.elapsed());
+            if !wait.is_zero() {
+                // The loading line draws no frames when it stands still.
+                ui.ctx().request_repaint_after(wait);
                 return false;
             }
             let form = pending.form;

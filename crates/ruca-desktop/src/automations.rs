@@ -544,7 +544,7 @@ impl Desktop {
             .map_or(0, |d| d.as_millis() as u64);
         if page.listed.is_none() {
             if page.read_error.is_none() {
-                ui.centered_and_justified(|ui| ui.spinner());
+                ui.centered_and_justified(crate::motion::spinner);
             }
         } else if page.view == View::Runs {
             egui::Frame::new()

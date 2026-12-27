@@ -1799,8 +1799,10 @@ fn worktree_card(
         let middle = rows_top + AGENT_LINE * (index as f32 + 0.5);
         let status = Rect::from_center_size(pos2(left + 2.0, middle), vec2(10.0, 10.0));
         if line.status == "Working" {
-            // A turning arc, as Orca's spinner.
-            let turn = ui.input(|i| i.time) as f32 * 4.0;
+            // A turning arc, as Orca's spinner. An agent works for minutes: do not draw the whole
+            // window at the display's rate.
+            let after = std::time::Duration::from_millis(50);
+            let turn = crate::motion::clock(ui.ctx(), after) as f32 * 4.0;
             let points: Vec<_> = (0..=12)
                 .map(|step| {
                     let angle = turn + step as f32 / 12.0 * 4.5;
@@ -1808,9 +1810,6 @@ fn worktree_card(
                 })
                 .collect();
             painter.add(egui::Shape::line(points, (1.4, p.status_warning)));
-            // An agent works for minutes: do not draw the whole window at the display's rate.
-            ui.ctx()
-                .request_repaint_after(std::time::Duration::from_millis(50));
         } else if line.status == "Needs attention" {
             icons::paint(&painter, status, Icon::Bell, p.status_warning);
         } else if line.status == "Idle" {
@@ -1932,7 +1931,7 @@ impl Desktop {
                 ui.label(RichText::new("Import repositories from folder").size(16.0).strong());
                 let Some(found) = &import.found else {
                     ui.horizontal(|ui| {
-                        ui.spinner();
+                        crate::motion::spinner(ui);
                         ui.label(format!("Scanning... {}", import.root.display()));
                     });
                     if ui.button("Stop scan").clicked() {
@@ -2510,7 +2509,7 @@ impl Desktop {
         if self.provision.is_some() {
             controls::strip(ui, 28.0, 8.0, |ui| {
                 ui.add_space(8.0);
-                ui.add(egui::Spinner::new().size(12.0));
+                ui.add(crate::motion::Spinner::new().size(12.0));
                 ui.add(
                     Label::new(RichText::new("Setting up repository…").size(12.0).weak())
                         .selectable(false),
@@ -2903,7 +2902,7 @@ impl Desktop {
                 {
                     controls::strip(ui, 26.0, 0.0, |ui| {
                         ui.add_space(26.0);
-                        ui.add(egui::Spinner::new().size(11.0));
+                        ui.add(crate::motion::Spinner::new().size(11.0));
                         ui.label(RichText::new("Loading workspaces…").size(12.0).weak());
                     });
                 }
@@ -4299,7 +4298,7 @@ impl Desktop {
                             ui.close();
                         }
                         if self.trashing.is_some() {
-                            ui.spinner();
+                            crate::motion::spinner(ui);
                         }
                     },
                 );
