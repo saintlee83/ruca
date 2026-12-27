@@ -150,7 +150,7 @@ fn only_what_changed_is_read_again() -> io::Result<()> {
     };
     // What came late to a turn that was over: a step, an answer, a failure.
     let step = r#"steps='[{"action":"Read","target":"a"}]'"#;
-    for what in [step, "answer='Late'", "error=''"] {
+    for what in [step, "answer='Late'", "error=''", "finished=2"] {
         set(what, all[3]);
         assert_eq!((look(10)?, look(10)?), (2, 1), "{what}");
     }
@@ -267,7 +267,8 @@ fn a_look_costs_the_same_beside_thousands_of_other_chats() -> io::Result<()> {
     let drop = "DROP INDEX chats_of_folder";
     chats.db.execute_batch(drop).map_err(db_err)?;
     let without = steps(&chats, read)?;
-    assert!(without > beside * 10, "{beside} and then {without}");
+    // Two for each of the others at least.
+    assert!(without > beside + 8000, "{beside} and then {without}");
     assert_eq!(steps(&store.chats()?, || Ok(()))?, 0);
     assert!(steps(&chats, read)? < alone + alone / 4);
     Ok(())

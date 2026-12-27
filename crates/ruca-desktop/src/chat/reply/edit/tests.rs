@@ -180,13 +180,11 @@ fn an_edit_waits_for_its_chat_and_its_words_outlive_the_message() -> io::Result<
     assert!(h.state().editing.is_none() && h.state().composer().is_empty());
     assert!(chats.queue_holds(id)?.is_empty());
     h.state_mut().open(id);
+    let held = || chats.queue_holds(id).is_ok_and(|held| held.len() == 1);
     until(&mut h, "the edit", &|chat| {
-        chat.editing
-            .as_ref()
-            .is_some_and(|edit| edit.words == "one, better")
-            && !chat.queue_state.unheld()
+        let edit = chat.editing.as_ref();
+        edit.is_some_and(|edit| edit.words == "one, better") && held()
     });
-    assert_eq!(chats.queue_holds(id)?.len(), 1);
 
     h.state_mut().open(other);
     chats.queue_edit(id, row.id, 1, None)?;

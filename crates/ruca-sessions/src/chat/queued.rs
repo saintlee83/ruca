@@ -425,7 +425,11 @@ impl Chats {
             .optional()
             .map_err(db_err)?;
         let (old, had) = old.unwrap_or_default();
-        let prompt = prompt.map(|text| mentions::kept(&old, text));
+        // Who names the pictures knows of the files as well, and can have taken off the last one.
+        let prompt = prompt.map(|text| match images {
+            Some(_) => text,
+            None => mentions::kept(&old, text),
+        });
         let mut files = files::split(&old).1;
         if let Some(text) = &prompt {
             files.retain(|file| !text.contains(&file.id.to_string()));

@@ -236,20 +236,15 @@ fn what_is_written_on_a_card_takes_lines_and_outlives_it() -> io::Result<()> {
     let mut h = f.window(root.path());
     until(&mut h, "the card", |h| says(h, "Review proposed plan"));
     write(&mut h, "Or tell Claude what to change…", "Test it");
-    h.key_press_modifiers(egui::Modifiers::SHIFT, egui::Key::Enter);
-    h.run_steps(2);
-    h.input_mut().events.push(Event::Text("twice".into()));
+    h.key_down_modifiers(egui::Modifiers::SHIFT, egui::Key::Enter);
     h.run_steps(2);
     // A key that is held was not meant for the card.
-    h.input_mut().events.push(Event::Key {
-        key: egui::Key::Enter,
-        physical_key: None,
-        pressed: true,
-        repeat: true,
-        modifiers: Default::default(),
-    });
+    h.key_down(egui::Key::Enter);
     h.run_steps(4);
     assert!(h.query_by_label("Send and keep planning").is_some());
+    h.key_up(egui::Key::Enter);
+    h.input_mut().events.push(Event::Text("twice".into()));
+    h.run_steps(2);
     h.key_press(egui::Key::Enter);
     until(&mut h, "the answer", |_| f.answer(&plan).is_some());
     assert_eq!(f.answer(&plan), Some(json!({"deny":"Test it\ntwice"})));
@@ -259,6 +254,9 @@ fn what_is_written_on_a_card_takes_lines_and_outlives_it() -> io::Result<()> {
     write(&mut h, "Or tell Claude what to do instead…", "Use the wiki");
     f.db.execute("UPDATE turns SET state='interrupted'", [])
         .unwrap();
+    until(&mut h, "the notice", |h| {
+        h.query_by_label("Add to message").is_some()
+    });
     press(&mut h, "Add to message");
     assert_eq!(h.state().composer(), "Use the wiki");
     assert_eq!(f.answer(&tool), None);

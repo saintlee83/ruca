@@ -87,9 +87,9 @@ impl Kept {
 #[derive(Default)]
 pub struct Known(HashMap<u64, Mark>);
 
-/// Whose turn it is and its state, the bytes of its answer, error and steps, and whether the
-/// context was cleared after it. SQLite tells all that without reading the texts.
-type Mark = (String, String, [i64; 3], bool);
+/// Whose turn it is and its state, when it was over, the bytes of its answer, error and steps, and
+/// whether the context was cleared after it. SQLite tells all that without reading the texts.
+type Mark = (String, String, [i64; 4], bool);
 
 impl Chats {
     /// Like [`Chats::history`], for a window that shows `turns` already, as `known` has them. Only
@@ -108,15 +108,15 @@ impl Chats {
         let mut q = self
             .db
             .prepare(&format!(
-                "SELECT number,session,state,octet_length(answer),coalesce(octet_length(error),-1),
-                    octet_length(steps),{cleared}
+                "SELECT number,session,state,coalesce(finished,-1),octet_length(answer),
+                    coalesce(octet_length(error),-1),octet_length(steps),{cleared}
                  FROM turns WHERE chat=? AND number<? ORDER BY number DESC LIMIT ?"
             ))
             .map_err(db_err)?;
         let marks = q
             .query_map(page(id, before, limit), |r| {
-                let sizes = [r.get(3)?, r.get(4)?, r.get(5)?];
-                Ok((r.get(0)?, (r.get(1)?, r.get(2)?, sizes, r.get(6)?)))
+                let numbers = [r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?];
+                Ok((r.get(0)?, (r.get(1)?, r.get(2)?, numbers, r.get(7)?)))
             })
             .and_then(Iterator::collect::<rusqlite::Result<Vec<(u64, Mark)>>>)
             .map_err(db_err)?;

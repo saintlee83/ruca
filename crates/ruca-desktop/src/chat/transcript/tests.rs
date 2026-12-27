@@ -633,6 +633,8 @@ fn a_turn_that_grew_out_of_sight_does_not_move_what_is_read() -> io::Result<()> 
     let tall = short.replace("  ", "\n\n");
     fixture.db.execute(answer, params![tall, true]).unwrap();
     h.chat.updated = None;
+    // A chat only gets longer answers. This one is read as by a pane that has none yet.
+    h.chat.known = Default::default();
     let before = room(&h, 11);
     assert_eq!(top_of(&h.run(4, vec![]), line), *y);
     assert_eq!(h.chat.turns[10].answer, tall);
