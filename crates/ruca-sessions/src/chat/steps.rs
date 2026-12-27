@@ -2,7 +2,7 @@
 //! the agent did, as Orca's "Read CHANGELOG.md" lines do.
 
 use super::{
-    Provider,
+    Provider, decided,
     edits::{self, Edit},
     opened_pulls,
     outputs::{self, Output},
@@ -76,6 +76,10 @@ pub struct Step {
     /// if nobody can tell whether the agent read it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub steer: Option<Steer>,
+    /// What the agent program decided by itself or warned of, with its words in `action` and
+    /// `target`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub notice: Option<decided::Notice>,
     /// The picture the agent made, kept with those of the chat's messages.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub image: Option<super::Uuid>,

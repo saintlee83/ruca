@@ -54,6 +54,11 @@ assert option("--tools") == "AskUserQuestion"
 start = read()
 assert start["type"] == "user" and start["message"]["role"] == "user"
 mode = start["message"]["content"][0]["text"]
+if mode == "held":
+    # As Claude 2.1.358 tells of a hook that fails as the session starts, before all else.
+    hook = {"type": "system", "hook_name": "SessionStart:startup", "session_id": thread}
+    emit({**hook, "subtype": "hook_started"})
+    emit({**hook, "subtype": "hook_response", "outcome": "error", "exit_code": 1, "stderr": "broken"})
 emit({"type": "system", "subtype": "init", "session_id": thread, "tools": ["mcp__docs__search"],
       "mcp_servers": [{"name": "docs", "status": "connected"}]})
 if mode in ("killed", "killed-late", "open"):
@@ -79,6 +84,14 @@ if mode in ("provider-killed", "worker-killed", "ended"):
     elif mode == "provider-killed":
         os.kill(os.getpid(), signal.SIGKILL)
     sys.exit(2)
+if mode == "held":
+    said = "UserPromptSubmit operation blocked by hook:\n[check]: Frozen\n\n\nOriginal prompt: held"
+    outcome = {"kind": "blocked_by_hook"}
+    emit({"type": "system", "subtype": "informational", "level": "warning", "content": said,
+          "prevent_continuation": True, "session_id": thread, "prompt_submit_outcome": {**outcome, "reason": "Frozen"}})
+    emit({"type": "result", "subtype": "success", "is_error": False, "num_turns": 0,
+          "session_id": thread, "result": said, "prompt_ending": outcome})
+    sys.exit(0)
 if mode == "silent":
     finish("no response")
     sys.exit(0)

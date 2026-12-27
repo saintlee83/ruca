@@ -145,6 +145,8 @@ fn told(provider: Provider, event: &Value, now: u64) -> Option<Option<Retry>> {
             let why = why.strip_suffix(')').unwrap_or(why);
             Some(Some(Retry::of(None, why, tries.unwrap_or_default(), now)))
         }
+        // Nor does what it warns of meanwhile say that it went on.
+        Provider::Codex if event["item"]["type"] == "error" => None,
         Provider::Codex if kind.starts_with("item.") || kind.starts_with("turn.") => went_on,
         Provider::OpenCode if kind == "session_status" && event["status"]["type"] == "retry" => {
             let status = &event["status"];

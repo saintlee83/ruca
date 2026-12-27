@@ -1,7 +1,7 @@
 //! Orca's Rewind to here: asks first, with what goes away, then puts the message back into the
 //! composer. The session store takes the chat back, all of it or nothing, and the workspace's
 //! files with it when the user chose that.
-use super::{Chat, Job, Store, Uuid, controls, egui, pictures, theme};
+use super::{Chat, Chats, Job, Store, Uuid, controls, egui, pictures, theme};
 use crate::toast;
 use eframe::egui::RichText;
 use ruca_sessions::chat::{attachments::MAX_BYTES, rewind::Rewind};
@@ -21,13 +21,56 @@ const FILES_BACK: &str = "rewind-files-back";
 /// Of the dialogs.
 const WIDTH: f32 = 460.;
 
-/// The message, and the pictures and files it had.
-struct Returned {
-    shown: Rewind,
-    pictures: Vec<pictures::Kept>,
+/// A message on its way back into the composer, with the pictures and files it had.
+pub(super) struct Message {
+    prompt: String,
+    pub pictures: Vec<pictures::Kept>,
     attached: Vec<pictures::File>,
     /// Names of files the user took from the chat before.
     missing: Vec<String>,
+}
+
+impl Message {
+    /// Fails if any of what it had can't be read.
+    pub fn read(
+        ctx: &egui::Context,
+        chats: &Chats,
+        chat: Uuid,
+        prompt: String,
+        images: &[Uuid],
+    ) -> io::Result<Self> {
+        let pictures = images
+            .iter()
+            .map(|&id| pictures::Kept::read(ctx, chats, chat, id, &prompt))
+            .collect::<io::Result<_>>()?;
+        let stored = chats.attachments(chat)?;
+        let (attached, missing): (Vec<_>, Vec<_>) = ruca_sessions::chat::files::split(&prompt)
+            .1
+            .into_iter()
+            .partition(|file| stored.iter().any(|item| item.id == file.id));
+        let attached = attached
+            .iter()
+            .map(|file| {
+                let (item, bytes) = chats.verified_attachment(chat, file.id, MAX_BYTES)?;
+                Ok(pictures::File {
+                    name: item.name,
+                    bytes: bytes.into(),
+                    existing: 0,
+                })
+            })
+            .collect::<io::Result<_>>()?;
+        Ok(Self {
+            prompt,
+            pictures,
+            attached,
+            missing: missing.into_iter().map(|file| file.name).collect(),
+        })
+    }
+}
+
+struct Returned {
+    shown: Rewind,
+    message: Message,
     /// The files went back too, and those that were replaced or deleted are here.
     files: Option<Option<PathBuf>>,
 }
@@ -290,28 +333,8 @@ impl Chat {
             let work = move || {
                 let chats = sessions.chats()?;
                 // Read before they go from the store. One that can't be read stops it all.
-                let pictures = shown
-                    .images
-                    .iter()
-                    .map(|&id| pictures::Kept::read(&draw, &chats, chat, id, &shown.prompt))
-                    .collect::<io::Result<_>>()?;
-                let stored = chats.attachments(chat)?;
-                let (attached, missing): (Vec<_>, Vec<_>) =
-                    ruca_sessions::chat::files::split(&shown.prompt)
-                        .1
-                        .into_iter()
-                        .partition(|file| stored.iter().any(|item| item.id == file.id));
-                let attached = attached
-                    .iter()
-                    .map(|file| {
-                        let (item, bytes) = chats.verified_attachment(chat, file.id, MAX_BYTES)?;
-                        Ok(pictures::File {
-                            name: item.name,
-                            bytes: bytes.into(),
-                            existing: 0,
-                        })
-                    })
-                    .collect::<io::Result<_>>()?;
+                let message =
+                    Message::read(&draw, &chats, chat, shown.prompt.clone(), &shown.images)?;
                 let files = match &files {
                     Some(files) => Some(chats.rewind_with_files(&shown, files)?),
                     None => {
@@ -321,9 +344,7 @@ impl Chat {
                 };
                 Ok(Returned {
                     shown,
-                    pictures,
-                    attached,
-                    missing: missing.into_iter().map(|file| file.name).collect(),
+                    message,
                     files,
                 })
             };
@@ -352,51 +373,71 @@ impl Chat {
             Err(e) => toast::info(ctx, e.to_string()),
             Ok(Returned {
                 shown,
-                pictures,
-                attached,
-                missing,
+                message,
                 files,
             }) => {
-                if !missing.is_empty() {
-                    let missing = missing.join(", ");
-                    toast::info(
-                        ctx,
-                        format!("Removed from this chat before, so not attached again: {missing}"),
-                    );
-                }
+                self.replies.forget(shown.chat, shown.turn);
+                let given = self.give_back(ctx, to, message);
+                self.rewind.undo.given.insert(to, given);
                 if let Some(replaced) = files {
                     let title = "The workspace files went back to before that message.";
                     note_replaced(ctx, title, replaced);
                 }
-                self.replies.forget(shown.chat, shown.turn);
-                let draft = if here {
-                    &self.prompt
-                } else {
-                    &self.drafts.entry(chat).or_default().0
-                };
-                let prompt = self.mentions.restore(chat, draft, &shown.prompt);
-                self.pictures.give_back(chat, here, pictures);
-                let given = self.documents.give_back(chat, here, attached);
-                self.rewind.undo.given.insert(to, given);
                 if here {
-                    // A goal takes no pictures, and the message was none.
-                    self.goal_mode = false;
-                    self.add_to_composer(&prompt);
-                    self.focus_composer = true;
                     self.error = None;
                     self.stalled = false;
                     self.turns.clear();
                     self.go_latest();
-                } else {
-                    let (draft, slot) = self.drafts.entry(chat).or_default();
-                    if !draft.trim().is_empty() {
-                        draft.push_str("\n\n");
-                    }
-                    draft.push_str(&prompt);
-                    slot.injected();
                 }
             }
         }
+    }
+
+    /// Puts the message into its chat's composer, or into the draft that waits there, after what
+    /// that has already. Gives the IDs its files have in the draft.
+    pub(super) fn give_back(
+        &mut self,
+        ctx: &egui::Context,
+        to: Uuid,
+        message: Message,
+    ) -> Vec<Uuid> {
+        let Message {
+            prompt,
+            pictures,
+            attached,
+            missing,
+        } = message;
+        if !missing.is_empty() {
+            let missing = missing.join(", ");
+            toast::info(
+                ctx,
+                format!("Removed from this chat before, so not attached again: {missing}"),
+            );
+        }
+        let chat = Some(to);
+        let here = chat == self.current;
+        let draft = if here {
+            &self.prompt
+        } else {
+            &self.drafts.entry(chat).or_default().0
+        };
+        let prompt = self.mentions.restore(chat, draft, &prompt);
+        self.pictures.give_back(chat, here, pictures);
+        let given = self.documents.give_back(chat, here, attached);
+        if here {
+            // A goal takes no pictures, and the message was none.
+            self.goal_mode = false;
+            self.add_to_composer(&prompt);
+            self.focus_composer = true;
+        } else {
+            let (draft, slot) = self.drafts.entry(chat).or_default();
+            if !draft.trim().is_empty() {
+                draft.push_str("\n\n");
+            }
+            draft.push_str(&prompt);
+            slot.injected();
+        }
+        given
     }
 }
 

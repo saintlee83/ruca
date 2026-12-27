@@ -18,6 +18,7 @@ pub mod context_usage;
 mod continuation;
 mod copilot;
 pub use continuation::InterruptedTurn;
+pub mod decided;
 pub mod delegation;
 pub mod edits;
 pub mod events;
@@ -1526,6 +1527,11 @@ impl Chats {
             false => prompt,
         };
         let mut live = live::Writer::new(&self.store, sid, provider);
+        let mut taken: Vec<steps::Step> = Vec::new();
+        let decided = decided::Tracker {
+            db: &self.db,
+            turn: sid,
+        };
         let (asker, writing) = if let Some((thread, early)) = served {
             live.thread.clone_from(&thread.0);
             let (mut started, writing) = codex_server::Server::start(
@@ -1540,6 +1546,9 @@ impl Chats {
             for frame in early {
                 if let Ok(Some(e)) = started.event(&frame) {
                     mcp.observe(provider, &e);
+                    if decided.observe(&mut taken, provider, &e) {
+                        let _ = self.store_steps(sid, &mut taken);
+                    }
                 }
             }
             server = Some(started);
@@ -1569,7 +1578,6 @@ impl Chats {
         let mut token_usage = usage::Capture::default();
         let mut limit = limits::Detector::default();
         let mut open_code = opencode::Parts::default();
-        let mut taken: Vec<steps::Step> = Vec::new();
         let mut reader = subagents::Reader::default();
         let mut waiting = retries::Waiting::default();
         // The reply Claude failed at, while it still has a message to read.
@@ -1651,7 +1659,8 @@ impl Chats {
                 mcp.observe(provider, &e);
                 limit.observe(provider, &e);
                 waiting.observe(&self.db, sid, provider, &e);
-                let mut changed = reader.observe(&mut taken, provider, &e, crate::now());
+                let mut changed = decided.observe(&mut taken, provider, &e);
+                changed |= reader.observe(&mut taken, provider, &e, crate::now());
                 changed |= outputs::saved(&mut taken, provider, &e, put.as_deref());
                 if changed {
                     self.store_steps(sid, &mut taken)?;
@@ -1721,7 +1730,7 @@ impl Chats {
                         }
                         // It repeats the last message, but a command's output comes only here.
                         let result = e["result"].as_str().filter(|text| {
-                            !answer[settled..].trim_end().ends_with(text.trim_end())
+                            !decided::is_held(&e) && !decided::repeats(&answer[settled..], text)
                         });
                         (e["session_id"].as_str(), result)
                     }
@@ -1852,7 +1861,8 @@ impl Chats {
         self.codex_turn_reached(sid, thread_id.as_deref(), &mut rollout)?;
         context.finish(provider);
         let _ = token_usage.save(&self.db, sid);
-        Ok(())
+        // Not before the limits, which read what an agent failed with.
+        decided::refused(&taken, &answer).map_or(Ok(()), |why| Err(io::Error::other(why)))
     }
 }
 

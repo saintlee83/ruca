@@ -36,6 +36,7 @@ mod composer;
 mod context_usage;
 mod continuation;
 mod creation;
+mod decided;
 pub(crate) mod details;
 pub(crate) mod documents;
 pub(crate) mod drafts;
@@ -175,6 +176,7 @@ pub(super) struct Chat {
     pub(crate) history: Option<String>,
     replies: reply::Replies,
     rewind: rewind::State,
+    decided: decided::State,
     /// Only a live reply selection enables the composer on an older page.
     /// Check the latest turn separately before deciding to queue or send.
     older_active: Option<bool>,
@@ -490,6 +492,7 @@ impl Default for Chat {
             history: None,
             replies: Default::default(),
             rewind: Default::default(),
+            decided: Default::default(),
             older_active: None,
             updated: None,
             seen: None,
@@ -998,6 +1001,7 @@ impl Chat {
         }
         self.poll_clear(ui.ctx());
         self.show_rewind(ui.ctx(), sessions);
+        self.poll_decided(ui.ctx());
         self.poll_fork(ui.ctx());
         self.poll_side(ui.ctx(), Duration::ZERO);
         let continuing = self.continuation.waiting()
@@ -1311,6 +1315,11 @@ impl Chat {
         let (mut rewind_to, mut undo_rewind) = (None, false);
         let (mut fork_from, mut open_original) = (None, false);
         let can_rewind = self.can_rewind(active);
+        let returns = replyable && !submitting && self.editing.is_none();
+        let returns = self
+            .current
+            .filter(|_| returns)
+            .map(|chat| (sessions, chat));
         let mut jump_to_reply = None;
         let mut scroll_target = self.scroll_target;
         let mut queue_action = None;
@@ -2333,6 +2342,7 @@ impl Chat {
                                         self.pictures.viewed(ui, assets, at, shown);
                                     }
                                     self.pictures.made(ui, assets, t, piece.steps.clone());
+                                    self.decided.notices(ui, t, (&pieces, index), open, returns);
                                     let Some(step) = piece.steer else { break };
                                     if !piece.answer.is_empty() {
                                         let message = message::Message::new(
@@ -2572,6 +2582,7 @@ impl Chat {
                                 }
                                 if let Some(e) = &t.error
                                     && !t.was_interrupted()
+                                    && !decided::says(t, e)
                                 {
                                     ui.colored_label(p.destructive, format!("Failed: {e}"));
                                 }

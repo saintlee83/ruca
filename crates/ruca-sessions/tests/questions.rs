@@ -3,7 +3,7 @@
 
 use ruca_sessions::{
     Store, Uuid,
-    chat::{Chats, Provider, context_usage::ContextUsage, questions::Offer},
+    chat::{Chats, Provider, context_usage::ContextUsage, decided, questions::Offer},
 };
 use serde_json::Value;
 use std::{
@@ -344,6 +344,22 @@ fn a_first_turn_keeps_its_session_however_it_ends_after_a_response() -> io::Resu
         let found = Store::at(&f.profile)?.stopped_chats(&Default::default())?;
         assert_eq!(found.len(), offered, "{mode}");
     }
+    Ok(())
+}
+
+#[test]
+fn a_message_that_a_hook_kept_from_claude_is_not_answered() -> io::Result<()> {
+    let f = Fixture::new()?;
+    f.send("held")?;
+    let turn = f.settled()?;
+    assert_eq!(
+        (&*turn.state, &*turn.answer, turn.error.as_deref()),
+        ("failed", "", Some("Blocked by hook: Frozen"))
+    );
+    let told: Vec<_> = turn.steps.iter().map(decided::words).collect();
+    let failed = "Claude SessionStart:startup hook failed (exit code 1): broken";
+    assert_eq!(told, [failed, "Blocked by hook: Frozen"]);
+    assert!(f.chats.thread(f.chat)?.is_some());
     Ok(())
 }
 
