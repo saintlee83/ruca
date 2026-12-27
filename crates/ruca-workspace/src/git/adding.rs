@@ -131,6 +131,39 @@ pub(super) fn chosen(
     Ok((in_use, temp))
 }
 
+/// The first two numbers of the version of Git. One that says something else counts as new.
+pub(crate) fn version(path: &Path) -> io::Result<(u32, u32)> {
+    let says = checked(git(path).arg("--version").output()?)?;
+    Ok(numbers(&String::from_utf8_lossy(&says)))
+}
+
+fn numbers(says: &str) -> (u32, u32) {
+    let says = says.trim_start_matches("git version ");
+    let mut parts = says.split('.').map_while(|part| part.parse().ok());
+    (parts.next().unwrap_or(u32::MAX), parts.next().unwrap_or(0))
+}
+
+/// Makes the new worktree at `path` a sparse one of `dirs`. Its files are there already, so this
+/// writes Git's own settings for them, or with an old Git deletes the other files.
+pub(crate) fn sparse(path: &Path, dirs: &[String]) -> io::Result<()> {
+    sparse_with(path, dirs, version(path)? < (2, 35))
+}
+
+/// An `old` Git takes the `--cone` of `set` for a folder, and leaves out the files at the top.
+fn sparse_with(path: &Path, dirs: &[String], old: bool) -> io::Result<()> {
+    let run = |args: &[&str], dirs: &[String]| {
+        let mut set = git(path);
+        checked(set.arg("sparse-checkout").args(args).args(dirs).output()?)
+    };
+    if old {
+        run(&["init", "--cone"], &[])?;
+        run(&["set", "--"], dirs)?;
+    } else {
+        run(&["set", "--cone", "--"], dirs)?;
+    }
+    Ok(())
+}
+
 /// Whether something else has come to `dest`, where a folder was `made`. That one is kept open, so
 /// that no other can get its number.
 #[cfg(unix)]

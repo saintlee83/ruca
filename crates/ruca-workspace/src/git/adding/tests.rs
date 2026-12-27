@@ -572,6 +572,38 @@ fn what_a_killed_ruca_left_in_the_repository_goes_with_the_next_sparse_worktree(
 }
 
 #[test]
+fn an_old_git_is_told_apart_and_gets_the_files_beside_the_chosen_folders_too() {
+    for (says, is) in [
+        ("git version 2.34.1", (2, 34)),
+        ("git version 1.8.3.1\n", (1, 8)),
+        ("git version 2.50.1 (Apple Git-155)", (2, 50)),
+        ("git version 2.51.GIT", (2, 51)),
+        ("something else", (u32::MAX, 0)),
+    ] {
+        assert_eq!(numbers(says), is, "{says}");
+    }
+    let f = Fixture::new(folders);
+    let repo = &f.project.path;
+    let dirs = ["docs".to_owned(), "app/deep".to_owned()];
+    let made = [("this", false), ("old", true)].map(|(name, old)| {
+        let at = f.at(name);
+        run(
+            repo,
+            &["worktree", "add", "-q", "-b", name, at.to_str().unwrap()],
+        );
+        match old {
+            true => sparse_with(&at, &dirs, true).unwrap(),
+            false => sparse(&at, &dirs).unwrap(),
+        }
+        assert_eq!(run(&at, &["status", "--porcelain"]), "");
+        assert!(at.join("top").exists() && !at.join("lib").exists());
+        ["ls-files -t", "sparse-checkout list"]
+            .map(|args| run(&at, &args.split(' ').collect::<Vec<_>>()))
+    });
+    assert_eq!(made[0], made[1]);
+}
+
+#[test]
 fn a_hook_is_not_stopped_and_what_it_says_is_kept_without_the_progress() {
     let f = Fixture::new(folders);
     f.hook("touch ../runs; while [ ! -e ../go ]; do sleep 0.05; done; echo 'no luck' >&2; exit $(cat ../go)");

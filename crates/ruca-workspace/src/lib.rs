@@ -541,17 +541,10 @@ impl Store {
                 files,
             )?
         };
-        // The files are there already. This writes Git's own settings for them, or with an old Git
-        // deletes the other files.
         if let Some(dirs) = dirs {
             let set = (|| {
                 let _mutation = index::activity::begin_in(self.profile_dir(), &workspace.path)?;
-                git::checked(
-                    git::git(&workspace.path)
-                        .args(["sparse-checkout", "set", "--cone", "--"])
-                        .args(dirs)
-                        .output()?,
-                )
+                git::adding::sparse(&workspace.path, dirs)
             })();
             if let Err(e) = set {
                 return Err(io::Error::other(
