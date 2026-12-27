@@ -81,7 +81,7 @@ const ZONES_APART_MS: u64 = 26 * 60 * 60 * 1000;
 pub(super) fn added_schema(db: &Connection) -> io::Result<()> {
     let ready = db
         .query_row(
-            "SELECT count(*)=39 FROM sqlite_master WHERE name IN
+            "SELECT count(*)=40 FROM sqlite_master WHERE name IN
              ('ended_unstarted_runs','bot_item_close_guard','schedule_run_turns',
               'bot_group_answers_seen','chat_prompt_cache','bot_look_suggestions',
               'bot_memory_chats','bot_look_seen','bot_settings','bot_look_chats','chat_asks',
@@ -91,7 +91,7 @@ pub(super) fn added_schema(db: &Connection) -> io::Result<()> {
               'turns_finished','schedule_local_zones','chat_forks','chat_options_fast',
               'bot_settings_fast','chat_tool_outputs','chat_turn_retries','chat_rewind_undos',
               'chat_cli_sessions','schedule_run_setups','turns_steered','chat_unsent_files',
-              'chat_unsent_file_gone','chat_by_hand','chat_by_hand_reworded')",
+              'chat_unsent_file_gone','chat_by_hand','chat_by_hand_reworded','chats_of_folder')",
             [],
             |r| r.get(0),
         )
@@ -130,8 +130,12 @@ pub(super) fn added_schema(db: &Connection) -> io::Result<()> {
     super::attachments::added(&tx)?;
     // A window asks every few seconds which turns finished. Without it each look reads every
     // turn ever stored, as the time stands behind the steps in a row.
-    tx.execute_batch("CREATE INDEX IF NOT EXISTS turns_finished ON turns(finished)")
-        .map_err(db_err)?;
+    // `chats_of_folder`: without it a look at one folder's chats goes through those of all others.
+    tx.execute_batch(
+        "CREATE INDEX IF NOT EXISTS turns_finished ON turns(finished);
+         CREATE INDEX IF NOT EXISTS chats_of_folder ON chats(cwd,created);",
+    )
+    .map_err(db_err)?;
     tx.commit().map_err(db_err)
 }
 

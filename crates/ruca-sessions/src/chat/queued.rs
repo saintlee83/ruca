@@ -393,36 +393,38 @@ impl Chats {
         revision: u32,
         prompt: Option<String>,
     ) -> io::Result<()> {
-        let files = self.change_queued(chat, id, revision, prompt)?;
+        let files = self.change_queued(chat, id, revision, prompt, None)?;
         self.discard_unused_attachments(chat, files);
         Ok(())
     }
 
     /// Deletes a message at once. Its attachments can be large, and the caller discards them.
     pub fn queue_delete(&self, chat: Uuid, id: Uuid, revision: u32) -> io::Result<()> {
-        self.change_queued(chat, id, revision, None).map(drop)
+        self.change_queued(chat, id, revision, None, None).map(drop)
     }
 
-    /// The files that the message had before and has no more.
+    /// The files and pictures that the message had before and has no more. Without `images` it
+    /// keeps its pictures.
     fn change_queued(
         &self,
         chat: Uuid,
         id: Uuid,
         revision: u32,
         prompt: Option<String>,
+        images: Option<&[Uuid]>,
     ) -> io::Result<Vec<Uuid>> {
         let (owner, item) = (chat.to_string(), id.to_string());
         let which = params![owner, item, revision];
-        let old: Option<String> = self
+        let old: Option<(String, String)> = self
             .db
             .query_row(
-                "SELECT prompt FROM chat_prompts WHERE chat=? AND id=? AND revision=?",
+                "SELECT prompt,image_ids FROM chat_prompts WHERE chat=? AND id=? AND revision=?",
                 which,
-                |r| r.get(0),
+                |r| Ok((r.get(0)?, r.get(1)?)),
             )
             .optional()
             .map_err(db_err)?;
-        let old = old.unwrap_or_default();
+        let (old, had) = old.unwrap_or_default();
         let prompt = prompt.map(|text| mentions::kept(&old, text));
         let mut files = files::split(&old).1;
         if let Some(text) = &prompt {
@@ -433,7 +435,11 @@ impl Chats {
             // A new text loses the mark; only the owner's edit of their own message keeps it.
             let mine: bool = self.attended && self.db.query_row(
                 "SELECT EXISTS(SELECT 1 FROM chat_by_hand WHERE id=?)",[&item],|r|r.get(0)).map_err(db_err)?;
-            let changed=self.db.execute("UPDATE chat_prompts SET prompt=?1,revision=revision+1 WHERE chat=?2 AND id=?3 AND revision=?4",params![text,owner,item,revision]);
+            let images = images.map(serde_json::to_string).transpose()?;
+            let changed=self.db.execute("UPDATE chat_prompts SET prompt=?1,image_ids=coalesce(?5,image_ids),revision=revision+1
+                WHERE chat=?2 AND id=?3 AND revision=?4 AND NOT EXISTS(SELECT 1 FROM json_each(?5) i WHERE NOT EXISTS(
+                    SELECT 1 FROM chat_attachments a WHERE a.id=i.value AND a.chat=?2 AND a.ready=1))",
+                params![text,owner,item,revision,images]);
             if mine && matches!(changed,Ok(1)) {
                 // Unless somebody else changed it since.
                 self.db.execute("INSERT OR IGNORE INTO chat_by_hand(id,chat) SELECT id,chat FROM chat_prompts
@@ -448,7 +454,12 @@ impl Chats {
                 "Queued prompt changed, was sent, or belongs to another chat",
             ));
         }
-        Ok(files.into_iter().map(|file| file.id).collect())
+        let mut gone: Vec<_> = files.into_iter().map(|file| file.id).collect();
+        if let Some(images) = images {
+            let had: Vec<Uuid> = serde_json::from_str(&had)?;
+            gone.extend(had.into_iter().filter(|id| !images.contains(id)));
+        }
+        Ok(gone)
     }
     pub(super) fn queue_receipt(&self, chat: Uuid, id: Uuid) -> io::Result<Option<u64>> {
         let direct = self

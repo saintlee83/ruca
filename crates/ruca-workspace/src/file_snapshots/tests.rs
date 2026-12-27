@@ -447,8 +447,7 @@ fn what_somebody_writes_at_that_moment_stays() {
     for change in &plan.changes {
         let one = vec![change.clone()];
         let (made, refused) = restore::apply(&snapshots.dir, one, &ready, false);
-        let refused = refused.unwrap_err().to_string();
-        assert!(refused.contains("at this moment"), "{refused}");
+        assert!(refused[0].contains("at this moment"), "{refused:?}");
         assert!(made.is_empty());
     }
     assert_eq!(f.files(), theirs);
@@ -465,7 +464,10 @@ fn what_somebody_writes_at_that_moment_stays() {
     f.write("edited", "by hand");
     f.write("made", "by hand");
     let failed = restored.undo().unwrap_err().to_string();
-    assert!(failed.contains("made: somebody") || failed.contains("edited: somebody"));
+    // Of all four, it names those that stay and says why.
+    assert!(failed.starts_with("2 of the 4 changed files"), "{failed}");
+    assert!(failed.contains("made: somebody") && failed.contains("edited: somebody"));
+    assert!(!failed.contains("gone"), "{failed}");
     let mut after = f.files();
     let mut left = before;
     for path in ["edited", "made"] {
@@ -473,7 +475,7 @@ fn what_somebody_writes_at_that_moment_stays() {
         left.remove(Path::new(path));
     }
     assert_eq!(after, left);
-    let copies = failed.split_once("Copies of them are in ").unwrap().1;
+    let copies = failed.split_once("How they were is kept in ").unwrap().1;
     let copies = Path::new(copies.trim_end_matches('.'));
     assert_eq!(fs::read(copies.join("edited")).unwrap(), b"two");
     assert_eq!(fs::read(copies.join("made")).unwrap(), b"new");

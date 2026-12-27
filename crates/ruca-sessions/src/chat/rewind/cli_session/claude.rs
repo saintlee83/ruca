@@ -4,8 +4,10 @@
 //! it on a branch of its own. A fork starts from the branch that `claude --resume` would open, so
 //! that is the one to show.
 use super::{
-    PROMPT_LIMIT, Provider, RESULT_LIMIT, Said, Stop, Talk, add, invalid, lines, missing, time,
+    PROMPT_LIMIT, Provider, RESULT_LIMIT, Said, Stop, Talk, add, invalid, lines, missing, moment,
+    time,
 };
+use crate::chat::rewind::{Before, Point};
 use crate::chat::{steps::sizes_said, wire};
 use serde::Deserialize;
 use serde_json::Value;
@@ -33,6 +35,8 @@ struct Link<'a> {
     #[serde(borrow)]
     permission_mode: Option<Cow<'a, str>>,
     is_sidechain: Option<bool>,
+    #[serde(borrow)]
+    timestamp: Option<Cow<'a, str>>,
 }
 
 struct Record {
@@ -41,6 +45,8 @@ struct Record {
     before: Option<usize>,
     /// A message of the conversation itself, not of a subagent.
     message: bool,
+    /// When it was written, if it is one of the user's: a prompt, or what a tool gave back.
+    said: Option<u64>,
     /// Claude summarized all before it.
     summary: bool,
     /// It names one before it, and there is none.
@@ -54,6 +60,12 @@ struct Branch {
 }
 
 fn branch(file: &File) -> io::Result<Branch> {
+    branch_to(file, None)
+}
+
+/// The branch that ends with the record `end`, or else the one that Claude goes on with. It is
+/// empty without that record.
+fn branch_to(file: &File, end: Option<&str>) -> io::Result<Branch> {
     let mut all: Vec<Record> = Vec::new();
     let mut known: HashMap<Uuid, usize> = HashMap::new();
     // The last record outside of subagents, the place Claude noted last, and what came by then.
@@ -83,11 +95,14 @@ fn branch(file: &File) -> io::Result<Branch> {
             None => None,
         };
         let side = link.is_sidechain == Some(true);
+        let user = !side && link.kind == "user";
+        let at = link.timestamp.filter(|_| user);
         all.push(Record {
             line,
             id,
             before,
-            message: !side && matches!(&*link.kind, "user" | "assistant"),
+            message: user || !side && link.kind == "assistant",
+            said: at.and_then(|at| moment(&at)),
             summary,
             orphan: named.is_some() && before.is_none(),
         });
@@ -98,9 +113,10 @@ fn branch(file: &File) -> io::Result<Branch> {
         Ok(())
     })?;
     let pinned = pinned.and_then(|(leaf, since)| Some((*known.get(&leaf)?, since)));
-    let mut last = match pinned {
+    let mut last = match (end, pinned) {
+        (Some(end), _) => all.iter().position(|record| record.id.to_string() == end),
         // The newest that goes on from there.
-        Some((leaf, since)) => {
+        (None, Some((leaf, since))) => {
             let mut after = vec![false; all.len()];
             after[leaf] = true;
             for at in leaf + 1..all.len() {
@@ -109,7 +125,7 @@ fn branch(file: &File) -> io::Result<Branch> {
             let newest = (since..all.len()).rfind(|at| after[*at] && all[*at].message);
             Some(newest.unwrap_or(leaf))
         }
-        None => all.iter().rposition(|record| record.message),
+        (None, None) => all.iter().rposition(|record| record.message),
     };
     let mut on = vec![false; all.len()];
     while let Some(at) = last {
@@ -298,15 +314,53 @@ pub(super) fn read(log: &Path) -> io::Result<Talk> {
     Ok(talk)
 }
 
-/// Whether Claude, resuming the session, comes by the message and has not summarized it since.
-pub(super) fn leads_to(home: &Path, session: &str, message: &str) -> io::Result<bool> {
+/// The files with this name in Claude's folders for workspaces.
+fn files(home: &Path, session: &str) -> impl Iterator<Item = File> {
     let name = format!("{session}.jsonl");
     let folders = fs::read_dir(home.join("projects")).into_iter().flatten();
-    let files = folders
+    folders
         .flatten()
-        .filter_map(|folder| File::open(folder.path().join(&name)).ok());
+        .filter_map(move |folder| File::open(folder.path().join(&name)).ok())
+}
+
+/// What stands before the message that was sent at `sent`, in the conversation that ends with the
+/// record `end`, or else goes on after the last one.
+///
+/// Claude writes a prompt down before it asks the model, also one that is stopped then, and adds
+/// words of its own after that as it goes on: so what it does not say itself is read there.
+pub(in crate::chat::rewind) fn before(
+    home: &Path,
+    session: &str,
+    end: Option<&str>,
+    sent: u64,
+) -> io::Result<Before> {
+    for file in files(home, session) {
+        let records = branch_to(&file, end)?.records;
+        let first = records
+            .iter()
+            .position(|record| record.said.is_some_and(|at| at >= sent));
+        let last = match first {
+            Some(0) if !records[0].orphan => return Ok(Before::Start),
+            Some(at) => at.checked_sub(1).map(|at| &records[at]),
+            // Without the message there is nothing to stand before, unless none came by there.
+            None if end.is_some() => None,
+            None => records.last(),
+        };
+        if let Some(record) = last {
+            return Ok(Before::At(Point {
+                thread: session.to_owned(),
+                message: record.id.to_string(),
+                home: home.to_owned(),
+            }));
+        }
+    }
+    Ok(Before::Unknown)
+}
+
+/// Whether Claude, resuming the session, comes by the message and has not summarized it since.
+pub(super) fn leads_to(home: &Path, session: &str, message: &str) -> io::Result<bool> {
     let mut leads = None;
-    for file in files {
+    for file in files(home, session) {
         let records = branch(&file)?.records;
         let mut known = records.iter().rev().take_while(|record| !record.summary);
         leads = Some(known.any(|record| record.id.to_string() == message));
