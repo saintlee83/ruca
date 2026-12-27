@@ -1,6 +1,6 @@
 # Desktop UI implementation plan
 
-On December 27, 2026, **458 of 507 planned desktop UI tasks were complete (90.3%)**. Another 43 were partially implemented and 5 had yet to start. Each task counts once, regardless of size. These counts cover 37 phases. The original feature audit below used a different unit of measurement.
+On December 27, 2026, **459 of 508 planned desktop UI tasks were complete (90.4%)**. Another 43 were partially implemented and 5 had yet to start. Each task counts once, regardless of size. These counts cover 37 phases. The original feature audit below used a different unit of measurement.
 
 The November 30, 2026 audit grouped the user-facing features in Orca’s renderer (`ref/orca`) into 13 areas. A second reviewer checked each area against Ruca’s `orca-ui-rebuild` branch. Even a small difference in wording or layout counted as a partial match. The table records that initial audit. The numbered phases below track subsequent work.
 
@@ -517,10 +517,11 @@ Visible sidebar features waiting on small new records (activity time, origin, hi
 
 ### 29. Chat stream details that need provider parsing
 
-Turn details need ruca_sessions to keep more of each provider's stream — 14 tasks (S 2 · M 9 · L 3)
+Turn details need ruca_sessions to keep more of each provider's stream — 15 tasks (S 2 · M 9 · L 4)
 
-- ✓ [M] Keep and show reasoning — `chat.rs`, `ruca-sessions chat/timing.rs` — Thought is collapsible. Claude's stream says how long it thought. Codex gives the thought only once it is done, so it has no time, OpenCode streams none, and Gemini's thoughts are not shown.
-- ✓ [M] Show tool lines with tense, whole output, duration and exit code — `chat.rs step_line`, `chat/outputs.rs`, `chat/timing.rs`, `ruca-sessions chat/outputs.rs`, `chat/timing.rs`, `chat/steps/opencode.rs`, `chat/gemini_acp/tools.rs` — Up to 2 MiB of each output is kept. OpenCode prints a tool only once it ended, so its line has no running state. Gemini gives no exit code. Claude shortens a failed command's long output itself.
+- ✓ [L] Show replies, thoughts and command output while they are written — `chat/live.rs`, `markdown/growing.rs`, `ruca-sessions chat/live.rs` — Claude, Copilot and Gemini stream in every turn, Codex over `codex app-server`, OpenCode 1 over its server. Only complete messages are stored. A reply that broke off stays visible and is marked. Thoughts grow with Claude and Codex, output with Codex and OpenCode 1.
+- ✓ [M] Keep and show reasoning — `chat.rs`, `ruca-sessions chat/timing.rs` — Thought is collapsible. Claude's stream says how long it thought. Codex's thought grows while it is at it over `codex app-server`, and the complete one has no time. OpenCode streams none, and Gemini's thoughts are not shown.
+- ✓ [M] Show tool lines with tense, whole output, duration and exit code — `chat.rs step_line`, `chat/outputs.rs`, `chat/timing.rs`, `ruca-sessions chat/outputs.rs`, `chat/timing.rs`, `chat/steps/opencode.rs`, `chat/gemini_acp/tools.rs` — Up to 2 MiB of each output is kept. OpenCode 1 over its server tells a command when it starts; its other tools, and `opencode run`, only when they ended. Gemini gives no exit code. Claude shortens a failed command's long output itself.
 - ◐ [M] Show the whole command, path and MCP server of each step — `chat/steps_whole.rs`, `ruca-sessions chat/steps.rs` — Under the pointer and unfolded, with copy, the folder it ran in and the line a read began at. File names open in the editor. Searches show pattern and folder. At most 512 KiB of commands for each turn. Open: the MCP server apart from the tool name for OpenCode and Copilot.
 - ✓ [S] Say in the running turn that the agent waits to try again — `chat/timing.rs`, `ruca-sessions chat/retries.rs` — Claude, Codex, OpenCode 1 over its server and Gemini from 0.68.0 tell; `opencode run`, Gemini's text stream and Copilot do not.
 - ✓ [M] Show per-edit diff cards and a changed-files rollup — `chat/edit_cards.rs`, `ruca-sessions chat/edits.rs, chat/edits/opencode.rs` — Edits by Claude, Gemini and OpenCode show their diff. Codex's edits show it where it runs over `codex app-server`; over `codex exec` it reports only paths. A file Gemini or OpenCode 2 overwrote whole has none either. File changes per turn in the settings hides the rollup.
