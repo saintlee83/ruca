@@ -320,6 +320,18 @@ impl Look {
         })
     }
 
+    /// Whether the file is in a repository of its own, such as a submodule or another worktree,
+    /// that no move has to do with: opened by itself, its links lead to its own notes.
+    fn elsewhere(&self, path: &Path, moves: &[(PathBuf, PathBuf)]) -> bool {
+        let folders = path.ancestors().skip(1);
+        let mut folders = folders.filter(|folder| !folder.as_os_str().is_empty());
+        folders.any(|folder| {
+            let near =
+                |(_, to): &(PathBuf, PathBuf)| to.starts_with(folder) || folder.starts_with(to);
+            self.root.symlink_metadata(folder.join(".git")).is_ok() && !moves.iter().any(near)
+        })
+    }
+
     /// Whether there can be a note in what is at `path`.
     fn holds_notes(&self, path: &Path) -> bool {
         let meta = self.root.symlink_metadata(path);
@@ -363,6 +375,9 @@ impl Look {
                 let sure = known.is_some();
                 let change = match moved.rewrite(&text, known) {
                     Ok(None) => continue,
+                    Ok(Some(_)) if !sure && self.elsewhere(&path, moves) => {
+                        Err(stays(&path, "It is in a Git repository of its own."))
+                    }
                     Ok(Some(after)) => self.change(path.clone(), text, after),
                     Err(why) => Err(stays(&path, why)),
                 };

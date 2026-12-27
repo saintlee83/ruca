@@ -310,6 +310,38 @@ fn what_cannot_be_changed_is_named_and_left() -> io::Result<()> {
 }
 
 #[test]
+fn a_repository_of_its_own_keeps_its_links() -> io::Result<()> {
+    let temp = tempfile::tempdir()?;
+    let files: [(&str, &[u8]); 6] = [
+        ("Old.md", b""),
+        ("start.md", b"[[Old]]"),
+        ("sub/.git", b"gitdir: ../.git/modules/sub"),
+        // Opened by itself, this one leads to the note beside it.
+        ("sub/in/start.md", b"[[Old]]"),
+        ("sub/Old.md", b""),
+        ("sub/more.md", b"[[sub/Old]]"),
+    ];
+    let (mut h, dir) = window(temp.path(), &files)?;
+    rename(&mut h, "Old.md", "New.md")?;
+    h.get_by_label("Update 1 link in 1 file?");
+    let said = "It is in a Git repository of its own.";
+    h.get_by_label(&line("sub/in/start.md", said));
+    answer(&mut h, "Update links");
+    assert_eq!(text(&dir, "start.md"), "[[New]]");
+    assert_eq!(text(&dir, "sub/in/start.md"), "[[Old]]");
+    // What moves in it, or with it, is its own.
+    rename(&mut h, "sub/Old.md", "Older.md")?;
+    h.get_by_label("Update 2 links in 2 files?");
+    answer(&mut h, "Update links");
+    assert_eq!(text(&dir, "sub/in/start.md"), "[[Older]]");
+    rename(&mut h, "sub", "part")?;
+    h.get_by_label("Update 1 link in 1 file?");
+    answer(&mut h, "Update links");
+    assert_eq!(text(&dir, "part/more.md"), "[[part/Older]]");
+    Ok(())
+}
+
+#[test]
 fn unsaved_edits_get_the_links_and_stay_unsaved() -> io::Result<()> {
     let temp = tempfile::tempdir()?;
     let files: [(&str, &[u8]); 3] = [
