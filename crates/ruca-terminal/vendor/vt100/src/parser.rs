@@ -3,6 +3,7 @@
 pub struct Parser<CB: crate::Callbacks = ()> {
     parser: vte::Parser,
     osc: crate::osc::Boundaries,
+    pictures: crate::picture::Pictures,
     screen: crate::screen::WrappedScreen<CB>,
     after_question: bool,
 }
@@ -58,6 +59,7 @@ impl<CB: crate::Callbacks> Parser<CB> {
         Self {
             parser: vte::Parser::new(),
             osc: crate::osc::Boundaries::default(),
+            pictures: crate::picture::Pictures::default(),
             screen: crate::screen::WrappedScreen {
                 screen,
                 callbacks,
@@ -69,7 +71,29 @@ impl<CB: crate::Callbacks> Parser<CB> {
 
     /// Processes the contents of the given byte string, and updates the
     /// in-memory terminal state.
-    pub fn process(&mut self, bytes: &[u8]) {
+    pub fn process(&mut self, mut bytes: &[u8]) {
+        use crate::picture::Taken;
+        while !bytes.is_empty() {
+            let (count, taken) = self.pictures.feed(bytes);
+            let (read, rest) = bytes.split_at(count);
+            bytes = rest;
+            match taken {
+                Taken::Text => self.process_text(read),
+                Taken::Start => {
+                    self.process_text(read);
+                    self.process_text(b"\x1b\\");
+                }
+                Taken::Data => {}
+                Taken::Picture(kind, data) => self.screen.callbacks.picture(
+                    &mut self.screen.screen,
+                    kind,
+                    data,
+                ),
+            }
+        }
+    }
+
+    fn process_text(&mut self, bytes: &[u8]) {
         let normalized = self.osc.feed(bytes);
         let mut bytes = normalized.as_ref();
         while !bytes.is_empty() {
@@ -106,23 +130,32 @@ impl<CB: crate::Callbacks> Parser<CB> {
 
     /// Processes a snapshot of the screen that did not come from the program.
     /// It may arrive in the middle of a sequence of the program, such as a
-    /// long clipboard write, and neither ends it nor becomes part of it.
+    /// long clipboard write, and neither ends it nor becomes part of it. It
+    /// names no pictures: those on the screen stay where it shows the same
+    /// text and cursor as before.
     pub fn process_snapshot(&mut self, bytes: &[u8]) {
+        let shown = self.screen.screen.take_shown();
+        let pictures = core::mem::take(&mut self.pictures);
         let parser = core::mem::take(&mut self.parser);
         let osc = core::mem::take(&mut self.osc);
         let after_question = core::mem::take(&mut self.after_question);
         // Nor does it lead where the program's text does.
         self.screen.screen.set_link("");
         self.process(bytes);
+        self.screen.screen.put_shown(shown);
+        self.pictures = pictures;
         self.parser = parser;
         self.osc = osc;
         self.after_question = after_question;
     }
 
-    /// Forgets a sequence whose rest was missed.
-    pub fn drop_partial_sequence(&mut self) {
+    /// Forgets a sequence whose rest was missed. The output goes on with
+    /// `bytes`, which are still to be processed: when they start in the data
+    /// of a picture, that is no text.
+    pub fn drop_partial_sequence(&mut self, bytes: &[u8]) {
         self.parser = vte::Parser::new();
         self.osc = crate::osc::Boundaries::default();
+        self.pictures = crate::picture::Pictures::starting_in(bytes);
         self.after_question = false;
     }
 

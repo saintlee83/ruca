@@ -3,7 +3,7 @@ use crate::job::Job;
 pub(crate) use directory::decode as decode_uri_path;
 use eframe::egui;
 use ruca_sessions::{Info, Session, State, Store, Uuid, agent_report};
-use ruca_terminal::{Callbacks, KeyboardModes, Parser, Screen, View};
+use ruca_terminal::{Callbacks, KeyboardModes, Parser, PictureString, Pictures, Screen, View};
 use std::{
     io,
     num::NonZeroU16,
@@ -63,12 +63,19 @@ struct Titles(
     Option<(agent_report::State, bool)>,
     /// Whether a program follows the focus (1004) or the colors (2031), or may do so.
     bool,
+    Pictures,
 );
 
 impl Callbacks for Titles {
     fn terminal_reset(&mut self, _: &mut Screen) {
         self.4 = KeyboardModes::default();
         self.8 = false;
+        self.9.reset();
+    }
+
+    /// The session's owner answers what the program asks.
+    fn picture(&mut self, screen: &mut Screen, kind: PictureString, data: Vec<u8>) {
+        self.9.print(screen, kind, data);
     }
 
     fn set_window_title(&mut self, _: &mut Screen, title: &[u8]) {
@@ -119,6 +126,7 @@ impl Callbacks for Titles {
             self.5
                 .extend_from_slice(format!("\x1b[?{flags}u").as_bytes());
         }
+        self.9.csi(screen, prefix, second, params, c);
         if prefix == Some(b'?')
             && matches!(c, 'h' | 'l')
             && params.iter().any(|mode| matches!(mode, [1004 | 2031]))
@@ -247,6 +255,7 @@ impl Attachment {
     pub(super) fn new(session: Session, rows: usize, cwd: &Path) -> io::Result<Self> {
         let titles = Titles {
             2: directory::Directory::new(cwd),
+            9: Pictures::for_window(),
             ..Default::default()
         };
         let mut view = Self {
@@ -292,11 +301,13 @@ impl Attachment {
         if changed {
             self.parser.set_size(size.0, size.1);
         }
+        let known = self.parser.callbacks_mut();
+        known.9.set_cell(s.cell);
         if first != self.position {
             // Output is missing, and with it perhaps the answer and the rest of a copy.
-            let known = self.parser.callbacks_mut();
             (known.7, known.8) = (None, true);
-            self.parser.drop_partial_sequence();
+            known.9.drop_partial();
+            self.parser.drop_partial_sequence(&bytes);
         }
         let cleared = s.cleared_at.filter(|at| Some(*at) > self.cleared_at);
         replay(&mut self.parser, first, &bytes, &resets, cleared);
@@ -382,6 +393,9 @@ impl Attachment {
     }
     pub(super) fn with_screen<T>(&self, f: impl FnOnce(&Screen) -> T) -> T {
         f(self.parser.screen())
+    }
+    pub(super) fn with_pictures<T>(&self, f: impl FnOnce(&Screen, &Pictures) -> T) -> T {
+        f(self.parser.screen(), &self.parser.callbacks().9)
     }
     /// Discard old rows in place. Replaying the PTY journal could repeat a
     /// bell or clipboard action and lose a partially received escape sequence.
@@ -628,7 +642,7 @@ mod tests {
         let mut pane = Attachment::new(session, 100, &cwd)?;
         let view = |focused| View {
             focused: Some(focused),
-            colors: None,
+            ..View::default()
         };
         let print = |text: &str| {
             db.execute_batch(&format!(
@@ -877,10 +891,10 @@ mod tests {
         assert_eq!(parser.screen().contents(), "");
         // A copy whose rest was missed is dropped, and what follows is ordinary output.
         parser.process(start);
-        parser.drop_partial_sequence();
-        parser.process(b"next\x07");
+        parser.drop_partial_sequence(b"next one\x07");
+        parser.process(b"next one\x07");
         assert_eq!(parser.callbacks().3, None);
-        assert_eq!(parser.screen().contents(), "next");
+        assert_eq!(parser.screen().contents(), "next one");
     }
 
     #[test]

@@ -1,5 +1,5 @@
 use crate::view::{Reader, Watch};
-use crate::{KeyboardModes, View, foreground_command};
+use crate::{KeyboardModes, Pictures, View, foreground_command};
 use portable_pty::PtySize;
 #[cfg(unix)]
 use portable_pty::{Child, CommandBuilder, MasterPty, native_pty_system};
@@ -55,6 +55,7 @@ pub fn reset_input_modes<C: vt100::Callbacks + Clone>(parser: &mut vt100::Parser
 pub fn clear<C: vt100::Callbacks>(parser: &mut vt100::Parser<C>) {
     let screen = parser.screen_mut();
     screen.set_scrollback(0);
+    screen.clear_pictures();
     let (row, column) = screen.cursor_position();
     // Wider than the row, so that it is written as one that does not go on from another.
     let line = screen.rows_formatted(0, u16::MAX).nth(row.into());
@@ -82,14 +83,26 @@ struct Replies {
     answer: Vec<u8>,
     keyboard: Option<KeyboardModes>,
     watch: Watch,
+    /// Which cells they take. What they show is not kept here.
+    pictures: Pictures,
 }
 
 impl Replies {
     fn new(keyboard: bool, view: View, reader: Reader) -> Self {
+        let mut pictures = Pictures::default();
+        pictures.set_cell(view.cell);
         Self {
             answer: Vec::new(),
             keyboard: keyboard.then(KeyboardModes::default),
             watch: Watch::new(view, reader),
+            pictures,
+        }
+    }
+
+    /// As with the view, only a program that reads key by key asked for it.
+    fn tell(&mut self, answer: &str) {
+        if !answer.is_empty() && (self.watch.reader)().is_some() {
+            self.answer.extend(answer.bytes());
         }
     }
 }
@@ -100,10 +113,17 @@ impl vt100::Callbacks for Replies {
             *modes = KeyboardModes::default();
         }
         self.watch.forget();
+        self.pictures.reset();
+    }
+
+    fn picture(&mut self, screen: &mut vt100::Screen, kind: vt100::PictureString, data: Vec<u8>) {
+        let answer = self.pictures.print(screen, kind, data);
+        self.tell(&answer);
     }
 
     fn unhandled_osc(&mut self, _: &mut vt100::Screen, params: &[&[u8]]) {
         self.answer.extend(self.watch.osc(params).bytes());
+        self.tell(&self.pictures.osc(params));
     }
 
     fn unhandled_csi(
@@ -124,6 +144,8 @@ impl vt100::Callbacks for Replies {
             }
             return;
         }
+        let answer = self.pictures.csi(screen, prefix, second, params, op);
+        self.tell(&answer);
         if prefix == Some(b'?') {
             self.answer
                 .extend(self.watch.csi(second, params, op).bytes());
@@ -136,6 +158,8 @@ impl vt100::Callbacks for Replies {
                 let (row, col) = screen.cursor_position();
                 format!("\x1b[{};{}R", row + 1, col + 1).into_bytes()
             }
+            // The 4 is for Sixel.
+            (None, 0, 'c') if self.watch.view.cell.is_some() => b"\x1b[?1;2;4c".to_vec(),
             (None, 0, 'c') => b"\x1b[?1;2c".to_vec(),
             _ => return,
         };
@@ -199,7 +223,7 @@ impl PtySession {
             [sh, c, _, name] => sh == "/bin/sh" && c == "-c" && name == "sh",
             _ => false,
         };
-        let size = PtySize::default();
+        let size = pty_size(24, 80, &view);
         let closing = Arc::new(AtomicBool::new(false));
         #[cfg(windows)]
         let (master, child, mut reader, mut writer) = windows::open(&command, size)?;
@@ -366,12 +390,21 @@ impl PtySession {
     /// program does not read its input, nothing changes and this can be tried again.
     pub fn set_view(&self, view: View) -> io::Result<()> {
         let mut parser = self.screen.lock().unwrap();
-        let watch = &mut parser.callbacks_mut().watch;
-        let news = watch.news(&view);
+        let (rows, cols) = parser.screen().size();
+        let replies = parser.callbacks_mut();
+        let news = replies.watch.news(&view);
         if !news.is_empty() {
             self.send(news.as_bytes())?;
         }
-        watch.view = view;
+        if replies.watch.view.cell != view.cell {
+            replies.pictures.set_cell(view.cell);
+            // Only the size of a picture depends on it. A Windows console does not tell programs,
+            // and would print its screen again.
+            if cfg!(unix) {
+                let _ = self.master.resize(pty_size(rows.get(), cols.get(), &view));
+            }
+        }
+        replies.watch.view = view;
         Ok(())
     }
 
@@ -379,12 +412,9 @@ impl PtySession {
         let rows = NonZeroU16::new(rows.clamp(1, 200)).unwrap();
         let cols = NonZeroU16::new(cols.clamp(1, 400)).unwrap();
         if self.with_screen(|screen| screen.size()) != (rows, cols) {
+            let view = self.screen.lock().unwrap().callbacks().watch.view;
             self.master
-                .resize(PtySize {
-                    rows: rows.get(),
-                    cols: cols.get(),
-                    ..PtySize::default()
-                })
+                .resize(pty_size(rows.get(), cols.get(), &view))
                 .map_err(io::Error::other)?;
             self.screen.lock().unwrap().set_size(rows, cols);
         }
@@ -443,6 +473,20 @@ impl PtySession {
 
     pub fn output_finished(&self) -> bool {
         self.output_finished.load(Ordering::Acquire)
+    }
+}
+
+/// The size that programs read from the terminal, with that of a cell for those that show pictures.
+fn pty_size(rows: u16, cols: u16, view: &View) -> PtySize {
+    let [width, height] = view
+        .cell
+        .unwrap_or_default()
+        .map(|side| side.round() as u16);
+    PtySize {
+        rows,
+        cols,
+        pixel_width: cols.saturating_mul(width),
+        pixel_height: rows.saturating_mul(height),
     }
 }
 

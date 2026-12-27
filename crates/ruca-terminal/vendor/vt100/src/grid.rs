@@ -246,10 +246,17 @@ impl Grid {
                 continue;
             }
             let mut cells = Vec::with_capacity(width);
-            for (row_at, (row, edge)) in (first..).zip(line.drain(..)) {
+            let mut pictures = Vec::new();
+            for (row_at, (mut row, edge)) in (first..).zip(line.drain(..)) {
+                let strips = core::mem::take(&mut row.pictures);
+                // The new row and column of each of its cells.
+                let mut places = Vec::new();
                 let end = edge.unwrap_or_else(|| row.text_width());
                 for (col, mut cell) in (0..).zip(row.into_cells(end)) {
                     if cell.is_wide_continuation() {
+                        if let Some(&(row, col)) = places.last() {
+                            places.push((row, col + 1));
+                        }
                         continue;
                     }
                     if self.size.cols() == 1 {
@@ -275,6 +282,9 @@ impl Grid {
                             *moved = Some((new.len(), col.unwrap_or(0)));
                         }
                     }
+                    if !strips.is_empty() {
+                        places.push((new.len(), cells.len()));
+                    }
                     let wide = cell.is_wide();
                     cells.push(cell);
                     if wide {
@@ -283,6 +293,15 @@ impl Grid {
                         cells.push(rest);
                     }
                 }
+                let after = (new.len(), cells.len());
+                pictures.extend(strips.moved(|col| {
+                    let col = usize::from(col);
+                    places.get(col).copied().or_else(|| {
+                        // Beside the end of the text.
+                        let past = col - places.len();
+                        edge.is_none().then_some((after.0, after.1 + past))
+                    })
+                }));
             }
             for (mark, moved) in marks.iter().zip(&mut moved) {
                 // Past the end of the text.
@@ -292,6 +311,11 @@ impl Grid {
                 }
             }
             new.push(crate::row::Row::piece(cells, width, false));
+            for (row, strip) in pictures {
+                if let Some(row) = new.get_mut(row) {
+                    row.pictures.add(strip);
+                }
+            }
         }
 
         let [new_top, saved, view] = moved.map(Option::unwrap_or_default);
