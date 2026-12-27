@@ -222,7 +222,10 @@ mod tests {
             )
             .skills
             .into_iter()
-            .map(|s| format!("{}:{}", s.plugin.as_deref().unwrap_or(s.agents[0]), s.name))
+            .map(|s| {
+                let agents = super::super::agent_names(&s.agents);
+                format!("{}:{}", s.plugin.unwrap_or(agents), s.name)
+            })
             .collect()
         }
     }
@@ -261,7 +264,7 @@ mod tests {
             "[plugins.\"viz@lab\"]\nenabled = false\n[plugins.\"off@lab\"]\nenabled = true\n";
         home.write("work/.codex/config.toml", project)?;
         let work = home.0.path().join("work");
-        assert_eq!(home.listed(Some(&work)), ["viz:chart", "codex:own"]);
+        assert_eq!(home.listed(Some(&work)), ["viz:chart", "Codex:own"]);
 
         let trust = |folder: &str| {
             let folder = Value::from(home.0.path().join(folder).to_string_lossy());
@@ -269,21 +272,21 @@ mod tests {
             home.write("home/.codex/config.toml", &text)
         };
         trust("work")?;
-        assert_eq!(home.listed(Some(&work)), ["off:hidden", "codex:own"]);
+        assert_eq!(home.listed(Some(&work)), ["off:hidden", "Codex:own"]);
 
         // A linked worktree is trusted with its main checkout.
         let own = home.write("main/.git/worktrees/work/commondir", "../..\n")?;
         let own = own.with_file_name("");
         home.write("work/.git", &format!("gitdir: {}\n", own.display()))?;
         trust("main")?;
-        assert_eq!(home.listed(Some(&work)), ["off:hidden", "codex:own"]);
+        assert_eq!(home.listed(Some(&work)), ["off:hidden", "Codex:own"]);
 
         home.write("work/.codex/config.toml", "[features]\nplugins = false\n")?;
-        assert_eq!(home.listed(Some(&work)), ["codex:own"]);
+        assert_eq!(home.listed(Some(&work)), ["Codex:own"]);
         home.write("work/.codex/config.toml", "[broken")?;
-        assert_eq!(home.listed(Some(&work)), ["viz:chart", "codex:own"]);
+        assert_eq!(home.listed(Some(&work)), ["viz:chart", "Codex:own"]);
         home.write("home/.codex/config.toml", "[broken")?;
-        assert_eq!(home.listed(Some(&work)), ["codex:own"]);
+        assert_eq!(home.listed(Some(&work)), ["Codex:own"]);
         Ok(())
     }
 

@@ -442,10 +442,8 @@ impl Chat {
         let keys = keys(ui, field, here.composing, self.find.open);
         self.picker.hold(ui, keys);
         let word = if here.editable && !self.picker.is_quiet(&self.prompt) {
-            // In Orca, too, Gemini has no skills to name within a message.
-            let inner = here.agent != Provider::Gemini;
             let caret = composer::caret(ui, field, &self.prompt, here.composing);
-            caret.and_then(|at| Word::at(&self.prompt[..at], inner))
+            caret.and_then(|at| Word::at(&self.prompt[..at], true))
         } else {
             None
         };

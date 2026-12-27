@@ -34,19 +34,9 @@ impl Folders {
     }
 
     fn of_bot(&self, agent: Provider, workspace: &str, bot: Option<&str>) -> Vec<Offer> {
-        let home = self.root.join("home");
-        let own = match agent {
-            Provider::Claude => ".claude",
-            Provider::Codex => ".codex",
-            Provider::Copilot => ".copilot",
-            _ => ".config/opencode",
-        };
-        let homes = Homes {
-            own: Some(home.join(own)),
-            home: Some(home),
-        };
+        let own = Own::at(&self.root.join("home"));
         let bot = bot.map(|folder| self.root.join(folder));
-        offers(agent, &homes, &self.root.join(workspace), bot)
+        offers(agent, &own, &self.root.join(workspace), bot)
     }
 
     /// What is written for each at the start of a message.
@@ -533,6 +523,153 @@ fn the_other_agents_have_the_skills_they_read() -> io::Result<()> {
     assert_eq!(open[3].text(true), "Use the open skill");
     assert_eq!(open[3].text(false), "the open skill");
     assert_eq!(rows(&open[3..4]), ["open Skill · About open"]);
+    // It loads any of two with one name.
+    assert_eq!(
+        rows(&open[5..]),
+        ["shared Skill in .claude/skills/shared or ~/.agents/skills/shared · About shared"]
+    );
+    Ok(())
+}
+
+#[test]
+fn an_agent_finds_what_is_at_the_top_of_the_repository_by_its_own_rules() -> io::Result<()> {
+    let f = Folders::new()?;
+    let folders = [
+        ".github",
+        ".agents",
+        ".claude",
+        ".codex",
+        ".opencode",
+        ".gemini",
+    ];
+    for folder in folders {
+        let name = folder.trim_start_matches('.');
+        f.skill(&format!("repo/{folder}/skills/{name}"), name)?;
+        f.skill(&format!("repo/{folder}/skills/both"), "both")?;
+        f.skill(&format!("repo/app/{folder}/skills/both"), "both")?;
+    }
+    f.skill("above/.agents/skills/up", "up")?;
+    fs::create_dir_all(f.root.join("above/plain"))?;
+    let place = |agent, workspace| -> Vec<_> {
+        let found = f.offers(agent, workspace);
+        found
+            .iter()
+            .map(|it| (it.name.clone(), it.place.clone()))
+            .collect()
+    };
+    let one = |name: &str, place: &str| (name.to_owned(), place.to_owned());
+    let agents = one("agents", ".agents/skills/agents");
+    let claude = one("claude", ".claude/skills/claude");
+    assert_eq!(
+        place(Provider::Claude, "repo/app"),
+        [one("both", "app/.claude/skills/both"), claude.clone()]
+    );
+    // It goes by the folder first: `.github` at the top comes before the nearer `.agents`.
+    fs::remove_dir_all(f.root.join("repo/app/.github"))?;
+    let copilot = place(Provider::Copilot, "repo/app");
+    let hub = one("github", ".github/skills/github");
+    let both = one("both", ".github/skills/both");
+    assert_eq!(copilot, [agents.clone(), both, claude, hub]);
+    let codex: Vec<_> = place(Provider::Codex, "repo/app");
+    assert_eq!(codex.iter().filter(|(name, _)| name == "both").count(), 4);
+    assert_eq!(codex.len(), 6);
+    // Gemini stays in the folder it runs in.
+    let both = one("both", "app/.agents/skills/both");
+    assert_eq!(place(Provider::Gemini, "repo/app"), [both]);
+    assert_eq!(place(Provider::Gemini, "repo").len(), 3);
+    // Without a repository only some look further up.
+    for (agent, found) in [
+        (Provider::Codex, 0),
+        (Provider::Copilot, 1),
+        (Provider::OpenCode, 1),
+        (Provider::Gemini, 0),
+    ] {
+        assert_eq!(f.offers(agent, "above/plain").len(), found, "{agent:?}");
+    }
+    Ok(())
+}
+
+#[test]
+fn copilot_s_skills_have_the_names_it_takes() -> io::Result<()> {
+    let f = Folders::new()?;
+    let at = "home/.copilot/skills";
+    f.skill(&format!("{at}/group/deep"), "Two words")?;
+    f.skill(&format!("{at}/one"), "one")?;
+    f.skill(&format!("{at}/one/examples/part"), "part")?;
+    f.skill(&format!("{at}/hangul"), "한글")?;
+    f.skill(&format!("{at}/path"), "a/b")?;
+    f.write(&format!("{at}/bare/SKILL.md"), "Only text")?;
+    f.write(
+        &format!("{at}/plain/SKILL.md"),
+        "---\nname: plain\n---\nIts words\n",
+    )?;
+    f.write(
+        &format!("{at}/folder/SKILL.md"),
+        "---\ndescription: x\n---\n",
+    )?;
+    let found = f.offers(Provider::Copilot, "repo");
+    assert_eq!(
+        rows(&found),
+        [
+            "/folder Skill · x",
+            "/one Skill · About one",
+            "/plain Skill · Its words",
+            "/Two-words Skill · About Two words",
+        ]
+    );
+    f.write(
+        "home/.copilot/settings.json",
+        r#"{"disabledSkills":["TWO-words"]}"#,
+    )?;
+    assert_eq!(f.offers(Provider::Copilot, "repo").len(), 3);
+    // A bot's own come after the project's and before the user's.
+    f.skill("repo/.claude/skills/plain", "plain")?;
+    f.skill("bot/skills/plain", "plain")?;
+    f.skill("bot/skills/one", "one")?;
+    let found = f.of_bot(Provider::Copilot, "repo", Some("bot/skills"));
+    assert!(found[1].name == "one" && found[1].place.ends_with("bot/skills/one"));
+    assert!(found[2].name == "plain" && found[2].place == ".claude/skills/plain");
+    Ok(())
+}
+
+#[test]
+fn gemini_is_asked_in_words_for_the_skills_that_are_on() -> io::Result<()> {
+    let f = Folders::new()?;
+    f.skill("home/.gemini/skills/pdf", "pdf")?;
+    f.skill("home/.agents/skills/pdf", "pdf")?;
+    f.skill("home/.gemini/skills/colon", "tools: more")?;
+    f.skill("home/.gemini/skills/off", "off")?;
+    f.skill("home/.gemini/skills/group/deep", "deep")?;
+    f.skill("repo/.gemini/skills/no", "No")?;
+    // Gemini loads neither of these.
+    f.write("repo/.gemini/skills/a/SKILL.md", "---\nname: a\n---\n")?;
+    f.write(
+        "repo/.gemini/skills/b/SKILL.md",
+        "---\ndescription: b\n---\n",
+    )?;
+    f.skill("repo/.claude/skills/claude", "claude")?;
+    f.write(
+        "home/.gemini/settings.json",
+        r#"{"skills":{"disabled":["off"]}}"#,
+    )?;
+    f.write(
+        "repo/.gemini/settings.json",
+        r#"{"skills":{"disabled":["no"]}}"#,
+    )?;
+    let found = f.offers(Provider::Gemini, "repo");
+    assert_eq!(
+        rows(&found),
+        [
+            "pdf Skill in ~/.agents/skills/pdf · About pdf",
+            "tools- more Skill · About tools: more",
+        ]
+    );
+    assert_eq!(found[0].text(true), "Use the pdf skill");
+    assert!(!found[0].is_command() && found[0].inner);
+    f.write(
+        "home/.gemini/settings.json",
+        r#"{"skills":{"enabled":false}}"#,
+    )?;
     assert!(f.offers(Provider::Gemini, "repo").is_empty());
     Ok(())
 }

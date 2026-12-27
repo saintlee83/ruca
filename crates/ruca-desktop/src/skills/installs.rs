@@ -1,8 +1,9 @@
 //! Manage installs: in which agents' skills folders the chosen skills are, and adding them to
 //! another. Nothing is ever replaced or removed there; Reveal opens the folder for that.
-use super::{Own, Skill, agent_name};
+use super::{Skill, agent_names};
 use crate::{controls, job::Job, theme, toast};
 use eframe::egui::{self, RichText, Ui};
+use ruca_sessions::chat::Provider;
 use ruca_workspace::skill_copy::{self, Held, Place};
 use std::{
     ffi::OsStr,
@@ -34,6 +35,7 @@ struct Report {
 pub(super) struct Installs {
     /// Each skill's name and folder.
     skills: Vec<(String, PathBuf)>,
+    about: String,
     /// What was left out of the batch, if anything.
     note: Option<String>,
     targets: Vec<Target>,
@@ -101,7 +103,7 @@ impl Installs {
     pub fn new(
         ctx: &egui::Context,
         chosen: &[&Skill],
-        own: &Own,
+        targets: &[(Place, Vec<Provider>)],
         workspace: Option<&Path>,
     ) -> Self {
         let mut skills: Vec<(String, PathBuf)> = vec![];
@@ -126,18 +128,33 @@ impl Installs {
                 left.join(", ")
             )
         });
+        let mut about = match &skills[..] {
+            [(name, _)] => format!("Where {name} is installed."),
+            skills => format!("Where these {} skills are installed.", skills.len()),
+        };
+        // It can be in a folder that no copy goes to.
+        if let [skill] = chosen
+            && let Some(folder) = skill.file.parent().and_then(Path::parent)
+            && !targets.iter().any(|(place, _)| place.path() == folder)
+        {
+            let agents = agent_names(&skill.agents);
+            let folder = folder.display();
+            about.push_str(&format!(" This one is in {folder}, read by {agents}."));
+        }
         let name = workspace.map_or_else(String::new, super::workspace_name);
-        let targets = own
-            .places(workspace)
-            .into_iter()
-            .map(|(place, agent)| {
+        let targets = targets
+            .iter()
+            .map(|(place, readers)| {
                 let scope = if place.confined { &name } else { "Global" };
-                let label = format!("{scope} · {}", agent_name(agent));
-                Target { label, place }
+                Target {
+                    label: format!("{scope} · {}", agent_names(readers)),
+                    place: place.clone(),
+                }
             })
             .collect();
         let mut installs = Self {
             skills,
+            about,
             note,
             targets,
             report: None,
@@ -249,11 +266,7 @@ impl Installs {
                 });
             }
         });
-        let about = match &self.skills[..] {
-            [(name, _)] => format!("Where {name} is installed."),
-            skills => format!("Where these {} skills are installed.", skills.len()),
-        };
-        ui.label(RichText::new(about).size(12.5).weak());
+        ui.label(RichText::new(&self.about).size(12.5).weak());
         if let Some(note) = &self.note {
             ui.label(RichText::new(note).size(12.5).weak());
         }
@@ -293,7 +306,10 @@ impl Installs {
                         })
                         .collect();
                     ui.horizontal(|ui| {
-                        ui.label(RichText::new(&target.label).size(13.5).strong());
+                        // Several agents read some folders: the button keeps its room.
+                        let room = egui::vec2(ui.available_width() - 84.0, 0.0);
+                        let label = RichText::new(&target.label).size(13.5).strong();
+                        ui.allocate_ui(room, |ui| ui.add(egui::Label::new(label).wrap()));
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                             if copies.is_empty() {
                                 return;

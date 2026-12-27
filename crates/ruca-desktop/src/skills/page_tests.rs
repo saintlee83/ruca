@@ -62,7 +62,11 @@ fn a_skill_is_added_to_another_agent_after_its_destination_is_shown() -> io::Res
         h.query_by_label("Add to Global · Codex").is_some()
     });
     // It is in Claude's folder already.
-    assert!(h.query_by_label("Add to Global · Claude").is_none());
+    h.get_by_label("Global · Claude, OpenCode");
+    assert!(
+        h.query_by_label_contains("Add to Global · Claude")
+            .is_none()
+    );
     assert_eq!(h.query_all_by_label("Installed").count(), 1);
     press(&mut h, "Add to Global · Codex");
     let shown = ruca_workspace::canonical_path(root.path())?.join("home/.codex/skills/pdf");
@@ -264,5 +268,75 @@ fn escape_in_the_search_field_leaves_the_field_and_not_the_page() -> io::Result<
     h.key_press(egui::Key::Escape);
     h.run_steps(3);
     assert_eq!(h.state().page, Page::Workbench);
+    Ok(())
+}
+
+#[test]
+fn a_workspace_below_the_top_shows_what_is_above_it_and_who_reads_it() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let mut h = fixture(root.path())?;
+    let repo = ruca_workspace::canonical_path(root.path())?;
+    // The window's workspace is a folder of the repository then.
+    std::fs::create_dir(repo.join(".git"))?;
+    for (at, name) in [
+        (".github/skills/deploy", "deploy"),
+        ("project/.agents/skills/lint", "lint"),
+        ("home/.gemini/skills/draw", "draw"),
+    ] {
+        let folder = repo.join(at);
+        std::fs::create_dir_all(&folder)?;
+        std::fs::write(folder.join("SKILL.md"), format!("---\nname: {name}\n---\n"))?;
+    }
+    press(&mut h, "Refresh");
+    until(&mut h, |h| h.query_by_label("5 skills").is_some());
+    let headings = ["Global skills", "project", &repo.display().to_string()];
+    let tops = headings.map(|heading| {
+        let found = h.get_all_by_label(heading).last().unwrap();
+        found.rect().top()
+    });
+    assert!(tops.is_sorted(), "{tops:?}");
+    h.get_by_label("Codex, Copilot, OpenCode, Gemini");
+    assert_eq!(h.query_all_by_label("Claude, OpenCode").count(), 2);
+
+    let shown = |h: &Window| -> Vec<_> {
+        let names = ["deploy", "docs", "draw", "lint", "pdf"].into_iter();
+        names
+            .filter(|name| {
+                h.query_by_label(&format!("Inspect skill: {name}"))
+                    .is_some()
+            })
+            .collect()
+    };
+    for (agent, seen) in [
+        ("Claude", &["docs", "pdf"][..]),
+        ("Codex", &["lint"][..]),
+        ("Copilot", &["deploy", "lint"][..]),
+        ("OpenCode", &["docs", "lint", "pdf"][..]),
+        ("Gemini", &["draw", "lint"][..]),
+        ("All", &["deploy", "docs", "draw", "lint", "pdf"][..]),
+    ] {
+        press(&mut h, agent);
+        assert_eq!(shown(&h), seen, "{agent}");
+    }
+
+    // Gemini gets it in the folder it shares with the others, not once more in its own.
+    press(&mut h, "Actions for pdf");
+    press(&mut h, "Manage installs");
+    let shared = "Global · Codex, Copilot, OpenCode, Gemini";
+    until(&mut h, |h| h.query_by_label(shared).is_some());
+    assert!(h.query_by_label("Global · Gemini").is_none());
+    press(&mut h, &format!("Add to {shared}"));
+    press(&mut h, "Copy here");
+    until(&mut h, |h| h.query_all_by_label("Installed").count() == 2);
+    assert!(repo.join("home/.agents/skills/pdf/SKILL.md").is_file());
+    h.key_press(egui::Key::Escape);
+    h.run_steps(3);
+
+    // One in a folder without a row of its own says where it is.
+    press(&mut h, "Actions for draw");
+    press(&mut h, "Manage installs");
+    until(&mut h, |h| h.query_by_label(shared).is_some());
+    h.get_by_label_contains(".gemini");
+    h.get_by_label_contains("read by Gemini.");
     Ok(())
 }
