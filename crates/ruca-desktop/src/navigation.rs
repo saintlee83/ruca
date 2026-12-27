@@ -174,8 +174,11 @@ impl Desktop {
             }
             tabs.reveal_in_group(tab, second);
         };
-        // A match in the text of an SVG file cannot be shown in its picture.
-        if crate::workbench::is_picture(&path) && !self.search.waits_for(&path) {
+        // A match or a change in the text of an SVG file cannot be shown in its picture.
+        if crate::workbench::is_picture(&path)
+            && !self.search.waits_for(&path)
+            && !tabs.changes.contains_key(&path)
+        {
             reveal(tabs, Tab::Image(path));
             return;
         }

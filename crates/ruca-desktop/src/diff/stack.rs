@@ -1,7 +1,10 @@
 //! The changed files of a comparison under each other, as one page. Every file is a view of its
 //! own, read when it comes near.
 use super::{
-    Card, DiffView, File, Lines, Note, pointer_held, preferences, ranges, step_pressed, tree::Tree,
+    Card, DiffView, File, Lines, Note,
+    edit::{self, Edit},
+    pointer_held, preferences, ranges, step_pressed,
+    tree::Tree,
 };
 use crate::{chat::hidden, controls, job::Job, theme, toast};
 use eframe::egui::{
@@ -19,7 +22,7 @@ use ruca_workspace::{
 };
 use std::{
     borrow::Cow,
-    collections::{BTreeSet, HashMap},
+    collections::{BTreeSet, HashMap, HashSet},
     io,
     ops::Range,
     path::{Path, PathBuf},
@@ -239,6 +242,10 @@ pub(crate) struct Stack {
     pub notes: bool,
     pub previews: Option<PathBuf>,
     pub previewed: Option<String>,
+    /// The files with unsaved edits in the editor.
+    pub unsaved: HashSet<String>,
+    /// The line to go on with there.
+    pub edit: Option<Edit>,
     /// The file and lines of the review comment that is being written.
     pub chosen: Option<(String, Lines)>,
     /// Those that one was asked for.
@@ -272,6 +279,9 @@ fn view_of(whole: &Whole, file: &whole::File, text: String) -> DiffView {
     let mut view = DiffView::section(text, &name);
     if matches!(whole, Whole::Pull(_)) {
         view.commentable(&name);
+        view.edits.refused = Some(edit::PULL);
+    } else {
+        view.editable(&whole.source(file));
     }
     view
 }
@@ -326,6 +336,8 @@ impl Stack {
             notes: false,
             previews: None,
             previewed: None,
+            unsaved: Default::default(),
+            edit: None,
             chosen: None,
             picked: None,
         };
@@ -884,6 +896,7 @@ impl Stack {
         });
         (view.split, view.notes) = (self.split, self.notes);
         view.previews.clone_from(&self.previews);
+        view.edits.unsaved = self.unsaved.contains(&section.file.path);
         view.pictures.share(&self.pictures);
         if let Some(picker) = &mut view.picker {
             let chosen = self.chosen.as_ref();
@@ -1203,6 +1216,13 @@ impl Stack {
             let forward = !ui.input(|i| i.modifiers.shift);
             self.step(&ctx, forward);
         }
+        if let Some((i, line)) = self.at
+            && let Some(view) = &mut self.sections[i].view
+            && edit::pressed(ui, active)
+        {
+            (view.at, view.editing) = (Some(line), Some(0));
+            self.edit = view.take_edit(&ctx);
+        }
         self.advance(&ctx);
         if tree {
             let at = self.at.map(|(i, _)| i);
@@ -1302,6 +1322,8 @@ impl Stack {
         if let Some(path) = view.previewed.take() {
             self.previewed = Some(path);
         }
+        view.at = self.at.filter(|at| at.0 == i).map(|at| at.1);
+        self.edit = view.take_edit(ui.ctx()).or(self.edit.take());
         if let Some(lines) = view.picked.take() {
             self.picked = Some((section.file.path.clone(), lines));
         }
@@ -1565,6 +1587,16 @@ impl DiffView {
         let below = before.len().checked_sub(line)?;
         let mut after = before.iter().rev().zip(now.iter().rev()).take(below);
         (below <= now.len() && after.all(same)).then(|| now.len() - below)
+    }
+
+    /// Has the lines of the patch before at the same place, in a tab of one file.
+    pub(crate) fn stay(&mut self, old: &Self) {
+        let moved = |line| self.moved_line(old, line);
+        let at = old.at.map(|at| moved(at).unwrap_or(at));
+        let Some((_, offset)) = old.place else { return };
+        let top = old.line_at(offset - 8.0);
+        let kept = top.and_then(|(line, top)| Some((moved(line)?, offset - top)));
+        (self.at, self.reveal, self.kept) = (at, None, kept);
     }
 
     /// Whether something would end if this was not drawn: a note, a selection or a large picture.

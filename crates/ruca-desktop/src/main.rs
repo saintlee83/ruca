@@ -1701,7 +1701,7 @@ impl Desktop {
         // data. Each workspace visit must resolve the current HEAD afresh.
         for tabs in self.benches.values_mut() {
             for mode in tabs.changes.values_mut() {
-                *mode = Default::default();
+                mode.rest();
             }
         }
         let project = self

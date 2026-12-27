@@ -1,6 +1,7 @@
 //! A unified diff in one galley: colored ink per line and a full-width tint behind changes.
 
 pub(crate) mod alignment;
+pub(crate) mod edit;
 mod header;
 mod hunks;
 pub(crate) mod ink;
@@ -484,6 +485,8 @@ pub struct DiffView {
     reveal: Option<usize>,
     /// The height of a row and how far this was scrolled, when it was last drawn.
     place: Option<(f32, f32)>,
+    /// The line to have at the top the next time, and how far it is scrolled past.
+    kept: Option<(usize, f32)>,
     /// Where the last step between changes went, or the file last gone to.
     at: Option<usize>,
     /// Whether a line's menu offers to note something about it.
@@ -519,6 +522,9 @@ pub struct DiffView {
     picked: Option<Lines>,
     /// The file's path was asked for.
     copied: bool,
+    pub edits: edit::Edits,
+    /// The line of the patch to go on with in the editor, or a header.
+    editing: Option<usize>,
     rooms: Vec<rooms::Room>,
 }
 
@@ -543,6 +549,7 @@ impl DiffView {
             sides: None,
             reveal: None,
             place: None,
+            kept: None,
             at: None,
             notes: false,
             comments: ranges::State::default(),
@@ -555,6 +562,8 @@ impl DiffView {
             picker: None,
             picked: None,
             copied: false,
+            edits: Default::default(),
+            editing: None,
             rooms: vec![],
         }
         .indexed()
@@ -688,6 +697,16 @@ impl DiffView {
             {
                 self.previewed = Some(self.files[0].1.clone());
             }
+            let label = self.edits.label(&self.files[0].1);
+            let pencil = ui.add_enabled_ui(self.edits.refused.is_none(), |ui| {
+                crate::controls::small_icon_button(ui, crate::icons::Icon::Pencil, &label)
+            });
+            if pencil.inner.on_disabled_hover_text(&label).clicked() {
+                self.editing = Some(header);
+            }
+            if self.edits.unsaved {
+                ui.weak("Unsaved edits in the editor");
+            }
             whitespace_button(ui);
             self.sync_whitespace(ui.ctx());
             for (forward, icon, title) in [
@@ -725,8 +744,12 @@ impl DiffView {
             if step_pressed(ui, active) {
                 self.step(!ui.input(|i| i.modifiers.shift));
             }
+            if edit::pressed(ui, active) {
+                self.editing = self.files.first().map(|file| file.0);
+            }
             self.prepare(ui, width);
         }
+        self.comments.edits = self.edits_lines();
         self.pictures.enlarge(ui.ctx());
         for room in &mut self.rooms {
             room.band = None;
@@ -819,6 +842,7 @@ impl DiffView {
                                 (self.folded.contains(&file.0), self.viewed.contains(&file.0)),
                                 self.previews.as_deref(),
                                 self.picker.is_some(),
+                                self.edits,
                                 false,
                             )
                             .or(action.take());
@@ -891,7 +915,10 @@ impl DiffView {
 
     /// The line at the top, and how far it is scrolled past, if the rows are about to have
     /// another height. The page around the sections keeps its own place.
-    fn looked_at(&self, ui: &Ui) -> Option<(usize, f32)> {
+    fn looked_at(&mut self, ui: &Ui) -> Option<(usize, f32)> {
+        if let Some(kept) = self.kept.take() {
+            return Some(kept);
+        }
         let (_, offset) = (self.place).filter(|at| !self.section && at.0 != row_height(ui))?;
         let (line, top) = self.line_at(offset - 8.0)?;
         Some((line, offset - top))
@@ -904,7 +931,7 @@ impl DiffView {
         looked: Option<(usize, f32)>,
         row: f32,
     ) -> egui::ScrollArea {
-        match looked.and_then(|(line, below)| Some(self.place(line)? + below.min(row))) {
+        match looked.and_then(|(line, below)| Some(self.place(line)? + below.min(8.0 + row))) {
             Some(offset) => area.vertical_scroll_offset(offset),
             None => area,
         }
@@ -948,7 +975,12 @@ impl DiffView {
     }
 
     fn gutter(&self) -> f32 {
-        if self.marked() { ranges::GUTTER } else { 12.0 }
+        let pencils = if self.notes && self.edits.on_disk {
+            ranges::PENCIL
+        } else {
+            0.0
+        };
+        pencils + if self.marked() { ranges::GUTTER } else { 12.0 }
     }
 
     fn inline(&mut self, ui: &Ui, p: Palette, width: f32) -> Arc<Galley> {
@@ -1028,6 +1060,12 @@ impl DiffView {
     fn show_sides(&mut self, ui: &mut Ui, p: Palette, active: bool) -> Option<Note> {
         let looked = self.looked_at(ui);
         let columns = self.columns(ui, p);
+        let old = if self.picker.is_some() {
+            ranges::GUTTER
+        } else {
+            12.0
+        };
+        let gutters = [old, self.gutter()];
         let view = self.shown.as_ref().expect("prepared");
         let Shown {
             raw: kept, folds, ..
@@ -1101,7 +1139,7 @@ impl DiffView {
                                     ui.horizontal_top(|ui| {
                                         let marked =
                                             self.picker.is_some() || side == 1 && self.notes;
-                                        ui.add_space(if marked { ranges::GUTTER } else { 12.0 });
+                                        ui.add_space(gutters[side]);
                                         let label = egui::Label::new(galley.clone());
                                         ui.skip_ahead_auto_ids(self.refreshes);
                                         let origin = ui.add(label.selectable(true)).rect.min;
@@ -1179,6 +1217,7 @@ impl DiffView {
                         (self.folded.contains(&file.0), self.viewed.contains(&file.0)),
                         self.previews.as_deref(),
                         self.picker.is_some(),
+                        self.edits,
                         true,
                     )
                     .or(action.take());

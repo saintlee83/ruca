@@ -13,8 +13,8 @@ pub(crate) struct Display {
     original: String,
     version: Id,
     pub reveal: bool,
-    /// Where the cursor was sent is shown then, and not the first change.
-    sought: bool,
+    /// The line of the cursor is what is revealed, and not the first change.
+    at_cursor: bool,
     /// The widest original line seen. What can be scrolled to must not change with those in view.
     widest: f32,
     plan: Option<Plan>,
@@ -132,7 +132,7 @@ impl Display {
         Self {
             version: Id::new(&original),
             reveal,
-            sought: false,
+            at_cursor: false,
             widest: 0.,
             original,
             plan: None,
@@ -141,7 +141,14 @@ impl Display {
 
     /// Has the cursor in view once this is drawn, whose rows are not where they were without it.
     pub fn seek_cursor(&mut self) {
-        (self.reveal, self.sought) = (true, true);
+        (self.reveal, self.at_cursor) = (true, true);
+    }
+
+    /// Goes on with what was shown until now, unless the text is another one.
+    pub fn keep(&mut self, old: Self) {
+        if self.original == old.original {
+            *self = old;
+        }
     }
 
     pub fn identical(&self, draft: &str) -> bool {
@@ -218,7 +225,7 @@ impl Display {
                 .state
                 .cursor
                 .char_range()
-                .filter(|r| self.sought || !r.is_empty())
+                .filter(|r| self.at_cursor || !r.is_empty())
                 .map(|r| output.galley.pos_from_cursor(r.primary).center().y);
             let changed = plan
                 .bands
@@ -227,7 +234,7 @@ impl Display {
                 .map(|b| b.top);
             if let Some(target) = selected.or(changed) {
                 let cursor = pos2(clip.center().x, origin.y + target);
-                if !clip.contains(cursor) {
+                if self.at_cursor || !clip.contains(cursor) {
                     ui.scroll_to_rect(
                         Rect::from_center_size(cursor, vec2(1., 1.)),
                         Some(egui::Align::Center),

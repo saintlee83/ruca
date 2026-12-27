@@ -1,5 +1,7 @@
 //! An editor-local view of uncommitted changes. The file tab, its actual
 //! input, undo stack, selection and save/close handlers stay in place.
+mod from_diff;
+pub(super) use from_diff::unsaved;
 mod layout;
 use super::{Desktop, Icon, Page, Tab, controls, egui, preview_find};
 use crate::{document::Document, job::Job, tabs::Tabs};
@@ -128,7 +130,8 @@ pub(crate) struct Mode {
     job: Option<Job<Head>>,
     head: Option<Result<Head, String>>,
     shown: bool,
-    /// The editor was sent to a place in the text while Git read.
+    /// The editor was sent to a place in the text, which shows once Git has read, and not the
+    /// first change.
     pub sought: bool,
 }
 
@@ -140,6 +143,15 @@ struct Head {
 }
 
 impl Mode {
+    /// Lets go of what a view out of sight does not need. It comes back where it was.
+    pub(crate) fn rest(&mut self) {
+        *self = Self {
+            shown: self.shown,
+            sought: self.sought,
+            ..Default::default()
+        };
+    }
+
     pub(super) fn prepare(
         &mut self,
         ui: &mut Ui,
@@ -157,7 +169,6 @@ impl Mode {
             // Only a displayed baseline consumes the initial reveal.
             let reveal = !self.shown;
             self.generation = Some(generation);
-            self.head = None;
             self.job = Some(Job::start(ui.ctx(), move || {
                 let original = editor::read(&root, &file)?;
                 let new = original.bytes.is_none();
@@ -173,7 +184,12 @@ impl Mode {
         }
         if let Some(result) = self.job.as_ref().and_then(Job::poll) {
             self.job = None;
-            self.head = Some(result.map_err(|e| e.to_string()));
+            let mut head = result.map_err(|e| e.to_string());
+            if let (Some(Ok(old)), Ok(new)) = (self.head.take(), &mut head) {
+                // The rows stay as they are laid out, as after a save.
+                new.display.keep(old.display);
+            }
+            self.head = Some(head);
         }
         let mut limited = false;
         ui.horizontal(|ui| {
