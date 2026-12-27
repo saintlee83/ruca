@@ -10,11 +10,7 @@ pub(crate) const FIXED: &[(&str, Modifiers, Key)] = &[
     ("Save file", COMMAND, Key::S),
     ("Preview Markdown", SHIFTED, Key::V),
     ("Send chat message", COMMAND, Key::Enter),
-    (
-        "Note on selected diff lines, or add selected chat text",
-        SHIFTED,
-        Key::A,
-    ),
+    ("Note on diff lines, or add chat text", SHIFTED, Key::A),
     ("Next change in a diff", Modifiers::NONE, Key::F7),
     ("Previous change in a diff", Modifiers::SHIFT, Key::F7),
     ("Delete the selected item", COMMAND, Key::Backspace),
