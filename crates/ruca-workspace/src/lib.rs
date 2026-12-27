@@ -24,6 +24,7 @@ pub mod jira;
 pub mod linear;
 pub use environments::{Environment, SshAddressMove};
 mod git;
+pub use git::adding::Watch;
 pub mod git_draft;
 pub mod github;
 pub mod gitlab;
@@ -409,7 +410,16 @@ impl Store {
         preset: Option<&str>,
         parent: Option<&lineage::CreateParent>,
     ) -> io::Result<Workspace> {
-        self.add_worktree(project, branch, destination, base, preset, parent, false)
+        self.add_worktree(
+            project,
+            branch,
+            destination,
+            base,
+            preset,
+            parent,
+            false,
+            None,
+        )
     }
 
     /// Orca's Existing branch: a worktree that checks out a local branch the repository
@@ -421,7 +431,32 @@ impl Store {
         destination: Option<&Path>,
         preset: Option<&str>,
     ) -> io::Result<Workspace> {
-        self.add_worktree(project, branch, destination, None, preset, None, true)
+        self.add_worktree(project, branch, destination, None, preset, None, true, None)
+    }
+
+    /// [`Self::create_worktree_on_branch`] for an `existing` branch, and else
+    /// [`Self::create_worktree_with`], with `watch` to follow its files.
+    #[allow(clippy::too_many_arguments)]
+    pub fn create_worktree_watched(
+        &self,
+        project: &Project,
+        branch: &str,
+        destination: Option<&Path>,
+        base: Option<&str>,
+        preset: Option<&str>,
+        existing: bool,
+        watch: &Watch<'_>,
+    ) -> io::Result<Workspace> {
+        self.add_worktree(
+            project,
+            branch,
+            destination,
+            base,
+            preset,
+            None,
+            existing,
+            Some(watch),
+        )
     }
 
     /// Where a new worktree goes when no destination is chosen, unless that name is taken: in
@@ -455,6 +490,7 @@ impl Store {
         preset: Option<&str>,
         parent: Option<&lineage::CreateParent>,
         existing: bool,
+        watch: Option<&Watch<'_>>,
     ) -> io::Result<Workspace> {
         let settings = self.repo_settings(&project.path)?;
         let dirs = preset
@@ -465,6 +501,10 @@ impl Store {
                     .ok_or_else(|| invalid("Unknown sparse preset"))
             })
             .transpose()?;
+        let files = git::adding::Files {
+            dirs: dirs.map(Vec::as_slice),
+            watch,
+        };
         let base = if existing {
             git::Start::Existing
         } else {
@@ -479,6 +519,7 @@ impl Store {
                 false,
                 base,
                 parent,
+                files,
             )?
         } else {
             if project.kind != ProjectKind::Git {
@@ -497,8 +538,11 @@ impl Store {
                 true,
                 base,
                 parent,
+                files,
             )?
         };
+        // The files are there already. This writes Git's own settings for them, or with an old Git
+        // deletes the other files.
         if let Some(dirs) = dirs {
             let set = (|| {
                 let _mutation = index::activity::begin_in(self.profile_dir(), &workspace.path)?;

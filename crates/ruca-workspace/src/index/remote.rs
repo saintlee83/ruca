@@ -3,6 +3,7 @@ mod failure;
 pub mod force;
 
 pub use failure::{Failure, brief, sentence, why};
+pub(crate) use failure::{listen, rest};
 
 use super::{check_oid, checkout, repository};
 use crate::{git, invalid};
@@ -288,6 +289,8 @@ pub(crate) fn stop(child: &mut Child) {
         let group = -(child.id() as i32);
         // SAFETY: the child is not reaped yet, so its group id is still its own.
         unsafe { libc::kill(group, libc::SIGTERM) };
+        // SAFETY: as above. What is halted hears the first signal once it goes on.
+        unsafe { libc::kill(group, libc::SIGCONT) };
         // Asked first, Git removes its lock files.
         if matches!(ended_within(child, Duration::from_secs(2)), Ok(Some(_))) {
             return;
@@ -297,6 +300,14 @@ pub(crate) fn stop(child: &mut Child) {
     }
     let _ = child.kill();
     let _ = child.wait();
+}
+
+/// Halts a child that leads its own process group, and the group with it, or lets them go on.
+#[cfg(unix)]
+pub(crate) fn halt(child: &Child, halted: bool) {
+    let signal = if halted { libc::SIGSTOP } else { libc::SIGCONT };
+    // SAFETY: as in [`stop`].
+    unsafe { libc::kill(-(child.id() as i32), signal) };
 }
 
 #[derive(Clone, Copy)]
@@ -399,6 +410,27 @@ pub fn review_head(
 /// `cached`.
 pub type Refreshed = (String, String, &'static str, Option<io::Error>);
 
+/// The remote among `names` that `short` begins with, as `origin/main` does, and its branch.
+fn remote_of<'a>(names: &'a str, short: &'a str) -> Option<(&'a str, &'a str)> {
+    names
+        .lines()
+        .filter_map(|name| Some((name, short.strip_prefix(name)?.strip_prefix('/')?)))
+        .max_by_key(|(name, _)| name.len())
+}
+
+/// Whether the user leaves the remote of `base` out of fetches that nobody asked it for, as Git
+/// does in `git fetch --all` and in the background.
+pub fn left_out(path: &Path, base: Option<&str>) -> bool {
+    let base = base.unwrap_or_default();
+    let names = lines(path, &["remote"]).unwrap_or_default();
+    let tracking = remote_of(&names, base.strip_prefix("refs/remotes/").unwrap_or(base));
+    let remote = tracking.map_or("origin", |(name, _)| name);
+    ["skipFetchAll", "skipDefaultUpdate"].iter().any(|key| {
+        let key = format!("remote.{remote}.{key}");
+        lines(path, &["config", "--type=bool", "--get", &key]).is_ok_and(|set| set == "true")
+    })
+}
+
 /// Refresh only the remote-tracking branch selected as a creation base.
 pub(crate) fn refresh_base(
     profile: &Path,
@@ -411,10 +443,7 @@ pub(crate) fn refresh_base(
     let full = base.strip_prefix("refs/remotes/");
     let short = full.unwrap_or(base);
     let names = lines(path, &["remote"])?;
-    let tracking = names
-        .lines()
-        .filter_map(|name| Some((name, short.strip_prefix(name)?.strip_prefix('/')?)))
-        .max_by_key(|(name, _)| name.len());
+    let tracking = remote_of(&names, short);
     let local = |reference: &str| -> io::Result<Refreshed> {
         let commit = resolve_base(project, reference)?;
         Ok((reference.to_owned(), commit, "local", None))

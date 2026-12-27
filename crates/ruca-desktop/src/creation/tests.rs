@@ -10,7 +10,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-fn git(path: &Path, args: &[&str]) -> io::Result<String> {
+pub(super) fn git(path: &Path, args: &[&str]) -> io::Result<String> {
     let out = Command::new("git")
         .current_dir(path)
         .args([
@@ -404,7 +404,8 @@ pub(super) fn preview(app: Desktop) -> Harness<'static, Desktop> {
 }
 
 #[test]
-fn an_explicit_cancel_during_checkout_keeps_files_and_skips_all_launches() -> io::Result<()> {
+fn an_explicit_cancel_after_the_files_are_written_keeps_them_and_skips_all_launches()
+-> io::Result<()> {
     let temp = tempfile::tempdir()?;
     let mut app = fixture(temp.path())?;
     let ctx = egui::Context::default();
@@ -414,6 +415,7 @@ fn an_explicit_cancel_during_checkout_keeps_files_and_skips_all_launches() -> io
     let path = made.path.clone();
     let progress = Progress::default();
     progress.begin(Phase::CheckingOut, &ctx)?;
+    progress.watching(&ctx, |watch| (watch.written)());
     request.opening.chat.as_mut().unwrap().text = "one".into();
     app.creation = Some(Creation {
         gone: vec![],
@@ -453,6 +455,111 @@ fn an_explicit_cancel_during_checkout_keeps_files_and_skips_all_launches() -> io
     assert!(app.workspaces.iter().any(|w| w.path == path));
     assert_eq!(fs::read_to_string(path.join("notes"))?, "local content");
     assert!(app.sessions.chats()?.list()?.is_empty());
+    Ok(())
+}
+
+#[cfg(unix)]
+#[test]
+fn a_cancelled_checkout_says_how_far_it_was_and_leaves_nothing() -> io::Result<()> {
+    let temp = tempfile::tempdir()?;
+    let mut app = fixture(temp.path())?;
+    let project = app.project.clone().unwrap();
+    let repo = &project.path;
+    // Git waits for this file while it writes the others.
+    let started = temp.path().join("started");
+    let smudge = format!("touch '{}'; sleep 600", started.display());
+    git(repo, &["config", "filter.slow.smudge", &smudge])?;
+    git(repo, &["config", "checkout.workers", "1"])?;
+    for i in 0..9 {
+        fs::write(repo.join(format!("file{i}")), "text")?;
+    }
+    fs::write(repo.join("slow"), "text")?;
+    fs::write(repo.join(".gitattributes"), "slow filter=slow\n")?;
+    git(repo, &["add", "."])?;
+    git(repo, &["commit", "-qm", "Slow"])?;
+    let branches = git(repo, &["for-each-ref", "refs/heads"])?;
+    let place = temp.path().join("made");
+    let mut request = asked(&app, "topic");
+    request.path = Some(place.clone());
+    let ctx = egui::Context::default();
+    app.start_creation(&ctx, request);
+    let mut h = preview(app);
+    let deadline = Instant::now() + Duration::from_secs(90);
+    while !started.exists() || h.query_by_label("Updating files 91% · topic").is_none() {
+        assert!(Instant::now() < deadline, "{:?}", h.state().creation_error);
+        std::thread::sleep(Duration::from_millis(5));
+        h.run_steps(1);
+    }
+    // As the list is read whenever another workspace is opened.
+    let app = h.state_mut();
+    app.workspaces = app.store.workspaces(&project, false)?;
+    app.rows_stale = false;
+    assert_eq!(app.workspaces.len(), 2);
+    h.get_by_label("Cancel creation").click();
+    h.run_steps(3);
+    let app = h.state_mut();
+    if let Some(job) = &app.creation {
+        assert!(job.progress.cancelled());
+    }
+    let ctx = egui::Context::default();
+    finish(app, &ctx);
+    assert_eq!(app.creation_error, None);
+    assert!(app.next.is_none() && !place.exists());
+    assert!(toast::said(&ctx)[0].contains("Workspace creation cancelled"));
+    assert_eq!(git(repo, &["for-each-ref", "refs/heads"])?, branches);
+    assert_eq!(app.store.workspaces(&project, false)?.len(), 1);
+    assert!(app.rows_stale, "it would stay in the list");
+    Ok(())
+}
+
+#[cfg(unix)]
+#[test]
+fn a_checkout_whose_workspace_was_opened_meanwhile_is_kept() -> io::Result<()> {
+    let temp = tempfile::tempdir()?;
+    let mut app = fixture(temp.path())?;
+    let project = app.project.clone().unwrap();
+    let repo = &project.path;
+    let (started, go) = (temp.path().join("started"), temp.path().join("go"));
+    let smudge = format!(
+        "touch '{}'; while [ ! -e '{}' ]; do sleep 0.05; done; cat",
+        started.display(),
+        go.display()
+    );
+    git(repo, &["config", "filter.slow.smudge", &smudge])?;
+    fs::write(repo.join("slow"), "text")?;
+    fs::write(repo.join(".gitattributes"), "slow filter=slow\n")?;
+    git(repo, &["add", "."])?;
+    git(repo, &["commit", "-qm", "Slow"])?;
+    let request = asked(&app, "topic");
+    app.start_creation(&egui::Context::default(), request);
+    let mut h = preview(app);
+    let deadline = Instant::now() + Duration::from_secs(90);
+    while !started.exists() {
+        assert!(Instant::now() < deadline, "{:?}", h.state().creation_error);
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    // As the list is read whenever another workspace is opened.
+    let app = h.state_mut();
+    app.workspaces = app.store.workspaces(&project, false)?;
+    app.select_workspace(repo.clone());
+    h.run_steps(2);
+    h.get_by_label("Cancel creation");
+    let app = h.state_mut();
+    let mut rows = app.workspaces.iter();
+    let topic = rows.find(|w| w.branch.as_deref() == Some("topic")).unwrap();
+    let topic = topic.path.clone();
+    app.select_workspace(topic.clone());
+    fs::write(topic.join("mine"), "work")?;
+    h.run_steps(2);
+    h.get_by_label("Cancel launch").click();
+    h.run_steps(3);
+    fs::write(go, "")?;
+    let ctx = egui::Context::default();
+    finish(h.state_mut(), &ctx);
+    assert_eq!(h.state().creation_error, None);
+    assert_eq!(fs::read_to_string(topic.join("mine"))?, "work");
+    assert_eq!(fs::read_to_string(topic.join("slow"))?, "text");
+    assert!(toast::said(&ctx)[0].contains("Workspace kept without launching"));
     Ok(())
 }
 
