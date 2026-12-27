@@ -65,6 +65,7 @@ fn finish_reads(h: &mut Window) {
             && review.counts_job.is_none()
             && review.commits_job.is_none()
             && review.sequence.is_none()
+            && !review.force_push.busy()
     });
 }
 
@@ -508,6 +509,7 @@ fn all_changes_applies_the_filter_and_tree_mode_to_both_sections() -> io::Result
 mod file_tabs;
 
 mod commit_scope;
+mod diverged;
 mod force_push;
 mod range_tests;
 mod totals;

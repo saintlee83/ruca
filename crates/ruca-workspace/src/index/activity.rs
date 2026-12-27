@@ -7,7 +7,7 @@ use sha2::{Digest, Sha256};
 use std::{
     fs::{self, File, TryLockError},
     io,
-    path::Path,
+    path::{Path, PathBuf},
     process::Command,
 };
 
@@ -176,14 +176,19 @@ pub fn mutation_in_flight(profile: &Path, worktree: &Path) -> io::Result<bool> {
     }
 }
 
-/// Inspect the selected checkout's per-worktree state without creating any Git locks.
-pub fn conflict_operation(worktree: &Path) -> io::Result<&'static str> {
+/// Git's own folder of a checkout.
+pub(super) fn admin(worktree: &Path) -> io::Result<PathBuf> {
     let out = git::checked(
         checkout(worktree)?
             .args(["rev-parse", "--absolute-git-dir"])
             .output()?,
     )?;
-    let admin = Path::new(git::git_line(&out)?);
+    Ok(git::git_line(&out)?.into())
+}
+
+/// Inspect the selected checkout's per-worktree state without creating any Git locks.
+pub fn conflict_operation(worktree: &Path) -> io::Result<&'static str> {
+    let admin = admin(worktree)?;
     let exists = |name: &str, directory| -> io::Result<bool> {
         match fs::symlink_metadata(admin.join(name)) {
             Ok(m) => Ok(if directory { m.is_dir() } else { m.is_file() }),
@@ -204,7 +209,13 @@ pub fn conflict_operation(worktree: &Path) -> io::Result<&'static str> {
     } else if exists("CHERRY_PICK_HEAD", false)? {
         Ok("cherry-pick")
     } else {
-        Ok("unknown")
+        // Between two commits, as after one that the user committed by hand.
+        let todo = fs::read(admin.join("sequencer/todo")).unwrap_or_default();
+        Ok(match todo.split(|byte| *byte == b' ').next() {
+            Some(b"revert") => "revert",
+            Some(b"pick") => "cherry-pick",
+            _ => "unknown",
+        })
     }
 }
 
@@ -216,6 +227,16 @@ pub(super) fn no_am(worktree: &Path, before: &str) -> io::Result<()> {
             "Finish or abort the git am in progress before {before}."
         ))),
         _ => Ok(()),
+    }
+}
+
+/// Refuses while any operation is stopped in the checkout.
+pub(super) fn nothing_stopped(worktree: &Path) -> io::Result<()> {
+    match conflict_operation(worktree)? {
+        "unknown" => Ok(()),
+        name => Err(crate::invalid(format!(
+            "Finish or abort the {name} in progress first."
+        ))),
     }
 }
 

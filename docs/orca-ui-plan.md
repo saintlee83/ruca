@@ -258,11 +258,11 @@ Visible panel; all Git operations exist in ruca_workspace::index — 13 tasks (S
 - ✓ [L] Open individual diffs from change rows with counts, icons and a context menu — `review/file.rs, workbench/file_diff.rs` — Click for a preview, double-click to keep the tab or use Alt-click for a side group.
 - ✓ [M] Multi-select changes with a bulk bar — `review.rs`
 - ✓ [M] Add the Commit split button, Cmd+Enter and failure dialogs — `review/recovery.rs`, `review/force_push.rs`, `index/remote/failure.rs` — Failed commits and failed post-commit pushes have separate recovery actions. Commit & Force Push and Force Push ask each time and name the commits they replace. A failed push, pull or fetch says why in one sentence with Git's own words, without credentials.
-- ✓ [M] Pick one smart remote action with reasons, Rebase from Base and pull policy — `review/pull_policy.rs` — The divergence panel copies terminal configuration commands and leaves the repository unchanged.
+- ✓ [M] Pick one smart remote action with reasons, Rebase from Base and pull policy — `review/remote_actions.rs, review/pull_policy.rs, index/remote/update.rs` — Pull and Sync follow Git's settings. Without one, the panel offers a merge or a rebase for this once. After a rebase of pushed commits the action is Force Push, which is offered only if nobody else loses a commit.
 - ✓ [M] Search local and remote branches in the branch picker with Orca's blockers — `review.rs`
 - ✓ [M] Add Uncommitted / All changes scope with Change Base Ref, and one commit as a scope — `review/base_ref.rs`, `review/commit_scope.rs`, `review/totals.rs` — The worktree keeps its comparison scope and selected reference. The lines of the shown scope split into source, tests and generated files.
 - ✓ [M] Add a Commits section to the panel with filter and menu — `review.rs, history.rs`
-- ✓ [M] Show the conflict status card, kind labels and confirm Abort — `review.rs sequence`
+- ✓ [M] Show the conflict status card, kind labels and confirm Abort — `review.rs sequence, review/paused.rs, index/paused.rs` — A stopped operation shows its step and commit and offers Continue, Retry, Skip and Abort. Skip and Abort name what is lost and ask.
 - ✓ [M] Expand submodule rows to their own changes — `review/submodules.rs` — Expand an initialized gitlink for read-only commit, index, working and untracked changes.
 - ✓ [S] Word Source Control's empty, too-many and error states with Retry — `review.rs`
 
