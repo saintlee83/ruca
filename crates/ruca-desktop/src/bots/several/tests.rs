@@ -467,7 +467,13 @@ fn a_click_elsewhere_saves_a_bots_name_and_escape_gives_it_up() -> io::Result<()
     click(&mut h, "Middle", Modifiers::NONE);
     assert!(h.state().renaming_bot.is_none());
     assert_eq!(name(), "Okapi");
-    // A syllable that is still typed is part of the name.
+    Ok(())
+}
+
+#[test]
+fn a_click_elsewhere_saves_the_syllable_that_is_still_typed() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let (mut h, [_, _, zebra]) = three(root.path())?;
     h.state_mut().renaming_bot = Some((zebra, String::new()));
     h.run_steps(3);
     let typing = egui::ImeEvent::Preedit("한".into());
@@ -475,7 +481,8 @@ fn a_click_elsewhere_saves_a_bots_name_and_escape_gives_it_up() -> io::Result<()
     h.input_mut().events.extend(typing);
     h.run_steps(2);
     click(&mut h, "Middle", Modifiers::NONE);
-    assert_eq!(name(), "한");
+    let name = h.state().sessions.chats()?.bot(zebra)?.role.name;
+    assert_eq!(name, "한");
     Ok(())
 }
 
