@@ -1,6 +1,6 @@
 //! What the REST pages of a pull request leave out: which review threads are resolved, the
-//! reactions of the selected account and whether it may edit the pull request. A change is
-//! checked, sent once and read back.
+//! reactions of the selected account, which comments are its own or hidden, and whether it may
+//! edit the pull request. A change is checked, sent once and read back.
 
 use super::{
     Header, Revision, access, invalid,
@@ -11,7 +11,7 @@ use crate::{accounts::Access, github::manage};
 use serde_json::{Value, json};
 use std::{collections::HashMap, io, path::Path};
 
-/// The comments and reviews whose reactions one call reads.
+/// The comments and reviews that one call reads.
 pub const LIMIT: usize = 100;
 /// Pages of 100 review threads.
 const THREAD_PAGES: usize = 30;
@@ -21,7 +21,10 @@ const THREADS: &str = r#"query RucaReviewThreads($owner:String!,$repo:String!,$n
     reviewThreads(first:100,after:$after){pageInfo{hasNextPage endCursor}
       nodes{id isResolved comments(first:1){nodes{id}}}}}}
 }"#;
-const REACTIONS: &str = "query($ids:[ID!]!){nodes(ids:$ids){id ... on Reactable{reactionGroups{content viewerHasReacted reactors{totalCount}}}}}";
+const NODES: &str = r#"query($ids:[ID!]!){nodes(ids:$ids){id
+  ... on Reactable{reactionGroups{content viewerHasReacted reactors{totalCount}}}
+  ... on Comment{viewerDidAuthor} ... on Updatable{viewerCanUpdate}
+  ... on Minimizable{isMinimized minimizedReason}}}"#;
 const NODE: &str = "query($id:ID!){node(id:$id){id ... on PullRequestReviewThread{isResolved} ... on Reactable{reactionGroups{content viewerHasReacted reactors{totalCount}}}}}";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -38,12 +41,23 @@ pub struct Reaction {
     pub mine: bool,
 }
 
+/// What GitHub says of a comment or review besides its text.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Note {
+    /// The account wrote it and may edit it.
+    pub own: bool,
+    /// Why GitHub hides it, such as "spam", or nothing if it does not say. None is not hidden.
+    pub hidden: Option<String>,
+}
+
 #[derive(Default)]
 pub struct Marks {
     /// By the node ID of the comment that starts the thread.
     pub threads: HashMap<String, Thread>,
     /// By the node ID of a comment or review.
     pub reactions: HashMap<String, Vec<Reaction>>,
+    /// By the node ID of a comment or review.
+    pub notes: HashMap<String, Note>,
     /// Whether the account may edit the title and the description. None is not known.
     pub may_edit: Option<bool>,
 }
@@ -76,6 +90,35 @@ fn reactions(node: &Value) -> Vec<Reaction> {
             })
         })
         .collect()
+}
+
+type Nodes = (HashMap<String, Vec<Reaction>>, HashMap<String, Note>);
+
+/// The reactions and notes of the first `LIMIT` of these comments and reviews.
+pub(in crate::github) fn read_nodes(
+    base: &str,
+    token: Option<&str>,
+    nodes: &[String],
+) -> io::Result<Nodes> {
+    let ids = &nodes[..nodes.len().min(LIMIT)];
+    let data = manage::graph_operation(base, NODES, None, json!({"ids":ids}), token)?;
+    let mut read = Nodes::default();
+    for node in data["nodes"].as_array().ok_or_else(incomplete)? {
+        // A comment deleted meanwhile is null.
+        let Some(id) = node["id"].as_str() else {
+            continue;
+        };
+        let note = Note {
+            own: node["viewerDidAuthor"] == true && node["viewerCanUpdate"] == true,
+            hidden: (node["isMinimized"] == true).then(|| {
+                let reason = node["minimizedReason"].as_str().unwrap_or_default();
+                reason.to_lowercase()
+            }),
+        };
+        read.0.insert(id.to_owned(), reactions(node));
+        read.1.insert(id.to_owned(), note);
+    }
+    Ok(read)
 }
 
 impl State {
@@ -157,14 +200,7 @@ impl Revision {
             }
         }
         if !nodes.is_empty() {
-            let ids = &nodes[..nodes.len().min(LIMIT)];
-            let data = manage::graph_operation(base, REACTIONS, None, json!({"ids":ids}), token)?;
-            for node in data["nodes"].as_array().ok_or_else(incomplete)? {
-                // A comment deleted meanwhile is null.
-                if let Some(id) = node["id"].as_str() {
-                    marks.reactions.insert(id.to_owned(), reactions(node));
-                }
-            }
+            (marks.reactions, marks.notes) = read_nodes(base, token, nodes)?;
         }
         Ok(marks)
     }
@@ -304,8 +340,11 @@ mod tests {
                     "nodes":[{"id":node,"isResolved":next,"comments":{"nodes":[{"id":format!("root-{node}")}]}}]}}}}})
             .to_string()
         };
-        let groups = json!({"data":{"nodes":[null,{"id":"C","reactionGroups":[
-            {"content":"EYES","viewerHasReacted":true,"reactors":{"totalCount":2}}]}]}});
+        let groups = json!({"data":{"nodes":[null,
+            {"id":"C","viewerDidAuthor":true,"viewerCanUpdate":true,"isMinimized":false,"reactionGroups":[
+                {"content":"EYES","viewerHasReacted":true,"reactors":{"totalCount":2}}]},
+            {"id":"D","viewerDidAuthor":false,"viewerCanUpdate":true,"isMinimized":true,
+                "minimizedReason":"SPAM"}]}});
         let steps = vec![
             (200, page("Owner/Repo", "T1", true)),
             (200, page("Owner/Repo", "T2", false)),
@@ -322,7 +361,14 @@ mod tests {
         assert_eq!(marks.threads["root-T2"].node, "T2");
         assert_eq!(marks.may_edit, Some(false));
         assert_eq!(marks.reactions["C"][0].count, 2);
-        assert!(marks.reactions["C"][0].mine && marks.reactions.len() == 1);
+        assert!(marks.reactions["C"][0].mine && marks.reactions.len() == 2);
+        // Someone with write access may edit the comments of others on GitHub, but not here.
+        let note = |own, hidden: Option<&str>| Note {
+            own,
+            hidden: hidden.map(str::to_owned),
+        };
+        assert_eq!(marks.notes["C"], note(true, None));
+        assert_eq!(marks.notes["D"], note(false, Some("spam")));
         let (other, _) = serve(vec![(200, page("other/repo", "T1", false))], read);
         assert!(other.is_err());
     }

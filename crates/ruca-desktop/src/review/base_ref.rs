@@ -419,7 +419,7 @@ impl Review {
                         worktree,
                         &source,
                         &files,
-                        show_tree,
+                        (&mut self.tree, show_tree),
                         active_file,
                         notes,
                     );

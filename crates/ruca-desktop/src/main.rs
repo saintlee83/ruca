@@ -1065,6 +1065,7 @@ struct Desktop {
     card_notices: BTreeMap<PathBuf, String>,
     /// The sort a drag switched from to Manual, which the toast's Back restores.
     manual_switch: Option<state::workspaces::Sort>,
+    held_order: sidebar::held_order::HeldOrder<sidebar::held_order::Workspaces>,
     /// The jump palette's text while it is open.
     palette: Option<String>,
     jump: sidebar::palette::State,
@@ -1113,6 +1114,8 @@ struct Desktop {
     tree_selection: Vec<PathBuf>,
     tree_anchor: Option<PathBuf>,
     tree_scroll: Option<PathBuf>,
+    /// The row that was asked for from elsewhere, until the tree lists it or cannot.
+    tree_sought: Option<PathBuf>,
     tree_keys: bool,
     /// The row where a range picked with Shift began, and the one it led to. It goes on only
     /// while that is still the last one picked or moved to.
@@ -1428,6 +1431,7 @@ impl Desktop {
             renaming: None,
             card_notices: BTreeMap::new(),
             manual_switch: None,
+            held_order: Default::default(),
             jump: Default::default(),
             recent_tabs: Default::default(),
             switcher: None,
@@ -1467,6 +1471,7 @@ impl Desktop {
             tree_selection: vec![],
             tree_anchor: None,
             tree_scroll: None,
+            tree_sought: None,
             tree_range: None,
             tree_row: 0,
             tree_keys: false,
@@ -1600,6 +1605,10 @@ impl Desktop {
                 .as_ref()
                 .is_some_and(|p| p.kind == ProjectKind::Git && same);
         self.projects = projects;
+        self.settings.end_trust(&self.projects);
+        let there = |path: &Path| self.projects.iter().any(|p| p.path == path);
+        self.unsaved_projects
+            .retain(|page| there(&page.project.path));
         self.groups = self.store.groups().unwrap_or_default();
         self.listings_stale = true;
         if let Some(project) = project.clone().filter(|_| stays) {
@@ -1717,11 +1726,12 @@ impl Desktop {
             self.renaming_entry = None;
             self.header_rename = None;
             self.tree_scroll = None;
+            self.tree_sought = None;
             self.tree_selection.clear();
             self.tree_anchor = None;
             self.tree_keys = false;
             // As in Orca, what was done in the last workspace is not undone in this one.
-            self.tree_history = Default::default();
+            self.tree_history.end();
         }
         // The file palette lists the workspace it was opened in.
         self.quick_open = None;
@@ -3108,9 +3118,11 @@ impl Desktop {
                         ui.add_space(8.0);
                         let (mut destination, mut note_field) = (None, None);
                         // Orca opens Advanced for a setup choice that is still to be made.
-                        let ask = setup.as_mut().is_some_and(|choice| {
+                        let unasked = |choice: &mut SetupChoice| {
                             !std::mem::replace(&mut choice.seen, true) && !choice.trust
-                        });
+                        };
+                        let ask = setup.as_mut().is_some_and(unasked);
+                        let ask = source.issue_choice().is_some_and(unasked) || ask;
                         let header = egui::CollapsingHeader::new("Advanced").open(ask.then_some(true));
                         controls::section(ui, header, "new-worktree-advanced", |ui| {
                                 // Orca's Branch for this worktree: a new one, or one there is.
@@ -3153,6 +3165,7 @@ impl Desktop {
                                 if let Some(choice) = setup {
                                     creation::setup_rows(ui, choice, source.review_head, agent.is_some());
                                 }
+                                source.issue_rows(ui);
                                 let saved = self.store.repo_settings(&form_project.path).unwrap_or_default();
                                 let usual = settings::worktree_location::usual(&self.settings, saved.worktree_folder.as_deref());
                                 let presets = saved.sparse_presets;
@@ -3507,7 +3520,15 @@ impl Desktop {
                                                     );
                                                 }
                                             }
-                                            let (opening, argv, title) = creation::Opening::prepare(chat, setup.as_ref(), *agent, argv);
+                                            if let (Some(key), Some(choice)) = (key, source.issue_choice()) {
+                                                let kept = &mut self.settings.issue_commands;
+                                                kept.remove(key);
+                                                if choice.trust && choice.run {
+                                                    kept.insert(key.to_owned(), choice.script.clone());
+                                                }
+                                            }
+                                            let (mut opening, argv, title) = creation::Opening::prepare(chat, setup.as_ref(), *agent, argv);
+                                            opening.issue = source.issue_line();
                                             create = Some(NewWorktree {
                                                 opening,
                                                 source: source.clone(),
@@ -3850,9 +3871,8 @@ impl Desktop {
         // The source control panel and the changes tab both read these.
         self.review.upstream = self.settings.compare_upstream;
         self.review.staged_first = self.settings.staged_first;
-        self.review.commit_agent = self.commit_agent();
-        let agent = self.review.commit_agent.clone();
-        pulls::Writing::begin_frame(ctx, agent, &self.settings);
+        let project = self.project.as_ref().map(|p| p.path.clone());
+        self.lend_writing(ctx, project.as_deref());
         let s = &self.settings;
         let [r, g, b] = s.sidebar_tint;
         theme::set_sidebar_tint(
@@ -6329,6 +6349,7 @@ mod tests {
             harness.state_mut().settings_project = Some(sidebar::ProjectPage {
                 icon: Default::default(),
                 setup: Default::default(),
+                own: Default::default(),
                 mcp: Default::default(),
                 project: project.clone(),
                 bare: false,
@@ -8772,6 +8793,7 @@ mod tests {
             harness.state_mut().settings_project = Some(sidebar::ProjectPage {
                 icon: Default::default(),
                 setup: Default::default(),
+                own: Default::default(),
                 mcp: Default::default(),
                 project: project.clone(),
                 bare: false,

@@ -1,7 +1,7 @@
 //! Context menus belong to a tab in one workspace. Resolving the action
 //! against that strip keeps a menu above a neighboring pane from targeting it.
 use super::{
-    Command, Desktop, Icon, Path, TAB_COLORS, Tab, Ui, Uuid, controls, egui, parse_hex,
+    Command, Desktop, Icon, Path, PathBuf, TAB_COLORS, Tab, Ui, Uuid, controls, egui, parse_hex,
     shortcuts::{self, Chords},
     tab_closing::Scope,
     theme,
@@ -23,6 +23,7 @@ pub(super) enum Action {
     RegenerateName,
     Preview,
     Browser,
+    Explorer(PathBuf),
     Beside(bool),
     Move(usize),
     Color(Option<&'static str>),
@@ -419,7 +420,10 @@ pub(super) fn show(
                 .or(action);
                 if let Tab::Diff(view) = tab {
                     ui.separator();
-                    crate::review::file::path_menu(ui, workspace, &view.target.path);
+                    let path = &view.target.path;
+                    if crate::review::file::path_menu(ui, workspace, path) {
+                        action = Some(Action::Explorer(PathBuf::from(path)));
+                    }
                 }
                 if let Some(path) = file {
                     action = file_actions(ui, workspace, path).or(action);
@@ -565,6 +569,7 @@ impl Desktop {
             Action::Pin(false) => tabs.unpin(index),
             Action::Duplicate => tabs.duplicate_browser(&tabs.list[index].key(), &self.browser),
             Action::OpenExternal(url) => crate::browser::open_external(ctx, &url),
+            Action::Explorer(file) => self.show_in_explorer(ctx, workspace, file),
             Action::CopyId => {
                 let chat = self
                     .chat_panes

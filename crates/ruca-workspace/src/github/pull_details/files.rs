@@ -87,7 +87,7 @@ fn compared(versions: [&[u8]; 2], objects: [Option<&str>; 2]) -> io::Result<Chan
     }
     let mut git = comparison::command(dir.path());
     git.args(["diff", "--no-ext-diff", "--no-textconv", "--no-color"]);
-    git.args(file::AROUND).args(ids.split_whitespace());
+    file::around(&mut git).args(ids.split_whitespace());
     bounded_output(git)
 }
 

@@ -14,6 +14,7 @@ pub(crate) mod sections;
 mod shared_commit;
 mod submodules;
 mod totals;
+mod tree;
 use crate::controls::{self, RowFill};
 use crate::diff::{DiffView, Note, Preview, Stack, edit::Edit, pointer_held, preview_of};
 use crate::history::History;
@@ -37,7 +38,7 @@ use ruca_workspace::index::{
 };
 use ruca_workspace::{ChangeView, Changes, Store, commit_staged, read_changes, stage_paths};
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     io,
     path::{Path, PathBuf},
     sync::{
@@ -1039,6 +1040,8 @@ pub enum Activation {
     Changes,
     Diff(file::Request),
     File(PathBuf),
+    /// The file's row in the explorer, or the folder it was deleted from.
+    Explorer(PathBuf),
     /// Orca's Open in Orca Browser, for a changed page, by its full path.
     Browser(PathBuf),
     /// Orca's Open Markdown Preview, for a changed Markdown file.
@@ -1095,6 +1098,7 @@ pub struct Review {
     pub commit_agent: Option<CommitAgent>,
     /// Orca's folded sections, by title.
     folded: std::collections::HashSet<&'static str>,
+    tree: tree::Folds,
     /// Orca's Clear Notes waits to be confirmed.
     clearing_notes: bool,
     /// Local review choices never change the project or a Git branch.
@@ -1171,6 +1175,8 @@ pub enum Ask {
     Preview(PathBuf),
     /// A line of a changed file to go on with in the editor.
     Edit(Edit),
+    /// The file's row in the explorer.
+    Explorer(PathBuf),
 }
 
 /// Capture the exact submitted note versions. A later edit or removal must
@@ -1274,6 +1280,7 @@ impl Default for Review {
             commit_agent: None,
             folded: Default::default(),
             leaving: None,
+            tree: Default::default(),
             branch_query: String::new(),
             commits: vec![],
             picked: vec![],
@@ -2218,6 +2225,7 @@ impl Review {
                             if !selection.all_changes {
                                 self.no_matches(ui);
                             }
+                            self.picked.clear();
                             return;
                         }
                         let mut groups = vec![
@@ -2229,38 +2237,57 @@ impl Review {
                             groups.reverse();
                         }
                         groups.insert(0, ("Conflicts", ChangeView::Unstaged, &conflicted));
-                        // Orca's bulk bar for the changes picked.
+                        let groups: Vec<_> = groups.into_iter().map(|(title, view, entries)| {
+                            let paths: Vec<_> = entries.iter().map(|e| e.path.as_str()).collect();
+                            (title, view, entries, self.tree.rows(title, &paths, *show_tree))
+                        }).collect();
+                        // What is folded away or filtered out is not meant any more.
                         if !self.picked.is_empty() {
-                            let paths_of = |wanted: ChangeView| -> Vec<PathBuf> {
-                                self.picked
-                                    .iter()
-                                    .filter(|(_, v)| *v == wanted)
-                                    .flat_map(|(path, _)| {
-                                        let section = if wanted == ChangeView::Staged {
-                                            &status.staged
-                                        } else {
-                                            &status.unstaged
-                                        };
-                                        section.iter().find(|e| e.path == *path)
-                                            .map(Entry::paths)
-                                            .unwrap_or_default()
+                            let shown = |wanted: ChangeView| -> HashSet<&str> {
+                                groups.iter()
+                                    .filter(|(title, view, ..)| *view == wanted && !self.folded.contains(title))
+                                    .flat_map(|(.., rows)| rows)
+                                    .filter_map(|row| match row {
+                                        tree::Row::File { path, .. } => Some(*path),
+                                        tree::Row::Folder(_) => None,
                                     })
                                     .collect()
                             };
-                            let (to_stage, to_unstage) = (paths_of(ChangeView::Unstaged), paths_of(ChangeView::Staged));
+                            let (staged, unstaged) = (shown(ChangeView::Staged), shown(ChangeView::Unstaged));
+                            self.picked.retain(|(path, view)| {
+                                let shown = if *view == ChangeView::Staged { &staged } else { &unstaged };
+                                shown.contains(path.as_str())
+                            });
+                        }
+                        // Orca's bulk bar for the changes picked.
+                        if !self.picked.is_empty() {
+                            // Staging a conflict would settle it, markers and all.
+                            let files_of = |wanted: ChangeView| -> Vec<&Entry> {
+                                let picked: HashSet<_> = self.picked.iter()
+                                    .filter(|(_, v)| *v == wanted)
+                                    .map(|(path, _)| path)
+                                    .collect();
+                                let section = if wanted == ChangeView::Staged { &status.staged } else { &status.unstaged };
+                                section.iter()
+                                    .filter(|e| picked.contains(&e.path) && e.target().is_some() && e.conflict.is_none())
+                                    .collect()
+                            };
+                            let (to_stage, to_unstage) = (files_of(ChangeView::Unstaged), files_of(ChangeView::Staged));
+                            // A renamed file has two.
+                            let paths = |files: &[&Entry]| files.iter().flat_map(|e| e.paths()).collect();
                             ui.add_space(6.0);
                             ui.horizontal(|ui| {
                                 ui.label(egui::RichText::new(format!("{} selected", self.picked.len())).size(12.0));
                                 if !to_stage.is_empty()
                                     && ui.add_enabled(!working, egui::Button::new(format!("Stage ({})", to_stage.len()))).clicked()
                                 {
-                                    request = Some(Op::Stage(to_stage.clone()));
+                                    request = Some(Op::Stage(paths(&to_stage)));
                                     clear_picked = true;
                                 }
                                 if !to_unstage.is_empty()
                                     && ui.add_enabled(!working, egui::Button::new(format!("Unstage ({})", to_unstage.len()))).clicked()
                                 {
-                                    request = Some(Op::Unstage(to_unstage.clone()));
+                                    request = Some(Op::Unstage(paths(&to_unstage)));
                                     clear_picked = true;
                                 }
                                 if controls::small_icon_button(ui, Icon::Close, "Clear selection").clicked() {
@@ -2268,7 +2295,8 @@ impl Review {
                                 }
                             });
                         }
-                        for (title, view, entries) in groups {
+                        for (title, view, entries, rows) in &groups {
+                            let (title, view) = (*title, *view);
                             if entries.is_empty() {
                                 continue;
                             }
@@ -2356,23 +2384,22 @@ impl Review {
                             if folded {
                                 continue;
                             }
-                            let mut last_folder: Option<&str> = None;
-                            for entry in entries {
-                                // Orca's tree: a row for each folder ahead of its files.
-                                let folder = entry.path.rsplit_once('/').map_or("", |(d, _)| d);
-                                if *show_tree && !folder.is_empty() && last_folder != Some(folder) {
-                                    last_folder = Some(folder);
-                                    let rect = if out_of_view(ui, entries.len(), 22.0) {
-                                        Rect::NOTHING
-                                    } else {
-                                        Self::folder_row(ui, folder, fill, &p)
-                                    };
-                                    if crate::focus::within(ui, rect) && !working {
-                                        let within = format!("{folder}/");
-                                        let rows = || entries.iter().filter(|e| e.path.starts_with(&within));
-                                        let inside: Vec<PathBuf> = rows().flat_map(Entry::paths).collect();
+                            for (place, row) in rows.iter().enumerate() {
+                                let (entry, depth) = match row {
+                                    tree::Row::File { at, depth, .. } => (&entries[*at], *depth),
+                                    tree::Row::Folder(folder) => {
+                                    let drawn = self.tree.folder(ui, (worktree, title), rows, place, fill);
+                                    if let Some(rect) = drawn && crate::focus::within(ui, rect) && !working {
+                                        // Orca hides these while a filter leaves files out. Here
+                                        // they say how many they mean.
+                                        let within = format!("{}/", folder.path);
+                                        let inside = || folder.files.iter().map(|at| &entries[*at]);
+                                        let paths = || inside().flat_map(Entry::paths).collect();
+                                        let named = inside().filter(|e| e.target().is_some()).count();
+                                        let said = |verb, count| format!("{verb} {} in {}", tree::files(count), folder.path);
                                         let mut actions = ui.new_child(
                                             egui::UiBuilder::new()
+                                                .id_salt((worktree, title, folder.path))
                                                 .max_rect(Rect::from_min_max(
                                                     pos2(rect.right() - 70.0, rect.top()),
                                                     pos2(rect.right() - 4.0, rect.bottom()),
@@ -2380,26 +2407,35 @@ impl Review {
                                                 .layout(Layout::right_to_left(Align::Center)),
                                         );
                                         if view == ChangeView::Staged {
-                                            if controls::small_icon_button(&mut actions, Icon::Minus, "Unstage folder").clicked() {
-                                                request = Some(Op::Unstage(inside));
+                                            if named > 0
+                                                && controls::small_icon_button(&mut actions, Icon::Minus, &said("Unstage", named)).clicked()
+                                            {
+                                                request = Some(Op::Unstage(paths()));
                                             }
                                         } else if title != "Conflicts" {
-                                            if controls::small_icon_button(&mut actions, Icon::Plus, "Stage folder").clicked() {
-                                                request = Some(Op::StageAll(Some(inside)));
-                                            }
-                                            if rows().any(|e| self.submodules.discardable(e))
-                                                && controls::small_icon_button(&mut actions, Icon::Undo, "Discard folder").clicked()
+                                            if named > 0
+                                                && controls::small_icon_button(&mut actions, Icon::Plus, &said("Stage", named)).clicked()
                                             {
-                                                let mut discard = self.submodules.discard(rows());
+                                                request = Some(Op::StageAll(Some(paths())));
+                                            }
+                                            let gone = inside().filter(|e| self.submodules.discardable(e)).count();
+                                            if gone > 0
+                                                && controls::small_icon_button(&mut actions, Icon::Undo, &said("Discard", gone)).clicked()
+                                            {
+                                                let mut discard = self.submodules.discard(inside());
                                                 let within = |name: &&String| name.starts_with(&within);
                                                 discard.kept.extend(status.nested.iter().filter(within).cloned());
                                                 self.discarding = Some(discard);
                                             }
                                         }
                                     }
-                                }
+                                    continue;
+                                    }
+                                };
                                 let module = self.submodules.key(entry, view);
-                                if module.is_none() && out_of_view(ui, entries.len(), 24.0) {
+                                if module.is_none() && !self.tree.wants(ui.ctx(), title, row)
+                                    && out_of_view(ui, rows.len(), 24.0)
+                                {
                                     continue;
                                 }
                                 // A tracked change has a diff to show even when its file is gone.
@@ -2415,6 +2451,7 @@ impl Review {
                                 let (rect, response) = ui.push_id(identity, |ui| {
                                     controls::row(ui, 24.0, picked || active.is_some(), true, fill, &label)
                                 }).inner;
+                                self.tree.keys(title, rows, place, &response);
                                 let response = if entry.openable && comparison::file::valid_path(&entry.path) {
                                     crate::workbench::file_drop::row(response, worktree, Path::new(&entry.path), None)
                                 } else { response };
@@ -2426,14 +2463,11 @@ impl Review {
                                     theme::mono(12.0),
                                     code_color(&p, entry.code),
                                 );
-                                let (directory, name) = match entry.path.rsplit_once('/') {
-                                    Some((directory, name)) if !name.is_empty() => {
-                                        (directory, name)
-                                    }
-                                    _ => ("", entry.path.as_str()),
-                                };
-                                let nested = *show_tree && !directory.is_empty();
-                                let left = rect.left() + 8.0 + if nested { 18.0 } else { 0.0 };
+                                // A repository that Git does not look into ends in a slash.
+                                let directory = entry.path.trim_end_matches('/').rsplit_once('/');
+                                let directory = directory.map_or("", |(directory, _)| directory);
+                                let name = entry.path[directory.len()..].trim_start_matches('/');
+                                let left = rect.left() + 8.0 + if *show_tree { tree::beside_folders(rect, depth) } else { 0.0 };
                                 let left = if let Some(key) = &module {
                                     self.submodules.disclosure(ui, key, rect, left);
                                     left + 18.0
@@ -2607,10 +2641,12 @@ impl Review {
                                             ui.close();
                                         }
                                     }
-                                    file::path_menu(ui, worktree, &entry.path);
+                                    if file::path_menu(ui, worktree, &entry.path) {
+                                        activation = Some(Activation::Explorer(PathBuf::from(&entry.path)));
+                                    }
                                 });
                                 // The tree names the folder on its own row.
-                                if !nested {
+                                if !*show_tree {
                                     controls::text(
                                         ui,
                                         pos2(left + used + 8.0, middle),
@@ -2641,13 +2677,12 @@ impl Review {
                                     let key = (entry.path.clone(), view);
                                     if held.shift
                                         && let Some(from) = self.picked_anchor.as_ref().filter(|(_, v)| *v == view)
-                                        && let Some(a) = entries.iter().position(|e| e.path == from.0)
-                                        && let Some(b) = entries.iter().position(|e| e.path == entry.path)
+                                        && let Some(a) = rows.iter().position(|row| matches!(row, tree::Row::File { path, .. } if *path == from.0))
                                     {
-                                        let (a, b) = (a.min(b), a.max(b));
-                                        for e in &entries[a..=b] {
-                                            if !self.picked.iter().any(|(p, v)| *p == e.path && *v == view) {
-                                                self.picked.push((e.path.clone(), view));
+                                        for row in &rows[a.min(place)..=a.max(place)] {
+                                            let tree::Row::File { path, .. } = row else { continue };
+                                            if !self.picked.iter().any(|(p, v)| p == path && *v == view) {
+                                                self.picked.push(((*path).to_owned(), view));
                                             }
                                         }
                                     } else if let Some(at) = self.picked.iter().position(|k| *k == key) {
@@ -3026,26 +3061,6 @@ impl Review {
     fn no_matches(&self, ui: &mut Ui) {
         let q = self.filter.trim();
         controls::empty_state(ui, &format!("No changed files match \"{q}\""));
-    }
-
-    fn folder_row(ui: &mut Ui, folder: &str, fill: RowFill, p: &Palette) -> Rect {
-        let (rect, _) = controls::row(ui, 22.0, false, true, fill, folder);
-        let middle = rect.center().y;
-        icons::paint(
-            ui.painter(),
-            Rect::from_center_size(pos2(rect.left() + 14.0, middle), vec2(13.0, 13.0)),
-            Icon::Folder,
-            p.muted_foreground,
-        );
-        controls::text(
-            ui,
-            pos2(rect.left() + 26.0, middle),
-            rect.width() - 100.0,
-            folder,
-            theme::sans(12.5),
-            p.muted_foreground,
-        );
-        rect
     }
 
     fn fold_button(

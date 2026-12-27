@@ -201,14 +201,10 @@ impl Desktop {
                     .muted_workspaces
                     .iter()
                     .any(|m| Path::new(m) == w.path);
-                let (working, unseen) = self.session_marks(&w.path);
-                card.working = working;
-                card.unread |= unseen;
-                card.last_activity = self.last_activity(&w.path).max(
-                    self.workspace_details(project, &w.path)
-                        .and_then(|details| details.creation)
-                        .map(|c| c.created_at_ms),
-                );
+                let key = self.sort_key(project, w, meta);
+                (card.working, card.unread) = (key.working, key.unread);
+                card.last_activity = key.latest;
+                card.held = self.held_key(project, &w.path);
                 if pins.contains(w.path.as_path()) {
                     let pinned = buckets.entry(Lane::Pinned).or_default();
                     if !self.settings.cards.repeat_pinned {
@@ -296,14 +292,7 @@ impl Desktop {
         let mut rows = project_rows(&self.projects, &self.groups, &self.collapsed, &excluded);
         if self.settings.project_order_recent {
             by_recency(&mut rows, |index| {
-                let latest = self
-                    .listed(&self.projects[index])
-                    .0
-                    .iter()
-                    .filter_map(|w| self.last_activity(&w.path))
-                    .max()
-                    .unwrap_or_default();
-                u64::MAX - latest
+                u64::MAX - self.project_visited(&self.projects[index])
             });
         }
         (rows, excluded)

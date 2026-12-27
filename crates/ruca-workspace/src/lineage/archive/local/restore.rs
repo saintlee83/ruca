@@ -99,6 +99,7 @@ impl Store {
                     self.profile_dir(),
                     &p.path,
                     &mut add,
+                    None,
                 )?;
                 checked(
                     add.args(git::adding::workers(&p.path))

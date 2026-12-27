@@ -75,6 +75,7 @@ impl ProjectPage {
     fn changed(&self, settings: &Settings) -> bool {
         self.saved.as_ref().is_some_and(|s| *s != self.fields())
             || self.setup.dirty
+            || self.own.dirty()
             || self.icon.changed(settings, &self.project)
     }
 }
@@ -87,6 +88,7 @@ pub(crate) struct Saving {
     chosen: bool,
     /// Set in the window once the rest is saved.
     setup: super::setup::Editor,
+    own: super::rules::Editor,
     icon: marks::Editor,
     /// The page, when it was left meanwhile.
     page: Option<ProjectPage>,
@@ -196,6 +198,7 @@ impl Desktop {
     ) -> io::Result<()> {
         page.icon.validate()?;
         page.setup.validate()?;
+        page.own.validate()?;
         let fields = page.fields();
         let edited = |saved: &Fields| saved.2 != fields.2;
         let chosen = trusted || page.saved.as_ref().is_none_or(edited);
@@ -206,11 +209,14 @@ impl Desktop {
         // Another window or the CLI can have chosen a folder since the page was opened.
         let moved = page.saved.as_ref().is_none_or(|saved| saved.4 != location);
         let location = moved.then_some(location);
+        let own = page.own.submit();
+        let stored = own.clone();
         self.saving_projects.push(Saving {
             project,
             fields,
             chosen,
             setup: page.setup.submit(),
+            own,
             icon: page.icon.submit(),
             page: None,
             job: Job::start(ctx, move || {
@@ -228,7 +234,8 @@ impl Desktop {
                     formatter,
                     &presets,
                     location,
-                )
+                )?;
+                stored.save(&store, &of.path)
             }),
         });
         Ok(())
@@ -262,6 +269,7 @@ impl Desktop {
         if let Err(e) = result {
             if let Some(page) = shown {
                 page.setup.dirty |= saving.setup.dirty;
+                page.own.take_back(&saving.own);
                 page.formatter.changed |= e.to_string() == REPLACED;
             }
             match left {
@@ -271,6 +279,7 @@ impl Desktop {
             return;
         }
         saving.setup.apply(&mut self.settings, &saving.project);
+        saving.own.apply(&mut self.settings, &saving.project);
         saving.icon.apply(&mut self.settings, &saving.project);
         // Not a refresh, which opens the workspace again and asks about unsaved files.
         let name = saving.fields.0.trim();

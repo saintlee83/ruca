@@ -539,6 +539,7 @@ pub(super) fn read_error(ui: &mut egui::Ui, error: &std::io::Error) -> bool {
         .inner
 }
 
+pub(crate) mod comments;
 mod create;
 pub(crate) mod details;
 pub(crate) mod images;

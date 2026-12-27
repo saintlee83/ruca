@@ -12,7 +12,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-type Window = Harness<'static, Desktop>;
+pub(super) type Window = Harness<'static, Desktop>;
 
 fn git(path: &Path, args: &[&str]) -> io::Result<()> {
     let out = Process::new("git")
@@ -40,7 +40,7 @@ fn listing(app: &Desktop, project: &Project) -> io::Result<Listing> {
         ..Default::default()
     })
 }
-fn fixture(dir: &Path) -> io::Result<Desktop> {
+pub(super) fn fixture(dir: &Path) -> io::Result<Desktop> {
     let repo = dir.join("repo");
     fs::create_dir(&repo)?;
     git(&repo, &["init", "-q", "-b", "main"])?;
@@ -101,28 +101,30 @@ fn fixture(dir: &Path) -> io::Result<Desktop> {
     Ok(app)
 }
 
-fn paint(app: Desktop) -> Window {
-    let mut h = Harness::builder().with_size(vec2(322., 980.)).build_state(
-        |ctx, app: &mut Desktop| {
-            let p = theme::palette(ctx);
-            egui::CentralPanel::default().show(ctx, |ui| {
-                app.project_list(
-                    ui,
-                    &p,
-                    RowFill {
-                        hover: p.hover(p.sidebar),
-                        current: p.sidebar_accent,
-                    },
-                );
-            });
-        },
-        app,
-    );
+/// The list of projects and workspaces, alone in the window.
+pub(crate) fn cards(ctx: &egui::Context, app: &mut Desktop) {
+    let p = theme::palette(ctx);
+    egui::CentralPanel::default().show(ctx, |ui| {
+        app.project_list(
+            ui,
+            &p,
+            RowFill {
+                hover: p.hover(p.sidebar),
+                current: p.sidebar_accent,
+            },
+        );
+    });
+}
+
+pub(super) fn paint(app: Desktop) -> Window {
+    let mut h = Harness::builder()
+        .with_size(vec2(322., 980.))
+        .build_state(cards, app);
     configure_style(&h.ctx);
     h.run_steps(4);
     h
 }
-fn path(h: &Window, branch: &str) -> PathBuf {
+pub(super) fn path(h: &Window, branch: &str) -> PathBuf {
     h.state()
         .workspaces
         .iter()
@@ -134,14 +136,14 @@ fn path(h: &Window, branch: &str) -> PathBuf {
 fn meta<'a>(h: &'a Window, branch: &str) -> &'a Metadata {
     &h.state().metadata[&path(h, branch)]
 }
-fn point(h: &Window, label: &str) -> Pos2 {
+pub(super) fn point(h: &Window, label: &str) -> Pos2 {
     h.get_all_by_label(label)
         .find(|n| n.accesskit_node().role() == egui::accesskit::Role::Button)
         .unwrap_or_else(|| panic!("missing card or header {label}"))
         .rect()
         .center()
 }
-fn pointer(h: &mut Window, pos: Pos2, pressed: Option<bool>) {
+pub(super) fn pointer(h: &mut Window, pos: Pos2, pressed: Option<bool>) {
     h.input_mut().events.push(Event::PointerMoved(pos));
     if let Some(pressed) = pressed {
         h.input_mut().events.push(Event::PointerButton {
@@ -905,6 +907,7 @@ fn detailed_cards_render_only_enabled_project_names_links_and_pr_titles() -> io:
         WorkspaceDetails {
             creation: None,
             identity: None,
+            unnamed: None,
             links: vec![
                 Reference::parse("https://github.com/acme/app/issues/42")?,
                 Reference::parse("https://linear.app/acme/issue/APP-12")?,

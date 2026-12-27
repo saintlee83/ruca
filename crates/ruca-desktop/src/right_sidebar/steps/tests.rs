@@ -2,7 +2,11 @@ use super::super::put_back::tests::{Window, redo, throw, thrown, undo, visit, wi
 use super::*;
 use crate::Store;
 use egui_kittest::kittest::Queryable;
-use std::{fs, io};
+use std::{
+    fs, io,
+    sync::Arc,
+    time::{Duration, Instant},
+};
 
 fn rename(h: &mut Window, from: &str, name: &str) -> io::Result<()> {
     let workspace = h.state().workspace.clone().unwrap();
@@ -206,6 +210,70 @@ fn a_change_while_the_dialog_is_open_keeps_the_file_and_ends_the_redo() -> io::R
     );
     undo(&mut h);
     assert_eq!((paths(&dir).len(), error(&h)), (3, ""));
+    Ok(())
+}
+
+#[test]
+fn the_dialog_of_redo_still_looks_once_the_list_ended_or_a_part_is_done() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let (mut h, dir, trash) = window(root.path())?;
+    let refused = |h: &Window| {
+        let told = error(h).contains("Redo does not delete notes");
+        assert!(told && h.state().prompt.is_none(), "{}", error(h));
+    };
+    // Files from another app arrive while the question is open. Undo does not cover them.
+    throw(&mut h, &["notes"])?;
+    undo(&mut h);
+    redo(&mut h);
+    let from = root.path().join("dropped");
+    fs::write(&from, "dropped")?;
+    let ctx = h.ctx.clone();
+    h.state_mut()
+        .import_entries(&ctx, &dir, vec![from], PathBuf::new())?;
+    let deadline = Instant::now() + Duration::from_secs(90);
+    while h.state().tree_can_redo() {
+        assert!(Instant::now() < deadline, "the files never arrived");
+        std::thread::sleep(Duration::from_millis(5));
+        h.run_steps(1);
+    }
+    fs::write(dir.join("notes"), "written while the dialog was open")?;
+    confirm(&mut h);
+    refused(&h);
+    assert_eq!(fs::read_dir(&trash)?.count(), 0);
+
+    // One of two could not go at first. The other can still be undone.
+    throw(&mut h, &["docs", "notes"])?;
+    undo(&mut h);
+    redo(&mut h);
+    let working = h.state().bin.clone();
+    let bin = working.clone();
+    h.state_mut().bin = Arc::new(move |folder, path| match path.ends_with("notes") {
+        true => Err(io::Error::other("busy")),
+        false => bin(folder, path),
+    });
+    confirm(&mut h);
+    assert!(error(&h).contains("busy"), "{}", error(&h));
+    fs::write(dir.join("notes"), "and once more, longer")?;
+    confirm(&mut h);
+    refused(&h);
+    assert_eq!(
+        (paths(&dir), can(&h)),
+        (vec!["dropped".into(), "notes".into()], (true, false))
+    );
+    undo(&mut h);
+    assert_eq!((paths(&dir).len(), error(&h)), (4, ""));
+
+    // Without a change it goes, and Undo has it, also after the list ended.
+    h.state_mut().bin = working;
+    throw(&mut h, &["notes"])?;
+    undo(&mut h);
+    redo(&mut h);
+    h.state_mut().tree_history.end();
+    confirm(&mut h);
+    assert_eq!(
+        (dir.join("notes").exists(), can(&h)),
+        (false, (true, false))
+    );
     Ok(())
 }
 

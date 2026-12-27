@@ -11,6 +11,7 @@ mod line_comment;
 mod marks;
 mod merge;
 mod people;
+mod picks;
 mod replies;
 mod runs;
 mod sidebar;

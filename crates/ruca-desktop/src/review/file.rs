@@ -99,7 +99,8 @@ pub(super) fn view_menu(ui: &mut Ui) -> Option<Mode> {
     Some(mode)
 }
 
-pub(crate) fn path_menu(ui: &mut Ui, worktree: &Path, path: &str) {
+/// Whether Ruca's own explorer was asked for, as Orca's words for it mean.
+pub(crate) fn path_menu(ui: &mut Ui, worktree: &Path, path: &str) -> bool {
     let full = worktree.join(path);
     if ui.button("Copy Path").clicked() {
         crate::toast::copy(ui.ctx(), full.display().to_string(), "path");
@@ -109,10 +110,19 @@ pub(crate) fn path_menu(ui: &mut Ui, worktree: &Path, path: &str) {
         crate::toast::copy(ui.ctx(), path.to_owned(), "relative path");
         ui.close();
     }
-    if ui.button("Open in File Explorer").clicked() {
+    let there = full.symlink_metadata().is_ok();
+    let reveal = ui
+        .add_enabled(there, egui::Button::new(crate::sidebar::REVEAL))
+        .on_disabled_hover_text("This file is not in the workspace now.");
+    if reveal.clicked() {
         crate::sidebar::reveal(ui.ctx(), &full);
         ui.close();
     }
+    let explorer = ui.button("Open in File Explorer").clicked();
+    if explorer {
+        ui.close();
+    }
+    explorer
 }
 
 /// Draw to the left of line counts and return the available edge for text.
@@ -338,7 +348,7 @@ impl Review {
     ) -> Option<Ask> {
         self.enter(path);
         file.poll(ui.ctx(), path, self.file_generation);
-        let mut ask = None;
+        let (mut ask, mut explorer) = (None, None);
         let mut refresh = false;
         ui.push_id((path, file.key.clone()), |ui| {
             ui.horizontal_wrapped(|ui| {
@@ -376,7 +386,9 @@ impl Review {
             ui.add(egui::Label::new(format!("File · {label}")).truncate())
                 .on_hover_text(&label)
                 .context_menu(|ui| {
-                    path_menu(ui, path, &file.target.path);
+                    if path_menu(ui, path, &file.target.path) {
+                        explorer = Some(Ask::Explorer(PathBuf::from(&file.target.path)));
+                    }
                 });
             if let Some(notes) = self.notes.get_mut(path) {
                 ask = Self::notes_strip(ui, path, notes, terminals, Some(&file.target));
@@ -425,6 +437,6 @@ impl Review {
             file.reload();
             ui.ctx().request_repaint();
         }
-        ask
+        explorer.or(ask)
     }
 }

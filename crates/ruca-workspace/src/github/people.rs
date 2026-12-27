@@ -2,6 +2,8 @@
 //! edited from the page of one item. Each call sends one difference, never a whole list or
 //! item, so that other people's changes survive.
 
+pub mod comments;
+
 use super::{
     HttpFailure, PullAction, access, check_body, invalid,
     issues::{Remote, Target, create::ASSIGNEE_LIMIT},

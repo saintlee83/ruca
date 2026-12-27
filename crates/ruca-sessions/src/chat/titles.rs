@@ -198,6 +198,14 @@ fn mark_generated(db: &Connection, id: Uuid, revision: u64) -> io::Result<()> {
     Ok(())
 }
 
+/// How many messages of a chat are looked through for what the work is.
+const LOOKED_THROUGH: usize = 16;
+
+/// What the user wrote of a prompt, as an agent is asked to name something after it.
+fn written(prompt: &str) -> Option<String> {
+    vault_titles::display_text(prompt, 4000)
+}
+
 impl Chats {
     pub fn chat_title(&self, id: Uuid) -> io::Result<Title> {
         let tx = self.db.unchecked_transaction().map_err(db_err)?;
@@ -226,7 +234,35 @@ impl Chats {
         id: Uuid,
         tells: impl Fn(&str) -> bool,
     ) -> io::Result<Option<String>> {
-        const MOST: usize = 16;
+        let mut said = self.opening(id)?;
+        if said.len() > LOOKED_THROUGH {
+            return Ok(None);
+        }
+        let telling = |text: String| written(&text).filter(|text| tells(text));
+        let last = said.pop().and_then(telling);
+        Ok(last.filter(|_| !said.into_iter().any(|text| telling(text).is_some())))
+    }
+    /// The first message of the chats in `cwd` that says what the work is, from the oldest chat
+    /// on. `cwd` is spelled as for [`Self::list_in`].
+    pub fn first_work_in(
+        &self,
+        cwd: &Path,
+        tells: impl Fn(&str) -> bool,
+    ) -> io::Result<Option<String>> {
+        for chat in self.list_in(cwd)?.iter().rev() {
+            let said = self.opening(chat.id)?.into_iter().take(LOOKED_THROUGH);
+            if let Some(first) = said
+                .filter_map(|text| written(&text))
+                .find(|text| tells(text))
+            {
+                return Ok(Some(first));
+            }
+        }
+        Ok(None)
+    }
+    /// The messages a chat begins with, up to one more than are looked through, or before the
+    /// first of them the one its queue starts with.
+    fn opening(&self, id: Uuid) -> io::Result<Vec<String>> {
         let read = |sql: &str, most: usize| -> io::Result<Vec<String>> {
             let mut q = self.db.prepare(sql).map_err(db_err)?;
             let rows = q
@@ -234,22 +270,17 @@ impl Chats {
                 .map_err(db_err)?;
             rows.collect::<Result<_, _>>().map_err(db_err)
         };
-        let mut said = read(
+        let said = read(
             "SELECT substr(prompt,1,65536) FROM turns WHERE chat=?1 ORDER BY number LIMIT ?2",
-            MOST + 1,
+            LOOKED_THROUGH + 1,
         )?;
-        if said.is_empty() {
-            said = read(
-                "SELECT substr(prompt,1,65536) FROM chat_prompts WHERE chat=?1 ORDER BY created,id LIMIT ?2",
-                1,
-            )?;
+        if !said.is_empty() {
+            return Ok(said);
         }
-        if said.len() > MOST {
-            return Ok(None);
-        }
-        let telling = |text: String| vault_titles::display_text(&text, 4000).filter(|t| tells(t));
-        let last = said.pop().and_then(telling);
-        Ok(last.filter(|_| !said.into_iter().any(|text| telling(text).is_some())))
+        read(
+            "SELECT substr(prompt,1,65536) FROM chat_prompts WHERE chat=?1 ORDER BY created,id LIMIT ?2",
+            1,
+        )
     }
     pub fn change_title(&self, id: Uuid, expected: u64, change: Change) -> io::Result<Title> {
         let tx =

@@ -1,15 +1,23 @@
 //! Project setup is a local preference. Suggestions are inert text and
 //! a remembered approval applies only to the exact reviewed script.
+use super::scripts::{Names, choose};
 use crate::{
     Desktop, Project, ProjectKind, SetupChoice, Store, controls, egui, job::Job, state::Settings,
     theme,
 };
-use ruca_workspace::repo_hooks::{CommandText, Hooks};
+use ruca_workspace::repo_hooks::Hooks;
 use serde_json::Value;
 use std::io;
 
+const NAMES: Names = Names {
+    what: "script",
+    field: "Local setup script",
+    hint: "Enter commands to run in a new worktree…",
+    none: "No setup script in orca.yaml.",
+};
+
 #[derive(Default, Clone, Copy, PartialEq, Eq)]
-enum Policy {
+pub(super) enum Policy {
     #[default]
     Ask,
     Always,
@@ -27,11 +35,10 @@ pub(crate) struct Editor {
     pending: Option<Job<Vec<Value>>>,
     selected: usize,
     pub(super) dirty: bool,
-    /// The archive script of the project's orca.yaml, shown beside the setup.
-    pub(super) archive: Option<CommandText>,
 }
 
 impl Editor {
+    #[cfg(test)]
     pub(crate) fn read(store: &Store, settings: &Settings, project: &Project) -> Self {
         if project.kind != ProjectKind::Git {
             return Self::default();
@@ -40,7 +47,11 @@ impl Editor {
         Self::with(hooks.map_err(|e| e.to_string()), settings, project)
     }
 
-    fn with(hooks: Result<Hooks, String>, settings: &Settings, project: &Project) -> Self {
+    pub(crate) fn with(
+        hooks: Result<Hooks, String>,
+        settings: &Settings,
+        project: &Project,
+    ) -> Self {
         let key = project.path.to_string_lossy();
         let mut editor = Self {
             local: settings.local_setup.get(key.as_ref()).cloned(),
@@ -48,10 +59,7 @@ impl Editor {
             ..Default::default()
         };
         match hooks {
-            Ok(hooks) => {
-                editor.shared = hooks.setup.map(|s| s.content);
-                editor.archive = hooks.archive;
-            }
+            Ok(hooks) => editor.shared = hooks.setup.map(|s| s.content),
             Err(error) => editor.error = Some(error),
         }
         editor.policy = if settings.skip_setup.contains(key.as_ref()) {
@@ -162,33 +170,9 @@ impl Editor {
     pub(super) fn show(&mut self, ui: &mut egui::Ui, store: &Store, project: &Project) {
         let p = theme::palette(ui.ctx());
         ui.weak("Applies to new worktrees in this desktop profile. Saving keeps the repository files unchanged.");
-        let mut local = self.local.is_some();
-        ui.horizontal_wrapped(|ui| {
-            ui.selectable_value(&mut local, false, "Repository script");
-            ui.selectable_value(&mut local, true, "Local script");
-        });
-        if local != self.local.is_some() {
-            self.local = local.then(|| self.shared.clone().unwrap_or_default());
+        let shared = self.shared.as_deref().map(|text| ("orca.yaml", text));
+        if choose(ui, &NAMES, &mut self.local, shared, None) {
             self.changed();
-        }
-        if let Some(text) = self.local.as_mut() {
-            let field = ui.add(
-                egui::TextEdit::multiline(text)
-                    .font(egui::TextStyle::Monospace)
-                    .desired_rows(4)
-                    .desired_width(f32::INFINITY)
-                    .hint_text("Enter commands to run in a new worktree…"),
-            );
-            ui.ctx()
-                .accesskit_node_builder(field.id, |node| node.set_label("Local setup script"));
-            if field.changed() {
-                self.changed();
-            }
-        } else if let Some(text) = &self.shared {
-            ui.weak("orca.yaml");
-            script_preview(ui, "shared-setup", text);
-        } else {
-            ui.weak("No setup script in orca.yaml.");
         }
         ui.horizontal_wrapped(|ui| {
             let loading = self.pending.is_some();
@@ -282,14 +266,17 @@ impl Editor {
 }
 
 impl Desktop {
-    /// Of a bare repository as the listing read it off the UI thread, since that takes Git.
-    pub(crate) fn setup_editor(&self, project: &Project) -> Editor {
+    /// The scripts of a Git project's repository: of a bare one as the listing read them off the
+    /// UI thread, since that takes Git.
+    pub(crate) fn project_hooks(&self, project: &Project) -> Result<Hooks, String> {
         let listing = self.listings.get(&project.path);
-        match listing.and_then(|listing| listing.bare.clone()) {
-            Some(hooks) => Editor::with(hooks, &self.settings, project),
-            // Before the first listing it is read here.
-            None => Editor::read(&self.store, &self.settings, project),
-        }
+        listing
+            .and_then(|listing| listing.bare.clone())
+            // Before the first listing they are read here.
+            .unwrap_or_else(|| {
+                let hooks = self.store.repo_hooks(project, None);
+                hooks.map_err(|e| e.to_string())
+            })
     }
 }
 
@@ -343,7 +330,6 @@ mod tests {
         let (store, project) = project(tmp.path())?;
         let mut prefs: Settings = serde_json::from_str("{}")?;
         let editor = Editor::read(&store, &prefs, &project);
-        assert_eq!(editor.archive.as_ref().unwrap().content, "echo bye");
         let show = project.clone();
         let data = store.clone();
         let mut h = Harness::builder()
