@@ -25,7 +25,7 @@ use std::{
 pub(crate) mod appearance;
 mod asks;
 pub(crate) mod attach;
-mod automation_runs;
+pub(crate) mod automation_runs;
 mod background;
 mod bot_task;
 pub(crate) use background::Queues;

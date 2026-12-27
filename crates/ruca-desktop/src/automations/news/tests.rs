@@ -1,0 +1,175 @@
+use super::*;
+use crate::{Page, tests::window};
+use egui_kittest::{Harness, kittest::Queryable};
+use std::io;
+
+type Window<'a> = Harness<'a, Desktop>;
+
+fn trouble(h: &Window<'_>, name: &str, what: What) -> Trouble {
+    Trouble {
+        schedule: Uuid::new_v4(),
+        name: name.into(),
+        workspace: h.state().workspace.clone().unwrap(),
+        run: Uuid::new_v4(),
+        what,
+    }
+}
+
+fn tell(h: &mut Window<'_>, troubles: &[Trouble]) {
+    let ctx = h.ctx.clone();
+    h.state_mut().automation_troubles(&ctx, troubles.to_vec());
+    h.run_steps(3);
+}
+
+fn pause(h: &mut Window<'_>, reason: PauseReason, since: u64) {
+    let ctx = h.ctx.clone();
+    let pause = Pause { reason, since };
+    h.state_mut().automations_paused(&ctx, Some(pause));
+    h.run_steps(3);
+}
+
+/// The titles of the notices in the window.
+fn said(h: &Window<'_>) -> Vec<String> {
+    toast::said(&h.ctx)
+}
+
+const FAILED: What = What::NotStarted { again: false };
+
+#[test]
+fn a_stop_of_all_automations_is_said_on_every_page_with_the_way_to_go_on() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let mut h = window(root.path())?;
+    let chats = h.state().sessions.chats()?;
+    pause(&mut h, PauseReason::Operator, 1);
+    assert!(said(&h).is_empty(), "the user chose that");
+    h.state_mut().page = Page::Workbench;
+    pause(&mut h, PauseReason::UncleanHostDeath, 2);
+    h.get_by_label_contains("Ruca ended unexpectedly");
+    h.get_by_label("Close").click();
+    h.run_steps(3);
+    // The next pass does not bring it back.
+    pause(&mut h, PauseReason::UncleanHostDeath, 2);
+    assert!(said(&h).is_empty());
+
+    chats.pause_scheduler()?;
+    pause(&mut h, PauseReason::Pressure, 3);
+    h.get_by_label("Resume automations").click();
+    h.run_steps(3);
+    assert_eq!(chats.scheduler_status()?, None);
+    assert!(said(&h).is_empty());
+
+    pause(&mut h, PauseReason::UncleanHostDeath, 4);
+    h.get_by_label("Show automations").click();
+    h.run_steps(3);
+    assert!(h.state().page == Page::Automations);
+    // Someone resumed them elsewhere.
+    pause(&mut h, PauseReason::UncleanHostDeath, 5);
+    let ctx = h.ctx.clone();
+    h.state_mut().automations_paused(&ctx, None);
+    assert!(said(&h).is_empty());
+    Ok(())
+}
+
+#[test]
+fn a_run_that_could_not_start_is_told_once_and_leads_to_its_automation() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let mut h = window(root.path())?;
+    let audit = trouble(&h, "Audit", FAILED);
+    tell(&mut h, std::slice::from_ref(&audit));
+    h.get_by_label_contains("“Audit” could not start.");
+    h.get_by_label("Show").click();
+    h.run_steps(3);
+    assert!(h.state().page == Page::Automations);
+    assert_eq!(h.state().automations.selected, Some(audit.schedule));
+    // The same run at the next pass, and the next runs that fail alike.
+    tell(&mut h, std::slice::from_ref(&audit));
+    let again = Trouble {
+        run: Uuid::new_v4(),
+        what: What::NotStarted { again: true },
+        ..audit.clone()
+    };
+    tell(&mut h, std::slice::from_ref(&again));
+    assert!(said(&h).is_empty());
+    // It worked in between.
+    let anew = Trouble {
+        run: Uuid::new_v4(),
+        ..audit.clone()
+    };
+    tell(&mut h, &[anew]);
+    assert_eq!(said(&h), ["An automation could not start"]);
+
+    // A click on its notification.
+    h.state_mut().page = Page::Workbench;
+    h.state_mut().automations.selected = None;
+    let target = (audit.workspace.clone(), ThreadKey::Chat(audit.schedule));
+    assert!(h.state_mut().open_notified(target));
+    assert_eq!(h.state().automations.selected, Some(audit.schedule));
+    Ok(())
+}
+
+#[test]
+fn several_become_one_notice_and_a_run_that_waited_leaves_it() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let mut h = window(root.path())?;
+    let since_ms = now_ms() - 2 * 3_600_000;
+    let waits = trouble(&h, "Digest", What::StillWorks { since_ms });
+    tell(&mut h, std::slice::from_ref(&waits));
+    h.get_by_label_contains("“Digest” was due 2h ago");
+    let names = ["A", "B", "C"].map(|name| trouble(&h, name, FAILED));
+    let all: Vec<_> = std::iter::once(waits).chain(names.clone()).collect();
+    tell(&mut h, &all);
+    assert_eq!(said(&h), ["4 automations need a look"]);
+    h.get_by_label_contains("“Digest”, “A”, “B” and 1 more");
+    // Its last run ended, and the next takes as long: that is said once a day.
+    let next = Trouble {
+        run: Uuid::new_v4(),
+        ..all[0].clone()
+    };
+    let now: Vec<_> = std::iter::once(next).chain(names).collect();
+    tell(&mut h, &now);
+    assert_eq!(said(&h), ["3 automations need a look"]);
+
+    // The switches that keep a failed run quiet.
+    let muted = h.state().workspace.clone().unwrap();
+    let muted = muted.to_str().unwrap().to_owned();
+    toast::dismiss(&h.ctx, NEWS);
+    h.state_mut().settings.muted_workspaces.push(muted);
+    let quiet = trouble(&h, "Quiet", FAILED);
+    tell(&mut h, &[quiet]);
+    h.state_mut().settings.muted_workspaces.clear();
+    h.state_mut().settings.notify_complete = false;
+    let quiet = trouble(&h, "Quiet", FAILED);
+    tell(&mut h, &[quiet]);
+    assert!(said(&h).is_empty());
+    Ok(())
+}
+
+#[test]
+fn a_window_behind_others_sends_one_notification_for_a_pass() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let mut h = window(root.path())?;
+    let troubles = [trouble(&h, "A", FAILED), trouble(&h, "B", FAILED)];
+    let pause = Pause {
+        reason: PauseReason::UncleanHostDeath,
+        since: 1,
+    };
+    let app = h.state_mut();
+    let sent = || notify::SENT.take();
+    sent();
+    for (focused, count) in [(false, 1), (true, 0)] {
+        let input = egui::RawInput {
+            focused,
+            ..Default::default()
+        };
+        app.automations.news = News::default();
+        let _ = egui::Context::default().run(input.clone(), |ctx| {
+            app.automation_troubles(ctx, troubles.to_vec());
+        });
+        assert_eq!(sent().len(), count);
+        let _ = egui::Context::default().run(input, |ctx| {
+            app.automations_paused(ctx, Some(pause));
+        });
+        assert_eq!(sent().len(), count);
+    }
+    Ok(())
+}

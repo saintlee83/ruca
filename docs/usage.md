@@ -769,9 +769,15 @@ A terminal run ends when the agent has finished its turn and stays idle for 30 s
 
 Three editor fields control when and how a run starts:
 
-- **Grace** is how late a run may start after Ruca was closed or the computer was asleep. Within it the latest missed run starts once. A later one is recorded as **Skipped**. New automations use 12 hours. Automations saved before this setting show **No limit**.
+- **Grace** is how late a run may start after Ruca was closed, the computer was asleep or the run before it still worked. Within it the latest missed run starts once. A later one is recorded as **Skipped**. New automations use 12 hours. Automations saved before this setting show **No limit**.
 - **Precheck** is a shell command that must exit with 0 before the agent starts. Any other exit code or the timeout records the run as **Precheck skipped** with the end of the command's output. It runs in the workspace. For New run it runs in the project before the worktree is made. **Run now** skips it.
 - **Extra agent arguments** are added to the agent's command for each run. Claude accepts `--model`, `--effort` and `--add-dir`. Codex accepts `--model` and `-c model_reasoning_effort=…`.
+
+If an automation's last run still works when the next one is due, that one waits, and **Next run** says **After last run**. When the last run has ended, a single run starts for the latest time that passed. Point at a late run to see for which time it was. A run that waits for your answer in a chat does not hold back the next.
+
+Ruca tells you when an automation could not start, and when it has waited for its last run for more than an hour. The notice stays until you close it. **Show** opens the automation, or the first of several. An automation that fails to start each time, or works that long each time, is named once a day. Muted workspaces and bots, and **Agent task complete** under **Settings → Notifications**, silence this too.
+
+If Ruca ended unexpectedly while it started an automation, or an automation’s agent started very many processes, no automation starts by itself any more. A notice says so on every page. Choose **Resume automations** there once you have looked at what was running.
 
 Open **Automations → Runs** to search recent executions and filter by automation or outcome. The 24-hour and 7-day totals use scheduled times for up to 50 recent records per automation. Select a run to review the original prompt, result, errors and duration. Later conversation replies leave that view unchanged. Use **View runs** on an automation to narrow the list.
 

@@ -175,7 +175,7 @@ Schedules preserve the prompt from registration. Register a schedule with `--dis
 
 `scheduler pause` stops all schedulers in the current profile from fetching new schedules and events. `scheduler status`'s `pausedSinceMs` is a paused timestamp, and when execution is enabled, it becomes `null`. Pausing persists even if the process is reopened. Previously fetched jobs are executed to completion. Events and expiring schedules that arrive during a pause are handled by the currently running scheduler after `scheduler resume`.
 
-When the scheduler is reopened, multiple past cycles are merged into the most recent one. Before a SQLite transaction begins, the cycle and conversation ID are recorded, ensuring that even if two schedulers exist, they do not redundantly execute the same cycle. If a previous operation is in progress, that cycle is skipped. Cycles of a previously terminated scheduler are not automatically retried before an operation is confirmed. `bot work` allows you to check the cycle, conversation, and status.
+When the scheduler is reopened, multiple past cycles are merged into the most recent one. Before a SQLite transaction begins, the cycle and conversation ID are recorded, ensuring that even if two schedulers exist, they do not redundantly execute the same cycle. If a previous operation is still in progress, the schedule stays due and nothing is printed for it. Once that operation has ended, the most recent cycle starts. Cycles of a previously terminated scheduler are not automatically retried before an operation is confirmed. `bot work` allows you to check the cycle, conversation, and status.
 
 **Local Event Trigger**
 

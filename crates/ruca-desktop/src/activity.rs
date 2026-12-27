@@ -506,6 +506,12 @@ impl Desktop {
         if self.next.is_some() {
             return true;
         }
+        if let ThreadKey::Chat(id) = key
+            && self.told_of_automation(id)
+        {
+            self.open_automation(id);
+            return true;
+        }
         if !workspace.is_dir() {
             return false;
         }

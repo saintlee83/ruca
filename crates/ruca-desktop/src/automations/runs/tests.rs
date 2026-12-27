@@ -1,6 +1,6 @@
 //! Disabled schedules, manually recorded run rows, no scheduler or provider.
 use super::*;
-use crate::{Desktop, Page, tabs::Tab};
+use crate::{Desktop, Page, automations::settled, tabs::Tab};
 use egui_kittest::{Harness, kittest::Queryable};
 use ruca_sessions::chat::{
     Provider,
@@ -105,13 +105,14 @@ fn view(app: Desktop, width: f32) -> Window {
         .with_size(vec2(width, 820.))
         .build_state(|ctx, app: &mut Desktop| app.show(ctx), app);
     crate::configure_style(&h.ctx);
-    h.run_steps(4);
+    settled(&mut h);
     h
 }
 
 fn click(h: &mut Window, label: &str) {
     h.get_by_label(label).click();
     h.run_steps(4);
+    settled(h);
 }
 
 #[track_caller]
@@ -324,9 +325,8 @@ fn a_running_detail_reads_new_output_on_history_refresh_and_manual_reload() -> i
         .unwrap();
     };
     let tick = |h: &mut Window| {
-        h.state_mut().automations.listed.as_mut().unwrap().0 =
-            Instant::now() - Duration::from_secs(5);
-        h.run_steps(2);
+        h.state_mut().automations.read_at = Instant::now().checked_sub(Duration::from_secs(5));
+        settled(h);
     };
     update("Second chunk");
     h.run_steps(6);
@@ -334,7 +334,7 @@ fn a_running_detail_reads_new_output_on_history_refresh_and_manual_reload() -> i
     assert!(h.query_by_label("Second chunk").is_none());
     tick(&mut h);
     wait(&mut h, "Second chunk");
-    let run = &h.state().automations.listed.as_ref().unwrap().1[0].runs[0];
+    let run = &h.state().automations.listed.as_ref().unwrap()[0].runs[0];
     assert_eq!(run.turn, Some(number as u64));
     assert_eq!(run.state, "running");
     db.execute(
@@ -383,7 +383,7 @@ fn a_moved_schedule_opens_the_original_workspace_only_after_navigation_accepts()
     click(&mut h, &title("Renamed", chat));
     wait(&mut h, "In old folder");
     h.get_by_label(&destination(
-        &h.state().automations.listed.as_ref().unwrap().1[0].runs[0],
+        &h.state().automations.listed.as_ref().unwrap()[0].runs[0],
         &h.state().automations.bots,
     ));
     click(&mut h, "Open in Chat");
@@ -439,7 +439,7 @@ fn narrow_viewports_leave_the_run_and_its_actions_inside_the_screen() -> io::Res
     bounds(&h, "Edit");
     click(&mut h, "View runs");
     click(&mut h, &title(&name, chat));
-    h.state_mut().automations.listed.as_mut().unwrap().1[0]
+    h.state_mut().automations.listed.as_mut().unwrap()[0]
         .runs
         .clear();
     h.run_steps(3);
@@ -550,6 +550,7 @@ fn the_editor_offers_new_run_and_reopens_it_with_its_project_and_base() -> io::R
     assert_eq!(chats.bot(saved.bot)?.cwd, project.path);
     assert_eq!(h.state().store.workspaces(&project, false)?.len(), 1);
 
+    settled(&mut h);
     click(&mut h, "Weekday repo audit");
     h.get_by_label("New worktree from release");
     click(&mut h, "Edit");
@@ -602,8 +603,8 @@ fn a_new_run_opens_the_worktree_it_made_or_says_that_it_is_gone() -> io::Result<
         )
         .unwrap();
     }
-    h.state_mut().automations.listed = None;
-    h.run_steps(3);
+    h.state_mut().automations.read_at = None;
+    settled(&mut h);
     click(&mut h, "Runs");
     click(&mut h, &title("Audit", failed));
     click(&mut h, "Open in Chat");

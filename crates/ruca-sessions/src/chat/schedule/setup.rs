@@ -21,7 +21,7 @@ const CLOSED: &str =
     "Ruca was closed while the setup script ran, so it was stopped and no agent started.";
 const DELETED: &str =
     "The worktree was deleted while the setup script ran, so it was stopped and no agent started.";
-const STOPPED: &str = "You stopped this run before its agent started.";
+pub(super) const STOPPED: &str = "You stopped this run before its agent started.";
 const CUT_SHORT: &str = "The setup script was cut short, as by a restart of the computer, so no agent started. Its worktree may be only partly set up.";
 
 /// The script is about to start, or runs.

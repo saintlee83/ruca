@@ -5726,7 +5726,7 @@ mod tests {
         let app = harness.state_mut();
         app.installed_agents = ruca_terminal::agents::installed_on(bin.as_os_str());
         app.page = Page::Automations;
-        harness.run_steps(3);
+        automations::settled(&mut harness);
         harness.get_by_label("Start from a template");
         harness.get_by_label("Weekday repo audit").click();
         harness.run_steps(3);
@@ -5752,6 +5752,7 @@ mod tests {
             "{:?}",
             harness.state().automations_error()
         );
+        automations::settled(&mut harness);
         harness.get_by_label("Weekdays at 09:00");
         harness.get_by_label("Never ran");
         // Paused, it stays paused through an edit.
@@ -5759,7 +5760,7 @@ mod tests {
         let id = chats.schedules(None)?[0].id;
         chats.set_schedule_enabled(id, false)?;
         harness.state_mut().automations_refresh();
-        harness.run_steps(2);
+        automations::settled(&mut harness);
         harness.get_by_label("Weekday repo audit").click();
         harness.run_steps(2);
         harness.get_by_label("Edit").click();
