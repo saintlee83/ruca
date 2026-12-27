@@ -1134,6 +1134,15 @@ impl Grid {
         self.row_clamp();
     }
 
+    /// Goes back to a row after the region scrolled by `lines`.
+    pub fn row_set_scrolled(&mut self, row: u16, lines: u16) {
+        self.pos.row = if row < self.scroll_top {
+            row
+        } else {
+            row.saturating_sub(lines).max(self.scroll_top)
+        };
+    }
+
     pub fn col_inc(&mut self, count: u16) {
         self.pos.col = self.pos.col.saturating_add(count);
     }

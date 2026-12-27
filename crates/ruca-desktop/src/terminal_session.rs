@@ -311,6 +311,7 @@ impl Attachment {
         }
         let cleared = s.cleared_at.filter(|at| Some(*at) > self.cleared_at);
         replay(&mut self.parser, first, &bytes, &resets, cleared);
+        let pictures = self.parser.callbacks_mut().9.take_came();
         if self.revision == u64::MAX {
             // Said, rung and copied before this window followed the session.
             let past = self.parser.callbacks_mut();
@@ -329,6 +330,8 @@ impl Attachment {
             || first + bytes.len() as u64 != s.position
             // The line that was kept came from this screen, not from the owner's.
             || cleared.is_some()
+            // The owner says how many rows they took.
+            || pictures && self.parser.screen().state_formatted().as_bytes() != s.bytes
             // The screen goes on while its output cannot be saved.
             || self.session.info()?.error.is_some()
         {
@@ -672,6 +675,31 @@ mod tests {
             pane.status()?;
             assert_eq!(pane.output_at.is_some(), work, "{mode:?} {focused}");
         }
+        Ok(())
+    }
+
+    #[test]
+    fn text_stands_where_the_owner_has_it_after_a_picture_that_only_it_knows() -> io::Result<()> {
+        let temp = tempfile::tempdir()?;
+        let cwd = temp.path().canonicalize()?;
+        let (session, db, _owner) = own_session(&cwd)?;
+        let mut pane = Attachment::new(session, 100, &cwd)?;
+        // The image itself came before the output that is still there.
+        let output = "\x1b_Ga=p,i=1,c=2,r=3\x1b\\prompt";
+        let screen = "\x1b[H\x1b[J\r\n\r\n  prompt";
+        db.execute(
+            "UPDATE session SET picture_cell='[10.0,20.0]',screen=CAST(?1 AS BLOB),
+             position=position+length(CAST(?2 AS BLOB)),revision=revision+1",
+            [screen, output],
+        )
+        .and(db.execute(
+            "INSERT INTO output SELECT position,CAST(?1 AS BLOB) FROM session",
+            [output],
+        ))
+        .map_err(io::Error::other)?;
+        pane.status()?;
+        let contents = pane.with_screen(|screen| screen.contents());
+        assert_eq!(contents, "\n\n  prompt");
         Ok(())
     }
 

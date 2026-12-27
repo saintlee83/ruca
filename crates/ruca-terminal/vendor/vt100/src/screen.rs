@@ -967,8 +967,8 @@ impl Screen {
     /// Gives a picture `cols` and `rows` cells from the cursor on, in place of
     /// the pictures that had them. The text there stays, and what is printed
     /// over the picture later takes its cells away. Without a `picture` only
-    /// the cursor and the screen move. [`Callbacks::on_scroll`] does not hear
-    /// of the rows that this scrolls away.
+    /// the cursor and the screen move. Returns how many rows this scrolls away.
+    /// [`Callbacks::on_scroll`] does not hear of them.
     ///
     /// [`Callbacks::on_scroll`]: crate::Callbacks::on_scroll
     pub fn put_picture(
@@ -976,7 +976,7 @@ impl Screen {
         picture: Option<&Arc<dyn Any + Send + Sync>>,
         (cols, rows): (u16, u16),
         cursor: PictureCursor,
-    ) {
+    ) -> u16 {
         let grid = self.grid_mut();
         let start = grid.pos();
         let size = grid.size();
@@ -997,7 +997,7 @@ impl Screen {
                     line.pictures.add(strip);
                 }
             }
-            return;
+            return 0;
         }
         let mut scrolled = 0;
         for row in 0..rows {
@@ -1013,11 +1013,10 @@ impl Screen {
                 grid.col_set(0);
                 grid.col_inc(start.col.saturating_add(cols).min(size.cols()));
             }
-            PictureCursor::Stay => {
-                grid.row_set(start.row.saturating_sub(scrolled));
-            }
+            PictureCursor::Stay => grid.row_set_scrolled(start.row, scrolled),
             PictureCursor::Below | PictureCursor::Home => {}
         }
+        scrolled
     }
 
     /// The pictures of the rows in view, or with `live` of the screen that

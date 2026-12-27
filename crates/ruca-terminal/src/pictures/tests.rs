@@ -190,6 +190,12 @@ fn a_picture_takes_cells_and_leaves_the_cursor_as_its_protocol_wants() {
         assert_eq!(shown(&window), cells, "{output:?}");
         assert_eq!(window.screen().cursor_position(), cursor, "{output:?}");
     }
+    // Where a region scrolls, the cursor stays in it, or above it.
+    let tall = kitty("a=T,f=100,C=1,c=1,r=9", &png(9, 9));
+    for (row, after) in [(5, 2), (3, 2), (2, 1)] {
+        let window = window(format!("\x1b[3;5r\x1b[{row}H{tall}"));
+        assert_eq!(window.screen().cursor_position(), (after, 0), "{row}");
+    }
     // At the last column it is cut, and the next character stands in the next row.
     let edge = window(format!("\x1b[1;19H{}x", iterm("inline=1", 40, 20)));
     assert_eq!(shown(&edge), [(0, 18, 2, (0, 0))]);
@@ -399,13 +405,18 @@ fn a_picture_whose_start_is_missing_shows_no_rubbish() {
         (&long, "before "),
         (&format!("{long}\x07after"), "before after"),
         (&format!("{long} after"), "before  after"),
+        // A list of words is no picture, not even with a bell at its end.
+        ("one\r\ntwo\r\n", "before one\ntwo"),
+        ("one\r\ntwo\r\n\x07", "before one\ntwo"),
+        ("one\r\ntwo\x1b[1m three", "before one\ntwo three"),
+        ("QUJD\r\nQUJD\r\n\x1b\\after", "before after"),
     ] {
         assert_eq!(after(rest), text, "{:?}", &rest[..rest.len().min(20)]);
     }
 }
 
 #[test]
-fn a_broken_string_neither_takes_the_text_after_it_nor_grows() {
+fn a_broken_string_hides_what_it_did_before_there_were_pictures() {
     for start in [
         "\x1bPq#1~",
         "\x1b_Ga=T,f=100;iVBO",
@@ -413,16 +424,15 @@ fn a_broken_string_neither_takes_the_text_after_it_nor_grows() {
     ] {
         for next in [
             "\x1b[1mthe rest",
-            " the rest",
-            "\u{d55c}the rest",
-            ".the rest",
             "\x18the rest",
+            // Another program printed something between the parts of the data.
+            "warning: \u{ac00}\r\nQUJDQUJD\x1b\\the rest",
         ] {
             let window = window(format!("{start}{next}"));
-            let contents = window.screen().contents();
-            assert!(
-                contents.ends_with("the rest"),
-                "{start:?} {next:?} {contents:?}"
+            assert_eq!(
+                window.screen().contents().trim(),
+                "the rest",
+                "{start:?} {next:?}"
             );
             assert_eq!(answers(&mut { window }), "");
         }
@@ -525,6 +535,13 @@ fn a_few_bytes_do_not_scroll_for_long() {
     window.process(tall.repeat(100).as_bytes());
     let again = kitty("a=p,i=1,c=1,r=65535", "");
     window.process(again.repeat(20_000).as_bytes());
+    // As high as the screen they are cut too, once they scrolled much further than text could.
+    let n = |size| NonZeroU16::new(size).unwrap();
+    window.set_size(n(200), n(20));
+    let again = "\r".to_owned() + &kitty("a=p,i=1,c=1,r=200", "");
+    window.process(again.repeat(100).as_bytes());
+    let starts = shown(&window).iter().filter(|strip| strip.3.0 == 0).count();
+    assert!(starts > 3, "{starts}");
     // One placement of an image keeps a number, not a list without end.
     let kept = &window.callbacks().0.kept;
     assert!(kept.iter().map(|kept| kept.places.len()).sum::<usize>() < 5_000);
@@ -533,6 +550,34 @@ fn a_few_bytes_do_not_scroll_for_long() {
         "{:?}",
         begun.elapsed()
     );
+}
+
+#[test]
+fn a_few_bytes_do_not_search_through_many_places() {
+    let n = |size| NonZeroU16::new(size).unwrap();
+    let mut window = made(Pictures::for_window(), Some(CELL));
+    window.set_size(n(200), n(200));
+    window.process(kitty("a=t,f=100,i=1,q=1", &png(1, 1)).as_bytes());
+    // All of them stay on the screen.
+    let line = kitty("a=p,i=1,c=1,r=1,q=1", "").repeat(199) + "\r\n";
+    window.process(line.repeat(150).as_bytes());
+    let places = |window: &Parser<Terminal>| window.callbacks().0.kept[0].places.len();
+    assert!(shown(&window).len() >= PLACES);
+    assert!((PLACES..PLACES * 4).contains(&places(&window)));
+    window.process(kitty("a=d", "").as_bytes());
+    assert_eq!((places(&window), shown(&window)), (0, vec![]));
+}
+
+#[test]
+fn kitty_pictures_without_a_number_are_deleted_with_all_others() {
+    let mut window = window(SIXEL);
+    let preview = kitty("a=T,f=100,q=2", &png(20, 20));
+    for all in ["a=d", "a=d,d=a", "a=d,d=A"] {
+        window.process(format!("\x1b[3;1H{preview}{preview}").as_bytes());
+        assert_eq!(shown(&window).len(), 3, "{all}");
+        window.process(kitty(all, "").as_bytes());
+        assert_eq!(shown(&window), [(0, 0, 3, (0, 0))], "{all}");
+    }
 }
 
 #[test]

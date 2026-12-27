@@ -284,8 +284,8 @@ impl Pictures {
     }
 
     /// The memory entry of a stored image.
-    fn kept(&self, image: &Arc<Image>) -> Option<&Kept> {
-        let mut kept = self.kept.iter();
+    fn kept(&mut self, image: &Arc<Image>) -> Option<&mut Kept> {
+        let mut kept = self.kept.iter_mut();
         kept.find(|kept| std::ptr::eq(kept.image.as_ptr(), Arc::as_ptr(image)))
     }
 
@@ -295,7 +295,7 @@ impl Pictures {
         if let Some(stored) = at.map(|at| self.kitty.images.remove(at))
             && let Some(kept) = stored.image.as_ref().and_then(|image| self.kept(image))
         {
-            kept.delete(None);
+            kept.delete(|_| true);
         }
     }
 
@@ -314,7 +314,7 @@ impl Pictures {
             PictureCursor::Behind
         };
         let placement = command.number('p').unwrap_or(0);
-        self.place(screen, image, layout, placement, cursor);
+        self.place(screen, image, layout, Some(placement), cursor);
         Ok(())
     }
 
@@ -348,7 +348,7 @@ impl Pictures {
             && let Some(kept) = image.as_ref().and_then(|image| self.kept(image))
         {
             // With the same number it moves.
-            kept.delete(Some(placement));
+            kept.delete(|number| number == Some(placement));
         }
         self.show_once(screen, cell, command, size, image.as_ref())
     }
@@ -357,10 +357,9 @@ impl Pictures {
         let selector = command.get('d').unwrap_or("a");
         match selector {
             "a" | "A" => {
-                for stored in &self.kitty.images {
-                    if let Some(kept) = stored.image.as_ref().and_then(|image| self.kept(image)) {
-                        kept.delete(None);
-                    }
+                // Also those without a number.
+                for kept in &mut self.kept {
+                    kept.delete(|number| number.is_some());
                 }
                 if selector == "A" {
                     self.kitty.pending = None;
@@ -382,7 +381,7 @@ impl Pictures {
                 let unused = stored.virtuals.is_empty();
                 let image = stored.image.clone();
                 if let Some(kept) = image.as_ref().and_then(|image| self.kept(image)) {
-                    kept.delete(placement);
+                    kept.delete(|number| placement.is_none() || number == placement);
                 }
                 if selector == "I" && unused {
                     self.kitty.images.remove(at);

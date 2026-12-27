@@ -608,7 +608,7 @@ Files that you copied in the Finder or another file manager are pasted as their 
 
 ### Pictures in the terminal
 
-Programs that print pictures, such as `chafa`, `viu`, `timg`, `yazi` or `kitten icat`, show them in the pane. Ruca understands Sixel, the inline images of iTerm2 (PNG, JPEG, GIF and WebP), and kitty's graphics protocol. A picture scrolls into the history with the text around it, and goes when its place is cleared or written over. An animation shows its first frame. Selecting and copying take only the text.
+Programs that print pictures, such as `chafa`, `timg`, `yazi` or `kitten icat`, show them in the pane. Ruca understands Sixel, the inline images of iTerm2 (PNG, JPEG, GIF and WebP), and kitty's graphics protocol. A picture scrolls into the history with the text around it, and goes when its place is cleared or written over. An animation shows its first frame. Selecting and copying take only the text.
 
 A program has to send the picture itself. If it prints the name of a file instead, as kitty's protocol also allows, Ruca neither reads nor deletes that file, and tells the program so. A picture can have up to 8 million pixels and 8 MiB. Each pane keeps 32 MB of pictures, and the oldest ones go first. The 4 MiB of output that Ruca keeps of a pane also hold its pictures, so an older or very large one may be missing after a restart.
 

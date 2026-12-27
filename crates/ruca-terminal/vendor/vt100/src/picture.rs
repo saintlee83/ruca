@@ -33,6 +33,8 @@ const ITERM: [&[u8]; 4] = [
 /// when none does. `Ok(None)` waits for more.
 fn starts(start: &[u8]) -> Result<Option<PictureString>, ()> {
     match start {
+        // Most sequences, so this comes first.
+        [first, ..] if !matches!(first, b'P' | b']' | b'_') => Err(()),
         [b'_', b'G'] => Ok(Some(PictureString::Kitty)),
         [b'P', params @ .., b'q']
             if params.iter().all(|b| b.is_ascii_digit() || *b == b';') =>
@@ -58,16 +60,17 @@ fn starts(start: &[u8]) -> Result<Option<PictureString>, ()> {
 pub enum Taken {
     /// They are for the parser.
     Text,
-    /// They too, but the string that they start is not.
-    Start,
-    /// They belong to a string, or to one that is dropped.
+    /// They belong to the string of a picture.
     Data,
-    /// A string ended.
+    /// The string ends here.
     Picture(PictureString, Vec<u8>),
 }
 
-/// Takes the strings of pictures out of the output. They can be long, may never
-/// end, and vte keeps no APC.
+/// Takes the data of pictures out of the output. It can be long, may never end,
+/// and vte keeps no APC. The parser gets what is before and after the data, and
+/// is in the same string meanwhile. So a broken one hides what it always did,
+/// and whoever prints between the parts of a picture does not turn the rest of
+/// it into text.
 #[derive(Default)]
 pub struct Pictures {
     state: State,
@@ -88,22 +91,22 @@ enum State {
     String(Option<PictureString>),
 }
 
-/// Whether `b` can be a part of the data. Text that follows a string without
-/// an end is not lost with it.
+/// Whether `b` can be a part of the data. With another byte there is no
+/// picture.
 fn is_data(kind: Option<PictureString>, b: u8) -> bool {
-    let sixel =
-        || matches!(b, b'!'..=b'$' | b'-' | b'0'..=b';' | b'?'..=b'~');
-    let base64 =
-        || b.is_ascii_alphanumeric() || matches!(b, b'+' | b'/' | b'=');
+    let base64 = b.is_ascii_alphanumeric() || matches!(b, b'+' | b'/' | b'=');
     matches!(b, b'\n' | b'\r')
         || match kind {
-            Some(PictureString::Sixel) => b != b':' && sixel(),
-            Some(PictureString::Iterm) => base64(),
+            // What means nothing in it is left out.
+            Some(PictureString::Sixel) => matches!(b, b' '..=b'~'),
+            Some(PictureString::Iterm) => base64,
             // With what stands before the data.
             Some(PictureString::Kitty) => {
-                base64() || matches!(b, b',' | b'-' | b';' | b'_')
+                base64 || matches!(b, b',' | b'-' | b';' | b'_')
             }
-            None => b != b':' && (sixel() || base64()),
+            None => {
+                base64 || matches!(b, b'!'..=b'$' | b'-' | b';' | b'?'..=b'~')
+            }
         }
 }
 
@@ -113,11 +116,14 @@ fn is_data(kind: Option<PictureString>, b: u8) -> bool {
 pub fn picture_rest(bytes: &[u8]) -> usize {
     let end = bytes.iter().position(|b| !is_data(None, *b));
     let end = end.unwrap_or(bytes.len());
+    let mut lines = bytes[..end].split(|b| *b == b'\n');
     match &bytes[end..] {
-        [0x07 | 0x9c, ..] => end + 1,
+        [0x9c, ..] => end + 1,
         [0x1b, b'\\', ..] => end + 2,
-        // No text goes on for so long without a space.
-        _ if end >= MAX_HEAD => end,
+        // A bell also rings after a list of words.
+        [0x07, ..] if !bytes[..end].contains(&b'\n') => end + 1,
+        // No line of text goes on for so long without a space.
+        _ if lines.any(|line| line.len() >= MAX_HEAD) => end,
         _ => 0,
     }
 }
@@ -138,25 +144,24 @@ impl Pictures {
 
     /// Takes the first of `bytes`, and says how many.
     pub fn feed(&mut self, bytes: &[u8]) -> (usize, Taken) {
-        match self.state {
-            State::Text => {
-                let Some(esc) = bytes.iter().position(|b| *b == 0x1b) else {
-                    return (bytes.len(), Taken::Text);
+        if let State::String(kind) = self.state {
+            return self.string(kind, bytes);
+        }
+        let mut at = 0;
+        while at < bytes.len() {
+            if matches!(self.state, State::Text) {
+                let rest = &bytes[at..];
+                let Some(esc) = rest.iter().position(|b| *b == 0x1b) else {
+                    break;
                 };
                 self.state = State::Start;
                 self.data.clear();
-                self.start(bytes, esc + 1)
+                at += esc + 1;
+                continue;
             }
-            State::Start => self.start(bytes, 0),
-            State::String(kind) => self.string(kind, bytes),
-        }
-    }
-
-    fn start(&mut self, bytes: &[u8], from: usize) -> (usize, Taken) {
-        for (i, b) in bytes.iter().enumerate().skip(from) {
-            self.data.push(*b);
+            self.data.push(bytes[at]);
             match starts(&self.data) {
-                Ok(None) => {}
+                Ok(None) => at += 1,
                 Ok(Some(kind)) => {
                     match kind {
                         PictureString::Sixel => drop(self.data.drain(..1)),
@@ -167,13 +172,10 @@ impl Pictures {
                         && !self.data.starts_with(b"FilePart=");
                     self.state = State::String(Some(kind));
                     self.dropped = false;
-                    return (i + 1, Taken::Start);
+                    return (at + 1, Taken::Text);
                 }
-                Err(()) => {
-                    // This byte may be the next ESC.
-                    self.state = State::Text;
-                    return (i, Taken::Text);
-                }
+                // This byte may be the next ESC.
+                Err(()) => self.state = State::Text,
             }
         }
         (bytes.len(), Taken::Text)
@@ -213,20 +215,20 @@ impl Pictures {
         };
         self.state = State::Text;
         let data = core::mem::take(&mut self.data);
-        // An ESC may start something else than the end, and is left.
+        // As for the parser, which this byte is left to.
         let ends = match b {
-            0x1b => Some(end),
-            0x07 if matches!(kind, None | Some(PictureString::Iterm)) => {
-                Some(end + 1)
-            }
-            0x9c => Some(end + 1),
-            _ => None,
+            0x1b => true,
+            0x07 => matches!(kind, None | Some(PictureString::Iterm)),
+            0x9c => kind != Some(PictureString::Kitty),
+            _ => false,
         };
-        match (kind, ends) {
-            (Some(kind), Some(end)) if !self.dropped => {
+        match kind {
+            Some(kind) if ends && !self.dropped => {
                 (end, Taken::Picture(kind, data))
             }
-            (_, ends) => (ends.unwrap_or(end), Taken::Data),
+            // The parser is in no string there, so only an ESC is left to it.
+            None if ends && *b != 0x1b => (end + 1, Taken::Data),
+            _ => (end, Taken::Data),
         }
     }
 }

@@ -23,9 +23,12 @@ const DATA: usize = 8 * 1024 * 1024 / 3 * 4;
 const SIDE: u32 = 8192;
 /// What the smallest picture counts, so that their number has a limit too.
 const LEAST: usize = 64 * 1024;
-/// The rows that pictures may scroll past the height of the screen. Each byte of theirs allows
-/// for one, so that a few bytes, sent again and again, do not hold the window.
-const ROWS: usize = 100_000;
+/// The rows that pictures may scroll away besides one for each byte of theirs, so that a few
+/// bytes, sent again and again, hold the window no longer than as many newlines.
+const ROWS: usize = 10_000;
+/// How many places of one image are kept at least. Each of them costs time when it is moved or
+/// deleted.
+const PLACES: usize = 1024;
 
 const BASE64: GeneralPurpose = GeneralPurpose::new(
     &alphabet::STANDARD,
@@ -174,24 +177,43 @@ fn fits([width, height]: [u32; 2]) -> bool {
     (1..=SIDE).contains(&width) && (1..=SIDE).contains(&height) && width * height <= PIXELS
 }
 
-/// An image that is still used somewhere, and where it stands with kitty's placement number.
+/// An image that is still used somewhere, and where it stands.
 #[derive(Clone)]
 struct Kept {
     image: Weak<Image>,
     cost: usize,
-    places: Vec<(u32, Weak<Picture>)>,
+    /// Each with kitty's placement number, or None for a picture of another protocol.
+    places: Vec<(Option<u32>, Weak<Picture>)>,
+}
+
+fn hide(place: &Weak<Picture>) {
+    if let Some(picture) = place.upgrade() {
+        *picture.image.lock().unwrap() = None;
+    }
 }
 
 impl Kept {
-    /// Deletes the pictures with this number, or all of them.
-    fn delete(&self, placement: Option<u32>) {
-        for (number, place) in &self.places {
-            if placement.is_none_or(|wanted| wanted == *number)
-                && let Some(picture) = place.upgrade()
-            {
-                *picture.image.lock().unwrap() = None;
+    /// Deletes the pictures whose number is one of these.
+    fn delete(&mut self, which: impl Fn(Option<u32>) -> bool) {
+        self.places.retain(|(number, place)| {
+            let goes = which(*number);
+            if goes {
+                hide(place);
             }
+            !goes
+        });
+    }
+
+    fn add(&mut self, placement: Option<u32>, picture: &Arc<Picture>) {
+        let places = &mut self.places;
+        if places.len() == places.capacity() {
+            places.retain(|(_, place)| place.strong_count() > 0);
+            let many = places.len().saturating_sub(PLACES);
+            places.drain(..many).for_each(|(_, place)| hide(&place));
+            // The next time only after as many more.
+            places.reserve(places.len());
         }
+        places.push((placement, Arc::downgrade(picture)));
     }
 }
 
@@ -209,8 +231,10 @@ pub struct Pictures {
     file: Option<(String, Vec<u8>)>,
     /// Whether Sixel pictures stand at the top left (DECSDM).
     fixed: bool,
-    /// See [`ROWS`].
-    rows: usize,
+    /// The rows they scrolled away, less the bytes they came in. See [`ROWS`].
+    scrolled: usize,
+    /// Whether the string of a picture came since the window last asked.
+    came: bool,
 }
 
 impl Pictures {
@@ -232,7 +256,9 @@ impl Pictures {
 
     /// Takes away every picture, as a reset of the terminal does.
     pub fn reset(&mut self) {
-        self.kept.drain(..).for_each(|kept| kept.delete(None));
+        self.kept
+            .drain(..)
+            .for_each(|mut kept| kept.delete(|_| true));
         (self.kitty, self.file, self.fixed) = Default::default();
     }
 
@@ -242,12 +268,19 @@ impl Pictures {
         self.kitty.pending = None;
     }
 
+    /// Whether a picture came since this was last asked. The owner of the session may have given it
+    /// other cells: it knows images from before the window followed it.
+    pub fn take_came(&mut self) -> bool {
+        std::mem::take(&mut self.came)
+    }
+
     /// Shows what a program printed at the cursor, and returns the answer to it.
     pub fn print(&mut self, screen: &mut Screen, kind: PictureString, mut data: Vec<u8>) -> String {
+        self.came = true;
         let Some(cell) = self.cell else {
             return String::new();
         };
-        self.rows = (self.rows + data.len()).min(ROWS);
+        self.scrolled = self.scrolled.saturating_sub(data.len());
         if kind != PictureString::Sixel {
             data.retain(|b| !matches!(b, b'\r' | b'\n'));
         }
@@ -351,9 +384,9 @@ impl Pictures {
         });
         let mut total: usize = self.kept.iter().map(|kept| kept.cost).sum();
         while total > MEMORY {
-            let oldest = self.kept.remove(0);
+            let mut oldest = self.kept.remove(0);
             total -= oldest.cost;
-            oldest.delete(None);
+            oldest.delete(|_| true);
             self.kitty.give_up(&oldest.image);
         }
         Some(image)
@@ -366,26 +399,22 @@ impl Pictures {
         screen: &mut Screen,
         image: Option<&Arc<Image>>,
         layout: Layout,
-        placement: u32,
+        placement: Option<u32>,
         cursor: PictureCursor,
     ) {
-        let height = screen.size().0.get();
-        let past = usize::from(layout.rows.saturating_sub(height)).min(self.rows);
-        self.rows -= past;
-        let rows = layout.rows.min(height.saturating_add(past as u16));
+        let left = u16::try_from(ROWS - self.scrolled).unwrap_or(u16::MAX);
+        let rows = layout.rows.min(left.saturating_add(1));
         let picture = image.map(|image| {
             let picture = layout.picture(Some(image));
             let kept = self.kept.iter_mut().rev();
             let mut kept = kept.filter(|kept| std::ptr::eq(kept.image.as_ptr(), &**image));
-            if let Some(Kept { places, .. }) = kept.next() {
-                if places.len() == places.capacity() {
-                    places.retain(|(_, place)| place.strong_count() > 0);
-                }
-                places.push((placement, Arc::downgrade(&picture)));
+            if let Some(kept) = kept.next() {
+                kept.add(placement, &picture);
             }
             picture as Arc<dyn Any + Send + Sync>
         });
-        screen.put_picture(picture.as_ref(), (layout.cols, rows), cursor);
+        let scrolled = screen.put_picture(picture.as_ref(), (layout.cols, rows), cursor);
+        self.scrolled += usize::from(scrolled);
     }
 
     fn sixel(&mut self, screen: &mut Screen, cell: [f32; 2], mut data: Vec<u8>) {
@@ -414,7 +443,7 @@ impl Pictures {
         } else {
             PictureCursor::Below
         };
-        self.place(screen, image.as_ref(), layout, 0, cursor);
+        self.place(screen, image.as_ref(), layout, None, cursor);
     }
 
     fn iterm(&mut self, screen: &mut Screen, cell: [f32; 2], mut data: Vec<u8>) {
@@ -473,7 +502,7 @@ impl Pictures {
             data: Mutex::new(body),
         });
         let layout = Layout::new(shown, cell);
-        self.place(screen, image.as_ref(), layout, 0, PictureCursor::Behind);
+        self.place(screen, image.as_ref(), layout, None, PictureCursor::Behind);
     }
 }
 
