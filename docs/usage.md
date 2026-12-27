@@ -929,7 +929,7 @@ The next turn starts with a new skill, also in groups and automations, but not i
 
 ### Artifacts
 
-In **Artifacts**, use the row menu or right-click to view details, copy source or an ID, open a read-only browser tab, or delete a reviewed version. Switch between **Preview** and **Source** in the details drawer. HTML and Markdown previews show text and formatting without running scripts or loading external resources. Previews stop at 512 KiB or 2,048 blocks. Use paged source or copy the original for a longer artifact. Bulk deletion applies to the selected visible revisions.
+In **Artifacts**, use the row menu or right-click to view details, copy source or an ID, open a read-only browser tab, or delete a reviewed version. Switch between **Preview** and **Source** in the details drawer. HTML and Markdown previews show text and formatting without running scripts or loading external resources. Previews stop at 512 KiB or 2,048 blocks. Use paged source or copy the original for a longer artifact. Bulk deletion applies to the selected visible revisions. If the list cannot be read again, the page says why and keeps showing what it read before. Artifacts belong to the folder of the workspace: another folder put in its place at the same path does not show them.
 
 ## Remote hosts and mobile
 

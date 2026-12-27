@@ -233,3 +233,63 @@ fn existing_snapshot_database_is_readable_before_public_link_migration() {
     assert!(origin.matches_authority("[::1]:8754"));
     assert!(db.share(&id, 1, &origin, 30, &epoch).is_ok());
 }
+
+#[test]
+fn artifacts_follow_their_folder_to_a_new_number_of_its_disk() {
+    let (profile, repo) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    if repo.path().metadata().unwrap().created().is_err() {
+        eprintln!("skipped: this disk does not say when a folder was made");
+        return;
+    }
+    let open = || Artifacts::at(profile.path(), repo.path()).unwrap();
+    let slugs = || -> Vec<String> {
+        let listed = open().list(None, 10).unwrap().artifacts;
+        listed.into_iter().map(|row| row.slug).collect()
+    };
+    let first = open().publish("a", &doc("A")).unwrap();
+    let db =
+        rusqlite::Connection::open(profile.path().join("published-artifacts.sqlite3")).unwrap();
+    let scope: Vec<u8> = db
+        .query_row("SELECT scope FROM artifacts", [], |r| r.get(0))
+        .unwrap();
+    let stored = || -> i64 {
+        db.query_row("SELECT COUNT(*) FROM artifacts", [], |r| r.get(0))
+            .unwrap()
+    };
+    // As if the disk had had another number until now.
+    let renumber = |number: u8| {
+        let other = [&[number], &scope[..]].concat();
+        for table in ["artifacts", "artifact_folders"] {
+            let set = format!("UPDATE {table} SET scope=?1 WHERE scope=?2");
+            db.execute(&set, rusqlite::params![other, scope]).unwrap();
+        }
+    };
+    renumber(b'9');
+    assert_eq!(slugs(), [first.slug.as_str()]);
+    assert_eq!(
+        open().update(&first.slug, 1, &doc("B")).unwrap().revision,
+        2
+    );
+
+    // What an earlier Ruca published gets its time with the first look.
+    db.execute("DROP TABLE artifact_folders", []).unwrap();
+    assert_eq!(slugs(), [first.slug.as_str()]);
+    renumber(b'9');
+    assert_eq!(slugs(), [first.slug.as_str()]);
+
+    // An earlier Ruca published the same file again before this one looked.
+    renumber(b'9');
+    let again = "INSERT INTO artifacts SELECT ?1,'00000000-0000-4000-8000-000000000000',source,1,filename,title,mime,content,bytes,created,updated FROM artifacts";
+    db.execute(again, [&scope]).unwrap();
+    assert_eq!(slugs(), ["00000000-0000-4000-8000-000000000000"]);
+    assert_eq!(stored(), 2);
+
+    // Another folder at the path that has the same number on another disk, and one nobody can tell.
+    renumber(b'8');
+    db.execute("UPDATE artifact_folders SET born='1700000000000000000'", [])
+        .unwrap();
+    assert!(slugs().is_empty());
+    db.execute("DROP TABLE artifact_folders", []).unwrap();
+    assert!(slugs().is_empty());
+    assert_eq!(stored(), 2);
+}
