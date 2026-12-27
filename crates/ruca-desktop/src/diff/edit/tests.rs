@@ -1,4 +1,6 @@
 use super::*;
+use crate::diff::Stack;
+use egui_kittest::{Harness, kittest::Queryable};
 
 fn view(patch: &str) -> DiffView {
     let mut view = DiffView::for_file(patch.to_owned(), "f");
@@ -71,6 +73,109 @@ fn a_line_is_found_again_with_only_some_of_the_file_in_the_diff() {
     // Where lines were removed at the end, there may be none to go to.
     assert_eq!(at(3, &[(1, "a"), (2, "b")]).place("a\nb"), (2, true));
     assert_eq!(at(1, &[]).place(""), (1, true));
+}
+
+#[test]
+fn a_line_that_others_are_like_is_placed_by_those_that_are_there_once() {
+    let line = |n: usize| match n % 10 {
+        0 => "}".to_owned(),
+        _ => format!("line {n}"),
+    };
+    // Of a long file the diff has the start and some lines around a change.
+    let known = |from| (1..4).chain(from..55).map(|n| (n, line(n))).collect();
+    let edit = |line, from| Edit {
+        path: "f".into(),
+        line,
+        known: known(from),
+    };
+    let whole: Vec<_> = (1..=60).map(line).collect();
+    // Ten lines more above, so that another bracket stands where this one was.
+    let mut more = whole.clone();
+    more.splice(20..20, (0..10).map(|n| format!("new {n}")));
+    assert_eq!(edit(50, 50).place(&more.join("\n")), (60, true));
+    // The first line around a change is another one now, or gone.
+    let mut mine = whole.clone();
+    mine[50] = "mine".into();
+    assert_eq!(edit(51, 51).place(&mine.join("\n")), (51, false));
+    mine.splice(20..20, ["new".to_owned()]);
+    assert_eq!(edit(51, 51).place(&mine.join("\n")), (52, false));
+    assert_eq!(edit(54, 51).place("line 1\nline 2"), (2, false));
+    // What was removed at the end of what is shown is no line of the next part.
+    let gone = Edit {
+        path: "f".into(),
+        line: 4,
+        known: known(51),
+    };
+    assert_eq!(gone.place(&format!("new\n{}", whole.join("\n"))), (5, true));
+}
+
+#[test]
+fn the_last_line_of_a_patch_that_was_cut_off_is_no_other_line() {
+    let mut view = view("diff --git a/f b/f\nnew file\n@@ -0,0 +1,9 @@\n+one\n+two\n+thr");
+    view.editing = Some(5);
+    let edit = view.take_edit(&Context::default()).unwrap();
+    assert_eq!(edit.place("one\ntwo\nthree\nfour"), (3, true));
+}
+
+#[test]
+fn the_button_of_a_file_goes_to_a_change_that_is_only_spaces() {
+    let mut view = view("diff --git a/f b/f\n@@ -1,3 +1,3 @@\n a\n b\n-c\n+  c\n");
+    assert!(!view.projection.has_changes());
+    view.editing = Some(0);
+    let edit = view.take_edit(&Context::default()).unwrap();
+    assert_eq!(edit.place("a\nb\n  c\n"), (3, true));
+}
+
+#[test]
+fn enter_that_ends_a_field_does_not_open_the_editor_too() {
+    let hunk = "@@ -1,2 +1,2 @@\n a\n-b\n+c\n";
+    let patch = format!("diff --git a/f b/f\n--- a/f\n+++ b/f\n{hunk}");
+    let mut page = Stack::of(&patch);
+    page.notes = true;
+    (page.views()).for_each(|view| view.editable(&Source::Unstaged));
+    // A page of files, and the tab of one.
+    let mut tab = view(&patch);
+    tab.notes = true;
+    let mut h = Harness::builder().build_state(
+        |ctx, (page, tab, single, text): &mut (Stack, DiffView, bool, String)| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                ui.text_edit_singleline(text);
+                if *single {
+                    tab.show(ui);
+                } else {
+                    page.show(ui, true);
+                }
+            });
+        },
+        (page, tab, false, String::new()),
+    );
+    crate::configure_style(&h.ctx);
+    for single in [false, true] {
+        h.state_mut().2 = single;
+        h.run_steps(3);
+        let ctx = h.ctx.clone();
+        let asked = |h: &mut Harness<(Stack, DiffView, bool, String)>| {
+            h.key_press(Key::Enter);
+            h.run_steps(3);
+            let (page, tab, ..) = h.state_mut();
+            let edit = page.edit.take().or(tab.take_edit(&ctx));
+            edit.map(|edit| edit.line)
+        };
+        h.key_press(Key::F7);
+        h.run_steps(3);
+        assert_eq!(asked(&mut h), Some(2), "{single}");
+        h.get_by_role(egui::accesskit::Role::TextInput).focus();
+        h.run_steps(3);
+        assert!(h.ctx.memory(|memory| memory.focused().is_some()));
+        assert_eq!(asked(&mut h), None, "{single}");
+        // The field is left now, so the next one is for the diff.
+        assert!(h.ctx.memory(|memory| memory.focused().is_none()));
+        assert_eq!(asked(&mut h), Some(2), "{single}");
+        h.get_by_role(egui::accesskit::Role::TextInput).focus();
+        h.run_steps(3);
+        h.ctx.memory_mut(|memory| memory.stop_text_input());
+        h.run_steps(3);
+    }
 }
 
 #[test]

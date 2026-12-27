@@ -14,7 +14,7 @@ pub(crate) struct Display {
     version: Id,
     pub reveal: bool,
     /// The line of the cursor is what is revealed, and not the first change.
-    at_cursor: bool,
+    pub at_cursor: bool,
     /// The widest original line seen. What can be scrolled to must not change with those in view.
     widest: f32,
     plan: Option<Plan>,
@@ -144,10 +144,13 @@ impl Display {
         (self.reveal, self.at_cursor) = (true, true);
     }
 
-    /// Goes on with what was shown until now, unless the text is another one.
+    /// Goes on with what was shown until now, as after a save. If the text is another one, the
+    /// rows are too, and the cursor that was to be in view has to be found again.
     pub fn keep(&mut self, old: Self) {
         if self.original == old.original {
             *self = old;
+        } else if old.at_cursor {
+            self.seek_cursor();
         }
     }
 

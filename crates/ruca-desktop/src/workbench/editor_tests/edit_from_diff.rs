@@ -358,3 +358,94 @@ fn what_is_not_the_file_on_disk_says_why_it_is_not_edited() -> io::Result<()> {
     assert_eq!(h.state().benches[&root].list.len(), 1);
     Ok(())
 }
+
+#[test]
+fn the_editor_comes_back_where_it_was_and_finds_the_line_among_the_rows_of_a_new_commit()
+-> io::Result<()> {
+    let temp = tempfile::tempdir()?;
+    let line = |n: usize| format!("line {n}\n");
+    // Two hundred removed lines stand above the others as long as they are not committed.
+    let committed: String = (1..=400).map(line).collect();
+    let later: String = (201..=400).map(line).collect();
+    let disk = later.replace("line 300\n", "changed 300\n");
+    let (mut h, root) = window(temp.path(), &[("long.txt", &committed, &disk)])?;
+    shown(&mut h, "-line 2");
+    let go = |h: &mut Window, text: &str| {
+        for _ in 0..2 {
+            if h.query_by_label("Edit long.txt:100").is_none() {
+                h.key_press(Key::F7);
+                h.run_steps(3);
+            }
+        }
+        press(h, "Edit long.txt:100");
+        assert_eq!(cursor(h, "long.txt"), (100, text.into()));
+    };
+    let commit = |h: &mut Window| {
+        let id = git(&root, &["rev-parse", "HEAD"]);
+        wait(h, &format!("HEAD · {} → Working tree", &id[..8]));
+        h.run_steps(30);
+    };
+    let id = editor_view::id(&root, Path::new("long.txt")).with("changes-scroll");
+    let offset = |h: &Window| h.ctx.data(|d| d.get_temp::<egui::Vec2>(id)).unwrap().y;
+    go(&mut h, "changed 300");
+    commit(&mut h);
+    let before = offset(&h);
+    show_tab(&mut h, &root, 0);
+    show_tab(&mut h, &root, 1);
+    commit(&mut h);
+    assert_eq!(offset(&h), before);
+
+    show_tab(&mut h, &root, 0);
+    fs::write(root.join("long.txt"), &later)?;
+    git(&root, &["commit", "-qam", "shorter"]);
+    fs::write(
+        root.join("long.txt"),
+        disk.replace("changed 300", "other 300"),
+    )?;
+    h.state_mut().review.invalidate();
+    shown(&mut h, "+other 300");
+    go(&mut h, "other 300");
+    commit(&mut h);
+    assert!(offset(&h) < before);
+    let pane = source(&h, "long.txt").interact_rect;
+    assert!(pane.contains(caret(&h).center()), "{:?}", caret(&h));
+    Ok(())
+}
+
+/// Git composes the Hangul of a name that the disk keeps in parts, and keeps to the letter case
+/// that was committed.
+#[cfg(target_os = "macos")]
+#[test]
+fn a_file_that_git_spells_in_another_way_opens_once_and_is_compared() -> io::Result<()> {
+    for (disk, told) in [
+        ("\u{1112}\u{1161}\u{11ab}.txt", "\u{d55c}.txt"),
+        ("README.txt", "Readme.txt"),
+    ] {
+        let temp = tempfile::tempdir()?;
+        let (mut h, root) = window(temp.path(), &[(disk, "old\n", "new\n")])?;
+        if git(&root, &["ls-files", "-z"]) != format!("{told}\0") {
+            git(&root, &["mv", "-f", disk, told]);
+            git(&root, &["commit", "-qm", "name"]);
+            fs::rename(root.join(told), root.join(disk))?;
+        }
+        h.state_mut().review.invalidate();
+        let label = format!("Edit {told}:1");
+        let id = git(&root, &["rev-parse", "HEAD"]);
+        let compared = format!("HEAD · {} → Working tree", &id[..8]);
+        shown(&mut h, &label);
+        press(&mut h, &label);
+        assert_eq!(cursor(&h, disk), (1, "new".into()));
+        wait(&mut h, &compared);
+        // Source Control opens it by the name that Git has.
+        h.state_mut().close_tab(&root, 1);
+        let app = h.state_mut();
+        app.open_document_in_group(told.into(), false, false, false);
+        show_tab(&mut h, &root, 0);
+        shown(&mut h, &label);
+        press(&mut h, &label);
+        assert_eq!(cursor(&h, told), (1, "new".into()));
+        wait(&mut h, &compared);
+        assert_eq!(h.state().explorer.as_ref().unwrap().documents.len(), 1);
+    }
+    Ok(())
+}

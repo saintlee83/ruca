@@ -60,8 +60,10 @@ fn index(text: &str, kinds: &[Line], files: &[File]) -> Vec<Option<Point>> {
 /// The lines on the new side, each with its number.
 pub(super) fn numbered(text: &str, kinds: &[Line], files: &[File]) -> Vec<(usize, String)> {
     let points = index(text, kinds, files);
-    let lines = text.lines().zip(points).filter_map(|(line, point)| {
-        let line = bare(line.get(1..).unwrap_or_default());
+    let lines = text.split_inclusive('\n').zip(points);
+    let lines = lines.filter_map(|(line, point)| {
+        // Where a patch was cut off, its last line can be half of one.
+        let line = bare(line.strip_suffix('\n')?.get(1..).unwrap_or_default());
         Some((point?.number as usize, line.to_owned()))
     });
     lines.collect()
