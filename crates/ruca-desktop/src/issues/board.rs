@@ -171,11 +171,12 @@ impl Layout {
     }
 
     pub fn filter(&mut self, ui: &mut Ui) {
-        ui.add(
+        let field = ui.add(
             egui::TextEdit::singleline(&mut self.filter)
                 .hint_text("Filter this page")
                 .desired_width((ui.available_width() - 210.0).clamp(48.0, 240.0)),
         );
+        crate::find::page_field(&field, &self.filter);
     }
 
     pub fn show(&self, ui: &mut Ui, rows: &[Card]) -> Option<usize> {

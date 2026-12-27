@@ -90,6 +90,10 @@ impl Around for Extras<'_> {
 }
 
 impl Files {
+    pub(super) fn any(&self) -> bool {
+        self.page.is_some()
+    }
+
     /// Pictures that were missing can have been fetched since.
     pub(super) fn reread_pictures(&mut self) {
         if let Some(page) = &mut self.page {
@@ -290,6 +294,9 @@ impl Files {
         };
         page.split = split.unwrap_or_else(|| diff::split_view(ui.ctx()));
         page.chosen = line_comment::chosen(ui.ctx(), rev);
+        // Those of the pages to come, and what GitHub does not list at all.
+        page.unlisted = (total as usize).saturating_sub(self.listed.len());
+        page.unlisted = page.unlisted.max(usize::from(self.data.next.is_some()));
         let mut extras = Extras {
             talk,
             links,

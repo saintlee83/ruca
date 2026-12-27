@@ -712,3 +712,45 @@ fn the_next_and_the_previous_workspace_open_from_the_other_pages() -> io::Result
     assert_eq!(h.state().list_position(), Some(1));
     Ok(())
 }
+
+#[test]
+fn a_terminal_beside_a_diff_keeps_the_keys_of_find() -> io::Result<()> {
+    use crate::review::file::{Source, Target, View};
+    let root = tempfile::tempdir()?;
+    let (mut h, [shell, _other]) = panes(root.path())?;
+    let path = h.state().workspace.clone().unwrap();
+    // The tab of a diff stays in a project with Git only.
+    h.state_mut().project.as_mut().unwrap().kind = ruca_workspace::ProjectKind::Git;
+    let target = Target {
+        path: "file".into(),
+        old_path: None,
+        source: Source::Unstaged,
+    };
+    let tabs = h.state_mut().benches.get_mut(&path).unwrap();
+    tabs.reveal(Tab::Diff(View::new(target, false)));
+    let at = tabs.front;
+    tabs.show_beside(0);
+    h.run_steps(4);
+    // As it is when the shell gets the keyboard and its tab is not in front yet.
+    let tabs = h.state_mut().benches.get_mut(&path).unwrap();
+    tabs.focus(at);
+    tabs.show_beside(0);
+    let pane = front(&mut h).leaves()[0].input_id();
+    let asked = |h: &Window| {
+        let ask = || crate::find::asked(&h.ctx, egui::Id::NULL);
+        crate::find::offer(&h.ctx, crate::find::Place::Front, ask)
+    };
+    let app = h.state();
+    assert!(matches!(app.front_tab(), Some(Tab::Diff(_))));
+    h.ctx.memory_mut(|m| m.request_focus(pane));
+    app.find_in_front(&h.ctx, crate::find::Ask::Open);
+    assert_eq!(asked(&h), None);
+    h.ctx.memory_mut(|m| m.surrender_focus(pane));
+    app.find_in_front(&h.ctx, crate::find::Ask::Open);
+    assert_eq!(asked(&h), Some(crate::find::Ask::Open));
+    // A step is typed into it as well.
+    h.ctx.memory_mut(|m| m.request_focus(pane));
+    press(&mut h, Key::F3);
+    assert_eq!(shell.typed(), b"\x1bOR");
+    Ok(())
+}

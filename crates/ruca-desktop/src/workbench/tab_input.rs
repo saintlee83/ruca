@@ -6,7 +6,7 @@ use egui::{Context, Event, Id};
 
 /// Last composition transition and whether this pass carries a commit.
 /// Plain typing can resume after a cancellation without a Disabled event.
-pub(super) fn composition(ctx: &Context) -> (Option<bool>, bool) {
+pub(crate) fn composition(ctx: &Context) -> (Option<bool>, bool) {
     let mut marked = None;
     let mut commit = false;
     ctx.input(|i| {

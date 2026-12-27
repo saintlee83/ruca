@@ -312,6 +312,7 @@ impl Graph {
                     .hint_text("Filter commits")
                     .desired_width(172.0),
             );
+            crate::find::page_field(&field, &self.filter);
             // A list arriving after the user started typing must leave the
             // input focused, including while the ref picker is open.
             if field.has_focus() || self.picker.is_some() {

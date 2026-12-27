@@ -158,17 +158,21 @@ impl Desktop {
             Command::NextPane | Command::PreviousPane | Command::ExpandPane => several,
             Command::ToggleChangesView => self.changes_file().is_some(),
             Command::GoToLine => matches!(tab, Some(Tab::File(_))),
-            Command::Find => matches!(
-                tab,
+            Command::Find => match tab {
                 Some(
                     Tab::Terminal(_)
-                        | Tab::File(_)
-                        | Tab::Draft(_)
-                        | Tab::Chat
-                        | Tab::Conversation(..)
-                        | Tab::Room(..)
-                )
-            ),
+                    | Tab::File(_)
+                    | Tab::Draft(_)
+                    | Tab::Chat
+                    | Tab::Conversation(..)
+                    | Tab::Room(..)
+                    | Tab::Diff(_)
+                    | Tab::CommitDiff(_)
+                    | Tab::Graph,
+                ) => true,
+                Some(Tab::Changes) => self.review.finds(),
+                _ => false,
+            },
             Command::ClearTerminal
             | Command::EqualizePanes
             | Command::SetPaneTitle
@@ -208,6 +212,10 @@ impl Desktop {
                 // It was out of sight: the command shows it, and does not hide it.
                 self.right_sidebar_open = false;
             }
+        }
+        if command == Command::Find {
+            // A field with the keyboard keeps it from a search, but that of the palette is gone.
+            super::ui_focus_release(ctx);
         }
         self.run_command(ctx, command);
     }

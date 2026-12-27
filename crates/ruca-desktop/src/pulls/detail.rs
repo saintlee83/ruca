@@ -41,6 +41,10 @@ pub(super) struct Detail {
 }
 
 impl Detail {
+    pub(super) fn shows_files(&self) -> bool {
+        self.tab == Tab::Files && self.files.any()
+    }
+
     pub(super) fn ready_for_refresh(&mut self, ctx: &egui::Context) -> bool {
         // An inactive tab can still be holding a completed job. Collect only
         // its existing requests, never start an unvisited page or retry it.
