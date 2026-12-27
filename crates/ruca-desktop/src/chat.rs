@@ -2444,12 +2444,14 @@ impl Chat {
                                     if unfinished && !running {
                                         ui.weak("The reply was cut off here.");
                                     }
+                                    // The name does not change with each word that comes.
+                                    let told = if running { said } else { rest };
                                     self.walk.message(
                                         ui,
                                         walk::name(t.number, answer_part),
                                         &format!("{agent:?}"),
                                         t.finished_ms,
-                                        find::Body::Reply(said, &message),
+                                        find::Body::Reply(told, &message),
                                         &answer,
                                     );
                                     self.replies.reveal(ui, t.number, true, answer.rect);
@@ -2514,8 +2516,11 @@ impl Chat {
                                                     "message",
                                                 );
                                             }
+                                            // Without a whole message there is nothing to go
+                                            // on from.
                                             if self.rewind.offered
                                                 && !running
+                                                && !said.trim().is_empty()
                                                 && self.fork.button(ui)
                                             {
                                                 fork_from = Some(t.number);

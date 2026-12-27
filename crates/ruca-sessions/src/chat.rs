@@ -1144,7 +1144,7 @@ pub(super) fn run_turn_if_requested() -> bool {
                 let sql = "UPDATE turns SET state='completed',finished=? WHERE session=? AND state='running'";
                 let end = || chats.db.execute(sql, params![now(), sid.to_string()]);
                 crate::outlast(end)?;
-                live::forget(&chats.store, sid);
+                live::forget(&chats.store.root, &sid.to_string());
             }
             Err(e) => {
                 // Stopping the PTY can close the provider pipe before

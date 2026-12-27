@@ -178,7 +178,8 @@ fn calm(text: &str) -> Cow<'_, str> {
         end = at;
     }
     let end = leaf + end;
-    if undecided(&text[last.min(end)..end]) {
+    let line = &text[last.min(end)..end];
+    if undecided(line) || undecided(item(line)) {
         return Cow::Borrowed(&text[..last]);
     }
     if marks.is_empty() {
@@ -245,7 +246,7 @@ fn inline(text: &str) -> (usize, Vec<(usize, &str)>) {
             b'<' if rest[1..]
                 .starts_with(|c: char| c.is_ascii_alphabetic() || "/!".contains(c)) =>
             {
-                match rest.find('>') {
+                match start(rest).find('>') {
                     Some(end) => at += end + 1,
                     None if rest.len() <= LONG => return (at, open),
                     None => at += 1,
@@ -271,8 +272,10 @@ fn inline(text: &str) -> (usize, Vec<(usize, &str)>) {
                 let word = mark.starts_with('_');
                 let ends =
                     !space(before) && (!(word || sign(before)) || space(after) || sign(after));
+                // `2**10` is no bold text, but a word in Hangul can go on in bold.
+                let inside = marks > 1 && !word && !before.is_some_and(|c| c.is_ascii());
                 let begins = !space(after)
-                    && (space(before) || sign(before) || marks > 1 && !word)
+                    && (space(before) || sign(before) || inside)
                     && (marks == 2 || !mark.starts_with('~'));
                 match open.last_mut() {
                     Some((_, last)) if ends && last.starts_with(&mark[..1]) => {
@@ -292,13 +295,19 @@ fn inline(text: &str) -> (usize, Vec<(usize, &str)>) {
     (text.len(), open)
 }
 
-/// A link that is longer without an end is none.
+/// A link or a tag that is longer without an end is none.
 const LONG: usize = 2000;
+
+/// As much as a link or a tag is looked for in: a text can have a bracket at every letter.
+fn start(text: &str) -> &str {
+    &text[..text.floor_char_boundary(LONG)]
+}
 
 /// Where the link ends that the text begins with. None if it is no link, and 0 if that cannot be
 /// told yet.
 fn link(text: &str) -> Option<usize> {
     let unfinished = (text.len() <= LONG).then_some(0);
+    let text = start(text);
     let end = |text: &str, open: char, close: char| {
         let (mut depth, mut skip) = (0, false);
         text.char_indices().find_map(|(at, c)| {

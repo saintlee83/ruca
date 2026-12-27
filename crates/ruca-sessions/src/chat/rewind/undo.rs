@@ -1,7 +1,10 @@
 //! Undoing a rewind. The turns that it took back are not copied: they stay in the chat database
 //! with all that belongs to them, under the ID of no chat, where no list, search or count finds
 //! them. They go for good as soon as the chat goes on without them.
-use super::{super::now, *};
+use super::{
+    super::{live, now},
+    *,
+};
 
 /// As long as the copies of files that a rewind replaced.
 const KEPT_MS: u64 = 30 * 24 * 60 * 60 * 1000;
@@ -131,7 +134,14 @@ fn let_go(tx: &Connection, away: &[String]) -> io::Result<()> {
             .map_err(db_err)
     };
     let top = highest()?;
+    let sessions = tx.path().and_then(|path| Path::new(path).parent());
     for away in away {
+        // What the agent had not finished of a reply is beside the store.
+        for turn in self::away(tx, "SELECT session FROM turns WHERE chat=?", [away])? {
+            if let Some(sessions) = sessions {
+                live::forget(sessions, &turn);
+            }
+        }
         tx.execute(
             "DELETE FROM chat_attachment_chunks
              WHERE id IN (SELECT id FROM chat_attachments WHERE chat=?)",

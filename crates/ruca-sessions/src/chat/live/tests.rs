@@ -1,5 +1,6 @@
 use super::*;
 use serde_json::json;
+use std::time::Instant;
 
 fn frame(line: &str) -> Value {
     serde_json::from_str(line).unwrap()
@@ -396,6 +397,47 @@ fn a_window_reads_on_where_it_was_and_only_whole_lines() {
     assert!(!reader.read());
 }
 
+/// As one window reads the file while the worker replaces it, and another once the turn is over.
+#[test]
+fn a_file_that_someone_reads_is_started_anew_and_removed() {
+    let root = tempfile::tempdir().unwrap();
+    let turn = Uuid::new_v4().to_string();
+    let dir = root.path().join(&turn);
+    fs::create_dir(&dir).unwrap();
+    let writer = Writer::at(&dir, Provider::Claude);
+    let mut reader = Reader::at(&dir);
+    let mut until = |shown: &str| {
+        let end = Instant::now() + Duration::from_secs(20);
+        while reader.live().reply("").as_deref() != Some(shown) {
+            assert!(Instant::now() < end, "still {:?}", reader.live());
+            thread::sleep(Duration::from_millis(5));
+            reader.read();
+        }
+    };
+    writer.message("a", "One");
+    until("One");
+    let mut held = File::open(dir.join(FILE)).unwrap();
+    let before = fs::read(dir.join(FILE)).unwrap();
+    writer.shared.state().whole = true;
+    writer.message("a", " two");
+    until("One two");
+    assert!(!fs::read(dir.join(FILE)).unwrap().starts_with(&before));
+    // Whoever still has the old one reads that to its end.
+    let mut old = Vec::new();
+    held.read_to_end(&mut old).unwrap();
+    assert_eq!(old, before);
+    writer.message("a", " three");
+    until("One two three");
+
+    let held = File::open(dir.join(FILE)).unwrap();
+    drop(writer);
+    forget(root.path(), &turn);
+    assert!(!dir.join(FILE).exists());
+    drop(held);
+    assert!(!dir.join("live.next").exists());
+    assert!(reader.read() && reader.live().is_empty());
+}
+
 #[test]
 fn nothing_grows_without_an_end() {
     let dir = tempfile::tempdir().unwrap();
@@ -436,7 +478,7 @@ fn a_reply_is_written_at_a_steady_pace_and_nothing_when_nothing_comes() {
     let dir = tempfile::tempdir().unwrap();
     let mut turn = Turn::new(dir.path(), Provider::Codex);
     let file = dir.path().join(FILE);
-    let begun = std::time::Instant::now();
+    let begun = Instant::now();
     let (mut sizes, mut last) = (0, 0);
     // 100 KB in 1 second, 5,000 parts.
     for _ in 0..5000 {
@@ -464,15 +506,21 @@ fn a_reply_is_written_at_a_steady_pace_and_nothing_when_nothing_comes() {
 fn only_a_claude_that_says_so_first_is_started_without_the_option() {
     let said = |said: &str| unknown(&io::Error::other(said.to_owned()));
     let option = "error: unknown option '--include-partial-messages'";
-    assert!(said(&format!(
-        "Claude exited with exit status: 1: {option}"
-    )));
-    // It ran before it said this.
-    assert!(!said(&format!(
-        "Claude exited with exit status: 1: Done.\n{option}"
-    )));
+    for status in ["exit status: 1", "exit code: 1"] {
+        assert!(said(&format!("claude exited with {status}: {option}")));
+    }
+    // It ran before it said this, or another agent speaks of it.
+    for other in [
+        "claude exited with exit status: 1: Done.\n",
+        "claude exited with exit status: 1: A hook failed: ",
+        "claude exited with exit status: 2: ",
+        "codex exited with exit status: 1: ",
+        "provider error: ",
+    ] {
+        assert!(!said(&format!("{other}{option}")), "{other}");
+    }
     assert!(!said(
-        "Claude exited with exit status: 1: error: unknown option '--verbose'"
+        "claude exited with exit status: 1: error: unknown option '--verbose'"
     ));
 }
 

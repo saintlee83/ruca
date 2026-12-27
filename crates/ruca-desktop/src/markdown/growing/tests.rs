@@ -187,6 +187,10 @@ fn what_is_not_decided_yet_waits_and_what_has_begun_is_closed() {
         ("```rust\nlet\n``", "```rust\nlet\n"),
         ("- a\n\n  ```\n  x\n  ``", "- a\n\n  ```\n  x\n"),
         ("```\nx\n```\n**a", "```\nx\n```\n**a**"),
+        ("- one\n- 2", "- one\n"),
+        ("> 1. -", ""),
+        ("- one\n- 2 more", "- one\n- 2 more"),
+        ("2**10 and f(**all", "2**10 and f(**all**"),
         ("- one\n- **two", "- one\n- **two**"),
         ("- *one\n- two", "- *one\n- two"),
         ("end\\", "end"),
@@ -198,6 +202,10 @@ fn what_is_not_decided_yet_waits_and_what_has_begun_is_closed() {
         let long = format!("{sign}{}", "word ".repeat(LONG / 4));
         assert_eq!(calm(&long).trim_end(), long.trim_end());
     }
+    // Nor is all of a long text looked through for each bracket.
+    let far = "a".repeat(LONG);
+    assert_eq!(link(&format!("[{far}](x)")), None);
+    assert_eq!(link(&format!("[a]({far})")), None);
 }
 
 /// The texts that are painted in the window, with their places, and the room that all takes.

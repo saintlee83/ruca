@@ -1,6 +1,9 @@
 use super::*;
 use crate::chat::{Chat, Provider, steps::Step};
-use egui_kittest::{Harness, kittest::Queryable};
+use egui_kittest::{
+    Harness,
+    kittest::{NodeT, Queryable},
+};
 use rusqlite::{Connection, params};
 use std::{
     fs,
@@ -116,6 +119,15 @@ fn count(h: &Window, words: &str) -> usize {
     painted(h).matches(words).count()
 }
 
+/// What a screen reader calls the last message.
+fn told(h: &Window) -> String {
+    let article = |node: &egui_kittest::kittest::AccessKitNode<'_>| {
+        node.role() == egui::accesskit::Role::Article
+    };
+    let last = h.query_all_by(article).last().unwrap();
+    last.accesskit_node().label().unwrap_or_default()
+}
+
 #[test]
 fn a_reply_grows_and_stands_there_once_when_it_is_whole() -> io::Result<()> {
     let root = tempfile::tempdir()?;
@@ -126,6 +138,8 @@ fn a_reply_grows_and_stands_there_once_when_it_is_whole() -> io::Result<()> {
     // It is only shown: for everyone else the turn has said nothing.
     assert_eq!(h.state().turns[0].answer, "");
     assert!(h.query_by_label("Reply to Claude").is_none());
+    // Nor does the name of the message change with each word.
+    assert!(!told(&h).contains("Hello"));
     turn.says("m1", "ld** again");
     until(&mut h, "more", |h| count(h, "again") == 1);
     assert_eq!(count(&h, "world"), 1);
@@ -183,6 +197,48 @@ fn a_message_that_moves_into_its_turn_is_never_missing_nor_there_twice() -> io::
 }
 
 #[test]
+fn a_message_stays_until_its_turn_could_be_read() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let (mut h, turn) = window(root.path())?;
+    turn.says("m1", "First.");
+    until(&mut h, "the first", |h| count(h, "First.") == 1);
+    turn.set("running", "First.", &[]);
+    // The store cannot be read for a while.
+    let rename = |sql| turn.db.execute(sql, []).unwrap();
+    rename("ALTER TABLE turns RENAME TO away");
+    turn.keeps("m1", 6);
+    turn.says("m2", "Second.");
+    let end = Instant::now() + Duration::from_secs(1);
+    while Instant::now() < end {
+        thread::sleep(Duration::from_millis(20));
+        h.run_steps(1);
+        assert_eq!(count(&h, "First."), 1);
+    }
+    assert!(h.state().error.is_some());
+    rename("ALTER TABLE away RENAME TO turns");
+    until(&mut h, "the second", |h| {
+        assert_eq!(count(h, "First."), 1);
+        count(h, "Second.") == 1
+    });
+    Ok(())
+}
+
+#[test]
+fn a_turn_that_ends_before_its_message_was_seen_to_move_still_shows_it() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let (mut h, turn) = window(root.path())?;
+    turn.says("m1", "Only this.");
+    until(&mut h, "the words", |h| count(h, "Only this.") == 1);
+    turn.set("completed", "Only this.", &[]);
+    fs::remove_file(&turn.file)?;
+    until(&mut h, "the end", |h| {
+        assert_eq!(count(h, "Only this."), 1);
+        h.query_by_label("Reply to Claude").is_some()
+    });
+    Ok(())
+}
+
+#[test]
 fn a_reply_that_broke_off_is_shown_as_one_and_answers_nothing() -> io::Result<()> {
     let root = tempfile::tempdir()?;
     let (mut h, turn) = window(root.path())?;
@@ -195,7 +251,10 @@ fn a_reply_that_broke_off_is_shown_as_one_and_answers_nothing() -> io::Result<()
     until(&mut h, "its last words", |h| {
         count(h, "Half a sentence") == 1
     });
-    assert!(h.query_by_label("Reply to Claude").is_none());
+    let fork = "Fork from this response";
+    for action in ["Reply to Claude", fork] {
+        assert!(h.query_by_label(action).is_none(), "{action}");
+    }
     assert_eq!(h.state().turns[0].answer, "");
     // Opened again, as after a restart. A whole message before it can be answered.
     turn.set("interrupted", "Done.", &[]);
@@ -226,9 +285,9 @@ fn a_reply_that_broke_off_is_shown_as_one_and_answers_nothing() -> io::Result<()
     assert_eq!(count(&again, "Done."), 2);
     assert_eq!(count(&again, "Half a sentence"), 1);
     assert!(again.query_by_label_contains(": Done.").is_some());
-    let half = |label: Option<String>| label.is_some_and(|label| label.contains("Half"));
-    let mut told = again.query_all_by(|node| half(node.label()));
-    assert!(told.next().is_none());
+    again.get_by_label(fork);
+    // A screen reader hears all that can be seen.
+    assert!(told(&again).ends_with(": Done. Half a sentence"));
     Ok(())
 }
 

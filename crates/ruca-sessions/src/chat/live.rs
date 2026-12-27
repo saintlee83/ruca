@@ -297,16 +297,24 @@ impl Reader {
     }
 }
 
-/// Nothing of the turn is left to show: all of it is in its answer.
-pub(super) fn forget(store: &Store, turn: Uuid) {
-    let _ = fs::remove_file(store.root.join(turn.to_string()).join(FILE));
+/// Nothing of the turn is left to show: all of it is in its answer, or it is gone. `sessions` is
+/// the folder with the chat database.
+pub(super) fn forget(sessions: &Path, turn: &str) {
+    let _ = fs::remove_file(sessions.join(turn).join(FILE));
 }
 
 /// Whether a turn failed because its Claude has no partial messages, as before 1.0.109. It says so
 /// before all else, and before it reads the prompt, so nothing has happened yet.
 pub(super) fn unknown(failed: &io::Error) -> bool {
     let said = failed.to_string();
-    said.contains(": error: unknown option '--include-partial-messages'")
+    let said = said.strip_prefix(Provider::Claude.name());
+    let said = said.and_then(|said| said.strip_prefix(" exited with exit "));
+    // Windows calls the status a code.
+    let said = said.and_then(|said| said.split_once(": 1: "));
+    said.is_some_and(|(word, said)| {
+        ["status", "code"].contains(&word)
+            && said.starts_with("error: unknown option '--include-partial-messages'")
+    })
 }
 
 #[derive(Default)]

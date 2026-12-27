@@ -52,6 +52,11 @@ impl Watch {
             live,
         }
     }
+
+    /// Whether something that is shown went out of the live file, so that only its turn has it.
+    fn moved(&self) -> bool {
+        self.next.kept != self.live.kept || self.next.is_empty() && !self.live.is_empty()
+    }
 }
 
 fn follow(ctx: &Context, mut reader: Reader, desk: &Weak<Mutex<Desk>>) {
@@ -91,8 +96,10 @@ impl Lives {
     pub(super) fn fetch(&mut self) -> bool {
         let mut moved = false;
         for watch in self.watches.values_mut() {
-            watch.next = watch.desk.lock().live.clone();
-            moved |= watch.next.kept != watch.live.kept;
+            let next = watch.desk.lock().live.clone();
+            let new = !Arc::ptr_eq(&next, &watch.next);
+            watch.next = next;
+            moved |= new && watch.moved();
         }
         moved
     }
@@ -100,8 +107,9 @@ impl Lives {
     /// Takes over what was fetched, once the turns are read. Tells whether an ended turn has more
     /// to show than before.
     pub(super) fn update(&mut self, ctx: &Context, sessions: &Store, turns: &[Turn]) -> bool {
-        let mut changed = std::mem::take(&mut self.stale);
-        if changed {
+        let read = std::mem::take(&mut self.stale);
+        let mut changed = read;
+        if read {
             let there = |turn: &Uuid| turns.iter().any(|t| t.session == *turn);
             self.watches.retain(|turn, _| there(turn));
             self.broken.retain(|turn, _| there(turn));
@@ -121,8 +129,11 @@ impl Lives {
                         *watch = start(watch.next.clone());
                         changed = true;
                     }
-                    changed |= !Arc::ptr_eq(&watch.next, &watch.live);
-                    watch.live = watch.next.clone();
+                    // The store can be busy. Then what moved stays until its turn is read.
+                    if read || !watch.moved() {
+                        changed |= !Arc::ptr_eq(&watch.next, &watch.live);
+                        watch.live = watch.next.clone();
+                    }
                 }
                 "completed" | "queued" => {
                     changed |= self.watches.remove(&id).is_some();
