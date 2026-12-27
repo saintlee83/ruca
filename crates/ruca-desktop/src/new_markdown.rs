@@ -354,11 +354,16 @@ fn picker<'a>(
     *selected = (*selected).min(rows.len().saturating_sub(1));
     let enter = ui.input(|i| i.key_pressed(egui::Key::Enter));
     let mut chosen = None;
+    if let Some((name, path, _)) = rows.get(*selected) {
+        let row = format!("{name}, {}", path.display());
+        controls::say_row(ui, ui.id().with("templates"), &row, *selected, rows.len());
+    }
     egui::ScrollArea::vertical()
         .max_height(320.0)
         .show(ui, |ui| {
             if rows.is_empty() {
-                ui.label("No matching templates.");
+                let none = "No matching templates.";
+                controls::say_label(&ui.label(none), ui, none);
             }
             for (i, (name, path, choice)) in rows.into_iter().enumerate() {
                 let selected = i == *selected;

@@ -509,6 +509,13 @@ impl Lookup {
                 Err(error) => self.error = Some(error.to_string()),
             }
         }
+        let end = match (&self.error, &self.preview) {
+            (Some(error), _) => format!("Could not load the item: {error}"),
+            (None, Some(preview)) => format!("Loaded {}", preview.label),
+            (None, None) => String::new(),
+        };
+        let wait = self.pending.is_some().then_some("Loading the item");
+        controls::say_loading(ui, ui.id().with("lookup"), wait, &end);
         if self.pending.is_some() {
             ui.spinner();
         }

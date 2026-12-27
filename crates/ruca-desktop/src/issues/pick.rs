@@ -171,6 +171,17 @@ impl Finder {
             self.searching = None;
             self.found = Some(result);
         }
+        let name = source.name();
+        let wait = format!("Searching {name}");
+        let end = match &self.found {
+            Some(Ok(hits)) if hits.is_empty() => format!("Nothing found in {name}"),
+            Some(Ok(hits)) if hits.len() == 1 => "1 item found".to_owned(),
+            Some(Ok(hits)) => format!("{} items found", hits.len()),
+            Some(Err(error)) => format!("{name} search failed: {error}"),
+            None => String::new(),
+        };
+        let wait = self.found.is_none().then_some(&*wait);
+        controls::say_loading(ui, field.id, wait, &end);
         let Some(found) = &self.found else {
             ui.spinner();
             let wait = self.due.map_or(Duration::ZERO, |due| {

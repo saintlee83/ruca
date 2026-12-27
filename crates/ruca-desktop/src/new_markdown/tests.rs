@@ -406,3 +406,21 @@ fn a_large_note_keeps_its_undo_when_it_gets_its_name() -> io::Result<()> {
     assert!(note.text.is_empty(), "there was nothing to undo");
     Ok(())
 }
+
+#[test]
+fn the_marked_template_is_said() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let mut h = window(root.path())?;
+    let workspace = h.state().workspace.clone().unwrap();
+    let templates = workspace.join(".orca/templates");
+    fs::create_dir_all(&templates)?;
+    fs::write(templates.join("meeting-notes.md"), "# {{title}}")?;
+    h.key_press_modifiers(Modifiers::COMMAND | Modifiers::SHIFT, Key::M);
+    let said = |h: &mut Harness<'_, Desktop>| crate::controls::spoken::tests::heard(h, 7);
+    assert_eq!(said(&mut h), ["Blank Markdown, untitled.md, 1 of 2"]);
+    h.key_press(Key::ArrowDown);
+    assert_eq!(said(&mut h), ["Meeting notes, meeting-notes.md, 2 of 2"]);
+    h.input_mut().events.push(Event::Text("zz".into()));
+    assert_eq!(said(&mut h), ["No matching templates."]);
+    Ok(())
+}

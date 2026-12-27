@@ -381,6 +381,10 @@ impl Offer {
                     for (index, offered) in self.rows.iter().enumerate() {
                         let marked = index == self.marked;
                         let label = format!("{}, {}", offered.name, offered.detail);
+                        if marked {
+                            let list = output.response.id.with("notes");
+                            controls::say_row(ui, list, &label, index, self.rows.len());
+                        }
                         let (rect, row) = controls::row(ui, ROW, marked, true, fill, &label);
                         let middle = rect.left_center();
                         let used = controls::text(
@@ -414,7 +418,8 @@ impl Offer {
                 ui.horizontal(|ui| {
                     // In line with the names.
                     ui.add_space(8.);
-                    ui.label(egui::RichText::new(more).size(11.5).weak());
+                    let count = ui.label(egui::RichText::new(more).size(11.5).weak());
+                    controls::say_label(&count, ui, more);
                 });
             }
         });

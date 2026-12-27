@@ -1560,6 +1560,9 @@ impl Desktop {
             search.active = active;
             search.text_first = false;
         }
+        if focused {
+            tell(ui, id, &list, active, &query);
+        }
         let heights: Vec<f32> = list
             .iter()
             .enumerate()
@@ -1812,6 +1815,34 @@ fn row_label(row: &Row, query: &str) -> String {
             format!("{}, not searched: {}", path.display(), why.text())
         }
     }
+}
+
+/// Tells a screen reader what was found, as the headings count it, and the marked row.
+fn tell(ui: &Ui, field: egui::Id, rows: &[Row], active: Option<usize>, query: &str) {
+    // The counts go up all the while it runs.
+    let runs = rows.contains(&Row::Searching);
+    let found = rows.iter().filter_map(|row| match row {
+        Row::Searching => Some(row_label(row, query)),
+        _ if runs => None,
+        Row::Heading(name, count) if !count.is_empty() => Some(format!("{name} {count}")),
+        Row::Note(_) | Row::Failed(_) => Some(row_label(row, query)),
+        _ => None,
+    });
+    let mut found = found.collect::<Vec<_>>().join(", ");
+    if !found.is_empty() {
+        found.insert_str(0, "Search: ");
+    }
+    controls::say(ui, field.with("found"), &found);
+    let Some(at) = active else { return };
+    let row = match &rows[at] {
+        Row::Name(path) => {
+            let (name, folder) = name_and_folder(path);
+            [name, folder].join(", ").trim_end_matches(", ").to_owned()
+        }
+        row => row_label(row, query),
+    };
+    let place = |rows: &[Row]| rows.iter().filter(|row| row.selectable()).count();
+    controls::say_row(ui, field, &row, place(&rows[..at]), place(rows));
 }
 
 fn not_searched(count: usize) -> String {

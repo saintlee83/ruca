@@ -768,7 +768,10 @@ impl Issues {
         {
             self.reload(path, ui.ctx());
         }
-        if self.pending.is_some() && !self.quiet {
+        let loading = self.pending.is_some() && !self.quiet;
+        let found = self.error.is_none().then_some(self.rows.len());
+        table::say(ui, false, loading, found);
+        if loading {
             table::loading(ui, false);
             return None;
         }

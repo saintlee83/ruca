@@ -1496,7 +1496,7 @@ impl Desktop {
                                 mark.show(ui, dot, &response);
                             }
                             let keys = &self.agent_list.keys;
-                            keys.tell(ui, row.chat, rect, || match mark {
+                            keys.tell(ui, row.chat, || match mark {
                                 Some(mark) => format!("{title}. {}", mark.says()),
                                 None => title.clone(),
                             });

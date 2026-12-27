@@ -670,6 +670,11 @@ impl Pulls {
             self.load(Read::List, ui.ctx());
         }
         let p = theme::palette(ui.ctx());
+        if self.search.is_some() {
+            let loading = self.busy() && !self.quiet && matches!(self.read, Some(Read::List));
+            let found = self.error.is_none().then_some(self.rows.len());
+            table::say(ui, true, loading, found);
+        }
         if self.receive(ui.ctx()) {
             return None;
         }

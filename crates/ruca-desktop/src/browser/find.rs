@@ -156,10 +156,9 @@ impl Find {
                 } else {
                     p.muted_foreground
                 };
-                ui.add_sized(
-                    [84., 20.],
-                    egui::Label::new(egui::RichText::new(label).size(11.5).color(color)).truncate(),
-                );
+                let text = egui::RichText::new(label).size(11.5).color(color);
+                let result = ui.add_sized([84., 20.], egui::Label::new(text).truncate());
+                controls::say_label(&result, ui, label);
             }
             if show_case {
                 let case = ui

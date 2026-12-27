@@ -154,6 +154,10 @@ impl Desktop {
                             .size(11.0)
                             .color(p.muted_foreground),
                     );
+                    let list = egui::Id::new("switch-tab-list");
+                    let at = rows.iter().position(|index| *index == marked);
+                    let title = tabs.title(marked);
+                    controls::say_row(ui, list, &title, at.unwrap_or(0), rows.len());
                     for index in rows {
                         if ui
                             .selectable_label(index == marked, tabs.title(index))

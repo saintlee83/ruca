@@ -310,3 +310,30 @@ fn file_recovery_never_opens_the_same_relative_path_in_another_workspace() -> io
     assert!(h.state().explorer.as_ref().unwrap().documents.is_empty());
     Ok(())
 }
+
+#[test]
+fn the_marked_row_is_said_with_a_search_and_without_one() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let (mut h, _) = split(root.path(), false, false)?;
+    h.state_mut().agents.clear();
+    menu(&mut h, false);
+    heard(&mut h, 4);
+    h.key_press(Key::ArrowDown);
+    let icon = heard(&mut h, 6);
+    assert!(icon.len() == 1 && icon[0].contains(", 1 of "), "{icon:?}");
+    h.key_press(Key::ArrowRight);
+    let next = heard(&mut h, 6);
+    assert!(next.len() == 1 && next[0].contains(", 2 of "), "{next:?}");
+    h.key_press(Key::ArrowDown);
+    let below = heard(&mut h, 6);
+    assert!(
+        below.len() == 1 && below[0].contains(", 1 of "),
+        "{below:?}"
+    );
+    type_query(&mut h, "txt");
+    heard(&mut h, 6);
+    h.key_press(Key::ArrowDown);
+    let row = heard(&mut h, 6);
+    assert!(row.len() == 1 && row[0].contains(", 2 of "), "{row:?}");
+    Ok(())
+}

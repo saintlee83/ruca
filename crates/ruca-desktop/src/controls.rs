@@ -8,6 +8,11 @@ use eframe::egui::{
 };
 use std::sync::Arc;
 
+mod emoji;
+pub(crate) mod spoken;
+pub use emoji::emoji_picker;
+pub(crate) use spoken::{say_loading, say_row};
+
 /// An IME may report its closing key before or in the same frame as
 /// Commit. Do not let that key submit the entry or dismiss its container.
 pub(crate) fn ime_navigation(ui: &Ui, composing: &mut bool, owns_keyboard: bool) -> bool {
@@ -62,8 +67,8 @@ pub(crate) fn say_label(label: &Response, ui: &Ui, text: &str) {
     }
 }
 
-/// Says `text` to a screen reader, once it has stayed the same for a moment.
-pub(crate) fn say(ui: &Ui, id: Id, text: &str) {
+/// Says `text` to a screen reader, once it has stayed the same for a moment. Tells whether it has.
+pub(crate) fn say(ui: &Ui, id: Id, text: &str) -> bool {
     let settled = settled(ui, id, text);
     ui.interact(
         Rect::from_min_size(ui.cursor().min, vec2(0., 0.)),
@@ -77,6 +82,7 @@ pub(crate) fn say(ui: &Ui, id: Id, text: &str) {
             node.set_value(text);
         }
     });
+    settled
 }
 
 /// egui normally surrenders text focus on Escape before widgets see events.
@@ -646,51 +652,6 @@ pub fn shortcodes(text: &str) -> Option<String> {
     changed.then_some(out)
 }
 
-/// Orca's Add emoji button: a searchable grid whose pick is added to `text`.
-pub fn emoji_picker(ui: &mut Ui, text: &mut String) {
-    let button = small_icon_button_tip(ui, Icon::Smile, "Add emoji", "Add emoji (or type :)");
-    egui::Popup::menu(&button)
-        .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
-        .show(|ui| {
-            let id = button.id.with("search");
-            let mut search: String = ui.data(|d| d.get_temp(id)).unwrap_or_default();
-            ui.add(
-                egui::TextEdit::singleline(&mut search)
-                    .hint_text("Search emoji")
-                    .desired_width(260.0),
-            )
-            .request_focus();
-            let needle = search.trim().to_lowercase();
-            let found: Vec<&'static emojis::Emoji> = emojis::iter()
-                .filter(|e| {
-                    needle.is_empty()
-                        || e.name().contains(&needle)
-                        || e.shortcodes().any(|code| code.contains(&needle))
-                })
-                .take(96)
-                .collect();
-            if found.is_empty() {
-                ui.label(egui::RichText::new("No emoji found").size(12.0).weak());
-            }
-            ui.set_max_width(270.0);
-            ui.horizontal_wrapped(|ui| {
-                for emoji in found {
-                    let pick = ui
-                        .add(
-                            egui::Button::new(egui::RichText::new(emoji.as_str()).size(18.0))
-                                .frame(false),
-                        )
-                        .on_hover_text(emoji.shortcode().unwrap_or(emoji.name()));
-                    if pick.clicked() {
-                        text.push_str(emoji.as_str());
-                        ui.close();
-                    }
-                }
-            });
-            ui.data_mut(|d| d.insert_temp(id, search));
-        });
-}
-
 /// A menu entry led by Orca's icon for it.
 pub fn menu_item(ui: &mut Ui, icon: Icon, label: &str) -> Response {
     ui.add(menu_row(ui, icon, label))
@@ -1137,6 +1098,13 @@ impl PaletteRow {
             ..Default::default()
         }
     }
+
+    /// The row as it is read out.
+    fn words(&self) -> String {
+        let parts = [&self.title, self.tag.unwrap_or_default(), &self.detail];
+        let parts = parts.into_iter().filter(|part| !part.is_empty());
+        parts.collect::<Vec<_>>().join(", ")
+    }
 }
 
 /// Where the palette `id` keeps which row is marked, by what it stands for.
@@ -1254,6 +1222,9 @@ pub fn palette(
             });
             let enter =
                 owns && !ime && !aside && !gone && ui.input(|i| i.key_pressed(egui::Key::Enter));
+            if let Some(row) = rows.get(marked) {
+                say_row(ui, id, &row.words(), marked, rows.len());
+            }
             let fill = RowFill {
                 hover: p.hover(p.popover),
                 current: p.accent,
@@ -1354,7 +1325,7 @@ pub fn palette(
                         if loading == Some(true) {
                             skeleton(ui);
                         } else {
-                            empty_state(ui, empty);
+                            say_label(&nothing(ui, empty), ui, empty);
                         }
                     }
                 })
@@ -1495,18 +1466,22 @@ fn skeleton(ui: &mut Ui) {
             .with_clip_rect(bar.intersect(ui.clip_rect()))
             .add(mesh);
     }
-    ui.ctx().request_repaint();
     // Orca's live region says what the bars are.
-    ui.interact(whole, ui.id().with("skeleton"), Sense::hover())
-        .widget_info(|| WidgetInfo::labeled(WidgetType::Label, true, "Loading search results"));
+    let what = "Loading search results";
+    let bars = ui.interact(whole, ui.id().with("skeleton"), Sense::hover());
+    bars.widget_info(|| WidgetInfo::labeled(WidgetType::Label, true, what));
+    say_label(&bars, ui, what);
 }
 
 /// A muted line for a pane with nothing to list yet.
 pub fn empty_state(ui: &mut Ui, message: &str) {
+    nothing(ui, message);
+}
+
+fn nothing(ui: &mut Ui, message: &str) -> Response {
     ui.add_space(24.0);
-    ui.vertical_centered(|ui| {
-        ui.label(egui::RichText::new(message).size(13.0).weak());
-    });
+    ui.vertical_centered(|ui| ui.label(egui::RichText::new(message).size(13.0).weak()))
+        .inner
 }
 
 /// A column of at most `max_width`, centered in the space available.
@@ -1520,6 +1495,7 @@ pub fn column<R>(ui: &mut Ui, max_width: f32, add_contents: impl FnOnce(&mut Ui)
         ui.vertical(|ui| {
             ui.spacing_mut().item_spacing = spacing;
             ui.set_width(width);
+    ui.ctx().request_repaint();
             add_contents(ui)
         })
         .inner
