@@ -901,7 +901,7 @@ impl Pull {
                     commit: &commit,
                     file: &file,
                     line,
-                    start: start_line,
+                    start: start_line.map(|start| (start, left)),
                     left,
                     body: &text.read()?,
                 },

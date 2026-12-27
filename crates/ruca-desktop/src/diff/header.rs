@@ -8,6 +8,7 @@ pub(super) enum Action {
     Fold(usize),
     Viewed(usize),
     Preview(String),
+    Copy,
     /// Unchanged lines to show, by their place in the patch.
     Lines(std::ops::Range<usize>),
 }
@@ -18,6 +19,7 @@ impl DiffView {
             Some(Action::Fold(header)) => self.fold(header, !self.folded.contains(&header)),
             Some(Action::Viewed(header)) => self.set_viewed(header, !self.viewed.contains(&header)),
             Some(Action::Preview(path)) => self.previewed = Some(path),
+            Some(Action::Copy) => self.copied = true,
             Some(Action::Lines(lines)) => self.open_lines(lines),
             None => {}
         }
@@ -52,9 +54,9 @@ pub(super) fn draw(
     ui: &mut Ui,
     band: Rect,
     file: &File,
-    folded: bool,
-    viewed: bool,
+    (folded, viewed): (bool, bool),
     previews: Option<&Path>,
+    copies: bool,
     split: bool,
 ) -> Option<Action> {
     let (header, path, added, removed) = file;
@@ -70,6 +72,7 @@ pub(super) fn draw(
     let wide = band.width() >= 200.0;
     let check = reserve(if wide { 72.0 } else { 20.0 });
     let preview = preview(previews, path).map(|button| (button, reserve(22.0)));
+    let copy = copies.then(|| reserve(22.0));
     let fill = p.hover(p.background);
     // In split mode cover the pair of raw diff headers with one full-width
     // path. Horizontal scrolling in either half leaves its controls in place.
@@ -163,8 +166,8 @@ pub(super) fn draw(
     if check_hit.on_hover_text(format!("{verb} viewed")).clicked() {
         action = Some(Action::Viewed(*header));
     }
-    if let Some(((icon, label), spot)) = preview {
-        let hit = ui.interact(spot, id.with("preview"), Sense::click());
+    let button = |spot: Rect, name: &str, icon: Icon, label: &str| {
+        let hit = ui.interact(spot, id.with(name), Sense::click());
         hit.widget_info(|| WidgetInfo::labeled(WidgetType::Button, true, label));
         let ink = if hit.hovered() {
             p.foreground
@@ -177,9 +180,17 @@ pub(super) fn draw(
             icon,
             ink,
         );
-        if hit.on_hover_text(label).clicked() {
-            action = Some(Action::Preview(path.clone()));
-        }
+        hit.on_hover_text(label).clicked()
+    };
+    if let Some(((icon, label), spot)) = preview
+        && button(spot, "preview", icon, label)
+    {
+        action = Some(Action::Preview(path.clone()));
+    }
+    if let Some(spot) = copy
+        && button(spot, "copy", Icon::Copy, &format!("Copy path of {path}"))
+    {
+        action = Some(Action::Copy);
     }
     action
 }

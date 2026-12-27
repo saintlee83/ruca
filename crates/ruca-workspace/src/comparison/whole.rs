@@ -5,8 +5,10 @@ use super::{
     file::{self, Source, Target, valid_path},
     files_command, history, numstat, root,
 };
-use crate::{ChangeView, Changes, changes::bounded_bytes, invalid};
-use std::{collections::HashMap, fs, io, path::Path, process::Command, time::SystemTime};
+use crate::{ChangeView, Changes, changes::bounded_bytes, github::pull_details, invalid};
+use std::{
+    collections::HashMap, fs, io, path::Path, process::Command, sync::Arc, time::SystemTime,
+};
 
 /// The most files listed.
 pub const MOST: usize = 20_000;
@@ -24,6 +26,8 @@ pub enum Whole {
     Committed(Revision),
     /// One commit against its first parent.
     Commit(String),
+    /// A pull request as GitHub lists its files.
+    Pull(pull_details::Revision),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -49,6 +53,8 @@ pub struct File {
     /// these a file that changed again differs from its earlier listing.
     pub record: String,
     pub written: Option<SystemTime>,
+    /// The patch from its first hunk on, where the list came with it, as from GitHub.
+    pub patch: Option<Arc<str>>,
 }
 
 #[derive(Clone, Debug)]
@@ -124,6 +130,7 @@ fn parse(text: &str) -> Vec<File> {
             size: None,
             record: record.to_owned(),
             written: None,
+            patch: None,
         });
     }
     for counted in numstat::records(rest) {
@@ -161,7 +168,7 @@ impl Whole {
             Self::Committed(revision) => {
                 git.args([&revision.merge_base, &revision.head]);
             }
-            Self::Unstaged | Self::Commit(_) => {}
+            Self::Unstaged | Self::Commit(_) | Self::Pull(_) => {}
         }
         git.arg("--");
         let (mut files, mut truncated) = listed(git)?;
@@ -185,6 +192,7 @@ impl Whole {
                     size: None,
                     record: String::new(),
                     written: None,
+                    patch: None,
                 }
             }));
             for file in files.iter_mut().filter(|file| valid_path(&file.path)) {
@@ -209,7 +217,7 @@ impl Whole {
     }
 
     /// The versions that the patch of `file` compares, as a tab of its own names them. A file's
-    /// changes since the base have no such tab.
+    /// changes since the base have no such tab, nor those in a pull request.
     pub fn source(&self, file: &File) -> Source {
         match self {
             _ if file.kind == Kind::Untracked => Source::Untracked,
@@ -217,11 +225,15 @@ impl Whole {
             Self::Staged => Source::Staged,
             Self::Committed(revision) => Source::Committed(revision.clone()),
             Self::Commit(id) => Source::Commit(id.clone()),
+            Self::Pull(pull) => Source::Commit(pull.head.clone()),
         }
     }
 
     /// The patch of one listed file, with the same limits as in a tab of its own.
     pub fn read(&self, worktree: &Path, file: &File) -> io::Result<Changes> {
+        if let Self::Pull(pull) = self {
+            return pull.file_patch(worktree, file);
+        }
         let mut names = [Some(&file.path), file.old_path.as_ref()]
             .into_iter()
             .flatten();

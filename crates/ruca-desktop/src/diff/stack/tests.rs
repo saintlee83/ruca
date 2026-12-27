@@ -807,3 +807,12 @@ fn collapsing_a_folder_only_hides_its_tree_rows_and_never_a_similarly_named_sibl
     h.get_by_label("Collapse src/ui/main.rs");
     assert_eq!(h.state().stack.viewed, viewed);
 }
+
+#[test]
+fn another_comparison_of_the_checkout_starts_with_its_folders_open() {
+    let mut old = Stack::of(MIXED);
+    old.tree.closed.insert("src".to_owned());
+    let mut new = Stack::of(MIXED);
+    new.follow(old);
+    assert!(new.tree.closed.is_empty());
+}
