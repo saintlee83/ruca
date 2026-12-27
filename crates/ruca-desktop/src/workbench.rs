@@ -3736,8 +3736,6 @@ impl Desktop {
                     });
                     let [from, to] = gone.unwrap_or([from, to]);
                     wrap.reveal(parent, from, to);
-                    // The cursor and its line were painted before it went there.
-                    ui.ctx().request_repaint();
                 }
                 // egui's field collapses the selection on a right press: the one from before
                 // is put back, for the menu to act on.
