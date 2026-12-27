@@ -9,7 +9,7 @@ use super::{
 };
 use crate::chat::rewind::{Before, Point};
 use crate::chat::{steps::sizes_said, wire};
-use serde::Deserialize;
+use serde::{Deserialize, de::IgnoredAny};
 use serde_json::Value;
 use std::{
     borrow::Cow,
@@ -37,6 +37,7 @@ struct Link<'a> {
     is_sidechain: Option<bool>,
     #[serde(borrow)]
     timestamp: Option<Cow<'a, str>>,
+    tool_use_result: Option<IgnoredAny>,
 }
 
 struct Record {
@@ -47,6 +48,8 @@ struct Record {
     message: bool,
     /// When it was written, if it is one of the user's: a prompt, or what a tool gave back.
     said: Option<u64>,
+    /// What a tool gave back.
+    result: bool,
     /// Claude summarized all before it.
     summary: bool,
     /// It names one before it, and there is none.
@@ -103,6 +106,7 @@ fn branch_to(file: &File, end: Option<&str>) -> io::Result<Branch> {
             before,
             message: user || !side && link.kind == "assistant",
             said: at.and_then(|at| moment(&at)),
+            result: link.tool_use_result.is_some(),
             summary,
             orphan: named.is_some() && before.is_none(),
         });
@@ -340,6 +344,8 @@ pub(in crate::chat::rewind) fn before(
             .iter()
             .position(|record| record.said.is_some_and(|at| at >= sent));
         let last = match first {
+            // It is the message's own, which was written down earlier by a clock that went back.
+            Some(at) if records[at].result => None,
             Some(0) if !records[0].orphan => return Ok(Before::Start),
             Some(at) => at.checked_sub(1).map(|at| &records[at]),
             // Without the message there is nothing to stand before, unless none came by there.

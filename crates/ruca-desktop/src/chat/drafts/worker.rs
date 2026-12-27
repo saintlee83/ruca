@@ -7,7 +7,7 @@ use super::{
 };
 use eframe::egui::Context;
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     path::{Path, PathBuf},
     sync::{
         Arc, Condvar, Mutex,
@@ -54,6 +54,8 @@ struct Status {
     stopped: AtomicBool,
     revoked: AtomicBool,
     failed: AtomicBool,
+    /// The versions of texts that one of several editors in this window took.
+    taken: Mutex<HashSet<String>>,
     sending: Mutex<usize>,
     idle: Condvar,
 }
@@ -122,6 +124,14 @@ impl Record {
             return None;
         }
         Some(text)
+    }
+
+    /// The same for a text that several panes read, and only the first may have.
+    pub fn take_once(&self) -> Option<String> {
+        let text = self.take(true)?;
+        let version = self.binding.head.lock().unwrap().version.clone()?;
+        let mut taken = self.client.status.taken.lock().unwrap();
+        taken.insert(version).then_some(text)
     }
 
     /// Whether a saved text waits to be taken, or may still come.

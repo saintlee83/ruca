@@ -60,24 +60,32 @@ fn what_is_attached_to_a_queued_message_comes_off_and_on_while_it_is_edited() ->
     h.run_steps(4);
     h.get_by_label("Attach a copy").click_accesskit();
     wait(&mut h, |h| f.chat(h).editing.as_ref().unwrap().ready());
+    // What is dropped on the chat goes there too.
+    let four = picture("four.png");
+    f.drop_at(&mut h, 700., vec![four]);
+    wait(&mut h, |h| {
+        let edit = f.chat(h).editing.as_ref().unwrap();
+        edit.more.pictures.count() == 2 && edit.ready()
+    });
     assert!(f.chat(&h).documents.is_empty() && f.chat(&h).pictures.is_empty());
     h.get_by_label("Save").click_accesskit();
     wait(&mut h, |h| f.chat(h).editing.is_none());
 
     let after = f.queued()?.pop().unwrap();
     assert_eq!((after.id, after.revision), (before.id, 2));
-    assert_eq!(after.image_attachments.len(), 2);
+    assert_eq!(after.image_attachments.len(), 3);
     assert_eq!(after.image_attachments[0], before.image_attachments[1]);
     let (body, files) = files::split(&after.prompt);
     assert_eq!((body, files.len()), ("Review", 1));
     assert_eq!(fs::read_to_string(&files[0].path)?, "notes.bin");
     // What came off is in no message, and gone.
-    assert_eq!(f.store.chats()?.attachments(f.id)?.len(), 3);
+    assert_eq!(f.store.chats()?.attachments(f.id)?.len(), 4);
 
     // Without words, what is left says so. A failure leaves the edit as it is.
     edit(&mut h);
     open(&mut h, &f).editing.as_mut().unwrap().write("");
-    for name in ["Take off picture 1", "Take off notes.bin"] {
+    let first = "Take off picture 1";
+    for name in [first, first, "Take off notes.bin"] {
         h.get_by_label(name).click_accesskit();
         h.run_steps(3);
     }
@@ -124,17 +132,20 @@ fn an_edit_that_ends_with_ruca_comes_back_into_the_message_box_once() -> io::Res
     let mut h = restart(h)?;
     wait(&mut h, |h| f.chat(h).composer() == words);
 
-    // One that is saved or given up is over.
-    for done in ["Save", "Cancel"] {
+    // One that is saved or given up is over, also if Ruca ends while its files are stored.
+    for (done, files, steps) in [("Save", 0, 3), ("Save", 1, 1), ("Cancel", 0, 3)] {
         edit(&mut h);
-        open(&mut h, &f).editing.as_mut().unwrap().write("done");
+        let editing = open(&mut h, &f).editing.as_mut().unwrap();
+        editing.write("done");
+        editing.was.1 = files;
         h.run_steps(3);
         h.get_by_label(done).click_accesskit();
-        h.run_steps(3);
+        h.run_steps(steps);
         h = restart(h)?;
         wait(&mut h, |h| f.chat(h).composer() == words);
         h.run_steps(20);
         assert_eq!(f.chat(&h).composer(), words, "{done}");
+        assert_eq!(f.queued()?.pop().unwrap().prompt, "done");
     }
     Ok(())
 }

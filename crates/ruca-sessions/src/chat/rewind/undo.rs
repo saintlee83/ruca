@@ -333,9 +333,10 @@ impl Chats {
             ] {
                 tx.execute(sql, [&chat]).map_err(db_err)?;
             }
-            tx.commit().map_err(db_err)?;
+            // Before the end: nothing else brings them back if Ruca dies after it, and if it does not
+            // come to that, the next turn hides them again.
             self.move_files(away, &chat, |_| true);
-            Ok(())
+            tx.commit().map_err(db_err)
         })
     }
 

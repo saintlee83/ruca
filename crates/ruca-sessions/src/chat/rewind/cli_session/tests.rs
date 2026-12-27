@@ -274,6 +274,54 @@ fn a_summary_and_what_is_missing_are_told_of() -> io::Result<()> {
 }
 
 #[test]
+fn what_stands_before_a_message_is_never_a_part_of_it() -> io::Result<()> {
+    let home = tempfile::tempdir()?;
+    let folder = home.path().join("projects/work");
+    fs::create_dir_all(&folder)?;
+    let result = |n, before| {
+        let mut result = user(n, before, json!([{"type":"tool_result","content":"ok"}]));
+        result["toolUseResult"] = json!({"stdout":"ok"});
+        result
+    };
+    let mut aside = user(4, 3, "for a subagent");
+    aside["isSidechain"] = json!(true);
+    let all = [
+        user(1, 0, "one"),
+        reply(2, 1, "yes"),
+        user(5, 2, "two"),
+        aside,
+        reply(6, 5, "I look"),
+        result(7, 6),
+        reply(8, 7, "done"),
+        user(9, 8, "three"),
+        reply(10, 9, "well"),
+        // Taken back, and said again.
+        user(11, 8, "four"),
+    ];
+    fs::write(folder.join(format!("{SESSION}.jsonl")), lines_of(&all))?;
+    let before = |sent: u64, end: Option<u64>| -> io::Result<_> {
+        let sent = moment(&format!("2026-12-26T00:00:{sent:02}.000Z")).unwrap();
+        let end = end.map(id);
+        let found = claude::before(home.path(), SESSION, end.as_deref(), sent)?;
+        Ok(match found {
+            Before::At(point) => point.message,
+            Before::Start => "start".to_owned(),
+            Before::Unknown => "unknown".to_owned(),
+        })
+    };
+    assert_eq!(before(1, Some(8))?, "start");
+    assert_eq!(before(3, Some(8))?, id(2));
+    assert_eq!(before(9, Some(10))?, id(8));
+    assert_eq!(before(9, None)?, id(8));
+    assert_eq!(before(12, None)?, id(11));
+    // The clock was set back since "two" was sent, so its own row seems older than it is.
+    assert_eq!(before(6, Some(8))?, "unknown");
+    // And one of which nothing is there.
+    assert_eq!(before(9, Some(8))?, "unknown");
+    Ok(())
+}
+
+#[test]
 fn a_line_too_long_for_any_agent_is_passed_over() -> io::Result<()> {
     let long = "x".repeat(FRAME_LIMIT * 2 + 10);
     let text = format!("one\n{long}\ntwo\n{long}");

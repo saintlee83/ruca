@@ -12,7 +12,10 @@ use super::{
 };
 use crate::{icons::Icon, terminal::image_paste, toast};
 use eframe::egui::{Context, Id, RichText, Ui};
-use std::{io, path::Path};
+use std::{
+    io,
+    path::{Path, PathBuf},
+};
 
 const WENT: &str = "The queued message was sent or changed before you saved your edit. Your edit is in the message box.";
 const LEFT: &str =
@@ -83,6 +86,22 @@ impl Edit {
             && self.images.is_empty()
             && self.more.is_empty();
         !empty && !self.saving() && self.more.pictures.ready() && self.more.documents.ready()
+    }
+
+    /// What is added to it goes to no other message, also while a paste is still read.
+    pub(super) fn place<'a>(&self, to: Option<Destination<'a>>) -> Option<Destination<'a>> {
+        to.map(|to| Destination {
+            id: to.id.with(self.id),
+            ..to
+        })
+    }
+
+    /// Takes what was dropped on the chat, where the user looks at this message.
+    pub fn dropped(&mut self, ctx: &Context, to: Option<Destination<'_>>, files: Vec<PathBuf>) {
+        let to = self.place(to);
+        let (pictures, documents) = (&mut self.more.pictures, &mut self.more.documents);
+        let added = attach::paths(ctx, to, files, pictures, documents);
+        self.more.error = added.err().map(|e| e.to_string());
     }
 
     /// What goes along with the words, each with a button that takes it off.
@@ -191,6 +210,8 @@ impl Edit {
         let lease = lease.ok_or_else(|| io::Error::other("Open this edit again."))?;
         let (store, chat, editor) = lease.keys()?;
         let (item, revision) = (self.id, self.revision);
+        // The chat may not be shown again before Ruca ends.
+        let draft = self.slot.ticket();
         self.more.saving = Some(Job::start(ctx, move || {
             let chats = store.chats()?.attended();
             let copies = approved.copies(&chats)?;
@@ -199,7 +220,11 @@ impl Edit {
             pictures::attach(&chats, chat, text, more, picks, |text, new| {
                 let images = [&images, new].concat();
                 chats.queue_edit_held_with(chat, item, revision, editor, Some(text), Some(&images))
-            })
+            })?;
+            if let Some(draft) = draft {
+                draft.accepted();
+            }
+            Ok(())
         }));
         Ok(())
     }

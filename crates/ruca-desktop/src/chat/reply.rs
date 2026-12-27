@@ -318,11 +318,7 @@ impl Edit {
         let id = ui.id().with(("queued-draft", self.id));
         let ime = super::composer::composing(ui, id);
         let editable = !self.saving();
-        // What is added to it goes to no other message, also while a paste is still read.
-        let to = to.map(|to| Destination {
-            id: to.id.with(self.id),
-            ..to
-        });
+        let to = self.place(to);
         self.attached(ui, id, to, editable, ime);
         super::composer::show(
             ui,

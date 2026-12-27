@@ -75,7 +75,7 @@ impl Fixture {
         h.state_mut().mock_selected_files(&ctx, files);
         h.run_steps(4);
     }
-    fn drop_at(&self, h: &mut Window, x: f32, files: Vec<PathBuf>) {
+    pub fn drop_at(&self, h: &mut Window, x: f32, files: Vec<PathBuf>) {
         h.input_mut()
             .events
             .push(Event::PointerMoved(egui::pos2(x, 398.)));

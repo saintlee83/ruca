@@ -257,7 +257,7 @@ impl Slot {
         if composer.record.as_ref().is_none_or(Record::unread) {
             return None;
         }
-        self.record.as_ref()?.take(true)
+        self.record.as_ref()?.take_once()
     }
 
     /// Whether all in the message box is the user's own.

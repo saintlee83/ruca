@@ -151,6 +151,21 @@ fn a_message_that_did_not_reach_the_agent_leaves_the_undo() -> io::Result<()> {
     chats.tidy_files();
     assert_eq!(chats.rewind_undo(chat)?.as_ref(), Some(&undo));
 
+    // An undo that ends too soon does not leave the copy where nobody finds it.
+    let cut_short = "PRAGMA foreign_keys=ON;
+        CREATE TABLE cut(id INTEGER PRIMARY KEY,
+            n INTEGER REFERENCES cut(id) DEFERRABLE INITIALLY DEFERRED);
+        CREATE TRIGGER cut_short AFTER DELETE ON chat_rewind_undos
+        BEGIN INSERT INTO cut(n) VALUES(99); END;";
+    chats.db.execute_batch(cut_short).unwrap();
+    assert!(chats.undo_rewind(&undo, None).is_err());
+    assert_eq!(chats.rewind_undo(chat)?.as_ref(), Some(&undo));
+    assert!(copy.exists());
+    let whole = "DROP TRIGGER cut_short; DROP TABLE cut; PRAGMA foreign_keys=OFF";
+    chats.db.execute_batch(whole).unwrap();
+    chats.hide_files_put_away(session.parse().unwrap())?;
+    assert!(!copy.exists());
+
     // Taken back itself, it goes to the others.
     assert_eq!(f.back(chat, three)?, undo);
     lost("four")?;

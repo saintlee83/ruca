@@ -424,6 +424,24 @@ fn a_large_gap_never_joins_unrelated_pages_and_jump_shows_the_first_available_un
 }
 
 #[test]
+fn a_turn_that_changed_while_the_newest_were_out_of_the_view_is_read_again() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let fixture = Fixture::new(root.path(), 3)?;
+    let mut h = fixture.window(root.path());
+    let answer = |h: &WindowHarness| h.state().chat.turns[2].answer.clone();
+    h.state_mut().chat.transcript.view.gap = true;
+    let more = "UPDATE turns SET answer='answer 3 and more' WHERE prompt='question 3'";
+    fixture.db.execute(more, []).unwrap();
+    h.state_mut().chat.updated = None;
+    h.run_steps(2);
+    assert_eq!(answer(&h), "answer 3");
+    h.state_mut().chat.go_latest();
+    h.run_steps(4);
+    assert_eq!(answer(&h), "answer 3 and more");
+    Ok(())
+}
+
+#[test]
 fn changing_chat_size_keeps_the_visible_history_turn_at_its_previous_position() -> io::Result<()> {
     let root = tempfile::tempdir()?;
     let fixture = Fixture::new(root.path(), 20)?;

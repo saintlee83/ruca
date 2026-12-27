@@ -679,8 +679,10 @@ impl Chat {
         if let Some(id) = self.current {
             // Read before the turns: a message read by then stands in its turn as well.
             let steers = chats.steers(id)?;
-            let (known, turns) = (&mut self.known, &self.turns);
-            let fresh = chats.history_again(known, turns, id, self.before, HISTORY_PAGE + 1)?;
+            let mut known = std::mem::take(&mut self.known);
+            let turns = &self.turns;
+            let fresh =
+                chats.history_again(&mut known, turns, id, self.before, HISTORY_PAGE + 1)?;
             let latest = if self.before.is_some() {
                 self.recent.read(chats, id)?
             } else {
@@ -694,6 +696,10 @@ impl Chat {
             self.transcript.observe(id, latest);
             self.transcript
                 .refresh(id, self.before, &mut self.turns, fresh);
+            // Turns that were read but not taken over do not count as shown.
+            if !self.transcript.off_tail() {
+                self.known = known;
+            }
             self.live.stale = true;
             let shown = self.turns.first().zip(self.turns.last());
             let shown = shown.map(|(first, last)| first.number..=last.number);
@@ -1357,7 +1363,10 @@ impl Chat {
             && editable
             && supports_images
         {
-            self.attach_paths(ui.ctx(), documents, paths);
+            match self.editing.as_mut().filter(|edit| !edit.saving()) {
+                Some(edit) => edit.dropped(ui.ctx(), documents, paths),
+                None => self.attach_paths(ui.ctx(), documents, paths),
+            }
         }
         let mut chosen_model: Option<Option<String>> = None;
         let mut chosen_effort = None;
