@@ -1,6 +1,6 @@
-//! The tool calls of a Gemini turn with pictures, which come over its protocol: a call when it
-//! starts, or waits for approval, and updates until it is done. Only its kind, a title, the files
-//! and what it showed are told; neither the tool's name nor its input.
+//! The tool calls of a Gemini turn over its protocol: a call when it starts, or waits for approval,
+//! and updates until it is done. Only its kind, a title, the files and what it showed are told, not
+//! its input. The tool's name only begins the call's id.
 use super::super::{
     edits::{self, Edit, Kind, Outcome},
     outputs::{self, Output},
@@ -72,6 +72,9 @@ impl Calls {
                 (Some(_), Some(_)) => call.all.take(),
                 _ => None,
             },
+            server: id
+                .split_once("__")
+                .and_then(|(tool, _)| steps::gemini_server(tool)),
             ..told
         };
         let changed = before.as_ref() != Some(&step);
@@ -89,7 +92,12 @@ impl Call {
     /// Takes the parts an update has. Each replaces what was told before.
     fn update(&mut self, update: &Value, failed: bool) {
         if let Some(title) = update["title"].as_str() {
-            self.title = steps::step("", title);
+            // The files that a message names, with all that Gemini has to say about reading them.
+            let named = title
+                .strip_prefix("Will attempt to read and concatenate files using patterns:\n")
+                .and_then(|rest| rest.split_once("\n (within target directory:"))
+                .map(|(names, _)| names.replace("`, `", ", "));
+            self.title = steps::step("", named.as_deref().unwrap_or(title));
         }
         if let Some(kind) = update["kind"].as_str() {
             self.kind = steps::step("", kind).target;

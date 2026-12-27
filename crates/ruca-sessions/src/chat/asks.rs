@@ -928,7 +928,6 @@ impl Chats {
                 let options = self.stored_options(chat)?;
                 codex_server::mode(options.permission.as_deref()).is_some_and(|(_, asks)| asks)
             }
-            // Gemini asks only in a turn with pictures: its others run without the protocol.
             Provider::Copilot | Provider::Gemini => {
                 self.stored_options(chat)?.permission.as_deref() != Some("full-access")
             }

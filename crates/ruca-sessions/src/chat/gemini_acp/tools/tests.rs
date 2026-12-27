@@ -30,6 +30,36 @@ fn diff(old: Value, new: &str) -> Value {
 }
 
 #[test]
+fn the_server_of_an_mcp_tool_is_in_the_id_of_its_call() {
+    let server = |id| {
+        told(&[(1, call(id, "other", "look(q: x)", &[]))])[0]
+            .server
+            .clone()
+    };
+    let named = "mcp_my-probe_look__mcp_my-probe_look_1798318593385_0";
+    assert_eq!(server(named).as_deref(), Some("my-probe"));
+    for other in [
+        "run_shell_command__run_shell_command_1_0",
+        "mcp_x",
+        "mcp___",
+        "7",
+    ] {
+        assert_eq!(server(other), None);
+    }
+}
+
+#[test]
+fn the_files_a_message_names_are_told_by_their_names() {
+    let title = "Will attempt to read and concatenate files using patterns:\na.md`, `sub dir/**\n \
+                 (within target directory:\n/w\n) . Excluding: none specified.";
+    let steps = told(&[(1, call("read_many_files-1-1", "read", title, &[]))]);
+    assert_eq!(
+        (&*steps[0].action, &*steps[0].target),
+        ("Read", "a.md, sub dir/**")
+    );
+}
+
+#[test]
 fn a_call_is_one_line_from_its_start_to_its_result() {
     let steps = told(&[
         (10, call("1", "read", "src/a.rs", &["/w/src/a.rs"])),

@@ -1403,18 +1403,22 @@ impl Chats {
                         _ => "default",
                     }
                 };
-                if matches!(prompt, images::Message::Gemini(_)) {
-                    cmd.args(["--acp", "--approval-mode", approval]);
-                } else {
-                    cmd.args([
-                        "--output-format",
-                        "stream-json",
-                        "--approval-mode",
-                        approval,
-                    ]);
-                    if let Some(id) = &previous {
-                        cmd.args(["--resume", id]);
-                    }
+                let turn = (&info, sid);
+                let chosen = (approval, options.model.as_deref());
+                let resumed = previous.as_deref();
+                if let Some(opened) =
+                    self.gemini_open(turn, resumed, &prompt, chosen, (&agent, &cmd))?
+                {
+                    return self.gemini_turn(turn, opened, prompt);
+                }
+                cmd.args([
+                    "--output-format",
+                    "stream-json",
+                    "--approval-mode",
+                    approval,
+                ]);
+                if let Some(id) = &previous {
+                    cmd.args(["--resume", id]);
                 }
                 if let Some(model) = &options.model {
                     cmd.arg("--model").arg(model);
@@ -1475,33 +1479,8 @@ impl Chats {
         }
         let prompt = match prompt {
             images::Message::Stdin(text) => text,
-            images::Message::Gemini(blocks) => {
-                let result =
-                    self.gemini_image_turn(&info, sid, previous.as_deref(), blocks, input, events);
-                if result.is_err() {
-                    let _ = child.kill();
-                }
-                let status = child.wait()?;
-                let stderr = diagnostics.join().unwrap_or_default();
-                if let Err(error) = result {
-                    return if stderr.trim().is_empty() {
-                        Err(error)
-                    } else {
-                        Err(io::Error::other(format!(
-                            "Gemini ACP: {error} ({})",
-                            stderr.trim()
-                        )))
-                    };
-                }
-                return if status.success() {
-                    Ok(())
-                } else {
-                    Err(io::Error::other(format!(
-                        "Gemini ACP exited with {status}: {}",
-                        stderr.trim()
-                    )))
-                };
-            }
+            // Both agents that get one have had it.
+            images::Message::Gemini(_) => return Err(invalid("The message was not sent")),
         };
         let mut open_code_server = None;
         let mut events: Box<dyn BufRead> = if let Some(password) = password {
