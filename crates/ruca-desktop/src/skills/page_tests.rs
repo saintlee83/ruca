@@ -17,7 +17,7 @@ fn fixture(root: &Path) -> io::Result<Window> {
         )?;
     }
     let mut h = crate::tests::window(root)?;
-    h.state_mut().skills.home = Some(home);
+    h.state_mut().skills.own.home = Some(home);
     h.state_mut().page = Page::Skills;
     until(&mut h, |h| h.query_by_label("2 skills").is_some());
     Ok(h)
@@ -121,13 +121,11 @@ fn selected_skills_are_managed_together_and_escape_ends_the_selection() -> io::R
         h.run_steps(3);
         h.get_by_label(selected);
     }
-    // Hidden by the search, a skill leaves the batch.
+    // One that the search hides stays selected, with those found by the next one.
     h.state_mut().skills.search = "docs".into();
     h.run_steps(3);
-    h.get_by_label("0 selected");
-    h.state_mut().skills.search.clear();
-    h.run_steps(3);
-    press(&mut h, "Select all 2");
+    h.get_by_label("1 selected");
+    press(&mut h, "Select all 1");
     h.get_by_label("2 selected");
     press(&mut h, "Manage installs");
     until(&mut h, |h| {

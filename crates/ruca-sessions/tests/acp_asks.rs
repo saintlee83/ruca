@@ -11,12 +11,14 @@ use ruca_sessions::{
 use serde_json::{Value, json};
 use std::{
     env, fs, io,
-    os::unix::fs::PermissionsExt,
     path::{Path, PathBuf},
     process::Command,
     thread,
     time::{Duration, Instant},
 };
+
+#[path = "fixtures/program.rs"]
+mod program;
 
 #[path = "asks/gemini.rs"]
 mod gemini;
@@ -48,7 +50,7 @@ fn alone(name: &str, provider: Provider, test: fn(&Chat) -> io::Result<()>) -> i
     };
     fs::create_dir_all(&bin)?;
     fs::write(bin.join(agent), script)?;
-    fs::set_permissions(bin.join(agent), fs::Permissions::from_mode(0o700))?;
+    program::executable(bin.join(agent))?;
     let path = env::join_paths(
         std::iter::once(bin).chain(env::split_paths(&env::var_os("PATH").unwrap())),
     )

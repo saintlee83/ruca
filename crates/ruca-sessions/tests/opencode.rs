@@ -1,7 +1,10 @@
 #![cfg(unix)]
 
 use serde_json::Value;
-use std::{fs, os::unix::fs::PermissionsExt, path::Path, process::Command};
+use std::{fs, path::Path, process::Command};
+
+#[path = "fixtures/program.rs"]
+mod program;
 
 /// Recorded from OpenCode 2.2.7 with a private localhost model returning a fixed reply.
 const RECORDING: &str = include_str!("fixtures/opencode-run-2.2.7.jsonl");
@@ -90,7 +93,7 @@ else
     esac
 fi
 "#).unwrap();
-    fs::set_permissions(&exe, fs::Permissions::from_mode(0o700)).unwrap();
+    program::executable(&exe).unwrap();
     let run = |args: &[&str], success| run(dir, args, success);
     let bot = run(
         &[
@@ -162,7 +165,7 @@ fn opencode_1_chats_run_without_the_options_of_version_2() {
     fs::write(dir.join("recording"), RECORDING_1).unwrap();
     let exe = dir.join("bin/opencode");
     fs::write(&exe, include_bytes!("fixtures/opencode-1.py")).unwrap();
-    fs::set_permissions(&exe, fs::Permissions::from_mode(0o700)).unwrap();
+    program::executable(&exe).unwrap();
     let chat = run(dir, &["chat", "new", "--provider", "opencode"], true);
     let send = |msg, success| send(dir, &chat, msg, success);
 
@@ -221,7 +224,7 @@ fn opencode_1_may_open_the_files_of_its_chat_where_the_users_settings_leave_it_o
     fs::write(dir.join("recording"), RECORDING_1).unwrap();
     let exe = dir.join("bin/opencode");
     fs::write(&exe, include_bytes!("fixtures/opencode-1.py")).unwrap();
-    fs::set_permissions(&exe, fs::Permissions::from_mode(0o700)).unwrap();
+    program::executable(&exe).unwrap();
     let chat = run(dir, &["chat", "new", "--provider", "opencode"], true);
     let store = ruca_sessions::Store::at(&dir.join("profile")).unwrap();
     let chats = store.chats().unwrap();
@@ -257,7 +260,7 @@ fn nothing_opencode_is_asked_in_a_handoff_sees_the_senders_keys() {
     fs::write(dir.join("recording"), RECORDING_1).unwrap();
     let exe = dir.join("bin/opencode");
     fs::write(&exe, include_bytes!("fixtures/opencode-1.py")).unwrap();
-    fs::set_permissions(&exe, fs::Permissions::from_mode(0o700)).unwrap();
+    program::executable(&exe).unwrap();
     let bot = |name| {
         let new = ["bot", "register", "--name", name, "--purpose", "Work."];
         let rest = ["--cwd", ".", "--provider", "opencode"];

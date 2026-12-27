@@ -3530,7 +3530,7 @@ impl Desktop {
                 kept.paint(ui, marks, &output, shown.clone(), ligatures);
                 ui.set_clip_rect(clip);
                 wrap.drawn(ui, &mut output, laid);
-                crate::text_menu::drawn(&output, markdown);
+                crate::text_menu::drawn(&output, markdown, true);
                 if doc.read_only {
                     // Once the file can be edited, undo must not bring back what could not be read.
                     output.state.clear_undoer();

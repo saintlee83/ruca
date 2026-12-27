@@ -10,6 +10,8 @@ use crate::icons;
 use crate::job::Job;
 use eframe::egui::{self, RichText};
 
+/// The one for task sources.
+const SOURCES: usize = 3;
 /// Each step: what its page asks, the line under it, and its name in the step list.
 const STEPS: [(&str, &str, &str); 5] = [
     (
@@ -40,7 +42,7 @@ const STEPS: [(&str, &str, &str); 5] = [
 ];
 
 /// What `gh` says of itself.
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 enum GitHub {
     Connected,
     NotInstalled,
@@ -124,16 +126,29 @@ pub(crate) fn named(id: &str) -> String {
 impl Desktop {
     /// The onboarding dialog, while it is open.
     pub(crate) fn onboarding_dialog(&mut self, ctx: &egui::Context) {
+        self.note_browser();
         let Some(onboarding) = &mut self.onboarding else {
             return;
         };
-        if let Some(guide) = onboarding.guide {
-            self.setup_checklist(ctx, guide);
-            return;
-        }
         if let Some(found) = onboarding.checking.as_ref().and_then(Job::poll) {
             onboarding.checking = None;
             onboarding.github = Some(found.unwrap_or(GitHub::Unavailable));
+        }
+        if onboarding.github == Some(GitHub::Connected) || onboarding.linear.available() {
+            self.settings.task_source_found = true;
+        }
+        if let Some(guide) = onboarding.guide {
+            if !self.settings.task_source_found {
+                // A test must not ask the developer's own.
+                let ask = !cfg!(test) && onboarding.github.is_none();
+                if ask && onboarding.checking.is_none() {
+                    onboarding.check_github(ctx);
+                }
+                let project = self.project.as_ref().map(|p| p.path.as_path());
+                onboarding.linear.check(ctx, &self.store, project);
+            }
+            self.setup_checklist(ctx, guide);
+            return;
         }
         let step = onboarding.step;
         let p = crate::theme::palette(ctx);
@@ -232,7 +247,7 @@ impl Desktop {
                                 self.settings.appearance = mode.to_owned();
                             }
                         }
-                        3 => {
+                        SOURCES => {
                             if onboarding.github.is_none() && onboarding.checking.is_none() {
                                 recheck = true;
                             }

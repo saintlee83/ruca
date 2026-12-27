@@ -24,7 +24,7 @@ use clap::{Parser, Subcommand};
 #[cfg(windows)]
 use crossterm::event::{self, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use crossterm::{cursor, execute, terminal};
-use ruca_sessions::{Session, State, Store, Uuid};
+use ruca_sessions::{Session, State, Store, Uuid, chat::schedule::Dispatch};
 use std::{
     env,
     ffi::OsString,
@@ -803,6 +803,9 @@ fn run(cli: Cli) -> io::Result<()> {
             for signal in [libc::SIGTERM, libc::SIGINT] {
                 signal_hook::flag::register(signal, shutdown.clone())?;
             }
+            // One that cannot be read comes with every pass, and is told of once.
+            let unread = |run: &Dispatch| Some((run.schedule, run.unread()?.to_owned()));
+            let mut told = None;
             while !shutdown.load(std::sync::atomic::Ordering::Relaxed) {
                 match chats.dispatch_due(&exe) {
                     Ok(mut events) => {
@@ -812,8 +815,18 @@ fn run(cli: Cli) -> io::Result<()> {
                             && !shutdown.load(std::sync::atomic::Ordering::Relaxed)
                         {
                             std::thread::sleep(Duration::from_secs(1));
-                            events.extend(chats.dispatch_checked(&exe)?);
+                            for run in chats.dispatch_checked(&exe)? {
+                                let why = unread(&run);
+                                if why.is_none() || events.iter().all(|e| unread(e) != why) {
+                                    events.push(run);
+                                }
+                            }
                         }
+                        let why = events.iter().find_map(unread);
+                        if why.is_some() && why == told {
+                            events.retain(|run| run.unread().is_none());
+                        }
+                        told = why;
                         if once || !events.is_empty() {
                             println!("{}", serde_json::to_string(&events)?);
                         }

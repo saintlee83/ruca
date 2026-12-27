@@ -7,7 +7,10 @@ use crate::{
 use eframe::egui;
 use ruca_sessions::{
     Uuid,
-    chat::schedule::{Pause, PauseReason, Trouble, What},
+    chat::{
+        Chats,
+        schedule::{Dispatch, Pause, PauseReason, Trouble, What},
+    },
 };
 use std::{
     collections::HashMap,
@@ -79,6 +82,18 @@ fn quoted(name: &str) -> String {
     format!("“{shown}”")
 }
 
+/// What to say of an automation that is due and of which something stored cannot be read.
+pub(super) fn unread(chats: &Chats, run: &Dispatch) -> Option<String> {
+    let why = run.unread()?.trim_end_matches('.');
+    let name = match chats.schedule_by_id(run.schedule) {
+        Ok(job) => quoted(&job.name),
+        Err(_) => "An automation".to_owned(),
+    };
+    Some(format!(
+        "{name} is due but cannot start: {why}. Other automations go on. Look at it in Automations."
+    ))
+}
+
 /// A title, and what happened with what to do about it.
 fn words(troubles: &[Trouble]) -> (String, String) {
     if let [Trouble { name, what, .. }] = troubles {
@@ -140,6 +155,16 @@ impl Desktop {
         let s = &self.settings;
         if s.notifications && s.notify_complete && !status_bar::foreground(ctx) {
             notify::send(ctx, "Ruca", text, &s.notify_sound, s.notify_volume, None);
+        }
+    }
+
+    /// The same comes with every pass, and is said once.
+    pub(super) fn automation_unread(&mut self, unread: Option<String>) {
+        if self.automations.unread != unread {
+            self.automations.unread = unread;
+            if let Some(why) = &self.automations.unread {
+                self.error = Some(why.clone());
+            }
         }
     }
 

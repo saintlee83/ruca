@@ -10,12 +10,14 @@ use ruca_sessions::{
 use serde_json::{Value, json};
 use std::{
     fs, io,
-    os::unix::fs::PermissionsExt,
     path::{Path, PathBuf},
     process::Command,
     sync::Barrier,
     time::{Duration, Instant},
 };
+
+#[path = "fixtures/program.rs"]
+mod program;
 
 struct Fixture {
     chats: Chats,
@@ -37,7 +39,7 @@ impl Fixture {
         fs::create_dir(&bot)?;
         let path = bot.join("gemini");
         fs::write(&path, include_bytes!("fixtures/image-provider.py"))?;
-        fs::set_permissions(path, fs::Permissions::from_mode(0o700))?;
+        program::executable(path)?;
         let chats = Store::at(&profile)?.chats()?;
         let chat = chats.create(&work, Provider::Gemini)?;
         let mut png = vec![];

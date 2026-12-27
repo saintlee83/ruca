@@ -38,7 +38,7 @@ pub fn read_document(root: &Path, file: &Path) -> io::Result<(String, &'static s
             }
             return Err(bad("Invalid worktree document path"));
         };
-        if part == ".git" {
+        if part.eq_ignore_ascii_case(".git") {
             return Err(bad("Git metadata is outside the artifact document tree"));
         }
         dir = dir.open_dir_nofollow(part)?;

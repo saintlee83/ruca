@@ -4,13 +4,15 @@ use ruca_sessions::{Store, chat::Provider};
 use std::{
     collections::{BTreeSet, HashSet},
     env, fs, io,
-    os::unix::fs::PermissionsExt,
     path::Path,
     process::Command,
     sync::{Barrier, atomic::Ordering},
     thread,
     time::{Duration, Instant, SystemTime},
 };
+
+#[path = "fixtures/program.rs"]
+mod program;
 
 #[test]
 fn an_idle_chat_is_compacted_once_before_its_cache_expires() -> io::Result<()> {
@@ -33,7 +35,7 @@ fi
 echo '{"type":"result","subtype":"success","is_error":false,'$s',"result":"ok","modelUsage":{"claude-opus-5-5":{"contextWindow":1000000}}}'
 "#,
     )?;
-    fs::set_permissions(&claude, fs::Permissions::from_mode(0o700))?;
+    program::executable(&claude)?;
     let output = Command::new(env::current_exe()?)
         .env_clear()
         .env("RUCA_COMPACTION_FIXTURE", "1")

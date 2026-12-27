@@ -21,7 +21,7 @@ pub(crate) fn normalized(value: &str) -> Option<String> {
         && !value.chars().any(char::is_control)
         && !value
             .split('/')
-            .any(|s| s.is_empty() || s == "." || s == ".." || s.eq_ignore_ascii_case(".git")))
+            .any(|s| s.is_empty() || s == "." || s == ".." || spelling::is_git(s.as_ref())))
     .then(|| value.to_owned())
 }
 
@@ -96,7 +96,7 @@ pub fn is_shared_link(root: &Dir, relative: &str) -> io::Result<bool> {
     let mut dir = root.try_clone()?;
     let mut parts = relative.split('/').peekable();
     while let Some(name) = parts.next() {
-        if name.is_empty() || name == "." || name == ".." || name.eq_ignore_ascii_case(".git") {
+        if name.is_empty() || name == "." || name == ".." || spelling::is_git(name.as_ref()) {
             return Err(invalid("Invalid shared link path"));
         }
         if parts.peek().is_none() {

@@ -2665,6 +2665,7 @@ impl Chat {
                                 {
                                     ui.colored_label(p.destructive, format!("Failed: {e}"));
                                 }
+                                self.live.room(ui, t.session);
                                 match t.state.as_str() {
                                     // Orca's running compaction takes the place of the turn's
                                     // activity line.

@@ -149,7 +149,7 @@ impl Store {
         if Path::new(name).file_name() != Some(std::ffi::OsStr::new(name))
             || name.contains(['/', '\\'])
             || name.chars().any(char::is_control)
-            || name.eq_ignore_ascii_case(".git")
+            || crate::spelling::is_git(name.as_ref())
         {
             return Err(invalid("Choose a single project directory name"));
         }
@@ -347,7 +347,7 @@ fn resolved_target(path: &Path) -> io::Result<PathBuf> {
     );
     if target
         .components()
-        .any(|part| part.as_os_str().eq_ignore_ascii_case(".git"))
+        .any(|part| crate::spelling::is_git(part.as_os_str()))
     {
         return Err(invalid("Destination is reserved"));
     }

@@ -416,7 +416,7 @@ fn safe_component(name: &str) -> bool {
     !name.is_empty()
         && name != "."
         && name != ".."
-        && !name.eq_ignore_ascii_case(".git")
+        && !ruca_workspace::spelling::is_git(name.as_ref())
         && !name
             .get(..create::STAGE_PREFIX.len())
             .is_some_and(|prefix| prefix.eq_ignore_ascii_case(create::STAGE_PREFIX))

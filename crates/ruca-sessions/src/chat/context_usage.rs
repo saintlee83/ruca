@@ -504,7 +504,6 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn opencode_is_asked_for_the_model_that_answered_and_its_window() -> io::Result<()> {
-        use std::os::unix::fs::PermissionsExt;
         let f = fixture()?;
         let exe = f.root.path().join("opencode");
         let dir = f.root.path().display();
@@ -519,7 +518,7 @@ esac
 "#
         );
         std::fs::write(&exe, script)?;
-        std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o700))?;
+        crate::program::executable(&exe)?;
         let agent = Agent {
             exe,
             handoff: false,
@@ -577,7 +576,6 @@ esac
     #[cfg(unix)]
     #[test]
     fn opencode_1_is_asked_by_its_commands() -> io::Result<()> {
-        use std::os::unix::fs::PermissionsExt;
         let f = fixture()?;
         let dir = f.root.path();
         let recording = include_str!("../../tests/fixtures/opencode-run-1.19.6.jsonl");
@@ -586,7 +584,7 @@ esac
         let exe = dir.join("bin/opencode");
         let stand_in = include_bytes!("../../tests/fixtures/opencode-1.py");
         std::fs::write(&exe, stand_in)?;
-        std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o700))?;
+        crate::program::executable(&exe)?;
         let agent = Agent {
             exe,
             handoff: false,
