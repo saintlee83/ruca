@@ -13,7 +13,8 @@ use std::{
 const NOTICE: &str = "chats-unusable";
 /// A look reads the whole file. One that found nothing wrong is not repeated before this.
 const LOOK_AGAIN: Duration = Duration::from_secs(60);
-/// A notice that was closed comes back after this long, as every page about chats stays empty.
+/// After this long Ruca looks whether the chats still cannot be opened. If so, a notice that was
+/// closed comes back, as every page about chats stays empty.
 const REMIND: Duration = Duration::from_secs(10 * 60);
 
 #[derive(Default)]
@@ -40,7 +41,17 @@ impl Recovery {
     fn look(&mut self, ctx: &egui::Context, sessions: &Store, cover: Option<&'static str>) {
         let sessions = sessions.clone();
         self.cover = cover;
-        self.looking = Some(Job::start(ctx, move || sessions.chat_trouble()));
+        self.looking = Some(Job::start(ctx, move || match cover {
+            Some(_) => sessions.chat_trouble(),
+            None => sessions.chat_trouble_still(),
+        }));
+    }
+
+    /// Lets a file that is being set aside go all the way when no frame will come any more.
+    pub(crate) fn finish(&mut self) {
+        if let Some(moving) = self.moving.take() {
+            moving.settle(Duration::from_secs(5));
+        }
     }
 
     fn remind(&mut self, ctx: &egui::Context) {
@@ -67,9 +78,12 @@ impl Recovery {
     fn found(&mut self, ctx: &egui::Context, trouble: Option<ChatTrouble>) {
         self.met = chat_troubles_met();
         self.looked = Some(Instant::now());
-        self.trouble = trouble;
-        if self.trouble.is_some() {
-            if !self.open {
+        let known = std::mem::replace(&mut self.trouble, trouble);
+        if let Some(trouble) = &self.trouble {
+            // A card that says the same may stay as it is.
+            let said = known.is_some_and(|known| known.reason == trouble.reason)
+                && toast::showing(ctx, NOTICE);
+            if !self.open && !said {
                 self.remind(ctx);
             }
             return;
@@ -87,10 +101,14 @@ impl Desktop {
     /// Tells whether the pages have to wait for that, or for a file that is set aside.
     pub(crate) fn chats_held(&mut self, ctx: &egui::Context) -> bool {
         let recovery = &mut self.chat_recovery;
-        if !std::mem::replace(&mut recovery.started, true) && self.sessions.chats_outdated() {
+        if !std::mem::replace(&mut recovery.started, true) {
             let sessions = self.sessions.clone();
-            recovery.cover = Some("Bringing your chats to the form of this version…");
-            recovery.looking = Some(Job::start(ctx, move || sessions.update_chats()));
+            if sessions.chats_outdated() {
+                recovery.cover = Some("Bringing your chats to the form of this version…");
+                recovery.looking = Some(Job::start(ctx, move || sessions.update_chats()));
+            } else {
+                std::thread::spawn(move || sessions.tidy_chat_copy());
+            }
         }
         if let Some(looked) = recovery.looking.as_ref().and_then(Job::poll) {
             recovery.looking = None;
@@ -111,14 +129,14 @@ impl Desktop {
                 Ok(kept) => {
                     recovery.open = false;
                     recovery.found(ctx, None);
-                    let name = kept.file_name().unwrap_or_default().display();
-                    let folder = kept.parent().unwrap_or(&kept).display();
-                    toast::warning(
-                        ctx,
-                        format!(
-                            "Ruca begins with no chats. The damaged file is now {name} in {folder}."
-                        ),
-                    );
+                    let mut said = "Ruca begins with no chats.".to_owned();
+                    // It may have been gone.
+                    if kept.exists() {
+                        let name = kept.file_name().unwrap_or_default().display();
+                        let folder = kept.parent().unwrap_or(&kept).display();
+                        said += &format!(" The damaged file is now {name} in {folder}.");
+                    }
+                    toast::warning(ctx, said);
                 }
                 Err(e) => {
                     recovery.failed = Some(e.to_string());
@@ -155,14 +173,13 @@ impl Desktop {
             recovery.failed = None;
         }
         let quiet = |since: Duration| recovery.looked.is_none_or(|at| at.elapsed() >= since);
-        if recovery.looking.is_none() {
-            if recovery.trouble.is_none() {
-                if chat_troubles_met() != recovery.met && quiet(LOOK_AGAIN) {
-                    recovery.look(ctx, &self.sessions, None);
-                }
-            } else if !recovery.open && !toast::showing(ctx, NOTICE) && quiet(REMIND) {
-                recovery.remind(ctx);
-            }
+        let due = if recovery.trouble.is_none() {
+            chat_troubles_met() != recovery.met && quiet(LOOK_AGAIN)
+        } else {
+            !recovery.open && quiet(REMIND)
+        };
+        if due && recovery.looking.is_none() {
+            recovery.look(ctx, &self.sessions, None);
         }
         // The notice says it, once for all that failed. A form shows its own error.
         if self.form.is_none()

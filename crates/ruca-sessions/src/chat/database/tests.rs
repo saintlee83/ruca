@@ -112,17 +112,88 @@ fn an_emptied_file_keeps_its_log() -> io::Result<()> {
     fs::write(store.chat_file(""), "")?;
     fs::write(store.chat_file("-wal"), "what was written last")?;
     for _ in 0..2 {
-        assert!(said(store.chats()).contains("its log is not"));
+        assert!(said(store.chats()).contains("The file is empty"));
         assert_eq!(fs::read(store.chat_file("-wal"))?, b"what was written last");
     }
     let kept = store.set_chats_aside()?;
     let log = kept.with_extension("sqlite3-wal");
     assert_eq!(fs::read(log)?, b"what was written last");
     assert!(store.chats()?.list()?.is_empty());
-    // Without a log there is nothing to lose: another opener has only just made the file.
+    // Without a sign of earlier chats, another opener has only just made the file.
     let new = self::store(&root.path().join("new"))?;
     fs::write(new.chat_file(""), "")?;
     assert!(new.chats()?.list()?.is_empty());
+    Ok(())
+}
+
+/// Another disk, a clean-up or a restore from a backup can take the file away for a while.
+#[test]
+fn a_file_that_is_gone_or_emptied_is_missed_until_it_is_back() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let away = root.path().join("away");
+    let empty = |store: &Store| fs::write(store.chat_file(""), "");
+    let signs: [fn(&Store) -> io::Result<()>; 4] = [
+        |_| Ok(()),
+        |store| fs::write(store.chat_file("-wal"), "log"),
+        |store| fs::create_dir(store.root.join(files::DIRECTORY)),
+        |store| fs::write(store.root.join(COPY), "copy"),
+    ];
+    for (at, sign) in signs.into_iter().enumerate() {
+        let store = store(&root.path().join(at.to_string()))?;
+        assert!(store.chat_trouble()?.is_none() && !store.chats_outdated());
+        assert!(names(&store).is_empty(), "looking makes no file");
+        store.chats()?.create(root.path(), Provider::Claude)?;
+        if at > 0 {
+            // As an earlier Ruca left it.
+            store.chat_gate()?.set_len(0)?;
+        }
+        fs::rename(store.chat_file(""), &away)?;
+        sign(&store)?;
+        for (file, said_it) in [("gone", "The file is gone"), ("empty", "The file is empty")] {
+            if file == "empty" {
+                empty(&store)?;
+            }
+            assert!(store.chats_outdated());
+            let error = said(store.chats());
+            assert!(error.contains(said_it), "{error}");
+            assert!(store.chat_trouble()?.unwrap().damaged);
+            assert_eq!(store.chat_file("").exists(), file == "empty");
+        }
+        let _ = fs::remove_file(store.chat_file("-wal"));
+        fs::rename(&away, store.chat_file(""))?;
+        assert!(store.chat_trouble()?.is_none());
+        assert_eq!(store.chats()?.list()?.len(), 1);
+        // Who does not have it any more can begin anew.
+        fs::remove_file(store.chat_file(""))?;
+        let kept = store.set_chats_aside()?;
+        assert!(!kept.exists() && store.chat_trouble()?.is_none());
+        assert!(store.chats()?.list()?.is_empty());
+    }
+    Ok(())
+}
+
+/// Ended between two renames, as Windows does the file first.
+#[test]
+fn what_is_left_of_a_move_that_was_cut_short_waits_for_the_next() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let (store, _) = filled(root.path())?;
+    damage_messages(&store);
+    let attached = store.root.join(files::DIRECTORY).join("a chat");
+    fs::create_dir_all(&attached)?;
+    fs::write(store.chat_file("-wal"), "what was written last")?;
+    fs::rename(
+        store.chat_file(""),
+        store.root.join("chats.damaged-one.sqlite3"),
+    )?;
+    assert!(said(store.chats()).contains("The file is gone"));
+    assert!(attached.exists());
+    let kept = store.set_chats_aside()?;
+    assert!(kept.with_extension("files").join("a chat").exists());
+    assert_eq!(
+        fs::read(kept.with_extension("sqlite3-wal"))?,
+        b"what was written last"
+    );
+    store.chats()?;
     Ok(())
 }
 
@@ -191,6 +262,43 @@ fn a_newer_file_is_never_changed() -> io::Result<()> {
     assert!(store.set_chats_aside().is_err());
     assert_eq!(fs::read(store.chat_file(""))?, before);
     assert_eq!(names(&store), [DATABASE]);
+
+    // One that ended without a goodbye left a log: before it was first written into the file, and
+    // after.
+    let live = root.path().join("live.sqlite3");
+    for folded in [false, true] {
+        let log = live.with_extension("sqlite3-wal");
+        let newer = Connection::open(&live).unwrap();
+        newer
+            .execute_batch("PRAGMA journal_mode=WAL; PRAGMA user_version=9;")
+            .map_err(db_err)?;
+        if folded {
+            newer
+                .execute_batch("PRAGMA wal_checkpoint;")
+                .map_err(db_err)?;
+        }
+        newer
+            .execute_batch("CREATE TABLE IF NOT EXISTS later(shape); INSERT INTO later VALUES(1);")
+            .map_err(db_err)?;
+        let store = self::store(&root.path().join(format!("log-{folded}")))?;
+        fs::copy(&live, store.chat_file(""))?;
+        fs::copy(&log, store.chat_file("-wal"))?;
+        let bytes = || {
+            (
+                fs::read(store.chat_file("")),
+                fs::read(store.chat_file("-wal")),
+            )
+        };
+        let before = (bytes().0?, bytes().1?);
+        assert_eq!(before.0.get(60..64) == Some(&[0, 0, 0, 9]), folded);
+        assert!(said(store.chats()).contains("Update Ruca"));
+        assert!(!store.chat_trouble()?.unwrap().damaged);
+        assert_eq!((bytes().0?, bytes().1?), before);
+        let index = names(&store).contains(&format!("{DATABASE}-shm"));
+        assert!(!(folded && index), "{:?}", names(&store));
+        drop(newer);
+        fs::remove_file(&live)?;
+    }
     Ok(())
 }
 
@@ -230,6 +338,58 @@ fn one_copy_is_kept_from_before_the_last_change_of_form() -> io::Result<()> {
     let before = fs::metadata(store.root.join(COPY))?.modified()?;
     store.chats()?;
     assert_eq!(fs::metadata(store.root.join(COPY))?.modified()?, before);
+    // The log is not a part of the form. Some network disks never have one.
+    raw(&store)
+        .execute_batch("PRAGMA journal_mode=DELETE")
+        .map_err(db_err)?;
+    store.chats()?;
+    assert_eq!(fs::metadata(store.root.join(COPY))?.modified()?, before);
+    Ok(())
+}
+
+/// It still has what was deleted since.
+#[test]
+fn an_old_copy_goes_when_the_chats_are_whole() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let (store, _) = filled(root.path())?;
+    let copy = store.root.join(COPY);
+    fs::write(&copy, "copy")?;
+    let days_old = |days: u64| {
+        let at = std::time::SystemTime::now() - Duration::from_secs(days * 24 * 60 * 60);
+        fs::File::options()
+            .write(true)
+            .open(&copy)
+            .and_then(|file| file.set_modified(at))
+    };
+    days_old(13)?;
+    store.tidy_chat_copy()?;
+    assert!(copy.exists());
+    days_old(15)?;
+    let whole = fs::read(store.chat_file(""))?;
+    damage_messages(&store);
+    assert!(store.tidy_chat_copy().is_err() && copy.exists());
+    fs::write(store.chat_file(""), whole)?;
+    store.tidy_chat_copy()?;
+    assert!(!copy.exists());
+    Ok(())
+}
+
+#[test]
+fn a_page_that_was_not_read_is_not_damaged() -> io::Result<()> {
+    let head = "*** in database main ***\n";
+    let of = |lines: &str| fault(&format!("{head}{lines}")).map(|found| found.map(str::to_owned));
+    for line in [
+        "Tree 9 page 12: unable to get the page. error code=266",
+        "Freelist: failed to get page 12",
+    ] {
+        let error = of(&format!("{line}\nPage 13: never used")).unwrap_err();
+        assert!(error.to_string().contains("did not give"), "{error}");
+    }
+    assert_eq!(of("Page 13: never used\nPage 14: never used")?, None);
+    let broken = "Tree 9 page 12: btreeInitPage() returns error code 11";
+    let found = of(&format!("Page 3: never used\n{broken}"))?;
+    assert_eq!(found.as_deref(), Some(broken));
+    assert_eq!(fault("NULL value in chats.id")?, None);
     Ok(())
 }
 
@@ -251,6 +411,7 @@ fn without_a_copy_the_form_stays_and_the_chats_wait() -> io::Result<()> {
     fs::remove_dir(&blocked)?;
     // The windows and pages that ask again do not each try it again.
     assert_eq!(said(store.chats()), error);
+    assert!(!store.chat_trouble_still()?.unwrap().damaged);
     let form = "SELECT count(*) FROM sqlite_schema WHERE name='chat_mcp_servers'";
     let missing: i64 = raw(&store).query_row(form, [], |r| r.get(0)).unwrap();
     assert_eq!(missing, 0);
@@ -316,12 +477,19 @@ fn a_damaged_file_is_set_aside_whole_and_only_when_nobody_uses_it() -> io::Resul
     let files = store.root.join(files::DIRECTORY).join(attached);
     fs::create_dir_all(files.parent().unwrap())?;
     fs::write(&files, "attached")?;
+    // What rewinding brings back to a workspace, and the folder for a workspace that came later.
+    let snapshots = root.path().join("profile").join(file_snapshots::FOLDER);
+    fs::create_dir_all(snapshots.join("a workspace/git"))?;
     let kept = store.set_chats_aside()?;
     assert_eq!(fs::read(&kept)?, before);
     // The new file knows nothing of them.
     store.chats()?.tidy_files();
     let files = kept.with_extension("files").join(attached);
     assert_eq!(fs::read(files)?, b"attached");
+    let stamp = kept.file_stem().unwrap().to_str().unwrap();
+    let moved = stamp.replace("chats", file_snapshots::FOLDER);
+    let moved = snapshots.with_file_name(moved);
+    assert!(moved.join("a workspace/git").exists() && !snapshots.exists());
     let copy = kept.with_extension("before-update.sqlite3");
     let turns: i64 = Connection::open(&copy)
         .and_then(|db| db.query_row("SELECT count(*) FROM turns", [], |r| r.get(0)))
@@ -430,6 +598,35 @@ fn a_file_opened_just_before_it_was_set_aside_is_let_go() -> io::Result<()> {
     assert!(kept_current(early, WAIT)?.is_none());
     assert_eq!(store.chats()?.list()?.len(), 1);
     assert!(kept.exists());
+    Ok(())
+}
+
+/// Such as from a move that was cut short in the same second.
+#[test]
+fn what_was_set_aside_before_is_never_written_over() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let (store, _) = filled(root.path())?;
+    damage_messages(&store);
+    fs::write(store.root.join(COPY), "new")?;
+    let now = jiff::Zoned::now();
+    let before: Vec<_> = (0..60)
+        .map(|after| {
+            let at = &now + Duration::from_secs(after);
+            let stamp = at.strftime("%Y-%m-%d-%H%M%S");
+            store
+                .root
+                .join(format!("chats.damaged-{stamp}.before-update.sqlite3"))
+        })
+        .collect();
+    for copy in &before {
+        fs::write(copy, "old")?;
+    }
+    let error = store.set_chats_aside().unwrap_err().to_string();
+    assert!(error.contains("is there already"), "{error}");
+    for copy in &before {
+        assert_eq!(fs::read(copy)?, b"old");
+    }
+    assert!(store.chat_file("").exists() && store.root.join(COPY).exists());
     Ok(())
 }
 

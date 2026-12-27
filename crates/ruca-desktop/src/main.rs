@@ -99,6 +99,7 @@ use ruca_terminal::agents::{Agent, installed};
 use ruca_workspace::agent_preferences::Preferences;
 use ruca_workspace::workspace_meta::Metadata;
 use ruca_workspace::{Project, ProjectKind, Store, Workspace};
+use start_failure::StartFailure;
 use std::collections::{BTreeMap, HashMap};
 use std::io;
 use std::path::{Path, PathBuf};
@@ -214,6 +215,8 @@ fn run_desktop(
             }));
         }
     }
+    // Said on the terminal at once: there may be no display for the window.
+    let mut closed = store.as_ref().err().map(StartFailure::new);
     let mut failed = None;
     eframe::run_native(
         "ruca",
@@ -223,7 +226,7 @@ fn run_desktop(
                 Ok(desktop) => desktop,
                 Err(e) => {
                     configure_style(&cc.egui_ctx);
-                    let failure = start_failure::StartFailure::new(&e);
+                    let failure = closed.take().unwrap_or_else(|| StartFailure::new(&e));
                     failed = Some(e);
                     // Lets go of the profile too: once it is repaired, another start opens it.
                     return Ok(Box::new(failure));
@@ -4090,6 +4093,7 @@ impl eframe::App for Desktop {
         self.note_pictures.finish();
         self.note_moves.finish();
         self.finish_deletion();
+        self.chat_recovery.finish();
         self.end_rewinds();
         self.finish_conflicts();
         self.end_creation();

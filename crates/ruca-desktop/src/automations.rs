@@ -1389,12 +1389,14 @@ mod tests {
         version(99);
         h.state_mut().automations.read_at = None;
         settled(&mut h);
-        h.get_by_label_contains("different schema version");
+        // The notice about the chats does not name the file.
+        let refused = "chats.sqlite3. A newer version of Ruca saved it";
+        h.get_by_label_contains(refused);
         h.get_by_label("Nightly");
         version(ours.unwrap());
         h.state_mut().automations.read_at = None;
         settled(&mut h);
-        assert!(h.query_by_label_contains("schema version").is_none());
+        assert!(h.query_by_label_contains(refused).is_none());
         // What an action failed with stays.
         h.state_mut().automations.error = Some("Not deleted.".into());
         h.state_mut().automations.read_at = None;

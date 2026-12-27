@@ -273,19 +273,16 @@ pub struct Chats {
 const DATABASE: &str = "chats.sqlite3";
 
 fn current_wal_schema(db: &Connection) -> io::Result<bool> {
-    let ready = || -> rusqlite::Result<bool> {
-        let version = db.pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0))?;
-        if version != CHAT_SCHEMA_VERSION {
-            return Ok(false);
-        }
-        db.pragma_query_value(
-            None,
-            "journal_mode",
-            |r| Ok(r.get::<_, String>(0)? == "wal"),
-        )
+    let form = || -> rusqlite::Result<(i64, bool)> {
+        let version = db.pragma_query_value(None, "user_version", |r| r.get(0))?;
+        let mode = |r: &rusqlite::Row<'_>| Ok(r.get::<_, String>(0)? == "wal");
+        Ok((version, db.pragma_query_value(None, "journal_mode", mode)?))
     };
-    match ready() {
-        Ok(ready) => Ok(ready),
+    match form() {
+        Ok((version, wal)) => {
+            database::refuse_newer(db, version)?;
+            Ok(wal && version == CHAT_SCHEMA_VERSION)
+        }
         Err(e) if e.sqlite_error_code() == Some(rusqlite::ErrorCode::DatabaseBusy) => Ok(false),
         Err(e) => Err(db_err(e)),
     }

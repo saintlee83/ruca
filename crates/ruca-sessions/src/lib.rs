@@ -254,8 +254,8 @@ pub struct Store {
     closing: Arc<AtomicBool>,
     /// How new terminals are shown.
     view: Arc<Mutex<ruca_terminal::View>>,
-    /// Why the chats could not be copied before a change of their form, and when.
-    uncopied: Arc<Mutex<Option<(Instant, chat::ChatTrouble)>>>,
+    /// Why the chats could not be copied before a change of their form.
+    uncopied: Arc<Mutex<Option<chat::ChatTrouble>>>,
 }
 struct WorkerProcess {
     pid: u32,
