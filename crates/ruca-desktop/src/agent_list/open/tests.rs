@@ -249,6 +249,7 @@ fn a_session_that_may_be_open_is_not_resumed_without_asking() {
     assert_eq!(says(&h, "Fix the build"), None, "no mark for a guess");
     click(&mut h, "Fix the build");
     h.get_by_label(ASKED);
+    crate::controls::dialog_tests::fits_small(&mut h, "Cancel");
     h.key_press(Key::Escape);
     h.run_steps(3);
     assert!(h.query_by_label(ASKED).is_none());

@@ -970,7 +970,9 @@ fn confirm_with(
         .show(ctx, |ui| {
             dialog_width(ui, 400.0);
             ui.label(egui::RichText::new(title).size(16.0).strong());
-            ui.add(egui::Label::new(egui::RichText::new(body).size(13.0).weak()).wrap());
+            dialog_body(ui, 120.0, |ui| {
+                ui.add(egui::Label::new(egui::RichText::new(body).size(13.0).weak()).wrap());
+            });
             ui.add_space(8.0);
             ui.horizontal(|ui| {
                 if can_remember {
@@ -1149,15 +1151,43 @@ pub fn dialog_width(ui: &mut Ui, wide: f32) {
 /// What a dialog says or asks: it scrolls where the window is too low for it. `rest` is what
 /// else the dialog has, its title, its buttons and its frame, which stay in view.
 pub fn dialog_body<R>(ui: &mut Ui, rest: f32, show: impl FnOnce(&mut Ui) -> R) -> R {
-    let room = (ui.ctx().screen_rect().height() - rest).max(60.0);
-    egui::ScrollArea::vertical()
+    let ctx = ui.ctx().clone();
+    let layer = ui.layer_id().id;
+    let (id, pass) = (layer.with("dialog-body"), ctx.cumulative_pass_nr());
+    let last = ctx.data(|d| d.get_temp::<(u64, f32)>(id));
+    let last = last.filter(|(at, _)| pass.saturating_sub(*at) <= 1);
+    // An error can make the rest higher than it is as a rule: the frame before tells.
+    let rest = match (last, ctx.memory(|m| m.area_rect(layer))) {
+        (Some((_, body)), Some(dialog)) => rest.max(dialog.height() - body + 16.0),
+        _ => rest,
+    };
+    let room = (ctx.screen_rect().height() - rest).max(60.0);
+    let mut area = egui::ScrollArea::vertical()
         .id_salt("dialog-body")
         .auto_shrink([false, true])
         .max_height(room)
         // Else it keeps to the height of the frame before, when it had less to say.
-        .min_scrolled_height(room)
-        .show(ui, show)
-        .inner
+        .min_scrolled_height(room);
+    if last.is_none() {
+        // It says first what it is about, also when the one before was scrolled down.
+        area = area.vertical_scroll_offset(0.0);
+    }
+    let shown = area.show(ui, show);
+    ctx.data_mut(|d| d.insert_temp(id, (pass, shown.inner_rect.height())));
+    shown.inner
+}
+
+/// What went wrong, above the buttons of a dialog. Git can say more than there is room for.
+pub fn dialog_error(ui: &mut Ui, error: &str) {
+    let tall = (ui.ctx().screen_rect().height() * 0.25).max(56.0);
+    egui::ScrollArea::vertical()
+        .id_salt("dialog-error")
+        .auto_shrink([false, true])
+        .max_height(tall)
+        .min_scrolled_height(tall)
+        .show(ui, |ui| {
+            ui.colored_label(theme::palette(ui.ctx()).destructive, error)
+        });
 }
 
 /// A row of Orca's palette: what it names, a quieter detail, the section it opens when it
@@ -1573,7 +1603,7 @@ pub fn column<R>(ui: &mut Ui, max_width: f32, add_contents: impl FnOnce(&mut Ui)
 }
 
 #[cfg(test)]
-mod dialog_tests;
+pub(crate) mod dialog_tests;
 #[cfg(test)]
 mod tests {
     use super::{Glide, handle_band, shortcodes};

@@ -120,10 +120,12 @@ impl Desktop {
         let p = theme::palette(ui.ctx());
         ui.horizontal(|ui| {
             ui.label(RichText::new("Workspace board").size(15.0).strong());
+            // In a narrow board the three buttons keep their place beside it.
+            let wide = (ui.available_width() - 92.0).clamp(60.0, 220.0);
             ui.add(
                 egui::TextEdit::singleline(&mut self.board_search)
                     .hint_text("Search workspaces")
-                    .desired_width(220.0),
+                    .desired_width(wide),
             );
             if !self.board_search.is_empty()
                 && controls::small_icon_button(ui, Icon::Close, "Clear search").clicked()
@@ -632,6 +634,31 @@ mod tests {
         });
         h.state_mut().workspaces.extend(made);
         h.run_steps(4);
+    }
+
+    #[test]
+    fn the_buttons_of_a_narrow_board_stay_beside_its_field() -> std::io::Result<()> {
+        use egui_kittest::kittest::Queryable;
+        let root = tempfile::tempdir()?;
+        let mut h = crate::tests::window(root.path())?;
+        let rect = egui::Rect::from_min_size(pos2(0.0, 0.0), vec2(420.0, 600.0));
+        let state = egui::containers::panel::PanelState { rect };
+        let id = egui::Id::new("workspace-board");
+        h.ctx.data_mut(|d| d.insert_persisted(id, state));
+        h.state_mut().board_search = "card".into();
+        cards(&mut h, root.path(), 3);
+        let clear = h.get_by_label("Clear search").rect();
+        let level = |rect: &egui::Rect| rect.y_range().contains(clear.center().y);
+        let fields = h.get_all_by_role(egui::accesskit::Role::TextInput);
+        let field = fields.map(|field| field.rect()).find(level).unwrap();
+        let mut end = field.right();
+        for name in ["Clear search", "Board settings", "Close"] {
+            let mut buttons = h.get_all_by_label(name).map(|button| button.rect());
+            let button = buttons.find(level).unwrap();
+            assert!(button.left() >= end, "{name}: {button:?} after {end}");
+            end = button.right();
+        }
+        Ok(())
     }
 
     #[test]

@@ -126,18 +126,28 @@ impl SideRoom {
 }
 
 impl Desktop {
+    /// Opens a sidebar for what it shows, also from a page that has it out of sight: there it
+    /// can be open already, and only be told to give way once it is back in view.
+    pub(crate) fn show_side(&mut self, side: Side) {
+        match side {
+            Side::Left => self.sidebar_open = true,
+            Side::Right => self.right_sidebar_open = true,
+        }
+        self.side_room.asked = Some(side);
+    }
+
     /// Called before the left sidebar is drawn.
     pub(crate) fn left_gives_way(&mut self, ctx: &Context) {
         let beside = self.right_belongs();
         let bar = self.right_least();
-        let holds = self.right_holds(ctx);
+        let held = self.held(ctx);
         let own = &mut self.side_room;
         own.look([self.sidebar_open, self.right_sidebar_open]);
         let room = ctx.available_rect().width() - WORKBENCH;
         let left = std::mem::take(&mut own.tucked[0]) || self.sidebar_open;
         let right = beside && (self.right_sidebar_open || own.tucked[1]);
         let mut right_shows = right;
-        let asked = if holds { Some(Side::Right) } else { own.asked };
+        let asked = held.or(own.asked);
         self.sidebar_open = left;
         if f32::from(left) * LEAST + f32::from(right) * bar > room {
             right_shows &= asked == Some(Side::Right);
@@ -156,7 +166,7 @@ impl Desktop {
     pub(crate) fn right_gives_way(&mut self, ctx: &Context) {
         self.side_room
             .look([self.sidebar_open, self.right_sidebar_open]);
-        let holds = self.right_holds(ctx);
+        let held = self.held(ctx);
         let was_tucked = std::mem::take(&mut self.side_room.tucked[1]);
         self.right_sidebar_open |= was_tucked;
         self.follow_bot_chat(ctx);
@@ -164,7 +174,7 @@ impl Desktop {
         let bar = self.right_least();
         let fits = if self.right_belongs() {
             // Panels end on whole pixels.
-            bar <= room + 1.0 || holds || self.side_room.asked == Some(Side::Right)
+            bar <= room + 1.0 || held.or(self.side_room.asked) == Some(Side::Right)
         } else {
             !was_tucked
         };
@@ -179,10 +189,14 @@ impl Desktop {
         own.most[1] = Some((room - bar + LEAST).clamp(LEAST, Side::Right.widths().1));
     }
 
-    /// Whether the right sidebar stays for now: an open dialog can be its own, such as the
-    /// question before a discard, and would go with it.
-    fn right_holds(&self, ctx: &Context) -> bool {
-        self.right_sidebar_open && ctx.memory(|m| m.top_modal_layer().is_some())
+    /// The sidebar that stays for now: an open dialog can be its own, such as the question
+    /// before a discard, and would go with it. Of the left one that is only Delete group.
+    fn held(&self, ctx: &Context) -> Option<Side> {
+        if self.deleting_group.is_some() {
+            return Some(Side::Left);
+        }
+        let dialog = self.right_sidebar_open && ctx.memory(|m| m.top_modal_layer().is_some());
+        dialog.then_some(Side::Right)
     }
 
     /// Whether what is in front can have the right sidebar beside it.

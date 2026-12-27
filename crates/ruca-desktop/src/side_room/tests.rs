@@ -1,5 +1,5 @@
 use super::*;
-use crate::tests::window;
+use crate::{shortcuts::Command, tests::window};
 use eframe::egui::{self, Rect, vec2};
 use egui_kittest::kittest::Queryable;
 use std::io;
@@ -183,5 +183,74 @@ fn an_open_dialog_keeps_the_right_sidebar_that_may_have_asked_it() -> io::Result
     h.state_mut().quick_edit = None;
     h.run_steps(4);
     assert_eq!(open(&h), [true, false]);
+    Ok(())
+}
+
+#[test]
+fn a_sidebar_asked_for_from_another_page_shows_in_a_narrow_window() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let mut h = window(root.path())?;
+    let open = |h: &Harness| shown(h).map(|side| side.is_some());
+    // The window got narrow while another page was in front.
+    h.state_mut().page = Page::Automations;
+    sized(&mut h, 760.0);
+    let ctx = h.ctx.clone();
+    h.state_mut().run_listed(&ctx, Command::Explorer);
+    h.run_steps(3);
+    assert_eq!(open(&h), [false, true]);
+    h.state_mut().page = Page::Automations;
+    h.run_steps(3);
+    h.get_by_label("Workspaces").click();
+    h.run_steps(3);
+    assert_eq!(open(&h), [true, false]);
+    // As the page's own button does.
+    h.state_mut().page = Page::Automations;
+    h.run_steps(3);
+    h.state_mut().run_listed(&ctx, Command::Search);
+    h.run_steps(3);
+    assert_eq!(open(&h), [false, true]);
+    h.state_mut().page = Page::Automations;
+    h.run_steps(3);
+    h.state_mut().run_listed(&ctx, Command::ToggleSidebar);
+    h.run_steps(3);
+    assert_eq!(open(&h), [true, false]);
+    Ok(())
+}
+
+#[test]
+fn the_question_before_a_group_goes_keeps_the_left_sidebar_that_asks_it() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let mut h = window(root.path())?;
+    h.state_mut().deleting_group = Some(("work".into(), "Work".into()));
+    h.run_steps(3);
+    for width in [700.0, 500.0] {
+        h.set_size(vec2(width, 480.0));
+        for _ in 0..4 {
+            h.run_steps(1);
+            assert!(h.query_by_label("Delete group?").is_some(), "{width}");
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn a_window_dragged_slowly_settles_at_every_width() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let mut h = window(root.path())?;
+    for scale in [1.0, 1.25, 1.5] {
+        h.ctx.set_pixels_per_point(scale);
+        // Around the widths at which the right one and then the left one goes.
+        let edges = [580..=596, 800..=816];
+        for step in edges.into_iter().flatten() {
+            h.set_size(vec2(step as f32 + 0.3, 480.0));
+            h.run_steps(2);
+            let settled = shown(&h);
+            for _ in 0..3 {
+                h.run_steps(1);
+                assert_eq!(shown(&h), settled, "{step} at {scale}");
+            }
+            assert!(workbench(&h) >= 318.0, "{step} at {scale}");
+        }
+    }
     Ok(())
 }

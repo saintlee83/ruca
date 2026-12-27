@@ -270,8 +270,10 @@ impl Picker {
                 if let Some(error) = &self.error {
                     ui.colored_label(ui.visuals().error_fg_color, error);
                 }
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    cancel = controls::ghost_button(ui, true, "Cancel").clicked();
+                ui.horizontal(|ui| {
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        cancel = controls::ghost_button(ui, true, "Cancel").clicked();
+                    });
                 });
             });
         if cancel || (!ime && modal.should_close()) {

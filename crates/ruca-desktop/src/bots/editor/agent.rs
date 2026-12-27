@@ -180,21 +180,23 @@ impl Switch {
                         .size(16.)
                         .strong(),
                 );
-                if let Some(shown) = &self.shown {
-                    ui.label(if shown.home {
-                        format!("{name}’s {HOME_TITLE} starts fresh on {agent}. The current conversation stays among its chats.")
-                    } else {
-                        format!("New chats of {name} start with {agent}.")
-                    });
-                    for line in self.lines(shown) {
-                        ui.weak(format!("• {line}"));
+                controls::dialog_body(ui, 130., |ui| {
+                    if let Some(shown) = &self.shown {
+                        ui.label(if shown.home {
+                            format!("{name}’s {HOME_TITLE} starts fresh on {agent}. The current conversation stays among its chats.")
+                        } else {
+                            format!("New chats of {name} start with {agent}.")
+                        });
+                        for line in self.lines(shown) {
+                            ui.weak(format!("• {line}"));
+                        }
+                    } else if self.review.is_some() {
+                        ui.spinner();
                     }
-                } else if self.review.is_some() {
-                    ui.spinner();
-                }
-                if let Some(error) = &self.error {
-                    ui.colored_label(p.destructive, error);
-                }
+                    if let Some(error) = &self.error {
+                        ui.colored_label(p.destructive, error);
+                    }
+                });
                 ui.add_space(8.);
                 ui.horizontal(|ui| {
                     let label = if busy {

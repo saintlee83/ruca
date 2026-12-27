@@ -95,6 +95,21 @@ fn a_force_push_names_what_it_replaces_and_waits_for_its_own_answer() -> io::Res
     wait(&mut h, "the push", |h| !h.state().review.actions.busy());
     assert_eq!(there(), git(&path, &["rev-parse", "HEAD"]));
     finish_reads(&mut h);
+
+    // With many commits to name, the answers stay in a small window.
+    for _ in 0..9 {
+        git(&path, &["commit", "-q", "--allow-empty", "-m", "part"]);
+    }
+    git(&path, &["push", "-q", "origin", "topic"]);
+    git(&path, &["reset", "-q", "--hard", "HEAD~9"]);
+    git(&path, &["commit", "-q", "--amend", "-m", "again"]);
+    h.state_mut().review.invalidate();
+    label(&mut h, "Force Push…");
+    finish_reads(&mut h);
+    press(&mut h, "Force Push…");
+    label(&mut h, "It replaces 10 commits on origin/topic:");
+    crate::controls::dialog_tests::fits_small(&mut h, "Cancel");
+    press(&mut h, "Cancel");
     Ok(())
 }
 

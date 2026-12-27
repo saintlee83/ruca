@@ -4211,7 +4211,7 @@ impl Desktop {
                     }
                 });
                 if let Some(error) = &self.error {
-                    ui.colored_label(p.destructive, error);
+                    controls::dialog_error(ui, error);
                 }
                 ui.add_space(8.0);
                 ui.allocate_ui_with_layout(

@@ -195,17 +195,19 @@ impl Chat {
                     question.files.show(ui);
                 });
                 ui.add_space(8.);
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    let ready = question.files.ready();
-                    go = if question.files.chosen {
-                        controls::destructive_button(ui, ready, "Undo chat & files")
-                    } else {
-                        controls::primary_button(ui, ready, "Undo chat only")
-                    }
-                    .clicked();
-                    if controls::ghost_button(ui, true, "Cancel").clicked() {
-                        ui.close();
-                    }
+                ui.horizontal(|ui| {
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        let ready = question.files.ready();
+                        go = if question.files.chosen {
+                            controls::destructive_button(ui, ready, "Undo chat & files")
+                        } else {
+                            controls::primary_button(ui, ready, "Undo chat only")
+                        }
+                        .clicked();
+                        if controls::ghost_button(ui, true, "Cancel").clicked() {
+                            ui.close();
+                        }
+                    });
                 });
             });
         if go && let Some(question) = self.rewind.undo.question.take() {

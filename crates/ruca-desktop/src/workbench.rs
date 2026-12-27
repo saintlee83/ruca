@@ -56,6 +56,7 @@ use crate::job::Job;
 use crate::navigation::Navigation;
 use crate::right_sidebar::Activity;
 use crate::shortcuts::{self, Command};
+use crate::side_room::Side;
 use crate::split::{Action, Divider, Ratio};
 use crate::tabs::Tab;
 use crate::terminal::image_paste::{self, Pasted};
@@ -4300,7 +4301,7 @@ impl Desktop {
                     ) =>
             {
                 self.page = Page::Workbench;
-                self.sidebar_open = true;
+                self.show_side(Side::Left);
             }
             Command::ToggleSidebar => self.sidebar_open = !self.sidebar_open,
             Command::ToggleRightSidebar => self.toggle_right_sidebar(),
@@ -4330,7 +4331,7 @@ impl Desktop {
             Command::FocusWorkspaces => {
                 self.page = Page::Workbench;
                 self.activity_view = false;
-                self.sidebar_open = true;
+                self.show_side(Side::Left);
                 // The list may not have been in view.
                 self.card_order = self.listed_order();
                 let at = self.visible_workspace_position().unwrap_or(0);
@@ -4364,7 +4365,7 @@ impl Desktop {
                 if self.page != Page::Settings && self.settings.workspace_board =>
             {
                 self.page = Page::Workbench;
-                self.sidebar_open = true;
+                self.show_side(Side::Left);
                 self.board_open = !self.board_open;
             }
             Command::Find
@@ -4566,7 +4567,7 @@ impl Desktop {
         if self.right_sidebar_open && self.activity == activity {
             self.toggle_right_sidebar();
         } else {
-            self.right_sidebar_open = true;
+            self.show_side(Side::Right);
             self.show_activity(activity);
         }
     }
@@ -4733,34 +4734,38 @@ impl Desktop {
         let modal = egui::Modal::new("session-history".into())
             .frame(controls::dialog_frame(ctx))
             .show(ctx, |ui| {
-                ui.set_width(560.0);
+                controls::dialog_width(ui, 560.0);
                 ui.label(RichText::new("Sessions").size(16.0).strong());
                 ui.add_space(4.0);
-                self.terminal_launcher(ui, path.clone(), second);
-                ui.add_space(6.0);
-                egui::ScrollArea::vertical()
-                    .max_height(420.0)
-                    .show(ui, |ui| {
-                        match self.history.show(ui, &self.sessions, &path, || {
-                            crate::terminal_owners::Owners::from_layout(
-                                &self.benches,
-                                &self.saved,
-                                &self.legacy_pane_owners,
-                            )
-                        }) {
-                            Ok(Some(id)) => {
-                                self.attach_session(path.clone(), id, second);
-                                self.history_open = None;
+                controls::dialog_body(ui, 120.0, |ui| {
+                    self.terminal_launcher(ui, path.clone(), second);
+                    ui.add_space(6.0);
+                    egui::ScrollArea::vertical()
+                        .max_height(420.0)
+                        .show(ui, |ui| {
+                            match self.history.show(ui, &self.sessions, &path, || {
+                                crate::terminal_owners::Owners::from_layout(
+                                    &self.benches,
+                                    &self.saved,
+                                    &self.legacy_pane_owners,
+                                )
+                            }) {
+                                Ok(Some(id)) => {
+                                    self.attach_session(path.clone(), id, second);
+                                    self.history_open = None;
+                                }
+                                Ok(None) => {}
+                                Err(e) => self.error = Some(e.to_string()),
                             }
-                            Ok(None) => {}
-                            Err(e) => self.error = Some(e.to_string()),
+                        });
+                });
+                ui.add_space(6.0);
+                ui.horizontal(|ui| {
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if controls::ghost_button(ui, true, "Close").clicked() {
+                            self.history_open = None;
                         }
                     });
-                ui.add_space(6.0);
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    if controls::ghost_button(ui, true, "Close").clicked() {
-                        self.history_open = None;
-                    }
                 });
             });
         // A session started from the launcher closes the history too.

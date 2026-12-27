@@ -100,6 +100,11 @@ fn a_skill_is_copied_after_its_scripts_are_named_and_removed_after_a_question() 
     // Another folder with the same skill in it.
     let again = root.path().join("again");
     fs::rename(&source, &again)?;
+    let long = "Fills forms. ".repeat(40);
+    fs::write(
+        again.join("SKILL.md"),
+        format!("---\nname: PDF tools\ndescription: {long}\n---\n"),
+    )?;
     pick(&mut h, one, &again);
     shown(
         &mut h,
@@ -107,6 +112,7 @@ fn a_skill_is_copied_after_its_scripts_are_named_and_removed_after_a_question() 
     );
     let add = h.get_by_role_and_label(Role::Button, "Add skill");
     assert!(add.accesskit_node().is_disabled());
+    crate::controls::dialog_tests::fits_small(&mut h, "Cancel");
     click(&mut h, "Cancel");
 
     click(&mut h, "Remove… PDF tools");

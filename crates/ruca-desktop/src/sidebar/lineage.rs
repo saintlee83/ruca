@@ -364,7 +364,7 @@ impl Desktop {
             return;
         };
         if self.collapsed.remove(&key) {
-            self.sidebar_open = true;
+            self.show_side(crate::side_room::Side::Left);
         } else {
             self.collapsed.insert(key);
         }

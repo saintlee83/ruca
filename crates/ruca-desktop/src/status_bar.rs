@@ -198,7 +198,7 @@ impl Desktop {
                 if open_ports {
                     self.page = crate::Page::Workbench;
                     self.activity = crate::right_sidebar::Activity::Ports;
-                    self.right_sidebar_open = true;
+                    self.show_side(crate::side_room::Side::Right);
                 }
                 if let Some((path, pane)) = open_session {
                     if self.workspace.as_ref() == Some(&path) {

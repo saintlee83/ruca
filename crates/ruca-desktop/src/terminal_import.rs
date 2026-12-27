@@ -599,14 +599,17 @@ impl Desktop {
                     }
                 });
                 ui.add_space(8.);
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    if controls::primary_button(ui, !updates.is_empty(), "Apply changes").clicked()
-                    {
-                        apply = Some(true);
-                    }
-                    if controls::ghost_button(ui, true, "Cancel").clicked() {
-                        apply = Some(false);
-                    }
+                ui.horizontal(|ui| {
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if controls::primary_button(ui, !updates.is_empty(), "Apply changes")
+                            .clicked()
+                        {
+                            apply = Some(true);
+                        }
+                        if controls::ghost_button(ui, true, "Cancel").clicked() {
+                            apply = Some(false);
+                        }
+                    });
                 });
             });
         if modal.should_close() {

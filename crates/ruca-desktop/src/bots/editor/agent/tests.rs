@@ -88,6 +88,7 @@ fn the_editor_asks_before_it_switches_the_agent_and_the_old_home_says_whose_it_i
     assert!(says(&h, "Its 1 chat so far goes on with Codex."));
     assert!(says(&h, "back to the default of Claude"));
     assert!(!says(&h, "permission mode") && !says(&h, "Turned off"));
+    crate::controls::dialog_tests::fits_small(&mut h, "Cancel");
     pressed(&mut h, "Switch to Claude");
     wait(&mut h, |h| h.state().new_bot.is_none());
     let bot = chats.bot(zebra)?;

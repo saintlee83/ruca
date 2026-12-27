@@ -61,6 +61,7 @@ fn a_skill_is_added_to_another_agent_after_its_destination_is_shown() -> io::Res
     until(&mut h, |h| {
         h.query_by_label("Add to Global · Codex").is_some()
     });
+    crate::controls::dialog_tests::fits_small(&mut h, "Close");
     // It is in Claude's folder already.
     assert!(h.query_by_label("Add to Global · Claude").is_none());
     assert_eq!(h.query_all_by_label("Installed").count(), 1);

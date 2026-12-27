@@ -249,18 +249,20 @@ impl Chat {
                     }
                 });
                 ui.add_space(8.);
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if !matches!(question.found, Some(Err(_))) {
-                        go = if question.files.chosen {
-                            controls::destructive_button(ui, ready, "Rewind chat & files")
-                        } else {
-                            controls::primary_button(ui, ready, "Rewind")
+                ui.horizontal(|ui| {
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if !matches!(question.found, Some(Err(_))) {
+                            go = if question.files.chosen {
+                                controls::destructive_button(ui, ready, "Rewind chat & files")
+                            } else {
+                                controls::primary_button(ui, ready, "Rewind")
+                            }
+                            .clicked();
                         }
-                        .clicked();
-                    }
-                    if controls::ghost_button(ui, true, "Cancel").clicked() {
-                        ui.close();
-                    }
+                        if controls::ghost_button(ui, true, "Cancel").clicked() {
+                            ui.close();
+                        }
+                    });
                 });
             });
         if !go {

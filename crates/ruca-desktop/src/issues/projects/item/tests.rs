@@ -475,6 +475,7 @@ fn a_repository_that_no_project_has_is_named_and_can_be_added() -> io::Result<()
         assert!(ui.state().form.is_none());
     };
     ask(&mut ui);
+    crate::controls::dialog_tests::gets_low_again(&mut ui);
     click(&mut ui, "Cancel");
     assert!(ui.query_by_label("Repository not in Ruca").is_none());
     ask(&mut ui);

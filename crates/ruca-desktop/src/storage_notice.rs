@@ -267,11 +267,13 @@ impl Desktop {
         let modal = egui::Modal::new(egui::Id::new(REVIEW)).show(ctx, |ui| {
             controls::dialog_width(ui, 386.0);
             ui.strong("Workspace storage");
-            ui.label(format!(
-                "{available} available out of {total} at the last check."
-            ));
-            ui.monospace(reading.at.display().to_string());
-            ui.label("Changing the workspace directory affects only new workspaces.");
+            controls::dialog_body(ui, 90.0, |ui| {
+                ui.label(format!(
+                    "{available} available out of {total} at the last check."
+                ));
+                ui.monospace(reading.at.display().to_string());
+                ui.label("Changing the workspace directory affects only new workspaces.");
+            });
             ui.horizontal_wrapped(|ui| {
                 if ui.button("Show folder").clicked() {
                     crate::sidebar::reveal(ui.ctx(), &reading.at);

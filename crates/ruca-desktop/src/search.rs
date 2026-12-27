@@ -1154,7 +1154,7 @@ impl Desktop {
             let text = egui::TextBuffer::char_range(&doc.text, range.as_sorted_char_range());
             self.search.find_selected(text);
         }
-        self.right_sidebar_open = true;
+        self.show_side(crate::side_room::Side::Right);
         self.activity = Activity::Explorer;
         self.search.find();
     }

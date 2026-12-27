@@ -69,7 +69,7 @@ pub(super) fn question<T: Send + 'static>(
             if let PanelTarget::Section(_, item) = target {
                 ui.label(sections::title(item));
             }
-            match &asked.plan {
+            controls::dialog_body(ui, 150.0, |ui| match &asked.plan {
                 None => {
                     ui.horizontal(|ui| {
                         ui.spinner();
@@ -78,7 +78,7 @@ pub(super) fn question<T: Send + 'static>(
                 }
                 Some(Err(error)) => said(ui, error),
                 Some(Ok(plan)) => describe(ui, plan),
-            }
+            });
             ui.add_space(8.0);
             ui.allocate_ui_with_layout(
                 vec2(ui.available_width(), 28.0),

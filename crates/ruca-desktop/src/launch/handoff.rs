@@ -196,7 +196,7 @@ impl Desktop {
                     }
                 }));
                 if let Some(error) = &flow.error {
-                    ui.colored_label(ui.visuals().error_fg_color,error);
+                    controls::dialog_error(ui, error);
                 }
                 ui.horizontal(|ui| {
                     if controls::ghost_button(ui,true,"Cancel").clicked() { cancel = true; }

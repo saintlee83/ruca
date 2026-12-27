@@ -285,7 +285,7 @@ impl Desktop {
         self.visit_from_rail(ctx, Page::Workbench);
         self.activity_view = activity;
         self.inbox.toggle(activity);
-        self.sidebar_open = true;
+        self.show_side(crate::side_room::Side::Left);
     }
 
     /// The rail's buttons: the pages from the top and the account at the foot. Says whether a

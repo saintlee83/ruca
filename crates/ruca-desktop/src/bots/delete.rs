@@ -267,10 +267,10 @@ impl Deleting {
                             }
                         });
                 } else if let [only] = self.lines.as_slice() {
-                    line(ui, only);
+                    controls::dialog_body(ui, 120., |ui| line(ui, only));
                 }
                 if let Some(error) = &self.error {
-                    ui.colored_label(p.destructive, error);
+                    controls::dialog_error(ui, error);
                 }
                 ui.add_space(8.);
                 ui.horizontal(|ui| {

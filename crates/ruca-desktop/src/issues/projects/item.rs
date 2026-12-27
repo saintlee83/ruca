@@ -210,13 +210,16 @@ impl Open {
                 );
                 ui.add(egui::Label::new(RichText::new(text).size(13.0).weak()).wrap());
                 ui.add_space(8.0);
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    *add = controls::primary_button(ui, true, "Add project").clicked();
-                    if controls::ghost_button(ui, true, "Open in GitHub").clicked() {
-                        outcome.url = Some(target.url());
-                    }
-                    let cancel = controls::ghost_button(ui, true, "Cancel").clicked();
-                    cancel || *add || outcome.url.is_some()
+                ui.horizontal(|ui| {
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        *add = controls::primary_button(ui, true, "Add project").clicked();
+                        if controls::ghost_button(ui, true, "Open in GitHub").clicked() {
+                            outcome.url = Some(target.url());
+                        }
+                        let cancel = controls::ghost_button(ui, true, "Cancel").clicked();
+                        cancel || *add || outcome.url.is_some()
+                    })
+                    .inner
                 })
                 .inner
             });

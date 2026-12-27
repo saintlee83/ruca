@@ -1,8 +1,7 @@
 //! Hand to bot…: gives a workspace to a bot, in a new chat of that bot. Unlike Orca, the
 //! workspace stays where it is. The bot is told which agents are open there; they are not told.
 use super::{
-    Bot, Desktop, HOME, Uuid, Visit, catalog::Listed, controls, egui, theme,
-    visit::set_start_permission,
+    Bot, Desktop, HOME, Uuid, Visit, catalog::Listed, controls, egui, visit::set_start_permission,
 };
 use crate::{activity::ThreadKey, job::Job, onboarding::named};
 use egui::RichText;
@@ -173,7 +172,6 @@ impl HandOver {
         bots: &[&Listed],
         agents: &[(&'static str, &'static str)],
     ) -> Option<Asked> {
-        let p = theme::palette(ctx);
         let busy = self.job.is_some();
         let mut asked = None;
         let modal = egui::Modal::new(egui::Id::new("hand-to-bot"))
@@ -243,7 +241,7 @@ impl HandOver {
                     message
                 });
                 if let Some(error) = &self.error {
-                    ui.colored_label(p.destructive, error);
+                    controls::dialog_error(ui, error);
                 }
                 ui.add_space(7.);
                 ui.horizontal(|ui| {

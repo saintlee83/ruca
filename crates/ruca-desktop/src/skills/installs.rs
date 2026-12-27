@@ -276,7 +276,7 @@ impl Installs {
         }
         ui.add_space(6.0);
         let mut asked = None;
-        let tall = (ui.ctx().screen_rect().height() - 240.0).clamp(160.0, 470.0);
+        let tall = (ui.ctx().screen_rect().height() - 240.0).clamp(60.0, 470.0);
         let results = self.report.as_ref().map_or(&[][..], |r| &r.targets[..]);
         let unreadable = self.report.as_ref().map_or(&[][..], |r| &r.unreadable[..]);
         egui::ScrollArea::vertical()
@@ -335,8 +335,11 @@ impl Installs {
         if asked.is_some() {
             self.asked = asked;
         }
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            controls::ghost_button(ui, !self.copying, "Close").clicked()
+        ui.horizontal(|ui| {
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                controls::ghost_button(ui, !self.copying, "Close").clicked()
+            })
+            .inner
         })
         .inner
     }
