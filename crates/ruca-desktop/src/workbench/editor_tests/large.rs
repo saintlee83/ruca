@@ -138,6 +138,16 @@ fn frame_times() -> io::Result<()> {
             let chars = text.chars().count();
             f.select([chars / 2; 2]);
             f.best("idle", count, Vec::new);
+            // A word that is everywhere.
+            let word = if name == "short.rs" { "next" } else { "name" };
+            let places: Vec<_> = text.match_indices(word).map(|(at, _)| at).collect();
+            let at = text[..places[places.len() / 2]].chars().count();
+            eprint!(" | {word} is there {} times", places.len());
+            for (what, end) in [("cursor in it", at), ("it selected", at + word.len())] {
+                f.select([at, end]);
+                f.best(what, count, Vec::new);
+            }
+            f.select([chars / 2; 2]);
             // Linux tells how much memory that is, others nothing.
             let memory = fs::read_to_string("/proc/self/status").unwrap_or_default();
             let memory = memory.lines().find(|line| line.starts_with("VmRSS"));

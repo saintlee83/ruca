@@ -272,6 +272,8 @@ mod front_matter;
 mod brackets;
 mod go_to_line;
 mod large;
+mod line_keys;
+mod look;
 mod menu_undo;
 mod note_links;
 mod note_pictures;
