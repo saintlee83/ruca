@@ -273,6 +273,8 @@ impl Desktop {
         if items.is_empty() {
             controls::empty_state(ui, "No workspaces match");
         }
+        // egui draws a drop zone with the edge of a field.
+        ui.visuals_mut().widgets.inactive.bg_stroke = p.hairline();
         // Orca's Pinned: dropping cards here pins them.
         let pinned = items.iter().filter(|item| item.pinned).count();
         let strip = Frame::new()

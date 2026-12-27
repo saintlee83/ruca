@@ -63,7 +63,8 @@ pub struct Palette {
     /// Hover and current-row fill on `card`, `popover` and `sidebar` surfaces.
     pub accent: Color32,
     pub border: Color32,
-    /// Outline of fields and outline buttons.
+    /// Outline of fields and outline buttons, and a switch that is off. Orca's light one, the
+    /// hairline's gray, is 1.3:1 on white: here it has the 3:1 that shows where a field is.
     pub input: Color32,
     pub ring: Color32,
     pub destructive: Color32,
@@ -158,9 +159,10 @@ impl Palette {
             input: if dark {
                 Color32::from_white_alpha(38)
             } else {
-                border
+                lift(0.0, 0.5, background)
             },
-            ring: pick(0x737373, 0xa1a1a1),
+            // Orca's dark one in both: its light one, #a1a1a1, is 2.6:1 on white.
+            ring: hex(0x737373),
             // These and the Git colors are Orca's hues, moved to 4.5:1 on every surface.
             destructive: pick(0xff7072, 0xcc0012),
             editor_surface: token("--editor-surface").unwrap_or(if themed {
@@ -202,9 +204,11 @@ impl Palette {
         }
     }
 
-    /// Stronger seam for a split the eye has to find, such as a selected card's edge.
+    /// Stronger seam for a split the eye has to find, such as a selected card's edge: 3:1
+    /// against the sidebar. The card's own fill cannot get stronger without its gray text
+    /// getting too weak.
     pub fn divider(&self, surface: Color32) -> Color32 {
-        mix(self.foreground, 0.15, surface)
+        mix(self.foreground, 0.42, surface)
     }
 
     /// A translucent wash of the foreground, for a tint that has to work on any surface.
@@ -506,7 +510,7 @@ pub fn apply(ctx: &egui::Context, light: Option<&Theme>, dark: Option<&Theme>) {
         v.weak_text_color = Some(p.muted_foreground);
         v.text_cursor.stroke.color = p.foreground;
         // Text selection, and the fill behind a selected combo box entry.
-        v.selection.bg_fill = mix(p.ring, if p.dark { 0.45 } else { 0.35 }, p.popover);
+        v.selection.bg_fill = mix(p.ring, if p.dark { 0.45 } else { 0.24 }, p.popover);
         v.selection.stroke = Stroke {
             width: 1.0,
             color: p.foreground,
@@ -581,12 +585,17 @@ mod tests {
         assert_eq!(dark.primary_foreground, hex(0x171717));
     }
 
-    #[test]
-    fn text_colors_can_be_read_on_every_surface() {
+    fn contrast(a: Color32, b: Color32) -> f32 {
         let light = |c: Color32| {
             let [r, g, b] = [c.r(), c.g(), c.b()].map(egui::ecolor::linear_f32_from_gamma_u8);
             0.2126 * r + 0.7152 * g + 0.0722 * b + 0.05
         };
+        let (a, b) = (light(a), light(b));
+        a.max(b) / a.min(b)
+    }
+
+    #[test]
+    fn text_colors_can_be_read_on_every_surface() {
         for dark in [false, true] {
             let p = Palette::resolve(dark, None);
             let surfaces = [
@@ -611,14 +620,38 @@ mod tests {
             ];
             for (name, ink) in inks {
                 for surface in surfaces {
-                    let (a, b) = (light(ink), light(surface));
-                    let ratio = a.max(b) / a.min(b);
+                    let ratio = contrast(ink, surface);
                     assert!(
                         ratio >= 4.5,
                         "{name} on {surface:?}, dark {dark}: {ratio:.2}"
                     );
                 }
             }
+        }
+    }
+
+    #[test]
+    fn edges_that_say_where_something_is_can_be_seen() {
+        let light = Palette::resolve(false, None);
+        let surfaces = [
+            light.background,
+            light.card,
+            light.popover,
+            light.secondary,
+            light.editor_surface,
+            light.worktree_sidebar,
+            light.worktree_sidebar_accent,
+        ];
+        for (name, edge) in [("field", light.input), ("focus", light.ring)] {
+            for surface in surfaces {
+                let ratio = contrast(edge, surface);
+                assert!(ratio >= 3.0, "{name} on {surface:?}: {ratio:.2}");
+            }
+        }
+        for dark in [false, true] {
+            let p = Palette::resolve(dark, None);
+            let ratio = contrast(p.divider(p.worktree_sidebar_accent), p.worktree_sidebar);
+            assert!(ratio >= 3.0, "selected card, dark {dark}: {ratio:.2}");
         }
     }
 
