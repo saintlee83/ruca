@@ -287,7 +287,7 @@ impl Marks {
     pub fn notice(&mut self, ui: &mut Ui) {
         let Some(error) = &self.error else { return };
         ui.weak(format!(
-            "Could not read reactions and resolved threads. {error}"
+            "Could not read reactions, resolved threads, hidden comments and which are yours. {error}"
         ));
         if controls::ghost_button(ui, true, "Read them again").clicked() {
             self.retry();

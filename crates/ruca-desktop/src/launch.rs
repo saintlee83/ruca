@@ -52,6 +52,22 @@ enum Go {
     Agent(&'static str),
 }
 
+/// The prompt to read and change. A long one scrolls, so that the buttons stay in the window.
+fn prompt_field(ui: &mut egui::Ui, launch: &mut AgentLaunch) {
+    egui::ScrollArea::vertical()
+        .id_salt("launch-prompt")
+        .max_height((ui.ctx().screen_rect().height() * 0.4).max(60.0))
+        .show(ui, |ui| {
+            ui.add(
+                egui::TextEdit::multiline(&mut launch.prompt)
+                    .id(launch.prompt_id)
+                    .hint_text("Add a prompt (optional)")
+                    .desired_rows(3)
+                    .desired_width(f32::INFINITY),
+            );
+        });
+}
+
 /// The CLI arguments of a permission mode, as each agent takes them; none for one it lacks.
 fn permission_arguments(agent: &str, mode: &str) -> &'static str {
     match (agent, mode) {
@@ -181,12 +197,7 @@ impl Desktop {
                 }
                 if launch.chosen.is_none() && !launch.prompt.is_empty() {
                     ui.label(RichText::new("Prompt").weak());
-                    ui.add(
-                        egui::TextEdit::multiline(&mut launch.prompt)
-                            .id(launch.prompt_id)
-                            .desired_rows(3)
-                            .desired_width(f32::INFINITY),
-                    );
+                    prompt_field(ui, launch);
                 }
                 let Some(id) = launch.chosen else {
                     let field = ui.add(
@@ -314,13 +325,7 @@ impl Desktop {
                         }
                     }
                 });
-                ui.add(
-                    egui::TextEdit::multiline(&mut launch.prompt)
-                        .id(launch.prompt_id)
-                        .hint_text("Add a prompt (optional)")
-                        .desired_rows(3)
-                        .desired_width(f32::INFINITY),
-                );
+                prompt_field(ui, launch);
                 ui.add_space(6.0);
                 ui.horizontal(|ui| {
                     if provider.is_some() {
@@ -404,6 +409,9 @@ impl Desktop {
                     self.review
                         .delivered(&workspace, batch.included(&launch.prompt));
                 }
+                if let Some(taken) = launch.pull_request.and_then(|target| target.taken) {
+                    taken.done();
+                }
             }
             Go::Agent(id) => {
                 let Some(agent) = self.agents.iter().find(|a| a.id == id) else {
@@ -443,6 +451,9 @@ impl Desktop {
                                 .filter(|s| s.workspace == workspace)
                         {
                             start.review_notes = Some(batch.included(prompt));
+                        }
+                        if let Some(taken) = launch.pull_request.and_then(|target| target.taken) {
+                            taken.done();
                         }
                     }
                     Err(e) => {

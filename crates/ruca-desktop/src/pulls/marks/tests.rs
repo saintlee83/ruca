@@ -66,7 +66,7 @@ fn window() -> (Window, Sent, mpsc::Sender<io::Result<State>>) {
         }))
     });
     wait(&mut ui, |marks| marks.error.is_some());
-    ui.get_by_label_contains("Could not read reactions and resolved threads.");
+    ui.get_by_label_contains("Could not read reactions, resolved threads, hidden");
     with(&ui, |marks| {
         marks.error = None;
         marks.known.threads.insert(

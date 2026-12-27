@@ -41,6 +41,17 @@ pub(super) fn picks(ctx: &egui::Context, path: &Path, rev: &Revision) -> Arc<Mut
     ctx.data_mut(|d| d.get_temp_mut_or_default::<Arc<Mutex<Picks>>>(id).clone())
 }
 
+/// The chosen comments that a prompt quotes. They stay chosen until it went to an agent, or into
+/// the form of a new workspace.
+pub(crate) struct Taken(Arc<Mutex<Picks>>, Vec<Key>);
+
+impl Taken {
+    pub(crate) fn done(self) {
+        let mut picks = self.0.lock().unwrap();
+        picks.chosen.retain(|key| !self.1.contains(key));
+    }
+}
+
 impl Picks {
     /// A thread is shown whole if one of its comments is by those asked for.
     pub fn shows(&self, entry: &Entry) -> bool {
@@ -120,15 +131,15 @@ impl Picks {
                 self.who = who;
             }
             if choose {
-                let left: Vec<_> = entries
-                    .iter()
+                let mut left = (entries.iter())
+                    .filter(|entry| entry.key().is_some_and(|key| !self.chosen.contains(&key)))
                     .filter(|entry| self.shows(entry) && self.can_choose(marks, entry))
                     .filter_map(Entry::key)
-                    .filter(|key| !self.chosen.contains(key))
-                    .collect();
-                let button = controls::ghost_button(ui, !left.is_empty(), "Choose all");
+                    .peekable();
+                let button = controls::ghost_button(ui, left.peek().is_some(), "Choose all");
                 let button = button.on_hover_text("Choose every unresolved comment shown here");
                 if button.clicked() {
+                    let left: Vec<_> = left.collect();
                     self.chosen.extend(left);
                 }
             }
@@ -159,8 +170,10 @@ impl Picks {
     }
 
     /// The button that prepares one message with the chosen comments, in the order they have here.
+    /// `shared` is where this lives.
     pub fn batch(
         &mut self,
+        shared: &Arc<Mutex<Self>>,
         ui: &mut Ui,
         marks: &Marks,
         header: &Header,
@@ -181,7 +194,9 @@ impl Picks {
             );
             if send.clicked() {
                 let threads: Vec<_> = picked.iter().map(|entry| self.sent(marks, entry)).collect();
-                if let Some((request, fit)) = Request::comments(header, &threads) {
+                if let Some((mut request, fit)) = Request::comments(header, &threads) {
+                    let sent = picked.iter().take(fit).filter_map(|entry| entry.key());
+                    request.taken = Some(Taken(shared.clone(), sent.collect()));
                     links.help = Some(request);
                     if fit < count {
                         let rest = count - fit;
@@ -190,8 +205,6 @@ impl Picks {
                             format!("{fit} of {count} comments fit into one message. The other {rest} stay chosen."),
                         );
                     }
-                    let sent: Vec<_> = picked.iter().take(fit).filter_map(|e| e.key()).collect();
-                    self.chosen.retain(|key| !sent.contains(key));
                 }
             } else if controls::ghost_button(ui, count > 0, "Clear choice").clicked() {
                 self.chosen.clear();
@@ -204,4 +217,4 @@ impl Picks {
 }
 
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;

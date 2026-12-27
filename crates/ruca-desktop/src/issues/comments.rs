@@ -239,6 +239,11 @@ impl Edits {
         self.open.values().any(|edit| edit.pending.is_some())
     }
 
+    #[cfg(test)]
+    pub fn uploading(&mut self, key: Key, images: super::images::Images) {
+        self.open.get_mut(&key).unwrap().draft.editor.images = images;
+    }
+
     pub fn has(&self, key: Key) -> bool {
         self.open.contains_key(&key)
     }
@@ -316,10 +321,12 @@ impl Edits {
         let latest = body(comment);
         let busy = edit.pending.is_some();
         if !busy && edit.draft.original != latest {
-            let text = &edit.draft.editor.text;
+            let text = &mut edit.draft.editor.text;
             if *text == edit.draft.original {
-                edit.draft = Draft::new(latest);
-            } else if text.trim_end() == latest.trim_end() {
+                // In the same field, which can have the keyboard.
+                latest.clone_into(text);
+                latest.clone_into(&mut edit.draft.original);
+            } else if text.trim_end() == latest.trim_end() && !edit.draft.editor.images.sending() {
                 // A lost answer left an error that the text on GitHub has settled.
                 self.open.remove(&key);
                 return false;

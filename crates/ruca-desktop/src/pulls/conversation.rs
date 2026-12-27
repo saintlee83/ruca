@@ -12,7 +12,7 @@ use crate::{
     },
     theme,
 };
-use eframe::egui::{self, RichText, Ui};
+use eframe::egui::{self, Rect, RichText, Ui, Vec2, vec2};
 use egui_commonmark::CommonMarkCache;
 use ruca_workspace::github::{
     people::Item,
@@ -35,6 +35,9 @@ pub(super) struct Conversation {
     /// Resolved states and reactions were asked for since this page was read.
     marked: bool,
 }
+
+/// A conversation with more entries than this lays out only those near the view.
+const MANY: usize = 50;
 
 /// The file of a review comment, and the line when it still exists in the head.
 pub(super) type Place = (String, Option<u64>);
@@ -76,6 +79,12 @@ impl<'a> Entry<'a> {
     }
 }
 
+/// A review that only holds the comments on its lines, which stand by themselves.
+fn silent(source: Collection, item: &Value) -> bool {
+    let body = item["body"].as_str().unwrap_or_default();
+    source == Collection::Reviews && item["state"] == "COMMENTED" && body.trim().is_empty()
+}
+
 fn timeline<'a>(
     comments: &'a [Value],
     reviews: &'a [Value],
@@ -87,12 +96,7 @@ fn timeline<'a>(
         (Collection::Comments, comments),
     ] {
         for item in items {
-            if source == Collection::Reviews
-                && item["state"] == "COMMENTED"
-                && item["body"]
-                    .as_str()
-                    .is_none_or(|body| body.trim().is_empty())
-            {
+            if silent(source, item) {
                 continue;
             }
             entries.push(Entry {
@@ -218,6 +222,12 @@ impl Conversation {
     }
 
     #[cfg(test)]
+    pub(super) fn with_reviews(mut self, reviews: Vec<Value>) -> Self {
+        self.reviews.rows = reviews;
+        self
+    }
+
+    #[cfg(test)]
     pub(super) fn fixture(threads: Vec<Value>) -> Self {
         let page = |rows| Pages {
             rows,
@@ -320,8 +330,8 @@ impl Conversation {
 
     /// The button for the chosen comments, below the page where it moves nothing.
     fn batch(&self, ui: &mut Ui, path: &Path, header: &Header, links: &mut Links) {
-        let picks = picks::picks(ui.ctx(), path, &header.revision);
-        let mut picks = picks.lock().unwrap();
+        let shared = picks::picks(ui.ctx(), path, &header.revision);
+        let mut picks = shared.lock().unwrap();
         if picks.empty() {
             return;
         }
@@ -332,7 +342,7 @@ impl Conversation {
             egui::TopBottomPanel::bottom(ui.id().with("pr-chosen"))
                 .frame(egui::Frame::new().inner_margin(8))
                 .show_inside(ui, |ui| {
-                    picks.batch(ui, &marks, header, links, &entries);
+                    picks.batch(&shared, ui, &marks, header, links, &entries);
                 });
         }
     }
@@ -352,8 +362,8 @@ impl Conversation {
         let mut drafts = drafts.lock().unwrap();
         let marks = marks::marks(ui.ctx(), path, rev);
         let mut marks = marks.lock().unwrap();
-        let picks = picks::picks(ui.ctx(), path, rev);
-        let mut picks = picks.lock().unwrap();
+        let shared = picks::picks(ui.ctx(), path, rev);
+        let mut picks = shared.lock().unwrap();
         let url = rev.url();
         let edits = comments::edits(ui.ctx(), path, &url);
         let mut edits = edits.lock().unwrap();
@@ -363,13 +373,16 @@ impl Conversation {
             marks.notice(ui);
             picks.filter(ui, &marks, &items, links.is_some());
             if let Some(links) = links.as_deref_mut().filter(|_| !page) {
-                picks.batch(ui, &marks, header, links, &items);
+                picks.batch(&shared, ui, &marks, header, links, &items);
             }
         }
         if items.is_empty() && self.comments.loaded && self.reviews.loaded && self.threads.loaded {
             ui.weak("No reviews or comments yet.");
         }
         let mut shown = HashSet::new();
+        // More that was read can change the height of what is out of view.
+        let read = self.comments.version + self.reviews.version + self.threads.version;
+        let many = (items.len() > MANY).then(|| read + marks.known.notes.len() as u64);
         let mut tools = Tools {
             markdown: &mut self.markdown,
             drafts: &mut drafts,
@@ -394,7 +407,7 @@ impl Conversation {
                 resolved.push(entry);
                 continue;
             }
-            place = tools.entry(ui, entry, spot).or(place);
+            place = tools.row(ui, entry, spot, many).or(place);
         }
         if !resolved.is_empty() {
             let title = RichText::new(format!("Resolved · {}", resolved.len()));
@@ -402,7 +415,7 @@ impl Conversation {
             let title = egui::CollapsingHeader::new(title);
             let fold = controls::section(ui, title, salt, |ui| {
                 for entry in &resolved {
-                    place = tools.entry(ui, entry, spot).or(place.take());
+                    place = tools.row(ui, entry, spot, many).or(place.take());
                 }
             });
             let open = fold.openness > 0.5;
@@ -411,7 +424,7 @@ impl Conversation {
             if fold.body_returned.is_none() {
                 for entry in resolved {
                     if tools.writing(entry) {
-                        place = tools.entry(ui, entry, spot).or(place);
+                        place = tools.row(ui, entry, spot, many).or(place);
                     }
                 }
             }
@@ -439,7 +452,10 @@ impl Conversation {
             (&mut self.threads, Collection::Threads),
         ] {
             if pages.pending.is_none() {
-                let here = |id| pages.rows.iter().any(|row| row["id"] == id);
+                let here = |id| {
+                    let mut rows = pages.rows.iter();
+                    rows.any(|row| row["id"] == id && !silent(kind, row))
+                };
                 edits.others(ui, kind, here);
             }
             pages.controls(ui, path, rev, kind);
@@ -645,6 +661,33 @@ impl Tools<'_> {
         if comments::unfolded(ui, note, node, &mut self.picks.opened) {
             text(ui, self.markdown, &item["body"]);
         }
+    }
+
+    /// Draws an entry, or keeps its room while it is far out of view and there are `many`. That
+    /// number changes when its height may have. One with an unsent text is always drawn, or egui
+    /// would take the keyboard from it.
+    fn row(&mut self, ui: &mut Ui, entry: &Entry, spot: Spot, many: Option<u64>) -> Option<Place> {
+        let salt = ("pr-entry", entry.key());
+        let id = ui.id().with(salt);
+        let width = ui.available_width();
+        if let Some(read) = many
+            && let Some((size, then)) = ui.data(|data| data.get_temp::<(Vec2, u64)>(id))
+            && (size.x, then) == (width, read)
+        {
+            let view = ui.clip_rect();
+            let near = view.expand2(vec2(0.0, view.height()));
+            let room = Rect::from_min_size(ui.next_widget_position(), size);
+            if !near.intersects(room) && !self.writing(entry) {
+                ui.allocate_space(size);
+                return None;
+            }
+        }
+        let shown = ui.push_id(salt, |ui| self.entry(ui, entry, spot));
+        if let Some(read) = many {
+            let size = vec2(width, shown.response.rect.height());
+            ui.data_mut(|data| data.insert_temp(id, (size, read)));
+        }
+        shown.inner
     }
 
     /// One comment, review or thread. Returns its location once that is clicked.

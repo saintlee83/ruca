@@ -19,6 +19,19 @@ use std::{
     time::{Duration, Instant},
 };
 
+/// A prompt with the one comment that is chosen.
+pub fn taken(ctx: &egui::Context) -> Taken {
+    let picks = picks(ctx, Path::new(PATH), &header(7).revision);
+    let key = (Collection::Threads, 1);
+    picks.lock().unwrap().chosen.insert(key);
+    Taken(picks, vec![key])
+}
+
+pub fn chosen(ctx: &egui::Context) -> usize {
+    let picks = picks(ctx, Path::new(PATH), &header(7).revision);
+    picks.lock().unwrap().chosen.len()
+}
+
 const PATH: &str = "missing-checkout";
 const URL: &str = "https://github.com/owner/repo/pull/7";
 
@@ -221,7 +234,10 @@ fn chosen_comments_go_to_one_agent_and_a_resolved_one_does_not() {
     resolve(&ui, 1, true);
     ui.run_steps(3);
     click(&mut ui, "Send 1 to agent");
-    assert!(ui.state_mut().links.help.take().is_some());
+    let request = ui.state_mut().links.help.take().unwrap();
+    ui.get_by_label("Send 1 to agent");
+    request.taken.unwrap().done();
+    ui.run_steps(3);
     ui.get_by_label("Send to agent").click();
     ui.run_steps(3);
     assert!(
@@ -438,4 +454,119 @@ fn an_edit_of_a_comment_that_is_gone_stays_until_it_is_dropped() {
     let fields = ui.get_all_by_role(role).filter_map(|field| field.value());
     assert!(fields.collect::<Vec<_>>().contains(&"Say why.".to_owned()));
     assert!(ui.query_by_label_contains("than when you began").is_none());
+}
+
+#[test]
+fn a_change_on_github_leaves_the_field_the_keyboard_and_a_picture_on_its_way() {
+    let mut ui = window(talk());
+    note(&ui, 1, true, None);
+    ui.run_steps(2);
+    click(&mut ui, "Actions for the comment by @ada");
+    click(&mut ui, "Edit comment");
+    let field = ui.ctx.memory(|memory| memory.focused());
+    assert!(field.is_some());
+    let changed = |ui: &mut Window, text: &str| {
+        let rows = vec![comment(1, None, "ada", text)];
+        ui.state_mut().conversation = Conversation::fixture(rows);
+        ui.run_steps(2);
+        read(ui);
+    };
+    changed(&mut ui, "Say why.");
+    assert_eq!(ui.ctx.memory(|memory| memory.focused()), field);
+
+    // The same text arrives there while a picture is still to be added to it.
+    ui.input_mut().events.push(egui::Event::Text(" Now".into()));
+    ui.run_steps(3);
+    let (images, answer) = crate::issues::images::tests::uploading(&ui.ctx);
+    let edits = comments::edits(&ui.ctx, Path::new(PATH), URL);
+    edits
+        .lock()
+        .unwrap()
+        .uploading((Collection::Threads, 1), images);
+    changed(&mut ui, "Say why. Now");
+    answer
+        .send(Ok("https://example.invalid/a.png".into()))
+        .unwrap();
+    let unsent = |_: &Window| {
+        let edits = edits.lock().unwrap();
+        edits.unsent().any(|text| text.contains("a.png"))
+    };
+    wait(&mut ui, unsent);
+}
+
+#[test]
+fn an_edit_of_a_review_stays_when_github_has_no_text_of_it_any_more() {
+    let review = |body: &str| {
+        let user = json!({"login":"ada","type":"User"});
+        let at = "2026-01-01T09:00:00Z";
+        vec![
+            json!({"id":1,"node_id":"N1","state":"COMMENTED","body":body,"user":user,"submitted_at":at}),
+        ]
+    };
+    let page = |body: &str| Conversation::fixture(vec![]).with_reviews(review(body));
+    let mut ui = window(talk());
+    ui.state_mut().conversation = page("Name it.");
+    ui.run_steps(2);
+    read(&mut ui);
+    note(&ui, 1, true, None);
+    ui.run_steps(2);
+    click(&mut ui, "Actions for the review by @ada");
+    click(&mut ui, "Edit review");
+    ui.input_mut().events.push(egui::Event::Text(" Now".into()));
+    ui.run_steps(3);
+    ui.state_mut().conversation = page("");
+    ui.run_steps(3);
+    ui.get_by_label("Unsent edit of review #1");
+    ui.get_by_label("Name it. Now");
+}
+
+#[test]
+fn a_long_conversation_draws_what_is_near_the_view_and_the_comment_being_edited() {
+    let rows = (1..=400).map(|id| comment(id, None, "ada", &format!("Text {id}.")));
+    let rows: Vec<_> = (rows.enumerate())
+        .map(|(at, mut row)| {
+            row["created_at"] = format!("2026-01-01T{:02}:{:02}:00Z", at / 60, at % 60).into();
+            row
+        })
+        .collect();
+    let mut ui = window(rows);
+    ui.run_steps(3);
+    let drawn = |ui: &Window| ui.get_all_by_label("Reply").count();
+    assert!((5..80).contains(&drawn(&ui)), "{}", drawn(&ui));
+    ui.get_by_label("Text 1.");
+    note(&ui, 1, true, None);
+    ui.run_steps(3);
+    ui.get_all_by_label("Actions for the comment by @ada")
+        .next()
+        .unwrap()
+        .click();
+    ui.run_steps(3);
+    click(&mut ui, "Edit comment");
+    let scroll = |ui: &mut Window, by: f32| {
+        let over = egui::Event::PointerMoved(egui::pos2(450.0, 800.0));
+        let wheel = egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point,
+            delta: egui::vec2(0.0, by),
+            modifiers: Default::default(),
+        };
+        ui.input_mut().events.extend([over, wheel]);
+        ui.run_steps(20);
+    };
+    scroll(&mut ui, -1e6);
+    assert!(ui.query_by_label("Text 2.").is_none());
+    let last = ui.get_by_label("Text 400.").rect();
+    assert!(ui.ctx.screen_rect().contains_rect(last), "{last:?}");
+    ui.input_mut().events.push(egui::Event::Text(" Now".into()));
+    ui.run_steps(3);
+    let edits = comments::edits(&ui.ctx, Path::new(PATH), URL);
+    assert!(
+        edits
+            .lock()
+            .unwrap()
+            .unsent()
+            .any(|text| text == "Text 1. Now")
+    );
+    scroll(&mut ui, 1e6);
+    ui.get_by_label("Text 2.");
+    assert!(ui.query_by_label("Text 400.").is_none());
 }
