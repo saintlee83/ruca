@@ -62,8 +62,8 @@ fn hunks(text: &str) -> &str {
 
 /// The changes between two versions that no repository here has. Git needs one, so they get
 /// one of their own, where no setting or attribute of the workspace changes a byte of them.
-/// `new` is the object that GitHub lists for the second one.
-fn compared(versions: [&[u8]; 2], new: Option<&str>) -> io::Result<Changes> {
+/// `objects` are those that GitHub names for them, where there is one.
+fn compared(versions: [&[u8]; 2], objects: [Option<&str>; 2]) -> io::Result<Changes> {
     let dir = tempfile::tempdir()?;
     let run = |args: &[&str]| {
         let mut git = comparison::command(dir.path());
@@ -78,7 +78,8 @@ fn compared(versions: [&[u8]; 2], new: Option<&str>) -> io::Result<Changes> {
     }
     let ids = run(&["hash-object", "-w", "--no-filters", "old", "new"])?;
     let ids = String::from_utf8_lossy(&ids);
-    if new.is_some_and(|new| ids.split_whitespace().next_back() != Some(new)) {
+    let mut named = ids.split_whitespace().zip(objects);
+    if named.any(|(id, object)| object.is_some_and(|object| object != id)) {
         // For a link GitHub sends the file it leads to, for a submodule a description.
         return Err(invalid(
             "GitHub did not send this file as it is in the pull request, as happens with links and submodules. Open the files on GitHub to see its changes.",
@@ -126,7 +127,7 @@ impl Revision {
     }
 
     fn fetch_patch(&self, base: &str, token: Option<&str>, file: &File) -> io::Result<Changes> {
-        let read = |commit: &str, path: &str| {
+        let contents = |commit: &str, path: &str, accept: &str| {
             // Such a part would lead to another address.
             if path.split('/').any(|part| matches!(part, "" | "." | "..")) {
                 return Err(invalid("GitHub returned a file path that is not valid."));
@@ -135,8 +136,10 @@ impl Revision {
                 .map(|part| utf8_percent_encode(part, SEGMENT).to_string())
                 .collect();
             let suffix = format!("/contents/{}?ref={commit}", path.join("/"));
-            let raw = "application/vnd.github.raw+json";
-            let reply = request(Method::GET, base, &suffix, raw, None, token)?;
+            request(Method::GET, base, &suffix, accept, None, token)
+        };
+        let read = |commit: &str, path: &str| {
+            let reply = contents(commit, path, "application/vnd.github.raw+json")?;
             let mut bytes = vec![];
             reply.take(LARGEST + 1).read_to_end(&mut bytes)?;
             if bytes.len() as u64 > LARGEST {
@@ -146,8 +149,8 @@ impl Revision {
             }
             Ok(bytes)
         };
-        let old = if file.record.starts_with("added ") {
-            vec![]
+        let (old, was) = if file.record.starts_with("added ") {
+            (vec![], None)
         } else {
             // The second page of the commits, as the first would carry the changed files too.
             let suffix = format!("/compare/{}...{}?per_page=1&page=2", self.base, self.head);
@@ -160,14 +163,20 @@ impl Revision {
                 .ok_or_else(|| {
                     invalid("GitHub did not say where the pull request left its base branch.")
                 })?;
-            read(left, file.old_path.as_ref().unwrap_or(&file.path))?
+            let path = file.old_path.as_ref().unwrap_or(&file.path);
+            // Of a link this names the link itself, though the text is that of its file.
+            let object = contents(left, path, "application/vnd.github.object+json")?;
+            let object: Value = read_json(object)?;
+            let id = object["sha"].as_str().unwrap_or_default().to_owned();
+            (read(left, path)?, Some(id))
         };
         if file.record.starts_with("removed ") {
-            return compared([&old, &[]], None);
+            return compared([&old, &[]], [was.as_deref(), None]);
         }
         let new = read(&self.head, &file.path)?;
         let listed = file.record.split(' ').next_back();
-        compared([&old, &new], listed.filter(|id| id.len() == 40))
+        let listed = listed.filter(|id| id.len() == 40);
+        compared([&old, &new], [was.as_deref(), listed])
     }
 }
 

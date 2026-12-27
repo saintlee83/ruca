@@ -149,6 +149,14 @@ fn fetch(file: &File, replies: Vec<(u16, Vec<u8>)>) -> (io::Result<Changes>, Vec
     })
 }
 
+/// What GitHub says of a file: the object of the link itself, if it is one.
+fn object(id: &str) -> (u16, Vec<u8>) {
+    (
+        200,
+        json!({"type":"file","sha":id}).to_string().into_bytes(),
+    )
+}
+
 #[test]
 fn a_patch_whose_commits_are_not_here_is_made_from_both_versions_on_github() {
     let mut file = renamed();
@@ -158,6 +166,7 @@ fn a_patch_whose_commits_are_not_here_is_made_from_both_versions_on_github() {
     let (old, new) = ("one\r\ntwo\n", "one\ntwo\n");
     let replies = vec![
         (200, left.to_string().into_bytes()),
+        object("820afe59c1653a8dc2e4dea8be8d5e4eda6a5b19"),
         (200, old.into()),
         (200, new.into()),
     ];
@@ -175,11 +184,13 @@ fn a_patch_whose_commits_are_not_here_is_made_from_both_versions_on_github() {
         [
             format!("/repos/owner/repo/compare/{b}...{a}?per_page=1&page=2"),
             format!("/repos/owner/repo/contents/old%20name.txt?ref={d}"),
+            format!("/repos/owner/repo/contents/old%20name.txt?ref={d}"),
             format!("/repos/owner/repo/contents/a%23b%3F/new%0A100%25.txt?ref={a}"),
         ]
     );
     assert!(requests.iter().all(|r| r.method == "GET"));
-    assert!(requests[1].headers.contains("vnd.github.raw"));
+    assert!(requests[1].headers.contains("vnd.github.object"));
+    assert!(requests[2].headers.contains("vnd.github.raw"));
 }
 
 #[test]
@@ -194,9 +205,23 @@ fn a_new_or_deleted_file_has_one_version_and_an_error_is_passed_on() {
     assert_eq!(hunks(&changes.unwrap().text), "@@ -0,0 +1,2 @@\n+a\n+b\n");
     assert_eq!(requests.len(), 1);
     let left = json!({"merge_base_commit":{"sha":"d".repeat(40)}}).to_string();
-    let replies = vec![(200, left.into_bytes()), (200, b"a\0b".to_vec())];
-    let (changes, _) = fetch(&row("removed", "old"), replies);
+    let replies = |id: &str, text: &[u8]| {
+        let left = left.clone().into_bytes();
+        vec![(200, left), object(id), (200, text.to_vec())]
+    };
+    let was = replies("20b5be91886d0b6f26dc98a225c0dac05fe2c86e", b"a\0b");
+    let (changes, _) = fetch(&row("removed", "old"), was);
     assert!(hunks(&changes.unwrap().text).starts_with("Binary files "));
+    // A link that was there before leads to a file too: a deleted one, and one that became a file.
+    let link = "1a010b1c0f081b2e8901d55307a15c29ff30af0e";
+    let (changes, _) = fetch(&row("removed", "old"), replies(link, b"a\nb\n"));
+    assert!(changes.is_err_and(|error| error.to_string().contains("happens with links")));
+    let mut file = row("modified", "old");
+    file.record = "modified 422c2b7ab3b3c668038da977e4e93a5fc623169c".to_owned();
+    let mut both = replies(link, b"target\n");
+    both.push((200, "a\nb\n".into()));
+    let (changes, _) = fetch(&file, both);
+    assert!(changes.is_err_and(|error| error.to_string().contains("happens with links")));
     let (changes, _) = fetch(&row("modified", "x"), vec![(403, b"{}".to_vec())]);
     assert!(changes.is_err_and(|error| error.to_string().contains("HTTP 403")));
     let (changes, requests) = fetch(&row("added", "a/../../user"), vec![]);
