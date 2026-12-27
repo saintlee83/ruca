@@ -82,6 +82,7 @@ mod subagents;
 mod tabs;
 mod timing;
 mod transcript;
+pub(crate) use transcript::moment;
 mod usage_limit;
 mod walk;
 use ruca_sessions::chat::{

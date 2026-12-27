@@ -447,6 +447,7 @@ fn card_row(h: &Harness<'_, Desktop>, label: &str, secondary: bool) {
 }
 
 mod cards;
+mod restart;
 mod tab_marks;
 
 #[test]

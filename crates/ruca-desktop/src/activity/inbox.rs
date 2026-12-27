@@ -1,8 +1,10 @@
 use super::ThreadKey;
 use super::{Ask, Thread};
 use eframe::egui::{self, Key, Modifiers, Ui};
+use ruca_sessions::Uuid;
 use std::{
-    collections::{HashMap, HashSet},
+    cmp::Reverse,
+    collections::{BTreeMap, HashMap, HashSet},
     time::{Duration, Instant},
 };
 
@@ -22,12 +24,36 @@ pub(crate) struct Inbox {
     anchor: Option<ThreadKey>,
     /// When a notification was last sent about each thread.
     told: HashMap<ThreadKey, Instant>,
+    /// When something last happened in each row, and whether it was unread at that time.
+    ranks: HashMap<ThreadKey, (Option<u64>, bool)>,
 }
 
 /// Orca's burst cooldown: a bell and the end of the turn that rang it are one piece of news.
 const TOLD: Duration = Duration::from_secs(5);
 
 impl Inbox {
+    /// With what [`Self::chats_read`] told when Ruca was closed.
+    pub(crate) fn after(chats_read: &BTreeMap<Uuid, Option<u64>>) -> Self {
+        let mut inbox = Self::default();
+        inbox.native.before.clone_from(chats_read);
+        inbox
+    }
+
+    /// Orca's order: what is unread above the rest, and the latest first in both. Reading a row
+    /// does not move it from under the pointer: it goes down once something happens in it, or
+    /// the list opens again.
+    pub(super) fn order(&mut self, rows: &mut [Thread]) {
+        let ranks = rows.iter().map(|t| {
+            let kept = self.ranks.get(&t.key).filter(|(at, _)| *at == t.at);
+            (t.key, kept.copied().unwrap_or((t.at, t.unread)))
+        });
+        self.ranks = ranks.collect();
+        rows.sort_by_cached_key(|t| {
+            let (at, unread) = self.ranks[&t.key];
+            Reverse((unread, at))
+        });
+    }
+
     /// Whether to send a notification about this thread now. A question or a failure always is,
     /// other news only when nothing was said about the thread a moment ago.
     pub(crate) fn tells(&mut self, thread: ThreadKey, urgent: bool) -> bool {
@@ -45,6 +71,7 @@ impl Inbox {
 
     pub(crate) fn toggle(&mut self, show: bool) {
         self.focus = show;
+        self.ranks.clear();
         self.kept.clear();
         self.selected.clear();
         self.anchor = None;
@@ -89,6 +116,9 @@ impl Inbox {
 
     pub(super) fn keep_opened(&mut self, pane: ThreadKey) {
         self.marked_unread.remove(&pane);
+        if let ThreadKey::Chat(id) = pane {
+            self.native.before.remove(&id);
+        }
         if self.unread_only {
             self.kept.insert(pane);
         }
@@ -233,6 +263,7 @@ mod tests {
             key: crate::activity::ThreadKey::Terminal(ruca_sessions::Uuid::new_v4()),
             unread,
             quiet_since: Some(Instant::now()),
+            at: None,
             status: if unread { "Done" } else { "Idle" },
             workspace: "/demo".into(),
             tab: 0,
@@ -266,6 +297,41 @@ mod tests {
         );
         inbox.handle(&rows, Key::Escape, false);
         assert!(inbox.selected.is_empty());
+    }
+
+    #[test]
+    fn unread_rows_come_first_and_the_latest_of_them_on_top() {
+        let mut rows: Vec<_> = [(5, false), (1, true), (3, true), (9, false)]
+            .map(|(at, unread)| Thread {
+                at: Some(at),
+                ..fixture(unread)
+            })
+            .into();
+        rows.push(fixture(false));
+        let mut inbox = Inbox::default();
+        let ages = |rows: &[Thread]| rows.iter().map(|t| t.at).collect::<Vec<_>>();
+        inbox.order(&mut rows);
+        let first = [Some(3), Some(1), Some(9), Some(5), None];
+        assert_eq!(ages(&rows), first);
+        // Read, it stays where it is.
+        rows[0].unread = false;
+        inbox.order(&mut rows);
+        assert_eq!(ages(&rows), first);
+        // Something happens in one that was read.
+        (rows[3].at, rows[3].unread) = (Some(12), true);
+        inbox.order(&mut rows);
+        assert_eq!(ages(&rows)[..3], [Some(12), Some(3), Some(1)]);
+        // The list opens again.
+        inbox.toggle(true);
+        inbox.order(&mut rows);
+        assert_eq!(
+            ages(&rows),
+            [12, 1, 9, 3]
+                .map(Some)
+                .into_iter()
+                .chain([None])
+                .collect::<Vec<_>>()
+        );
     }
 
     #[test]

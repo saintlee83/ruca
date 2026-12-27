@@ -15,8 +15,9 @@ use std::{
 };
 
 const LOCK: &str = "desktop.json.lock";
-/// How long the time a workspace was last active may wait. It moves every second while a program
-/// prints, and each write waits for the disk on the UI thread.
+/// How long the time a workspace was last active may wait, and what was read in the chats. The one
+/// moves every second while a program prints, the other with each turn, and each write waits for
+/// the disk on the UI thread. After a crash an answer that was read is unread again.
 const ACTIVITY: Duration = Duration::from_secs(60);
 
 #[derive(Default)]
@@ -134,6 +135,7 @@ impl WindowWrites {
             return false;
         }
         let mut still = now.clone();
+        still.chats_read.clone_from(&saved.chats_read);
         for (key, strip) in &mut still.workspaces {
             if let Some(old) = saved.workspaces.get(key) {
                 strip.last_activity_at = old.last_activity_at;
