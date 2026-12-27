@@ -112,14 +112,20 @@ impl Store {
         })
     }
 
-    /// Drops the registration if all of it is still as `shown`. Returns what went wrong after it
-    /// was gone all the same.
+    /// Drops the registration if all of it is still as `shown`, and never while its disk is away.
+    /// Returns what went wrong after it was gone all the same.
     pub fn drop_registration(
         &self,
         p: &Project,
         shown: &Registration,
     ) -> io::Result<Option<String>> {
         let kept = |e: io::Error| io::Error::new(e.kind(), format!("Nothing was dropped: {e}."));
+        if let Place::Disk(disk) = &shown.place {
+            return Err(kept(invalid(format!(
+                "its disk does not seem to be connected, there is none at {}",
+                disk.display()
+            ))));
+        }
         let _mutation = activity::try_exclusive(self.profile_dir(), &p.path).map_err(kept)?;
         if self.preview_drop(p, &shown.missing).map_err(kept)? != *shown {
             return Err(kept(invalid(
