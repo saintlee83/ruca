@@ -120,7 +120,12 @@ fn a_thread_is_resolved_once_and_its_answer_stays_with_its_pull_request() {
     ui.run_steps(5);
     assert!(ui.query_by_label("Resolved").is_none());
     *ui.state_mut() = page(7);
-    wait(&mut ui, |marks| marks.sending.is_none());
+    // The note about the failed read moves the row below it.
+    wait(&mut ui, |marks| {
+        marks.sending.is_none() && marks.error.is_some()
+    });
+    ui.get_by_label("Resolved · 1").click();
+    ui.run_steps(30);
     ui.get_by_label("Resolved");
     ui.get_by_label("Unresolve");
     assert_eq!(

@@ -1,17 +1,23 @@
 //! Render the PR description, ordinary comments, reviews and inline discussions.
 
-use super::{detail::Pages, edit, marks, people, replies};
+use super::{detail::Pages, edit, marks, people, picks, replies};
 use crate::{
     chat::hidden,
     controls,
     diff::{Card, Lines, Position},
     icons::{self, Icon},
-    issues::workspaces::Links,
+    issues::{
+        comments::{self, Key},
+        workspaces::Links,
+    },
     theme,
 };
 use eframe::egui::{self, RichText, Ui};
 use egui_commonmark::CommonMarkCache;
-use ruca_workspace::github::pull_details::{Collection, Header, Revision};
+use ruca_workspace::github::{
+    people::Item,
+    pull_details::{Collection, Header, Revision},
+};
 use serde_json::Value;
 use std::{
     collections::{HashMap, HashSet},
@@ -33,17 +39,41 @@ pub(super) struct Conversation {
 /// The file of a review comment, and the line when it still exists in the head.
 pub(super) type Place = (String, Option<u64>);
 
-struct Entry<'a> {
+pub(super) struct Entry<'a> {
     source: Collection,
-    item: &'a Value,
+    pub item: &'a Value,
     replies: Vec<&'a Value>,
 }
 
-fn timestamp(item: &Value) -> &str {
-    item["submitted_at"]
-        .as_str()
-        .or_else(|| item["created_at"].as_str())
-        .unwrap_or_default()
+impl<'a> Entry<'a> {
+    pub fn key(&self) -> Option<Key> {
+        Some((self.source, self.item["id"].as_u64()?))
+    }
+
+    /// The comment and the replies to it.
+    pub fn all(&self) -> impl Iterator<Item = &'a Value> + use<'a, '_> {
+        std::iter::once(self.item).chain(self.replies.iter().copied())
+    }
+
+    /// The first comment of a thread. A reply whose thread is not loaded stands by itself.
+    fn root(&self) -> Option<u64> {
+        let starts = self.source == Collection::Threads && self.item["in_reply_to_id"].is_null();
+        self.item["id"].as_u64().filter(|_| starts)
+    }
+
+    #[cfg(test)]
+    pub fn fixture(item: &'a Value, replies: Vec<&'a Value>) -> Self {
+        Self {
+            source: Collection::Threads,
+            item,
+            replies,
+        }
+    }
+
+    pub fn resolved(&self, marks: &marks::Marks) -> bool {
+        let node = self.item["node_id"].as_str();
+        self.root().is_some() && node.is_some_and(|node| marks.resolved(node))
+    }
 }
 
 fn timeline<'a>(
@@ -96,14 +126,14 @@ fn timeline<'a>(
             .as_u64()
             .and_then(|id| replies.remove(&id))
             .unwrap_or_default();
-        nested.sort_by_key(|item| timestamp(item));
+        nested.sort_by_key(|item| comments::written(item));
         entries.push(Entry {
             source: Collection::Threads,
             item,
             replies: nested,
         });
     }
-    entries.sort_by_key(|entry| timestamp(entry.item));
+    entries.sort_by_key(|entry| comments::written(entry.item));
     entries
 }
 
@@ -111,15 +141,6 @@ fn text(ui: &mut Ui, markdown: &mut CommonMarkCache, body: &Value) {
     if let Some(body) = body.as_str().filter(|s| !s.trim().is_empty()) {
         crate::markdown::text(ui, markdown, body);
     }
-}
-
-fn who(ui: &mut Ui, item: &Value, about: &str) {
-    ui.horizontal_wrapped(|ui| {
-        let name = item["user"]["login"].as_str().unwrap_or("unknown");
-        ui.strong(format!("@{name}"));
-        ui.label(about);
-        ui.weak(timestamp(item).replace('T', " "));
-    });
 }
 
 /// Where a comment stands now, or once stood.
@@ -149,7 +170,7 @@ fn location(item: &Value) -> Option<String> {
     })
 }
 
-fn outdated(item: &Value, revision: &Revision) -> bool {
+pub(super) fn outdated(item: &Value, revision: &Revision) -> bool {
     item["commit_id"]
         .as_str()
         .is_some_and(|id| !id.eq_ignore_ascii_case(&revision.head))
@@ -185,10 +206,11 @@ impl Conversation {
         }
     }
 
-    /// Whether a comment, reply or mark of this pull request is being sent from any view.
+    /// Whether a comment, reply, edit or mark of this pull request is being sent from any view.
     pub(super) fn sending(ctx: &egui::Context, path: &Path, rev: &Revision) -> bool {
         replies::drafts(ctx, path, rev).lock().unwrap().sending()
             || marks::marks(ctx, path, rev).lock().unwrap().sending()
+            || (comments::edits(ctx, path, &rev.url()).lock().unwrap()).sending()
     }
 
     pub(super) fn settled(&self) -> bool {
@@ -217,9 +239,12 @@ impl Conversation {
         ui: &mut Ui,
         path: &Path,
         header: &Header,
-        links: Option<&mut Links>,
+        mut links: Option<&mut Links>,
     ) -> Option<Place> {
         self.poll(ui.ctx(), path, header);
+        if let Some(links) = links.as_deref_mut() {
+            self.batch(ui, path, header, links);
+        }
         egui::ScrollArea::vertical()
             .id_salt("pr-conversation")
             .auto_shrink([false, false])
@@ -274,6 +299,12 @@ impl Conversation {
         for item in replies::drafts(ctx, path, rev).lock().unwrap().poll(ctx) {
             self.add(item);
         }
+        let edits = comments::edits(ctx, path, &rev.url());
+        let mut edits = edits.lock().unwrap();
+        edits.poll(ctx);
+        edits.apply(Collection::Comments, &mut self.comments.rows);
+        edits.apply(Collection::Reviews, &mut self.reviews.rows);
+        edits.apply(Collection::Threads, &mut self.threads.rows);
         let mut nodes = [&self.comments, &self.reviews, &self.threads]
             .into_iter()
             .flat_map(|page| &page.rows)
@@ -287,13 +318,32 @@ impl Conversation {
         marks.lock().unwrap().poll(ctx, path, rev, fresh, nodes);
     }
 
+    /// The button for the chosen comments, below the page where it moves nothing.
+    fn batch(&self, ui: &mut Ui, path: &Path, header: &Header, links: &mut Links) {
+        let picks = picks::picks(ui.ctx(), path, &header.revision);
+        let mut picks = picks.lock().unwrap();
+        if picks.empty() {
+            return;
+        }
+        let entries = timeline(&self.comments.rows, &self.reviews.rows, &self.threads.rows);
+        if picks.any(&entries) {
+            let marks = marks::marks(ui.ctx(), path, &header.revision);
+            let marks = marks.lock().unwrap();
+            egui::TopBottomPanel::bottom(ui.id().with("pr-chosen"))
+                .frame(egui::Frame::new().inner_margin(8))
+                .show_inside(ui, |ui| {
+                    picks.batch(ui, &marks, header, links, &entries);
+                });
+        }
+    }
+
     /// Every comment, review and thread in order, for the page or the Checks panel. Returns the location that was clicked.
     fn items(
         &mut self,
         ui: &mut Ui,
         path: &Path,
         header: &Header,
-        links: Option<&mut Links>,
+        mut links: Option<&mut Links>,
         page: bool,
     ) -> Option<Place> {
         let rev = &header.revision;
@@ -302,10 +352,19 @@ impl Conversation {
         let mut drafts = drafts.lock().unwrap();
         let marks = marks::marks(ui.ctx(), path, rev);
         let mut marks = marks.lock().unwrap();
+        let picks = picks::picks(ui.ctx(), path, rev);
+        let mut picks = picks.lock().unwrap();
+        let url = rev.url();
+        let edits = comments::edits(ui.ctx(), path, &url);
+        let mut edits = edits.lock().unwrap();
         let mut place = None;
         let items = timeline(&self.comments.rows, &self.reviews.rows, &self.threads.rows);
         if !items.is_empty() {
             marks.notice(ui);
+            picks.filter(ui, &marks, &items, links.is_some());
+            if let Some(links) = links.as_deref_mut().filter(|_| !page) {
+                picks.batch(ui, &marks, header, links, &items);
+            }
         }
         if items.is_empty() && self.comments.loaded && self.reviews.loaded && self.threads.loaded {
             ui.weak("No reviews or comments yet.");
@@ -315,16 +374,47 @@ impl Conversation {
             markdown: &mut self.markdown,
             drafts: &mut drafts,
             marks: &mut marks,
+            picks: &mut picks,
+            edits: &mut edits,
             links,
             path,
             header,
+            url: &url,
+            on: &people::item(header),
         };
         let spot = if page { Spot::Page } else { Spot::Panel };
+        let mut resolved = vec![];
         for entry in &items {
-            if entry.source == Collection::Threads && entry.item["in_reply_to_id"].is_null() {
-                shown.extend(entry.item["id"].as_u64());
+            shown.extend(entry.root());
+            // What is being written there stays in sight.
+            if !tools.picks.shows(entry) && !tools.writing(entry) {
+                continue;
+            }
+            if entry.resolved(tools.marks) {
+                resolved.push(entry);
+                continue;
             }
             place = tools.entry(ui, entry, spot).or(place);
+        }
+        if !resolved.is_empty() {
+            let title = RichText::new(format!("Resolved · {}", resolved.len()));
+            let salt = ("pr-resolved", &rev.repo, rev.number);
+            let title = egui::CollapsingHeader::new(title);
+            let fold = controls::section(ui, title, salt, |ui| {
+                for entry in &resolved {
+                    place = tools.entry(ui, entry, spot).or(place.take());
+                }
+            });
+            let open = fold.openness > 0.5;
+            let button = fold.header_response.id;
+            (ui.ctx()).accesskit_node_builder(button, |node| node.set_expanded(open));
+            if fold.body_returned.is_none() {
+                for entry in resolved {
+                    if tools.writing(entry) {
+                        place = tools.entry(ui, entry, spot).or(place);
+                    }
+                }
+            }
         }
         if self.threads.pending.is_none() {
             for root in drafts
@@ -348,6 +438,10 @@ impl Conversation {
             (&mut self.reviews, Collection::Reviews),
             (&mut self.threads, Collection::Threads),
         ] {
+            if pages.pending.is_none() {
+                let here = |id| pages.rows.iter().any(|row| row["id"] == id);
+                edits.others(ui, kind, here);
+            }
             pages.controls(ui, path, rev, kind);
         }
         let users = std::iter::once(&header.item["user"])
@@ -438,18 +532,36 @@ impl Conversation {
         let mut drafts = drafts.lock().unwrap();
         let marks = marks::marks(ui.ctx(), path, rev);
         let mut marks = marks.lock().unwrap();
-        let node = item["node_id"].as_str();
-        let resolved = node.is_some_and(|node| marks.resolved(node));
+        let picks = picks::picks(ui.ctx(), path, rev);
+        let mut picks = picks.lock().unwrap();
+        let url = rev.url();
+        let edits = comments::edits(ui.ctx(), path, &url);
+        let mut edits = edits.lock().unwrap();
+        let resolved = entry.resolved(&marks);
+        let hidden = (marks.note(item)).is_some_and(|note| note.hidden.is_some());
+        let mut tools = Tools {
+            markdown: &mut self.markdown,
+            drafts: &mut drafts,
+            marks: &mut marks,
+            picks: &mut picks,
+            edits: &mut edits,
+            links,
+            path,
+            header,
+            url: &url,
+            on: &people::item(header),
+        };
         let earlier = outdated(item, rev);
         if resolved || earlier {
             // What is being written there stays in sight.
-            let shown = open.contains(&key) || drafts.roots().any(|root| root == key);
+            let shown = open.contains(&key) || tools.writing(&entry);
             let mut told = vec![];
             told.extend(resolved.then(|| "Resolved".to_owned()));
             told.extend(earlier.then(|| "Earlier revision".to_owned()));
             told.extend(location(item).filter(|_| !placed));
-            let name = item["user"]["login"].as_str().unwrap_or("unknown");
+            let name = comments::author(item);
             let body = item["body"].as_str().unwrap_or_default().trim();
+            let body = if hidden { "hidden on GitHub" } else { body };
             let first = body.lines().next().unwrap_or_default();
             let first: String = first.chars().take(200).collect();
             told.push(format!("@{name}: {}", hidden::reveal(&first)));
@@ -474,14 +586,6 @@ impl Conversation {
                 return;
             }
         }
-        let mut tools = Tools {
-            markdown: &mut self.markdown,
-            drafts: &mut drafts,
-            marks: &mut marks,
-            links,
-            path,
-            header,
-        };
         tools.entry(ui, &entry, Spot::File { placed });
     }
 }
@@ -501,12 +605,48 @@ struct Tools<'a> {
     markdown: &'a mut CommonMarkCache,
     drafts: &'a mut replies::Drafts,
     marks: &'a mut marks::Marks,
+    picks: &'a mut picks::Picks,
+    edits: &'a mut comments::Edits,
     links: Option<&'a mut Links>,
     path: &'a Path,
     header: &'a Header,
+    /// The address of the pull request on GitHub.
+    url: &'a str,
+    on: &'a Item,
 }
 
 impl Tools<'_> {
+    /// Whether a reply to this thread or an edit in it is unsent.
+    fn writing(&self, entry: &Entry) -> bool {
+        let id = |item: &Value| item["id"].as_u64();
+        self.drafts.roots().any(|root| entry.root() == Some(root))
+            || (entry.all().filter_map(id)).any(|id| self.edits.has((entry.source, id)))
+    }
+
+    /// Who wrote one comment, with its menu.
+    fn who(&mut self, ui: &mut Ui, source: Collection, item: &Value, about: &str) {
+        let key = (source, item["id"].as_u64().unwrap_or_default());
+        let text = item["body"].as_str().unwrap_or_default();
+        let own = self.marks.note(item).is_some_and(|note| note.own);
+        let own = own && !text.trim().is_empty();
+        if comments::heading(ui, item, about, (self.url, key), own) {
+            self.edits.begin(key, item, ui.id());
+        }
+    }
+
+    /// The text of one comment, or its editor.
+    fn text(&mut self, ui: &mut Ui, source: Collection, item: &Value) {
+        let key = (source, item["id"].as_u64().unwrap_or_default());
+        if (self.edits).show(ui, self.markdown, self.path, self.on, (key, item)) {
+            return;
+        }
+        let node = item["node_id"].as_str().unwrap_or_default();
+        let note = self.marks.note(item);
+        if comments::unfolded(ui, note, node, &mut self.picks.opened) {
+            text(ui, self.markdown, &item["body"]);
+        }
+    }
+
     /// One comment, review or thread. Returns its location once that is clicked.
     fn entry(&mut self, ui: &mut Ui, entry: &Entry, spot: Spot) -> Option<Place> {
         let (path, header, rev) = (self.path, self.header, &self.header.revision);
@@ -529,7 +669,7 @@ impl Tools<'_> {
                     Collection::Threads => "commented on a change".into(),
                     _ => "commented".into(),
                 };
-                who(ui, item, &about);
+                self.who(ui, entry.source, item, &about);
                 if spot == (Spot::File { placed: true }) {
                     if let Some(lines) = lines(item).filter(|lines| lines.start.is_some()) {
                         ui.weak(format!("Lines {}", lines.numbers()));
@@ -567,27 +707,34 @@ impl Tools<'_> {
                             .max_height(145.0)
                             .show(ui, |ui| {
                                 ui.add(
-                                    egui::Label::new(
-                                        RichText::new(hidden::reveal(hunk)).monospace().size(12.0),
-                                    )
-                                    .extend()
-                                    .selectable(true),
+                                    egui::Label::new(RichText::new(hidden::reveal(hunk)).monospace().size(12.0))
+                                        .extend()
+                                        .selectable(true),
                                 );
                             });
                     }
                 }
-                text(ui, self.markdown, &item["body"]);
-                if let Some(links) = self.links.as_deref_mut()
-                    && !outdated(item, rev)
-                    && item["body"].as_str().is_some_and(|s| !s.trim().is_empty())
-                    && ui
-                        .small_button("Address with agent")
-                        .on_hover_text(
-                            "Review a prompt for this comment. No GitHub reply will be posted.",
-                        )
-                        .clicked()
-                {
-                    links.help = super::actions::Request::comment(header, item);
+                self.text(ui, entry.source, item);
+                if let Some(links) = self.links.as_deref_mut() {
+                    let sent = self.picks.sent(self.marks, entry);
+                    ui.horizontal_wrapped(|ui| {
+                        if !outdated(item, rev)
+                            && !sent.is_empty()
+                            && ui
+                                .small_button("Address with agent")
+                                .on_hover_text(
+                                    "Review a prompt for this comment. No GitHub reply will be posted.",
+                                )
+                                .clicked()
+                        {
+                            let request = super::actions::Request::comments(header, &[sent]);
+                            links.help = request.map(|(request, _)| request);
+                        }
+                        // The button that sends what is chosen is not among the files.
+                        if !matches!(spot, Spot::File { .. }) {
+                            self.picks.choose(ui, self.marks, entry);
+                        }
+                    });
                 }
                 if let Some(node) = item["node_id"].as_str() {
                     self.marks.reactions(ui, path, header, node);
@@ -595,23 +742,18 @@ impl Tools<'_> {
                 for reply in &entry.replies {
                     ui.separator();
                     ui.indent(("reply", reply["id"].as_u64()), |ui| {
-                        who(ui, reply, "replied");
-                        text(ui, self.markdown, &reply["body"]);
+                        self.who(ui, entry.source, reply, "replied");
+                        self.text(ui, entry.source, reply);
                         if let Some(node) = reply["node_id"].as_str() {
                             self.marks.reactions(ui, path, header, node);
                         }
                     });
                 }
-                if entry.source == Collection::Threads
-                    && item["in_reply_to_id"].is_null()
-                    && let Some(root) = item["id"].as_u64()
-                {
+                if let Some(root) = entry.root() {
                     if let Some(node) = item["node_id"].as_str() {
                         self.marks.thread(ui, path, header, node);
                     }
-                    let users = std::iter::once(&item)
-                        .chain(&entry.replies)
-                        .filter_map(|c| c["user"]["login"].as_str());
+                    let users = entry.all().filter_map(|c| c["user"]["login"].as_str());
                     (self.drafts).show(ui, self.markdown, path, header, Some(root), users);
                 }
             });

@@ -35,12 +35,22 @@ pub struct Header {
     pub access: Option<Access>,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Collection {
     Comments,
     Reviews,
     Threads,
     Files,
+}
+
+impl Collection {
+    /// What one text of it is called.
+    pub fn said(self) -> &'static str {
+        match self {
+            Self::Reviews => "review",
+            _ => "comment",
+        }
+    }
 }
 
 pub struct Page {
