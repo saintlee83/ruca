@@ -904,8 +904,9 @@ fn consume_press(
             || shifts && is_press(actual, m, modifiers | Modifiers::SHIFT, key)
     };
     // On a Mac, Option and a letter write a character, and egui tells the key by its place only.
-    // Option+Z writes Ω on most keyboards, wherever Z is. Where these keys write something else,
-    // such as a Polish ż, they are needed for that. Keys the user chose are taken by their place.
+    // Option+Z writes Ω on most keyboards, wherever Z is, and only a z on a Korean one. Where these
+    // keys write something else, such as a Polish ż, they are needed for that. Keys the user chose
+    // are taken by their place.
     let writes = cfg!(target_os = "macos")
         && command == Command::ToggleWordWrap
         && !modified(chords, command);
@@ -919,7 +920,9 @@ fn consume_press(
             ..
         } => match events.get(at + 1) {
             Some(Event::Text(text)) if writes => {
-                held(*m) == held(modifiers) && text == "Ω" && !of_another(*m, *actual)
+                held(*m) == held(modifiers)
+                    && matches!(text.as_str(), "Ω" | "z")
+                    && !of_another(*m, *actual)
             }
             _ => matches_key(*actual, *physical, *m),
         },
@@ -931,7 +934,8 @@ fn consume_press(
     let mut at = 0..;
     let mut paired = false;
     events.retain(|event| {
-        // With Alt alone egui-winit sends the character a key types right after its press.
+        // With Alt, and neither Ctrl nor Command, egui-winit sends the character a key types
+        // right after its press.
         let typed = std::mem::take(&mut paired) && matches!(event, Event::Text(_));
         if at.next().is_some_and(|at| hits.contains(&at))
             && let Event::Key {
@@ -940,7 +944,8 @@ fn consume_press(
                 ..
             } = event
         {
-            paired = held(*m) == held(Modifiers::ALT);
+            let [alt, _, ctrl, command] = held(*m);
+            paired = alt && !ctrl && !command;
             first |= !*repeat;
             return false;
         }
@@ -1527,11 +1532,14 @@ mod tests {
         let chosen = Chords::from([(name(wrap), chosen.into())]);
         let polish = [alt_z.clone(), text("ż")];
         assert_eq!(run(&chosen, &polish), (Some(wrap), vec![]));
-        let digit = [press(Key::Num1, Modifiers::ALT), text("&")];
-        let tab = Command::SelectTab(1);
-        let chord = Chord::of(tab, Modifiers::ALT, Key::Num1).unwrap();
-        let tabs = Chords::from([(name(tab), chord.into())]);
-        assert_eq!(run(&tabs, &digit), (Some(tab), vec![]));
+        // Shift beside Alt types a character, too.
+        for modifiers in [Modifiers::ALT, Modifiers::ALT | Modifiers::SHIFT] {
+            let digit = [press(Key::Num1, modifiers), text("&")];
+            let tab = Command::SelectTab(1);
+            let chord = Chord::of(tab, modifiers, Key::Num1).unwrap();
+            let tabs = Chords::from([(name(tab), chord.into())]);
+            assert_eq!(run(&tabs, &digit), (Some(tab), vec![]));
+        }
         if !mac {
             return;
         }
@@ -1540,6 +1548,9 @@ mod tests {
         // A German keyboard has Z where others have Y, whose Option writes ¥ there.
         let german = [press(Key::Y, Modifiers::ALT), text("Ω")];
         assert_eq!(run(&usual, &german), (Some(wrap), vec![]));
+        // On a Korean one Option writes the letters of a Latin keyboard.
+        let korean = [alt_z.clone(), text("z")];
+        assert_eq!(run(&usual, &korean), (Some(wrap), vec![]));
         let yen = [alt_z, text("¥")];
         assert_eq!(run(&usual, &yen), (None, yen.to_vec()));
         // The user has these for something else.

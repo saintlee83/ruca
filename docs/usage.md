@@ -224,7 +224,7 @@ Command+F on macOS, or Ctrl+F elsewhere, searches the file. The text you selecte
 - **F3** goes to the next match and **Shift+F3** to the one before, on macOS also **Command+G** and **Shift+Command+G**. They start from the cursor, and also work while you are in the text and after you closed the bar. Without an earlier search they look for the selected text. Shift+Command+G is also the key of Source Control, and goes to a match only while the bar is open. A command that you give one of these keys under **Settings → Shortcuts** keeps it.
 - **Command+Option+F** on macOS, or **Ctrl+H** elsewhere, opens the same bar to replace. **Replace** changes the match that is selected and selects the next one. If none is selected yet, it only shows the next. **Undo** takes back one replacement at a time, and all those of **Replace all** at once.
 - **Command+Option+C**, or **Ctrl+Alt+C**, copies the selected code with the path of the file in the workspace and the line numbers, for a chat or a person. The text is copied as it is in the editor, with your unsaved changes.
-- Right-click a line number to copy the path or the web address of the line. If the line is one of several selected ones, you get them all, as in `src/main.rs:3-5`.
+- Right-click a line number to copy the path or the web address of the line. If the line is one of several selected ones, you get them all, as in `src/main.rs:3-5`. The web address leads to the commit you have checked out. If GitHub, GitLab or Bitbucket does not have that commit yet, the address leads to the branch you pushed to, or else to the main one.
 
 The editor also helps while you type, as Orca’s does:
 
@@ -708,7 +708,7 @@ These have usual keys:
 | Toggle word wrap | Option+Z | Alt+Z | In a file or a diff |
 | Copy context | Command+Option+C | Ctrl+Alt+C | In a file with selected text |
 
-On macOS, Option+Z writes a character. Ruca takes it only where that is `Ω`. If your keyboard layout writes a letter with it, such as `ż`, you still get the letter: choose another key for **Toggle word wrap**. The same goes for a syllable that you have not finished with an input method. Any keys you choose yourself with Option or Alt alone no longer write their character.
+On macOS, Option+Z writes a character. Ruca takes it only where that is `Ω`, or `z` as with a Korean keyboard. If your keyboard layout writes another character with it, such as `ż`, you still get that one: choose another key for **Toggle word wrap**. The same goes for a syllable that you have not finished with an input method. Any keys you choose yourself with Option or Alt, and without Command or Ctrl, no longer write their character.
 
 If your `keybindings.json` already uses one of these keys for another command, that command keeps it. If the file gives a command of these two tables keys that another command has, such as `terminal.clear` the palette’s Mod+K, the other command keeps them, too, and **Settings → Shortcuts** shows a warning. Names this version of Ruca does not know, such as those of a newer one, get a warning and stay in the file.
 

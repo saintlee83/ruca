@@ -365,6 +365,94 @@ fn each_replacement_is_undone_by_one_step() -> io::Result<()> {
 }
 
 #[test]
+fn a_line_break_of_two_characters_can_be_replaced_by_half() -> io::Result<()> {
+    let dir = tempfile::tempdir()?;
+    // The editor keeps a `\r` only in a file with several kinds of line breaks.
+    let mut h = open(dir.path(), "a\r\nb\n", true)?;
+    command(&mut h, Key::F);
+    type_text(&mut h, "\\n");
+    let find = h.state_mut().find.as_mut().unwrap();
+    (find.regex, find.replacement) = (true, "\n\n".into());
+    h.run_steps(2);
+    // The first press only shows it.
+    for after in ["a\r\nb\n", "a\r\n\nb\n", "a\r\n\nb\n\n"] {
+        h.get_by_role_and_label(Role::Button, "Replace").click();
+        h.run_steps(3);
+        assert_eq!(text(&h), after);
+    }
+    Ok(())
+}
+
+#[test]
+fn what_was_typed_before_a_key_goes_in_first() -> io::Result<()> {
+    use egui::ImeEvent::{Commit, Enabled, Preedit};
+    let begin = |h: &mut Window| {
+        for event in [Enabled, Preedit("한".into())] {
+            h.input_mut().events.push(Event::Ime(event));
+        }
+        h.run_steps(2);
+    };
+    // Outside macOS the key arrives together with the syllable it ends.
+    let end = || {
+        vec![
+            Event::Ime(Preedit(String::new())),
+            Event::Ime(Commit("한".into())),
+        ]
+    };
+    let press = |h: &mut Window, before: Vec<Event>, (modifiers, key)| {
+        h.input_mut().events.extend(before);
+        for pressed in [true, false] {
+            h.input_mut().events.push(Event::Key {
+                key,
+                physical_key: None,
+                pressed,
+                repeat: false,
+                modifiers,
+            });
+            for _ in 0..3 {
+                h.step();
+                assert_eq!(copied(h), None);
+            }
+        }
+    };
+    for key in [(Modifiers::COMMAND, Key::F), REPLACE, COPY] {
+        let dir = tempfile::tempdir()?;
+        let mut h = open(dir.path(), "one", true)?;
+        select(&mut h, NAME, 3, 3);
+        begin(&mut h);
+        press(&mut h, end(), key);
+        assert_eq!(text(&h), "one한");
+        if key != COPY {
+            assert_eq!(query(&h), "");
+        }
+    }
+    let dir = tempfile::tempdir()?;
+    let mut h = open(dir.path(), "one one", true)?;
+    command(&mut h, Key::F);
+    begin(&mut h);
+    press(&mut h, end(), REPLACE);
+    assert_eq!(query(&h), "한");
+    command(&mut h, Key::F);
+    press(&mut h, vec![Event::Text("on".into())], REPLACE);
+    command(&mut h, Key::F);
+    h.key_press(Key::End);
+    h.run_steps(2);
+    press(&mut h, vec![Event::Text("e".into())], REPLACE);
+    assert_eq!(query(&h), "one");
+    assert_eq!(h.state().find.as_ref().unwrap().replacement, "");
+    type_text(&mut h, "1");
+    assert_eq!(h.state().find.as_ref().unwrap().replacement, "1");
+
+    // The matches move by what is typed.
+    write_in(&mut h);
+    select(&mut h, NAME, 0, 0);
+    h.input_mut().events.push(Event::Text("x".into()));
+    f3(&mut h, false);
+    assert_eq!((text(&h), selected(&h)), ("xone one", 1..4));
+    Ok(())
+}
+
+#[test]
 fn nothing_but_a_selected_match_is_replaced() -> io::Result<()> {
     let dir = tempfile::tempdir()?;
     let mut h = open(dir.path(), "one one", true)?;
@@ -429,11 +517,7 @@ fn the_gutter_copies_all_selected_lines() -> io::Result<()> {
     let mut h = open(dir.path(), "1\n2\n3\n4\n5\n", true)?;
     // From the middle of line 2 to the beginning of line 5.
     select(&mut h, NAME, 3, 8);
-    for (line, label, wanted) in [
-        (3, "Copy Rel. Path to Lines 2-4", "code.rs:2-4"),
-        (4, "Copy Rel. Path to Lines 2-4", "code.rs:2-4"),
-        (5, "Copy Rel. Path to Line", "code.rs:5"),
-    ] {
+    let choose = |h: &mut Window, line, label: &str| {
         let pointer = |h: &mut Window, pos, button, pressed| {
             h.input_mut().events.push(Event::PointerMoved(pos));
             h.input_mut().events.push(Event::PointerButton {
@@ -444,18 +528,99 @@ fn the_gutter_copies_all_selected_lines() -> io::Result<()> {
             });
             h.step();
         };
-        let at = number(&h, line).center();
+        let at = number(h, line).center();
         for pressed in [true, false] {
-            pointer(&mut h, at, egui::PointerButton::Secondary, pressed);
+            pointer(h, at, egui::PointerButton::Secondary, pressed);
         }
         h.run_steps(3);
         let row = h.get_by_label(label).rect().center();
-        pointer(&mut h, row, egui::PointerButton::Primary, true);
-        pointer(&mut h, row, egui::PointerButton::Primary, false);
+        pointer(h, row, egui::PointerButton::Primary, true);
+        pointer(h, row, egui::PointerButton::Primary, false);
+    };
+    for (line, label, wanted) in [
+        (3, "Copy Rel. Path to Lines 2-4", "code.rs:2-4"),
+        (4, "Copy Rel. Path to Lines 2-4", "code.rs:2-4"),
+        (5, "Copy Rel. Path to Line", "code.rs:5"),
+    ] {
+        choose(&mut h, line, label);
         assert_eq!(copied(&h).as_deref(), Some(wanted));
         h.run_steps(3);
         assert_eq!(selected(&h), 3..8);
     }
+
+    // Git looks for the address meanwhile. Who may log in is no part of it.
+    let git = |args: &[&str]| changes_mode::git(&dir.path().join("project"), args);
+    git(&["init", "-q", "-b", "main"]);
+    git(&["commit", "-q", "--allow-empty", "-m", "first"]);
+    let origin = "https://me:secret@github.com/owner/repo.git";
+    git(&["remote", "add", "origin", origin]);
+    git(&["update-ref", "refs/remotes/origin/main", "HEAD"]);
+    let page = format!(
+        "https://github.com/owner/repo/blob/{}/code.rs#L2-L4",
+        git(&["rev-parse", "HEAD"])
+    );
+    choose(&mut h, 3, "Copy Remote URL");
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(60);
+    while copied(&h).is_none() {
+        assert!(std::time::Instant::now() < until);
+        std::thread::sleep(std::time::Duration::from_millis(10));
+        h.step();
+    }
+    assert_eq!(copied(&h), Some(page));
+    Ok(())
+}
+
+#[test]
+fn a_remote_address_leads_to_what_was_pushed() -> io::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let git = |args: &[&str]| changes_mode::git(dir.path(), args);
+    let page = || crate::workbench::remote_url(dir.path(), "src/a b.rs", &(3..=5));
+    assert!(page().is_err());
+    git(&["init", "-q", "-b", "trunk"]);
+    git(&["commit", "-q", "--allow-empty", "-m", "first"]);
+    assert!(page().is_err());
+    let origin = "https://me:secret@github.com/owner/repo.git";
+    git(&["remote", "add", "origin", origin]);
+    assert!(page().is_err());
+    git(&["update-ref", "refs/remotes/origin/fix/keys", "HEAD"]);
+    git(&["branch", "-q", "--set-upstream-to=origin/fix/keys"]);
+    let at = |server: &str, reference: &str| {
+        format!("https://{server}/owner/repo/blob/{reference}/src/a%20b.rs#L3-L5")
+    };
+    let pushed = git(&["rev-parse", "HEAD"]);
+    assert_eq!(page()?, at("github.com", &pushed));
+    git(&["commit", "-q", "--allow-empty", "-m", "second"]);
+    assert_eq!(page()?, at("github.com", "fix%2Fkeys"));
+    // A server that Ruca does not know is not asked what it has.
+    let origin = "https://me:secret@git.example.invalid/owner/repo.git";
+    git(&["remote", "set-url", "origin", origin]);
+    let commit = git(&["rev-parse", "HEAD"]);
+    assert_eq!(page()?, at("git.example.invalid", &commit));
+    Ok(())
+}
+
+#[test]
+fn the_keys_of_the_source_beside_a_preview_that_has_the_keyboard() -> io::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let mut h = split(
+        dir.path(),
+        [("left.txt", "idle"), ("note.md", "one one")],
+        false,
+    )?;
+    click_source(&mut h, "note.md");
+    select(&mut h, "note.md", 0, 3);
+    h.state_mut().side_previews.insert("note.md".into());
+    h.run_steps(3);
+    let id = editor_view::id(h.state().workspace.as_ref().unwrap(), Path::new("note.md"));
+    let body = crate::workbench::preview_find::body(id);
+    h.ctx.memory_mut(|m| m.request_focus(body));
+    h.run_steps(2);
+    // What is selected in the source is not shown there now.
+    assert_eq!(press(&mut h, COPY, ""), None);
+    press(&mut h, REPLACE, "");
+    assert_eq!(query(&h), "one");
+    type_text(&mut h, "1");
+    assert_eq!(h.state().find.as_ref().unwrap().replacement, "1");
     Ok(())
 }
 

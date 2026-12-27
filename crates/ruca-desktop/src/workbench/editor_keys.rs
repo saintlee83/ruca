@@ -56,7 +56,15 @@ pub(super) fn find_bar(
     laid: Option<&Arc<LayoutJob>>,
     focused: bool,
 ) -> Shown {
-    let keys = ui.data_mut(|d| d.remove_temp::<isize>(steps(id)));
+    let mut keys = ui.data_mut(|d| d.remove_temp::<isize>(steps(id)));
+    // What else was typed in this frame moves the matches or the cursor first.
+    if let Some(count) = keys
+        && ui.input(|i| i.events.iter().any(typing::acts))
+    {
+        ui.data_mut(|d| d.insert_temp(steps(id), count));
+        ui.ctx().request_repaint();
+        keys = None;
+    }
     let mut shown = Shown::default();
     let Some(find) = &mut view.find else {
         return shown;
@@ -78,7 +86,7 @@ pub(super) fn find_bar(
     let replace = matches!(step, Some(Step::Replace | Step::ReplaceAll));
     if steps != 0 || replace {
         // Where the cursor is now, which is not always where it was last drawn.
-        find.cursor = typing::selected(&ctx, source, &doc.text).0;
+        find.cursor = typing::selected_exactly(&ctx, source, &doc.text);
     }
     for _ in 0..steps.unsigned_abs() {
         shown.reveal = match find.line() {
@@ -117,7 +125,7 @@ pub(super) fn find_bar(
             let changes = find.replacements(&doc.text, &found);
             shown.edited = typing::change(&ctx, source, &mut doc.text, changes, None);
             if shown.edited {
-                find.cursor = typing::selected(&ctx, source, &doc.text).0;
+                find.cursor = typing::selected_exactly(&ctx, source, &doc.text);
                 found = find.found_in(&doc.text, None);
             }
         }
@@ -147,7 +155,7 @@ fn last_line(selected: &str, last: usize) -> usize {
 }
 
 /// `3`, or `3-5` for several.
-fn said(lines: &RangeInclusive<usize>) -> String {
+pub(super) fn said(lines: &RangeInclusive<usize>) -> String {
     let (first, last) = (lines.start(), lines.end());
     if first == last {
         first.to_string()
@@ -156,20 +164,19 @@ fn said(lines: &RangeInclusive<usize>) -> String {
     }
 }
 
-/// The lines the gutter's menu on `line` is for, as `3` or `3-5`: all selected ones, if it is one
-/// of them.
+/// The lines the gutter's menu on `line` is for: all selected ones, if it is one of them.
 pub(super) fn gutter_lines(
     laid: &text_layout::Layout,
     selected: Option<CCursorRange>,
     line: usize,
-) -> String {
+) -> RangeInclusive<usize> {
     let lines = selected.filter(|range| !range.is_empty()).map(|range| {
         let [first, last] = range.sorted_cursors().map(|at| laid.place(at.index));
         let text = &laid.text()[first.byte..last.byte];
         first.line..=last_line(text, last.line)
     });
     let lines = lines.filter(|lines| lines.contains(&line));
-    said(&lines.unwrap_or(line..=line))
+    lines.unwrap_or(line..=line)
 }
 
 /// Selected code as Orca copies it, for a person or an agent: the file, the lines and the code,
@@ -265,7 +272,9 @@ impl Desktop {
                     return;
                 };
                 let (selected, _) = typing::selected(ctx, id.with("source"), &doc.text);
-                match context(&doc.path, &doc.text, selected) {
+                // With the keyboard in the preview beside it, nothing in the source looks selected.
+                let selected = Some(selected).filter(|_| !preview_find::owns(ctx, id));
+                match selected.and_then(|at| context(&doc.path, &doc.text, at)) {
                     Some(text) => toast::copy(ctx, text, "context"),
                     None => toast::info(ctx, "Select the code to copy first."),
                 }
@@ -309,6 +318,9 @@ impl Desktop {
             ui_focus_release(ctx);
             preview_find::open(ctx, id);
             return;
+        }
+        if preview_find::owns(ctx, id) {
+            ui_focus_release(ctx);
         }
         let searching = go_to_line::in_find(ctx, id);
         let selected = self.selected_in_line(ctx).filter(|_| !searching);
@@ -383,7 +395,7 @@ impl Desktop {
             };
             find.take(&text);
         }
-        ctx.data_mut(|d| d.insert_temp(steps(id), count));
+        ctx.data_mut(|d| *d.get_temp_mut_or_default::<isize>(steps(id)) += count);
     }
 }
 

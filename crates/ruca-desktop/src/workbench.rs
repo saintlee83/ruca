@@ -62,6 +62,7 @@ use eframe::egui::{
 };
 use ruca_sessions::Uuid;
 use std::ffi::OsString;
+use std::ops::RangeInclusive;
 use std::path::{Path, PathBuf};
 pub(crate) use terminal_launch::LaunchTarget;
 
@@ -3320,7 +3321,7 @@ impl Desktop {
                     blame.clone(),
                 )
             });
-        let mut gutter_copy = None::<(String, Gutter)>;
+        let mut gutter_copy = None::<(RangeInclusive<usize>, Gutter)>;
         let mut selection_note = None::<crate::diff::Note>;
         let mut added_to_chat = None::<String>;
         let gutter_width = gutter;
@@ -3521,8 +3522,8 @@ impl Desktop {
                             .context_menu(|ui| {
                                 let lines =
                                     editor_keys::gutter_lines(laid, view.kept_selection, line);
-                                let to = if lines.contains('-') {
-                                    format!("Lines {lines}")
+                                let to = if lines.start() < lines.end() {
+                                    format!("Lines {}", editor_keys::said(&lines))
                                 } else {
                                     "Line".to_owned()
                                 };
@@ -4024,29 +4025,34 @@ impl Desktop {
         })
     }
 
-    /// Orca's gutter copies of the file in front at `lines`, which are `3` or `3-5`: its path,
-    /// its relative path, or its page on the repository's host at the commit checked out.
-    fn copy_line_reference(&mut self, ctx: &egui::Context, lines: &str, kind: Gutter) {
+    /// Orca's gutter copies of the file in front at `lines`: its path, its relative path, or
+    /// its page on the repository's host.
+    fn copy_line_reference(
+        &self,
+        ctx: &egui::Context,
+        lines: &RangeInclusive<usize>,
+        kind: Gutter,
+    ) {
         let (Some(workspace), Some(explorer)) = (&self.workspace, &self.explorer) else {
             return;
         };
         let Some(doc) = explorer.documents.get(explorer.active) else {
             return;
         };
-        let relative = doc.path.display().to_string();
+        let said = editor_keys::said(lines);
         let (text, what) = match kind {
             Gutter::Path => (
-                format!("{}:{lines}", workspace.join(&doc.path).display()),
+                format!("{}:{said}", workspace.join(&doc.path).display()),
                 "path",
             ),
-            Gutter::Relative => (format!("{relative}:{lines}"), "relative path"),
-            Gutter::Remote => match remote_url(workspace, &relative, lines) {
-                Some(url) => (url, "remote URL"),
-                None => {
-                    self.error = Some("This file has no remote to link to.".to_owned());
-                    return;
-                }
-            },
+            Gutter::Relative => (format!("{}:{said}", doc.path.display()), "relative path"),
+            Gutter::Remote => {
+                let (root, lines) = (workspace.clone(), lines.clone());
+                let file = crate::slash_path(&doc.path).into_owned();
+                return crate::history::page::ask(ctx, true, move || {
+                    remote_url(&root, &file, &lines)
+                });
+            }
         };
         crate::toast::copy(ctx, text, what);
     }
@@ -4659,9 +4665,14 @@ enum Gutter {
     Remote,
 }
 
-/// The page of `file` at `lines` on the host of the `origin` remote, at the commit checked
-/// out: `https://github.com/owner/repo/blob/<commit>/<file>#L<first>-L<last>`.
-fn remote_url(workspace: &Path, file: &str, lines: &str) -> Option<String> {
+/// The page of `file` at `lines` on the host of a remote, without what is secret in its address.
+/// GitHub, GitLab and Bitbucket get the commit checked out if it was pushed, or else a branch.
+fn remote_url(
+    workspace: &Path,
+    file: &str,
+    lines: &RangeInclusive<usize>,
+) -> std::io::Result<String> {
+    use ruca_workspace::index::hosted;
     let git = |args: &[&str]| {
         let out = std::process::Command::new("git")
             .arg("-C")
@@ -4673,29 +4684,44 @@ fn remote_url(workspace: &Path, file: &str, lines: &str) -> Option<String> {
         let text = String::from_utf8(out.stdout).ok()?.trim().to_owned();
         (out.status.success() && !text.is_empty()).then_some(text)
     };
-    let remote = git(&["remote", "get-url", "origin"])?;
-    let commit = git(&["rev-parse", "HEAD"])?;
-    let page = web_url(&remote)?;
-    let anchor = line_anchor(&page, lines);
-    Some(format!("{page}/blob/{commit}/{file}{anchor}"))
+    let none = || {
+        std::io::Error::other(
+            "No web page is known for this file. Push its branch, or fetch first.",
+        )
+    };
+    let commit = git(&["rev-parse", "HEAD"]).ok_or_else(none)?;
+    if let Some(origin) = git(&["remote", "get-url", "origin"])
+        && hosted::format_commit_url(Some(&origin), &commit)?.is_none()
+        && let Some(url) =
+            page_at_server(&origin).and_then(|page| page_of_lines(&page, &commit, file, lines))
+    {
+        return Ok(url);
+    }
+    let [first, last] = [lines.start(), lines.end()].map(|line| *line as u32);
+    hosted::file_url(workspace, file, first, Some(last))?.ok_or_else(none)
 }
 
-/// Several lines are `#L3-L5` on GitHub and `#L3-5` on GitLab.
-fn line_anchor(page: &str, lines: &str) -> String {
-    let host = page.split('/').nth(2).unwrap_or_default();
-    let last = if host.contains("gitlab") { "-" } else { "-L" };
-    format!("#L{}", lines.replace('-', last))
+/// A file on a server of one's own, which is taken for GitLab by its name and else for GitHub:
+/// several lines are `#L3-5` on the first and `#L3-L5` on the other.
+fn page_of_lines(
+    page: &str,
+    commit: &str,
+    file: &str,
+    lines: &RangeInclusive<usize>,
+) -> Option<String> {
+    let mut url = url::Url::parse(page).ok()?;
+    let gitlab = url.host_str()?.contains("gitlab");
+    let last = if gitlab { "-" } else { "-L" };
+    let anchor = format!("L{}", editor_keys::said(lines).replace('-', last));
+    let mut path = url.path_segments_mut().ok()?;
+    path.extend(["blob", commit]).extend(file.split('/'));
+    drop(path);
+    url.set_fragment(Some(&anchor));
+    Some(url.into())
 }
 
 /// A remote's address as its web page: `git@host:owner/repo.git` and
 /// `https://host/owner/repo.git` both give `https://host/owner/repo`.
-fn web_url(remote: &str) -> Option<String> {
-    match ruca_workspace::github::repository_name(remote) {
-        Some(name) => Some(format!("https://github.com/{name}")),
-        None => page_at_server(remote),
-    }
-}
-
 fn page_at_server(remote: &str) -> Option<String> {
     let remote = remote.trim().trim_end_matches('/').trim_end_matches(".git");
     let ssh = remote.strip_prefix("ssh://");
@@ -4789,29 +4815,10 @@ mod tests {
 
     #[test]
     fn a_remote_s_address_becomes_its_web_page() {
-        let page = "https://github.com/owner/repo";
-        assert_eq!(
-            web_url("git@github.com:owner/repo.git").as_deref(),
-            Some(page)
-        );
-        assert_eq!(
-            web_url("https://github.com/owner/repo.git").as_deref(),
-            Some(page)
-        );
-        assert_eq!(
-            web_url("ssh://git@github.com:22/owner/repo.git").as_deref(),
-            Some(page)
-        );
-        assert_eq!(
-            web_url("https://token@github.com/owner/repo").as_deref(),
-            Some(page)
-        );
-        assert_eq!(
-            web_url("ssh://git@ssh.github.com:443/owner/repo.git").as_deref(),
-            Some(page)
-        );
         // No part of a password that has an @ in it is left over.
         for address in [
+            "git@git.example.invalid:owner/repo.git",
+            "https://git.example.invalid/owner/repo.git",
             "https://me:se@cret@git.example.invalid/owner/repo.git",
             "ssh://me:se@cret@git.example.invalid:2222/owner/repo.git",
         ] {
@@ -4820,13 +4827,16 @@ mod tests {
                 Some("https://git.example.invalid/owner/repo")
             );
         }
-        assert_eq!(web_url("/local/path"), None);
-        for (page, lines, anchor) in [
-            ("https://github.com/gitlab/repo", "3", "#L3"),
-            ("https://github.com/gitlab/repo", "3-5", "#L3-L5"),
-            ("https://gitlab.example.com/owner/repo", "3-5", "#L3-5"),
+        assert_eq!(page_at_server("/local/path"), None);
+        for (page, lines, end) in [
+            ("https://git.example.invalid/gitlab/repo", 3..=3, "#L3"),
+            ("https://git.example.invalid/gitlab/repo", 3..=5, "#L3-L5"),
+            ("https://gitlab.example.invalid/owner/repo", 3..=5, "#L3-5"),
         ] {
-            assert_eq!(line_anchor(page, lines), anchor);
+            assert_eq!(
+                page_of_lines(page, "abc", "a b/c#1?.rs", &lines),
+                Some(format!("{page}/blob/abc/a%20b/c%231%3F.rs{end}"))
+            );
         }
     }
 
