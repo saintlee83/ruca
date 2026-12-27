@@ -481,6 +481,12 @@ fn a_task_is_not_interrupted_while_its_files_are_stored() -> io::Result<()> {
     crate::chat::attachments::store(&chats.db, task, "a.pdf", b"%PDF")?;
     ago("chat_attachments", "updated", 30);
     assert_eq!(state(), "queued");
+    // The clock was set back meanwhile.
+    chats
+        .db
+        .execute("UPDATE bot_work SET created=?", [now() + 3_600_000])
+        .unwrap();
+    assert_eq!(state(), "queued");
     // Whoever sent it is gone.
     ago("chat_attachments", "updated", 90);
     assert_eq!(state(), "interrupted");

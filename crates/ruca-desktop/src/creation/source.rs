@@ -171,6 +171,7 @@ impl Source {
         }
         crate::markdown::tell_of_comments(ctx, &prompt);
         self.skip_link = false;
+        self.taken = None;
         self.task = start.task;
         let review = self.task.as_ref().and_then(|t| t.review.as_ref());
         self.select_review(review.is_some_and(|r| r.remote.is_some()), setup);
@@ -412,7 +413,10 @@ mod tests {
         assert_eq!(state(&choice), (true, true));
         source.select_review(true, &mut choice);
         assert_eq!(state(&choice), (false, false));
+        // The prompt of another task quotes nothing of the one before.
+        source.taken = Some(crate::pulls::taken(&ctx));
         source.use_task(&ctx, review(None), &mut choice);
+        assert!(source.taken.is_none());
         assert!(!source.review_head);
         assert_eq!(state(&choice), (true, true));
         assert!(source.task.is_some());

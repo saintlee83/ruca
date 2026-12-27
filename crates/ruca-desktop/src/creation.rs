@@ -440,17 +440,18 @@ impl Desktop {
         }
     }
 
-    /// The new workspace has what the form asked for.
-    fn finish_draft(&mut self) {
-        // Without an agent, nobody was told of the comments.
-        if let Some(crate::Form::Worktree {
-            source,
-            agent: Some(_),
-            ..
-        }) = self.last_draft.take()
-            && let Some(taken) = source.taken
-        {
-            taken.done();
+    /// The new workspace has what the form asked for. Returns the chosen comments that its agent
+    /// is told of.
+    fn finish_draft(&mut self) -> Option<crate::pulls::Taken> {
+        match self.last_draft.take()? {
+            // Without an agent or a prompt, nobody is told of any.
+            crate::Form::Worktree {
+                source,
+                agent: Some(_),
+                prompt,
+                ..
+            } if !prompt.trim().is_empty() => source.taken,
+            _ => None,
         }
     }
 
@@ -484,7 +485,9 @@ impl Desktop {
             };
             if !chat.text.is_empty() && target.checkout.is_some() && target.matches() {
                 chat.open(self, ctx, target);
-                self.finish_draft();
+                if let Some(taken) = self.finish_draft() {
+                    taken.done();
+                }
                 toast::info(
                     ctx,
                     "Launch cancelled. Messages are in the new workspace’s chat draft.",
@@ -501,7 +504,7 @@ impl Desktop {
             project,
             workspace,
             checkout,
-            opening,
+            mut opening,
             argv,
             title,
         } = new;
@@ -533,7 +536,7 @@ impl Desktop {
             self.recover_launch_draft(ctx);
             return;
         }
-        self.finish_draft();
+        opening.taken = self.finish_draft();
         self.page = crate::Page::Workbench;
         self.scroll_to_current = true;
         opening.launch(self, ctx, target, argv, title);

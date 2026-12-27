@@ -489,7 +489,7 @@ impl Chats {
             let start_wait = self.start_wait(&id, row.get(8).map_err(db_err)?)?;
             // Its files are stored before the first turn, and a large one can take this long.
             let (waiting_since, start_wait) = match row.get::<_, Option<u64>>(9).map_err(db_err)? {
-                Some(stored) => (stored.max(created_ms), start_wait.max(60_000)),
+                Some(stored) => (stored, start_wait.max(60_000)),
                 None => (created_ms, start_wait),
             };
             let outcome = self.run_outcome(&id)?;

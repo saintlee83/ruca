@@ -174,8 +174,10 @@ mod tests {
             h.get_by_label("Unsaved Changes");
             h.get_by_label(answer).click();
             h.run_steps(1);
-            // At once, as the request of the window comes back in the next frame.
+            // At once, as the request of the window comes back in the next frame. This one is laid
+            // out twice.
             while answer != "Cancel" && h.state().next.is_some() {
+                h.ctx.request_discard("test");
                 h.run_steps(1);
             }
             if answer == "Cancel" {
@@ -184,6 +186,39 @@ mod tests {
             }
         }
         assert!(!close(&mut h));
+        Ok(())
+    }
+
+    #[test]
+    fn quitting_that_ended_at_the_name_of_a_note_asks_again() -> io::Result<()> {
+        let temp = tempfile::tempdir()?;
+        let mut h = crate::tests::window(temp.path())?;
+        #[cfg(target_os = "macos")]
+        {
+            h.state_mut().window_close = crate::lifecycle::WindowClose::Exit;
+        }
+        let text = kept::<Text>(&h.ctx, egui::Id::new("reply"), "page");
+        text.lock().unwrap().0 = true;
+        let app = h.state_mut();
+        let workspace = app.workspace.clone().unwrap();
+        app.new_markdown_in_group(&workspace, false);
+        h.run_steps(3);
+        let explorer = h.state_mut().explorer.as_mut().unwrap();
+        explorer.documents[explorer.active].text = "unfinished".into();
+        assert!(close(&mut h));
+        h.run_steps(3);
+        h.get_by_label("Quit Anyway").click();
+        h.run_steps(4);
+        h.get_by_label("Unsaved Changes");
+        h.get_all_by_label("Save").last().unwrap().click();
+        h.run_steps(4);
+        h.get_by_label("Save as");
+        h.get_by_label("Cancel").click();
+        h.run_steps(3);
+        assert!(h.state().next.is_none());
+        assert!(close(&mut h));
+        h.run_steps(3);
+        h.get_by_label("Unsent GitHub Text");
         Ok(())
     }
 

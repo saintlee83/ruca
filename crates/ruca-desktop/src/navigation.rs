@@ -259,6 +259,11 @@ impl Desktop {
 
     pub fn finish_navigation(&mut self, ctx: &egui::Context) {
         let requested = ctx.input(|i| i.viewport().close_requested());
+        // The user let go of unsent text for one quit. A frame that egui lays out twice took what
+        // was next the first time.
+        if !requested && self.next.is_none() && ctx.current_pass_index() == 0 {
+            self.unsent_let_go = false;
+        }
         // Let the transfer finish or roll back before closing this process or
         // starting its replacement. The queued close re-enters the normal path.
         // One worktree of a cleanup is deleted to its end too, and one being made is finished.
@@ -386,7 +391,6 @@ impl Desktop {
                     );
                 });
             if modal.should_close() {
-                self.unsent_let_go = false;
                 if matches!(self.next, Some(Navigation::Recover(_))) {
                     self.restore_notice = true;
                 }
@@ -543,13 +547,11 @@ impl Desktop {
                 if let Err(error) = self.repair_desktop(choice).and_then(|_| self.restart(ctx)) {
                     self.error = Some(error.to_string());
                     self.restore_notice = true;
-                    self.unsent_let_go = false;
                 }
             }
             Navigation::Restart => {
                 if let Err(err) = self.restart(ctx) {
                     self.error = Some(err.to_string());
-                    self.unsent_let_go = false;
                 }
             }
         }

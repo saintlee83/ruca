@@ -669,19 +669,35 @@ fn chosen_comments_are_let_go_once_a_workspace_opened_with_their_prompt() -> io:
     let temp = tempfile::tempdir()?;
     let mut app = fixture(temp.path())?;
     let ctx = egui::Context::default();
-    // The first name is taken. The second workspace opens without an agent, the third with one.
-    for (name, with, left) in [
-        ("main", Some("codex"), 1),
-        ("shell", None, 1),
-        ("topic", Some("codex"), 0),
+    // The first name is taken. The second workspace opens without an agent, the third with an
+    // emptied prompt, the fourth with a chat, and the last with a terminal that has yet to start.
+    for (name, with, text, left) in [
+        ("main", Some("codex"), "Fix it", 1),
+        ("shell", None, "Fix it", 1),
+        ("emptied", Some("codex"), " ", 1),
+        ("chat", Some("codex"), "Fix it", 0),
+        ("terminal", Some("codex"), "Fix it", 1),
     ] {
         app.open_worktree_form();
-        let Some(Form::Worktree { source, agent, .. }) = &mut app.form else {
+        let Some(Form::Worktree {
+            source,
+            agent,
+            prompt,
+            ..
+        }) = &mut app.form
+        else {
             panic!("missing form")
         };
-        (source.taken, *agent) = (Some(taken(&ctx)), with);
+        (source.taken, *agent, *prompt) = (Some(taken(&ctx)), with, text.into());
         app.last_draft = app.form.clone();
-        let request = asked(&app, name);
+        let mut request = asked(&app, name);
+        request.opening.chat.as_mut().unwrap().text = text.into();
+        if name == "terminal" {
+            (request.opening, request.argv) = (Opening::default(), vec!["codex".into()]);
+            // No agent is run here: there is no such session.
+            let nothing = ruca_sessions::Uuid::new_v4();
+            ctx.data_mut(|d| d.insert_temp(egui::Id::new("next-test-shell"), nothing));
+        }
         app.start_creation(&ctx, request);
         assert_eq!(chosen(&ctx), 1, "{name}");
         finish(&mut app, &ctx);
@@ -691,6 +707,7 @@ fn chosen_comments_are_let_go_once_a_workspace_opened_with_their_prompt() -> io:
         }
         assert_eq!(chosen(&ctx), left, "{name}");
     }
+    assert!(app.session_starts[0].taken.is_some());
     Ok(())
 }
 

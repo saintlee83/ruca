@@ -106,6 +106,29 @@ fn a_discard_of_files_leaves_an_untracked_one_that_became_a_folder() -> io::Resu
 }
 
 #[test]
+fn a_discard_of_files_leaves_a_folder_whose_files_git_knows_by_now() -> io::Result<()> {
+    let (_dir, repo, store) = repository()?;
+    fs::write(repo.join("other"), "edited\n")?;
+    fs::remove_file(repo.join("file"))?;
+    for name in ["file", "new"] {
+        let notes = repo.join(name).join("notes");
+        fs::create_dir(repo.join(name))?;
+        fs::write(&notes, "staged\n")?;
+        git(&repo, &["add", name]);
+        fs::write(&notes, "only copy\n")?;
+        let refused = discard_files(&store, &repo, &paths(&["other", name])).unwrap_err();
+        let refused = refused.to_string();
+        assert!(refused.starts_with("Nothing was discarded."), "{refused}");
+        assert_eq!(fs::read_to_string(&notes)?, "only copy\n");
+        assert_eq!(fs::read_to_string(repo.join("other"))?, "edited\n");
+        // The command line names a folder and means it.
+        discard(&store, &repo, &paths(&[name]))?;
+        assert_eq!(fs::read(&notes)?.trim_ascii(), b"staged");
+    }
+    Ok(())
+}
+
+#[test]
 fn a_discard_removes_a_file_that_is_only_meant_to_be_added() -> io::Result<()> {
     let (_dir, repo, store) = repository()?;
     fs::write(repo.join("other"), "edited\n")?;

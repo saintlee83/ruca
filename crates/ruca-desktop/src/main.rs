@@ -895,6 +895,8 @@ struct Launch {
     quick: Option<state::QuickCommand>,
     /// A failed or cancelled launch must leave its review notes unsent.
     review_notes: Option<review::Delivery>,
+    /// The same for the chosen comments of a pull request that its prompt quotes.
+    taken: Option<pulls::Taken>,
     result: job::Job<Terminal>,
 }
 
