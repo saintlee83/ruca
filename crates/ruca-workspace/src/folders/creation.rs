@@ -116,7 +116,7 @@ fn checked_directory(path: &Path, plain: bool, exclude_git_ancestors: bool) -> i
     let mut dir = Dir::open_ambient_dir(volume, cap_std::ambient_authority())?;
     for name in path.strip_prefix(volume).map_err(|_| denied())? {
         let name = name.to_str().ok_or_else(denied)?;
-        if name.eq_ignore_ascii_case(".git")
+        if crate::spelling::is_git(name.as_ref())
             || name.to_ascii_lowercase().starts_with(".orca-create-stage-")
         {
             return Err(denied());

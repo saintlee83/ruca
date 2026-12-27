@@ -27,7 +27,7 @@ struct Entry {
 fn public_name(name: &str) -> bool {
     if name.is_empty()
         || matches!(name, "." | "..")
-        || name.eq_ignore_ascii_case(".git")
+        || ruca_workspace::spelling::is_git(name.as_ref())
         || name
             .get(..create::STAGE_PREFIX.len())
             .is_some_and(|prefix| prefix.eq_ignore_ascii_case(create::STAGE_PREFIX))

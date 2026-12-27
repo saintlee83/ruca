@@ -54,7 +54,7 @@ fn name_ok(name: &OsStr) -> bool {
         && !s.chars().any(char::is_control)
         && !s.contains(['\\', '/', ':', '<', '>', '"', '|', '?', '*'])
         && !s.ends_with(['.', ' '])
-        && lower != ".git"
+        && !crate::spelling::is_git(name)
         && !lower.starts_with(PREFIX)
         && !matches!(
             stem,

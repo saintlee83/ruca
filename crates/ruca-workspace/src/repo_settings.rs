@@ -142,9 +142,9 @@ fn preset_directories(dirs: &[String]) -> io::Result<Vec<String>> {
             || path.starts_with('-')
             || path.contains(':')
             || path.chars().any(char::is_control)
-            || path
-                .split('/')
-                .any(|s| s.is_empty() || s == "." || s == ".." || s.eq_ignore_ascii_case(".git"))
+            || path.split('/').any(|s| {
+                s.is_empty() || s == "." || s == ".." || crate::spelling::is_git(s.as_ref())
+            })
         {
             return Err(invalid("Expected a repository-relative directory"));
         }
