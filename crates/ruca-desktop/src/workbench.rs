@@ -17,6 +17,8 @@ mod editor_view;
 mod file_diff;
 pub(crate) mod file_drop;
 mod folding;
+#[cfg(test)]
+mod front_keys_tests;
 pub(crate) mod go_to_line;
 mod json_problems;
 mod markdown_notes;
@@ -4588,13 +4590,17 @@ impl Desktop {
                     .hint_text("Search")
                     .desired_width(f32::INFINITY),
             );
-            // The explorer's keys need no focus, as for Undo once the dialog of a deletion closes.
-            let tree = self.tree_keys && self.tree_shown();
-            if !tree && ui.memory(|m| m.focused().is_none()) {
+            // Asked first: giving the field the keyboard again hides that Enter ended it.
+            let enter = field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+            // The explorer's keys need no focus, as for Undo once the dialog of a deletion closes,
+            // nor do those of the workspace list. A menu or a dialog has the keys for itself.
+            let list = self.tree_keys && self.tree_shown() || self.list_cursor.is_some();
+            // Nor does the field take the keyboard while the board is open, which Escape closes.
+            let free = !list && !self.board_open && !egui::Popup::is_any_open(ui.ctx());
+            if free && ui.memory(|m| m.focused().is_none() && m.top_modal_layer().is_none()) {
                 field.request_focus();
             }
             let wanted = self.landing_query.trim().to_lowercase();
-            let enter = ui.input(|i| i.key_pressed(egui::Key::Enter));
             let matches = |label: &str| wanted.is_empty() || label.to_lowercase().contains(&wanted);
             let mut rows: Vec<(String, &'static str, Landing)> = vec![];
             // The default agent first, the others when asked for by name.
