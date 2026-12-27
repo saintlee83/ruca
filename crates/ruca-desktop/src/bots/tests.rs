@@ -1110,3 +1110,33 @@ fn a_claude_bot_s_effort_and_fast_mode_are_for_its_model() -> io::Result<()> {
     assert_eq!((settings.effort, settings.fast), (None, false));
     Ok(())
 }
+
+#[test]
+fn bots_stay_under_the_pointer_and_move_once_it_leaves() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let (mut h, _, _, one, two) = setup(root.path())?;
+    let top = |h: &Window, name: &str| h.get_by_label(name).rect().top();
+    let chats = h.state().sessions.chats()?;
+    chats.open_bot_thread(one, "First")?;
+    let read = |h: &mut Window, bot| {
+        h.state_mut().bot_list.invalidate();
+        wait(h, |h| {
+            let rows = &h.state().bot_list.rows;
+            rows.iter()
+                .any(|row| row.bot.id == bot && !row.entries.is_empty())
+        });
+    };
+    read(&mut h, one);
+    assert!(top(&h, "Zebra") < top(&h, "Alpine"));
+    let at = h.get_by_label("Zebra").rect().center();
+    h.input_mut().events.push(egui::Event::PointerMoved(at));
+    h.run_steps(2);
+    std::thread::sleep(Duration::from_millis(5));
+    chats.open_bot_thread(two, "Second")?;
+    read(&mut h, two);
+    assert_eq!(h.get_by_label("Zebra").rect().center().y, at.y);
+    h.input_mut().events.push(egui::Event::PointerGone);
+    h.run_steps(2);
+    assert!(top(&h, "Alpine") < top(&h, "Zebra"));
+    Ok(())
+}

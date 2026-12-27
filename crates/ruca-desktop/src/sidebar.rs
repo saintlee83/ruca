@@ -5,6 +5,7 @@ mod along;
 mod card_drop;
 pub(crate) mod cleanup;
 pub(crate) mod display;
+pub(crate) mod held_order;
 mod options;
 pub(crate) mod palette;
 pub(crate) mod picked;
@@ -19,16 +20,17 @@ mod child_tests;
 mod deletion;
 mod details;
 #[cfg(test)]
-mod drop_tests;
+pub(crate) mod drop_tests;
 mod folder;
 mod force_delete;
 mod lineage;
 mod listings;
 pub(crate) mod marks;
 mod missing;
+mod naming_mark;
 pub(crate) mod project_badges;
 mod recent_tabs;
-mod saves;
+pub(crate) mod saves;
 pub(crate) mod sleeping;
 use lineage::nest;
 use project_badges::monogram;
@@ -205,6 +207,8 @@ enum Request {
 
 pub(crate) const REVEAL: &str = if cfg!(target_os = "macos") {
     "Reveal in Finder"
+} else if cfg!(windows) {
+    "Reveal in File Explorer"
 } else {
     "Show in file manager"
 };
@@ -428,7 +432,7 @@ pub(crate) struct Listing {
     /// A project without one, or one that could not be asked, has none.
     pub(crate) pulls: std::sync::Arc<ruca_workspace::github::sidebar::Reviews>,
     with_history: bool,
-    details: BTreeMap<PathBuf, ruca_workspace::lineage::WorkspaceDetails>,
+    pub(crate) details: BTreeMap<PathBuf, ruca_workspace::lineage::WorkspaceDetails>,
     pulls_at: Option<std::time::Instant>,
     pulls_job: Option<Job<ruca_workspace::github::sidebar::Reviews>>,
     /// Why the project's worktrees could not be read, when they could not.
@@ -530,19 +534,18 @@ pub(crate) fn now_ms() -> u64 {
 
 /// Keep the catalog order for ties and preserve sibling order when nesting.
 fn arrange<'a, T>(cards: &mut [(T, Card)], sort: Sort, project: impl Fn(&T) -> &'a str) {
+    let place = |c: &Card| {
+        let live = (c.unread, c.working, c.last_activity);
+        c.held.map_or(live, |k| (k.unread, k.working, k.latest))
+    };
     cards.sort_by(|(left, a), (right, b)| {
         let names = || a.title.to_lowercase().cmp(&b.title.to_lowercase());
-        let recent = || b.last_activity.cmp(&a.last_activity);
         (b.pinned && !b.repeated)
             .cmp(&(a.pinned && !a.repeated))
             .then_with(|| match sort {
-                Sort::Activity => b
-                    .unread
-                    .cmp(&a.unread)
-                    .then_with(|| b.working.cmp(&a.working))
-                    .then_with(recent),
+                Sort::Activity => place(b).cmp(&place(a)),
                 Sort::Name => names(),
-                Sort::Recent => recent(),
+                Sort::Recent => place(b).2.cmp(&place(a).2),
                 Sort::Project => project(left)
                     .to_lowercase()
                     .cmp(&project(right).to_lowercase())
@@ -557,6 +560,8 @@ struct Card<'a> {
     repeated: bool,
     asleep: bool,
     last_activity: Option<u64>,
+    /// What gives the card its place while the list keeps its order.
+    held: Option<held_order::Key>,
     title: &'a str,
     /// The branch under a custom name, or the directory the checkout lives in.
     detail: Option<&'a str>,
@@ -584,6 +589,8 @@ struct Card<'a> {
     deletable: bool,
     /// Why its deletion failed, shown on the card with Retry and Dismiss.
     notice: Option<&'a str>,
+    /// Why no agent could name it, and whether one is at that again.
+    unnamed: Option<(&'a str, bool)>,
     /// Its agent rows are folded under their summary.
     agents_folded: bool,
     /// How many ports listen from inside it, as last read.
@@ -606,6 +613,9 @@ enum CardHit {
     /// The notice's Retry and Dismiss.
     Retry,
     Dismiss,
+    /// Another try to name the workspace, or no more of them.
+    NameAgain,
+    KeepName,
     /// The summary that folds its agents.
     Agents,
 }
@@ -1082,6 +1092,7 @@ impl<'a> Card<'a> {
         Self {
             title,
             last_activity: None,
+            held: None,
             repeated: false,
             asleep: false,
             detail,
@@ -1100,6 +1111,7 @@ impl<'a> Card<'a> {
             folded: false,
             deletable: false,
             notice: None,
+            unnamed: None,
             agents_folded: false,
             ports: 0,
         }
@@ -1474,6 +1486,17 @@ fn worktree_card(
             Icon::BellOff,
             p.muted_foreground,
         );
+        right -= 18.0;
+    }
+    if let Some(unnamed) = card.unnamed {
+        let at = Rect::from_center_size(pos2(right - 6.0, y), vec2(16.0, 16.0));
+        let id = response.id.with("unnamed");
+        chosen = naming_mark::show(ui, p, (at, id), unnamed)
+            .map(|again| match again {
+                true => CardHit::NameAgain,
+                false => CardHit::KeepName,
+            })
+            .or(chosen);
         right -= 18.0;
     }
     if card.ports > 0 && right - left > 82. {
@@ -2534,6 +2557,7 @@ impl Desktop {
         let mut wake = false;
         let mut fold_children: Option<PathBuf> = None;
         let mut dismissed: Option<PathBuf> = None;
+        let (mut name_again, mut keep_name) = (None, None);
         let (mut retry_scan, mut revealed) = (false, false);
         let mut mute_change: Option<(String, bool)> = None;
         let mut leave_page = false;
@@ -2603,6 +2627,7 @@ impl Desktop {
                 }
             }
         }
+        self.hold_order(ui);
         let marks = project_marks(&self.projects);
         let multiple = project_badges::multiple(&self.projects, &self.settings.hidden_projects);
         // Out of `self` while the cards borrow it; put back after them.
@@ -2631,14 +2656,7 @@ impl Desktop {
         let mut rows = project_rows(&self.projects, &self.groups, &self.collapsed, &excluded);
         if self.settings.project_order_recent {
             by_recency(&mut rows, |index| {
-                let latest = self
-                    .listed(&self.projects[index])
-                    .0
-                    .iter()
-                    .filter_map(|w| self.last_activity(&w.path))
-                    .max()
-                    .unwrap_or_default();
-                u64::MAX - latest
+                u64::MAX - self.project_visited(&self.projects[index])
             });
         }
         let mut group_rects: Vec<(String, Rect)> = vec![];
@@ -2894,6 +2912,7 @@ impl Desktop {
                     card.ports = self.ports.live(&w.path).len();
                 }
                 let meta = metadata.get(&w.path);
+                card.unnamed = self.unnamed(project, w, meta);
                 let first = ordered_paths.insert((index, w.path.as_path()));
                 if first {
                     order.push((project.clone(), w.path.clone()));
@@ -3016,6 +3035,8 @@ impl Desktop {
                         dismissed = Some(w.path.clone());
                     }
                     Some(CardHit::Dismiss) => dismissed = Some(w.path.clone()),
+                    Some(CardHit::NameAgain) => name_again = Some(w.path.clone()),
+                    Some(CardHit::KeepName) => keep_name = Some((project.clone(), w.path.clone())),
                     Some(CardHit::Agents) => fold_children = Some(agents_key(&w.path, compact)),
                     None => {}
                 }
@@ -3621,6 +3642,12 @@ impl Desktop {
         }
         if let Some(path) = dismissed {
             self.card_notices.remove(&path);
+        }
+        if let Some(path) = name_again {
+            self.name_again(ui.ctx(), path);
+        }
+        if let Some((project, path)) = keep_name {
+            self.keep_made_up_name(project, path);
         }
         if retry_scan {
             self.listings_stale = true;
@@ -4586,6 +4613,7 @@ mod tests {
             title,
             detail: None,
             last_activity: None,
+            held: None,
             repeated: false,
             asleep: false,
             note: None,
@@ -4603,6 +4631,7 @@ mod tests {
             folded: false,
             deletable: false,
             notice: None,
+            unnamed: None,
             agents_folded: false,
             ports: 0,
         };
@@ -4740,6 +4769,7 @@ mod tests {
             title,
             detail: None,
             last_activity: None,
+            held: None,
             repeated: false,
             asleep: false,
             note: None,
@@ -4757,6 +4787,7 @@ mod tests {
             folded: false,
             deletable: false,
             notice: None,
+            unnamed: None,
             agents_folded: false,
             ports: 0,
         };

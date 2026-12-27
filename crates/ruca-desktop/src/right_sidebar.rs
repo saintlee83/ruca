@@ -4,6 +4,7 @@ mod activity_bar;
 pub(crate) mod file_copy;
 pub(crate) mod folder;
 pub(crate) mod put_back;
+mod reveal;
 pub(crate) mod steps;
 pub(crate) mod tree;
 pub(crate) mod tree_drag;
@@ -444,6 +445,7 @@ impl Desktop {
             Some(Activation::File(file)) => {
                 self.next = Some(Navigation::File(file));
             }
+            Some(Activation::Explorer(file)) => self.show_in_explorer(ctx, path, file),
             Some(Activation::Browser(file)) => {
                 self.open_page(&file, ctx);
             }
@@ -1077,6 +1079,14 @@ impl Desktop {
                 path,
                 name,
             });
+        }
+        if explorer.settled()
+            && let Some(path) = self.tree_sought.take()
+            && !listed(&path)
+        {
+            let why = "Dotfiles and ignored files can be hidden, and a large folder shows a part.";
+            let text = format!("{} is not listed here. {why}", path.display());
+            crate::toast::warning(ui.ctx(), text);
         }
         if empty_clicked {
             self.tree_selection.clear();

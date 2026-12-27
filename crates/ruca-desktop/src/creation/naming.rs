@@ -1,5 +1,6 @@
 //! Orca's names from the work: once the first prompt in a workspace without a name says what
 //! the work is, the Source Control agent names it and its branch, on a run of its own.
+mod retry;
 use super::{Desktop, egui, job::Job, toast};
 use crate::{
     Store,
@@ -10,9 +11,12 @@ use crate::{
     terminal::{Work, tells_work},
 };
 use ruca_sessions::Uuid;
-use ruca_workspace::auto_name::{Named, Target};
+use ruca_workspace::{
+    auto_name::{Named, Target},
+    redact,
+};
 use std::{
-    collections::HashSet,
+    collections::{HashMap, HashSet},
     io,
     path::{Path, PathBuf},
     sync::{
@@ -41,6 +45,8 @@ pub(crate) struct Naming {
     jobs: Vec<Job<Option<Named>>>,
     /// The workspaces being named, so that two prompts at once cost one request.
     busy: Arc<Mutex<HashSet<PathBuf>>>,
+    /// The first prompts of those that could not be named, to try again with.
+    told: Arc<Mutex<HashMap<PathBuf, String>>>,
     /// The setting was turned off, which ends the runs.
     off: Arc<AtomicBool>,
     /// A dialog goes by the branches as they are now, so names wait for its end.
@@ -63,13 +69,15 @@ impl Naming {
 enum First {
     Chat(ruca_sessions::Store, Uuid),
     Terminal(PathBuf, String),
+    /// It was sent before, and the user wants another try for this folder.
+    Again(ruca_sessions::Store, PathBuf),
 }
 
 impl First {
     fn folder(&self) -> io::Result<PathBuf> {
         match self {
             Self::Chat(sessions, id) => Ok(sessions.chats()?.info(*id)?.cwd),
-            Self::Terminal(folder, _) => Ok(folder.clone()),
+            Self::Terminal(folder, _) | Self::Again(_, folder) => Ok(folder.clone()),
         }
     }
 
@@ -77,6 +85,12 @@ impl First {
         match self {
             Self::Chat(sessions, id) => sessions.chats()?.work_prompt(id, tells_work),
             Self::Terminal(_, text) => Ok(Some(text).filter(|text| tells_work(text))),
+            Self::Again(sessions, folder) => match retry::first_work(&sessions, &folder)? {
+                None => Err(io::Error::other(
+                    "Ruca does not have its first prompt any more. Rename it, or send the first prompt of another chat or terminal.",
+                )),
+                text => Ok(text),
+            },
         }
     }
 }
@@ -101,12 +115,13 @@ struct Request {
     /// These wait for their setup, with messages that are not sent once the checkout changes.
     waiting: Vec<PathBuf>,
     busy: Arc<Mutex<HashSet<PathBuf>>>,
+    told: Arc<Mutex<HashMap<PathBuf, String>>>,
     off: Arc<AtomicBool>,
     hold: Arc<AtomicBool>,
 }
 
-fn locked(busy: &Mutex<HashSet<PathBuf>>) -> MutexGuard<'_, HashSet<PathBuf>> {
-    busy.lock().unwrap_or_else(PoisonError::into_inner)
+fn locked<T>(shared: &Mutex<T>) -> MutexGuard<'_, T> {
+    shared.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 impl Request {
@@ -126,13 +141,26 @@ impl Request {
     }
 
     fn name(self, folder: &Path) -> io::Result<Option<Named>> {
+        let again = matches!(self.first, First::Again(..));
         let Some(target) = Target::made_up(&self.store, folder) else {
-            return Ok(None);
+            return if again {
+                Err(io::Error::other(
+                    "This workspace has a name or a branch of its own now, so it stays as it is.",
+                ))
+            } else {
+                Ok(None)
+            };
         };
         let ask = || {
-            let Some(first) = self.first.text()? else {
+            let known = again.then(|| locked(&self.told).get(folder).cloned());
+            let first = match known.flatten() {
+                None => self.first.text()?,
+                known => known,
+            };
+            let Some(first) = first else {
                 return Ok(None);
             };
+            locked(&self.told).insert(folder.to_owned(), first.clone());
             let agent = self.agent.ok_or_else(|| {
                 io::Error::other(
                     "Install Claude or Codex, or choose the Source Control agent in Settings.",
@@ -155,9 +183,18 @@ impl Request {
             let line = line_in(&answer).unwrap_or_default();
             target.name(&self.store, &line)
         };
-        ask().map_err(|e| match e.kind() {
-            io::ErrorKind::Interrupted => e,
-            _ => io::Error::other(format!("Couldn’t name {}: {e}", target.original())),
+        let named = ask();
+        if let Ok(Some(_)) = named {
+            locked(&self.told).remove(folder);
+        }
+        named.map_err(|e| {
+            if e.kind() == io::ErrorKind::Interrupted {
+                return e;
+            }
+            let why: String = redact::shown(&e.to_string()).chars().take(300).collect();
+            // The card only lacks its mark when this cannot be kept.
+            let _ = target.failed_because(&self.store, why);
+            io::Error::other(format!("Couldn’t name {}: {e}", target.original()))
         })
     }
 }
@@ -187,6 +224,7 @@ impl Desktop {
             let splits = tabs.flat_map(|tabs| tabs.terminals_mut());
             let panes = splits.flat_map(Split::leaves_mut);
             panes.for_each(|pane| pane.forget_work());
+            locked(&self.workspace_naming.told).clear();
         }
         if on {
             for (folder, tabs) in &mut self.benches {
@@ -205,7 +243,7 @@ impl Desktop {
             for (first, own) in firsts {
                 let project = match &first {
                     First::Chat(_, id) => self.chat_project(*id),
-                    First::Terminal(folder, _) => self.rules_in(folder),
+                    First::Terminal(folder, _) | First::Again(_, folder) => self.rules_in(folder),
                 };
                 let agent = self.commit_agent_in(project);
                 // A custom command, which Ruca can't limit, only runs when the user does
@@ -213,15 +251,7 @@ impl Desktop {
                 if !own && agent.as_ref().is_some_and(|agent| agent.command.is_some()) {
                     continue;
                 }
-                let request = Request {
-                    store: self.store.clone(),
-                    first,
-                    agent,
-                    waiting: waiting.clone(),
-                    busy: self.workspace_naming.busy.clone(),
-                    off: self.workspace_naming.off.clone(),
-                    hold: self.workspace_naming.hold.clone(),
-                };
+                let request = self.name_request(first, agent, waiting.clone());
                 let job = Job::start(ctx, move || request.run());
                 self.workspace_naming.jobs.push(job);
             }
@@ -244,6 +274,24 @@ impl Desktop {
                 }
                 Ok(None) | Err(_) => {}
             }
+        }
+    }
+
+    fn name_request(
+        &self,
+        first: First,
+        agent: Option<CommitAgent>,
+        waiting: Vec<PathBuf>,
+    ) -> Request {
+        Request {
+            store: self.store.clone(),
+            first,
+            agent,
+            waiting,
+            busy: self.workspace_naming.busy.clone(),
+            told: self.workspace_naming.told.clone(),
+            off: self.workspace_naming.off.clone(),
+            hold: self.workspace_naming.hold.clone(),
         }
     }
 

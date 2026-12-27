@@ -86,6 +86,11 @@ mod window {
 
     impl Fixture {
         fn new() -> io::Result<Self> {
+            Self::drawn(false)
+        }
+
+        /// The window, with the cards of the sidebar or without.
+        fn drawn(cards: bool) -> io::Result<Self> {
             let root = tempfile::tempdir()?;
             let bin = root.path().join("bin");
             fs::create_dir(&bin)?;
@@ -105,7 +110,11 @@ mod window {
             app.agents = crate::offered(&app.installed_agents, &app.agent_preferences);
             app.settings.workspace_auto_name = true;
             let h = Harness::builder().build_state(
-                |ctx, app: &mut Desktop| {
+                move |ctx, app: &mut Desktop| {
+                    if cards {
+                        crate::sidebar::drop_tests::cards(ctx, app);
+                        app.finish_saves(ctx);
+                    }
                     app.name_workspaces(ctx, &[]);
                     app.load_listings(ctx);
                     toast::show(ctx, &mut None, false);
@@ -417,6 +426,186 @@ mod window {
         app.workspace_naming.finish();
         assert!(Target::made_up(&app.store, &at.path).is_some());
         f.settled();
+        Ok(())
+    }
+
+    const MARK: &str = "Couldn’t name this workspace";
+
+    /// A workspace whose first prompt got no name, with the mark on its card.
+    fn failed(cards: bool) -> io::Result<(Fixture, Workspace)> {
+        let mut f = Fixture::drawn(cards)?;
+        f.write("go", "");
+        let at = f.workspace("workspace-1")?;
+        f.send(&at, "Fix the login page", true)?;
+        f.settled();
+        if cards {
+            f.until(|f| f.h.query_by_label(MARK).is_some());
+        }
+        f.write("answer", "fix-it");
+        Ok((f, at))
+    }
+
+    fn again(f: &mut Fixture, at: &Workspace) {
+        let ctx = f.h.ctx.clone();
+        f.h.state_mut().name_again(&ctx, at.path.clone());
+        f.settled();
+        f.h.run_steps(2);
+    }
+
+    fn choose(f: &mut Fixture, item: &str) {
+        f.h.get_by_label(MARK).click();
+        f.h.run_steps(3);
+        f.h.get_by_label(item).click();
+        f.h.run_steps(2);
+    }
+
+    #[test]
+    fn a_card_says_why_it_has_no_name_and_try_again_gives_it_one() -> io::Result<()> {
+        use egui_kittest::kittest::NodeT;
+        let (mut f, at) = failed(true)?;
+        let mark = f.h.get_by_label(MARK);
+        let why = mark
+            .accesskit_node()
+            .data()
+            .description()
+            .map(str::to_owned);
+        let limit = "claude could not write a name: usage limit reached";
+        assert_eq!(why.as_deref(), Some(limit));
+        // The click is for the mark, not for the card under it.
+        mark.click();
+        f.h.run_steps(3);
+        assert!(f.h.state().next.is_none());
+        f.h.get_by_label(limit);
+        f.h.get_by_label("Try again").click();
+        f.h.run_steps(2);
+        f.settled();
+        assert_eq!(f.shown(&at), (Some("Fix it".into()), "fix-it".into()));
+        f.h.run_steps(2);
+        assert!(f.h.query_by_label(MARK).is_none());
+        let asked = fs::read_to_string(f.root.path().join("prompt"))?;
+        assert!(asked.contains("User request:\nFix the login page\n"));
+        Ok(())
+    }
+
+    #[test]
+    fn dismiss_ends_it_for_good() -> io::Result<()> {
+        let (mut f, at) = failed(true)?;
+        choose(&mut f, "Dismiss");
+        assert!(f.h.query_by_label(MARK).is_none());
+        let ctx = f.h.ctx.clone();
+        f.until(|f| Target::made_up(&f.h.state().store, &at.path).is_none());
+        f.h.state_mut().listings_stale = true;
+        f.until(|f| !f.h.state().listings_stale && f.h.state().listings_job.is_none());
+        f.h.run_steps(2);
+        assert!(f.h.query_by_label(MARK).is_none());
+        f.h.state_mut().name_again(&ctx, at.path.clone());
+        f.send(&at, "Fix the login page", true)?;
+        f.settled();
+        assert_eq!((f.runs(), f.shown(&at)), (1, (None, "workspace-1".into())));
+        Ok(())
+    }
+
+    #[test]
+    fn the_mark_shows_only_while_names_are_given_and_none_was_chosen() -> io::Result<()> {
+        let (mut f, at) = failed(true)?;
+        f.h.state_mut().settings.workspace_auto_name = false;
+        f.h.run_steps(2);
+        assert!(f.h.query_by_label(MARK).is_none());
+        f.h.state_mut().settings.workspace_auto_name = true;
+        f.h.run_steps(2);
+        f.h.get_by_label(MARK);
+        // While it is being named again there is nothing to choose.
+        let busy = f.h.state().workspace_naming.busy.clone();
+        locked(&busy).insert(at.path.clone());
+        f.h.run_steps(2);
+        assert!(f.h.query_by_label(MARK).is_none());
+        f.h.get_by_label("Naming this workspace…");
+        locked(&busy).clear();
+        let row = f.h.state_mut().metadata.entry(at.path.clone());
+        row.or_default().name = Some("Mine".into());
+        f.h.run_steps(2);
+        assert!(f.h.query_by_label(MARK).is_none());
+        Ok(())
+    }
+
+    #[test]
+    fn try_again_never_touches_a_name_or_a_branch_of_the_user() -> io::Result<()> {
+        let (mut f, at) = failed(false)?;
+        let app = f.h.state();
+        let project = app.project.clone().unwrap();
+        let name = |name: &str| Patch {
+            name: Some(name.into()),
+            ..Default::default()
+        };
+        // The window has not read any of it yet.
+        app.store.workspace_metadata(&project, &at, name("Mine"))?;
+        let kept = "This workspace has a name or a branch of its own now, so it stays as it is.";
+        again(&mut f, &at);
+        f.h.get_by_label(kept);
+        let app = f.h.state();
+        assert_eq!(
+            app.store.project_metadata(&project)?[&at.path]
+                .name
+                .as_deref(),
+            Some("Mine")
+        );
+        app.store.workspace_metadata(&project, &at, name(""))?;
+        let git = |args: &[&str]| {
+            let mut git = std::process::Command::new("git");
+            assert!(
+                git.current_dir(&at.path)
+                    .args(args)
+                    .status()
+                    .unwrap()
+                    .success()
+            );
+        };
+        git(&["switch", "-qc", "my-own"]);
+        again(&mut f, &at);
+        let rows = f.h.state().store.workspaces(&project, false)?;
+        let row = rows.iter().find(|w| w.path == at.path).unwrap();
+        assert_eq!((f.runs(), row.branch.as_deref()), (1, Some("my-own")));
+        // Back on its first branch it is one that nobody named.
+        git(&["switch", "-q", "workspace-1"]);
+        again(&mut f, &at);
+        assert_eq!((f.runs(), f.shown(&at).0), (2, Some("Fix it".into())));
+        Ok(())
+    }
+
+    #[test]
+    fn after_a_restart_the_first_message_of_its_chats_is_used() -> io::Result<()> {
+        let (mut f, at) = failed(false)?;
+        // A second chat, which has not said what it is about.
+        f.send(&at, "hi", true)?;
+        f.settled();
+        locked(&f.h.state().workspace_naming.told).clear();
+        again(&mut f, &at);
+        assert_eq!((f.runs(), f.shown(&at).0), (2, Some("Fix it".into())));
+        let asked = fs::read_to_string(f.root.path().join("prompt"))?;
+        assert!(asked.contains("User request:\nFix the login page\n"));
+
+        // One that worked in a terminal only has nothing to go by.
+        let other = f.workspace("workspace-2")?;
+        again(&mut f, &other);
+        f.h.get_by_label_contains("Couldn’t name workspace-2: Ruca does not have its first prompt");
+        assert_eq!((f.runs(), f.shown(&other).0), (2, None));
+        Ok(())
+    }
+
+    #[test]
+    fn a_workspace_that_waits_for_its_setup_is_not_renamed_on_try_again_either() -> io::Result<()> {
+        let (mut f, at) = failed(false)?;
+        let app = f.h.state_mut();
+        let target = Creating {
+            store: app.store.clone(),
+            project: app.project.clone().unwrap(),
+            workspace: at.clone(),
+            checkout: None,
+        };
+        app.waiting_setups.push(Waiting::never_ready(target));
+        again(&mut f, &at);
+        f.h.get_by_label("This workspace is still being set up. Try again then.");
+        assert_eq!((f.runs(), f.shown(&at).0), (1, None));
         Ok(())
     }
 }

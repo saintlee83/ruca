@@ -495,6 +495,26 @@ fn a_section_folds_keeps_its_draft_and_opens_its_own_workspace_and_diff() -> io:
 }
 
 #[test]
+fn a_change_in_an_attached_repository_is_shown_in_the_explorer_of_its_own_workspace()
+-> io::Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let (mut h, folder) = attached_pair(tmp.path())?;
+    wait(&mut h, "api · main, 2 changes");
+    wait(&mut h, "web · main, 2 changes");
+    let mut rows = h.query_all_by_label("both.txt");
+    rows.nth(1).unwrap().click_secondary();
+    drop(rows);
+    h.run_steps(3);
+    h.get_by_label("Open in File Explorer").click();
+    h.run_steps(4);
+    let app = h.state();
+    assert_eq!(app.workspace, Some(folder.join("web")));
+    assert!(app.activity == Activity::Explorer);
+    assert_eq!(app.tree_selection, [PathBuf::from("both.txt")]);
+    Ok(())
+}
+
+#[test]
 fn a_missing_or_merging_repository_says_so_in_its_own_section() -> io::Result<()> {
     let tmp = tempfile::tempdir()?;
     let (app, folder) = attached_app(tmp.path())?;
