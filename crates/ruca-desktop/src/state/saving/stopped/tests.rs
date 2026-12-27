@@ -21,7 +21,7 @@ fn saved(root: &Path) -> io::Result<(Window, PathBuf)> {
 }
 
 /// Changes something in the window and saves.
-fn change(h: &mut Window, zoom: u32) {
+fn change(h: &mut Window, zoom: u16) {
     let ctx = h.ctx.clone();
     h.state_mut().settings.browser_default_zoom = zoom;
     h.state_mut().save_state(&ctx);
@@ -39,7 +39,7 @@ fn later(h: &mut Window) {
     h.run_steps(2);
 }
 
-fn zoom(profile: &Path, name: &str) -> u32 {
+fn zoom(profile: &Path, name: &str) -> u16 {
     let saved: Saved = serde_json::from_slice(&fs::read(profile.join(name)).unwrap()).unwrap();
     saved.settings.browser_default_zoom
 }

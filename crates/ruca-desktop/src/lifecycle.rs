@@ -311,7 +311,7 @@ mod tests {
     }
 
     #[test]
-    fn cancelling_dirty_window_close_or_restart_keeps_the_editor_visible() -> io::Result<()> {
+    fn cancelling_dirty_window_close_restart_or_quit_keeps_the_editor_visible() -> io::Result<()> {
         let temp = tempfile::tempdir()?;
         let mut h = crate::tests::window(temp.path())?;
         let app = h.state_mut();
@@ -323,9 +323,9 @@ mod tests {
             .reveal(Tab::File("notes".into()));
         app.explorer.as_mut().unwrap().documents[0].text = "unfinished".into();
         assert!(request_close(&mut h));
-        for restart in [false, true] {
-            if restart {
-                h.state_mut().next = Some(Navigation::Restart);
+        for next in [None, Some(Navigation::Restart), Some(Navigation::Quit)] {
+            if next.is_some() {
+                h.state_mut().next = next;
             }
             h.run_steps(3);
             h.get_by_label("Unsaved Changes");
@@ -342,6 +342,11 @@ mod tests {
                 b"local-only"
             );
         }
+        h.state_mut().explorer.as_mut().unwrap().documents[0].discard();
+        h.state_mut().next = Some(Navigation::Quit);
+        h.run_steps(1);
+        assert!(h.state().window_close == WindowClose::Exit);
+        assert!(!request_close(&mut h));
         Ok(())
     }
 

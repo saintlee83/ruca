@@ -30,7 +30,7 @@ fn changed() -> io::Error {
 pub(super) struct Recovery {
     original: Option<Version>,
     dialog: Option<Dialog>,
-    applied: bool,
+    pub(super) applied: bool,
 }
 
 impl Recovery {
