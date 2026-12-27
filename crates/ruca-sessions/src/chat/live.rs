@@ -4,10 +4,13 @@
 //! None of it goes into the turn. Whatever reads answers takes those for what the agent said, and
 //! every write to the chats has every window read its chat again. It goes to a file of the turn's
 //! own session instead, which a window follows: a line that tells the file from the one before it,
-//! then one [`Op`] a line. The turn's worker adds to it at a steady pace. Once a message is whole it
+//! then one `Op` a line. The turn's worker adds to it at a steady pace. Once a message is whole it
 //! goes into the turn, and only then out of here, so that it is always in one of the two.
+//!
+//! Gemini and Copilot do not tell where a message ends. Once their turn is over, all they wrote is
+//! its answer, however it ended.
 use super::{
-    Provider, RESULT_LIMIT, Store, claude_said, outputs,
+    Chats, Provider, RESULT_LIMIT, Store, claude_said, db_err, outputs, params,
     steps::{self, Step},
     timing::{THOUGHT, wordless},
 };
@@ -184,6 +187,21 @@ impl Live {
         Some(said)
     }
 
+    /// The unfinished message of an agent that does not tell where one ends. Once its turn is over
+    /// that is a part of the answer.
+    fn endless(&self) -> Option<&str> {
+        match &*self.messages {
+            [(id, text)] if id == REPLY && !text.trim().is_empty() => Some(text),
+            _ => None,
+        }
+    }
+
+    /// Whether `answer` ends in such a message.
+    pub fn cut(&self, answer: &str) -> bool {
+        self.endless()
+            .is_some_and(|text| answer.get(self.after..) == Some(text))
+    }
+
     /// A step the agent is still at, with what is known of its words or its output by now.
     pub fn step(&self, step: &Step) -> Option<Step> {
         if step.ended_ms.is_some() || step.failed {
@@ -301,6 +319,21 @@ impl Reader {
 /// the folder with the chat database.
 pub(super) fn forget(sessions: &Path, turn: &str) {
     let _ = fs::remove_file(sessions.join(turn).join(FILE));
+}
+
+/// Gives a turn whose worker died what its agent wrote, as the worker does at the end.
+pub(super) fn rescue(chats: &Chats, turn: &str) -> io::Result<()> {
+    let mut reader = Reader::at(&chats.store.root.join(turn));
+    reader.read();
+    if let Some(text) = reader.live.endless() {
+        let sql =
+            "UPDATE turns SET answer=answer||? WHERE session=? AND length(CAST(answer AS BLOB))=?";
+        chats
+            .db
+            .execute(sql, params![text, turn, reader.live.after as u64])
+            .map_err(db_err)?;
+    }
+    Ok(())
 }
 
 /// Whether a turn failed because its Claude has no partial messages, as before 1.0.109. It says so

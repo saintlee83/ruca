@@ -142,6 +142,7 @@ elif do[0] == "twice":
     say("the whole", _meta={"retry": True, "reset": True})
     say(" answer")
 elif do[0] == "breaks":
+    Path("worker").write_text(str(os.getppid()))
     say("Let me ")
     say("look. ")
     tool("tool_call", "completed", "read_file", title="a", kind="read", locations=[], content=[])

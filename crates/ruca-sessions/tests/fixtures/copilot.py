@@ -175,6 +175,7 @@ while True:
             Path("waiting").write_text(str(os.getpid()))
             time.sleep(600)
         if text == "breaks":
+            Path("worker").write_text(str(os.getppid()))
             say("Half a ")
             say("sentence")
             while not Path("go").exists():

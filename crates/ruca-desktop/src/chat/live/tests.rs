@@ -292,6 +292,25 @@ fn a_reply_that_broke_off_is_shown_as_one_and_answers_nothing() -> io::Result<()
 }
 
 #[test]
+fn a_reply_that_broke_off_within_its_answer_is_told_as_cut_off() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let (mut h, turn) = window(root.path())?;
+    // Gemini and Copilot do not tell where a message ends.
+    turn.says("reply", "Half a sen");
+    until(&mut h, "the words", |h| count(h, "Half a sen") == 1);
+    turn.set("failed", "Half a sen", &[]);
+    until(&mut h, "the end", |h| {
+        assert_eq!(count(h, "Half a sen"), 1);
+        count(h, "cut off") == 1
+    });
+    // One that went on to say more is no such reply.
+    turn.set("failed", "Half a sentence.", &[]);
+    until(&mut h, "all of it", |h| count(h, "Half a sentence.") == 1);
+    assert_eq!(count(&h, "cut off"), 0);
+    Ok(())
+}
+
+#[test]
 fn thinking_and_output_grow_where_they_stand_once_complete() -> io::Result<()> {
     let root = tempfile::tempdir()?;
     let (mut h, turn) = window(root.path())?;

@@ -44,6 +44,7 @@ echo '{"type":"result","subtype":"success","is_error":false,'$s',"result":"and h
 
 /// Says all of its first message, and then breaks off in the next.
 const GEMINI: &str = r#"#!/bin/sh
+echo $PPID > worker
 case "$*" in *--acp*) exit 1 ;; esac
 cat > /dev/null
 echo '{"type":"init","session_id":"06bfdde7-a6b2-4dff-8f25-afb7eae5ca80"}'
@@ -113,54 +114,65 @@ fn opencode_tells_of_its_words_and_of_what_its_command_prints() -> io::Result<()
 }
 
 #[test]
-fn what_gemini_did_not_finish_is_no_answer() -> io::Result<()> {
+fn what_gemini_had_not_finished_is_kept_however_its_turn_ends() -> io::Result<()> {
     if env::var_os("RUCA_LIVE_FIXTURE").is_some() {
         return cut_off(Provider::Gemini);
     }
-    let name = "what_gemini_did_not_finish_is_no_answer";
+    let name = "what_gemini_had_not_finished_is_kept_however_its_turn_ends";
     alone(name, "gemini", include_str!("fixtures/gemini.py"))?;
     // Without its protocol, too.
     alone(name, "gemini", GEMINI)
 }
 
 #[test]
-fn what_copilot_did_not_finish_is_no_answer() -> io::Result<()> {
+fn what_copilot_had_not_finished_is_kept_however_its_turn_ends() -> io::Result<()> {
     if env::var_os("RUCA_LIVE_FIXTURE").is_some() {
         return cut_off(Provider::Copilot);
     }
-    let name = "what_copilot_did_not_finish_is_no_answer";
+    let name = "what_copilot_had_not_finished_is_kept_however_its_turn_ends";
     alone(name, "copilot", include_str!("fixtures/copilot.py"))
 }
 
-/// These send their words without telling where a message ends.
+/// These send their words without telling where a message ends. Whoever reads the answer alone
+/// gets all of them once the turn is over, also if its worker died.
 fn cut_off(provider: Provider) -> io::Result<()> {
     let dir = env::current_dir()?;
     let store = Store::at(&dir.join("profile"))?;
     let chats = store.chats()?;
-    let id = chats.create(&dir, provider)?;
-    chats.send(id, "breaks", Path::new(env!("CARGO_BIN_EXE_ruca-session")))?;
-    let last = || io::Result::Ok(chats.history(id, None, 1)?.pop().unwrap());
-    let mut reader = Reader::new(&store, last()?.session);
-    let mut half = |turn: &Turn| {
+    for died in [false, true] {
+        let _ = fs::remove_file("go");
+        let id = chats.create(&dir, provider)?;
+        chats.send(id, "breaks", Path::new(env!("CARGO_BIN_EXE_ruca-session")))?;
+        let last = || io::Result::Ok(chats.history(id, None, 1)?.pop().unwrap());
+        let mut reader = Reader::new(&store, last()?.session);
+        let whole = until("the half", || {
+            reader.read();
+            let turn = last()?;
+            assert!(at_work(&turn), "{:?}", turn.error);
+            assert!(!turn.answer.contains("Half"));
+            let reply = reader.live().reply(&turn.answer).unwrap_or_default();
+            let there = !turn.answer.is_empty() && reply.ends_with("Half a sentence");
+            Ok(there.then_some(turn.answer))
+        })?;
+        if died {
+            let worker = fs::read_to_string("worker")?.trim().parse().unwrap();
+            assert_eq!(unsafe { libc::kill(worker, libc::SIGKILL) }, 0);
+        }
+        fs::write("go", "")?;
+        let turn = until(
+            "its end",
+            || Ok(Some(last()?).filter(|turn| !at_work(turn))),
+        )?;
+        let state = if died { "interrupted" } else { "failed" };
+        assert_eq!(turn.state, state, "{:?}", turn.error);
+        let half = turn.answer.strip_prefix(&whole).map(str::trim);
+        assert_eq!(half, Some("Half a sentence"));
+        // Once, and known as what it is.
+        assert_eq!(last()?.answer, turn.answer);
         reader.read();
-        let reply = reader.live().reply(&turn.answer);
-        let more = reply.as_ref()?.strip_prefix(&turn.answer)?;
-        Some(more.trim() == "Half a sentence")
-    };
-    let first = until("the half", || {
-        let turn = last()?;
-        assert!(at_work(&turn), "{:?}", turn.error);
-        assert!(!turn.answer.contains("Half"));
-        let there = !turn.answer.is_empty() && half(&turn) == Some(true);
-        Ok(there.then_some(turn.answer))
-    })?;
-    fs::write("go", "")?;
-    let turn = until(
-        "its end",
-        || Ok(Some(last()?).filter(|turn| !at_work(turn))),
-    )?;
-    assert_eq!((&*turn.state, &turn.answer), ("failed", &first));
-    assert_eq!(half(&turn), Some(true));
+        assert!(reader.live().cut(&turn.answer));
+        assert_eq!(reader.live().reply(&turn.answer), None);
+    }
     Ok(())
 }
 

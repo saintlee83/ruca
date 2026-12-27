@@ -697,9 +697,9 @@ impl Chats {
             }
             Ok(())
         });
-        // What it had not finished when it broke off stays in `live`.
-        let result = outcome?;
+        // Also what it had not finished when it broke off: nothing tells where a message ends.
         store(&answer)?;
+        let result = outcome?;
         match result["stopReason"].as_str() {
             Some("end_turn") if answer.trim().is_empty() && taken.is_empty() => {
                 return Err(invalid("Gemini ended its turn without an answer"));

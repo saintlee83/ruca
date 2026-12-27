@@ -215,10 +215,9 @@ fn a_message_is_sent_once_whichever_way_it_goes() -> io::Result<()> {
             assert_eq!(f.lines("reached").pop().unwrap()["thread"], NEW);
             // Once it was sent it goes no other way.
             let before = f.lines("reached").len();
-            // What it had not finished is no answer.
-            for prompt in ["die", "die:late"] {
+            for (prompt, answer) in [("die", ""), ("die:late", "Some words")] {
                 let turn = f.turn(prompt)?;
-                assert_eq!((&*turn.state, &*turn.answer), ("failed", ""));
+                assert_eq!((&*turn.state, &*turn.answer), ("failed", answer));
                 assert!(turn.error.unwrap().contains("Crashed: a reason"));
             }
             assert_eq!(f.lines("reached").len(), before + 2);
@@ -259,7 +258,7 @@ fn the_answer_holds_what_gemini_said_and_not_its_notices() -> io::Result<()> {
             let turn = f.turn("mode:plan")?;
             assert_eq!(said(&turn), ("completed", "Before and after", ""));
             let turn = f.turn("mode:yolo")?;
-            assert_eq!((&*turn.state, &*turn.answer), ("failed", ""));
+            assert_eq!((&*turn.state, &*turn.answer), ("failed", "Before"));
             assert!(turn.error.unwrap().contains("more rights than you chose"));
             assert!(!f.dir.join("made").exists(), "it went on");
             for (reason, why) in [

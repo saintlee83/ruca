@@ -2441,7 +2441,7 @@ impl Chat {
                                             }
                                         },
                                     );
-                                    if unfinished && !running {
+                                    if !running && (unfinished || self.live.cut(stored)) {
                                         ui.weak("The reply was cut off here.");
                                     }
                                     // The name does not change with each word that comes.

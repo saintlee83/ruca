@@ -700,6 +700,7 @@ impl Chats {
                 Err(e) => return Err(e),
             };
             if ended {
+                live::rescue(self, &sid)?;
                 self.db.execute("UPDATE turns SET state='interrupted',error=? WHERE session=? AND state IN ('queued','running')",[WORKER_DIED,&sid]).map_err(db_err)?;
                 let _ = images::cleanup(&self.store.root.join(sid));
             }
@@ -1778,8 +1779,7 @@ impl Chats {
                 if ty == "result" {
                     settled = answer.len();
                 }
-                // Gemini's message is whole once it does something else. What a turn that breaks off
-                // had not finished stays in `live`.
+                // Gemini's message is whole once it does something else.
                 if answer_dirty
                     && (provider != Provider::Gemini || matches!(ty, "tool_use" | "result"))
                 {
@@ -1821,6 +1821,9 @@ impl Chats {
         if steers && read_out {
             // The turn is over and nothing was said of them, so they were not read.
             self.return_unread_steers(sid)?;
+        }
+        if answer_dirty {
+            store_answer(&answer)?;
         }
         if cut && !over {
             return Err(stopped::died());

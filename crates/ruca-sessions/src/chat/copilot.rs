@@ -694,9 +694,9 @@ impl Chats {
             }
             Ok(())
         });
-        // What it had not finished when it broke off stays in `live`.
-        let result = outcome?;
+        // Also what it had not finished when it broke off: nothing tells where a message ends.
         store(&answer)?;
+        let result = outcome?;
         save(&mut saved)?;
         match result["stopReason"].as_str() {
             Some("end_turn") => Ok(()),

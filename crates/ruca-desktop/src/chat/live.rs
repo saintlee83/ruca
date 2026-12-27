@@ -187,6 +187,12 @@ impl Lives {
     pub(super) fn of(&self, turn: &Turn) -> Option<&Turn> {
         self.shown.get(&turn.session)
     }
+
+    /// Whether an ended turn has an unfinished message in its answer.
+    pub(super) fn cut(&self, turn: &Turn) -> bool {
+        let live = self.broken.get(&turn.session);
+        live.is_some_and(|live| live.cut(&turn.answer))
+    }
 }
 
 fn with(turn: &Turn, live: &Live) -> Option<Turn> {
