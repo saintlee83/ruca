@@ -4366,8 +4366,13 @@ impl Desktop {
                 let second = tabs.in_group(front);
                 self.new_terminal_in_group(ctx, workspace, second);
             }
-            (Command::NewBrowser, _) => tabs.reveal(Tab::new_browser()),
-            (Command::NewBrowserSplitRight, _) => tabs.new_browser_split_right(),
+            (Command::NewBrowser, _) => {
+                let tab = tabs.new_browser(&self.settings.browser_home_page);
+                tabs.reveal(tab);
+            }
+            (Command::NewBrowserSplitRight, _) => {
+                tabs.new_browser_split_right(&self.settings.browser_home_page);
+            }
             (Command::CloseTab, Some(pane)) if !single(tabs.front()) => {
                 self.close_pane(&workspace, pane);
             }
@@ -4607,11 +4612,11 @@ impl Desktop {
                 .or_default()
                 .reveal(Tab::new_chat()),
             Some(Landing::Terminal) => self.new_terminal_in_group(ui.ctx(), path, false),
-            Some(Landing::Browser) => self
-                .benches
-                .entry(path)
-                .or_default()
-                .reveal(Tab::new_browser()),
+            Some(Landing::Browser) => {
+                let tabs = self.benches.entry(path).or_default();
+                let tab = tabs.new_browser(&self.settings.browser_home_page);
+                tabs.reveal(tab);
+            }
             Some(Landing::Markdown) => self.new_markdown_in_group(&path, false),
             Some(Landing::File(file)) => self.next = Some(Navigation::File(file)),
             None => {}

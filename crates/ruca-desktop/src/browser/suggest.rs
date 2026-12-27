@@ -378,7 +378,7 @@ pub(super) struct Suggest {
 }
 
 impl Suggest {
-    fn open(&self) -> bool {
+    pub(super) fn open(&self) -> bool {
         !self.rows.is_empty()
     }
 
@@ -576,8 +576,18 @@ impl Suggest {
     }
 }
 
+/// Whether all of a field's `text` is selected.
+#[cfg(target_os = "macos")]
+pub(super) fn all_selected(ctx: &Context, field: Id, text: &str) -> bool {
+    let range = TextEdit::load_state(ctx, field).and_then(|state| state.cursor.char_range());
+    range.is_some_and(|range| {
+        let (a, b) = (range.primary.index, range.secondary.index);
+        (a.min(b), a.max(b)) == (0, text.chars().count())
+    })
+}
+
 /// Selects the end of a field's text from the character `from`, or puts the caret there.
-fn select(ctx: &Context, field: Id, from: usize, text: &str) {
+pub(super) fn select(ctx: &Context, field: Id, from: usize, text: &str) {
     use egui::text::{CCursor, CCursorRange};
     let end = text.chars().count();
     let mut state = TextEdit::load_state(ctx, field).unwrap_or_default();

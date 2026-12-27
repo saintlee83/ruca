@@ -407,7 +407,10 @@ impl Desktop {
                 self.new_terminal_in_group(ctx, workspace.to_owned(), second);
                 return;
             }
-            Action::Item("browser") => Tab::new_browser(),
+            Action::Item("browser") => {
+                let tabs = self.benches.entry(workspace.to_owned()).or_default();
+                tabs.new_browser(&self.settings.browser_home_page)
+            }
             Action::Item("chat") => Tab::new_chat(),
             Action::Item("changes") => Tab::Changes,
             Action::Item("markdown-new") => {

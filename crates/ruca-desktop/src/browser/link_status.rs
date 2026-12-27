@@ -33,11 +33,28 @@ fn destination(raw: &str, local: bool) -> Option<Url> {
     servable(&path).then_some(url)
 }
 
-fn paint(ui: &Ui, area: Rect, url: Option<&Url>, local: bool) {
+/// Takes the strip off the bottom of a page's `place`, unless that leaves the page too little.
+#[cfg(target_os = "macos")]
+pub(super) fn strip(place: &mut Rect) -> Option<Rect> {
+    if place.height() < HEIGHT * 2. {
+        return None;
+    }
+    let area = place.with_min_y(place.bottom() - HEIGHT);
+    place.set_bottom(area.top());
+    Some(area)
+}
+
+pub(super) fn ground(ui: &Ui, area: Rect) -> egui::Painter {
     let p = theme::palette(ui.ctx());
     let painter = ui.painter().with_clip_rect(area);
     painter.rect_filled(area, 0, p.frame());
     painter.hline(area.x_range(), area.top(), p.hairline());
+    painter
+}
+
+fn paint(ui: &Ui, area: Rect, url: Option<&Url>, local: bool) {
+    let p = theme::palette(ui.ctx());
+    let painter = ground(ui, area);
     let label = match url {
         Some(target) => target.as_str(),
         None if local => "Workspace preview",
@@ -117,7 +134,7 @@ pub(super) fn start_page(ui: &Ui, bounds: Rect, hovered: Option<&Url>) {
 
 #[cfg(target_os = "macos")]
 mod embedded {
-    use super::{HEIGHT, Rect, Ui, Url, destination, egui, paint};
+    use super::{Rect, Ui, Url, destination, egui, paint};
     use block2::RcBlock;
     use objc2::{MainThreadOnly, runtime::AnyObject, sel};
     use objc2_foundation::{NSError, NSObjectProtocol, NSString};
@@ -144,13 +161,8 @@ mod embedded {
             *self = Self::default();
         }
 
-        pub fn strip(&self, ui: &Ui, place: &mut Rect, local: bool) {
-            if place.height() < HEIGHT * 2. {
-                return;
-            }
-            let area = place.with_min_y(place.bottom() - HEIGHT);
+        pub fn show(&self, ui: &Ui, area: Rect, local: bool) {
             paint(ui, area, self.shown.as_ref(), local);
-            place.set_bottom(area.top());
         }
 
         pub fn sample(

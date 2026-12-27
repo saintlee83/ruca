@@ -21,6 +21,7 @@ pub(crate) use preview::html;
 mod favicon;
 #[cfg(target_os = "macos")]
 mod find;
+pub(crate) mod home;
 #[cfg(target_os = "macos")]
 pub(crate) mod idle;
 #[cfg(target_os = "macos")]
@@ -33,6 +34,7 @@ mod page_menu;
 mod printing;
 #[cfg(target_os = "macos")]
 mod recovery;
+mod slow;
 mod suggest;
 #[cfg(target_os = "macos")]
 mod upload;
@@ -328,9 +330,15 @@ fn typed(input: &str, engine: &str) -> io::Result<Url> {
     Ok(search_address(input, engine))
 }
 
-/// The address that `input` is, read as the address bar reads it, for the jump palette, where
-/// most of what is typed is a name. Words to search for are none, and as in Orca neither is what
-/// is as well a branch, such as `fix/login`, or a file, such as `setup.py`.
+/// The address that `input` is, read as the address bar reads it. Words to search for are none.
+fn named_address(input: &str) -> Option<Url> {
+    let input = input.trim();
+    let url = typed(input, "").ok()?;
+    (url != search_address(input, "")).then_some(url)
+}
+
+/// The address `input` names in the jump palette, where most of what is typed is a name. As in
+/// Orca, what is as well a branch, such as `fix/login`, or a file, such as `setup.py`, is none.
 /// shortcut: Orca knows all endings a site can have, so `App.vue` is offered here and not there,
 /// add the list if that gets in the way.
 pub(crate) fn typed_address(input: &str) -> Option<Url> {
@@ -338,10 +346,7 @@ pub(crate) fn typed_address(input: &str) -> Option<Url> {
         "css", "html", "js", "jsx", "json", "md", "py", "toml", "ts", "tsx", "yaml", "yml",
     ];
     let input = input.trim();
-    let url = typed(input, "").ok()?;
-    if url == search_address(input, "") {
-        return None;
-    }
+    let url = named_address(input)?;
     let host = url.host_str()?;
     let end = host.rsplit('.').next().unwrap_or_default();
     let single = !host.contains(['.', ':']) && host != "localhost" && url.port().is_none();
@@ -504,7 +509,10 @@ enum Told {
     Captured(u64, Option<Vec<u8>>),
     /// Where the elements with notes are now.
     Tracked(u64, Option<String>),
-    Provisional(Option<String>),
+    /// A page is on its way, and whether it answers a form.
+    Provisional(Option<String>, bool),
+    /// Its server sent it on to another address.
+    Redirected(Option<String>, bool),
     Started(String),
     Finished(String),
     Title(String),
@@ -820,7 +828,7 @@ pub struct Browser {
     #[cfg(target_os = "macos")]
     failure: Option<recovery::Failure>,
     #[cfg(target_os = "macos")]
-    pending: Option<Url>,
+    pending: Option<slow::Pending>,
     #[cfg(target_os = "macos")]
     explicit: Option<Url>,
     /// The page is loading.
@@ -1377,10 +1385,11 @@ impl Browser {
             place.set_top(line.bottom());
             ui.ctx().request_repaint();
         }
-        if has_page {
-            self.page
-                .hover
-                .strip(ui, &mut place, self.local_root.is_some());
+        if has_page
+            && let Some(strip) = link_status::strip(&mut place)
+            && !self.slow_notice(ui, strip)
+        {
+            self.page.hover.show(ui, strip, self.local_root.is_some());
         }
         // A viewport size draws the page at it, centered, as far as the tab has room.
         let place = match self.viewport {
@@ -1483,7 +1492,14 @@ impl Browser {
             }
             let enter =
                 !composing && field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-            let open = controls::primary_button(ui, true, "Open browser window").clicked();
+            let open = ui
+                .horizontal(|ui| {
+                    let open = controls::primary_button(ui, true, "Open browser window").clicked();
+                    self.wants_settings =
+                        controls::ghost_button(ui, true, "Browser Settings…").clicked();
+                    open
+                })
+                .inner;
             if enter || open {
                 self.error = typed(&self.url, &self.engine)
                     .and_then(|url| self.launch(url, ui.ctx().clone()))
@@ -1530,6 +1546,14 @@ fn window_title(url: &Url) -> String {
     format!("ruca Browser — {name}")
 }
 
+/// What a page tells the window it has to itself.
+enum Heard {
+    /// It came, or its load ended without it, and the title for it, if it has an address to show.
+    Page(Option<String>),
+    /// The first page had its time to come.
+    Slow,
+}
+
 pub fn run() -> Result<(), Box<dyn std::error::Error>> {
     let mut input = String::new();
     let mut start = io::stdin().lock().take(2 * 8194);
@@ -1545,10 +1569,9 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
         }
         _ => (address(first)?, None),
     };
-    let events = EventLoopBuilder::<String>::with_user_event().build();
-    let window = WindowBuilder::new()
-        .with_title(window_title(&url))
-        .build(&events)?;
+    let events = EventLoopBuilder::<Heard>::with_user_event().build();
+    let mut title = window_title(&url);
+    let window = WindowBuilder::new().with_title(&title).build(&events)?;
     let proxy = events.create_proxy();
     // The app lists the downloads. Once it is gone, or its tab, none start.
     let tell = |event| downloads::ask(&event, io::stdout().lock(), io::stdin().lock());
@@ -1567,13 +1590,20 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
             }
             #[cfg(not(target_os = "macos"))]
             let _ = event;
-            if let Ok(u) = Url::parse(&s)
-                && may_visit(&s, local)
-                && !inline(&s)
-            {
-                let _ = proxy.send_event(window_title(&u));
-            }
+            let shown = Url::parse(&s).ok();
+            let shown = shown.filter(|_| may_visit(&s, local) && !inline(&s));
+            let _ = proxy.send_event(Heard::Page(shown.as_ref().map(window_title)));
         });
+    // Only of the first page is it sure that the window waits for it: on Linux wry does not say
+    // whether a later address is a page's or a frame's. On macOS it does not tell of a load that
+    // failed, so a window would go on waiting.
+    if !local && cfg!(not(target_os = "macos")) {
+        let late = events.create_proxy();
+        std::thread::spawn(move || {
+            std::thread::sleep(slow::AFTER);
+            let _ = late.send_event(Heard::Slow);
+        });
+    }
     #[cfg(target_os = "linux")]
     let webview = {
         use tao::platform::unix::WindowExtUnix;
@@ -1593,6 +1623,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
             clicked: Box::new(native::clicks(&webview)),
             local,
             alone: true,
+            form: Default::default(),
         });
         (
             links::RucaBrowserLinks::install(&webview, host.clone()),
@@ -1600,6 +1631,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
             window_menu::install(&webview),
         )
     };
+    let mut waiting = true;
     events.run(move |event, _, flow| {
         let _ = &webview;
         // WebKit holds its delegates weakly, and so does the menu.
@@ -1607,7 +1639,17 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
         let _ = &asked;
         *flow = ControlFlow::Wait;
         match event {
-            Event::UserEvent(title) => window.set_title(&title),
+            Event::UserEvent(Heard::Page(page)) => {
+                waiting = false;
+                if let Some(page) = page {
+                    title = page;
+                }
+                window.set_title(&title);
+            }
+            // It may as well ask for a sign-in now, so the title does not say who keeps it.
+            Event::UserEvent(Heard::Slow) if waiting => {
+                window.set_title(&format!("{title} has not loaded yet"));
+            }
             Event::WindowEvent {
                 event: WindowEvent::CloseRequested,
                 ..

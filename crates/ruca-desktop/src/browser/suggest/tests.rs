@@ -921,7 +921,7 @@ mod embedded {
         let entry = |url: &str, title: &str, count| (url.to_owned(), title.to_owned(), count);
         let one = "https://one.example/";
         // Asked for, and not shown yet.
-        send(&mut tab, vec![Told::Provisional(Some(one.into()))]);
+        send(&mut tab, vec![Told::Provisional(Some(one.into()), false)]);
         assert!(pages().is_empty());
         let title = |text: &str| Told::Title(text.into());
         send(
@@ -943,7 +943,7 @@ mod embedded {
         send(
             &mut tab,
             vec![
-                Told::Provisional(Some(one.into())),
+                Told::Provisional(Some(one.into()), false),
                 title("(1) Next"),
                 Told::Failed {
                     url: Some("https://gone.example/".into()),
