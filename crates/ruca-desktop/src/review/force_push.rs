@@ -4,7 +4,7 @@ use super::*;
 use ruca_workspace::index::{
     remote::{
         Online,
-        force::{self, NAMED, Plan},
+        force::{self, Counterpart, NAMED, Plan},
     },
     staged_changes,
 };
@@ -22,22 +22,102 @@ impl Drop for Waiting {
     }
 }
 
-/// The force push asked for, with a commit before it or on its own.
-struct Asked {
-    _waiting: Waiting,
-    commits: bool,
-    reading: Option<Job<Planned>>,
-    plan: Option<Result<Planned, String>>,
+/// What a dialog is to name before it can be confirmed, which a worker reads.
+pub(super) struct Asked<T> {
+    reading: Option<Job<T>>,
+    plan: Option<Result<T, String>>,
     /// Cancel takes the focus as the dialog opens, so that Enter does not confirm by accident.
     focus: bool,
 }
 
+impl<T> Asked<T> {
+    pub(super) fn new(reading: Job<T>) -> Self {
+        Self {
+            reading: Some(reading),
+            plan: None,
+            focus: true,
+        }
+    }
+}
+
+pub(super) enum Answer<T> {
+    Confirmed(T),
+    Closed,
+}
+
+/// The dialog for something that is lost if it is done: the `title`, what the button that does it
+/// is called and what is said while the plan is read. Then `describe` shows the plan.
+pub(super) fn question<T: Send + 'static>(
+    ctx: &egui::Context,
+    target: PanelTarget<'_>,
+    (title, confirm, waiting): (&str, &str, &str),
+    asked: &mut Asked<T>,
+    describe: impl FnOnce(&mut Ui, &T),
+) -> Option<Answer<T>> {
+    if let Some(result) = asked.reading.as_ref().and_then(Job::poll) {
+        asked.reading = None;
+        asked.plan = Some(result.map_err(|error| error.to_string()));
+    }
+    let mut confirmed = false;
+    let id = egui::Id::new(("question", confirm, target.path()));
+    let modal = egui::Modal::new(id)
+        .frame(controls::dialog_frame(ctx))
+        .show(ctx, |ui| {
+            ui.set_width(440.0);
+            ui.spacing_mut().item_spacing.y = 8.0;
+            ui.heading(title);
+            if let PanelTarget::Section(_, item) = target {
+                ui.label(sections::title(item));
+            }
+            match &asked.plan {
+                None => {
+                    ui.horizontal(|ui| {
+                        ui.spinner();
+                        ui.label(waiting);
+                    });
+                }
+                Some(Err(error)) => said(ui, error),
+                Some(Ok(plan)) => describe(ui, plan),
+            }
+            ui.add_space(8.0);
+            ui.allocate_ui_with_layout(
+                vec2(ui.available_width(), 28.0),
+                Layout::right_to_left(Align::Center),
+                |ui| {
+                    // There from the start, so that it never appears under a pointer that is on
+                    // its way to Cancel.
+                    let ready = matches!(asked.plan, Some(Ok(_)));
+                    confirmed = controls::destructive_button(ui, ready, confirm).clicked();
+                    let cancel = controls::ghost_button(ui, true, "Cancel");
+                    if std::mem::take(&mut asked.focus) {
+                        cancel.request_focus();
+                    }
+                    if cancel.clicked() {
+                        ui.close();
+                    }
+                },
+            );
+        });
+    if confirmed && let Some(Ok(plan)) = asked.plan.take() {
+        return Some(Answer::Confirmed(plan));
+    }
+    modal.should_close().then_some(Answer::Closed)
+}
+
+/// The force push asked for, with a commit before it or on its own.
+struct Push {
+    _waiting: Waiting,
+    commits: bool,
+    asked: Asked<Planned>,
+}
+
 #[derive(Default)]
 pub(super) struct ForcePush {
-    asked: Option<Asked>,
-    /// Whether the menu can offer one, and the status it was found for.
-    offered: bool,
-    offering: Option<(u64, Option<Job<bool>>)>,
+    asked: Option<Push>,
+    /// What the remote has, and the read in flight with the status it is for.
+    there: Counterpart,
+    looking: Option<Job<Counterpart>>,
+    looked: Option<u64>,
 }
 
 impl ForcePush {
@@ -45,31 +125,34 @@ impl ForcePush {
         self.asked.is_some()
     }
 
-    /// Whether the branch is one whose remote counterpart may be replaced. Found on a worker
-    /// while the menu is open, so not at once.
-    pub(super) fn offered(
+    #[cfg(test)]
+    pub(super) fn busy(&self) -> bool {
+        self.looking.is_some()
+    }
+
+    /// What the remote has under the branch's name. It is read anew after each status, and stays
+    /// as it was until then.
+    pub(super) fn there(
         &mut self,
         ctx: &egui::Context,
         worktree: &Path,
         generation: u64,
-    ) -> bool {
-        if self
-            .offering
-            .as_ref()
-            .is_none_or(|(of, _)| *of != generation)
-        {
+    ) -> Counterpart {
+        if let Some(result) = self.looking.as_ref().and_then(Job::poll) {
+            self.looking = None;
+            self.there = result.unwrap_or_default();
+        }
+        if self.looked != Some(generation) && self.looking.is_none() {
+            self.looked = Some(generation);
             let path = worktree.to_owned();
-            let job = Job::start(ctx, move || force::offered(&path));
-            self.offered = false;
-            self.offering = Some((generation, Some(job)));
+            self.looking = Some(Job::start(ctx, move || force::counterpart(&path)));
         }
-        if let Some((_, job)) = &mut self.offering
-            && let Some(result) = job.as_ref().and_then(Job::poll)
-        {
-            *job = None;
-            self.offered = result.unwrap_or(false);
-        }
-        self.offered
+        self.there
+    }
+
+    /// Drops what was found, and the read in flight, where it does not matter.
+    pub(super) fn forget(&mut self) {
+        (self.there, self.looking, self.looked) = Default::default();
     }
 }
 
@@ -89,9 +172,6 @@ pub(super) fn run(
         commit_staged(path, message)
     };
     let committed = staged.map(commit).transpose()?;
-    let force = Operation::Push {
-        force_with_lease: true,
-    };
     Ok(match plan.send(path, online) {
         Ok(()) => {
             let done = format!("Force-pushed {}/{}.", plan.remote, plan.target);
@@ -101,7 +181,7 @@ pub(super) fn run(
         Err(error) if error.kind() == io::ErrorKind::Interrupted => {
             recovery::Outcome::Stopped(error.to_string())
         }
-        Err(error) => recovery::Outcome::RemoteError(force, error),
+        Err(error) => recovery::Outcome::RemoteError(remote_actions::FORCE, error),
     })
 }
 
@@ -131,12 +211,10 @@ impl Review {
             }
             Ok((plan, staged))
         });
-        self.force_push.asked = Some(Asked {
+        self.force_push.asked = Some(Push {
             _waiting: waiting,
             commits,
-            reading: Some(job),
-            plan: None,
-            focus: true,
+            asked: Asked::new(job),
         });
     }
 
@@ -146,68 +224,29 @@ impl Review {
         target: PanelTarget<'_>,
         store: &Store,
     ) {
-        let Some(asked) = &mut self.force_push.asked else {
+        let Some(Push { commits, asked, .. }) = &mut self.force_push.asked else {
             return;
         };
-        if let Some(result) = asked.reading.as_ref().and_then(Job::poll) {
-            asked.reading = None;
-            asked.plan = Some(result.map_err(|error| error.to_string()));
-        }
-        let title = if asked.commits {
+        let commits = *commits;
+        let title = if commits {
             "Commit & Force Push"
         } else {
             "Force Push"
         };
-        let mut confirmed = false;
-        let id = egui::Id::new(("force-push", target.path()));
-        let modal = egui::Modal::new(id)
-            .frame(controls::dialog_frame(ctx))
-            .show(ctx, |ui| {
-                ui.set_width(440.0);
-                ui.spacing_mut().item_spacing.y = 8.0;
-                ui.heading(format!("{title}?"));
-                if let PanelTarget::Section(_, item) = target {
-                    ui.label(sections::title(item));
-                }
-                match &asked.plan {
-                    None => {
-                        ui.horizontal(|ui| {
-                            ui.spinner();
-                            ui.label("Asking the remote where the branch is…");
-                        });
-                    }
-                    Some(Err(error)) => said(ui, error),
-                    Some(Ok((plan, _))) => describe(ui, plan, asked.commits),
-                }
-                ui.add_space(8.0);
-                ui.allocate_ui_with_layout(
-                    vec2(ui.available_width(), 28.0),
-                    Layout::right_to_left(Align::Center),
-                    |ui| {
-                        // There from the start, so that it never appears under a pointer that
-                        // is on its way to Cancel.
-                        let ready = matches!(asked.plan, Some(Ok(_)));
-                        confirmed = controls::destructive_button(ui, ready, title).clicked();
-                        let cancel = controls::ghost_button(ui, true, "Cancel");
-                        if std::mem::take(&mut asked.focus) {
-                            cancel.request_focus();
-                        }
-                        if cancel.clicked() {
-                            ui.close();
-                        }
-                    },
-                );
-            });
-        if confirmed
-            && let Some(Asked {
-                plan: Some(Ok((plan, staged))),
-                ..
-            }) = self.force_push.asked.take()
-        {
-            let op = Op::ForcePush(Box::new(plan), staged);
-            self.start(ctx, target, store, op);
-        } else if modal.should_close() {
-            self.force_push.asked = None;
+        let words = (
+            &*format!("{title}?"),
+            title,
+            "Asking the remote where the branch is…",
+        );
+        let shown = |ui: &mut Ui, (plan, _): &Planned| describe(ui, plan, commits);
+        match question(ctx, target, words, asked, shown) {
+            Some(Answer::Confirmed((plan, staged))) => {
+                self.force_push.asked = None;
+                let op = Op::ForcePush(Box::new(plan), staged);
+                self.start(ctx, target, store, op);
+            }
+            Some(Answer::Closed) => self.force_push.asked = None,
+            None => {}
         }
     }
 }
@@ -229,20 +268,16 @@ fn describe(ui: &mut Ui, plan: &Plan, commits: bool) {
             plan.target, plan.remote
         ));
     }
-    let at_least = if plan.at_least { "at least " } else { "" };
     ui.strong(match plan.replaced {
         0 => format!("It replaces no commit on {there}."),
-        1 => format!("It replaces {at_least}1 commit on {there}:"),
-        n => format!("It replaces {at_least}{n} commits on {there}:"),
+        1 => format!("It replaces 1 commit on {there}:"),
+        n => format!("It replaces {n} commits on {there}:"),
     });
     for commit in &plan.latest {
         ui.add(egui::Label::new(egui::RichText::new(commit).monospace()).truncate());
     }
     if plan.replaced > NAMED && !plan.latest.is_empty() {
         ui.label(format!("and {} more", plan.replaced - plan.latest.len()));
-    }
-    if plan.at_least {
-        ui.label("This is a shallow clone, so there can be older ones that it does not know.");
     }
     let gone = if plan.replaced > 0 {
         format!("They are then gone from {there}. ")

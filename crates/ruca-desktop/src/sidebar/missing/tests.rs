@@ -61,6 +61,36 @@ fn a_worktree_without_its_folder_is_listed_and_dropped_once_that_is_confirmed() 
     Ok(())
 }
 
+#[cfg(unix)]
+#[test]
+fn a_workspace_on_a_disk_that_is_away_is_not_offered_to_be_dropped() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let (mut h, topic) = window(root.path())?;
+    std::fs::write(topic.path.join("new"), "x")?;
+    git(&topic.path, &["add", "new"])?;
+    std::fs::rename(&topic.path, topic.path.with_file_name("aside"))?;
+    let project = h.state().project.clone().unwrap();
+    let link = "/mnt/ruca-no-such-disk/work/topic/.git\n";
+    std::fs::write(project.path.join(".git/worktrees/topic/gitdir"), link)?;
+    h.state_mut().next = Some(Navigation::Refresh);
+    until(&mut h, |h| h.query_by_label(ROW).is_some());
+    press(&mut h, ROW);
+    until(&mut h, |h| says(h, "The disk of topic seems to be away"));
+    assert!(says(&h, "there is none at /mnt/ruca-no-such-disk"));
+    assert!(says(&h, "Connect the disk to get the workspace back"));
+    assert!(says(
+        &h,
+        "git worktree remove \"/mnt/ruca-no-such-disk/work/topic\""
+    ));
+    assert!(says(&h, "The staged changes in 1 file: new"));
+    assert!(!says(&h, "What Ruca keeps for it"));
+    assert!(h.query_by_label(DROP).is_none());
+    press(&mut h, "Close");
+    until(&mut h, |h| h.state().prompt.is_none());
+    assert!(h.query_by_label(ROW).is_some());
+    Ok(())
+}
+
 #[test]
 fn whatever_is_at_the_path_the_disk_can_be_away() {
     let path = Path::new("/work/topic");

@@ -190,6 +190,34 @@ fn a_registration_that_protects_something_stays() -> io::Result<()> {
 
 #[cfg(unix)]
 #[test]
+fn nothing_is_dropped_while_its_disk_is_away() -> io::Result<()> {
+    let f = fixture()?;
+    fs::write(f.path.join("new"), "x")?;
+    git(&f.path, &["add", "new"])?;
+    fs::remove_dir_all(&f.path)?;
+    let disk = Path::new("/mnt/ruca-no-such-disk");
+    let there = disk.join("work/topic");
+    let link = there.join(".git");
+    fs::write(f.admin().join("gitdir"), format!("{}\n", link.display()))?;
+    let rows = f.missing()?;
+    assert_eq!(rows[0].workspace.path, there);
+    let shown = f.store.preview_drop(&f.project, &rows[0])?;
+    assert_eq!(shown.place, Place::Disk(disk.to_owned()));
+    assert_eq!(shown.staged, ["new"]);
+    let error = f.store.drop_registration(&f.project, &shown).unwrap_err();
+    let error = error.to_string();
+    assert!(error.starts_with("Nothing was dropped"), "{error}");
+    assert!(
+        error.contains("its disk does not seem to be connected"),
+        "{error}"
+    );
+    assert!(f.registered()?);
+    assert_eq!(f.store.preview_drop(&f.project, &rows[0])?, shown);
+    Ok(())
+}
+
+#[cfg(unix)]
+#[test]
 fn a_worktree_that_cannot_be_looked_at_is_not_missing() -> io::Result<()> {
     use std::os::unix::fs::PermissionsExt;
     let f = fixture()?;

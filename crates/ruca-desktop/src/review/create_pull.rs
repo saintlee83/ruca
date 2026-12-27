@@ -1,5 +1,5 @@
 //! Source Control's way into a pull request: one button for the checked-out branch.
-use super::{Job, Pulls, Review, Ui, controls, egui, tracking_of};
+use super::{Activation, Job, Pulls, Review, Ui, controls, egui, tracking_of};
 use std::path::Path;
 
 /// What a branch can be offered from, read with each status and without the network.
@@ -71,6 +71,35 @@ impl Review {
             ui.label(egui::RichText::new(why).size(12.0).weak());
         }
         clicked.then_some(Ask::Compose)
+    }
+
+    /// The same button outside Source Control, which then need not be open.
+    pub(crate) fn offer_pull(&mut self, ui: &mut Ui, worktree: &Path) -> Option<Activation> {
+        self.enter(worktree);
+        let switched = self.settle(ui.ctx(), worktree);
+        self.poll_status(ui.ctx(), worktree);
+        let working =
+            self.actions.busy() || self.submitting_pull(worktree) || self.shares_commit(worktree);
+        let ask = self.pull_offer(ui, worktree, !working);
+        switched.or(ask.map(|ask| self.show_pull(ui.ctx(), worktree, ask)))
+    }
+
+    /// Puts what the button asked for into the changes tab.
+    pub(super) fn show_pull(
+        &mut self,
+        ctx: &egui::Context,
+        worktree: &Path,
+        ask: Ask,
+    ) -> Activation {
+        match ask {
+            Ask::Compose => self.enter_pulls(worktree, || Pulls::compose(worktree, ctx)),
+            Ask::Open(number) => {
+                self.leave_pulls();
+                self.history = None;
+                self.github = Some(Pulls::opened(worktree, None, number, ctx));
+            }
+        }
+        Activation::Changes
     }
 
     /// Leaves the pull requests pane, keeping a form that is being written or sent.

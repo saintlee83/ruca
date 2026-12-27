@@ -1,5 +1,5 @@
 use ruca_workspace::index::remote::{
-    Online, Operation, PULL_DIVERGED, Target, transfer, transfer_online,
+    Bring, Online, Operation, PULL_DIVERGED, Target, transfer, transfer_online,
 };
 use std::{
     fs, io,
@@ -50,12 +50,12 @@ fn repository() -> io::Result<tempfile::TempDir> {
     Ok(repo)
 }
 
-const PULL: Operation = Operation::Pull { ff_only: true };
+const UPDATE: Operation = Operation::Update(Bring::Configured);
 
 /// The pull of the command line, and the one of the window that can be stopped.
 const PULLS: [fn(&Path) -> io::Result<Target>; 2] = [
-    |path| transfer(path, PULL, None, None),
-    |path| transfer_online(path, PULL, None, None, Some(&Online::default())),
+    |path| transfer(path, Operation::Pull { ff_only: true }, None, None),
+    |path| transfer_online(path, UPDATE, None, None, Some(&Online::default())),
 ];
 
 #[test]
@@ -79,7 +79,8 @@ fn divergent_pull_reports_policy_without_merging_rebasing_or_changing_config() -
             git(path, &["config", "pull.rebase", value]);
         }
         let before = snapshot();
-        for pull in PULLS {
+        // The one of the window does what the setting says.
+        for pull in PULLS.iter().take(if policy.is_none() { 2 } else { 1 }) {
             let error = pull(path).err().unwrap();
             assert_eq!(error.to_string(), PULL_DIVERGED);
         }
@@ -165,7 +166,7 @@ fn a_server_that_never_answers_can_be_left_and_nothing_has_changed() -> io::Resu
     };
     for (operation, told) in [
         (Operation::Fetch, "The fetch was stopped."),
-        (PULL, "The pull was stopped while it was fetching."),
+        (UPDATE, "The pull was stopped while it was fetching."),
         (push, "The push was stopped. main on origin is as it was"),
     ] {
         let online = Online::default();

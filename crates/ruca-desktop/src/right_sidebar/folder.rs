@@ -489,7 +489,7 @@ impl Desktop {
                 return;
             };
             self.attached_checks(ui.ctx(), &item);
-            if let Some(action) = self.checks_panel(ui) {
+            if let Some(action) = self.checks_panel(ui, Some(&item)) {
                 self.next = Some(Navigation::Attached(Box::new(Visit {
                     folder,
                     item,

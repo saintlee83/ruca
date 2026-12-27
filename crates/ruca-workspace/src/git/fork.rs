@@ -80,6 +80,7 @@ impl Store {
             false,
             Start::Fork(source, identity),
             None,
+            Files::default(),
         )
     }
 }

@@ -1,5 +1,5 @@
 //! Owner-only, single-attempt writes. GitHub accepts a head precondition only for enqueue.
-use super::{PullIdentity, select_pr};
+use super::select_pr;
 use crate::github::{checks::details::Api, instance::Target, manage};
 use crate::invalid;
 use cap_fs_ext::MetadataExt;
@@ -26,20 +26,33 @@ pub enum Change<'a> {
     Enqueue,
     Dequeue { entry: &'a str },
 }
-struct Pr<'a> {
-    slug: &'a str,
-    number: u64,
-    id: &'a str,
-    identity: &'a PullIdentity,
+/// The pull request as it was just read and checked.
+pub(in crate::github) struct Pr<'a> {
+    pub slug: &'a str,
+    pub number: u64,
+    pub id: &'a str,
+    pub head: &'a str,
+    pub branch: &'a str,
+}
+/// Why GitHub did not confirm a write. Unless it was `denied`, it may have happened.
+pub(in crate::github) struct Unconfirmed {
+    pub cause: io::Error,
+    denied: bool,
+}
+impl From<io::Error> for Unconfirmed {
+    fn from(cause: io::Error) -> Self {
+        let denied = false;
+        Self { cause, denied }
+    }
 }
 impl Pr<'_> {
     fn matches(&self, pr: &Value) -> bool {
         pr["id"] == self.id
             && pr["number"].as_u64() == Some(self.number)
-            && pr["baseRefName"] == self.identity.branch
+            && pr["baseRefName"] == self.branch
             && pr["headRefOid"]
                 .as_str()
-                .is_some_and(|h| h.eq_ignore_ascii_case(&self.identity.head))
+                .is_some_and(|h| h.eq_ignore_ascii_case(self.head))
     }
     fn entry<'a>(&self, entry: &'a Value) -> io::Result<&'a str> {
         let pr = &entry["pullRequest"];
@@ -57,8 +70,56 @@ impl Pr<'_> {
             .filter(|id| manage::node_id(id))
             .ok_or_else(|| invalid("Missing GitHub merge queue entry ID"))
     }
+    /// Sends the change once and returns the ID of the entry that was added or removed.
+    pub(in crate::github) fn send(
+        &self,
+        base: &str,
+        token: Option<&str>,
+        op: Change<'_>,
+        receipt: &str,
+    ) -> Result<String, Unconfirmed> {
+        let (mutation, operation, variables) = match op {
+            Change::Enqueue => (
+                ENQUEUE,
+                "RucaEnqueuePullRequest",
+                json!({"id":self.id,"head":self.head,"request":receipt}),
+            ),
+            Change::Dequeue { .. } => (
+                DEQUEUE,
+                "RucaDequeuePullRequest",
+                json!({"id":self.id,"request":receipt}),
+            ),
+        };
+        // The provider has no expectedHeadOid/entry ID input for removal. Never replay a
+        // lost response; verify the specific removed entry in the provider's acknowledgement.
+        let raw = manage::graph_response(base, mutation, Some(operation), variables, token)?;
+        // A field-resolution error can coexist with an already-applied write. An explicit
+        // authorization rejection at the mutation root carries a definite denial.
+        let denied = raw["data"]["result"].is_null()
+            && raw["errors"].as_array().is_some_and(|errors| {
+                !errors.is_empty()
+                    && errors.iter().all(|e| {
+                        e["path"] == json!(["result"])
+                            && matches!(
+                                e["type"]
+                                    .as_str()
+                                    .or_else(|| e["extensions"]["code"].as_str()),
+                                Some("FORBIDDEN" | "UNAUTHORIZED" | "UNAUTHENTICATED")
+                            )
+                    })
+            });
+        let ack = manage::graph_data(raw).map_err(|cause| Unconfirmed { cause, denied })?;
+        let result = &ack["result"];
+        let returned = self.entry(&result["mergeQueueEntry"])?;
+        if result["clientMutationId"] != receipt
+            || matches!(op, Change::Dequeue { entry } if entry != returned)
+        {
+            return Err(invalid("GitHub acknowledged a different queue request or entry").into());
+        }
+        Ok(returned.to_owned())
+    }
     fn result(&self, present: bool, changed: bool, entry: Option<&str>) -> Value {
-        json!({"number":self.number,"headSha":self.identity.head,"baseRefName":self.identity.branch,"inQueue":present,"changed":changed,"entryId":entry})
+        json!({"number":self.number,"headSha":self.head,"baseRefName":self.branch,"inQueue":present,"changed":changed,"entryId":entry})
     }
 }
 pub fn change(path: &Path, number: u64, head: &str, op: Change<'_>) -> io::Result<Value> {
@@ -115,7 +176,8 @@ fn change_at(
         slug: &target.slug,
         number,
         id,
-        identity: &identity,
+        head: &identity.head,
+        branch: &identity.branch,
     };
     let graph = manage::graph_operation(
         &target.base,
@@ -153,73 +215,32 @@ fn change_at(
     } else {
         Some(pr.entry(entry)?)
     };
-    let membership = matches!(op, Change::Enqueue);
-    let (mutation, operation, variables) = match op {
+    match op {
         Change::Enqueue if existing.is_some() => return Ok(pr.result(true, false, existing)),
         Change::Dequeue { .. } if existing.is_none() => return Ok(pr.result(false, false, None)),
         Change::Dequeue { entry } if existing != Some(entry) => {
             return Err(invalid("The selected merge queue entry was replaced"));
         }
-        Change::Enqueue => {
+        Change::Enqueue
             if record["state"] != "OPEN"
                 || record["isDraft"] != false
-                || record["isMergeQueueEnabled"] != true
-            {
-                return Err(invalid(
-                    "Select an open, ready pull request on a queue-enabled base branch",
-                ));
-            }
-            (
-                ENQUEUE,
-                "RucaEnqueuePullRequest",
-                json!({"id":id,"head":identity.head,"request":receipt}),
-            )
+                || record["isMergeQueueEnabled"] != true =>
+        {
+            return Err(invalid(
+                "Select an open, ready pull request on a queue-enabled base branch",
+            ));
         }
-        Change::Dequeue { .. } => (
-            DEQUEUE,
-            "RucaDequeuePullRequest",
-            json!({"id":id,"request":receipt}),
-        ),
-    };
-    // The provider has no expectedHeadOid/entry ID input for removal. Never replay a
-    // lost response; verify the specific removed entry in the provider's acknowledgement.
-    let raw = manage::graph_response(&target.base, mutation, Some(operation), variables, token)
-        .map_err(manage::write_error)?;
-    // A field-resolution error can coexist with an already-applied write. An explicit
-    // authorization rejection at the mutation root carries a definite denial.
-    let root_denial = raw["data"]["result"].is_null()
-        && raw["errors"].as_array().is_some_and(|errors| {
-            !errors.is_empty()
-                && errors.iter().all(|e| {
-                    e["path"] == json!(["result"])
-                        && matches!(
-                            e["type"]
-                                .as_str()
-                                .or_else(|| e["extensions"]["code"].as_str()),
-                            Some("FORBIDDEN" | "UNAUTHORIZED" | "UNAUTHENTICATED")
-                        )
-                })
-        });
-    let ack = manage::graph_data(raw).map_err(|e| {
-        if root_denial {
-            e
-        } else {
-            manage::write_error(e)
-        }
-    })?;
-    let result = &ack["result"];
-    let returned = pr
-        .entry(&result["mergeQueueEntry"])
-        .map_err(manage::write_error)?;
-    if result["clientMutationId"] != receipt
-        || matches!(op,Change::Dequeue{entry} if entry!=returned)
-    {
-        return Err(manage::write_error(
-            "GitHub acknowledged a different queue request or entry",
-        ));
+        _ => {}
     }
+    let returned = pr
+        .send(&target.base, token, op, receipt)
+        .map_err(|failure| match failure.denied {
+            true => failure.cause,
+            false => manage::write_error(failure.cause),
+        })?;
     current().map_err(manage::write_error)?;
-    Ok(pr.result(membership, true, Some(returned)))
+    let present = matches!(op, Change::Enqueue);
+    Ok(pr.result(present, true, Some(&returned)))
 }
 
 #[cfg(test)]

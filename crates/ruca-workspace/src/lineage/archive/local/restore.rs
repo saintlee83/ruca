@@ -101,17 +101,18 @@ impl Store {
                     &mut add,
                 )?;
                 checked(
-                    add.args([
-                        "worktree",
-                        "add",
-                        "--no-guess-remote",
-                        "--lock",
-                        "--reason",
-                        &r.operation.to_string(),
-                        "--",
-                    ])
-                    .arg(&stage.path)
-                    .arg(&r.branch),
+                    add.args(git::adding::workers(&p.path))
+                        .args([
+                            "worktree",
+                            "add",
+                            "--no-guess-remote",
+                            "--lock",
+                            "--reason",
+                            &r.operation.to_string(),
+                            "--",
+                        ])
+                        .arg(&stage.path)
+                        .arg(&r.branch),
                 )?;
             }
             let row = workspace(p, &stage.path)?;

@@ -6,6 +6,7 @@ mod detail;
 pub(crate) mod edit;
 mod files;
 mod lifecycle;
+pub(crate) use lifecycle::Conflict;
 mod line_comment;
 mod marks;
 mod merge;
@@ -518,10 +519,13 @@ impl Pulls {
             .map_or(Read::List, |detail| Read::Pull(detail.revision().number));
         self.load(read, ctx);
     }
+    fn left_queue(&self) -> bool {
+        (self.detail.as_ref()).is_some_and(|detail| detail.lifecycle.left_queue)
+    }
     fn refresh_on_return(&mut self, ctx: &egui::Context) -> bool {
         // A new header replaces every tab, including any not currently on screen.
         // An open dialog would close for as long as the read takes.
-        if !self.on_return.due(ctx)
+        if !(self.left_queue() || self.on_return.due(ctx))
             || !self.can_refresh()
             || self.error.is_some()
             || ctx.memory(|m| m.top_modal_layer().is_some())
@@ -648,7 +652,9 @@ impl Pulls {
             let old = std::mem::take(&mut self.badges);
             self.load(read, ui.ctx());
             self.badges = old;
-            self.quiet = self.search.is_some() && (self.detail.is_some() || !self.rows.is_empty());
+            // The user did not just come back, and may be writing.
+            self.quiet = self.left_queue()
+                || self.search.is_some() && (self.detail.is_some() || !self.rows.is_empty());
         }
         // An error on screen says why nothing was created, so it stays until answered.
         if self.list_stale && self.detail.is_none() && self.error.is_none() && self.can_refresh() {
