@@ -676,6 +676,8 @@ Use **Split terminal right** or **Split terminal down** for multiple shells in o
 
 Drag a divider to resize panes or tab groups. With the keyboard on a divider or on the right sidebar's edge (Tab reaches them), the arrow keys move it, Shift moves it further, and Home and End take it to its ends. Ruca restores the proportions, active pane and expanded state after a restart. If the window is too small, Ruca limits the size until more space is available. The pane menu can expand a pane, equalize pane sizes, clear the terminal or rename it. Each of these [can have keys](#settings). **Show Beside** keeps a second tab visible without moving it to a separate group.
 
+In a narrow window the sidebars leave at least 320 points to the tabs. They get narrower first. If that is not enough, the right sidebar closes, and then the left one. If you open one of them there, it stays and the other one makes room. With more space, both come back in the width you chose.
+
 When you switch back to a chat, you can continue typing at the previous cursor position. Finish composing a character in the terminal before switching panes if you want to keep it. Ruca cancels unfinished terminal input when the pane loses focus.
 
 Reopen a closed tab with Command+Shift+T on macOS or Ctrl+Shift+T elsewhere. Reopening a closed terminal starts a fresh shell. Its previous command and output stay out of the new shell. [Settings and tab workflows](orca-ui-plan.md#settings-and-tab-workflows)

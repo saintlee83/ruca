@@ -45,6 +45,7 @@ use crate::navigation::Navigation;
 use crate::search::fold;
 use crate::settings::{rules, scripts, setup};
 use crate::shortcuts::{self, Command};
+use crate::side_room::Side;
 use crate::state::workspaces::{Group, Sort};
 use crate::tabs::Tab;
 use crate::theme::{self, HEADER_HEIGHT, Palette};
@@ -1778,11 +1779,10 @@ impl Desktop {
         // Orca's E′: no seam beside the sidebar, nor under its title bar, and none under the
         // pointer either: only the cursor says the edge resizes.
         controls::quiet_top_edge(ctx, |own| {
-            egui::SidePanel::left("project-navigation")
+            self.side_room
+                .panel(ctx, Side::Left, self.saved.sidebar_width)
                 .frame(controls::surface(p.worktree_sidebar))
                 .show_separator_line(false)
-                .default_width(self.saved.sidebar_width.unwrap_or(280.0))
-                .width_range(220.0..=500.0)
                 .show(ctx, |ui| {
                     own(ui);
                     egui::TopBottomPanel::top("sidebar-header")
@@ -1799,6 +1799,7 @@ impl Desktop {
                         .show_inside(ui, |ui| self.sidebar_body(ui));
                 });
         });
+        self.side_room.follow_drag(ctx, Side::Left);
     }
 
     /// Orca's Import repositories from folder: the folder is scanned off the UI thread, then

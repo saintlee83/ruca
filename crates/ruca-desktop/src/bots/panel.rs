@@ -18,6 +18,7 @@ use super::{
 use crate::{
     job::Job,
     right_sidebar::{Activity, BOT_ITEMS},
+    side_room::Side,
 };
 use eframe::egui::{self, Context, RichText, Ui};
 use ruca_sessions::{
@@ -43,11 +44,6 @@ pub(super) const GROUPS: [(&str, bool); 6] = [
     ("Closed", false),
 ];
 const PAGE: u16 = 50;
-
-/// Whether a bot's chat keeps 320 points when the sidebar opens beside it by itself.
-fn fits(room: f32, sidebar: f32, side_rail: bool) -> bool {
-    room - sidebar - if side_rail { 40. } else { 0. } >= 320.
-}
 
 #[derive(Default)]
 pub(super) struct Panel {
@@ -590,14 +586,6 @@ impl Desktop {
             self.bot_list.panel.was_open = Some(open);
             return;
         }
-        // The room this frame's panels leave for the work area and the right sidebar.
-        let sidebar =
-            egui::containers::panel::PanelState::load(ctx, egui::Id::new("right-sidebar"))
-                .map(|state| state.rect.width())
-                .or(self.saved.right_sidebar_width)
-                .unwrap_or(300.);
-        let room = ctx.available_rect().width();
-        let fits = fits(room, sidebar, self.settings.activity_bar_side);
         let panel = &mut self.bot_list.panel;
         if let Some(left) = panel.bot {
             panel.places.insert(left, self.activity);
@@ -618,7 +606,7 @@ impl Desktop {
         if open == was_open {
             self.right_sidebar_open = match listed {
                 Some(bot) if panel.closed.contains(&bot) => false,
-                Some(_) if fits && first().is_some() => true,
+                Some(_) if first().is_some() => true,
                 _ => own,
             };
         }
@@ -641,7 +629,7 @@ impl Desktop {
     /// Whether the right sidebar is open beside anything but a bot's chat.
     pub(crate) fn workspace_right_sidebar(&self) -> bool {
         let own = self.bot_list.panel.own_open;
-        own.unwrap_or(self.right_sidebar_open)
+        own.unwrap_or(self.right_sidebar_open || self.side_room.tucked(Side::Right))
     }
 
     /// Saves what was typed on a bot's Home before Ruca closes.
