@@ -219,7 +219,7 @@ impl Lives {
             let free = ruca_sessions::chat::files::size(free);
             ui.colored_label(
                 ui.visuals().warn_fg_color,
-                format!("The disk has only {free} left. What no longer fits is saved once there is room, and the turn waits for that. Free some space before you stop it."),
+                format!("The disk has only {free} left. If what the agent says no longer fits, the turn waits until there is room. Free some space before you stop it, or what is not saved yet is lost."),
             );
         }
     }
