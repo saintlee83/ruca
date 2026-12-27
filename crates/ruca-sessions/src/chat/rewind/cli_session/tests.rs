@@ -376,6 +376,7 @@ fn a_session_of_codex_is_shown_as_the_messages_of_its_turns() -> io::Result<()> 
         event("task_started", "p"),
         item("UserMessage", "plan it"),
         json!({"type":"item_completed","item":{"type":"Plan","id":"p-plan","text":"# Plan"}}),
+        json!({"type":"item_completed","item":{"type":"plan","id":"p-more","text":"## Then"}}),
         item("AgentMessage", "Shall I?"),
         event("task_complete", "p"),
         event("task_started", "d"),
@@ -389,7 +390,7 @@ fn a_session_of_codex_is_shown_as_the_messages_of_its_turns() -> io::Result<()> 
         [
             ("one", "1\n\nand that\n\ngoing on"),
             ("/compact", ""),
-            ("plan it", "# Plan\n\nShall I?"),
+            ("plan it", "# Plan\n\n## Then\n\nShall I?"),
             ("[Image]", "")
         ]
     );

@@ -103,9 +103,13 @@ impl Claim {
 /// Whether the database itself failed, and not what one of its rows holds.
 fn of_database(e: &io::Error) -> bool {
     use rusqlite::ErrorCode::*;
-    let e = e.get_ref().and_then(|e| e.downcast_ref());
+    let Some(e) = e.get_ref() else { return false };
+    if e.is::<ChatTrouble>() {
+        return true;
+    }
     matches!(
-        e.and_then(rusqlite::Error::sqlite_error_code),
+        e.downcast_ref()
+            .and_then(rusqlite::Error::sqlite_error_code),
         Some(
             DatabaseBusy
                 | DatabaseLocked
