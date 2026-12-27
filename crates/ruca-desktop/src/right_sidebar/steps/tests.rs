@@ -71,7 +71,9 @@ fn undo_goes_back_step_by_step_and_redo_forward_and_each_says_what_it_did() -> i
     assert_eq!(were[4], ["papers", "papers/guide.md"]);
 
     let said = |h: &Window, text: &str| {
-        assert_eq!(toast::said(&h.ctx), [text]);
+        // Windows words a path differently.
+        let told = toast::said(&h.ctx).join("\n").replace('\\', "/");
+        assert_eq!(told, text);
     };
     let undone = [
         "Undo: put back papers/plan",
