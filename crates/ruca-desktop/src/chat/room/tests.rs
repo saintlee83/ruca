@@ -1,6 +1,7 @@
 //! A room drawn on its own over a scratch profile. No agent is started: the scripted worker is
 //! a folder, which cannot run, and answers are written straight into the store.
 use super::*;
+use cap_std::fs::Dir;
 use egui_kittest::{
     Harness,
     kittest::{NodeT, Queryable},
@@ -12,6 +13,7 @@ struct View {
     store: Store,
     room: Room,
     cwd: PathBuf,
+    dir: Dir,
     replies: BTreeMap<Uuid, Replies>,
     behavior: crate::chat::behavior::Behavior,
 }
@@ -60,6 +62,7 @@ fn fixture(thread: bool) -> io::Result<Fixture> {
         store,
         room: Room::new(group, room),
         cwd: root.path().to_owned(),
+        dir: Dir::open_ambient_dir(root.path(), cap_std::ambient_authority())?,
         replies: BTreeMap::from([(group, Replies::Bot(bots[0]))]),
         behavior: Default::default(),
     };
@@ -75,7 +78,10 @@ fn fixture(thread: bool) -> io::Result<Fixture> {
                     pictures: None,
                     peers: &[],
                     cwd: &view.cwd,
-                    files: None,
+                    files: Some(crate::terminal::LinkWorkspace {
+                        path: &view.cwd,
+                        root: &view.dir,
+                    }),
                 };
                 view.room.show(
                     ui,
@@ -191,6 +197,19 @@ impl Fixture {
     fn refresh(&mut self) {
         self.h.state_mut().room.invalidate();
         wait(&mut self.h, |h| h.state().room.observed.is_some());
+    }
+
+    fn drop(&mut self, path: &Path) {
+        let at = self.h.get_by_label("Send").rect().center();
+        self.h
+            .input_mut()
+            .events
+            .push(egui::Event::PointerMoved(at));
+        self.h.input_mut().dropped_files.push(egui::DroppedFile {
+            path: Some(path.to_owned()),
+            ..Default::default()
+        });
+        self.h.run_steps(3);
     }
 
     fn write(&mut self, text: &str) {
@@ -519,19 +538,8 @@ fn a_file_is_sent_whole_or_the_draft_and_its_files_stay() -> io::Result<()> {
     let folder = tempfile::tempdir()?;
     let file = folder.path().join("plan.txt");
     fs::write(&file, "Ship on Friday")?;
-    let drop = |f: &mut Fixture, path: &Path| {
-        let at = f.h.get_by_label("Send").rect().center();
-        f.h.input_mut().events.push(egui::Event::PointerMoved(at));
-        f.h.input_mut().dropped_files.push(egui::DroppedFile {
-            path: Some(path.to_owned()),
-            ..Default::default()
-        });
-        f.h.run_steps(3);
-    };
-    drop(&mut f, &file);
+    f.drop(&file);
     f.write("Read this");
-    // Each member has a chat of its own, and only that chat's agent could open a copy in it.
-    assert!(f.h.query_by_label("Attach a copy").is_none());
     // Not until the owner has seen what would be sent.
     f.h.key_press(egui::Key::Enter);
     f.h.run_steps(3);
@@ -575,7 +583,7 @@ fn a_file_is_sent_whole_or_the_draft_and_its_files_stay() -> io::Result<()> {
     // A picture has nobody to go to in a note.
     let picture = folder.path().join("shot.png");
     image::RgbImage::new(40, 30).save(&picture).unwrap();
-    drop(&mut f, &picture);
+    f.drop(&picture);
     wait(&mut f.h, |h| h.state().room.pictures.ready());
     f.write("And this");
     f.h.get_by_label("Send").click();
@@ -640,6 +648,73 @@ fn a_picture_reaches_every_answering_bot_and_is_shown_in_the_room() -> io::Resul
     wait(&mut f.h, |h| {
         h.query_by_label_contains("shot.png").is_some()
     });
+    Ok(())
+}
+
+#[cfg(unix)]
+#[test]
+fn a_copy_of_any_file_reaches_every_answering_bot() -> io::Result<()> {
+    if std::env::var_os("RUCA_ROOM_COPY_TEST").is_none() {
+        let bin = tempfile::tempdir()?;
+        std::os::unix::fs::symlink("/usr/bin/false", bin.path().join("codex"))?;
+        let name = "chat::room::tests::a_copy_of_any_file_reaches_every_answering_bot";
+        let child = std::process::Command::new(std::env::current_exe()?)
+            .args(["--exact", name])
+            .env("PATH", bin.path())
+            .env("HOME", bin.path())
+            .env("RUCA_ROOM_COPY_TEST", "1")
+            .status()?;
+        assert!(child.success());
+        return Ok(());
+    }
+    let mut f = fixture(true)?;
+    let room = f.h.state().room.room;
+    f.h.state_mut().replies.insert(f.group, Replies::Mentions);
+    f.h.state_mut().room.worker = Some(f.h.state().cwd.clone());
+    // One of this workspace too: a bot can work in another folder, where a reference says nothing.
+    let file = f.h.state().cwd.join("report.pdf");
+    fs::write(&file, b"%PDF\0")?;
+    f.drop(&file);
+    f.h.get_by_label("Use @reference");
+    f.h.get_by_label("Attach a copy").click();
+    wait(&mut f.h, |h| h.state().room.documents.ready());
+    f.h.get_by_label("Copy · report.pdf · 5 B");
+    f.h.get_by_label_contains("each bot that answers gets its own copy");
+    let laid = f.h.state().cwd.join("profile/sessions/chat-files");
+    f.h.get_by_label("Send").click();
+    f.h.run_steps(3);
+    f.h.get_by_label_contains("Copies of files go only to the bots that answer.");
+
+    // It changed since it was chosen: nothing is posted, stored or lost.
+    f.h.state_mut().replies.insert(f.group, Replies::All);
+    fs::write(&file, b"%PDF\0 longer")?;
+    f.h.run_steps(2);
+    f.h.get_by_label("Send").click();
+    let changed = "An attached file changed. Attach the copy again before sending.";
+    wait(&mut f.h, |h| h.query_by_label(changed).is_some());
+    assert!(f.history()?.is_empty() && !laid.exists());
+
+    f.h.get_by_label("Attach a copy").click();
+    wait(&mut f.h, |h| {
+        h.query_by_label("Copy · report.pdf · 12 B").is_some()
+    });
+    f.h.get_by_label("Send").click();
+    wait(&mut f.h, |h| h.state().room.documents.is_empty());
+    // Without a word, the file names the thread and stands for the message.
+    assert_eq!(f.chats.group_thread(f.group, room)?.title, "report.pdf");
+    let history = f.history()?;
+    assert_eq!((history.len(), history[0].replies.len()), (1, 2));
+    assert_eq!(
+        (history[0].text.as_str(), history[0].words()),
+        ("report.pdf", "")
+    );
+    f.h.get_by_label("report.pdf · PDF, 12 B");
+    for reply in &history[0].replies {
+        let turn = f.chats.history(reply.chat.parse().unwrap(), None, 1)?;
+        let own = ruca_sessions::chat::files::split(&turn[0].prompt).1;
+        assert!(own[0].path.contains(&reply.chat));
+        assert_eq!(fs::read(&own[0].path)?, b"%PDF\0 longer");
+    }
     Ok(())
 }
 

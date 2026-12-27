@@ -2,7 +2,7 @@
 //! A chat and a group's room share it.
 use super::{
     controls,
-    documents::{Destination, Documents},
+    documents::{Copies, Destination, Documents},
     egui,
     pictures::{self, Pictures},
 };
@@ -31,7 +31,7 @@ pub(super) fn paths(
 ) -> io::Result<()> {
     let (images, others): (Vec<_>, Vec<_>) = paths.into_iter().partition(|path| {
         is_picture(path)
-            && !(to.is_some_and(|to| to.copies)
+            && !(to.is_some_and(|to| to.copies != Copies::Nobody)
                 && path
                     .metadata()
                     .is_ok_and(|file| file.len() > pictures::BYTES))

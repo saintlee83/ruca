@@ -14,7 +14,7 @@ use super::{Job, Store, Uuid, controls, theme};
 use crate::icons::Icon;
 pub(super) use data::File;
 use eframe::egui::{self, Color32, Context, TextureHandle, Ui, Vec2, vec2};
-use mark::Note;
+pub(super) use mark::Note;
 use ruca_sessions::chat::{Chats, steps::Step};
 use std::{
     collections::{HashMap, HashSet},

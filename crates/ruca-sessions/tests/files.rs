@@ -1,9 +1,6 @@
 //! An agent gets to a file of its message by the line about it, and may read it there.
 #![cfg(unix)]
-use ruca_sessions::{
-    Store,
-    chat::{Provider, files},
-};
+use ruca_sessions::{Store, chat::Provider};
 use std::{fs, os::unix::fs::PermissionsExt, process::Command};
 
 #[test]
@@ -27,36 +24,55 @@ printf '{"type":"result","subtype":"success","is_error":false,"session_id":"e518
     let chats = store.chats().unwrap();
     let chat = chats.create(&root, Provider::Claude).unwrap();
     let bytes = b"PK\x03\x04\0\xff";
-    let id = chats
-        .attachment_start(chat, "my book.xlsx", bytes.len() as u64, None)
-        .unwrap()
-        .id;
-    chats.attachment_append(chat, id, 0, bytes).unwrap();
-    chats.attachment_commit(chat, id).unwrap();
-    let file = chats.lay_file(chat, id).unwrap();
-    let run = |args: &[&str]| {
-        let output = Command::new(env!("CARGO_BIN_EXE_ruca-session"))
+    let command = |args: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_ruca-session"))
             .current_dir(&root)
             .env("PATH", format!("{}/bin:/usr/bin:/bin", root.display()))
             .env("HOME", &root)
             .env("RUCA_HOME", root.join("profile"))
             .args(args)
             .output()
-            .unwrap();
+            .unwrap()
+    };
+    let run = |args: &[&str]| {
+        let output = command(args);
         assert!(output.status.success(), "{output:?}");
         String::from_utf8(output.stdout).unwrap()
     };
     let own = chat.to_string();
-    let line = files::notes(std::slice::from_ref(&file));
-    let sent = format!("Sum it{line}");
-    let printed = run(&["chat", "send", &own, "--wait", "--prompt", &sent]);
+    let book = root.join("my book.xlsx");
+    fs::write(&book, bytes).unwrap();
+    run(&["chat", "attachment", "upload", &own, book.to_str().unwrap()]);
+    let id = chats.attachments(chat).unwrap()[0].id.to_string();
+    let send = [
+        "chat",
+        "send",
+        &own,
+        "--wait",
+        "--prompt",
+        "Sum it",
+        "--attach-file",
+    ];
+    let printed = run(&[&send[..], &[&id]].concat());
+    let sent = chats.history(chat, None, 1).unwrap().remove(0).prompt;
+    let line = sent.strip_prefix("Sum it").unwrap().to_owned();
     let history = run(&["chat", "history", &own]);
     for printed in [printed, history] {
         assert!(printed.contains("\"Sum it\""), "{printed}");
         assert!(!printed.contains("[Ruca "), "{printed}");
     }
     // One of only a file is not empty, and an edit of what is printed keeps the file.
-    let queued = chats.queue_add(chat, line.clone()).unwrap().id.to_string();
+    let add = [
+        "chat",
+        "queue",
+        "add",
+        &own,
+        "--prompt",
+        "",
+        "--attach-file",
+    ];
+    run(&[&add[..], &[&id]].concat());
+    let queued = chats.queue_list(chat).unwrap().remove(0).id.to_string();
     let listed = run(&["chat", "queue", "list", &own]);
     assert!(listed.contains("\"my book.xlsx\""), "{listed}");
     let edit = ["chat", "queue", "edit", &own, &queued, "--revision", "1"];
@@ -72,4 +88,45 @@ printf '{"type":"result","subtype":"success","is_error":false,"session_id":"e518
     assert!(args.contains(&rule), "{args}");
     let listed = chats.list().unwrap();
     assert_eq!(listed[0].title.as_deref(), Some("Sum it"));
+
+    // One of another chat is not sent, and neither is the message.
+    let other = chats.create(&root, Provider::Claude).unwrap().to_string();
+    let refused = command(&[
+        "chat",
+        "send",
+        &other,
+        "--prompt",
+        "Hi",
+        "--attach-file",
+        &id,
+    ]);
+    let said = String::from_utf8_lossy(&refused.stderr);
+    assert!(
+        !refused.status.success() && said.contains("Unknown attachment"),
+        "{said}"
+    );
+    assert_eq!(chats.list().unwrap().len(), 2);
+    // Nobody writes to this pipe, and nothing waits for that.
+    let pipe = root.join("pipe");
+    assert!(
+        Command::new("mkfifo")
+            .arg(&pipe)
+            .status()
+            .unwrap()
+            .success()
+    );
+    let refused = command(&["chat", "attachment", "upload", &own, pipe.to_str().unwrap()]);
+    let said = String::from_utf8_lossy(&refused.stderr);
+    assert!(
+        !refused.status.success() && said.contains("regular"),
+        "{said}"
+    );
+    // This one has more in it than it says, like a file that grows while it is read.
+    #[cfg(target_os = "linux")]
+    {
+        let refused = command(&["chat", "attachment", "upload", &own, "/proc/version"]);
+        let said = String::from_utf8_lossy(&refused.stderr);
+        assert!(said.contains("changed while it was stored"), "{said}");
+        assert_eq!(chats.attachments(chat).unwrap().len(), 1);
+    }
 }
