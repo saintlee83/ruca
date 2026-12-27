@@ -4,7 +4,10 @@ use crate::{
     find::{Place, ask, offer},
 };
 use egui::{Event, ImeEvent};
-use egui_kittest::{Harness, kittest::Queryable};
+use egui_kittest::{
+    Harness,
+    kittest::{NodeT, Queryable},
+};
 
 const PATCH: &str = concat!(
     "diff --git a/f b/f\n--- a/f\n+++ b/f\n@@ -1,4 +1,4 @@ word\n",
@@ -292,4 +295,63 @@ fn a_pattern_that_is_none_and_an_empty_query_find_nothing() {
     h.get_by_label("Close find").click();
     h.run_steps(3);
     assert!(h.query_by_label("Close find").is_none());
+}
+
+#[test]
+fn a_search_begins_at_the_line_on_top_wherever_the_patch_has_it() {
+    let view = DiffView::new(crate::diff::preference_tests::MIXED.to_owned());
+    // The third of the lines as they are shown, though the first ones come after it in the patch.
+    assert_eq!(view.row_of(5), 2);
+    let end = "\\ No newline at end of file\n";
+    let view = DiffView::new(long() + end);
+    let last = view.text.lines().count() - 1;
+    assert_eq!(view.row_of(3), 0);
+    // Below all of them, and not back at the first.
+    assert_eq!((view.row_of(last - 1), view.row_of(last)), (301, 302));
+}
+
+#[test]
+fn a_frame_costs_no_more_than_the_matches_in_view() {
+    for (split, wrap) in [(false, true), (true, true), (false, false)] {
+        let long = "a".repeat(20_000);
+        let patch = format!("--- a/f\n+++ b/f\n@@ -1 +1 @@\n-b\n+{long}\n");
+        let mut view = DiffView::for_file(patch, "f");
+        view.split = split;
+        let mut h = window(view);
+        crate::diff::set_wrap(&h.ctx, wrap);
+        h.run_steps(3);
+        open(&mut h, "a");
+        press(&mut h, Modifiers::NONE, Key::Enter);
+        h.get_by_label("1 of 20000");
+        find::PLACES.set(0);
+        h.step();
+        let looked = find::PLACES.get();
+        assert!((50..5_000).contains(&looked), "{looked} {split} {wrap}");
+    }
+}
+
+#[test]
+fn a_screen_reader_is_told_the_controls_and_the_count_once_it_stays() {
+    use egui::accesskit::Live;
+    let mut h = window(DiffView::for_file(long(), "f"));
+    open(&mut h, "target");
+    for name in [
+        "Find in diff",
+        "Match Case",
+        "Match Whole Word",
+        "Use Regular Expression",
+        "Previous match",
+        "Next match",
+        "Close find",
+    ] {
+        h.get_by_label(name);
+    }
+    let said = |h: &Window, count| h.get_by_label(count).accesskit_node().live();
+    h.key_press(Key::Enter);
+    while h.query_by_label("1 of 4").is_none() {
+        h.step();
+    }
+    assert_eq!(said(&h, "1 of 4"), Live::Off);
+    h.run_steps(4);
+    assert_eq!(said(&h, "1 of 4"), Live::Polite);
 }

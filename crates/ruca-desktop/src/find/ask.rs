@@ -28,6 +28,15 @@ fn offered() -> Id {
     Id::new("find-offered")
 }
 
+fn front() -> Id {
+    Id::new("find-in-front")
+}
+
+/// Whether the page or the tab that has the keys is drawn now, for what is not told by its tab.
+pub(crate) fn in_front(ctx: &Context) -> bool {
+    ctx.data(|d| d.get_temp(front())).unwrap_or(false)
+}
+
 /// Asks it of the search that is drawn there next. One that comes into view later is not meant.
 pub(crate) fn ask(ctx: &Context, place: Place, ask: Ask) {
     let now = ctx.cumulative_pass_nr();
@@ -42,6 +51,7 @@ pub(crate) fn offer<R>(ctx: &Context, place: Place, draw: impl FnOnce() -> R) ->
     // keyboard. It draws both, as for every request.
     let blocked = ctx.memory(|m| m.top_modal_layer().is_some());
     ctx.data_mut(|d| {
+        d.insert_temp(front(), place == Place::Front);
         d.remove::<Ask>(offered());
         if let Some((to, ask, asked)) = d.get_temp::<(Place, Ask, u64)>(waiting())
             && to == place
@@ -54,7 +64,10 @@ pub(crate) fn offer<R>(ctx: &Context, place: Place, draw: impl FnOnce() -> R) ->
         }
     });
     let drawn = draw();
-    ctx.data_mut(|d| d.remove::<Ask>(offered()));
+    ctx.data_mut(|d| {
+        d.remove::<bool>(front());
+        d.remove::<Ask>(offered());
+    });
     drawn
 }
 

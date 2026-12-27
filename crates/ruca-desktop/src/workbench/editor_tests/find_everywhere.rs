@@ -61,7 +61,7 @@ fn escape_closes_the_search_of_a_diff_before_it_leaves_the_page() -> io::Result<
     h.state_mut().page = Page::Skills;
     h.run_steps(4);
     // As the files of a pull request in Tasks do while their search is open.
-    crate::diff::note_open_find(&h.ctx, egui::Id::NULL);
+    crate::diff::note_open_find(&h.ctx, egui::Id::NULL, true);
     press(&mut h, Modifiers::NONE, Key::Escape);
     assert!(h.state().page == Page::Skills);
     press(&mut h, Modifiers::NONE, Key::Escape);
@@ -124,6 +124,52 @@ fn the_keys_of_find_open_and_step_the_search_of_a_diff_in_front() -> io::Result<
     type_text(&mut h, "Header");
     h.get_by_label("1 found");
     assert_eq!(h.state().find.as_ref().unwrap().query, "Header");
+    Ok(())
+}
+
+#[test]
+fn enter_goes_to_the_next_match_or_on_in_the_editor_but_never_both() -> io::Result<()> {
+    let temp = tempfile::tempdir()?;
+    let mut h = diff(temp.path())?;
+    let edited = |h: &Window| matches!(h.state().front_tab(), Some(Tab::File(_)));
+    command(&mut h, Key::F);
+    type_text(&mut h, "only");
+    settle(&mut h, "2 found");
+    // The steps between changes, which Enter goes on from, work beside the bar.
+    press(&mut h, Modifiers::NONE, Key::F7);
+    for count in ["1 of 2", "2 of 2"] {
+        press(&mut h, Modifiers::NONE, Key::Enter);
+        settle(&mut h, count);
+        assert!(!edited(&h));
+    }
+    press(&mut h, Modifiers::NONE, Key::Escape);
+    assert!(h.query_by_label("Close find").is_none() && !edited(&h));
+    press(&mut h, Modifiers::NONE, Key::Enter);
+    assert!(edited(&h));
+    Ok(())
+}
+
+#[test]
+fn escape_closes_the_search_of_a_diff_before_the_board_beside_it() -> io::Result<()> {
+    let temp = tempfile::tempdir()?;
+    let mut h = diff(temp.path())?;
+    h.state_mut().settings.workspace_board = true;
+    for typing in [true, false] {
+        command(&mut h, Key::F);
+        type_text(&mut h, "only");
+        settle(&mut h, "2 found");
+        if !typing {
+            let field = query(&h);
+            h.ctx.memory_mut(|m| m.surrender_focus(field));
+        }
+        h.state_mut().board_open = true;
+        h.run_steps(3);
+        press(&mut h, Modifiers::NONE, Key::Escape);
+        assert!(h.query_by_label("Close find").is_none());
+        assert!(h.state().board_open, "{typing}");
+        press(&mut h, Modifiers::NONE, Key::Escape);
+        assert!(!h.state().board_open);
+    }
     Ok(())
 }
 
@@ -236,5 +282,30 @@ fn the_changes_of_a_file_are_searched_with_the_lines_that_were_removed() -> io::
         h.run_steps(3);
         h.get_by_label("1 found");
     }
+    Ok(())
+}
+
+#[test]
+fn a_removed_line_costs_a_frame_no_more_than_its_matches_in_view() -> io::Result<()> {
+    let temp = tempfile::tempdir()?;
+    let mut h = fixture(temp.path())?;
+    let root = h.state().workspace.clone().unwrap();
+    let long = "a".repeat(20_000);
+    fs::write(root.join("right.txt"), format!("{long}\n"))?;
+    git(&root, &["add", "right.txt"]);
+    git(&root, &["commit", "-qm", "long"]);
+    h.state_mut().review.invalidate();
+    h.state_mut().settings.diff_word_wrap = true;
+    click_source(&mut h, "right.txt");
+    toggle(&mut h);
+    wait(&mut h, &long);
+    command(&mut h, Key::F);
+    type_text(&mut h, "a");
+    h.run_steps(2);
+    h.get_by_label("20000 found");
+    crate::find::PLACES.set(0);
+    h.step();
+    let looked = crate::find::PLACES.get();
+    assert!((50..15_000).contains(&looked), "{looked}");
     Ok(())
 }

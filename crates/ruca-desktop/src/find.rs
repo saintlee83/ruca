@@ -4,7 +4,8 @@ use crate::controls;
 use crate::icons::Icon;
 use crate::theme;
 use eframe::egui::{
-    self, Color32, Rect, Shape, Ui,
+    self, Color32, Pos2, Rect, Shape, Ui,
+    epaint::text::PlacedRow,
     text::{CCursor, CCursorRange, LayoutJob},
 };
 use std::ops::Range;
@@ -12,7 +13,7 @@ use std::sync::{Arc, Weak};
 
 mod ask;
 mod removed;
-pub(crate) use ask::{Ask, Place, ask, asked, offer, page_field};
+pub(crate) use ask::{Ask, Place, ask, asked, in_front, offer, page_field};
 pub(crate) use removed::{Gone, Removed};
 
 /// The longest text that is taken from the document into the query, in bytes. A file can be a
@@ -118,6 +119,7 @@ pub fn line_start(text: &str, number: usize) -> usize {
 #[cfg(test)]
 thread_local! {
     pub(crate) static SEARCHES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    pub(crate) static PLACES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 /// What a bar says of a pattern that is none.
@@ -144,17 +146,48 @@ pub(crate) fn mark(shapes: &mut Vec<Shape>, at: Rect, current: bool) {
     }
 }
 
-/// Where some characters of a laid-out row are, counted from its line's first one, of which
-/// `before` are in the rows above it.
-pub(crate) fn piece(
-    row: &egui::epaint::text::Row,
-    before: usize,
+/// Where some characters of a line are in one of its rows, which was laid out from `corner` on.
+/// They are counted from the line's first one, of which `before` are in the rows above.
+pub(crate) fn place(
+    (row, before): (&PlacedRow, usize),
+    corner: Pos2,
     at: &Range<usize>,
-) -> Option<egui::Rangef> {
+) -> Option<Rect> {
+    #[cfg(test)]
+    PLACES.set(PLACES.get() + 1);
     let end = row.glyphs.len();
     let within = |at: usize| at.saturating_sub(before).min(end);
     let (from, to) = (within(at.start), within(at.end));
-    (from < to).then(|| egui::Rangef::new(row.x_offset(from), row.x_offset(to)))
+    let band = row.rect().translate(corner.to_vec2());
+    let x = |at: usize| band.left() + row.x_offset(at);
+    (from < to).then(|| Rect::from_x_y_ranges(x(from)..=x(to), band.y_range()))
+}
+
+/// Which of a line's `matches` one of its rows shows within `clip`, and where. A line can have
+/// all that a search finds, and thousands of rows, so no other one is looked at.
+pub(crate) fn in_view<T>(
+    (row, before): (&PlacedRow, usize),
+    corner: Pos2,
+    clip: Rect,
+    matches: &[T],
+    chars: impl Fn(&T) -> Option<Range<usize>>,
+) -> Vec<(usize, Rect)> {
+    if !row.rect().translate(corner.to_vec2()).intersects(clip) {
+        return vec![];
+    }
+    let left = corner.x + row.pos.x;
+    let from = row
+        .glyphs
+        .partition_point(|glyph| left + glyph.max_x() < clip.left());
+    let to = row
+        .glyphs
+        .partition_point(|glyph| left + glyph.pos.x <= clip.right());
+    // Those that a side does not have come first.
+    let first = matches.partition_point(|m| chars(m).is_none_or(|at| at.end <= before + from));
+    (matches.iter().enumerate().skip(first))
+        .map_while(|(i, m)| Some((i, chars(m).filter(|at| at.start < before + to)?)))
+        .filter_map(|(i, at)| Some((i, place((row, before), corner, &at)?)))
+        .collect()
 }
 
 impl Find {
@@ -331,6 +364,7 @@ impl Find {
                 .hint_text(hint)
                 .desired_width((ui.available_width() - 260.0).clamp(60.0, 180.0)),
         );
+        controls::name(&field, hint);
         self.literal &= !field.changed();
         // Orca's toggles beside the field.
         for (on, short, name) in [
@@ -338,11 +372,14 @@ impl Find {
             (&mut self.word, "ab", "Match Whole Word"),
             (&mut self.regex, ".*", "Use Regular Expression"),
         ] {
-            ui.toggle_value(on, egui::RichText::new(short).monospace().size(11.0))
-                .on_hover_text(name);
+            let short = egui::RichText::new(short).monospace().size(11.0);
+            let toggle = ui.toggle_value(on, short).on_hover_text(name);
+            controls::name(&toggle, name);
         }
-        let count = egui::RichText::new(count(self)).size(12.0).weak();
-        ui.add_sized([64.0, 18.0], egui::Label::new(count).selectable(false));
+        let count = count(self);
+        let said = egui::RichText::new(&count).size(12.0).weak();
+        let said = ui.add_sized([64.0, 18.0], egui::Label::new(said).selectable(false));
+        controls::say_label(&said, ui, &count);
         let mut pressed = None;
         for (icon, name, step) in [
             (Icon::ArrowUp, "Previous match", Step::Previous),
