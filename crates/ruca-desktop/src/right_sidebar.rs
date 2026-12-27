@@ -390,7 +390,7 @@ impl Desktop {
                                     self.folder_panel(ui, &path)
                                 }
                                 Activity::Checks => {
-                                    let action = self.checks_panel(ui);
+                                    let action = self.checks_panel(ui, None);
                                     self.activate_review(ui.ctx(), &path, action);
                                 }
                                 Activity::Agents => self.agents_panel(ui, &path),

@@ -4,7 +4,9 @@ mod commit_output;
 pub mod committed;
 pub mod conflict;
 pub mod hosted;
+mod keep;
 pub mod local_files;
+pub mod paused;
 pub mod remote;
 pub mod scoped;
 pub mod stack;
@@ -250,7 +252,13 @@ pub fn commit_staged(worktree: &Path, message: &str) -> io::Result<String> {
     let _mutation = activity::begin(worktree)?;
     // Git would take it, without the author and message of the patch.
     activity::no_am(worktree, "committing")?;
-    commit_output::run(cmd.args(["commit", "--file"]).arg(file.path()))
+    cmd.args(["commit", "--file"]).arg(file.path());
+    // It ends a merge, and brings back what that set aside. The commit is made all the same.
+    let (said, kept) = keep::aside(worktree, || commit_output::run(&mut cmd));
+    Ok(match kept {
+        Some(kept) => format!("{}\nGit made the commit, but {kept}", said?),
+        None => said?,
+    })
 }
 
 fn check_oid(id: &str) -> io::Result<()> {
@@ -285,7 +293,7 @@ fn pinned_object(worktree: &Path, input: &str, kind: &str) -> io::Result<String>
     Ok(resolved.to_owned())
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SequenceOperation {
     CherryPick,
     Revert,
@@ -325,7 +333,10 @@ pub enum BranchAction<'a> {
     Rebase {
         base: &'a str,
     },
+    /// Goes on, and first does again a step that Git could not do.
     Continue(SequenceOperation),
+    /// Leaves the step out that it stopped at.
+    Skip(SequenceOperation),
     Abort(SequenceOperation),
 }
 
@@ -335,29 +346,24 @@ pub fn sequence_command(
     kind: SequenceOperation,
     abort: bool,
 ) -> io::Result<Command> {
-    let (operation, expected) = match kind {
-        SequenceOperation::CherryPick => ("cherry-pick", Some("CHERRY_PICK_HEAD")),
-        SequenceOperation::Revert => ("revert", Some("REVERT_HEAD")),
-        SequenceOperation::Merge => ("merge", Some("MERGE_HEAD")),
-        SequenceOperation::Rebase => ("rebase", None),
-        SequenceOperation::Am => ("am", Some("rebase-apply/applying")),
+    step_command(worktree, kind, if abort { "--abort" } else { "--continue" })
+}
+
+fn step_command(worktree: &Path, kind: SequenceOperation, step: &str) -> io::Result<Command> {
+    let (operation, name) = match kind {
+        SequenceOperation::CherryPick => ("cherry-pick", "cherry-pick"),
+        SequenceOperation::Revert => ("revert", "revert"),
+        SequenceOperation::Merge => ("merge", "merge"),
+        SequenceOperation::Rebase => ("rebase", "rebase"),
+        SequenceOperation::Am => ("am", "git am"),
     };
     let mut cmd = checkout(worktree)?;
-    if let Some(marker) = expected {
-        // Resolve the worktree's state file; a user branch may have the same name.
-        let output = git::checked(
-            git::git(worktree)
-                .args(["rev-parse", "--git-path", marker])
-                .output()?,
-        )?;
-        let path = worktree.join(git::git_line(&output)?);
-        if !path.is_file() {
-            return Err(invalid(format!(
-                "No conflicted {operation} to resume or abort"
-            )));
-        }
+    // Git itself refuses a rebase that there is not.
+    if name != "rebase" && activity::conflict_operation(worktree)? != name {
+        return Err(invalid(format!(
+            "No conflicted {operation} to resume or abort"
+        )));
     }
-    let step = if abort { "--abort" } else { "--continue" };
     cmd.env("GIT_EDITOR", "true").args([operation, step]);
     Ok(cmd)
 }
@@ -404,6 +410,7 @@ pub fn change_branch(worktree: &Path, action: BranchAction<'_>) -> io::Result<St
         }
         BranchAction::FastForward { commit } => {
             let commit = pinned_commit(worktree, commit)?;
+            keep::from_merge(worktree, &commit)?;
             cmd.args(["merge", "--ff-only", "--no-edit", &commit]);
         }
         BranchAction::CherryPick { commit } => {
@@ -416,20 +423,32 @@ pub fn change_branch(worktree: &Path, action: BranchAction<'_>) -> io::Result<St
         }
         BranchAction::Merge { commit } => {
             let commit = pinned_commit(worktree, commit)?;
+            keep::from_merge(worktree, &commit)?;
             cmd.args(["merge", "--no-edit", &commit]);
         }
         BranchAction::Rebase { base } => {
             let base = pinned_commit(worktree, base)?;
-            cmd.args(["rebase", &base]);
+            // Git would do it, and forget a merge that is not finished.
+            activity::nothing_stopped(worktree)?;
+            keep::from_rebase(worktree, &base)?;
+            // Git keeps the messages it prepares, as when a rebase is continued.
+            cmd.env("GIT_EDITOR", "true").args(["rebase", &base]);
         }
-        BranchAction::Continue(kind) | BranchAction::Abort(kind) => {
-            let abort = matches!(action, BranchAction::Abort(_));
-            cmd = sequence_command(worktree, kind, abort)?;
+        BranchAction::Continue(kind) => cmd = step_command(worktree, kind, "--continue")?,
+        BranchAction::Skip(kind) => cmd = step_command(worktree, kind, "--skip")?,
+        BranchAction::Abort(kind) => {
+            cmd = step_command(worktree, kind, "--abort")?;
+            if kind == SequenceOperation::Rebase {
+                paused::check_abort(worktree)?;
+            }
         }
     }
     let _mutation = activity::begin(worktree)?;
+    if let BranchAction::Continue(kind) = action {
+        paused::again(worktree, kind)?;
+    }
     // A merge that stops at a conflict names it on standard output alone.
-    commit_output::run(&mut cmd)?;
+    keep::uncommitted(worktree, || commit_output::run(&mut cmd))?;
     let result = git::checked(
         git::git(worktree)
             .args(["rev-parse", "--verify", &result_ref])

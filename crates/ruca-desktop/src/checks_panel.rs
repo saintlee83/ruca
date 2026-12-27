@@ -1,5 +1,6 @@
 //! Checks for the GitHub pull request offering the active workspace's branch.
 
+mod conflicts;
 mod details;
 mod link;
 #[cfg(test)]
@@ -16,7 +17,9 @@ use crate::right_sidebar::Activity;
 use crate::theme::{self, Palette};
 use eframe::egui::{self, Align, Color32, Frame, Layout, Margin, RichText, Ui};
 use ruca_workspace::github::{PullAction, checks, lookup, pull_action};
-use ruca_workspace::{canonical_path, workspace_meta::PullLink};
+use ruca_workspace::{
+    ProjectKind, canonical_path, folders::AttachedWorktree, workspace_meta::PullLink,
+};
 use serde_json::Value;
 use std::io;
 use std::path::{Component, Path, PathBuf};
@@ -37,6 +40,8 @@ struct Branch {
     card_pull: Option<u64>,
     /// The pull request the user linked to the workspace or unlinked from it.
     link: Option<PullLink>,
+    /// A linked worktree of the open project, which its dialog can delete.
+    removable: bool,
 }
 
 struct Pull {
@@ -113,6 +118,9 @@ pub struct Checks {
     linking: Option<link::Linking>,
     /// A link or unlink to store.
     chosen: Option<PullLink>,
+    conflicts: conflicts::Conflicts,
+    /// The dialog for deleting the workspace was asked for.
+    delete: bool,
 }
 
 /// Only HTTP(S) links without credentials can be opened. Navigation goes
@@ -550,6 +558,15 @@ impl Checks {
             self.seen = Some(seen);
         }
         self.observed = Some((Instant::now(), view));
+        self.conflicts.again();
+    }
+
+    /// The checkout whose branch has no pull request, and none that the user unlinked.
+    fn without_pull(&self) -> Option<&Path> {
+        let branch = self.branch.as_ref()?;
+        let hidden = branch.link.as_ref().is_some_and(|link| link.hidden);
+        let none = matches!(self.observed, Some((_, View::NoPull))) && !hidden;
+        none.then_some(&branch.root)
     }
 
     pub(crate) fn for_card(
@@ -627,6 +644,9 @@ impl Desktop {
             card_pull: crate::sidebar::workspace_pull(reviews, Some(name), link.as_ref())
                 .map(|(number, _)| number),
             link,
+            removable: !ws.is_main
+                && (self.project.as_ref())
+                    .is_some_and(|open| open.path == project && open.kind == ProjectKind::Git),
         }
     }
 
@@ -648,8 +668,30 @@ impl Desktop {
         }
     }
 
-    pub(crate) fn checks_panel(&mut self, ui: &mut Ui) -> Option<Activation> {
-        if let Some(url) = self.checks.show(ui)
+    /// `attached` is the checkout of a folder workspace that the panel is about.
+    pub(crate) fn checks_panel(
+        &mut self,
+        ui: &mut Ui,
+        attached: Option<&AttachedWorktree>,
+    ) -> Option<Activation> {
+        // The form for a pull request is Source Control's, and so is what it starts from.
+        let without = self.checks.without_pull().map(Path::to_owned);
+        if let Some(root) = &without {
+            if attached.is_some() {
+                self.review.turn_to(attached);
+            }
+            self.share_known_pulls(root);
+        }
+        let mut asked = None;
+        let url = self.checks.show(ui, |ui| {
+            if let Some(root) = &without {
+                asked = self.review.offer_pull(ui, root);
+            }
+        });
+        if without.is_some() && attached.is_some() {
+            self.review.turn_to(None);
+        }
+        if let Some(url) = url
             && let Err(e) = self.browser.open(&url, ui.ctx())
         {
             self.error = Some(e.to_string());
@@ -662,6 +704,15 @@ impl Desktop {
                 .map(|branch| branch.root.clone())
         {
             self.link_pull(ui.ctx(), &root, link);
+        }
+        let profile = self.store.profile_dir();
+        self.checks.conflicts.fetch_wanted(ui.ctx(), profile);
+        if std::mem::take(&mut self.checks.delete)
+            && let Some(root) = self.checks.branch.as_ref().map(|b| b.root.clone())
+            && !self.deletes(&root)
+        {
+            self.error = None;
+            self.look_before_deleting(ui.ctx(), root);
         }
         if let Some((file, line)) = self.checks.place.take()
             && let Some(root) = self.checks.branch.as_ref().map(|branch| &branch.root)
@@ -677,8 +728,8 @@ impl Desktop {
                 }
             }
         }
-        let help = self.checks.help.take()?;
-        Some(Activation::ReviewHelp(Box::new(help)))
+        let help = self.checks.help.take().map(Box::new);
+        help.map(Activation::ReviewHelp).or(asked)
     }
 }
 
@@ -695,7 +746,8 @@ fn workspace_file(root: &Path, file: &str) -> Option<PathBuf> {
 }
 
 impl Checks {
-    fn show(&mut self, ui: &mut Ui) -> Option<String> {
+    /// `offer` draws the way to a new pull request, for a branch that has none.
+    fn show(&mut self, ui: &mut Ui, offer: impl FnOnce(&mut Ui)) -> Option<String> {
         let p = theme::palette(ui.ctx());
         let loading = self.job.is_some();
         let mut refresh = controls::bar(ui, 28.0, 12.0, p.sidebar, |ui| {
@@ -777,7 +829,10 @@ impl Checks {
                                             }
                                         }
                                     }
-                                    None => controls::empty_state(ui, "No pull request found for this branch."),
+                                    None => {
+                                        controls::empty_state(ui, "No pull request found for this branch.");
+                                        offer(ui);
+                                    }
                                 }
                                 let label = match &branch.link {
                                     Some(_) => "Link another PR",
@@ -805,6 +860,25 @@ impl Checks {
                                 if let Some((_, pane)) = &mut self.pane {
                                     let page = ui.push_id(pull.number, |ui| pane.sidebar_actions(ui));
                                     open = page.inner.or(open.take());
+                                    let conflict = pane.conflict().filter(|c| {
+                                        c.revision.head == pull.sha && matches!(pull.state, "Open" | "Draft")
+                                    });
+                                    if let Some(conflict) = conflict {
+                                        let local = branch.head.as_deref();
+                                        let (help, again) = self.conflicts.show(ui, &branch.root, local, pull, &conflict);
+                                        self.help = help;
+                                        self.pane_stale |= again;
+                                    }
+                                }
+                                // With other commits than the merged ones the work goes on here.
+                                if pull.state == "Merged"
+                                    && branch.removable
+                                    && branch.head.as_ref() == Some(&pull.sha)
+                                    && controls::ghost_button(ui, true, "Delete workspace")
+                                        .on_hover_text("Shows what would be deleted and asks first.")
+                                        .clicked()
+                                {
+                                    self.delete = true;
                                 }
                                 match result {
                                     Err(error) => refresh |= error_state(ui, error, loading),

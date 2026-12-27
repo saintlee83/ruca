@@ -274,7 +274,7 @@ impl Desktop {
     }
 
     /// Looks up what a worktree chosen for deletion holds. The dialog opens with the answer.
-    pub(super) fn look_before_deleting(&mut self, ctx: &egui::Context, path: PathBuf) {
+    pub(crate) fn look_before_deleting(&mut self, ctx: &egui::Context, path: PathBuf) {
         self.look(ctx, path, None);
     }
 

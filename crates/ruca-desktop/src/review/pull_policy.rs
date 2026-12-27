@@ -1,6 +1,7 @@
-//! Git's repository settings affect pulls in a terminal. Ruca's own Pull
-//! and Sync stay fast-forward-only, regardless of which command is copied.
+//! Pull and Sync go by Git's own settings. Where those do not say how a branch that has moved on
+//! here and there is brought together, the user chooses for this once, or makes a setting.
 use super::{Icon, Path, Ui, controls, egui, theme};
+use ruca_workspace::index::remote::Bring;
 use std::time::Duration;
 
 const OPTIONS: [(&str, &str, &str); 3] = [
@@ -21,7 +22,10 @@ const OPTIONS: [(&str, &str, &str); 3] = [
     ),
 ];
 
-pub(super) fn show(ui: &mut Ui, worktree: &Path) {
+/// Says why nothing was pulled, and gives back what the user chose. `rewritten` if the remote only
+/// has what the user's own rewriting took off the branch, `pushes` if a push is to follow.
+pub(super) fn show(ui: &mut Ui, worktree: &Path, rewritten: bool, pushes: bool) -> Option<Bring> {
+    let mut chosen = None;
     let p = theme::palette(ui.ctx());
     let id = ui.id().with(("pull-policy", worktree));
     let now = ui.input(|i| i.time);
@@ -34,12 +38,34 @@ pub(super) fn show(ui: &mut Ui, worktree: &Path) {
             ui.set_width(ui.available_width());
             ui.spacing_mut().item_spacing.y = 4.0;
             ui.horizontal_wrapped(|ui| {
-                ui.strong("Pull needs a policy");
+                ui.strong(if rewritten {
+                    "The remote has the old commits"
+                } else {
+                    "Pull needs a policy"
+                });
                 ui.colored_label(p.destructive, "Diverged");
             });
-            ui.label(egui::RichText::new(
-                "This branch has local and remote commits. Ruca only fast-forwards. These commands set the repository default for terminal pulls. A branch-specific rebase setting takes priority. Reconcile the branches before retrying Pull or Sync."
-            ).size(12.0));
+            let why = if rewritten {
+                "The remote still has the commits from before you rewrote this branch, for example by a rebase or an amend. Nothing was pulled, as that would bring them back. Force Push… puts the new ones in their place: it names what it replaces, and asks first. Merge and Rebase bring the old ones back."
+            } else {
+                "This branch has local and remote commits, and your Git settings do not say how to bring them together, or ask for what only a terminal can do. Choose for this once, or make a setting with one of these commands: Ruca follows it as Git does. A setting of the branch itself goes first."
+            };
+            ui.label(egui::RichText::new(why).size(12.0));
+            ui.horizontal(|ui| {
+                let then = if pushes { ", and then push" } else { "" };
+                for (label, how, tip) in [
+                    ("Merge now", Bring::Merge, "Make a merge commit"),
+                    ("Rebase now", Bring::Rebase, "Put your commits on top of the remote ones"),
+                ] {
+                    let button = controls::ghost_button(ui, true, label);
+                    if button.on_hover_text(format!("{tip}{then}")).clicked() {
+                        chosen = Some(how);
+                    }
+                }
+            });
+            if rewritten {
+                return;
+            }
             egui::ScrollArea::vertical()
                 .id_salt(id)
                 .max_height((ui.ctx().screen_rect().height() * 0.38).clamp(110.0, 325.0))
@@ -72,6 +98,7 @@ pub(super) fn show(ui: &mut Ui, worktree: &Path) {
                     }
                 });
         });
+    chosen
 }
 
 #[cfg(test)]

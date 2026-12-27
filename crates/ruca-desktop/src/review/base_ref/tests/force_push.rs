@@ -2,7 +2,7 @@ use super::*;
 use egui_kittest::kittest::NodeT;
 
 /// Presses the last button of this name: the one in the dialog, not one behind it.
-fn press(h: &mut Window, label: &str) {
+pub(super) fn press(h: &mut Window, label: &str) {
     // A dialog that grew is centred again in the next frame.
     h.run_steps(2);
     let at = h
@@ -25,7 +25,7 @@ fn press(h: &mut Window, label: &str) {
     h.run_steps(3);
 }
 
-fn open(h: &mut Window, menu: &str, item: &str) {
+pub(super) fn open(h: &mut Window, menu: &str, item: &str) {
     press(h, menu);
     label(h, item);
     press(h, item);
@@ -86,8 +86,9 @@ fn a_force_push_names_what_it_replaces_and_waits_for_its_own_answer() -> io::Res
     // The plain force push asks in the same way.
     git(&path, &["commit", "-q", "--amend", "-m", "reworded"]);
     h.state_mut().review.invalidate();
+    label(&mut h, "Force Push…");
     finish_reads(&mut h);
-    open(&mut h, "More remote actions", "Force Push…");
+    press(&mut h, "Force Push…");
     label(&mut h, "It replaces 1 commit on origin/topic:");
     assert_eq!(there(), head);
     press(&mut h, "Force Push");
@@ -175,6 +176,8 @@ fn a_default_branch_is_not_offered_to_be_replaced() -> io::Result<()> {
         &["remote", "add", "origin", remote.to_str().unwrap()],
     );
     git(&path, &["push", "-q", "-u", "origin", "topic"]);
+    git(&path, &["config", "user.name", "Test"]);
+    git(&path, &["config", "user.email", "test@example.invalid"]);
     git(&path, &["remote", "set-head", "origin", "topic"]);
     git(&path, &["reset", "-q", "--soft", "main"]);
     h.state_mut().review.invalidate();
@@ -182,10 +185,12 @@ fn a_default_branch_is_not_offered_to_be_replaced() -> io::Result<()> {
     h.state_mut().review.actions.message = "again".into();
     finish_reads(&mut h);
     press(&mut h, "More commit and remote actions");
-    label(&mut h, "Commit & Push");
-    std::thread::sleep(Duration::from_millis(500));
-    h.run_steps(5);
+    label(
+        &mut h,
+        "You rewrote commits that the remote's default branch has",
+    );
     assert!(h.query_by_label("Commit & Force Push…").is_none());
+    assert!(h.query_by_label("Commit & Push").is_none());
     h.key_press(egui::Key::Escape);
     h.run_steps(3);
     // Fetched before the default changed, it is offered. The remote's own word still holds.
