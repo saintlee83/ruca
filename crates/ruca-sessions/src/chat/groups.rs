@@ -113,6 +113,12 @@ fn page(limit: u16) -> io::Result<()> {
     }
     Ok(())
 }
+fn check_text(msg: &Message) -> io::Result<()> {
+    if msg.text.trim().is_empty() || msg.text.len() > TEXT_LIMIT {
+        return Err(invalid("Use 1–65536 bytes of owner-written text"));
+    }
+    Ok(())
+}
 pub(super) fn ids(db: &Connection, sql: &str, value: &str) -> io::Result<Vec<String>> {
     let mut q = db.prepare(sql).map_err(db_err)?;
     q.query_map([value], |r| r.get(0))
@@ -541,9 +547,7 @@ impl Chats {
         laid: &attached::Laid,
         worker: &Path,
     ) -> io::Result<Post> {
-        if msg.text.trim().is_empty() || msg.text.len() > TEXT_LIMIT {
-            return Err(invalid("Use 1–65536 bytes of owner-written text"));
-        }
+        check_text(msg)?;
         let g = msg.group.to_string();
         let room = msg.room.unwrap_or(msg.group).to_string();
         let audience = serde_json::to_string(&msg.audience)?;

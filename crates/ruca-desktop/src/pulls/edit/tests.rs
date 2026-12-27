@@ -182,7 +182,9 @@ fn a_title_is_saved_with_enter_and_cancel_drops_the_text_and_its_error() {
     assert_eq!(*sent.lock().unwrap(), [change]);
     ui.get_by_label("GitHub refused this change.");
     assert!(ui.query_all_by_value("Parser 2").next().is_some());
+    assert_eq!(crate::unsent::remembered(&ui.ctx).len(), 1);
     click(&mut ui, "Cancel edit");
+    assert!(crate::unsent::remembered(&ui.ctx).is_empty());
     ui.get_by_label("Parser");
     click(&mut ui, "Edit title");
     assert!(ui.query_by_label_contains("refused").is_none());

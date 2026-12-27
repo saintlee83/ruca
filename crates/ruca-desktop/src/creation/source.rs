@@ -4,6 +4,7 @@
 use crate::{
     Project, SetupChoice, Store, egui,
     issues::{Start, workspaces::Task},
+    pulls::Taken,
 };
 use ruca_workspace::{
     Workspace, github::pull_details::Header, gitlab::GitLab, index::remote::brief,
@@ -20,6 +21,7 @@ pub(super) struct Proposal {
     task: Option<Task>,
     review_head: bool,
     skip_link: bool,
+    taken: Option<Taken>,
 }
 
 #[derive(Clone, Default)]
@@ -32,6 +34,8 @@ pub(crate) struct Source {
     pub board_status: Option<String>,
     pub folder: Option<(ruca_workspace::folders::FolderRegistration, String)>,
     pub skip_attach: bool,
+    /// The chosen comments of a pull request that the prompt quotes.
+    pub taken: Option<Taken>,
     /// The project's issue command as it was read with the dialog, and what to do with it.
     pub issue_command: Option<SetupChoice>,
     pub(super) outside_folder: bool,
@@ -107,6 +111,7 @@ impl crate::Desktop {
             *permission &= !saved.from_issue;
             source.task = saved.task;
             source.skip_link = saved.skip_link;
+            source.taken = saved.taken;
             source.select_review(saved.review_head, setup);
         } else if !from_issue {
             next_prompt.clone_from(&prompt);
@@ -121,6 +126,7 @@ impl crate::Desktop {
                 task: old.task,
                 review_head: old.review_head,
                 skip_link: old.skip_link,
+                taken: old.taken,
             },
         );
         source.proposals = old.proposals;
@@ -165,6 +171,7 @@ impl Source {
         }
         crate::markdown::tell_of_comments(ctx, &prompt);
         self.skip_link = false;
+        self.taken = None;
         self.task = start.task;
         let review = self.task.as_ref().and_then(|t| t.review.as_ref());
         self.select_review(review.is_some_and(|r| r.remote.is_some()), setup);
@@ -406,7 +413,10 @@ mod tests {
         assert_eq!(state(&choice), (true, true));
         source.select_review(true, &mut choice);
         assert_eq!(state(&choice), (false, false));
+        // The prompt of another task quotes nothing of the one before.
+        source.taken = Some(crate::pulls::taken(&ctx));
         source.use_task(&ctx, review(None), &mut choice);
+        assert!(source.taken.is_none());
         assert!(!source.review_head);
         assert_eq!(state(&choice), (true, true));
         assert!(source.task.is_some());

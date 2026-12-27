@@ -118,6 +118,16 @@ impl Review {
         self.github = Some(self.unfinished_pulls.remove(worktree).unwrap_or_else(other));
     }
 
+    /// Adds the pull requests that are being written here.
+    pub(crate) fn unsent(&self, places: &mut Vec<String>) {
+        for pane in self.github.iter().chain(self.unfinished_pulls.values()) {
+            pane.unsent(places);
+        }
+        for section in self.sections.values() {
+            section.unsent(places);
+        }
+    }
+
     pub(super) fn submitting_pull(&self, worktree: &Path) -> bool {
         self.github
             .iter()
@@ -155,6 +165,9 @@ mod tests {
         };
         review.leave_pulls();
         assert!(review.github.is_none());
+        let mut unsent = vec![];
+        review.unsent(&mut unsent);
+        assert_eq!(unsent, ["New pull request: Typed by hand"]);
         review.enter_pulls(path, || Pulls::unloaded_tasks(path));
         let title = review.github.as_ref().and_then(Pulls::draft_title);
         assert_eq!(title, Some("Typed by hand"));

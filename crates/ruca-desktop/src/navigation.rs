@@ -275,6 +275,11 @@ impl Desktop {
 
     pub fn finish_navigation(&mut self, ctx: &egui::Context) {
         let requested = ctx.input(|i| i.viewport().close_requested());
+        // The user let go of unsent text for one quit. A frame that egui lays out twice took what
+        // was next the first time.
+        if !requested && self.next.is_none() && ctx.current_pass_index() == 0 {
+            self.unsent_let_go = false;
+        }
         // Let the transfer finish or roll back before closing this process or
         // starting its replacement. The queued close re-enters the normal path.
         // One worktree of a cleanup is deleted to its end too, and one being made is finished.
@@ -302,7 +307,7 @@ impl Desktop {
             }
         }
         if requested {
-            let dirty = self.has_edits();
+            let dirty = self.has_edits() || self.loses_unsent(ctx, &Navigation::Close);
             #[cfg(target_os = "macos")]
             if !dirty {
                 self.window_close.accept(ctx);
@@ -324,6 +329,21 @@ impl Desktop {
         {
             self.next = None;
             self.closing = None;
+            return;
+        }
+        // Before the files, whose changes are gone at once with Don't Save.
+        if self.loses_unsent(ctx, nav) {
+            match self.ask_about_unsent(ctx) {
+                None => {}
+                Some(controls::Answer::Confirm { .. }) => {
+                    self.unsent_let_go = true;
+                    ctx.request_repaint();
+                }
+                Some(controls::Answer::Cancel) => {
+                    self.restore_notice |= matches!(nav, Navigation::Recover(_));
+                    self.next = None;
+                }
+            }
             return;
         }
         let discard_index = self.explorer.as_ref().and_then(|e| match nav {

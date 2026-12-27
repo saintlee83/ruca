@@ -288,13 +288,37 @@ fn intended(worktree: &Path, tracked: &[&Path]) -> io::Result<Vec<PathBuf>> {
     Ok(names)
 }
 
+/// The most paths one discard takes.
+pub const MAX_DISCARD: usize = 1000;
+
 pub fn discard(store: &Store, worktree: &Path, paths: &[PathBuf]) -> io::Result<()> {
+    discard_paths(store, worktree, paths, false)
+}
+
+/// The same for paths that were shown as files. One that became a folder meanwhile is refused:
+/// nobody was asked about what is in it.
+pub fn discard_files(store: &Store, worktree: &Path, files: &[PathBuf]) -> io::Result<()> {
+    discard_paths(store, worktree, files, true)
+}
+
+fn discard_paths(
+    store: &Store,
+    worktree: &Path,
+    paths: &[PathBuf],
+    only_files: bool,
+) -> io::Result<()> {
     checkout(worktree)?;
-    if paths.is_empty() || paths.len() > 1000 {
+    if paths.is_empty() || paths.len() > MAX_DISCARD {
         return Err(invalid("Select 1 to 1000 paths to discard"));
     }
     let root = Dir::open_ambient_dir(worktree, cap_std::ambient_authority())?;
     let protected = Protected::load(&root, store)?;
+    let became_a_folder = |p: &Path| {
+        invalid(format!(
+            "Nothing was discarded. {} was a file and is a folder now. Look at what is in it, then try again.",
+            p.display()
+        ))
+    };
     let mut tracked: Vec<&Path> = Vec::new();
     let mut untracked: Vec<&Path> = Vec::new();
     let mut restored = Vec::new();
@@ -315,6 +339,9 @@ pub fn discard(store: &Store, worktree: &Path, paths: &[PathBuf]) -> io::Result<
             untracked.push(path);
         } else {
             for file in entries.text.split_terminator('\0') {
+                if only_files && Path::new(file) != p.as_path() {
+                    return Err(became_a_folder(p));
+                }
                 check_discard_path(&root, Path::new(file), &protected)?;
                 restored.push(PathBuf::from(file));
             }
@@ -345,6 +372,10 @@ pub fn discard(store: &Store, worktree: &Path, paths: &[PathBuf]) -> io::Result<
         }
     }
     let _mutation = super::activity::begin_in(store.profile_dir(), worktree)?;
+    let folder = |p: &&&Path| root.symlink_metadata(p).is_ok_and(|m| m.is_dir());
+    if only_files && let Some(p) = untracked.iter().find(folder) {
+        return Err(became_a_folder(p));
+    }
     if !intended.is_empty() {
         git::checked(
             git::git(worktree)

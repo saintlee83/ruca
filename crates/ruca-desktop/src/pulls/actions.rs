@@ -354,10 +354,8 @@ impl Desktop {
         let template = self.settings.recipe(Some(&project.path), request.recipe);
         start.prompt = crate::recipes::render(template, &prompt);
         self.start_task_in(ctx, Some(project), start);
-        if self.form.is_some()
-            && let Some(taken) = request.taken
-        {
-            taken.done();
+        if let Some(crate::Form::Worktree { source, .. }) = &mut self.form {
+            source.taken = request.taken;
         }
         toast::info(
             ctx,
@@ -625,11 +623,36 @@ mod tests {
         h.get_by_label("Launch chat").click();
         h.run_steps(3);
         assert_eq!(chosen(&ctx), 0);
-        // The form for a new workspace takes it as well.
+        // A terminal has yet to start, and an emptied prompt tells nobody of it.
+        (h.state_mut()).offer_review_help(&ctx, project.clone(), asked(&head));
+        h.run_steps(4);
+        h.get_by_label("Open as terminal").click();
+        h.run_steps(3);
+        // No agent is run here: there is no such session.
+        let nothing = ruca_sessions::Uuid::new_v4();
+        (h.ctx).data_mut(|d| d.insert_temp(egui::Id::new("next-test-shell"), nothing));
+        h.get_by_label("Launch terminal").click();
+        h.run_steps(3);
+        assert!(h.state().session_starts[0].taken.is_some());
+        (h.state_mut()).offer_review_help(&ctx, project.clone(), asked(&head));
+        h.run_steps(4);
+        h.get_by_role(egui::accesskit::Role::MultilineTextInput)
+            .focus();
+        h.run_steps(2);
+        h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+        h.key_press(egui::Key::Backspace);
+        h.run_steps(2);
+        assert_eq!(h.state().agent_launch_prompt(), Some(""));
+        h.get_by_label("Launch chat").click();
+        h.run_steps(3);
+        assert!(h.state().agent_launch.is_none());
+        assert_eq!(chosen(&ctx), 1);
+        // The form for a new workspace holds on to it. It can still be cancelled.
         let app = h.state_mut();
         app.offer_review_help(&ctx, project, asked(&"a".repeat(40)));
-        assert!(app.form.is_some());
-        assert_eq!(chosen(&ctx), 0);
+        let form = app.form.take();
+        assert!(matches!(form, Some(Form::Worktree { source, .. }) if source.taken.is_some()));
+        assert_eq!(chosen(&ctx), 1);
         Ok(())
     }
 

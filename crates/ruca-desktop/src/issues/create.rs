@@ -154,6 +154,12 @@ impl Dialog {
         !self.visible && self.pending.is_none() && self.checking.is_none()
     }
 
+    pub(super) fn unsent(&self, places: &mut Vec<String>) {
+        if self.has_draft() {
+            places.push(crate::unsent::titled("New issue", &self.draft.title));
+        }
+    }
+
     fn has_draft(&self) -> bool {
         !self.draft.title.is_empty()
             || !self.draft.body.is_empty()

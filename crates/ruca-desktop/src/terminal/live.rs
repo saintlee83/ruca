@@ -567,7 +567,13 @@ fn only_a_line_for_the_agent_s_prompt_becomes_the_title() -> io::Result<()> {
     #[cfg(target_os = "linux")]
     {
         use std::os::unix::fs::PermissionsExt;
-        std::fs::copy("/bin/sh", &agent)?;
+        // Not by this process: what another test starts meanwhile would hold the file open for
+        // writing.
+        let copied = std::process::Command::new("cp")
+            .arg("/bin/sh")
+            .arg(&agent)
+            .status();
+        assert!(copied?.success());
         std::fs::set_permissions(&agent, PermissionsExt::from_mode(0o111))?;
     }
     let setup = "printf ' answer'; read -r _

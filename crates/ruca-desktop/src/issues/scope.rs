@@ -91,6 +91,16 @@ impl Scope {
             Detail::Pull(pulls) => pulls.holds_work(),
         })
     }
+
+    pub(crate) fn unsent(&self, places: &mut Vec<String>) {
+        let detail = self.batch.as_ref().and_then(|batch| batch.detail.as_ref());
+        match detail {
+            Some((_, Detail::Issue(issue, panel))) => panel.unsent(issue, places),
+            Some((_, Detail::Pull(pulls))) => pulls.unsent(places),
+            None => {}
+        }
+    }
+
     pub(crate) fn leave(&mut self) {
         self.batch = None;
         self.draft = None;
@@ -952,6 +962,9 @@ mod tests {
             h.get_by_role(field).value().as_deref(),
             Some("Keep my reply")
         );
+        let mut unsent = vec![];
+        h.state().project_tasks.unsent(&mut unsent);
+        assert!(unsent.len() == 1 && unsent[0].contains('8'), "{unsent:?}");
         let ctx = h.ctx.clone();
         let app = h.state_mut();
         app.projects.retain(|p| p.path == remaining.path);

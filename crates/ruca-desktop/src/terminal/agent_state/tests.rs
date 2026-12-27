@@ -288,7 +288,12 @@ fn a_program_in_another_pane_cannot_speak_as_codex() -> io::Result<()> {
     // Here and not in a test beside this one, as every process of a test is below its panes.
     f.pane().title = "zsh".into();
     let program = temp.path().join("codex");
-    fs::copy("/bin/sleep", &program)?;
+    // Not by this process: what another test starts meanwhile would hold the file open for writing.
+    let copied = std::process::Command::new("cp")
+        .arg("/bin/sleep")
+        .arg(&program)
+        .status();
+    assert!(copied?.success());
     let mut by_hand = std::process::Command::new(&program).arg("600").spawn()?;
     let until = Instant::now() + Duration::from_secs(90);
     // macOS checks a new program before it runs.

@@ -85,6 +85,12 @@ impl Pulls {
         self.draft.is_some()
     }
 
+    pub(crate) fn unsent(&self, places: &mut Vec<String>) {
+        if let Some(draft) = &self.draft {
+            places.push(crate::unsent::titled("New pull request", &draft.title));
+        }
+    }
+
     pub(crate) fn submitting(&self) -> bool {
         self.submission.is_some()
     }

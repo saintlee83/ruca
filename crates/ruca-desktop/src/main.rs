@@ -83,6 +83,7 @@ mod terminal_themes;
 mod text_menu;
 mod theme;
 mod toast;
+mod unsent;
 mod updates;
 mod watch;
 mod window_bounds;
@@ -894,6 +895,8 @@ struct Launch {
     quick: Option<state::QuickCommand>,
     /// A failed or cancelled launch must leave its review notes unsent.
     review_notes: Option<review::Delivery>,
+    /// The same for the chosen comments of a pull request that its prompt quotes.
+    taken: Option<pulls::Taken>,
     result: job::Job<Terminal>,
 }
 
@@ -940,6 +943,8 @@ struct Desktop {
     app_menu: app_menu::AppMenu,
     activity: right_sidebar::Activity,
     review: review::Review,
+    /// The user said that Ruca may end without its unsent GitHub text.
+    unsent_let_go: bool,
     /// What the Source Control agent of this window has at work.
     agent_runs: std::sync::Arc<review::Runs>,
     /// The task lists for the workspace last shown in Tasks.
@@ -1316,6 +1321,7 @@ impl Desktop {
             },
             settings,
             keybindings,
+            unsent_let_go: false,
             tasks: issues::Tasks::new(saved.task_view, saved.task_source),
             project_tasks: Default::default(),
             // Orca's onboarding opens by itself once, on the first launch.
