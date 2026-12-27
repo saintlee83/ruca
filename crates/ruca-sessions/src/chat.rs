@@ -1577,35 +1577,39 @@ impl Chats {
             let mut line = Vec::new();
             // An app-server stays once its turn is over.
             while !server.as_ref().is_some_and(|server| server.over) {
-                line.clear();
-                // A picture a tool gave back comes in one line too.
-                let most = codex_server::FRAME_LIMIT;
-                events
-                    .by_ref()
-                    .take((most + 1) as u64)
-                    .read_until(b'\n', &mut line)?;
-                if line.is_empty() {
-                    break;
-                }
-                if line.len() > most {
-                    if server.is_some()
-                        && let Some(ended) = codex_server::step_ended(&line)
-                    {
-                        if !line.ends_with(b"\n") {
-                            events.skip_until(b'\n')?;
+                let e = if let Some(waited) = server.as_mut().and_then(|server| server.waited()) {
+                    waited
+                } else {
+                    line.clear();
+                    // A picture a tool gave back comes in one line too.
+                    let most = codex_server::FRAME_LIMIT;
+                    events
+                        .by_ref()
+                        .take((most + 1) as u64)
+                        .read_until(b'\n', &mut line)?;
+                    if line.is_empty() {
+                        break;
+                    }
+                    if line.len() > most {
+                        if server.is_some()
+                            && let Some(ended) = codex_server::step_ended(&line)
+                        {
+                            if !line.ends_with(b"\n") {
+                                events.skip_until(b'\n')?;
+                            }
+                            if ended {
+                                let _ = self.note((info.id, sid), codex_server::TOO_LONG);
+                            }
+                            continue;
                         }
-                        if ended {
-                            let _ = self.note((info.id, sid), codex_server::TOO_LONG);
-                        }
+                        let most = most / (1024 * 1024);
+                        return Err(invalid(&format!("provider event exceeds {most} MiB")));
+                    }
+                    if !wire::event(&line) {
                         continue;
                     }
-                    let most = most / (1024 * 1024);
-                    return Err(invalid(&format!("provider event exceeds {most} MiB")));
-                }
-                if !wire::event(&line) {
-                    continue;
-                }
-                let e = wire::parse(&line)?;
+                    wire::parse(&line)?
+                };
                 let e = match &mut server {
                     Some(server) => match server.event(&e)? {
                         Some(e) => e,

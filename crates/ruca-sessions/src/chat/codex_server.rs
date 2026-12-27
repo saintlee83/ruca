@@ -16,6 +16,7 @@ use super::{
 };
 use serde_json::{Value, json};
 use std::{
+    collections::VecDeque,
     env,
     io::{self, BufRead, Read, Write},
     path::PathBuf,
@@ -37,7 +38,8 @@ const CLOSING: Duration = Duration::from_secs(10);
 /// The id of the request that starts the turn.
 const TURN: u64 = 3;
 const MCP_STATUS: &str = "mcpServer/startupStatus/updated";
-/// How many of these are kept from before the thread is open.
+/// How many of these are kept from before the thread is open, and frames of its turns from before
+/// it is known which one has the message.
 const EARLY: usize = 1024;
 /// The only variable with a login that `exec` takes and the app-server passes over.
 const KEY: &str = "CODEX_API_KEY";
@@ -366,8 +368,8 @@ pub(super) struct Server {
     /// Codex's turn with the user's message, and the one that runs now.
     first: Value,
     turn: Value,
-    /// The end of a turn, told before Codex said which one has the message.
-    ended: Value,
+    /// What turns did before Codex said which one has the message.
+    early: VecDeque<Value>,
     goal: Goal,
     pub over: bool,
 }
@@ -410,11 +412,19 @@ impl Server {
             spent: Value::Null,
             first: Value::Null,
             turn: Value::Null,
-            ended: Value::Null,
+            early: VecDeque::new(),
             goal: Goal::default(),
             over: false,
         };
         (server, writing)
+    }
+
+    /// The next frame that waited until Codex said which turn has the message.
+    pub fn waited(&mut self) -> Option<Value> {
+        if self.first.is_null() {
+            return None;
+        }
+        self.early.pop_front()
     }
 
     /// The event with which `codex exec --json` says the same, if it does. What became of a
@@ -428,10 +438,6 @@ impl Server {
             if frame["id"] == TURN {
                 self.first = frame["result"]["turn"]["id"].clone();
                 self.turn = self.first.clone();
-                let ended = self.ended.take();
-                if !self.first.is_null() && ended["params"]["turn"]["id"] == self.first {
-                    return self.event(&ended);
-                }
             }
             return match frame["error"]["message"].as_str() {
                 Some(said) if frame["id"] == TURN => Err(io::Error::other(said)),
@@ -450,6 +456,20 @@ impl Server {
         // A subagent's thread reports here too.
         if params["threadId"] != self.thread {
             return Ok(inside(method, params));
+        }
+        // As `exec` does, leave out what is not of the message's turn, or of one that its goal
+        // goes on with: Codex can begin one for an older goal before it has the message.
+        if let Some(turn) = turn_of(method, params) {
+            if self.first.is_null() {
+                if self.early.len() == EARLY {
+                    return Err(invalid("Codex did not say which turn has the message"));
+                }
+                self.early.push_back(frame.clone());
+                return Ok(None);
+            }
+            if *turn != self.turn {
+                return Ok(None);
+            }
         }
         Ok(match method {
             "turn/started" => {
@@ -482,7 +502,8 @@ impl Server {
             "item/started" if params["item"]["type"] == "userMessage" => {
                 Some(steered(&params["item"]["clientId"], "started"))
             }
-            // Not for a subagent's thread, whose compaction leaves the chat's history as it was.
+            // Of any turn, but not of a subagent's thread, whose compaction leaves the chat's
+            // history as it was.
             "item/started" | "item/completed" if params["item"]["type"] == "contextCompaction" => {
                 Some(json!({"type":method.replace('/', "."),
                     "item":{"type":"context_compaction","id":params["item"]["id"]}}))
@@ -492,12 +513,6 @@ impl Server {
             "error" if params["willRetry"] == true => {
                 let said = said(&params["error"]).unwrap_or_default();
                 Some(json!({"type":"error","message":said}))
-            }
-            // One for the goal, which Codex began before it had the message, or one that ended
-            // before the answer to its start came.
-            "turn/completed" if params["turn"]["id"] != self.turn => {
-                self.ended = frame.clone();
-                None
             }
             "turn/completed" if params["turn"]["status"] == "completed" => {
                 // The modes that ask take one turn at a time, also for a goal.
@@ -520,6 +535,18 @@ impl Server {
             }
             _ => None,
         })
+    }
+}
+
+/// The turn that something belongs to which the chat shows, or which ends it.
+fn turn_of<'a>(method: &str, params: &'a Value) -> Option<&'a Value> {
+    match method {
+        "item/started" | "item/completed" if params["item"]["type"] == "contextCompaction" => None,
+        "item/started" | "item/completed" | "turn/plan/updated" | "error" => {
+            Some(&params["turnId"])
+        }
+        "turn/completed" => Some(&params["turn"]["id"]),
+        _ => None,
     }
 }
 

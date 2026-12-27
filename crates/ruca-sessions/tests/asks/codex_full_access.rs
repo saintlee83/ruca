@@ -200,6 +200,7 @@ fn it_works_at_a_goal_for_as_many_turns_as_exec_does() -> io::Result<()> {
                     ("completed", answer),
                     "{mode}"
                 );
+                assert!(turn.steps.is_empty(), "{mode}: {:?}", turn.steps);
             }
             // Where Codex asks, a goal goes on with the next message.
             f.chats()?.set_permission(f.id, Some("ask"))?;

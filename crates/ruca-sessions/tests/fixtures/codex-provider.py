@@ -87,6 +87,12 @@ mode = start["params"]["input"][-1]["text"]
 if mode == "goal-before":
     # With a goal from before, a turn for it can begin and end first.
     for method, status in (("turn/started", "inProgress"), ("turn/completed", "completed")):
+        for item in ({"type": "agentMessage", "id": f"g-{status}", "text": "for the goal"},
+                     {"type": "webSearch", "id": f"w-{status}", "query": "for the goal"}):
+            emit({"method": "item/completed", "params": {
+                "threadId": THREAD, "turnId": "g", "item": item}})
+        emit({"method": "turn/plan/updated", "params": {
+            "threadId": THREAD, "turnId": "g", "plan": [{"step": "for the goal", "status": "pending"}]}})
         emit({"method": method, "params": {"threadId": THREAD, "turn": {
             "id": "g", "rootTurnId": "g", "status": status, "error": None}}})
 if mode == "early-end":
@@ -396,6 +402,9 @@ elif mode.startswith("goal"):
         tell("thread/goal/updated", turnId=turn, goal={"status": status})
 
     goal("t", "active")
+    if mode == "goal-before":
+        # The last of the older turn can come after the answer.
+        tell("item/completed", turnId="g", item={"type": "agentMessage", "id": "g", "text": "late"})
     said = {"type": "agentMessage", "id": "m0", "text": "first"}
     tell("item/completed", item=said)
     tell("turn/completed", turn={"id": "t", "status": "completed", "error": None})
