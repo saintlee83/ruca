@@ -1190,13 +1190,17 @@ fn an_unreadable_terminal_does_not_stop_the_automation() -> io::Result<()> {
     f.tell(older, "done", Some("done"));
     f.store.open(bad)?.stop()?;
     wait("the terminal ends", || f.state(bad) == State::Stopped);
-    let file = f
-        .root
-        .join(format!("profile/sessions/{bad}/session.sqlite3"));
+    let folder = f.root.join(format!("profile/sessions/{bad}"));
+    let broken = folder.join("broken");
     fs::write(
-        &file,
+        &broken,
         b"not a database, and long enough to say so".repeat(100),
     )?;
+    // A new file: the worker can still be closing the old one, which writes its pages back.
+    fs::rename(broken, folder.join("session.sqlite3"))?;
+    for left in ["session.sqlite3-wal", "session.sqlite3-shm"] {
+        let _ = fs::remove_file(folder.join(left));
+    }
     // Its agent may still work, for all anybody knows.
     let next = f.complete(&job);
     assert!(next != bad && next != older);
