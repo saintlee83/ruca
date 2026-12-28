@@ -151,6 +151,10 @@ fn exercise(home: &Path) -> io::Result<()> {
         gh_sign_in::describe(&store, None)?,
         "GH_TOKEN of your login shell"
     );
+    // The company's, whose host only this process knows.
+    set("GH_TOKEN", Path::new("s3cret-company"));
+    assert_eq!(token()?, None);
+    set("GH_TOKEN", Path::new("s3cret-shell"));
     set("GH_HOST", Path::new("acme.ghe.com"));
     assert_eq!(token()?, None);
     assert_eq!(starts(), 3);

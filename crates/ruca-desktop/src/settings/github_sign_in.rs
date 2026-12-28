@@ -90,6 +90,8 @@ pub(super) fn find(store: &Store, project: Option<&Path>) -> io::Result<Found> {
 #[derive(Default)]
 pub(super) struct Choosing {
     job: Option<Job<()>>,
+    /// From a choice until the page shows it.
+    busy: bool,
     pub error: Option<String>,
 }
 
@@ -102,6 +104,11 @@ impl Choosing {
         self.job = None;
         self.error = result.err().map(|e| e.to_string());
         true
+    }
+
+    /// What the page shows was just read.
+    pub fn read(&mut self) {
+        self.busy = self.job.is_some();
     }
 
     /// The program to run in a terminal for a new login, once that is asked for.
@@ -120,7 +127,7 @@ impl Choosing {
         };
         ui.horizontal_wrapped(|ui| {
             ui.label(used.size(13.0));
-            if self.job.is_some() {
+            if self.busy {
                 crate::motion::spinner(ui);
             }
         });
@@ -135,7 +142,7 @@ impl Choosing {
             let picked = row(ui, &title, "", |ui| {
                 end_row_before_combo(ui);
                 let id = ("github-sign-in", scope.is_some());
-                ui.add_enabled_ui(self.job.is_none(), |ui| {
+                ui.add_enabled_ui(!self.busy, |ui| {
                     found.chooser(ui, id, current, automatic, scope.is_none())
                 })
                 .inner
@@ -145,6 +152,7 @@ impl Choosing {
         if let Some((choice, scope)) = chosen {
             let (store, scope) = (store.clone(), scope.map(Path::to_owned));
             self.error = None;
+            self.busy = true;
             self.job = Some(Job::start(ui.ctx(), move || {
                 let scope = scope.as_deref();
                 match choice {
@@ -161,7 +169,7 @@ impl Choosing {
         }
         quiet(
             ui,
-            "Automatic takes GH_TOKEN or GITHUB_TOKEN, else the active login of the GitHub CLI. The CLI keeps its tokens, and Ruca does not store them. The ruca command uses a chosen sign-in too, and a paired host only a login chosen for its project.",
+            "Automatic takes GH_TOKEN or GITHUB_TOKEN, else the active login of the GitHub CLI. The CLI keeps its tokens, and Ruca does not store them. The ruca command uses a chosen sign-in too, also when an agent runs it. A paired host uses a login of the CLI only if it is chosen for its project.",
         );
         let Some(sign_in) = &found.sign_in else {
             let install = RichText::new("Install the GitHub CLI").size(13.0);

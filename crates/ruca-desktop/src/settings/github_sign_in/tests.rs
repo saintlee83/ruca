@@ -1,6 +1,9 @@
 use super::*;
 use crate::settings::Pane;
-use egui_kittest::{Harness, kittest::Queryable};
+use egui_kittest::{
+    Harness,
+    kittest::{NodeT, Queryable},
+};
 use ruca_workspace::github::push_create::{Repository, prepare};
 use std::time::{Duration, Instant};
 
@@ -61,7 +64,15 @@ fn the_card_names_the_sign_in_and_an_account_is_chosen_for_all_projects() -> io:
         assert!(Instant::now() < until);
         std::thread::sleep(Duration::from_millis(10));
     }
-    h.run_steps(2);
+    // Until the page has read it, the choice shown is the old one.
+    let mut disabled = || {
+        h.run_steps(2);
+        let combo = h.get_by_role_and_label(egui::accesskit::Role::ComboBox, ALL);
+        let disabled = combo.accesskit_node().is_disabled();
+        h.state_mut().0.read();
+        disabled
+    };
+    assert_eq!([disabled(), disabled()], [true, false]);
     assert_eq!(h.state().0.error, None);
     let accounts = &store.accounts()?[&Service::Github];
     assert_eq!(accounts.selected.as_deref(), Some("work"));

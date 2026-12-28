@@ -151,6 +151,24 @@ fn only_mine(meta: &fs::Metadata, mode: u32, until: Instant) -> bool {
     !shared(meta.uid(), mode, me, own_group)
 }
 
+/// Whether nobody but this account and the administrators could change what has this owner and
+/// group, if it had `mode`.
+pub(crate) fn kept(meta: &fs::Metadata, mode: u32, until: Instant) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    // SAFETY: only asks for a number.
+    let me = unsafe { libc::geteuid() };
+    let kept_group = || in_good_hands(meta.gid(), me, until);
+    !shared(meta.uid(), mode, me, kept_group)
+}
+
+/// Whether only this account and the administrators are in a group. On macOS `admin`, which
+/// Homebrew lets write, is theirs, and `staff` has every account in it.
+fn in_good_hands(group: u32, me: u32, until: Instant) -> bool {
+    group == 0
+        || cfg!(target_os = "macos") && group == 80
+        || group == me && has_own_group(me, until)
+}
+
 /// Whether this file or folder has access rules, or another account can change it. Also if
 /// nobody can say.
 pub(super) fn open_to_others(file: &File, until: Instant) -> bool {
@@ -313,6 +331,17 @@ pub(super) mod tests {
         let mut command = Command::new("/bin/chmod");
         let status = command.args(["+a", rule]).arg(path).status();
         assert!(status.unwrap().success());
+    }
+
+    #[test]
+    fn a_group_that_others_are_in_does_not_keep_a_program() {
+        let until = Instant::now() + Duration::from_secs(60);
+        assert!(in_good_hands(0, 501, until));
+        assert_eq!(in_good_hands(80, 501, until), cfg!(target_os = "macos"));
+        // `staff` of macOS, `users` of some Linux systems, and one of a company's.
+        for shared in [20, 100, 54321] {
+            assert!(!in_good_hands(shared, 501, until));
+        }
     }
 
     #[test]

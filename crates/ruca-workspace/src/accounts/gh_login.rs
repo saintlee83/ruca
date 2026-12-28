@@ -1,6 +1,8 @@
 //! Owner-approved GitHub CLI credential resolution. Only the selected login reaches the
 //! selected instance. Persist the identity of the program, never its output.
 use super::gh_sign_in;
+#[cfg(unix)]
+use crate::file_snapshots::access::kept;
 use crate::{Store, canonical_path, invalid};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -8,7 +10,7 @@ use std::{
     collections::VecDeque,
     env,
     ffi::OsStr,
-    fs::File,
+    fs::{self, File},
     io::{self, Read},
     path::{Path, PathBuf},
     process::{Child, Command, Stdio},
@@ -74,15 +76,46 @@ fn open(path: &Path) -> io::Result<File> {
 }
 
 /// Whether Ruca may run the program at `path` though nobody has approved it: it is in no project,
-/// and other users of the computer can change neither it nor what leads to it.
+/// and other users of the computer can change neither it nor any link that leads to it.
 pub(super) fn trusted(path: &Path, projects: &[PathBuf]) -> bool {
-    let real = || {
-        let link = canonical_path(path.parent()?).ok()?.join(path.file_name()?);
-        Some([link, canonical_path(path).ok()?])
-    };
-    real().is_some_and(|[link, program]| {
-        open(&program).is_ok() && [link, program].iter().all(|at| out_of_reach(at, projects))
-    })
+    let mut at = path.to_owned();
+    // As many links as Linux follows.
+    for _ in 0..40 {
+        let steps: Vec<_> = at.ancestors().collect();
+        let mut steps = steps.into_iter().rev();
+        let Some((link, to)) = steps.find_map(|step| Some((step, fs::read_link(step).ok()?)))
+        else {
+            return canonical_path(&at)
+                .is_ok_and(|program| out_of_reach(&program, projects) && open_kept(&program));
+        };
+        let (Some(dir), Some(name), Ok(rest)) = (
+            link.parent().and_then(|dir| canonical_path(dir).ok()),
+            link.file_name(),
+            at.strip_prefix(link),
+        ) else {
+            return false;
+        };
+        if !out_of_reach(&dir.join(name), projects) {
+            return false;
+        }
+        let mut next = dir.join(to);
+        next.extend(rest);
+        at = next;
+    }
+    false
+}
+
+/// Whether it is a program of this user or an administrator.
+fn open_kept(path: &Path) -> bool {
+    let meta = open(path).and_then(|file| file.metadata());
+    #[cfg(unix)]
+    let meta = meta.map(|meta| {
+        use std::os::unix::fs::MetadataExt;
+        kept(&meta, meta.mode(), Instant::now() + SOON)
+    });
+    #[cfg(not(unix))]
+    let meta = meta.map(|_| true);
+    meta.is_ok_and(|kept| kept)
 }
 
 /// Whether `path` is in no project, and no other user can put something else in its place. It need
@@ -99,21 +132,26 @@ fn in_project(path: &Path, projects: &[PathBuf]) -> bool {
         .any(|dir| projects.iter().any(|project| project == dir) || dir.join(".git").is_file())
 }
 
+/// How long to wait for who is in the user's group.
+#[cfg(unix)]
+const SOON: Duration = Duration::from_secs(5);
+
 /// Whether no other user of the computer can put something else in the place of `path`. The
-/// administrators' group, which Homebrew lets write, can do that anyway.
+/// administrators can do that anyway.
+// shortcut: access lists are not read, look at them if `gh` is found in folders that have some.
 #[cfg(unix)]
 fn guarded(path: &Path) -> bool {
-    use std::{fs, os::unix::fs::MetadataExt};
-    // SAFETY: always succeeds and touches no memory.
-    let me = unsafe { libc::getuid() };
+    use std::os::unix::fs::MetadataExt;
+    let until = Instant::now() + SOON;
     let parents = path.ancestors().skip(1);
     path.ancestors().zip(parents).all(|(entry, dir)| {
         let Ok(dir) = fs::metadata(dir) else {
             return false;
         };
-        let (open, sticky) = (dir.mode() & 0o002 != 0, dir.mode() & 0o1000 != 0);
-        let mine = || fs::symlink_metadata(entry).is_ok_and(|e| [0, me].contains(&e.uid()));
-        !open || sticky && mine()
+        // In a sticky folder others can replace only what is theirs.
+        let sticky = dir.mode() & 0o1000 != 0 && dir.mode() & 0o022 != 0;
+        kept(&dir, dir.mode() & if sticky { !0o022 } else { !0 }, until)
+            && (!sticky || fs::symlink_metadata(entry).is_ok_and(|entry| kept(&entry, 0, until)))
     })
 }
 // shortcut: Windows' access lists are not read, look at them if `gh` is found in shared folders.
@@ -514,10 +552,7 @@ fn available(pipe: &std::process::ChildStdout) -> io::Result<Option<usize>> {
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
-    use std::{
-        fs,
-        os::unix::fs::{PermissionsExt, symlink},
-    };
+    use std::os::unix::fs::{MetadataExt, PermissionsExt, symlink};
 
     fn install(path: &Path, source: &str) -> io::Result<()> {
         fs::create_dir_all(path.parent().unwrap())?;
@@ -540,6 +575,38 @@ mod tests {
         assert!(ask("Alice").is_err());
         install(&gh, "#!/bin/sh\nprintf 'stderr-only\\n' >&2\n")?;
         assert!(ask("Alice").is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn each_link_on_the_way_to_a_program_counts() -> io::Result<()> {
+        let temp = tempfile::tempdir()?;
+        let root = temp.path().canonicalize()?;
+        let at = |name: &str| root.join(name);
+        install(&at("real/bin/gh"), "")?;
+        for dir in ["own", "open", "project"] {
+            fs::create_dir(at(dir))?;
+        }
+        fs::set_permissions(at("open"), fs::Permissions::from_mode(0o777))?;
+        // The program, and a folder on its path, by way of each of them.
+        for by in ["own", "open", "project"] {
+            symlink(at("real/bin/gh"), at(by).join("gh"))?;
+            symlink("../real", at(by).join("dir"))?;
+            fs::create_dir(at(by).join("way"))?;
+            symlink(at(by).join("gh"), at("own/way").join(format!("{by}-gh")))?;
+            symlink(at(by).join("dir"), at("own/way").join(format!("{by}-dir")))?;
+        }
+        for by in ["own", "open", "project"] {
+            for path in [
+                format!("own/way/{by}-gh"),
+                format!("own/way/{by}-dir/bin/gh"),
+            ] {
+                assert!(at(&path).is_file());
+                assert_eq!(trusted(&at(&path), &[at("project")]), by == "own", "{path}");
+            }
+        }
+        symlink(at("own/loop"), at("own/loop"))?;
+        assert!(!trusted(&at("own/loop"), &[]) && !trusted(&at("none/gh"), &[]));
         Ok(())
     }
 
@@ -590,9 +657,14 @@ mod tests {
             mode(&path, closed)?;
             assert!(now(&[]).is_ok());
         }
-        // Homebrew's folders are open to the administrators.
+        // Homebrew's folders are open to the administrators, others to a group with more people.
         mode(&root.join("brew"), 0o775)?;
-        assert!(now(&[]).is_ok());
+        let folder = fs::metadata(root.join("brew"))?;
+        assert_eq!(
+            now(&[]).is_ok(),
+            kept(&folder, folder.mode(), Instant::now() + SOON)
+        );
+        mode(&root.join("brew"), 0o755)?;
 
         // Nor another program with that name.
         for other in ["tools/gh", "brew/Cellar/gh-fork/2.61.0/bin/gh"] {

@@ -187,7 +187,11 @@ impl Integrations {
             .is_none_or(|(w, r)| w.as_deref() != workspace || r.as_deref() != project)
         {
             self.load(ui.ctx(), store, workspace, project);
-        } else if self.sign_in.poll() || self.on_return.due(ui.ctx()) || back {
+        } else if self.sign_in.poll() {
+            // The limit read before was the other sign-in's.
+            self.github = Quota::default();
+            self.read(ui.ctx(), store, project);
+        } else if self.on_return.due(ui.ctx()) || back {
             // Someone may have signed in or out in a terminal meanwhile.
             self.read(ui.ctx(), store, project);
         }
@@ -209,6 +213,7 @@ impl Integrations {
         if let Some(result) = self.loading.as_ref().and_then(Job::poll) {
             self.loading = None;
             self.snapshot = Some(result);
+            self.sign_in.read();
         }
         ui.add_space(16.0);
         ui.horizontal(|ui| {
@@ -416,6 +421,32 @@ mod tests {
             assert_eq!(policy.reuse_seconds, 22);
             h.get_by_label("7 of 60 REST requests left");
         }
+
+        // Another sign-in has a limit of its own.
+        let refs = json!({"tokenEnv":"RUCA_TEST_UNSET"});
+        store.set_account(Service::Github, "work", serde_json::from_value(refs)?)?;
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(60);
+        let settle = |h: &mut egui_kittest::Harness<'_, Integrations>, label: &str| {
+            while h.query_by_label(label).is_none() || h.state().loading.is_some() {
+                assert!(std::time::Instant::now() < until, "{label}");
+                std::thread::sleep(std::time::Duration::from_millis(10));
+                h.run_steps(2);
+            }
+        };
+        h.get_by_label("Refresh integrations").click();
+        h.run_steps(2);
+        settle(&mut h, "Refresh integrations");
+        h.state_mut().github.result = Some(Ok("7 of 60 REST requests left".into()));
+        h.get_by_role_and_label(egui::accesskit::Role::ComboBox, "Sign-in for all projects")
+            .click();
+        h.run_steps(3);
+        h.get_by_label("work · RUCA_TEST_UNSET").click();
+        h.run_steps(3);
+        settle(
+            &mut h,
+            "Not signed in: Set RUCA_TEST_UNSET for the selected account.",
+        );
+        assert!(h.query_by_label("7 of 60 REST requests left").is_none());
         Ok(())
     }
 }

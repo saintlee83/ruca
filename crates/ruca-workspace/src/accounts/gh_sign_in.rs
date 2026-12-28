@@ -49,15 +49,15 @@ enum Source {
 /// The sign-in without a chosen account. The error says what to do for one.
 fn own() -> io::Result<(Source, String)> {
     // `gh` takes GH_TOKEN for a company on ghe.com too, where GH_HOST then leads.
-    let keys = |host: Option<OsString>| {
-        let company = host.is_some_and(|host| {
+    let company = |host: Option<OsString>| {
+        host.is_some_and(|host| {
             let host = host.to_string_lossy().to_ascii_lowercase();
-            host.ends_with(".ghe.com")
-        });
-        KEYS.into_iter().filter(move |_| !company)
+            host.trim_end().ends_with(".ghe.com")
+        })
     };
+    let here = company(env::var_os("GH_HOST"));
     let set = |value: &String| !value.is_empty();
-    for key in keys(env::var_os("GH_HOST")) {
+    for key in KEYS.into_iter().filter(|_| !here) {
         if let Some(token) = env::var(key).ok().filter(set) {
             return Ok((Source::Environment(key), token));
         }
@@ -68,8 +68,13 @@ fn own() -> io::Result<(Source, String)> {
             "choose an account with ruca account, or set GH_TOKEN or GITHUB_TOKEN",
         ));
     }
-    for key in keys(shell("GH_HOST")) {
-        if let Some(token) = shell(key).and_then(|value| value.into_string().ok()) {
+    // The profile can have the company's token without its host, which came from a folder's own.
+    let theirs =
+        |token: &String| here && KEYS.iter().any(|key| env::var(key).as_ref() == Ok(token));
+    let there = company(shell("GH_HOST"));
+    for key in KEYS.into_iter().filter(|_| !there) {
+        let token = shell(key).and_then(|value| value.into_string().ok());
+        if let Some(token) = token.filter(|token| !theirs(token)) {
             return Ok((Source::Shell(key), token));
         }
     }
@@ -293,10 +298,10 @@ fn installed(folders: &[PathBuf], projects: &[PathBuf]) -> io::Result<Vec<PathBu
 fn ask_gh(folders: &[PathBuf], projects: &[PathBuf], wait: Duration) -> io::Result<String> {
     let gh = installed(folders, projects)?.swap_remove(0);
     // A version manager's stand-in for `gh` looks for the program itself here.
-    let safe = folders.iter().filter(|dir| {
-        crate::canonical_path(dir)
-            .is_ok_and(|dir| gh_login::out_of_reach(&dir.join("gh"), projects))
-    });
+    let safe = folders
+        .iter()
+        .filter_map(|dir| crate::canonical_path(dir).ok())
+        .filter(|dir| gh_login::out_of_reach(&dir.join("gh"), projects));
     let search = env::join_paths(safe).map_err(io::Error::other)?;
     let args = ["auth", "token", "--hostname", GITHUB];
     gh_login::start(&gh, &args, Some(&search), 4096, wait)

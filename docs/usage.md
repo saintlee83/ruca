@@ -436,9 +436,9 @@ If you have signed in to the GitHub CLI with `gh auth login`, Ruca uses that log
 2. `GH_TOKEN` or `GITHUB_TOKEN`, from the environment in which Ruca was started or from your login shell.
 3. The active login of the GitHub CLI for github.com.
 
-If the GitHub CLI has several logins, choose one for all projects or for the open project. Without a choice, Ruca follows `gh auth switch`. The GitHub CLI keeps its tokens. Ruca asks for one every few minutes while it is needed, keeps it in memory only, and does not pass it to terminals, agents or scripts. Ruca does not run a `gh` that is in a registered project or that other users of the computer can change.
+If the GitHub CLI has several logins, choose one for all projects or for the open project. Without a choice, Ruca follows `gh auth switch`. The GitHub CLI keeps its tokens. Ruca asks for one every few minutes while it is needed, keeps it in memory only, and does not pass it to terminals, agents or scripts. Ruca does not run a `gh` that is in a registered Git project, or that another user of the computer who is not an administrator can change.
 
-The login of the GitHub CLI is only for the Ruca window. The `ruca` command uses it if you choose it, for all projects or for one. A host for paired devices uses it only for a project for which you choose it, once you have started the host again. For GitHub Enterprise, add an account with `ruca account`: a login for another host is never sent to github.com.
+The login of the GitHub CLI is only for the Ruca window. The `ruca` command uses it if you choose it, for all projects or for one, also when an agent runs the command. A host for paired devices uses it only for a project for which you choose it, once you have started the host again. For GitHub Enterprise, add an account with `ruca account`: a login for another host is never sent to github.com.
 
 ### Browser
 
