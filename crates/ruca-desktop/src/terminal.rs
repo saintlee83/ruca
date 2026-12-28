@@ -281,7 +281,7 @@ impl Terminal {
                 cwd,
                 launch,
                 variables,
-                &std::env::current_exe()?,
+                &ruca_workspace::program::path()?,
             )?,
             scrollback,
         )?;
@@ -2379,11 +2379,10 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn a_session_restarts_with_its_command_or_the_agent_its_title_names() -> io::Result<()> {
-        use std::os::unix::fs::PermissionsExt;
         let bin = tempfile::tempdir()?;
         let claude = bin.path().join("claude");
         std::fs::write(&claude, "#!/bin/sh\n")?;
-        std::fs::set_permissions(&claude, std::fs::Permissions::from_mode(0o755))?;
+        crate::program::executable(&claude)?;
         let agents = ruca_terminal::agents::installed_on(bin.path().as_os_str());
         assert_eq!(agents.len(), 1);
         // Started here: the same command. Found running: the agent it is titled after.

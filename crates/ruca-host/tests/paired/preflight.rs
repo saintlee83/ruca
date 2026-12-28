@@ -44,7 +44,6 @@ async fn installation_checks_do_not_imply_login_probes() -> Result<()> {
 #[tokio::test]
 async fn approved_forge_probes_cache_only_the_exit_status_and_refuse_replaced_helpers() -> Result<()>
 {
-    use std::os::unix::fs::PermissionsExt;
     let dir = tempdir()?;
     let profile = dir.path().join("profile");
     fs::create_dir(&profile)?;
@@ -59,7 +58,7 @@ async fn approved_forge_probes_cache_only_the_exit_status_and_refuse_replaced_he
                 "#!/bin/sh\ntest \"$*\" = 'auth status --hostname {host}' || exit 2\necho run >> {program}-calls\necho PRIVATE_FIXTURE\necho PRIVATE_FIXTURE >&2\nexit {status}\n"
             ),
         )?;
-        fs::set_permissions(&path, fs::Permissions::from_mode(0o700))?;
+        crate::program::executable(&path)?;
         command
             .arg(if program == "gh" {
                 "--check-github-auth"

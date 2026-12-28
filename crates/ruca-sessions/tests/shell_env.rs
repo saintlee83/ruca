@@ -174,6 +174,12 @@ fn exercise() -> io::Result<()> {
         Some("other".as_ref())
     );
     assert_eq!(shell_env::variable("NOT_SET"), None);
+    // Whoever looks where the agents look sees only what they get.
+    assert_eq!(
+        shell_env::lent("API_TOKEN").as_deref(),
+        Some(SECRET.as_ref())
+    );
+    assert_eq!(shell_env::lent("OTHER_TOKEN"), None);
     chats.add_account(Provider::Claude, "work", None)?;
     let own = turn(Some("work"))?;
     assert!(own.starts_with("token= other= lang=ko_KR.UTF-8 sock= "));

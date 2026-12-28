@@ -5,6 +5,7 @@ use ruca_sessions::{
     Store,
     chat::{CHATS_UNUSABLE, ChatTrouble, chat_troubles_met},
 };
+use ruca_workspace::program::RESTART;
 use std::{
     path::PathBuf,
     time::{Duration, Instant},
@@ -36,6 +37,11 @@ pub(crate) struct Recovery {
 impl Recovery {
     pub(crate) fn covers(&self) -> bool {
         self.cover.is_some()
+    }
+
+    /// Asks again soon what is wrong: something changed that the answer depends on.
+    pub(crate) fn look_soon(&mut self) {
+        self.looked = None;
     }
 
     fn look(&mut self, ctx: &egui::Context, sessions: &Store, cover: Option<&'static str>) {
@@ -204,7 +210,7 @@ impl Desktop {
             return;
         };
         let busy = recovery.looking.is_some();
-        let (mut close, mut again, mut aside) = (false, false, false);
+        let (mut close, mut again, mut aside, mut restart) = (false, false, false, false);
         let modal = egui::Modal::new("chat-recovery".into())
             .frame(controls::dialog_frame(ctx))
             .show(ctx, |ui| {
@@ -232,6 +238,8 @@ impl Desktop {
                     let label = format!("Set {name} aside and start empty");
                     aside = trouble.damaged
                         && controls::destructive_button(ui, !busy, &label).clicked();
+                    restart = trouble.reason.contains(RESTART)
+                        && controls::primary_button(ui, !busy, RESTART).clicked();
                 });
             });
         if aside {
@@ -245,9 +253,12 @@ impl Desktop {
         } else if again {
             recovery.failed = None;
             recovery.look(ctx, &self.sessions, Some("Opening your chats…"));
-        } else if close || modal.should_close() {
+        } else if close || restart || modal.should_close() {
             recovery.open = false;
             recovery.remind(ctx);
+        }
+        if restart && self.next.is_none() {
+            self.next = Some(Navigation::Restart);
         }
     }
 }

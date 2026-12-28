@@ -3,6 +3,10 @@ use std::{fs, io, path::Path, process::Command, thread};
 use ruca_workspace::{ProjectKind, Store, canonical_path, create_worktree, workspaces};
 use tempfile::tempdir;
 
+#[cfg(unix)]
+#[path = "../../ruca-sessions/tests/fixtures/program.rs"]
+mod program;
+
 fn git(path: &Path, args: &[&str]) {
     let output = Command::new("git")
         .arg("-C")
@@ -267,7 +271,6 @@ fn unregister_prefers_a_stored_path_that_now_points_at_another_project() -> io::
 #[cfg(unix)]
 #[test]
 fn failing_git_hook_reports_and_preserves_the_populated_checkout() -> io::Result<()> {
-    use std::os::unix::fs::PermissionsExt;
     let temp = tempdir()?;
     let root = canonical_path(temp.path())?;
     let repo = root.join("repo");
@@ -276,7 +279,7 @@ fn failing_git_hook_reports_and_preserves_the_populated_checkout() -> io::Result
     git(&repo, &["commit", "-qm", "initial", "--allow-empty"]);
     let hook = repo.join(".git/hooks/post-checkout");
     fs::write(&hook, "#!/bin/sh\nexit 1\n")?;
-    fs::set_permissions(&hook, fs::Permissions::from_mode(0o700))?;
+    crate::program::executable(&hook)?;
     // Resolve hooks from the shared Git dir even when the linked checkout has a .git file.
     git(
         &repo,
@@ -397,7 +400,6 @@ fn a_checkout_git_could_not_fill_leaves_no_branch_in_the_way_of_the_next_try() -
 #[cfg(unix)]
 #[test]
 fn a_failed_sparse_checkout_takes_back_only_what_this_creation_made() -> io::Result<()> {
-    use std::os::unix::fs::PermissionsExt;
     let temp = tempdir()?;
     let (store, project) = project_with_a_file(temp.path())?;
     let repo = &project.path;
@@ -415,7 +417,7 @@ fn a_failed_sparse_checkout_takes_back_only_what_this_creation_made() -> io::Res
          -c user.email=test@example.invalid commit-tree -m more HEAD^{tree})\";;\n\
          esac\n",
     )?;
-    fs::set_permissions(&hook, fs::Permissions::from_mode(0o700))?;
+    crate::program::executable(&hook)?;
     let path = temp.path().join("topic");
     let branches = || {
         let out = Command::new("git")
@@ -954,7 +956,6 @@ fn create_parent_attaches_only_to_the_new_checkout_and_preserves_a_partial_git_s
     use ruca_workspace::lineage::{Checkout, CreateParent, ParentSource};
     use std::{
         collections::{BTreeMap, BTreeSet},
-        os::unix::fs::PermissionsExt,
         time::{Duration, Instant},
     };
     let temp = tempdir()?;
@@ -1005,7 +1006,7 @@ while test ! -e "$PWD/creation-resume" && test "$i" -lt 180; do i=$((i+1)); slee
 test -e "$PWD/creation-resume"
 "#,
     )?;
-    fs::set_permissions(&hook, fs::Permissions::from_mode(0o700))?;
+    crate::program::executable(&hook)?;
     let dest = canonical_path(temp.path())?.join("partial");
     thread::scope(|threads| -> io::Result<()> {
         let job = threads.spawn(|| {

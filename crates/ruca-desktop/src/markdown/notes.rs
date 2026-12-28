@@ -163,6 +163,17 @@ pub(super) fn shape<'a>(source: &str, events: html::Events<'a>, linked: bool) ->
     shape_and_tell(source, events, linked, &mut |_, _| {})
 }
 
+/// Where the links to notes stand in a document, brackets and all.
+pub(crate) fn places(text: &str) -> Vec<Range<usize>> {
+    if !text.contains("[[") {
+        return vec![];
+    }
+    let note = |event: &Event| matches!(event, Event::Start(Tag::Link { dest_url, .. }) if target(dest_url).is_some());
+    let events = super::events(text).into_iter();
+    let links = events.filter(|(event, _)| note(event));
+    links.map(|(_, place)| place).collect()
+}
+
 fn shape_and_tell<'a>(
     source: &str,
     events: html::Events<'a>,

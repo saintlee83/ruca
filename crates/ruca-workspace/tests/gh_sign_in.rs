@@ -6,9 +6,12 @@ use ruca_workspace::{
     github::{push_create, sign_in_helps},
 };
 use std::{
-    collections::BTreeMap, env, ffi::OsString, fs, io, os::unix::fs::PermissionsExt, path::Path,
-    process::Command, sync::Mutex, thread,
+    collections::BTreeMap, env, ffi::OsString, fs, io, path::Path, process::Command, sync::Mutex,
+    thread,
 };
+
+#[path = "../../ruca-sessions/tests/fixtures/program.rs"]
+mod program;
 
 const FIXTURE: &str = "RUCA_GH_SIGN_IN_FIXTURE";
 static SHELL: Mutex<BTreeMap<&str, OsString>> = Mutex::new(BTreeMap::new());
@@ -37,7 +40,7 @@ fn the_window_uses_the_login_of_gh_and_keeps_its_token_to_itself() -> io::Result
         &gh,
         "#!/bin/sh\necho x >> \"$HOME/starts\"\n/usr/bin/env > \"$HOME/env\"\n[ \"$*\" = 'auth token --hostname github.com' ] || exit 2\nexec /bin/cat \"$HOME/token\"\n",
     )?;
-    fs::set_permissions(&gh, fs::Permissions::from_mode(0o755))?;
+    program::executable(&gh)?;
     // macOS checks a new script before its first run, which can take longer than Ruca waits.
     let _ = Command::new(&gh).env("HOME", &home).output()?;
     fs::remove_file(home.join("starts"))?;
@@ -55,7 +58,7 @@ fn the_window_uses_the_login_of_gh_and_keeps_its_token_to_itself() -> io::Result
         .env("GIT_CONFIG_GLOBAL", "/dev/null")
         .env("GIT_CONFIG_NOSYSTEM", "1")
         .env("PATH", home.join("tools"))
-        .env("NOT_FOR_GH", "private")
+        .env("NOT_FOR_GH", "n0t-for-gh")
         // A company's token, which must not get to github.com.
         .env("GH_HOST", "acme.ghe.com")
         .env("GH_TOKEN", "s3cret-company")
@@ -116,7 +119,7 @@ fn exercise(home: &Path) -> io::Result<()> {
     let given = fs::read_to_string(home.join("env"))?;
     assert!(given.contains(&format!("GH_CONFIG_DIR={}/config\n", home.display())));
     assert!(given.contains("GH_PROMPT_DISABLED=1\n"));
-    assert!(!given.contains("private") && !given.contains("s3cret"));
+    assert!(!given.contains("n0t-for-gh") && !given.contains("s3cret"));
 
     // Another login becomes the active one in a terminal.
     let two = "github.com:\n    users:\n        alice:\n        bob:\n    user: bob\n";

@@ -5,6 +5,10 @@ use std::{
     process::{Command, Output},
 };
 
+#[cfg(unix)]
+#[path = "../../ruca-sessions/tests/fixtures/program.rs"]
+mod program;
+
 fn run(root: &Path, args: &[&str]) -> Output {
     Command::new(env!("CARGO_BIN_EXE_ruca"))
         .current_dir(root)
@@ -1664,7 +1668,6 @@ fn scanning_a_json_path_on_stdin_preserves_its_literal_name() {
 #[cfg(unix)]
 #[test]
 fn a_post_checkout_hook_creates_another_worktree_of_the_repository_being_added_to() {
-    use std::os::unix::fs::PermissionsExt;
     let t = tempfile::tempdir().unwrap();
     let r = t.path();
     ok(r, &["repo", "create", "--path", "main"]);
@@ -1683,7 +1686,7 @@ wait "$nested"
         .replace("$ROOT", &r.display().to_string())
         .replace("$RUCA", env!("CARGO_BIN_EXE_ruca"));
     fs::write(&hook, script).unwrap();
-    fs::set_permissions(&hook, fs::Permissions::from_mode(0o700)).unwrap();
+    crate::program::executable(&hook).unwrap();
     ok(
         r,
         &[

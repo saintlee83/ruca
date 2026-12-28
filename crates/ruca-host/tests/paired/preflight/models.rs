@@ -4,7 +4,7 @@ use ruca_remote::{
     preflight::{Agent, AgentModels, CAPABILITY},
 };
 use ruca_sessions::chat::{CLAUDE_MODELS, GEMINI_MODELS, codex};
-use std::{os::unix::fs::PermissionsExt, path::PathBuf};
+use std::path::PathBuf;
 
 const MODELS: &str = "preflight.agentModels";
 
@@ -14,7 +14,7 @@ fn binary(dir: &Path, name: &str) -> Result<PathBuf> {
         &file,
         "#!/bin/sh\necho invoked > \"$PREFLIGHT_FIXTURE_MARK\"\nexit 7\n",
     )?;
-    fs::set_permissions(&file, fs::Permissions::from_mode(0o700))?;
+    crate::program::executable(&file)?;
     Ok(file)
 }
 

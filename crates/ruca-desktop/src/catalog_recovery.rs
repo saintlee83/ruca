@@ -1,7 +1,7 @@
 //! The way out when the file with the registered projects cannot be read: say so, and let
 //! the user restore its backup or start with an empty list.
 use crate::{Desktop, controls, egui, job::Job, navigation::Navigation, offered, toast};
-use ruca_workspace::{CatalogTrouble, CatalogVersion, UNREADABLE_CATALOG};
+use ruca_workspace::{CatalogTrouble, CatalogVersion, UNREADABLE_CATALOG, program::RESTART};
 use std::path::PathBuf;
 
 const NOTICE: &str = "project-list-unreadable";
@@ -116,7 +116,7 @@ impl Desktop {
             return;
         };
         let busy = recovery.repairing.is_some() || recovery.looking.is_some();
-        let (mut close, mut again, mut repair) = (false, false, None);
+        let (mut close, mut again, mut repair, mut restart) = (false, false, None, false);
         let modal = egui::Modal::new("project-list-recovery".into())
             .frame(controls::dialog_frame(ctx))
             .show(ctx, |ui| {
@@ -174,6 +174,8 @@ impl Desktop {
                     {
                         repair = choice.map(|backup| (damaged, backup));
                     }
+                    restart = trouble.reason.contains(RESTART)
+                        && controls::primary_button(ui, !busy, RESTART).clicked();
                 });
             });
         if let Some((damaged, backup)) = repair {
@@ -184,8 +186,11 @@ impl Desktop {
             }));
         } else if again {
             recovery.review(ctx, &self.store);
-        } else if close || modal.should_close() {
+        } else if close || restart || modal.should_close() {
             recovery.open = false;
+        }
+        if restart && self.next.is_none() {
+            self.next = Some(Navigation::Restart);
         }
     }
 }
@@ -307,6 +312,28 @@ mod tests {
         assert!(h.query_by_label("Start with an empty list").is_none());
         assert!(h.query_by_label("Repair project list").is_none());
         assert_eq!(fs::read(tmp.path().join("state/projects.json"))?, newer);
+
+        // The newer Ruca is installed already.
+        assert!(h.query_by_label(RESTART).is_none());
+        let trouble = h.state_mut().catalog_recovery.trouble.as_mut().unwrap();
+        trouble.reason = "Ruca was updated while it was open. Restart Ruca to open it.".into();
+        h.run_steps(2);
+        let at = h.get_by_label(RESTART).rect().center();
+        h.input_mut().events.push(egui::Event::PointerMoved(at));
+        h.run_steps(1);
+        let mut closes = false;
+        for pressed in [true, false] {
+            h.input_mut().events.push(egui::Event::PointerButton {
+                pos: at,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: Default::default(),
+            });
+            h.run_steps(1);
+            let mut output = h.output().viewport_output.values();
+            closes |= output.any(|o| o.commands.contains(&egui::ViewportCommand::Close));
+        }
+        assert!(closes && !h.state().catalog_recovery.open);
         Ok(())
     }
 

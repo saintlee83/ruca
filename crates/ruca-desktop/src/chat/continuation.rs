@@ -132,7 +132,7 @@ impl Continuation {
             store
                 .chats()?
                 .attended()
-                .continue_interrupted(&target, &std::env::current_exe()?)
+                .continue_interrupted(&target, &ruca_workspace::program::path()?)
         });
         self.pending = Some((cut, request));
         ctx.request_repaint();

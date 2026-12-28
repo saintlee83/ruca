@@ -50,3 +50,27 @@ fn the_line_over_a_comment_says_how_long_ago_and_keeps_the_exact_time() {
     }
     panic!("the exact time is not under the pointer");
 }
+
+#[test]
+fn an_edit_that_was_taken_back_changes_nothing_any_more() {
+    let saved = |before: &str, after: &str| Saved {
+        at: Instant::now(),
+        key: (Collection::Threads, 5),
+        before: before.into(),
+        after: after.into(),
+    };
+    let mut edits = Edits::default();
+    edits.saved.push(saved("one", "two"));
+    let mut rows = [json!({"id":4,"body":"one"}), json!({"id":5,"body":"one"})];
+    let mut apply = |edits: &Edits| (edits.apply(Collection::Threads, &mut rows), rows.clone());
+    let (changed, now) = apply(&edits);
+    assert!(changed && now[0]["body"] == "one" && now[1]["body"] == "two");
+    assert!(!apply(&edits).0);
+    edits.saved.push(saved("two", "one"));
+    assert!(apply(&edits).0);
+    // Both stay known for a while, and Find would begin anew in every frame.
+    for _ in 0..3 {
+        let (changed, now) = apply(&edits);
+        assert!(!changed && now[1]["body"] == "one");
+    }
+}

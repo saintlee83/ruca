@@ -234,7 +234,6 @@ impl Desktop {
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
-    use std::os::unix::fs::PermissionsExt;
 
     #[test]
     fn a_chosen_program_formats_the_files_it_is_chosen_for() -> io::Result<()> {
@@ -242,7 +241,7 @@ mod tests {
         let program = |name: &str, script: &str| -> io::Result<_> {
             let path = folder.path().join(name);
             std::fs::write(&path, format!("#!/bin/sh\n{script}\n"))?;
-            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755))?;
+            crate::program::executable(&path)?;
             // macOS looks at a program before its first start, for seconds while it has many to
             // look at. The limit is for what the program does.
             Command::new(&path).stdin(Stdio::null()).output()?;

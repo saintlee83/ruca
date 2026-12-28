@@ -165,10 +165,9 @@ fn create_uses_the_linked_sources_commit_once_and_never_runs_or_sends_the_draft(
     let head = git(&path, &["rev-parse", "HEAD"])?;
     #[cfg(unix)]
     {
-        use std::os::unix::fs::PermissionsExt;
         let hook = root.path().join("project/.git/hooks/post-checkout");
         fs::write(&hook, "#!/bin/sh\nprintf hook > hook-ran\n")?;
-        fs::set_permissions(&hook, fs::Permissions::from_mode(0o700))?;
+        crate::program::executable(&hook)?;
     }
     preview(&mut h, &agent, false);
     let shown = h.get_by_role(Role::MultilineTextInput).value().unwrap();

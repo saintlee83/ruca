@@ -3436,7 +3436,7 @@ mod commit_message_tests {
     #[cfg(unix)]
     #[test]
     fn a_codex_run_starts_no_server_app_plugin_or_hook() -> std::io::Result<()> {
-        use std::{fs, os::unix::fs::PermissionsExt};
+        use std::fs;
         let dir = tempfile::tempdir()?;
         let program = dir.path().join("codex");
         let script = r#"#!/bin/sh
@@ -3447,7 +3447,7 @@ case "$*" in
 esac
 "#;
         fs::write(&program, script)?;
-        fs::set_permissions(&program, fs::Permissions::from_mode(0o700))?;
+        crate::program::executable(&program)?;
         let agent = super::CommitAgent {
             id: "codex",
             program,

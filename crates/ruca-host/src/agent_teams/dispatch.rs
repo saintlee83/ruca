@@ -166,7 +166,7 @@ impl State {
                 };
                 let cwd = team.share.directory().metadata().map_err(|_| FAILED)?;
                 let bin = file.metadata().map_err(|_| FAILED)?;
-                let wrapper = std::env::current_exe().map_err(|_| FAILED)?;
+                let wrapper = ruca_workspace::program::path().map_err(|_| FAILED)?;
                 let private = team.share.path.to_str().ok_or(FAILED)?.replace('#', "##");
                 let ids = [cwd.dev(), cwd.ino(), bin.dev(), bin.ino()].map(|v| v.to_string());
                 let mut cmd = vec![if split {

@@ -2270,6 +2270,7 @@ impl Desktop {
                     links,
                     others: &others,
                     fork_agents,
+                    layout: None,
                     chat: crate::chat::cli::Place {
                         sessions: &self.sessions,
                         workspace: chat_workspace,
@@ -2285,6 +2286,12 @@ impl Desktop {
                     self.start_session(ui.ctx(), path, vec![], Some((pane, down)));
                 }
                 Some((pane, Action::Stop)) => self.close_pane(&path, pane),
+                Some((pane, Action::Move(to))) => {
+                    if let Some(tabs) = self.benches.get_mut(&path) {
+                        tabs.move_by_menu(index, pane, to);
+                        ui.ctx().request_repaint();
+                    }
+                }
                 Some((pane, Action::SwitchChat)) => {
                     self.switch_terminal_view(ui.ctx(), &path, index, pane)
                 }
@@ -4652,18 +4659,24 @@ impl Desktop {
                     rows.push((label.to_owned(), "New", landing));
                 }
             }
+            let (mut searching, mut note) = (false, None);
             if !wanted.is_empty() {
                 if self.plus_files.as_ref().map(|f| f.root.as_path()) != Some(path.as_path()) {
                     self.plus_files = Some(crate::search::FileList::start(ui.ctx(), path.clone()));
                 }
                 if let Some(files) = &mut self.plus_files {
                     files.poll();
-                    for file in crate::search::matches(&files.files, &wanted, 6) {
-                        rows.push((file.display().to_string(), "Files", Landing::File(file)));
+                    note = files.note();
+                    let finder = crate::search::Finder::EmptyWorkspace;
+                    let (found, current) = files.find(ui.ctx(), finder, &wanted, 6, enter);
+                    searching = !current;
+                    for file in found.iter().flat_map(|found| &found.paths) {
+                        let landing = Landing::File(file.clone());
+                        rows.push((file.display().to_string(), "Files", landing));
                     }
                 }
             }
-            if rows.is_empty() {
+            if rows.is_empty() && !searching {
                 ui.add_space(8.0);
                 ui.label(RichText::new("No matches").size(12.5).weak());
             }
@@ -4674,10 +4687,18 @@ impl Desktop {
                     ui.add_space(6.0);
                     ui.label(RichText::new(heading).size(11.0).weak());
                 }
-                let row = ui.add(egui::Button::new(label).frame(false));
+                // By its name too: files that arrive during a click must not take it.
+                let id = (heading, label.clone());
+                let button = egui::Button::new(label).frame(false);
+                let row = ui.push_id(id, |ui| ui.add(button)).inner;
                 if row.clicked() || (enter && index == 0) {
                     chosen = Some(landing);
                 }
+            }
+            if let Some(note) = note {
+                ui.add_space(6.0);
+                let label = ui.label(RichText::new(note).size(11.0).weak());
+                controls::say_label(&label, ui, note);
             }
         });
         if chosen.is_some() {

@@ -61,6 +61,9 @@ mod open_files;
 mod picker;
 mod plugins;
 mod ports;
+#[cfg(all(test, unix))]
+#[path = "../../ruca-sessions/tests/fixtures/program.rs"]
+mod program;
 mod provision;
 mod pulls;
 mod rail;
@@ -94,6 +97,7 @@ mod theme;
 mod toast;
 mod unsaved_files;
 mod unsent;
+mod updated_on_disk;
 mod updates;
 mod watch;
 mod window_bounds;
@@ -156,6 +160,8 @@ fn main() -> eframe::Result {
         .nth(1)
         .filter(|arg| !arg.is_empty() && !arg.as_encoded_bytes().starts_with(b"-"))
         .map(|arg| open_files::Open::argument(&arg));
+    // Before an upgrade can put another one in its place.
+    let program = ruca_workspace::program::remember().ok();
     // An error is reported in the window.
     let mut store = Store::open_default();
     let mut instance = None;
@@ -170,7 +176,7 @@ fn main() -> eframe::Result {
             Err(e) => store = Err(e),
         }
     }
-    let run = || run_desktop(store, instance, open, background);
+    let run = || run_desktop(store, instance, open, background, program);
     #[cfg(target_os = "macos")]
     let result = {
         open_files::mac::install();
@@ -190,6 +196,7 @@ fn run_desktop(
     instance: Option<single_instance::Instance>,
     open: Option<open_files::Open>,
     background: bool,
+    program: Option<&'static ruca_workspace::program::Installed>,
 ) -> eframe::Result {
     #[cfg(target_os = "macos")]
     let icon_png = include_bytes!("../assets/ruca-macos.png");
@@ -250,6 +257,9 @@ fn run_desktop(
             // Full screen would switch to the window's own space.
             desktop.fullscreen_pending &= !background;
             desktop.prepare_window(&cc.egui_ctx);
+            // Work on Ruca replaces a debug build all the time.
+            let watched = program.filter(|_| !cfg!(debug_assertions));
+            desktop.updated_on_disk = updated_on_disk::Watch::of(watched);
             if !cfg!(windows) {
                 ruca_sessions::chat::shell_env::choose(&desktop.settings.chat_shell_variables);
                 let ctx = cc.egui_ctx.clone();
@@ -1043,6 +1053,7 @@ struct Desktop {
     markdown: egui_commonmark::CommonMarkCache,
     browser: browser::Browser,
     updates: updates::Updates,
+    updated_on_disk: updated_on_disk::Watch,
     remote: remote::Remote,
     next: Option<Navigation>,
     file_launched: Option<job::Job<Navigation>>,
@@ -1444,6 +1455,7 @@ impl Desktop {
                 browser
             },
             updates: Default::default(),
+            updated_on_disk: Default::default(),
             next: None,
             file_launched: None,
             chat_panes: HashMap::new(),
@@ -4131,6 +4143,7 @@ impl Desktop {
         self.desktop_recovery(ctx);
         self.catalog_recovery(ctx);
         self.chat_recovery(ctx);
+        self.updated_on_disk(ctx);
         // A dialog that is open says its own error in place.
         let quiet = self.form.is_some() || self.prompt.is_some();
         self.storage_notice(ctx, quiet);
@@ -5678,13 +5691,12 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn the_agent_launch_picker_finds_sets_up_and_opens_an_agent_as_a_chat() -> io::Result<()> {
-        use std::os::unix::fs::PermissionsExt;
         let root = tempfile::tempdir()?;
         let bin = root.path().join("bin");
         std::fs::create_dir(&bin)?;
         for name in ["claude", "codex"] {
             std::fs::write(bin.join(name), "#!/bin/sh\n")?;
-            std::fs::set_permissions(bin.join(name), std::fs::Permissions::from_mode(0o755))?;
+            crate::program::executable(bin.join(name))?;
         }
         let mut harness = window(root.path())?;
         let app = harness.state_mut();
@@ -5814,12 +5826,11 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn a_bot_is_made_from_a_template_and_renamed() -> io::Result<()> {
-        use std::os::unix::fs::PermissionsExt;
         let root = tempfile::tempdir()?;
         let bin = root.path().join("bin");
         std::fs::create_dir(&bin)?;
         std::fs::write(bin.join("codex"), "#!/bin/sh\n")?;
-        std::fs::set_permissions(bin.join("codex"), std::fs::Permissions::from_mode(0o755))?;
+        crate::program::executable(bin.join("codex"))?;
         let mut harness = window(root.path())?;
         harness.state_mut().installed_agents = ruca_terminal::agents::installed_on(bin.as_os_str());
         harness.run_steps(2);
@@ -5896,12 +5907,11 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn an_automation_is_made_from_a_template() -> io::Result<()> {
-        use std::os::unix::fs::PermissionsExt;
         let root = tempfile::tempdir()?;
         let bin = root.path().join("bin");
         std::fs::create_dir(&bin)?;
         std::fs::write(bin.join("codex"), "#!/bin/sh\n")?;
-        std::fs::set_permissions(bin.join("codex"), std::fs::Permissions::from_mode(0o755))?;
+        crate::program::executable(bin.join("codex"))?;
         let mut harness = window(root.path())?;
         let app = harness.state_mut();
         app.installed_agents = ruca_terminal::agents::installed_on(bin.as_os_str());
@@ -6338,13 +6348,12 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn an_agent_opens_as_a_chat_when_the_settings_say_so() -> io::Result<()> {
-        use std::os::unix::fs::PermissionsExt;
         let root = tempfile::tempdir()?;
         let bin = root.path().join("bin");
         std::fs::create_dir(&bin)?;
         for name in ["claude", "codex"] {
             std::fs::write(bin.join(name), "#!/bin/sh\n")?;
-            std::fs::set_permissions(bin.join(name), std::fs::Permissions::from_mode(0o755))?;
+            crate::program::executable(bin.join(name))?;
         }
         let mut harness = window(root.path())?;
         let app = harness.state_mut();
@@ -6383,13 +6392,12 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn settings_choose_the_agents_the_menus_offer_and_the_default() -> io::Result<()> {
-        use std::os::unix::fs::PermissionsExt;
         let root = tempfile::tempdir()?;
         let bin = root.path().join("bin");
         std::fs::create_dir(&bin)?;
         for name in ["claude", "codex"] {
             std::fs::write(bin.join(name), "#!/bin/sh\n")?;
-            std::fs::set_permissions(bin.join(name), std::fs::Permissions::from_mode(0o755))?;
+            crate::program::executable(bin.join(name))?;
         }
         let mut harness = window(root.path())?;
         let app = harness.state_mut();
@@ -6514,14 +6522,13 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn a_file_saved_by_hand_is_formatted_by_its_project_s_program() -> io::Result<()> {
-        use std::os::unix::fs::PermissionsExt;
         let root = tempfile::tempdir()?;
         let mut harness = window(root.path())?;
         let folder = root.path().join("project");
         std::fs::write(folder.join("plain.md"), "as typed")?;
         let program = root.path().join("upper");
         std::fs::write(&program, "#!/bin/sh\ntr a-z A-Z\n")?;
-        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755))?;
+        crate::program::executable(&program)?;
         let project = harness.state().projects[0].clone();
 
         // The settings page's Save chooses the program; one with no files to format is refused.
@@ -7542,7 +7549,6 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn the_source_control_agent_writes_the_commit_message() -> io::Result<()> {
-        use std::os::unix::fs::PermissionsExt;
         let root = tempfile::tempdir()?;
         let repo = root.path().join("repo");
         std::fs::create_dir(&repo)?;
@@ -7566,7 +7572,7 @@ mod tests {
         std::fs::create_dir(&bin)?;
         let script = "#!/bin/sh\ncat >/dev/null\nprintf '```\\nKeep the second value\\n```\\n'\n";
         std::fs::write(bin.join("claude"), script)?;
-        std::fs::set_permissions(bin.join("claude"), std::fs::Permissions::from_mode(0o755))?;
+        crate::program::executable(bin.join("claude"))?;
 
         let store = Store::new(root.path().join("state"));
         store.add(&repo)?;
@@ -9949,7 +9955,7 @@ mod tests {
             }
             std::thread::sleep(std::time::Duration::from_millis(20));
         }
-        harness.run_steps(2);
+        crate::job::calm::settle(&mut harness);
         tree_read(&mut harness);
         harness.get_by_label("notes");
         harness.key_press(egui::Key::Enter);
@@ -10194,7 +10200,7 @@ mod tests {
             }
             std::thread::sleep(std::time::Duration::from_millis(20));
         }
-        harness.run_steps(2);
+        crate::job::calm::settle(&mut harness);
         assert_eq!(harness.state().landing_query, "notes");
         harness.key_press(egui::Key::Enter);
         harness.run_steps(4);

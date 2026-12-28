@@ -1027,7 +1027,7 @@ impl Desktop {
             page.error = None;
             page.starting
                 .push(crate::job::Job::start(ui.ctx(), move || {
-                    let worker = std::env::current_exe()?;
+                    let worker = ruca_workspace::program::path()?;
                     #[cfg_attr(not(unix), expect(unused_mut))]
                     let mut chats = sessions.chats()?;
                     #[cfg(unix)]
@@ -1292,7 +1292,7 @@ impl Desktop {
         let trust =
             (self.settings.agent_workspace_trust).then(|| (self.store.clone(), ctx.clone()));
         self.dispatching = Some(crate::job::Job::start(ctx, move || {
-            let worker = std::env::current_exe()?;
+            let worker = ruca_workspace::program::path()?;
             #[cfg_attr(not(unix), expect(unused_mut))]
             let mut chats = sessions.chats()?;
             #[cfg(unix)]

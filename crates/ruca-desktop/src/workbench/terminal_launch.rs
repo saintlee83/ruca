@@ -317,8 +317,11 @@ impl Desktop {
                     crate::agent_hooks::trust::before_start(&ctx, store, &owner, &cwd, &argv);
                 }
                 if let Some(source) = source {
-                    let session =
-                        sessions.start_chat_terminal(&cwd, source, &std::env::current_exe()?)?;
+                    let session = sessions.start_chat_terminal(
+                        &cwd,
+                        source,
+                        &ruca_workspace::program::path()?,
+                    )?;
                     Terminal::attach_with_scrollback(session, rows).map(Terminal::started_with_chat)
                 } else {
                     Terminal::open(&sessions, &owner, &cwd, &argv, &variables, rows)
@@ -503,6 +506,7 @@ pub(super) mod tests {
     mod close_focus;
     mod divider_state;
     mod explorer_shell;
+    mod move_pane;
     mod pane_details;
     mod preview;
     mod shortcut_notices;

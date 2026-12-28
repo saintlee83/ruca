@@ -27,7 +27,8 @@ fn text<'a>(whole: &Whole, section: &'a Section) -> Text<'a> {
         (Patch::Read { .. }, ..) if section.stale && !asks() => Text::Unread,
         (Patch::Read { truncated }, Some(view), _) => Text::Shown(&view.text, view.id, *truncated),
         (Patch::Unread, _, None) if !asks() => Text::Unread,
-        (Patch::Unread, _, Some(bar)) if !bar.opens => Text::Nothing,
+        // What was said about such a file is not searched either.
+        (Patch::Unread, _, Some(bar)) if !bar.opens && section.cards.is_empty() => Text::Nothing,
         _ => Text::Withheld,
     }
 }
@@ -67,7 +68,7 @@ impl Stack {
                 i,
                 view.as_ref()
                     .zip(line)
-                    .map_or(0, |(view, line)| view.row_of(line)),
+                    .map_or((0, 0, 0), |(view, line)| view.row_of(line)),
             )
         };
         let gone = search.step(top, &text);
@@ -78,7 +79,8 @@ impl Stack {
             let way = move |n| if forward { n } else { count - n };
             (0..count).map(move |n| (first + way(n)) % count)
         };
-        search.work(ui.ctx(), order(), &text);
+        let cards = |i: usize| self.sections[i].cards.clone();
+        search.work(ui.ctx(), order(), &text, &cards);
         // One turn stays for the files in view.
         while Arc::strong_count(&self.reads) < READS {
             let files = search.unread(order(), &text, FILES);
@@ -117,7 +119,11 @@ impl Stack {
             self.fit(ui, i, size.x);
         }
         let view = self.sections[i].view.as_ref();
-        let Some(top) = view.and_then(|view| view.spot(&spot.hit)) else {
+        let top = view.and_then(|view| match spot.hit.card() {
+            Some(key) => view.card_top(key),
+            None => view.spot(&spot.hit),
+        });
+        let Some(top) = top else {
             return 0.0;
         };
         let (top, height) = (f64::from(top), f64::from(size.y));

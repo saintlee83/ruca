@@ -283,7 +283,7 @@ impl Looking {
         } else if self.look_next && self.writing.is_none() {
             self.look_next = false;
             self.write(ctx, sessions, move |chats| {
-                chats.look_now(bot, &std::env::current_exe()?)?;
+                chats.look_now(bot, &ruca_workspace::program::path()?)?;
                 Ok(None)
             });
         }

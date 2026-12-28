@@ -12,6 +12,7 @@ use std::ops::Range;
 use std::sync::{Arc, Weak};
 
 mod ask;
+pub(crate) mod drawn;
 mod removed;
 pub(crate) use ask::{Ask, Place, ask, asked, in_front, offer, page_field};
 pub(crate) use removed::{Gone, Removed};

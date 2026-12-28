@@ -4,6 +4,7 @@
 
 use super::{Color32, Desktop, PathBuf, Rect, Sense, Ui, Uuid, egui, file_drop, single};
 use crate::right_sidebar::tree_drag::scroll_at_edge;
+use crate::split::Goal;
 use crate::tabs::{Tab, Tabs};
 use crate::theme;
 use egui::{Context, DragAndDrop, Id, Order, Pos2, StrokeKind};
@@ -273,7 +274,7 @@ impl Desktop {
             },
             Landing::Group(side) if tabs.group.is_some() => tabs.turn_group(from, side),
             Landing::Group((down, before)) => tabs.move_to_group(from, true, down, before),
-            Landing::Pane(pane, to, side) => tabs.move_pane(from, pane, to, side),
+            Landing::Pane(pane, to, side) => tabs.move_pane(from, pane, Goal::Pane(to), side),
         }
         ctx.request_repaint();
     }

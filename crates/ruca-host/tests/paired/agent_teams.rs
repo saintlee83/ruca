@@ -96,7 +96,7 @@ async fn isolated_team_panes_authenticate_preserve_leader_and_reject_replaced_se
         &claude,
         "#!/bin/sh\n[ \"$#\" = 2 ] && [ \"$1\" = --teammate-mode ] && [ \"$2\" = auto ] || exit 22\nprintf 'approved-worker-arguments\\n'\nexec /bin/cat -u\n",
     )?;
-    fs::set_permissions(&claude, fs::Permissions::from_mode(0o700))?;
+    crate::program::executable(&claude)?;
     let host_cmd = |write| {
         let mut c = Command::new(env!("CARGO_BIN_EXE_ruca-host"));
         c.arg("--share-agent-team")

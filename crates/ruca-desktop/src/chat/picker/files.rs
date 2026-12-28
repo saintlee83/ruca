@@ -2,27 +2,26 @@
 //! `quick-open-path-search`: what was open lately, then the names that hold what was typed, and
 //! last the paths that only have its letters in order.
 use super::super::hidden;
-use crate::{job::Job, search::fold};
+use crate::{
+    job::Job,
+    search::{
+        MAX_FILES, fold,
+        latest::{Latest, Wanted},
+    },
+};
 use eframe::egui;
 use std::{
     collections::{HashMap, HashSet},
     path::{Path, PathBuf},
+    sync::Arc,
 };
 
 /// As many as Orca lists.
 const SHOWN: usize = 20;
-const LIMIT: usize = 50_000;
 
-struct Entry {
-    /// From the workspace, with `/`. A folder ends in one.
-    path: String,
-    key: String,
-}
-
-/// What was looked for, and what it found.
+/// The best ones, and how many of them, from the first on, have the word in their name.
+#[derive(Default)]
 struct Found {
-    query: String,
-    recent: Vec<PathBuf>,
     paths: Vec<String>,
     named: usize,
 }
@@ -30,9 +29,13 @@ struct Found {
 #[derive(Default)]
 pub(super) struct Files {
     root: PathBuf,
-    read: Option<Job<Vec<Entry>>>,
-    list: Vec<Entry>,
-    found: Option<Found>,
+    read: Option<Job<(Vec<String>, bool)>>,
+    /// From the workspace, with `/`. A folder ends in one.
+    list: Arc<Vec<String>>,
+    /// The workspace holds more files than are listed.
+    pub partial: bool,
+    /// For a word and what was open lately.
+    found: Latest<(String, Vec<PathBuf>), Found>,
 }
 
 impl Files {
@@ -57,12 +60,13 @@ impl Files {
                 let names = out.stdout.split(|byte| *byte == 0);
                 let names = names.filter_map(|name| std::str::from_utf8(name).ok());
                 // A name can hold a line break or hidden text, and it goes into the prompt.
-                let shown = names.filter(|name| {
+                let mut shown = names.filter(|name| {
                     !name.is_empty()
                         && !name.contains(char::is_control)
                         && hidden::strip(name, None, None).1.is_none()
                 });
-                Ok(entries(shown.take(LIMIT)))
+                let list = entries(shown.by_ref().take(MAX_FILES));
+                Ok((list, shown.next().is_some()))
             })),
             ..Self::default()
         };
@@ -71,56 +75,35 @@ impl Files {
     /// Whether the list is still being read.
     pub fn loading(&mut self) -> bool {
         if let Some(read) = self.read.as_ref().and_then(Job::poll) {
-            self.list = read.unwrap_or_default();
+            let (list, partial) = read.unwrap_or_default();
+            (self.list, self.partial) = (Arc::new(list), partial);
             self.read = None;
-            self.found = None;
+            self.found = Latest::default();
         }
         self.read.is_some()
     }
 
-    /// The best ones for what follows the `@`, and how many of them, from the first on, have it
-    /// in their name.
-    pub fn find(&mut self, query: &str, recent: &[PathBuf]) -> (&[String], usize) {
-        let known = |found: &Found| found.query == query && found.recent == recent;
-        if !self.found.as_ref().is_some_and(known) {
-            self.found = Some(self.search(query, recent));
+    /// The best ones for what follows the `@`, how many of them, from the first on, have it in
+    /// their name, and whether the list has to wait for them. Those of the word before stay until
+    /// a worker has the new ones. With `key` one was pressed that acts on the list.
+    pub fn find(
+        &mut self,
+        ctx: &egui::Context,
+        query: &str,
+        recent: &[PathBuf],
+        key: bool,
+    ) -> (&[String], usize, bool) {
+        if self.read.is_some() {
+            return (&[], 0, true);
         }
-        let found = self.found.as_ref();
-        found.map_or((&[], 0), |found| (&found.paths, found.named))
-    }
-
-    fn search(&self, query: &str, recent: &[PathBuf]) -> Found {
-        let term = fold(query).replace('\\', "/");
-        // `./x` is the same file as `x`.
-        let mut term = term.as_str();
-        while let Some(rest) = term.strip_prefix("./").filter(|rest| !rest.is_empty()) {
-            term = rest;
-        }
-        let recent_at: HashMap<_, _> = recent
-            .iter()
-            .enumerate()
-            .map(|(at, path)| (crate::slash_path(path), at))
-            .collect();
-        let entries = self.list.iter().enumerate();
-        let mut best: Vec<_> = entries
-            .filter_map(|(at, entry)| {
-                let score = distance(&entry.key, term)?;
-                let lately = recent_at.get(entry.path.as_str());
-                Some((lately.copied().unwrap_or(usize::MAX), score, at))
-            })
-            .collect();
-        if best.len() > SHOWN {
-            best.select_nth_unstable(SHOWN);
-            best.truncate(SHOWN);
-        }
-        best.sort_unstable();
-        let best: Vec<_> = best.iter().map(|(.., at)| &self.list[*at]).collect();
-        let named = |entry: &&&Entry| name(&entry.key).contains(term);
-        Found {
-            query: query.to_owned(),
-            recent: recent.to_owned(),
-            named: best.iter().take_while(named).count(),
-            paths: best.iter().map(|entry| entry.path.clone()).collect(),
+        let question = (query.to_owned(), recent.to_vec());
+        let current = self.found.ask(ctx, question, key, || {
+            let (list, query, recent) = (self.list.clone(), query.to_owned(), recent.to_vec());
+            move |wanted: &Wanted| search(&list, &query, &recent, wanted)
+        });
+        match self.found.known() {
+            Some((_, found)) => (&found.paths, found.named, key && !current),
+            None => (&[], 0, true),
         }
     }
 
@@ -128,18 +111,48 @@ impl Files {
     pub fn of(root: &Path, names: &[&str]) -> Self {
         Self {
             root: root.to_owned(),
-            list: entries(names.iter().copied()),
+            list: Arc::new(entries(names.iter().copied())),
             ..Self::default()
         }
     }
 }
 
+/// For a worker: it goes through every name. Ends once nobody wants it.
+fn search(list: &[String], query: &str, recent: &[PathBuf], wanted: &Wanted) -> Found {
+    let term = fold(query).replace('\\', "/");
+    // `./x` is the same file as `x`.
+    let mut term = term.as_str();
+    while let Some(rest) = term.strip_prefix("./").filter(|rest| !rest.is_empty()) {
+        term = rest;
+    }
+    let recent_at: HashMap<_, _> = recent
+        .iter()
+        .enumerate()
+        .map(|(at, path)| (crate::slash_path(path), at))
+        .collect();
+    let entries = list.iter().enumerate().take_while(|_| wanted.still());
+    let mut best: Vec<_> = entries
+        .filter_map(|(at, path)| {
+            let score = distance(&fold(path), term)?;
+            let lately = recent_at.get(path.as_str());
+            Some((lately.copied().unwrap_or(usize::MAX), score, at))
+        })
+        .collect();
+    if best.len() > SHOWN {
+        best.select_nth_unstable(SHOWN);
+        best.truncate(SHOWN);
+    }
+    best.sort_unstable();
+    let paths: Vec<_> = best.iter().map(|(.., at)| list[*at].clone()).collect();
+    let named = |path: &&String| name(&fold(path)).contains(term);
+    Found {
+        named: paths.iter().take_while(named).count(),
+        paths,
+    }
+}
+
 /// The files, then the folders they are in, the outer ones first and no more than Orca lists.
-fn entries<'a>(names: impl Iterator<Item = &'a str>) -> Vec<Entry> {
-    let entry = |path: &str| Entry {
-        path: path.to_owned(),
-        key: fold(path),
-    };
+fn entries<'a>(names: impl Iterator<Item = &'a str>) -> Vec<String> {
     let mut known = HashSet::new();
     let (mut files, mut folders) = (vec![], vec![]);
     for name in names {
@@ -147,7 +160,7 @@ fn entries<'a>(names: impl Iterator<Item = &'a str>) -> Vec<Entry> {
         if !known.insert(name) {
             continue;
         }
-        files.push(entry(name));
+        files.push(name.to_owned());
         let mut inner = name;
         while let Some(at) = inner.rfind('/') {
             // With its `/`, which `inner` goes on without.
@@ -160,7 +173,7 @@ fn entries<'a>(names: impl Iterator<Item = &'a str>) -> Vec<Entry> {
     }
     folders.sort_by_key(|path| path.matches('/').count());
     folders.truncate(files.len().div_ceil(8).max(256));
-    files.extend(folders.into_iter().map(entry));
+    files.extend(folders.into_iter().map(str::to_owned));
     files
 }
 
@@ -222,8 +235,15 @@ mod tests {
     };
     use unicode_normalization::UnicodeNormalization;
 
+    fn find<'a>(files: &'a mut Files, query: &str, recent: &[PathBuf]) -> (&'a [String], usize) {
+        let ctx = egui::Context::default();
+        while files.find(&ctx, query, recent, true).2 {}
+        let (paths, named, _) = files.find(&ctx, query, recent, true);
+        (paths, named)
+    }
+
     fn found<'a>(files: &'a mut Files, query: &str) -> Vec<&'a str> {
-        let (paths, _) = files.find(query, &[]);
+        let (paths, _) = find(files, query, &[]);
         paths.iter().map(String::as_str).collect()
     }
 
@@ -237,7 +257,7 @@ mod tests {
             assert!(Instant::now() < until);
             std::thread::sleep(Duration::from_millis(10));
         }
-        files.list.into_iter().map(|entry| entry.path).collect()
+        files.list.to_vec()
     }
 
     #[test]
@@ -266,7 +286,7 @@ mod tests {
                 "docs/main/notes.md",
             ]
         );
-        assert_eq!(files.find("main", &[]).1, 4);
+        assert_eq!(find(&mut files, "main", &[]).1, 4);
         assert_eq!(found(&mut files, "Chat"), ["src/chat/", "src/chat/room.rs"]);
         assert_eq!(found(&mut files, "./src\\main.r")[0], "src/main.rs");
         assert_eq!(found(&mut files, "main-win"), ["src/main_window.rs"]);
@@ -280,7 +300,7 @@ mod tests {
 
         // What was open lately is ahead of a better name, in its own order.
         let recent = ["src/domain.rs".into(), "docs/main/notes.md".into()];
-        let (paths, _) = files.find("main", &recent);
+        let (paths, _) = find(&mut files, "main", &recent);
         assert_eq!(paths[..3], [names[1], names[0], "src/main.rs"]);
     }
 
@@ -295,6 +315,22 @@ mod tests {
         // The inner folders are left out before the outer one.
         assert_eq!(files.list.len(), names.len() + 256);
         assert_eq!(found(&mut files, "deep")[0], "deep/");
+    }
+
+    #[test]
+    fn the_last_of_very_many_is_found_on_a_worker_and_a_key_waits_for_it() {
+        let many: Vec<_> = (0..60_000).map(|n| format!("mod{n}.rs")).collect();
+        let mut names: Vec<_> = many.iter().map(String::as_str).collect();
+        names.push("zoom.rs");
+        let mut files = Files::of(Path::new("/w"), &names);
+        assert_eq!(found(&mut files, "zoom"), ["zoom.rs"]);
+        // Until the answer is there the last files stay, and a key is not for them.
+        let ctx = egui::Context::default();
+        let answer = files.found.hold(&ctx, ("mod7.rs".into(), vec![]));
+        let (paths, _, wait) = files.find(&ctx, "mod7.rs", &[], false);
+        assert_eq!((paths, wait), (&["zoom.rs".to_owned()][..], false));
+        assert!(files.find(&ctx, "mod7.rs", &[], true).2);
+        drop(answer);
     }
 
     #[test]

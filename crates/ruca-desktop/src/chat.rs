@@ -3071,7 +3071,7 @@ impl Chat {
                     if current.is_none()
                         && let Some(id) = bot
                     {
-                        let worker = std::env::current_exe()?;
+                        let worker = ruca_workspace::program::path()?;
                         let more = (notes.as_str(), copies);
                         let sent = bot_task::send(&chats, id, prompt, more, images, &worker)?;
                         if let Some(receipt) = receipt {
@@ -3109,7 +3109,7 @@ impl Chat {
                             (&notes, copies),
                             images,
                             queues,
-                            &std::env::current_exe()?,
+                            &ruca_workspace::program::path()?,
                         )?;
                         Ok((id, queued))
                     })();

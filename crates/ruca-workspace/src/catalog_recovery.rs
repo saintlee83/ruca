@@ -59,7 +59,10 @@ fn decode(bytes: &[u8]) -> Result<Catalog, (bool, String)> {
     if later || unknown {
         return Err((
             false,
-            "A newer version of Ruca saved it. Update Ruca to open it.".into(),
+            format!(
+                "A newer version of Ruca saved it. {}",
+                program::update_to("open it.")
+            ),
         ));
     }
     Err((true, format!("The file is damaged: {error}")))

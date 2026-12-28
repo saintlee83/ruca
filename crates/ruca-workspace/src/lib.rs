@@ -52,6 +52,7 @@ pub mod manifest_tools;
 pub mod plugin;
 #[cfg(feature = "ports")]
 pub mod ports;
+pub mod program;
 mod provision;
 pub use provision::{
     CloneProgress, CloneTargetCheck, CloneTargetNames, INTERRUPTED, PreparedProject, rename_new,
@@ -94,6 +95,7 @@ pub use git::{
     output_within, set_git_search_path, workspaces,
 };
 pub use import::{ImportReport, ProfileReport};
+pub use setup_imports::jsonc;
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "lowercase")]
@@ -978,3 +980,7 @@ mod try_lock_settled_tests {
         Ok(())
     }
 }
+
+#[cfg(all(test, unix))]
+#[path = "../../ruca-sessions/tests/fixtures/program.rs"]
+mod test_program;

@@ -167,7 +167,7 @@ if grep -q WAIT_FIXTURE current; then touch waiting; exec sleep 20; fi
 printf '{"type":"result","subtype":"success","is_error":false,"session_id":"2bf93430-f394-4fc1-8769-bb49ee59e99a","result":"완료 verified"}\n'
 "#,
     )?;
-    fs::set_permissions(&provider, fs::Permissions::from_mode(0o700))?;
+    crate::program::executable(&provider)?;
     Ok(())
 }
 
@@ -532,7 +532,7 @@ async fn one_approved_chat_slot_survives_a_host_restart_without_authorizing_sibl
     fs::set_permissions(&bin, fs::Permissions::from_mode(0o700))?;
     let worker = bin.join("ruca-session");
     fs::write(&worker, "#!/bin/sh\nexit 23\n")?;
-    fs::set_permissions(&worker, fs::Permissions::from_mode(0o700))?;
+    crate::program::executable(&worker)?;
     let catalog = Store::new(profile.clone());
     catalog.add_as(&project, ProjectKind::Folder)?;
     let slot = Uuid::new_v4();
@@ -731,7 +731,7 @@ echo '{"type":"item.completed","item":{"type":"agent_message","text":"resumed"}}
 echo '{"type":"turn.completed","usage":{"input_tokens":17,"cached_input_tokens":11,"output_tokens":8}}'
 "#,
     )?;
-    fs::set_permissions(&provider, fs::Permissions::from_mode(0o700))?;
+    crate::program::executable(&provider)?;
     Store::new(profile.clone()).add_as(&root, ProjectKind::Folder)?;
     let chats = ruca_sessions::Store::at(&profile)?.chats()?;
     let active = chats.create(&root, Provider::Codex)?;
