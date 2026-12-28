@@ -3521,6 +3521,7 @@ impl Desktop {
                 let project = &self.projects[index];
                 self.sidebar_extras(ui, p, fill, project, &mut archive_change);
                 self.missing_rows(ui, p, fill, project, &mut forget);
+                self.unasked_pulls(ui, project);
             }
         }
         if self.settings.view.group != Group::Project
@@ -3533,6 +3534,7 @@ impl Desktop {
             for project in &self.projects {
                 if !excluded.iter().any(|path| Path::new(path) == project.path) {
                     self.missing_rows(ui, p, fill, project, &mut forget);
+                    self.unasked_pulls(ui, project);
                     // Its workspaces can be missing here, and no header says why.
                     let text = format!("The disk of {} does not answer", project.name);
                     if self.readings.silent(&project.path).is_some()

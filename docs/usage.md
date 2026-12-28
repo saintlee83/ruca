@@ -420,6 +420,8 @@ For a GitHub.com origin, open a pull request to see its diff, checks, reviews, a
 
 If `origin` is your fork and the remote `upstream` is the original project, another repository on GitHub.com, the pull request of your branch there shows on the workspace's card, in **Checks** and in **Source Control**, before one in the fork itself. Comments, reviews, reruns and the merge go to the repository of the pull request. In such a project **Checks** names it below the number.
 
+Ruca lists the newest 1,000 open pull requests of a repository. If there are more, it asks GitHub for those of up to 30 other branches of your workspaces, one by one. If that leaves branches out, or GitHub refuses, a line below the project's workspaces says how many. **Checks** still finds the pull request of the open workspace.
+
 - The form for a new pull request has **Into repository** with both names. Upstream is chosen, with its default branch, and you can choose your fork instead. Both ways to the form then push the branch if needed, always to `origin` and never to upstream. The button names the repository too, unless its name is long.
 - `#12` or `closes #12` in the description means an issue or pull request of the repository that the pull request goes into.
 - **Link PR** in **Checks** takes the address of a pull request in either repository. It looks for a plain number in upstream first, and in origin only if upstream has no such pull request.
