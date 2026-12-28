@@ -185,6 +185,13 @@ pub(crate) fn program(session: &Session) -> io::Result<Option<(u32, u64)>> {
     Ok(identity(session)?.map(|(_, _, pid, born)| (pid, born)))
 }
 
+/// The file that the program a session was opened for runs now, where that can be told. A shell
+/// can have become another program.
+pub fn own_program(session: &Session) -> Option<PathBuf> {
+    let (pid, born) = program(session).ok()??;
+    native::executable(pid).filter(|_| birth(pid) == Some(born))
+}
+
 /// Whether a program goes by this name, or by the name and a platform after it.
 fn is_program(path: &Path, name: &str) -> bool {
     let file = path.file_name().unwrap_or_default().to_string_lossy();

@@ -2466,8 +2466,10 @@ impl Desktop {
                                     _ => None,
                                 });
                         if let Some(terminal) = panes.flatten().find(|t| t.id() == id && !t.ended) {
-                            terminal.paste(&batch.message());
-                            self.review.delivered(&path, batch);
+                            match terminal.paste_notes(&batch.message(), vec![]) {
+                                Ok(()) => self.review.delivered(&path, batch),
+                                Err(why) => crate::toast::info(ui.ctx(), why),
+                            }
                         }
                     }
                     Some(crate::review::Ask::Browse(url)) => {

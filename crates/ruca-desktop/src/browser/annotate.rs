@@ -863,11 +863,8 @@ impl Desktop {
                     files.push(picture.file.clone());
                     Some(picture.file.display().to_string())
                 });
-                if !terminal.paste_notes(&text, files) {
-                    toast::info(
-                        ctx,
-                        "That terminal would run each pasted line. Start an agent in it, or use Send to Chat.",
-                    );
+                if let Err(why) = terminal.paste_notes(&text, files) {
+                    toast::info(ctx, why);
                     return;
                 }
                 annotate.delivered();
