@@ -175,7 +175,7 @@ pub fn show(ctx: &egui::Context, error: &mut Option<String>, quiet: bool) {
     if notices.is_empty() && shown_error.is_none() {
         return;
     }
-    if !notices.is_empty() {
+    if notices.iter().any(|n| n.stays.is_finite()) {
         ctx.request_repaint_after(std::time::Duration::from_millis(250));
     }
     let p = theme::palette(ctx);
@@ -428,6 +428,19 @@ mod tests {
         h.key_press(egui::Key::Enter);
         h.run_steps(3);
         assert!(h.query_by_label("Could not save its source").is_none());
+    }
+
+    #[test]
+    fn a_notice_that_stays_asks_for_no_frames() {
+        let mut h = egui_kittest::Harness::new(|ctx| show(ctx, &mut None, false));
+        let wait = |h: &mut egui_kittest::Harness<'_>| {
+            h.run_steps(8);
+            h.output().viewport_output[&egui::ViewportId::ROOT].repaint_delay
+        };
+        warning(&h.ctx, "Read this");
+        assert!(wait(&mut h) > std::time::Duration::from_secs(60));
+        info(&h.ctx, "Copied");
+        assert!(wait(&mut h) < std::time::Duration::from_secs(1));
     }
 
     #[test]

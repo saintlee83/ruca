@@ -835,7 +835,13 @@ impl Pull {
                 );
             }
             Action::List => {
-                let rows = github::pulls(path)?;
+                let (rows, more) = github::pulls(path)?;
+                if more {
+                    eprintln!(
+                        "ruca: showing the newest {} open pull requests, there may be more",
+                        rows.len()
+                    );
+                }
                 return super::print(
                     json,
                     "pullRequests",

@@ -351,7 +351,9 @@ fn start(command: &str, args: &[String]) -> io::Result<Vec<String>> {
 }
 
 fn wrapped(named: &[(&str, String)], command: &str, args: &[String]) -> io::Result<Vec<String>> {
-    let own = env::current_exe()?.into_os_string().into_string();
+    let own = ruca_workspace::program::path()?
+        .into_os_string()
+        .into_string();
     let own = own.map_err(|_| invalid("Ruca's own path cannot be given to an agent"))?;
     let mut argv = vec![own, WORKER.to_owned()];
     argv.extend(named.iter().map(|(key, from)| format!("{key}={from}")));

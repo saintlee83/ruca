@@ -52,6 +52,7 @@ pub mod manifest_tools;
 pub mod plugin;
 #[cfg(feature = "ports")]
 pub mod ports;
+pub mod program;
 mod provision;
 pub use provision::{
     CloneProgress, CloneTargetCheck, CloneTargetNames, INTERRUPTED, PreparedProject, rename_new,
