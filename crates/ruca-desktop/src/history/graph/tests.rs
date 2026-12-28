@@ -370,19 +370,18 @@ fn branch_filter_and_text_filter_keep_independent_drafts_and_cancel_with_escape(
     Ok(())
 }
 
-#[test]
-fn scrolling_revealing_an_older_parent_and_refresh_preserve_the_selected_row() -> io::Result<()> {
+/// A repository of `count` commits, called by their number.
+fn long(root: &Path, count: usize) -> io::Result<PathBuf> {
     use std::{io::Write, process::Stdio};
-    let tmp = tempfile::tempdir()?;
-    let path = repo(tmp.path())?;
+    let path = repo(root)?;
     let mut import = Command::new("git")
         .current_dir(&path)
         .args(["fast-import", "--quiet"])
         .stdin(Stdio::piped())
         .spawn()?;
     {
-        let mut input = import.stdin.take().unwrap();
-        for index in 0..212 {
+        let mut input = io::BufWriter::new(import.stdin.take().unwrap());
+        for index in 0..count {
             let subject = format!("Revision {index:03}");
             writeln!(
                 input,
@@ -394,6 +393,172 @@ fn scrolling_revealing_an_older_parent_and_refresh_preserve_the_selected_row() -
         writeln!(input, "done")?;
     }
     assert!(import.wait()?.success());
+    Ok(path)
+}
+
+fn graph_mut(h: &mut Window) -> &mut Graph {
+    let path = h.state().workspace.clone().unwrap();
+    h.state_mut().graphs.get_mut(&path).unwrap()
+}
+
+/// Waits until as many commits are listed and nothing more is read.
+fn listed(h: &mut Window, count: usize) {
+    wait(h, &format!("{count} commits"), |h| {
+        let graph = graph(h);
+        graph.page.rows.len() == count && graph.following.is_none()
+    });
+}
+
+#[test]
+fn older_commits_load_by_themselves_and_the_list_stays_where_it_is() -> io::Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let path = long(tmp.path(), 900)?;
+    let mut h = window(tmp.path(), &path)?;
+    // At the top there is no need for more.
+    h.run_steps(10);
+    assert_eq!(graph(&h).page.rows.len(), 200);
+    let far = |h: &Window, row: usize| graph(h).page.rows[row].clone();
+    let row = far(&h, 180);
+    let name = label(&row.id, &row.subject);
+    // One reading at a time: this one has not ended.
+    let ctx = h.ctx.clone();
+    let (end, held) = std::sync::mpsc::channel::<()>();
+    let job = Job::start(&ctx, move || {
+        let _ = held.recv();
+        Ok((Ok(None), Instant::now()))
+    });
+    let g = graph_mut(&mut h);
+    g.following = Some((job, 200));
+    g.offset.y = 170.0 * 24.0;
+    h.run_steps(10);
+    assert!(graph(&h).near && graph(&h).following.as_ref().unwrap().1 == 200);
+    assert_eq!(graph(&h).page.rows.len(), 200);
+    h.get_by_label(&name).click();
+    h.run_steps(4);
+    let place = h.get_by_label(&name).rect().center().y;
+    let offset = graph(&h).offset.y;
+    drop(end);
+    listed(&mut h, 400);
+    h.run_steps(4);
+    assert_eq!(graph(&h).offset.y, offset);
+    assert_eq!(graph(&h).selected.as_ref(), Some(&row.id));
+    let still = h.get_by_label(&name);
+    assert!(still.is_focused() && (still.rect().center().y - place).abs() < 1.0);
+    // The keyboard gets there, too, and to the end of the history.
+    for (from, count) in [(399, 800), (799, 900)] {
+        let last = far(&h, from).id;
+        let g = graph_mut(&mut h);
+        (g.reveal, g.focus) = (true, true);
+        g.select(&ctx, Some(last));
+        listed(&mut h, count);
+    }
+    settled(&mut h);
+    graph_mut(&mut h).offset.y = 1e6;
+    h.run_steps(6);
+    for more in ["Loading more commits…", "Load more"] {
+        assert!(h.query_by_label(more).is_none(), "{more}");
+    }
+    h.get_by_label_contains("Revision 000");
+    Ok(())
+}
+
+#[test]
+fn a_list_ends_at_the_most_it_holds_and_draws_what_is_in_view() -> io::Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let path = long(tmp.path(), MOST + 5)?;
+    let mut h = window(tmp.path(), &path)?;
+    // A filter that finds nothing goes through all of them.
+    h.get_by_role(Role::TextInput).click();
+    h.run_steps(2);
+    h.input_mut()
+        .events
+        .push(Event::Text("revision 004".into()));
+    h.run_steps(3);
+    h.get_by_label("Loading more commits…");
+    assert!(h.query_by_label("No matching commits.").is_none());
+    let until = Instant::now() + Duration::from_secs(90);
+    while graph(&h).page.rows.len() < MOST {
+        assert!(Instant::now() < until, "not all were listed");
+        h.run_steps(2);
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    settled(&mut h);
+    h.get_by_label("No matching commits.");
+    h.get_by_label_contains("the latest 10000 commits");
+    click(&mut h, "Clear commit filter");
+    settled(&mut h);
+    rows::MADE.set(0);
+    rows::DRAWN.set(0);
+    h.run_steps(5);
+    assert_eq!(rows::MADE.get(), 0);
+    assert!(rows::DRAWN.get() < 5 * 60, "{}", rows::DRAWN.get());
+    graph_mut(&mut h).offset.y = 1e6;
+    h.run_steps(6);
+    h.get_by_label_contains("the latest 10000 commits");
+    h.get_by_label_contains("Revision 005");
+    rows::DRAWN.set(0);
+    h.run_steps(5);
+    assert!(rows::DRAWN.get() < 5 * 60, "{}", rows::DRAWN.get());
+    Ok(())
+}
+
+#[test]
+fn commits_that_cannot_be_loaded_are_not_asked_for_again_and_again() -> io::Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let path = long(tmp.path(), 300)?;
+    let mut h = window(tmp.path(), &path)?;
+    let (head, away) = (path.join(".git/HEAD"), path.join(".git/away"));
+    fs::rename(&head, &away)?;
+    graph_mut(&mut h).offset.y = 1e6;
+    wait(&mut h, "the failure", |h| {
+        h.query_by_label_contains(STUCK).is_some()
+    });
+    h.run_steps(10);
+    assert!(graph(&h).following.is_none());
+    assert_eq!(graph(&h).page.rows.len(), 200);
+    // Nor after a look for changes that fails, too.
+    h.state_mut().review.invalidate();
+    wait(&mut h, "the next look", |h| {
+        h.query_by_label_contains(LOST).is_some()
+    });
+    h.run_steps(10);
+    assert!(graph(&h).following.is_none());
+    h.get_by_label_contains(LOST);
+    fs::rename(&away, &head)?;
+    click(&mut h, "Load more");
+    listed(&mut h, 300);
+    h.run_steps(2);
+    assert!(h.query_by_label_contains(STUCK).is_none());
+    Ok(())
+}
+
+#[test]
+fn the_pause_between_looks_goes_by_how_long_they_read() -> io::Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let (mut h, _) = fixture(tmp.path())?;
+    let ctx = h.ctx.clone();
+    // Nobody collects what this look found while the tab is away.
+    let look = graph(&h).look(&ctx, 200, None);
+    graph_mut(&mut h).following = Some((look, 200));
+    std::thread::sleep(Duration::from_secs(3));
+    settled(&mut h);
+    let ahead = |h: &Window| (graph(h).rested).saturating_duration_since(Instant::now());
+    assert!(ahead(&h) < Duration::from_secs(8), "{:?}", ahead(&h));
+    // The first reading counts, and one that goes further down.
+    let later = Instant::now() + Duration::from_secs(3600);
+    let read = move || Ok((Ok(None), later));
+    graph_mut(&mut h).listing = Some(Job::start(&ctx, read));
+    wait(&mut h, "the list", |h| graph(h).listing.is_none());
+    h.state_mut().review.invalidate();
+    h.run_steps(5);
+    assert!(graph(&h).stale && graph(&h).following.is_none());
+    Ok(())
+}
+
+#[test]
+fn scrolling_revealing_an_older_parent_and_refresh_preserve_the_selected_row() -> io::Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let path = long(tmp.path(), 212)?;
     let mut h = window(tmp.path(), &path)?;
     assert!(graph(&h).page.more);
     assert_eq!(graph(&h).page.rows.len(), 200);

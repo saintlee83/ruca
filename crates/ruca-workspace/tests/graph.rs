@@ -317,6 +317,48 @@ fn recent_commits_keep_the_author_apart_and_an_unborn_branch_has_none() -> io::R
 }
 
 #[test]
+fn a_list_goes_on_where_a_shorter_one_ends_with_the_same_lanes() -> io::Result<()> {
+    let tmp = fixture()?;
+    let path = tmp.path();
+    // Branches that lie over one another for a while, some of them merged.
+    for number in 0..6 {
+        let branch = format!("branch-{number}");
+        git(
+            path,
+            &["switch", "-qc", &branch, &format!("HEAD~{}", number % 2)],
+        );
+        git(path, &["commit", "-q", "--allow-empty", "-m", &branch]);
+        git(path, &["switch", "-q", "main"]);
+        git(path, &["commit", "-q", "--allow-empty", "-m", "main"]);
+        if number % 3 > 0 {
+            git(path, &["merge", "-q", "--no-ff", "-m", "merge", &branch]);
+        }
+    }
+    let list = |limit| -> io::Result<_> {
+        let page = history::list(path, &Scope::All, limit)?;
+        let rows = page.rows.into_iter().map(|row| (row.id, row.lanes));
+        Ok((rows.collect::<Vec<_>>(), page.more))
+    };
+    let (all, more) = list(history::MOST)?;
+    let commits = all.iter().filter(|(id, _)| !id.is_empty()).count();
+    assert!(!more && commits == 20, "{commits}");
+    assert!(
+        all.iter()
+            .any(|(id, lanes)| id.is_empty() && lanes.contains('\\'))
+    );
+    for limit in 1..commits {
+        let (rows, more) = list(limit)?;
+        assert!(more);
+        assert_eq!(rows, all[..rows.len()], "{limit}");
+        assert_eq!(rows.iter().filter(|(id, _)| !id.is_empty()).count(), limit);
+    }
+    for limit in [0, history::MOST + 1] {
+        assert!(history::list(path, &Scope::All, limit).is_err());
+    }
+    Ok(())
+}
+
+#[test]
 fn a_repository_with_more_names_than_are_shown_is_only_read_again_after_a_change() -> io::Result<()>
 {
     let tmp = fixture()?;
