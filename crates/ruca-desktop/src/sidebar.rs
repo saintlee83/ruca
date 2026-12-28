@@ -33,6 +33,7 @@ mod missing;
 mod naming_mark;
 pub(crate) mod project_badges;
 mod recent_tabs;
+mod records;
 pub(crate) mod saves;
 pub(crate) mod sleeping;
 mod states;
@@ -4036,9 +4037,13 @@ impl Desktop {
             if let Some(Prompt::Delete(_, Some(force), along)) = &mut self.prompt
                 && let Some(ended) = force.poll(ctx, &held, along)
             {
+                let records = std::mem::take(&mut along.records);
                 self.prompt = None;
                 match ended {
-                    Ok(gone) => self.force_deleted(ctx, &path, gone),
+                    Ok(gone) => {
+                        self.force_deleted(ctx, &path, gone);
+                        self.delete_records(ctx, &[path], records);
+                    }
                     Err(failed) => self.script_failed(ctx, path, failed),
                 }
                 return;
@@ -4153,16 +4158,8 @@ impl Desktop {
                         ui.monospace(plan.workspace.path.display().to_string());
                         along.show_back(ui);
                         if plan.removable && force.is_none() {
-                            let stay = match along.also() {
-                                Some(_) => "Its commits stay",
-                                None => "Its branch and commits stay",
-                            };
-                            quiet(
-                                ui,
-                                format!(
-                                    "The checkout is removed from disk. {stay} in the repository."
-                                ),
-                            );
+                            let stay = along.stay();
+                            quiet(ui, format!("The checkout is removed from disk.{stay}"));
                             if !held.terminals.is_empty() {
                                 quiet(ui, deletion::stopped(held.terminals.len()));
                             }

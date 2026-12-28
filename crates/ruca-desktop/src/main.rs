@@ -1287,6 +1287,8 @@ struct Desktop {
     local_base: local_base::LocalBase,
     /// A worktree being deleted, with its children when they go too.
     deletion: Option<sidebar::Deletion>,
+    /// The saved output of its terminals, on its way out.
+    record_deletions: Vec<(PathBuf, Job<()>)>,
     /// The branch it kept, offered in a toast.
     kept_branch: Option<sidebar::KeptBranch>,
     /// A repository being cloned or created.
@@ -1590,6 +1592,7 @@ impl Desktop {
             waiting_setups: Vec::new(),
             local_base: Default::default(),
             deletion: None,
+            record_deletions: vec![],
             kept_branch: None,
             provision: None,
             clone_folder: None,

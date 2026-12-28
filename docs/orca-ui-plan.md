@@ -1,6 +1,6 @@
 # Desktop UI implementation plan
 
-On December 28, 2026, **501 of 553 planned desktop UI tasks were complete (90.6%)**. Another 45 were partially implemented and 7 had yet to start. Each task counts once, regardless of size. These counts cover 37 phases. The original feature audit below used a different unit of measurement.
+On December 28, 2026, **502 of 555 planned desktop UI tasks were complete (90.5%)**. Another 45 were partially implemented and 8 had yet to start. Each task counts once, regardless of size. These counts cover 37 phases. The original feature audit below used a different unit of measurement.
 
 The November 30, 2026 audit grouped the user-facing features in Orca’s renderer (`ref/orca`) into 13 areas. A second reviewer checked each area against Ruca’s `orca-ui-rebuild` branch. Even a small difference in wording or layout counted as a partial match. The table records that initial audit. The numbered phases below track subsequent work.
 
@@ -311,7 +311,7 @@ Native chat is visible by default; these are UI-only or read existing turn data 
 - ✓ [S] Show a live Working for clock and Failed/Interrupted wording — `chat.rs worked`
 - ✓ [S] Offer Continue after an interrupted turn — `chat/continuation.rs` — Continue targets the latest eligible interrupted thread and preserves the draft, quote, goal and attachments.
 - ✓ [S] Preview an HTML page in a chat's code block — `chat/message/html.rs` — Text and structure only, without CSS, pictures or form fields. Orca renders the page in a sandboxed frame.
-- ◐ [M] Show reply images, a gallery and text attachment previews — `chat/pictures/media.rs` — The gallery groups available message images and the images Codex generates, which are kept with the chat. Images that Codex, Claude, OpenCode or Gemini open in the workspace show below the turn's steps. Images that tools return, such as an MCP server's screenshot, show below the tool's step, and a subagent's unfolded row shows its own. Preview text and stored images on demand. Gemini hands over no tool images, only a note that there was one.
+- ◐ [M] Show reply images, a gallery and text attachment previews — `chat/pictures/media.rs` — The gallery groups available message images and the images Codex generates, which are kept with the chat. Images that Codex, Claude, OpenCode or Gemini open in the workspace show below the turn's steps. Images that tools return, such as an MCP server's screenshot, show below the tool's step, and a subagent's unfolded row shows its own. Preview text and stored images on demand. Once the files of all chats take 1 GB, the oldest images of tools make room for new ones, and their steps say so. Gemini hands over no tool images, only a note that there was one.
 - ✓ [M] Add selected chat text to the message box, and copy or save chat pictures — `chat/selection.rs`, `chat/pictures/out.rs` — Add to chat stands beside the selection, in its context menu and on Command/Ctrl+Shift+A, up to 32 KiB. A selection ends when one end of it scrolls out of the window. Copy Image keeps transparency and takes the first frame of an animated picture. Save Image As… writes the original bytes.
 
 ### 17. Chat composer
@@ -496,7 +496,7 @@ Settings > Plugins is visible to everyone; local install, enable and inspect exi
 
 ### 28. Workspace lifecycle features that need new local backend
 
-Visible sidebar features waiting on small new records (activity time, origin, hidden flag, icons, progress) — 18 tasks (S 0 · M 15 · L 3)
+Visible sidebar features waiting on small new records (activity time, origin, hidden flag, icons, progress) — 20 tasks (S 1 · M 16 · L 3)
 
 - ✓ [M] Record visits, terminal output and chat completion times and offer Recent and Project sorts — `sidebar/sections.rs`, `sidebar/held_order.rs`, `state/workspaces.rs` — Workspaces, projects and bots keep their places while the pointer or the keys are at the list.
 - ✓ [L] Group by None, Workspace status, PR status or Project and show Pinned first — `sidebar/sections.rs`. A second display of a pin still has one keyboard position.
@@ -508,9 +508,11 @@ Visible sidebar features waiting on small new records (activity time, origin, hi
 - ✓ [M] Create workspaces faster in large repositories — `ruca-workspace git/adding.rs`, `creation/base_fetch.rs` — Four checkout workers, and sparse workspaces write only their folders. Copy-on-write and prepared checkouts are left out: measured on macOS, cloning a tree was slower than the parallel checkout.
 - ✓ [M] Create a worktree on an existing branch — `main.rs`
 - ✓ [M] Delete a worktree with its descendants or detach them — `sidebar.rs prompt_dialog`
+- ✓ [S] Delete the saved output of a workspace's terminals with it — `sidebar/records.rs`, `ruca-sessions/src/records.rs` — The confirmation gives the number of terminals and the size. Only records that belong to exactly this workspace and that nothing else refers to go, after the workspace itself is gone. The CLI, a paired device and removal outside Ruca keep them.
+- [M] Offer the saved output of workspaces that were deleted earlier in Review workspaces — A missing folder alone does not prove a deletion, so the confirmation has to name each path.
 - ✓ [M] Force delete one worktree with local changes, after listing what is lost — `sidebar/force_delete.rs`, `lineage/force.rs`. Confirmed each time, with no saved skip. Child workspaces stay, and the branch unless its box is ticked. Locked, pinned and main checkouts, and worktrees holding other repositories, are refused.
 - ✓ [M] Show a worktree whose folder is missing and drop its registration — `sidebar/missing.rs`, `lineage/registration.rs` — Confirmed each time, after naming what is lost with it. The branch stays. Not offered while its disk seems to be away, and refused for locked ones and those with submodule data.
-- ✓ [M] Run the project's archive script before a workspace is deleted, and offer its merged branch — `sidebar/along.rs`, `ruca-workspace lineage/branch.rs`, `ruca-sessions chat/archive_script.rs` — The script runs only when ticked or trusted as it is; a branch goes only with `git branch -d` and never by default. The dialogs count commits that only a log has, and Delete all takes only the workspaces it listed.
+- ✓ [M] Run the project's archive script before a workspace is deleted, and offer its branch — `sidebar/along.rs`, `sidebar/along/offer.rs`, `ruca-workspace lineage/branch.rs`, `lineage/branch/unmerged.rs`, `github/merged.rs`, `ruca-sessions chat/archive_script.rs` — The script runs only when ticked or trusted as it is. A branch the base has goes with `git branch -d`. One that GitHub squashed or rebased goes if a merged pull request of the project's repository ends with exactly its commit. Any other stays unless **Delete … anyway** is ticked, which names the commits that would be lost. No box is ticked by default, and a notice tells how to get the branch back. The dialogs count commits that only a log has, and Delete all takes only the workspaces it listed.
 - ✓ [M] Suggest a local setup script, edit it in the desktop profile and choose a run policy — `settings/setup.rs`. Importing a suggestion never runs it.
 - ✓ [M] Hide projects from the sidebar with a Hidden projects section — `sidebar.rs, settings.rs`
 - ✓ [M] Set project initials, emoji, color or a PNG and open the project preview — `sidebar/marks.rs`.

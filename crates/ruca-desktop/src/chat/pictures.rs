@@ -15,7 +15,7 @@ use crate::icons::Icon;
 pub(super) use data::File;
 use eframe::egui::{self, Color32, Context, TextureHandle, Ui, Vec2, vec2};
 pub(super) use mark::Note;
-use ruca_sessions::chat::{Chats, steps::Step};
+use ruca_sessions::chat::{Chats, attachments, steps::Step};
 use std::{
     collections::{HashMap, HashSet},
     io,
@@ -104,6 +104,15 @@ fn stored(ctx: &Context, chats: &Chats, chat: Uuid, id: Uuid) -> io::Result<Read
     let mut ready = Ready::new(ctx, File::saved(item.name, bytes))?;
     ready.stored_sha = item.sha256;
     Ok(ready)
+}
+
+/// Why a picture cannot be shown, and whether it is only that it is not stored any more. Turns that
+/// were read before that still have it, such as those that somebody scrolled back to.
+fn failure(why: &str) -> (&str, bool) {
+    match why == attachments::UNKNOWN {
+        true => ("This image was deleted.", true),
+        false => (why, false),
+    }
 }
 
 struct Draft {
@@ -693,13 +702,13 @@ fn paint_tile(
             ));
         }
         Load::Failed(why) => {
-            painter.text(
-                rect.center(),
-                egui::Align2::CENTER_CENTER,
-                "Unavailable",
-                theme::sans(10.0),
-                p.destructive,
-            );
+            let (why, gone) = failure(why);
+            let (text, ink) = match gone {
+                true => ("Deleted", p.muted_foreground),
+                false => ("Unavailable", p.destructive),
+            };
+            let at = egui::Align2::CENTER_CENTER;
+            painter.text(rect.center(), at, text, theme::sans(10.0), ink);
             response.clone().on_hover_text(why);
         }
         Load::Reading(_) => crate::motion::Spinner::new().paint_at(ui, rect.shrink(16.0)),

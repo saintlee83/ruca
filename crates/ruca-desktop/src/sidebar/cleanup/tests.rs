@@ -200,7 +200,7 @@ fn build_output_is_nothing_to_lose_and_reading_the_list_again_keeps_the_ticks() 
     for text in [
         "1 ignored file: .env",
         "Removed for good (1)",
-        "Only build output (1)",
+        "Only build or terminal output (1)",
     ] {
         assert!(says(&h, text), "{text}");
     }
@@ -332,6 +332,28 @@ fn the_confirmation_names_the_losses_and_only_a_click_on_it_deletes() -> io::Res
     );
     press(&mut h, "Done");
     assert!(!h.state().cleanup.open && h.state().cleanup.run.is_none());
+    Ok(())
+}
+
+#[cfg(unix)]
+#[test]
+fn saved_output_of_terminals_is_named_and_goes_only_with_what_was_deleted() -> io::Result<()> {
+    use super::records::tests::Terminal;
+    let root = tempfile::tempdir()?;
+    let (mut h, at) = worktrees(root.path(), &["late"])?;
+    let [own, late] = ["topic", "late"].map(|name| Terminal::start(&h, &at[name], false));
+    let (own, late) = (own?, late?);
+    review(&mut h);
+    confirm(&mut h, &["topic", "late"]);
+    let named = "The saved output of its terminals is deleted too: 1 terminal, less than 1 MB.";
+    assert_eq!(h.query_all_by_label_contains(named).count(), 2);
+    assert!(says(&h, "Only build or terminal output (2)") && !says(&h, "Nothing local"));
+    fs::write(at["late"].join("more"), "x")?;
+    press(&mut h, "Delete permanently");
+    end(&mut h);
+    until(&mut h, |h| h.state().record_deletions.is_empty());
+    assert!(matches!(state(&h, "late"), State::Kept(_)));
+    assert!(!own.kept() && late.kept());
     Ok(())
 }
 
@@ -770,5 +792,51 @@ fn the_review_runs_a_ticked_script_and_takes_only_the_ticked_branch() -> io::Res
     press(&mut h, "Delete branch");
     until(&mut h, |h| says(h, "The branch second is deleted too."));
     assert_eq!(branches(&h).lines().count(), 2);
+    Ok(())
+}
+
+#[test]
+fn an_unmerged_branch_is_ticked_one_by_one_and_the_confirmation_waits_for_no_answer()
+-> io::Result<()> {
+    use ruca_workspace::lineage::branch::Pull;
+    let root = tempfile::tempdir()?;
+    let (mut h, at) = worktrees(root.path(), &["second", "third"])?;
+    for (name, path) in &at {
+        // Two that say the same would be one commit, which none of them has alone.
+        let own = format!("own work of {name}");
+        git(path, &["commit", "-q", "--allow-empty", "-m", &own])?;
+    }
+    review(&mut h);
+    confirm(&mut h, &["topic", "second", "third"]);
+    // Nothing is chosen for the user.
+    assert!(says(&h, "Delete 3 workspaces?"));
+    let lost = "1 commit is nowhere else and would be lost:";
+    assert_eq!(h.query_all_by_label(lost).count(), 3);
+    assert!(says(&h, " own work of third"));
+    let ctx = h.ctx.clone();
+    let (answer, waits) = std::sync::mpsc::channel::<()>();
+    let confirm = h.state_mut().cleanup.confirm.as_mut().unwrap();
+    confirm.reads = Some(scan::Reads::start(&ctx, move |_| {
+        let _ = waits.recv();
+    }));
+    let at_second = confirm.items.iter().position(|i| i.title == "second");
+    let into = "main".into();
+    confirm.answer(at_second.unwrap(), Pull::Merged { number: 7, into });
+    h.run_steps(2);
+    assert!(says(
+        &h,
+        "Pull request #7 was merged into main with exactly"
+    ));
+    press(&mut h, "Also delete the branch second");
+    press(&mut h, "Delete the branch third anyway");
+    h.run_steps(1);
+    assert!(says(&h, "Delete 3 workspaces and 2 branches?"));
+    press(&mut h, "Delete permanently");
+    end(&mut h);
+    drop(answer);
+    assert!(at.values().all(|path| !path.exists()));
+    assert_eq!(branches(&h).lines().collect::<Vec<_>>(), ["main", "topic"]);
+    assert!(says(&h, "The branch third is deleted too."));
+    assert!(says(&h, "git branch second ") && says(&h, "git branch third "));
     Ok(())
 }

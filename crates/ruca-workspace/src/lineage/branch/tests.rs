@@ -7,7 +7,7 @@ thread_local! {
     pub(super) static BEFORE_DELETE: RefCell<Race> = const { RefCell::new(None) };
 }
 
-fn git(path: &Path, args: &[&str]) -> String {
+pub(super) fn git(path: &Path, args: &[&str]) -> String {
     let out = Command::new("git")
         .current_dir(path)
         .args(["-c", "user.name=Test", "-c", "commit.gpgSign=false"])
@@ -20,15 +20,15 @@ fn git(path: &Path, args: &[&str]) -> String {
     String::from_utf8_lossy(&out.stdout).trim().to_owned()
 }
 
-struct Fixture {
-    dir: tempfile::TempDir,
-    store: Store,
-    project: Project,
-    path: PathBuf,
+pub(super) struct Fixture {
+    pub dir: tempfile::TempDir,
+    pub store: Store,
+    pub project: Project,
+    pub path: PathBuf,
 }
 
 /// A repository on `main`, and the worktree `topic` with one commit of its own.
-fn fixture() -> io::Result<Fixture> {
+pub(super) fn fixture() -> io::Result<Fixture> {
     let dir = tempfile::tempdir()?;
     let repo = dir.path().join("repo");
     fs::create_dir(&repo)?;
@@ -51,7 +51,7 @@ fn fixture() -> io::Result<Fixture> {
 }
 
 impl Fixture {
-    fn repo(&self, args: &[&str]) -> String {
+    pub fn repo(&self, args: &[&str]) -> String {
         git(&self.project.path, args)
     }
     fn look(&self, name: &str, own: Option<&Path>) -> io::Result<Option<MergedBranch>> {
@@ -65,13 +65,13 @@ impl Fixture {
     fn merge(&self) {
         self.repo(&["merge", "-q", "--no-ff", "-m", "merged", "topic"]);
     }
-    fn remove(&self) {
+    pub fn remove(&self) {
         self.repo(&["worktree", "remove", self.path.to_str().unwrap()]);
     }
     fn delete(&self, shown: &MergedBranch) -> io::Result<()> {
         self.store.delete_merged_branch(&self.project, shown)
     }
-    fn there(&self, name: &str) -> bool {
+    pub fn there(&self, name: &str) -> bool {
         !self.repo(&["branch", "--list", name]).is_empty()
     }
 }

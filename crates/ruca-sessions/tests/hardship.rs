@@ -116,13 +116,14 @@ fn an_ended_session_is_not_read_again_and_one_nobody_asks_for_not_at_all() -> io
 }
 
 #[test]
-fn a_start_clears_away_only_old_folders_of_killed_starts() -> io::Result<()> {
+fn a_start_clears_away_only_old_folders_of_killed_starts_and_deletions() -> io::Result<()> {
     let temp = tempfile::tempdir()?;
     let store = Store::at(&temp.path().join("profile"))?;
     let sessions = temp.path().join("profile/sessions");
     let id = ruca_sessions::Uuid::new_v4();
     let young = ruca_sessions::Uuid::new_v4();
     let names = [
+        format!(".gone-{id}"),
         format!(".new-{id}"),
         format!(".new-{young}"),
         format!(".new-{}", id.simple()),
@@ -139,6 +140,6 @@ fn a_start_clears_away_only_old_folders_of_killed_starts() -> io::Result<()> {
     }
     shell(&store, temp.path(), "exit 0")?;
     let left = names.map(|name| sessions.join(name).exists());
-    assert_eq!(left, [false, true, true, true, true]);
+    assert_eq!(left, [false, false, true, true, true, true]);
     Ok(())
 }
