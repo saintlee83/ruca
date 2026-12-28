@@ -31,6 +31,7 @@ pub mod gitlab;
 pub mod google;
 mod import;
 pub mod index;
+pub mod interrupt;
 pub mod migration;
 pub mod slack;
 pub mod spelling;

@@ -2,7 +2,7 @@
 mod archive;
 pub mod guest;
 pub mod paired;
-use crate::{Update, bounded, copy_hash};
+use crate::{Download, Update, bounded, copy_hash};
 use anyhow::{Context, Result, bail, ensure};
 use semver::Version;
 use serde::{Deserialize, Serialize};
@@ -262,7 +262,7 @@ impl Runtime {
     }
     fn stage(&self, update: &Update, release: ReleaseId) -> Result<Slot> {
         let download = tempdir_in(&self.root)?;
-        let archive = update.download_verified(download.path())?;
+        let archive = update.download_verified(download.path(), &Download::default())?;
         let versions = ruca_sessions::owner_directory(&self.root.join("versions"))?;
         let stage = tempdir_in(&versions)?;
         let files = archive::extract(

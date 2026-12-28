@@ -1,5 +1,5 @@
 //! Lets a command that is asked to end clean up first.
-use ruca_workspace::INTERRUPTED;
+use crate::INTERRUPTED;
 use std::sync::atomic::Ordering;
 
 #[cfg(unix)]

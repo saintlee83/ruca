@@ -4,7 +4,7 @@ use ring::{
     rand::SystemRandom,
     signature::{Ed25519KeyPair, KeyPair},
 };
-use ruca_update::{Release, Update, describe, sign, target};
+use ruca_update::{Download, Release, Update, describe, sign, target};
 use semver::Version;
 use std::{collections::BTreeMap, fs};
 #[test]
@@ -29,12 +29,12 @@ fn installable_payload_needs_a_trusted_signature_matching_bytes_and_new_version(
     fs::write(&feed, sign(&release, &key)?)?;
     let u = Update::check(feed.to_str().unwrap(), &pubkey)?;
     fs::write(&pkg, b"evil payload!!")?;
-    assert!(u.download(&out).is_err());
+    assert!(u.download(&out, &Download::default()).is_err());
     assert_eq!(fs::read_dir(&out)?.count(), 0);
     fs::write(&pkg, b"test installer")?;
-    let staged = u.download(&out)?;
+    let staged = u.download(&out, &Download::default())?;
     assert_eq!(fs::read(&staged)?, b"test installer");
-    assert!(u.download(&out).is_err());
+    assert!(u.download(&out, &Download::default()).is_err());
     release.version = Version::new(0, 0, 1);
     fs::write(&feed, sign(&release, &key)?)?;
     assert!(!Update::check(feed.to_str().unwrap(), &pubkey)?.available());

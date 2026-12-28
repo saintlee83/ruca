@@ -1,6 +1,15 @@
 # Signed desktop releases
 
-`ruca-update` verifies an Ed25519 signature on the release manifest, selects the current OS and CPU, and verifies the installer's SHA-256 and byte count before making the file visible. The target directory must already exist. Existing files and the installed application are preserved. The desktop offers **Software updates** when the administrator sets both `RUCA_UPDATE_FEED` (an HTTPS URL or local manifest path) and `RUCA_UPDATE_PUBLIC_KEY` (a trusted local public-key file). Existing `ORCA_UPDATE_FEED` and `ORCA_UPDATE_PUBLIC_KEY` settings and signed `orca-rust` installer names are also supported. Only the user's download action stores an installer.
+`ruca-update` verifies an Ed25519 signature on the release manifest, selects the current OS and CPU, and verifies the installer's SHA-256 and byte count before making the file visible. The target directory must already exist. Existing files and the installed application are preserved. Only the user's download action stores an installer.
+
+The desktop offers **Software updates** when it knows a source, which it has from one of two places:
+
+- A build made with `RUCA_BUILD_UPDATE_FEED` (an HTTPS URL) and `RUCA_BUILD_UPDATE_KEY` (the public key itself) looks there and nowhere else. It ignores the variables below. Otherwise a project, a login script or another program that sets a variable could decide whose installer Ruca offers as verified. [Releases](../../docs/releasing.md)
+- For any other build, the administrator sets both `RUCA_UPDATE_FEED` (an HTTPS URL or local manifest path) and `RUCA_UPDATE_PUBLIC_KEY` (a trusted local public-key file). Existing `ORCA_UPDATE_FEED` and `ORCA_UPDATE_PUBLIC_KEY` settings and signed `orca-rust` installer names are also supported.
+
+`ruca-update check` and `ruca-update download` use the same source when you pass neither option. With `--feed` and `--public-key` you choose another one for that command. `ruca-update runtime` never uses the source of the build, which names desktop installers.
+
+A server may redirect up to five times, and only to HTTPS. A manifest has to arrive within 60 seconds. An installer may take as long as it needs, but the download ends when the server sends nothing for 60 seconds. If it fails, or you cancel it with **Cancel download**, Ctrl+C or by quitting Ruca, what has arrived is removed. Installers can be `.pkg`, `.dmg`, `.zip`, `.deb`, `.rpm`, `.AppImage`, `.msi` or `.exe` files, one for each system. Make a downloaded AppImage executable before you open it.
 
 ```sh
 ruca-update check --feed /path/to/releases.json --public-key /trusted/publisher.pub
@@ -16,7 +25,7 @@ ruca-update sign --release 0.2.0 --private-key publisher.der --output releases.j
     --artifact linux-aarch64=/path/to/ruca_0.2.0_arm64.deb
 ```
 
-The public key is standard base64 of the 32 Ed25519 public bytes. The signed bytes are exactly the base64-decoded `payload` in the JSON envelope. Each artifact is capped at 2 GiB. Downgrades and unsigned manifests are rejected. The fork does not ship a release URL or a privately controlled publisher key.
+The public key is standard base64 of the 32 Ed25519 public bytes. The signed bytes are exactly the base64-decoded `payload` in the JSON envelope. Each artifact is capped at 2 GiB. Downgrades and unsigned manifests are rejected. No release URL and no publisher key is set in this repository.
 
 ## Managed backend runtime
 
