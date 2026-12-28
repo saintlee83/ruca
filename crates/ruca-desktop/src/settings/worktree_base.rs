@@ -46,6 +46,11 @@ impl Picker {
         self.saving.is_some()
     }
 
+    /// What is being saved, for when the page is left.
+    pub(super) fn left(&mut self) -> Option<Job<String>> {
+        self.saving.take()
+    }
+
     fn saved(&mut self, base: &mut String, limit: Duration) {
         match self.saving.as_ref().and_then(|job| job.settle(limit)) {
             Some(Ok(saved)) => {
@@ -105,11 +110,13 @@ impl Picker {
         store: &Store,
         project: &Project,
         base: &mut String,
+        // It was chosen elsewhere, or before the page was left, and is not saved yet.
+        waits: bool,
     ) {
         self.saved(base, Duration::ZERO);
         let mut choice = None;
         ui.push_id(("worktree-base", &project.path), |ui| {
-            if self.saving() {
+            if waits || self.saving() {
                 ui.weak("Saving the base branch…");
                 ui.disable();
             }

@@ -5,7 +5,7 @@ use crate::{Store, toast};
 use ruca_workspace::reach;
 use std::{
     io,
-    path::PathBuf,
+    path::{Path, PathBuf},
     time::{Duration, Instant},
 };
 
@@ -18,8 +18,8 @@ pub(crate) type Save = Box<dyn FnOnce(&Store) -> io::Result<()> + Send>;
 pub(crate) enum AfterSave {
     /// Nothing: the workspace to open next time.
     Visit,
-    /// That it is done: the branch new worktrees start from.
-    Base,
+    /// The branch that new worktrees of the project at this path start from.
+    Base(PathBuf),
     /// Nothing: an unread mark the window has cleared already.
     Seen,
     /// What is noted about the project's workspaces.
@@ -85,6 +85,15 @@ impl Desktop {
         }
     }
 
+    /// Whether the branch that new worktrees of the project start from is still being written.
+    pub(crate) fn saves_base(&self, project: &Path) -> bool {
+        let running = self.saving.iter().map(|(after, _)| after);
+        let waiting = self.saves.iter().map(|(after, _)| after);
+        running
+            .chain(waiting)
+            .any(|after| matches!(after, AfterSave::Base(at) if at == project))
+    }
+
     /// Whether a note of a workspace is still being written, or waits for that.
     pub(super) fn saves_notes(&self) -> bool {
         let running = self.saving.iter().map(|(after, _)| after);
@@ -103,7 +112,10 @@ impl Desktop {
                     self.details_saved(ctx, &project, result)
                 }
                 (Err(error), _) => self.error = Some(error.to_string()),
-                (Ok(()), Some(AfterSave::Base)) => toast::info(ctx, "Set as default"),
+                (Ok(()), Some(AfterSave::Base(project))) => {
+                    self.base_saved(&project);
+                    toast::info(ctx, "Set as default");
+                }
                 (Ok(()), Some(AfterSave::Notes(project))) => self.reload_metadata(&project),
                 (Ok(()), Some(AfterSave::Rows(project))) => {
                     self.reload_metadata(&project);
@@ -130,6 +142,7 @@ impl Desktop {
             || self.removal.is_some()
             || !self.adding.jobs.is_empty()
             || !self.adding.dropped.is_empty()
+            || self.nested.as_ref().is_some_and(|n| n.importing.is_some())
             || self.base_search.is_some()
             || matches!(self.next, Some(super::Navigation::Refresh))
     }
@@ -140,6 +153,9 @@ impl Desktop {
         let until = Instant::now() + limit;
         let left = || until.saturating_duration_since(Instant::now());
         let saves = std::mem::take(&mut self.saves);
+        if let Some(import) = self.nested.as_mut().and_then(|n| n.importing.take()) {
+            import.settle(left());
+        }
         for (_, job) in self.adding.jobs.drain(..) {
             job.settle(left());
         }
@@ -187,6 +203,23 @@ mod tests {
             assert!(began.elapsed() < Duration::from_secs(20));
             assert!(order.try_recv().is_err() && app.saves.is_empty());
         }
+        Ok(())
+    }
+
+    #[test]
+    fn the_end_waits_for_an_import_that_has_begun() -> io::Result<()> {
+        let root = tempfile::tempdir()?;
+        let mut app = Desktop::new(Store::new(root.path().join("state")))?;
+        let ctx = egui::Context::default();
+        app.import_nested(&ctx, root.path());
+        let (done, ended) = mpsc::channel();
+        let import = Job::start(&ctx, move || {
+            std::thread::sleep(Duration::from_millis(300));
+            done.send(()).map_err(io::Error::other)
+        });
+        app.nested.as_mut().unwrap().importing = Some(import);
+        app.end_saves(END_LIMIT);
+        assert!(ended.try_recv().is_ok());
         Ok(())
     }
 

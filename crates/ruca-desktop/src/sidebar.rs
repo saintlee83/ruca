@@ -4617,12 +4617,12 @@ impl Desktop {
         page
     }
 
-    /// Without a `formatter` or a `location`, the one chosen before stays. It runs Git.
+    /// Without a `base`, a `formatter` or a `location`, the one chosen before stays. It runs Git.
     pub(crate) fn save_project(
         store: &Store,
         project: &Project,
         name: &str,
-        base: &str,
+        base: Option<&str>,
         formatter: Option<Option<Formatter>>,
         presets: &[(String, String)],
         location: Option<&str>,
@@ -4658,9 +4658,11 @@ impl Desktop {
                     store.set_worktree_folder(&project.path, folder.as_deref())?;
                 }
             }
-            let base = (!base.is_empty()).then_some(base);
-            if settings.base_ref.as_deref() != base {
-                store.set_base(&project.path, base)?;
+            if let Some(base) = base {
+                let base = (!base.is_empty()).then_some(base);
+                if settings.base_ref.as_deref() != base {
+                    store.set_base(&project.path, base)?;
+                }
             }
             for name in stored.keys().filter(|name| !wanted.contains_key(*name)) {
                 store.sparse_preset(&project.path, name, None)?;

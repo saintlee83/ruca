@@ -91,6 +91,19 @@ fn a_typed_folder_is_added_once_its_disk_answers_and_only_while_it_is_asked_for(
     submit(&mut h);
     h.get_by_label(CHECKING);
     away.end()?;
+    // The answer is there by now, and Escape comes with the frame that would take it.
+    std::thread::sleep(Duration::from_millis(500));
+    h.key_press(egui::Key::Escape);
+    h.step();
+    crate::job::calm::settle(&mut h);
+    assert!(!has(&h, "gamma") && step(&h).is_none());
+
+    let away = Away::new(&gamma)?;
+    h.state_mut().open_project_step(AddStep::Start);
+    type_path(&mut h, &gamma);
+    submit(&mut h);
+    h.get_by_label(CHECKING);
+    away.end()?;
     until(&mut h, "gamma is added", |h| has(h, "gamma"));
     assert!(h.state().form.is_none());
     Ok(())
@@ -125,6 +138,78 @@ fn a_silent_folder_holds_up_neither_the_next_one_nor_another_new_repository() ->
     assert!(error.contains("does not answer"), "{error}");
     away.end()?;
     assert!(!gamma.join("new").exists());
+    Ok(())
+}
+
+#[test]
+fn what_was_dropped_opens_nothing_once_the_user_went_elsewhere() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let store = profile(root.path(), &["alpha", "beta"], "alpha")?;
+    let mut h = window(store)?;
+    until(&mut h, "both are listed", |h| {
+        open(h, "alpha") && listed(h, "alpha") && listed(h, "beta")
+    });
+    let gamma = root.path().canonicalize()?.join("gamma");
+    repository(&gamma)?;
+    let away = Away::new(&gamma)?;
+    let ctx = h.ctx.clone();
+    h.state_mut().add_dropped(&ctx, vec![gamma]);
+    go(&mut h, "beta");
+    until(&mut h, "beta is open", |h| open(h, "beta"));
+    away.end()?;
+    until(&mut h, "gamma is added", |h| has(h, "gamma"));
+    crate::job::calm::settle(&mut h);
+    assert!(open(&h, "beta"));
+    Ok(())
+}
+
+#[test]
+fn a_base_that_is_being_saved_when_its_page_is_left_is_kept_and_shown_again() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let store = profile(root.path(), &["alpha"], "alpha")?;
+    let root = root.path().canonicalize()?;
+    repository(&root.join("beta"))?;
+    let beta = store.add(&root.join("beta"))?;
+    reach::be_quick(LIMIT);
+    let mut h = window(store)?;
+    h.set_size(egui::vec2(1280., 3000.));
+    until(&mut h, "both are listed", |h| {
+        open(h, "alpha") && listed(h, "alpha") && listed(h, "beta")
+    });
+    let visit = |h: &mut Window| {
+        let ctx = h.ctx.clone();
+        h.state_mut().open_project_page(&ctx, beta.clone());
+        h.state_mut().page = Page::Settings;
+        h.run_steps(3);
+    };
+    let settings = |h: &Window| h.state().store.repo_settings(&beta.path).unwrap();
+    visit(&mut h);
+    let away = Away::new(&beta.path)?;
+    let page = h.state_mut().settings_project.as_mut().unwrap();
+    page.base_picker.query = "main".into();
+    h.run_steps(2);
+    h.get_by_label("Use exact ref or commit").click();
+    h.run_steps(3);
+    h.get_by_label("Saving the base branch…");
+    h.state_mut().page = Page::Workbench;
+    h.run_steps(3);
+    assert!(h.state().settings_project.is_none());
+    visit(&mut h);
+    h.get_by_label("Saving the base branch…");
+    assert!(settings(&h).base_ref.is_none());
+    away.end()?;
+    until(&mut h, "the page shows it", |h| {
+        h.query_by_label("Pinned for this repo").is_some()
+    });
+    assert_eq!(settings(&h).base_ref.as_deref(), Some("main"));
+
+    // What else is changed on the page does not write the base that it was opened with.
+    h.state().store.set_base(&beta.path, None)?;
+    let page = h.state_mut().settings_project.as_mut().unwrap();
+    page.name = "Renamed".into();
+    h.state_mut().page = Page::Workbench;
+    until(&mut h, "the name is saved", |h| has(h, "Renamed"));
+    assert!(settings(&h).base_ref.is_none());
     Ok(())
 }
 

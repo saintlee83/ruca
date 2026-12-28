@@ -15,7 +15,8 @@ pub(crate) struct Adding {
     /// Each with the workspace that was open when it began.
     pub(crate) jobs: VecDeque<(Option<PathBuf>, Job<Folders>)>,
     /// What was dropped on the list, until the disk has said which of it are folders.
-    pub(crate) dropped: Vec<Job<Vec<PathBuf>>>,
+    /// Each with the workspace that was open then.
+    pub(crate) dropped: Vec<(Option<PathBuf>, Job<Vec<PathBuf>>)>,
     outcome: Option<Outcome>,
 }
 
@@ -96,31 +97,30 @@ impl Desktop {
             }
             // Of several, adding says which ones do not answer.
             let folder = |path: &PathBuf| reach::answers(path).is_err() || path.is_dir();
-            Ok(paths.into_iter().filter(folder).collect())
+            Ok(paths.into_iter().filter(folder).collect::<Vec<_>>())
         });
         match job.settle(glance()) {
-            Some(folders) => self.add_found(ctx, folders),
-            None => {
-                toast::info(ctx, "Waiting for the disk of what you dropped");
-                self.adding.dropped.push(job);
-            }
-        }
-    }
-
-    fn add_found(&mut self, ctx: &egui::Context, folders: io::Result<Vec<PathBuf>>) {
-        match folders {
-            Ok(mut folders) if folders.len() < 2 => {
+            Some(Ok(mut folders)) if folders.len() < 2 => {
                 if let Some(folder) = folders.pop() {
                     self.next = Some(Navigation::AddProject(folder));
                 }
             }
-            Ok(folders) => self.add_projects(ctx, folders),
-            Err(e) => self.error = Some(e.to_string()),
+            Some(Ok(folders)) => self.add_projects(ctx, folders),
+            Some(Err(e)) => self.error = Some(e.to_string()),
+            None => {
+                toast::info(ctx, "Waiting for the disk of what you dropped");
+                self.adding.dropped.push((self.workspace.clone(), job));
+            }
         }
     }
 
     /// Adds each folder on its own, whatever becomes of the others.
     pub(crate) fn add_projects(&mut self, ctx: &egui::Context, folders: Vec<PathBuf>) {
+        self.add_from(ctx, self.workspace.clone(), folders);
+    }
+
+    /// The same for what was asked for while the workspace `open` was.
+    fn add_from(&mut self, ctx: &egui::Context, open: Option<PathBuf>, folders: Vec<PathBuf>) {
         let store = self.store.clone();
         let job = Job::start(ctx, move || {
             let several = folders.len() > 1;
@@ -130,18 +130,19 @@ impl Desktop {
             };
             Ok(folders.into_iter().map(add).collect())
         });
-        self.adding.jobs.push_back((self.workspace.clone(), job));
+        self.adding.jobs.push_back((open, job));
     }
 
     pub(crate) fn finish_adding(&mut self, ctx: &egui::Context) {
-        // An answer that comes late takes nobody's way to another place.
-        if self.next.is_none() {
-            let mut jobs = self.adding.dropped.iter().enumerate();
-            if let Some((at, folders)) = jobs.find_map(|(at, job)| Some((at, job.poll()?))) {
-                self.adding.dropped.remove(at);
-                self.add_found(ctx, folders);
-                ctx.request_repaint();
+        let mut dropped = self.adding.dropped.iter().enumerate();
+        if let Some((at, folders)) = dropped.find_map(|(at, (_, job))| Some((at, job.poll()?))) {
+            let (open, _) = self.adding.dropped.remove(at);
+            match folders {
+                Ok(folders) if folders.is_empty() => {}
+                Ok(folders) => self.add_from(ctx, open, folders),
+                Err(e) => self.error = Some(e.to_string()),
             }
+            ctx.request_repaint();
         }
         let Some(result) = self.adding.jobs.front().and_then(|(_, job)| job.poll()) else {
             return;

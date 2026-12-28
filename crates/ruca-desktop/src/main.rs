@@ -3031,16 +3031,16 @@ impl Desktop {
                                     !typed.is_empty() && default.as_deref() != Some(typed);
                                 let setting = (self.saving.iter().map(|(after, _)| after))
                                     .chain(self.saves.iter().map(|(after, _)| after))
-                                    .any(|after| matches!(after, sidebar::AfterSave::Base));
+                                    .any(|after| matches!(after, sidebar::AfterSave::Base(_)));
                                 let caption = if setting { "Setting…" } else { "Set as default" };
                                 let set =
                                     ui.add_enabled(settable && !setting, egui::Button::new(caption));
                                 if set.clicked()
                                     && let Some(project) = &project
                                 {
-                                    let (path, base) = (project.path.clone(), typed.to_owned());
-                                    let set = sidebar::saves::base(path, base);
-                                    self.saves.push_back((sidebar::AfterSave::Base, set));
+                                    let path = project.path.clone();
+                                    let set = sidebar::saves::base(path.clone(), typed.to_owned());
+                                    self.saves.push_back((sidebar::AfterSave::Base(path), set));
                                     ui.ctx().request_repaint();
                                 }
                                 start
@@ -3691,7 +3691,8 @@ impl Desktop {
         if let Some(folder) = look.filter(|_| !closed) {
             add = self.look_at(ctx, folder);
         }
-        if let Some(path) = add {
+        // Its answer can come with the frame that Cancel is pressed in.
+        if let Some(path) = add.filter(|_| !closed) {
             self.form = None;
             self.next = Some(Navigation::AddProject(path));
         }

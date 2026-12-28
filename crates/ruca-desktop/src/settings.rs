@@ -756,6 +756,8 @@ impl Desktop {
     /// from, its formatter, its scripts, its sparse checkout presets, and removing it.
     fn project_settings(&mut self, ui: &mut Ui) {
         let p = theme::palette(ui.ctx());
+        let open = self.settings_project.as_ref();
+        let base_waits = open.is_some_and(|page| self.saves_base(&page.project.path));
         let Some(page) = &mut self.settings_project else {
             return;
         };
@@ -765,7 +767,7 @@ impl Desktop {
             let listing = self.listings.get(&page.project.path);
             page.bare = listing.and_then(crate::sidebar::Listing::is_bare);
         }
-        // The base that is being chosen would be overwritten with the one before.
+        // What Save leaves behind counts as what the page shows, with the base being chosen.
         let saving =
             page.base_picker.saving() || self.saving_projects.iter().any(|s| s.of(&page.project));
         let mut visibility = None;
@@ -817,8 +819,16 @@ impl Desktop {
             }
             field(ui, "Display name", &mut page.name, "");
             if git {
+                let before = page.base.clone();
+                let base = &mut page.base;
                 page.base_picker
-                    .show(ui, &self.store, &page.project, &mut page.base);
+                    .show(ui, &self.store, &page.project, base, base_waits);
+                // It is saved by itself, and Save has nothing to write of it.
+                if *base != before
+                    && let Some(saved) = &mut page.saved
+                {
+                    saved.1.clone_from(base);
+                }
                 worktree_location::show(ui, &self.settings, &page.project, &mut page.location);
             }
         });
