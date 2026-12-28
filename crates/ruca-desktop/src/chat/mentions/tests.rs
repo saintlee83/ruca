@@ -166,8 +166,12 @@ fn the_agent_gets_the_command_and_the_user_sees_the_name() -> io::Result<()> {
 
 #[test]
 fn of_two_chats_with_the_same_title_the_one_clicked_is_mentioned() -> io::Result<()> {
-    let one = Uuid::new_v4();
-    let mut f = fixture(|_, two| vec![chat(one, "Fix the parser"), chat(two, "Fix the parser")])?;
+    let mut one = Uuid::nil();
+    let mut f = fixture(|_, other| {
+        one = other;
+        let two = Uuid::new_v4();
+        vec![chat(one, "Fix the parser"), chat(two, "Fix the parser")]
+    })?;
     write(&mut f.h, "Do as @pars");
     let label = "Chat · Fix the parser · Working";
     let mut rows: Vec<_> = f.h.get_all_by_label(label).collect();
