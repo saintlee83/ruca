@@ -415,7 +415,7 @@ fn the_dialog_fits_the_smallest_window_with_the_message_open() -> io::Result<()>
     h.set_size(egui::vec2(760., 480.));
     let app = h.state_mut();
     app.open_hand_over(root.path().join("site"), "Site".into());
-    app.bot_list.hand_over.as_mut().unwrap().error = Some("The agent did not start.".into());
+    app.bot_list.hand_over.as_mut().unwrap().error = Some("The agent did not start. ".repeat(40));
     pressed(&mut h, "What the bot is told");
     h.run_steps(20);
     let window = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(760., 480.));

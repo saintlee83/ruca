@@ -224,6 +224,10 @@ fn empty_history_reports_an_error_without_leaving_the_picker() -> io::Result<()>
     assert!(h.state().agent_launch.as_ref().unwrap().chosen.is_none());
     assert!(snapshots(root.path()).is_empty());
     assert!(h.state().sessions.list()?.is_empty());
+
+    let launch = h.state_mut().agent_launch.as_mut().unwrap();
+    launch.handoff.as_mut().unwrap().error = Some("The chat could not be read. ".repeat(40));
+    crate::controls::dialog_tests::fits_small(&mut h, "Cancel");
     Ok(())
 }
 

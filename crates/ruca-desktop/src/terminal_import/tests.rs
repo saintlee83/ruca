@@ -446,6 +446,7 @@ fn nothing_changes_before_the_user_has_seen_it_and_agreed() -> io::Result<()> {
     h.get_by_label("command");
     // Only what is not so already.
     assert!(h.query_by_label_contains("Cursor shape:").is_none());
+    crate::controls::dialog_tests::gets_low_again(&mut h);
     h.get_by_role_and_label(Role::Button, "Cancel").click();
     h.run_steps(3);
     assert!(h.state().settings == before && h.state().terminal_import.idle());

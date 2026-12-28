@@ -531,7 +531,7 @@ impl Desktop {
         };
         let action = if plan.group { "End all" } else { "End session" };
         let dialog = egui::Modal::new(egui::Id::new("end-terminal-from-resource-manager")).show(ctx, |ui| {
-            ui.set_width(350.0);
+            controls::dialog_width(ui, 350.0);
             ui.strong(title);
             if current {
                 ui.label("Running commands will stop. Unsaved work in the terminal may be lost.");

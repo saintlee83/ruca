@@ -143,7 +143,7 @@ fn storage_review_and_snooze_preserve_files_and_are_remembered_by_the_profile() 
         h.state_mut().show_disk_warning(
             &ctx,
             Reading {
-                at: root.clone(),
+                at: root.join("nested/".repeat(40)),
                 disk: space(100 * GIB, 2 * GIB),
             },
             now,
@@ -157,6 +157,7 @@ fn storage_review_and_snooze_preserve_files_and_are_remembered_by_the_profile() 
             h.run_steps(4);
             h.get_by_label("Workspace storage");
             h.get_by_label_contains("2.0 GiB available out of 100.0 GiB");
+            crate::controls::dialog_tests::fits_small(&mut h, "Done");
             h.get_by_label("Done").click();
         }
         h.run_steps(4);

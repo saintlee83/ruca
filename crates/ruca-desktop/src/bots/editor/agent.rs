@@ -1,5 +1,5 @@
 //! The question before a bot gets another agent: Orca's words, and all that changes with it.
-use crate::{bots::HOME_TITLE, controls, job::Job, theme};
+use crate::{bots::HOME_TITLE, controls, job::Job};
 use eframe::egui::{self, RichText};
 use ruca_sessions::{
     Store, Uuid,
@@ -166,7 +166,6 @@ impl Switch {
                 }
             }
         }
-        let p = theme::palette(ctx);
         let busy = self.apply.is_some();
         let name = &self.edit.role.name;
         let agent = format!("{:?}", self.edit.provider);
@@ -174,26 +173,28 @@ impl Switch {
         let modal = egui::Modal::new(egui::Id::new("switch-bot-agent"))
             .frame(controls::dialog_frame(ctx))
             .show(ctx, |ui| {
-                ui.set_width(380.);
+                controls::dialog_width(ui, 380.);
                 ui.label(
                     RichText::new(format!("Switch {name} to {agent}?"))
                         .size(16.)
                         .strong(),
                 );
-                if let Some(shown) = &self.shown {
-                    ui.label(if shown.home {
-                        format!("{name}’s {HOME_TITLE} starts fresh on {agent}. The current conversation stays among its chats.")
-                    } else {
-                        format!("New chats of {name} start with {agent}.")
-                    });
-                    for line in self.lines(shown) {
-                        ui.weak(format!("• {line}"));
+                controls::dialog_body(ui, 130., |ui| {
+                    if let Some(shown) = &self.shown {
+                        ui.label(if shown.home {
+                            format!("{name}’s {HOME_TITLE} starts fresh on {agent}. The current conversation stays among its chats.")
+                        } else {
+                            format!("New chats of {name} start with {agent}.")
+                        });
+                        for line in self.lines(shown) {
+                            ui.weak(format!("• {line}"));
+                        }
+                    } else if self.review.is_some() {
+                        crate::motion::spinner(ui);
                     }
-                } else if self.review.is_some() {
-                    crate::motion::spinner(ui);
-                }
+                });
                 if let Some(error) = &self.error {
-                    ui.colored_label(p.destructive, error);
+                    controls::dialog_error(ui, error);
                 }
                 ui.add_space(8.);
                 ui.horizontal(|ui| {

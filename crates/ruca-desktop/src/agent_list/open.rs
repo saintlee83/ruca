@@ -418,21 +418,23 @@ impl Desktop {
         let modal = egui::Modal::new("session-may-be-open".into())
             .frame(controls::dialog_frame(ctx))
             .show(ctx, |ui| {
-                ui.set_width(440.0);
+                controls::dialog_width(ui, 440.0);
                 ui.spacing_mut().item_spacing.y = 8.0;
                 ui.heading("This session may be open already");
                 ui.add(egui::Label::new(RichText::new(&unsure.row.title).strong()).truncate());
-                ui.label(format!(
-                    "{agent} runs in the folder of this session, and Ruca cannot tell which session it has open there. Look first: two agents on one session can both write to its file."
-                ));
-                egui::ScrollArea::vertical().max_height(180.0).show(ui, |ui| {
-                    for (at, terminal) in unsure.terminals.iter().enumerate() {
-                        ui.push_id(terminal.id, |ui| {
-                            if terminal_line(ui, terminal).clicked() {
-                                go = Some(at);
-                            }
-                        });
-                    }
+                controls::dialog_body(ui, 150.0, |ui| {
+                    ui.label(format!(
+                        "{agent} runs in the folder of this session, and Ruca cannot tell which session it has open there. Look first: two agents on one session can both write to its file."
+                    ));
+                    egui::ScrollArea::vertical().max_height(180.0).show(ui, |ui| {
+                        for (at, terminal) in unsure.terminals.iter().enumerate() {
+                            ui.push_id(terminal.id, |ui| {
+                                if terminal_line(ui, terminal).clicked() {
+                                    go = Some(at);
+                                }
+                            });
+                        }
+                    });
                 });
                 ui.allocate_ui_with_layout(
                     egui::vec2(ui.available_width(), 28.0),

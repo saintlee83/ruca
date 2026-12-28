@@ -1,7 +1,7 @@
 //! One native picker per desktop window. The UI records the request; the
 //! window presents it on the UI thread, after drawing, with a real parent.
 //! In particular, no AppKit runModal loop can re-enter winit during a drag.
-use crate::{Desktop, Page, egui};
+use crate::{Desktop, Page, egui, side_room::Side};
 use egui::{Context, Id, Response};
 use std::{
     future::Future,
@@ -342,7 +342,8 @@ impl Desktop {
             }
             _ => false,
         });
-        let sidebar_visible = self.project_sidebar_visible();
+        // The window may have got narrow under the picker.
+        let sidebar_visible = self.project_sidebar_visible() || self.side_room.tucked(Side::Left);
         let Some(picker) = self.native_picker.as_mut() else {
             return;
         };

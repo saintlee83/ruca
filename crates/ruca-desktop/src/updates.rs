@@ -95,31 +95,33 @@ impl Updates {
         let modal = egui::Modal::new("software-updates".into())
             .frame(controls::dialog_frame(ctx))
             .show(ctx, |ui| {
-                ui.set_width((ctx.screen_rect().width() - 64.0).clamp(240.0, 420.0));
+                controls::dialog_width(ui, 420.0);
                 ui.label(egui::RichText::new("Software updates").size(16.0).strong());
-                if self.pending.is_some() {
-                    crate::motion::spinner(ui);
-                }
-                if let Some(m) = &self.message {
-                    ui.label(m);
-                }
-                if self.pending.is_none() && self.message.is_some() && self.checked.is_none() {
-                    again = ui.button("Check again").clicked();
-                }
-                if let Some(u) = self.checked.clone().filter(|_| self.pending.is_none()) {
-                    if !u.available() {
-                        ui.label("This version is up to date.");
-                    } else {
-                        ui.label(format!("Version {} · {}", u.version(), u.artifact().file));
-                        if let Some(dir) = crate::picker::folder(
-                            &ui.button("Save verified installer…"),
-                            ("verified-installer", u.version(), &u.artifact().file),
-                            None,
-                        ) {
-                            self.save(ctx, dir);
+                controls::dialog_body(ui, 110.0, |ui| {
+                    if self.pending.is_some() {
+                        crate::motion::spinner(ui);
+                    }
+                    if let Some(m) = &self.message {
+                        ui.label(m);
+                    }
+                    if self.pending.is_none() && self.message.is_some() && self.checked.is_none() {
+                        again = ui.button("Check again").clicked();
+                    }
+                    if let Some(u) = self.checked.clone().filter(|_| self.pending.is_none()) {
+                        if !u.available() {
+                            ui.label("This version is up to date.");
+                        } else {
+                            ui.label(format!("Version {} · {}", u.version(), u.artifact().file));
+                            if let Some(dir) = crate::picker::folder(
+                                &ui.button("Save verified installer…"),
+                                ("verified-installer", u.version(), &u.artifact().file),
+                                None,
+                            ) {
+                                self.save(ctx, dir);
+                            }
                         }
                     }
-                }
+                });
                 if controls::ghost_button(ui, true, "Close").clicked() {
                     ui.close();
                 }
@@ -198,6 +200,8 @@ mod tests {
         save(&mut h, temp.path());
         assert_eq!(fs::read(folder.join("ruca-test.zip"))?, b"mine");
         h.get_by_label_contains("choose another folder");
+        h.state_mut().message = Some("The folder is full. ".repeat(40));
+        controls::dialog_tests::fits_small(&mut h, "Close");
         h.get_by_label("Save verified installer…");
         // A dialog, which Escape closes.
         assert!(h.ctx.memory(|m| m.top_modal_layer().is_some()));

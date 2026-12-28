@@ -569,7 +569,7 @@ impl Desktop {
         let modal = egui::Modal::new(Id::new("terminal-import"))
             .frame(controls::dialog_frame(ctx))
             .show(ctx, |ui| {
-                ui.set_width(460.);
+                controls::dialog_width(ui, 460.);
                 ui.heading(format!("Import from {name}"));
                 let about = "Review the settings that will change. Nothing has changed yet.";
                 ui.label(RichText::new(about).weak());
@@ -599,14 +599,17 @@ impl Desktop {
                     }
                 });
                 ui.add_space(8.);
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    if controls::primary_button(ui, !updates.is_empty(), "Apply changes").clicked()
-                    {
-                        apply = Some(true);
-                    }
-                    if controls::ghost_button(ui, true, "Cancel").clicked() {
-                        apply = Some(false);
-                    }
+                ui.horizontal(|ui| {
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if controls::primary_button(ui, !updates.is_empty(), "Apply changes")
+                            .clicked()
+                        {
+                            apply = Some(true);
+                        }
+                        if controls::ghost_button(ui, true, "Cancel").clicked() {
+                            apply = Some(false);
+                        }
+                    });
                 });
             });
         if modal.should_close() {

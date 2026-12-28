@@ -73,6 +73,7 @@ fn a_damaged_file_is_set_aside_after_a_yes_that_names_it() -> io::Result<()> {
         h.query_by_label_contains("no automation runs any more")
             .is_some()
     );
+    crate::controls::dialog_tests::fits_small(&mut h, ASIDE);
     // A no changes nothing, and the notice stays to come back to.
     click(&mut h, "Cancel");
     wait(&mut h, |h| h.query_by_label(ASIDE).is_none());
@@ -170,6 +171,16 @@ fn only_connections_of_others_keep_the_file_in_place() -> io::Result<()> {
             .is_some()
     });
     assert!(file(tmp.path()).exists());
+    // With both of them, the edge of the dialog is out of the smallest window.
+    let size = h.ctx.screen_rect().size();
+    h.set_size(egui::vec2(380.0, 240.0));
+    h.run_steps(8);
+    let error = h.get_by_label_contains("still has the file open").rect();
+    let aside = h.get_by_label(ASIDE).rect();
+    assert!(error.top() + 14.0 < aside.top(), "{error:?} {aside:?}");
+    assert!(h.ctx.screen_rect().contains_rect(aside));
+    h.set_size(size);
+    h.run_steps(4);
 
     chat::shared_connection(&h.ctx).lock().look(&store)?;
     let _ = h.state_mut().chat_completions.poll(&store, 0, |_, _| {});

@@ -2,7 +2,10 @@
 use super::super::{Provider, Store};
 use crate::{
     job::Job,
-    skills::offers::{Homes, Offer, offers},
+    skills::{
+        offers::{Offer, offers},
+        places::Own,
+    },
 };
 use eframe::egui;
 use ruca_sessions::Uuid;
@@ -57,16 +60,18 @@ impl Offered {
             self.list = found.unwrap_or_default();
         }
         if self.scan.is_none() && self.read.is_none_or(|at| at.elapsed() >= age) {
-            let homes = Homes::of(of.agent);
+            let own = Own::found();
             let sessions = sessions.clone();
             self.scan = Some(Job::start(ctx, move || {
-                let homes = match &of.account {
-                    None => homes,
+                let own = match &of.account {
+                    None => own,
                     Some(name) => {
                         let accounts = sessions.chats()?.accounts()?;
                         let mut accounts = accounts.into_iter();
-                        let own = accounts.find(|a| a.provider == of.agent && a.name == *name);
-                        homes.with(own.map(|account| account.home))
+                        let account = accounts.find(|a| a.provider == of.agent && a.name == *name);
+                        // One that is gone has no folder, and not that of the others.
+                        let folder = account.map(|account| account.home);
+                        own.with(of.agent, folder.unwrap_or_default())
                     }
                 };
                 let bot = match (of.chat, of.bot) {
@@ -74,7 +79,7 @@ impl Offered {
                     (_, Some(bot)) => Some(sessions.chats()?.bot_skills_folder(bot)),
                     _ => None,
                 };
-                Ok(offers(of.agent, &homes, &of.workspace, bot))
+                Ok(offers(of.agent, &own, &of.workspace, bot))
             }));
         }
     }

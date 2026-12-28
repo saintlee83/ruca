@@ -270,6 +270,10 @@ fn invalid_deleted_cancelled_and_stale_dialog_choices_never_replace_a_pin() -> i
             .as_ref()
             .is_some_and(|p| p.error.is_some())
     });
+    let picker = h.state_mut().review.base_picker.as_mut().unwrap();
+    picker.error = Some("This branch is gone. ".repeat(8));
+    h.run_steps(4);
+    crate::controls::dialog_tests::gets_low_again(&mut h);
     assert_eq!(
         h.state().review.comparisons[&path].reference.as_deref(),
         Some("refs/heads/release")

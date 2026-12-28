@@ -52,7 +52,7 @@ impl Linking {
         let modal = egui::Modal::new("link-pull-request".into())
             .frame(controls::dialog_frame(ctx))
             .show(ctx, |ui| {
-                ui.set_width(440.0);
+                controls::dialog_width(ui, 440.0);
                 ui.spacing_mut().item_spacing.y = 8.0;
                 ui.heading("Link a pull request");
                 let name = ui.label("Pull request number or URL");

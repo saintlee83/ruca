@@ -780,6 +780,15 @@ fn why_a_scan_failed_is_read_and_copied_by_key() -> io::Result<()> {
     assert!(heard.any(|text| text == told));
     drop(heard);
     assert_eq!(focus(&h).as_deref(), Some("Details"));
+    // The menu is whole in the smallest window too.
+    let size = h.ctx.screen_rect().size();
+    h.state_mut().show_side(crate::side_room::Side::Left);
+    h.set_size(egui::vec2(380.0, 240.0));
+    h.run_steps(5);
+    let last = h.get_by_label("Copy details").rect();
+    assert!(last.height() > 14.0 && last.bottom() < 240.0, "{last:?}");
+    h.set_size(size);
+    h.run_steps(5);
     let top = words(&h).unwrap();
     press(&mut h, Key::ArrowDown);
     press(&mut h, Key::End);

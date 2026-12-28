@@ -196,6 +196,12 @@ fn the_import_picker_works_wherever_the_project_sidebar_is_visible() -> io::Resu
             h.run_steps(2);
             assert!(h.query_by_label("Add project").is_none());
         }
+        if page == Page::Workbench {
+            // Another window beside it takes the room of the list.
+            h.set_size(egui::vec2(500.0, 480.0));
+            h.run_steps(3);
+            assert!(!h.state().sidebar_open);
+        }
         let folder = root.path().join("repositories");
         fs::create_dir(&folder)?;
         tx.send(vec![folder]).unwrap();
