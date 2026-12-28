@@ -140,9 +140,13 @@ fn exercise(home: &Path) -> io::Result<()> {
     let gh = home.join("bin/gh");
     assert_eq!(argv[0], gh.as_os_str());
     assert_eq!(argv[1..], ["auth", "login", "--hostname", "github.com"]);
-    // The terminal's `gh` writes where Ruca reads.
+    // The terminal's `gh` writes where Ruca reads, and refuses a login beside a token.
     let config = home.join("config").into_os_string();
-    assert_eq!(variables, [("GH_CONFIG_DIR".into(), config)]);
+    let expected = [("GH_CONFIG_DIR", config), ("GH_TOKEN", "".into())];
+    assert_eq!(
+        variables,
+        expected.map(|(name, value)| (name.into(), value))
+    );
 
     // What the user set goes first, unless it is for a company's host.
     set("GH_TOKEN", Path::new("s3cret-shell"));

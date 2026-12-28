@@ -1013,10 +1013,10 @@ fn a_pull_request_of_the_original_project_names_it_and_is_not_taken_for_the_fork
     h.get_by_label("#23");
     h.get_by_label("In team/app");
 
-    let why = "The remote upstream is not a repository on GitHub.com.";
+    let why = "Only origin was searched. The remote upstream is not a repository on GitHub.com.";
     let checks = &mut h.state_mut().checks;
     checks.accept(View::NoPull(Some(why.into())));
     assert!(checks.without_pull().is_some());
     h.run_steps(2);
-    h.get_by_label(&format!("Only origin was searched. {why}"));
+    h.get_by_label(why);
 }

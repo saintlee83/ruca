@@ -116,6 +116,33 @@ fn a_project_can_differ_and_a_missing_sign_in_says_how_to_get_one() -> io::Resul
 }
 
 #[test]
+fn a_chosen_account_that_fails_is_chosen_again() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let store = Store::new(root.path().join("profile"));
+    let refs = serde_json::from_value(serde_json::json!({"tokenEnv":"WORK"}))?;
+    store.set_account(Service::Github, "work", refs)?;
+    store.select_account_for(Service::Github, Some("work"), None)?;
+    for fails in [false, true] {
+        let used = if fails {
+            Err("choose this login again".into())
+        } else {
+            Ok("work · WORK".into())
+        };
+        let found = Found {
+            used,
+            ..found(&store)?
+        };
+        let mut h = card(&store, found, None, true);
+        combo(&mut h, ALL);
+        h.get_by_role_and_label(egui::accesskit::Role::Button, "work · WORK")
+            .click();
+        h.run_steps(2);
+        assert_eq!(h.state().0.job.is_some(), fails);
+    }
+    Ok(())
+}
+
+#[test]
 fn an_error_leads_to_the_card_and_the_card_to_a_terminal() -> io::Result<()> {
     let nobody = Repository {
         url: String::new(),

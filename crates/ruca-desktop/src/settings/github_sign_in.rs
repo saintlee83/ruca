@@ -157,9 +157,7 @@ impl Choosing {
                 let scope = scope.as_deref();
                 match choice {
                     Choice::Automatic => store.select_account_for(Service::Github, None, scope),
-                    Choice::Account(name) => {
-                        store.select_account_for(Service::Github, Some(&name), scope)
-                    }
+                    Choice::Account(name) => store.choose_github_account(&name, scope),
                     Choice::Login(user) => store.choose_gh_login(&user, scope),
                 }
             }));
@@ -222,7 +220,9 @@ impl Found {
                     .chain(logins)
                 {
                     let on = choice == *current;
-                    if ui.selectable_label(on, label(&choice)).clicked() && !on {
+                    // One that fails is chosen again, as its error says.
+                    let new = !on || self.used.is_err() && choice != Choice::Automatic;
+                    if ui.selectable_label(on, label(&choice)).clicked() && new {
                         picked = Some(choice);
                     }
                 }

@@ -61,6 +61,8 @@ struct Pull {
     base: String,
     sha: String,
     url: Option<String>,
+    /// Why another one of this branch, which would be shown before it, can be missing.
+    unread: Option<String>,
 }
 
 struct Report {
@@ -221,6 +223,7 @@ fn parse(pr: &Value) -> io::Result<Pull> {
         base: pr["base"]["ref"].as_str().ok_or_else(missing)?.to_owned(),
         sha: sha.to_owned(),
         url: link(&pr["html_url"]),
+        unread: None,
     })
 }
 
@@ -324,8 +327,8 @@ fn read(branch: &Branch) -> io::Result<View> {
         branch,
         |repo, number| Ok(Header::read(&branch.root, number, repo)?.item),
         || {
-            let (found, upstream) = lookup::of_branch(&branch.root, &branch.name)?;
-            unread = upstream.map(|error| error.to_string());
+            let (found, why) = lookup::of_branch(&branch.root, &branch.name)?;
+            unread = why;
             Ok(found)
         },
     )?;
@@ -333,6 +336,7 @@ fn read(branch: &Branch) -> io::Result<View> {
         return Ok(View::NoPull(unread));
     };
     locate(&branch.root, &mut pull)?;
+    pull.unread = unread.filter(|_| matches!(pull.state, "Closed" | "Merged"));
     let report = checks::read_from(&branch.root, pull.remote, pull.number, Some(&pull.sha));
     let report = report.map(Report::from);
     Ok(View::Pull(Box::new(pull), report))
@@ -853,7 +857,7 @@ impl Checks {
                                     None => {
                                         controls::empty_state(ui, "No pull request found for this branch.");
                                         if let Some(why) = unread {
-                                            ui.weak(format!("Only origin was searched. {why}"));
+                                            ui.weak(why);
                                         }
                                         offer(ui);
                                     }
@@ -881,6 +885,9 @@ impl Checks {
                                 let mut links = Links::default();
                                 let pane = self.pane.as_mut().map(|(_, pane)| &mut **pane);
                                 choice = pull_header(ui, branch, pull, pane, &mut open);
+                                if let Some(why) = &pull.unread {
+                                    ui.weak(why);
+                                }
                                 if let Some((_, pane)) = &mut self.pane {
                                     let page = ui.push_id(pull.number, |ui| pane.sidebar_actions(ui));
                                     open = page.inner.or(open.take());

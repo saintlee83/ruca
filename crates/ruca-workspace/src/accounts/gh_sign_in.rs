@@ -320,8 +320,8 @@ fn ask_gh(folders: &[PathBuf], projects: &[PathBuf], wait: Duration) -> io::Resu
         })
 }
 
-/// The program that signs in, with its arguments, and the variables that lead it to the settings
-/// that Ruca reads: a terminal does not get those of the login shell.
+/// The program that signs in, with its arguments, and its variables. They lead it to the settings
+/// that Ruca reads, as a terminal does not get those of the login shell.
 pub type SignIn = (Vec<OsString>, Vec<(OsString, OsString)>);
 
 /// What the window runs in a terminal for a new login.
@@ -335,6 +335,9 @@ pub fn sign_in(store: &Store) -> io::Result<SignIn> {
         .into_iter()
         .filter(|name| env::var_os(name).is_none())
         .filter_map(|name| Some((name.into(), shell(name)?)));
+    // `gh` adds no login while one of these has a value.
+    let set = KEYS.into_iter().filter(|name| env::var_os(name).is_some());
+    let given = given.chain(set.map(|name| (name.into(), OsString::new())));
     let argv = std::iter::once(gh.into_os_string()).chain(args).collect();
     Ok((argv, given.collect()))
 }
@@ -469,37 +472,57 @@ impl Store {
                 .as_ref()
                 .is_some_and(|login| login.host == GITHUB && login.user.eq_ignore_ascii_case(user))
         });
-        // One whose program is gone gets the installed one under its old name.
-        let usable = known.is_some_and(|(_, refs)| {
-            let login = refs.github_login.as_ref();
-            login.is_some_and(|login| login.program().is_ok())
-        });
-        let name = match known {
-            Some((name, _)) => name.clone(),
-            None => {
-                let free = |name: &String| !names.contains_key(name);
-                let spare = (2..).map(|n| format!("{user}-{n}"));
-                let mut all = std::iter::once(user.to_owned()).chain(spare);
-                all.find(free).expect("the numbers do not end")
-            }
-        };
-        if !usable {
-            let programs = installed(folders, &projects(self)?)
-                .map_err(|e| io::Error::new(e.kind(), format!("To use this login, {e}.")))?;
-            let login = programs
-                .iter()
-                .find_map(|gh| GhLogin::new(GITHUB, user, gh).ok())
-                .ok_or_else(|| {
-                    invalid("The gh on your PATH only starts another program, so Ruca cannot tell whether it stays the same. Install the GitHub CLI from cli.github.com to choose one of its logins, or switch the active login with gh auth switch.")
-                })?;
-            self.set_account(Service::Github, &name, References::of_login(login))?;
+        if let Some((name, _)) = known {
+            return self.choose_github_account_from(name, repo, folders, confirm);
         }
+        let free = |name: &String| !names.contains_key(name);
+        let spare = (2..).map(|n| format!("{user}-{n}"));
+        let mut all = std::iter::once(user.to_owned()).chain(spare);
+        let name = all.find(free).expect("the numbers do not end");
+        self.bind_installed(&name, user, folders)?;
         let selected = self.select_checked(Service::Github, Some(&name), repo, confirm);
-        if selected.is_err() && known.is_none() {
+        if selected.is_err() {
             // The reason counts, not whether the unused entry went.
             let _ = self.remove_account(Service::Github, &name);
         }
         selected
+    }
+
+    /// Uses an account of the profile for one project, or for all without a choice of their own.
+    /// A login whose program is gone gets the installed `gh` first.
+    pub fn choose_github_account(&self, name: &str, repo: Option<&Path>) -> io::Result<()> {
+        self.choose_github_account_from(name, repo, &folders(), GhLogin::confirm)
+    }
+
+    fn choose_github_account_from(
+        &self,
+        name: &str,
+        repo: Option<&Path>,
+        folders: &[PathBuf],
+        confirm: impl Fn(&GhLogin) -> io::Result<()>,
+    ) -> io::Result<()> {
+        let accounts = self.accounts()?.remove(&Service::Github);
+        let refs = accounts.and_then(|mut accounts| accounts.names.remove(name));
+        if let Some(login) = refs.and_then(|refs| refs.github_login)
+            && login.host == GITHUB
+            && login.program().is_err()
+        {
+            self.bind_installed(name, &login.user, folders)?;
+        }
+        self.select_checked(Service::Github, Some(name), repo, confirm)
+    }
+
+    /// Gives an account the login of `user` in the installed `gh`.
+    fn bind_installed(&self, name: &str, user: &str, folders: &[PathBuf]) -> io::Result<()> {
+        let programs = installed(folders, &projects(self)?)
+            .map_err(|e| io::Error::new(e.kind(), format!("To use this login, {e}.")))?;
+        let login = programs
+            .iter()
+            .find_map(|gh| GhLogin::new(GITHUB, user, gh).ok())
+            .ok_or_else(|| {
+                invalid("The gh on your PATH only starts another program, so Ruca cannot tell whether it stays the same. Install the GitHub CLI from cli.github.com to choose one of its logins, or switch the active login with gh auth switch.")
+            })?;
+        self.set_account(Service::Github, name, References::of_login(login))
     }
 }
 

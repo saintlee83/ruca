@@ -241,6 +241,23 @@ mod programs {
             Err(io::ErrorKind::PermissionDenied.into())
         });
         assert!(refused.is_err());
+        // Installed at another place, it is chosen again under the same name.
+        let elsewhere = [root.join("elsewhere/bin")];
+        let moved = install(&elsewhere[0], "exit 1")?;
+        fs::remove_file(folders[0].join("gh"))?;
+        store.choose_github_account_from("alice", None, &elsewhere, |login| {
+            assert_eq!(login.program()?, moved);
+            Ok(())
+        })?;
+        assert!(
+            github()?.names["alice"]
+                .github_login
+                .as_ref()
+                .unwrap()
+                .program()?
+                == moved
+        );
+        install(&folders[0], "exit 1")?;
         assert_eq!(github()?.names.len(), 1);
         assert_eq!(github()?.selected.as_deref(), Some("alice"));
         // A name that another account has stays with it.

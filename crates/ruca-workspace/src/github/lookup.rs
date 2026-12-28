@@ -44,8 +44,8 @@ pub fn run(path: &Path, action: Lookup<'_>) -> io::Result<Value> {
 }
 
 /// The pull requests from `branch` of origin as [`Lookup::Branch`] has them, those in upstream
-/// before those in origin itself. And why upstream was not asked, if the project has one.
-pub fn of_branch(path: &Path, branch: &str) -> io::Result<(Value, Option<io::Error>)> {
+/// before those in origin itself. And if only one of the two could be read, which, and why.
+pub fn of_branch(path: &Path, branch: &str) -> io::Result<(Value, Option<String>)> {
     let (origin, upstream) = (repository_url(path)?, upstream_url(path));
     of_branch_at(&origin, upstream, token(path)?.as_deref(), branch)
 }
@@ -55,7 +55,7 @@ fn of_branch_at(
     upstream: io::Result<Option<String>>,
     token: Option<&str>,
     branch: &str,
-) -> io::Result<(Value, Option<io::Error>)> {
+) -> io::Result<(Value, Option<String>)> {
     let fork = origin.rsplit_once("/repos/").map_or("", |(_, name)| name);
     let ask = |base: &str| {
         let action = Lookup::Branch {
@@ -67,11 +67,13 @@ fn of_branch_at(
         lookup(base, token, action)
     };
     let there = upstream.and_then(|base| base.map(|base| ask(&base)).transpose());
-    let mut own = ask(origin)?;
+    let own = ask(origin);
     let mut there = match there {
-        Ok(None) => return Ok((own, None)),
+        Ok(None) => return Ok((own?, None)),
         Ok(Some(there)) => there,
-        Err(error) => return Ok((own, Some(error))),
+        Err(error) => {
+            return Ok((own?, Some(format!("Only origin was searched. {error}"))));
+        }
     };
     let take = |page: &mut Value| match page["items"].take() {
         Value::Array(rows) => rows,
@@ -83,12 +85,21 @@ fn of_branch_at(
         let head = row["head"]["repo"]["full_name"].as_str();
         head.is_some_and(|head| head.eq_ignore_ascii_case(fork))
     });
+    let (mut own, unread) = match own {
+        Ok(own) => (own, None),
+        // What was found in upstream does not depend on origin.
+        Err(error) if !rows.is_empty() => (
+            json!({}),
+            Some(format!("Only upstream was searched. {error}")),
+        ),
+        Err(error) => return Err(error),
+    };
     rows.append(&mut take(&mut own));
     let more = [there, own]
         .into_iter()
         .map(|mut page| page["nextPage"].take());
     let more = more.into_iter().find(Value::is_number);
-    Ok((json!({"items":rows,"nextPage":more}), None))
+    Ok((json!({"items":rows,"nextPage":more}), unread))
 }
 
 fn page(suffix: &str, base: &str, token: Option<&str>, page: u32, limit: u16) -> io::Result<Value> {
@@ -475,7 +486,7 @@ mod tests {
             let rows = found.0["items"].as_array().unwrap().iter();
             let numbers: Vec<_> = rows.map(|row| row["number"].as_u64().unwrap()).collect();
             let targets: Vec<_> = requests.into_iter().map(|r| r.target).collect();
-            (numbers, found.1.map(|error| error.to_string()), targets)
+            (numbers, found.1, targets)
         };
         let upstream = |server: &str| Ok(Some(format!("{server}/repos/team/app")));
         let query = "pulls?state=all&head=team%3Afix&per_page=100&page=1";
@@ -492,12 +503,22 @@ mod tests {
         let (numbers, unread, _) = ask(vec![(404, "{}".into()), own()], upstream);
         assert_eq!(numbers, [3]);
         assert!(unread.unwrap().contains("404"));
+        // Nor does one that was found there need origin.
+        let (numbers, unread, _) =
+            ask(vec![(200, there.to_string()), (404, "{}".into())], upstream);
+        assert_eq!(numbers, [7]);
+        assert!(unread.unwrap().starts_with("Only upstream was searched. "));
+        let (found, _) = serve(vec![(200, "[]".into()), (404, "{}".into())], |server| {
+            let origin = format!("{server}/repos/team/app-fork");
+            of_branch_at(&origin, upstream(server), None, "fix")
+        });
+        assert!(found.is_err());
         let (_, unread, targets) = ask(vec![own()], |_| Ok(None));
         assert_eq!((unread, targets.len()), (None, 1));
         let (_, unread, targets) = ask(vec![own()], |_| Err(invalid("Not on GitHub.")));
         assert_eq!(
             (unread.as_deref(), targets.len()),
-            (Some("Not on GitHub."), 1)
+            (Some("Only origin was searched. Not on GitHub."), 1)
         );
     }
 
