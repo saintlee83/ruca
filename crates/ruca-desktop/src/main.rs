@@ -1104,8 +1104,7 @@ struct Desktop {
     return_input: Option<workbench::ReturnInput>,
     tab_ime_owner: Option<egui::Id>,
     queued_tab_switch: Option<workbench::QueuedSwitch>,
-    /// A tab dragged out of the strip, and whether it was let go this frame.
-    tab_dragging: Option<(usize, bool)>,
+    gone_files: workbench::GoneFiles,
     /// Orca's link actions, open at the place a link was clicked; and a link waiting for the
     /// answer to where links open.
     link_actions: Option<(terminal::Link, egui::Pos2)>,
@@ -1471,7 +1470,7 @@ impl Desktop {
             return_input: None,
             tab_ime_owner: None,
             queued_tab_switch: None,
-            tab_dragging: None,
+            gone_files: Default::default(),
             link_actions: None,
             link_asking: None,
             settings_target: None,
