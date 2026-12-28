@@ -79,6 +79,19 @@ fn journal(store: &Store) -> io::Result<Option<((u64, u64), u64)>> {
     }
 }
 
+impl Store {
+    /// Changes with everything that is written about the chats: the time and size of their
+    /// database and of its journal.
+    pub fn chats_stamp(&self) -> [Option<(std::time::SystemTime, u64)>; 2] {
+        ["", "-wal"].map(|end| {
+            // As in `identity`: only the name is looked at.
+            let file = self.root.join(format!("{}{end}", super::DATABASE));
+            let meta = std::fs::symlink_metadata(file).ok()?;
+            Some((meta.modified().ok()?, meta.len()))
+        })
+    }
+}
+
 impl CompletionReader {
     #[cfg(unix)]
     fn open(&mut self, store: &Store) -> io::Result<Option<Open>> {

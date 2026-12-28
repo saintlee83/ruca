@@ -204,6 +204,9 @@ impl Desktop {
         second: bool,
         source: Option<TerminalChat>,
     ) {
+        if beside.is_some() {
+            self.fill_all_now();
+        }
         // A shell without OSC 7 can still have started in an Explorer
         // subfolder. Reuse it only while the original path remains valid.
         let inherited = beside.filter(|_| source.is_none()).and_then(|(pane, _)| {

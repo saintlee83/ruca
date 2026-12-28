@@ -334,7 +334,9 @@ impl Desktop {
             }
             Visit::Resume(row, argv) => (row, argv),
         };
-        // It can have been opened since the click, while the user was asked about unsaved edits.
+        // It can have been opened since the click, while the user was asked about unsaved edits, or
+        // be in the strip that was just opened.
+        self.fill_all_now();
         if let Some((owner, id)) = self.terminal_with(&row) {
             return self.request_visit(ctx, owner, Visit::Terminal(id));
         }

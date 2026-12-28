@@ -557,6 +557,7 @@ fn pane_body(
 ) -> Option<(Uuid, Action)> {
     let p = theme::palette(ui.ctx());
     let mut action = None;
+    terminal.come(ui.ctx());
     // The terminal surface starts right under its bar.
     ui.spacing_mut().item_spacing.y = 0.0;
     // Orca's E′ header heads every pane of a split, and a lone pane once it has a name; the
