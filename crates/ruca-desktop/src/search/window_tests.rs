@@ -539,5 +539,14 @@ fn a_result_in_a_file_of_the_conflict_review_is_shown_in_the_tab_of_the_file() -
     assert!(is_front(&h, "file"));
     let place = text.find("needle").unwrap();
     assert_eq!(selected(&h, "file"), (place, "needle".into()));
+    // So is a line, as the Checks panel asks for one.
+    h.state_mut().open_conflicts(&repo);
+    review::wait(&mut h, "Conflict 1 of 1");
+    h.state_mut().reveal_line = Some(("file".into(), 2));
+    h.state_mut().next = Some(Navigation::File("file".into()));
+    h.run_steps(5);
+    assert!(is_front(&h, "file"));
+    let line = text.find("mine").unwrap();
+    assert_eq!(selected(&h, "file"), (line, String::new()));
     Ok(())
 }
