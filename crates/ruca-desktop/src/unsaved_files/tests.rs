@@ -370,6 +370,14 @@ fn undo_and_redo_never_lead_past_the_question_about_a_changed_file() -> io::Resu
 
 #[test]
 fn edits_that_were_given_up_over_a_changed_file_do_not_come_back_by_undo() -> io::Result<()> {
+    for noticed in [true, false] {
+        given_up_over_a_changed_file(noticed)?;
+    }
+    Ok(())
+}
+
+/// `noticed`: Ruca knows of the change before the edits are given up, or only after that.
+fn given_up_over_a_changed_file(noticed: bool) -> io::Result<()> {
     let root = tempfile::tempdir()?;
     let root = root.path();
     let mut h = open(root)?;
@@ -403,12 +411,17 @@ fn edits_that_were_given_up_over_a_changed_file_do_not_come_back_by_undo() -> io
         h.step();
     }
     assert!(notes(&mut h).0.contains("typed"));
-    fs::write(root.join("project/notes"), "newer")?;
-    h.state_mut().explorer.as_mut().unwrap().refresh();
-    crate::tests::documents_read(&mut h);
-    assert!(notes(&mut h).2);
+    if noticed {
+        fs::write(root.join("project/notes"), "newer")?;
+        h.state_mut().explorer.as_mut().unwrap().refresh();
+        crate::tests::documents_read(&mut h);
+        assert!(notes(&mut h).2);
+    }
     h.state_mut().next = Some(crate::navigation::Navigation::Close);
     h.run_steps(2);
+    if !noticed {
+        fs::write(root.join("project/notes"), "newer")?;
+    }
     for answer in ["Don't Save", "Cancel"] {
         h.get_by_label(answer).click();
         h.run_steps(3);

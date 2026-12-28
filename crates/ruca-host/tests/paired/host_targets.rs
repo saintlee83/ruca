@@ -844,7 +844,6 @@ async fn a_granted_ssh_label_preserves_address_connection_id_and_removal_label()
 async fn login_shell_refresh_reuses_the_selected_path_and_keeps_old_clients_compatible()
 -> Result<()> {
     use super::peer::Peer;
-    use std::os::unix::fs::PermissionsExt;
     let data = tempdir()?;
     let home = data.path();
     let seed = home.join("seed");
@@ -854,7 +853,7 @@ async fn login_shell_refresh_reuses_the_selected_path_and_keeps_old_clients_comp
     }
     let runnable = |path: &Path, script: &str| -> Result<()> {
         fs::write(path, script)?;
-        fs::set_permissions(path, fs::Permissions::from_mode(0o700))?;
+        crate::program::executable(path)?;
         Ok(())
     };
     let shell = home.join("bash");

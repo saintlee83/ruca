@@ -661,6 +661,17 @@ impl Search {
             let Some(i) = i.filter(|i| holds(*i, source.id)) else {
                 continue;
             };
+            // The cards before the match gone to can be others now, or its own one is gone.
+            if let Some((_, hit)) = self.at.filter(|(at, _)| *at == i)
+                && let Some(said) = hit.said
+            {
+                let same = |hit: &&Hit| {
+                    let other = hit.said.map(|said| (said.key, said.at));
+                    other == Some((said.key, said.at))
+                };
+                self.from = Some((i, hit.key()));
+                self.at = found.hits.iter().find(same).map(|hit| (i, *hit));
+            }
             let part = &mut self.parts[i];
             part.source = (kept <= KEPT).then_some(source);
             part.found = Some(Arc::new(found));

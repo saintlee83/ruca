@@ -343,6 +343,7 @@ impl Desktop {
             return;
         };
         doc.discard();
+        doc.given_up = true;
         let Some(workspace) = self.workspace.as_ref().filter(|_| doc.stale) else {
             return;
         };

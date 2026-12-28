@@ -724,7 +724,6 @@ fn conflict_operation_reads_the_selected_linked_checkout() {
 #[cfg(unix)]
 fn concurrent_ruca_mutations_are_observable_per_worktree_until_completion_or_process_exit() {
     use std::{
-        os::unix::fs::PermissionsExt,
         thread,
         time::{Duration, Instant},
     };
@@ -762,7 +761,7 @@ exec "$REAL_GIT" "$@"
 "#,
     )
     .unwrap();
-    fs::set_permissions(&shim, fs::Permissions::from_mode(0o700)).unwrap();
+    crate::program::executable(&shim).unwrap();
     let real_git = success(
         Command::new("sh")
             .args(["-c", "command -v git"])

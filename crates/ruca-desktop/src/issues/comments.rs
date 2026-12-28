@@ -317,15 +317,20 @@ impl Edits {
     /// Puts what was saved here in the place of the text it replaced, also in rows that were
     /// read before that. Another text is a newer one. Reports whether a text is another now.
     pub fn apply(&self, source: Collection, rows: &mut [Value]) -> bool {
-        let mut changed = false;
+        // An edit and the one that took it back both apply, again and again.
+        let mut first = BTreeMap::new();
         for saved in self.saved.iter().filter(|saved| saved.key.0 == source) {
             let row = rows.iter_mut().find(|row| row["id"] == saved.key.1);
             if let Some(row) = row.filter(|row| body(row) == saved.before) {
-                changed |= saved.after != saved.before;
+                first.entry(saved.key.1).or_insert(&saved.before);
                 row["body"] = saved.after.clone();
             }
         }
-        changed
+        !first.is_empty()
+            && rows
+                .iter()
+                .filter_map(|row| Some((row, first.get(&row["id"].as_u64()?)?)))
+                .any(|(row, before)| body(row) != **before)
     }
 
     /// Opens the editor of a comment, which the `view` then gives the keyboard to.

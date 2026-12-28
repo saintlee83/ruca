@@ -775,6 +775,14 @@ mod tests {
         h.run_steps(3);
         let at = step(&mut h, "6 of 6", 1);
         within(&h, "One more needle", at);
+        // One that comes above it leaves the step where it is.
+        let outdated = json!({"commit_id":"e".repeat(40),"body":"Nothing of it"});
+        h.state_mut().talk.add(thread(6, outdated));
+        h.run_steps(2);
+        settle(&mut h);
+        h.run_steps(3);
+        h.get_by_label("6 of 6");
+        step(&mut h, "1 of 6", 1);
     }
 
     #[test]
