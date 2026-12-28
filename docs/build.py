@@ -23,6 +23,7 @@ PAGES = [
     Path("docs/backend-operations.md"),
     Path("docs/rpc-batches.md"),
     Path("docs/remaining-features.md"),
+    Path("docs/releasing.md"),
     Path("docs/legacy-migration.md"),
     Path("deploy/gcp/relay-cell/README.md"),
     Path("packaging/linux-extra.md"),
@@ -30,7 +31,8 @@ PAGES = [
     *sorted(p.relative_to(ROOT) for p in (ROOT / "crates").glob("*/README.md")),
 ]
 ASSETS = (
-    "Cargo.toml", "LICENSE", ".cargo/config.toml", "packaging/smoke-backend.py", "crates/ruca-desktop/assets/Geist-OFL.txt",
+    "Cargo.toml", "LICENSE", ".cargo/config.toml", "packaging/smoke-backend.py", "packaging/Info.plist",
+    "packaging/licenses.py", "crates/ruca-desktop/assets/Geist-OFL.txt",
     "crates/ruca-desktop/assets/Geist.ttf", "docs/guide.css",
     *sorted(p.relative_to(ROOT).as_posix() for p in (ROOT / "docs/assets/readme").glob("*")
             if p.suffix in {".png", ".svg", ".webp"}),

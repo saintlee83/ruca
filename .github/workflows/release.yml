@@ -1,0 +1,181 @@
+# Ends with a draft release. Publishing it, and signing the manifest for updates, is up to the owner:
+# docs/releasing.md
+name: Release
+
+on:
+  workflow_dispatch:
+  push:
+    tags: ['v*']
+
+permissions: {}
+concurrency: release
+defaults:
+  run:
+    # With pipefail, which the usual shell of a step lacks.
+    shell: bash
+
+jobs:
+  check:
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+      - id: version
+        run: |
+          version=$(python3 -c 'import tomllib; print(tomllib.load(open("Cargo.toml", "rb"))["workspace"]["package"]["version"])')
+          # An MSI knows only numbers.
+          if ! [[ $version =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::The version $version in Cargo.toml has to be three numbers."
+            exit 1
+          fi
+          case "$GITHUB_REF" in
+            "refs/tags/v$version") ;;
+            refs/heads/main)
+              if git ls-remote --exit-code origin "refs/tags/v$version" > /dev/null; then
+                echo "::error::The version $version is released. Set the next one in Cargo.toml."
+                exit 1
+              fi;;
+            *)
+              echo "::error::Start this on main, or with the tag v$version, not with $GITHUB_REF_NAME."
+              exit 1;;
+          esac
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+  build:
+    needs: check
+    permissions:
+      contents: read
+    uses: ./.github/workflows/rust.yml
+    with:
+      update-feed: ${{ vars.RUCA_UPDATE_FEED }}
+      update-key: ${{ vars.RUCA_UPDATE_PUBLIC_KEY }}
+
+  # Packages the finished programs once more, so that no build script and no test runs beside a secret.
+  sign-macos:
+    needs: build
+    if: vars.RUCA_SIGN_IDENTITY != ''
+    strategy:
+      matrix:
+        include:
+          - { os: macos-15, arch: ARM64 }
+          - { os: macos-15-intel, arch: X64 }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 120
+    permissions:
+      contents: read
+    # Its rules say who may start this. The secrets are kept there, so no other job can read them.
+    environment: release
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: ruca-macOS-${{ matrix.arch }}
+          path: built
+      - name: Unpack the programs
+        run: |
+          rustup show active-toolchain
+          (cd built && shasum -a 256 -c SHA256SUMS)
+          ditto -x -k built/ruca-*.zip app
+      - name: Take the keys
+        working-directory: ${{ runner.temp }}
+        env:
+          CERTIFICATES: ${{ secrets.MACOS_CERTIFICATES }}
+          CERTIFICATES_PASSWORD: ${{ secrets.MACOS_CERTIFICATES_PASSWORD }}
+          NOTARY_KEY: ${{ secrets.NOTARY_KEY }}
+        run: |
+          umask 077
+          # security reads its commands line by line, where other characters would need quotes.
+          if ! [[ $CERTIFICATES_PASSWORD =~ ^[A-Za-z0-9._-]+$ ]]; then
+            echo '::error::MACOS_CERTIFICATES_PASSWORD may have only letters, digits, ".", "_" and "-".'
+            exit 1
+          fi
+          printf '%s' "$CERTIFICATES" | base64 --decode > certificates.p12
+          [ -z "$NOTARY_KEY" ] || printf '%s\n' "$NOTARY_KEY" > notary.p8
+          password=$(openssl rand -hex 24)
+          # On stdin, because everyone on a machine can read the arguments of a program.
+          security -i > /dev/null <<COMMANDS
+          create-keychain -p $password $PWD/release.keychain-db
+          set-keychain-settings $PWD/release.keychain-db
+          unlock-keychain -p $password $PWD/release.keychain-db
+          import $PWD/certificates.p12 -k $PWD/release.keychain-db -f pkcs12 -P $CERTIFICATES_PASSWORD -T /usr/bin/codesign -T /usr/bin/pkgbuild
+          set-key-partition-list -S apple-tool:,apple: -s -k $password $PWD/release.keychain-db
+          list-keychains -d user -s $PWD/release.keychain-db
+          COMMANDS
+          security find-identity -v "$PWD/release.keychain-db"
+      - name: Sign, notarize and package
+        env:
+          RUCA_SIGN_IDENTITY: ${{ vars.RUCA_SIGN_IDENTITY }}
+          RUCA_INSTALLER_IDENTITY: ${{ vars.RUCA_INSTALLER_IDENTITY }}
+          RUCA_NOTARY_KEY_ID: ${{ vars.RUCA_NOTARY_KEY_ID }}
+          RUCA_NOTARY_ISSUER: ${{ vars.RUCA_NOTARY_ISSUER }}
+        run: |
+          key="$RUNNER_TEMP/notary.p8"
+          [ ! -f "$key" ] || export RUCA_NOTARY_KEY="$key"
+          ./packaging/package.sh app/ruca.app/Contents/MacOS
+      - name: Remove the keys
+        if: always()
+        working-directory: ${{ runner.temp }}
+        run: |
+          rm -f certificates.p12 notary.p8
+          security delete-keychain "$PWD/release.keychain-db" || true
+      - name: Archive the headless tools and check the packages
+        run: |
+          ditto -x -k target/dist/ruca-*.zip signed
+          python3 packaging/headless.py signed/ruca.app/Contents/MacOS
+          ./packaging/smoke-macos.sh target/dist/*.dmg
+          ./packaging/checksums.sh
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: signed-macOS-${{ matrix.arch }}
+          path: target/dist/*
+          if-no-files-found: error
+
+  draft:
+    needs: [check, build, sign-macos]
+    # Signing is skipped until there is an identity.
+    if: ${{ !failure() && !cancelled() }}
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          path: built
+      - name: Collect and check the packages
+        env:
+          SIGNED: ${{ needs.sign-macos.result == 'success' }}
+        run: |
+          mkdir release
+          for system in macOS-ARM64 macOS-X64 Linux-ARM64 Linux-X64 Windows-X64; do
+            from="built/ruca-$system"
+            if [[ $system == macOS-* ]]; then
+              if [ "$SIGNED" = true ]; then
+                from="built/signed-$system"
+              else
+                echo "::warning::The $system packages have an ad hoc signature. macOS warns about them."
+              fi
+            fi
+            (cd "$from" && sha256sum --check --strict SHA256SUMS)
+            for file in "$from"/ruca*; do
+              name=$(basename "$file")
+              [ ! -e "release/$name" ] || { echo "::error::Two packages are named $name."; exit 1; }
+              mv "$file" release/
+            done
+          done
+          (cd release && sha256sum -- ruca* | tee SHA256SUMS)
+      - name: Draft the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          VERSION: ${{ needs.check.outputs.version }}
+        run: |
+          if gh release view "v$VERSION" > /dev/null 2>&1; then
+            echo "::error::There is a release or a draft of $VERSION. Delete the draft to make a new one."
+            exit 1
+          fi
+          gh release create "v$VERSION" release/* --draft --target "$GITHUB_SHA" --title "ruca $VERSION" --generate-notes

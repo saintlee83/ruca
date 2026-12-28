@@ -4,6 +4,15 @@ on:
   push:
     branches: [main]
   pull_request:
+  # release.yml publishes what this builds.
+  workflow_call:
+    inputs:
+      update-feed:
+        description: Where the packages look for newer versions
+        type: string
+      update-key:
+        description: The public key of that source
+        type: string
 
 permissions:
   contents: read
@@ -26,7 +35,7 @@ jobs:
         os: ${{ fromJSON(github.event_name == 'pull_request' && '["ubuntu-24.04", "windows-latest"]' || '["ubuntu-24.04", "ubuntu-24.04-arm", "macos-15", "macos-15-intel", "windows-latest"]') }}
     runs-on: ${{ matrix.os }}
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
       - name: Install Rust
         run: rustup show active-toolchain
       - name: Install Linux desktop build dependencies
@@ -57,6 +66,9 @@ jobs:
           python3 docs/build.py
       - name: Package macOS or Linux
         if: runner.os != 'Windows'
+        env:
+          RUCA_BUILD_UPDATE_FEED: ${{ inputs.update-feed }}
+          RUCA_BUILD_UPDATE_KEY: ${{ inputs.update-key }}
         run: ./packaging/package.sh
       - name: Verify the macOS disk image, package and archive
         if: runner.os == 'macOS'
@@ -73,11 +85,14 @@ jobs:
           ./packaging/smoke-linux-extra.sh target/dist/*.deb target/dist/*.rpm target/dist/*.AppImage
       - name: Build desktop executables for Windows
         if: runner.os == 'Windows'
+        env:
+          RUCA_BUILD_UPDATE_FEED: ${{ inputs.update-feed }}
+          RUCA_BUILD_UPDATE_KEY: ${{ inputs.update-key }}
         run: cargo desktop-release
       - name: Hash release files
         if: runner.os != 'Windows'
         run: ./packaging/checksums.sh
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         if: runner.os == 'Windows'
         with:
           name: ruca-windows-desktop-binaries
@@ -89,7 +104,7 @@ jobs:
             target/release/ruca-session.exe
             target/release/ruca-update.exe
           if-no-files-found: error
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         if: runner.os != 'Windows'
         with:
           name: ruca-${{ runner.os }}-${{ runner.arch }}
@@ -100,8 +115,8 @@ jobs:
     needs: verify
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v6
-      - uses: actions/download-artifact@v4
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           name: ruca-windows-desktop-binaries
           path: target/windows
@@ -110,7 +125,7 @@ jobs:
       - run: ./packaging/nsis.sh target/windows
       - run: python3 packaging/headless.py target/windows --target x86_64-pc-windows-msvc
       - run: ./packaging/checksums.sh
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: ruca-Windows-X64
           path: target/dist/*
@@ -120,8 +135,8 @@ jobs:
     needs: windows-installer
     runs-on: windows-latest
     steps:
-      - uses: actions/checkout@v6
-      - uses: actions/download-artifact@v4
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           name: ruca-Windows-X64
       - name: Install, run and uninstall each package
