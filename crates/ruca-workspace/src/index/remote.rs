@@ -170,6 +170,14 @@ impl Online {
         self.stopped.load(Ordering::Relaxed)
     }
 
+    /// Waits for the login shell, which the Git that is to follow needs.
+    fn await_shell(&self) -> io::Result<()> {
+        self.waiting.store(true, Ordering::Relaxed);
+        let read = git::await_shell(|| self.stopped());
+        self.waiting.store(false, Ordering::Relaxed);
+        read
+    }
+
     /// Runs `cmd` until it ends or is stopped with whatever it started.
     fn finish(&self, mut cmd: Command) -> io::Result<ExitStatus> {
         if self.stopped() {
@@ -224,6 +232,9 @@ fn run(path: &Path, args: &[&str]) -> io::Result<()> {
 }
 
 fn run_with(path: &Path, args: &[&str], online: Option<&Online>) -> io::Result<()> {
+    if let Some(online) = online {
+        online.await_shell()?;
+    }
     let mut cmd = git::git(path);
     // This very repository can be read by a user who allows no remote that is a folder. Hooks get
     // the setting too, so nobody else has it changed.

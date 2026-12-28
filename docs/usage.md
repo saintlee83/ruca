@@ -1017,11 +1017,11 @@ Search settings to configure worktree locations and branch prefixes, agents and 
 
 An app started from the Dock or a launcher knows fewer folders with programs than a terminal does. So Ruca starts your login shell once in the background, on macOS and Linux, and looks for programs in the folders of its `PATH`. This goes for agents, Git and its helpers, the GitHub CLI, the editors under **Open in**, the commands you add there, a **Terminal shell** given by name, and a project's formatter with what that needs, such as `node`. For the last four, folders of the repository they work in do not count, unless that repository holds your whole home folder, and neither do relative ones.
 
-- If the shell is not ready yet, the window goes on. A new terminal with an agent, a setup script or a shell given by name, a command under **Open in**, a formatter, and a fetch, pull, push or clone wait for it. A file is saved before that.
+- If the shell is not ready yet, the window goes on. A new terminal with an agent, a setup script or a shell given by name, a command under **Open in**, a formatter, and a fetch, pull, push or clone wait for it. A file is saved before that, and you can stop the last four meanwhile.
 - If the shell has not said its `PATH` after 10 seconds, or fails, Ruca uses what it read before. If that was nothing, it looks in the usual folders after the system's, such as `/opt/homebrew/bin`, `/usr/local/bin` and `~/.local/bin`. **Settings → Chat** says what went wrong.
 - If you changed your profile or installed an editor, choose **Read shell again** there.
 - Ruca's own Git uses the `SSH_AUTH_SOCK` of your login shell, for example that of 1Password. If Ruca was started with another one, that one is used, except for the one macOS gives every app.
-- For a formatter you can choose `~/.cargo/bin/rustfmt`. Ruca then takes the `rustfmt` of your default toolchain, also in a repository with a `rust-toolchain.toml`: such a file could name a program of the repository.
+- For a formatter you can choose the `rustfmt` of `rustup`, by the full path of `~/.cargo/bin/rustfmt`. Ruca then takes the `rustfmt` of your default toolchain, also in a repository with a `rust-toolchain.toml`: such a file could name a program of the repository.
 
 ### Screen readers and less motion
 

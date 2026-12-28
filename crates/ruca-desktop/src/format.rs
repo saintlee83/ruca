@@ -37,6 +37,9 @@ pub fn format(
     let Some(parts) = parts.filter(|parts| include.matches(parts)) else {
         return Ok(None);
     };
+    // A script names the program that runs it, such as node, which only the login shell may find.
+    // Before the look at the program, which can change meanwhile.
+    ruca_sessions::chat::shell_env::settle();
     // The program that was chosen, not whatever has taken its place since.
     if Formatter::hash(&std::fs::File::open(&config.program)?)? != config.sha256 {
         return Err(io::Error::other(
@@ -54,8 +57,6 @@ pub fn format(
             .replace("${relativeFile}", &relative)
     });
     let mut command = Command::new(&config.program);
-    // A script names the program that runs it, such as node, which only the login shell may find.
-    ruca_sessions::chat::shell_env::settle();
     crate::login_path::lend(&mut command, workspace);
     let mut child = command
         .args(args)

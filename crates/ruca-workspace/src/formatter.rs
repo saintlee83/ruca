@@ -1,6 +1,8 @@
 //! The local profile owner chooses the formatter and its arguments. Repository files cannot set them.
 use crate::{
-    Store, canonical_path,
+    Store,
+    accounts::gh_sign_in::variable,
+    canonical_path,
     git::{finish, git_line},
     index::remote::GRACE,
     invalid, project_index,
@@ -29,16 +31,15 @@ impl Formatter {
         if !program.is_absolute() {
             return Err(invalid("Choose an absolute formatter executable"));
         }
-        let stem = |program: &Path| {
-            let stem = program.file_stem().and_then(|s| s.to_str());
-            stem.unwrap_or("").to_ascii_lowercase()
+        let program = match rustup_behind(program)? {
+            Some(rustup) => rustfmt_of(&rustup)?,
+            None => canonical_path(program)?,
         };
-        let chosen = stem(program);
-        let mut program = canonical_path(program)?;
-        if chosen == "rustfmt" && stem(&program) == "rustup" {
-            program = rustfmt_of(&program)?;
-        }
-        let stem = stem(&program);
+        let stem = program
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .unwrap_or("")
+            .to_ascii_lowercase();
         if [
             "sh",
             "bash",
@@ -127,9 +128,31 @@ impl Formatter {
     }
 }
 
-/// The `rustfmt` of the user's default toolchain, for the link of that name to `rustup`. Through
-/// the link, a `rust-toolchain.toml` of the repository would choose the program, which can be one
-/// of its own files.
+/// The `rustup` that the `rustfmt` at `chosen` really is: a link to the one beside it, or that very
+/// file once more, as on Windows and from older versions of rustup.
+fn rustup_behind(chosen: &Path) -> io::Result<Option<PathBuf>> {
+    if chosen
+        .file_stem()
+        .is_none_or(|stem| !stem.eq_ignore_ascii_case("rustfmt"))
+    {
+        return Ok(None);
+    }
+    let real = canonical_path(chosen)?;
+    let name = format!("rustup{}", std::env::consts::EXE_SUFFIX);
+    // By this name: called by another, it is another program.
+    for rustup in [chosen, &real].map(|path| path.with_file_name(&name)) {
+        if rustup.is_file()
+            && Formatter::hash(&File::open(&rustup)?)? == Formatter::hash(&File::open(&real)?)?
+        {
+            return Ok(Some(rustup));
+        }
+    }
+    Ok(None)
+}
+
+/// The `rustfmt` of the user's default toolchain. If `rustup` ran as `rustfmt`, a
+/// `rust-toolchain.toml` of the repository would choose the program, which can be one of its own
+/// files.
 fn rustfmt_of(rustup: &Path) -> io::Result<PathBuf> {
     let mut asked = Command::new(rustup);
     asked
@@ -138,6 +161,14 @@ fn rustfmt_of(rustup: &Path) -> io::Result<PathBuf> {
         .env_remove("RUSTUP_TOOLCHAIN")
         .env("RUSTUP_AUTO_INSTALL", "0")
         .stdin(Stdio::null());
+    // An app from the Dock does not have them, and rustup would look in the usual place.
+    for name in ["RUSTUP_HOME", "CARGO_HOME"] {
+        if let Some(set) = variable(name) {
+            asked.env(name, set);
+        }
+    }
+    #[cfg(windows)]
+    std::os::windows::process::CommandExt::creation_flags(&mut asked, 0x08000000); // CREATE_NO_WINDOW
     let said = finish(&mut asked, Duration::from_secs(30), GRACE)?
         .map_err(|_| invalid("rustup did not say where its rustfmt is. Try again."))?;
     if !said.status.success() {
@@ -270,6 +301,25 @@ mod tests {
         }
         let chosen = |name: &str| Formatter::selected(&dir.join(name), vec![], vec!["*.rs".into()]);
         assert_eq!(chosen("rustfmt")?.program, real);
+        // As Homebrew has it: which program it is depends on the name.
+        let brew = dir.join("brew");
+        fs::create_dir(&brew)?;
+        fs::rename(&rustup, brew.join("rustup-init"))?;
+        for name in ["rustup", "rustfmt"] {
+            symlink("rustup-init", brew.join(name))?;
+        }
+        assert_eq!(chosen("brew/rustfmt")?.program, real);
+        fs::rename(brew.join("rustup-init"), &rustup)?;
+        // As older versions of rustup have it, and a link to that from elsewhere.
+        let linked = dir.join("linked");
+        fs::create_dir(&linked)?;
+        fs::hard_link(&rustup, linked.join("rustup"))?;
+        fs::hard_link(&rustup, linked.join("rustfmt"))?;
+        assert_eq!(chosen("linked/rustfmt")?.program, real);
+        symlink(linked.join("rustfmt"), brew.join("own"))?;
+        fs::remove_file(brew.join("rustfmt"))?;
+        fs::rename(brew.join("own"), brew.join("rustfmt"))?;
+        assert_eq!(chosen("brew/rustfmt")?.program, real);
         for name in ["cargo", "fmt", "rustup"] {
             assert!(chosen(name).is_err(), "{name}");
         }

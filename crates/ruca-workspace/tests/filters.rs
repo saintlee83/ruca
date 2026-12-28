@@ -155,6 +155,23 @@ fn a_filter_on_the_path_of_the_login_shell_works(root: &Path) -> io::Result<()> 
     fs::write(linked.join(".gitattributes"), "*.up filter=up\n")?;
     fs::write(linked.join("a.up"), "text\n")?;
     assert_eq!(status(&linked)?.text, "## shell-linked\0");
+    // Nor one of another worktree, here or of the repository that this one belongs to.
+    helper(&linked, &format!("echo >'{}'; cat", ran.display()))?;
+    set_git_search_path(with(&[&linked]));
+    assert!(read().is_err());
+    let bare = root.join("shell.git");
+    git(root, &["clone", "-q", "--bare", "shell", "shell.git"]);
+    let (one, two) = (root.join("shell-one"), root.join("shell-two"));
+    for (path, name) in [(&one, "one"), (&two, "two")] {
+        git(
+            &bare,
+            &["worktree", "add", "-q", "-b", name, path.to_str().unwrap()],
+        );
+    }
+    helper(&two, &format!("echo >'{}'; cat", ran.display()))?;
+    set_git_search_path(with(&[&two]));
+    fs::write(one.join("a.up"), "text\n")?;
+    assert!(status(&one).is_err());
     assert!(!ran.exists());
     // Started from the Finder, Ruca itself is at the top of the disk, and its own PATH can lack Git.
     std::env::set_current_dir("/")?;

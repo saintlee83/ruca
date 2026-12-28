@@ -58,3 +58,35 @@ fn an_editor_and_a_custom_command_are_found_where_the_login_shell_looks() -> io:
     assert!(editors().contains(&("Zed", "zed")));
     Ok(())
 }
+
+#[test]
+fn the_rows_of_an_open_menu_stay_while_the_login_shell_is_read() -> io::Result<()> {
+    use egui_kittest::kittest::Queryable;
+    let name =
+        "sidebar::open_in_tests::the_rows_of_an_open_menu_stay_while_the_login_shell_is_read";
+    let Some(alone) = alone(name)? else {
+        return Ok(());
+    };
+    alone.program("shell-bin/code", "#!/bin/sh\n")?;
+    let mut h = egui_kittest::Harness::new_ui_state(
+        |ui, open: &mut bool| {
+            if *open {
+                open_in_menu(ui, Path::new("/"));
+            }
+        },
+        true,
+    );
+    h.run_steps(2);
+    assert!(h.query_by_label("VS Code").is_none());
+    shell_env::read(|| {});
+    alone.open_gate()?;
+    assert!(shell_env::settle());
+    h.run_steps(3);
+    assert!(h.query_by_label("VS Code").is_none());
+    *h.state_mut() = false;
+    h.run_steps(2);
+    *h.state_mut() = true;
+    h.run_steps(2);
+    assert!(h.query_by_label("VS Code").is_some());
+    Ok(())
+}

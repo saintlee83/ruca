@@ -438,7 +438,13 @@ pub(crate) fn open_in_menu(ui: &mut Ui, path: &Path) {
         ui.close();
     }
     ui.separator();
-    for (name, tool) in editors() {
+    // As long as the menu is open its rows stay, or a click that began on one could end on another.
+    let (pass, kept) = (ui.ctx().cumulative_pass_nr(), ui.id().with("editors"));
+    let shown = ui.data(|d| d.get_temp::<(u64, Editors)>(kept));
+    let shown = shown.filter(|(last, _)| pass <= last + 1);
+    let shown = shown.map_or_else(editors, |(_, shown)| shown);
+    ui.data_mut(|d| d.insert_temp(kept, (pass, shown.clone())));
+    for (name, tool) in shown {
         if apps.hidden.iter().any(|h| h == name) {
             continue;
         }
