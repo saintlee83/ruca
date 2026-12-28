@@ -317,15 +317,79 @@ fn a_failed_reading_of_the_list_is_told_until_the_next_one_works() -> io::Result
     let ctx = h.ctx.clone();
     let page = &mut h.state_mut().artifacts;
     page.error = Some("Deleted 0 of 1.".into());
-    page.refresh(&ctx, &unreadable);
+    page.refresh(&ctx, read_all(&unreadable));
     assert!(page.unlisted.is_some());
     // What was read before stays, with the artifact that is open.
     assert_eq!(page.listed.len(), 2);
     assert!(page.open.is_some());
-    page.refresh(&ctx, &store);
+    page.refresh(&ctx, read_all(&store));
     assert_eq!(page.listed.len(), 2);
     assert_eq!(page.unlisted, None);
     // What a deletion said is not the list's to take back.
     assert!(page.error.is_some());
+    Ok(())
+}
+
+#[test]
+#[cfg(unix)]
+fn what_became_of_the_folder_is_found_by_a_look_and_not_by_each_frame() -> io::Result<()> {
+    let temp = tempfile::tempdir()?;
+    let (mut h, _, _) = fixture(temp.path())?;
+    let folder = h.state().workspace.clone().unwrap();
+    let away = temp.path().join("away");
+    let replace = || {
+        std::fs::rename(&folder, &away)?;
+        std::fs::create_dir(&folder)
+    };
+    let look = |h: &mut Window| {
+        h.state_mut().artifacts.loaded = None;
+        h.run_steps(3);
+    };
+    replace()?;
+    h.run_steps(3);
+    h.get_by_label("Report");
+    look(&mut h);
+    h.get_by_label("No shared artifacts");
+    std::fs::remove_dir(&folder)?;
+    std::fs::rename(&away, &folder)?;
+    look(&mut h);
+    h.get_by_label("Report").click();
+    h.run_steps(3);
+    h.get_by_label("Open in Ruca Browser").click();
+    h.run_steps(4);
+    replace()?;
+    h.run_steps(3);
+    h.get_by_label("Overview & 결과");
+    for page in [Page::Artifacts, Page::Workbench] {
+        h.state_mut().page = page;
+        h.run_steps(3);
+    }
+    h.get_by_label("This revision is no longer available.");
+    Ok(())
+}
+
+#[test]
+#[cfg(unix)]
+fn a_disk_that_does_not_answer_holds_up_no_artifact() -> io::Result<()> {
+    let temp = tempfile::tempdir()?;
+    let (mut h, store, row) = fixture(temp.path())?;
+    let folder = h.state().workspace.clone().unwrap();
+    std::fs::create_dir(folder.join(".git"))?;
+    std::fs::write(folder.join(".git/HEAD"), "")?;
+    let disk = crate::reach::tests::Away::new(&folder)?;
+    crate::reach::GLANCE.set(Duration::ZERO);
+    store.unpublish(&row.slug, row.revision)?;
+    h.state_mut().artifacts.loaded = None;
+    h.run_steps(3);
+    assert!(h.state().artifacts.looking.is_some());
+    h.get_by_label("Report");
+    disk.end()?;
+    let until = Instant::now() + Duration::from_secs(60);
+    while h.query_by_label("Report").is_some() {
+        assert!(Instant::now() < until, "the list was never read again");
+        std::thread::sleep(Duration::from_millis(10));
+        h.step();
+    }
+    h.get_by_label("Notes");
     Ok(())
 }

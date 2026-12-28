@@ -846,6 +846,8 @@ mod tests {
             h.run_steps(2);
             h.key_press(egui::Key::Enter);
             h.run_steps(4);
+            // The menu says it once it is saved.
+            crate::job::calm::settle(h);
         };
         choose(&mut h, "Pin");
         choose(&mut h, "Unpin");

@@ -161,8 +161,16 @@ fn a_file_opened_anyway_takes_no_edits_and_still_follows_the_disk() -> io::Resul
     h.state_mut().explorer.as_mut().unwrap().reload()?;
     assert!(active(&h).text.starts_with("next"));
     // One that nobody wrote is not decoded again for a change elsewhere.
-    let explorer = h.state_mut().explorer.as_mut().unwrap();
-    assert!(explorer.documents.last().unwrap().untouched(&explorer.root));
+    let until = Instant::now() + Duration::from_secs(90);
+    loop {
+        refresh(&mut h)?;
+        let explorer = h.state().explorer.as_ref().unwrap();
+        if active(&h).look().run(&explorer.root).is_none() {
+            break;
+        }
+        assert!(Instant::now() < until, "it is read again and again");
+        std::thread::sleep(Duration::from_millis(20));
+    }
     // Once the editor can read it, it is a document like any other.
     click_source(&mut h, "wide.txt");
     h.run_steps(4);

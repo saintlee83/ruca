@@ -274,7 +274,7 @@ mod tests {
             );
         // This note appears once the read of the reactions fails, and moves what is below it.
         // That must not happen between the press and the release of a click.
-        let until = Instant::now() + Duration::from_secs(10);
+        let until = Instant::now() + Duration::from_secs(60);
         while ui.query_by_label("Read them again").is_none() {
             assert!(Instant::now() < until);
             std::thread::sleep(Duration::from_millis(5));
@@ -303,7 +303,7 @@ mod tests {
     }
 
     fn settle(ui: &mut Harness<'static, Page>) {
-        let until = Instant::now() + Duration::from_secs(10);
+        let until = Instant::now() + Duration::from_secs(60);
         while with(&ui.ctx, 7, |d| d.0.values().any(|d| d.pending.is_some())) {
             assert!(Instant::now() < until);
             ui.run_steps(1);

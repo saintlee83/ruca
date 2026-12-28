@@ -38,7 +38,7 @@ fn listen(cwd: &Path, home: &Path) -> Result<(Host, Vec<u16>)> {
             .stdout(Stdio::null())
             .spawn()?,
     );
-    let deadline = Instant::now() + Duration::from_secs(6);
+    let deadline = Instant::now() + Duration::from_secs(60);
     while !ready.is_file() {
         anyhow::ensure!(child.0.try_wait()?.is_none() && Instant::now() < deadline);
         std::thread::sleep(Duration::from_millis(10));

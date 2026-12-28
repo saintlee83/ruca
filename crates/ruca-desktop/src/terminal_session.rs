@@ -97,6 +97,8 @@ struct Titles(
     /// Whether a program follows the focus (1004) or the colors (2031), or may do so.
     bool,
     Pictures,
+    /// Whether the shell of `after_setup` said that the script is over and the agent begins.
+    bool,
 );
 
 impl Callbacks for Titles {
@@ -134,6 +136,7 @@ impl Callbacks for Titles {
                     _ => None,
                 };
             }
+            [b"7501", b"setup=over"] => self.10 = true,
             [b"7501", body] => {
                 if let Some(state) = agent_report::from_terminal(body) {
                     self.7 = state.map(|state| (state, true));
@@ -268,6 +271,11 @@ impl Attachment {
     /// Whoever said it is gone, or was not that agent.
     pub fn forget_said(&mut self) {
         self.parser.callbacks_mut().7 = None;
+    }
+
+    /// Whether a setup script ran to its end here and its agent began.
+    pub fn setup_over(&self) -> bool {
+        self.parser.callbacks().10
     }
 
     /// Prefer the owner's current state over the limited replay horizon.

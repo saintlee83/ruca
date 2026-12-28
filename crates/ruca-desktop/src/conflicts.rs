@@ -231,7 +231,7 @@ impl Shown {
                         found = split.found;
                     }
                 }
-                Ok((document.text, found))
+                Ok((document.text.into(), found))
             }
             Err(_) if meta.is_symlink() => {
                 Err("This is a link, which has no text to compare.".into())
@@ -359,7 +359,7 @@ impl Act {
                 if document.text != *text {
                     return Err(changed());
                 }
-                document.text = settle(text, &region, take);
+                document.text = settle(text, &region, take).into();
                 document.save(&root)
             }
             (Self::Settle(..), Err(_)) => Err(changed()),

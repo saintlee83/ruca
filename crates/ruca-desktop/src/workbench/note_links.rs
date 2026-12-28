@@ -119,7 +119,7 @@ impl Desktop {
         let note = headings.note.clone();
         let mut open = explorer.documents.iter();
         let draft = open.find(|doc| doc.path == note && doc.dirty());
-        let (draft, root) = (draft.map(|doc| doc.text.clone()), explorer.root.clone());
+        let (draft, root) = (draft.map(|doc| doc.text.to_string()), explorer.root.clone());
         headings.reading = Some(Job::start(ctx, move || {
             let text = match draft {
                 Some(text) => text,

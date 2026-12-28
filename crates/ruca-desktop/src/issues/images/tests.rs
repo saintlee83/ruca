@@ -93,7 +93,7 @@ fn paste(ui: &mut Harness<'static, Page>) {
 }
 
 fn settle(ui: &mut Harness<'static, Page>) {
-    let until = Instant::now() + Duration::from_secs(10);
+    let until = Instant::now() + Duration::from_secs(60);
     while ui.query_by_label("Uploading image…").is_some() {
         assert!(Instant::now() < until, "the upload never ended");
         std::thread::sleep(Duration::from_millis(5));

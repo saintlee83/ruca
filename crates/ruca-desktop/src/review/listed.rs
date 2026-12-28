@@ -106,6 +106,7 @@ impl Listed {
                 shown.extend(files.map(|path| (path.clone(), group.view)));
             }
             self.picked.retain(|picked| shown.contains(picked));
+            self.anchor.take_if(|last| !shown.contains(last));
         }
         self.key = Some(key);
         self.count();

@@ -679,11 +679,6 @@ impl<'a> Shaper<'a> {
     }
 }
 
-/// Whether an image stands in the text as a tag of HTML. One of Markdown asks for no size.
-pub(crate) fn is_tag(link_type: LinkType, id: &str) -> bool {
-    link_type == LinkType::Inline && !id.is_empty()
-}
-
 /// The points or the percentage at the start of a length, or nothing.
 fn length(value: &str) -> String {
     let value = value.trim();

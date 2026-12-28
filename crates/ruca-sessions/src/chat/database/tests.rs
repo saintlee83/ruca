@@ -547,11 +547,12 @@ fn chats_made_meanwhile_are_in_one_file_or_the_other() -> io::Result<()> {
         for _ in 0..3 {
             scope.spawn(|| {
                 while !done.load(Ordering::Relaxed) {
-                    let id = store
-                        .chats()
-                        .and_then(|chats| chats.create(root.path(), Provider::Claude))
-                        .unwrap();
-                    made.lock().unwrap().push(id);
+                    let chats = store.chats();
+                    match chats.and_then(|chats| chats.create(root.path(), Provider::Claude)) {
+                        Ok(id) => made.lock().unwrap().push(id),
+                        // On a slow disk the others can take longer than SQLite waits.
+                        Err(e) => assert!(e.to_string().contains("database is locked"), "{e}"),
+                    }
                     thread::sleep(Duration::from_millis(3));
                 }
             });
@@ -559,7 +560,9 @@ fn chats_made_meanwhile_are_in_one_file_or_the_other() -> io::Result<()> {
         let until = Instant::now() + Duration::from_secs(90);
         let kept = loop {
             match store.set_chats_aside() {
-                Err(e) if e.kind() == io::ErrorKind::WouldBlock && Instant::now() < until => {}
+                Err(e) if e.kind() == io::ErrorKind::WouldBlock && Instant::now() < until => {
+                    thread::sleep(Duration::from_millis(20));
+                }
                 kept => break kept,
             }
         };

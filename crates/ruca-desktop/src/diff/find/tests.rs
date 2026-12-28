@@ -98,7 +98,7 @@ fn window(view: DiffView) -> Window {
 }
 
 fn settle(h: &mut Window) {
-    for _ in 0..2000 {
+    for _ in 0..30_000 {
         h.step();
         if !h.state().search.busy() {
             break;

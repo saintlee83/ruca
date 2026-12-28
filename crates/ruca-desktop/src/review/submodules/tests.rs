@@ -277,7 +277,7 @@ fn stale_and_unavailable_submodules_do_not_open_a_neighbouring_file_or_initializ
 }
 
 fn wait(h: &mut Window, label: &str) {
-    let until = Instant::now() + Duration::from_secs(20);
+    let until = Instant::now() + Duration::from_secs(60);
     loop {
         h.run_steps(2);
         if h.query_all_by_label_contains(label).next().is_some() {

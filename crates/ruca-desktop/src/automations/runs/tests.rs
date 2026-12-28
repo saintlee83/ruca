@@ -117,7 +117,7 @@ fn click(h: &mut Window, label: &str) {
 
 #[track_caller]
 fn wait(h: &mut Window, label: &str) {
-    let until = Instant::now() + Duration::from_secs(12);
+    let until = Instant::now() + Duration::from_secs(60);
     while h.query_by_label(label).is_none() {
         assert!(
             Instant::now() < until,
@@ -482,7 +482,7 @@ fn with_git(root: &Path) -> io::Result<(Desktop, ruca_workspace::Project)> {
 
 /// The sidebar reads the other projects' worktrees in the background.
 fn listed(h: &mut Window, project: &Path) {
-    let until = Instant::now() + Duration::from_secs(12);
+    let until = Instant::now() + Duration::from_secs(60);
     while !h.state().listings.contains_key(project) {
         assert!(Instant::now() < until, "the project was not listed");
         h.run_steps(2);

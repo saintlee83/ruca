@@ -34,7 +34,7 @@ fn three(root: &Path) -> io::Result<(Window, [Uuid; 3])> {
 }
 
 fn button(h: &mut Window, bot: &str, button: PointerButton, modifiers: Modifiers) {
-    h.run_steps(2);
+    crate::job::calm::settle(h);
     let pos = h.get_by_label(bot).rect().center();
     press_at(h, pos, button, modifiers);
 }

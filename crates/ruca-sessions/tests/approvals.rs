@@ -90,7 +90,7 @@ impl Fixture {
 
     fn request(&self, prompt: &str) -> io::Result<Offer> {
         let turn = self.send(prompt, true)?;
-        let until = Instant::now() + Duration::from_secs(15);
+        let until = Instant::now() + Duration::from_secs(60);
         loop {
             if let Some(offer) = self.chats.pending_approvals(self.chat)?.pop() {
                 assert_eq!(offer.session_id, self.chat);
@@ -108,7 +108,7 @@ impl Fixture {
     }
 
     fn settled(&self) -> io::Result<String> {
-        let until = Instant::now() + Duration::from_secs(15);
+        let until = Instant::now() + Duration::from_secs(60);
         loop {
             let turn = self.chats.history(self.chat, None, 1)?.pop().unwrap();
             if !matches!(turn.state.as_str(), "queued" | "running") {

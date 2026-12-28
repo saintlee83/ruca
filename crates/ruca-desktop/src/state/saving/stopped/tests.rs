@@ -397,7 +397,8 @@ fn window_as_is(root: &Path) -> io::Result<Window> {
             app,
         );
     crate::configure_style(&h.ctx);
-    h.run_steps(3);
+    // The window before this one can still be making the chats, which one page covers until then.
+    crate::job::calm::settle(&mut h);
     Ok(h)
 }
 

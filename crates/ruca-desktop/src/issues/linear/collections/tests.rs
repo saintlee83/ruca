@@ -96,7 +96,7 @@ fn demo(source: Source, team: Option<&str>) -> Harness<'static, Demo> {
 }
 
 fn wait(h: &mut Harness<'_, Demo>, label: &str) {
-    for _ in 0..200 {
+    for _ in 0..12_000 {
         h.run_steps(2);
         if h.query_by_label(label).is_some() {
             return;

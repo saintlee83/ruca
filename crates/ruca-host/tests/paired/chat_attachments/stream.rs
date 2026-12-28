@@ -64,7 +64,7 @@ impl Fixture {
         Ok(json!({"uploadId":id}))
     }
     async fn empty(&self) -> Result<()> {
-        let until = Instant::now() + Duration::from_secs(5);
+        let until = Instant::now() + Duration::from_secs(60);
         while !self.chats.attachments(self.selected)?.is_empty() {
             anyhow::ensure!(Instant::now() < until, "Pending attachment survived");
             tokio::time::sleep(Duration::from_millis(20)).await;

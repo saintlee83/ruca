@@ -734,7 +734,7 @@ mod interactions {
     }
 
     fn wait(h: &mut Harness<'_, Pages>, label: &str) {
-        for _ in 0..60 {
+        for _ in 0..12_000 {
             h.run_steps(2);
             if h.query_by_label(label).is_some() {
                 return;

@@ -239,7 +239,7 @@ impl Desktop {
             workspace: workspace.clone(),
             note: note.to_owned(),
             field,
-            text: doc.text.clone(),
+            text: doc.text.to_string(),
             place: Some(if replaced { selected } else { caret..caret }),
             job: Job::start(ctx, move || {
                 let (mut links, mut files, mut errors) = (vec![], vec![], vec![]);

@@ -12,6 +12,7 @@ use super::{
     Path, egui,
     note_links::{NoteIndex, Offer},
 };
+use crate::document::Text;
 use egui::{
     Context, Event, EventFilter, Id, ImeEvent, Key, TextEdit, Ui,
     text::{CCursor, CCursorRange},
@@ -151,7 +152,7 @@ fn copied_line() -> Id {
 
 /// Does the keys of this frame that are not left to the field. Tells whether one was an edit.
 /// Of a text that is `read_only` they can only copy and select.
-pub(super) fn keys(ui: &mut Ui, id: Id, path: &Path, text: &mut String, read_only: bool) -> bool {
+pub(super) fn keys(ui: &mut Ui, id: Id, path: &Path, text: &mut Text, read_only: bool) -> bool {
     let kept = id.with("typing");
     let state = ui.data_mut(|d| d.remove_temp::<State>(kept));
     // Behind a dialog the keys are the dialog's, whose Enter must not be lost.
@@ -356,7 +357,7 @@ pub(super) fn moved(at: usize, range: &Range<usize>, length: usize) -> usize {
 
 /// Puts `with` in the place of `range`, which nobody typed, as a step of the field's own undo.
 /// The caret goes behind it if it was there.
-pub(super) fn insert(ctx: &Context, id: Id, text: &mut String, range: Range<usize>, with: &str) {
+pub(super) fn insert(ctx: &Context, id: Id, text: &mut Text, range: Range<usize>, with: &str) {
     let before = caret(ctx, id, text);
     let [anchor, head] =
         [before.secondary, before.primary].map(|c| moved(byte(text, c.index), &range, with.len()));
@@ -374,7 +375,7 @@ pub(super) fn insert(ctx: &Context, id: Id, text: &mut String, range: Range<usiz
 pub(crate) fn change(
     ctx: &Context,
     id: Id,
-    text: &mut String,
+    text: &mut Text,
     changes: Vec<(Range<usize>, String)>,
     select: Option<Range<usize>>,
 ) -> bool {
@@ -456,7 +457,7 @@ fn caret(ctx: &Context, id: Id, text: &str) -> CCursorRange {
 }
 
 impl Aid {
-    fn run(self, ui: &Ui, id: Id, path: &Path, text: &mut String, state: &mut State) -> Done {
+    fn run(self, ui: &Ui, id: Id, path: &Path, text: &mut Text, state: &mut State) -> Done {
         if self == Self::Backspace && state.pairs.is_empty() {
             return Done::Left;
         }
@@ -599,10 +600,12 @@ impl Aid {
 
 /// Does `edit` as one step of the field's own undo, and selects what it says, from its end if
 /// `backwards`. Tells whether the text is another one now.
-fn apply(ctx: &Context, id: Id, text: &mut String, edit: Edit, backwards: bool) -> bool {
+fn apply(ctx: &Context, id: Id, text: &mut Text, edit: Edit, backwards: bool) -> bool {
     let same = text[edit.range.clone()] == edit.with;
-    let old = (caret(ctx, id, text), text.clone());
-    text.replace_range(edit.range, &edit.with);
+    let old = (caret(ctx, id, text), text.to_string());
+    if !same {
+        text.replace_range(edit.range, &edit.with);
+    }
     let [start, end] =
         [edit.select.start, edit.select.end].map(|at| CCursor::new(text[..at].chars().count()));
     let after = if backwards {
@@ -613,7 +616,7 @@ fn apply(ctx: &Context, id: Id, text: &mut String, edit: Edit, backwards: bool) 
     let mut field = TextEdit::load_state(ctx, id).unwrap_or_default();
     field.cursor.set_char_range(Some(after));
     if !same {
-        let new = (after, text.clone());
+        let new = (after, text.to_string());
         // shortcut: copies up to a hundred texts, 6 ms at 1 MB and 40 ms at 4 MB. Keep the
         // changes only once larger files can be edited.
         let mut undo = field.undoer();

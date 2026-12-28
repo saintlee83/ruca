@@ -32,7 +32,7 @@ fn reopen(h: Harness<'_, Desktop>) -> io::Result<Harness<'static, Desktop>> {
         .with_size(crate::egui::vec2(1280., 800.))
         .build_state(|ctx, app: &mut Desktop| app.show(ctx), Desktop::new(store)?);
     crate::configure_style(&h.ctx);
-    h.run_steps(3);
+    crate::job::calm::settle(&mut h);
     refresh(&mut h);
     Ok(h)
 }

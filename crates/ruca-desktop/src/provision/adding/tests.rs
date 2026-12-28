@@ -169,7 +169,7 @@ fn a_bare_repository_is_opened_to_make_worktrees_of_it() -> io::Result<()> {
     let ctx = h.ctx.clone();
     h.state_mut().add_projects(&ctx, vec![folder.clone()]);
     tests::until(&mut h, |app| {
-        app.adding.jobs.is_empty() && app.listings.values().any(|l| l.bare.is_some())
+        app.adding.jobs.is_empty() && app.listings.values().any(|l| l.bare)
     });
     let app = h.state();
     let project = app.project.clone().unwrap();

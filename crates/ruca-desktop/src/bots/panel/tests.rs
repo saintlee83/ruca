@@ -3,7 +3,7 @@ use super::*;
 use crate::{
     bots::{
         HOME, Visit,
-        tests::{Window, needs_item, pressed, question, setup, wait},
+        tests::{Window, needs_item, pressed, pressed_at_once, question, setup, wait},
     },
     shortcuts::Command,
     tabs::Tab,
@@ -455,7 +455,8 @@ fn closing_the_sidebar_while_the_bot_is_looked_up_is_remembered() -> io::Result<
         Ok(Some(one))
     }));
     h.state_mut().right_sidebar_open = true;
-    pressed(&mut h, "Toggle right sidebar");
+    h.run_steps(2);
+    pressed_at_once(&mut h, "Toggle right sidebar");
     assert!(h.state().bot_list.panel.closed.is_empty());
     drop(answer);
     wait(&mut h, |h| h.state().bot_list.panel.looking.is_none());

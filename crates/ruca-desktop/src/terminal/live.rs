@@ -620,6 +620,60 @@ fn only_a_line_for_the_agent_s_prompt_becomes_the_title() -> io::Result<()> {
     Ok(())
 }
 
+#[test]
+fn comments_are_sent_once_and_chosen_again_when_the_setup_before_their_agent_fails()
+-> io::Result<()> {
+    use crate::pulls::{chosen, taken};
+    let root = tempfile::tempdir()?;
+    let store = Store::at(&root.path().join("profile"))?;
+    let ctx = egui::Context::default();
+    let start = |setup: &str, agent: &[&str]| -> io::Result<(Stop, Terminal)> {
+        let argv = agent.iter().map(Into::into).collect();
+        let setup = format!("printf waiting; read -r _; {setup}");
+        let argv = crate::after_setup(&setup, argv);
+        let session = Stop(store.start(root.path(), &argv, &std::env::current_exe()?)?);
+        let mut pane = Terminal::attach(store.open(session.0.id())?)?;
+        pane.started_with(&argv);
+        pane.quotes(taken(&ctx));
+        // Nobody can send them a second time while the script runs.
+        assert_eq!(chosen(&ctx), 0);
+        until(&mut pane, "waiting");
+        assert_eq!(chosen(&ctx), 0);
+        Ok((session, pane))
+    };
+    // An agent that says nothing of itself, and ends at once.
+    let agent = ["/bin/sh", "-c", "read -r _"];
+    let missing = root.path().join("missing");
+    // The program in a script can frame its pastes, too.
+    let broken = "printf '\\033[?2004hbroken'; exit 3";
+    for (setup, agent, left) in [
+        ("printf made", &agent[..], 0),
+        (broken, &agent, 1),
+        ("printf made", &[missing.to_str().unwrap()], 1),
+    ] {
+        let (_session, mut pane) = start(setup, agent)?;
+        pane.send_input(b"\r")?;
+        if left == 0 {
+            wait(|| {
+                pane.poll();
+                pane.quoted.is_none()
+            });
+            pane.send_input(b"\r")?;
+        }
+        wait(|| {
+            pane.poll();
+            pane.ended
+        });
+        drop(pane);
+        assert_eq!(chosen(&ctx), left, "{setup} {agent:?}");
+    }
+    // One that is closed while the script runs.
+    let (_session, pane) = start("printf made", &agent)?;
+    drop(pane);
+    assert_eq!(chosen(&ctx), 1);
+    Ok(())
+}
+
 /// A pane of `width` by 300 in a window of its own, and what was opened from it.
 fn drawn(
     pane: Terminal,

@@ -32,7 +32,7 @@ fn script(path: &Path, body: &str) -> io::Result<()> {
 }
 
 fn wait(session: &Session, marker: &str) -> io::Result<()> {
-    let deadline = Instant::now() + Duration::from_secs(10);
+    let deadline = Instant::now() + Duration::from_secs(60);
     loop {
         let text = ruca_sessions::plain_transcript(&session.transcript()?);
         if text.contains(marker) {

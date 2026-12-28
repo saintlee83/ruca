@@ -99,4 +99,9 @@ fn a_run_of_picked_files_is_all_that_is_between_its_ends() {
     assert!(list.picked.is_empty());
     list.pick(1, 6, true);
     assert_eq!(list.picked.len(), 4);
+    // No run begins at a file that left the section meanwhile, as a staged one does.
+    refresh(&mut list, "nothing");
+    refresh(&mut list, "000/");
+    list.pick(1, 9, true);
+    assert_eq!(list.picked.len(), 1);
 }

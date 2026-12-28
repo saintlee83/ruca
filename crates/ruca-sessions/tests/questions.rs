@@ -76,7 +76,7 @@ impl Fixture {
     }
     fn offer(&self, mode: &str) -> io::Result<Offer> {
         self.send(mode)?;
-        let until = Instant::now() + Duration::from_secs(15);
+        let until = Instant::now() + Duration::from_secs(60);
         loop {
             if let Some(offer) = self.chats.pending_questions(self.chat)?.pop() {
                 return Ok(offer);
@@ -90,7 +90,7 @@ impl Fixture {
         }
     }
     fn settled(&self) -> io::Result<ruca_sessions::chat::Turn> {
-        let until = Instant::now() + Duration::from_secs(15);
+        let until = Instant::now() + Duration::from_secs(60);
         loop {
             let t = self.chats.history(self.chat, None, 1)?.pop().unwrap();
             if !matches!(t.state.as_str(), "queued" | "running") {

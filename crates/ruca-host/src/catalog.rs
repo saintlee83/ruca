@@ -221,7 +221,7 @@ fn reference_workspace(
     let mut matches = Vec::new();
     let mut unscanned = false;
     for p in store.list().map_err(|_| IO)? {
-        let rows = match p.path.try_exists() {
+        let rows = match ruca_workspace::reach::there(&p.path) {
             Ok(false) => continue,
             Ok(true) => store.partition_workspaces(&p),
             Err(e) => Err(e),

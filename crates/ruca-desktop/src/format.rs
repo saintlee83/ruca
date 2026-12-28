@@ -148,7 +148,7 @@ impl Desktop {
         self.formatting
             .retain(|other| other.path != path || other.workspace != *workspace);
         let (store, project) = (self.store.clone(), project.path.clone());
-        let (folder, file, text) = (workspace.clone(), path.to_owned(), doc.text.clone());
+        let (folder, file, text) = (workspace.clone(), path.to_owned(), doc.text.to_string());
         self.formatting.push(Formatting {
             workspace: workspace.clone(),
             path: path.to_owned(),

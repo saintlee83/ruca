@@ -6,7 +6,7 @@ use super::{
     bot_cards::Target,
     controls, decided,
     edit_cards::{EditCards, Place, flip, landed},
-    egui, hidden, listed, message,
+    egui, find, hidden, listed, message,
     outputs::Outputs,
     pictures::{Pictures, Scope},
     step_line,
@@ -143,6 +143,9 @@ pub(super) struct Steps<'a> {
     pub action: &'a mut Option<FileAction>,
     pub pictures: &'a mut Pictures,
     pub assets: Option<Scope<'a>>,
+    pub find: &'a mut find::Find,
+    /// The part of the notices among them in Find, and the first of the steps.
+    pub notices: (usize, usize),
 }
 
 fn status(state: State) -> &'static str {
@@ -391,7 +394,14 @@ impl Steps<'_> {
                     *self.action = Some(open);
                 }
             } else if step.notice.is_some() {
-                decided::row(ui, step);
+                if place.len() == 1 {
+                    let (part, first) = self.notices;
+                    let earlier = &self.turn.steps[first..index];
+                    let turn = self.turn.number;
+                    self.find.notice(ui, turn, part, earlier, step);
+                } else {
+                    decided::row(ui, step);
+                }
             } else if step.action == steps::MESSAGE {
                 self.words(ui, step.detail.as_deref().unwrap_or(""), place);
             } else {

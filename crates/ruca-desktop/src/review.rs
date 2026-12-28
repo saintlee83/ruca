@@ -2232,7 +2232,8 @@ impl Review {
                             }
                             return;
                         }
-                        // Orca's bulk bar for the changes picked.
+                        // Orca's bulk bar for the changes picked. What was staged or unstaged is not in
+                        // its section any more, and so not picked. What was not stays picked.
                         if !self.listed.picked.is_empty() {
                             let [to_stage, to_unstage] = self.listed.bulk;
                             // A renamed file has two.
@@ -2244,13 +2245,11 @@ impl Review {
                                     && ui.add_enabled(!working, egui::Button::new(format!("Stage ({to_stage})"))).clicked()
                                 {
                                     request = Some(Op::Stage(paths(ChangeView::Unstaged)));
-                                    clear_picked = true;
                                 }
                                 if to_unstage > 0
                                     && ui.add_enabled(!working, egui::Button::new(format!("Unstage ({to_unstage})"))).clicked()
                                 {
                                     request = Some(Op::Unstage(paths(ChangeView::Staged)));
-                                    clear_picked = true;
                                 }
                                 if controls::small_icon_button(ui, Icon::Close, "Clear selection").clicked() {
                                     clear_picked = true;

@@ -79,6 +79,28 @@ impl Terminal {
         }
     }
 
+    /// Lets go of the chosen comments that the prompt of its launch command quotes. Behind a setup
+    /// script the agent gets that later, or never if the script fails: then they are chosen again.
+    pub(crate) fn quotes(&mut self, taken: crate::pulls::Taken) {
+        let argv = self.argv.as_deref().unwrap_or_default();
+        if crate::without_setup(argv) == argv {
+            taken.done();
+        } else {
+            self.quoted = Some(taken.hold());
+        }
+    }
+
+    /// What the program printed before its end is read before that is told.
+    pub(super) fn let_go(&mut self) {
+        if self.session.setup_over() {
+            if let Some(held) = self.quoted.take() {
+                held.done();
+            }
+        } else if self.ended {
+            self.quoted = None;
+        }
+    }
+
     /// Another program sent what came last.
     pub(super) fn work_is_not_the_user_s(&mut self) {
         if let Asked::Line(Some((_, own))) = &mut self.asked {

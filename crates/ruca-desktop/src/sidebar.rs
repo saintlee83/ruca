@@ -430,9 +430,10 @@ pub(crate) type Rows = (Vec<Workspace>, Vec<Workspace>);
 pub(crate) struct Listing {
     pub(crate) workspaces: Vec<Workspace>,
     pub(crate) archived: Vec<Workspace>,
-    /// Set for a bare repository, which has no main checkout: what its `orca.yaml` says, as only
-    /// Git can read it there.
-    pub(crate) bare: Option<Result<Hooks, String>>,
+    /// A bare repository has no main checkout.
+    pub(crate) bare: bool,
+    /// What the `orca.yaml` of a Git project said.
+    pub(crate) hooks: Option<Result<Hooks, String>>,
     pub(crate) metadata: BTreeMap<PathBuf, Metadata>,
     /// The open pull requests of the project's GitHub repository and when they were read.
     /// A project without one, or one that could not be asked, has none.
@@ -4395,6 +4396,7 @@ impl Desktop {
                 self.settings.hidden_projects.retain(|p| *p != key);
                 self.settings.project_filter.retain(|p| *p != key);
                 self.search.forget(&project.path);
+                self.not_to(ctx, &project.path);
                 self.next = Some(Navigation::Refresh);
             }),
             Some(prompt @ (Prompt::Trash { .. } | Prompt::TrashMany { .. })) => {
@@ -4452,9 +4454,9 @@ impl Desktop {
                 .store
                 .agents_ask_trust(&project.path)
                 .unwrap_or_default(),
-            bare: match self.answers(&project) {
-                Ok(()) => project.is_bare(),
-                Err(_) => (self.listings.get(&project.path)).is_some_and(|l| l.bare.is_some()),
+            bare: match self.listings.get(&project.path) {
+                Some(listing) if listing.hooks.is_some() => listing.bare,
+                _ => self.answers(&project).is_ok() && project.is_bare(),
             },
             project,
             saved: None,

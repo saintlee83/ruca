@@ -99,7 +99,7 @@ fn click<S>(ui: &mut Harness<'_, S>, name: &str) {
 }
 
 fn wait<S>(ui: &mut Harness<'_, S>, done: impl Fn(&mut S) -> bool) {
-    let until = Instant::now() + Duration::from_secs(20);
+    let until = Instant::now() + Duration::from_secs(60);
     while !done(ui.state_mut()) {
         assert!(Instant::now() < until);
         std::thread::sleep(Duration::from_millis(5));

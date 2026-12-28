@@ -473,7 +473,7 @@ impl Desktop {
                 let title = Field::of(command.title());
                 let hit = Hit::of(query, &[(&title, Place::Name)])?;
                 let action = Action::Command(command, keys);
-                self.palette_lists(command)
+                self.palette_lists(ctx, command)
                     .then_some((hit.intent(), action))
             });
         let settings = SETTINGS.iter().filter_map(|setting| {

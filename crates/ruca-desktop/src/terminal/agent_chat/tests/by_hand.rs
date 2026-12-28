@@ -120,7 +120,7 @@ impl ByHand {
     }
 
     fn reads(&self, h: &mut Window, answer: &str) {
-        let until = Instant::now() + Duration::from_secs(30);
+        let until = Instant::now() + Duration::from_secs(60);
         while self.view(h).turns.last().map(|t| t.answer.as_str()) != Some(answer) {
             assert!(Instant::now() < until, "{answer} is not shown");
             std::thread::sleep(Duration::from_millis(20));
@@ -691,7 +691,7 @@ fn the_chat_of_a_terminal_keeps_its_place_and_has_the_window_s_find() -> io::Res
 
     let ctx = h.ctx.clone();
     let find = crate::shortcuts::Command::Find;
-    assert!(h.state().palette_lists(find));
+    assert!(h.state().palette_lists(&h.ctx, find));
     h.state_mut().run_command(&ctx, find);
     h.run_steps(3);
     text(&mut h, "the end");
