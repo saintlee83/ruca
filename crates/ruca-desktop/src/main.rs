@@ -254,7 +254,9 @@ fn run_desktop(
             // Full screen would switch to the window's own space.
             desktop.fullscreen_pending &= !background;
             desktop.prepare_window(&cc.egui_ctx);
-            desktop.updated_on_disk = updated_on_disk::Watch::of(program);
+            // Work on Ruca replaces a debug build all the time.
+            let watched = program.filter(|_| !cfg!(debug_assertions));
+            desktop.updated_on_disk = updated_on_disk::Watch::of(watched);
             if !cfg!(windows) {
                 ruca_sessions::chat::shell_env::choose(&desktop.settings.chat_shell_variables);
                 let ctx = cc.egui_ctx.clone();

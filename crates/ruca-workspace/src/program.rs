@@ -45,17 +45,43 @@ fn own() -> io::Result<&'static Path> {
     Ok(OWN.get_or_init(|| own))
 }
 
+/// Whether `file` belongs neither to the system nor to an owner of one of `known`.
+#[cfg(target_os = "linux")]
+fn foreign(file: &Path, known: [&str; 2]) -> io::Result<bool> {
+    use std::os::unix::fs::MetadataExt;
+    // Of a link itself: whoever made it chose where it leads.
+    let owner = fs::symlink_metadata(file)?.uid();
+    let owns = |path| fs::metadata(path).is_ok_and(|meta| meta.uid() == owner);
+    Ok(owner != 0 && !known.into_iter().any(owns))
+}
+
 /// The program to start for work in the background: the file this process was started from, or what
 /// an upgrade put in its place.
 pub fn path() -> io::Result<PathBuf> {
-    there(own()?)
+    let path = there(own()?)?;
+    // In a folder for everybody, as `/tmp`, another user can take the name once the program is gone.
+    // The two are this user, and the file that runs, also a deleted one.
+    #[cfg(target_os = "linux")]
+    if foreign(&path, ["/proc/self", "/proc/self/exe"])? {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            format!(
+                "The program at {} belongs to another user and is not the one Ruca was started \
+                 from. Quit Ruca and install it again.",
+                path.display()
+            ),
+        ));
+    }
+    Ok(path)
 }
 
 /// An AppImage runs from a mounted copy of its content, which an upgrade does not reach. The
-/// variables also reach a Ruca that another AppImage started.
+/// variables also reach a Ruca that another AppImage started, and anybody can set them: only the
+/// content of an image has `AppRun` at its top.
 fn package(own: &Path, folder: Option<PathBuf>, image: Option<PathBuf>) -> Option<PathBuf> {
     let folder = folder?.canonicalize().ok()?;
-    image.filter(|_| own.starts_with(folder))
+    let runs = own.starts_with(&folder) && folder.join("AppRun").is_file();
+    image.filter(|image| runs && image.is_absolute())
 }
 
 fn installed_at() -> io::Result<PathBuf> {
@@ -68,7 +94,8 @@ fn installed_at() -> io::Result<PathBuf> {
 
 /// The program that a restart starts.
 pub fn installed() -> io::Result<PathBuf> {
-    there(&installed_at()?)
+    let at = installed_at()?;
+    if at == own()? { path() } else { there(&at) }
 }
 
 /// A new program that did not change for this long is taken for complete.
@@ -322,6 +349,28 @@ mod tests {
     }
 
     #[cfg(target_os = "linux")]
+    #[test]
+    fn a_program_that_another_user_put_there_is_not_started() -> io::Result<()> {
+        use std::os::unix::fs::{MetadataExt, symlink};
+        let temp = tempfile::tempdir()?;
+        let path = temp.path().join("ruca");
+        fs::write(&path, "")?;
+        if fs::metadata(&path)?.uid() == 0 {
+            return Ok(());
+        }
+        // Seen from root, which owns `/proc`, it is the file of somebody else.
+        let root = ["/proc", "/proc"];
+        assert!(foreign(&path, root)?);
+        assert!(!foreign(&path, ["/proc", "/proc/self"])?);
+        assert!(!foreign(&path, [path.to_str().unwrap(), "/proc"])?);
+        assert!(!foreign(Path::new("/proc/version"), ["/none", "/none"])?);
+        let link = temp.path().join("link");
+        symlink("/proc/version", &link)?;
+        assert!(foreign(&link, root)?);
+        Ok(())
+    }
+
+    #[cfg(target_os = "linux")]
     const UPGRADED: &str = "RUCA_TEST_UPGRADED_PROGRAM";
 
     /// The process of the next test, which was replaced once its input ends.
@@ -367,9 +416,15 @@ mod tests {
     fn an_app_image_is_only_the_one_that_ruca_runs_from() -> io::Result<()> {
         let temp = tempfile::tempdir()?;
         let mount = temp.path().canonicalize()?;
-        let image = Some(PathBuf::from("Ruca.AppImage"));
+        let image = Some(mount.join("Ruca.AppImage"));
         let own = mount.join("usr/lib/ruca/ruca-desktop");
+        // A folder above an installed Ruca is no image.
+        assert_eq!(package(&own, Some(mount.clone()), image.clone()), None);
+        fs::write(mount.join("AppRun"), "")?;
         assert_eq!(package(&own, Some(mount.clone()), image.clone()), image);
+        // It would be looked for on the search path.
+        let relative = Some(PathBuf::from("Ruca.AppImage"));
+        assert_eq!(package(&own, Some(mount.clone()), relative), None);
         assert_eq!(
             package(Path::new("/usr/lib/ruca"), Some(mount), image.clone()),
             None
