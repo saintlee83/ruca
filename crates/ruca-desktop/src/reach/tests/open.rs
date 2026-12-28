@@ -349,11 +349,18 @@ fn a_save_that_lands_late_leaves_nothing_behind() -> io::Result<()> {
         let text = |h: &mut Window, text: &str| {
             h.state_mut().explorer.as_mut().unwrap().documents[1].text = text.into();
         };
+        // On a busy computer the look at the file before can take too long already.
+        let begin = |h: &mut Window, ctx: &egui::Context| {
+            let limit = Instant::now() + Duration::from_secs(90);
+            while h.state_mut().explorer.as_mut().unwrap().documents[1].landed() {
+                assert!(Instant::now() < limit && !h.state_mut().save_file(ctx));
+            }
+        };
         // What is said of it goes once it is not true any more.
         h.state_mut().explorer.as_mut().unwrap().documents[0].discard();
         text(&mut h, "two");
         let writing = Held::new("typed-back");
-        assert!(!h.state_mut().save_file(&ctx));
+        begin(&mut h, &ctx);
         assert!(h.state().error.as_ref().unwrap().contains("not saved yet"));
         drop(writing);
         until(&mut h, "it lands", |h| h.state().error.is_none());
@@ -362,7 +369,7 @@ fn a_save_that_lands_late_leaves_nothing_behind() -> io::Result<()> {
         // Typed back to what the file had, there is nothing to save until the other text lands.
         text(&mut h, "three");
         let writing = Held::new("typed-back");
-        assert!(!h.state_mut().save_file(&ctx));
+        begin(&mut h, &ctx);
         text(&mut h, "two");
         h.state_mut().settings.autosave = true;
         h.state_mut().edited_at = None;

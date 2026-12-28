@@ -410,14 +410,6 @@ impl Desktop {
         (self.listed_owner(workspace))
             .is_some_and(|(project, _)| self.readings.silent(&project.path).is_some())
     }
-
-    /// Fails while the disk of the project does not answer, for what is read from it in a frame.
-    pub(crate) fn answers(&self, project: &Project) -> io::Result<()> {
-        match self.readings.silent(&project.path) {
-            Some(_) => Err(reach::no_answer(&project.path)),
-            None => reach::answers(&project.path),
-        }
-    }
 }
 
 #[cfg(all(test, unix))]

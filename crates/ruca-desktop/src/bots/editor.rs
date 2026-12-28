@@ -6,8 +6,9 @@ mod import;
 pub(super) use import::Find;
 
 use super::{
-    AUTOMATIONS, Desktop, TEMPLATES, Visit, controls, notifications::Notifications, theme,
+    AUTOMATIONS, BotPlace, Desktop, TEMPLATES, Visit, controls, notifications::Notifications, theme,
 };
+use crate::{job::Job, reach::glance};
 use eframe::egui::{self, RichText, Ui};
 use ruca_sessions::{
     Store, Uuid,
@@ -16,7 +17,7 @@ use ruca_sessions::{
         bots::{Bot, Role, agent::Edit, settings::Settings},
     },
 };
-use std::{io, path::PathBuf};
+use std::{io, path::PathBuf, sync::Arc, time::Duration};
 
 pub(crate) struct NewBot {
     /// The bot as it was when its editor opened, and the revision of its role.
@@ -32,6 +33,10 @@ pub(crate) struct NewBot {
     notifications: Notifications,
     import: Option<import::Taken>,
     switch: Option<agent::Switch>,
+    /// Until the disk of the folder has answered and the bot is there.
+    creating: Option<Job<Visit>>,
+    /// Goes with the draft: no bot is made after that.
+    open: Arc<()>,
     error: Option<String>,
 }
 
@@ -95,8 +100,38 @@ impl NewBot {
             notifications,
             import: None,
             switch: None,
+            creating: None,
+            open: Default::default(),
             error: None,
         })
+    }
+
+    fn start_creating(
+        &mut self,
+        ctx: &egui::Context,
+        sessions: &Store,
+        catalog: &ruca_workspace::Store,
+        place: BotPlace,
+    ) {
+        let (role, provider, settings) = (self.role(), self.provider, self.settings.clone());
+        let (sessions, catalog) = (sessions.clone(), catalog.clone());
+        let open = Arc::downgrade(&self.open);
+        self.error = None;
+        self.creating = Some(Job::start(ctx, move || {
+            let (_, workspace) = place.owner(&catalog)?;
+            if open.strong_count() == 0 {
+                return Err(io::Error::other("The dialog was closed."));
+            }
+            let chats = sessions.chats()?;
+            let id = chats.register_bot_with(&workspace, provider, role, &settings)?;
+            Ok(Visit::created(id, chats.bot(id)?.cwd))
+        }));
+    }
+
+    fn created(&mut self, limit: Duration) -> Option<io::Result<Visit>> {
+        let created = self.creating.as_ref()?.settle(limit)?;
+        self.creating = None;
+        Some(created)
     }
 
     pub(super) fn edits(&self, bot: Uuid) -> bool {
@@ -218,7 +253,8 @@ impl NewBot {
             (_, true) => "Edit bot",
             _ => "New bot",
         };
-        let saving = self.import.as_ref().is_some_and(import::Taken::saving);
+        let importing = self.import.as_ref().is_some_and(import::Taken::saving);
+        let saving = importing || self.creating.is_some();
         let (mut save, mut delete) = (false, false);
         // Undo stays with the fields of this bot.
         let bot = self.edit.as_ref().map(|(bot, _)| bot.id);
@@ -322,19 +358,20 @@ impl NewBot {
                         ui,
                         ready,
                         match title {
+                            _ if self.creating.is_some() => "Creating…",
                             "Edit bot" => "Save",
                             "Import bot" => "Import",
                             _ => "Create",
                         },
                     )
                     .clicked();
-                    if controls::ghost_button(ui, !saving, "Cancel").clicked() {
+                    if controls::ghost_button(ui, !importing, "Cancel").clicked() {
                         ui.close();
                     }
                     delete = editing && controls::ghost_button(ui, true, "Delete bot…").clicked();
                 });
             });
-        (save, delete, modal.should_close() && !saving)
+        (save, delete, modal.should_close() && !importing)
     }
 }
 
@@ -399,6 +436,8 @@ impl Desktop {
             notifications: Notifications::default(),
             import: None,
             switch: None,
+            creating: None,
+            open: Default::default(),
             error: None,
         });
     }
@@ -453,7 +492,9 @@ impl Desktop {
             &self.bot_providers(),
             &self.bot_places(),
         );
-        if close {
+        let created = draft.created(Duration::ZERO);
+        // One that is there by now is shown, also if the dialog was closed at that moment.
+        if close && !matches!(created, Some(Ok(_))) {
             return;
         }
         if delete && let Some(id) = draft.edit.as_ref().map(|(bot, _)| bot.id) {
@@ -463,6 +504,7 @@ impl Desktop {
             return;
         }
         let imported = draft.import.as_mut().and_then(import::Taken::saved);
+        let imported = imported.or(created);
         if !save && imported.is_none() {
             self.new_bot = Some(draft);
             return;
@@ -472,8 +514,8 @@ impl Desktop {
                 return imported.map(Some);
             }
             if draft.import.is_some() {
-                let (_, workspace) = self.bot_owner(&draft.folder)?;
-                draft.start_import(ctx, &self.sessions, workspace);
+                let place = self.bot_place(&draft.folder)?;
+                draft.start_import(ctx, &self.sessions, &self.store, place);
                 return Ok(None);
             }
             let chats = self.sessions.chats()?;
@@ -506,16 +548,18 @@ impl Desktop {
                 self.rename_home(before, &updated.role.name);
                 return Ok(None);
             }
-            let (_, workspace) = self.bot_owner(&draft.folder)?;
-            let id = chats.register_bot_with(&workspace, draft.provider, role, &draft.settings)?;
-            Ok(Some(Visit::created(id, chats.bot(id)?.cwd)))
+            let place = self.bot_place(&draft.folder)?;
+            draft.start_creating(ctx, &self.sessions, &self.store, place);
+            draft.created(glance()).transpose()
         })();
         match result {
             Err(error) => {
                 draft.error = Some(error.to_string());
                 self.new_bot = Some(draft);
             }
-            Ok(None) if draft.import.is_some() || draft.switch.is_some() => {
+            Ok(None)
+                if draft.import.is_some() || draft.switch.is_some() || draft.creating.is_some() =>
+            {
                 draft.error = None;
                 self.new_bot = Some(draft);
             }

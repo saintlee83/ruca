@@ -1,8 +1,8 @@
 //! Folders being added as projects, each on its own, and what became of them.
 use super::is_repository;
-use crate::{Desktop, controls, job::Job, sidebar, toast};
+use crate::{Desktop, Navigation, controls, job::Job, reach::glance, sidebar, toast};
 use eframe::egui::{self, RichText};
-use ruca_workspace::{Project, Store};
+use ruca_workspace::{Project, Store, reach};
 use std::{
     collections::VecDeque,
     io,
@@ -14,6 +14,9 @@ use std::{
 pub(crate) struct Adding {
     /// Each with the workspace that was open when it began.
     pub(crate) jobs: VecDeque<(Option<PathBuf>, Job<Folders>)>,
+    /// What was dropped on the list, until the disk has said which of it are folders.
+    /// Each with the workspace that was open then.
+    pub(crate) dropped: Vec<(Option<PathBuf>, Job<Vec<PathBuf>>)>,
     outcome: Option<Outcome>,
 }
 
@@ -37,6 +40,8 @@ struct Outcome {
 }
 
 fn add(store: &Store, folder: &Path, several: bool) -> io::Result<Added> {
+    // The folders added after it wait for this one.
+    reach::answers(folder)?;
     // Git would take it for a folder without a repository.
     crate::refused_folder::check(folder)?;
     // One folder without Git is asked about first, which several cannot be.
@@ -84,8 +89,38 @@ impl Desktop {
         self.add_projects(ctx, vec![folder]);
     }
 
+    /// Adds the folders among what was dropped, and leaves files alone.
+    pub(crate) fn add_dropped(&mut self, ctx: &egui::Context, paths: Vec<PathBuf>) {
+        let job = Job::start(ctx, move || {
+            if let [path] = &paths[..] {
+                reach::answers(path)?;
+            }
+            // Of several, adding says which ones do not answer.
+            let folder = |path: &PathBuf| reach::answers(path).is_err() || path.is_dir();
+            Ok(paths.into_iter().filter(folder).collect::<Vec<_>>())
+        });
+        match job.settle(glance()) {
+            Some(Ok(mut folders)) if folders.len() < 2 => {
+                if let Some(folder) = folders.pop() {
+                    self.next = Some(Navigation::AddProject(folder));
+                }
+            }
+            Some(Ok(folders)) => self.add_projects(ctx, folders),
+            Some(Err(e)) => self.error = Some(e.to_string()),
+            None => {
+                toast::info(ctx, "Waiting for the disk of what you dropped");
+                self.adding.dropped.push((self.workspace.clone(), job));
+            }
+        }
+    }
+
     /// Adds each folder on its own, whatever becomes of the others.
     pub(crate) fn add_projects(&mut self, ctx: &egui::Context, folders: Vec<PathBuf>) {
+        self.add_from(ctx, self.workspace.clone(), folders);
+    }
+
+    /// The same for what was asked for while the workspace `open` was.
+    fn add_from(&mut self, ctx: &egui::Context, open: Option<PathBuf>, folders: Vec<PathBuf>) {
         let store = self.store.clone();
         let job = Job::start(ctx, move || {
             let several = folders.len() > 1;
@@ -95,10 +130,20 @@ impl Desktop {
             };
             Ok(folders.into_iter().map(add).collect())
         });
-        self.adding.jobs.push_back((self.workspace.clone(), job));
+        self.adding.jobs.push_back((open, job));
     }
 
     pub(crate) fn finish_adding(&mut self, ctx: &egui::Context) {
+        let mut dropped = self.adding.dropped.iter().enumerate();
+        if let Some((at, folders)) = dropped.find_map(|(at, (_, job))| Some((at, job.poll()?))) {
+            let (open, _) = self.adding.dropped.remove(at);
+            match folders {
+                Ok(folders) if folders.is_empty() => {}
+                Ok(folders) => self.add_from(ctx, open, folders),
+                Err(e) => self.error = Some(e.to_string()),
+            }
+            ctx.request_repaint();
+        }
         let Some(result) = self.adding.jobs.front().and_then(|(_, job)| job.poll()) else {
             return;
         };
@@ -150,7 +195,10 @@ impl Desktop {
             // project is in the list. Of folders added one after the other the last one opens.
             let free = self.workspace == open && !self.asking() && !self.has_edits();
             if self.adding.jobs.is_empty() && free {
+                // Why the folder before this one was not added is still to be read.
+                let before = self.error.take();
                 self.select_project(Some(first.project), first.inside);
+                self.error = self.error.take().or(before);
             }
         }
         if !several {

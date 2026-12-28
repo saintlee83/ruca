@@ -23,6 +23,13 @@ pub(super) struct Setup {
 }
 
 impl Setup {
+    pub(super) fn allowing(allowed: Option<String>) -> Self {
+        Self {
+            allowed,
+            ..Default::default()
+        }
+    }
+
     /// Reads the script that a worktree from this base would have.
     fn load(&mut self, ui: &Ui, store: &Store, project: &Project, base: &str) {
         let source = Some((project.path.clone(), base.to_owned()));
