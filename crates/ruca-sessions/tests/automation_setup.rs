@@ -127,7 +127,7 @@ impl Fixture {
             .unwrap();
         self.db
             .execute(
-                "UPDATE bot_schedules SET next_ms=1000 WHERE id=?",
+                "UPDATE bot_schedules SET next_ms=unixepoch()*1000 WHERE id=?",
                 [job.id.to_string()],
             )
             .unwrap();

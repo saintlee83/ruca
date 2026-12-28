@@ -145,12 +145,13 @@ impl Fixture {
 
     fn due(&self, job: &Schedule) -> Command {
         // Interval slots are an hour apart. Move an earlier run aside for this one.
+        // Its next one is an hour from now, so none comes due while a test runs.
         self.db
             .execute("UPDATE scheduled_work SET slot=slot-7200000", [])
             .unwrap();
         self.db
             .execute(
-                "UPDATE bot_schedules SET next_ms=1000 WHERE id=?",
+                "UPDATE bot_schedules SET next_ms=unixepoch()*1000 WHERE id=?",
                 [job.id.to_string()],
             )
             .unwrap();
@@ -426,7 +427,10 @@ fn a_reused_session_gets_the_next_run_and_the_new_run_waits_for_the_user() -> io
     .unwrap();
     assert_eq!(f.dispatch(&job).stdout, b"[]\n");
     let paused = f.chats.schedule_by_id(job.id)?;
-    assert_eq!(paused.next_ms, 1000);
+    let now: u64 =
+        f.db.query_row("SELECT unixepoch()*1000", [], |r| r.get(0))
+            .unwrap();
+    assert!(paused.next_ms <= now, "it is no longer due");
     f.db.execute("UPDATE turns SET state='completed'", [])
         .unwrap();
     let (third, resumed) = run();
