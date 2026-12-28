@@ -224,6 +224,41 @@ fn a_checkout_is_not_said_to_have_changed_while_its_disk_does_not_answer() -> io
 }
 
 #[test]
+fn a_workspace_of_a_forks_pull_request_follows_its_branch_or_says_why_not() -> io::Result<()> {
+    let temp = tempfile::tempdir()?;
+    let mut app = fixture(temp.path())?;
+    let project = app.project.clone().unwrap();
+    let head = git(&project.path, &["rev-parse", "HEAD"])?;
+    let mut h = Harness::new(|ctx| toast::show(ctx, &mut None, false));
+    let ctx = h.ctx.clone();
+    let fork = crate::review::from_a_fork(&project.path, &head)?.unwrap();
+    for (branch, fork) in [
+        ("pr-7", Ok(fork)),
+        (
+            "closed",
+            Err("Pull request team/app#7 was closed.".to_owned()),
+        ),
+    ] {
+        let mut request = asked(&app, branch);
+        request.source.fork = fork.into();
+        app.start_creation(&ctx, request);
+        finish(&mut app, &ctx);
+        assert!(app.next.take().is_some(), "{:?}", app.creation_error);
+    }
+    let follows = ["for-each-ref", "--format=%(upstream:short)", "refs/heads"];
+    assert_eq!(
+        git(&project.path, &follows)?.trim(),
+        "pr-7-ada/patch-1",
+        "only the first"
+    );
+    h.run_steps(2);
+    let told =
+        "Its branch is not connected to the pull request’s: Pull request team/app#7 was closed.";
+    h.get_by_label_contains(told);
+    Ok(())
+}
+
+#[test]
 fn refresh_uses_the_fetched_commit_and_no_remote_for_a_local_branch() -> io::Result<()> {
     let temp = tempfile::tempdir()?;
     let mut app = fixture(temp.path())?;

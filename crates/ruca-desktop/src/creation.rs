@@ -196,6 +196,14 @@ impl Desktop {
                         format!("Workspace created. Could not save its source: {error}"),
                     );
                 }
+                if let Err(why) = source.connect(&store, &workspace, &branch) {
+                    toast::info(
+                        &notices,
+                        format!(
+                            "Workspace created. Its branch is not connected to the pull request’s: {why}"
+                        ),
+                    );
+                }
                 if let Some((folder, _)) = &source.folder
                     && !source.skip_attach
                     && !source.outside_folder

@@ -47,6 +47,10 @@ impl<T> Asked<T> {
             focus: true,
         }
     }
+
+    pub(super) fn known(&self) -> Option<&T> {
+        self.plan.as_ref()?.as_ref().ok()
+    }
 }
 
 pub(super) enum Answer<T> {
@@ -174,6 +178,12 @@ pub(super) fn run(
     online: &Online,
 ) -> io::Result<recovery::Outcome> {
     plan.check(path)?;
+    // The question for a force push names the place too.
+    if let Ok(to) = remote::push_destination(path)
+        && (&to.remote, &to.target) == (&plan.remote, &plan.target)
+    {
+        to.agree(path);
+    }
     let commit = |staged| {
         if staged_changes(path)? != staged {
             return Err(shared_commit::changed());
@@ -271,6 +281,9 @@ fn describe(ui: &mut Ui, plan: &Plan, commits: bool) {
         "{first} branch {} is pushed to {there}.",
         plan.branch
     ));
+    if let Some(name) = &plan.repository {
+        ui.label(format!("{} is {name} on GitHub.", plan.remote));
+    }
     if plan.default {
         ui.label(format!(
             "{} is the default branch of {}.",

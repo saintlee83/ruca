@@ -346,11 +346,15 @@ impl Git {
                 if target.remote.is_none()
                     && target.branch.is_none()
                     && let Ok(to) = push_destination(path)
-                    && to.elsewhere
+                    && to.asks(path)
                 {
+                    let named = to.repository.iter().map(|name| format!(" ({name})"));
                     return Err(std::io::Error::other(format!(
-                        "Nothing was pushed. {0} would go to {2} on {1}, which is not its usual place. To push there, add --remote {1} --branch {2}.",
-                        to.branch, to.remote, to.target
+                        "Nothing was pushed. {0} would go to {2} on {1}{3}, which is not its usual place. To push there, add --remote {1} --branch {2}.",
+                        to.branch,
+                        to.remote,
+                        to.target,
+                        named.collect::<String>()
                     )));
                 }
                 let (remote, branch) = (target.remote.as_deref(), target.branch.as_deref());
