@@ -169,7 +169,7 @@ pub(super) fn lookup(base: &str, token: Option<&str>, action: Lookup<'_>) -> io:
                 || owner.len() > 100
                 || !owner
                     .bytes()
-                    .all(|b| b.is_ascii_alphanumeric() || b == b'-')
+                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
                 || branch.is_empty()
                 || branch.len() > 1024
                 || branch.chars().any(|c| c.is_control() || c.is_whitespace())
@@ -506,7 +506,7 @@ mod tests {
 
     #[test]
     fn branch_filters_cannot_escape_selected_repository_and_quota_uses_root() {
-        let row = json!({"head":{"label":"fork:feat/a","ref":"feat/a"},"base":{"repo":{"full_name":"a/b"}}});
+        let row = json!({"head":{"label":"fork_corp:feat/a","ref":"feat/a"},"base":{"repo":{"full_name":"a/b"}}});
         let steps = vec![
             (200, json!([row]).to_string()),
             (
@@ -521,7 +521,8 @@ mod tests {
                 None,
                 Lookup::Branch {
                     branch: "feat/a",
-                    owner: Some("fork"),
+                    // As an enterprise names the accounts of its people.
+                    owner: Some("fork_corp"),
                     page: 1,
                     limit: 20,
                 },
@@ -533,7 +534,7 @@ mod tests {
         assert!(r.is_ok());
         assert_eq!(
             req[0].target,
-            "/repos/a/b/pulls?state=all&head=fork%3Afeat%2Fa&per_page=20&page=1"
+            "/repos/a/b/pulls?state=all&head=fork_corp%3Afeat%2Fa&per_page=20&page=1"
         );
         assert_eq!(req[1].target, "/rate_limit");
     }

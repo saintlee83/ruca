@@ -581,6 +581,26 @@ fn an_upstream_gone_before_confirming_gets_nothing_and_neither_does_the_fork() {
 }
 
 #[test]
+fn another_fork_as_origin_is_named_among_the_choices_before_it_gets_anything() {
+    if !isolated("another_fork_as_origin_is_named_among_the_choices_before_it_gets_anything") {
+        return;
+    }
+    let mut f = Fixture::fork();
+    f.compose(PUSH);
+    let other = "https://github.com/acme/other.git";
+    git(&f.repo, &["remote", "set-url", "origin", other]);
+    f.confirm("Push & Create PR in team/app", 1);
+    f.wait("feature or its origin changed. Nothing was sent.");
+    assert!(f.sent().is_empty() && f.remote_head().is_empty());
+    f.window
+        .get_by_label_contains("Pushes feature to origin (acme/other)");
+    f.window.get_by_label("team/app (upstream)");
+    assert!(f.window.query_by_label("acme/app (origin)").is_none());
+    f.window.get_by_label("acme/other (origin)").click();
+    f.wait("then creates a pull request in acme/other.");
+}
+
+#[test]
 fn an_upstream_that_cannot_be_read_is_told_in_the_form_for_origin() {
     if !isolated("an_upstream_that_cannot_be_read_is_told_in_the_form_for_origin") {
         return;
@@ -627,7 +647,32 @@ fn the_list_of_a_fork_has_the_same_form() {
     list.get_by_label(
         "Pushes feature to origin (acme/app), then creates a pull request in team/app.",
     );
-    list.get_by_label("Push & Create PR in team/app").click();
+    let button = "Push & Create PR in team/app";
+    // The longest name a button takes still fits a narrow window.
+    let long = format!("team/{}", "a".repeat(35));
+    let plan = |pane: &mut Pulls, repo: &str| {
+        let pushed = pane.draft.as_mut().unwrap().pushed.as_mut().unwrap();
+        repo.clone_into(&mut pushed.plan.repo);
+        repo.clone_into(&mut pushed.choices[0]);
+    };
+    plan(list.state_mut(), &long);
+    list.set_size(egui::vec2(300.0, 900.0));
+    list.run_steps(3);
+    for label in [
+        format!("Push & Create PR in {long}"),
+        format!("{long} (upstream)"),
+        "Cancel".into(),
+    ] {
+        let rect = list.get_by_label(&label).rect();
+        assert!(
+            rect.left() >= 0.0 && rect.right() <= 300.0,
+            "{label} {rect}"
+        );
+    }
+    plan(list.state_mut(), "team/app");
+    list.set_size(egui::vec2(700.0, 900.0));
+    list.run_steps(3);
+    list.get_by_label(button).click();
     list.run_steps(2);
     // Nobody but the page itself takes the answer.
     wait(&mut list, |pane| pane.draft.is_none());

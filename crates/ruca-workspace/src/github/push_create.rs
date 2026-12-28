@@ -369,8 +369,17 @@ pub fn submit(
 ) -> Result<Submitted, Failed> {
     let mut pushed = false;
     let result = (|| {
+        let (repo, fork) = (repository.name()?, repository.fork.as_deref());
+        let fork = fork.map(full_name).transpose()?;
+        // The form would look for this number in the repository that it names.
+        let open = |number| match (repo, fork) == (&*plan.repo, plan.fork.as_deref()) {
+            true => Ok(Submitted::Open(number)),
+            false => Err(invalid(format!(
+                "The remotes of this project changed. The branch already has an open pull request in {repo}, #{number}. Nothing was sent."
+            ))),
+        };
         let now = match prepare(path, repository)? {
-            Start::Open(number) => return Ok(Submitted::Open(number)),
+            Start::Open(number) => return open(number),
             Start::Ready(now) => now,
         };
         // A push that has become unnecessary needs no second question. A new one does.
@@ -384,10 +393,10 @@ pub fn submit(
         // The checkout may have moved during the requests above.
         let (branch, commit, push_url) = checked_out(path)?;
         if (&branch, &commit, &push_url) != (&plan.branch, &plan.commit, &plan.push_url) {
-            return Ok(match prepare(path, repository)? {
-                Start::Open(number) => Submitted::Open(number),
-                Start::Ready(now) => Submitted::Changed(now),
-            });
+            return match prepare(path, repository)? {
+                Start::Open(number) => open(number),
+                Start::Ready(now) => Ok(Submitted::Changed(now)),
+            };
         }
         if now.push {
             remote::push_commit(path, &plan.commit, &plan.branch)?;
@@ -445,10 +454,17 @@ fn create(repository: &Repository, head: &str, fields: &Fields<'_>) -> io::Resul
     match repository.open_pull(head) {
         Ok(Some(number)) if refused => Ok(Submitted::Open(number)),
         Ok(Some(number)) => Ok(Submitted::Created(number)),
-        Ok(None) if status(&error) == Some(422) => Err(invalid(format!(
-            "GitHub refused it. Check that {} exists on GitHub and that {head} has commits it does not.",
-            fields.base
-        ))),
+        Ok(None) if status(&error) == Some(422) => {
+            let mut text = format!(
+                "GitHub refused it. Check that {} exists on GitHub and that {head} has commits it does not.",
+                fields.base
+            );
+            if repository.fork.is_some() {
+                let (repo, fork) = (repository.name()?, full_name(repository.source())?);
+                text += &format!(" It also refuses it if {fork} is not a fork of {repo}.");
+            }
+            Err(invalid(text))
+        }
         Err(_) if !refused => Err(io::Error::other(format!(
             "{error} Ruca could not confirm whether the pull request exists. Trying again looks for it first."
         ))),

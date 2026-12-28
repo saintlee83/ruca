@@ -276,6 +276,8 @@ impl Pulls {
                         draft.base.clone_from(&plan.base);
                         draft.offer = Offer::beside(&plan.base);
                         choices.clear();
+                    } else if let Some(own) = choices.last_mut() {
+                        own.clone_from(plan.fork.as_ref().unwrap_or(&plan.repo));
                     }
                     draft.look(&self.path, ctx);
                 }

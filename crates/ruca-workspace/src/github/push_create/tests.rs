@@ -134,6 +134,9 @@ fn a_forks_branch_is_pushed_to_the_fork_and_offered_to_the_original() {
         ("trunk", "upstream", true)
     );
 
+    // Nothing but the branch goes along.
+    git(&project.path, &["config", "push.followTags", "true"]);
+    git(&project.path, &["tag", "-a", "-m", "v1", "v1"]);
     let mut steps = Vec::from(looks());
     steps.extend([project.head(), (201, json!({"number":9}).to_string())]);
     let (sent, requests) = serve(steps, |server| {
@@ -202,6 +205,102 @@ fn another_repository_than_the_confirmed_one_gets_nothing() {
         );
     }
     assert!(requests.is_empty() && project.pushed("origin").is_empty());
+}
+
+#[test]
+fn an_open_one_in_another_repository_than_the_confirmed_one_is_not_passed_off_as_its() {
+    let project = Project::new();
+    let (seen, _) = serve(vec![trunk("trunk"), empty(), missing()], |server| {
+        prepare(&project.path, &upstream(server)).unwrap()
+    });
+    let Start::Ready(seen) = seen else {
+        panic!("nothing is open")
+    };
+    let open = json!([{"number":4,"title":"x",
+        "head":{"ref":"feature","repo":{"full_name":"me/app-fork"}},
+        "base":{"ref":"main","repo":{"full_name":"me/app-fork"}}}]);
+    // What is left to ask once upstream is no remote any more.
+    let steps = vec![trunk("main"), (200, open.to_string())];
+    let (sent, _) = serve(steps, |server| {
+        submit(&project.path, &origin(server), &seen, FIELDS)
+    });
+    let Err(failed) = sent else {
+        panic!("the form would open team/app#4")
+    };
+    let told = "The branch already has an open pull request in me/app-fork, #4. Nothing was sent.";
+    assert!(failed.error.ends_with(told), "{}", failed.error);
+}
+
+#[test]
+fn no_setting_of_git_turns_the_push_to_the_original() {
+    let of = |settings: &[(&str, &str)]| {
+        let project = Project::new();
+        for (key, value) in settings {
+            git(&project.path, &["config", key, value]);
+        }
+        let (refused, requests) = serve(vec![], |server| {
+            prepare(&project.path, &upstream(server)).err().unwrap()
+        });
+        assert!(requests.is_empty());
+        refused.to_string()
+    };
+    let original = "Git pushes origin to team/app";
+    for address in [
+        "https://user:s3cret@GitHub.com/Team/App.git",
+        "ssh://git@ssh.github.com:443/team/app",
+        "git@github.com:team/app.git/",
+    ] {
+        let told = of(&[("remote.origin.pushurl", address)]);
+        assert!(told.starts_with(original), "{told}");
+        assert!(!told.contains("s3cret"));
+    }
+    // Other addresses that Git puts one of the original in place of.
+    let told = of(&[
+        ("url.git@github.com:team/.insteadOf", "mine:"),
+        ("remote.origin.pushurl", "mine:app"),
+    ]);
+    assert!(told.starts_with(original), "{told}");
+    for key in [
+        "branch.feature.pushRemote",
+        "BRANCH.feature.PUSHREMOTE",
+        "remote.pushDefault",
+        "REMOTE.PUSHDEFAULT",
+    ] {
+        let told = of(&[(key, "upstream")]);
+        assert!(
+            told.starts_with("feature is pushed to upstream/feature."),
+            "{told}"
+        );
+    }
+    let project = Project::new();
+    git(
+        &project.path,
+        &["config", "--unset", "remote.origin.pushurl"],
+    );
+    let key = "url.https://github.com/team/app.pushInsteadOf";
+    git(
+        &project.path,
+        &["config", key, "git@github.com:me/app-fork"],
+    );
+    let refused = prepare(&project.path, &upstream("http://127.0.0.1:1"));
+    let told = refused.err().unwrap().to_string();
+    assert!(told.starts_with(original), "{told}");
+}
+
+#[test]
+fn a_refusal_also_names_the_two_that_may_not_belong_together() {
+    let steps = || vec![(422, "{}".to_owned()), empty()];
+    let refused = |repository: Repository| {
+        let sent = create(&repository, "feature", &FIELDS);
+        sent.err().unwrap().to_string()
+    };
+    let (told, _) = serve(steps(), |server| refused(upstream(server)));
+    assert!(
+        told.ends_with("if me/app-fork is not a fork of team/app."),
+        "{told}"
+    );
+    let (told, _) = serve(steps(), |server| refused(origin(server)));
+    assert!(told.ends_with("has commits it does not."), "{told}");
 }
 
 #[test]
