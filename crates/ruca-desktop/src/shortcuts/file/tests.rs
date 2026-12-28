@@ -422,7 +422,10 @@ fn editor_saves_and_reloads_in_place_and_stale_drafts_do_not_erase_external_edit
         .rect();
     let save = h.get_by_label("Save keybindings").rect();
     assert!(editor.bottom() <= save.top() && save.top() - editor.bottom() < 24.);
+    let asked = crate::unsent::tests::asked;
+    assert!(asked(&h).is_empty(), "nothing is changed");
     replace(&mut h, r#"{"sidebar.left.toggle":"Mod+L"}"#);
+    assert_eq!(asked(&h), ["Keyboard shortcuts in keybindings.json"]);
     h.get_by_label("Save keybindings").click();
     h.run_steps(4);
     h.get_by_label_contains("is assigned to both");

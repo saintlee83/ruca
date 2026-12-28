@@ -151,6 +151,14 @@ enum Sort {
     LastRun,
 }
 
+impl Automations {
+    pub(crate) fn unsent(&self, places: &mut Vec<String>) {
+        if let Some(editor) = &self.editor {
+            editor.unsent(places);
+        }
+    }
+}
+
 #[derive(Default)]
 pub(crate) struct Automations {
     /// Every workspace's automations as last read.

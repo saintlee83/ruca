@@ -321,6 +321,10 @@ impl Desktop {
                 return;
             }
         }
+        let ends = |nav: &Navigation| self.ends(nav);
+        if requested && ends(&Navigation::Close) || self.next.as_ref().is_some_and(ends) {
+            self.save_boxes();
+        }
         if requested {
             let dirty = self.has_edits()
                 || self.loses_unsent(ctx, &Navigation::Close)
@@ -333,7 +337,7 @@ impl Desktop {
                 ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
                 // A minimized window can be closed too, and would ask where nobody sees it.
                 crate::single_instance::bring_forward(ctx);
-                self.form = None;
+                self.put_form_aside();
                 self.next = Some(Navigation::Close);
             }
         }

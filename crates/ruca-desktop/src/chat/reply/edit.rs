@@ -4,7 +4,7 @@ use super::{
     super::{
         Chat, Job, Queued, attach, composer,
         documents::{self, Destination, Documents},
-        drafts::Host,
+        drafts::{Back, Host, Piece},
         pasted_links,
         pictures::{self, Pictures},
         queue::Action,
@@ -79,6 +79,29 @@ impl Edit {
     /// Whether giving it up would lose something.
     fn changed(&self) -> bool {
         self.words != self.was.0 || !self.more.is_empty()
+    }
+
+    fn pieces(&self) -> Vec<Piece> {
+        let mut pieces = self.more.pictures.pieces(None, true);
+        pieces.extend(self.more.documents.pieces(None, true));
+        pieces
+    }
+
+    /// Hands the edit to its draft, if it changed.
+    pub(super) fn keep(&mut self) {
+        if self.saving() {
+            return;
+        }
+        // Another message of this chat can be edited elsewhere.
+        self.slot.alone();
+        let (pieces, (_, notes)) = (self.pieces(), self.text());
+        self.slot.keep(&self.words, &pieces, || notes);
+    }
+
+    /// Whether what was changed would be gone if Ruca ended now.
+    pub fn loses_words(&self) -> bool {
+        let read = self.more.pictures.read(None, true) && self.more.documents.read(None, true);
+        self.changed() && !(read && self.slot.kept(&self.words, &self.pieces()))
     }
 
     pub(super) fn ready(&self) -> bool {
@@ -219,8 +242,9 @@ impl Edit {
         let (item, revision) = (self.id, self.revision);
         // The chat may not be shown again before Ruca ends.
         let draft = self.slot.ticket();
+        let of_draft = self.slot.sends();
         self.more.saving = Some(Job::start(ctx, move || {
-            let chats = store.chats()?.attended();
+            let chats = store.chats()?.of_draft(of_draft);
             let copies = approved.copies(&chats)?;
             let text = approved.prepare(&chats, Some(chat), text)?;
             let more = (notes.as_str(), files, copies);
@@ -261,7 +285,7 @@ impl Chat {
         let account = self.list.iter().find(|known| known.id == chat);
         let account = account.and_then(|known| Some(known.account.as_ref()?.name.as_str()));
         if let Some(edit) = &mut self.editing {
-            if edit.slot.attach(host, cwd, None, account, "") {
+            if edit.slot.attach(host, cwd, None, account) {
                 edit.slot.starts(&edit.was.0);
             }
             return;
@@ -269,10 +293,12 @@ impl Chat {
         // Another window can still be at it.
         let host = host.filter(|_| self.queue_state.unheld());
         let slot = &mut self.edit_draft;
-        slot.attach(host, cwd, None, account, "");
-        if let Some(words) = slot.left_over(&self.recovery) {
-            self.words_return(chat, &words, true);
-            self.edit_draft.clear();
+        slot.attach(host, cwd, None, account);
+        if let Some(Back { text, pieces, .. }) = slot.left_over(&self.recovery) {
+            self.words_return(chat, &text);
+            self.pictures.restore(ctx, &pieces, true);
+            self.documents.restore(cwd, &pieces, true);
+            self.recovery.takes_over(&mut self.edit_draft);
             toast::info(ctx, LEFT);
         }
     }
@@ -281,23 +307,20 @@ impl Chat {
     pub(in crate::chat) fn edit_returns(&mut self, ctx: &Context, mut edit: Edit) {
         if let Some(chat) = self.current.filter(|_| edit.changed()) {
             let (text, notes) = edit.text();
-            self.words_return(chat, &(text + &notes), edit.quote.is_none());
+            self.words_return(chat, &(text + &notes));
             self.pictures.append(edit.more.pictures);
             self.documents.append(edit.more.documents);
             self.focus_composer = true;
+            self.recovery.takes_over(&mut edit.slot);
             toast::info(ctx, WENT);
+        } else {
+            edit.slot.clear();
         }
-        edit.slot.clear();
     }
 
-    /// `own`: the user wrote all of them, so they are saved like what is typed here.
-    fn words_return(&mut self, chat: Uuid, words: &str, own: bool) {
+    fn words_return(&mut self, chat: Uuid, words: &str) {
         let words = self.mentions.restore(Some(chat), &self.prompt, words);
-        let own = own && self.recovery.is_own();
         self.add_to_composer(&words);
-        if own {
-            self.recovery.wrote(&self.prompt);
-        }
     }
 }
 

@@ -86,6 +86,12 @@ pub(crate) struct Plugins {
 }
 
 impl Plugins {
+    pub(crate) fn unsent(&self, places: &mut Vec<String>) {
+        if self.edits.unsent() {
+            places.push("Settings of a plugin".into());
+        }
+    }
+
     pub(crate) fn page_key(&self) -> Option<&str> {
         self.open.as_ref().map(|(_, key)| key.as_str())
     }

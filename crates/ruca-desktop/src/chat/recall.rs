@@ -114,7 +114,7 @@ impl Chat {
         if text != self.prompt {
             let all = 0..self.prompt.len();
             composer::replace(ui, field, &mut self.prompt, all, &text);
-            self.recovery.injected();
+            self.recovery.starts(&text);
         }
         // It opens no list, which would take the next arrow.
         self.picker.quiet = Some(text.clone());

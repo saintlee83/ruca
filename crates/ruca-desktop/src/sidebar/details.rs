@@ -37,6 +37,14 @@ struct Links {
     refused: Option<String>,
 }
 
+impl Details {
+    pub(crate) fn unsent(&self, places: &mut Vec<String>) {
+        if self.comment != self.opened[2] && !self.comment.trim().is_empty() {
+            places.push(crate::unsent::titled("Notes on a workspace", &self.name));
+        }
+    }
+}
+
 impl Links {
     fn saved(&self) -> impl Iterator<Item = &Reference> {
         self.read.iter().flatten().flat_map(|read| &read.links)

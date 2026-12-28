@@ -229,6 +229,19 @@ fn a_click_on_a_card_answered_elsewhere_does_nothing() -> io::Result<()> {
 }
 
 #[test]
+fn an_answer_that_was_begun_is_asked_about_when_ruca_ends() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let mut h = crate::tests::window(root.path())?;
+    let workspace = h.state().workspace.clone().unwrap();
+    let chat = h.state_mut().open_chat_draft(workspace);
+    chat.asks.left.words.push("Use the wiki".into());
+    let places = crate::unsent::tests::asked(&h);
+    assert_eq!(places.len(), 1);
+    assert!(places[0].starts_with("Answer to an agent: "), "{places:?}");
+    Ok(())
+}
+
+#[test]
 fn what_is_written_on_a_card_takes_lines_and_outlives_it() -> io::Result<()> {
     let root = tempfile::tempdir()?;
     let f = Fixture::new(root.path())?;
@@ -251,14 +264,18 @@ fn what_is_written_on_a_card_takes_lines_and_outlives_it() -> io::Result<()> {
 
     let tool = f.ask("Bash", json!({"command":"ls"}));
     until(&mut h, "the next card", |h| says(h, "Allow Bash?"));
+    assert!(!h.state().loses_answer(), "nothing is written");
     write(&mut h, "Or tell Claude what to do instead…", "Use the wiki");
+    assert!(h.state().loses_answer());
     f.db.execute("UPDATE turns SET state='interrupted'", [])
         .unwrap();
     until(&mut h, "the notice", |h| {
         h.query_by_label("Add to message").is_some()
     });
+    assert!(h.state().loses_answer(), "it is still only here");
     press(&mut h, "Add to message");
     assert_eq!(h.state().composer(), "Use the wiki");
+    assert!(!h.state().loses_answer());
     assert_eq!(f.answer(&tool), None);
     Ok(())
 }

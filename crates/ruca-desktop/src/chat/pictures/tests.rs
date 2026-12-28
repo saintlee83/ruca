@@ -440,3 +440,53 @@ fn preview_navigation_notes_and_queue_use_the_same_selected_images() -> io::Resu
     );
     Ok(())
 }
+
+#[test]
+fn a_draft_comes_back_with_the_bytes_and_notes_of_its_pictures() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let ctx = Context::default();
+    let mut pictures = Pictures::default();
+    pictures.pick(&ctx, [fixture(root.path(), "one.png")])?;
+    let load = |pictures: &mut Pictures| {
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(60);
+        while !pictures.ready() {
+            assert!(std::time::Instant::now() < until);
+            pictures.poll_images();
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+    };
+    assert!(
+        !pictures.read(None, true),
+        "it is not known yet what to keep"
+    );
+    load(&mut pictures);
+    let marked = note([0.123_456_7, 0.2], [0.987_654_3, 0.7], "글 1");
+    pictures.draft[0].notes.push(marked);
+    let kept = pictures.pieces(None, true);
+    assert_eq!(kept.len(), 1);
+
+    let mut back = Pictures::default();
+    back.restore(&ctx, &kept, false);
+    // While it is read again it is already what it was.
+    assert!(back.read(None, true) && back.pieces(None, true) == kept);
+    load(&mut back);
+    assert_eq!(back.pieces(None, true), kept);
+    let of = |pictures: &Pictures| {
+        let (file, notes) = pictures.snapshot().unwrap().remove(0);
+        let notes: Vec<_> = notes.into_iter().map(|n| (n.mark, n.text)).collect();
+        (file.name, file.bytes, file.existing, notes)
+    };
+    assert_eq!(of(&back), of(&pictures));
+
+    // Again, as another tab wrote it: what is there already stays as it is, others go above.
+    let id = back.draft[0].id;
+    back.restore(&ctx, &kept, false);
+    assert!(back.ready() && back.draft[0].id == id);
+    pictures.pick(&ctx, [fixture(root.path(), "two.png")])?;
+    pictures.draft.remove(0);
+    pictures.restore(&ctx, &kept, true);
+    load(&mut pictures);
+    assert_eq!(pictures.draft[0].id, id);
+    assert_eq!(pictures.count(), 2);
+    Ok(())
+}

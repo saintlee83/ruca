@@ -117,12 +117,15 @@ fn a_fact_reworded_elsewhere_is_shown_before_it_is_replaced() -> io::Result<()> 
     let fact = chats.edit_memory(one, None, Some("Use tabs"), None)?;
     open(&mut h, one);
     click(&mut h, "Edit Use tabs");
+    let asked = crate::unsent::tests::asked;
+    assert!(asked(&h).is_empty(), "nothing is changed");
     retype(
         &mut h,
         Role::MultilineTextInput,
         "Reword this fact",
         "Use two spaces",
     );
+    assert_eq!(asked(&h), ["Memory of a bot"]);
     chats.edit_memory(
         one,
         Some("Use tabs"),

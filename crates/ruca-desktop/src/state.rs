@@ -601,7 +601,7 @@ impl Default for Settings {
             project_marks: Default::default(),
             chat_width: "comfortable".to_owned(),
             chat_appearance: Default::default(),
-            remember_chat_text: false,
+            remember_chat_text: true,
             chat_auto_name: false,
             chat_changed_files: true,
             chat_behavior: Default::default(),

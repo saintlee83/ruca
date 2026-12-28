@@ -6,7 +6,7 @@ use cap_std::{
 };
 use std::path::{Path, PathBuf};
 
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct Revision {
     bytes: u64,
     modified: Option<SystemTime>,

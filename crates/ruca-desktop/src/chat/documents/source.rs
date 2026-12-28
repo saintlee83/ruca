@@ -142,11 +142,11 @@ pub(super) struct Review {
     pub stamp: Option<Arc<Revision>>,
 }
 
-fn changed() -> io::Error {
+pub(super) fn changed() -> io::Error {
     io::Error::other("An attached file changed. Review it again before sending.")
 }
 
-fn refused() -> io::Error {
+pub(super) fn refused() -> io::Error {
     io::Error::other("Choose a regular local file with a readable name.")
 }
 

@@ -1052,6 +1052,8 @@ fn a_file_dropped_without_a_pointer_reaches_the_waiting_message() -> io::Result<
         job.opening.chat.as_ref().unwrap().text.clone()
     };
     assert_eq!(h.ctx.pointer_latest_pos(), None);
+    let asked = crate::unsent::tests::asked;
+    assert_eq!(asked(&h), ["New workspace: waiting"]);
     assert_eq!(drop(&mut h), "Read @notes ");
     // On the panel beside the field, and then below the panel, where it is not meant.
     let at = h.get_by_label("Queue message").rect().center();
@@ -1148,5 +1150,62 @@ fn a_late_branch_search_is_not_shown_for_the_text_typed_since() -> io::Result<()
         std::thread::sleep(Duration::from_millis(5));
         h.step();
     }
+    Ok(())
+}
+
+#[test]
+fn the_form_of_a_workspace_is_asked_about_and_comes_back_if_ruca_stays() -> io::Result<()> {
+    let temp = tempfile::tempdir()?;
+    let mut app = fixture(temp.path())?;
+    #[cfg(target_os = "macos")]
+    {
+        app.window_close = crate::lifecycle::WindowClose::Exit;
+    }
+    app.open_worktree_form();
+    let mut h = Harness::builder()
+        .with_size(egui::vec2(1280., 800.))
+        .build_state(|ctx, app: &mut Desktop| app.show(ctx), app);
+    configure_style(&h.ctx);
+    h.run_steps(3);
+    let asked = crate::unsent::tests::asked;
+    let form = |h: &mut Harness<'_, Desktop>, words: &str, by_ruca: &str| {
+        let Some(Form::Worktree {
+            name,
+            prompt,
+            source,
+            ..
+        }) = &mut h.state_mut().form
+        else {
+            panic!("the form is gone")
+        };
+        *name = "Parser".into();
+        *prompt = words.into();
+        source.began = by_ruca.into();
+    };
+    assert!(asked(&h).is_empty());
+    form(&mut h, "Work on issue 7", "Work on issue 7");
+    assert!(asked(&h).is_empty(), "nobody wrote it");
+    form(
+        &mut h,
+        "Work on issue 7, first the tests",
+        "Work on issue 7",
+    );
+    assert_eq!(asked(&h), ["New workspace: Parser"]);
+
+    for answer in ["Cancel", "Quit Anyway"] {
+        assert!(crate::unsent::tests::close(&mut h));
+        h.run_steps(3);
+        assert!(h.state().form.is_none());
+        h.get_by_label_contains("New workspace: Parser");
+        h.get_by_label(answer).click();
+        h.run_steps(3);
+        if answer == "Cancel" {
+            let Some(Form::Worktree { prompt, .. }) = &h.state().form else {
+                panic!("the form did not come back")
+            };
+            assert_eq!(prompt, "Work on issue 7, first the tests");
+        }
+    }
+    assert!(h.state().next.is_none(), "it goes on to the end");
     Ok(())
 }

@@ -431,12 +431,12 @@ impl Chat {
             self.add_to_composer(&prompt);
             self.focus_composer = true;
         } else {
-            let (draft, slot) = self.drafts.entry(chat).or_default();
+            let (draft, _) = self.drafts.entry(chat).or_default();
             if !draft.trim().is_empty() {
                 draft.push_str("\n\n");
             }
             draft.push_str(&prompt);
-            slot.injected();
+            self.keep_parked(chat);
         }
         given
     }

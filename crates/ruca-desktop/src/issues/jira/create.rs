@@ -55,6 +55,21 @@ impl Dialog {
             || self.draft.values.values().flatten().any(|s| !s.is_empty())
     }
 
+    pub(super) fn unsent(&self, places: &mut Vec<String>) {
+        let Draft {
+            summary,
+            description,
+            values,
+            ..
+        } = &self.draft;
+        let mut texts = [summary, description]
+            .into_iter()
+            .chain(values.values().flatten());
+        if texts.any(|text| !text.trim().is_empty()) {
+            places.push(crate::unsent::titled("New Jira issue", summary));
+        }
+    }
+
     /// Keeps the draft, a create that has not reported and the duplicate warning.
     pub(super) fn park(mut self) -> Option<Self> {
         self.visible = self.posting.is_some();

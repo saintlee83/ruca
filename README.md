@@ -177,7 +177,7 @@ Choose **Back to app** in Settings to resume the page and input you left. Drag a
 
 On macOS, choose a [terminal application](docs/usage.md#terminal-application-on-macos) in **Settings → Terminal**. You can open new shells in iTerm2, Ghostty or WezTerm. Split panes and managed agents stay in Ruca. Open a fresh terminal after an update to pick up the [font and color settings](docs/usage.md#terminal-fonts-and-colors).
 
-For a local backup of settings and tabs, open [Desktop recovery](docs/usage.md#desktop-recovery) in **Settings → General**. [Unsent chat text](docs/usage.md#agent-chat) has its own opt-in setting.
+For a local backup of settings and tabs, open [Desktop recovery](docs/usage.md#desktop-recovery) in **Settings → General**. Ruca also keeps [messages you did not send](docs/usage.md#unsent-messages) until the next start; a setting turns that off.
 
 ### Try the CLI
 

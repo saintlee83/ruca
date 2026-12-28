@@ -225,6 +225,11 @@ fn details_restore_a_cleared_draft_and_do_not_follow_a_workspace_switch() -> io:
     assert!(h.query_by_label("Commit Failed").is_none());
     assert!(h.query_by_label("Commit blocked").is_none());
     h.state_mut().review.actions.message = "other draft".into();
+    // Both, though only one is on screen.
+    let name = |path: &Path| path.file_name().unwrap().to_string_lossy().into_owned();
+    let mut both = [&path, &other].map(|path| format!("Commit message: {}", name(path)));
+    both.sort();
+    assert_eq!(crate::unsent::tests::asked(&h), both);
     h.state_mut().select_workspace(path);
     settle(&mut h);
     assert_eq!(h.state().review.actions.message, "first draft");

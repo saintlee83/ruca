@@ -975,6 +975,11 @@ impl Tabs {
         if let Tab::BrowserPage(id) = &closed {
             self.browser_pages.close(*id);
         }
+        if let Tab::Draft(id) = &closed
+            && let Some(chat) = self.chat_drafts.get_mut(id)
+        {
+            chat.let_draft_go();
+        }
         let shift = |i: usize| if i > index { i - 1 } else { i };
         self.side = self.side.filter(|side| *side != index).map(shift);
         if self.front == index {

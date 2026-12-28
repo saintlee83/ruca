@@ -168,6 +168,8 @@ impl Pictures {
             load().map_err(|e| io::Error::other(format!("Image paste failed. {e}")))
         });
         self.draft.push(Draft {
+            id: super::Uuid::new_v4(),
+            kept: None,
             paste: Some(slot),
             data: Load::Reading(job),
             notes: Vec::new(),

@@ -526,9 +526,6 @@ impl Chat {
                 let busy = here.busy;
                 self.run_command(ui.ctx(), sessions, here.agent, busy, here.replyable);
             }
-            if !self.prompt.is_empty() {
-                self.recovery.injected();
-            }
             focus(ui, field, tab);
         }
         self.picker.drawn(list)

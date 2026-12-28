@@ -519,7 +519,6 @@ fn approved_file_contents_never_enter_saved_text_and_only_accepted_delivery_clea
     h.key_press(Key::Backspace);
     h.run_steps(2);
     assert_eq!(f.chat(&h).composer(), "");
-    h.state_mut().settings.remember_chat_text = true;
     h.run_steps(3);
     h.input_mut()
         .events
@@ -640,7 +639,7 @@ fn a_paste_too_large_for_the_message_goes_as_a_file_up_to_a_limit() -> io::Resul
         ("Send as a file", "Copy · Pasted text.txt · 100.0 KB"),
         ("Include as text", "Pasted text · 102400 bytes"),
     ] {
-        h.get_by_label(button).click();
+        h.get_by_label(button).click_accesskit();
         h.run_steps(3);
         h.get_by_label(row);
     }
@@ -662,7 +661,7 @@ fn a_paste_too_large_for_the_message_goes_as_a_file_up_to_a_limit() -> io::Resul
 }
 
 #[test]
-fn a_paste_stays_in_the_draft_where_the_draft_is_what_counts() -> io::Result<()> {
+fn a_long_paste_stays_in_the_draft_of_a_goal_only() -> io::Result<()> {
     let root = tempfile::tempdir()?;
     let (mut h, f) = Fixture::new(root.path())?;
     // A goal is kept as typed, so its text is not moved out of it.
@@ -673,18 +672,14 @@ fn a_paste_stays_in_the_draft_where_the_draft_is_what_counts() -> io::Result<()>
     paste(&mut h, &f, &long);
     assert_eq!(f.choices(&h), 0);
     assert_eq!(f.chat(&h).composer(), long);
-    // Nor what is saved as unsent text, which an attachment is not.
-    h.state_mut().settings.remember_chat_text = true;
+    // Any other message has it as an attachment, which is kept with the unsent text.
     let chat = h.state_mut().conversations.get_mut(&f.id).unwrap();
     chat.prompt.clear();
     chat.goal_mode = false;
     h.run_steps(4);
     paste(&mut h, &f, &long);
-    assert_eq!(f.choices(&h), 0);
-    assert_eq!(f.chat(&h).composer(), long);
-    paste(&mut h, &f, &long);
-    paste(&mut h, &f, &long);
-    assert_eq!(f.choices(&h), 1, "past what is saved");
+    assert_eq!(f.choices(&h), 1);
+    assert!(f.chat(&h).composer().is_empty());
     Ok(())
 }
 
@@ -770,7 +765,6 @@ fn an_attached_paste_replaces_the_selection_as_an_edit_that_can_be_undone() -> i
     h.run_steps(1);
     h.key_press(Key::Backspace);
     h.run_steps(2);
-    h.state_mut().settings.remember_chat_text = true;
     h.run_steps(3);
     // All at once, as only a pause makes the field keep an undo point of its own.
     let left = |modifiers| Event::Key {
@@ -785,7 +779,6 @@ fn an_attached_paste_replaces_the_selection_as_an_edit_that_can_be_undone() -> i
     events.extend((0..5).map(|_| left(egui::Modifiers::NONE)));
     events.extend((0..7).map(|_| left(egui::Modifiers::SHIFT)));
     h.run_steps(1);
-    // Too long to be saved with the draft, so it is attached.
     let long = "x".repeat(CHUNK + 1);
     paste(&mut h, &f, &long);
     assert_eq!(f.choices(&h), 1);

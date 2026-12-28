@@ -15,6 +15,14 @@ pub(crate) struct Notes {
 }
 
 impl Notes {
+    pub(crate) fn unsent(&self, places: &mut Vec<String>) {
+        if self.text != self.original && !self.text.trim().is_empty() {
+            let name = self.workspace.path.file_name().unwrap_or_default();
+            let place = crate::unsent::titled("Notes on a workspace", &name.to_string_lossy());
+            places.push(place);
+        }
+    }
+
     pub(crate) fn show(&mut self, ui: &mut Ui) {
         ui.heading("Edit notes");
         ui.add(egui::Label::new(self.workspace.path.to_string_lossy()).truncate())
@@ -120,6 +128,8 @@ mod tests {
             .events
             .push(egui::Event::Text("새 메모".into()));
         h.run_steps(2);
+        let asked = crate::unsent::tests::asked;
+        assert_eq!(asked(&h), ["Notes on a workspace: project"]);
         h.state().store.workspace_metadata(
             &project,
             &workspace,
@@ -136,6 +146,7 @@ mod tests {
         assert_eq!(stored[&path].comment, "새 메모");
         h.state_mut().edit_activity_notes(&path);
         h.run_steps(4);
+        assert!(asked(&h).is_empty(), "nothing is changed");
         h.input_mut().events.push(egui::Event::Text("draft".into()));
         h.run_steps(2);
         h.state()

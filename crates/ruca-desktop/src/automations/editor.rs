@@ -121,6 +121,23 @@ pub(super) struct Editor {
 }
 
 impl Editor {
+    pub(super) fn unsent(&self, places: &mut Vec<String>) {
+        let options = self.original.as_ref().map(|original| &original.options);
+        let check = options.and_then(|options| options.precheck.as_ref());
+        let check = check.map_or("", |check| check.command.as_str());
+        let prompt = match &self.original {
+            Some(original) => self.prompt != original.prompt,
+            None => TEMPLATES
+                .iter()
+                .all(|(_, _, text, ..)| *text != self.prompt),
+        };
+        if prompt && !self.prompt.trim().is_empty()
+            || self.precheck != check && !self.precheck.trim().is_empty()
+        {
+            places.push(crate::unsent::titled("Automation", &self.name));
+        }
+    }
+
     pub(super) fn new(
         workspace: &Path,
         provider: Provider,
@@ -1141,6 +1158,20 @@ mod tests {
         settled(&mut h);
         h.get_by_label("Weekday repo audit").click();
         h.run_steps(3);
+        let asked = crate::unsent::tests::asked;
+        assert!(asked(&h).is_empty(), "a template");
+        let template = h.state().automations.editor.as_ref().unwrap();
+        let template = template.prompt.clone();
+        let mut change = |prompt: &str, precheck: &str| {
+            let editor = h.state_mut().automations.editor.as_mut().unwrap();
+            (editor.prompt, editor.precheck) = (prompt.into(), precheck.into());
+            asked(&h)
+        };
+        let own = ["Automation: Weekday repo audit"];
+        assert_eq!(change(&(template.clone() + "!"), ""), own);
+        assert_eq!(change(&template, "make"), own);
+        assert!(change(" ", "").is_empty());
+        assert!(change(&template, "").is_empty());
         // A Modal's row takes one pointer event in each pass, not a whole click.
         let pos = h.get_by_label("Bot").rect().center();
         h.input_mut().events.push(egui::Event::PointerMoved(pos));

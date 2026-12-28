@@ -5,6 +5,7 @@ use super::{
     preferences::Permission,
     *,
 };
+use crate::unsent::tests::asked;
 use crate::{Page, Store, navigation::Navigation, tabs::Tab};
 use egui_kittest::{
     Harness,
@@ -900,6 +901,7 @@ fn profile_updates_use_the_reviewed_role_and_leave_a_conflicting_edit_open() -> 
     let chats = h.state().sessions.chats()?;
     h.state_mut().bot_action(&ctx, Ask::Edit(one));
     h.run_steps(4);
+    assert!(asked(&h).is_empty(), "nothing is changed");
     h.get_by_role_and_label(egui::accesskit::Role::TextInput, "Watches")
         .focus();
     h.run_steps(2);
@@ -907,6 +909,8 @@ fn profile_updates_use_the_reviewed_role_and_leave_a_conflicting_edit_open() -> 
         .events
         .push(egui::Event::Text("Local changes".into()));
     h.run_steps(2);
+    let bot = &chats.bot(one)?.role.name;
+    assert_eq!(asked(&h), [format!("Bot: {bot}")]);
     pressed(&mut h, "Save");
     assert_eq!(
         chats.bot(one)?.role.watches.as_deref(),

@@ -86,6 +86,16 @@ struct Card {
 }
 
 impl Card {
+    /// Whether an answer was written or something attached to it.
+    fn begun(&self) -> bool {
+        let written = match &self.shown {
+            Shown::Form(form) => form.written().next().is_some(),
+            _ => false,
+        };
+        let other = |draft: &Draft| !draft.other.trim().is_empty() || !draft.files.is_empty();
+        written || !self.instead.trim().is_empty() || self.drafts.iter().any(other)
+    }
+
     fn title(&self) -> String {
         match &self.shown {
             Shown::Tool(tool) => title(tool),
@@ -306,6 +316,13 @@ impl Asks {
 
     pub fn waiting(&self) -> bool {
         self.card.is_some()
+    }
+
+    /// Whether an answer is begun that the agent does not have yet, also in another chat.
+    pub fn begun(&self) -> bool {
+        !self.left.is_empty()
+            || self.card.iter().chain(&self.over).any(Card::begun)
+            || self.parked.values().any(Self::begun)
     }
 
     /// Whether what is typed is still for the field of a card that went away. Called in every
