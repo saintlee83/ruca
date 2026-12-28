@@ -16,7 +16,7 @@ fn open(h: &mut Window, name: &str) -> PathBuf {
 
 fn texts(h: &Window) -> Vec<(&Path, &str)> {
     let documents = &h.state().explorer.as_ref().unwrap().documents;
-    let texts = documents.iter().map(|doc| (&*doc.path, &*doc.text));
+    let texts = documents.iter().map(|doc| (&*doc.path, doc.text.as_str()));
     texts.collect()
 }
 

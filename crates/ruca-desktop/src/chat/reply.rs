@@ -293,6 +293,9 @@ impl Edit {
         let (quote, text) = Quote::split(text);
         let files = files::split(&queued.prompt).1;
         let images = queued.image_attachments.clone();
+        // Nobody typed the words that stand for them, and they are there again if it is saved so.
+        let alone = text == super::pictures::alone(images.len());
+        let text = if alone { "" } else { text };
         Self {
             id: queued.id,
             revision: queued.revision,
@@ -310,6 +313,7 @@ impl Edit {
     }
 
     pub fn show(&mut self, ui: &mut Ui, to: Option<Destination<'_>>) -> Option<Action> {
+        let top = ui.cursor().min;
         if let Some(quote) = &self.quote
             && matches!(strip(ui, quote, false), Strip::Cancel)
         {
@@ -331,7 +335,7 @@ impl Edit {
         );
         self.slot.edited(ui, id, &self.words);
         self.slot.status(ui, false);
-        ui.horizontal(|ui| {
+        let buttons = ui.horizontal(|ui| {
             self.buttons(ui, id, to, editable);
             let save = egui::Button::new("Save").small();
             if ui.add_enabled(self.ready(), save).clicked() {
@@ -340,8 +344,13 @@ impl Edit {
             let cancel = egui::Button::new("Cancel").small();
             let cancel = ui.add_enabled(editable, cancel).clicked();
             cancel.then_some(Action::Cancel)
-        })
-        .inner
+        });
+        // The message box takes nothing meanwhile.
+        if let Some(to) = to.filter(|_| editable) {
+            let area = egui::Rect::from_min_max(top, ui.min_rect().max);
+            crate::workbench::file_drop::composer(ui, area, to.workspace.cwd, id, to.id);
+        }
+        buttons.inner
     }
 
     /// Its words with the quote, and the lines on what they mention.

@@ -62,7 +62,7 @@ fn the_plain_wheel_scrolls_the_strip_under_the_pointer_and_nothing_else() -> io:
     let temp = tempfile::tempdir()?;
     let (mut h, path) = full(temp.path(), false)?;
     let text = "line\n".repeat(300);
-    h.state_mut().explorer.as_mut().unwrap().documents[0].text = text;
+    h.state_mut().explorer.as_mut().unwrap().documents[0].text = text.into();
     h.run_steps(3);
     let id = h.state().benches[&path].editor_id(&path, Path::new("one.txt"));
     let below = |h: &Window| {

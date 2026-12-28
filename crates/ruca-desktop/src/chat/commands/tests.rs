@@ -44,7 +44,7 @@ fn window(sessions: &Store, root: &Path, mut chat: Chat, provider: Provider) -> 
 
 fn send(h: &mut Window, text: &str) {
     h.input_mut().events.push(Event::Text(text.into()));
-    h.run_steps(2);
+    crate::job::calm::settle(h);
     h.key_press(Key::Enter);
     h.run_steps(3);
 }

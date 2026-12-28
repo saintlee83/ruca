@@ -57,7 +57,7 @@ impl Desktop {
         let mut places = Vec::new();
         for project in &self.projects {
             let (workspaces, metadata) = self.listed(project);
-            if (self.listings.get(&project.path)).is_some_and(|l| l.bare.is_some()) {
+            if (self.listings.get(&project.path)).is_some_and(|l| l.bare) {
                 places.push(Place {
                     project: project.clone(),
                     workspace: project.path.clone(),

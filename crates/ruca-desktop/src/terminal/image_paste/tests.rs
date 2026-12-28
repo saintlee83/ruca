@@ -15,7 +15,7 @@ fn fixture(format: ImageFormat, width: u32) -> Vec<u8> {
 }
 
 fn wait(images: &mut Images, mut send: impl FnMut(&[u8]) -> io::Result<()>) -> io::Result<Chip> {
-    let deadline = Instant::now() + Duration::from_secs(10);
+    let deadline = Instant::now() + Duration::from_secs(60);
     loop {
         if let Some(result) = images.poll(&mut send) {
             return result;

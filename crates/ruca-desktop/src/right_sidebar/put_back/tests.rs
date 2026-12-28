@@ -69,7 +69,9 @@ fn press_z(h: &mut Window, held: egui::Modifiers) {
         std::thread::sleep(Duration::from_millis(5));
         h.run_steps(1);
     }
-    crate::tests::tree_read(h);
+    // Without frames: each is a quarter of a second to the notice about it, which goes after four.
+    h.state_mut().explorer.as_mut().unwrap().settle().unwrap();
+    h.run_steps(2);
 }
 
 pub(in crate::right_sidebar) fn throw(h: &mut Window, paths: &[&str]) -> io::Result<()> {

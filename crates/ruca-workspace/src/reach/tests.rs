@@ -77,6 +77,8 @@ fn a_disk_that_does_not_answer_is_said_so_and_few_threads_wait_for_it() -> io::R
     let (store, project) = repository(root.path())?;
     let path = &project.path;
     assert_eq!(workspaces(&project)?.len(), 1);
+    let group = store.create_group("Desk", None, Some(path))?.id;
+    assert!(store.group_hooks(&group)?.setup.is_none());
     let before = fs::read(root.path().join("profile/projects.json"))?;
 
     let away = Away::new(path)?;
@@ -84,6 +86,9 @@ fn a_disk_that_does_not_answer_is_said_so_and_few_threads_wait_for_it() -> io::R
     quickly(SOON, || {
         for _ in 0..PROBES + 2 {
             assert_eq!(answers(path).unwrap_err().kind(), ErrorKind::TimedOut);
+            assert_eq!(there(path).unwrap_err().kind(), ErrorKind::TimedOut);
+            let hooks = store.group_hooks(&group).err().unwrap();
+            assert_eq!(hooks.kind(), ErrorKind::TimedOut);
             assert_eq!(
                 workspaces(&project).unwrap_err().kind(),
                 ErrorKind::TimedOut
@@ -122,7 +127,8 @@ fn a_disk_that_does_not_answer_is_said_so_and_few_threads_wait_for_it() -> io::R
     }
     assert_eq!(workspaces(&project)?.len(), 1);
     // One that is not there is an answer.
-    answers(&root.path().join("gone"))
+    assert!(there(path)? && !there(&root.path().join("gone"))?);
+    Ok(())
 }
 
 fn workspace(path: &Path) -> crate::Workspace {
@@ -132,6 +138,39 @@ fn workspace(path: &Path) -> crate::Workspace {
         head: None,
         is_main: true,
     }
+}
+
+/// What looks at every project does not take one for gone whose disk is silent.
+#[test]
+fn a_silent_project_counts_as_unknown_where_others_are_asked_about() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let (store, project) = repository(root.path())?;
+    let aside = root.path().join("aside");
+    fs::create_dir(&aside)?;
+    let other = store.add(&repository(&aside)?.1.path)?;
+    let link = "https://github.com/owner/repo/issues/7";
+    let edit = crate::references::Edit::Attach;
+    store.update_reference(&project, &workspace(&project.path), link, edit)?;
+
+    let away = Away::new(&project.path)?;
+    quickly(SOON, || {
+        let refused = store.preview_removal(&other, &other.path).err().unwrap();
+        assert_eq!(refused.kind(), ErrorKind::TimedOut);
+        #[cfg(feature = "managed-skills")]
+        {
+            let target = (other.clone(), workspace(&other.path));
+            let refused = crate::managed_skills::list(&store, &target).unwrap_err();
+            assert_eq!(refused.kind(), ErrorKind::TimedOut);
+        }
+        let mut why = vec![];
+        let found = store.find_references(link, None, None, true, 10, |_, error| {
+            why.push(error.map(|e| e.kind()));
+            Ok(())
+        });
+        assert!(found.unwrap().0.is_empty());
+        assert_eq!(why, [Some(ErrorKind::TimedOut)]);
+    });
+    away.end()
 }
 
 #[test]

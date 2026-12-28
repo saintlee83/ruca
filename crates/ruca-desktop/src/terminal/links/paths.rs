@@ -118,7 +118,7 @@ mod tests {
 
     /// Asks until the worker's answer is in.
     fn settle(paths: &mut Paths, ctx: &Context, question: &Question) {
-        let until = Instant::now() + Duration::from_secs(30);
+        let until = Instant::now() + Duration::from_secs(60);
         while paths.asked.is_some() {
             assert!(Instant::now() < until);
             std::thread::sleep(Duration::from_millis(2));

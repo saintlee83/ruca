@@ -20,6 +20,12 @@ fn open<'a>(h: &'a mut Window, f: &Fixture) -> &'a mut Chat {
     h.state_mut().conversations.get_mut(&f.id).unwrap()
 }
 
+/// Whether the message box holds `words`. After a start the chat can take a moment to open.
+fn holds(h: &Window, f: &Fixture, words: &str) -> bool {
+    let chat = h.state().conversations.get(&f.id);
+    chat.is_some_and(|chat| chat.composer() == words)
+}
+
 fn edit(h: &mut Window) {
     wait(h, |h| h.query_by_label("Edit message").is_some());
     h.get_by_label("Edit message").click();
@@ -113,6 +119,13 @@ fn what_is_attached_to_a_queued_message_comes_off_and_on_while_it_is_edited() ->
     let last = db.queue_list(f.id)?.pop().unwrap();
     assert_eq!(last.prompt, "See the attached picture.");
     assert_eq!(last.image_attachments, [other]);
+    // They are Ruca's words, and go with the picture they stand for.
+    edit(&mut h);
+    assert_eq!(f.chat(&h).editing.as_ref().unwrap().message(), last.prompt);
+    h.get_by_label("Take off picture 1").click_accesskit();
+    h.run_steps(3);
+    let editing = f.chat(&h).editing.as_ref().unwrap();
+    assert!(editing.message().is_empty() && !editing.ready());
     Ok(())
 }
 
@@ -133,11 +146,11 @@ fn an_edit_that_ends_with_ruca_comes_back_into_the_message_box_once() -> io::Res
     open(&mut h, &f).editing.as_mut().unwrap().write(words);
     h.run_steps(3);
     let mut h = restart(h)?;
-    wait(&mut h, |h| f.chat(h).composer() == words);
+    wait(&mut h, |h| holds(h, &f, words));
     assert_eq!(f.queued()?.pop().unwrap().prompt, "one");
     // From there it is a draft like any other.
     let mut h = restart(h)?;
-    wait(&mut h, |h| f.chat(h).composer() == words);
+    wait(&mut h, |h| holds(h, &f, words));
 
     // One that is saved or given up is over, also if Ruca ends while its files are stored.
     for (done, files, steps) in [("Save", 0, 3), ("Save", 1, 1), ("Cancel", 0, 3)] {
@@ -149,7 +162,7 @@ fn an_edit_that_ends_with_ruca_comes_back_into_the_message_box_once() -> io::Res
         h.get_by_label(done).click_accesskit();
         h.run_steps(steps);
         h = restart(h)?;
-        wait(&mut h, |h| f.chat(h).composer() == words);
+        wait(&mut h, |h| holds(h, &f, words));
         h.run_steps(20);
         assert_eq!(f.chat(&h).composer(), words, "{done}");
     }
@@ -247,5 +260,48 @@ fn an_edit_waits_for_its_chat_and_its_words_outlive_the_message() -> io::Result<
     h.run_steps(4);
     assert_eq!(h.state().composer(), "mine");
     assert!(h.state().pictures.is_empty());
+    Ok(())
+}
+
+#[test]
+fn a_file_of_the_explorer_can_be_dragged_to_the_message_that_is_edited() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let (mut h, f) = Fixture::new(root.path())?;
+    fs::write(f.path.join("alpha.txt"), "alpha")?;
+    f.store.chats()?.queue_add(f.id, "one".into())?;
+    let app = h.state_mut();
+    app.right_sidebar_open = true;
+    app.activity = crate::right_sidebar::Activity::Explorer;
+    app.explorer.as_mut().unwrap().refresh();
+    edit(&mut h);
+    wait(&mut h, |h| h.query_by_label("alpha.txt").is_some());
+    let from = h.get_by_label("alpha.txt").rect().center();
+    let save = h.get_by_label("Save").rect().center();
+    for (at, pressed) in [
+        (from, Some(true)),
+        (from - egui::vec2(18., 0.), None),
+        (save - egui::vec2(0., 30.), None),
+        (save - egui::vec2(0., 30.), Some(false)),
+    ] {
+        let modifiers = egui::Modifiers::NONE;
+        let button = egui::PointerButton::Primary;
+        h.input_mut().events.push(egui::Event::PointerMoved(at));
+        if let Some(pressed) = pressed {
+            h.input_mut().events.push(egui::Event::PointerButton {
+                pos: at,
+                pressed,
+                button,
+                modifiers,
+            });
+        }
+        h.run_steps(3);
+    }
+    h.get_by_label("Remove file alpha.txt");
+    assert!(f.chat(&h).documents.is_empty());
+    h.get_by_label("Use @reference").click_accesskit();
+    wait(&mut h, |h| f.chat(h).editing.as_ref().unwrap().ready());
+    h.get_by_label("Save").click_accesskit();
+    wait(&mut h, |h| f.chat(h).editing.is_none());
+    assert_eq!(f.queued()?.pop().unwrap().prompt, "one\n@alpha.txt");
     Ok(())
 }

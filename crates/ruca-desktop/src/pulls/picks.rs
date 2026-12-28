@@ -20,7 +20,7 @@ use serde_json::Value;
 use std::{
     collections::{BTreeSet, HashSet},
     path::Path,
-    sync::{Arc, Mutex},
+    sync::{Arc, Mutex, PoisonError},
 };
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -52,6 +52,30 @@ impl Taken {
     pub(crate) fn done(self) {
         let mut picks = self.0.lock().unwrap();
         picks.chosen.retain(|key| !self.1.contains(key));
+    }
+
+    /// Lets them go for as long as what it returns is held.
+    pub(crate) fn hold(self) -> Held {
+        self.clone().done();
+        Held(self)
+    }
+}
+
+/// Comments on their way to an agent: nobody sends them a second time, and they are chosen again
+/// when this is dropped without [`Held::done`].
+pub(crate) struct Held(Taken);
+
+impl Held {
+    pub(crate) fn done(mut self) {
+        self.0.1.clear();
+    }
+}
+
+impl Drop for Held {
+    fn drop(&mut self) {
+        let Taken(picks, keys) = &mut self.0;
+        let mut picks = picks.lock().unwrap_or_else(PoisonError::into_inner);
+        picks.chosen.extend(keys.drain(..));
     }
 }
 

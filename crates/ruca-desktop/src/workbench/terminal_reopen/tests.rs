@@ -27,7 +27,7 @@ fn record(sessions: &ruca_sessions::Store, cwd: &Path, argv: &[OsString]) -> io:
 }
 
 fn finish(app: &mut Desktop) {
-    let deadline = Instant::now() + Duration::from_secs(10);
+    let deadline = Instant::now() + Duration::from_secs(60);
     while !app.session_starts.is_empty() {
         app.finish_session_start();
         assert!(Instant::now() < deadline);

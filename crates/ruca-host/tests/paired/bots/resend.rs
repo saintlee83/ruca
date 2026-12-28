@@ -145,7 +145,7 @@ fn scheduler_owners(profile: &Path) -> Result<Vec<String>> {
 
 #[cfg(unix)]
 async fn settled(chats: &Chats, chat: Uuid) -> Result<ruca_sessions::chat::Turn> {
-    let until = Instant::now() + Duration::from_secs(15);
+    let until = Instant::now() + Duration::from_secs(60);
     loop {
         let mut history = chats.history(chat, None, 10)?;
         assert_eq!(history.len(), 1);

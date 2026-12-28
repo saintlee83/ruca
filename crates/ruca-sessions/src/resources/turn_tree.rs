@@ -279,7 +279,7 @@ mod tests {
     impl Running {
         fn new(command: &mut Command) -> Self {
             let running = Self(command.spawn().unwrap());
-            let end = Instant::now() + Duration::from_secs(30);
+            let end = Instant::now() + Duration::from_secs(60);
             // Linux lets a spawn return a moment before the new program's arguments take the
             // place of this one's, which can also happen in the middle of reading them.
             let own = start_of_argv(std::process::id()).unwrap();

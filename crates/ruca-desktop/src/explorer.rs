@@ -3,7 +3,7 @@ mod expected;
 mod listing;
 pub(crate) mod sparse;
 
-use crate::document::{Document, FileIdentity};
+use crate::document::{Document, FileIdentity, Look};
 use crate::job::Job;
 use cap_std::fs::{Dir, OpenOptions};
 use listing::{Listed, Reader};
@@ -64,6 +64,12 @@ pub fn moved(path: &Path, from: &Path, to: &Path) -> Option<PathBuf> {
     })
 }
 
+/// What was found of each document looked at, and those that a further look is needed for.
+type Looked = (Vec<(Look, Option<io::Result<Document>>)>, BTreeSet<PathBuf>);
+
+/// How much text one look brings back: a few of the largest documents.
+const LOOK_BYTES: usize = 4 * crate::document::MAX_BYTES;
+
 pub struct Explorer {
     /// Shared with the worker that reads, which stops once the tree is let go of.
     pub(crate) root: Arc<Dir>,
@@ -98,6 +104,9 @@ pub struct Explorer {
     reading: Option<(Job<Listed>, Instant)>,
     /// Ruca changed something since the worker began, which its answer may not have yet.
     outdated: bool,
+    /// The documents whose files to look at, once the worker is free, and what it found.
+    looks: BTreeSet<PathBuf>,
+    looking: Option<Job<Looked>>,
     expected: expected::Expected,
     pub documents: Vec<Document>,
     pub active: usize,
@@ -307,6 +316,8 @@ impl Explorer {
             due: [PathBuf::new()].into(),
             reading: None,
             outdated: false,
+            looks: BTreeSet::new(),
+            looking: None,
             expected: Default::default(),
             documents: vec![],
             active: 0,
@@ -349,10 +360,66 @@ impl Explorer {
         told
     }
 
+    /// Takes in what a worker found of the open documents, then has it look at what is due.
+    pub(crate) fn poll_documents(&mut self, ctx: &eframe::egui::Context) {
+        if let Some(answer) = self.looking.as_ref().and_then(Job::poll) {
+            self.looked(answer);
+        }
+        if self.looking.is_some() || self.looks.is_empty() {
+            return;
+        }
+        let due = std::mem::take(&mut self.looks);
+        let looks = self.documents.iter().filter(|doc| due.contains(&doc.path));
+        let looks: Vec<Look> = looks.map(Document::look).collect();
+        if looks.is_empty() {
+            return;
+        }
+        let root = Arc::downgrade(&self.root);
+        self.looking = Some(Job::start(ctx, move || {
+            let (mut found, mut left, mut bytes) = (vec![], BTreeSet::new(), 0);
+            for look in looks {
+                let Some(root) = root.upgrade() else {
+                    break;
+                };
+                if bytes >= LOOK_BYTES {
+                    left.insert(look.path);
+                    continue;
+                }
+                let document = look.run(&root);
+                if let Some(Ok(document)) = &document {
+                    bytes += document.text.len();
+                }
+                found.push((look, document));
+            }
+            Ok((found, left))
+        }));
+    }
+
+    fn looked(&mut self, answer: io::Result<Looked>) {
+        self.looking = None;
+        // A worker that died looks again after the next change.
+        let Ok((found, left)) = answer else {
+            return;
+        };
+        self.looks.extend(left);
+        for (look, found) in found {
+            match self.documents.iter_mut().find(|doc| doc.path == look.path) {
+                Some(doc) if Arc::ptr_eq(&doc.identity, &look.identity) => doc.take_in(found),
+                // It was saved or read meanwhile, and this may be older than that.
+                Some(_) => _ = self.looks.insert(look.path),
+                None => {}
+            }
+        }
+    }
+
     /// Lets a read that goes on end, and has it done again. On Windows a folder can be neither
     /// moved nor deleted while something in it is read.
     pub fn end_read(&mut self) {
         self.end_expected();
+        let looking = self.looking.as_ref();
+        if let Some(answer) = looking.and_then(|job| job.settle(Duration::from_secs(2))) {
+            self.looked(answer);
+        }
         let reading = self.reading.as_ref();
         if let Some(answer) = reading.and_then(|(job, _)| job.settle(Duration::from_secs(2))) {
             self.outdated = true;
@@ -366,12 +433,20 @@ impl Explorer {
         let ctx = eframe::egui::Context::default();
         let until = Instant::now() + Duration::from_secs(90);
         let mut told = self.poll(&ctx);
-        while !self.settled() {
+        self.poll_documents(&ctx);
+        while !self.settled() || !self.looked_at() {
             assert!(Instant::now() < until, "the tree was never read");
             std::thread::sleep(Duration::from_millis(2));
             told = told.and(self.poll(&ctx));
+            self.poll_documents(&ctx);
         }
         told
+    }
+
+    /// Whether the documents follow the last state of their files that was asked for.
+    #[cfg(test)]
+    pub fn looked_at(&self) -> bool {
+        self.looking.is_none() && self.looks.is_empty()
     }
 
     /// Whether the tree shows the last state it was asked for.
@@ -613,42 +688,23 @@ impl Explorer {
             .map(|path| self.path.join(path))
     }
 
-    /// Has every open folder read again. A folder that is gone closes. A document without
-    /// edits follows the disk at once; one whose file is gone stays as it was.
+    /// Has every open folder read again, and every document looked at. A folder that is gone
+    /// closes.
     pub fn refresh(&mut self) {
         self.scope.invalidate();
         self.marks_due = true;
-        for doc in &mut self.documents {
-            Self::follow(&self.root, doc);
-        }
+        self.looks
+            .extend(self.documents.iter().map(|doc| doc.path.clone()));
         self.expect_again();
         let open = self.folders.keys().chain(self.opening.keys());
         self.due.extend(open.chain(&self.scope.next).cloned());
         self.due.insert(PathBuf::new());
     }
 
-    fn follow(root: &Dir, doc: &mut Document) {
-        if doc.untouched(root) {
-            return;
-        }
-        if !doc.dirty() {
-            // A watcher echo must not invalidate a pending Undo on a
-            // freshly reloaded document that has not actually changed.
-            if let Ok(fresh) = Document::open_as(root, doc.path.clone(), doc.read_only)
-                && (doc.read_only != fresh.read_only || doc.stale || !doc.same_disk(&fresh))
-            {
-                *doc = fresh;
-            }
-        } else {
-            // Edits over a file that changed: Orca's banner asks what to keep.
-            doc.stale = doc.changed_on_disk(root);
-        }
-    }
-
     /// An open document as it is now, without waiting for the next refresh.
     pub(crate) fn current(&mut self, path: &Path) -> Option<&Document> {
         let doc = self.documents.iter_mut().find(|doc| doc.path == path)?;
-        Self::follow(&self.root, doc);
+        doc.take_in(doc.look().run(&self.root));
         Some(doc)
     }
 
@@ -732,6 +788,8 @@ impl Explorer {
         for doc in &mut self.documents {
             if let Some(path) = moved(&doc.path, from, &to) {
                 doc.path = path;
+                // An answer about the old path does not find it any more.
+                self.looks.insert(doc.path.clone());
             }
         }
         self.expected_moved(from, &to);
@@ -1027,6 +1085,56 @@ mod tests {
             std::os::unix::fs::symlink("dir/file.txt", root.join("link"))?;
             assert_eq!(explorer.spelled(Path::new("link")), Path::new("link"));
         }
+        Ok(())
+    }
+
+    #[test]
+    fn a_late_look_at_a_file_never_takes_the_place_of_what_came_after_it() -> io::Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let file = tmp.path().join("file");
+        fs::write(&file, "old")?;
+        let mut e = Explorer::open(tmp.path())?;
+        // What a worker finds, and gives only once `meanwhile` was done.
+        let mut late = |disk: &str, meanwhile: &dyn Fn(&mut Explorer)| -> io::Result<_> {
+            fs::write(&file, disk)?;
+            e.preview("file".into())?;
+            e.refresh();
+            let looks = std::mem::take(&mut e.looks);
+            assert!(looks.contains(Path::new("file")));
+            let look = e.documents[0].look();
+            fs::write(&file, format!("{disk}, changed"))?;
+            let found = look.run(&e.root);
+            assert!(found.is_some());
+            meanwhile(&mut e);
+            e.looked(Ok((vec![(look, found)], BTreeSet::new())));
+            let docs = e.documents.iter();
+            let docs: Vec<_> = docs
+                .map(|d| (d.text.to_string(), d.dirty(), d.stale))
+                .collect();
+            let again = !e.looks.is_empty();
+            e.documents.clear();
+            Ok((docs, again))
+        };
+        let one = |text: &str, dirty, stale| vec![(text.to_owned(), dirty, stale)];
+        assert_eq!(
+            late("a", &|_| {})?,
+            (one("a, changed", false, false), false)
+        );
+        // Typed meanwhile: the letters stay, and the banner asks.
+        let typed = late("b", &|e| e.documents[0].text.push('!'))?;
+        assert_eq!(typed, (one("b!", true, true), false));
+        // Saved over it meanwhile: what the worker read is not the file any more.
+        let saved = late("c", &|e| {
+            fs::write(e.path.join("file"), "c").unwrap();
+            e.documents[0] = Document::open(&e.root, "file".into()).unwrap();
+            e.documents[0].text.push_str(" mine");
+            e.documents[0].save(&e.root).unwrap();
+        })?;
+        assert_eq!(saved, (one("c mine", false, false), true));
+        // Closed, or another file under another name.
+        assert_eq!(late("d", &|e| e.documents.clear())?, (vec![], false));
+        let moved = late("e", &|e| e.documents[0].path = "other".into())?;
+        assert_eq!(moved, (one("e", false, false), false));
         Ok(())
     }
 
@@ -1388,6 +1496,7 @@ mod tests {
         fs::write(root.path().join("one"), "changed on disk")?;
         fs::write(root.path().join("sub/two"), "changed on disk")?;
         e.refresh();
+        e.settle()?;
         // The saved document follows the disk; the one with edits keeps them.
         let texts: Vec<&str> = e.documents.iter().map(|d| d.text.as_str()).collect();
         assert_eq!(texts, ["second?", "changed on disk"]);

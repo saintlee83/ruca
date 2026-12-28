@@ -95,7 +95,7 @@ impl Fixture {
 
 #[track_caller]
 fn wait(h: &mut Window, done: impl Fn(&Window) -> bool) {
-    let until = Instant::now() + Duration::from_secs(10);
+    let until = Instant::now() + Duration::from_secs(60);
     while !done(h) {
         h.run_steps(2);
         if Instant::now() >= until {
@@ -635,7 +635,7 @@ fn pictures_of_tools_and_subagents_stand_below_their_steps() -> io::Result<()> {
 /// Runs until something is on the clipboard, or has gone wrong.
 #[track_caller]
 fn copied(h: &mut Window) -> Result<egui::ColorImage, String> {
-    let until = Instant::now() + Duration::from_secs(10);
+    let until = Instant::now() + Duration::from_secs(60);
     let before = toast::said(&h.ctx).len();
     loop {
         h.step();

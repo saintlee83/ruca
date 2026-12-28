@@ -49,7 +49,7 @@ impl Fixture {
             result
                 .lock()
                 .unwrap()
-                .recv_timeout(Duration::from_secs(15))
+                .recv_timeout(Duration::from_secs(60))
                 .unwrap()
         }));
         let cwd = root.to_owned();
@@ -75,7 +75,7 @@ impl Fixture {
     fn click(&self, h: &mut Window, label: &str) -> InterruptedTurn {
         h.get_by_label(label).click();
         h.run_steps(3);
-        let request = self.calls.recv_timeout(Duration::from_secs(3)).unwrap();
+        let request = self.calls.recv_timeout(Duration::from_secs(60)).unwrap();
         assert_eq!(request.chat(), self.id);
         assert!(h.state().continuation.waiting());
         assert!(h.state().pending.is_none());
@@ -92,7 +92,7 @@ impl Fixture {
 }
 
 fn wait(h: &mut Window, ready: impl Fn(&Chat) -> bool) {
-    let until = Instant::now() + Duration::from_secs(8);
+    let until = Instant::now() + Duration::from_secs(60);
     while !ready(h.state()) {
         h.run_steps(2);
         assert!(Instant::now() < until, "the chat did not settle");

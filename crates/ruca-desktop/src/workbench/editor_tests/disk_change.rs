@@ -27,6 +27,7 @@ fn wait(h: &mut Window, label: &str) {
 
 fn refresh(h: &mut Window) -> io::Result<()> {
     h.state_mut().explorer.as_mut().unwrap().refresh();
+    crate::tests::documents_read(h);
     h.run_steps(3);
     Ok(())
 }

@@ -152,7 +152,8 @@ fn read(store: &ruca_workspace::Store, project: &Project) -> io::Result<Listing>
     let (workspaces, archived, left_out) = store.checkouts(project)?;
     let details = store.workspace_details(project, &workspaces);
     Ok(Listing {
-        bare: project.is_bare().then(|| {
+        bare: project.is_bare(),
+        hooks: (project.kind == ProjectKind::Git).then(|| {
             let hooks = store.repo_hooks(project, None);
             hooks.map_err(|error| error.to_string())
         }),

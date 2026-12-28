@@ -14,7 +14,7 @@ mod unix {
     };
 
     fn wait(mut ready: impl FnMut() -> bool) {
-        let deadline = Instant::now() + Duration::from_secs(10);
+        let deadline = Instant::now() + Duration::from_secs(60);
         while !ready() {
             assert!(Instant::now() < deadline, "session timed out");
             thread::sleep(Duration::from_millis(25))

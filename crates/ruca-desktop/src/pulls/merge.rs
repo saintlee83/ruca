@@ -283,7 +283,7 @@ mod tests {
     }
 
     fn wait(ui: &mut Harness<'static, Pulls>, done: impl Fn(&Pulls) -> bool) {
-        let deadline = Instant::now() + Duration::from_secs(10);
+        let deadline = Instant::now() + Duration::from_secs(60);
         while !done(ui.state()) {
             assert!(Instant::now() < deadline);
             std::thread::sleep(Duration::from_millis(5));

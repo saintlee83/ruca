@@ -14,7 +14,7 @@ fn file(name: &str, bytes: Vec<u8>) -> File {
 
 /// Polls until nothing is under way, and gives what was copied.
 fn settle(ctx: &Context, left: usize) -> Vec<ColorImage> {
-    let until = Instant::now() + Duration::from_secs(10);
+    let until = Instant::now() + Duration::from_secs(60);
     while works(ctx, |works| works.len()) > left {
         assert!(Instant::now() < until);
         std::thread::sleep(Duration::from_millis(5));

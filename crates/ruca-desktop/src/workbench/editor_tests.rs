@@ -277,6 +277,7 @@ mod look;
 mod menu_undo;
 mod note_links;
 mod note_pictures;
+mod still;
 mod typing;
 mod typography;
 mod word_wrap;

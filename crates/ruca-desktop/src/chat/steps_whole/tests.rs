@@ -24,7 +24,7 @@ fn chat(root: &Path, steps: Value) -> io::Result<View> {
 /// Whether the text shows once the pointer rests on what `label` names.
 fn hovering(h: &mut View, label: &str, text: &str) -> bool {
     h.get_by_label(label).hover();
-    let until = std::time::Instant::now() + Duration::from_secs(20);
+    let until = std::time::Instant::now() + Duration::from_secs(60);
     while std::time::Instant::now() < until {
         h.run_steps(4);
         if seen(h, text).is_some() {

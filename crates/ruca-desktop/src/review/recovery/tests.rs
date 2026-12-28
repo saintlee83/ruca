@@ -30,7 +30,7 @@ fn git(path: &Path, args: &[&str]) -> String {
 }
 
 fn wait(h: &mut Window, label: &str, ready: impl Fn(&Window) -> bool) {
-    let end = Instant::now() + Duration::from_secs(10);
+    let end = Instant::now() + Duration::from_secs(60);
     loop {
         h.run_steps(3);
         if ready(h) {

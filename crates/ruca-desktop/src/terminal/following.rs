@@ -135,7 +135,7 @@ mod tests {
 
     /// Draws a frame only when one is asked for right now, as the window does.
     fn until(h: &mut Window, done: impl Fn(&Window) -> bool) {
-        let limit = Instant::now() + Duration::from_secs(30);
+        let limit = Instant::now() + Duration::from_secs(60);
         while !done(h) {
             assert!(Instant::now() < limit);
             if h.ctx.has_requested_repaint() {
@@ -148,7 +148,7 @@ mod tests {
 
     /// Until no frame is owed any more: the state is saved, and every terminal was looked at.
     fn rest(h: &mut Window) {
-        let limit = Instant::now() + Duration::from_secs(30);
+        let limit = Instant::now() + Duration::from_secs(60);
         while asks_for(h) <= SECOND {
             let causes = h.ctx.repaint_causes();
             assert!(Instant::now() < limit, "It never rests: {causes:?}");

@@ -1,8 +1,12 @@
 //! What the agent program decided by itself, as a quiet row where it happened. It stays while the
 //! steps are folded. Under a message that a hook kept from the agent, a button brings it back.
 use super::{
-    Chat, Job, Store, Turn, Uuid, appearance, controls, egui, hidden, is_active, pictures,
-    rewind::Message, steers::Piece, timing,
+    Chat, Job, Store, Turn, Uuid, appearance, controls, egui,
+    find::Find,
+    hidden, is_active, pictures,
+    rewind::Message,
+    steers::{self, Piece},
+    timing,
 };
 use crate::icons::{self, Icon};
 use egui::{RichText, Ui, vec2};
@@ -20,7 +24,12 @@ pub(super) struct State {
     returning: Option<(Uuid, Job<Message>)>,
 }
 
-pub(super) fn row(ui: &mut Ui, step: &Step) {
+/// The words of a notice as its row shows them.
+pub(super) fn said(step: &Step) -> String {
+    hidden::reveal(&words(step))
+}
+
+pub(super) fn row(ui: &mut Ui, step: &Step) -> egui::Response {
     let p = appearance::palette(ui);
     let (icon, ink) = match step.notice {
         Some(Notice::Held) => (Icon::OctagonX, p.destructive),
@@ -32,11 +41,12 @@ pub(super) fn row(ui: &mut Ui, step: &Step) {
         let (rect, _) = ui.allocate_exact_size(vec2(14., 18.), egui::Sense::hover());
         let rect = egui::Rect::from_center_size(rect.center(), vec2(13., 13.));
         icons::paint(ui.painter(), rect, icon, ink);
-        let text = RichText::new(hidden::reveal(&words(step)))
+        let text = RichText::new(said(step))
             .font(appearance::activity_font(ui))
             .color(ink);
         ui.add(egui::Label::new(text).wrap());
-    });
+    })
+    .response
 }
 
 /// Whether a row of the turn already says what it failed with.
@@ -59,14 +69,17 @@ impl State {
         (pieces, index): (&[Piece], usize),
         open: bool,
         returns: Option<(&Store, Uuid)>,
+        find: &mut Find,
     ) {
-        let steps = turn.steps[pieces[index].steps.clone()].iter();
-        let notices: Vec<_> = steps.filter(|step| step.notice.is_some()).collect();
+        let steps = &turn.steps[pieces[index].steps.clone()];
+        let notices = (steps.iter().enumerate()).filter(|(_, step)| step.notice.is_some());
+        let notices: Vec<_> = notices.collect();
         let ended = turn.finished_ms.unwrap_or(0);
         let news = is_active(turn) || timing::now_ms().saturating_sub(ended) < NEWS_MS;
-        for (nth, step) in notices.iter().enumerate() {
+        for (nth, (at, step)) in notices.iter().enumerate() {
             if !open {
-                row(ui, step);
+                let part = steers::notices_part(index);
+                find.notice(ui, turn.number, part, &steps[..*at], step);
             }
             if news {
                 // Not by its step: a thought before it can go again.
@@ -77,7 +90,7 @@ impl State {
         let Some((sessions, chat)) = returns else {
             return;
         };
-        if !notices.iter().any(|step| holds(step)) {
+        if !notices.iter().any(|(_, step)| holds(step)) {
             return;
         }
         let edit = |ui: &mut Ui| {

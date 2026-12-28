@@ -619,7 +619,7 @@ fn the_editor_s_keys_are_the_shell_s_in_a_terminal() -> io::Result<()> {
         Command::ToggleWordWrap,
         Command::CopyContext,
     ] {
-        assert!(!h.state().palette_lists(command), "{command:?}");
+        assert!(!h.state().palette_lists(&h.ctx, command), "{command:?}");
     }
     Ok(())
 }
@@ -646,7 +646,7 @@ fn the_next_and_the_previous_workspace_open_from_the_other_pages() -> io::Result
         // As right after the start on such a page.
         h.state_mut().card_order.clear();
         h.run_steps(2);
-        assert!(h.state().palette_lists(Command::NextWorkspace));
+        assert!(h.state().palette_lists(&h.ctx, Command::NextWorkspace));
         let key = match page {
             Page::Automations => Key::ArrowUp,
             _ => Key::ArrowDown,
@@ -659,11 +659,11 @@ fn the_next_and_the_previous_workspace_open_from_the_other_pages() -> io::Result
     // One step from a workspace that the list does not have goes to its end.
     let hidden = h.state().project.as_ref().unwrap().path.clone();
     h.state_mut().settings.hidden_projects = vec![hidden.to_string_lossy().into()];
-    assert!(h.state().palette_lists(Command::PreviousWorkspace));
+    assert!(h.state().palette_lists(&h.ctx, Command::PreviousWorkspace));
     h.state_mut().step_workspace(false);
     h.run_steps(3);
     assert_eq!(open(&h), "beta");
-    assert!(!h.state().palette_lists(Command::PreviousWorkspace));
+    assert!(!h.state().palette_lists(&h.ctx, Command::PreviousWorkspace));
 
     // The only one stays as it is, with what was typed.
     h.state_mut()

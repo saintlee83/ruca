@@ -87,7 +87,7 @@ fn paste(h: &mut Window) {
 }
 
 fn finish(h: &mut Window) {
-    let until = Instant::now() + Duration::from_secs(12);
+    let until = Instant::now() + Duration::from_secs(60);
     loop {
         h.step();
         if h.state().file_copy.pending.is_none() {

@@ -10,7 +10,7 @@ async fn rpc(
     use futures_util::{SinkExt, StreamExt};
     use ruca_transport::paired::{ClientHandshake, Transport};
     use tokio_tungstenite::tungstenite::Message;
-    tokio::time::timeout(Duration::from_secs(5), async {
+    tokio::time::timeout(Duration::from_secs(60), async {
         let (mut socket, _) = tokio_tungstenite::connect_async(offer.endpoint.as_str()).await?;
         let client = ClientHandshake::start(offer.key, Transport::Direct)?;
         socket

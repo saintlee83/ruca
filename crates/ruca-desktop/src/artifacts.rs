@@ -3,17 +3,18 @@ mod preview;
 mod reader;
 mod rows;
 
-use crate::{Desktop, controls, icons::Icon, job::Job, theme, toast};
+use crate::{Desktop, controls, icons::Icon, job::Job, reach::glance, theme, toast};
 use base64::Engine;
 use eframe::egui::{self, RichText, Ui};
 pub(crate) use preview::Document;
 pub(crate) use reader::Reader;
 use ruca_artifacts::{Artifacts, MAX_BYTES, MAX_CHUNK, Metadata};
 use ruca_sessions::chat::files::size;
+use ruca_workspace::reach;
 use std::{
     collections::BTreeMap,
     io,
-    path::Path,
+    path::{Path, PathBuf},
     sync::Arc,
     time::{Duration, Instant},
 };
@@ -29,6 +30,8 @@ const REFRESH: Duration = Duration::from_secs(10);
 
 type Row = Arc<Metadata>;
 type Revisions = BTreeMap<String, u64>;
+/// The store of the folder that is at a path now, and what it lists.
+type Look = (Arc<Artifacts>, io::Result<Vec<Row>>);
 
 enum Destination {
     Drawer,
@@ -48,9 +51,12 @@ struct Pending {
 
 #[derive(Default)]
 pub(crate) struct ArtifactsPage {
+    workspace: Option<PathBuf>,
     store: Option<Arc<Artifacts>>,
     listed: Vec<Row>,
+    /// When the last look ended, unless another one is wanted now.
     loaded: Option<Instant>,
+    looking: Option<Job<Look>>,
     error: Option<String>,
     /// Why the last automatic read of the list failed.
     unlisted: Option<String>,
@@ -141,24 +147,61 @@ impl ArtifactsPage {
         // Do not copy to the clipboard or open a tab on a later visit.
         self.pending = None;
         self.deleting.clear();
-        self.loaded = None;
+        self.look_again();
     }
 
-    fn owner(&mut self, profile: &Path, workspace: &Path) -> io::Result<Arc<Artifacts>> {
-        if let Some(store) = &self.store
-            && store.directory_is_current(workspace)?
-        {
-            return Ok(store.clone());
+    /// What a look under way brings can be older than what was just done.
+    fn look_again(&mut self) {
+        (self.loaded, self.looking) = (None, None);
+    }
+
+    /// Looks at the folder and its artifacts off the window's thread: that of a share that is gone
+    /// does not answer.
+    fn look(&mut self, ctx: &egui::Context, profile: &Path, workspace: &Path) {
+        if self.workspace.as_deref() != Some(workspace) {
+            *self = Self {
+                workspace: Some(workspace.to_owned()),
+                ..Self::default()
+            };
         }
-        *self = Self::default();
-        let store = Arc::new(Artifacts::at(profile, workspace)?);
-        self.store = Some(store.clone());
-        Ok(store)
+        let mut wait = Duration::ZERO;
+        if self.looking.is_none() && self.loaded.is_none_or(|at| at.elapsed() >= REFRESH) {
+            if self.loaded.is_none() {
+                wait = glance();
+            }
+            let known = self.store.clone();
+            let (profile, workspace) = (profile.to_owned(), workspace.to_owned());
+            self.looking = Some(Job::start(ctx, move || {
+                reach::answers(&workspace)?;
+                let store = match known {
+                    Some(store) if store.directory_is_current(&workspace)? => store,
+                    _ => Arc::new(Artifacts::at(&profile, &workspace)?),
+                };
+                let rows = read_all(&store);
+                Ok((store, rows))
+            }));
+        }
+        let Some(result) = self.looking.as_ref().and_then(|job| job.settle(wait)) else {
+            return;
+        };
+        self.looking = None;
+        let rows = result.and_then(|(store, rows)| {
+            // Another folder is in its place, which has none of all this.
+            if !(self.store.as_ref()).is_some_and(|known| Arc::ptr_eq(known, &store)) {
+                *self = Self {
+                    workspace: self.workspace.take(),
+                    store: Some(store),
+                    ..Self::default()
+                };
+            }
+            rows
+        });
+        self.refresh(ctx, rows);
     }
 
-    fn refresh(&mut self, ctx: &egui::Context, store: &Artifacts) {
+    fn refresh(&mut self, ctx: &egui::Context, rows: io::Result<Vec<Row>>) {
         self.loaded = Some(Instant::now());
-        match read_all(store) {
+        match rows {
             Ok(rows) => {
                 let current = |row: &Metadata| {
                     rows.iter()
@@ -445,7 +488,7 @@ impl ArtifactsPage {
                 }
             }
         }
-        self.loaded = None;
+        self.look_again();
         if gone > 0 {
             toast::info(
                 ctx,
@@ -463,13 +506,7 @@ impl ArtifactsPage {
 impl Desktop {
     pub(crate) fn artifacts_page(&mut self, ui: &mut Ui, workspace: &Path) {
         let page = &mut self.artifacts;
-        let store = match page.owner(self.store.profile_dir(), workspace) {
-            Ok(store) => store,
-            Err(e) => {
-                controls::empty_state(ui, &e.to_string());
-                return;
-            }
-        };
+        page.look(ui.ctx(), self.store.profile_dir(), workspace);
         let p = theme::palette(ui.ctx());
         let mut refresh = false;
         controls::toolbar(ui, p.card, |ui| {
@@ -486,14 +523,18 @@ impl Desktop {
         });
         if refresh {
             page.error = None;
+            page.look_again();
+            ui.ctx().request_repaint();
         }
-        if refresh || page.loaded.is_none_or(|at| at.elapsed() >= REFRESH) {
-            page.refresh(ui.ctx(), &store);
-        }
-        if let Some(at) = page.loaded {
+        if let Some(at) = page.loaded.filter(|_| page.looking.is_none()) {
             ui.ctx()
                 .request_repaint_after(REFRESH.saturating_sub(at.elapsed()));
         }
+        let Some(store) = page.store.clone() else {
+            let why = page.unlisted.as_deref();
+            controls::empty_state(ui, why.unwrap_or("Loading artifacts…"));
+            return;
+        };
         for error in page.unlisted.iter().chain(&page.error) {
             ui.colored_label(p.destructive, error);
         }

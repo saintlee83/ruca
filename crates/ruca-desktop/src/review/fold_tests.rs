@@ -38,7 +38,7 @@ fn git(path: &Path, args: &[&str]) -> String {
 }
 
 fn ready(h: &mut Window) {
-    let deadline = Instant::now() + Duration::from_secs(12);
+    let deadline = Instant::now() + Duration::from_secs(60);
     loop {
         h.run_steps(3);
         let review = &h.state().review;

@@ -247,7 +247,7 @@ fn the_pages_wait_while_the_chats_are_brought_up_to_date() -> io::Result<()> {
         let _ = held.recv_timeout(Duration::from_secs(20));
         drop(gate);
     });
-    let mut h = window(tmp.path())?;
+    let mut h = crate::tests::window_at_once(tmp.path())?;
     h.run_steps(5);
     assert!(h.state().chat_recovery.covers());
     assert!(h.query_by_label_contains("Bringing your chats").is_some());

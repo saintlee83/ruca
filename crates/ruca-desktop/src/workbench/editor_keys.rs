@@ -112,7 +112,7 @@ pub(super) fn find_bar(
             let changes = find.replacements(&doc.text, &found[current]);
             // The next match is selected by the same step, so that one Undo takes it back.
             if let Some((range, with)) = changes.first() {
-                let mut text = doc.text.clone();
+                let mut text = doc.text.to_string();
                 text.replace_range(range.clone(), with);
                 let end = range.start + with.len();
                 find.cursor = end..end;

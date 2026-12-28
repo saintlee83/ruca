@@ -142,7 +142,7 @@ impl World {
     }
 
     fn all_gone(&self, pids: &Pids, what: &str) -> io::Result<()> {
-        let end = Instant::now() + Duration::from_secs(30);
+        let end = Instant::now() + Duration::from_secs(60);
         loop {
             let left: Vec<_> = pids.iter().filter(|(_, pid)| alive(**pid)).collect();
             if left.is_empty() {

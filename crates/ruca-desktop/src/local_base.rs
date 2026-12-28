@@ -231,7 +231,7 @@ impl crate::Desktop {
             }
             _ => {
                 // A bare repository has no main checkout, so its first worktree opens.
-                let listing = self.listings.get(&repo).filter(|l| l.bare.is_some());
+                let listing = self.listings.get(&repo).filter(|l| l.bare);
                 let first = listing.and_then(|listing| listing.workspaces.first());
                 let place = first.map_or_else(|| repo.clone(), |worktree| worktree.path.clone());
                 match self.store.get(&repo) {

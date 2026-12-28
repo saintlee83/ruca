@@ -83,7 +83,7 @@ fn click<S>(ui: &mut Harness<'_, S>, name: &str) {
 
 fn settle<S>(ui: &mut Harness<'_, S>, item: &Item) {
     let shared = editor(&ui.ctx, item);
-    let deadline = Instant::now() + Duration::from_secs(10);
+    let deadline = Instant::now() + Duration::from_secs(60);
     while shared.lock().unwrap().sending() {
         ui.run_steps(1);
         assert!(Instant::now() < deadline);

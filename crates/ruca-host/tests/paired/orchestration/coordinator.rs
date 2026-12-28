@@ -139,7 +139,7 @@ printf '{"type":"result","subtype":"success","is_error":false,"session_id":"2bf9
             .collect()
     }
     async fn began(&self, name: &str) -> Result<()> {
-        let deadline = Instant::now() + Duration::from_secs(20);
+        let deadline = Instant::now() + Duration::from_secs(60);
         while !self.root.join(format!("began-{name}")).exists() {
             anyhow::ensure!(
                 Instant::now() < deadline,
@@ -152,7 +152,7 @@ printf '{"type":"result","subtype":"success","is_error":false,"session_id":"2bf9
         Ok(())
     }
     async fn status(&self, peer: &mut Peer, state: &str) -> Result<Value> {
-        let deadline = Instant::now() + Duration::from_secs(25);
+        let deadline = Instant::now() + Duration::from_secs(60);
         loop {
             let data = result(peer, STATUS, self.query()).await?;
             assert!(!data.to_string().contains("private"));

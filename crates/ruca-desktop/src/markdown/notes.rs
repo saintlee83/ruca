@@ -405,19 +405,21 @@ pub(crate) struct Heading {
 
 pub(crate) fn headings(text: &str) -> Vec<Heading> {
     let (_, body) = super::split_front_matter(text);
-    let headings = super::headings(body).into_iter().map(|heading| {
-        let title: String = heading.title.nfc().collect();
-        // The syntax has no way to write these, and a link does not need them.
-        let unwritable = |c: char| c.is_control() || matches!(c, '[' | ']' | '|' | '\\');
-        let number = &heading.anchor[super::anchor(&title).len()..];
-        let name = format!("{}{number}", title.replace(unwritable, "").trim());
-        let same = super::anchor(&name) == heading.anchor;
-        Heading {
-            title,
-            level: heading.level,
-            name: written(if same { &name } else { &heading.anchor }),
-        }
-    });
+    let headings = super::headings(&super::events(body))
+        .into_iter()
+        .map(|heading| {
+            let title: String = heading.title.nfc().collect();
+            // The syntax has no way to write these, and a link does not need them.
+            let unwritable = |c: char| c.is_control() || matches!(c, '[' | ']' | '|' | '\\');
+            let number = &heading.anchor[super::anchor(&title).len()..];
+            let name = format!("{}{number}", title.replace(unwritable, "").trim());
+            let same = super::anchor(&name) == heading.anchor;
+            Heading {
+                title,
+                level: heading.level,
+                name: written(if same { &name } else { &heading.anchor }),
+            }
+        });
     let shown = |heading: &Heading| !heading.title.is_empty() && !heading.name.is_empty();
     headings.filter(shown).collect()
 }

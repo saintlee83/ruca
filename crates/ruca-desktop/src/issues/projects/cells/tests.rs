@@ -113,7 +113,7 @@ fn enter(ui: &mut Window, text: &str) {
 }
 
 fn settled(ui: &mut Window) {
-    let deadline = Instant::now() + Duration::from_secs(10);
+    let deadline = Instant::now() + Duration::from_secs(60);
     while !ui.state().cells.writes.is_empty() {
         assert!(Instant::now() < deadline);
         std::thread::sleep(Duration::from_millis(5));

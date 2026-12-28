@@ -323,6 +323,7 @@ fn a_comparison_holds_the_link_back_but_never_the_end_of_ruca() -> io::Result<()
     paste(&mut h, None, read);
     fs::write(root.join("docs/note.md"), "from elsewhere")?;
     h.state_mut().explorer.as_mut().unwrap().refresh();
+    crate::tests::documents_read(&mut h);
     h.run_steps(3);
     h.get_by_label("Compare").click();
     let until = Instant::now() + Duration::from_secs(10);

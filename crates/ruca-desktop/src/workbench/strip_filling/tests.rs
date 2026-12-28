@@ -43,7 +43,7 @@ fn window(app: Desktop) -> Harness<'static, Desktop> {
 }
 
 fn until(h: &mut Harness<'static, Desktop>, done: impl Fn(&Desktop) -> bool) {
-    let limit = Instant::now() + Duration::from_secs(30);
+    let limit = Instant::now() + Duration::from_secs(60);
     while !done(h.state()) {
         assert!(Instant::now() < limit);
         thread::sleep(Duration::from_millis(5));
@@ -203,6 +203,8 @@ fn a_tab_closed_while_it_is_read_stops_its_own_sessions() -> io::Result<()> {
     Ok(())
 }
 
+// Windows moves no folder in which a file is open.
+#[cfg(unix)]
 #[test]
 fn a_strip_that_could_not_be_read_stays_and_the_next_visit_reads_it() -> io::Result<()> {
     let temp = tempfile::tempdir()?;

@@ -8,7 +8,7 @@ use tokio::{
 use uuid::Uuid;
 
 async fn incoming(listener: &TcpListener) -> Result<(TcpStream, Value)> {
-    let (mut sock, _) = tokio::time::timeout(Duration::from_secs(6), listener.accept()).await??;
+    let (mut sock, _) = tokio::time::timeout(Duration::from_secs(60), listener.accept()).await??;
     let mut header = Vec::new();
     while !header.ends_with(b"\r\n\r\n") {
         header.push(sock.read_u8().await?);

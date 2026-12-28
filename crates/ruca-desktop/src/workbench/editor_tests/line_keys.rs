@@ -67,12 +67,26 @@ fn a_line_is_copied_cut_and_pasted_without_a_selection() -> io::Result<()> {
     let paste = || Event::Paste("  둘\n".into());
 
     set(&mut h, "code.rs", "one\n  |둘\nthree");
+    let stamp = |h: &Window| {
+        h.state().explorer.as_ref().unwrap().documents[1]
+            .text
+            .stamp()
+    };
+    let before = stamp(&h);
     assert_eq!(clip(&mut h, Event::Copy), line());
     assert_eq!(shown(&h, "code.rs"), "one\n  |둘\nthree");
+    assert_eq!(stamp(&h), before, "nothing changed the text");
     assert_eq!(clip(&mut h, paste()), None);
     assert_eq!(shown(&h, "code.rs"), "one\n  둘\n  |둘\nthree");
     press(&mut h, UNDO);
     assert_eq!(shown(&h, "code.rs"), "one\n  |둘\nthree");
+
+    // Nor does a key that finds nothing to change.
+    set(&mut h, "code.rs", "on|e");
+    let before = stamp(&h);
+    press(&mut h, OUTDENT);
+    assert_eq!(shown(&h, "code.rs"), "on|e");
+    assert_eq!(stamp(&h), before, "nothing changed the text");
 
     for (before, copied, after) in [
         ("one\n  둘|\nthree", "  둘\n", "one\n|three"),

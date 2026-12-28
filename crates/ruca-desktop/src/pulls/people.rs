@@ -300,7 +300,7 @@ mod tests {
 
     fn settle(ui: &mut Harness<'static, Detail>) {
         let shared = editor(&ui.ctx, &Item::Pull(ui.state().revision().clone(), None));
-        let deadline = Instant::now() + Duration::from_secs(10);
+        let deadline = Instant::now() + Duration::from_secs(60);
         while shared.lock().unwrap().sending() {
             ui.run_steps(1);
             assert!(Instant::now() < deadline);

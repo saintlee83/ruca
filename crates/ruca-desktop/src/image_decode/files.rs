@@ -1,9 +1,12 @@
 //! The watcher coalesces all workspace activity into one notification. Check
 //! only files shown as pictures, without reading or hashing their bytes again.
-use cap_std::{fs::Dir, time::SystemTime};
+use cap_std::{
+    fs::{Dir, Metadata},
+    time::SystemTime,
+};
 use std::path::{Path, PathBuf};
 
-#[derive(PartialEq)]
+#[derive(Clone, Copy, PartialEq)]
 pub(crate) struct Revision {
     bytes: u64,
     modified: Option<SystemTime>,
@@ -16,7 +19,11 @@ pub(crate) struct Revision {
 impl Revision {
     pub(crate) fn read(root: &Dir, path: &Path) -> Option<Self> {
         let meta = root.symlink_metadata(path).ok()?;
-        meta.is_file().then(|| Self {
+        meta.is_file().then(|| Self::of(&meta))
+    }
+
+    pub(crate) fn of(meta: &Metadata) -> Self {
+        Self {
             bytes: meta.len(),
             modified: meta.modified().ok(),
             created: meta.created().ok(),
@@ -25,12 +32,14 @@ impl Revision {
                 use cap_std::fs::MetadataExt;
                 (meta.dev(), meta.ino(), meta.ctime(), meta.ctime_nsec())
             },
-        })
+        }
     }
 }
 
 pub(crate) struct Link {
     pub path: PathBuf,
+    /// None if it could not be read, as if there was no file: once there is one that can be
+    /// looked at, it is read again.
     pub revision: Option<Revision>,
     pub seen: u64,
 }

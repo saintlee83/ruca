@@ -2,10 +2,13 @@
 //! a remembered approval applies only to the exact reviewed script.
 use super::scripts::{Names, choose};
 use crate::{
-    Desktop, Project, ProjectKind, SetupChoice, Store, controls, egui, job::Job, state::Settings,
+    Desktop, Project, ProjectKind, SetupChoice, Store, controls, egui,
+    job::Job,
+    reach::{LIMIT, glance},
+    state::Settings,
     theme,
 };
-use ruca_workspace::repo_hooks::Hooks;
+use ruca_workspace::{reach, repo_hooks::Hooks};
 use serde_json::Value;
 use std::io;
 
@@ -266,18 +269,30 @@ impl Editor {
 }
 
 impl Desktop {
-    /// The scripts of a Git project's repository: of a bare one as the listing read them off the
-    /// UI thread, since that takes Git.
+    /// The scripts of a Git project's repository, read on a worker. What the last listing read
+    /// stands in for them where that takes longer than a glance: on a slow disk, and in a bare
+    /// repository, where it takes Git.
     pub(crate) fn project_hooks(&self, project: &Project) -> Result<Hooks, String> {
         let listing = self.listings.get(&project.path);
-        listing
-            .and_then(|listing| listing.bare.clone())
-            // Before the first listing they are read here.
-            .unwrap_or_else(|| {
-                let hooks = self.answers(project);
-                let hooks = hooks.and_then(|()| self.store.repo_hooks(project, None));
-                hooks.map_err(|e| e.to_string())
-            })
+        let listed = listing.and_then(|listing| listing.hooks.clone());
+        if let Some(hooks) = &listed
+            && listing.is_some_and(|listing| listing.bare)
+        {
+            return hooks.clone();
+        }
+        if let Some(why) = self.readings.silent(&project.path) {
+            return Err(why);
+        }
+        let limit = listed.as_ref().map_or(LIMIT, |_| glance());
+        let (store, from) = (self.store.clone(), project.clone());
+        let read = Job::start(&egui::Context::default(), move || {
+            reach::answers(&from.path)?;
+            store.repo_hooks(&from, None)
+        });
+        match read.settle(limit) {
+            Some(hooks) => hooks.map_err(|e| e.to_string()),
+            None => listed.unwrap_or_else(|| Err(reach::no_answer(&project.path).to_string())),
+        }
     }
 }
 
