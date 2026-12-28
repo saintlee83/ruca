@@ -255,7 +255,7 @@ struct RepositoryName {
     full_name: String,
 }
 
-/// The open pull requests, the newest 1,000 at most, and whether GitHub has more.
+/// The open pull requests, the newest 1,000 at most, and whether GitHub has more or did not say.
 pub fn pulls(path: &Path) -> io::Result<(Vec<PullRequest>, bool)> {
     pulls_at(&repository(path)?, token(path)?.as_deref())
 }
@@ -264,8 +264,9 @@ fn pulls_at(base: &str, token: Option<&str>) -> io::Result<(Vec<PullRequest>, bo
     let (rows, end) = open_pulls(base, token);
     end?;
     // Some of the last page can have been on the one before it too.
-    let more =
-        rows.len() > 900 && !api_pulls(base, token, "?state=open&per_page=100&page=11")?.is_empty();
+    let more = rows.len() > 900
+        && api_pulls(base, token, "?state=open&per_page=100&page=11")
+            .map_or(true, |next| !next.is_empty());
     Ok((rows.into_iter().map(Into::into).collect(), more))
 }
 
@@ -707,6 +708,12 @@ mod tests {
             let (rows, more) = rows.unwrap();
             assert_eq!((rows.len(), more, requests.len()), (1000, expected, 11));
         }
+        // What was read is not lost if that last question is refused.
+        let refused = (0..10).map(|n| page(n * 100 + 1..=n * 100 + 100));
+        let refused = refused.chain([(403, "{}".into())]).collect();
+        let (rows, _) = service_test::serve(refused, |origin| pulls_at(origin, None));
+        let (rows, more) = rows.unwrap();
+        assert_eq!((rows.len(), more), (1000, true));
     }
 
     #[test]

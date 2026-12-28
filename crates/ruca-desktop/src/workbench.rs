@@ -4669,7 +4669,10 @@ impl Desktop {
                     ui.add_space(6.0);
                     ui.label(RichText::new(heading).size(11.0).weak());
                 }
-                let row = ui.add(egui::Button::new(label).frame(false));
+                // By its name too: files that arrive during a click must not take it.
+                let id = (heading, label.clone());
+                let button = egui::Button::new(label).frame(false);
+                let row = ui.push_id(id, |ui| ui.add(button)).inner;
                 if row.clicked() || (enter && index == 0) {
                     chosen = Some(landing);
                 }

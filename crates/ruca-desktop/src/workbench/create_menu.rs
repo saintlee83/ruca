@@ -213,11 +213,10 @@ impl Desktop {
                 if selected {
                     said = Some((format!("{title}, {detail}"), i, count));
                 }
-                let row = ui.add(
-                    egui::Button::new(title)
-                        .shortcut_text(detail)
-                        .selected(selected),
-                );
+                // By its name too: files that arrive during a click must not take it.
+                let id = (detail, title.clone());
+                let button = egui::Button::new(title).shortcut_text(detail);
+                let row = ui.push_id(id, |ui| ui.add(button.selected(selected))).inner;
                 if row.clicked() || (enter && selected) {
                     picked = Some(action);
                 }

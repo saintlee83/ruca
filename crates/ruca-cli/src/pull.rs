@@ -837,7 +837,7 @@ impl Pull {
                 let (rows, more) = github::pulls(path)?;
                 if more {
                     eprintln!(
-                        "ruca: showing the newest {} open pull requests, GitHub has more",
+                        "ruca: showing the newest {} open pull requests, there may be more",
                         rows.len()
                     );
                 }

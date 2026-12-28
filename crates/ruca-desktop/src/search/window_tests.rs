@@ -2,7 +2,10 @@
 use super::*;
 use crate::{controls::spoken::tests::heard, job::calm::settle, tabs::Tab, tests::window};
 use egui::{Event, PointerButton};
-use egui_kittest::{Harness, kittest::Queryable};
+use egui_kittest::{
+    Harness,
+    kittest::{NodeT, Queryable},
+};
 use std::fs;
 
 type Window = Harness<'static, Desktop>;
@@ -588,6 +591,104 @@ fn go_to_file_opens_no_row_of_an_older_text() -> io::Result<()> {
     h.key_press(Key::Enter);
     settle(&mut h);
     assert!(h.state().quick_open.is_none() && is_front(&h, "alpine.rs"));
+    Ok(())
+}
+
+#[test]
+fn a_click_on_a_row_of_an_older_text_goes_to_the_place_typed_since() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let mut h = with_files(root.path(), &["alpha.rs"])?;
+    fs::write(root.path().join("project/alpha.rs"), "one\ntwo\nthree\n")?;
+    let rows = |h: &Window| h.query_all_by_label("alpha.rs").count();
+    let in_tree = rows(&h);
+    h.key_press_modifiers(Modifiers::COMMAND, Key::P);
+    settle(&mut h);
+    type_text(&mut h, "alpha");
+    settle(&mut h);
+    assert!(rows(&h) > in_tree);
+    let ctx = h.ctx.clone();
+    let palette = h.state_mut().quick_open.as_mut().unwrap();
+    let _answer = palette.shown.hold(&ctx, ("alpha:3".into(), true));
+    type_text(&mut h, ":3");
+    // The one of the tree is further to the right.
+    let rects = h.query_all_by_label("alpha.rs").map(|row| row.rect());
+    let row = rects.min_by(|a, b| a.left().total_cmp(&b.left())).unwrap();
+    h.input_mut().events.push(Event::PointerMoved(row.center()));
+    h.step();
+    for pressed in [true, false] {
+        h.input_mut().events.push(Event::PointerButton {
+            pos: row.center(),
+            button: PointerButton::Primary,
+            pressed,
+            modifiers: Modifiers::NONE,
+        });
+        h.step();
+    }
+    wait_until(&mut h, "alpha.rs", |h| is_front(h, "alpha.rs"));
+    h.run_steps(5);
+    assert_eq!(selected(&h, "alpha.rs"), (8, String::new()));
+    Ok(())
+}
+
+/// Where a label with `part` in it is, without what is only said to a screen reader.
+fn drawn(h: &Window, part: &str) -> Vec<Rect> {
+    h.query_all_by_label_contains(part)
+        .filter(|node| node.accesskit_node().raw_bounds().is_some())
+        .map(|node| node.rect())
+        .collect()
+}
+
+#[test]
+fn a_click_is_not_for_a_file_that_came_under_the_pointer_meanwhile() -> io::Result<()> {
+    for finder in [Finder::CreateMenu, Finder::EmptyWorkspace] {
+        let root = tempfile::tempdir()?;
+        let mut h = with_files(root.path(), &["zebra.rs", "zebu.rs"])?;
+        let limit = if finder == Finder::CreateMenu {
+            h.get_by_label("New tab").click();
+            5
+        } else {
+            let workspace = h.state().workspace.clone().unwrap();
+            let tabs = h.state_mut().benches.entry(workspace).or_default();
+            tabs.list.clear();
+            6
+        };
+        settle(&mut h);
+        type_text(&mut h, "zebra");
+        settle(&mut h);
+        let ctx = h.ctx.clone();
+        // The frames that wait for the answer make a long press of it.
+        ctx.options_mut(|options| options.input_options.max_click_duration = f64::INFINITY);
+        let files = h.state_mut().plus_files.as_mut().unwrap();
+        let latest = files.found.get_mut(&finder).unwrap();
+        let answer = latest.hold(&ctx, ("zebra.".into(), limit));
+        type_text(&mut h, ".");
+        // The tree has one too, further to the right.
+        let row = drawn(&h, "zebra.rs")
+            .into_iter()
+            .min_by(|a, b| a.left().total_cmp(&b.left()));
+        let at = row.unwrap().center();
+        h.input_mut().events.push(Event::PointerMoved(at));
+        h.step();
+        let button = |pressed| Event::PointerButton {
+            pos: at,
+            button: PointerButton::Primary,
+            pressed,
+            modifiers: Modifiers::NONE,
+        };
+        h.input_mut().events.push(button(true));
+        h.step();
+        let found = Found {
+            paths: vec!["zebu.rs".into(), "zebra.rs".into()],
+            total: 2,
+            extension: false,
+        };
+        answer.send(found).unwrap();
+        settle(&mut h);
+        assert!(drawn(&h, "zebu.rs").iter().any(|row| row.contains(at)));
+        h.input_mut().events.push(button(false));
+        settle(&mut h);
+        assert!(!is_front(&h, "zebu.rs"));
+    }
     Ok(())
 }
 

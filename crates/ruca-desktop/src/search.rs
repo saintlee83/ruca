@@ -1,7 +1,7 @@
 //! Finds files of the open workspace by name and by content, skipping what Git ignores.
 
 mod content;
-mod latest;
+pub(crate) mod latest;
 
 use crate::Desktop;
 use crate::controls::{self, RowFill};
@@ -34,11 +34,11 @@ use unicode_normalization::{UnicodeNormalization, is_nfc};
 
 /// The names listed stop here, at about 100 MB of them: those of a larger workspace are covered
 /// in part.
-const MAX_FILES: usize = 1_000_000;
+pub(crate) const MAX_FILES: usize = 1_000_000;
 /// The notes listed stop here.
 const MAX_NOTES: usize = 50_000;
 /// What a list says at its end when it stopped at a limit.
-const NAMES_CUT: &str = "Only the first 1,000,000 files are listed";
+pub(crate) const NAMES_CUT: &str = "Only the first 1,000,000 files are listed";
 const BEST_CUT: &str = "Only the best 50,000 of these are listed";
 const MATCHES_CUT: &str = "Only the first 2000 matches are listed";
 const LEFT_CUT: &str = "Only 200 of these files are listed";
@@ -1368,9 +1368,15 @@ impl Desktop {
         // The rows after the files are notes: choosing one changes nothing.
         let picked = chosen.and_then(|index| {
             let palette = self.quick_open.as_ref()?;
-            let (_, (paths, _, place)) = palette.shown.known()?;
+            let ((text, _), (paths, _, place)) = palette.shown.known()?;
             let (path, _) = paths.get(index)?;
-            Some((palette.root.clone(), path.clone(), *place))
+            // A row of the text before was clicked: the place is the one typed since.
+            let place = if *text == palette.query {
+                *place
+            } else {
+                target(&palette.files, &palette.query).1
+            };
+            Some((palette.root.clone(), path.clone(), place))
         });
         if let Some((root, path, place)) = picked {
             self.quick_open = None;

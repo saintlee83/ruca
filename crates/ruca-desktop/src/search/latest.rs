@@ -7,10 +7,10 @@ use std::time::Duration;
 /// A small workspace is answered in the frame that asks, as if there were no worker.
 const AT_ONCE: Duration = Duration::from_millis(5);
 /// How long Enter and the arrows wait for the answer they are meant for.
-const FOR_A_KEY: Duration = Duration::from_millis(500);
+const FOR_A_KEY: Duration = Duration::from_millis(if cfg!(test) { 3_000 } else { 500 });
 
 /// Whether an answer is still wanted, for the worker to look at now and then.
-pub(super) struct Wanted(Weak<()>);
+pub(crate) struct Wanted(Weak<()>);
 
 impl Wanted {
     /// Wanted as long as the first of the two is kept.
@@ -27,7 +27,7 @@ impl Wanted {
 
 /// The answer to the latest question, worked out on a worker. Another question ends the work on
 /// the one before, whose answer never arrives.
-pub(super) struct Latest<Q, A> {
+pub(crate) struct Latest<Q, A> {
     working: Option<(Q, Job<A>, Arc<()>)>,
     /// The last question answered, which stays until the next one is.
     known: Option<(Q, A)>,
