@@ -476,7 +476,8 @@ impl Store {
                 .open(id)
                 .and_then(|session| Ok((session.info()?, session.desktop_workspace())));
             // One deleted since the folder was listed is not unreadable, only gone.
-            if read.is_err() && !entry.path().try_exists().unwrap_or(true) {
+            let gone = |e: io::Error| e.kind() == io::ErrorKind::NotFound;
+            if read.is_err() && entry.path().symlink_metadata().is_err_and(gone) {
                 continue;
             }
             let (info, owner) =

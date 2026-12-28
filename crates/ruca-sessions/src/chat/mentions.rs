@@ -5,7 +5,7 @@
 
 use super::{Chats, Uuid, files, invalid, steps::Step};
 use crate::{State, db_err};
-use std::{borrow::Cow, io};
+use std::{borrow::Cow, collections::HashMap, io};
 
 const CHAT: &str = "[Ruca chat \"";
 const TERMINAL: &str = "[Ruca terminal \"";
@@ -247,6 +247,7 @@ impl Chats {
                 used.push(*id);
             }
         }
+        let names: HashMap<_, _> = ids.iter().map(|id| (id.to_string(), *id)).collect();
         // What went into a running turn is kept among its steps, as JSON.
         let mut read = self
             .db
@@ -262,7 +263,9 @@ impl Chats {
             .map_err(db_err)?;
         while let Some(row) = rows.next().map_err(db_err)? {
             let text: String = row.get(0).map_err(db_err)?;
-            used.extend(ids.iter().filter(|id| text.contains(&id.to_string())));
+            // Once through the text, however many terminals there are.
+            let words = text.split(|c: char| !c.is_ascii_hexdigit() && c != '-');
+            used.extend(words.filter_map(|word| names.get(word)));
         }
         Ok(used)
     }

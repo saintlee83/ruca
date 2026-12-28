@@ -910,16 +910,16 @@ fn confirm_step(ui: &mut Ui, confirm: &mut Confirm, height: f32) -> Option<Asked
                 confirm.items.iter().filter(move |item| of(&item.state))
             };
             let losing = part(|s| matches!(s, Some(Ok(plan)) if !plan.lost.is_empty()));
-            let built = part(
-                |s| matches!(s, Some(Ok(plan)) if plan.lost.is_empty() && plan.made.is_some()),
+            let output = part(
+                |s| matches!(s, Some(Ok(plan)) if plan.lost.is_empty() && plan.loses_output()),
             );
             let safe = part(
-                |s| matches!(s, Some(Ok(plan)) if plan.lost.is_empty() && plan.made.is_none()),
+                |s| matches!(s, Some(Ok(plan)) if plan.lost.is_empty() && !plan.loses_output()),
             );
             let refused = part(|s| matches!(s, Some(Err(_))));
             for (title, items) in [
                 ("Removed for good", losing.collect::<Vec<_>>()),
-                ("Only build output", built.collect()),
+                ("Only build or terminal output", output.collect()),
                 ("Nothing local", safe.collect()),
                 ("Can't be deleted", refused.collect()),
             ] {

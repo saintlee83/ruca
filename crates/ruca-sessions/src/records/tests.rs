@@ -224,6 +224,26 @@ fn a_record_goes_as_a_whole_once_its_worker_is_gone() -> io::Result<()> {
     Ok(())
 }
 
+#[test]
+fn a_list_leaves_out_a_record_that_is_deleted_while_it_is_read() -> io::Result<()> {
+    let temp = tempfile::tempdir()?;
+    let root = canonical_path(temp.path())?;
+    let store = Store::at(&root.join("profile"))?;
+    let [goes, stays] = [record(&store, None, &root)?, record(&store, None, &root)?];
+    let other = Store::at(&root.join("profile"))?;
+    let rows = other.list_for_desktop(|id| {
+        if id == goes {
+            store
+                .delete_records(&[id], Duration::from_secs(60))
+                .unwrap();
+        }
+        true
+    })?;
+    let ids: Vec<_> = rows.iter().map(|(info, _)| info.id).collect();
+    assert_eq!(ids, [stays]);
+    Ok(())
+}
+
 #[cfg(unix)]
 #[test]
 fn a_link_in_place_of_a_record_or_in_it_leads_to_nothing_that_goes() -> io::Result<()> {
@@ -247,6 +267,10 @@ fn a_link_in_place_of_a_record_or_in_it_leads_to_nothing_that_goes() -> io::Resu
     assert!(store.delete_records(&[id], Duration::ZERO).is_err());
     assert!(away.join("session.sqlite3").exists() && folder.is_symlink());
     assert!(found(&Store::at(&root.join("profile"))?, &root)?.is_empty());
+    // It is still told of when nobody can follow the link, and not taken for a deleted one.
+    fs::rename(&away, root.join("unplugged"))?;
+    let rows = Store::at(&root.join("profile"))?.list()?;
+    assert!(rows.len() == 1 && rows[0].id == id && rows[0].unread());
 
     // So was the workspace, and what goes is only the link.
     let (feature, moved) = (root.join("feature"), root.join("moved"));

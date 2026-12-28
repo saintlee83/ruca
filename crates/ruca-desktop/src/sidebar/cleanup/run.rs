@@ -94,6 +94,13 @@ pub(super) fn plan(
     })
 }
 
+impl Plan {
+    /// Whether output goes with it, of a build or of its terminals.
+    pub fn loses_output(&self) -> bool {
+        self.made.is_some() || !self.records.ids.is_empty()
+    }
+}
+
 impl Confirm {
     pub fn start(ctx: &egui::Context, app: &Desktop, chosen: Vec<Chosen<()>>) -> Self {
         let (store, sessions) = (app.store.clone(), app.sessions.clone());
