@@ -87,7 +87,7 @@ pub struct Terminal {
     /// What it was asked first, for the window to name an unnamed workspace after.
     asked: work::Asked,
     /// The comments that prompt quotes, until the agent is there to read it.
-    quoted: Option<crate::pulls::Taken>,
+    quoted: Option<crate::pulls::Held>,
     /// The program the session was started with.
     pub title: String,
     /// The name the user gave the pane, shown in place of the program's.
@@ -731,7 +731,7 @@ impl Terminal {
         if began {
             self.set_to_work();
         }
-        self.let_go(began);
+        self.let_go();
         let working = match reported {
             Some((state, _)) => state == State::Working,
             None => {

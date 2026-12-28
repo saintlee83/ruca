@@ -1,5 +1,5 @@
 //! The first prompt an agent got in this pane, for the window to name an unnamed workspace after.
-use super::{Screen, Terminal};
+use super::Terminal;
 use std::ffi::OsString;
 
 /// Enough of a prompt to tell the work, as long as the one a chat is named from.
@@ -80,25 +80,24 @@ impl Terminal {
     }
 
     /// Lets go of the chosen comments that the prompt of its launch command quotes. Behind a setup
-    /// script the agent gets that later, or never if the script fails.
+    /// script the agent gets that later, or never if the script fails: then they are chosen again.
     pub(crate) fn quotes(&mut self, taken: crate::pulls::Taken) {
         let argv = self.argv.as_deref().unwrap_or_default();
         if crate::without_setup(argv) == argv {
             taken.done();
         } else {
-            self.quoted = Some(taken);
+            self.quoted = Some(taken.hold());
         }
     }
 
-    /// shortcut: an agent that neither reports a turn nor has pastes framed is not noticed, and
-    /// the comments stay chosen. Have the shell say when the script is over to lift it.
-    pub(super) fn let_go(&mut self, began: bool) {
-        let ready = |pane: &Self| began || pane.session.with_screen(Screen::bracketed_paste);
-        if self.quoted.is_some()
-            && ready(self)
-            && let Some(taken) = self.quoted.take()
-        {
-            taken.done();
+    /// What the program printed before its end is read before that is told.
+    pub(super) fn let_go(&mut self) {
+        if self.session.setup_over() {
+            if let Some(held) = self.quoted.take() {
+                held.done();
+            }
+        } else if self.ended {
+            self.quoted = None;
         }
     }
 
