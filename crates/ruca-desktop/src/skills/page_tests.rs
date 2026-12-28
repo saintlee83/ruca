@@ -68,6 +68,8 @@ fn a_skill_is_added_to_another_agent_after_its_destination_is_shown() -> io::Res
             .is_none()
     );
     assert_eq!(h.query_all_by_label("Installed").count(), 1);
+    let middle = |label| h.get_by_label(label).rect().center().y;
+    assert!((middle("Global · Codex") - middle("Add to Global · Codex")).abs() < 2.0);
     press(&mut h, "Add to Global · Codex");
     let shown = ruca_workspace::canonical_path(root.path())?.join("home/.codex/skills/pdf");
     // Joined again, for the separators the system itself writes.
@@ -338,5 +340,37 @@ fn a_workspace_below_the_top_shows_what_is_above_it_and_who_reads_it() -> io::Re
     until(&mut h, |h| h.query_by_label(shared).is_some());
     h.get_by_label_contains(".gemini");
     h.get_by_label_contains("read by Gemini.");
+    Ok(())
+}
+
+#[cfg(unix)]
+#[test]
+fn a_folder_that_is_a_link_to_another_one_gets_one_copy_and_never_itself() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let mut h = fixture(root.path())?;
+    let home = root.path().join("home");
+    // Codex's folder is the shared one.
+    let shared = home.join(".agents/skills");
+    std::fs::create_dir_all(&shared)?;
+    std::fs::create_dir(home.join(".codex"))?;
+    std::os::unix::fs::symlink(&shared, home.join(".codex/skills"))?;
+    // The project's leads into the skill that is copied.
+    let project = root.path().join("project/.codex");
+    std::fs::create_dir_all(&project)?;
+    std::os::unix::fs::symlink(home.join(".claude/skills/pdf"), project.join("skills"))?;
+    press(&mut h, "Actions for pdf");
+    press(&mut h, "Manage installs");
+    until(&mut h, |h| {
+        h.query_by_label("Add to Global · Codex").is_some()
+    });
+    h.get_by_label_contains(".codex/skills leads out of the workspace");
+    press(&mut h, "Add to Global · Codex");
+    press(&mut h, "Copy here");
+    until(&mut h, |h| h.query_all_by_label("Installed").count() == 3);
+    assert_eq!(std::fs::read_dir(&shared)?.count(), 1);
+    assert_eq!(
+        std::fs::read_dir(home.join(".claude/skills/pdf"))?.count(),
+        1
+    );
     Ok(())
 }

@@ -590,6 +590,44 @@ fn an_agent_finds_what_is_at_the_top_of_the_repository_by_its_own_rules() -> io:
 }
 
 #[test]
+fn a_home_folder_is_above_a_folder_in_no_repository_and_can_be_one_itself() -> io::Result<()> {
+    let f = Folders::new()?;
+    for (folder, name) in [
+        ("home/.github/skills/hub", "hub"),
+        ("home/.copilot/skills/pdf", "pdf"),
+        ("home/.agents/skills/pdf", "pdf"),
+        ("home/.claude/skills/claude", "claude"),
+        ("home/a/.agents/skills/up", "up"),
+        ("home/a/.codex/skills/deep", "deep"),
+        ("bot/skills/pdf", "pdf"),
+    ] {
+        f.skill(folder, name)?;
+    }
+    fs::create_dir_all(f.root.join("home/a/b"))?;
+    fs::create_dir_all(f.root.join("home/repo/.git"))?;
+    // Copilot goes up to the home folder then, but for Claude's skills.
+    let copilot = |workspace, bot| rows(&f.of_bot(Provider::Copilot, workspace, bot));
+    let (hub, up) = ("/hub Skill · About hub", "/up Skill · About up");
+    let pdf = |at: &str| format!("/pdf Skill in {at}/skills/pdf · About pdf");
+    let shared = pdf("~/.agents");
+    assert_eq!(copilot("home/a/b", None), [hub, &shared, up]);
+    assert_eq!(copilot("home/a/b", Some("bot/skills")), [hub, &shared, up]);
+    for bot in [None, Some("bot/skills")] {
+        assert_eq!(copilot("home", bot), [hub, &shared]);
+    }
+    assert_eq!(copilot("home/repo", None), [pdf("~/.copilot")]);
+    assert_eq!(f.texts(Provider::Codex, "home/a/b"), ["$pdf"]);
+    fs::create_dir(f.root.join("home/.git"))?;
+    let found = ["$deep", "$pdf", "$up"];
+    assert_eq!(f.texts(Provider::Codex, "home/a/b"), found);
+    assert_eq!(copilot("home/a/b", None), [hub, &shared, up]);
+    // What is the user's is still told as that.
+    let own = f.offers(Provider::Claude, "home/a/b");
+    assert_eq!(own[0].place, "~/.claude/skills/claude");
+    Ok(())
+}
+
+#[test]
 fn copilot_s_skills_have_the_names_it_takes() -> io::Result<()> {
     let f = Folders::new()?;
     let at = "home/.copilot/skills";
@@ -671,6 +709,10 @@ fn gemini_is_asked_in_words_for_the_skills_that_are_on() -> io::Result<()> {
         r#"{"skills":{"enabled":false}}"#,
     )?;
     assert!(f.offers(Provider::Gemini, "repo").is_empty());
+    // The project has the last word.
+    let on = r#"{"skills":{"enabled":true,"disabled":["no"]}}"#;
+    f.write("repo/.gemini/settings.json", on)?;
+    assert_eq!(f.offers(Provider::Gemini, "repo").len(), 3);
     Ok(())
 }
 

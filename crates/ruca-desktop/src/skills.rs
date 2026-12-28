@@ -15,7 +15,7 @@ use eframe::egui::{self, RichText, Ui};
 use places::{AGENTS, Own, Project};
 use ruca_sessions::chat::Provider;
 use ruca_workspace::skill_copy::Place;
-use std::collections::{BTreeSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -26,8 +26,7 @@ const FRESH: Duration = Duration::from_secs(10);
 /// How much of a SKILL.md is read, as in Orca.
 const MAX_SKILL: u64 = 256 * 1024;
 
-/// The home folder skills are looked for under. A test names its own: the user's is not its
-/// business.
+/// The user's home folder. A test names its own: the user's is not its business.
 pub(crate) fn home() -> Option<PathBuf> {
     (!cfg!(test))
         .then(|| std::env::var_os("HOME").map(PathBuf::from))
@@ -93,9 +92,11 @@ fn field(front: &str, key: &str) -> Option<String> {
 pub(crate) struct Listing {
     pub skills: Vec<Skill>,
     pub unread: Vec<String>,
+    /// Where each skill is in `skills`, by its `real` file.
+    known: BTreeMap<PathBuf, usize>,
     /// The folders that were looked in.
     looked: Vec<PathBuf>,
-    /// The folders of the project those are in, from the workspace up.
+    /// The folders of the project, from the workspace up, and its main checkout.
     levels: Vec<PathBuf>,
     /// Where a skill can be copied to, and who reads it there.
     targets: Vec<(Place, Vec<Provider>)>,
@@ -161,6 +162,7 @@ fn discover(own: &Own, workspace: Option<&Path>) -> Listing {
     let project = project.unwrap_or_default();
     let mut found = Listing {
         targets: own.targets(&project),
+        levels: project.levels.clone(),
         ..Listing::default()
     };
     let places = AGENTS.into_iter().flat_map(|agent| {
@@ -185,12 +187,15 @@ fn discover(own: &Own, workspace: Option<&Path>) -> Listing {
             found.looked.push(folder);
         }
     }
-    sort(&mut found.skills);
+    sort(&mut found);
     found
 }
 
-fn sort(found: &mut [Skill]) {
-    found.sort_by(|a, b| (a.name.to_lowercase(), &a.file).cmp(&(b.name.to_lowercase(), &b.file)));
+fn sort(found: &mut Listing) {
+    let skills = &mut found.skills;
+    skills.sort_by(|a, b| (a.name.to_lowercase(), &a.file).cmp(&(b.name.to_lowercase(), &b.file)));
+    let known = skills.iter().enumerate();
+    found.known = known.map(|(at, s)| (s.real.clone(), at)).collect();
 }
 
 /// Adds the skill that `folder` is, and whether it is one. One known by another path, through a
@@ -204,9 +209,10 @@ fn read(
 ) -> bool {
     let file = folder.join("SKILL.md");
     let real = file.canonicalize().unwrap_or_else(|_| file.clone());
-    if let Some(known) = found.skills.iter_mut().find(|known| known.real == real) {
-        if !known.agents.contains(&agent) {
-            known.agents.push(agent);
+    if let Some(at) = found.known.get(&real) {
+        let agents = &mut found.skills[*at].agents;
+        if !agents.contains(&agent) {
+            agents.push(agent);
         }
         return true;
     }
@@ -225,6 +231,7 @@ fn read(
         .ok()
         .and_then(|at| at.duration_since(std::time::UNIX_EPOCH).ok())
         .map(|at| at.as_millis() as u64);
+    found.known.insert(real.clone(), found.skills.len());
     found.skills.push(Skill {
         name: name.unwrap_or_else(|| workspace_name(folder)),
         description,
@@ -297,7 +304,7 @@ fn collect(
 pub(crate) fn inside(folder: &Path) -> Listing {
     let mut found = Listing::default();
     collect(folder, Provider::Unsupported, None, None, &mut found);
-    sort(&mut found.skills);
+    sort(&mut found);
     found
 }
 
@@ -324,7 +331,7 @@ fn listing(own: &Own, workspace: Option<&Path>) -> Listing {
             collect(&folder, agent, None, Some(&plugin), &mut found);
         }
     }
-    sort(&mut found.skills);
+    sort(&mut found);
     found
 }
 
@@ -1066,6 +1073,8 @@ mod tests {
         let deploy: Vec<_> = found.skills.iter().filter(|s| s.name == "deploy").collect();
         assert_eq!(deploy.len(), 1);
         assert!(deploy[0].level.is_none());
+        // Its other skills still come before those of the folders above it.
+        assert_eq!(found.levels[0], at("work"));
         Ok(())
     }
 
@@ -1194,7 +1203,7 @@ mod tests {
         std::fs::write(skills.join("notes.txt"), "not a skill")?;
         let (tx, rx) = std::sync::mpsc::channel();
         let at = home.path().to_owned();
-        std::thread::spawn(move || tx.send(discover(&Own::at(&at), None)));
+        std::thread::spawn(move || _ = tx.send(discover(&Own::at(&at), None)));
         let found = rx
             .recv_timeout(Duration::from_secs(30))
             .expect("the scan waits for something");

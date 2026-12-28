@@ -307,7 +307,8 @@ impl Installs {
                         .collect();
                     ui.horizontal(|ui| {
                         // Several agents read some folders: the button keeps its room.
-                        let room = egui::vec2(ui.available_width() - 84.0, 0.0);
+                        let tall = ui.spacing().interact_size.y;
+                        let room = egui::vec2(ui.available_width() - 84.0, tall);
                         let label = RichText::new(&target.label).size(13.5).strong();
                         ui.allocate_ui(room, |ui| ui.add(egui::Label::new(label).wrap()));
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {

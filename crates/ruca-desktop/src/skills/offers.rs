@@ -509,10 +509,11 @@ fn codex(own: &Own, project: &Project, workspace: &Path) -> Vec<Found> {
 
 fn copilot(own: &Own, project: &Project, bot: Option<Root>) -> Vec<Found> {
     let places = own.places(Provider::Copilot, project);
-    let theirs = places.iter().filter(|place| place.confined).count();
+    let personal = places.iter().position(|place| place.folder == "skills");
+    let personal = personal.unwrap_or(places.len());
     let mut roots = roots(own, Provider::Copilot, project);
     // A bot's come after the project's and before the user's own.
-    roots.splice(theirs..theirs, bot);
+    roots.splice(personal..personal, bot);
     let mut found = nested(Provider::Copilot, roots);
     for this in &mut found {
         // As it is typed.
@@ -561,13 +562,14 @@ fn gemini(own: &Own, project: &Project) -> Vec<Found> {
     in_words(&mut found);
     let user = own.of(Provider::Gemini);
     let project = project.levels.first().map(|level| level.join(".gemini"));
+    let mut on = true;
+    // What the project says of all skills wins, and of single ones both count.
     for folder in [user, project].into_iter().flatten() {
         let settings = &plugin_sources::json(&folder.join("settings.json"))["skills"];
-        if settings["enabled"] == false {
-            return vec![];
-        }
+        on = settings["enabled"].as_bool().unwrap_or(on);
         switch_off(&mut found, &settings["disabled"]);
     }
+    found.retain(|_| on);
     found
 }
 

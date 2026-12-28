@@ -110,10 +110,11 @@ impl Own {
     /// The skills folders of `agent`. Of two skills with one name it takes that of the first, but
     /// OpenCode either, as it comes, and Codex both.
     pub(super) fn places(&self, agent: Provider, project: &Project) -> Vec<Place> {
-        let mut places = vec![];
+        // Those of the user come after those of the project, but with Claude.
+        let (mut places, mut user) = (vec![], vec![]);
         let own = self.of(agent);
         let mut add = |base: &Option<PathBuf>, folders: &[&'static str]| {
-            places.extend(base.iter().flat_map(|base| {
+            user.extend(base.iter().flat_map(|base| {
                 folders.iter().map(move |folder| Place {
                     base: base.clone(),
                     folder,
@@ -129,8 +130,8 @@ impl Own {
                 add(&self.home, &[SHARED]);
                 let folders = [SHARED, ".codex/skills"];
                 let levels = project.levels(false).iter();
-                let theirs = levels.flat_map(|level| folders.map(|folder| confined(level, folder)));
-                places.splice(..0, theirs);
+                places
+                    .extend(levels.flat_map(|level| folders.map(|folder| confined(level, folder))));
             }
             Provider::Copilot => {
                 add(&own, &["skills"]);
@@ -138,12 +139,17 @@ impl Own {
                 if own == self.folder(&None, ".copilot") {
                     add(&self.home, &[SHARED]);
                 }
-                let folders = [".github/skills", SHARED, ".claude/skills"].into_iter();
-                let theirs = folders.flat_map(|folder| {
+                for folder in [".github/skills", SHARED, ".claude/skills"] {
                     let levels = project.levels(true).iter();
-                    levels.map(move |level| confined(level, folder))
-                });
-                places.splice(..0, theirs);
+                    places.extend(levels.map(|level| confined(level, folder)));
+                    // The home folder is one more level then, only not for Claude's skills.
+                    let home = self.home.as_ref().filter(|_| project.home);
+                    let home = home.filter(|_| folder != ".claude/skills");
+                    places.extend(home.map(|home| Place {
+                        confined: false,
+                        ..confined(home, folder)
+                    }));
+                }
             }
             Provider::OpenCode => {
                 let hidden = [".opencode/skills", ".opencode/skill"];
@@ -156,19 +162,20 @@ impl Own {
                 add(&self.home, &[".claude/skills", SHARED]);
                 let folders = [hidden[0], hidden[1], ".claude/skills", SHARED];
                 let levels = project.levels(true).iter();
-                let theirs = levels.flat_map(|level| folders.map(|folder| confined(level, folder)));
-                places.splice(..0, theirs);
+                places
+                    .extend(levels.flat_map(|level| folders.map(|folder| confined(level, folder))));
             }
             Provider::Gemini => {
                 let folders = [SHARED, ".gemini/skills"];
                 add(&self.folder(&self.gemini, ""), &folders);
                 // It looks in no folder above the one it runs in.
                 let level = project.levels.first().into_iter();
-                let theirs = level.flat_map(|level| folders.map(|folder| confined(level, folder)));
-                places.splice(..0, theirs);
+                places
+                    .extend(level.flat_map(|level| folders.map(|folder| confined(level, folder))));
             }
             Provider::Unsupported => {}
         }
+        places.extend(user);
         // A folder that is the user's own and the project's counts as the user's.
         let own = places.iter().filter(|place| !place.confined);
         let own: Vec<_> = own.map(Place::path).collect();
@@ -251,11 +258,14 @@ fn confined(level: &Path, folder: &'static str) -> Place {
 }
 
 /// The folders whose files belong to the project of a workspace, the nearest first: up to the top
-/// of its repository.
+/// of its repository, but not the home folder or one above it.
 #[derive(Default)]
 pub(super) struct Project {
     pub levels: Vec<PathBuf>,
+    /// They are in a repository, which can also begin at the home folder or above it.
     repository: bool,
+    /// The next folder above them is the home folder, or the workspace is that.
+    home: bool,
 }
 
 impl Project {
@@ -270,6 +280,8 @@ impl Project {
         for folder in real.ancestors() {
             // What is there is the user's own.
             if Some(folder) == home.as_deref() {
+                project.home = true;
+                project.repository = folder.ancestors().any(|above| above.join(".git").exists());
                 break;
             }
             project.levels.push(folder.to_owned());
@@ -285,8 +297,10 @@ impl Project {
         project
     }
 
+    /// The top of the repository, if it is one of the levels.
     pub fn top(&self) -> Option<&PathBuf> {
-        self.levels.last().filter(|_| self.repository)
+        let within = self.repository && !self.home;
+        self.levels.last().filter(|_| within)
     }
 
     /// The folders an agent looks in. `above`: also above a workspace that is in no repository.
