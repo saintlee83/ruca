@@ -4113,16 +4113,8 @@ impl Desktop {
                         ui.monospace(plan.workspace.path.display().to_string());
                         along.show_back(ui);
                         if plan.removable && force.is_none() {
-                            let stay = match along.also() {
-                                Some(_) => "Its commits stay",
-                                None => "Its branch and commits stay",
-                            };
-                            quiet(
-                                ui,
-                                format!(
-                                    "The checkout is removed from disk. {stay} in the repository."
-                                ),
-                            );
+                            let stay = along.stay();
+                            quiet(ui, format!("The checkout is removed from disk.{stay}"));
                             if !held.terminals.is_empty() {
                                 quiet(ui, deletion::stopped(held.terminals.len()));
                             }

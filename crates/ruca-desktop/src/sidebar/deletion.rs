@@ -32,7 +32,7 @@ pub(super) fn go_too(along: &Along, terminals: usize) -> String {
         text += &format!(" and stops {terminals} in there");
     }
     let stay = match along.also() {
-        Some(_) => ". Their branches and all commits stay in the repository. These go:",
+        Some(_) => ". Their branches and commits stay in the repository. These go:",
         None => ". The branches and commits stay in the repository. These go:",
     };
     text + stay
@@ -288,13 +288,14 @@ impl Desktop {
         };
         let store = self.store.clone();
         let known = along::Known::of(&self.settings, &project);
+        let asker = ctx.clone();
         // In place of the look at another worktree.
         self.removal = Some((
             project.clone(),
             Job::start(ctx, move || {
                 let plan = store.preview_removal(&project, &path)?;
                 let below = below(&store, &project, &path)?;
-                let mut along = Along::look(&store, &project, &plan, &known, back);
+                let mut along = Along::look(&asker, &store, &project, &plan, &known, back);
                 along.nested = below.len();
                 if plan.removable_without_children {
                     let below = below.iter();

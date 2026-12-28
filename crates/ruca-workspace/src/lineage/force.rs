@@ -361,19 +361,21 @@ pub(super) fn hidden(path: &Path, index: &[u8]) -> Vec<String> {
     files
 }
 
-/// Commits no other branch, tag, remote branch or stash holds.
-pub(super) fn only_here(project: &Path, head: &str, branch: Option<&str>) -> io::Result<u64> {
-    let mut args = vec![
-        "rev-list".to_owned(),
-        "--count".into(),
-        head.into(),
-        "--not".into(),
-    ];
+/// What Git leaves out as it is on any other branch, or a tag, remote branch or stash.
+pub(super) fn elsewhere(branch: Option<&str>) -> Vec<String> {
+    let mut args = vec!["--not".to_owned()];
     // Git deletes these with a worktree, so they keep nothing.
     args.extend(["bisect", "worktree", "rewritten"].map(|r| format!("--exclude=refs/{r}/*")));
     args.extend(branch.map(|b| format!("--exclude=refs/heads/{b}")));
     args.push("--glob=refs/*".into());
-    let args: Vec<_> = args.iter().map(String::as_str).collect();
+    args
+}
+
+/// Commits no other branch, tag, remote branch or stash holds.
+pub(super) fn only_here(project: &Path, head: &str, branch: Option<&str>) -> io::Result<u64> {
+    let elsewhere = elsewhere(branch);
+    let mut args = vec!["rev-list", "--count", head];
+    args.extend(elsewhere.iter().map(String::as_str));
     git::git_line(&read(project, &args)?)?
         .trim()
         .parse()

@@ -772,3 +772,49 @@ fn the_review_runs_a_ticked_script_and_takes_only_the_ticked_branch() -> io::Res
     assert_eq!(branches(&h).lines().count(), 2);
     Ok(())
 }
+
+#[test]
+fn an_unmerged_branch_is_ticked_one_by_one_and_the_confirmation_waits_for_no_answer()
+-> io::Result<()> {
+    use ruca_workspace::lineage::branch::Pull;
+    let root = tempfile::tempdir()?;
+    let (mut h, at) = worktrees(root.path(), &["second", "third"])?;
+    for (name, path) in &at {
+        // Two that say the same would be one commit, which none of them has alone.
+        let own = format!("own work of {name}");
+        git(path, &["commit", "-q", "--allow-empty", "-m", &own])?;
+    }
+    review(&mut h);
+    confirm(&mut h, &["topic", "second", "third"]);
+    // Nothing is chosen for the user.
+    assert!(says(&h, "Delete 3 workspaces?"));
+    let lost = "1 commit is nowhere else and would be lost:";
+    assert_eq!(h.query_all_by_label(lost).count(), 3);
+    assert!(says(&h, " own work of third"));
+    let ctx = h.ctx.clone();
+    let (answer, waits) = std::sync::mpsc::channel::<()>();
+    let confirm = h.state_mut().cleanup.confirm.as_mut().unwrap();
+    confirm.reads = Some(scan::Reads::start(&ctx, move |_| {
+        let _ = waits.recv();
+    }));
+    let at_second = confirm.items.iter().position(|i| i.title == "second");
+    let into = "main".into();
+    confirm.answer(at_second.unwrap(), Pull::Merged { number: 7, into });
+    h.run_steps(2);
+    assert!(says(
+        &h,
+        "Pull request #7 was merged into main with exactly"
+    ));
+    press(&mut h, "Also delete the branch second");
+    press(&mut h, "Delete the branch third anyway");
+    h.run_steps(1);
+    assert!(says(&h, "Delete 3 workspaces and 2 branches?"));
+    press(&mut h, "Delete permanently");
+    end(&mut h);
+    drop(answer);
+    assert!(at.values().all(|path| !path.exists()));
+    assert_eq!(branches(&h).lines().collect::<Vec<_>>(), ["main", "topic"]);
+    assert!(says(&h, "The branch third is deleted too."));
+    assert!(says(&h, "git branch second ") && says(&h, "git branch third "));
+    Ok(())
+}
