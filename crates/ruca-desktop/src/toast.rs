@@ -159,6 +159,9 @@ pub fn copy(ctx: &egui::Context, text: impl Into<String>, what: &str) {
     info(ctx, format!("Copied {what}"));
 }
 
+/// How much of a title is shown, in characters: about ten rows.
+const LONGEST: usize = 400;
+
 /// A notice left after the pointer was on it stays this long.
 const LEFT: f64 = 1.0;
 
@@ -226,7 +229,13 @@ pub fn show(ctx: &egui::Context, error: &mut Option<String>, quiet: bool) {
                 card(p.border).show(ui, |ui| {
                     ui.set_width(336.0);
                     let mut title = |ui: &mut egui::Ui| {
-                        let text = RichText::new(&notice.text).size(13.0).color(p.foreground);
+                        let mut text = notice.text.clone();
+                        // What a program said can be any length, and Close stays in the window.
+                        if let Some((end, _)) = text.char_indices().nth(LONGEST) {
+                            text.truncate(end);
+                            text.push('…');
+                        }
+                        let text = RichText::new(text).size(13.0).color(p.foreground);
                         if more.details.is_empty() && more.link.is_none() {
                             say(ui.label(text).id, egui::accesskit::Live::Polite);
                         } else {
@@ -472,6 +481,11 @@ mod tests {
         assert!(h.ctx.screen_rect().contains_rect(title));
         for close in h.query_all_by_label("Close").map(|node| node.rect()) {
             assert!(!close.intersects(title), "{close:?} is over {title:?}");
+        }
+        warning(&h.ctx, "The program said a lot. ".repeat(200));
+        h.run_steps(4);
+        for close in h.query_all_by_label("Close").map(|node| node.rect()) {
+            assert!(h.ctx.screen_rect().contains_rect(close), "{close:?}");
         }
     }
 
