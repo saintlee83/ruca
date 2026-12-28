@@ -396,10 +396,12 @@ impl Desktop {
                     ui.spacing_mut().item_spacing.y = 8.0;
                     let doc = &self.explorer.as_ref().unwrap().documents[i];
                     ui.heading("Unsaved Changes");
-                    ui.label("This file has unsaved changes.");
-                    ui.monospace(doc.path.display().to_string());
+                    controls::dialog_body(ui, 120.0, |ui| {
+                        ui.label("This file has unsaved changes.");
+                        ui.monospace(doc.path.display().to_string());
+                    });
                     if let Some(error) = &self.error {
-                        ui.colored_label(ui.visuals().error_fg_color, error);
+                        controls::dialog_error(ui, error);
                     }
                     ui.add_space(8.0);
                     ui.allocate_ui_with_layout(

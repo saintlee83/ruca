@@ -205,6 +205,27 @@ fn details_and_open_target_the_selected_loopback_url_only() -> io::Result<()> {
     Ok(())
 }
 
+#[test]
+fn the_details_of_a_port_in_a_deep_folder_fit_a_small_window() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let mut app = std::mem::replace(
+        fixture(root.path())?.state_mut(),
+        Desktop::new(Store::new(root.path().join("unused")))?,
+    );
+    let deep: std::path::PathBuf = ["a-folder-with-a-rather-long-name"; 12].iter().collect();
+    app.ports.details = Some(port(3300, &root.path().join(deep)));
+    let mut h = Harness::new_state(
+        |ctx, app: &mut Desktop| {
+            egui::CentralPanel::default().show(ctx, |ui| app.ports_panel(ui));
+        },
+        app,
+    );
+    crate::configure_style(&h.ctx);
+    h.run_steps(4);
+    controls::dialog_tests::fits_small(&mut h, "Close");
+    Ok(())
+}
+
 #[cfg(target_os = "macos")]
 #[test]
 fn opening_an_embedded_port_from_an_app_page_returns_to_the_browser_tab() -> io::Result<()> {

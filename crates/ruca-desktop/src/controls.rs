@@ -10,8 +10,10 @@ use eframe::egui::{
 use std::sync::Arc;
 
 mod emoji;
+mod room;
 pub(crate) mod spoken;
 pub use emoji::emoji_picker;
+pub use room::{button_width, limit, row_for, staying, toolbar_rows, within};
 pub(crate) use spoken::{say_loading, say_row};
 
 /// An IME may report its closing key before or in the same frame as
@@ -854,26 +856,9 @@ pub(crate) fn row_at(
     response
 }
 
-/// Starts a new line in a row that wraps when the button does not fit in this one. The scope it
-/// is drawn in has only the rest of the line, down to a column of single letters.
-fn wrap_before(ui: &mut Ui, label: &str) {
-    let layout = ui.layout();
-    if !layout.is_horizontal() || !layout.main_wrap() {
-        return;
-    }
-    let font = egui::TextStyle::Button.resolve(ui.style());
-    let text = ui
-        .painter()
-        .layout_no_wrap(label.to_owned(), font, Color32::PLACEHOLDER);
-    let wide = text.size().x + 2.0 * ui.spacing().button_padding.x;
-    if wide > ui.available_size_before_wrap().x && ui.cursor().left() > ui.max_rect().left() {
-        ui.end_row();
-    }
-}
-
 /// The single affirmative action of a flow.
 pub fn primary_button(ui: &mut Ui, enabled: bool, label: &str) -> Response {
-    wrap_before(ui, label);
+    row_for(ui, button_width(ui, label));
     let p = theme::palette(ui.ctx());
     ui.scope(|ui| {
         let ink = Stroke {
@@ -906,7 +891,7 @@ pub fn primary_button(ui: &mut Ui, enabled: bool, label: &str) -> Response {
 
 /// An action that deletes or cannot be undone. Cancel and Close are never this.
 pub fn destructive_button(ui: &mut Ui, enabled: bool, label: &str) -> Response {
-    wrap_before(ui, label);
+    row_for(ui, button_width(ui, label));
     let p = theme::palette(ui.ctx());
     ui.scope(|ui| {
         let widgets = &mut ui.visuals_mut().widgets;
@@ -1007,7 +992,7 @@ fn confirm_with(
 
 /// A quiet action: no fill or edge until hovered. Cancel, Close and Discard use this.
 pub fn ghost_button(ui: &mut Ui, enabled: bool, label: &str) -> Response {
-    wrap_before(ui, label);
+    row_for(ui, button_width(ui, label));
     ui.scope(|ui| {
         let widgets = &mut ui.visuals_mut().widgets;
         widgets.inactive.weak_bg_fill = Color32::TRANSPARENT;
@@ -1026,22 +1011,36 @@ pub fn ghost_button(ui: &mut Ui, enabled: bool, label: &str) -> Response {
 
 /// A two-or-more way switch for a view inside one pane.
 pub fn segmented<T: Copy + PartialEq>(ui: &mut Ui, current: T, options: &[(T, &str)]) -> Option<T> {
+    let wraps = ui.layout().main_wrap();
+    let room = if wraps {
+        ui.max_rect().width()
+    } else {
+        f32::INFINITY
+    };
+    segmented_in(ui, room, current, options)
+}
+
+/// [`segmented`] where it has `room`: with less than it needs, its ways are a menu.
+pub fn segmented_in<T: Copy + PartialEq>(
+    ui: &mut Ui,
+    room: f32,
+    current: T,
+    options: &[(T, &str)],
+) -> Option<T> {
     let p = theme::palette(ui.ctx());
     let mut chosen = None;
-    if ui.layout().main_wrap() {
-        // A frame does not wrap by itself: it would run past the edge.
-        let width: f32 = options
-            .iter()
-            .map(|(_, label)| {
-                let ink = Color32::PLACEHOLDER;
-                let label = truncated(ui, label, theme::sans(12.0), ink, f32::INFINITY);
-                label.size().x + 22.0
-            })
-            .sum();
-        if width + 2.0 > ui.available_size_before_wrap().x {
-            ui.end_row();
-        }
+    let width: f32 = options
+        .iter()
+        .map(|(_, label)| {
+            let ink = Color32::PLACEHOLDER;
+            let label = truncated(ui, label, theme::sans(12.0), ink, f32::INFINITY);
+            label.size().x + 22.0
+        })
+        .sum();
+    if width + 2.0 > room {
+        return room::choice(ui, room, current, options);
     }
+    row_for(ui, width + 2.0);
     Frame::new()
         .fill(p.secondary)
         .corner_radius(RADIUS)
@@ -1183,6 +1182,18 @@ pub fn dialog_body<R>(ui: &mut Ui, rest: f32, show: impl FnOnce(&mut Ui) -> R) -
     shown.inner
 }
 
+/// Names the page that a dialog of several shows: the next one starts at its top.
+pub fn dialog_page(ui: &Ui, page: impl std::hash::Hash) {
+    let body = ui.layer_id().id.with("dialog-body");
+    let (kept, page) = (body.with("page"), Id::new(page));
+    ui.data_mut(|d| {
+        if d.get_temp(kept) != Some(page) {
+            d.insert_temp(kept, page);
+            d.remove_temp::<(u64, f32, f32)>(body);
+        }
+    });
+}
+
 /// What went wrong, above the buttons of a dialog. Git can say more than there is room for.
 pub fn dialog_error(ui: &mut Ui, error: &str) {
     let tall = (ui.ctx().screen_rect().height() * 0.25).max(56.0);
@@ -1192,7 +1203,10 @@ pub fn dialog_error(ui: &mut Ui, error: &str) {
         .max_height(tall)
         .min_scrolled_height(tall)
         .show(ui, |ui| {
-            ui.colored_label(theme::palette(ui.ctx()).destructive, error)
+            let said = ui.colored_label(theme::palette(ui.ctx()).destructive, error);
+            ui.ctx().accesskit_node_builder(said.id, |node| {
+                node.set_live(egui::accesskit::Live::Assertive);
+            });
         });
 }
 
@@ -1223,6 +1237,14 @@ impl PaletteRow {
         let parts = parts.into_iter().filter(|part| !part.is_empty());
         parts.collect::<Vec<_>>().join(", ")
     }
+}
+
+/// The edge of the row the keys are on in a list that keeps them in its search: the fill alone
+/// can hardly be told from the list in the light theme.
+pub fn marked_edge(ui: &Ui, rect: Rect) {
+    let edge = Stroke::new(1.0, theme::palette(ui.ctx()).ring);
+    ui.painter()
+        .rect_stroke(rect, RADIUS, edge, egui::StrokeKind::Inside);
 }
 
 /// Where the palette `id` keeps which row is marked, by what it stands for.
@@ -1396,8 +1418,11 @@ pub fn palette(
                         let (_, rect) = ui.allocate_space(vec2(ui.available_width(), 30.0));
                         let state = [index == marked, true];
                         let response = row_at(ui, keys[index], rect, state, fill, title);
-                        if index == marked && moved {
-                            response.scroll_to_me(None);
+                        if index == marked {
+                            marked_edge(ui, rect);
+                            if moved {
+                                response.scroll_to_me(None);
+                            }
                         }
                         if response.clicked() || (enter && index == marked) {
                             chosen = Some(index);

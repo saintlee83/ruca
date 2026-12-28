@@ -541,7 +541,7 @@ impl Desktop {
             picked.retain(|file| skills.iter().any(|s| s.file == *file));
         }
         let mut chosen: Option<(Action, Vec<&Skill>)> = None;
-        controls::toolbar(ui, p.card, |ui| {
+        controls::toolbar_rows(ui, p.card, |ui| {
             let Some(picked) = &mut page.picked else {
                 ui.label(RichText::new("Skills").size(14.0).color(p.foreground));
                 ui.label(
@@ -576,13 +576,16 @@ impl Desktop {
             if ui.small_button("Clear").clicked() {
                 picked.clear();
             }
+            let [copy, manage] = ["Copy paths", "Manage installs"];
+            let wide = [copy, manage].map(|label| controls::button_width(ui, label));
+            controls::row_for(ui, wide[0] + wide[1] + ui.spacing().item_spacing.x);
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 let any = !picked.is_empty();
-                if controls::primary_button(ui, any, "Manage installs").clicked() {
+                if controls::primary_button(ui, any, manage).clicked() {
                     let batch = skills.iter().filter(|s| picked.contains(&s.file));
                     chosen = Some((Action::Manage, batch.collect()));
                 }
-                if controls::ghost_button(ui, any, "Copy paths").clicked() {
+                if controls::ghost_button(ui, any, copy).clicked() {
                     let paths: Vec<_> = picked.iter().map(|f| f.display().to_string()).collect();
                     crate::toast::copy(ui.ctx(), paths.join("\n"), "paths");
                 }
@@ -880,44 +883,38 @@ fn details(
             }
         }
         ui.label(RichText::new(facts).size(12.0).color(p.muted_foreground));
-        ui.label(
-            RichText::new(file.display().to_string())
-                .monospace()
-                .size(11.5)
-                .weak(),
-        );
-        ui.add_space(6.0);
-        let tall = (ctx.screen_rect().height() - 200.0).clamp(80.0, 420.0);
-        egui::ScrollArea::vertical()
-            .max_height(tall)
-            // The dialog opens small and must grow once the text is read.
-            .min_scrolled_height(tall)
-            .show(ui, |ui| {
-                if let Some(description) = &skill.description {
-                    ui.label(RichText::new(description).size(13.0));
-                    ui.add_space(6.0);
+        // As tall as 420 points in a high window.
+        let rest = (ctx.screen_rect().height() - 420.0).max(170.0);
+        controls::dialog_body(ui, rest, |ui| {
+            ui.label(
+                RichText::new(file.display().to_string())
+                    .monospace()
+                    .size(11.5)
+                    .weak(),
+            );
+            ui.add_space(6.0);
+            if let Some(description) = &skill.description {
+                ui.label(RichText::new(description).size(13.0));
+                ui.add_space(6.0);
+            }
+            match read {
+                None => {
+                    ui.weak("Loading…");
                 }
-                match read {
-                    None => {
-                        ui.weak("Loading…");
-                    }
-                    Some(Err(why)) => {
-                        ui.colored_label(
-                            p.destructive,
-                            format!("Could not read this skill. {why}"),
-                        );
-                    }
-                    Some(Ok((text, more))) => {
-                        let (_, body) = crate::markdown::split_front_matter(text);
-                        crate::markdown::text(ui, markdown, body);
-                        if *more {
-                            ui.weak("Only the start is shown. Reveal the file to read the rest.");
-                        }
+                Some(Err(why)) => {
+                    ui.colored_label(p.destructive, format!("Could not read this skill. {why}"));
+                }
+                Some(Ok((text, more))) => {
+                    let (_, body) = crate::markdown::split_front_matter(text);
+                    crate::markdown::text(ui, markdown, body);
+                    if *more {
+                        ui.weak("Only the start is shown. Reveal the file to read the rest.");
                     }
                 }
-            });
+            }
+        });
         ui.add_space(6.0);
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             if ui.button("Copy path").clicked() {
                 crate::toast::copy(ui.ctx(), file.display().to_string(), "path");
             }
@@ -927,6 +924,7 @@ fn details(
                 crate::open_with_default_app(ui.ctx(), folder);
             }
             manage = ui.button("Manage installs").clicked();
+            controls::row_for(ui, controls::button_width(ui, "Close"));
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 close = ui.button("Close").clicked();
             });

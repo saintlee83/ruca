@@ -154,6 +154,28 @@ fn tab_and_the_arrows_go_through_the_grid_and_enter_takes_the_marked_one() {
 }
 
 #[test]
+fn a_low_window_scrolls_the_grid_after_the_mark_and_keeps_the_search() {
+    let mut h = open(false);
+    h.set_size(egui::vec2(380.0, 240.0));
+    h.run_steps(4);
+    let whole = |h: &Window| {
+        let field = h.get_by_label("Search emoji").rect();
+        assert!(h.ctx.screen_rect().contains_rect(field), "{field:?}");
+        field
+    };
+    whole(&h);
+    press(&mut h, Key::Tab);
+    for _ in 0..8 {
+        press(&mut h, Key::ArrowDown);
+    }
+    h.run_steps(20);
+    let field = whole(&h);
+    let (name, at) = marked(&h).unwrap();
+    assert_ne!(name, emojis::iter().next().unwrap().name());
+    assert!(at.y > field.bottom() && at.y < 230.0, "{name} at {at:?}");
+}
+
+#[test]
 fn typing_goes_on_searching_wherever_the_mark_is() {
     let mut h = open(false);
     press(&mut h, Key::Tab);

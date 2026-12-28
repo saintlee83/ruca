@@ -759,6 +759,8 @@ Drag a divider to resize panes or tab groups. With the keyboard on a divider or 
 
 In a narrow window the sidebars leave at least 320 points to the tabs. They get narrower first. If that is not enough, the right sidebar closes, also when the open workspace board needs its room, and then the left one. If you open one of them there, it stays, even when that leaves less to the tabs, and the other one makes room. With more space, both come back in the width you chose.
 
+In a narrow tab a bar keeps the buttons you need most in view. The editor's bar always shows the file's name, **Save** and **More actions** (…), and that menu takes in the others. The **Changes** tab offers its lists in a menu, and the bar of **Tasks** goes on in another row. In a low window the app rail moves what does not fit into **More** (…): first **Reveal current** and **Workspace board**, then its pages from the last one up.
+
 When you switch back to a chat, you can continue typing at the previous cursor position. Finish composing a character in the terminal before switching panes if you want to keep it. Ruca cancels unfinished terminal input when the pane loses focus.
 
 When you open a workspace for the first time after a start, all its tabs are there at once. Their terminals and files are read one after another, those in view first. What you type in a terminal that is still being read goes to that terminal. A tab whose file is missing or cannot be read stays, crossed out, and opens the file once that is possible. Close the tab if you no longer need it.

@@ -283,6 +283,8 @@ impl Browser {
     }
 
     pub fn search(&mut self, ui: &mut Ui) {
+        // The field, and the two buttons after it.
+        controls::row_for(ui, 180.0 + 90.0);
         let field = ui
             .add(
                 egui::TextEdit::singleline(&mut self.draft)

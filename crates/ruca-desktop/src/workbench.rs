@@ -2723,57 +2723,88 @@ impl Desktop {
         let (mut header_rename, mut header_renamed) = (None::<String>, None::<bool>);
         let mut show_html = false;
         let html = crate::browser::html(&doc.path);
+        let state = if doc.read_only {
+            Some("Read-only")
+        } else if self.note_pictures.saving_into(&doc.path) {
+            Some("Saving picture…")
+        } else {
+            doc.dirty().then_some("Unsaved")
+        };
+        let state = state.map(|state| RichText::new(state).size(12.0).color(p.foreground));
+        let switch_label = if preview { "Source" } else { "Preview" };
+        let edit_label = if markdown { "Source" } else { "Edit" };
+        let edits = !markdown || changes;
+        let name_text = RichText::new(doc.path.display().to_string()).font(theme::mono(12.0));
         let title = controls::toolbar(ui, p.card, |ui| {
+            let gap = ui.spacing().item_spacing.x;
+            let wide = |text: &RichText| {
+                let text = egui::WidgetText::from(text.clone());
+                let whole = egui::TextWrapMode::Extend;
+                let body = egui::TextStyle::Body;
+                let galley = text.into_galley(ui, Some(whole), f32::INFINITY, body);
+                galley.size().x + gap
+            };
+            let state_width = state.as_ref().map_or(0.0, &wide);
+            let button = |label: &str| controls::button_width(ui, label) + gap;
+            let icon = 20.0 + gap;
+            // The name, its state, Save and the menu are always there. What does not fit beside
+            // them goes into the menu.
+            let kept = wide(&name_text).min(120.0) + state_width + button("Save") + icon;
+            let [switches, compares, contents, page, reloads] = controls::staying(
+                ui.available_width() - kept,
+                [
+                    markdown.then(|| button(switch_label)),
+                    allowed
+                        .then(|| button("Changes") + if edits { button(edit_label) } else { 0.0 }),
+                    (markdown && !changes).then_some(icon),
+                    html.then_some(icon),
+                    Some(button("Reload")),
+                ],
+            );
+            let hint = shortcuts::tip(
+                ui.ctx(),
+                &self.settings.shortcuts,
+                "Uncommitted changes",
+                Command::ToggleChangesView,
+            );
+            // The view asked for: the changes, or the file itself.
+            let compare = |ui: &mut Ui| {
+                let view = ui.add(egui::Button::new("Changes").selected(changes));
+                let mut wanted = view.on_hover_text(&hint).clicked().then_some(true);
+                if edits {
+                    let edit = ui.add(egui::Button::new(edit_label).selected(!changes));
+                    wanted = edit.clicked().then_some(false).or(wanted);
+                }
+                wanted.filter(|wanted| *wanted != changes)
+            };
+            // Orca's view switcher menu: the view Markdown files open in.
+            let default_view = |ui: &mut Ui, view: &mut String| {
+                ui.label(RichText::new("Default Markdown view").size(11.0).weak());
+                ui.selectable_value(view, "source".to_owned(), "Source");
+                ui.selectable_value(view, "preview".to_owned(), "Preview");
+            };
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 save = controls::primary_button(ui, doc.dirty() || untitled, "Save").clicked();
-                if controls::ghost_button(ui, true, "Reload").clicked() && focused {
+                if reloads && controls::ghost_button(ui, true, "Reload").clicked() && focused {
                     self.next = Some(Navigation::Reload);
                 }
-                if allowed {
-                    let hint = shortcuts::tip(
-                        ui.ctx(),
-                        &self.settings.shortcuts,
-                        "Uncommitted changes",
-                        Command::ToggleChangesView,
-                    );
-                    if ui
-                        .add(egui::Button::new("Changes").selected(changes))
-                        .on_hover_text(hint)
-                        .clicked()
-                        && !changes
-                    {
-                        requested = Some(true);
-                    }
-                    if !markdown || changes {
-                        let label = if markdown { "Source" } else { "Edit" };
-                        let edit = ui.add(egui::Button::new(label).selected(!changes));
-                        if changes && edit.clicked() {
-                            requested = Some(false);
-                        }
-                    }
+                if compares {
+                    requested = compare(ui);
                 }
-                if html {
+                if page {
                     show_html = controls::small_icon_button(ui, Icon::Globe, "Preview HTML")
                         .on_hover_text("Open the saved page in Ruca Browser")
                         .clicked();
                 }
-                let label = if preview { "Source" } else { "Preview" };
-                if markdown {
-                    let switch = controls::ghost_button(ui, true, label);
+                if switches {
+                    let switch = controls::ghost_button(ui, true, switch_label);
                     toggle |= switch.clicked();
-                    // Orca's view switcher menu: the view Markdown files open in.
-                    switch.context_menu(|ui| {
-                        ui.label(RichText::new("Default Markdown view").size(11.0).weak());
-                        let view = &mut self.settings.markdown_view;
-                        ui.selectable_value(view, "source".to_owned(), "Source");
-                        ui.selectable_value(view, "preview".to_owned(), "Preview");
-                    });
-                    if !changes
-                        && controls::small_icon_button(ui, Icon::List, "Table of Contents")
-                            .clicked()
-                    {
-                        view.md_toc = !view.md_toc;
-                    }
+                    switch.context_menu(|ui| default_view(ui, &mut self.settings.markdown_view));
+                }
+                if contents
+                    && controls::small_icon_button(ui, Icon::List, "Table of Contents").clicked()
+                {
+                    view.md_toc = !view.md_toc;
                 }
                 // Orca's More actions.
                 let more = controls::small_icon_button(ui, Icon::Ellipsis, "More actions");
@@ -2795,6 +2826,35 @@ impl Desktop {
                 egui::Popup::menu(&more)
                     .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
                     .show(|ui| {
+                        // What the bar has no room for.
+                        if !reloads {
+                            let press = |ui: &mut Ui, folded: bool, label: &str| {
+                                let pressed = folded && ui.button(label).clicked();
+                                if pressed {
+                                    ui.close();
+                                }
+                                pressed
+                            };
+                            toggle |= press(ui, markdown && !switches, switch_label);
+                            if allowed && !compares {
+                                requested = compare(ui);
+                                if requested.is_some() {
+                                    ui.close();
+                                }
+                            }
+                            if press(ui, markdown && !changes && !contents, "Table of Contents") {
+                                view.md_toc = !view.md_toc;
+                            }
+                            show_html |= press(ui, html && !page, "Preview HTML");
+                            if press(ui, true, "Reload") && focused {
+                                self.next = Some(Navigation::Reload);
+                            }
+                            ui.separator();
+                            if markdown && !switches {
+                                default_view(ui, &mut self.settings.markdown_view);
+                                ui.separator();
+                            }
+                        }
                         let wrap = if changes {
                             &mut self.settings.diff_word_wrap
                         } else {
@@ -2881,17 +2941,12 @@ impl Desktop {
                         .file_name()
                         .map(|n| n.to_string_lossy().into_owned())
                         .unwrap_or_default();
-                    let path = ui
-                        .add(
-                            Label::new(
-                                RichText::new(doc.path.display().to_string())
-                                    .font(theme::mono(12.0))
-                                    .color(p.muted_foreground),
-                            )
-                            .truncate()
-                            .sense(egui::Sense::click()),
-                        )
-                        .on_hover_text(format!("Rename file {name}"));
+                    let room = ui.available_width() - state_width;
+                    let path = controls::within(ui, room, |ui| {
+                        let path = Label::new(name_text.color(p.muted_foreground));
+                        ui.add(path.sense(egui::Sense::click()))
+                    })
+                    .on_hover_text(format!("Rename file {name}"));
                     // Not named a button: its tab is one of the same name.
                     ui.ctx().accesskit_node_builder(path.id, |node| {
                         node.set_description("Rename file");
@@ -2930,18 +2985,8 @@ impl Desktop {
                             ui.close();
                         }
                     });
-                    let state = if doc.read_only {
-                        Some("Read-only")
-                    } else if self.note_pictures.saving_into(&doc.path) {
-                        Some("Saving picture…")
-                    } else {
-                        doc.dirty().then_some("Unsaved")
-                    };
                     if let Some(state) = state {
-                        ui.add(
-                            Label::new(RichText::new(state).size(12.0).color(p.foreground))
-                                .selectable(false),
-                        );
+                        ui.add(Label::new(state).selectable(false));
                     }
                     path.id
                 })

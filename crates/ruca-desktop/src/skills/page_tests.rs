@@ -91,6 +91,35 @@ fn a_skill_is_added_to_another_agent_after_its_destination_is_shown() -> io::Res
 }
 
 #[test]
+fn the_buttons_under_a_skill_stay_apart_in_the_smallest_window() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let mut h = fixture(root.path())?;
+    press(&mut h, "Inspect skill: pdf");
+    until(&mut h, |h| h.query_by_label("About this skill").is_some());
+    h.set_size(egui::vec2(380.0, 240.0));
+    h.run_steps(5);
+    let [manage, close] = ["Manage installs", "Close"].map(|name| h.get_by_label(name).rect());
+    assert!(!manage.intersects(close), "{manage:?} {close:?}");
+    assert!(h.ctx.screen_rect().contains_rect(close));
+    Ok(())
+}
+
+#[test]
+fn the_bar_of_a_selection_fits_a_narrow_window() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let mut h = fixture(root.path())?;
+    h.state_mut().sidebar_open = false;
+    press(&mut h, "Select skills");
+    for size in [egui::vec2(640.0, 400.0), egui::vec2(360.0, 400.0)] {
+        h.set_size(size);
+        h.run_steps(5);
+        h.get_by_label("Manage installs");
+        crate::narrow_tests::tidy(&h, "Gemini");
+    }
+    Ok(())
+}
+
+#[test]
 fn a_different_skill_of_that_name_offers_no_add() -> io::Result<()> {
     let root = tempfile::tempdir()?;
     let mut h = fixture(root.path())?;

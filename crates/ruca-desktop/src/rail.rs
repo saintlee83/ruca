@@ -18,6 +18,10 @@ pub const WIDTH: f32 = 40.0;
 /// The auto-hidden rail over the content: Orca's `w-12`, inset from the window's edges.
 const FLOATING_WIDTH: f32 = 48.0;
 const INSET: f32 = 6.0;
+/// Between two buttons, over the first and under the last.
+const GAP: f32 = 10.0;
+const ABOVE: f32 = 8.0;
+const BELOW: f32 = 6.0;
 /// Orca's hover intent on the window's edge before the rail comes out, so sweeping past the
 /// edge does nothing, and the grace after the pointer leaves, so overshooting the rail by a
 /// few points does not slam it shut.
@@ -290,13 +294,58 @@ impl Desktop {
         self.show_side(crate::side_room::Side::Left);
     }
 
+    /// Whether the workspace list is in front, which Reveal current and the board act on.
+    fn lists_workspaces(&self) -> bool {
+        self.page == Page::Workbench && self.sidebar_open && !self.activity_view
+    }
+
     /// The rail's buttons: the pages from the top and the account at the foot. Says whether a
     /// menu opened from them is open.
     fn rail_items(&mut self, ui: &mut Ui) -> bool {
         let mut menu = false;
+        let settings = &self.settings;
+        let pages = [
+            (settings.rail_tasks, Icon::List, "Tasks", Page::Tasks),
+            (
+                settings.rail_automations,
+                Icon::Automations,
+                "Automations",
+                Page::Automations,
+            ),
+            // Orca's Skills, hidden until the rail's Customize shows it.
+            (settings.rail_skills, Icon::Skills, "Skills", Page::Skills),
+            (
+                settings.rail_artifacts,
+                Icon::FileText,
+                "Artifacts",
+                Page::Artifacts,
+            ),
+        ];
+        let board = if self.board_open {
+            "Close workspace board"
+        } else {
+            "Workspace board"
+        };
+        // Orca's rail never scrolls: Workspaces, Activity, the menu and the account stay, and
+        // the menu takes in what does not fit between them.
+        let slot = |offered: bool| offered.then_some(28.0 + GAP);
+        let room = ui.available_height() - ABOVE - BELOW - 4.0 * (28.0 + GAP) + GAP;
+        let [a, b, c, d, boards, reveals] = controls::staying(
+            room,
+            [
+                slot(settings.rail_tasks),
+                slot(settings.rail_automations),
+                slot(settings.rail_skills),
+                slot(settings.rail_artifacts),
+                slot(settings.workspace_board),
+                slot(true),
+            ],
+        );
+        let boards = boards || !settings.workspace_board;
+        let stays = [a, b, c, d];
         ui.with_layout(Layout::top_down(Align::Center), |ui| {
-            ui.spacing_mut().item_spacing.y = 10.0;
-            ui.add_space(8.0);
+            ui.spacing_mut().item_spacing.y = GAP;
+            ui.add_space(ABOVE);
             let list = self.page == Page::Workbench;
             let workspaces = list && !self.activity_view;
             if rail_button(ui, Icon::Layers, "Workspaces", workspaces).clicked() {
@@ -315,55 +364,60 @@ impl Desktop {
             if bell.clicked() {
                 self.show_list(ui.ctx(), true);
             }
-            if self.settings.rail_tasks
-                && rail_button(ui, Icon::List, "Tasks", self.page == Page::Tasks).clicked()
-            {
-                self.visit_from_rail(ui.ctx(), Page::Tasks);
+            for ((_, icon, label, page), stays) in pages.into_iter().zip(stays) {
+                if stays && rail_button(ui, icon, label, self.page == page).clicked() {
+                    self.visit_from_rail(ui.ctx(), page);
+                }
             }
-            if self.settings.rail_automations
-                && rail_button(
-                    ui,
-                    Icon::Automations,
-                    "Automations",
-                    self.page == Page::Automations,
-                )
-                .clicked()
-            {
-                self.visit_from_rail(ui.ctx(), Page::Automations);
-            }
-            // Orca's Skills, hidden until the rail's Customize shows it.
-            if self.settings.rail_skills
-                && rail_button(ui, Icon::Skills, "Skills", self.page == Page::Skills).clicked()
-            {
-                self.visit_from_rail(ui.ctx(), Page::Skills);
-            }
-            if self.settings.rail_artifacts
-                && rail_button(
-                    ui,
-                    Icon::FileText,
-                    "Artifacts",
-                    self.page == Page::Artifacts,
-                )
-                .clicked()
-            {
-                self.visit_from_rail(ui.ctx(), Page::Artifacts);
-            }
-            let customize = rail_button(ui, Icon::Ellipsis, "Customize", false);
+            // Orca's More, once something is folded into it: Customize with that above.
+            let lists = self.lists_workspaces();
+            let folded: Vec<_> = (pages.into_iter().zip(stays))
+                .filter_map(|(page, stays)| (page.0 && !stays).then_some(page))
+                .collect();
+            let more = !folded.is_empty() || lists && !(boards && reveals);
+            let current = folded.iter().find(|page| page.3 == self.page);
+            let label = match current {
+                Some(page) => format!("More, {}", page.2),
+                None if more => "More".to_owned(),
+                None => "Customize".to_owned(),
+            };
+            let customize = rail_button(ui, Icon::Ellipsis, &label, current.is_some());
             let shown = egui::Popup::menu(&customize).show(|ui| {
-                ui.label(egui::RichText::new("Show in rail").size(11.0).weak());
-                ui.checkbox(&mut self.settings.rail_tasks, "Tasks");
-                ui.checkbox(&mut self.settings.rail_automations, "Automations");
-                ui.checkbox(&mut self.settings.rail_skills, "Skills");
-                ui.checkbox(&mut self.settings.rail_artifacts, "Artifacts");
-                // Orca's take on the Dock's Turn Hiding On: a rail setting, below the pages.
-                ui.separator();
-                ui.checkbox(&mut self.settings.rail_auto_hide, "Auto-hide rail");
+                let tall = (ui.ctx().screen_rect().height() - 24.0).max(1.0);
+                let scroll = egui::ScrollArea::vertical().max_height(tall);
+                scroll.show(ui, |ui| {
+                    for (_, icon, label, page) in folded {
+                        if controls::menu_item(ui, icon, label).clicked() {
+                            self.visit_from_rail(ui.ctx(), page);
+                        }
+                    }
+                    if lists && !boards && controls::menu_item(ui, Icon::Kanban, board).clicked() {
+                        self.board_open = !self.board_open;
+                    }
+                    if lists && !reveals {
+                        ui.add_enabled_ui(self.workspace.is_some(), |ui| {
+                            let reveal = controls::menu_item(ui, Icon::Crosshair, "Reveal current");
+                            self.scroll_to_current |= reveal.clicked();
+                        });
+                    }
+                    if more {
+                        ui.separator();
+                    }
+                    ui.label(egui::RichText::new("Show in rail").size(11.0).weak());
+                    ui.checkbox(&mut self.settings.rail_tasks, "Tasks");
+                    ui.checkbox(&mut self.settings.rail_automations, "Automations");
+                    ui.checkbox(&mut self.settings.rail_skills, "Skills");
+                    ui.checkbox(&mut self.settings.rail_artifacts, "Artifacts");
+                    // Orca's take on the Dock's Turn Hiding On: a rail setting, below the pages.
+                    ui.separator();
+                    ui.checkbox(&mut self.settings.rail_auto_hide, "Auto-hide rail");
+                });
             });
             menu |= shown.is_some();
         });
         ui.with_layout(Layout::bottom_up(Align::Center), |ui| {
-            ui.spacing_mut().item_spacing.y = 10.0;
-            ui.add_space(6.0);
+            ui.spacing_mut().item_spacing.y = GAP;
+            ui.add_space(BELOW);
             let settings = self.page == Page::Settings;
             let account = rail_button(ui, Icon::Settings, "Account", settings);
             let shown = egui::Popup::menu(&account).show(|ui| {
@@ -378,18 +432,17 @@ impl Desktop {
             menu |= shown.is_some();
             // Orca's Reveal current and Workspace board, above the account button
             // while the workspace list they act on is in front.
-            if self.page != Page::Workbench || !self.sidebar_open || self.activity_view {
+            if !self.lists_workspaces() {
                 return;
             }
-            if self.settings.workspace_board {
-                let label = if self.board_open {
-                    "Close workspace board"
-                } else {
-                    "Workspace board"
-                };
-                if rail_button(ui, Icon::Kanban, label, self.board_open).clicked() {
-                    self.board_open = !self.board_open;
-                }
+            if self.settings.workspace_board
+                && boards
+                && rail_button(ui, Icon::Kanban, board, self.board_open).clicked()
+            {
+                self.board_open = !self.board_open;
+            }
+            if !reveals {
+                return;
             }
             let current = self.workspace.is_some();
             let reveal = ui

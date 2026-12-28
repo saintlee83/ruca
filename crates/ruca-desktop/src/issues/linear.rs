@@ -296,6 +296,7 @@ impl Tasks {
                 .iter()
                 .find(|t| Some(&t.id) == self.team.as_ref())
                 .map_or("All teams", |t| t.name.as_str());
+            controls::row_for(ui, 110.0);
             let chooser = egui::ComboBox::from_id_salt("linear-team")
                 .width(110.0)
                 .selected_text(current)
@@ -325,6 +326,7 @@ impl Tasks {
                 self.views.restart();
             }
             if self.list == List::Issues {
+                controls::row_for(ui, 116.0);
                 let chooser = egui::ComboBox::from_id_salt("linear-mode")
                     .width(116.0)
                     .selected_text(self.mode.name())

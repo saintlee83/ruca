@@ -389,6 +389,7 @@ impl Tasks {
         }
         let filters = kind.filters();
         let old = list.filter;
+        controls::row_for(ui, 80.0);
         let chooser = egui::ComboBox::from_id_salt(("gitlab-filter", kind))
             .selected_text(filters[list.filter].0)
             .width(80.0)
@@ -405,6 +406,8 @@ impl Tasks {
             } else {
                 "Search merge requests or !123"
             };
+            // The field, and Refresh after it.
+            controls::row_for(ui, 200.0 + 40.0);
             let width = (ui.available_width() - 40.0).clamp(44.0, 230.0);
             let response = ui.add(
                 egui::TextEdit::singleline(&mut list.draft)

@@ -49,6 +49,8 @@ mod lucide;
 #[cfg(target_os = "macos")]
 mod mac_menu;
 mod markdown;
+#[cfg(test)]
+mod narrow_tests;
 use ruca_workspace::file_metadata;
 mod motion;
 mod navigation;
@@ -4058,6 +4060,8 @@ impl Desktop {
         // A dialog that is open says its own error in place.
         let quiet = self.form.is_some() || self.prompt.is_some();
         self.storage_notice(ctx, quiet);
+        let front = ctx.memory(|m| m.top_modal_layer());
+        let quiet = quiet || front.is_some_and(|front| front.id == "unsaved-changes".into());
         toast::show(ctx, &mut self.error, quiet);
         chat::rewind::show_files_back(ctx);
         self.remote.show(ctx);
