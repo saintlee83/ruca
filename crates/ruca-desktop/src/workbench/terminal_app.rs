@@ -144,6 +144,9 @@ pub(crate) fn picker(ui: &mut egui::Ui, choice: &mut String) {
     crate::controls::rule(ui);
     ui.horizontal_wrapped(|ui| {
         let label = ui.label(egui::RichText::new(LABEL).size(14.0));
+        if ui.available_size_before_wrap().x < 195. {
+            ui.end_row();
+        }
         let combo = egui::ComboBox::from_id_salt("terminal-application")
             .width(195.)
             .selected_text(current)

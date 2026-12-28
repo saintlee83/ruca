@@ -177,14 +177,17 @@ impl Desktop {
         let modal = egui::Modal::new("agent-launch".into())
             .frame(controls::dialog_frame(ctx))
             .show(ctx, |ui| {
-                ui.set_width(460.0);
+                controls::dialog_width(ui, 460.0);
                 let ink = ui.visuals().widgets.inactive.fg_stroke.color;
+                // What stands above the part that scrolls in a low window.
+                let mut above = 0.0;
                 if let Some(target) = &launch.pull_request {
                     handoff::destination(ui, &launch.workspace);
                     ui.weak(format!(
                         "Review the GitHub content from PR #{} before launching.",
                         target.number
                     ));
+                    above += if launch.stale_checkout { 120.0 } else { 60.0 };
                     if launch.stale_checkout {
                         ui.colored_label(
                             ui.visuals().error_fg_color,
@@ -198,6 +201,7 @@ impl Desktop {
                 if launch.chosen.is_none() && !launch.prompt.is_empty() {
                     ui.label(RichText::new("Prompt").weak());
                     prompt_field(ui, launch);
+                    above += 40.0 + ctx.screen_rect().height() * 0.4;
                 }
                 let Some(id) = launch.chosen else {
                     let field = ui.add(
@@ -219,49 +223,58 @@ impl Desktop {
                         .filter(|(_, id)| id.contains(&wanted))
                         .collect();
                     ui.add_space(4.0);
-                    for (at, id) in &shown {
-                        ui.horizontal(|ui| {
-                            let mark = icons::agent_widget(id, 14.0, ink)
-                                .unwrap_or_else(|| icons::widget(Icon::Terminal, 14.0, ink));
-                            let label = if chat_by_default[*at] {
-                                format!("{id} (Chat)")
-                            } else {
-                                (*id).to_owned()
-                            };
+                    let blank = launch.pull_request.is_none() && "blank terminal".contains(&wanted);
+                    controls::dialog_body(ui, above + 110.0, |ui| {
+                        for (at, id) in &shown {
+                            ui.horizontal(|ui| {
+                                let mark = icons::agent_widget(id, 14.0, ink)
+                                    .unwrap_or_else(|| icons::widget(Icon::Terminal, 14.0, ink));
+                                let label = if chat_by_default[*at] {
+                                    format!("{id} (Chat)")
+                                } else {
+                                    (*id).to_owned()
+                                };
+                                if ui
+                                    .add(egui::Button::image_and_text(mark, label).frame(false))
+                                    .clicked()
+                                {
+                                    launch.chat = chat_by_default[*at];
+                                    go = Some(Go::Agent(id));
+                                }
+                                ui.with_layout(
+                                    egui::Layout::right_to_left(egui::Align::Center),
+                                    |ui| {
+                                        let configure = format!("Configure {id}");
+                                        if controls::small_icon_button(
+                                            ui,
+                                            Icon::Settings,
+                                            &configure,
+                                        )
+                                        .clicked()
+                                        {
+                                            launch.chosen = Some(id);
+                                            launch.chat = chat_by_default[*at];
+                                        }
+                                    },
+                                );
+                            });
+                        }
+                        if blank {
+                            let mark = icons::widget(Icon::Terminal, 14.0, ink);
                             if ui
-                                .add(egui::Button::image_and_text(mark, label).frame(false))
+                                .add(
+                                    egui::Button::image_and_text(mark, "Blank Terminal")
+                                        .frame(false),
+                                )
                                 .clicked()
                             {
-                                launch.chat = chat_by_default[*at];
-                                go = Some(Go::Agent(id));
+                                go = Some(Go::Blank);
                             }
-                            ui.with_layout(
-                                egui::Layout::right_to_left(egui::Align::Center),
-                                |ui| {
-                                    let configure = format!("Configure {id}");
-                                    if controls::small_icon_button(ui, Icon::Settings, &configure)
-                                        .clicked()
-                                    {
-                                        launch.chosen = Some(id);
-                                        launch.chat = chat_by_default[*at];
-                                    }
-                                },
-                            );
-                        });
-                    }
-                    let blank = launch.pull_request.is_none() && "blank terminal".contains(&wanted);
-                    if blank {
-                        let mark = icons::widget(Icon::Terminal, 14.0, ink);
-                        if ui
-                            .add(egui::Button::image_and_text(mark, "Blank Terminal").frame(false))
-                            .clicked()
-                        {
-                            go = Some(Go::Blank);
                         }
-                    }
-                    if shown.is_empty() && !blank {
-                        ui.label(RichText::new("No agents match your search.").weak());
-                    }
+                        if shown.is_empty() && !blank {
+                            ui.label(RichText::new("No agents match your search.").weak());
+                        }
+                    });
                     // Enter takes the first row.
                     if enter && go.is_none() {
                         go = match shown.first() {
@@ -287,45 +300,52 @@ impl Desktop {
                 if launch.chosen.is_none() {
                     return;
                 }
-                if let Some(handoff) = &launch.handoff {
-                    handoff::destination(ui, &launch.workspace);
-                    ui.label(RichText::new(handoff.summary()).weak());
-                }
                 let provider = chat::provider_of(id);
-                if let Some(provider) = provider
-                    && let Err(error) = launch.model_picker.show(
-                        ui,
-                        &self.sessions,
-                        (id, provider),
-                        (!launch.chat).then(|| models::program(&self.agents[at], &self.settings)),
-                    )
-                {
-                    ui.colored_label(ui.visuals().error_fg_color, error.to_string());
+                let ready = controls::dialog_body(ui, above + 125.0, |ui| {
+                    if let Some(handoff) = &launch.handoff {
+                        handoff::destination(ui, &launch.workspace);
+                        ui.label(RichText::new(handoff.summary()).weak());
+                    }
+                    if let Some(provider) = provider
+                        && let Err(error) = launch.model_picker.show(
+                            ui,
+                            &self.sessions,
+                            (id, provider),
+                            (!launch.chat)
+                                .then(|| models::program(&self.agents[at], &self.settings)),
+                        )
+                    {
+                        ui.colored_label(ui.visuals().error_fg_color, error.to_string());
+                        return false;
+                    }
+                    ui.add_space(4.0);
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label("Permissions");
+                        // A terminal started with the user's own arguments keeps them.
+                        if custom[at] && !launch.chat {
+                            ui.label(RichText::new("Set by your Arguments").weak());
+                        } else {
+                            let modes = provider
+                                .filter(|_| launch.chat)
+                                .map(ruca_sessions::chat::options::permissions);
+                            if modes.is_some_and(|modes| !modes.contains(&launch.permission)) {
+                                launch.permission = "ask";
+                            }
+                            for (mode, label, about) in chat::PERMISSIONS {
+                                if modes.is_some_and(|modes| !modes.contains(&mode)) {
+                                    continue;
+                                }
+                                ui.selectable_value(&mut launch.permission, mode, label)
+                                    .on_hover_text(about);
+                            }
+                        }
+                    });
+                    prompt_field(ui, launch);
+                    true
+                });
+                if !ready {
                     return;
                 }
-                ui.add_space(4.0);
-                ui.horizontal(|ui| {
-                    ui.label("Permissions");
-                    // A terminal started with the user's own arguments keeps them.
-                    if custom[at] && !launch.chat {
-                        ui.label(RichText::new("Set by your Arguments").weak());
-                    } else {
-                        let modes = provider
-                            .filter(|_| launch.chat)
-                            .map(ruca_sessions::chat::options::permissions);
-                        if modes.is_some_and(|modes| !modes.contains(&launch.permission)) {
-                            launch.permission = "ask";
-                        }
-                        for (mode, label, about) in chat::PERMISSIONS {
-                            if modes.is_some_and(|modes| !modes.contains(&mode)) {
-                                continue;
-                            }
-                            ui.selectable_value(&mut launch.permission, mode, label)
-                                .on_hover_text(about);
-                        }
-                    }
-                });
-                prompt_field(ui, launch);
                 ui.add_space(6.0);
                 ui.horizontal(|ui| {
                     if provider.is_some() {

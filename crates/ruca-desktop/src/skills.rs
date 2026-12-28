@@ -3,6 +3,7 @@
 mod codex_plugins;
 mod installs;
 pub(crate) mod offers;
+pub(crate) mod places;
 mod plugin_sources;
 
 use crate::Desktop;
@@ -11,8 +12,10 @@ use crate::icons::Icon;
 use crate::job::Job;
 use crate::theme;
 use eframe::egui::{self, RichText, Ui};
+use places::{AGENTS, Own, Project};
+use ruca_sessions::chat::Provider;
 use ruca_workspace::skill_copy::Place;
-use std::collections::{BTreeSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -20,99 +23,23 @@ use std::time::{Duration, Instant};
 /// How old the list may get before the folders are looked at again.
 const FRESH: Duration = Duration::from_secs(10);
 
-/// Where agents keep skills, under the home folder and under a workspace, and whose they are.
-const ROOTS: [(&str, &str); 3] = [
-    (".claude/skills", "claude"),
-    (".codex/skills", "codex"),
-    (".agents/skills", "agents"),
-];
-
 /// How much of a SKILL.md is read, as in Orca.
 const MAX_SKILL: u64 = 256 * 1024;
 
-/// The home folder skills are looked for under. A test names its own: the user's is not its
-/// business.
+/// The user's home folder. A test names its own: the user's is not its business.
 pub(crate) fn home() -> Option<PathBuf> {
     (!cfg!(test))
         .then(|| std::env::var_os("HOME").map(PathBuf::from))
         .flatten()
 }
 
-/// The user's own folders that skills are looked for under.
-#[derive(Clone, Default)]
-pub(crate) struct Own {
-    pub home: Option<PathBuf>,
-    /// Where `CLAUDE_CONFIG_DIR` and `CODEX_HOME` put what is otherwise in `.claude` and `.codex`
-    /// of the home folder. A relative one is another folder in each place an agent runs in, so
-    /// nothing is looked for or copied there, nor in the home folder, where the agent does not look.
-    claude: Option<PathBuf>,
-    codex: Option<PathBuf>,
-}
-
-impl Own {
-    fn found() -> Self {
-        let moved = |variable| {
-            (!cfg!(test))
-                .then(|| std::env::var_os(variable).map(PathBuf::from))
-                .flatten()
-                .filter(|folder| !folder.as_os_str().is_empty())
-        };
-        Self {
-            home: home(),
-            claude: moved("CLAUDE_CONFIG_DIR"),
-            codex: moved("CODEX_HOME"),
-        }
-    }
-
-    #[cfg(test)]
-    fn at(home: &Path) -> Self {
-        Self {
-            home: Some(home.to_owned()),
-            ..Self::default()
-        }
-    }
-
-    /// Every skills folder and whose it is: the user's, then the workspace's, which are confined to it.
-    fn places(&self, workspace: Option<&Path>) -> Vec<(Place, &'static str)> {
-        let place = |base: &Path, folder, confined| Place {
-            base: base.to_owned(),
-            folder,
-            confined,
-        };
-        let mut places = vec![];
-        for (folder, agent) in ROOTS {
-            let moved = match agent {
-                "claude" => &self.claude,
-                "codex" => &self.codex,
-                _ => &None,
-            };
-            if let Some(moved) = moved {
-                if moved.is_absolute() {
-                    places.push((place(moved, "skills", false), agent));
-                }
-            } else if let Some(home) = &self.home {
-                places.push((place(home, folder, false), agent));
-            }
-        }
-        for (folder, agent) in ROOTS {
-            // The home folder opened as a workspace has only its global skills.
-            if let Some(base) = workspace
-                && !places.iter().any(|(p, _)| p.path() == base.join(folder))
-            {
-                places.push((place(base, folder, true), agent));
-            }
-        }
-        places
-    }
-}
-
-/// One skill: its name and description as its SKILL.md gives them, the agents it is for,
-/// whether it is global rather than the workspace's, and its SKILL.md.
+/// One skill: its name and description as its SKILL.md gives them, the agents that look where it
+/// is, the folder of the project it is for, unless it is the user's own, and its SKILL.md.
 pub(crate) struct Skill {
     pub name: String,
     pub description: Option<String>,
-    pub agents: Vec<&'static str>,
-    pub global: bool,
+    pub agents: Vec<Provider>,
+    pub level: Option<PathBuf>,
     pub file: PathBuf,
     /// The same file with every link on the way followed.
     real: PathBuf,
@@ -165,13 +92,23 @@ fn field(front: &str, key: &str) -> Option<String> {
 pub(crate) struct Listing {
     pub skills: Vec<Skill>,
     pub unread: Vec<String>,
+    /// Where each skill is in `skills`, by its `real` file.
+    known: BTreeMap<PathBuf, usize>,
+    /// The folders that were looked in.
+    looked: Vec<PathBuf>,
+    /// The folders of the project, from the workspace up, and its main checkout.
+    levels: Vec<PathBuf>,
+    /// Where a skill can be copied to, and who reads it there.
+    targets: Vec<(Place, Vec<Provider>)>,
 }
 
 impl Listing {
     /// Notes a file or folder that is there but cannot be read.
     fn missed(&mut self, path: &Path, e: &io::Error) {
-        if !absent(e) {
-            self.unread.push(format!("{}: {e}", path.display()));
+        let why = format!("{}: {e}", path.display());
+        // Several agents read the same folder.
+        if !absent(e) && !self.unread.contains(&why) {
+            self.unread.push(why);
         }
     }
 }
@@ -218,45 +155,64 @@ fn text_of(data: &[u8]) -> io::Result<(String, bool)> {
     Ok((text.to_owned(), more))
 }
 
-/// The skills under the user's own folders and the workspace, sorted by name.
+/// The skills that the agents find in the user's own folders and those of the project the
+/// workspace belongs to, sorted by name.
 fn discover(own: &Own, workspace: Option<&Path>) -> Listing {
-    let mut found = Listing::default();
-    for (place, agent) in own.places(workspace) {
-        let (folder, global) = (place.path(), !place.confined);
-        if agent == "claude" {
-            collect(&folder, agent, global, None, &mut found);
-            continue;
+    let project = workspace.map(|workspace| Project::of(workspace, own.home.as_deref()));
+    let project = project.unwrap_or_default();
+    let mut found = Listing {
+        targets: own.targets(&project),
+        levels: project.levels.clone(),
+        ..Listing::default()
+    };
+    let places = AGENTS.into_iter().flat_map(|agent| {
+        let places = own.places(agent, &project).into_iter();
+        places.map(move |place| (agent, place))
+    });
+    let mut places: Vec<_> = places.collect();
+    // One of the user's own that the project links to stays the user's.
+    places.sort_by_key(|(_, place)| place.confined);
+    for (agent, place) in places {
+        let folder = place.path();
+        let level = place.confined.then_some(&place.base);
+        if let Some(level) = level.filter(|level| !found.levels.contains(level)) {
+            found.levels.push(level.clone());
         }
-        collect_nested(&folder, agent, global, &mut found);
-        // The skills Codex brings itself are in a hidden folder, which it reads on its own.
-        if agent == "codex" && global {
-            collect_nested(&folder.join(".system"), agent, global, &mut found);
+        let level = level.map(|level| &**level);
+        match agent {
+            Provider::Claude => collect(&folder, agent, level, None, &mut found),
+            _ => collect_nested(&folder, agent, level, &mut found),
+        }
+        if !found.looked.contains(&folder) {
+            found.looked.push(folder);
         }
     }
-    sort(&mut found.skills);
+    sort(&mut found);
     found
 }
 
-fn sort(found: &mut [Skill]) {
-    found.sort_by(|a, b| {
-        (a.name.to_lowercase(), &a.agents).cmp(&(b.name.to_lowercase(), &b.agents))
-    });
+fn sort(found: &mut Listing) {
+    let skills = &mut found.skills;
+    skills.sort_by(|a, b| (a.name.to_lowercase(), &a.file).cmp(&(b.name.to_lowercase(), &b.file)));
+    let known = skills.iter().enumerate();
+    found.known = known.map(|(at, s)| (s.real.clone(), at)).collect();
 }
 
 /// Adds the skill that `folder` is, and whether it is one. One known by another path, through a
 /// link, is only noted as this agent's too, as in Orca.
 fn read(
     folder: &Path,
-    agent: &'static str,
-    global: bool,
+    agent: Provider,
+    level: Option<&Path>,
     plugin: Option<&str>,
     found: &mut Listing,
 ) -> bool {
     let file = folder.join("SKILL.md");
     let real = file.canonicalize().unwrap_or_else(|_| file.clone());
-    if let Some(known) = found.skills.iter_mut().find(|known| known.real == real) {
-        if !known.agents.contains(&agent) {
-            known.agents.push(agent);
+    if let Some(at) = found.known.get(&real) {
+        let agents = &mut found.skills[*at].agents;
+        if !agents.contains(&agent) {
+            agents.push(agent);
         }
         return true;
     }
@@ -275,11 +231,12 @@ fn read(
         .ok()
         .and_then(|at| at.duration_since(std::time::UNIX_EPOCH).ok())
         .map(|at| at.as_millis() as u64);
+    found.known.insert(real.clone(), found.skills.len());
     found.skills.push(Skill {
         name: name.unwrap_or_else(|| workspace_name(folder)),
         description,
         agents: vec![agent],
-        global,
+        level: level.map(Path::to_owned),
         file,
         real,
         plugin: plugin.map(str::to_owned),
@@ -288,9 +245,10 @@ fn read(
     true
 }
 
-/// Adds the skills in `folder` and the folders below it, as Codex finds them: links are followed,
-/// hidden folders are not entered. Claude reads only the first level.
-fn collect_nested(folder: &Path, agent: &'static str, global: bool, found: &mut Listing) {
+/// Adds the skills in `folder` and the folders below it, as far as `agent` looks: links are
+/// followed, hidden folders are not entered.
+fn collect_nested(folder: &Path, agent: Provider, level: Option<&Path>, found: &mut Listing) {
+    let (deep, within) = places::reach(agent);
     let mut seen = BTreeSet::new();
     let mut waiting = VecDeque::from([(folder.to_owned(), 0)]);
     while let Some((folder, depth)) = waiting.pop_front() {
@@ -306,8 +264,8 @@ fn collect_nested(folder: &Path, agent: &'static str, global: bool, found: &mut 
                 continue;
             }
         }
-        read(&folder, agent, global, None, found);
-        if depth == codex_plugins::MAX_DEPTH {
+        let skill = read(&folder, agent, level, None, found);
+        if depth == deep || skill && !within {
             continue;
         }
         match std::fs::read_dir(&folder) {
@@ -327,15 +285,15 @@ fn collect_nested(folder: &Path, agent: &'static str, global: bool, found: &mut 
 /// Adds the skills in `folder`.
 fn collect(
     folder: &Path,
-    agent: &'static str,
-    global: bool,
+    agent: Provider,
+    level: Option<&Path>,
     plugin: Option<&str>,
     found: &mut Listing,
 ) {
     match std::fs::read_dir(folder) {
         Ok(entries) => {
-            for entry in entries.flatten() {
-                read(&entry.path(), agent, global, plugin, found);
+            for entry in entries.flatten().take(codex_plugins::MAX_SKILLS) {
+                read(&entry.path(), agent, level, plugin, found);
             }
         }
         Err(e) => found.missed(folder, &e),
@@ -345,8 +303,8 @@ fn collect(
 /// The skills in `folder`, sorted by name.
 pub(crate) fn inside(folder: &Path) -> Listing {
     let mut found = Listing::default();
-    collect(folder, "", false, None, &mut found);
-    sort(&mut found.skills);
+    collect(folder, Provider::Unsupported, None, None, &mut found);
+    sort(&mut found);
     found
 }
 
@@ -360,25 +318,20 @@ pub(crate) fn described(folder: &Path, doc: &[u8]) -> io::Result<(String, Option
 /// What the page lists: the skills of the folders, and those of the enabled plugins.
 fn listing(own: &Own, workspace: Option<&Path>) -> Listing {
     let mut found = discover(own, workspace);
-    let folder = |moved: &Option<PathBuf>, usual| {
-        let usual = || own.home.as_ref().map(|home| home.join(usual));
-        let at = moved.clone().or_else(usual);
-        at.filter(|at| at.is_absolute())
-    };
-    let claude = folder(&own.claude, ".claude")
-        .map_or_else(Vec::new, |at| plugin_sources::folders(&at, workspace));
-    let codex = folder(&own.codex, ".codex")
-        .map_or_else(Vec::new, |at| codex_plugins::folders(&at, workspace));
-    let claude = claude.into_iter().map(|found| ("claude", found));
-    let codex = codex.into_iter().map(|found| ("codex", found));
+    let claude = own.of(Provider::Claude);
+    let claude = claude.map_or_else(Vec::new, |at| plugin_sources::folders(&at, workspace));
+    let codex = own.of(Provider::Codex);
+    let codex = codex.map_or_else(Vec::new, |at| codex_plugins::folders(&at, workspace));
+    let claude = claude.into_iter().map(|found| (Provider::Claude, found));
+    let codex = codex.into_iter().map(|found| (Provider::Codex, found));
     for (agent, (plugin, folder)) in claude.chain(codex) {
         // A Claude plugin can name a folder of skills or that of a single one. For Codex each
         // folder is a skill already.
-        if !read(&folder, agent, true, Some(&plugin), &mut found) && agent == "claude" {
-            collect(&folder, agent, true, Some(&plugin), &mut found);
+        if !read(&folder, agent, None, Some(&plugin), &mut found) && agent == Provider::Claude {
+            collect(&folder, agent, None, Some(&plugin), &mut found);
         }
     }
-    sort(&mut found.skills);
+    sort(&mut found);
     found
 }
 
@@ -389,7 +342,7 @@ pub(crate) struct Skills {
     /// The scan that runs, and for which workspace.
     scan: Option<(Option<PathBuf>, Job<Listing>)>,
     search: String,
-    agent: Option<&'static str>,
+    agent: Option<Provider>,
     /// The skill whose details are open, by its SKILL.md.
     open: Option<PathBuf>,
     /// What those details show of it.
@@ -462,12 +415,20 @@ impl Default for Skills {
     }
 }
 
-/// An agent's name as the page shows it.
-fn agent_name(agent: &str) -> &'static str {
+/// The names of agents as the page shows them.
+fn agent_names(agents: &[Provider]) -> String {
+    let names = agents.iter().map(|agent| agent_name(*agent));
+    names.collect::<Vec<_>>().join(", ")
+}
+
+fn agent_name(agent: Provider) -> &'static str {
     match agent {
-        "claude" => "Claude",
-        "codex" => "Codex",
-        _ => "All agents",
+        Provider::Claude => "Claude",
+        Provider::Codex => "Codex",
+        Provider::Copilot => "Copilot",
+        Provider::OpenCode => "OpenCode",
+        Provider::Gemini => "Gemini",
+        Provider::Unsupported => "Other",
     }
 }
 
@@ -562,6 +523,7 @@ impl Desktop {
         let listed = page.listed.as_ref().map(|(.., listing)| listing);
         let skills = listed.map_or(&[][..], |l| &l.skills[..]);
         let unread = listed.map_or(&[][..], |l| &l.unread[..]);
+        let targets = listed.map_or(&[][..], |l| &l.targets[..]);
         let wanted = page.search.trim().to_lowercase();
         let shown: Vec<&Skill> = skills
             .iter()
@@ -639,7 +601,7 @@ impl Desktop {
         egui::Frame::new()
             .inner_margin(egui::Margin::symmetric(24, 12))
             .show(ui, |ui| {
-                ui.horizontal(|ui| {
+                ui.horizontal_wrapped(|ui| {
                     let field = ui.add(
                         egui::TextEdit::singleline(&mut page.search)
                             .hint_text("Search skills")
@@ -647,12 +609,8 @@ impl Desktop {
                     );
                     crate::find::page_field(&field, &page.search);
                     // Orca's agent filter.
-                    for (agent, label) in [
-                        (None, "All"),
-                        (Some("claude"), "Claude"),
-                        (Some("codex"), "Codex"),
-                        (Some("agents"), "All agents"),
-                    ] {
+                    for agent in std::iter::once(None).chain(AGENTS.map(Some)) {
+                        let label = agent.map_or("All", agent_name);
                         if ui.selectable_label(page.agent == agent, label).clicked() {
                             page.agent = agent;
                         }
@@ -688,9 +646,9 @@ impl Desktop {
                                     .size(12.0)
                                     .color(p.muted_foreground),
                             );
-                            for (place, _) in page.own.places(workspace.as_deref()) {
+                            for folder in listed.into_iter().flat_map(|l| &l.looked) {
                                 ui.label(
-                                    RichText::new(place.path().display().to_string())
+                                    RichText::new(folder.display().to_string())
                                         .monospace()
                                         .size(11.5)
                                         .weak(),
@@ -699,18 +657,26 @@ impl Desktop {
                             return;
                         }
                         let now = crate::sidebar::now_ms();
-                        for (global, plugin) in [(true, false), (false, false), (true, true)] {
+                        let levels = listed.into_iter().flat_map(|l| &l.levels);
+                        let levels = levels.map(|level| (Some(level), false));
+                        let groups = std::iter::once((None, false)).chain(levels);
+                        for (level, plugin) in groups.chain([(None, true)]) {
                             let group: Vec<&&Skill> = shown
                                 .iter()
-                                .filter(|s| s.global == global && s.plugin.is_some() == plugin)
+                                .filter(|s| s.level.as_ref() == level)
+                                .filter(|s| s.plugin.is_some() == plugin)
                                 .collect();
                             if group.is_empty() {
                                 continue;
                             }
-                            let heading = match (plugin, workspace.as_deref()) {
-                                (true, _) => "Plugin skills".to_owned(),
-                                (false, Some(path)) if !global => workspace_name(path),
-                                _ => "Global skills".to_owned(),
+                            let heading = match level {
+                                None if plugin => "Plugin skills".to_owned(),
+                                None => "Global skills".to_owned(),
+                                Some(level) if Some(level) == workspace.as_ref() => {
+                                    workspace_name(level)
+                                }
+                                // A folder above the workspace, or its main checkout.
+                                Some(level) => level.display().to_string(),
                             };
                             ui.add_space(8.0);
                             ui.label(
@@ -833,7 +799,7 @@ impl Desktop {
                 page.installs = Some(installs::Installs::new(
                     ui.ctx(),
                     &chosen,
-                    &page.own,
+                    targets,
                     workspace.as_deref(),
                 ));
             }
@@ -850,7 +816,7 @@ impl Desktop {
                 page.installs = Some(installs::Installs::new(
                     ui.ctx(),
                     &[skill],
-                    &page.own,
+                    targets,
                     workspace.as_deref(),
                 ));
             }
@@ -872,10 +838,9 @@ impl Desktop {
     }
 }
 
-/// Where a skill comes from: the agents it is for, or the plugin that brings it.
+/// Where a skill comes from: the agents that look there, or the plugin that brings it.
 fn source(skill: &Skill) -> String {
-    let agents: Vec<_> = skill.agents.iter().map(|agent| agent_name(agent)).collect();
-    let agents = agents.join(", ");
+    let agents = agent_names(&skill.agents);
     match &skill.plugin {
         Some(plugin) => format!("{agents} plugin · {plugin}"),
         None => agents,
@@ -894,17 +859,17 @@ fn details(
     let file = &skill.file;
     let (mut close, mut manage) = (false, false);
     let modal = egui::Modal::new(egui::Id::new("skill-details")).show(ctx, |ui| {
-        ui.set_width(620.0);
+        controls::dialog_width(ui, 620.0);
         ui.label(
             RichText::new("About this skill")
                 .size(12.0)
                 .color(p.muted_foreground),
         );
         ui.label(RichText::new(&skill.name).size(17.0).strong());
-        let kind = match (skill.plugin.is_some(), skill.global) {
-            (true, _) => "Plugin skill",
-            (false, true) => "Global skill",
-            (false, false) => "Workspace skill",
+        let kind = match (&skill.plugin, &skill.level) {
+            (Some(_), _) => "Plugin skill",
+            (None, None) => "Global skill",
+            (None, Some(_)) => "Workspace skill",
         };
         let mut facts = format!("{kind} · {}", source(skill));
         if let Some(at) = skill.updated {
@@ -922,10 +887,11 @@ fn details(
                 .weak(),
         );
         ui.add_space(6.0);
+        let tall = (ctx.screen_rect().height() - 200.0).clamp(80.0, 420.0);
         egui::ScrollArea::vertical()
-            .max_height(420.0)
+            .max_height(tall)
             // The dialog opens small and must grow once the text is read.
-            .min_scrolled_height(420.0)
+            .min_scrolled_height(tall)
             .show(ui, |ui| {
                 if let Some(description) = &skill.description {
                     ui.label(RichText::new(description).size(13.0));
@@ -1008,17 +974,22 @@ mod tests {
                 (
                     s.name.as_str(),
                     s.description.as_deref(),
-                    s.agents[0],
-                    s.global,
+                    s.agents.clone(),
+                    s.level.is_none(),
                 )
             })
             .collect();
         assert_eq!(
             seen,
             [
-                ("Deploy", None, "agents", false),
-                ("pdf", Some("Read PDFs"), "claude", true),
-                ("plain", None, "codex", true),
+                ("Deploy", None, AGENTS[1..].to_vec(), false),
+                (
+                    "pdf",
+                    Some("Read PDFs"),
+                    vec![Provider::Claude, Provider::OpenCode],
+                    true
+                ),
+                ("plain", None, vec![Provider::Codex], true),
             ]
         );
         Ok(())
@@ -1056,7 +1027,7 @@ mod tests {
         std::fs::write(folder.join("SKILL.md"), "# PDF\n")?;
         let found = discover(&Own::at(home.path()), Some(home.path()));
         assert_eq!(found.skills.len(), 1);
-        assert!(found.skills[0].global);
+        assert!(found.skills[0].level.is_none());
         Ok(())
     }
 
@@ -1084,32 +1055,59 @@ mod tests {
         let listed = |workspace: &str| {
             let found = discover(&own, Some(&at(workspace)));
             let skills = found.skills.into_iter();
-            skills.map(|s| (s.name, s.global)).collect::<Vec<_>>()
+            skills
+                .map(|s| (s.name, s.level.is_none()))
+                .collect::<Vec<_>>()
         };
         let skill = |name: &str, global| (name.to_owned(), global);
         let global = ["own", "pdf", "shared"].map(|name| skill(name, true));
         assert_eq!(listed("work")[0], skill("deploy", false));
-        assert_eq!(listed("work")[1..], global);
-        // Manage installs offers the same folders.
-        let places = own.places(Some(&at("work")));
-        let folders: Vec<_> = places.iter().map(|(place, _)| place.path()).collect();
-        assert_eq!(folders[..2], [at("claude/skills"), at("codex/skills")]);
-        assert_eq!(folders.len(), 6);
-        // A relative one is no one folder, and the usual one is not read then.
-        let relative = Own {
-            claude: Some("claude".into()),
-            ..own.clone()
-        };
-        let places = relative.places(None);
-        let folders: Vec<_> = places.iter().map(|(place, _)| place.path()).collect();
-        assert_eq!(folders, [at("codex/skills"), at("home/.agents/skills")]);
+        // OpenCode reads Claude's usual folder wherever Claude's own is.
+        assert_eq!(listed("work")[1], skill("old-claude", true));
+        assert_eq!(listed("work")[2..], global);
         // A workspace whose folder is the user's own has it once.
         let within = Own {
             claude: Some(at("work/.claude")),
             ..own.clone()
         };
-        assert_eq!(within.places(Some(&at("work"))).len(), 5);
-        assert!(discover(&within, Some(&at("work"))).skills[0].global);
+        let found = discover(&within, Some(&at("work")));
+        let deploy: Vec<_> = found.skills.iter().filter(|s| s.name == "deploy").collect();
+        assert_eq!(deploy.len(), 1);
+        assert!(deploy[0].level.is_none());
+        // Its other skills still come before those of the folders above it.
+        assert_eq!(found.levels[0], at("work"));
+        Ok(())
+    }
+
+    #[test]
+    fn a_skill_belongs_to_the_agents_that_look_as_deep() -> std::io::Result<()> {
+        let home = tempfile::tempdir()?;
+        let work = home.path().join("work");
+        std::fs::create_dir_all(work.join(".git"))?;
+        for path in [
+            ".claude/skills/team/deep",
+            ".claude/skills/one",
+            ".claude/skills/one/part",
+            ".agents/skills/team/shared",
+            ".agents/skills/flat",
+        ] {
+            let folder = work.join(path);
+            std::fs::create_dir_all(&folder)?;
+            std::fs::write(folder.join("SKILL.md"), "# Skill\n")?;
+        }
+        let found = discover(&Own::at(home.path()), Some(&work));
+        let seen = found.skills.iter();
+        let seen: Vec<_> = seen.map(|s| format!("{}: {}", s.name, source(s))).collect();
+        assert_eq!(
+            seen,
+            [
+                "deep: Copilot, OpenCode",
+                "flat: Codex, Copilot, OpenCode, Gemini",
+                "one: Claude, Copilot, OpenCode",
+                "part: OpenCode",
+                "shared: Codex, Copilot, OpenCode",
+            ]
+        );
         Ok(())
     }
 
@@ -1130,8 +1128,14 @@ mod tests {
             std::fs::write(folder.join("SKILL.md"), "# Skill\n")?;
         }
         let found = discover(&Own::at(home.path()), None);
-        let names: Vec<_> = found.skills.iter().map(|s| s.name.as_str()).collect();
-        assert_eq!(names, ["6", "codex-deep", "codex-own", "shared-deep"]);
+        let found_by = |agent| -> Vec<_> {
+            let skills = found.skills.iter();
+            let its = skills.filter(|s| s.agents.contains(&agent));
+            its.map(|s| s.name.as_str()).collect()
+        };
+        assert!(found_by(Provider::Claude).is_empty());
+        let names = ["6", "codex-deep", "codex-own", "shared-deep"];
+        assert_eq!(found_by(Provider::Codex), names);
         assert!(found.unread.is_empty(), "{:?}", found.unread);
         Ok(())
     }
@@ -1149,9 +1153,29 @@ mod tests {
         symlink(&shared, shared.join("again"))?;
         let found = discover(&Own::at(home.path()), None);
         assert_eq!(found.skills.len(), 1);
-        assert_eq!(found.skills[0].agents, ["claude", "agents"]);
-        assert_eq!(source(&found.skills[0]), "Claude, All agents");
+        assert_eq!(found.skills[0].agents, AGENTS);
+        assert_eq!(
+            source(&found.skills[0]),
+            "Claude, Codex, Copilot, OpenCode, Gemini"
+        );
         assert!(found.unread.is_empty(), "{:?}", found.unread);
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_skill_of_the_user_s_that_a_project_links_to_stays_the_user_s() -> std::io::Result<()> {
+        let (home, work) = (tempfile::tempdir()?, tempfile::tempdir()?);
+        let pdf = home.path().join(".agents/skills/pdf");
+        std::fs::create_dir_all(&pdf)?;
+        std::fs::write(pdf.join("SKILL.md"), "# PDF\n")?;
+        let linked = work.path().join(".agents/skills");
+        std::fs::create_dir_all(&linked)?;
+        std::os::unix::fs::symlink(&pdf, linked.join("pdf"))?;
+        let found = discover(&Own::at(home.path()), Some(work.path()));
+        assert_eq!(found.skills.len(), 1);
+        assert!(found.skills[0].level.is_none());
+        assert_eq!(found.skills[0].file, pdf.join("SKILL.md"));
         Ok(())
     }
 
@@ -1180,7 +1204,7 @@ mod tests {
         std::fs::write(skills.join("notes.txt"), "not a skill")?;
         let (tx, rx) = std::sync::mpsc::channel();
         let at = home.path().to_owned();
-        std::thread::spawn(move || tx.send(discover(&Own::at(&at), None)));
+        std::thread::spawn(move || _ = tx.send(discover(&Own::at(&at), None)));
         let found = rx
             .recv_timeout(Duration::from_secs(30))
             .expect("the scan waits for something");

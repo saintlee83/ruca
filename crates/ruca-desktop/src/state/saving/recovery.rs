@@ -299,7 +299,7 @@ enum Intent {
 
 impl Dialog {
     fn show(&mut self, ui: &mut egui::Ui, profile: &Path) -> Option<Intent> {
-        ui.set_width((ui.ctx().screen_rect().width() - 64.).clamp(200., 470.));
+        controls::dialog_width(ui, 470.0);
         let (label, confirm) = match self {
             Self::Save(previous) => {
                 ui.heading("Save a recovery copy");

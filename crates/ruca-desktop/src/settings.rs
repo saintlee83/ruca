@@ -598,9 +598,11 @@ impl Desktop {
         if self.settings_pane != Pane::Shortcuts {
             self.rebinding = None;
         }
+        // The page keeps its room in a narrow window.
+        let wide = (ui.available_width() - 320.0).clamp(150.0, 280.0);
         egui::SidePanel::left("settings-navigation")
             .resizable(false)
-            .exact_width(280.0)
+            .exact_width(wide)
             .frame(controls::surface(p.worktree_sidebar))
             .show_inside(ui, |ui| self.settings_navigation(ui));
         egui::CentralPanel::default()
@@ -2044,7 +2046,7 @@ impl Desktop {
         let modal = egui::Modal::new(egui::Id::new(("quick-command", edited)))
             .frame(controls::dialog_frame(ctx))
             .show(ctx, |ui| {
-                ui.set_width(460.0);
+                controls::dialog_width(ui, 460.0);
                 ui.spacing_mut().item_spacing.y = 8.0;
                 let title = if place.is_some() {
                     "Edit Quick Command"
@@ -2052,71 +2054,73 @@ impl Desktop {
                     "Add Quick Command"
                 };
                 ui.heading(title);
-                ui.label("Label");
-                named(
-                    ui.add(
-                        egui::TextEdit::singleline(&mut command.label)
-                            .hint_text("Start dev server")
-                            .desired_width(f32::INFINITY),
-                    ),
-                    "Label",
-                );
-                ui.label("Action");
-                ui.horizontal(|ui| {
-                    ui.selectable_value(&mut command.agent, false, "Terminal Command");
-                    ui.selectable_value(&mut command.agent, true, "Agent Prompt");
-                });
-                if command.agent {
-                    ui.label("Prompt");
+                controls::dialog_body(ui, 150.0, |ui| {
+                    ui.label("Label");
                     named(
                         ui.add(
-                            egui::TextEdit::multiline(&mut command.text)
-                                .hint_text("Ask the agent to investigate this workspace")
-                                .desired_rows(4)
+                            egui::TextEdit::singleline(&mut command.label)
+                                .hint_text("Start dev server")
                                 .desired_width(f32::INFINITY),
                         ),
-                        "Prompt",
+                        "Label",
                     );
+                    ui.label("Action");
+                    ui.horizontal(|ui| {
+                        ui.selectable_value(&mut command.agent, false, "Terminal Command");
+                        ui.selectable_value(&mut command.agent, true, "Agent Prompt");
+                    });
+                    if command.agent {
+                        ui.label("Prompt");
+                        named(
+                            ui.add(
+                                egui::TextEdit::multiline(&mut command.text)
+                                    .hint_text("Ask the agent to investigate this workspace")
+                                    .desired_rows(4)
+                                    .desired_width(f32::INFINITY),
+                            ),
+                            "Prompt",
+                        );
+                        ui.label(
+                            RichText::new("Multi-line prompts are fine — keep them focused.")
+                                .size(12.0)
+                                .weak(),
+                        );
+                    } else {
+                        ui.label("Command");
+                        named(
+                            ui.add(
+                                egui::TextEdit::singleline(&mut command.text)
+                                    .font(egui::TextStyle::Monospace)
+                                    .hint_text("npm run dev")
+                                    .desired_width(f32::INFINITY),
+                            ),
+                            "Command",
+                        );
+                    }
+                    ui.label("Scope");
+                    let shown = command
+                        .project
+                        .as_ref()
+                        .map_or("Global".to_owned(), |path| {
+                            let named = projects.iter().find(|(p, _)| p == path);
+                            named.map_or("Project not in list".to_owned(), |(_, name)| name.clone())
+                        });
+                    let chooser = egui::ComboBox::from_id_salt("quick-command-scope")
+                        .selected_text(shown)
+                        .show_ui(ui, |ui| {
+                            ui.selectable_value(&mut command.project, None, "Global");
+                            for (path, name) in &projects {
+                                ui.selectable_value(&mut command.project, Some(path.clone()), name);
+                            }
+                        });
+                    controls::name(&chooser.response, "Scope");
+                    ui.checkbox(&mut command.append_enter, "Append Enter — run immediately");
                     ui.label(
-                        RichText::new("Multi-line prompts are fine — keep them focused.")
+                        RichText::new("Submit immediately instead of only inserting text.")
                             .size(12.0)
                             .weak(),
                     );
-                } else {
-                    ui.label("Command");
-                    named(
-                        ui.add(
-                            egui::TextEdit::singleline(&mut command.text)
-                                .font(egui::TextStyle::Monospace)
-                                .hint_text("npm run dev")
-                                .desired_width(f32::INFINITY),
-                        ),
-                        "Command",
-                    );
-                }
-                ui.label("Scope");
-                let shown = command
-                    .project
-                    .as_ref()
-                    .map_or("Global".to_owned(), |path| {
-                        let named = projects.iter().find(|(p, _)| p == path);
-                        named.map_or("Project not in list".to_owned(), |(_, name)| name.clone())
-                    });
-                let chooser = egui::ComboBox::from_id_salt("quick-command-scope")
-                    .selected_text(shown)
-                    .show_ui(ui, |ui| {
-                        ui.selectable_value(&mut command.project, None, "Global");
-                        for (path, name) in &projects {
-                            ui.selectable_value(&mut command.project, Some(path.clone()), name);
-                        }
-                    });
-                controls::name(&chooser.response, "Scope");
-                ui.checkbox(&mut command.append_enter, "Append Enter — run immediately");
-                ui.label(
-                    RichText::new("Submit immediately instead of only inserting text.")
-                        .size(12.0)
-                        .weak(),
-                );
+                });
                 ui.add_space(4.0);
                 ui.horizontal(|ui| {
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {

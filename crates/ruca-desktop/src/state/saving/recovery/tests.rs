@@ -188,6 +188,7 @@ fn a_locked_window_restarts_only_after_a_choice_and_the_dirty_file_gate() -> io:
             .accesskit_node()
             .is_disabled()
     );
+    controls::dialog_tests::fits_small(&mut h, "Repair and restart");
     click(&mut h, "Restore recovery copy");
     click(&mut h, "Repair and restart");
     h.get_by_label("Unsaved Changes");
