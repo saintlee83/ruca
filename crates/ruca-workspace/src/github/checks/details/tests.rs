@@ -89,6 +89,69 @@ fn reads_selected_check_annotations_steps_and_sanitized_log_with_head_pinned_twi
 }
 
 #[test]
+fn a_job_after_the_first_hundred_is_found_by_its_id_or_name() {
+    let mut check = check();
+    check["output"]["annotations_count"] = json!(0);
+    // Two of the first jobs have the name of the one that was opened.
+    let first: Vec<_> = (100..200)
+        .map(|n| job(n, if n < 102 { "build" } else { "other" }, false))
+        .collect();
+    let first = ok(json!({"jobs":first}));
+    let second = ok(json!({"jobs":[job(40,"test",true),job(41,"build",true)]}));
+    let page = |call: &str| format!("/repos/acme/test/actions/runs/81/jobs?per_page=100{call}");
+    let (out, calls) = serve(
+        vec![
+            ok(pr()),
+            ok(check.clone()),
+            ok(workflow()),
+            first.clone(),
+            second.clone(),
+            (200, "it broke\n".into()),
+            ok(pr()),
+        ],
+        |base| read_fixture(base, selection()),
+    );
+    let jobs = out.unwrap()["jobs"].take();
+    assert_eq!(jobs.as_array().unwrap().len(), 1);
+    assert_eq!(jobs[0]["logTail"], "it broke\n");
+    assert_eq!(jobs[0]["steps"][0]["name"], "compile");
+    assert_eq!(
+        [&calls[3].target, &calls[4].target],
+        [&page(""), &page("&page=2")]
+    );
+
+    let run = || Selection {
+        check_run: None,
+        workflow_run: Some(81),
+        name: Some("test"),
+        ..selection()
+    };
+    let (out, _) = serve(
+        vec![
+            ok(pr()),
+            ok(workflow()),
+            first.clone(),
+            second,
+            (200, "it broke\n".into()),
+            ok(pr()),
+        ],
+        |base| read_fixture(base, run()),
+    );
+    let jobs = out.unwrap()["jobs"].take();
+    assert_eq!(jobs.as_array().unwrap().len(), 1);
+    assert_eq!(jobs[0]["name"], "test");
+
+    // The search has an end, and then shows the first jobs as before.
+    let mut answers = vec![ok(pr()), ok(workflow())];
+    answers.extend(std::iter::repeat_n(first, 10));
+    answers.push(ok(pr()));
+    let (out, calls) = serve(answers, |base| read_fixture(base, run()));
+    assert_eq!(out.unwrap()["jobs"].as_array().unwrap().len(), 100);
+    assert_eq!(calls[11].target, page("&page=10"));
+    assert_eq!(calls.len(), 13);
+}
+
+#[test]
 fn refuses_unrelated_heads_workflows_and_rechecks_pr_after_optional_sections() {
     let mut only = selection();
     only.check_run = None;
