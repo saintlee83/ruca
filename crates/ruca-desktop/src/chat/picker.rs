@@ -519,13 +519,13 @@ impl Chat {
         } else {
             List::Open
         };
-        let none = rows.is_empty();
-        if none {
+        if rows.is_empty() {
+            let cut = mention && !loading && self.picker.files.partial;
             let note = if loading && mention {
                 "Loading files…"
             } else if loading && word.start == 0 {
                 "Loading commands and skills…"
-            } else if mention && self.picker.files.partial {
+            } else if cut {
                 NAMES_CUT
             } else if !mention && word.start == 0 {
                 "No matching commands or skills"
@@ -535,6 +535,10 @@ impl Chat {
             let note = ui.label(RichText::new(note).size(12.5).weak());
             let live = egui::accesskit::Live::Polite;
             (ui.ctx()).accesskit_node_builder(note.id, |node| node.set_live(live));
+            if cut {
+                // Nothing to choose: the keys stay with the text, as for any word without a match.
+                return List::Closed;
+            }
         }
         let (choices, labels): (Vec<_>, Vec<_>) = rows
             .into_iter()
@@ -544,7 +548,7 @@ impl Chat {
             })
             .unzip();
         let chosen = self.picker.list(ui, labels, best, loading, keys);
-        if mention && self.picker.files.partial && !none {
+        if mention && self.picker.files.partial {
             let note = RichText::new(NAMES_CUT).size(12.5).weak();
             controls::say_label(&ui.label(note), ui, NAMES_CUT);
         }

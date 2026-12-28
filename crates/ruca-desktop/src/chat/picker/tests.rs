@@ -290,8 +290,7 @@ fn escape_stops_a_running_turn_only_while_no_list_is_open() -> io::Result<()> {
 fn a_word_that_no_file_answers_says_that_not_all_files_were_searched() -> io::Result<()> {
     let root = tempfile::tempdir()?;
     let mut h = window(root.path(), Provider::Claude)?;
-    // Elsewhere, as Escape closes the list of a word at the same place too.
-    for (text, row) in [("See @zzz-none", false), ("Look at @domain", true)] {
+    for (text, row) in [("```\n@zzz-none", false), ("Look at @domain", true)] {
         write(&mut h, text);
         crate::job::calm::settle(&mut h);
         assert_eq!(h.query_by_label("src/domain.rs").is_some(), row);
@@ -299,8 +298,14 @@ fn a_word_that_no_file_answers_says_that_not_all_files_were_searched() -> io::Re
         h.state_mut().picker.files.partial = true;
         h.run_steps(2);
         h.get_by_label(NAMES_CUT);
-        press(&mut h, Key::Escape);
-        assert!(h.query_by_label(NAMES_CUT).is_none());
+        if row {
+            press(&mut h, Key::Escape);
+            assert!(h.query_by_label(NAMES_CUT).is_none());
+        } else {
+            // Without a row Enter goes on in the code, and does not send it.
+            press(&mut h, Key::Enter);
+            assert_eq!(h.state().prompt, "```\n@zzz-none\n");
+        }
         assert!(writing(&h));
     }
     Ok(())

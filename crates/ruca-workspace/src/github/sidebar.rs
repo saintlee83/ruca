@@ -148,8 +148,9 @@ fn read(
         end => end.ok(),
     };
     let mut unasked = 0;
-    // The list ends at 1,000. Those of the branches here are asked for by name then.
-    if end == Some(End::Cut)
+    // The list ends at 1,000. Those of the branches here are asked for by name then, but not if
+    // GitHub has just refused a page of it.
+    if matches!(end, None | Some(End::Cut))
         && let Some((owner, _)) = expected.and_then(|repo| repo.split_once('/'))
     {
         let listed = |branch: &&String| {
@@ -159,7 +160,7 @@ fn read(
         let missing: Vec<_> = branches.iter().filter(|branch| !listed(branch)).collect();
         for (at, branch) in missing.iter().enumerate() {
             unasked = missing.len() - at;
-            if at == MOST_ASKED {
+            if at == MOST_ASKED || end.is_none() {
                 break;
             }
             let mut asked = reqwest::Url::parse(base).map_err(io::Error::other)?;
@@ -377,6 +378,10 @@ mod tests {
         // One that is refused ends the questions, not the list.
         let (rows, requests) = ask(full().chain([(403, "{}".into())]).collect());
         assert_eq!((rows.open.len(), requests.len()), (1000, 11));
+        assert_eq!(rows.unasked, 2);
+        // Nor is anything asked after a page of the list that is refused.
+        let (rows, requests) = ask(vec![page(0), (403, "{}".into())]);
+        assert_eq!((rows.open.len(), requests.len()), (100, 2));
         assert_eq!(rows.unasked, 2);
         // Nor does a project with very many worktrees ask for each of them.
         let many: Vec<_> = (0..MOST_ASKED + 5).map(|n| format!("local-{n}")).collect();

@@ -180,23 +180,32 @@ impl Desktop {
     /// Says below a project's workspaces that some of them can have a pull request that is not on
     /// their card.
     pub(super) fn unasked_pulls(&self, ui: &mut egui::Ui, project: &Project) {
+        let settings = &self.settings;
+        if !settings.cards.pulls && settings.view.group != super::Group::PullRequest {
+            return;
+        }
         let row = self.listings.get(&project.path);
-        let unasked = row.map_or(0, |row| row.pulls.each().map(|pulls| pulls.unasked).sum());
+        // A fork and its upstream are asked about the same branches.
+        let unasked = row.and_then(|row| row.pulls.each().map(|pulls| pulls.unasked).max());
+        let unasked = unasked.unwrap_or(0);
         if unasked == 0 {
             return;
         }
         let branches = if unasked == 1 { "branch" } else { "branches" };
+        // What was not done goes first, as a narrow sidebar cuts the end off.
         let text = format!(
-            "Pull requests of {unasked} {branches} of {} not looked up",
+            "PRs not looked up for {unasked} {branches} of {}",
             project.name
         );
         controls::strip(ui, 26.0, 0.0, |ui| {
             ui.add_space(26.0);
             let text = egui::RichText::new(text).size(12.0).weak();
-            ui.add(egui::Label::new(text).truncate()).on_hover_text(
-                "Ruca asks GitHub about a limited number of branches at a time, and stops when GitHub \
-                 refuses. Checks finds the pull request of the workspace that is open.",
-            );
+            let why = "Ruca asks GitHub about a limited number of branches, and stops when GitHub \
+                refuses. Checks finds the pull request of the workspace that is open.";
+            let label = ui.add(egui::Label::new(text).truncate());
+            ui.ctx()
+                .accesskit_node_builder(label.id, |node| node.set_description(why));
+            label.on_hover_text(why);
         });
     }
 
@@ -501,7 +510,7 @@ mod tests {
             (0, 0, None),
             (3, 0, Some("3 branches")),
             (1, 0, Some("1 branch")),
-            (2, 5, Some("7 branches")),
+            (2, 5, Some("5 branches")),
         ] {
             let row = h.state_mut().listings.get_mut(&project.path).unwrap();
             // Not to be read again while the test looks.
@@ -519,9 +528,13 @@ mod tests {
             let shown = h.query_by_label_contains("not looked up");
             assert_eq!(shown.is_some(), said.is_some());
             if let Some(said) = said {
-                h.get_by_label(&format!("Pull requests of {said} of repo not looked up"));
+                h.get_by_label(&format!("PRs not looked up for {said} of repo"));
             }
         }
+        // Cards without pull requests miss none.
+        h.state_mut().settings.cards.pulls = false;
+        h.run_steps(2);
+        assert!(h.query_by_label_contains("not looked up").is_none());
         Ok(())
     }
 
