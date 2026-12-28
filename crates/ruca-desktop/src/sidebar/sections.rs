@@ -13,8 +13,9 @@ pub(super) enum ReviewGroup {
 }
 
 impl ReviewGroup {
+    /// How the work on `branch`, whose checkout is at `head`, stands.
     pub(super) fn of(
-        workspace: &Workspace,
+        (branch, head): (Option<&str>, Option<&str>),
         listing: Option<&Listing>,
         link: Option<&PullLink>,
     ) -> Self {
@@ -22,7 +23,7 @@ impl ReviewGroup {
             return Self::InProgress;
         };
         let reviews = &listing.pulls;
-        let chosen = workspace_pull(Some(reviews), workspace.branch.as_deref(), link);
+        let chosen = workspace_pull(Some(reviews), branch, link);
         if let Some(chosen) = chosen {
             return match chosen.standing() {
                 Some(Standing::Merged) => Self::Done,
@@ -32,12 +33,14 @@ impl ReviewGroup {
             };
         }
         let finished = reviews.each().find_map(|reviews| {
-            reviews.finished.iter().find(|row| {
-                workspace.branch.as_ref() == Some(&row.pull.head_ref_name)
+            let this = reviews.finished.iter().filter(|row| {
+                branch == Some(&*row.pull.head_ref_name)
                     && row.pull.head_ref_name != row.pull.base_ref_name
-                    && workspace.head.as_ref() == Some(&row.commit)
+                    && head == Some(&*row.commit)
                     && link.is_none_or(|link| !link.hides(reviews.repo.as_deref(), row.pull.number))
-            })
+            });
+            // One that was closed can have been offered again and merged.
+            this.max_by_key(|row| row.merged)
         });
         if let Some(finished) = finished {
             return if finished.merged {
@@ -165,7 +168,7 @@ impl Desktop {
             Group::None => Lane::All,
             Group::Status => Lane::Status(meta.and_then(|m| m.status.clone())),
             Group::PullRequest => Lane::Review(ReviewGroup::of(
-                workspace,
+                (workspace.branch.as_deref(), workspace.head.as_deref()),
                 self.listings.get(&self.projects[index].path),
                 meta.and_then(|m| m.pull.as_ref()),
             )),

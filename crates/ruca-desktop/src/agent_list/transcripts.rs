@@ -27,8 +27,7 @@ use std::{
 const EVERY: Duration = Duration::from_secs(60);
 /// The longest one pass reads new files. The list shows what it found and the next pass goes on.
 const PASS: Duration = Duration::from_secs(2);
-// shortcut: older conversations than an agent's newest 2000 are not listed, the limit the
-// session store's list has; page the scan when someone needs them.
+/// How many of an agent's files are read, the newest first, until the user looks for a title.
 const MAX_FILES: usize = 2000;
 /// The most folder entries looked at for one agent.
 const MAX_ENTRIES: usize = 100_000;
@@ -45,18 +44,48 @@ struct File {
     stored: Option<opencode::Stored>,
 }
 
-/// What a file held at a size and time; no row for one that is not a conversation of the user's.
-#[derive(Default)]
-struct Cache(
-    HashMap<PathBuf, (u64, SystemTime, Option<Row>)>,
-    places::Places,
-);
+/// What the list of the agents' own files leaves out, by the agent.
+#[derive(Clone, Default)]
+pub(super) struct LeftOut {
+    /// There are older files than the newest that were read.
+    older: Vec<&'static str>,
+    /// Its folder has more entries than are looked at.
+    unseen: Vec<&'static str>,
+}
+
+struct Cache {
+    /// What a file held at a size and time; no row for one that is not a conversation of the user's.
+    files: HashMap<PathBuf, (u64, SystemTime, Option<Row>)>,
+    places: places::Places,
+    /// How many files of each agent are read.
+    limit: usize,
+    left: LeftOut,
+}
+
+impl Default for Cache {
+    fn default() -> Self {
+        Self {
+            files: HashMap::new(),
+            places: Default::default(),
+            limit: MAX_FILES,
+            left: LeftOut::default(),
+        }
+    }
+}
+
+/// The conversations of a pass, whether files are left to read, and what stays left out.
+type Pass = (Vec<Row>, bool, LeftOut);
 
 pub(super) struct Scan {
     pub(super) roots: Vec<Root>,
     cache: Arc<Mutex<Cache>>,
-    job: Option<Job<(Vec<Row>, bool)>>,
+    job: Option<Job<Pass>>,
     at: Option<Instant>,
+    /// All files are read, however old, since the user looked for a title.
+    all: bool,
+    /// The last pass read all it was to read.
+    done: bool,
+    left: LeftOut,
     /// Every folder's conversations, as last read.
     pub(super) rows: Vec<Row>,
 }
@@ -68,6 +97,9 @@ impl Default for Scan {
             cache: Default::default(),
             job: None,
             at: None,
+            all: false,
+            done: false,
+            left: LeftOut::default(),
             rows: vec![],
         }
     }
@@ -106,13 +138,55 @@ impl Scan {
         self.job.is_some()
     }
 
+    /// Goes on to the files older than the newest, where there are any.
+    pub(super) fn look_further(&mut self) {
+        if !self.all && !self.left.older.is_empty() {
+            self.all = true;
+            self.done = false;
+            self.again();
+        }
+    }
+
+    /// Whether older files are still being read.
+    pub(super) fn looks_further(&self) -> bool {
+        self.all && !self.done
+    }
+
+    /// What the list has to say of the agents' files that are not in it. A title that is looked
+    /// for has the older ones read.
+    pub(super) fn left_out(&self, searching: bool) -> Vec<String> {
+        let named = |agents: &[&str]| {
+            let names: Vec<_> = agents.iter().map(|a| super::view::agent_name(a)).collect();
+            names.join(", ")
+        };
+        let mut lines = vec![];
+        if !searching && !self.left.older.is_empty() {
+            lines.push(format!(
+                "Of the sessions from outside Ruca, only the newest {} files are read ({}). Type a title to find an older one.",
+                super::thousands(MAX_FILES),
+                named(&self.left.older)
+            ));
+        }
+        if !self.left.unseen.is_empty() {
+            lines.push(format!(
+                "Some sessions from outside Ruca are not listed: there are more than {} files and folders to look through ({}).",
+                super::thousands(MAX_ENTRIES),
+                named(&self.left.unseen)
+            ));
+        }
+        lines
+    }
+
     /// Starts a pass when one is due and takes in one that finished; says whether it did.
     pub(super) fn poll(&mut self, ctx: &Context) -> bool {
         let mut read = false;
         if let Some(result) = self.job.as_ref().and_then(Job::poll) {
             self.job = None;
-            if let Ok((rows, more)) = result {
+            if let Ok((rows, more, left)) = result {
                 self.rows = rows;
+                // A pass that began before the older files were asked for says nothing of them.
+                self.done = !more && (!self.all || left.older.is_empty());
+                self.left = left;
                 read = true;
                 if more {
                     self.again();
@@ -124,10 +198,14 @@ impl Scan {
             && self.at.is_none_or(|at| at.elapsed() >= EVERY)
         {
             self.at = Some(Instant::now());
-            let (roots, cache) = (self.roots.clone(), self.cache.clone());
+            let (roots, cache, all) = (self.roots.clone(), self.cache.clone(), self.all);
             self.job = Some(Job::start(ctx, move || {
                 let mut cache = cache.lock().unwrap_or_else(PoisonError::into_inner);
-                Ok(cache.scan(&roots, PASS))
+                if all {
+                    cache.limit = usize::MAX;
+                }
+                let (rows, more) = cache.scan(&roots, PASS);
+                Ok((rows, more, cache.left.clone()))
             }));
         }
         read
@@ -138,15 +216,20 @@ impl Cache {
     /// Every conversation under the roots, newest first, and whether files are left to read.
     fn scan(&mut self, roots: &[Root], pass: Duration) -> (Vec<Row>, bool) {
         let mut files = Vec::new();
+        self.left = LeftOut::default();
         for (agent, root) in roots {
-            files.extend(find(agent, root));
+            let (found, all) = find(agent, root);
+            files.extend(found);
+            if !all {
+                self.left.unseen.push(agent);
+            }
         }
         let mut unread = Vec::new();
         for (_, root) in roots
             .iter()
             .filter(|(agent, root)| *agent == "opencode" && root.is_file())
         {
-            match opencode::sessions(root) {
+            match opencode::sessions(root, self.limit) {
                 Ok((held, sessions)) => {
                     // OpenCode leaves the files it took into the database behind, even those
                     // of sessions archived since.
@@ -164,14 +247,17 @@ impl Cache {
         files.retain(|file| {
             let count = counts.entry(file.agent).or_default();
             *count += 1;
-            *count <= MAX_FILES
+            if *count == self.limit.saturating_add(1) {
+                self.left.older.push(file.agent);
+            }
+            *count <= self.limit
         });
         let deadline = Instant::now() + pass;
         let mut read = 0;
         let mut more = false;
         let mut seen = HashMap::with_capacity(files.len());
         for file in files {
-            let old = self.0.remove(&file.path);
+            let old = self.files.remove(&file.path);
             let row = match old {
                 Some((size, modified, row)) if (size, modified) == (file.size, file.modified) => {
                     row
@@ -199,9 +285,9 @@ impl Cache {
             seen.insert(file.path, (file.size, file.modified, row));
         }
         // What a database held stays listed while it cannot be read.
-        self.0
+        self.files
             .retain(|path, _| unread.iter().any(|database| path.starts_with(database)));
-        self.0.extend(seen);
+        self.files.extend(seen);
 
         let names = roots
             .iter()
@@ -211,7 +297,7 @@ impl Cache {
             })
             .unwrap_or_default();
         let mut rows: Vec<Row> = self
-            .0
+            .files
             .values()
             .filter_map(|(_, _, row)| row.clone())
             .collect();
@@ -229,9 +315,9 @@ impl Cache {
             .filter(|row| !row.cwd.as_os_str().is_empty())
             .map(|row| row.cwd.clone())
             .collect();
-        more |= self.1.look(folders);
+        more |= self.places.look(folders);
         for row in &mut rows {
-            row.place = self.1.of(&row.cwd);
+            row.place = self.places.of(&row.cwd);
             // At each scan: a subagent starts without a word in the file of its session.
             if row.agent == "claude"
                 && let Some(log) = &row.log
@@ -243,8 +329,9 @@ impl Cache {
     }
 }
 
-/// The agent's history files. A folder that cannot be read has none.
-fn find(agent: &'static str, root: &Path) -> Vec<File> {
+/// The agent's history files, and whether all of its folder was looked at. A folder that cannot be
+/// read has none.
+fn find(agent: &'static str, root: &Path) -> (Vec<File>, bool) {
     let mut files = Vec::new();
     // The root itself may be a link, as people keep their settings elsewhere. None is
     // followed below it.
@@ -293,7 +380,7 @@ fn find(agent: &'static str, root: &Path) -> Vec<File> {
         file.path.extension().is_none_or(|e| e != "zst")
             || !paths.contains(&file.path.with_extension(""))
     });
-    files
+    (files, entries <= MAX_ENTRIES)
 }
 
 /// Whether a folder below an agent's root can hold conversations, or a file can be one, by

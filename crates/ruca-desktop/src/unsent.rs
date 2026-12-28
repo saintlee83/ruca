@@ -48,11 +48,15 @@ pub(crate) fn remembered(ctx: &egui::Context) -> Vec<String> {
 
 /// The place of something new, which has no address yet.
 pub(crate) fn titled(what: &str, title: &str) -> String {
-    let title: String = title.trim().chars().take(80).collect();
+    let mut title = title.trim();
     if title.is_empty() {
         return what.to_owned();
     }
-    format!("{what}: {title}")
+    let mut more = "";
+    if let Some((end, _)) = title.char_indices().nth(80) {
+        (title, more) = (title[..end].trim_end(), "…");
+    }
+    format!("{what}: {title}{more}")
 }
 
 impl Desktop {
@@ -138,6 +142,15 @@ pub(crate) mod tests {
         h.output().viewport_output[&egui::ViewportId::ROOT]
             .commands
             .contains(&egui::ViewportCommand::CancelClose)
+    }
+
+    #[test]
+    fn a_title_that_is_cut_says_so() {
+        let whole = "\u{d55c}".repeat(80);
+        assert_eq!(titled("Bot", &whole), format!("Bot: {whole}"));
+        let more = format!(" {whole}\u{d55c} ");
+        assert_eq!(titled("Bot", &more), format!("Bot: {whole}\u{2026}"));
+        assert_eq!(titled("Bot", "  "), "Bot");
     }
 
     #[test]

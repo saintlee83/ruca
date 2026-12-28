@@ -148,7 +148,7 @@ fn refresh_goes_on_in_another_row_where_the_bar_is_narrow() {
     let mut h = page(root.path(), &repo);
     wait(&mut h, "Keep deleted");
     let bar = |h: &Harness<'_, Page>| {
-        let count = h.get_by_label("1 unresolved conflicts").rect();
+        let count = h.get_by_label("1 unresolved conflict").rect();
         let taken = h.get_by_label_contains("Snapshot captured").rect();
         (count, taken, h.get_by_label("Refresh").rect())
     };
@@ -184,7 +184,7 @@ fn what_git_says_is_shown_and_what_was_listed_stays() {
     h.state_mut().state += 1;
     wait(&mut h, "Could not read the conflicts");
     h.get_by_label_contains("index file");
-    h.get_by_label("1 unresolved conflicts");
+    h.get_by_label("1 unresolved conflict");
     h.get_by_label("file  ·  Deleted by the incoming side");
     // Nothing is known of a worktree that was never read.
     let mut fresh = page(root.path(), &repo);
@@ -252,6 +252,8 @@ fn an_older_look_is_dropped_and_a_press_waits_for_the_one_before_it() {
     assert_eq!(fs::read(repo.join("two")).unwrap(), b"two\n");
     drop(end);
     wait(&mut h, "the first act");
+    let left = |name: &str| h.get_by_label(name).rect().left();
+    assert_eq!(left("the first act"), left("0 unresolved conflicts"));
     // What changed meanwhile was read after it.
     wait(&mut h, "2 unresolved conflicts");
     assert!(!h.state().review.acting);
@@ -355,7 +357,7 @@ fn a_submodule_in_conflict_says_how_it_is_settled() {
     fs::create_dir(repo.join("sub")).unwrap();
     let mut h = page(root.path(), &repo);
     wait(&mut h, "about a submodule");
-    h.get_by_label("1 unresolved conflicts");
+    h.get_by_label("1 unresolved conflict");
     for label in ["Mark resolved", "Keep file", "Open file"] {
         assert!(h.query_by_label(label).is_none(), "{label}");
     }
@@ -392,7 +394,7 @@ fn the_page_follows_a_merge_that_ends_outside_ruca() {
     wait(&mut h, "Keep deleted");
     h.get_by_label("Keep deleted").click();
     wait(&mut h, "This file was deleted");
-    h.get_by_label("1 unresolved conflicts");
+    h.get_by_label("1 unresolved conflict");
     assert!(!repo.join("deleted").exists());
     assert!(
         h.state()

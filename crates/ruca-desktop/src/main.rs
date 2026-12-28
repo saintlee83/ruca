@@ -7663,7 +7663,7 @@ mod tests {
             .entry(workspace)
             .or_default()
             .reveal(Tab::Conflicts);
-        conflicts::tests::wait(&mut harness, "1 unresolved conflicts");
+        conflicts::tests::wait(&mut harness, "1 unresolved conflict");
         let before = std::fs::read(repo.join("file"))?;
         harness.get_by_label("Accept Incoming: feature").click();
         conflicts::tests::wait(&mut harness, "Save and mark as resolved");

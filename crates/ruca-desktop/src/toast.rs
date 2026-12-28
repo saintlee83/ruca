@@ -3,7 +3,7 @@
 
 use crate::icons::{self, Icon};
 use crate::theme::{self, STATUS_BAR_HEIGHT};
-use eframe::egui::{self, Align2, Frame, Margin, RichText, vec2};
+use eframe::egui::{self, Align2, Frame, Margin, RichText, text::LayoutJob, vec2};
 
 /// How long a notice stays, in seconds.
 pub const STAYS: f64 = 4.0;
@@ -159,8 +159,31 @@ pub fn copy(ctx: &egui::Context, text: impl Into<String>, what: &str) {
     info(ctx, format!("Copied {what}"));
 }
 
+/// How many rows of a title are shown.
+const ROWS: usize = 10;
+
 /// A notice left after the pointer was on it stays this long.
 const LEFT: f64 = 1.0;
+
+/// Lets the stack scroll when the window has no room for all of it. The newest are in view then.
+fn in_room(ui: &mut egui::Ui, draw: impl FnOnce(&mut egui::Ui)) {
+    let ctx = ui.ctx().clone();
+    let room = ctx.screen_rect().height() - STATUS_BAR_HEIGHT - 28.0;
+    let id = notices_id().with("height");
+    let before: f32 = ctx.data(|d| d.get_temp(id)).unwrap_or_default();
+    let shown = egui::ScrollArea::vertical()
+        // Else it would cut off the shadows.
+        .vscroll(before > room)
+        .max_height(room)
+        .min_scrolled_height(room)
+        .stick_to_bottom(true)
+        .show(ui, draw);
+    let height = shown.content_size.y;
+    ctx.data_mut(|d| d.insert_temp(id, height));
+    if (height > room) != (before > room) {
+        ctx.request_repaint();
+    }
+}
 
 /// Draws the notices, newest last, under the error of the last action. The error waits
 /// until dismissed; `quiet` holds it back while a dialog shows it in place.
@@ -200,173 +223,191 @@ pub fn show(ctx: &egui::Context, error: &mut Option<String>, quiet: bool) {
             vec2(-16.0, -(STATUS_BAR_HEIGHT + 12.0)),
         )
         .show(ctx, |ui| {
-            ui.set_max_width(360.0);
-            ui.spacing_mut().item_spacing.y = 8.0;
-            if let Some(text) = &shown_error {
-                card(theme::mix(p.destructive, 0.5, p.popover)).show(ui, |ui| {
-                    ui.set_width(336.0);
-                    let said = ui.label(RichText::new(text).size(13.0).color(p.destructive));
-                    say(said.id, egui::accesskit::Live::Assertive);
-                    ui.horizontal(|ui| {
-                        if ui.small_button("Copy error details").clicked() {
-                            ui.ctx().copy_text(text.clone());
-                        }
-                        if ui.small_button("Dismiss").clicked() {
-                            *error = None;
-                        }
-                    });
-                });
-            }
-            let (mut done, mut folded) = (None, None);
-            let clicked = |key: &'static str| {
-                ctx.data_mut(|d| d.insert_temp(egui::Id::new(key), true));
-            };
-            for (at, notice) in notices.iter().enumerate() {
-                let more = &notice.card;
-                card(p.border).show(ui, |ui| {
-                    ui.set_width(336.0);
-                    let mut title = |ui: &mut egui::Ui| {
-                        let text = RichText::new(&notice.text).size(13.0).color(p.foreground);
-                        if more.details.is_empty() && more.link.is_none() {
-                            say(ui.label(text).id, egui::accesskit::Live::Polite);
-                        } else {
-                            // Orca's chevron after the title opens what the card holds back.
-                            let chevron = if more.open {
-                                Icon::ChevronDown
-                            } else {
-                                Icon::ChevronRight
-                            };
-                            let icon = icons::widget(chevron, 12.0, p.muted_foreground);
-                            let title = ui.add(egui::Button::new((text, icon)).frame(false));
-                            ctx.accesskit_node_builder(title.id, |n| n.set_expanded(more.open));
-                            say(title.id, egui::accesskit::Live::Polite);
-                            if title.clicked() {
-                                folded = Some(at);
+            in_room(ui, |ui| {
+                ui.set_max_width(360.0);
+                ui.spacing_mut().item_spacing.y = 8.0;
+                if let Some(text) = &shown_error {
+                    card(theme::mix(p.destructive, 0.5, p.popover)).show(ui, |ui| {
+                        ui.set_width(336.0);
+                        let said = ui.label(RichText::new(text).size(13.0).color(p.destructive));
+                        say(said.id, egui::accesskit::Live::Assertive);
+                        ui.horizontal(|ui| {
+                            if ui.small_button("Copy error details").clicked() {
+                                ui.ctx().copy_text(text.clone());
                             }
-                        }
-                    };
-                    // With nothing under the title, the action sits beside it, outlined.
-                    let beside = notice
-                        .action
-                        .as_ref()
-                        .filter(|_| notice.detail.is_none() && more.quiet.is_none())
-                        .filter(|_| !more.running && more.tip.is_empty());
-                    let close = notice.stays.is_infinite() || more.dismissible;
-                    if close || beside.is_some() {
-                        egui::Sides::new()
-                            .shrink_left()
-                            .truncate()
-                            .show(ui, title, |ui| {
-                                let label = if more.dismissible {
-                                    "Dismiss notice"
+                            if ui.small_button("Dismiss").clicked() {
+                                *error = None;
+                            }
+                        });
+                    });
+                }
+                let (mut done, mut folded) = (None, None);
+                let clicked = |key: &'static str| {
+                    ctx.data_mut(|d| d.insert_temp(egui::Id::new(key), true));
+                };
+                for (at, notice) in notices.iter().enumerate() {
+                    let more = &notice.card;
+                    card(p.border).show(ui, |ui| {
+                        ui.set_width(336.0);
+                        let mut title = |ui: &mut egui::Ui| {
+                            let (text, font) = (notice.text.clone(), theme::sans(13.0));
+                            let mut text =
+                                LayoutJob::simple(text, font, p.foreground, f32::INFINITY);
+                            if more.details.is_empty() && more.link.is_none() {
+                                // A program can say any amount. The pointer on it shows the rest.
+                                text.wrap.max_rows = ROWS;
+                                say(ui.label(text).id, egui::accesskit::Live::Polite);
+                            } else {
+                                // Orca's chevron after the title opens what the card holds back.
+                                let chevron = if more.open {
+                                    Icon::ChevronDown
                                 } else {
-                                    "Close"
+                                    Icon::ChevronRight
                                 };
-                                if close
-                                    && crate::controls::small_icon_button(ui, Icon::Close, label)
-                                        .clicked()
-                                {
-                                    if let Some(key) = more.closed {
-                                        clicked(key);
-                                    }
-                                    done = Some(at);
+                                let icon = icons::widget(chevron, 12.0, p.muted_foreground);
+                                let title = ui.add(egui::Button::new((text, icon)).frame(false));
+                                ctx.accesskit_node_builder(title.id, |n| n.set_expanded(more.open));
+                                say(title.id, egui::accesskit::Live::Polite);
+                                if title.clicked() {
+                                    folded = Some(at);
                                 }
-                                if let Some((label, key)) = beside
-                                    && ui
-                                        .add(
-                                            egui::Button::new(label)
-                                                .small()
-                                                .fill(egui::Color32::TRANSPARENT)
-                                                .stroke((1.0, p.border)),
+                            }
+                        };
+                        // With nothing under the title, the action sits beside it, outlined.
+                        let beside = notice
+                            .action
+                            .as_ref()
+                            .filter(|_| notice.detail.is_none() && more.quiet.is_none())
+                            .filter(|_| !more.running && more.tip.is_empty());
+                        let close = notice.stays.is_infinite() || more.dismissible;
+                        if close || beside.is_some() {
+                            egui::Sides::new()
+                                .shrink_left()
+                                // A title can be all there is, and name what it is about at its end.
+                                .wrap()
+                                .show(ui, title, |ui| {
+                                    let label = if more.dismissible {
+                                        "Dismiss notice"
+                                    } else {
+                                        "Close"
+                                    };
+                                    if close
+                                        && crate::controls::small_icon_button(
+                                            ui,
+                                            Icon::Close,
+                                            label,
                                         )
                                         .clicked()
-                                {
-                                    clicked(key);
-                                    done = Some(at);
-                                }
-                            });
-                    } else {
-                        title(ui);
-                    }
-                    if let Some(detail) = &notice.detail {
-                        let detail = RichText::new(detail).size(12.0).color(p.muted_foreground);
-                        match &more.after {
-                            // Rows of text height, so the link runs on from the last line.
-                            Some((label, key)) => {
-                                ui.scope(|ui| {
-                                    ui.spacing_mut().interact_size.y = 0.0;
-                                    ui.spacing_mut().item_spacing.x = 4.0;
-                                    ui.horizontal_wrapped(|ui| {
-                                        say(ui.label(detail).id, egui::accesskit::Live::Polite);
-                                        if ui.link(RichText::new(label).size(12.0)).clicked() {
-                                            clicked(key);
-                                            done = Some(at);
-                                        }
-                                    });
-                                });
-                            }
-                            None => say(ui.label(detail).id, egui::accesskit::Live::Polite),
-                        }
-                    }
-                    if let Some((label, key)) = notice.action.as_ref().filter(|_| beside.is_none())
-                    {
-                        let mut button = match &more.quiet {
-                            Some((quiet, quiet_key)) => {
-                                let row = egui::Layout::right_to_left(egui::Align::Center);
-                                ui.with_layout(row, |ui| {
-                                    let action =
-                                        crate::controls::primary_button(ui, !more.running, label);
-                                    if crate::controls::ghost_button(ui, !more.running, quiet)
-                                        .clicked()
                                     {
-                                        clicked(quiet_key);
+                                        if let Some(key) = more.closed {
+                                            clicked(key);
+                                        }
                                         done = Some(at);
                                     }
-                                    action
-                                })
-                                .inner
+                                    if let Some((label, key)) = beside
+                                        && ui
+                                            .add(
+                                                egui::Button::new(label)
+                                                    .small()
+                                                    .fill(egui::Color32::TRANSPARENT)
+                                                    .stroke((1.0, p.border)),
+                                            )
+                                            .clicked()
+                                    {
+                                        clicked(key);
+                                        done = Some(at);
+                                    }
+                                });
+                        } else {
+                            title(ui);
+                        }
+                        if let Some(detail) = &notice.detail {
+                            let detail = RichText::new(detail).size(12.0).color(p.muted_foreground);
+                            match &more.after {
+                                // Rows of text height, so the link runs on from the last line.
+                                Some((label, key)) => {
+                                    ui.scope(|ui| {
+                                        ui.spacing_mut().interact_size.y = 0.0;
+                                        ui.spacing_mut().item_spacing.x = 4.0;
+                                        ui.horizontal_wrapped(|ui| {
+                                            say(ui.label(detail).id, egui::accesskit::Live::Polite);
+                                            if ui.link(RichText::new(label).size(12.0)).clicked() {
+                                                clicked(key);
+                                                done = Some(at);
+                                            }
+                                        });
+                                    });
+                                }
+                                None => say(ui.label(detail).id, egui::accesskit::Live::Polite),
                             }
-                            None => ui.add_enabled(
-                                !more.running,
-                                egui::Button::new(label.as_str()).small(),
-                            ),
-                        };
-                        if !more.tip.is_empty() {
-                            button = button.on_hover_text(&more.tip);
                         }
-                        if button.clicked() {
-                            clicked(key);
-                            done = Some(at);
-                        }
-                    }
-                    if more.open {
-                        for line in &more.details {
-                            ui.label(RichText::new(line).size(12.0).color(p.muted_foreground));
-                        }
-                        if let Some((label, key)) = &more.link
-                            && ui.link(label.as_str()).clicked()
+                        if let Some((label, key)) =
+                            notice.action.as_ref().filter(|_| beside.is_none())
                         {
-                            clicked(key);
-                            done = Some(at);
+                            let mut button = match &more.quiet {
+                                Some((quiet, quiet_key)) => {
+                                    let row = egui::Layout::right_to_left(egui::Align::Center);
+                                    // By itself the layout takes all the height that is left.
+                                    ui.horizontal(|ui| {
+                                        ui.with_layout(row, |ui| {
+                                            let running = more.running;
+                                            let action = crate::controls::primary_button(
+                                                ui, !running, label,
+                                            );
+                                            if crate::controls::ghost_button(ui, !running, quiet)
+                                                .clicked()
+                                            {
+                                                clicked(quiet_key);
+                                                done = Some(at);
+                                            }
+                                            action
+                                        })
+                                        .inner
+                                    })
+                                    .inner
+                                }
+                                None => ui.add_enabled(
+                                    !more.running,
+                                    egui::Button::new(label.as_str()).small(),
+                                ),
+                            };
+                            if !more.tip.is_empty() {
+                                button = button.on_hover_text(&more.tip);
+                            }
+                            if button.clicked() {
+                                clicked(key);
+                                done = Some(at);
+                            }
                         }
+                        if more.open {
+                            for line in &more.details {
+                                ui.label(RichText::new(line).size(12.0).color(p.muted_foreground));
+                            }
+                            if let Some((label, key)) = &more.link
+                                && ui.link(label.as_str()).clicked()
+                            {
+                                clicked(key);
+                                done = Some(at);
+                            }
+                        }
+                    });
+                }
+                // As Orca's, they wait while the pointer is on them: one that leaves moves the rest
+                // under it.
+                let held = ui.rect_contains_pointer(ui.min_rect());
+                ctx.data_mut(|d| {
+                    let list = d.get_temp_mut_or_default::<Vec<Notice>>(notices_id());
+                    for notice in list.iter_mut().filter(|_| held) {
+                        notice.shown_at = notice.shown_at.max(now + LEFT - notice.stays);
+                    }
+                    if let Some(notice) = folded.and_then(|at| list.get_mut(at)) {
+                        notice.card.open = !notice.card.open;
+                    }
+                    if let Some(at) = done {
+                        list.remove(at);
                     }
                 });
-            }
-            // As Orca's, they wait while the pointer is on them: one that leaves moves the rest
-            // under it.
-            let held = ui.rect_contains_pointer(ui.min_rect());
-            ctx.data_mut(|d| {
-                let list = d.get_temp_mut_or_default::<Vec<Notice>>(notices_id());
-                for notice in list.iter_mut().filter(|_| held) {
-                    notice.shown_at = notice.shown_at.max(now + LEFT - notice.stays);
-                }
-                if let Some(notice) = folded.and_then(|at| list.get_mut(at)) {
-                    notice.card.open = !notice.card.open;
-                }
-                if let Some(at) = done {
-                    list.remove(at);
-                }
-            });
+            })
         });
     // Nor while one of its buttons has the focus.
     let layer = stack.response.layer_id;
@@ -428,6 +469,92 @@ mod tests {
         h.key_press(egui::Key::Enter);
         h.run_steps(3);
         assert!(h.query_by_label("Could not save its source").is_none());
+    }
+
+    #[test]
+    fn a_notice_shows_all_it_says_and_is_no_higher_than_that() {
+        use egui_kittest::{Harness, kittest::Queryable};
+        let mut h = Harness::builder()
+            .with_size(vec2(800., 600.))
+            .build(|ctx| show(ctx, &mut None, false));
+        crate::configure_style(&h.ctx);
+        let long = "The folder with a rather long name is deleted, but not all of its saved output: Permission denied.";
+        let quiet = Some(("Later".to_owned(), "later"));
+        let two = Card {
+            quiet,
+            ..Default::default()
+        };
+        let restart = Some(("Restart".to_owned(), "restart"));
+        let stays = f64::INFINITY;
+        card(
+            &h.ctx,
+            "restart",
+            "Updated",
+            "Start it again.",
+            restart,
+            two,
+            stays,
+        );
+        warning(&h.ctx, long);
+        h.run_steps(4);
+        let rect = |name: &str| h.get_by_label(name).rect();
+        let gap = rect("Restart").top() - rect("Start it again.").bottom();
+        assert!((0.0..12.0).contains(&gap), "{gap}");
+        assert!(rect("Later").right() <= rect("Restart").left());
+        // The reason stands at the end: the title goes on in other rows, beside the button.
+        let title = rect(long);
+        assert!(title.height() > 30.0, "{title:?}");
+        assert!(h.ctx.screen_rect().contains_rect(title));
+        for close in h.query_all_by_label("Close").map(|node| node.rect()) {
+            assert!(!close.intersects(title), "{close:?} is over {title:?}");
+        }
+    }
+
+    #[test]
+    fn what_is_said_in_a_low_window_can_be_read_and_closed() {
+        use egui_kittest::{Harness, kittest::Queryable};
+        let mut h = Harness::builder()
+            .with_size(vec2(640., 400.))
+            .build(|ctx| show(ctx, &mut None, false));
+        crate::configure_style(&h.ctx);
+        let place = |h: &Harness<'_>, name: &str| {
+            let rect = h.get_by_label(name).rect();
+            let seen = h.ctx.screen_rect().contains_rect(rect);
+            (rect, seen)
+        };
+        // Many rows, and one word without an end. A screen reader has all of it.
+        for text in ["fatal: no\n".repeat(60), "x".repeat(4000)] {
+            warning(&h.ctx, text.as_str());
+            h.run_steps(4);
+            let (title, seen) = place(&h, &text);
+            assert!(seen && title.height() < 200.0, "{title:?}");
+            assert!(place(&h, "Close").1);
+            h.get_by_label("Close").click();
+            h.run_steps(4);
+            assert!(h.query_by_label(&text).is_none());
+        }
+        let name = |at: usize| format!("Notice {at}{}", "\nand why".repeat(3));
+        for at in 0..8 {
+            warning(&h.ctx, name(at));
+        }
+        h.run_steps(6);
+        // The newest are in view, and the wheel brings the others.
+        let (newest, seen) = place(&h, &name(7));
+        assert!(seen && !place(&h, &name(0)).1, "{newest:?}");
+        let events = &mut h.input_mut().events;
+        events.push(egui::Event::PointerMoved(newest.center()));
+        events.push(egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point,
+            delta: vec2(0.0, 2000.0),
+            modifiers: egui::Modifiers::NONE,
+        });
+        h.run_steps(30);
+        assert!(place(&h, &name(0)).1);
+        let first = |h: &Harness<'_>| {
+            let all = h.query_all_by_label("Close").map(|node| node.rect());
+            all.min_by(|a, b| a.top().total_cmp(&b.top())).unwrap()
+        };
+        assert!(h.ctx.screen_rect().contains_rect(first(&h)));
     }
 
     #[test]

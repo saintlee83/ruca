@@ -246,7 +246,7 @@ impl Desktop {
             recovery.failed = None;
             recovery.cover = Some("Setting the damaged file aside…");
             // These two stay open between looks, and would go on with the old file.
-            *chat::shared_connection(ctx).lock() = Default::default();
+            chat::shared_connection(ctx).lock().close();
             self.chat_completions = Default::default();
             let sessions = self.sessions.clone();
             recovery.moving = Some(Job::start(ctx, move || sessions.set_chats_aside()));
