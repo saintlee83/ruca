@@ -4096,7 +4096,9 @@ impl Desktop {
             self.saved_at = self.polled_at;
             self.save_state(ctx);
         } else {
-            ctx.request_repaint_after(second.saturating_sub(self.polled_at.elapsed()));
+            // Never at once: egui then draws one frame more after the save, which asks again.
+            let wait = second.saturating_sub(self.polled_at.elapsed());
+            ctx.request_repaint_after(wait.max(std::time::Duration::from_millis(1)));
         }
     }
 }
