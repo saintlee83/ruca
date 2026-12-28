@@ -238,6 +238,7 @@ fn a_long_paste_error_stays_inside_the_resized_terminal() -> io::Result<()> {
                                 links: None,
                                 others: &[],
                                 fork_agents: None,
+                                layout: None,
                                 chat: crate::chat::cli::Place {
                                     sessions: &sessions,
                                     workspace: crate::chat::Workspace {

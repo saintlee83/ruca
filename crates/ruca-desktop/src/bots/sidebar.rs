@@ -347,6 +347,8 @@ impl Desktop {
             ..
         } = &mut self.bot_list;
         let now = crate::sidebar::now_ms();
+        // What is found is listed by how well it matches, which is no order to keep.
+        let by_hand = self.settings.bots.sort == Sort::Manual && !searching;
         let mut moved = None;
         let mut renamed = None;
         let mut clicked = None;
@@ -396,8 +398,7 @@ impl Desktop {
                     },
                     &bot.role.name,
                 );
-                // What is found is listed by how well it matches, which is no order to keep.
-                let row = if self.settings.bots.sort == Sort::Manual && !searching {
+                let row = if by_hand {
                     let row = row.interact(Sense::click_and_drag());
                     if let Some(placement) = super::order::Move::pointer(ui, &row, bot.id) {
                         moved = Some(placement);
@@ -576,6 +577,9 @@ impl Desktop {
                         ui.close();
                     }
                     ui.separator();
+                    if by_hand && let Some(step) = super::order::Move::items(ui, &ids, at) {
+                        moved = Some(step);
+                    }
                     if controls::menu_item(ui, Icon::EyeOff, "Hide from sidebar").clicked() {
                         *asked = Some(Ask::Hide(bot.id));
                         ui.close();

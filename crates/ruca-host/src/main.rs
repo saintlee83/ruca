@@ -48,6 +48,9 @@ mod peer_mail;
 mod plugins;
 mod ports;
 mod preflight;
+#[cfg(all(test, unix))]
+#[path = "../../ruca-sessions/tests/fixtures/program.rs"]
+mod program;
 mod project_groups;
 mod provider_pages;
 mod relay;

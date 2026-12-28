@@ -20,7 +20,7 @@ fn pull(rows: &[Value]) -> Stack {
 struct Notes(HashMap<u64, f32>);
 
 impl Around for Notes {
-    fn card(&mut self, ui: &mut Ui, key: u64, placed: bool) {
+    fn card(&mut self, ui: &mut Ui, key: u64, placed: bool, _: Option<&mut InCard>) {
         ui.label(format!("card {key} {placed}"));
         ui.allocate_space(vec2(10.0, self.0[&key]));
     }
@@ -334,4 +334,65 @@ fn a_card_is_not_folded_away_with_unchanged_lines() {
     let row = with.raw.iter().position(|raw| *raw == 20).unwrap();
     assert_eq!(with.rooms, [(row + 1, 0)]);
     assert!(with.text.contains(" line 20\n \n line 21\n"));
+}
+
+#[test]
+fn find_goes_on_from_a_card_that_went_and_past_no_other() {
+    for split in [false, true] {
+        goes_on_from_a_card_that_went(split);
+    }
+}
+
+fn goes_on_from_a_card_that_went(split: bool) {
+    use crate::find::{Ask, Place, ask, offer};
+    let same = " same\n".repeat(200);
+    let patch = format!("@@ -1,201 +1,201 @@\n{same}-old\n+new\n");
+    let rows = [json!({"filename":"a.rs","status":"modified","patch":patch})];
+    let cards = |keys: &[u64]| {
+        let card = |key: &u64| {
+            let said = std::iter::once("needle".to_owned());
+            Card::new(*key, at(150, false)).saying(said)
+        };
+        HashMap::from([("a.rs".to_owned(), keys.iter().map(card).collect())])
+    };
+    let mut stack = pull(&rows);
+    stack.split = split;
+    stack.set_cards(&mut cards(&[1, 2, 3]));
+    let notes = Notes([1, 2, 3].map(|key| (key, 20.0)).into());
+    let mut h = Harness::builder()
+        .with_size(vec2(980.0, 600.0))
+        .build_state(
+            |ctx, (stack, notes): &mut (Stack, Notes)| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    offer(ctx, Place::Front, || stack.show_with(ui, true, notes));
+                });
+            },
+            (stack, notes),
+        );
+    crate::configure_style(&h.ctx);
+    finish(&mut h);
+    ask(&h.ctx, Place::Front, Ask::Open);
+    h.run_steps(2);
+    h.input_mut()
+        .events
+        .push(egui::Event::Text("needle".into()));
+    let searched = |h: &mut Pull| {
+        crate::job::calm::settle(h);
+        h.run_steps(3);
+    };
+    searched(&mut h);
+    let step = |h: &mut Pull| {
+        h.key_press(egui::Key::Enter);
+        h.run_steps(4);
+    };
+    step(&mut h);
+    step(&mut h);
+    h.get_by_label("2 of 3");
+    let window = Rect::from_min_size(egui::Pos2::ZERO, vec2(980.0, 600.0));
+    assert!(window.contains_rect(rect(&h, "card 2 true")), "{split}");
+    h.state_mut().0.set_cards(&mut cards(&[1, 3]));
+    searched(&mut h);
+    h.get_by_label("2 found");
+    step(&mut h);
+    h.get_by_label("2 of 2");
 }

@@ -974,3 +974,7 @@ mod try_lock_settled_tests {
         Ok(())
     }
 }
+
+#[cfg(all(test, unix))]
+#[path = "../../ruca-sessions/tests/fixtures/program.rs"]
+mod test_program;

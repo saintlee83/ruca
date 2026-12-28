@@ -84,14 +84,13 @@ fn quiet_notification_checks_keep_one_wal_index_and_see_new_turns() -> io::Resul
 
 /// A stand-in for `notify-send` that notes its arguments, one call per line, then runs `then`.
 fn tool(dir: &std::path::Path, then: &str) -> io::Result<std::path::PathBuf> {
-    use std::os::unix::fs::PermissionsExt;
     let tool = dir.join("notify-send");
     let calls = dir.join("calls");
     fs::write(
         &tool,
         format!("#!/bin/sh\necho \"$*\" >> '{}'\n{then}\n", calls.display()),
     )?;
-    fs::set_permissions(&tool, fs::Permissions::from_mode(0o700))?;
+    crate::program::executable(&tool)?;
     Ok(tool)
 }
 

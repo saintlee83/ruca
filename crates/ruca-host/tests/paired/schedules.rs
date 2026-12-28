@@ -167,7 +167,7 @@ echo run >> count
 printf '{"type":"result","subtype":"success","is_error":false,"session_id":"2bf93430-f394-4fc1-8769-bb49ee59e99a","result":"done"}\n'
 "#,
     )?;
-    fs::set_permissions(&agent, fs::Permissions::from_mode(0o700))?;
+    crate::program::executable(&agent)?;
     let mut command = Command::new(env!("CARGO_BIN_EXE_ruca-host"));
     command
         .env(
@@ -342,7 +342,7 @@ async fn run_now_creates_the_worktree_of_a_new_run_and_sets_it_up_first() -> Res
         "#!/bin/sh\ncat >/dev/null\ntest -e prepared && touch started\nexit 7\n",
     )?;
     for file in [&worker, &agent] {
-        fs::set_permissions(file, fs::Permissions::from_mode(0o700))?;
+        crate::program::executable(file)?;
     }
     let mut command = Command::new(env!("CARGO_BIN_EXE_ruca-host"));
     command

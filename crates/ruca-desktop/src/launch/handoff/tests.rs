@@ -55,13 +55,12 @@ fn wait_for(h: &mut Harness<'_, Desktop>, label: &str) {
 
 #[cfg(unix)]
 fn install_fixtures(h: &mut Desktop, root: &Path) -> io::Result<()> {
-    use std::os::unix::fs::PermissionsExt;
     let bin = root.join("bin");
     fs::create_dir(&bin)?;
     for id in ["claude", "codex"] {
         let path = bin.join(id);
         fs::write(&path, "#!/bin/sh\nexit 99\n")?;
-        fs::set_permissions(&path, fs::Permissions::from_mode(0o755))?;
+        crate::program::executable(&path)?;
     }
     h.agents = ruca_terminal::agents::installed_on(bin.as_os_str());
     Ok(())
