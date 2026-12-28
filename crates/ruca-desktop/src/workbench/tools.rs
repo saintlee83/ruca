@@ -22,6 +22,11 @@ pub(crate) enum Trouble {
     Fails(String),
 }
 
+/// What keeps Git and the GitHub CLI from running.
+pub(super) fn both() -> [Option<Trouble>; 2] {
+    ["git", "gh"].map(trouble)
+}
+
 /// What keeps a program from running, which is looked for where the login shell looks.
 pub(crate) fn trouble(program: &str) -> Option<Trouble> {
     let Some(path) = crate::settings::tool(program) else {
@@ -53,10 +58,9 @@ pub(super) fn look_again() -> [Option<Trouble>; 2] {
     {
         use ruca_sessions::chat::shell_env;
         shell_env::read(|| ());
-        // Waits for it.
-        shell_env::is_set("PATH");
+        shell_env::settle();
     }
-    ["git", "gh"].map(trouble)
+    both()
 }
 
 fn of(said: &str) -> Trouble {

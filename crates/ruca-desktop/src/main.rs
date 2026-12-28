@@ -3947,7 +3947,7 @@ impl Desktop {
         if ruca_sessions::chat::shell_env::take_fresh() {
             self.find_agents();
             sidebar::look_for_editors_again();
-            self.tools_run = None;
+            self.try_tools_again(ctx);
             // Git may have failed for the lack of a helper that it finds now.
             self.read_again(ctx);
         }
