@@ -178,6 +178,14 @@ fn main() -> eframe::Result {
             Err(e) => store = Err(e),
         }
     }
+    // What terminals that still run from before find, too.
+    #[cfg(unix)]
+    if let Ok(found) = &store
+        && let Err(e) = ruca_workspace::program::path()
+            .and_then(|own| ruca_sessions::own_programs::claim(found.profile_dir(), &own))
+    {
+        eprintln!("ruca-desktop: `ruca` is not ready for terminals and agents: {e}");
+    }
     let run = || run_desktop(store, instance, open, background, program);
     #[cfg(target_os = "macos")]
     let result = {

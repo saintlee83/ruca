@@ -116,7 +116,11 @@ cargo run --locked -- exec --worktree ../ruca-demo -- git branch --show-current
 cargo run --locked -- agent installed
 ```
 
-The installed `ruca` command also drives the desktop window of the same profile (`RUCA_HOME`):
+In Ruca's own terminals, and for the agents of its chats, bots and automations, `ruca` works without an installation step. Its folder comes last in their `PATH`, so a `ruca` of your own stays the one they find. If a shell profile sets `PATH` anew instead of adding to it, use `"$RUCA_CLI_COMMAND"`, which names the same program. Both hold after an update. If Ruca itself was moved, start it once from its new place. Two kinds of agents do not get them: that of a chat with an account of its own, and one that works on a task handed over by another bot. On Windows only the variable is set. A terminal that was opened before this version of Ruca needs to be opened again.
+
+`ruca-session` and the other programs beside `ruca` are not found by name there, because `ruca-session` can also answer a permission request and write to any chat. It refuses to answer one for the agent of a chat, but that is no barrier: an agent that may run any command under your account can reach these programs, and Ruca's files. What an agent may do without asking is decided by its permissions. An agent that you allow to run `ruca terminal send` can type into every terminal of Ruca, also an answer to what another agent asks there.
+
+The `ruca` command also drives the desktop window of the same profile (`RUCA_HOME`):
 
 ```sh
 ruca open
@@ -1136,7 +1140,7 @@ Relay ingress terminates TLS and forwards signed requests. The relay director st
 
 ### Installers and updates
 
-Run `./packaging/package.sh` on macOS or a Debian-based system to build packages. Installers and headless tool archives go to `target/dist/`. The macOS app includes the CLI at `ruca.app/Contents/MacOS/ruca`. On Debian and RPM installations the command is `ruca`. Windows CI bundles the same native x64 executables in MSI and NSIS installers. [Platform packages and verification](../BUILD.md)
+Run `./packaging/package.sh` on macOS or a Debian-based system to build packages. Installers and headless tool archives go to `target/dist/`. The macOS app includes the CLI at `ruca.app/Contents/MacOS/ruca`, which other terminals than Ruca's find only by that path. On Debian and RPM installations the command is `ruca`. Windows CI bundles the same native x64 executables in MSI and NSIS installers. [Platform packages and verification](../BUILD.md)
 
 If your build of Ruca has an update source, or an administrator set one, the desktop app and `ruca-update` can check for signed releases and download installers. A build with a source of its own ignores one set in variables. A slow download goes on for as long as something arrives. **Cancel download** ends it, and so does quitting Ruca. Nothing of it stays then. Open the installer yourself: Ruca does not install it. [Release signing and updates](../crates/ruca-update/README.md) · [Making a release](releasing.md)
 

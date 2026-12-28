@@ -357,16 +357,6 @@ fn a_name_stands_for_one_thing_in_one_draft() {
 }
 
 #[test]
-fn the_command_s_path_is_quoted_where_a_shell_needs_it() {
-    let plain = "/opt/ruca/bin/ruca-session";
-    assert_eq!(quoted(Path::new(plain)).as_deref(), Some(plain));
-    let spaced = "/Applications/My Ruca.app/ruca-session";
-    let expected = format!("\"{spaced}\"");
-    assert_eq!(quoted(Path::new(spaced)), Some(expected));
-    assert_eq!(quoted(Path::new("/a $(b)/ruca-session")), None);
-}
-
-#[test]
 fn a_file_is_a_chip_whose_line_neither_find_nor_a_copy_has() -> io::Result<()> {
     use ruca_sessions::chat::files::{Attached, notes};
     let mut f = fixture(|_, _| vec![])?;

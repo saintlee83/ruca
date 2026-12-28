@@ -63,19 +63,26 @@ impl Fixture {
     }
 
     fn cli(&self, args: &[&str]) -> io::Result<String> {
+        let output = self.command(args).output()?;
+        assert!(output.status.success(), "{args:?} {output:?}");
+        Ok(String::from_utf8(output.stdout).unwrap().trim().to_owned())
+    }
+
+    fn command(&self, args: &[&str]) -> Command {
         let path =
             std::env::join_paths([self.bot.as_path(), Path::new("/usr/bin"), Path::new("/bin")])
                 .unwrap();
-        let output = Command::new(env!("CARGO_BIN_EXE_ruca-session"))
+        let mut command = Command::new(env!("CARGO_BIN_EXE_ruca-session"));
+        command
             .current_dir(&self.work)
             .env("PATH", path)
             .env("HOME", self.temp.path())
             .env("RUCA_HOME", &self.profile)
+            .env_remove("RUCA_CHAT_ID")
+            .env_remove("RUCA_TURN")
             .arg("chat")
-            .args(args)
-            .output()?;
-        assert!(output.status.success(), "{args:?} {output:?}");
-        Ok(String::from_utf8(output.stdout).unwrap().trim().to_owned())
+            .args(args);
+        command
     }
 
     fn send(&self, prompt: &str, supervised: bool) -> io::Result<u64> {
@@ -170,20 +177,30 @@ fn opt_in_is_one_turn_and_the_owner_selects_only_a_current_one_time_option() -> 
         );
     }
     assert_eq!(f.decisions()?.len(), 1);
-    let accepted: Value = serde_json::from_str(&f.cli(&[
+    let ids = [chat, turn, item, request].map(|id| id.to_string());
+    let answer = [
         "respond-to-approval",
-        &chat.to_string(),
+        &ids[0],
         "--turn-id",
-        &turn.to_string(),
+        &ids[1],
         "--item-id",
-        &item.to_string(),
+        &ids[2],
         "--expected-revision",
         "1",
         "--option-id",
         "once",
         "--request-id",
-        &request.to_string(),
-    ])?)?;
+        &ids[3],
+    ];
+    // The agent of this chat, and that of another one.
+    for (name, value) in [("RUCA_CHAT_ID", &*ids[0]), ("RUCA_TURN", "another")] {
+        let refused = f.command(&answer).env(name, value).output()?;
+        assert!(!refused.status.success(), "{refused:?}");
+        let said = String::from_utf8_lossy(&refused.stderr);
+        assert!(said.contains("An agent cannot answer"), "{said}");
+    }
+    assert_eq!(f.chats.pending_approvals(chat)?.len(), 1);
+    let accepted: Value = serde_json::from_str(&f.cli(&answer)?)?;
     assert_eq!(accepted["status"], "recorded");
     assert_eq!(accepted["replayed"], false);
     assert_eq!(f.settled()?, "completed");
