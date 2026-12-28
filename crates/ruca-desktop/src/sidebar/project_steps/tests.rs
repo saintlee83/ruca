@@ -68,6 +68,55 @@ fn a_project_moves_past_its_neighbours_by_its_menu() -> io::Result<()> {
     h.run_steps(3);
     assert!(h.query_by_label("Move down").is_none());
     h.get_by_label("Hide from Sidebar");
+    // In a low window the last item is still within reach.
+    h.key_press(egui::Key::Escape);
+    h.set_size(egui::vec2(640.0, 260.0));
+    h.run_steps(4);
+    h.get_by_label("birch").focus();
+    h.run_steps(3);
+    h.key_press_modifiers(egui::Modifiers::SHIFT, egui::Key::F10);
+    h.run_steps(4);
+    h.get_by_label("Remove Project").focus();
+    h.run_steps(6);
+    let last = h.get_by_label("Remove Project").rect();
+    assert!(h.ctx.screen_rect().contains_rect(last), "{last:?}");
+    Ok(())
+}
+
+#[test]
+fn a_project_reaches_the_last_of_many_groups_by_its_menu() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let (mut h, _) = window(root.path())?;
+    let app = h.state_mut();
+    for at in 0..30 {
+        app.store
+            .create_group(&format!("Group {at:02}"), None, None)?;
+    }
+    app.groups = app.store.groups()?;
+    app.collapsed.clear();
+    h.get_by_label("birch").focus();
+    h.run_steps(3);
+    h.key_press_modifiers(egui::Modifiers::SHIFT, egui::Key::F10);
+    h.run_steps(4);
+    h.get_by_label_contains("Move to group").focus();
+    h.run_steps(4);
+    for key in [egui::Key::ArrowRight, egui::Key::End] {
+        h.key_press(key);
+        h.run_steps(8);
+    }
+    let focused = h.root().children_recursive().find(|n| n.is_focused());
+    let last = focused.expect("an entry with the focus");
+    assert_eq!(last.accesskit_node().label().as_deref(), Some("Group 29"));
+    let (rect, screen) = (last.rect(), h.ctx.screen_rect());
+    assert!(screen.contains_rect(rect), "{rect:?}");
+    // By the arrow it goes round to the first one, and Escape closes it.
+    h.key_press(egui::Key::ArrowDown);
+    h.run_steps(8);
+    let focused = h.root().children_recursive().find(|n| n.is_focused());
+    assert!(screen.contains_rect(focused.unwrap().rect()));
+    h.key_press(egui::Key::Escape);
+    h.run_steps(4);
+    assert!(h.query_by_label("Remove Project").is_none());
     Ok(())
 }
 

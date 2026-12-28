@@ -98,8 +98,9 @@ impl Desktop {
                     self.plus_files =
                         Some(crate::search::FileList::start(ctx, workspace.to_owned()));
                 }
-                let picked =
-                    self.menu_content(ui, workspace, &mut selection, !open, id.with("query"));
+                let picked = controls::menu_entries(ui, 24.0, |ui| {
+                    self.menu_content(ui, workspace, &mut selection, !open, id.with("query"))
+                });
                 if picked.is_some() {
                     ui.close();
                 }
@@ -186,6 +187,9 @@ impl Desktop {
                 state.column = state.column.saturating_add(1);
             }
             state.column = state.column.min(items.len());
+            if (up || down) && state.row < 2 {
+                field.scroll_to_me(None);
+            }
             if enter && state.row == 0 {
                 picked = Some(Action::Item("terminal"));
             }
@@ -220,6 +224,9 @@ impl Desktop {
                 };
                 let button = egui::Button::new(title).shortcut_text(detail);
                 let row = ui.push_id(id, |ui| ui.add(button.selected(selected))).inner;
+                if selected && (up || down) {
+                    row.scroll_to_me(None);
+                }
                 if row.clicked() || (enter && selected) {
                     picked = Some(action);
                 }
@@ -286,6 +293,9 @@ impl Desktop {
             let row = egui::Button::image_and_text(mark, agent.id).selected(active);
             let command = Command::NewAgentTab(agent.id);
             let button = shortcuts::menu_row(ui, row, agent.id, command, true);
+            if active && (up || down) {
+                button.scroll_to_me(None);
+            }
             if button.clicked() || (active && enter) {
                 match crate::agent_argv(agent, &self.settings, None) {
                     Ok(argv) => picked = Some(Action::Launch(argv)),
@@ -310,6 +320,9 @@ impl Desktop {
                 picked = Some(Action::Item(id));
             }
             if active {
+                if up || down {
+                    button.scroll_to_me(None);
+                }
                 said = Some((label.to_owned(), self.agents.len() + offset, below));
                 button.highlight();
             }
@@ -346,14 +359,17 @@ impl Desktop {
             }
         }
         if let Some(tabs) = self.benches.get(workspace) {
-            let open = (0..tabs.list.len()).map(|index| (index, tabs.title(index)));
+            let titles: Vec<_> = (0..tabs.list.len()).map(|at| tabs.title(at)).collect();
+            let open = titles.iter().enumerate();
             let matching = open.filter(|(_, title)| title.to_lowercase().contains(&wanted));
             for (index, title) in matching.take(3) {
-                rows.push((
-                    title,
-                    "Switch to tab",
-                    Action::Switch(tabs.list[index].key()),
-                ));
+                let alike = titles.iter().filter(|other| *other == title).count() > 1;
+                let row = match &tabs.list[index] {
+                    // Files of one name are told apart by their folders.
+                    Tab::File(path) | Tab::Image(path) if alike => path.display().to_string(),
+                    _ => title.clone(),
+                };
+                rows.push((row, "Switch to tab", Action::Switch(tabs.list[index].key())));
             }
         }
         for item in items {

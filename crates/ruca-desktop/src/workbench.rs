@@ -4594,7 +4594,7 @@ impl Desktop {
         let mut chosen: Option<Landing> = None;
         ui.add_space((ui.available_height() * 0.2).max(16.0));
         ui.vertical_centered(|ui| {
-            ui.set_max_width(360.0);
+            ui.set_max_width((ui.available_width() - 24.0).min(360.0));
             let field = ui.add(
                 egui::TextEdit::singleline(&mut self.landing_query)
                     .hint_text("Search")
