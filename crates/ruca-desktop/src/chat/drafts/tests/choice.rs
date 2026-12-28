@@ -53,6 +53,7 @@ fn show(h: &mut App, id: Uuid) {
     let cwd = path(h);
     let tabs = h.state_mut().benches.get_mut(&cwd).unwrap();
     tabs.reveal(Tab::Draft(id));
+    h.run_steps(1);
     known(h);
     flush(h);
 }
@@ -428,8 +429,11 @@ mod gone {
             h.run_steps(1);
             thread::sleep(Duration::from_millis(20));
         }
+        // The menu gets its place first.
+        h.run_steps(3);
         h.get_by_label("local/two").click();
         h.run_steps(4);
+        assert_eq!(current(&h).model.as_deref(), Some("local/two"));
         type_text(&mut h, "for the local model");
         flush(&mut h);
         h.state().snapshot(&h.ctx).store(&profile)?;
