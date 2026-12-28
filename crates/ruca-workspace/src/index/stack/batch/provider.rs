@@ -208,6 +208,7 @@ impl Forge {
             Self::Gitea(a) => a.create(pair, l),
             Self::Github(a) => a.create(github::PullAction::Create {
                 head: &pair.head,
+                head_repo: None,
                 base: &pair.base,
                 title: &l.title,
                 body: &l.body,

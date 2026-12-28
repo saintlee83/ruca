@@ -2,7 +2,7 @@ mod conversation;
 pub mod create;
 pub use conversation::{COMMENTS_PER_PAGE, Operation, Target};
 
-use super::{check_body, read_json, repository_url, request, token};
+use super::{check_body, needed, read_json, repository_url, request, token};
 use crate::invalid;
 use reqwest::{Method, header::LINK};
 use serde_json::{Value, json};
@@ -25,6 +25,15 @@ impl Remote {
         match self {
             Self::Origin | Self::Project => "origin",
             Self::Upstream => "upstream",
+        }
+    }
+
+    /// Where the pull requests of `repo` are. For any other repository than upstream that is
+    /// origin, and the caller compares.
+    pub(super) fn with(path: &Path, repo: &str) -> Self {
+        match super::remote_of(path, repo) {
+            Some("upstream") => Self::Upstream,
+            _ => Self::Origin,
         }
     }
 
@@ -158,10 +167,7 @@ impl Action<'_> {
                 Self::Create { .. } | Self::Edit { .. } | Self::Comment { .. }
             )
         {
-            return Err(io::Error::new(
-                io::ErrorKind::PermissionDenied,
-                "Set GH_TOKEN or GITHUB_TOKEN to update this GitHub repository",
-            ));
+            return Err(needed("update this repository"));
         }
         let api = |method, suffix: &str, body| {
             // A target check may have blocked on GitHub. Revalidate the

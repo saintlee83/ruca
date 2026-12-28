@@ -911,7 +911,11 @@ impl Desktop {
         if self.diagnosing.is_none() && !self.diagnostics.as_ref().is_some_and(read) {
             let path = self.workspace.clone();
             let of = path.clone();
-            let job = crate::job::Job::start(ui.ctx(), move || Ok(diagnose(of.as_deref())));
+            let store = self.store.clone();
+            let project = self.project.as_ref().map(|project| project.path.clone());
+            let job = crate::job::Job::start(ui.ctx(), move || {
+                Ok(diagnose(&store, of.as_deref(), project.as_deref()))
+            });
             self.diagnosing = Some((path, job));
         }
         let shown = self

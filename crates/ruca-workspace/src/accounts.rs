@@ -1,6 +1,9 @@
 //! Named references to environment variables. Credential values stay in the calling process.
 mod gh_login;
 mod gh_selection;
+pub mod gh_sign_in;
+#[cfg(windows)]
+mod others;
 use crate::{Project, ProjectKind, Store, git, invalid, project_index, workspaces};
 pub use gh_login::GhLogin;
 pub use gh_selection::GhLoginChoices;
@@ -72,6 +75,20 @@ pub struct References {
     pub jira_server: Option<String>,
 }
 impl References {
+    fn of_login(login: GhLogin) -> Self {
+        Self {
+            github_host: Some(login.host.clone()),
+            github_login: Some(login),
+            github_log_host: None,
+            gitlab_host: None,
+            token_env: String::new(),
+            site_env: None,
+            email_env: None,
+            cloud_id_env: None,
+            azure_bearer: false,
+            jira_server: None,
+        }
+    }
     fn validate(&self, service: Service) -> io::Result<()> {
         if self.github_host.is_some() || self.github_log_host.is_some() {
             if service != Service::Github {
@@ -210,9 +227,7 @@ impl Store {
             }
             if let Some(login) = &refs.github_login {
                 if accounts.selected.as_deref() == Some(name) {
-                    return Err(invalid(
-                        "Choose a project-specific account name for a GitHub CLI login",
-                    ));
+                    login.for_profile()?;
                 }
                 for (root, selected) in &accounts.repositories {
                     if selected == name {
@@ -233,6 +248,15 @@ impl Store {
         name: Option<&str>,
         repo: Option<&Path>,
     ) -> io::Result<()> {
+        self.select_checked(service, name, repo, GhLogin::confirm)
+    }
+    fn select_checked(
+        &self,
+        service: Service,
+        name: Option<&str>,
+        repo: Option<&Path>,
+        confirm: impl Fn(&GhLogin) -> io::Result<()>,
+    ) -> io::Result<()> {
         // Check this login before changing the profile. The transaction below rejects a
         // concurrently replaced definition rather than selecting credentials we did not check.
         let checked_login = if service == Service::Github
@@ -245,17 +269,16 @@ impl Store {
                 .and_then(|a| a.names.get(name))
                 .and_then(|r| r.github_login.clone());
             if let Some(login) = &login {
-                let path = repo.ok_or_else(|| {
-                    invalid(
-                        "Select a GitHub CLI login for an explicit registered project using --repo",
-                    )
-                })?;
-                let project = &c.projects[project_index(&c.projects, path)?];
-                if project.kind != ProjectKind::Git {
-                    return Err(invalid("Select a registered Git project"));
+                if let Some(path) = repo {
+                    let project = &c.projects[project_index(&c.projects, path)?];
+                    if project.kind != ProjectKind::Git {
+                        return Err(invalid("Select a registered Git project"));
+                    }
+                    login.for_project(&project.path)?;
+                } else {
+                    login.for_profile()?;
                 }
-                login.for_project(&project.path)?;
-                login.confirm()?;
+                confirm(login)?;
             }
             login
         } else {
@@ -304,14 +327,6 @@ impl Store {
                     accounts.repositories.remove(&project.path);
                 }
             } else {
-                if name
-                    .and_then(|n| accounts.names.get(n))
-                    .is_some_and(|r| r.github_login.is_some())
-                {
-                    return Err(invalid(
-                        "Select a GitHub CLI login for an explicit registered project using --repo",
-                    ));
-                }
                 accounts.selected = name.map(str::to_owned);
                 accounts.all_workspaces = false;
             }
@@ -479,11 +494,13 @@ pub(crate) fn primary_binding(
     let Some(accounts) = catalog.accounts.get(&service) else {
         return Ok(None);
     };
-    let Some(name) = accounts
-        .repositories
-        .get(&project.path)
-        .or(accounts.selected.as_ref())
-    else {
+    // The user's own login, chosen for all projects, is no approval for a paired device: that is
+    // given for one project.
+    let of_profile = accounts.selected.as_ref().filter(|name| {
+        let refs = accounts.names.get(*name);
+        refs.is_none_or(|refs| refs.github_login.is_none())
+    });
+    let Some(name) = accounts.repositories.get(&project.path).or(of_profile) else {
         return Ok(None);
     };
     let refs = accounts
@@ -588,10 +605,13 @@ fn selected_token(
             ));
         }
         if let Some(login) = &refs.github_login {
-            login.for_project(path)?;
+            login.outside(path)?;
             return login.token().map(Some);
         }
         return required(&refs.token_env).map(Some);
+    }
+    if service == Service::Github {
+        return Ok(gh_sign_in::token());
     }
     Ok(default_keys
         .iter()

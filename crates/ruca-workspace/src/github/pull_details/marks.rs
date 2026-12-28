@@ -10,7 +10,7 @@ use super::{
 use crate::{
     accounts::Access,
     github::{
-        manage,
+        manage, needed,
         timeline::{self, Timeline},
     },
 };
@@ -167,7 +167,7 @@ impl Revision {
     /// The state of every review thread, and the reactions of `nodes`, at most `LIMIT`. `events`
     /// tells whether to read what happened in between too.
     pub fn marks(&self, path: &Path, nodes: &[String], events: bool) -> io::Result<Marks> {
-        self.marks_at(&self.origin(path)?, token(path)?.as_deref(), nodes, events)
+        self.marks_at(&self.address(path)?, token(path)?.as_deref(), nodes, events)
     }
 
     fn marks_at(
@@ -239,7 +239,7 @@ impl Revision {
         node: &str,
         mark: Mark,
     ) -> io::Result<State> {
-        let base = self.origin(path)?;
+        let base = self.address(path)?;
         let access = access(path)?;
         if reviewed != Some(&access) {
             return Err(invalid(
@@ -257,10 +257,7 @@ impl Revision {
         mark: Mark,
     ) -> io::Result<State> {
         if token.is_none() {
-            return Err(io::Error::new(
-                io::ErrorKind::PermissionDenied,
-                "Select a GitHub account, or set GH_TOKEN or GITHUB_TOKEN, to change comments.",
-            ));
+            return Err(needed("change comments"));
         }
         let read = || -> io::Result<State> {
             let data = manage::graph_operation(base, NODE, None, json!({"id":node}), token)?;

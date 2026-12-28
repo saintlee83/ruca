@@ -81,7 +81,7 @@ impl Revision {
         comment: &LineComment,
         lost: Option<Lost>,
     ) -> Sent {
-        match self.origin(path).and_then(|base| Ok((base, access(path)?))) {
+        match self.address(path).and_then(|base| Ok((base, access(path)?))) {
             Ok((_, access)) if reviewed != Some(&access) => Sent::Refused(
                 "The GitHub account changed after you opened this pull request. Refresh it and try again.".into(),
             ),
@@ -97,7 +97,7 @@ impl Revision {
         comment: &LineComment,
         lost: Option<Lost>,
     ) -> Sent {
-        match self.origin(path).and_then(|base| Ok((base, token(path)?))) {
+        match self.address(path).and_then(|base| Ok((base, token(path)?))) {
             Ok((base, token)) => self.find_at(&base, token.as_deref(), comment, lost),
             Err(error) => Sent::Unconfirmed {
                 lost,

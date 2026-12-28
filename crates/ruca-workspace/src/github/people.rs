@@ -10,6 +10,7 @@ use super::{
     issues::{Remote, Target, create::ASSIGNEE_LIMIT},
     lookup::page_rows,
     manage::{GraphFailure, graph_operation, node_id, validate_reviewers},
+    needed,
     pull_details::Revision,
     read_json, remote_slug, request,
 };
@@ -254,7 +255,11 @@ impl Item {
     }
 
     fn selection(&self, path: &Path) -> io::Result<super::instance::Selection> {
-        let selected = self.remote().reach(path, self.repository())?;
+        let remote = match self {
+            Self::Issue(_, remote, _) => *remote,
+            Self::Pull(..) | Self::Listed(..) => Remote::with(path, self.repository()),
+        };
+        let selected = remote.reach(path, self.repository())?;
         if !selected.target.slug.eq_ignore_ascii_case(self.repository()) {
             return Err(changed());
         }
@@ -333,10 +338,7 @@ impl Item {
     ) -> io::Result<Value> {
         change.check()?;
         if token.is_none() {
-            return Err(io::Error::new(
-                io::ErrorKind::PermissionDenied,
-                "Configure a GitHub account, GH_TOKEN or GITHUB_TOKEN to change this item.",
-            ));
+            return Err(needed("change this item"));
         }
         let unsent = |error: io::Error| {
             io::Error::new(
@@ -835,6 +837,14 @@ mod tests {
             }
         };
         refused();
+        // A pull request of upstream is changed there, and an issue where its list was from.
+        git(&["remote", "add", "upstream", "git@github.com:owner/repo"]);
+        for item in [on_pull(), on_list()] {
+            let selected = item.selection(dir.path()).unwrap();
+            assert_eq!(selected.target.slug, "owner/repo");
+        }
+        assert!(on_issue().selection(dir.path()).is_err());
+        git(&["remote", "remove", "upstream"]);
         // This page has no account, so no selection can match it.
         git(&[
             "remote",

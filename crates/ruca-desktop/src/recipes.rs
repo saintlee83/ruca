@@ -54,7 +54,12 @@ const EDIT_RULES: [&str; 4] = [
 
 /// Orca's prompt for a pull request that conflicts with its base branch, of which the checkout
 /// shows nothing yet. `more` files conflict besides `files`.
-pub(crate) fn resolve_pull_conflicts(base: &str, files: &[String], more: usize) -> String {
+pub(crate) fn resolve_pull_conflicts(
+    remote: &str,
+    base: &str,
+    files: &[String],
+    more: usize,
+) -> String {
     let name = quoted(base);
     // Any other name could end a command and begin another one.
     let simple = base.starts_with(|c: char| c.is_ascii_alphanumeric() || c == '_')
@@ -63,9 +68,9 @@ pub(crate) fn resolve_pull_conflicts(base: &str, files: &[String], more: usize) 
             .all(|b| b.is_ascii_alphanumeric() || b"._/-".contains(&b));
     let (fetch, merge) = if simple {
         (
-            format!("usually with git fetch origin {base}"),
+            format!("usually with git fetch {remote} {base}"),
             format!(
-                "usually with git merge --no-ff --no-edit FETCH_HEAD or git merge --no-ff --no-edit origin/{base} after verifying the ref exists"
+                "usually with git merge --no-ff --no-edit FETCH_HEAD or git merge --no-ff --no-edit {remote}/{base} after verifying the ref exists"
             ),
         )
     } else {
@@ -331,10 +336,10 @@ mod tests {
                 .starts_with("Explain the changes introduced by commit 01234567.")
         );
         let files = ["a \"b\".rs".to_owned()];
-        let prompt = resolve_pull_conflicts("release/2", &files, 3);
+        let prompt = resolve_pull_conflicts("upstream", "release/2", &files, 3);
         for part in [
-            "git fetch origin release/2.",
-            "origin/release/2 after",
+            "git fetch upstream release/2.",
+            "upstream/release/2 after",
             "- Files that conflict (4):",
             r#"- "a \"b\".rs""#,
             "- and 3 more",
@@ -343,7 +348,7 @@ mod tests {
         }
         // A branch name is never a command, whatever it holds.
         for base in ["a;touch x", "-x", "$(x)"] {
-            let prompt = resolve_pull_conflicts(base, &[], 0);
+            let prompt = resolve_pull_conflicts("origin", base, &[], 0);
             assert!(!prompt.contains(&format!("origin {base}")));
             assert!(prompt.contains("quoting the ref") && prompt.contains(&quoted(base)));
         }

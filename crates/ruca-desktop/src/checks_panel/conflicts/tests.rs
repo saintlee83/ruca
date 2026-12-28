@@ -173,3 +173,24 @@ fn a_merge_that_took_too_long_is_tried_again_only_with_another_base() {
     h.state_mut().latest = Some(new);
     wait(&mut h, "2 conflicting files");
 }
+
+#[test]
+fn a_pull_request_of_upstream_is_merged_with_upstreams_branch_and_not_the_forks() {
+    let root = tempfile::tempdir().unwrap();
+    let (mut h, new) = window(root.path());
+    wait(&mut h, "1 conflicting file");
+    h.state_mut().pull.remote = "upstream";
+    wait(&mut h, "upstream/main was never fetched here");
+    h.get_by_label("Fetch upstream/main").click();
+    h.run_steps(2);
+    let wanted = h.state_mut().conflicts.wanted.take();
+    assert!(wanted.is_some_and(|(_, base)| base == "main"));
+    git(
+        root.path(),
+        &["update-ref", "refs/remotes/upstream/main", &new],
+    );
+    h.state_mut().conflicts.found = None;
+    h.state_mut().conflicts.again();
+    wait(&mut h, "2 conflicting files");
+    h.get_by_label_contains("2 commits behind upstream/main");
+}

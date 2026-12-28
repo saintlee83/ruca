@@ -15,7 +15,7 @@ pub struct SetAccount {
         conflicts_with = "github_login"
     )]
     token_env: Option<String>,
-    /// Use this exact login from GitHub CLI's credential store for an explicit project.
+    /// Use this exact login from GitHub CLI's credential store: for a project or, on github.com, for all.
     #[arg(long, requires = "gh")]
     github_login: Option<String>,
     /// Absolute path of the installed GitHub CLI whose executable is approved.

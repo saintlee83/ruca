@@ -151,6 +151,24 @@ fn only_mine(meta: &fs::Metadata, mode: u32, until: Instant) -> bool {
     !shared(meta.uid(), mode, me, own_group)
 }
 
+/// Whether nobody but this account and the administrators could change what has this owner and
+/// group, if it had `mode`.
+pub(crate) fn kept(meta: &fs::Metadata, mode: u32, until: Instant) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    // SAFETY: only asks for a number.
+    let me = unsafe { libc::geteuid() };
+    let kept_group = || in_good_hands(meta.gid(), me, until);
+    !shared(meta.uid(), mode, me, kept_group)
+}
+
+/// Whether only this account and the administrators are in a group. On macOS `admin`, which
+/// Homebrew lets write, is theirs, and `staff` has every account in it.
+fn in_good_hands(group: u32, me: u32, until: Instant) -> bool {
+    group == 0
+        || cfg!(target_os = "macos") && group == 80
+        || group == me && has_own_group(me, until)
+}
+
 /// Whether this file or folder has access rules, or another account can change it. Also if
 /// nobody can say.
 pub(super) fn open_to_others(file: &File, until: Instant) -> bool {
@@ -172,12 +190,17 @@ pub(super) fn stays(path: &Path, open: Option<&Path>, until: Instant) -> bool {
         };
         // With the sticky bit others cannot put something else in the place of a folder.
         let writers = if meta.mode() & 0o1000 != 0 { 0o022 } else { 0 };
-        // On Linux the group's bits say what rules allow at most, and a folder that only lets the
-        // user through can't be asked for them.
-        let unruled = cfg!(target_os = "linux") && meta.mode() & 0o020 == 0;
-        only_mine(&meta, meta.mode() & !writers, until)
-            && (unruled || File::open(folder).is_ok_and(|folder| !ruled(&folder, true)))
+        only_mine(&meta, meta.mode() & !writers, until) && !opened_by_rules(folder, meta.mode())
     })
+}
+
+/// Whether access rules may let another account write to the file or folder at `path`, which has
+/// this mode. Also if nobody can say.
+pub(crate) fn opened_by_rules(path: &Path, mode: u32) -> bool {
+    // On Linux the group's bits say what rules allow at most, and a folder that only lets the
+    // user through can't be asked for them.
+    let unruled = cfg!(target_os = "linux") && mode & 0o020 == 0;
+    !unruled && !File::open(path).is_ok_and(|file| !ruled(&file, true))
 }
 
 /// Whether nobody but this account and root can read or change what is in this folder of Ruca's
@@ -280,21 +303,27 @@ fn ruled(file: &File, allowing: bool) -> bool {
 }
 
 #[cfg(test)]
-pub(super) mod tests {
+pub(crate) mod tests {
     use super::*;
 
     /// Lets one more account read what is at this path, and what is made in it.
-    #[cfg(target_os = "linux")]
     pub fn admit(path: &Path) {
+        admit_to(path, false);
+    }
+
+    /// The same, or also lets it write.
+    #[cfg(target_os = "linux")]
+    pub fn admit_to(path: &Path, write: bool) {
         // Version 2, then tag, permissions and account of each: the owner, an account, the
         // group, the most that both get, and all others.
         let mut rules = 2u32.to_le_bytes().to_vec();
         let all = u32::MAX;
+        let most = if write { 7 } else { 5 };
         for (tag, permissions, who) in [
             (1u16, 7u16, all),
-            (2, 5, 12345),
+            (2, most, 12345),
             (4, 0, all),
-            (16, 5, all),
+            (16, most, all),
             (32, 0, all),
         ] {
             rules.extend(tag.to_le_bytes());
@@ -308,11 +337,25 @@ pub(super) mod tests {
     }
 
     #[cfg(target_os = "macos")]
-    pub fn admit(path: &Path) {
-        let rule = "everyone allow read,file_inherit,directory_inherit";
+    pub fn admit_to(path: &Path, write: bool) {
+        let rule = match write {
+            true => "everyone allow write,delete",
+            false => "everyone allow read,file_inherit,directory_inherit",
+        };
         let mut command = Command::new("/bin/chmod");
         let status = command.args(["+a", rule]).arg(path).status();
         assert!(status.unwrap().success());
+    }
+
+    #[test]
+    fn a_group_that_others_are_in_does_not_keep_a_program() {
+        let until = Instant::now() + Duration::from_secs(60);
+        assert!(in_good_hands(0, 501, until));
+        assert_eq!(in_good_hands(80, 501, until), cfg!(target_os = "macos"));
+        // `staff` of macOS, `users` of some Linux systems, and one of a company's.
+        for shared in [20, 100, 54321] {
+            assert!(!in_good_hands(shared, 501, until));
+        }
     }
 
     #[test]
