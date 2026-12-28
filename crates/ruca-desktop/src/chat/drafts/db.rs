@@ -334,8 +334,16 @@ impl Database {
                 left_out: false,
             });
         };
-        let others = "SELECT count(*) FROM drafts WHERE body IS NOT NULL";
-        if there.is_none() && tx.query_row(others, [], |r| r.get::<_, i64>(0))? >= MAX_ROWS {
+        // New chats without words never take the room of words.
+        const OTHERS: &str =
+            "SELECT count(*) FROM drafts d WHERE body IS NOT NULL AND (?1 OR body<>''
+             OR EXISTS(SELECT 1 FROM attached WHERE scope=d.scope AND about<>?2 AND id<>?3))";
+        let others = params![
+            super::wordless(&draft.text, &draft.pieces),
+            super::BOT,
+            Uuid::nil().to_string()
+        ];
+        if there.is_none() && tx.query_row(OTHERS, others, |r| r.get::<_, i64>(0))? >= MAX_ROWS {
             return Err(Error::Full);
         }
         let version = Uuid::new_v4().to_string();

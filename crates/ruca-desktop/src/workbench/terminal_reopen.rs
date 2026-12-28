@@ -75,6 +75,7 @@ impl Desktop {
         let root = workspace.to_owned();
         let job = Job::start(ctx, move || {
             let cwd = reopen_cwd(&root, &snapshot.cwd)?;
+            let argv = crate::login_path::shell(argv, &cwd)?;
             let mut terminal = open(&sessions, &cwd, &argv)?;
             terminal.name = snapshot.name;
             Ok(terminal)

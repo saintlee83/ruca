@@ -20,13 +20,18 @@ pub struct Contents {
     pub messages: u64,
     /// The bots' own conversations behind those. They stay as ordinary chats.
     pub chats: u64,
+    /// Those without any message, which go.
+    pub silent: u64,
 }
+
+/// A chat that is gone, its folder, and its provider account if it had one.
+pub type GoneChat = (Uuid, PathBuf, Option<String>);
 
 /// What went with a bot or a group, for whoever keeps something of it elsewhere.
 #[derive(Debug, Default, PartialEq)]
 pub struct Gone {
-    /// The chats that had no message, with their folders.
-    pub chats: Vec<(Uuid, PathBuf)>,
+    /// The chats that had no message.
+    pub chats: Vec<GoneChat>,
     /// The threads of a group.
     pub threads: Vec<Uuid>,
 }
@@ -81,7 +86,8 @@ impl Chats {
                 "SELECT (SELECT count(*) FROM bot_group_rooms WHERE g=?1),
                         (SELECT count(*) FROM bot_group_posts WHERE g=?1)
                         +(SELECT count(*) FROM bot_group_deliveries d JOIN bot_group_posts p ON p.seq=d.post WHERE p.g=?1),
-                        (SELECT count(*) FROM bot_group_chats c WHERE g=?1 AND EXISTS(SELECT 1 FROM turns WHERE chat=c.chat))",
+                        (SELECT count(*) FROM bot_group_chats c WHERE g=?1 AND EXISTS(SELECT 1 FROM turns WHERE chat=c.chat)),
+                        (SELECT count(*) FROM bot_group_chats c WHERE g=?1 AND NOT EXISTS(SELECT 1 FROM turns WHERE chat=c.chat))",
                 [&group.id],
                 |r| {
                     Ok(Contents {
@@ -89,6 +95,7 @@ impl Chats {
                         threads: r.get(0)?,
                         messages: r.get(1)?,
                         chats: r.get(2)?,
+                        silent: r.get(3)?,
                     })
                 },
             )
@@ -147,9 +154,9 @@ impl Chats {
             gone.threads.push(room.parse().map_err(io::Error::other)?);
         }
         for (chat, name) in chats {
-            if let Some(cwd) = bots::delete::release(&tx, &chat, name.as_deref())? {
+            if let Some((cwd, account)) = bots::delete::release(&tx, &chat, name.as_deref())? {
                 let chat = chat.parse().map_err(io::Error::other)?;
-                gone.chats.push((chat, cwd));
+                gone.chats.push((chat, cwd, account));
             }
         }
         retire(&tx, &key, shown.revision)?;

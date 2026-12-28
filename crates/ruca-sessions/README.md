@@ -530,7 +530,7 @@ ruca-session chat attachment upload "$CHAT" ./diagram.png
 ruca-session chat send "$CHAT" --prompt "Describe the diagram" --attach-image "$IMAGE_ID" --wait
 ```
 
-Repeat `--attach-image` in display order for up to four distinct images totaling 8 MiB. You can combine it with `--attach-text`. Ruca checks the committed bytes and SHA-256, decodes each image, limits each side to 8192 pixels and sets a 64 MiB decoder allocation budget. Pending uploads and attachments belonging to another conversation are rejected before a turn starts. An active turn keeps its selected uploads available. History records their UUIDs after completion.
+Repeat `--attach-image` in display order for up to ten distinct images totaling 8 MiB. You can combine it with `--attach-text`. Ruca checks the committed bytes and SHA-256, decodes each image, limits each side to 8192 pixels and sets a 64 MiB decoder allocation budget. Pending uploads and attachments belonging to another conversation are rejected before a turn starts. An active turn keeps its selected uploads available. History records their UUIDs after completion.
 
 Opening the chat database upgrades it to schema 8. Older queued text prompts get an empty image list, and existing turn selections are preserved. Older binaries that only understand schema 7 cannot open the upgraded database. Keep a backup before upgrading if you may need to return to an older release.
 

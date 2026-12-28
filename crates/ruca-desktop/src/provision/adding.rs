@@ -37,6 +37,8 @@ struct Outcome {
 }
 
 fn add(store: &Store, folder: &Path, several: bool) -> io::Result<Added> {
+    // Git would take it for a folder without a repository.
+    crate::refused_folder::check(folder)?;
     // One folder without Git is asked about first, which several cannot be.
     if several && !is_repository(folder) {
         // One that is closed to us or away says so.

@@ -75,6 +75,11 @@ pub(crate) fn is_repository(folder: &std::path::Path) -> bool {
     folder.join(".git").exists() || ruca_workspace::is_bare(folder)
 }
 
+/// Whether a folder can be added only as one without Git. One that macOS refuses does not say.
+pub(crate) fn asks_about(folder: &std::path::Path) -> bool {
+    !is_repository(folder) && crate::refused_folder::check(folder).is_ok()
+}
+
 /// A typed path, with `~` as the home folder.
 pub(crate) fn expand_home(typed: &str) -> PathBuf {
     let typed = typed.trim();
