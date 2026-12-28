@@ -75,7 +75,7 @@ mod window {
         lineage::{Checkout, CreationSource},
         workspace_meta::Patch,
     };
-    use std::{ffi::OsString, fs, os::unix::fs::PermissionsExt};
+    use std::{ffi::OsString, fs};
 
     /// A window on a repository. Its only agent is a script, which keeps its prompt, waits for
     /// `go` and then answers with `answer`, or fails when there is none.
@@ -104,7 +104,7 @@ mod window {
                      cat '{dir}/answer' || {{ echo 'usage limit reached' >&2; exit 1; }}\n"
                 ),
             )?;
-            fs::set_permissions(&script, fs::Permissions::from_mode(0o755))?;
+            crate::program::executable(&script)?;
             let mut app = fixture(root.path())?;
             app.installed_agents = ruca_terminal::agents::installed_on(bin.as_os_str());
             app.agents = crate::offered(&app.installed_agents, &app.agent_preferences);

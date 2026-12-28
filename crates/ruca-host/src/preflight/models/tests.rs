@@ -69,7 +69,7 @@ fn installed_checks_only_the_exact_native_executable_without_running_it() -> std
     )?;
     fs::set_permissions(&script, fs::Permissions::from_mode(0o600))?;
     assert!(!installed(Agent::Codex, bin.as_os_str()));
-    fs::set_permissions(&script, fs::Permissions::from_mode(0o700))?;
+    crate::program::executable(&script)?;
     assert!(installed(Agent::Codex, bin.as_os_str()));
     assert!(!installed(Agent::Claude, bin.as_os_str()));
     assert!(!marker.exists());

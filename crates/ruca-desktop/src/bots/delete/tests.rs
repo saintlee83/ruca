@@ -384,7 +384,8 @@ fn group_goes(closed: bool) -> io::Result<()> {
     };
     let room = h.state_mut().bot_list.rooms.get_mut(&team).unwrap();
     room.focus_composer();
-    h.run_steps(3);
+    // Not before a worker has read the room.
+    wait(&mut h, |h| h.ctx.wants_keyboard_input());
     let words = egui::Event::Text("not posted yet".into());
     h.input_mut().events.push(words);
     wait(&mut h, |_| kept());

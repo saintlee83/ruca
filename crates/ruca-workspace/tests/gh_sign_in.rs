@@ -6,9 +6,12 @@ use ruca_workspace::{
     github::{push_create, sign_in_helps},
 };
 use std::{
-    collections::BTreeMap, env, ffi::OsString, fs, io, os::unix::fs::PermissionsExt, path::Path,
-    process::Command, sync::Mutex, thread,
+    collections::BTreeMap, env, ffi::OsString, fs, io, path::Path, process::Command, sync::Mutex,
+    thread,
 };
+
+#[path = "../../ruca-sessions/tests/fixtures/program.rs"]
+mod program;
 
 const FIXTURE: &str = "RUCA_GH_SIGN_IN_FIXTURE";
 static SHELL: Mutex<BTreeMap<&str, OsString>> = Mutex::new(BTreeMap::new());
@@ -37,7 +40,7 @@ fn the_window_uses_the_login_of_gh_and_keeps_its_token_to_itself() -> io::Result
         &gh,
         "#!/bin/sh\necho x >> \"$HOME/starts\"\n/usr/bin/env > \"$HOME/env\"\n[ \"$*\" = 'auth token --hostname github.com' ] || exit 2\nexec /bin/cat \"$HOME/token\"\n",
     )?;
-    fs::set_permissions(&gh, fs::Permissions::from_mode(0o755))?;
+    program::executable(&gh)?;
     // macOS checks a new script before its first run, which can take longer than Ruca waits.
     let _ = Command::new(&gh).env("HOME", &home).output()?;
     fs::remove_file(home.join("starts"))?;

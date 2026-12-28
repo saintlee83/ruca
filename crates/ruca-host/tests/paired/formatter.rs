@@ -2,7 +2,7 @@ use super::{peer::Peer, *};
 use ruca_transport::offer::ParsedOffer;
 use ruca_workspace::formatter::Formatter;
 use serde_json::json;
-use std::os::unix::fs::{PermissionsExt, symlink};
+use std::os::unix::fs::symlink;
 
 #[tokio::test]
 async fn formatting_uses_only_the_locally_pinned_tool_and_unsaved_text() -> Result<()> {
@@ -35,7 +35,7 @@ case "$2" in
 esac
 "#,
     )?;
-    fs::set_permissions(&tool, fs::Permissions::from_mode(0o700))?;
+    crate::program::executable(&tool)?;
     let selected = Formatter::selected(
         &tool,
         vec![

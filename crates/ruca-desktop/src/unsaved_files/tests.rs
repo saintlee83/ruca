@@ -368,6 +368,85 @@ fn undo_and_redo_never_lead_past_the_question_about_a_changed_file() -> io::Resu
     Ok(())
 }
 
+#[test]
+fn edits_that_were_given_up_over_a_changed_file_do_not_come_back_by_undo() -> io::Result<()> {
+    for noticed in [true, false] {
+        given_up_over_a_changed_file(noticed)?;
+    }
+    Ok(())
+}
+
+/// `noticed`: Ruca knows of the change before the edits are given up, or only after that.
+fn given_up_over_a_changed_file(noticed: bool) -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let root = root.path();
+    let mut h = open(root)?;
+    fs::write(root.join("project/other"), "other")?;
+    h.state_mut()
+        .open_document_in_group("other".into(), false, false, false);
+    h.run_steps(3);
+    let app = h.state_mut();
+    let documents = &mut app.explorer.as_mut().unwrap().documents;
+    let other = documents
+        .iter_mut()
+        .find(|doc| doc.path == Path::new("other"));
+    other.unwrap().text.push('!');
+    app.open_document_in_group("notes".into(), false, false, false);
+    h.run_steps(3);
+    let app = h.state();
+    let workspace = app.workspace.as_ref().unwrap();
+    let editor = app.benches[workspace].editor_id(workspace, Path::new("notes"));
+    let notes = |h: &mut Window| -> (String, bool, bool) {
+        let documents = &h.state_mut().explorer.as_mut().unwrap().documents;
+        let doc = documents.iter().find(|doc| doc.path == Path::new("notes"));
+        let doc = doc.unwrap();
+        (doc.text.to_string(), doc.dirty(), doc.stale)
+    };
+    h.ctx.memory_mut(|m| m.request_focus(editor.with("source")));
+    h.run_steps(2);
+    h.input_mut().events.push(egui::Event::Text("typed".into()));
+    // After a second of rest the text is a step of Undo.
+    let still = h.ctx.input(|i| i.time) + 2.0;
+    while h.ctx.input(|i| i.time) < still {
+        h.step();
+    }
+    assert!(notes(&mut h).0.contains("typed"));
+    if noticed {
+        fs::write(root.join("project/notes"), "newer")?;
+        h.state_mut().explorer.as_mut().unwrap().refresh();
+        crate::tests::documents_read(&mut h);
+        assert!(notes(&mut h).2);
+    }
+    h.state_mut().next = Some(crate::navigation::Navigation::Close);
+    h.run_steps(2);
+    if !noticed {
+        fs::write(root.join("project/notes"), "newer")?;
+    }
+    for answer in ["Don't Save", "Cancel"] {
+        h.get_by_label(answer).click();
+        h.run_steps(3);
+    }
+    assert!(h.state().next.is_none());
+    // The question about the other file has brought that one to the front.
+    h.state_mut()
+        .open_document_in_group("notes".into(), false, false, false);
+    h.state_mut().explorer.as_mut().unwrap().refresh();
+    crate::tests::documents_read(&mut h);
+    h.run_steps(2);
+    assert_eq!(notes(&mut h), ("newer".to_owned(), false, false));
+    h.ctx.memory_mut(|m| m.request_focus(editor.with("source")));
+    h.run_steps(2);
+    assert!(h.ctx.memory(|m| m.has_focus(editor.with("source"))));
+    for modifiers in [Modifiers::COMMAND, Modifiers::COMMAND | Modifiers::SHIFT] {
+        for _ in 0..3 {
+            h.key_press_modifiers(modifiers, Key::Z);
+            h.run_steps(2);
+            assert!(!notes(&mut h).0.contains("typed"));
+        }
+    }
+    Ok(())
+}
+
 /// Its text is written again under the new name, though nobody typed.
 #[test]
 fn a_file_renamed_at_once_takes_the_text_that_came_back_along() -> io::Result<()> {

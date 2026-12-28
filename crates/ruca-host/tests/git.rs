@@ -11,6 +11,9 @@ use std::{
 };
 use tempfile::tempdir;
 
+#[cfg(unix)]
+#[path = "../../ruca-sessions/tests/fixtures/program.rs"]
+mod program;
 #[path = "support/root_pin.rs"]
 mod root_pin;
 
@@ -209,10 +212,9 @@ async fn inspect_actual_repo(format: &str) -> Result<()> {
     store.add_as(&foreign, ProjectKind::Folder)?;
     #[cfg(unix)]
     {
-        use std::os::unix::fs::PermissionsExt;
         let cmd = tmp.path().join("external-filter");
         fs::write(&cmd, "#!/bin/sh\ntouch \"$0.called\"\ncat\n")?;
-        fs::set_permissions(&cmd, fs::Permissions::from_mode(0o700))?;
+        crate::program::executable(&cmd)?;
         for setting in [
             "core.fsmonitor",
             "filter.fixture.clean",

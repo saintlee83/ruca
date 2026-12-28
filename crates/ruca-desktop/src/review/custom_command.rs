@@ -145,7 +145,7 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn a_command_of_the_user_s_own_writes_the_commit_message() -> io::Result<()> {
-        use std::{fs, os::unix::fs::PermissionsExt};
+        use std::fs;
         let root = tempfile::tempdir()?;
         let mut h = crate::tests::window(root.path())?;
         // Not beside the repository it runs in.
@@ -154,7 +154,7 @@ mod tests {
             &program,
             "#!/bin/sh\ngrep -c '^+two$'\nprintf '%s,' \"$TONE\" \"$#\"\nprintf %s \"$2\" | grep -c '^+two$'\ntrue\n",
         )?;
-        fs::set_permissions(&program, fs::Permissions::from_mode(0o755))?;
+        crate::program::executable(&program)?;
         let repo = root.path().join("counted");
         fs::create_dir(&repo)?;
         fs::write(repo.join("file"), "two\n")?;
@@ -185,7 +185,7 @@ mod tests {
         // Claude is given no tools for one either.
         let claude = root.path().join("claude");
         fs::write(&claude, "#!/bin/sh\ncat >/dev/null\necho \"$*\"\n")?;
-        fs::set_permissions(&claude, fs::Permissions::from_mode(0o755))?;
+        crate::program::executable(&claude)?;
         let agent = super::super::CommitAgent {
             id: "claude",
             program: claude,

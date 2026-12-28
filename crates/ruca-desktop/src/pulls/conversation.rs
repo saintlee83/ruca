@@ -5,6 +5,7 @@ use crate::{
     chat::hidden,
     controls,
     diff::{Card, Lines, Position},
+    find::drawn::InCard,
     icons::{self, Icon},
     issues::{
         comments::{self, Key},
@@ -35,6 +36,13 @@ pub(super) struct Conversation {
     rows: HashMap<u64, Vec<usize>>,
     /// Resolved states and reactions were asked for since this page was read.
     marked: bool,
+    /// Tab was pressed in the last frame: only this one tells where the focus went.
+    tabbed: bool,
+}
+
+#[cfg(test)]
+thread_local! {
+    pub(super) static ONLY_SEEN: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 /// A conversation with more entries than this lays out only those near the view.
@@ -142,6 +150,12 @@ fn timeline<'a>(
     entries
 }
 
+/// What a comment says, or nothing if that is blank.
+fn said_in(item: &Value) -> &str {
+    let body = item["body"].as_str();
+    body.filter(|s| !s.trim().is_empty()).unwrap_or_default()
+}
+
 fn text(ui: &mut Ui, markdown: &mut CommonMarkCache, body: &Value) {
     if let Some(body) = body.as_str().filter(|s| !s.trim().is_empty()) {
         crate::markdown::text(ui, markdown, body);
@@ -208,6 +222,7 @@ impl Conversation {
             markdown: self.markdown,
             rows: self.rows,
             marked: false,
+            tabbed: false,
         }
     }
 
@@ -251,6 +266,7 @@ impl Conversation {
             markdown: Default::default(),
             rows: Default::default(),
             marked: false,
+            tabbed: false,
         }
     }
 
@@ -324,7 +340,9 @@ impl Conversation {
         edits.poll(ctx);
         edits.apply(Collection::Comments, &mut self.comments.rows);
         edits.apply(Collection::Reviews, &mut self.reviews.rows);
-        edits.apply(Collection::Threads, &mut self.threads.rows);
+        // Find searches what the files are given of the threads.
+        let changed = edits.apply(Collection::Threads, &mut self.threads.rows);
+        self.threads.version += u64::from(changed);
         let mut nodes = [&self.comments, &self.reviews, &self.threads]
             .into_iter()
             .flat_map(|page| &page.rows)
@@ -396,6 +414,11 @@ impl Conversation {
         // More that was read can change the height of what is out of view.
         let read = self.comments.version + self.reviews.version + self.threads.version;
         let many = (items.len() > MANY).then(|| read + marks.known.notes.len() as u64);
+        let tab = ui.input(|i| i.key_pressed(egui::Key::Tab));
+        let all = std::mem::replace(&mut self.tabbed, tab) || controls::all_needed(ui.ctx());
+        // In a test window there always is a screen reader.
+        #[cfg(test)]
+        let all = all && !ONLY_SEEN.get();
         let timeline = marks.known.timeline.clone().unwrap_or_default();
         let mut between = page.then(|| Between::new(&timeline, "", self.read_until()));
         let mut tools = Tools {
@@ -409,6 +432,8 @@ impl Conversation {
             header,
             url: &url,
             on: &people::item(header),
+            all,
+            find: None,
         };
         let spot = if page { Spot::Page } else { Spot::Panel };
         let mut resolved = vec![];
@@ -535,7 +560,9 @@ impl Conversation {
                 continue;
             };
             let at = lines(item).filter(|_| !outdated(item, rev));
-            let card = Card::new(key, at.map(|lines| lines.end));
+            let bodies = std::iter::once(&item).chain(&entry.replies);
+            let said = bodies.map(|c| crate::markdown::search_text(said_in(c), false));
+            let card = Card::new(key, at.map(|lines| lines.end)).saying(said);
             cards.entry(file.to_owned()).or_default().push(card);
             let thread = std::iter::once(item).chain(entry.replies);
             self.rows.insert(key, thread.filter_map(place).collect());
@@ -551,7 +578,7 @@ impl Conversation {
         path: &Path,
         header: &Header,
         links: Option<&mut Links>,
-        (key, placed): (u64, bool),
+        (key, placed, find): (u64, bool, Option<&mut InCard>),
         open: &mut HashSet<u64>,
     ) {
         let rows = self.rows.get(&key).into_iter().flatten();
@@ -585,9 +612,14 @@ impl Conversation {
             header,
             url: &url,
             on: &people::item(header),
+            all: true,
+            find,
         };
         let earlier = outdated(item, rev);
         if resolved || earlier {
+            if tools.find.as_ref().is_some_and(|find| find.opens()) {
+                open.insert(key);
+            }
             // What is being written there stays in sight.
             let shown = open.contains(&key) || tools.writing(&entry);
             let mut told = vec![];
@@ -648,6 +680,10 @@ struct Tools<'a> {
     /// The address of the pull request on GitHub.
     url: &'a str,
     on: &'a Item,
+    /// Entries far out of view are drawn, too: Tab or a screen reader may go there.
+    all: bool,
+    /// What is searched in the files.
+    find: Option<&'a mut InCard>,
 }
 
 impl Tools<'_> {
@@ -672,26 +708,40 @@ impl Tools<'_> {
     /// The text of one comment, or its editor.
     fn text(&mut self, ui: &mut Ui, source: Collection, item: &Value) {
         let key = (source, item["id"].as_u64().unwrap_or_default());
+        let body = said_in(item);
+        let mut found = (self.find.as_deref_mut()).map(|find| (find.next(body), find));
         if (self.edits).show(ui, self.markdown, self.path, self.on, (key, item)) {
             return;
         }
         let node = item["node_id"].as_str().unwrap_or_default();
         let note = self.marks.note(item);
+        if (found.as_ref()).is_some_and(|(here, find)| find.opens_for(*here))
+            && note.is_some_and(|note| note.hidden.is_some())
+        {
+            self.picks.opened.insert(node.to_owned());
+        }
         if comments::unfolded(ui, note, node, &mut self.picks.opened) {
-            text(ui, self.markdown, &item["body"]);
+            match found.as_mut().filter(|_| !body.is_empty()) {
+                Some((here, find)) => find.show(ui, body, *here, |ui, unfold| {
+                    crate::markdown::searched(ui, self.markdown, body, unfold)
+                }),
+                None => text(ui, self.markdown, &item["body"]),
+            }
         }
     }
 
     /// Draws an entry, or keeps its room while it is far out of view and there are `many`. That
-    /// number changes when its height may have. One with an unsent text is always drawn, or egui
-    /// would take the keyboard from it.
+    /// number changes when its height may have. One with an unsent text or the focus is always drawn,
+    /// or egui would take the keyboard from it.
     fn row(&mut self, ui: &mut Ui, entry: &Entry, spot: Spot, many: Option<u64>) -> Option<Place> {
         let salt = ("pr-entry", entry.key());
         let id = ui.id().with(salt);
         let width = ui.available_width();
         if let Some(read) = many
-            && let Some((size, then)) = ui.data(|data| data.get_temp::<(Vec2, u64)>(id))
+            && let Some((size, then, focus)) = ui.data(|d| d.get_temp::<(Vec2, u64, bool)>(id))
             && (size.x, then) == (width, read)
+            && !focus
+            && !self.all
         {
             let view = ui.clip_rect();
             let near = view.expand2(vec2(0.0, view.height()));
@@ -704,7 +754,13 @@ impl Tools<'_> {
         let shown = ui.push_id(salt, |ui| self.entry(ui, entry, spot));
         if let Some(read) = many {
             let size = vec2(width, shown.response.rect.height());
-            ui.data_mut(|data| data.insert_temp(id, (size, read)));
+            // `read_response` would take the focus from what got it in this frame.
+            let focus = ui.memory(|m| m.focused()).and_then(|held| {
+                ui.ctx()
+                    .viewport(|v| v.this_pass.widgets.get(held).copied())
+            });
+            let focus = focus.is_some_and(|w| shown.response.rect.contains(w.rect.center()));
+            ui.data_mut(|data| data.insert_temp(id, (size, read, focus)));
         }
         shown.inner
     }

@@ -31,7 +31,7 @@ echo '{"type":"item.completed","item":{"type":"agent_message","text":"approved a
 echo '{"type":"turn.completed"}'
 "#,
     )?;
-    fs::set_permissions(&provider, fs::Permissions::from_mode(0o700))?;
+    crate::program::executable(&provider)?;
     let catalog = Store::new(profile.clone());
     catalog.add_as(&work, ProjectKind::Folder)?;
     let chats = ruca_sessions::Store::at(&profile)?.chats()?;

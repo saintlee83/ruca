@@ -194,7 +194,7 @@ echo run >> count
 printf '{"type":"result","subtype":"success","is_error":false,"session_id":"2bf93430-f394-4fc1-8769-bb49ee59e99a","result":"결과 verified"}\n'
 "#,
     )?;
-    fs::set_permissions(&provider, fs::Permissions::from_mode(0o700))?;
+    crate::program::executable(&provider)?;
     let catalog = Store::new(profile.clone());
     catalog.add_as(&root, ProjectKind::Folder)?;
     let chats = ruca_sessions::Store::at(&profile)?.chats()?;

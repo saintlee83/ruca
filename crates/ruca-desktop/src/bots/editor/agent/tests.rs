@@ -8,7 +8,7 @@ use crate::{
 };
 use eframe::egui::accesskit::Role::ComboBox;
 use egui_kittest::kittest::{By, Queryable};
-use std::{fs, io, os::unix::fs::PermissionsExt};
+use std::{fs, io};
 
 fn says(h: &Window, text: &'static str) -> bool {
     h.query_all(
@@ -41,7 +41,7 @@ fn the_editor_asks_before_it_switches_the_agent_and_the_old_home_says_whose_it_i
     let bin = root.path().join("bin");
     fs::create_dir(&bin)?;
     fs::write(bin.join("claude"), "#!/bin/sh\n")?;
-    fs::set_permissions(bin.join("claude"), fs::Permissions::from_mode(0o755))?;
+    crate::program::executable(bin.join("claude"))?;
     h.state_mut().installed_agents = ruca_terminal::agents::installed_on(bin.as_os_str());
     chats.set_bot_settings(
         zebra,

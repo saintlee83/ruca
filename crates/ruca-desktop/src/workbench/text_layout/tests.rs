@@ -523,3 +523,33 @@ fn colors_move_with_the_text_until_a_worker_has_read_it_again() {
         assert_eq!(of(&colors, "x"), [None]);
     });
 }
+
+#[test]
+fn a_link_to_a_note_has_the_color_of_a_link_in_the_source() {
+    in_window(1., |ui| {
+        let text = "# To [[Plan]]\n\nSee **[[a b#c|d]]**, `[[code]]` and \\[[no]]\n한 [[끝]]";
+        let job = Arc::new(LayoutJob {
+            text: text.to_owned(),
+            ..Default::default()
+        });
+        let mut colors = Colors::default();
+        for _ in 0..10_000 {
+            colors.update(ui, &job, Some("md"));
+            if colors.is_fresh() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        let ink = ui.visuals().hyperlink_color;
+        let mut linked = String::new();
+        for (at, c) in text.char_indices() {
+            let (_, format) = colors.at(at).next().unwrap();
+            let format = format.unwrap();
+            assert_eq!(format.color == ink, !format.underline.is_empty(), "{c}");
+            linked.push(if format.color == ink { c } else { ' ' });
+        }
+        let found: Vec<_> = linked.split("  ").map(str::trim).collect();
+        let found: Vec<_> = found.into_iter().filter(|s| !s.is_empty()).collect();
+        assert_eq!(found, ["[[Plan]]", "[[a b#c|d]]", "[[끝]]"]);
+    });
+}

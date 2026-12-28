@@ -313,7 +313,6 @@ fn a_program_in_the_repository_or_a_relative_folder_is_not_the_user_s() -> io::R
 #[cfg(unix)]
 #[test]
 fn a_diff_that_refreshes_the_index_runs_no_hook_of_the_repository() -> io::Result<()> {
-    use std::os::unix::fs::PermissionsExt;
     let dir = tempfile::tempdir()?;
     let top = canonical_path(dir.path())?.join("top");
     repository(&top, "none");
@@ -323,7 +322,7 @@ fn a_diff_that_refreshes_the_index_runs_no_hook_of_the_repository() -> io::Resul
     );
     fs::create_dir_all(hook.parent().unwrap())?;
     fs::write(&hook, format!("#!/bin/sh\necho >'{}'\n", ran.display()))?;
-    fs::set_permissions(&hook, fs::Permissions::from_mode(0o755))?;
+    crate::test_program::executable(&hook)?;
     // Git finds only the time of the file to be another.
     let again = |time| -> io::Result<()> {
         let file = fs::File::options().write(true).open(top.join("a"))?;
