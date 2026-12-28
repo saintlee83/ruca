@@ -82,6 +82,10 @@ impl Onboarding {
     fn check_github(&mut self, ctx: &egui::Context) {
         self.github = None;
         self.checking = Some(Job::start(ctx, || {
+            // A test must not ask the developer's own, which asks GitHub.
+            if cfg!(test) {
+                return Ok(GitHub::Unavailable);
+            }
             // An app started from the Finder has a shorter PATH than the user's shell.
             Ok(ruca_terminal::agents::search_path()
                 .map_or(GitHub::NotInstalled, |path| github_on(&path)))
@@ -139,9 +143,7 @@ impl Desktop {
         }
         if let Some(guide) = onboarding.guide {
             if !self.settings.task_source_found {
-                // A test must not ask the developer's own.
-                let ask = !cfg!(test) && onboarding.github.is_none();
-                if ask && onboarding.checking.is_none() {
+                if onboarding.github.is_none() && onboarding.checking.is_none() {
                     onboarding.check_github(ctx);
                 }
                 let project = self.project.as_ref().map(|p| p.path.as_path());

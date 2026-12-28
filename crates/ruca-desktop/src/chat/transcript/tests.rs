@@ -104,8 +104,10 @@ fn wait(h: &mut WindowHarness, check: impl Fn(&WindowHarness) -> bool) {
         }
         assert!(
             Instant::now() < deadline,
-            "page {:?} did not settle",
-            page(h)
+            "page {:?} at {:?} did not settle, {:?}",
+            page(h),
+            h.state().chat.transcript.view.scroll.map(|s| s.1),
+            h.state().chat.transcript.view.error.as_ref().map(|e| &e.1)
         );
         std::thread::sleep(Duration::from_millis(8));
     }

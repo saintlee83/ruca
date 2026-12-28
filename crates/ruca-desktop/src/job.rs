@@ -7,14 +7,19 @@ pub struct Job<T>(mpsc::Receiver<io::Result<T>>);
 
 impl<T: Send + 'static> Job<T> {
     /// Runs `work` on a worker thread and repaints when it returns.
+    #[cfg_attr(test, track_caller)]
     pub fn start(
         ctx: &egui::Context,
         work: impl FnOnce() -> io::Result<T> + Send + 'static,
     ) -> Self {
         let (tx, rx) = mpsc::channel();
+        #[cfg(test)]
+        let running = calm::Running::new(ctx);
         let ctx = ctx.clone();
         std::thread::spawn(move || {
             let _ = tx.send(work());
+            #[cfg(test)]
+            drop(running);
             ctx.request_repaint();
         });
         Self(rx)
@@ -35,6 +40,68 @@ impl<T: Send + 'static> Job<T> {
             Err(mpsc::TryRecvError::Disconnected) => Some(Err(io::Error::other(
                 "The background task stopped unexpectedly.",
             ))),
+        }
+    }
+}
+
+/// For tests: when a window has nothing left to read. An answer that comes between the look for a
+/// button and the press on it can move that button away.
+#[cfg(test)]
+pub(crate) mod calm {
+    use super::egui;
+    use egui_kittest::Harness;
+    use std::{
+        panic::Location,
+        sync::{Arc, Mutex},
+        time::{Duration, Instant},
+    };
+
+    /// Where the jobs of a window were started that still work.
+    type Started = Arc<Mutex<Vec<&'static Location<'static>>>>;
+
+    fn started(ctx: &egui::Context) -> Started {
+        ctx.data_mut(|d| {
+            d.get_temp_mut_or_default::<Started>("running-jobs".into())
+                .clone()
+        })
+    }
+
+    pub(super) struct Running(Started, &'static Location<'static>);
+
+    impl Running {
+        #[track_caller]
+        pub(super) fn new(ctx: &egui::Context) -> Self {
+            let (started, at) = (started(ctx), Location::caller());
+            started.lock().unwrap().push(at);
+            Self(started, at)
+        }
+    }
+
+    impl Drop for Running {
+        fn drop(&mut self) {
+            let mut started = self.0.lock().unwrap();
+            let at = started.iter().position(|at| *at == self.1).unwrap();
+            started.swap_remove(at);
+        }
+    }
+
+    /// Steps until no job works any more and what they brought is drawn.
+    #[track_caller]
+    pub(crate) fn settle<S>(h: &mut Harness<'_, S>) {
+        let started = started(&h.ctx);
+        let deadline = Instant::now() + Duration::from_secs(90);
+        let mut quiet = 0;
+        // What one job brought can start the next one a frame later.
+        while quiet < 3 {
+            let running = started.lock().unwrap().clone();
+            h.run_steps(1);
+            if running.is_empty() {
+                quiet += 1;
+                continue;
+            }
+            quiet = 0;
+            assert!(Instant::now() < deadline, "these still work: {running:?}");
+            std::thread::sleep(Duration::from_millis(5));
         }
     }
 }

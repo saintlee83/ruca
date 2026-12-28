@@ -17,6 +17,8 @@ fn wait(h: &mut Harness<'_, Chat>, label: &str) {
         h.run_steps(2);
         std::thread::sleep(Duration::from_millis(5));
     }
+    // The store has what a button did before the window knows, and until then no button works.
+    crate::job::calm::settle(h);
 }
 
 #[test]

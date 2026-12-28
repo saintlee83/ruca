@@ -1,6 +1,6 @@
 use super::*;
 use crate::markdown::events;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 /// The document as HTML. Whatever tag is in it was made by [`shape`].
 fn drawn(text: &str) -> String {
@@ -318,6 +318,25 @@ fn any_mixture_of_tags_and_markdown_stays_well_formed() {
     }
 }
 
+/// How long this thread worked so far, without its waits for a processor on a busy machine.
+#[cfg(unix)]
+fn worked() -> Duration {
+    let mut time = libc::timespec {
+        tv_sec: 0,
+        tv_nsec: 0,
+    };
+    // SAFETY: `time` is a valid place for the answer.
+    let answer = unsafe { libc::clock_gettime(libc::CLOCK_THREAD_CPUTIME_ID, &mut time) };
+    assert_eq!(answer, 0);
+    Duration::new(time.tv_sec as u64, time.tv_nsec as u32)
+}
+
+#[cfg(windows)]
+fn worked() -> Duration {
+    static BEGAN: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+    BEGAN.get_or_init(std::time::Instant::now).elapsed()
+}
+
 #[test]
 fn large_and_deep_documents_are_read_quickly() {
     let deep = |start: &str, end: &str| start.repeat(20_000) + "text" + &end.repeat(20_000);
@@ -335,10 +354,10 @@ fn large_and_deep_documents_are_read_quickly() {
         "<details>\n\n# a\n\n</details>\n\n".repeat(10_000),
         format!("<details>\n\n{}", "> ".repeat(500) + "a"),
     ] {
-        let began = Instant::now();
+        let began = worked();
         sound(&text);
-        let took = began.elapsed();
-        // The unoptimized build of a busy machine. It takes a small part of this.
+        let took = worked() - began;
+        // The unoptimized build. It takes a small part of this.
         assert!(
             took < Duration::from_secs(20),
             "{took:?} for {}",

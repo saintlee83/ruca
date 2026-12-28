@@ -352,7 +352,7 @@ fn unlisted(file: &File) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::state::Settings;
+    use crate::{job::calm::settle, state::Settings};
     use egui_kittest::{
         Harness,
         kittest::{NodeT, Queryable},
@@ -417,18 +417,6 @@ mod tests {
             );
         settle(&mut h);
         h
-    }
-
-    /// Steps until the files in view are read.
-    fn settle(h: &mut Harness<'static, Pane>) {
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
-        h.run_steps(3);
-        while (h.state().files.page.as_ref()).is_some_and(|page| page.reading()) {
-            assert!(std::time::Instant::now() < deadline, "never read");
-            std::thread::sleep(std::time::Duration::from_millis(3));
-            h.step();
-        }
-        h.run_steps(3);
     }
 
     fn go(h: &mut Harness<'static, Pane>, file: &str) {

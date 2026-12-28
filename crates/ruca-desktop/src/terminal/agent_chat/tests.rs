@@ -39,7 +39,7 @@ fn paint(app: Desktop) -> Window {
         .with_size(egui::vec2(1560., 820.))
         .build_state(|ctx, app: &mut Desktop| app.show(ctx), app);
     configure_style(&h.ctx);
-    h.run_steps(4);
+    crate::job::calm::settle(&mut h);
     h
 }
 

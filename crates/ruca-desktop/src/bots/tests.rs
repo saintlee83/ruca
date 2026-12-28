@@ -87,11 +87,18 @@ pub(super) fn setup(root: &Path) -> io::Result<(Window, PathBuf, PathBuf, Uuid, 
     register(&app, &paths[0], AUTOMATIONS)?;
     let mut h = paint(app);
     wait(&mut h, |h| h.state().bot_list.rows.len() == 2);
+    // What is read of the workspaces moves the bots below them.
+    crate::job::calm::settle(&mut h);
     Ok((h, paths[0].clone(), paths[1].clone(), one, two))
 }
 
 pub(super) fn pressed(h: &mut Window, label: &str) {
-    h.run_steps(2);
+    crate::job::calm::settle(h);
+    pressed_at_once(h, label);
+}
+
+/// The same while something is still read.
+pub(super) fn pressed_at_once(h: &mut Window, label: &str) {
     let pos = h.get_by_label(label).rect().center();
     for pressed in [true, false] {
         h.input_mut().events.push(egui::Event::PointerMoved(pos));

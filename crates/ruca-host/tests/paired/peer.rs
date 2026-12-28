@@ -105,7 +105,8 @@ impl Peer {
         ))
     }
     pub(super) async fn recv(&mut self) -> Result<Value> {
-        tokio::time::timeout(Duration::from_secs(4), self.next_frame()).await?
+        // As long as `call` waits: what comes can be the answer to a request like its own.
+        tokio::time::timeout(Duration::from_secs(15), self.next_frame()).await?
     }
     async fn next_frame(&mut self) -> Result<Value> {
         let frame = self
