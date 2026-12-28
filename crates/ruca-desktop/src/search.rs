@@ -26,9 +26,9 @@ use std::ffi::OsStr;
 use std::io;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
+use std::sync::{Arc, Weak};
 use std::time::{Duration, Instant};
 use unicode_normalization::{UnicodeNormalization, is_nfc};
 
@@ -135,12 +135,49 @@ fn regular<'a>(
         .filter_map(move |entry| entry.path().strip_prefix(root).ok().map(Path::to_owned))
 }
 
-/// The files of the workspace, and whether the list was cut short. Ends once nobody wants it.
-fn files(root: &Path, wanted: &Wanted) -> (Vec<PathBuf>, bool) {
+/// The names of a workspace. A million of them take long to free, so many are left to a worker,
+/// whoever held them last.
+pub(crate) struct Names<T: Send + 'static>(Vec<T>);
+
+impl<T: Send> From<Vec<T>> for Names<T> {
+    fn from(names: Vec<T>) -> Self {
+        Self(names)
+    }
+}
+
+impl<T: Send> Default for Names<T> {
+    fn default() -> Self {
+        Self(vec![])
+    }
+}
+
+impl<T: Send> std::ops::Deref for Names<T> {
+    type Target = [T];
+
+    fn deref(&self) -> &[T] {
+        &self.0
+    }
+}
+
+impl<T: Send> Drop for Names<T> {
+    fn drop(&mut self) {
+        if self.len() > 10_000 {
+            let names = std::mem::take(&mut self.0);
+            // Without a thread they are freed here.
+            let _ = std::thread::Builder::new().spawn(move || drop(names));
+        }
+    }
+}
+
+/// A list of names, and whether it was cut short.
+type Listing = (Names<PathBuf>, bool);
+
+/// The files of the workspace. Ends once nobody wants them.
+fn files(root: &Path, wanted: &Wanted) -> Listing {
     let mut walk = walk(root).take_while(|_| wanted.still());
     let files: Vec<PathBuf> = walk.by_ref().take(MAX_FILES).collect();
     let partial = walk.next().is_some();
-    (files, partial)
+    (files.into(), partial)
 }
 
 /// A name as it is compared: small letters, and composed as a keyboard types them. macOS keeps
@@ -308,41 +345,28 @@ fn globs(patterns: &[String]) -> io::Result<Option<Gitignore>> {
 pub struct QuickOpen {
     pub query: String,
     root: PathBuf,
-    /// The listing in flight; a finished job must not be asked again.
-    listing: Option<Job<(Vec<PathBuf>, bool)>>,
-    files: Arc<Vec<PathBuf>>,
-    /// The workspace holds more files than are listed.
-    partial: bool,
+    /// The list of files that `shown` is from.
+    listing: Weak<()>,
     /// The workspace's files opened lately, the latest first: Orca lists them first.
     recent: Vec<PathBuf>,
     /// The rows for a text, and whether the files were listed by then.
     shown: Latest<(String, bool), Shown>,
-    /// The listing goes on as long as the palette is open.
-    _open: Arc<()>,
 }
 
 impl QuickOpen {
-    /// Opens the palette and lists the workspace's files on a worker thread.
-    pub fn start(ctx: &egui::Context, workspace: PathBuf, recent: Vec<PathBuf>) -> Self {
-        let (root, folder) = (workspace.clone(), workspace.clone());
+    pub fn new(workspace: PathBuf, recent: Vec<PathBuf>) -> Self {
         // Closed tabs remember files deleted or renamed since.
         let (inside, mut there) = (workspace.clone(), recent.clone());
         let there = reach::within(&workspace, move || {
             there.retain(|path| inside.join(path).is_file());
             there
         });
-        let recent = there.unwrap_or(recent);
-        let (open, wanted) = Wanted::new();
-        let list = move || Ok(files(&workspace, &wanted));
         Self {
             query: String::new(),
-            root,
-            listing: Some(Job::on(ctx, &folder, list)),
-            files: Arc::default(),
-            partial: false,
-            recent,
+            root: workspace,
+            listing: Weak::new(),
+            recent: there.unwrap_or(recent),
             shown: Latest::default(),
-            _open: open,
         }
     }
 }
@@ -445,18 +469,20 @@ pub enum Finder {
     Explorer,
 }
 
-/// A workspace's files listed and searched off the UI thread, for the + menu, the page of an empty
-/// workspace and the Explorer.
+/// A workspace's files listed and searched off the UI thread, for Go to File, the + menu, the page
+/// of an empty workspace and the Explorer.
 pub struct FileList {
     pub root: PathBuf,
-    job: Option<Job<(Vec<PathBuf>, bool)>>,
-    pub files: Arc<Vec<PathBuf>>,
+    job: Option<Job<Listing>>,
+    pub(crate) files: Arc<Names<PathBuf>>,
     /// The workspace holds more files than were listed.
     partial: bool,
+    /// Why they could not be listed.
+    failed: Option<String>,
     /// For each finder, what answers a query, the best so many of them.
     found: HashMap<Finder, Latest<(String, usize), Found>>,
     /// The listing goes on as long as this list is kept.
-    _kept: Arc<()>,
+    kept: Arc<()>,
 }
 
 impl FileList {
@@ -468,8 +494,9 @@ impl FileList {
             root,
             files: Arc::default(),
             partial: false,
+            failed: None,
             found: HashMap::new(),
-            _kept: kept,
+            kept,
         }
     }
 
@@ -481,6 +508,7 @@ impl FileList {
     pub fn poll(&mut self) {
         if let Some(result) = self.job.as_ref().and_then(Job::poll) {
             self.job = None;
+            self.failed = result.as_ref().err().map(io::Error::to_string);
             let (files, partial) = result.unwrap_or_default();
             (self.files, self.partial) = (Arc::new(files), partial);
             self.found.clear();
@@ -1255,14 +1283,18 @@ impl Desktop {
         let Some(palette) = &mut self.quick_open else {
             return;
         };
-        if let Some(result) = palette.listing.as_ref().and_then(Job::poll) {
-            palette.listing = None;
-            match result {
-                Ok((files, partial)) => {
-                    (palette.files, palette.partial) = (Arc::new(files), partial);
-                }
-                Err(e) => self.error = Some(e.to_string()),
-            }
+        if self.plus_files.as_ref().map(|f| &f.root) != Some(&palette.root) {
+            self.plus_files = Some(FileList::start(ctx, palette.root.clone()));
+        }
+        let names = self.plus_files.as_mut().expect("started above");
+        names.poll();
+        if let Some(why) = names.failed.take() {
+            self.error = Some(why);
+        }
+        // Rows of a list before this one can name files that are gone.
+        let list = Arc::downgrade(&names.kept);
+        if !palette.listing.ptr_eq(&list) {
+            (palette.listing, palette.shown) = (list, Latest::default());
         }
         let key = ctx.input(|i| {
             [Key::Enter, Key::ArrowUp, Key::ArrowDown]
@@ -1273,12 +1305,9 @@ impl Desktop {
         let QuickOpen {
             query,
             root,
-            listing,
-            files,
-            partial,
+            listing: _,
             recent,
             shown,
-            _open,
         } = palette;
         let (chosen, closed) = controls::palette(
             ctx,
@@ -1299,9 +1328,9 @@ impl Desktop {
                     return place.into_iter().collect();
                 }
                 let before = shown.known().map(|((text, _), _)| text.clone());
-                let question = (query.to_owned(), listing.is_none());
+                let question = (query.to_owned(), !names.loading());
                 let current = shown.ask(ctx, question, key, || {
-                    let (root, files) = (root.clone(), files.clone());
+                    let (root, files) = (root.clone(), names.files.clone());
                     let (recent, query) = (recent.clone(), query.to_owned());
                     move |wanted: &Wanted| {
                         let (name, place) = target(&files, &query);
@@ -1353,7 +1382,7 @@ impl Desktop {
                         )
                     });
                 }
-                if *partial {
+                if names.partial {
                     rows.push(controls::PaletteRow {
                         section: Some("Files"),
                         ..controls::PaletteRow::new(NAMES_CUT, "Enter a full path to open another")
@@ -1378,7 +1407,8 @@ impl Desktop {
             let place = if *text == palette.query {
                 *place
             } else {
-                target(&palette.files, &palette.query).1
+                let names = self.plus_files.as_ref()?;
+                target(&names.files, &palette.query).1
             };
             Some((palette.root.clone(), path.clone(), place))
         });
@@ -2195,7 +2225,8 @@ mod tests {
 
     fn files(root: &Path) -> (Vec<PathBuf>, bool) {
         let (_kept, asked) = Wanted::new();
-        super::files(root, &asked)
+        let (files, partial) = super::files(root, &asked);
+        (files.to_vec(), partial)
     }
 
     fn matches(files: &[PathBuf], query: &str, limit: usize) -> Vec<PathBuf> {
@@ -2299,14 +2330,16 @@ mod tests {
         let workspace = h.state().workspace.clone().unwrap();
         fs::write(workspace.join("kept.rs"), "")?;
         let recent = vec!["gone.rs".into(), "kept.rs".into()];
-        let mut palette = QuickOpen::start(&h.ctx, workspace, recent);
+        let mut palette = QuickOpen::new(workspace.clone(), recent);
         assert_eq!(palette.recent, [PathBuf::from("kept.rs")]);
         // A listing that still runs has not missed anything yet.
         let (go, wait) = std::sync::mpsc::channel::<()>();
-        palette.listing = Some(Job::start(&h.ctx, move || {
+        let mut names = FileList::start(&h.ctx, workspace);
+        names.job = Some(Job::start(&h.ctx, move || {
             let _ = wait.recv();
-            Ok((vec!["kept.rs".into()], true))
+            Ok((vec!["kept.rs".into()].into(), true))
         }));
+        h.state_mut().plus_files = Some(names);
         palette.query = "nothing".into();
         h.state_mut().quick_open = Some(palette);
         h.run_steps(3);
@@ -2493,7 +2526,7 @@ mod tests {
             .map(|n| format!("app/{:02}/mod{n}.rs", n % 40).into())
             .collect();
         names.extend(["web/zoom.ts", "zoom", ".github/zoom.yml", &decomposed].map(Into::into));
-        let files = Arc::new(names);
+        let files = Arc::new(Names::from(names));
         let ctx = egui::Context::default();
         let mut list = FileList::start(&ctx, "/w".into());
         (list.job, list.files) = (None, files.clone());
@@ -2521,6 +2554,26 @@ mod tests {
         while !list.find(&ctx, Finder::Explorer, "zoom", 5, true).1 {}
         let (found, current) = list.find(&ctx, Finder::CreateMenu, "nothing", 5, false);
         assert!(current && found.unwrap().paths.is_empty());
+    }
+
+    #[test]
+    fn many_names_are_freed_on_another_thread_whoever_held_them_last() {
+        struct Name(mpsc::Sender<std::thread::ThreadId>);
+        impl Drop for Name {
+            fn drop(&mut self) {
+                let _ = self.0.send(std::thread::current().id());
+            }
+        }
+        for (count, here) in [(3, true), (10_001, false)] {
+            let (tell, freed) = mpsc::channel();
+            let names: Vec<_> = (0..count).map(|_| Name(tell.clone())).collect();
+            drop(tell);
+            drop(Arc::new(Names::from(names)));
+            let threads: Vec<_> = freed.iter().collect();
+            assert_eq!(threads.len(), count);
+            let me = std::thread::current().id();
+            assert!(threads.iter().all(|id| (*id == me) == here));
+        }
     }
 
     #[test]

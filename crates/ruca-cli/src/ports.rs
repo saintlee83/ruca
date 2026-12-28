@@ -70,7 +70,7 @@ fn stop(
     let projects = store.list()?;
     let owned = rows.iter().any(|r| {
         r.cwd.starts_with(root) && r.cwd.ancestors().take_while(|p| *p != root).all(|p| {
-            p.file_name().is_some_and(|name| name != ".git")
+            p.file_name().is_some_and(|name| !ruca_workspace::spelling::is_git(name))
                 && !projects.iter().any(|project| project.path == p)
                 && matches!(std::fs::symlink_metadata(p.join(".git")), Err(e) if e.kind() == io::ErrorKind::NotFound)
         })

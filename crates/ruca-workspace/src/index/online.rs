@@ -144,6 +144,17 @@ impl Online {
         }
     }
 
+    /// Waits for the login shell, which the Git that is to follow needs.
+    pub(super) fn await_shell(&self) -> io::Result<()> {
+        self.show(Some(Work {
+            server: true,
+            said: "".into(),
+        }));
+        let read = crate::git::await_shell(|| self.stopped());
+        self.show(None);
+        read
+    }
+
     /// Runs a `cmd` that asks a server until it ends or is stopped with whatever it started.
     pub(super) fn finish(&self, cmd: Command, said: &Heard) -> io::Result<ExitStatus> {
         let ended = self.run(cmd, std::slice::from_ref(said), true, None);

@@ -218,10 +218,12 @@ impl Chat {
             }
             Action::Goal if rest.eq_ignore_ascii_case("clear") => {
                 self.goal_mode = false;
+                self.picks();
                 self.exit_goal(sessions);
             }
             Action::Goal => {
                 self.goal_mode = true;
+                self.picks();
                 let ends = rest.is_empty();
                 self.prompt = rest;
                 self.return_pasted();

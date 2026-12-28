@@ -168,7 +168,7 @@ impl Service {
             ensure!(
                 !path
                     .components()
-                    .any(|c| c.as_os_str().eq_ignore_ascii_case(".git")
+                    .any(|c| ruca_workspace::spelling::is_git(c.as_os_str())
                         || c.as_os_str().eq_ignore_ascii_case("agent-runtimes")),
                 "Choose a user installation outside application-managed runtimes"
             );

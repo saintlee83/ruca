@@ -380,7 +380,7 @@ fn full_and_failed_transfers_never_submit_a_draft_or_read_an_extra_image() -> io
     assert!(!used.load(Ordering::Acquire));
     assert!(draft(&h, 0).pending.is_none());
     assert_eq!(draft(&h, 0).composer(), "not submitted");
-    h.get_by_label_contains("at most four images");
+    h.get_by_label_contains("at most 10 images");
     h.get_all_by_label("Remove the image")
         .last()
         .unwrap()
@@ -819,11 +819,11 @@ fn copied_files_are_attached_once_and_text_or_a_picture_beside_them_keeps_its_pl
     assert_eq!(saved[1].0.name, "Pasted image.png");
 
     // The limits are those of a drop.
-    let event = copied(&h, &[files[0].clone(), files[0].clone(), files[0].clone()]);
+    let event = copied(&h, &vec![files[0].clone(); super::super::MAX - 1]);
     h.input_mut().events.push(event);
     h.run_steps(4);
-    h.get_by_label_contains("at most four images");
-    assert_eq!(draft(&h, 0).pictures.draft.len(), 4);
+    h.get_by_label_contains("at most 10 images");
+    assert_eq!(draft(&h, 0).pictures.draft.len(), 10);
     Ok(())
 }
 

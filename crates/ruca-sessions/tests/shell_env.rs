@@ -280,3 +280,90 @@ fn exercise() -> io::Result<()> {
     assert!(!stored(&state)?);
     Ok(())
 }
+
+#[test]
+fn a_login_shell_that_says_nothing_leaves_the_usual_folders() -> io::Result<()> {
+    if env::var_os("RUCA_SHELL_FALLBACK_FIXTURE").is_some() {
+        return without_a_shell();
+    }
+    let root = tempfile::tempdir()?;
+    let dir = root.path().canonicalize()?;
+    fs::create_dir_all(dir.join(".local/bin"))?;
+    let shell = r#"#!/bin/sh
+[ -e "$HOME/works" ] || exit 1
+export PATH="$HOME/shell-bin" SSH_AUTH_SOCK=/agent
+eval "$2"
+"#;
+    for (path, text) in [
+        (dir.join("shell"), shell),
+        (dir.join(".local/bin/opencode2"), "#!/bin/sh\n"),
+    ] {
+        fs::write(&path, text)?;
+        program::executable(&path)?;
+        // As above, for macOS.
+        Command::new(&path).env("HOME", &dir).output()?;
+    }
+    let output = Command::new(env::current_exe()?)
+        .env_clear()
+        .env("RUCA_SHELL_FALLBACK_FIXTURE", "1")
+        .env("HOME", &dir)
+        .env("SHELL", dir.join("shell"))
+        .env("RUCA_HOME", dir.join("state"))
+        .env("PATH", "bin::/own-bin:/usr/bin")
+        .current_dir(&dir)
+        .args([
+            "--exact",
+            "a_login_shell_that_says_nothing_leaves_the_usual_folders",
+            "--nocapture",
+        ])
+        .output()?;
+    let said = [output.stdout, output.stderr].concat();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&said)
+    );
+    Ok(())
+}
+
+fn without_a_shell() -> io::Result<()> {
+    let dir = env::current_dir()?;
+    let path = || -> Vec<_> {
+        let search = ruca_terminal::agents::search_path().unwrap();
+        env::split_paths(&search).collect()
+    };
+    let agent = || {
+        let git = ruca_workspace::git_program(&dir);
+        let mut set = git.get_envs().filter(|(name, _)| *name == "SSH_AUTH_SOCK");
+        set.find_map(|(_, value)| value.map(ToOwned::to_owned))
+    };
+    assert!(Provider::OpenCode.executable().is_err());
+    // It waits for the reading, whose failure adds the folder.
+    shell_env::read(|| {});
+    assert!(Provider::OpenCode.executable().is_ok());
+    assert!(matches!(settled(), Status::Failed(_)));
+    assert!(shell_env::take_fresh());
+    let usual = path();
+    // The system's come first, and none that depends on where a program runs.
+    assert_eq!(usual[..2], [Path::new("/own-bin"), Path::new("/usr/bin")]);
+    for folder in ["/opt/homebrew/bin", "/usr/local/bin"].map(Path::new) {
+        assert!(usual.iter().any(|dir| dir == folder), "{usual:?}");
+    }
+    assert!(usual.contains(&dir.join(".local/bin")));
+    assert!(usual.iter().all(|dir| dir.is_absolute()));
+    assert_eq!(agent(), None);
+
+    // What the shell says takes the place of that, and stays when it fails later.
+    let own = [dir.join("shell-bin"), "/own-bin".into(), "/usr/bin".into()];
+    fs::write(dir.join("works"), "")?;
+    shell_env::read(|| {});
+    assert_eq!(settled(), Status::Read);
+    assert_eq!(path(), own);
+    assert_eq!(agent().as_deref(), Some("/agent".as_ref()));
+    fs::remove_file(dir.join("works"))?;
+    shell_env::read(|| {});
+    assert!(matches!(settled(), Status::Failed(_)));
+    assert_eq!(path(), own);
+    assert_eq!(agent().as_deref(), Some("/agent".as_ref()));
+    Ok(())
+}

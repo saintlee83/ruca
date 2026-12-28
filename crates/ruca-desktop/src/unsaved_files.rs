@@ -77,6 +77,8 @@ pub(crate) struct Keeper {
     notice: Option<String>,
     failed: Option<store::Failed>,
     asking: bool,
+    /// The one text that the user is asked about.
+    deleting: Option<Arc<Kept>>,
 }
 
 impl Keeper {
@@ -92,6 +94,7 @@ impl Keeper {
             notice: None,
             failed: None,
             asking: false,
+            deleting: None,
             worker,
         };
         match store::read(keeper.worker.folder()) {
@@ -226,6 +229,12 @@ impl Keeper {
         for kept in gone {
             self.worker.remove(kept.names().cloned());
         }
+    }
+
+    /// Deletes this one text.
+    fn delete(&mut self, gone: &Arc<Kept>) {
+        self.left.retain(|left| !Arc::ptr_eq(left, gone));
+        self.worker.remove(gone.names().cloned());
     }
 
     fn switch(&mut self, on: bool) {
@@ -426,6 +435,8 @@ impl Desktop {
 
     pub(crate) fn unsaved_file_settings(&mut self, ui: &mut egui::Ui) {
         let keeper = &mut self.unsaved_files;
+        // Its files wait there with their text, or for their tab to be opened.
+        let open = self.explorer.as_ref().map(|explorer| &*explorer.path);
         let folder = keeper.worker.folder().to_owned();
         group(ui, "Unsaved files", |ui| {
             let mut on = keeper.on;
@@ -456,9 +467,44 @@ impl Desktop {
                     if ui.small_button("Copy text").clicked() {
                         toast::copy(ui.ctx(), String::from(kept.text.clone()), "text");
                     }
+                    if open == Some(Path::new(&kept.workspace)) {
+                        return;
+                    }
+                    let delete = ui.small_button("Delete…");
+                    let name = format!("Delete unsaved text of {}", file.display());
+                    controls::name(&delete, &name);
+                    if delete.clicked() {
+                        keeper.deleting = Some(kept.clone());
+                    }
                 });
             }
         });
+        if let Some(kept) = keeper.deleting.clone() {
+            let when = match &*crate::chat::ago(kept.written_ms, crate::sidebar::now_ms()) {
+                "now" => "just now".to_owned(),
+                ago => format!("{ago} ago"),
+            };
+            let body = format!(
+                "This deletes the unsaved text of {}, last typed {when}. It is stored nowhere else, and this cannot be undone. The file itself, if it is still there, stays as it is.",
+                Path::new(&kept.workspace).join(&kept.path).display(),
+            );
+            // Another program can have had Ruca open its workspace meanwhile.
+            let there = open != Some(Path::new(&kept.workspace))
+                && keeper.left.iter().any(|left| Arc::ptr_eq(left, &kept));
+            let answer = controls::confirm_always(
+                ui.ctx(),
+                "unsaved-file-delete",
+                "Delete this unsaved text?",
+                &body,
+                "Delete",
+            );
+            if answer.is_some() || !there {
+                keeper.deleting = None;
+            }
+            if there && matches!(answer, Some(controls::Answer::Confirm { .. })) {
+                keeper.delete(&kept);
+            }
+        }
         if !keeper.asking {
             return;
         }

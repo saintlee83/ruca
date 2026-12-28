@@ -182,6 +182,9 @@ fn run(path: &Path, args: &[&str]) -> io::Result<()> {
 
 /// Runs a Git that asks a server.
 fn run_with(path: &Path, args: &[&str], online: Option<&Online>) -> io::Result<()> {
+    if let Some(online) = online {
+        online.await_shell()?;
+    }
     run_by(path, args, |mut cmd, said| match online {
         Some(online) => online.finish(cmd, said),
         None => cmd.status(),
@@ -377,6 +380,7 @@ fn fetch_one(
     patience: Patience,
     online: &Online,
 ) -> io::Result<()> {
+    online.await_shell()?;
     let _mutation = super::activity::begin_in(profile, path)?;
     let args = [
         "fetch",

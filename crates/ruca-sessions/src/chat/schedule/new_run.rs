@@ -33,7 +33,7 @@ pub(in crate::chat) fn start_wait(own_worktree: bool) -> u64 {
     if own_worktree {
         10 * 60 * 1000
     } else {
-        START_WAIT.as_millis() as u64
+        LATEST_START.as_millis() as u64
     }
 }
 

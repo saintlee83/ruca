@@ -33,8 +33,13 @@ fn shell(name: &str) -> Option<OsString> {
     WINDOW.get()?(name).filter(|value| !value.is_empty())
 }
 
+/// Returns once the login shell was read, if this is the window and it is being read.
+pub(crate) fn await_shell() {
+    shell("SSH_AUTH_SOCK");
+}
+
 /// A variable of this process, else the login shell's: an app started from the Dock has few.
-pub(super) fn variable(name: &str) -> Option<OsString> {
+pub(crate) fn variable(name: &str) -> Option<OsString> {
     env::var_os(name)
         .filter(|value| !value.is_empty())
         .or_else(|| shell(name))

@@ -217,6 +217,7 @@ pub fn plan(path: &Path, online: &Online) -> io::Result<Plan> {
     })?;
     let destination = format!("refs/heads/{target}");
     let args = ["ls-remote", "--symref", "--", whom, "HEAD", &destination];
+    online.await_shell()?;
     let listed = asked(path, &args, |cmd, said| online.finish(cmd, said))?;
     let find = |name: &str| {
         let mut rows = listed.lines().filter_map(|row| row.split_once('\t'));
