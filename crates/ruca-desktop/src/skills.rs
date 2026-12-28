@@ -2,6 +2,7 @@
 //! each a folder with a SKILL.md.
 mod codex_plugins;
 mod installs;
+mod named;
 pub(crate) mod offers;
 pub(crate) mod places;
 mod plugin_sources;
@@ -43,7 +44,8 @@ pub(crate) struct Skill {
     pub file: PathBuf,
     /// The same file with every link on the way followed.
     real: PathBuf,
-    /// The Claude or Codex plugin that brings it, when it is not in a skills folder.
+    /// The Claude or Codex plugin, or the Gemini extension, that brings it, when it is not in a
+    /// skills folder.
     plugin: Option<String>,
     /// When its SKILL.md last changed, in milliseconds since the epoch.
     updated: Option<u64>,
@@ -169,16 +171,22 @@ fn discover(own: &Own, workspace: Option<&Path>) -> Listing {
         let places = own.places(agent, &project).into_iter();
         places.map(move |place| (agent, place))
     });
-    let mut places: Vec<_> = places.collect();
-    // One of the user's own that the project links to stays the user's.
-    places.sort_by_key(|(_, place)| place.confined);
-    for (agent, place) in places {
+    let places = places.map(|(agent, place)| {
         let folder = place.path();
-        let level = place.confined.then_some(&place.base);
-        if let Some(level) = level.filter(|level| !found.levels.contains(level)) {
+        (agent, folder, place.confined.then_some(place.base))
+    });
+    let named = AGENTS.into_iter().flat_map(|agent| {
+        let named = named::folders(own, agent, &project).into_iter();
+        named.map(move |named| (agent, named.folder, named.level))
+    });
+    let mut places: Vec<_> = places.chain(named).collect();
+    // One of the user's own that the project links to stays the user's.
+    places.sort_by_key(|(.., level)| level.is_some());
+    for (agent, folder, level) in places {
+        if let Some(level) = level.as_ref().filter(|level| !found.levels.contains(level)) {
             found.levels.push(level.clone());
         }
-        let level = level.map(|level| &**level);
+        let level = level.as_deref();
         match agent {
             Provider::Claude => collect(&folder, agent, level, None, &mut found),
             _ => collect_nested(&folder, agent, level, &mut found),
@@ -324,8 +332,10 @@ fn listing(own: &Own, workspace: Option<&Path>) -> Listing {
     let codex = codex.map_or_else(Vec::new, |at| codex_plugins::folders(&at, workspace));
     let claude = claude.into_iter().map(|found| (Provider::Claude, found));
     let codex = codex.into_iter().map(|found| (Provider::Codex, found));
-    for (agent, (plugin, folder)) in claude.chain(codex) {
-        // A Claude plugin can name a folder of skills or that of a single one. For Codex each
+    let gemini = named::extensions(own, workspace).into_iter();
+    let gemini = gemini.map(|found| (Provider::Gemini, found));
+    for (agent, (plugin, folder)) in claude.chain(codex).chain(gemini) {
+        // A Claude plugin can name a folder of skills or that of a single one. For the others each
         // folder is a skill already.
         if !read(&folder, agent, None, Some(&plugin), &mut found) && agent == Provider::Claude {
             collect(&folder, agent, None, Some(&plugin), &mut found);
@@ -505,6 +515,10 @@ impl Skills {
             .is_some_and(|(place, _)| place.as_deref() == workspace);
         // One asked for while another runs may miss what just changed, so it replaces that one.
         if now || (stale && !running) {
+            // The login shell is read after the start, and the user can choose more of its variables.
+            if !cfg!(test) {
+                self.own = Own::found();
+            }
             let (own, place) = (self.own.clone(), workspace.map(Path::to_owned));
             let scanned = place.clone();
             let job = Job::start(ctx, move || Ok(listing(&own, scanned.as_deref())));
@@ -841,10 +855,13 @@ impl Desktop {
     }
 }
 
-/// Where a skill comes from: the agents that look there, or the plugin that brings it.
+/// Where a skill comes from: the agents that look there, or the plugin or extension that brings it.
 fn source(skill: &Skill) -> String {
     let agents = agent_names(&skill.agents);
     match &skill.plugin {
+        Some(name) if skill.agents.first() == Some(&Provider::Gemini) => {
+            format!("{agents} extension · {name}")
+        }
         Some(plugin) => format!("{agents} plugin · {plugin}"),
         None => agents,
     }

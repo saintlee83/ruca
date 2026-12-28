@@ -7,6 +7,10 @@ use std::{
 };
 use tempfile::tempdir;
 
+#[cfg(unix)]
+#[path = "../../ruca-sessions/tests/fixtures/program.rs"]
+mod program;
+
 fn orca(root: &Path, cwd: &Path, args: &[&str]) -> Output {
     Command::new(env!("CARGO_BIN_EXE_ruca"))
         .args(args)
@@ -173,7 +177,6 @@ fn current_and_exec_select_the_innermost_registered_workspace_after_a_project_mo
 #[cfg(unix)]
 #[test]
 fn agent_prompt_is_a_single_literal_argument_and_exit_status_reaches_the_caller() {
-    use std::os::unix::fs::PermissionsExt;
     let temp = tempdir().unwrap();
     let root = canonical_path(temp.path()).unwrap();
     let agent = root.join("codex");
@@ -182,7 +185,7 @@ fn agent_prompt_is_a_single_literal_argument_and_exit_status_reaches_the_caller(
         "#!/bin/sh\n[ \"$#\" -eq 2 ] && [ \"$1\" = -- ] || exit 99\nprintf '%s' \"$2\"\nexit 37\n",
     )
     .unwrap();
-    fs::set_permissions(&agent, fs::Permissions::from_mode(0o700)).unwrap();
+    crate::program::executable(&agent).unwrap();
     json(orca(
         &root,
         &root,
@@ -339,7 +342,6 @@ fn index_commands_preserve_literal_paths_working_changes_and_git_hooks() {
     );
     #[cfg(unix)]
     {
-        use std::os::unix::fs::PermissionsExt;
         let hooks = repo.join(".git/hooks");
         fs::create_dir_all(&hooks).unwrap();
         assert!(
@@ -349,7 +351,7 @@ fn index_commands_preserve_literal_paths_working_changes_and_git_hooks() {
         );
         let hook = hooks.join("pre-commit");
         fs::write(&hook, "#!/bin/sh\nexit 1\n").unwrap();
-        fs::set_permissions(&hook, fs::Permissions::from_mode(0o700)).unwrap();
+        crate::program::executable(&hook).unwrap();
         json(run(&["git", "stage", "--json", literal]));
         assert!(!run(&["git", "commit", "-m", "must fail"]).status.success());
         assert_eq!(git(&["rev-list", "--count", "HEAD"]).stdout, b"1\n");

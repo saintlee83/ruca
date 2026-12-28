@@ -127,11 +127,21 @@ pub(crate) fn tell_address(link: Response, href: &str) -> Response {
 
 /// Draws a text that belongs to no folder here, such as a comment on GitHub.
 pub(crate) fn text(ui: &mut Ui, cache: &mut CommonMarkCache, text: &str) {
+    searched(ui, cache, text, false);
+}
+
+/// The same, with all of its sections open if one is searched for in it.
+pub(crate) fn searched(
+    ui: &mut Ui,
+    cache: &mut CommonMarkCache,
+    text: &str,
+    unfold: bool,
+) -> Response {
     let page = Page {
         id: ui.id().with(text),
         site: Site::Elsewhere,
         first: 0,
-        unfold: false,
+        unfold,
     };
     cache.render_link = Some(|ui: &mut Ui, href: &str, label: LayoutJob| {
         if chat::web_link(href) {
@@ -145,8 +155,9 @@ pub(crate) fn text(ui: &mut Ui, cache: &mut CommonMarkCache, text: &str) {
             ui.label(label).on_hover_text(href);
         }
     });
-    page.show(ui, cache, text);
+    let shown = page.show(ui, cache, text);
     cache.render_link = None;
+    shown
 }
 
 /// The line that opens and closes a section of a document.

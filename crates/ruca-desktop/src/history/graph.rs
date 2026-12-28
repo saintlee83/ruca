@@ -13,6 +13,10 @@ use std::{
     collections::BTreeSet,
     io,
     path::{Path, PathBuf},
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
     time::{Duration, Instant},
 };
 
@@ -38,6 +42,16 @@ const STUCK: &str = "Could not load more commits.";
 /// What a reading of the list found, None where nothing moved, and when the next look can begin.
 /// The worker tells that: nobody collects what it found while the tab is away.
 type Read = (io::Result<Option<Page>>, Instant);
+
+/// Ends the Git of a reading that nobody waits for any more.
+#[derive(Default)]
+struct Stop(Arc<AtomicBool>);
+
+impl Drop for Stop {
+    fn drop(&mut self) {
+        self.0.store(true, Ordering::Relaxed);
+    }
+}
 
 enum Request {
     Select(String),
@@ -71,6 +85,11 @@ pub(crate) struct Graph {
     /// A look for branches or a checkout that moved since the list was read, which nothing shows,
     /// or a reading that goes further down. With how many commits it reads.
     following: Option<(Job<Read>, usize)>,
+    /// Of the reading begun last: there is one at a time.
+    stop: Stop,
+    /// How wide the column of the lanes is. Older commits can have more lanes, and it stays then:
+    /// what is read must not move while the list is scrolled.
+    lanes: Option<f32>,
     /// Something changed since the last look.
     stale: bool,
     /// When the next look can begin.
@@ -110,6 +129,8 @@ impl Graph {
             listed: Default::default(),
             listing: None,
             following: None,
+            stop: Default::default(),
+            lanes: None,
             stale: false,
             rested: Instant::now(),
             near: false,
@@ -144,11 +165,13 @@ impl Graph {
 
     /// Reads the list anew, or only if something is not as it was `seen`. Always from the top:
     /// Git draws the lanes, and where one goes on depends on all commits above.
-    fn look(&self, ctx: &egui::Context, limit: usize, seen: Option<u64>) -> Job<Read> {
+    fn look(&mut self, ctx: &egui::Context, limit: usize, seen: Option<u64>) -> Job<Read> {
         let (path, scope) = (self.path.clone(), self.scope.clone());
+        self.stop = Stop::default();
+        let stop = self.stop.0.clone();
         Job::on(ctx, &self.path, move || {
             let began = Instant::now();
-            let page = history::list_changed(&path, &scope, limit, seen);
+            let page = history::list_changed(&path, &scope, limit, seen, Some(&stop));
             Ok((page, Instant::now() + REST * began.elapsed()))
         })
     }
@@ -364,6 +387,7 @@ impl Graph {
         self.scope = scope;
         self.clear();
         self.limit = LIMIT;
+        self.lanes = None;
         self.offset = egui::Vec2::ZERO;
         self.before_search = None;
         self.requested_parent = None;

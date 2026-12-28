@@ -3,7 +3,7 @@
 use super::{command, current_head, file::valid_path, root};
 use crate::{
     Changes,
-    changes::{bounded_output, complete_patch, output_up_to},
+    changes::{bounded_output, complete_patch, output_until},
     invalid,
     spelling::AS_NAMED,
 };
@@ -13,6 +13,7 @@ use std::{
     io,
     path::Path,
     process::{Command, Stdio},
+    sync::atomic::AtomicBool,
 };
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -183,11 +184,12 @@ pub fn head(worktree: &Path) -> io::Result<Head> {
 /// The commits of `scope` as a graph. A chosen branch or tag that is gone drops out of it, and
 /// with the last of them all are listed.
 pub fn list(worktree: &Path, scope: &Scope, limit: usize) -> io::Result<Page> {
-    list_changed(worktree, scope, limit, None).map(Option::unwrap_or_default)
+    list_changed(worktree, scope, limit, None, None).map(Option::unwrap_or_default)
 }
 
 /// [`list`], or None where the branches, the tags and the checkout are those that the last page
-/// has `seen`.
+/// has `seen`. It fails once `stop` is set, and Git ends with it: in a large repository that goes
+/// through all commits before it says anything.
 ///
 /// Values passed to log are full object IDs from the live local ref list.
 /// Never accept arbitrary revspecs from the filter.
@@ -196,6 +198,7 @@ pub fn list_changed(
     scope: &Scope,
     limit: usize,
     seen: Option<u64>,
+    stop: Option<&AtomicBool>,
 ) -> io::Result<Option<Page>> {
     if !(1..=MOST).contains(&limit) {
         return Err(invalid(format!("Choose between 1 and {MOST} commits.")));
@@ -296,7 +299,7 @@ pub fn list_changed(
         }
     }
     log.arg("--");
-    let text = output_up_to(&mut log, TEXT)?;
+    let text = output_until(&mut log, TEXT, stop)?;
     page.truncated |= text.truncated;
     let mut count = 0;
     for line in complete_lines(&text) {

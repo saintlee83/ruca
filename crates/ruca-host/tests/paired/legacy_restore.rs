@@ -1,7 +1,6 @@
 use super::{peer::Peer, *};
 use ruca_sessions::{Store as Sessions, Uuid};
 use serde_json::json;
-use std::os::unix::fs::PermissionsExt;
 
 #[tokio::test]
 async fn legacy_restore_refusal_retains_the_source_and_concurrent_retry_starts_one_provider_pty()
@@ -15,7 +14,7 @@ async fn legacy_restore_refusal_retains_the_source_and_concurrent_retry_starts_o
         &program,
         "#!/bin/sh\ntest -t 0 && test -t 1 && printf 'fixture %s %s\\n' \"$1\" \"$2\"\n",
     )?;
-    fs::set_permissions(&program, fs::Permissions::from_mode(0o700))?;
+    crate::program::executable(&program)?;
     let source = Uuid::new_v4();
     let thread = Uuid::new_v4();
     let link = home.path().join("runtime.link");

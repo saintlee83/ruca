@@ -473,9 +473,8 @@ async fn paired_create_uses_an_exact_local_grant_and_an_isolated_checkout() -> R
         &[("--resolve-worktree-parent", &p.path)],
     )?;
     let hook = p.path.join(".git/hooks/post-checkout");
-    use std::os::unix::fs::PermissionsExt;
     fs::write(&hook, b"#!/bin/sh\ntouch hook-ran\nexit 1\n")?;
-    fs::set_permissions(&hook, fs::Permissions::from_mode(0o700))?;
+    crate::program::executable(&hook)?;
     let mut peer = super::peer::Peer::open(&link).await?;
     let method = "worktree.create";
     let raw = serde_json::json!({"repo":format!("id:{}",p.runtime_id()),"name":"chosen","baseBranch":sha,"displayName":"chosen","displayNameKind":"user","noParent":false,"runHooks":false,"activate":false,"envParentWorkspace":p.path,"cliProvenanceRequest":{}});

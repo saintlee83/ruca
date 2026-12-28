@@ -61,6 +61,9 @@ mod open_files;
 mod picker;
 mod plugins;
 mod ports;
+#[cfg(all(test, unix))]
+#[path = "../../ruca-sessions/tests/fixtures/program.rs"]
+mod program;
 mod provision;
 mod pulls;
 mod rail;
@@ -5685,13 +5688,12 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn the_agent_launch_picker_finds_sets_up_and_opens_an_agent_as_a_chat() -> io::Result<()> {
-        use std::os::unix::fs::PermissionsExt;
         let root = tempfile::tempdir()?;
         let bin = root.path().join("bin");
         std::fs::create_dir(&bin)?;
         for name in ["claude", "codex"] {
             std::fs::write(bin.join(name), "#!/bin/sh\n")?;
-            std::fs::set_permissions(bin.join(name), std::fs::Permissions::from_mode(0o755))?;
+            crate::program::executable(bin.join(name))?;
         }
         let mut harness = window(root.path())?;
         let app = harness.state_mut();
@@ -5821,12 +5823,11 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn a_bot_is_made_from_a_template_and_renamed() -> io::Result<()> {
-        use std::os::unix::fs::PermissionsExt;
         let root = tempfile::tempdir()?;
         let bin = root.path().join("bin");
         std::fs::create_dir(&bin)?;
         std::fs::write(bin.join("codex"), "#!/bin/sh\n")?;
-        std::fs::set_permissions(bin.join("codex"), std::fs::Permissions::from_mode(0o755))?;
+        crate::program::executable(bin.join("codex"))?;
         let mut harness = window(root.path())?;
         harness.state_mut().installed_agents = ruca_terminal::agents::installed_on(bin.as_os_str());
         harness.run_steps(2);
@@ -5903,12 +5904,11 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn an_automation_is_made_from_a_template() -> io::Result<()> {
-        use std::os::unix::fs::PermissionsExt;
         let root = tempfile::tempdir()?;
         let bin = root.path().join("bin");
         std::fs::create_dir(&bin)?;
         std::fs::write(bin.join("codex"), "#!/bin/sh\n")?;
-        std::fs::set_permissions(bin.join("codex"), std::fs::Permissions::from_mode(0o755))?;
+        crate::program::executable(bin.join("codex"))?;
         let mut harness = window(root.path())?;
         let app = harness.state_mut();
         app.installed_agents = ruca_terminal::agents::installed_on(bin.as_os_str());
@@ -6345,13 +6345,12 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn an_agent_opens_as_a_chat_when_the_settings_say_so() -> io::Result<()> {
-        use std::os::unix::fs::PermissionsExt;
         let root = tempfile::tempdir()?;
         let bin = root.path().join("bin");
         std::fs::create_dir(&bin)?;
         for name in ["claude", "codex"] {
             std::fs::write(bin.join(name), "#!/bin/sh\n")?;
-            std::fs::set_permissions(bin.join(name), std::fs::Permissions::from_mode(0o755))?;
+            crate::program::executable(bin.join(name))?;
         }
         let mut harness = window(root.path())?;
         let app = harness.state_mut();
@@ -6390,13 +6389,12 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn settings_choose_the_agents_the_menus_offer_and_the_default() -> io::Result<()> {
-        use std::os::unix::fs::PermissionsExt;
         let root = tempfile::tempdir()?;
         let bin = root.path().join("bin");
         std::fs::create_dir(&bin)?;
         for name in ["claude", "codex"] {
             std::fs::write(bin.join(name), "#!/bin/sh\n")?;
-            std::fs::set_permissions(bin.join(name), std::fs::Permissions::from_mode(0o755))?;
+            crate::program::executable(bin.join(name))?;
         }
         let mut harness = window(root.path())?;
         let app = harness.state_mut();
@@ -6521,14 +6519,13 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn a_file_saved_by_hand_is_formatted_by_its_project_s_program() -> io::Result<()> {
-        use std::os::unix::fs::PermissionsExt;
         let root = tempfile::tempdir()?;
         let mut harness = window(root.path())?;
         let folder = root.path().join("project");
         std::fs::write(folder.join("plain.md"), "as typed")?;
         let program = root.path().join("upper");
         std::fs::write(&program, "#!/bin/sh\ntr a-z A-Z\n")?;
-        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755))?;
+        crate::program::executable(&program)?;
         let project = harness.state().projects[0].clone();
 
         // The settings page's Save chooses the program; one with no files to format is refused.
@@ -7549,7 +7546,6 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn the_source_control_agent_writes_the_commit_message() -> io::Result<()> {
-        use std::os::unix::fs::PermissionsExt;
         let root = tempfile::tempdir()?;
         let repo = root.path().join("repo");
         std::fs::create_dir(&repo)?;
@@ -7573,7 +7569,7 @@ mod tests {
         std::fs::create_dir(&bin)?;
         let script = "#!/bin/sh\ncat >/dev/null\nprintf '```\\nKeep the second value\\n```\\n'\n";
         std::fs::write(bin.join("claude"), script)?;
-        std::fs::set_permissions(bin.join("claude"), std::fs::Permissions::from_mode(0o755))?;
+        crate::program::executable(bin.join("claude"))?;
 
         let store = Store::new(root.path().join("state"));
         store.add(&repo)?;

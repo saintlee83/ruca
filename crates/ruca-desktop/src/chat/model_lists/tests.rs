@@ -3,14 +3,14 @@ use crate::chat::Chat;
 use egui::accesskit::Role;
 use egui_kittest::{Harness, kittest::Queryable};
 use ruca_sessions::chat::codex::Selection;
-use std::{fs, io, os::unix::fs::PermissionsExt, path::Path};
+use std::{fs, io, path::Path};
 
 type Window = Harness<'static, Chat>;
 
 /// A program that stands in for an agent and runs `script` in the profile.
 pub(crate) fn agent(path: &Path, script: &str) -> io::Result<Program> {
     fs::write(path, format!("#!/bin/sh\n{script}\n"))?;
-    fs::set_permissions(path, fs::Permissions::from_mode(0o700))?;
+    crate::program::executable(path)?;
     Ok(Program {
         executable: path.to_owned(),
         env: vec![],

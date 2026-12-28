@@ -210,7 +210,6 @@ async fn active_terminal_selects_only_live_registered_interactive_sessions() -> 
 #[tokio::test]
 async fn process_inspection_uses_launch_identity_and_rechecks_native_process_birth() -> Result<()> {
     use ruca_remote::RuntimeRequest;
-    use std::os::unix::fs::PermissionsExt;
     let tmp = tempdir()?;
     let work = tmp.path().join("project");
     let profile = tmp.path().join("profile");
@@ -231,7 +230,7 @@ async fn process_inspection_uses_launch_identity_and_rechecks_native_process_bir
         &program,
         "#!/bin/sh\necho PRIVATE_OUTPUT\nsleep 90 &\nwait\n",
     )?;
-    fs::set_permissions(&program, fs::Permissions::from_mode(0o700))?;
+    crate::program::executable(&program)?;
     let sessions = Sessions::at(&profile)?;
     let pty = Running(sessions.start(
         &work,
