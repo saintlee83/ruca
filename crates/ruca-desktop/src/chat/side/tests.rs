@@ -1,6 +1,6 @@
 use super::*;
 use crate::chat::{
-    drafts::tests::{body, restart, toggle},
+    drafts::tests::{body, restart},
     fork::tests::desktop,
     picker::Offered,
     rewind::tests::{Fixture, Window, wait},
@@ -457,7 +457,6 @@ fn a_side_chat_takes_no_key_from_a_palette() -> io::Result<()> {
 #[test]
 fn the_saved_draft_goes_with_the_question_and_never_with_a_later_one() -> io::Result<()> {
     let (mut h, f, path) = desktop()?;
-    toggle(&mut h);
     let own = Tab::Conversation(f.id, String::new()).key();
     let write = |h: &mut App, text: &str| {
         let tabs = h.state_mut().benches.get_mut(&path).unwrap();

@@ -237,6 +237,7 @@ impl Store {
             before_terminal: None,
             observe_pressure: false,
             attended: false,
+            draft: vec![],
         })
     }
 

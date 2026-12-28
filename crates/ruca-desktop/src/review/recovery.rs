@@ -121,6 +121,10 @@ pub(super) struct Actions {
 }
 
 impl Actions {
+    pub fn written(&self) -> bool {
+        !self.message.trim().is_empty()
+    }
+
     pub fn park(&mut self) {
         self.details = false;
         self.fix = false;

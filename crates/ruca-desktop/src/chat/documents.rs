@@ -2,6 +2,7 @@
 //! draft chip until the user chooses an explicit workspace reference or
 //! reviews and approves including its UTF-8 text in this message.
 
+mod kept;
 mod source;
 use super::{Job, Store, Uuid, Workspace, controls, egui, hidden, pictures::media::text::Text};
 use crate::icons::Icon;
@@ -114,11 +115,15 @@ struct Pick {
     source: Source,
     approved: Option<Permission>,
     checking: Option<Job<Checked>>,
+    /// How it was to be sent before it came back, until that is chosen again.
+    again: Option<kept::Chosen>,
 }
 
 #[derive(Default)]
 struct Bucket {
     owner: Option<Id>,
+    /// The folder of the files that are named without one.
+    folder: PathBuf,
     items: Vec<Pick>,
 }
 
@@ -140,6 +145,7 @@ impl From<Copy> for Pick {
             source,
             approved: Some(permission),
             checking: None,
+            again: None,
         }
     }
 }
@@ -364,6 +370,7 @@ impl Documents {
             source,
             approved,
             checking: None,
+            again: None,
         });
         Ok(())
     }
@@ -484,6 +491,7 @@ impl Documents {
                     source: Source::Pasted { id, text },
                     approved: None,
                     checking: Some(read),
+                    again: None,
                 });
             }
         }
@@ -603,13 +611,19 @@ impl Documents {
             if !files.is_empty() {
                 self.notice = Some("The destination changed. Choose your files again.".into());
             }
-            self.active = Bucket { owner, items: held };
+            let folder = to.map(|to| to.workspace.cwd.to_owned());
+            self.active = Bucket {
+                owner,
+                folder: folder.unwrap_or_default(),
+                items: held,
+            };
             self.review = None;
             self.restore = None;
         }
+        self.choose_again(ctx, to);
         for item in &mut self.active.items {
             if let Some(result) = item.checking.as_ref().and_then(Job::poll) {
-                item.checking = None;
+                (item.checking, item.again) = (None, None);
                 match result {
                     Ok((source, approval, removed)) => {
                         (item.source, item.approved) = (source, Some(approval));
@@ -733,7 +747,7 @@ impl Documents {
                         Action::Paste(permission) => item.approved = Some(permission),
                         Action::Reference => {
                             self.notice = None;
-                            item.approved = None;
+                            (item.approved, item.again) = (None, None);
                             let source = item.source.clone();
                             let root = to.root();
                             item.checking = Some(Job::start(ui.ctx(), move || {
@@ -743,7 +757,7 @@ impl Documents {
                         }
                         Action::Copy => {
                             self.notice = None;
-                            item.approved = None;
+                            (item.approved, item.again) = (None, None);
                             let (source, sessions) = (item.source.clone(), to.sessions.clone());
                             let root = source.root(to);
                             item.checking = Some(Job::start(ui.ctx(), move || {

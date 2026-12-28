@@ -33,6 +33,7 @@ mod missing;
 mod naming_mark;
 pub(crate) mod project_badges;
 mod recent_tabs;
+mod records;
 pub(crate) mod saves;
 pub(crate) mod sleeping;
 mod states;
@@ -4000,9 +4001,13 @@ impl Desktop {
             if let Some(Prompt::Delete(_, Some(force), along)) = &mut self.prompt
                 && let Some(ended) = force.poll(ctx, &held, along)
             {
+                let records = std::mem::take(&mut along.records);
                 self.prompt = None;
                 match ended {
-                    Ok(gone) => self.force_deleted(ctx, &path, gone),
+                    Ok(gone) => {
+                        self.force_deleted(ctx, &path, gone);
+                        self.delete_records(ctx, &[path], records);
+                    }
                     Err(failed) => self.script_failed(ctx, path, failed),
                 }
                 return;
@@ -4117,16 +4122,8 @@ impl Desktop {
                         ui.monospace(plan.workspace.path.display().to_string());
                         along.show_back(ui);
                         if plan.removable && force.is_none() {
-                            let stay = match along.also() {
-                                Some(_) => "Its commits stay",
-                                None => "Its branch and commits stay",
-                            };
-                            quiet(
-                                ui,
-                                format!(
-                                    "The checkout is removed from disk. {stay} in the repository."
-                                ),
-                            );
+                            let stay = along.stay();
+                            quiet(ui, format!("The checkout is removed from disk.{stay}"));
                             if !held.terminals.is_empty() {
                                 quiet(ui, deletion::stopped(held.terminals.len()));
                             }
@@ -4564,7 +4561,14 @@ impl Desktop {
         self.forget_workspace(path);
         let _ = self.fill_now(path);
         // Only after the checkout is gone: a refused removal leaves its sessions running.
+        self.chat_panes.remove(path);
+        self.chat_text.forget(path, None, None);
         if let Some(tabs) = self.benches.remove(path) {
+            for tab in &tabs.list {
+                if let Tab::Draft(id) = tab {
+                    self.chat_text.forget(path, None, Some(*id));
+                }
+            }
             for terminal in tabs.terminals().flat_map(|split| split.leaves()) {
                 if !terminal.ended {
                     let _ = terminal.stop();

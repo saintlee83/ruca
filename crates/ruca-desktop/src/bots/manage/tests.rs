@@ -186,6 +186,15 @@ fn a_change_to_several_items_names_the_ones_that_failed_and_keeps_them_checked()
         pressed(&mut h, label);
     }
     shown(&mut h, "2 selected");
+    let asked = crate::unsent::tests::asked;
+    assert!(asked(&h).is_empty());
+    let homes = &mut h.state_mut().bot_list.panel.homes;
+    homes
+        .values_mut()
+        .for_each(|home| home.bulk.note = "Later".into());
+    assert_eq!(asked(&h), ["Note on a bot’s items"]);
+    let homes = &mut h.state_mut().bot_list.panel.homes;
+    homes.values_mut().for_each(|home| home.bulk.note.clear());
     click(&mut h, "Move to");
     let waiting = h.get_by_role_and_label(Role::Button, "Waiting");
     assert!(waiting.accesskit_node().is_disabled());

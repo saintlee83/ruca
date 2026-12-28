@@ -72,6 +72,13 @@ impl Document {
         }
     }
 
+    /// Whether nothing changed since it came back with this text.
+    pub(crate) fn is_as(&self, kept: &Kept) -> bool {
+        self.path.to_str() == Some(&kept.path)
+            && self.text.stamp() == kept.text.stamp()
+            && self.format == kept.format
+    }
+
     /// The text on disk that the edits lead back to.
     pub(crate) fn saved(&self) -> &str {
         &self.saved

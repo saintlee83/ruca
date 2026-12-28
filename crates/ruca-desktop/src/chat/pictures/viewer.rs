@@ -254,12 +254,16 @@ impl Viewer {
                 ui.painter().rect_filled(rect, 7.0, theme.wash(0.045));
                 match photo {
                     Load::Failed(error) => {
+                        let (text, gone) = super::failure(error);
                         ui.painter().text(
                             rect.center(),
                             egui::Align2::CENTER_CENTER,
-                            error,
+                            text,
                             theme::sans(13.0),
-                            theme.destructive,
+                            match gone {
+                                true => theme.muted_foreground,
+                                false => theme.destructive,
+                            },
                         );
                     }
                     Load::Reading(_) => crate::motion::Spinner::new()

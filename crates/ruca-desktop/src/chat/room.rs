@@ -1,6 +1,7 @@
 //! A bot group's room: the owner's posts, each member's answer, and one composer for them all.
 //! A room keeps its own draft and requests, so a late reply can only reach the room that asked.
 mod audience;
+mod draft;
 #[cfg(test)]
 mod tests;
 
@@ -221,6 +222,7 @@ pub(crate) struct Room {
     read_error: Option<String>,
     earlier: Option<Job<Posts>>,
     draft: String,
+    slot: super::drafts::Slot,
     reply_to: Option<u64>,
     sending: Option<(Uuid, Job<Sent>)>,
     unconfirmed: Option<Uuid>,
@@ -266,6 +268,7 @@ impl Room {
             read_error: None,
             earlier: None,
             draft: String::new(),
+            slot: Default::default(),
             reply_to: None,
             sending: None,
             unconfirmed: None,
@@ -378,6 +381,7 @@ impl Room {
     fn sent(&mut self, post: Post) {
         self.posts.insert(post.sequence, post);
         self.draft.clear();
+        self.slot.clear();
         self.pictures.sent(None, true);
         self.documents.sent(None, true);
         self.find.stale();
@@ -605,12 +609,14 @@ impl Room {
                 return;
             }
         };
-        let request = Uuid::new_v4();
+        // The members the owner saw: the store refuses the post if they changed since.
+        let revision = current.group.revision;
+        self.keep_draft();
+        let (request, receipt) = (self.request(), self.slot.ticket());
         let mut message = groups::Message {
             group: self.group,
             room: Some(self.room),
-            // The members the owner saw: the store refuses the post if they changed since.
-            revision: current.group.revision,
+            revision,
             request,
             text: self.draft.clone(),
             audience: if ids.is_empty() {
@@ -644,7 +650,14 @@ impl Room {
                 Ok(match composed() {
                     Ok((text, pictures, copies)) => {
                         message.text = text;
-                        deliver(&store, message, (&pictures, &copies), &worker)
+                        if let Some(receipt) = &receipt {
+                            receipt.settle();
+                        }
+                        let sent = deliver(&store, message, (&pictures, &copies), &worker);
+                        if let (Some(receipt), Sent::Posted(_)) = (&receipt, &sent) {
+                            receipt.accepted();
+                        }
+                        sent
                     }
                     Err(error) => Sent::Refused(error.to_string()),
                 })
@@ -719,11 +732,13 @@ impl Room {
             .frame(Frame::new().inner_margin(Margin::symmetric(16, 10)))
             .show_separator_line(false);
         if self.current.is_some() {
+            self.restore_draft(ui, workspace.drafts, to);
             dock.show_inside(ui, |ui| {
                 controls::column(ui, style.width, |ui| {
                     self.composer(ui, to, pane, viewing, replies)
                 })
             });
+            self.keep_draft();
         }
         if self.find.open {
             let source = find::Source::Room(self.group, self.room);
@@ -1061,6 +1076,7 @@ impl Room {
         if let Some(notice) = &self.notice {
             ui.colored_label(p.destructive, notice);
         }
+        self.slot.status(ui);
         self.documents.notice(ui);
         if let Some(post) = self.reply_to {
             ui.horizontal(|ui| {

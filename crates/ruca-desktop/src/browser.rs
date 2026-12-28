@@ -679,6 +679,26 @@ pub(crate) struct Pages {
     notes: HashMap<Uuid, Vec<annotate::Note>>,
 }
 
+#[cfg(target_os = "macos")]
+impl Browser {
+    /// Adds the page with notes that no agent has yet.
+    pub(crate) fn unsent(&self, places: &mut Vec<String>) {
+        let page = self.annotate.unsent();
+        places.extend(page.map(|page| crate::unsent::titled("Notes on a web page", page)));
+    }
+}
+
+#[cfg(target_os = "macos")]
+impl Pages {
+    pub(crate) fn unsent(&self, places: &mut Vec<String>) {
+        for page in self.open.values() {
+            page.unsent(places);
+        }
+        let closed = self.notes.values().filter_map(annotate::unsent);
+        places.extend(closed.map(|page| crate::unsent::titled("Notes on a web page", page)));
+    }
+}
+
 impl Pages {
     pub fn open(&mut self, id: Uuid) -> &mut Browser {
         self.open.entry(id).or_insert_with(|| {

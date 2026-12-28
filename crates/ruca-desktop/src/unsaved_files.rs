@@ -145,15 +145,14 @@ impl Keeper {
             let mut open = before.remove(&doc.id);
             if let Some(kept) = doc.kept.take() {
                 self.left.retain(|left| !Arc::ptr_eq(left, &kept));
-                // Its file was renamed before a frame saw it.
-                let moved = doc.path.to_str() != Some(&kept.path);
+                // It was edited or its file renamed before a frame saw it.
                 open = Some(Open {
                     // Another window can have the same text. Each writes its own.
                     name: store::name(),
                     replaces: kept.names().cloned().collect(),
                     seen: doc.state(),
                     changed: now,
-                    since: moved.then_some(now),
+                    since: (!doc.is_as(&kept)).then_some(now),
                     next: now,
                 });
             }

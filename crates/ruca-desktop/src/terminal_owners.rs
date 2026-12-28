@@ -1,7 +1,7 @@
 //! OSC 7 may put a new pane in a directory that is itself a workspace.
 //! The pane stays on its original strip, including through a restart.
 use crate::{Desktop, split::Split, state::SavedTab};
-use ruca_sessions::{Info, Store, Uuid};
+use ruca_sessions::{Info, State, Store, Uuid};
 use ruca_workspace::simplified_path;
 use std::{
     collections::{BTreeMap, HashMap},
@@ -89,6 +89,29 @@ impl Owners {
                     .max_by_key(|(path, split)| (*split, simplified_path(path) != cwd))
                     .map(|(path, _)| path.as_path())
             })
+    }
+
+    /// Every strip that shows this terminal or was saved with it.
+    fn strips(&self, id: Uuid) -> impl Iterator<Item = &Path> {
+        let saved = self.saved.get(&id).into_iter().flatten();
+        let saved = saved.map(|(path, _)| path);
+        self.open
+            .get(&id)
+            .into_iter()
+            .chain(saved)
+            .map(PathBuf::as_path)
+    }
+
+    pub(crate) fn placed(&self, id: Uuid) -> bool {
+        self.strips(id).next().is_some()
+    }
+
+    /// Whether no other workspace has this terminal in its strip, and it has ended or stops with
+    /// this one.
+    pub(crate) fn only_in(&self, info: &Info, workspace: &Path) -> bool {
+        let here = |path: &Path| simplified_path(path) == simplified_path(workspace);
+        let ended = matches!(info.state, State::Exited | State::Stopped | State::Failed);
+        (ended || self.placed(info.id)) && self.strips(info.id).all(here)
     }
 
     pub(crate) fn includes(

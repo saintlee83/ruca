@@ -84,9 +84,9 @@ impl Lease {
         (self.held, self.refresh) = (false, Instant::now());
     }
 
-    fn save(&mut self, message: String) -> io::Result<()> {
+    fn save(&mut self, message: String, draft: Vec<Uuid>) -> io::Result<()> {
         self.maintain()?;
-        self.store.chats()?.attended().queue_edit_held(
+        self.store.chats()?.of_draft(draft).queue_edit_held(
             self.chat,
             self.item,
             self.revision,
@@ -397,12 +397,12 @@ impl Chat {
             Action::Delete(index) => return self.unqueue(ctx, sessions, index),
             Action::Save => {
                 let edit = self.editing.as_mut().ok_or_else(changed)?;
-                let message = edit.message();
+                let (message, draft) = (edit.message(), edit.slot.sends());
                 edit.lease
                     .as_mut()
                     .filter(|lease| lease.chat == chat)
                     .ok_or_else(changed)?
-                    .save(message)?;
+                    .save(message, draft)?;
                 edit.slot.clear();
                 self.editing = None;
             }

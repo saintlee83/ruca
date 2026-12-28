@@ -192,6 +192,10 @@ pub(super) struct Edit {
 }
 
 impl Edit {
+    pub(super) fn changed(&self) -> bool {
+        self.now != self.before
+    }
+
     pub(super) fn new(title: &str, description: &str, done_means: &str) -> Self {
         let before = [title, description, done_means].map(str::to_owned);
         Self {
@@ -295,6 +299,10 @@ pub(super) struct Bulk {
 }
 
 impl Bulk {
+    pub(super) fn written(&self) -> bool {
+        !self.note.trim().is_empty()
+    }
+
     /// True once a change has ended. What failed stays checked, with the note for another try.
     pub(super) fn poll(&mut self) -> bool {
         let Some((sent, result)) = self

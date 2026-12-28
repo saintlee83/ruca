@@ -17,7 +17,7 @@ const REST: Duration = Duration::from_millis(if cfg!(test) { 0 } else { 250 });
 /// The same for one that was waited for in vain.
 const LONG_REST: Duration = Duration::from_secs(15);
 
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct Revision {
     bytes: u64,
     modified: Option<SystemTime>,
