@@ -360,13 +360,15 @@ impl Review {
                 let done =
                     seen.and_then(|seen| commit(&store, &folder, item, &seen, &said, online));
                 let ended = matches!(&done, Err(e) if e.kind() == io::ErrorKind::Interrupted);
+                // Also where the commit ended by itself just then.
+                let last = ended || online.stopped();
                 tell(match done {
                     Ok(()) => State::Done,
                     Err(error) if stopping::made(&error) => State::Done,
                     Err(error) if ended => State::Stopped(error.to_string()),
                     Err(error) => State::Failed(error.to_string()),
                 });
-                if ended {
+                if last {
                     break;
                 }
             }

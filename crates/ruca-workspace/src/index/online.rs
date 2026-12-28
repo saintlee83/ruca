@@ -45,6 +45,9 @@ pub struct Online {
     stopped: AtomicBool,
     /// The window closes: nothing waits for a server any more, and what changes files ends first.
     leaving: AtomicBool,
+    /// A Git did not end as it was asked to, and can have left its locks.
+    #[cfg(unix)]
+    git_killed: AtomicBool,
     wake: Option<Box<dyn Fn() + Send + Sync>>,
 }
 
@@ -85,6 +88,11 @@ impl Online {
     /// Whether a transfer is not to go on.
     pub fn stopped(&self) -> bool {
         self.stopped.load(Ordering::Relaxed) || self.leaving.load(Ordering::Relaxed)
+    }
+
+    #[cfg(unix)]
+    pub(super) fn git_killed(&self) -> bool {
+        self.git_killed.load(Ordering::Relaxed)
     }
 
     fn halted(&self, server: bool) -> bool {
@@ -136,7 +144,11 @@ impl Online {
             }
             if self.halted(server) {
                 #[cfg(unix)]
-                let gone = end(&mut child);
+                let gone = {
+                    let end = end(&mut child);
+                    self.git_killed.fetch_or(end.git_killed, Ordering::Relaxed);
+                    end.gone
+                };
                 #[cfg(not(unix))]
                 let gone = {
                     super::remote::stop(&mut child, super::remote::GRACE);

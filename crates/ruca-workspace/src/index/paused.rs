@@ -339,6 +339,23 @@ pub(super) fn reschedule(worktree: &Path) -> io::Result<()> {
     const LIST: &str = "rebase-merge/git-rebase-todo";
     let git = admin(worktree)?;
     let (done, list) = (git.text("rebase-merge/done"), git.text(LIST));
+    let put_back = |step: &str| {
+        let mut file = tempfile::NamedTempFile::new_in(git.dir.join("rebase-merge"))?;
+        writeln!(file, "{step}")?;
+        // As it is, with names that are no text.
+        file.write_all(&fs::read(git.dir.join(LIST))?)?;
+        file.persist(git.dir.join(LIST))?;
+        Ok(())
+    };
+    // These can be done twice, and without one the next commits go to another place.
+    if let Some(last) = done.lines().map(str::trim).rfind(|line| !line.is_empty())
+        && matches!(
+            word(last),
+            "label" | "l" | "reset" | "t" | "update-ref" | "u"
+        )
+    {
+        return put_back(last);
+    }
     let Some(last) = steps(&done).last().copied() else {
         return Ok(());
     };
@@ -365,12 +382,7 @@ pub(super) fn reschedule(worktree: &Path) -> io::Result<()> {
     if made || crate::local_base::ancestor(worktree, &id, "HEAD")? {
         return Ok(());
     }
-    let mut file = tempfile::NamedTempFile::new_in(git.dir.join("rebase-merge"))?;
-    writeln!(file, "{last}")?;
-    // As it is, with names that are no text.
-    file.write_all(&fs::read(git.dir.join(LIST))?)?;
-    file.persist(git.dir.join(LIST))?;
-    Ok(())
+    put_back(last)
 }
 
 /// The ways on that throw something away.

@@ -149,6 +149,24 @@ fn a_step_that_failed_for_another_reason_is_done_again() {
     assert_eq!(subjects(&path), "two one main base");
 }
 
+#[cfg(unix)]
+#[test]
+fn a_step_that_only_prepares_others_is_put_back_as_well() {
+    let (_dir, path) = repository(&["one"]);
+    git(&path, &["switch", "-q", "topic"]);
+    let editor = "sequence.editor=echo break >";
+    git(&path, &["-c", editor, "rebase", "-q", "-i", "main"]);
+    let file = |name: &str| path.join(".git/rebase-merge").join(name);
+    let pick = format!("pick {}\n", git(&path, &["rev-parse", "topic"]));
+    fs::write(file("done"), "break\nreset onto\n").unwrap();
+    fs::write(file("git-rebase-todo"), &pick).unwrap();
+    reschedule(&path).unwrap();
+    assert_eq!(
+        fs::read_to_string(file("git-rebase-todo")).unwrap(),
+        format!("reset onto\n{pick}")
+    );
+}
+
 #[test]
 fn a_command_between_the_commits_is_named() {
     let (_dir, path) = repository(&[]);
