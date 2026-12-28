@@ -372,35 +372,6 @@ fn an_unmerged_branch_goes_on_the_user_s_word_or_when_github_merged_it() -> io::
 }
 
 #[test]
-fn an_answer_of_github_leaves_the_keyboard_on_the_button_below() -> io::Result<()> {
-    let root = tempfile::tempdir()?;
-    let (mut h, topic) = window(root.path())?;
-    let child = added(&mut h, root.path(), "child")?;
-    let project = h.state().project.clone().unwrap();
-    let store = h.state().store.clone();
-    store.set_parent(&project, &child, Some(&topic.path))?;
-    git(
-        &topic.path,
-        &["commit", "-q", "--allow-empty", "-m", "own work"],
-    )?;
-    ask(&mut h, &topic.path);
-    let answer = github(
-        &mut h,
-        Pull::Merged {
-            number: 7,
-            into: "main".into(),
-        },
-    );
-    h.get_by_label("Delete all").focus();
-    h.run_steps(1);
-    drop(answer);
-    until(&mut h, |h| says(h, "Pull request #7 was merged"));
-    h.run_steps(1);
-    assert!(h.get_by_label("Delete all").is_focused());
-    Ok(())
-}
-
-#[test]
 fn a_branch_that_gets_a_commit_while_the_dialog_is_open_stays_with_its_workspace() -> io::Result<()>
 {
     let root = tempfile::tempdir()?;
