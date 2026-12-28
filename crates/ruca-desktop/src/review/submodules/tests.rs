@@ -462,6 +462,62 @@ fn discard_all_names_the_repositories_it_leaves_and_takes_the_rest() -> io::Resu
 }
 
 #[test]
+fn a_repository_that_was_not_known_as_one_yet_is_left_out_of_the_question() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let (parent, child) = repo(root.path())?;
+    fs::write(parent.join("scratch"), "text\n")?;
+    let store = Store::new(root.path().join("state"));
+    store.add(&parent)?;
+    let mut app = Desktop::new(store)?;
+    app.right_sidebar_open = true;
+    app.activity = Activity::SourceControl;
+    let mut h = Harness::builder()
+        .with_size(egui::vec2(1440., 1000.))
+        .build_state(|ctx, app: &mut Desktop| app.show(ctx), app);
+    crate::configure_style(&h.ctx);
+    wait(&mut h, "Expand unstaged submodule");
+    // As asked in the moment before that was found out.
+    let asked = |paths: &[&str]| Discard {
+        paths: paths.iter().map(PathBuf::from).collect(),
+        modified: vec![SUB.into()],
+        ..Default::default()
+    };
+    let (go, wait_for) = std::sync::mpsc::channel::<()>();
+    let review = &mut h.state_mut().review;
+    let (roots, nested) = (review.submodules.roots.clone(), BTreeSet::new());
+    review.submodules.identified = None;
+    let generation = review.status.generation;
+    let found = Job::start(&h.ctx, move || {
+        let _ = wait_for.recv();
+        Ok((roots, nested))
+    });
+    let review = &mut h.state_mut().review;
+    review.submodules.identifying = Some((generation, found));
+    review.discarding = Some(asked(&[SUB, "scratch"]));
+    h.run_steps(3);
+    assert!(h.get_by_label("Discard").accesskit_node().is_disabled());
+    go.send(()).unwrap();
+    crate::review::wait_for_discard(&mut h);
+    h.get_by_label_contains("repositories of their own: deps/lib one.");
+    h.get_by_label("Discard").click();
+    let until = Instant::now() + Duration::from_secs(60);
+    while parent.join("scratch").exists() {
+        h.run_steps(2);
+        assert!(Instant::now() < until, "scratch was not discarded");
+        std::thread::sleep(Duration::from_millis(12));
+    }
+    let kept = fs::read_to_string(child.join("file.txt"))?;
+    assert_eq!(kept, "working content\n");
+    // Alone it is no question at all.
+    crate::job::calm::settle(&mut h);
+    h.state_mut().review.discarding = Some(asked(&[SUB]));
+    h.run_steps(2);
+    assert!(h.state().review.discarding.is_none());
+    h.get_by_label_contains("Discard its changes there");
+    Ok(())
+}
+
+#[test]
 fn a_file_in_the_place_of_a_submodule_can_be_discarded() -> io::Result<()> {
     let root = tempfile::tempdir()?;
     let (parent, child) = repo(root.path())?;

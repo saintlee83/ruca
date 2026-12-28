@@ -697,6 +697,9 @@ struct Discard {
 const TOO_MANY: &str = "Nothing was discarded. Ruca discards up to 1,000 files at a time. Filter \
     the list, or use the button of a folder in the tree view.";
 
+const OWN_REPOSITORY: &str = "Nothing was discarded. What you chose is or is in a Git repository of \
+    its own. Discard its changes there.";
+
 /// Why the list can name more files than `git status`.
 const FILTER_OFF: &str = "This repository's configuration sets up a Git filter. Ruca does not start \
     it to look for changes, so files that use it can be listed here without a change. Discarding \
@@ -1588,6 +1591,21 @@ impl Review {
 
     /// Asks before changes are thrown away.
     fn discard_dialog(&mut self, ctx: &egui::Context, target: PanelTarget<'_>, store: &Store) {
+        // A row that came with the last status can be a repository, which is only being found out.
+        let looking = self.submodules.looking();
+        if let Some(discard) = &mut self.discarding
+            && discard.asking.is_none()
+            && discard.unfiltered.is_none()
+            && !looking
+            && let Some((_, status)) = &self.parsed
+        {
+            self.submodules.leave_out(discard, &status.unstaged);
+            if discard.paths.is_empty() {
+                self.discarding = None;
+                crate::toast::warning(ctx, OWN_REPOSITORY);
+                return;
+            }
+        }
         let Some(Discard {
             paths,
             kept,
@@ -1603,7 +1621,7 @@ impl Review {
             crate::toast::warning(ctx, TOO_MANY);
             return;
         }
-        if unfiltered.is_none() {
+        if unfiltered.is_none() && !looking {
             let asked = asking.get_or_insert_with(|| {
                 let (path, files) = (target.path().to_owned(), std::mem::take(modified));
                 Job::on(ctx, target.path(), move || {
