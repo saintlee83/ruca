@@ -373,6 +373,37 @@ fn a_bot_that_is_deleted_meanwhile_leaves_the_message_and_none_of_its_limits() -
 }
 
 #[test]
+fn a_model_is_gone_only_if_the_agent_always_lists_all_it_has() -> io::Result<()> {
+    use crate::chat::model_lists::{Offer, Source};
+    let root = tempfile::tempdir()?;
+    let sessions = ruca_sessions::Store::at(root.path())?;
+    let offer = |model: &str| Offer {
+        models: vec![(model.to_owned(), model.to_owned())].into(),
+        asking: false,
+        told: true,
+    };
+    for (provider, stays) in [(Provider::OpenCode, false), (Provider::Gemini, true)] {
+        let source = Source {
+            provider,
+            program: None,
+            bound: None,
+            effort_of: None,
+        };
+        let mut chat = Chat {
+            provider,
+            model: Some("chosen".into()),
+            ..Chat::default()
+        };
+        for listed in ["chosen", "other"] {
+            assert_eq!(chat.model.as_deref(), Some("chosen"));
+            chat.check_model(&Context::default(), &sessions, &source, &offer(listed));
+        }
+        assert_eq!(chat.model.is_some(), stays);
+    }
+    Ok(())
+}
+
+#[test]
 fn a_choice_that_comes_late_still_limits_what_was_chosen_meanwhile() -> io::Result<()> {
     let root = tempfile::tempdir()?;
     let mut h = window(root.path())?;

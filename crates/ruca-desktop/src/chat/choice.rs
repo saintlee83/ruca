@@ -300,7 +300,8 @@ impl Chat {
         source: &Source,
         offer: &Offer,
     ) {
-        if self.current.is_some() || self.setup.waits {
+        // Gemini lists fewer without a sign-in, so that one it leaves out is not gone.
+        if self.current.is_some() || self.setup.waits || self.provider == Provider::Gemini {
             return;
         }
         let Some(model) = &self.model else { return };

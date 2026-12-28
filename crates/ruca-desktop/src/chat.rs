@@ -1099,6 +1099,10 @@ impl Chat {
         } else {
             self.turns.last().is_some_and(is_active)
         };
+        // Read once: looking the programs up walks the whole PATH.
+        self.providers
+            .get_or_insert_with(|| available(&ruca_terminal::agents::installed_ids()));
+        let awaits = self.awaits_agent(workspace.drafts, cwd);
         let selected = self.list.iter().find(|c| Some(c.id) == self.current);
         let replyable = selected
             .is_some_and(|c| c.imported.is_none() && c.account.as_ref().is_none_or(|a| a.active));
@@ -1122,10 +1126,6 @@ impl Chat {
                 None => format!("{:?} · {short}", c.provider),
             }
         };
-        // Read once: looking the programs up walks the whole PATH.
-        self.providers
-            .get_or_insert_with(|| available(&ruca_terminal::agents::installed_ids()));
-        let awaits = self.awaits_agent(workspace.drafts, cwd);
         let providers = self.providers.as_deref().unwrap_or_default();
         // A new conversation starts with a provider that is there.
         if !awaits
