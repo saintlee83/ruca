@@ -133,11 +133,26 @@ mod tests {
         h.output().viewport_output[&egui::ViewportId::ROOT].repaint_delay
     }
 
+    /// What the session wrote and the window shows of it, and what asked for its last frames.
+    fn stands(h: &Window) -> String {
+        let pane = h.state().terminals().next().unwrap();
+        let written = pane.session.with(|session| session.transcript());
+        let written = written.map(|text| String::from_utf8_lossy(&text).into_owned());
+        format!(
+            "written {written:?}, shown {:?}, more to come: {}, error {:?}, next frame in {:?}, asked for by {:?}",
+            screen(h),
+            pane.session.behind(),
+            pane.error,
+            asks_for(h),
+            h.ctx.repaint_causes()
+        )
+    }
+
     /// Draws a frame only when one is asked for right now, as the window does.
     fn until(h: &mut Window, done: impl Fn(&Window) -> bool) {
         let limit = Instant::now() + Duration::from_secs(60);
         while !done(h) {
-            assert!(Instant::now() < limit);
+            assert!(Instant::now() < limit, "{}", stands(h));
             if h.ctx.has_requested_repaint() {
                 h.step();
             } else {
