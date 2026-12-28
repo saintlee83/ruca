@@ -181,7 +181,7 @@ impl Chats {
         turn: u64,
         sent: u64,
     ) -> io::Result<()> {
-        let sql = "SELECT EXISTS(SELECT 1 FROM turns WHERE chat=?1 AND (number<?2 AND created>?3
+        let sql = "SELECT EXISTS(SELECT 1 FROM turns WHERE chat=?1 AND (number<?2 AND max(created,coalesce(finished,created))>?3
             OR number>=?2 AND min(created,coalesce(finished,created))<?3))";
         let back: bool = self
             .db

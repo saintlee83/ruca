@@ -168,6 +168,23 @@ fn an_address_over_words_makes_a_link_of_them() {
     ] {
         assert_eq!(over(words, pasted), None, "{words:?} {pasted:?}");
     }
+    for (words, says) in [
+        ("<https://old.test>", "<https://old.test>"),
+        ("a ` b", "a ` b"),
+        ("`a` and `b", "`a` and `b"),
+        ("a <b title=\"", "a <b title=\""),
+        ("`Vec<T>[0]`", "Vec<T>[0]"),
+        ("`", "`"),
+        ("``", "``"),
+    ] {
+        let new = over(words, "https://a.test/").unwrap();
+        let links = read(&format!("{new} ` and \"> more"));
+        let [(true, to, said)] = &links[..] else {
+            panic!("{new} is {links:?}");
+        };
+        assert_eq!(to, "https://a.test/", "{new}");
+        assert!(said.starts_with(says), "{new} says {said}");
+    }
 }
 
 /// The links and pictures of a Markdown text: where each leads and what it says.
