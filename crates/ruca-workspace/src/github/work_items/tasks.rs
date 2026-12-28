@@ -746,23 +746,27 @@ mod tests {
     fn refused_searches_say_what_to_do() {
         let query = Query::parse(Kind::Issue, "created:soon").unwrap();
         let (_, reqs) = serve(
-            [422, 403, 429, 500].map(|code| (code, "{}".into())).into(),
+            [422, 403, 429, 500, 403]
+                .map(|code| (code, "{}".into()))
+                .into(),
             |origin| {
-                for (needle, kind) in [
-                    ("Check its filters", io::ErrorKind::InvalidInput),
-                    ("Wait a minute", io::ErrorKind::PermissionDenied),
-                    ("Wait a minute", io::ErrorKind::Other),
-                    ("HTTP 500", io::ErrorKind::Other),
+                let token = Some("fixture");
+                for (needle, kind, token) in [
+                    ("Check its filters", io::ErrorKind::InvalidInput, token),
+                    ("Wait a minute", io::ErrorKind::PermissionDenied, token),
+                    ("Wait a minute", io::ErrorKind::Other, token),
+                    ("HTTP 500", io::ErrorKind::Other, token),
+                    ("need a sign-in", io::ErrorKind::PermissionDenied, None),
                 ] {
                     let error = query
-                        .read_at(&format!("{origin}/repos/acme/tools"), 1, None)
+                        .read_at(&format!("{origin}/repos/acme/tools"), 1, token)
                         .unwrap_err();
                     assert!(error.to_string().contains(needle), "{error}");
                     assert_eq!(error.kind(), kind);
                 }
             },
         );
-        assert_eq!(reqs.len(), 4);
+        assert_eq!(reqs.len(), 5);
     }
 
     #[test]

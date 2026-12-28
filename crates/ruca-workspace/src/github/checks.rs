@@ -126,10 +126,20 @@ fn require_head(sha: &str) -> io::Result<()> {
 }
 
 pub fn read(path: &Path, number: u64, expected: Option<&str>) -> io::Result<Report> {
-    let (target, token) = instance::Target::select(path)?;
+    read_from(path, "origin", number, expected)
+}
+
+/// [`read`] for a pull request of the repository that `remote` is.
+pub fn read_from(
+    path: &Path,
+    remote: &str,
+    number: u64,
+    expected: Option<&str>,
+) -> io::Result<Report> {
+    let selected = instance::Target::for_remote(path, remote)?;
     let api = details::Api::for_target(
-        &target,
-        token.as_deref(),
+        &selected.target,
+        selected.token.as_deref(),
         std::time::Duration::from_secs(30 * 34),
     )?;
     observe_with(&api, number, expected, View::Owner)

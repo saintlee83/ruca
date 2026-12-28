@@ -96,7 +96,7 @@ fn a_setup_script_that_is_started_again_still_has_its_variables() -> io::Result<
     std::fs::write(workspace.join("print.sh"), "printf '<%s>' \"$ROOT\"\n")?;
     let script = ["/bin/sh".into(), "print.sh".into()];
     let variables = vec![("ROOT".into(), "a 한글".into())];
-    app.start_after_setup(&ctx, workspace.clone(), script.to_vec(), variables);
+    app.start_with_variables(&ctx, workspace.clone(), script.to_vec(), variables);
     // Restart gives the ended terminal's own command, and a new pane beside it has none.
     app.settings.terminal_shell = "/bin/sh".to_owned();
     app.settings.shell_arguments = "-e print.sh".to_owned();

@@ -255,6 +255,10 @@ fn run_desktop(
                 let ctx = cc.egui_ctx.clone();
                 ruca_sessions::chat::shell_env::read(move || ctx.request_repaint());
             }
+            // Only here: the host, the command line and workers have no use of the user's login.
+            ruca_workspace::accounts::gh_sign_in::use_in_window(
+                ruca_sessions::chat::shell_env::variable,
+            );
             desktop.instance = instance;
             if let Some(instance) = &mut desktop.instance {
                 #[cfg(windows)]
@@ -3939,6 +3943,9 @@ impl Desktop {
         if toast::acted(ctx, local_base::SETTINGS) {
             self.open_settings(ctx, Some(settings::Pane::Git));
             self.settings_target = Some(("Keep local main up to date".to_owned(), None));
+        }
+        if settings::github_way_asked(ctx) {
+            self.open_settings(ctx, Some(settings::Pane::Integrations));
         }
         self.unshallow(ctx);
         self.finish_provision(ctx);

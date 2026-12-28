@@ -98,6 +98,7 @@ pub fn create(
             path,
             github::PullAction::Create {
                 head: &pair.head,
+                head_repo: None,
                 base: &pair.base,
                 title,
                 body,

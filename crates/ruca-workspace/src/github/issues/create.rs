@@ -3,7 +3,7 @@
 //! when submitting and refuse a changed destination before the single POST.
 
 use super::{Remote, Target, fields, invalid, read_json, request};
-use crate::github::{instance, lookup::field_options::FieldOptions};
+use crate::github::{instance, lookup::field_options::FieldOptions, needed};
 use reqwest::Method;
 use serde_json::{Value, json};
 use std::{collections::BTreeSet, io, path::Path};
@@ -76,10 +76,7 @@ pub enum Submission {
 fn selected(path: &Path, remote: Remote) -> io::Result<instance::Selection> {
     let selected = remote.selection(path)?;
     if selected.token.is_none() {
-        return Err(io::Error::new(
-            io::ErrorKind::PermissionDenied,
-            "Configure a GitHub account, GH_TOKEN or GITHUB_TOKEN to create an issue.",
-        ));
+        return Err(needed("create an issue"));
     }
     Ok(selected)
 }

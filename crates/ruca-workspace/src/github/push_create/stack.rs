@@ -130,6 +130,7 @@ pub(super) fn create(
 ) -> io::Result<Submitted> {
     PullAction::Create {
         head: &plan.branch,
+        head_repo: None,
         base: fields.base,
         title: fields.title,
         body: fields.body,
@@ -339,6 +340,7 @@ mod tests {
             let repository = Repository {
                 url: format!("{origin}/repos/acme/app"),
                 token: Some("test".into()),
+                fork: None,
             };
             parents(path, &repository, "docs", "main")
         });

@@ -63,6 +63,9 @@ impl<T: Send + 'static> Read<T> {
             }
             Self::Failed(error) => {
                 ui.colored_label(theme::palette(ui.ctx()).destructive, error.to_string());
+                if error.kind() == io::ErrorKind::PermissionDenied {
+                    crate::settings::github_way(ui);
+                }
                 return controls::ghost_button(ui, true, "Retry").clicked();
             }
             _ => {}

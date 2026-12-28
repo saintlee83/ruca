@@ -4,7 +4,7 @@
 use super::{Header, Revision, access};
 use crate::{
     accounts::Access,
-    github::{HttpFailure, ReviewAction, check_body, issues::Remote, read_json, request},
+    github::{HttpFailure, ReviewAction, check_body, issues::Remote, needed, read_json, request},
     invalid,
 };
 use reqwest::Method;
@@ -64,7 +64,8 @@ impl Revision {
         body: &str,
         previous: Option<&Attempt>,
     ) -> Outcome {
-        let selected = match Remote::Origin.selection(path) {
+        let remote = Remote::with(path, &self.repo);
+        let selected = match remote.selection(path) {
             Ok(selected) if selected.target.slug.eq_ignore_ascii_case(&self.repo) => selected,
             Ok(_) => return Outcome::Refused(changed()),
             Err(error) => return Outcome::Refused(error),
@@ -80,11 +81,7 @@ impl Revision {
             root,
             body,
             previous,
-            || {
-                Remote::Origin
-                    .selection(path)
-                    .is_ok_and(|now| now == selected)
-            },
+            || remote.selection(path).is_ok_and(|now| now == selected),
         )
         .unwrap_or_else(Outcome::Refused)
     }
@@ -111,10 +108,7 @@ impl Revision {
             }
         };
         if token.is_none() {
-            return Err(io::Error::new(
-                io::ErrorKind::PermissionDenied,
-                "Configure a GitHub account, GH_TOKEN or GITHUB_TOKEN to comment.",
-            ));
+            return Err(needed("comment"));
         }
         let now = Header::read_at(base, self.number, token)?;
         if now.revision.id != self.id {

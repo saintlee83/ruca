@@ -2,7 +2,7 @@
 //! GitHub counts a run's attempts, so a lost or refused answer is settled by reading the run again.
 use super::super::{Report, Runner, View, details::Api, observe_with};
 use super::{head, invalid, read_json, request, workflows};
-use crate::github::HttpFailure;
+use crate::github::{HttpFailure, needed};
 use reqwest::{Method, StatusCode};
 use serde_json::Value;
 use std::{collections::BTreeSet, io, time::Duration};
@@ -150,10 +150,7 @@ pub(in crate::github) fn rerun(
     token: Option<&str>,
 ) -> io::Result<usize> {
     if token.is_none() {
-        return Err(io::Error::new(
-            io::ErrorKind::PermissionDenied,
-            "Select a GitHub account, or set GH_TOKEN or GITHUB_TOKEN, to rerun checks.",
-        ));
+        return Err(needed("rerun checks"));
     }
     let unread = |error: io::Error| {
         io::Error::new(
