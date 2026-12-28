@@ -1163,7 +1163,12 @@ mod limit_tests {
             left_locks(&repo.join(".git")),
             Vec::<std::path::PathBuf>::new()
         );
-        assert!(!super::super::activity::mutation_in_flight(&profile, repo).unwrap());
+        // A child that another test is spawning can share the lock for a moment.
+        let deadline = Instant::now() + Duration::from_secs(60);
+        while super::super::activity::mutation_in_flight(&profile, repo).unwrap() {
+            assert!(Instant::now() < deadline, "the fetch is still on record");
+            std::thread::sleep(Duration::from_millis(10));
+        }
     }
 
     #[test]

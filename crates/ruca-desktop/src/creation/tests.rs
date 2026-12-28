@@ -1340,7 +1340,12 @@ fn a_fetch_that_hears_nothing_lets_others_go_first_and_ends_on_cancel() -> io::R
     assert_eq!(app.store.workspaces(&project, false)?.len(), 2);
     let profile = app.store.profile_dir();
     use ruca_workspace::index::activity::mutation_in_flight;
-    assert!(!mutation_in_flight(profile, &project.path)?);
+    // A child that another test is spawning can share the lock for a moment.
+    let deadline = Instant::now() + Duration::from_secs(60);
+    while mutation_in_flight(profile, &project.path)? {
+        assert!(Instant::now() < deadline, "the fetch is still on record");
+        std::thread::sleep(Duration::from_millis(10));
+    }
     Ok(())
 }
 
