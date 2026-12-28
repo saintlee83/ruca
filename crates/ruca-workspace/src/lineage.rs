@@ -159,7 +159,7 @@ impl Store {
             if project.path != p.path && project.path.starts_with(path) {
                 nested.insert(project.path.clone());
             }
-            if project.path.try_exists()? {
+            if crate::reach::there(&project.path)? {
                 for row in workspaces_around(project, path)? {
                     if row.path != path && row.path.starts_with(path) {
                         nested.insert(row.path);

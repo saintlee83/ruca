@@ -2,7 +2,8 @@
 //! the ordinary history page containing the selected occurrence.
 
 use super::{
-    HISTORY_PAGE, Job, Store, Turn, Uuid, as_shown, controls, steers::pieces, steps::Step, theme,
+    HISTORY_PAGE, Job, Store, Turn, Uuid, as_shown, controls, decided, steers::pieces, steps::Step,
+    theme,
 };
 use crate::focus;
 use crate::icons::Icon;
@@ -14,6 +15,7 @@ use std::{
     collections::HashMap,
     hash::{DefaultHasher, Hash, Hasher},
     io,
+    ops::Range,
     sync::Arc,
     time::{Duration, Instant},
 };
@@ -22,6 +24,12 @@ const DEBOUNCE: Duration = Duration::from_millis(100);
 
 fn reply_count(body: &str, pattern: &Regex) -> usize {
     pattern.find_iter(&reply_text(body, false)).count()
+}
+
+fn notice_count(steps: &[Step], pattern: &Regex) -> usize {
+    let notices = steps.iter().filter(|step| step.notice.is_some());
+    let count = |step| pattern.find_iter(&decided::said(step)).count();
+    notices.map(count).sum()
 }
 
 // Only messages currently on screen or being navigated to need geometry.
@@ -46,7 +54,7 @@ fn stamp(turn: u64, steps: &[Step], reply: &str) -> (u64, u64) {
     reply.hash(&mut hash);
     steps
         .iter()
-        .filter(|s| s.steer.is_some())
+        .filter(|s| s.steer.is_some() || s.notice.is_some())
         .count()
         .hash(&mut hash);
     (turn, hash.finish())
@@ -77,7 +85,8 @@ struct Row {
     /// Cursor of this 25-turn page. Turn numbers are shared by all chats.
     before: Option<u64>,
     first: usize,
-    /// The matches in each of its messages, in the order they are shown: see [`super::steers::answer_part`].
+    /// The matches in each of its messages, in the order they are shown: see
+    /// [`super::steers::answer_part`].
     parts: Vec<usize>,
 }
 
@@ -116,9 +125,10 @@ impl Results {
                 });
             }
         };
-        let counts = |prompt: &str, steers: &[Step], reply: &str| {
+        let counts = |prompt: &str, steps: &[Step], reply: &str| {
             let mut parts = vec![pattern.find_iter(&as_shown(prompt)).count()];
-            for piece in pieces(steers, reply) {
+            for piece in pieces(steps, reply) {
+                parts.push(notice_count(&steps[piece.steps.clone()], &pattern));
                 parts.push(reply_count(piece.answer, &pattern));
                 let steer = |step: &Step| pattern.find_iter(&as_shown(&step.target)).count();
                 parts.push(piece.steer.map_or(0, steer));
@@ -152,12 +162,12 @@ impl Results {
                 return Ok(Self::of(pattern, rows, None));
             }
         };
-        chats.visit_messages(id, |turn, prompt, steers, reply| {
+        chats.visit_messages(id, |turn, prompt, steps, reply| {
             if canceled() {
                 return false;
             }
-            tail.get_or_insert_with(|| stamp(turn, steers, reply));
-            keep(turn, before, counts(prompt, steers, reply));
+            tail.get_or_insert_with(|| stamp(turn, steps, reply));
+            keep(turn, before, counts(prompt, steps, reply));
             page += 1;
             if page == HISTORY_PAGE {
                 before = Some(turn);
@@ -205,7 +215,7 @@ pub(super) struct Find {
     index: usize,
     reveal: bool,
     stale: bool,
-    layouts: HashMap<(u64, usize), Layout>,
+    layouts: HashMap<(u64, usize, usize), Layout>,
 }
 
 impl Find {
@@ -265,8 +275,8 @@ impl Find {
             let mut tail = latest.map(|t| stamp(t.number, &t.steps, &t.answer));
             if tail.is_none() {
                 // The page in view may not include the conversation's tail.
-                chats.visit_messages(id, |turn, _, steers, reply| {
-                    tail = Some(stamp(turn, steers, reply));
+                chats.visit_messages(id, |turn, _, steps, reply| {
+                    tail = Some(stamp(turn, steps, reply));
                     false
                 })?;
             }
@@ -496,26 +506,65 @@ impl Find {
             .is_some_and(|row| row.parts.get(part).is_some_and(|count| *count > 0))
     }
 
-    /// Paint over the existing text, preserving Markdown, links and selection.
-    /// Scope the marks to the body so a timestamp, toolbar or tool output
-    /// cannot become a match.
+    /// The matches of a part, by their number in the chat.
+    fn matches(&self, turn: u64, part: usize) -> Range<usize> {
+        let Some(row) = self.row(turn) else {
+            return 0..0;
+        };
+        let first = row.first + row.parts.iter().take(part).sum::<usize>();
+        first..first + row.parts.get(part).copied().unwrap_or(0)
+    }
+
     pub(super) fn message(
         &mut self,
         ui: &mut Ui,
         turn: u64,
         part: usize,
         body: Body<'_>,
+        draw: impl FnMut(&mut Ui) -> egui::Response,
+    ) -> egui::Response {
+        let matches = self.matches(turn, part);
+        self.marked(ui, (turn, part, 0), matches, body, draw)
+    }
+
+    /// The row of what the agent program decided by itself. Those of a piece are one part:
+    /// `earlier` are the piece's steps before this one.
+    pub(super) fn notice(
+        &mut self,
+        ui: &mut Ui,
+        turn: u64,
+        part: usize,
+        earlier: &[Step],
+        step: &Step,
+    ) {
+        let mut matches = self.matches(turn, part);
+        if let Some(found) = &self.results
+            && !matches.is_empty()
+        {
+            matches.start += notice_count(earlier, &found.pattern);
+            matches.end = matches.start + notice_count(std::slice::from_ref(step), &found.pattern);
+        }
+        let key = (turn, part, earlier.len());
+        let said = decided::said(step);
+        let draw = |ui: &mut Ui| decided::row(ui, step);
+        self.marked(ui, key, matches, Body::Prompt(&said), draw);
+    }
+
+    /// Paint over the existing text, preserving Markdown, links and selection.
+    /// Scope the marks to the body so a timestamp, toolbar or tool output
+    /// cannot become a match.
+    fn marked(
+        &mut self,
+        ui: &mut Ui,
+        key: (u64, usize, usize),
+        matches: Range<usize>,
+        body: Body<'_>,
         mut draw: impl FnMut(&mut Ui) -> egui::Response,
     ) -> egui::Response {
-        let Some(row) = self.row(turn) else {
-            return draw(ui);
-        };
-        let count = row.parts.get(part).copied().unwrap_or(0);
-        let first = row.first + row.parts.iter().take(part).sum::<usize>();
-        if count == 0 {
+        if matches.is_empty() {
             return draw(ui);
         }
-        let active = self.index.checked_sub(first).filter(|n| *n < count);
+        let active = (matches.contains(&self.index)).then(|| self.index - matches.start);
         if let Body::Reply(_, message) = body {
             message.unfold();
         }
@@ -531,7 +580,6 @@ impl Find {
         // Measure the entire body on a discarded layer. In a long reply the
         // paint list for the visible slice alone loses the source positions
         // of repeated words. Use this one layout for fills, outlines and jumps.
-        let key = (turn, part);
         let size = response.rect.size();
         let width = bounds.width();
         let frame = ui.ctx().cumulative_frame_nr();

@@ -372,7 +372,7 @@ fn unshallow_opens_a_terminal_in_the_repository_s_workspace_on_show() -> io::Res
     let mut rows = app.store.workspaces(&project, false)?;
     rows.retain(|w| !w.is_main);
     let listing = app.listings.entry(project.path.clone()).or_default();
-    (listing.workspaces, listing.bare) = (rows, Some(Err(String::new())));
+    (listing.workspaces, listing.bare) = (rows, true);
     app.next = None;
     assert_eq!(ask(&mut app), made);
     assert!(matches!(&app.next, Some(Navigation::Open(_, path)) if *path == made));

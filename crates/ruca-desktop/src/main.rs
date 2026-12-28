@@ -722,12 +722,13 @@ fn workspace_destination(
 
 /// A command that runs the project's setup script and then becomes `argv`, or the user's
 /// shell when there is none. The script runs as it was shown; a script that exits ends the
-/// session, where what it printed stays to be read.
+/// session, where what it printed stays to be read. Before an agent that is there begins, the
+/// window is told so by a sequence that no terminal shows.
 fn after_setup(script: &str, argv: Vec<std::ffi::OsString>) -> Vec<std::ffi::OsString> {
     let then = if argv.is_empty() {
         "exec \"${SHELL:-/bin/sh}\""
     } else {
-        "exec \"$@\""
+        "command -v \"$1\" >/dev/null && printf '\\033]7501;setup=over\\007'\nexec \"$@\""
     };
     let script = format!("{script}\n{then}");
     let mut command: Vec<std::ffi::OsString> =
@@ -6721,7 +6722,7 @@ mod tests {
             [
                 "/bin/sh",
                 "-c",
-                "echo ready > marker\n\nexec \"$@\"",
+                "echo ready > marker\n\ncommand -v \"$1\" >/dev/null && printf '\\033]7501;setup=over\\007'\nexec \"$@\"",
                 "sh",
                 "claude",
                 "fix it"

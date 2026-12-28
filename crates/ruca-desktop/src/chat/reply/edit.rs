@@ -104,6 +104,11 @@ impl Edit {
         self.more.error = added.err().map(|e| e.to_string());
     }
 
+    /// Takes files that were dragged to it from a list in the window.
+    pub fn accept_drop(&mut self, workspace: &Path, owner: Id, paths: &[PathBuf]) -> bool {
+        !self.saving() && (self.more.documents).accept_drop(workspace, owner, paths)
+    }
+
     /// What goes along with the words, each with a button that takes it off.
     pub(super) fn attached(
         &mut self,

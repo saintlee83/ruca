@@ -725,8 +725,8 @@ impl Chats {
     /// Visit one conversation's message bodies, newest turn first, from a single
     /// snapshot. A local Find can stop on a changed query without loading the
     /// history's attachments, tool activity or a profile-wide search index.
-    /// Between prompt and answer come the messages that went into the turn, and the steps that
-    /// part the answer.
+    /// Between prompt and answer come the messages that went into the turn, the steps that part the
+    /// answer, and what the agent program decided by itself.
     /// Return `false` from `visit` to stop before the next turn.
     pub fn visit_messages(
         &self,
@@ -738,7 +738,7 @@ impl Chats {
             .db
             .prepare(
                 "SELECT number,prompt,answer,CASE WHEN instr(steps,'\"steer\"')
-                    OR instr(steps,'\"after\"') THEN steps ELSE '[]' END
+                    OR instr(steps,'\"after\"') OR instr(steps,'\"notice\"') THEN steps ELSE '[]' END
                  FROM turns WHERE chat=? ORDER BY number DESC",
             )
             .map_err(db_err)?;
@@ -751,7 +751,7 @@ impl Chats {
                     .map_err(io::Error::other)
             };
             let mut steps: Vec<steps::Step> = serde_json::from_str(text(3)?)?;
-            steps.retain(|step| step.after().is_some());
+            steps.retain(|step| step.after().is_some() || step.notice.is_some());
             if !visit(row.get(0).map_err(db_err)?, text(1)?, &steps, text(2)?) {
                 break;
             }
