@@ -356,7 +356,10 @@ fn an_unmerged_branch_goes_on_the_user_s_word_or_when_github_merged_it() -> io::
     ask(&mut h, &third);
     drop(github(&mut h, Pull::None));
     until(&mut h, |h| {
-        says(h, "GitHub repository merged no pull request that ends with")
+        says(
+            h,
+            "found no merged pull request in the project's GitHub repository",
+        )
     });
     assert!(says(&h, "Its branch and commits stay in the repository."));
     tick(&mut h, &anyway("third"));
@@ -365,6 +368,35 @@ fn an_unmerged_branch_goes_on_the_user_s_word_or_when_github_merged_it() -> io::
     assert!(!third.exists() && !has_branch(root, "third"));
     let back = format!("git branch third {}", plan.workspace.head.unwrap());
     assert!(says(&h, "Branch third deleted. To get it back,") && says(&h, &back));
+    Ok(())
+}
+
+#[test]
+fn an_answer_of_github_leaves_the_keyboard_on_the_button_below() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let (mut h, topic) = window(root.path())?;
+    let child = added(&mut h, root.path(), "child")?;
+    let project = h.state().project.clone().unwrap();
+    let store = h.state().store.clone();
+    store.set_parent(&project, &child, Some(&topic.path))?;
+    git(
+        &topic.path,
+        &["commit", "-q", "--allow-empty", "-m", "own work"],
+    )?;
+    ask(&mut h, &topic.path);
+    let answer = github(
+        &mut h,
+        Pull::Merged {
+            number: 7,
+            into: "main".into(),
+        },
+    );
+    h.get_by_label("Delete all").focus();
+    h.run_steps(1);
+    drop(answer);
+    until(&mut h, |h| says(h, "Pull request #7 was merged"));
+    h.run_steps(1);
+    assert!(h.get_by_label("Delete all").is_focused());
     Ok(())
 }
 

@@ -161,6 +161,12 @@ impl Store {
         if !branches.clone().any(|(listed, _)| listed == name) {
             return Ok(None);
         }
+        // There, Git can keep both in one file once one of them is packed, and deletes both as one.
+        let folded = name.to_lowercase();
+        let twin = |other: &str| other != name && other.to_lowercase() == folded;
+        if branches.clone().any(|(listed, _)| twin(listed)) {
+            return Ok(None);
+        }
         let first = branches.find(|(other, upstream)| *upstream == full && *other != name);
         Ok(Some((target, first.map(|(other, _)| based(other)))))
     }

@@ -338,7 +338,8 @@ impl Along {
                 branch.answer(answer.unwrap_or(Pull::Unknown));
                 ui.ctx().request_repaint();
             }
-            branch.show(ui, &mut self.also);
+            // What follows keeps the keyboard when the answer brings more or fewer lines.
+            ui.scope(|ui| branch.show(ui, &mut self.also));
         }
     }
 

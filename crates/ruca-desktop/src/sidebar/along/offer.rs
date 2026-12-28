@@ -90,7 +90,7 @@ impl Offer {
                     ),
                     Pull::Asked => format!("{stays}. Asking GitHub about its pull request…"),
                     Pull::None => format!(
-                        "{stays}, and the project's GitHub repository merged no pull request that ends with its last one, {last}."
+                        "{stays}, and Ruca found no merged pull request in the project's GitHub repository that ends with its last one, {last}."
                     ),
                     Pull::Unknown => format!("{stays}."),
                 };
@@ -137,7 +137,10 @@ impl Offer {
             _ => return,
         };
         if b.lost == 0 {
-            return quiet(ui, "Other branches or tags have its commits, too.");
+            return quiet(
+                ui,
+                "Another branch, a tag, a stash or a remote branch as it was last fetched has its commits, too.",
+            );
         }
         let p = theme::palette(ui.ctx());
         let red = |text: String| Label::new(RichText::new(text).size(13.0).color(p.destructive));

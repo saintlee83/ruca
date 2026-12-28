@@ -287,3 +287,25 @@ fn no_hook_runs_and_a_lock_is_told() -> io::Result<()> {
     assert!(!f.there("topic") && !f.project.path.join("ran").exists());
     Ok(())
 }
+
+#[test]
+fn a_branch_with_a_twin_that_differs_only_in_case_stays() -> io::Result<()> {
+    let f = fixture()?;
+    let shown = f.seen()?;
+    f.remove();
+    // Packed, both can be there on a disk that ignores case, too. Git deletes both there.
+    f.repo(&["pack-refs", "--all"]);
+    f.repo(&["branch", "Topic", "main"]);
+    let twins = || {
+        let format = "--format=%(refname:lstrip=2)";
+        let listed = f.repo(&["for-each-ref", format, "refs/heads/"]);
+        listed.lines().filter(|name| *name != "main").count()
+    };
+    assert_eq!(twins(), 2);
+    assert_eq!(f.unmerged("topic", None)?, None);
+    let main = f.repo(&["rev-parse", "main"]);
+    let merged = f.store.merged_branch(&f.project, "Topic", &main, None)?;
+    assert_eq!(merged, None);
+    assert!(f.drop_unmerged(&shown).is_err() && twins() == 2);
+    Ok(())
+}

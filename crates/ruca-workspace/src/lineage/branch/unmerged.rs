@@ -110,8 +110,10 @@ impl Store {
         let Some((target, follows)) = self.deletable(p, name, head, own)? else {
             return Ok(None);
         };
+        let beyond = beyond(repo, head, &target)?;
         let first = match follows {
-            None => built_on(repo, head, &target)?.map(|other| based(&other)),
+            // What the base has is in every branch made from that since.
+            None if beyond > 0 => built_on(repo, head, &target)?.map(|other| based(&other)),
             follows => follows,
         };
         let elsewhere = force::elsewhere(Some(name));
@@ -128,7 +130,7 @@ impl Store {
             name: name.to_owned(),
             head: head.to_owned(),
             base: target.short().to_owned(),
-            beyond: beyond(repo, head, &target)?,
+            beyond,
             pull: if merged::there(repo) {
                 Pull::Asked
             } else {
