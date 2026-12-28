@@ -342,7 +342,7 @@ impl Desktop {
         if self.bot_list.panel.shown() == Some(bot) {
             self.activity = Activity::BotHome;
         }
-        self.right_sidebar_open = true;
+        self.show_side(crate::side_room::Side::Right);
         self.request_bot(Visit::home(bot, folder));
         Ok(())
     }

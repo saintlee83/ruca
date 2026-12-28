@@ -448,7 +448,7 @@ impl Question {
         let modal = egui::Modal::new("note-links".into())
             .frame(controls::dialog_frame(ctx))
             .show(ctx, |ui| {
-                ui.set_width(460.0);
+                controls::dialog_width(ui, 460.0);
                 ui.spacing_mut().item_spacing.y = 8.0;
                 let say = |ui: &mut Ui, text: &str| {
                     ui.label(RichText::new(text).size(13.0).color(quiet));

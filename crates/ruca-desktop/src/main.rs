@@ -71,6 +71,7 @@ mod right_sidebar;
 mod search;
 mod settings;
 mod shortcuts;
+mod side_room;
 mod sidebar;
 mod single_instance;
 mod skills;
@@ -103,6 +104,7 @@ use ruca_terminal::agents::{Agent, installed};
 use ruca_workspace::agent_preferences::Preferences;
 use ruca_workspace::workspace_meta::Metadata;
 use ruca_workspace::{Project, ProjectKind, Store, Workspace};
+use side_room::Side;
 use start_failure::StartFailure;
 use std::collections::{BTreeMap, HashMap};
 use std::io;
@@ -934,6 +936,8 @@ struct Desktop {
     legacy_pane_owners: BTreeMap<ruca_sessions::Uuid, String>,
     sidebar_open: bool,
     right_sidebar_open: bool,
+    /// How the sidebars give way in a narrow window.
+    side_room: side_room::SideRoom,
     /// The front tab the strip last showed, to scroll to it when it changes.
     revealed: Option<(PathBuf, usize)>,
     /// The window state as last read from or written to the profile.
@@ -1337,6 +1341,7 @@ impl Desktop {
             legacy_pane_owners: saved.legacy_pane_owners.clone(),
             sidebar_open: !saved.sidebar_hidden,
             right_sidebar_open: !saved.right_sidebar_hidden,
+            side_room: Default::default(),
             revealed: None,
             activity: if saved.source_control {
                 right_sidebar::Activity::SourceControl
@@ -2147,7 +2152,7 @@ impl Desktop {
         let modal = egui::Modal::new("open-failed".into())
             .frame(controls::dialog_frame(ctx))
             .show(ctx, |ui| {
-                ui.set_width(420.0);
+                controls::dialog_width(ui, 420.0);
                 let name = path
                     .file_name()
                     .map(|n| n.to_string_lossy())
@@ -2155,7 +2160,7 @@ impl Desktop {
                 ui.label(egui::RichText::new(name).size(16.0).strong());
                 ui.label(&why);
                 ui.add_space(6.0);
-                ui.horizontal(|ui| {
+                ui.horizontal_wrapped(|ui| {
                     for choice in ["Open anyway", "Open with default app", "Retry", "Cancel"] {
                         if ui.button(choice).clicked() {
                             chosen = Some(choice);
@@ -2249,10 +2254,6 @@ impl Desktop {
     /// The window state worth keeping: sidebars and the tab strip of every workspace opened.
     fn snapshot(&self, ctx: &egui::Context) -> state::Saved {
         use state::{SavedTab, SavedTabs};
-        let width = |panel: &str| {
-            egui::containers::panel::PanelState::load(ctx, egui::Id::new(panel))
-                .map(|state| state.rect.width())
-        };
         // Workspaces not opened in this run keep the strip they had.
         let mut workspaces = self.saved.workspaces.clone();
         for (path, tabs) in &self.benches {
@@ -2411,13 +2412,15 @@ impl Desktop {
         let mut task_queries = self.tasks.saved_queries();
         let task_projects = self.project_tasks.save(&mut task_queries);
         state::Saved {
-            sidebar_hidden: !self.sidebar_open,
+            sidebar_hidden: !self.sidebar_open && !self.side_room.tucked(Side::Left),
             right_sidebar_hidden: !self.workspace_right_sidebar(),
             bot_panels_closed: self.bot_list.panels_closed().clone(),
             browser_url: self.browser.saved_address().map(str::to_owned),
             source_control: self.workspace_activity() == right_sidebar::Activity::SourceControl,
-            sidebar_width: width("project-navigation").or(self.saved.sidebar_width),
-            right_sidebar_width: width("right-sidebar").or(self.saved.right_sidebar_width),
+            sidebar_width: self.side_room.width(Side::Left, self.saved.sidebar_width),
+            right_sidebar_width: self
+                .side_room
+                .width(Side::Right, self.saved.right_sidebar_width),
             zoom: Some(zoom),
             window: ctx.input(|i| {
                 self.saved
@@ -4009,6 +4012,7 @@ impl Desktop {
         if self.settings.app_rail {
             self.app_rail(ctx);
         }
+        self.left_gives_way(ctx);
         if self.project_sidebar_visible() {
             self.sidebar(ctx);
         } else {
@@ -4020,8 +4024,8 @@ impl Desktop {
         if self.page == Page::Workbench {
             self.board_drawer(ctx);
         }
-        self.follow_bot_chat(ctx);
-        if self.right_sidebar_open && self.workspace.is_some() && self.page == Page::Workbench {
+        self.right_gives_way(ctx);
+        if self.right_sidebar_open && self.right_belongs() {
             self.right_sidebar(ctx);
             if self.activity != right_sidebar::Activity::Explorer {
                 self.search.out_of_sight();

@@ -151,52 +151,54 @@ impl Desktop {
         let modal = egui::Modal::new("agent-handoff".into())
             .frame(controls::dialog_frame(ctx))
             .show(ctx, |ui| {
-                ui.set_width(426.);
+                controls::dialog_width(ui, 426.);
                 ui.spacing_mut().item_spacing.y = 8.0;
                 ui.heading("Hand off to another agent");
-                let source = format!("From {} · {}", flow.source, flow.name);
-                ui.add(egui::Label::new(RichText::new(&source).weak()).truncate())
-                    .on_hover_text(&source);
-                ui.label("The original session stays unchanged.");
-                destination(ui, &launch.workspace);
-                ui.add_enabled_ui(!busy, |ui| {
-                    ui.horizontal(|ui| {
-                        let label = ui.label("Agent");
-                        let combo = egui::ComboBox::from_id_salt("handoff-agent")
-                            .selected_text(flow.destination.unwrap_or("Unavailable"))
-                            .width(185.)
-                            .show_ui(ui, |ui| {
-                                for &id in &available {
-                                    ui.selectable_value(&mut flow.destination, Some(id), id);
-                                }
-                            }).response;
-                        controls::label_combo(&combo, label.id);
-                    });
-                    if available.is_empty() {
-                        ui.label(RichText::new("No other enabled agent can receive a prompt.").weak());
-                    }
-                    ui.horizontal(|ui| {
-                        ui.label("Context");
-                        let choices = [(false,"Latest status"),(true,"Full transcript")];
-                        if let Some(full) = controls::segmented(ui, flow.full, &choices) {
-                            flow.full = full;
-                            flow.error = None;
+                controls::dialog_body(ui, 120., |ui| {
+                    let source = format!("From {} · {}", flow.source, flow.name);
+                    ui.add(egui::Label::new(RichText::new(&source).weak()).truncate())
+                        .on_hover_text(&source);
+                    ui.label("The original session stays unchanged.");
+                    destination(ui, &launch.workspace);
+                    ui.add_enabled_ui(!busy, |ui| {
+                        ui.horizontal(|ui| {
+                            let label = ui.label("Agent");
+                            let combo = egui::ComboBox::from_id_salt("handoff-agent")
+                                .selected_text(flow.destination.unwrap_or("Unavailable"))
+                                .width(185.)
+                                .show_ui(ui, |ui| {
+                                    for &id in &available {
+                                        ui.selectable_value(&mut flow.destination, Some(id), id);
+                                    }
+                                }).response;
+                            controls::label_combo(&combo, label.id);
+                        });
+                        if available.is_empty() {
+                            ui.label(RichText::new("No other enabled agent can receive a prompt.").weak());
+                        }
+                        ui.horizontal(|ui| {
+                            ui.label("Context");
+                            let choices = [(false,"Latest status"),(true,"Full transcript")];
+                            if let Some(full) = controls::segmented(ui, flow.full, &choices) {
+                                flow.full = full;
+                                flow.error = None;
+                            }
+                        });
+                        if flow.full {
+                            ui.label("Includes unfinished turns and complete messages. Large transcripts can take longer and use more credits.");
+                        } else {
+                            ui.horizontal(|ui| {
+                                let label=ui.label("Recent turns");
+                                let input=ui.add(egui::DragValue::new(&mut flow.turns).range(1..=32));
+                                if input.changed() { flow.error = None; }
+                                input.labelled_by(label.id);
+                            });
+                            ui.label("Up to 32 completed turns, with the first 2,048 characters of each message.");
                         }
                     });
-                    if flow.full {
-                        ui.label("Includes unfinished turns and complete messages. Large transcripts can take longer and use more credits.");
-                    } else {
-                        ui.horizontal(|ui| {
-                            let label=ui.label("Recent turns");
-                            let input=ui.add(egui::DragValue::new(&mut flow.turns).range(1..=32));
-                            if input.changed() { flow.error = None; }
-                            input.labelled_by(label.id);
-                        });
-                        ui.label("Up to 32 completed turns, with the first 2,048 characters of each message.");
-                    }
                 });
                 if let Some(error) = &flow.error {
-                    ui.colored_label(ui.visuals().error_fg_color,error);
+                    controls::dialog_error(ui, error);
                 }
                 ui.horizontal(|ui| {
                     if controls::ghost_button(ui,true,"Cancel").clicked() { cancel = true; }

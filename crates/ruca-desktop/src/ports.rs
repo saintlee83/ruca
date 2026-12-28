@@ -392,7 +392,7 @@ impl Desktop {
             let modal = egui::Modal::new("port-details".into())
                 .frame(controls::dialog_frame(ctx))
                 .show(ctx, |ui| {
-                    ui.set_width(360.0);
+                    controls::dialog_width(ui, 360.0);
                     ui.label(
                         RichText::new(format!("Port :{}", listener.port))
                             .size(16.0)

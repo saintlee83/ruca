@@ -111,28 +111,32 @@ impl Merge {
         let modal = egui::Modal::new("merge-pull-request".into())
             .frame(controls::dialog_frame(ui.ctx()))
             .show(ui.ctx(), |ui| {
-                ui.set_width(440.0);
+                controls::dialog_width(ui, 440.0);
                 ui.spacing_mut().item_spacing.y = 8.0;
                 ui.heading(match method {
                     MergeStrategy::Merge => format!("Merge PR #{number} with a merge commit?"),
                     MergeStrategy::Squash => format!("Squash and merge PR #{number}?"),
                     MergeStrategy::Rebase => format!("Rebase and merge PR #{number}?"),
                 });
-                if let Some(title) = header.item["title"].as_str() {
-                    ui.label(title);
-                }
-                for (name, value) in [
-                    ("Repository", &reviewed.revision.repo),
-                    (
-                        "Branches",
-                        &format!("{} → {}", reviewed.head, reviewed.base),
-                    ),
-                    ("Commit", &reviewed.revision.head),
-                ] {
-                    ui.label(RichText::new(name).size(12.0).color(p.muted_foreground));
-                    ui.add(egui::Label::new(RichText::new(value).monospace().size(12.0)).wrap());
-                }
-                let fits = choose(ui, method, allowed);
+                let fits = controls::dialog_body(ui, 135.0, |ui| {
+                    if let Some(title) = header.item["title"].as_str() {
+                        ui.label(title);
+                    }
+                    for (name, value) in [
+                        ("Repository", &reviewed.revision.repo),
+                        (
+                            "Branches",
+                            &format!("{} → {}", reviewed.head, reviewed.base),
+                        ),
+                        ("Commit", &reviewed.revision.head),
+                    ] {
+                        ui.label(RichText::new(name).size(12.0).color(p.muted_foreground));
+                        ui.add(
+                            egui::Label::new(RichText::new(value).monospace().size(12.0)).wrap(),
+                        );
+                    }
+                    choose(ui, method, allowed)
+                });
                 ui.add_space(8.0);
                 ui.allocate_ui_with_layout(
                     egui::vec2(ui.available_width(), 28.0),

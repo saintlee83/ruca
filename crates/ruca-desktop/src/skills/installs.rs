@@ -1,8 +1,9 @@
 //! Manage installs: in which agents' skills folders the chosen skills are, and adding them to
 //! another. Nothing is ever replaced or removed there; Reveal opens the folder for that.
-use super::{Own, Skill, agent_name};
+use super::{Skill, agent_names};
 use crate::{controls, job::Job, theme, toast};
 use eframe::egui::{self, RichText, Ui};
+use ruca_sessions::chat::Provider;
 use ruca_workspace::skill_copy::{self, Held, Place};
 use std::{
     ffi::OsStr,
@@ -34,6 +35,7 @@ struct Report {
 pub(super) struct Installs {
     /// Each skill's name and folder.
     skills: Vec<(String, PathBuf)>,
+    about: String,
     /// What was left out of the batch, if anything.
     note: Option<String>,
     targets: Vec<Target>,
@@ -101,7 +103,7 @@ impl Installs {
     pub fn new(
         ctx: &egui::Context,
         chosen: &[&Skill],
-        own: &Own,
+        targets: &[(Place, Vec<Provider>)],
         workspace: Option<&Path>,
     ) -> Self {
         let mut skills: Vec<(String, PathBuf)> = vec![];
@@ -126,18 +128,33 @@ impl Installs {
                 left.join(", ")
             )
         });
+        let mut about = match &skills[..] {
+            [(name, _)] => format!("Where {name} is installed."),
+            skills => format!("Where these {} skills are installed.", skills.len()),
+        };
+        // It can be in a folder that no copy goes to.
+        if let [skill] = chosen
+            && let Some(folder) = skill.file.parent().and_then(Path::parent)
+            && !targets.iter().any(|(place, _)| place.path() == folder)
+        {
+            let agents = agent_names(&skill.agents);
+            let folder = folder.display();
+            about.push_str(&format!(" This one is in {folder}, read by {agents}."));
+        }
         let name = workspace.map_or_else(String::new, super::workspace_name);
-        let targets = own
-            .places(workspace)
-            .into_iter()
-            .map(|(place, agent)| {
+        let targets = targets
+            .iter()
+            .map(|(place, readers)| {
                 let scope = if place.confined { &name } else { "Global" };
-                let label = format!("{scope} · {}", agent_name(agent));
-                Target { label, place }
+                Target {
+                    label: format!("{scope} · {}", agent_names(readers)),
+                    place: place.clone(),
+                }
             })
             .collect();
         let mut installs = Self {
             skills,
+            about,
             note,
             targets,
             report: None,
@@ -181,7 +198,7 @@ impl Installs {
         let modal = egui::Modal::new(egui::Id::new("skill-installs"))
             .frame(controls::dialog_frame(ctx))
             .show(ctx, |ui| {
-                ui.set_width(620.0);
+                controls::dialog_width(ui, 620.0);
                 match self.asked.take() {
                     Some(asked) => self.ask(ui, asked),
                     None => self.places(ui),
@@ -206,9 +223,10 @@ impl Installs {
             "The whole skill folder is copied. Nothing that exists is replaced.".to_owned(),
         ));
         ui.add_space(6.0);
+        let tall = (ui.ctx().screen_rect().height() - 190.0).clamp(80.0, 320.0);
         egui::ScrollArea::vertical()
-            .max_height(320.0)
-            .min_scrolled_height(320.0)
+            .max_height(tall)
+            .min_scrolled_height(tall)
             .show(ui, |ui| {
                 for copy in &copies {
                     ui.label(weak(format!("From {}", copy.source.display())));
@@ -249,11 +267,7 @@ impl Installs {
                 });
             }
         });
-        let about = match &self.skills[..] {
-            [(name, _)] => format!("Where {name} is installed."),
-            skills => format!("Where these {} skills are installed.", skills.len()),
-        };
-        ui.label(RichText::new(about).size(12.5).weak());
+        ui.label(RichText::new(&self.about).size(12.5).weak());
         if let Some(note) = &self.note {
             ui.label(RichText::new(note).size(12.5).weak());
         }
@@ -269,7 +283,7 @@ impl Installs {
         }
         ui.add_space(6.0);
         let mut asked = None;
-        let tall = (ui.ctx().screen_rect().height() - 240.0).clamp(160.0, 470.0);
+        let tall = (ui.ctx().screen_rect().height() - 240.0).clamp(60.0, 470.0);
         let results = self.report.as_ref().map_or(&[][..], |r| &r.targets[..]);
         let unreadable = self.report.as_ref().map_or(&[][..], |r| &r.unreadable[..]);
         egui::ScrollArea::vertical()
@@ -293,7 +307,11 @@ impl Installs {
                         })
                         .collect();
                     ui.horizontal(|ui| {
-                        ui.label(RichText::new(&target.label).size(13.5).strong());
+                        // Several agents read some folders: the button keeps its room.
+                        let tall = ui.spacing().interact_size.y;
+                        let room = egui::vec2(ui.available_width() - 84.0, tall);
+                        let label = RichText::new(&target.label).size(13.5).strong();
+                        ui.allocate_ui(room, |ui| ui.add(egui::Label::new(label).wrap()));
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                             if copies.is_empty() {
                                 return;
@@ -328,8 +346,11 @@ impl Installs {
         if asked.is_some() {
             self.asked = asked;
         }
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            controls::ghost_button(ui, !self.copying, "Close").clicked()
+        ui.horizontal(|ui| {
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                controls::ghost_button(ui, !self.copying, "Close").clicked()
+            })
+            .inner
         })
         .inner
     }
