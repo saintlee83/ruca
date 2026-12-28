@@ -10,7 +10,6 @@ mod git;
 mod gitlab;
 mod google;
 mod groups;
-mod interrupt;
 mod issue;
 mod jira;
 mod linear;
@@ -1536,7 +1535,7 @@ fn run(cli: Cli) -> io::Result<i32> {
         }
         Command::Repo(action) => {
             if matches!(action, Repo::Create { .. } | Repo::Clone { .. }) {
-                interrupt::watch();
+                ruca_workspace::interrupt::watch();
             }
             let project = match action {
                 Repo::Add { path, kind } => store.add_as(&path, kind.into())?,

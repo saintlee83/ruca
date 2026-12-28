@@ -1,13 +1,22 @@
-use anyhow::{Context, Result, anyhow, ensure};
+use anyhow::{Context, Result, anyhow, bail, ensure};
 use base64::{Engine, engine::general_purpose::STANDARD};
 use clap::{Args, Parser, Subcommand};
 use ring::{
     rand::SystemRandom,
     signature::{Ed25519KeyPair, KeyPair},
 };
-use ruca_update::{Release, Update, describe, runtime::Runtime, sign, write_new};
+use ruca_update::{
+    Download, Publisher, Release, Update, describe, runtime::Runtime, sign, write_new,
+};
 use semver::Version;
-use std::{collections::BTreeMap, fs, path::PathBuf};
+use std::{
+    collections::BTreeMap,
+    env, fs,
+    path::{Path, PathBuf},
+    sync::{Arc, atomic::Ordering},
+    thread,
+    time::Duration,
+};
 #[derive(Parser)]
 #[command(
     name = env!("CARGO_BIN_NAME"),
@@ -20,21 +29,33 @@ struct Cli {
 }
 #[derive(Args)]
 struct Feed {
-    #[arg(long, env = "RUCA_UPDATE_FEED")]
+    /// Signed release manifest: an HTTPS address or a local file [env: RUCA_UPDATE_FEED]
+    #[arg(long)]
     feed: Option<String>,
-    #[arg(long, env = "RUCA_UPDATE_PUBLIC_KEY")]
+    /// File with the publisher's public key [env: RUCA_UPDATE_PUBLIC_KEY]
+    #[arg(long)]
     public_key: Option<PathBuf>,
 }
 
 impl Feed {
     fn check(self, runtime: bool) -> Result<Update> {
+        // The source a build has names the desktop's installers, not the backend packages.
+        if !runtime
+            && self.feed.is_none()
+            && self.public_key.is_none()
+            && let Some(publisher) = Publisher::configured()
+        {
+            return publisher.check();
+        }
         let feed = self
             .feed
-            .or_else(|| std::env::var("ORCA_UPDATE_FEED").ok())
+            .or_else(|| env::var("RUCA_UPDATE_FEED").ok())
+            .or_else(|| env::var("ORCA_UPDATE_FEED").ok())
             .context("Set --feed or RUCA_UPDATE_FEED")?;
         let key = self
             .public_key
-            .or_else(|| std::env::var_os("ORCA_UPDATE_PUBLIC_KEY").map(PathBuf::from))
+            .or_else(|| env::var_os("RUCA_UPDATE_PUBLIC_KEY").map(PathBuf::from))
+            .or_else(|| env::var_os("ORCA_UPDATE_PUBLIC_KEY").map(PathBuf::from))
             .context("Set --public-key or RUCA_UPDATE_PUBLIC_KEY")?;
         if runtime {
             Update::check_runtime(&feed, &key)
@@ -94,6 +115,25 @@ enum RuntimeAction {
     /// Restage the exact selected release from its signed feed to replace damaged files.
     Recover(Feed),
 }
+/// Downloads until it is done or the user presses Ctrl+C, which leaves nothing behind.
+fn download(update: Update, directory: &Path) -> Result<PathBuf> {
+    ruca_workspace::interrupt::watch();
+    let download = Arc::new(Download::default());
+    let worker = thread::spawn({
+        let (download, directory) = (download.clone(), directory.to_owned());
+        move || update.download(&directory, &download)
+    });
+    while !worker.is_finished() {
+        if ruca_workspace::INTERRUPTED.load(Ordering::Relaxed) && download.cancel() {
+            download.remove();
+            bail!("The download was cancelled. Nothing was saved");
+        }
+        thread::sleep(Duration::from_millis(50));
+    }
+    worker
+        .join()
+        .map_err(|_| anyhow!("The download stopped unexpectedly"))?
+}
 fn main() -> Result<()> {
     match Cli::parse().command {
         Action::Runtime { root, operation } => match operation {
@@ -130,7 +170,7 @@ fn main() -> Result<()> {
         Action::Download {
             source: f,
             directory,
-        } => println!("{}", f.check(false)?.download(&directory)?.display()),
+        } => println!("{}", download(f.check(false)?, &directory)?.display()),
         Action::Keygen {
             private_key,
             public_key,
