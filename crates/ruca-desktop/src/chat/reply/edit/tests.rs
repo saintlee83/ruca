@@ -106,6 +106,13 @@ fn what_is_attached_to_a_queued_message_comes_off_and_on_while_it_is_edited() ->
     let last = db.queue_list(f.id)?.pop().unwrap();
     assert_eq!(last.prompt, "See the attached picture.");
     assert_eq!(last.image_attachments, [other]);
+    // They are Ruca's words, and go with the picture they stand for.
+    edit(&mut h);
+    assert_eq!(f.chat(&h).editing.as_ref().unwrap().message(), last.prompt);
+    h.get_by_label("Take off picture 1").click_accesskit();
+    h.run_steps(3);
+    let editing = f.chat(&h).editing.as_ref().unwrap();
+    assert!(editing.message().is_empty() && !editing.ready());
     Ok(())
 }
 

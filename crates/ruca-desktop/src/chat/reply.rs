@@ -293,6 +293,9 @@ impl Edit {
         let (quote, text) = Quote::split(text);
         let files = files::split(&queued.prompt).1;
         let images = queued.image_attachments.clone();
+        // Nobody typed the words that stand for them, and they are there again if it is saved so.
+        let alone = text == super::pictures::alone(images.len());
+        let text = if alone { "" } else { text };
         Self {
             id: queued.id,
             revision: queued.revision,
@@ -310,10 +313,10 @@ impl Edit {
     }
 
     pub fn show(&mut self, ui: &mut Ui, to: Option<Destination<'_>>) -> Option<Action> {
+        let top = ui.cursor().min;
         if let Some(quote) = &self.quote
             && matches!(strip(ui, quote, false), Strip::Cancel)
         {
-        let top = ui.cursor().min;
             self.quote = None;
         }
         let id = ui.id().with(("queued-draft", self.id));
