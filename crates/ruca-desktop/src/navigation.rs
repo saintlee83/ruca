@@ -654,7 +654,7 @@ impl Desktop {
         // The replacement reads the catalog when it opens.
         self.end_saves(crate::sidebar::END_LIMIT);
         if !cfg!(test) {
-            std::process::Command::new(std::env::current_exe()?).spawn()?;
+            std::process::Command::new(ruca_workspace::program::installed()?).spawn()?;
         }
         #[cfg(target_os = "macos")]
         {

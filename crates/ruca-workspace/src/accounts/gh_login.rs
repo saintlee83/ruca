@@ -554,7 +554,7 @@ mod tests {
     fn install(path: &Path, source: &str) -> io::Result<()> {
         fs::create_dir_all(path.parent().unwrap())?;
         fs::write(path, source)?;
-        crate::program::executable(path)
+        crate::test_program::executable(path)
     }
 
     #[test]

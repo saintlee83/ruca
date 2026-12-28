@@ -52,9 +52,7 @@ pub mod manifest_tools;
 pub mod plugin;
 #[cfg(feature = "ports")]
 pub mod ports;
-#[cfg(all(test, unix))]
-#[path = "../../ruca-sessions/tests/fixtures/program.rs"]
-mod program;
+pub mod program;
 mod provision;
 pub use provision::{
     CloneProgress, CloneTargetCheck, CloneTargetNames, INTERRUPTED, PreparedProject, rename_new,
@@ -975,3 +973,7 @@ mod try_lock_settled_tests {
         Ok(())
     }
 }
+
+#[cfg(all(test, unix))]
+#[path = "../../ruca-sessions/tests/fixtures/program.rs"]
+mod test_program;

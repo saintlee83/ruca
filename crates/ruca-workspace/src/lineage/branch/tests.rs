@@ -267,7 +267,7 @@ fn no_hook_of_the_repository_runs() -> io::Result<()> {
     fs::create_dir_all(&hooks)?;
     let hook = hooks.join("reference-transaction");
     fs::write(&hook, "#!/bin/sh\ntouch ran\n")?;
-    crate::program::executable(&hook)?;
+    crate::test_program::executable(&hook)?;
     f.delete(&shown)?;
     assert!(!f.there("topic") && !f.project.path.join("ran").exists());
     Ok(())

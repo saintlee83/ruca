@@ -1112,7 +1112,7 @@ mod limit_tests {
         let hook = root.join("repo/.git/hooks/pre-push");
         std::fs::create_dir_all(hook.parent().unwrap()).unwrap();
         std::fs::write(&hook, "#!/bin/sh\necho one; echo two >&2; exit 1\n").unwrap();
-        crate::program::executable(hook).unwrap();
+        crate::test_program::executable(hook).unwrap();
         let said = sync(90).err().unwrap().to_string();
         let told = "Pre-push hook failed.\n\none\ntwo\nerror: failed to push";
         assert!(said.starts_with(told), "{said}");

@@ -255,7 +255,7 @@ fn a_bot_goes_with_all_it_holds_and_leaves_its_chats_and_the_other_bot_alone() -
         .id
         .parse()
         .unwrap();
-    let folder = chats.bot(bot)?.cwd;
+    let folder = chats.bot(bot)?.cwd.canonicalize()?;
 
     let shown = chats.review_bot_deletion(bot)?;
     assert_eq!(
@@ -280,7 +280,10 @@ fn a_bot_goes_with_all_it_holds_and_leaves_its_chats_and_the_other_bot_alone() -
     assert!(before.len() > 12, "{before:?}");
 
     let gone = chats.delete_bot(bot, &shown)?;
-    assert!(gone.iter().all(|(_, cwd)| *cwd == folder), "{gone:?}");
+    for (_, cwd) in &gone {
+        // As it was given, which can be a short name on Windows.
+        assert_eq!(cwd.canonicalize()?, folder);
+    }
     let gone: BTreeSet<_> = gone.into_iter().map(|(chat, _)| chat).collect();
     assert_eq!(gone, BTreeSet::from([blank, never]));
     assert_eq!(chats.bot(bot).unwrap_err().kind(), io::ErrorKind::NotFound);

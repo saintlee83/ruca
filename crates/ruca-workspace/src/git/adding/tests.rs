@@ -47,7 +47,7 @@ impl Fixture {
         let hook = self.project.path.join(".git/hooks/post-checkout");
         fs::create_dir_all(hook.parent().unwrap()).unwrap();
         fs::write(&hook, format!("#!/bin/sh\n{script}\n")).unwrap();
-        crate::program::executable(&hook).unwrap();
+        crate::test_program::executable(&hook).unwrap();
     }
 
     fn at(&self, name: &str) -> PathBuf {
@@ -153,7 +153,7 @@ fn a_sparse_worktree_goes_by_all_that_is_set_for_its_repository() {
     // A monitor only gets to see checkouts.
     let monitor = format!("#!/bin/sh\npwd >> '{}'\nexit 1\n", f.at("seen").display());
     fs::write(f.at("monitor"), monitor).unwrap();
-    crate::program::executable(f.at("monitor")).unwrap();
+    crate::test_program::executable(f.at("monitor")).unwrap();
     run(
         repo,
         &[

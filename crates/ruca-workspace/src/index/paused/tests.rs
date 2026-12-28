@@ -110,7 +110,7 @@ fn a_step_that_failed_for_another_reason_is_done_again() {
     fs::write(&hook, "#!/bin/sh\nexit 1\n").unwrap();
     #[cfg(unix)]
     {
-        crate::program::executable(&hook).unwrap();
+        crate::test_program::executable(&hook).unwrap();
     }
     git(&path, &["config", "core.hooksPath", "../hooks"]);
     stops(&path, &["rebase", "main"]);

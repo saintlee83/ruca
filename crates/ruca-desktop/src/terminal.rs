@@ -281,7 +281,7 @@ impl Terminal {
                 cwd,
                 launch,
                 variables,
-                &std::env::current_exe()?,
+                &ruca_workspace::program::path()?,
             )?,
             scrollback,
         )?;

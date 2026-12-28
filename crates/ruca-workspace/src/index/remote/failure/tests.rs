@@ -286,7 +286,7 @@ fn hook(repository: &Path, name: &str, script: &str) {
     std::fs::write(hook.with_extension("script"), script).unwrap();
     if !hook.exists() {
         std::fs::write(&hook, "#!/bin/sh\n. \"$0.script\"\n").unwrap();
-        crate::program::executable(hook).unwrap();
+        crate::test_program::executable(hook).unwrap();
     }
 }
 

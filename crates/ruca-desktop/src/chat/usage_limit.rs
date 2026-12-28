@@ -145,7 +145,7 @@ impl Limit {
             match action {
                 Action::Schedule(on) => chats.schedule_after_limit(&limit, on),
                 Action::Continue => chats
-                    .continue_after_limit(&limit, &std::env::current_exe()?)
+                    .continue_after_limit(&limit, &ruca_workspace::program::path()?)
                     .map(drop),
             }
         }));

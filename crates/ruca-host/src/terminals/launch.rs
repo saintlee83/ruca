@@ -190,7 +190,7 @@ impl Grant {
         self.workspace.active(store)?;
         let restore = self.restore.as_ref().ok_or(DENIED)?;
         let sessions = Sessions::at(store.profile_dir()).map_err(|_| UNAVAILABLE)?;
-        let worker = std::env::current_exe().map_err(|_| UNAVAILABLE)?;
+        let worker = ruca_workspace::program::path().map_err(|_| UNAVAILABLE)?;
         let child=restore.start(&sessions,runtime.parse().map_err(|_|UNAVAILABLE)?,&self.workspace.session_cwd,&self.argv,&worker,&self.approval).map_err(|e|match e.kind(){
             io::ErrorKind::WouldBlock => ("terminal_restore_retryable","The restore was refused. Inspect automatic-work status and retry this source after capacity or pressure allows it"),
             io::ErrorKind::Interrupted => ("automatic_work_paused","Automatic work is paused"),
@@ -238,7 +238,7 @@ impl Grant {
             .and_then(|v| Uuid::parse_str(v).ok())
             .filter(|id| !id.is_nil())
             .ok_or(INVALID)?;
-        let worker = std::env::current_exe().map_err(|_| UNAVAILABLE)?;
+        let worker = ruca_workspace::program::path().map_err(|_| UNAVAILABLE)?;
         let session = Sessions::at(store.profile_dir())
             .map_err(|_| UNAVAILABLE)?
             .start_approved(
