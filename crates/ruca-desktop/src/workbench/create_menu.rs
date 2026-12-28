@@ -5,6 +5,7 @@ use super::{
     Command, Desktop, Icon, Navigation, Page, Path, PathBuf, Tab, Ui, controls, egui, icons,
     shortcuts,
 };
+use crate::search::Finder;
 use egui::{Key, Modifiers, Popup, Response};
 
 #[derive(Clone, PartialEq)]
@@ -189,7 +190,7 @@ impl Desktop {
                 picked = Some(Action::Item("terminal"));
             }
         } else {
-            let rows = self.search_entries(ui, workspace, &query);
+            let rows = self.search_entries(ui, workspace, &query, enter || up || down);
             let count = rows.len();
             let pinned = state
                 .result
@@ -212,22 +213,16 @@ impl Desktop {
                 if selected {
                     said = Some((format!("{title}, {detail}"), i, count));
                 }
-                let row = ui.add(
-                    egui::Button::new(title)
-                        .shortcut_text(detail)
-                        .selected(selected),
-                );
+                // By its name too: files that arrive during a click must not take it.
+                let id = (detail, title.clone());
+                let button = egui::Button::new(title).shortcut_text(detail);
+                let row = ui.push_id(id, |ui| ui.add(button.selected(selected))).inner;
                 if row.clicked() || (enter && selected) {
                     picked = Some(action);
                 }
             }
-            if self
-                .plus_files
-                .as_ref()
-                .is_some_and(|files| files.loading())
-            {
-                let wait = "Searching files…";
-                controls::say_label(&ui.weak(wait), ui, wait);
+            if let Some(note) = self.plus_files.as_ref().and_then(|files| files.note()) {
+                controls::say_label(&ui.weak(note), ui, note);
             }
             ui.separator();
         }
@@ -327,6 +322,7 @@ impl Desktop {
         ui: &Ui,
         workspace: &Path,
         query: &str,
+        key: bool,
     ) -> Vec<(String, &'static str, Action)> {
         let items = self.plus_items(false);
         if self.plus_files.as_ref().map(|f| f.root.as_path()) != Some(workspace) {
@@ -364,22 +360,20 @@ impl Desktop {
         }
         // Do not let Enter initiate a web search while a local file can
         // still outrank that search. Existing and explicitly selected tabs win.
-        if files.loading() && !(query.starts_with("https://") || query.starts_with("http://")) {
+        let (found, _) = files.find(ui.ctx(), Finder::CreateMenu, query, 5, key);
+        if found.is_none() && !(query.starts_with("https://") || query.starts_with("http://")) {
             return rows;
         }
-        for path in crate::search::matches(&files.files, query, 5) {
-            rows.push((path.display().to_string(), "Open file", Action::Open(path)));
+        for path in found.iter().flat_map(|found| &found.paths) {
+            let name = path.display().to_string();
+            rows.push((name, "Open file", Action::Open(path.clone())));
         }
         // A URL or a search from the + menu opens a new browser page.
         let spaced = query.contains(char::is_whitespace);
         let address = query.contains("://")
             || query.starts_with("www.")
             || query.starts_with("localhost")
-            || (!spaced
-                && query.contains('.')
-                && !Path::new(query)
-                    .extension()
-                    .is_some_and(|e| files.files.iter().any(|f| f.extension() == Some(e))));
+            || (!spaced && query.contains('.') && !found.is_some_and(|found| found.extension));
         if address {
             rows.push((query.to_owned(), "Open URL", Action::Url(query.to_owned())));
         } else {

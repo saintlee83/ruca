@@ -6,7 +6,10 @@ use super::{
     composer::{self, List},
     documents, mentions,
 };
-use crate::{controls, search::fold};
+use crate::{
+    controls,
+    search::{NAMES_CUT, fold},
+};
 use eframe::egui::{self, Event, Id, InputState, Key, RichText, Ui, WidgetText};
 use regex::Regex;
 use ruca_sessions::chat::CLAUDE_COMMANDS;
@@ -319,7 +322,10 @@ impl Picker {
             .auto_shrink([false, true])
             .show(ui, |ui| {
                 for (index, text) in rows.into_iter().enumerate() {
-                    let row = ui.selectable_label(index == at, text);
+                    // By its name too: files that arrive during a click must not take it.
+                    let id = text.text().to_owned();
+                    let row = ui.push_id(id, |ui| ui.selectable_label(index == at, text));
+                    let row = row.inner;
                     if index == at && moved {
                         row.scroll_to_me(None);
                     }
@@ -476,9 +482,13 @@ impl Chat {
             // Each mention reads the files afresh.
             self.picker.files.open(workspace.cwd, ui.ctx());
         }
-        let loading = mention && self.picker.files.loading();
+        let mut loading = mention && self.picker.files.loading();
         let (rows, best, sure) = if mention {
-            (self.mention_rows(ui, &word.query, workspace, here), 0, true)
+            let used = [Key::Enter, Key::Tab, Key::ArrowUp, Key::ArrowDown];
+            let key = keys.all && ui.input(|i| used.iter().any(|key| i.key_pressed(*key)));
+            let (rows, wait) = self.mention_rows(ui, &word.query, workspace, here, key);
+            loading |= wait;
+            (rows, 0, true)
         } else {
             // A description may be long.
             ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Truncate);
@@ -510,6 +520,10 @@ impl Chat {
         }
         let (choices, labels): (Vec<_>, Vec<_>) = rows.into_iter().unzip();
         let chosen = self.picker.list(ui, labels, best, loading, keys);
+        if mention && self.picker.files.partial {
+            let note = RichText::new(NAMES_CUT).size(12.5).weak();
+            controls::say_label(&ui.label(note), ui, NAMES_CUT);
+        }
         if let Some((row, tab)) = chosen
             && let Some(choice) = choices.into_iter().nth(row)
         {
@@ -589,16 +603,18 @@ impl Chat {
     }
 
     /// The files and folders with the word in their name, bots, agents and chats, and then the
-    /// files that answer less well.
+    /// files that answer less well. Also whether the list has to wait for the files: `key` is one
+    /// that acts on it.
     fn mention_rows<'a>(
         &mut self,
         ui: &Ui,
         query: &str,
         workspace: Workspace<'a>,
         here: &Here,
-    ) -> Vec<(Choice<'a>, WidgetText)> {
+        key: bool,
+    ) -> (Vec<(Choice<'a>, WidgetText)>, bool) {
         let picker = &mut self.picker;
-        let (files, named) = picker.files.find(query, &picker.recent);
+        let (files, named, wait) = picker.files.find(ui.ctx(), query, &picker.recent, key);
         let mut rows: Vec<_> = files
             .iter()
             .map(|file| (Choice::File(file.clone()), label(file)))
@@ -633,7 +649,7 @@ impl Chat {
             let at = named.min(ABOVE);
             rows.splice(at..at, others);
         }
-        rows
+        (rows, wait)
     }
 
     /// Writes `choice` in the place of `word`.

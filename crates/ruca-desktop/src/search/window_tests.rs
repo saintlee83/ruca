@@ -1,8 +1,11 @@
 //! Searches driven through the window, from the shortcut to the match in the editor.
 use super::*;
-use crate::{controls::spoken::tests::heard, tabs::Tab, tests::window};
+use crate::{controls::spoken::tests::heard, job::calm::settle, tabs::Tab, tests::window};
 use egui::{Event, PointerButton};
-use egui_kittest::{Harness, kittest::Queryable};
+use egui_kittest::{
+    Harness,
+    kittest::{NodeT, Queryable},
+};
 use std::fs;
 
 type Window = Harness<'static, Desktop>;
@@ -448,9 +451,9 @@ fn go_to_file_goes_to_the_place_typed_after_the_name() -> io::Result<()> {
         type_text(&mut h, query);
         wait_until(&mut h, label, |h| {
             let palette = h.state().quick_open.as_ref().unwrap();
-            let shown = palette.shown.as_ref();
+            let shown = palette.shown.known();
             palette.listing.is_none()
-                && shown.is_some_and(|(asked, rows, ..)| {
+                && shown.is_some_and(|((asked, _), (rows, ..))| {
                     asked == query
                         && rows
                             .first()
@@ -548,5 +551,236 @@ fn a_result_in_a_file_of_the_conflict_review_is_shown_in_the_tab_of_the_file() -
     assert!(is_front(&h, "file"));
     let line = text.find("mine").unwrap();
     assert_eq!(selected(&h, "file"), (line, String::new()));
+    Ok(())
+}
+
+/// A window whose workspace has these files, all of them empty.
+fn with_files(root: &Path, names: &[&str]) -> io::Result<Window> {
+    let mut h = window(root)?;
+    for name in names {
+        fs::write(root.join("project").join(name), "")?;
+    }
+    settle(&mut h);
+    Ok(h)
+}
+
+#[test]
+fn go_to_file_opens_no_row_of_an_older_text() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let mut h = with_files(root.path(), &["alpha.rs", "alpine.rs"])?;
+    let rows = |h: &Window| h.query_all_by_label("alpha.rs").count();
+    let in_tree = rows(&h);
+    h.key_press_modifiers(Modifiers::COMMAND, Key::P);
+    settle(&mut h);
+    type_text(&mut h, "al");
+    settle(&mut h);
+    let ctx = h.ctx.clone();
+    let palette = h.state_mut().quick_open.as_mut().unwrap();
+    let answer = palette.shown.hold(&ctx, ("alp".into(), true));
+    type_text(&mut h, "p");
+    assert!(rows(&h) > in_tree, "the last rows stay in view");
+    h.key_press(Key::Enter);
+    h.run_steps(2);
+    assert!(h.state().quick_open.is_some() && !is_front(&h, "alpha.rs"));
+
+    // The mark was on the best of the older rows. It is on the best of the new ones then.
+    let row = |name: &str| (PathBuf::from(name), "Files");
+    let found = (vec![row("alpine.rs"), row("alpha.rs")], 0, None);
+    answer.send(found).unwrap();
+    settle(&mut h);
+    h.key_press(Key::Enter);
+    settle(&mut h);
+    assert!(h.state().quick_open.is_none() && is_front(&h, "alpine.rs"));
+    Ok(())
+}
+
+#[test]
+fn a_click_on_a_row_of_an_older_text_goes_to_the_place_typed_since() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let mut h = with_files(root.path(), &["alpha.rs"])?;
+    fs::write(root.path().join("project/alpha.rs"), "one\ntwo\nthree\n")?;
+    let rows = |h: &Window| h.query_all_by_label("alpha.rs").count();
+    let in_tree = rows(&h);
+    h.key_press_modifiers(Modifiers::COMMAND, Key::P);
+    settle(&mut h);
+    type_text(&mut h, "alpha");
+    settle(&mut h);
+    assert!(rows(&h) > in_tree);
+    let ctx = h.ctx.clone();
+    let palette = h.state_mut().quick_open.as_mut().unwrap();
+    let _answer = palette.shown.hold(&ctx, ("alpha:3".into(), true));
+    type_text(&mut h, ":3");
+    // The one of the tree is further to the right.
+    let rects = h.query_all_by_label("alpha.rs").map(|row| row.rect());
+    let row = rects.min_by(|a, b| a.left().total_cmp(&b.left())).unwrap();
+    h.input_mut().events.push(Event::PointerMoved(row.center()));
+    h.step();
+    for pressed in [true, false] {
+        h.input_mut().events.push(Event::PointerButton {
+            pos: row.center(),
+            button: PointerButton::Primary,
+            pressed,
+            modifiers: Modifiers::NONE,
+        });
+        h.step();
+    }
+    wait_until(&mut h, "alpha.rs", |h| is_front(h, "alpha.rs"));
+    h.run_steps(5);
+    assert_eq!(selected(&h, "alpha.rs"), (8, String::new()));
+    Ok(())
+}
+
+/// Where a label with `part` in it is, without what is only said to a screen reader.
+fn drawn(h: &Window, part: &str) -> Vec<Rect> {
+    h.query_all_by_label_contains(part)
+        .filter(|node| node.accesskit_node().raw_bounds().is_some())
+        .map(|node| node.rect())
+        .collect()
+}
+
+#[test]
+fn a_click_is_not_for_a_file_that_came_under_the_pointer_meanwhile() -> io::Result<()> {
+    for finder in [Finder::CreateMenu, Finder::EmptyWorkspace] {
+        let root = tempfile::tempdir()?;
+        let mut h = with_files(root.path(), &["zebra.rs", "zebu.rs"])?;
+        let limit = if finder == Finder::CreateMenu {
+            h.get_by_label("New tab").click();
+            5
+        } else {
+            let workspace = h.state().workspace.clone().unwrap();
+            let tabs = h.state_mut().benches.entry(workspace).or_default();
+            tabs.list.clear();
+            6
+        };
+        settle(&mut h);
+        type_text(&mut h, "zebra");
+        settle(&mut h);
+        let ctx = h.ctx.clone();
+        // The frames that wait for the answer make a long press of it.
+        ctx.options_mut(|options| options.input_options.max_click_duration = f64::INFINITY);
+        let files = h.state_mut().plus_files.as_mut().unwrap();
+        let latest = files.found.get_mut(&finder).unwrap();
+        let answer = latest.hold(&ctx, ("zebra.".into(), limit));
+        type_text(&mut h, ".");
+        // The tree has one too, further to the right.
+        let row = drawn(&h, "zebra.rs")
+            .into_iter()
+            .min_by(|a, b| a.left().total_cmp(&b.left()));
+        let at = row.unwrap().center();
+        h.input_mut().events.push(Event::PointerMoved(at));
+        h.step();
+        let button = |pressed| Event::PointerButton {
+            pos: at,
+            button: PointerButton::Primary,
+            pressed,
+            modifiers: Modifiers::NONE,
+        };
+        h.input_mut().events.push(button(true));
+        h.step();
+        let found = Found {
+            paths: vec!["zebu.rs".into(), "zebra.rs".into()],
+            total: 2,
+            extension: false,
+        };
+        answer.send(found).unwrap();
+        settle(&mut h);
+        assert!(drawn(&h, "zebu.rs").iter().any(|row| row.contains(at)));
+        h.input_mut().events.push(button(false));
+        settle(&mut h);
+        assert!(!is_front(&h, "zebu.rs"));
+    }
+    Ok(())
+}
+
+#[test]
+fn the_plus_menu_and_an_empty_workspace_open_no_file_of_an_older_text() -> io::Result<()> {
+    for finder in [Finder::CreateMenu, Finder::EmptyWorkspace] {
+        let root = tempfile::tempdir()?;
+        let mut h = with_files(root.path(), &["zebra.rs", "zebu.rs"])?;
+        let limit = if finder == Finder::CreateMenu {
+            h.get_by_label("New tab").click();
+            5
+        } else {
+            let workspace = h.state().workspace.clone().unwrap();
+            let tabs = h.state_mut().benches.entry(workspace).or_default();
+            tabs.list.clear();
+            6
+        };
+        settle(&mut h);
+        let rows = |h: &Window| h.query_all_by_label_contains("zebra.rs").count();
+        let in_tree = rows(&h);
+        type_text(&mut h, "ze");
+        settle(&mut h);
+        assert!(rows(&h) > in_tree);
+        let ctx = h.ctx.clone();
+        let files = h.state_mut().plus_files.as_mut().unwrap();
+        let latest = files.found.get_mut(&finder).unwrap();
+        let answer = latest.hold(&ctx, ("zeb".into(), limit));
+        type_text(&mut h, "b");
+        assert!(rows(&h) > in_tree, "the last ones stay in view");
+        h.key_press(Key::Enter);
+        h.run_steps(3);
+        assert!(!is_front(&h, "zebra.rs") && !is_front(&h, "zebu.rs"));
+
+        let found = Found {
+            paths: vec!["zebu.rs".into(), "zebra.rs".into()],
+            total: 2,
+            extension: false,
+        };
+        answer.send(found).unwrap();
+        settle(&mut h);
+        h.key_press(Key::Enter);
+        settle(&mut h);
+        assert!(is_front(&h, "zebu.rs"));
+    }
+    Ok(())
+}
+
+#[test]
+fn a_list_that_stopped_at_its_limit_says_so_in_every_place() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let mut h = with_files(root.path(), &[])?;
+    let cut = |h: &mut Window| {
+        let files = h.state_mut().plus_files.as_mut().unwrap();
+        files.partial = true;
+        h.run_steps(2);
+        h.get_by_label(NAMES_CUT);
+    };
+    h.get_by_label("New tab").click();
+    settle(&mut h);
+    type_text(&mut h, "zoom");
+    settle(&mut h);
+    cut(&mut h);
+    h.key_press(Key::Escape);
+    settle(&mut h);
+    assert!(h.query_by_label(NAMES_CUT).is_none());
+    let workspace = h.state().workspace.clone().unwrap();
+    let tabs = h.state_mut().benches.entry(workspace).or_default();
+    tabs.list.clear();
+    // The button of the menu has the keyboard back.
+    h.state_mut().landing_query = "zoom".into();
+    settle(&mut h);
+    h.get_by_label("No matches");
+    cut(&mut h);
+
+    // The Explorer draws no more than this many, however many there are.
+    let names = vec![PathBuf::from("a"); NAMES_LISTED];
+    let none = HashSet::new();
+    let rows = combined_rows(
+        Some((&names, NAMES_LISTED + 1, false)),
+        None,
+        None,
+        false,
+        &none,
+    );
+    assert_eq!(rows.last(), Some(&Row::Note(BEST_CUT)));
+    let rows = combined_rows(
+        Some((&names, NAMES_LISTED, false)),
+        None,
+        None,
+        false,
+        &none,
+    );
+    assert!(matches!(rows.last(), Some(Row::Name(_))));
     Ok(())
 }

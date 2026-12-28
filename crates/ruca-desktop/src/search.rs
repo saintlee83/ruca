@@ -1,6 +1,7 @@
 //! Finds files of the open workspace by name and by content, skipping what Git ignores.
 
 mod content;
+pub(crate) mod latest;
 
 use crate::Desktop;
 use crate::controls::{self, RowFill};
@@ -18,8 +19,9 @@ use eframe::egui::{
     Stroke, Ui, WidgetInfo, WidgetType, pos2, vec2,
 };
 use ignore::gitignore::{Gitignore, GitignoreBuilder};
+use latest::{Latest, Wanted};
 use ruca_workspace::{reach, spelling};
-use std::collections::{HashSet, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::ffi::OsStr;
 use std::io;
 use std::ops::Range;
@@ -30,10 +32,14 @@ use std::sync::mpsc;
 use std::time::{Duration, Instant};
 use unicode_normalization::{UnicodeNormalization, is_nfc};
 
-/// The names listed stop here: those of a larger workspace are covered in part.
-const MAX_FILES: usize = 50_000;
+/// The names listed stop here, at about 100 MB of them: those of a larger workspace are covered
+/// in part.
+pub(crate) const MAX_FILES: usize = 1_000_000;
+/// The notes listed stop here.
+const MAX_NOTES: usize = 50_000;
 /// What a list says at its end when it stopped at a limit.
-const NAMES_CUT: &str = "Only the first 50000 files are listed";
+pub(crate) const NAMES_CUT: &str = "Only the first 1,000,000 files are listed";
+const BEST_CUT: &str = "Only the best 50,000 of these are listed";
 const MATCHES_CUT: &str = "Only the first 2000 matches are listed";
 const LEFT_CUT: &str = "Only 200 of these files are listed";
 const TIME_CUT: &str = "Stopped after 60 seconds, not all files were searched";
@@ -45,6 +51,8 @@ const MAX_NAME_BYTES: usize = 2 * 1024;
 const MAX_SELECTED: usize = 2 * 1024;
 /// The file names shown before Orca's Show all.
 const NAMES_SHOWN: usize = 5;
+/// And after it. Every row takes part in each frame.
+const NAMES_LISTED: usize = 50_000;
 /// Only the recently searched workspaces keep an in-memory draft.
 const MAX_DRAFTS: usize = 64;
 const TEXT_DELAY: f64 = 0.300;
@@ -83,8 +91,8 @@ fn walk(root: &Path) -> impl Iterator<Item = PathBuf> + '_ {
     entries(root).filter_map(Result::ok)
 }
 
-/// The Markdown files of the workspace, at most as many as [`files`] lists. As in Orca, notes
-/// that Git ignores are among them, and folders with a dot, except `.github`, are not.
+/// The Markdown files of the workspace, at most [`MAX_NOTES`]. As in Orca, notes that Git ignores
+/// are among them, and folders with a dot, except `.github`, are not.
 pub(crate) fn notes<'a>(
     root: &'a Path,
     stop: &'a AtomicBool,
@@ -95,7 +103,7 @@ pub(crate) fn notes<'a>(
         entry.depth() == 0 || !folder || has_notes(entry.file_name())
     });
     let files = regular(root, &walk).take_while(|_| !stop.load(Ordering::Relaxed));
-    files.filter(|path| is_note(path)).take(MAX_FILES)
+    files.filter(|path| is_note(path)).take(MAX_NOTES)
 }
 
 /// Whether notes in a folder of this name are found.
@@ -127,9 +135,9 @@ fn regular<'a>(
         .filter_map(move |entry| entry.path().strip_prefix(root).ok().map(Path::to_owned))
 }
 
-/// The files of the workspace, and whether the list was cut short.
-pub fn files(root: &Path) -> (Vec<PathBuf>, bool) {
-    let mut walk = walk(root);
+/// The files of the workspace, and whether the list was cut short. Ends once nobody wants it.
+fn files(root: &Path, wanted: &Wanted) -> (Vec<PathBuf>, bool) {
+    let mut walk = walk(root).take_while(|_| wanted.still());
     let files: Vec<PathBuf> = walk.by_ref().take(MAX_FILES).collect();
     let partial = walk.next().is_some();
     (files, partial)
@@ -170,20 +178,17 @@ fn wanted(query: &str) -> String {
     fold(&crate::slash_path(Path::new(query.trim())))
 }
 
-/// The best `limit` answers to `query`, best first and shorter paths before longer ones.
-pub fn matches(files: &[PathBuf], query: &str, limit: usize) -> Vec<PathBuf> {
-    best(files, query, limit).0
-}
-
-/// The best `limit` answers to `query` in order, and how many there are in all.
-fn best(files: &[PathBuf], query: &str, limit: usize) -> (Vec<PathBuf>, usize) {
+/// The best `limit` answers to `query`, best first and shorter paths before longer ones, and how
+/// many there are in all. For a worker: it goes through every name. Ends once nobody wants it.
+fn best(files: &[PathBuf], query: &str, limit: usize, asked: &Wanted) -> (Vec<PathBuf>, usize) {
     let query = wanted(query);
     let mut ranked: Vec<_> = files
         .iter()
+        .take_while(|_| asked.still())
         .filter_map(|path| Some((rank(path, &query)?, path.as_os_str().len(), path)))
         .collect();
     let total = ranked.len();
-    // Putting 50,000 paths in order takes far longer than finding the few that are shown.
+    // Putting all of them in order takes far longer than finding the few that are shown.
     if limit < total {
         ranked.select_nth_unstable(limit);
         ranked.truncate(limit);
@@ -305,14 +310,15 @@ pub struct QuickOpen {
     root: PathBuf,
     /// The listing in flight; a finished job must not be asked again.
     listing: Option<Job<(Vec<PathBuf>, bool)>>,
-    files: Vec<PathBuf>,
+    files: Arc<Vec<PathBuf>>,
     /// The workspace holds more files than are listed.
     partial: bool,
     /// The workspace's files opened lately, the latest first: Orca lists them first.
     recent: Vec<PathBuf>,
-    /// The text the rows were ranked for, the rows with their sections, how many other files
-    /// match, and the place it names in the one chosen.
-    shown: Option<(String, FileRows, usize, Option<Place>)>,
+    /// The rows for a text, and whether the files were listed by then.
+    shown: Latest<(String, bool), Shown>,
+    /// The listing goes on as long as the palette is open.
+    _open: Arc<()>,
 }
 
 impl QuickOpen {
@@ -326,20 +332,25 @@ impl QuickOpen {
             there
         });
         let recent = there.unwrap_or(recent);
+        let (open, wanted) = Wanted::new();
+        let list = move || Ok(files(&workspace, &wanted));
         Self {
             query: String::new(),
             root,
-            listing: Some(Job::on(ctx, &folder, move || Ok(files(&workspace)))),
-            files: vec![],
+            listing: Some(Job::on(ctx, &folder, list)),
+            files: Arc::default(),
             partial: false,
             recent,
-            shown: None,
+            shown: Latest::default(),
+            _open: open,
         }
     }
 }
 
 /// Go to file's files, each with the section it is listed under.
 type FileRows = Vec<(PathBuf, &'static str)>;
+/// Its rows, how many other files match, and the place that the text names in the one chosen.
+type Shown = (FileRows, usize, Option<Place>);
 /// A line and perhaps a column, counted from one.
 type Place = (usize, Option<usize>);
 
@@ -374,7 +385,13 @@ fn target<'a>(files: &[PathBuf], query: &'a str) -> (&'a str, Option<Place>) {
 
 /// Go to file's rows for `query`: an absolute path inside `root` that names a file, the
 /// recent files that match, then the best other matches; and how many more match.
-fn file_rows(root: &Path, files: &[PathBuf], recent: &[PathBuf], query: &str) -> (FileRows, usize) {
+fn file_rows(
+    root: &Path,
+    files: &[PathBuf],
+    recent: &[PathBuf],
+    query: &str,
+    asked: &Wanted,
+) -> (FileRows, usize) {
     let query = query.trim();
     let wanted = wanted(query);
     let mut rows = vec![];
@@ -392,7 +409,7 @@ fn file_rows(root: &Path, files: &[PathBuf], recent: &[PathBuf], query: &str) ->
         .take(5)
         .collect();
     rows.extend(recent.iter().map(|path| ((*path).clone(), "Recent")));
-    let (best, total) = best(files, query, 12 + recent.len());
+    let (best, total) = best(files, query, 12 + recent.len(), asked);
     let rest: Vec<PathBuf> = best
         .into_iter()
         .filter(|path| !recent.contains(&path))
@@ -408,27 +425,51 @@ fn file_rows(root: &Path, files: &[PathBuf], recent: &[PathBuf], query: &str) ->
     (rows, total.saturating_sub(listed))
 }
 
-/// A workspace's files listed off the UI thread, for the searches of the + menu and the
-/// Explorer.
+/// What a search among all names found.
+#[derive(Default)]
+pub struct Found {
+    /// The best ones, best first.
+    pub paths: Vec<PathBuf>,
+    /// How many there are in all.
+    total: usize,
+    /// Some file has the extension that the query ends in.
+    pub extension: bool,
+}
+
+/// Where a workspace's files are searched by name. Two of them can be in view at once, each with
+/// a query of its own.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Finder {
+    CreateMenu,
+    EmptyWorkspace,
+    Explorer,
+}
+
+/// A workspace's files listed and searched off the UI thread, for the + menu, the page of an empty
+/// workspace and the Explorer.
 pub struct FileList {
     pub root: PathBuf,
     job: Option<Job<(Vec<PathBuf>, bool)>>,
-    pub files: Vec<PathBuf>,
+    pub files: Arc<Vec<PathBuf>>,
     /// The workspace holds more files than were listed.
     partial: bool,
-    /// Every file that answers a query, best first, kept while the query stays.
-    ranked: Option<(String, Vec<PathBuf>)>,
+    /// For each finder, what answers a query, the best so many of them.
+    found: HashMap<Finder, Latest<(String, usize), Found>>,
+    /// The listing goes on as long as this list is kept.
+    _kept: Arc<()>,
 }
 
 impl FileList {
     pub fn start(ctx: &egui::Context, root: PathBuf) -> Self {
         let walked = root.clone();
+        let (kept, wanted) = Wanted::new();
         Self {
-            job: Some(Job::on(ctx, &root, move || Ok(files(&walked)))),
+            job: Some(Job::on(ctx, &root, move || Ok(files(&walked, &wanted)))),
             root,
-            files: vec![],
+            files: Arc::default(),
             partial: false,
-            ranked: None,
+            found: HashMap::new(),
+            _kept: kept,
         }
     }
 
@@ -440,23 +481,52 @@ impl FileList {
     pub fn poll(&mut self) {
         if let Some(result) = self.job.as_ref().and_then(Job::poll) {
             self.job = None;
-            (self.files, self.partial) = result.unwrap_or_default();
-            self.ranked = None;
+            let (files, partial) = result.unwrap_or_default();
+            (self.files, self.partial) = (Arc::new(files), partial);
+            self.found.clear();
         }
     }
 
-    /// Every file that answers `query`, best first. The Explorer draws them each frame, so
-    /// they are ranked once per query.
-    fn ranked(&mut self, query: &str) -> &[PathBuf] {
-        if self
-            .ranked
-            .as_ref()
-            .is_none_or(|(ranked, _)| ranked != query)
-        {
-            let all = matches(&self.files, query, usize::MAX);
-            self.ranked = Some((query.to_owned(), all));
+    /// What the list of names has to say for itself, below what was found.
+    pub fn note(&self) -> Option<&'static str> {
+        if self.loading() {
+            Some("Searching files…")
+        } else {
+            self.partial.then_some(NAMES_CUT)
         }
-        &self.ranked.as_ref().expect("ranked above").1
+    }
+
+    /// The best `limit` answers to `query`, and whether they are for this query. Until a worker has
+    /// them, those of the last one stay, so that the list does not blink at every letter. They are
+    /// only to be looked at and clicked: with `key` one was pressed that acts on the first or the
+    /// marked row, and there are none but those for this query.
+    pub fn find(
+        &mut self,
+        ctx: &egui::Context,
+        finder: Finder,
+        query: &str,
+        limit: usize,
+        key: bool,
+    ) -> (Option<&Found>, bool) {
+        if self.loading() {
+            return (None, false);
+        }
+        let latest = self.found.entry(finder).or_default();
+        let current = latest.ask(ctx, (query.to_owned(), limit), key, || {
+            let (files, query) = (self.files.clone(), query.to_owned());
+            move |wanted: &Wanted| {
+                let (paths, total) = best(&files, &query, limit, wanted);
+                let extension = Path::new(&query).extension();
+                Found {
+                    paths,
+                    total,
+                    extension: extension
+                        .is_some_and(|e| files.iter().any(|f| f.extension() == Some(e))),
+                }
+            }
+        });
+        let known = latest.known().filter(|_| current || !key);
+        (known.map(|(_, found)| found), current)
     }
 }
 
@@ -464,7 +534,7 @@ impl FileList {
 type Scan = (PathBuf, String, Options);
 
 /// What a text scan came to.
-enum Found {
+enum Outcome {
     /// The matches, and what the scan did not get to.
     Hits(Vec<Hit>, End),
     Failed(String),
@@ -477,7 +547,7 @@ enum Found {
 enum ScanState {
     Waiting(f64),
     Running(Worker),
-    Done(Found),
+    Done(Outcome),
 }
 
 struct Worker {
@@ -542,7 +612,7 @@ fn search_tip(ctx: &egui::Context, chords: &shortcuts::Chords) -> String {
     }
 }
 
-/// Orca's combined search field. File names are ranked immediately, while
+/// Orca's combined search field. File names are searched for as one types, while
 /// a text scan waits for a pause after its request or the last option change.
 #[derive(Default)]
 pub struct Search {
@@ -799,7 +869,7 @@ impl Search {
         self.text_first = true;
         if matches!(
             self.scan,
-            Some((_, ScanState::Done(Found::Hits(..) | Found::Failed(_))))
+            Some((_, ScanState::Done(Outcome::Hits(..) | Outcome::Failed(_))))
         ) {
             self.scan = None;
         }
@@ -846,7 +916,7 @@ impl Search {
             }
             ScanState::Waiting(_) => {
                 *state = if let Some(why) = too_long(&scan.1, &scan.2) {
-                    ScanState::Done(Found::Skipped(why))
+                    ScanState::Done(Outcome::Skipped(why))
                 } else {
                     let (root, query, options) = scan.clone();
                     let cancelled = Arc::new(AtomicBool::new(false));
@@ -883,8 +953,8 @@ impl Search {
                 worker.found.extend(worker.hits.try_iter().flatten());
                 if let Some(ended) = ended {
                     *state = ScanState::Done(match ended {
-                        Ok(end) => Found::Hits(std::mem::take(&mut worker.found), end),
-                        Err(e) => Found::Failed(e.to_string()),
+                        Ok(end) => Outcome::Hits(std::mem::take(&mut worker.found), end),
+                        Err(e) => Outcome::Failed(e.to_string()),
                     });
                 }
             }
@@ -975,7 +1045,7 @@ impl Row<'_> {
 /// the outcome of the scan asked for, and `running` what one that still runs has found.
 fn combined_rows<'a>(
     names: Option<(&'a [PathBuf], usize, bool)>,
-    text: Option<&'a Found>,
+    text: Option<&'a Outcome>,
     running: Option<&'a [Hit]>,
     can_ask: bool,
     folded: &HashSet<PathBuf>,
@@ -984,7 +1054,7 @@ fn combined_rows<'a>(
     // A miss on both halves is one row. Without an ask the text never ran: that is no miss.
     let no_names = names.is_some_and(|(_, total, cut)| total == 0 && !cut);
     if no_names
-        && matches!(text, Some(Found::Hits(hits, end)) if hits.is_empty() && *end == End::default())
+        && matches!(text, Some(Outcome::Hits(hits, end)) if hits.is_empty() && *end == End::default())
     {
         return vec![Row::Note("No results")];
     }
@@ -1002,7 +1072,9 @@ fn combined_rows<'a>(
             };
             rows.push(Row::Heading("Files", count));
             rows.extend(shown.iter().map(|path| Row::Name(path)));
-            if total > shown.len() {
+            if shown.len() >= NAMES_LISTED && total > shown.len() {
+                rows.push(Row::Note(BEST_CUT));
+            } else if total > shown.len() {
                 rows.push(Row::ShowAll(total));
             }
             if cut {
@@ -1024,14 +1096,14 @@ fn combined_rows<'a>(
         None if can_ask => rows.push(Row::SearchText),
         None => {}
         // A failure may pass; a limit settles the same input the same way again.
-        Some(Found::Failed(why)) => {
+        Some(Outcome::Failed(why)) => {
             rows.extend([heading(), Row::Failed(why)]);
             if can_ask {
                 rows.push(Row::SearchText);
             }
         }
-        Some(Found::Skipped(why)) => rows.extend([heading(), Row::Note(why)]),
-        Some(Found::Hits(hits, end)) => {
+        Some(Outcome::Skipped(why)) => rows.extend([heading(), Row::Note(why)]),
+        Some(Outcome::Hits(hits, end)) => {
             // The heading is in view, the end of a long list is not.
             let count = match end.cut {
                 Some(Cut::Matches) => format!("first {MAX_HITS} matches"),
@@ -1186,11 +1258,17 @@ impl Desktop {
         if let Some(result) = palette.listing.as_ref().and_then(Job::poll) {
             palette.listing = None;
             match result {
-                Ok((files, partial)) => (palette.files, palette.partial) = (files, partial),
+                Ok((files, partial)) => {
+                    (palette.files, palette.partial) = (Arc::new(files), partial);
+                }
                 Err(e) => self.error = Some(e.to_string()),
             }
-            palette.shown = None;
         }
+        let key = ctx.input(|i| {
+            [Key::Enter, Key::ArrowUp, Key::ArrowDown]
+                .iter()
+                .any(|key| i.key_pressed(*key))
+        });
         let place = go_to_line::row(text, &palette.query);
         let QuickOpen {
             query,
@@ -1200,6 +1278,7 @@ impl Desktop {
             partial,
             recent,
             shown,
+            _open,
         } = palette;
         let (chosen, closed) = controls::palette(
             ctx,
@@ -1207,7 +1286,7 @@ impl Desktop {
             "Go to file",
             if let Some(Err(prompt)) = &place {
                 prompt
-            } else if listing.is_some() {
+            } else if shown.known().is_none_or(|((_, listed), _)| !listed) {
                 "Loading files…"
             } else {
                 "No file matches."
@@ -1219,13 +1298,41 @@ impl Desktop {
                 if let Some(place) = go_to_line::row(text, query) {
                     return place.into_iter().collect();
                 }
-                // Ranking every file is too much to repeat each frame.
-                if shown.as_ref().map(|(ranked, ..)| ranked.as_str()) != Some(query) {
-                    let (name, place) = target(files, query);
-                    let (rows, more) = file_rows(root, files, recent, name);
-                    *shown = Some((query.to_owned(), rows, more, place));
+                let before = shown.known().map(|((text, _), _)| text.clone());
+                let question = (query.to_owned(), listing.is_none());
+                let current = shown.ask(ctx, question, key, || {
+                    let (root, files) = (root.clone(), files.clone());
+                    let (recent, query) = (recent.clone(), query.to_owned());
+                    move |wanted: &Wanted| {
+                        let (name, place) = target(&files, &query);
+                        let (rows, more) = file_rows(&root, &files, &recent, name, wanted);
+                        (rows, more, place)
+                    }
+                });
+                if !current {
+                    // The rows of the text before stay in view, but Enter is not for them.
+                    let enter = |event: &egui::Event| {
+                        matches!(
+                            event,
+                            egui::Event::Key {
+                                key: Key::Enter,
+                                pressed: true,
+                                ..
+                            }
+                        )
+                    };
+                    ctx.input_mut(|i| i.events.retain(|event| !enter(event)));
+                } else if before.is_some_and(|text| text != query) {
+                    // The mark goes to the best row again, not along with one of those before.
+                    let id = egui::Id::new("quick-open");
+                    ctx.data_mut(|d| {
+                        d.insert_temp(id, 0_usize);
+                        d.remove::<egui::Id>(controls::palette_mark(id));
+                    });
                 }
-                let (_, paths, more, _) = shown.as_ref().unwrap();
+                let Some((_, (paths, more, _))) = shown.known() else {
+                    return vec![];
+                };
                 let mut rows: Vec<controls::PaletteRow> = paths
                     .iter()
                     .map(|(path, section)| {
@@ -1249,10 +1356,7 @@ impl Desktop {
                 if *partial {
                     rows.push(controls::PaletteRow {
                         section: Some("Files"),
-                        ..controls::PaletteRow::new(
-                            format!("Only the first {MAX_FILES} files are listed"),
-                            "Enter a full path to open another",
-                        )
+                        ..controls::PaletteRow::new(NAMES_CUT, "Enter a full path to open another")
                     });
                 }
                 rows
@@ -1268,9 +1372,15 @@ impl Desktop {
         // The rows after the files are notes: choosing one changes nothing.
         let picked = chosen.and_then(|index| {
             let palette = self.quick_open.as_ref()?;
-            let (_, paths, _, place) = palette.shown.as_ref()?;
+            let ((text, _), (paths, _, place)) = palette.shown.known()?;
             let (path, _) = paths.get(index)?;
-            Some((palette.root.clone(), path.clone(), *place))
+            // A row of the text before was clicked: the place is the one typed since.
+            let place = if *text == palette.query {
+                *place
+            } else {
+                target(&palette.files, &palette.query).1
+            };
+            Some((palette.root.clone(), path.clone(), place))
         });
         if let Some((root, path, place)) = picked {
             self.quick_open = None;
@@ -1533,19 +1643,20 @@ impl Desktop {
         files.poll();
         // Orca lists no names for a query this long: an empty list would read as none found.
         let skipped = query.len() > MAX_NAME_BYTES;
-        let names_loading = !skipped && files.job.is_some();
         let partial = files.partial;
-        let names = if skipped || names_loading {
+        let limit = if search.all_names {
+            NAMES_LISTED
+        } else {
+            NAMES_SHOWN
+        };
+        let key = enter || ask || up || down;
+        let found = if skipped {
             None
         } else {
-            let all = files.ranked(&query);
-            let shown = if search.all_names {
-                all
-            } else {
-                &all[..all.len().min(NAMES_SHOWN)]
-            };
-            Some((shown, all.len(), partial))
+            files.find(ui.ctx(), Finder::Explorer, &query, limit, key).0
         };
+        let names_loading = !skipped && found.is_none();
+        let names = found.map(|found| (&found.paths[..], found.total, partial));
 
         let can_ask = search.draft.searchable();
         if ask && can_ask {
@@ -2082,6 +2193,26 @@ mod tests {
     use std::borrow::Cow;
     use std::fs;
 
+    fn files(root: &Path) -> (Vec<PathBuf>, bool) {
+        let (_kept, asked) = Wanted::new();
+        super::files(root, &asked)
+    }
+
+    fn matches(files: &[PathBuf], query: &str, limit: usize) -> Vec<PathBuf> {
+        let (_kept, asked) = Wanted::new();
+        best(files, query, limit, &asked).0
+    }
+
+    fn file_rows(
+        root: &Path,
+        files: &[PathBuf],
+        recent: &[PathBuf],
+        query: &str,
+    ) -> (FileRows, usize) {
+        let (_kept, asked) = Wanted::new();
+        super::file_rows(root, files, recent, query, &asked)
+    }
+
     /// Everything the scan finds, and how it ended.
     fn grep(root: &Path, query: &str, options: &Options) -> io::Result<(Vec<Hit>, End)> {
         let mut found = vec![];
@@ -2183,10 +2314,7 @@ mod tests {
         assert!(h.query_by_label("No file matches.").is_none());
         go.send(()).unwrap();
         let until = std::time::Instant::now() + std::time::Duration::from_secs(10);
-        while h
-            .query_by_label("Only the first 50000 files are listed")
-            .is_none()
-        {
+        while h.query_by_label(NAMES_CUT).is_none() {
             assert!(std::time::Instant::now() < until, "no note");
             h.run_steps(2);
             std::thread::sleep(std::time::Duration::from_millis(10));
@@ -2343,6 +2471,66 @@ mod tests {
             listed.retain(|path| path != Path::new(".gitignore"));
             assert_eq!(listed, hits.into_iter().map(|h| h.path).collect::<Vec<_>>());
         }
+        Ok(())
+    }
+
+    /// The order of the names as it was while the window ranked them itself.
+    fn ranked_before(files: &[PathBuf], query: &str, limit: usize) -> Vec<PathBuf> {
+        let query = wanted(query);
+        let mut ranked: Vec<_> = files
+            .iter()
+            .filter_map(|path| Some((rank(path, &query)?, path.as_os_str().len(), path)))
+            .collect();
+        ranked.sort();
+        ranked.truncate(limit);
+        ranked.into_iter().map(|(.., path)| path.clone()).collect()
+    }
+
+    #[test]
+    fn a_worker_finds_the_same_names_in_the_same_order_and_the_last_of_very_many() {
+        let decomposed: String = "문서/회의록 계획.md".nfd().collect();
+        let mut names: Vec<PathBuf> = (0..120_000)
+            .map(|n| format!("app/{:02}/mod{n}.rs", n % 40).into())
+            .collect();
+        names.extend(["web/zoom.ts", "zoom", ".github/zoom.yml", &decomposed].map(Into::into));
+        let files = Arc::new(names);
+        let ctx = egui::Context::default();
+        let mut list = FileList::start(&ctx, "/w".into());
+        (list.job, list.files) = (None, files.clone());
+        for (query, limit) in [
+            ("", 5),
+            ("zoom", 6),
+            ("web/zoom.ts", 5),
+            ("MOD11", 5),
+            ("a3m7", 5),
+            ("계획", 5),
+            ("mod1", 50_000),
+            ("nothing", 5),
+        ] {
+            while !list.find(&ctx, Finder::CreateMenu, query, limit, true).1 {}
+            let (found, _) = list.find(&ctx, Finder::CreateMenu, query, limit, true);
+            let found = found.unwrap();
+            assert_eq!(found.paths, ranked_before(&files, query, limit), "{query}");
+            let all = files
+                .iter()
+                .filter(|path| rank(path, &wanted(query)).is_some());
+            assert_eq!(found.total, all.count(), "{query}");
+            assert_eq!(found.extension, query == "web/zoom.ts");
+        }
+        // Each of the places has its own answer.
+        while !list.find(&ctx, Finder::Explorer, "zoom", 5, true).1 {}
+        let (found, current) = list.find(&ctx, Finder::CreateMenu, "nothing", 5, false);
+        assert!(current && found.unwrap().paths.is_empty());
+    }
+
+    #[test]
+    fn a_listing_that_nobody_wants_any_more_ends() -> io::Result<()> {
+        let root = tempfile::tempdir()?;
+        fs::write(root.path().join("a"), "")?;
+        let (kept, asked) = Wanted::new();
+        assert_eq!(super::files(root.path(), &asked).0.len(), 1);
+        drop(kept);
+        assert!(super::files(root.path(), &asked).0.is_empty());
         Ok(())
     }
 
@@ -2561,7 +2749,7 @@ mod tests {
             [Row::Searching]
         );
         // A miss on both halves is one row; a miss on one says so in its section.
-        let missed = Found::Hits(vec![], End::default());
+        let missed = Outcome::Hits(vec![], End::default());
         let rows = combined_rows(Some((&[], 0, false)), Some(&missed), None, true, &none);
         assert_eq!(rows, [Row::Note("No results")]);
         let rows = combined_rows(
@@ -2590,7 +2778,7 @@ mod tests {
             left: vec![("c.log".into(), Why::Large)],
             left_out: 2,
         };
-        let found = Found::Hits(hits, end);
+        let found = Outcome::Hits(hits, end);
         let rows = combined_rows(Some((&[], 0, false)), Some(&found), None, true, &none);
         assert_eq!(
             rows[..2],
@@ -2622,13 +2810,13 @@ mod tests {
             ]
         );
         // A failure offers the scan again; a limit settles it with its notice.
-        let failed = Found::Failed("Invalid regular expression".into());
+        let failed = Outcome::Failed("Invalid regular expression".into());
         let rows = combined_rows(None, Some(&failed), None, true, &none);
         assert_eq!(
             rows[1..],
             [Row::Failed("Invalid regular expression"), Row::SearchText]
         );
-        let skipped = Found::Skipped("Search text is too long");
+        let skipped = Outcome::Skipped("Search text is too long");
         let rows = combined_rows(None, Some(&skipped), None, true, &none);
         assert_eq!(
             rows,
@@ -2657,7 +2845,7 @@ mod tests {
         // After an ask from the keys the highlight goes to the first text result; a row picked
         // that can no longer be gives way to the first.
         let found = vec![hit("c.md", 1, "a needle", "needle")];
-        let found = Found::Hits(found, End::default());
+        let found = Outcome::Hits(found, End::default());
         let rows = combined_rows(
             Some((&paths[..], 2, false)),
             Some(&found),

@@ -4654,18 +4654,24 @@ impl Desktop {
                     rows.push((label.to_owned(), "New", landing));
                 }
             }
+            let (mut searching, mut note) = (false, None);
             if !wanted.is_empty() {
                 if self.plus_files.as_ref().map(|f| f.root.as_path()) != Some(path.as_path()) {
                     self.plus_files = Some(crate::search::FileList::start(ui.ctx(), path.clone()));
                 }
                 if let Some(files) = &mut self.plus_files {
                     files.poll();
-                    for file in crate::search::matches(&files.files, &wanted, 6) {
-                        rows.push((file.display().to_string(), "Files", Landing::File(file)));
+                    note = files.note();
+                    let finder = crate::search::Finder::EmptyWorkspace;
+                    let (found, current) = files.find(ui.ctx(), finder, &wanted, 6, enter);
+                    searching = !current;
+                    for file in found.iter().flat_map(|found| &found.paths) {
+                        let landing = Landing::File(file.clone());
+                        rows.push((file.display().to_string(), "Files", landing));
                     }
                 }
             }
-            if rows.is_empty() {
+            if rows.is_empty() && !searching {
                 ui.add_space(8.0);
                 ui.label(RichText::new("No matches").size(12.5).weak());
             }
@@ -4676,10 +4682,18 @@ impl Desktop {
                     ui.add_space(6.0);
                     ui.label(RichText::new(heading).size(11.0).weak());
                 }
-                let row = ui.add(egui::Button::new(label).frame(false));
+                // By its name too: files that arrive during a click must not take it.
+                let id = (heading, label.clone());
+                let button = egui::Button::new(label).frame(false);
+                let row = ui.push_id(id, |ui| ui.add(button)).inner;
                 if row.clicked() || (enter && index == 0) {
                     chosen = Some(landing);
                 }
+            }
+            if let Some(note) = note {
+                ui.add_space(6.0);
+                let label = ui.label(RichText::new(note).size(11.0).weak());
+                controls::say_label(&label, ui, note);
             }
         });
         if chosen.is_some() {
