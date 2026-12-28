@@ -1,7 +1,7 @@
 use super::{Note, templates};
 use crate::{
     document::{Document, FileIdentity},
-    explorer::{Explorer, MAX_DOCUMENTS},
+    explorer::Explorer,
 };
 use cap_fs_ext::{DirExt, FollowSymlinks, MetadataExt, OpenOptionsFollowExt};
 use cap_std::fs::{Dir, File, OpenOptions};
@@ -105,7 +105,7 @@ pub(super) fn create(
     explorer: &mut Explorer,
     template: Option<&Path>,
 ) -> io::Result<(PathBuf, Note)> {
-    if explorer.documents.len() >= MAX_DOCUMENTS {
+    if explorer.full() {
         return Err(io::Error::other(
             "Close an editor tab before opening another file.",
         ));

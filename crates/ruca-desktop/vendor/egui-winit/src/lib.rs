@@ -33,6 +33,15 @@ use winit::{
     window::{CursorGrabMode, Window, WindowButtons, WindowLevel},
 };
 
+/// Where [`occluded`] finds what the window system told last.
+const OCCLUDED: &str = "window-occluded";
+
+/// Whether other windows cover all of this one, as far as the system tells.
+pub fn occluded(ctx: &egui::Context) -> bool {
+    ctx.data(|d| d.get_temp(egui::Id::new(OCCLUDED)))
+        .unwrap_or(false)
+}
+
 pub fn screen_size_in_pixels(window: &Window) -> egui::Vec2 {
     let size = if cfg!(target_os = "ios") {
         // `outer_size` Includes the area behind the "dynamic island".
@@ -461,11 +470,19 @@ impl State {
                 }
             }
 
+            WindowEvent::Occluded(covered) => {
+                self.egui_ctx
+                    .data_mut(|d| d.insert_temp(egui::Id::new(OCCLUDED), *covered));
+                EventResponse {
+                    repaint: true,
+                    consumed: false,
+                }
+            }
+
             // Things that may require repaint:
             WindowEvent::RedrawRequested
             | WindowEvent::CursorEntered { .. }
             | WindowEvent::Destroyed
-            | WindowEvent::Occluded(_)
             | WindowEvent::Resized(_)
             | WindowEvent::Moved(_)
             | WindowEvent::TouchpadPressure { .. }

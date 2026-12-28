@@ -265,7 +265,8 @@ impl Search {
         commands.retain(|(_, command)| command.rank(&self.query).is_some());
         commands.sort_by_key(|(_, command)| (command.project.is_none(), command.rank(&self.query)));
         if commands.is_empty() {
-            ui.weak("No commands match");
+            let none = "No commands match";
+            controls::say_label(&ui.weak(none), ui, none);
         }
         // The one the strip's button runs, until something is typed.
         let recent = recent.filter(|_| self.query.trim().is_empty());
@@ -277,6 +278,9 @@ impl Search {
             let step = if down { 1 } else { commands.len() - 1 };
             row = (row + step) % commands.len();
             self.chosen = Some(commands[row].0);
+        }
+        if let Some((_, command)) = commands.get(row) {
+            controls::say_row(ui, id, command.name(), row, commands.len());
         }
         Found {
             commands,

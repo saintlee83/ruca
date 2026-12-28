@@ -527,7 +527,7 @@ impl ConflictReview {
         if self.read_at.is_none() {
             if self.unread.is_none() {
                 ui.add_space(24.0);
-                ui.vertical_centered(|ui| ui.spinner());
+                ui.vertical_centered(crate::motion::spinner);
             }
             return ask;
         }
@@ -577,7 +577,7 @@ impl ConflictReview {
         let Some(shown) = (self.shown.as_ref()).filter(|s| self.selected.as_ref() == Some(&s.path))
         else {
             if self.job.is_some() && self.selected.is_some() {
-                ui.vertical_centered(|ui| ui.spinner());
+                ui.vertical_centered(crate::motion::spinner);
             }
             return ask;
         };

@@ -197,7 +197,7 @@ impl Preview {
                 ui.separator();
                 match &self.data {
                     Load::Reading(_) => {
-                        ui.spinner();
+                        crate::motion::spinner(ui);
                     }
                     Load::Failed(why) => {
                         ui.colored_label(ui.visuals().error_fg_color, why);

@@ -147,6 +147,8 @@ impl Desktop {
         if self.closing.is_some() || self.next.is_some() {
             return;
         }
+        // Whether it is at work is known only once its session was read.
+        self.fill_all_now();
         let Some(tabs) = self.benches.get(workspace) else {
             return;
         };
@@ -298,6 +300,15 @@ impl Desktop {
             .filter(|&i| i < tabs.list.len() && scope.includes(tabs, i))
             .map(|i| tabs.list[i].key())
             .collect::<Vec<_>>();
+        let terminals = tabs.list.iter().filter(|tab| tab.terminal_opens());
+        let keys = if { terminals }.any(|tab| keys.contains(&tab.key())) {
+            self.fill_tabs(workspace, keys)
+        } else {
+            keys
+        };
+        let Some(tabs) = self.benches.get(workspace) else {
+            return;
+        };
         if !keys.is_empty() {
             self.closing = Some(ClosingTabs {
                 workspace: workspace.to_owned(),

@@ -228,7 +228,7 @@ impl Editor {
         let popup = ui.id().with(("people", title(kind)));
         self.names(&button, popup, path, item, kind, selected, except);
         if self.changing(kind) {
-            ui.spinner();
+            crate::motion::spinner(ui);
         }
     }
 
@@ -259,7 +259,7 @@ impl Editor {
             let button = hit(ui, at, item, &name, &label);
             let glyph = Rect::from_center_size(center, vec2(14.0, 14.0));
             if self.changing(kind) {
-                egui::Spinner::new().paint_at(ui, glyph);
+                crate::motion::Spinner::new().paint_at(ui, glyph);
             } else {
                 let ink = theme::palette(ui.ctx()).muted_foreground;
                 icons::paint(ui.painter(), glyph, icon, ink);
@@ -410,7 +410,7 @@ impl Editor {
             self.sending,
             Some((Change::Close(_) | Change::Duplicate(_) | Change::Reopen, _))
         ) {
-            ui.spinner();
+            crate::motion::spinner(ui);
         }
     }
 

@@ -383,7 +383,7 @@ impl Review {
                 refresh =
                     controls::small_icon_button(ui, Icon::Refresh, "Refresh file diff").clicked();
                 if file.pending.is_some() {
-                    ui.spinner();
+                    crate::motion::spinner(ui);
                 }
             });
             let label = file.target.old_path.as_ref().map_or_else(

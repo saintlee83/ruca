@@ -1,0 +1,82 @@
+use super::*;
+use std::fs;
+
+fn settle(e: &mut Explorer) {
+    let ctx = eframe::egui::Context::default();
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    e.poll_expected(&ctx);
+    while e.expected.reading.is_some() {
+        assert!(std::time::Instant::now() < until);
+        std::thread::yield_now();
+        e.poll_expected(&ctx);
+    }
+}
+
+fn open(e: &Explorer) -> Vec<(&str, &str)> {
+    let docs = e.documents.iter();
+    docs.map(|d| (d.path.to_str().unwrap(), d.text.as_str()))
+        .collect()
+}
+
+#[test]
+fn files_open_beside_the_frames_and_what_was_done_to_them_meanwhile_holds() -> io::Result<()> {
+    let temp = tempfile::tempdir()?;
+    for name in ["a", "b", "c", "d"] {
+        fs::write(temp.path().join(name), name)?;
+    }
+    let mut e = Explorer::open(temp.path())?;
+    for name in ["a", "b", "c", "d", "gone"] {
+        e.expect(name.into());
+        e.expect(name.into());
+    }
+    e.poll_expected(&Default::default());
+    assert!(e.documents.is_empty());
+    // Renamed, closed and opened before the answer is taken in.
+    e.rename("a".as_ref(), "a2")?;
+    assert!(e.close_saved("b".as_ref()));
+    e.preview("c".into())?;
+    settle(&mut e);
+    assert_eq!(open(&e), [("c", "c"), ("d", "d"), ("a2", "a")]);
+    assert_eq!(e.active, 0, "What the user opened stays in front.");
+    let gone = Path::new("gone");
+    assert!(e.expects(gone) && e.why_not_open(gone).is_some());
+    // Nobody else gets its name, and it does not get in the way of a new visit.
+    assert!(e.rename("d".as_ref(), "gone").is_err());
+    settle(&mut e);
+    assert!(e.expects(gone));
+    fs::write(temp.path().join("gone"), "back")?;
+    e.refresh();
+    settle(&mut e);
+    assert_eq!(open(&e)[3], ("gone", "back"));
+    Ok(())
+}
+
+#[test]
+fn a_file_changed_after_it_was_read_opens_as_it_is_now() -> io::Result<()> {
+    let temp = tempfile::tempdir()?;
+    let file = temp.path().join("file");
+    fs::write(&file, "old")?;
+    let mut e = Explorer::open(temp.path())?;
+    e.expect("file".into());
+    e.expected.files[0].due = false;
+    let read = Document::open_as(&e.root, "file".into(), false);
+    fs::write(&file, "newer")?;
+    e.refresh();
+    e.arrived(vec![("file".into(), Some(read))]);
+    assert_eq!(open(&e), [("file", "newer")]);
+    Ok(())
+}
+
+#[test]
+fn a_file_that_waits_counts_as_open() -> io::Result<()> {
+    let temp = tempfile::tempdir()?;
+    fs::write(temp.path().join("new"), "")?;
+    let mut e = Explorer::open(temp.path())?;
+    for i in 0..MAX_DOCUMENTS {
+        e.expect(format!("gone {i}").into());
+    }
+    settle(&mut e);
+    assert!(e.preview("new".into()).is_err());
+    assert!(e.close_saved("gone 0".as_ref()));
+    e.preview("new".into())
+}

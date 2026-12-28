@@ -66,7 +66,7 @@ impl Rerun {
 
     pub fn buttons(&mut self, ui: &mut Ui, path: &Path, header: &Header, report: &Report) {
         if self.pending.is_some() {
-            ui.spinner();
+            crate::motion::spinner(ui);
             ui.weak("Requesting reruns…");
             return;
         }

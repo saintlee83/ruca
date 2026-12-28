@@ -1,7 +1,7 @@
 //! Drive split strips through the same mouse and keyboard paths as the desktop.
 
 use super::*;
-use crate::{configure_style, tabs::Tabs};
+use crate::{configure_style, controls::spoken::tests::heard, tabs::Tabs};
 use egui::{Key, Modifiers};
 use egui_kittest::{Harness, kittest::Queryable};
 use std::io;
@@ -285,6 +285,29 @@ fn terminal_keys_cycle_native_chats_in_the_current_strip_only() -> io::Result<()
 }
 
 mod create_menu;
+mod drops;
 mod strip_scroll;
 
 mod context_menu;
+
+#[test]
+fn the_held_switcher_says_the_tab_it_would_go_to() -> io::Result<()> {
+    let temp = tempfile::tempdir()?;
+    let (mut h, _) = split(temp.path(), false, false)?;
+    let mut step = |keys: Modifiers| {
+        h.input_mut().modifiers = keys;
+        h.input_mut().events.push(egui::Event::Key {
+            key: Key::Tab,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: keys,
+        });
+        heard(&mut h, 6)
+    };
+    assert_eq!(step(Modifiers::CTRL), ["five.txt, 3 of 3"]);
+    assert_eq!(step(Modifiers::CTRL), ["three.txt, 1 of 3"]);
+    let back = Modifiers::CTRL | Modifiers::SHIFT;
+    assert_eq!(step(back), ["five.txt, 3 of 3"]);
+    Ok(())
+}

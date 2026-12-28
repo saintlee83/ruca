@@ -220,7 +220,7 @@ impl Tidy {
             State::Running(_) => {
                 let cancel = ui
                     .horizontal(|ui| {
-                        ui.spinner();
+                        crate::motion::spinner(ui);
                         ui.weak("An agent is reading the facts…");
                         controls::ghost_button(ui, true, "Cancel tidy-up").clicked()
                     })

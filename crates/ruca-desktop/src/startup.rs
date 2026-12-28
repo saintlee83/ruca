@@ -10,6 +10,9 @@ use std::{
 
 impl Desktop {
     pub(crate) fn opening_terminal(&self, workspace: &Path) -> bool {
+        if self.fills_first(workspace) {
+            return true;
+        }
         self.benches.get(workspace).is_some_and(|tabs| {
             tabs.initial_shell
                 || self.session_starts.iter().any(|launch| {

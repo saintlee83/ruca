@@ -23,7 +23,7 @@ fn list(root: &Path) -> io::Result<Window> {
 
 /// In its own lane if it is pinned too.
 fn button(h: &mut Window, title: &str, button: PointerButton, modifiers: Modifiers) {
-    let cards = h.query_all_by_role_and_label(Role::Button, title);
+    let cards = drop_tests::cards_named(h, title);
     let card = cards.map(|card| card.rect());
     let card = card.max_by(|a, b| a.top().total_cmp(&b.top())).unwrap();
     let pos = card.left_center() + vec2(60., -4.);
@@ -150,7 +150,7 @@ fn a_range_starts_and_ends_at_the_card_that_was_clicked_not_at_its_pinned_one() 
     app.settings.view.group = Group::Project;
     app.next = Some(Navigation::Refresh);
     until(&mut h, |h| !h.state().busy());
-    let copies = h.query_all_by_role_and_label(Role::Button, "b").count();
+    let copies = drop_tests::cards_named(&h, "b").count();
     assert_eq!(copies, 2);
     click(&mut h, "b", Modifiers::COMMAND);
     click(&mut h, "c", Modifiers::SHIFT);

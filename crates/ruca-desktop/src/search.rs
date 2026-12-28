@@ -491,7 +491,11 @@ impl Worker {
     /// It looks at the time between two files. A read that hangs, from a network disk that is
     /// gone for example, never lets it.
     fn hangs(&self) -> bool {
-        self.started.elapsed() > content::TIME_LIMIT + Duration::from_secs(5)
+        self.left().is_zero()
+    }
+
+    fn left(&self) -> Duration {
+        (content::TIME_LIMIT + Duration::from_secs(5)).saturating_sub(self.started.elapsed())
     }
 }
 
@@ -828,6 +832,12 @@ impl Search {
             self.scan = Some((live, ScanState::Waiting(now + TEXT_DELAY)));
         }
         let (scan, state) = self.scan.as_mut().expect("scheduled above");
+        if let ScanState::Running(worker) = state
+            && !worker.hangs()
+        {
+            // One that hangs has no frame drawn for it.
+            ctx.request_repaint_after(worker.left());
+        }
         match state {
             ScanState::Waiting(until) if *until > now => {
                 ctx.request_repaint_after_secs((*until - now) as f32);
@@ -1423,7 +1433,7 @@ impl Desktop {
                     );
                     ui.add_space(6.0);
                     if busy {
-                        ui.add(egui::Spinner::new().size(12.0));
+                        ui.add(crate::motion::Spinner::new().size(12.0));
                         ui.add_space(6.0);
                     }
                     if shown {
@@ -1559,6 +1569,9 @@ impl Desktop {
             active = step(&list, active, down);
             search.active = active;
             search.text_first = false;
+        }
+        if focused {
+            tell(ui, id, &list, active, &query);
         }
         let heights: Vec<f32> = list
             .iter()
@@ -1812,6 +1825,34 @@ fn row_label(row: &Row, query: &str) -> String {
             format!("{}, not searched: {}", path.display(), why.text())
         }
     }
+}
+
+/// Tells a screen reader what was found, as the headings count it, and the marked row.
+fn tell(ui: &Ui, field: egui::Id, rows: &[Row], active: Option<usize>, query: &str) {
+    // The counts go up all the while it runs.
+    let runs = rows.contains(&Row::Searching);
+    let found = rows.iter().filter_map(|row| match row {
+        Row::Searching => Some(row_label(row, query)),
+        _ if runs => None,
+        Row::Heading(name, count) if !count.is_empty() => Some(format!("{name} {count}")),
+        Row::Note(_) | Row::Failed(_) => Some(row_label(row, query)),
+        _ => None,
+    });
+    let mut found = found.collect::<Vec<_>>().join(", ");
+    if !found.is_empty() {
+        found.insert_str(0, "Search: ");
+    }
+    controls::say(ui, field.with("found"), &found);
+    let Some(at) = active else { return };
+    let row = match &rows[at] {
+        Row::Name(path) => {
+            let (name, folder) = name_and_folder(path);
+            [name, folder].join(", ").trim_end_matches(", ").to_owned()
+        }
+        row => row_label(row, query),
+    };
+    let place = |rows: &[Row]| rows.iter().filter(|row| row.selectable()).count();
+    controls::say_row(ui, field, &row, place(&rows[..at]), place(rows));
 }
 
 fn not_searched(count: usize) -> String {
@@ -2437,6 +2478,40 @@ mod tests {
         search.edited();
         search.advance(&ctx, 2.0, true);
         assert!(search.scan.is_none());
+    }
+
+    #[test]
+    fn a_search_that_hangs_has_a_frame_to_end_in() {
+        let (root, ctx) = (tempfile::tempdir().unwrap(), egui::Context::default());
+        let mut search = Search::default();
+        search.select(root.path(), root.path());
+        search.draft.query = "needle".into();
+        search.ask();
+        search.advance(&ctx, 0.0, false);
+        let (_go, wait) = mpsc::channel::<()>();
+        let (_send, hits) = mpsc::channel();
+        let stuck = move || {
+            let _ = wait.recv();
+            Ok(End::default())
+        };
+        search.scan.as_mut().unwrap().1 = ScanState::Running(Worker {
+            job: Job::start(&ctx, stuck),
+            hits,
+            found: vec![],
+            started: Instant::now() - Duration::from_secs(50),
+            cancelled: Default::default(),
+        });
+        for named in [false, false, false, true] {
+            let output = ctx.run(Default::default(), |ctx| search.advance(ctx, 0.0, named));
+            let wait = output.viewport_output[&egui::ViewportId::ROOT].repaint_delay;
+            assert!(wait <= Duration::from_secs(15), "{wait:?}");
+        }
+        let Some((_, ScanState::Running(worker))) = &mut search.scan else {
+            panic!("it still runs");
+        };
+        worker.started -= Duration::from_secs(15);
+        search.advance(&ctx, 0.0, false);
+        assert!(matches!(search.scan, Some((_, ScanState::Done(_)))));
     }
 
     #[test]

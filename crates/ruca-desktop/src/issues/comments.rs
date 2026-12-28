@@ -387,7 +387,7 @@ impl Edits {
                     editor.attach(ui, path, item.repository(), field, !busy);
                     ui.weak(format!("GitHub · {}#{}", item.repository(), item.number()));
                     if busy {
-                        ui.spinner();
+                        crate::motion::spinner(ui);
                         ui.weak("Saving…");
                     }
                 })
@@ -436,7 +436,7 @@ impl Edits {
                 ui.label(text);
                 ui.horizontal_wrapped(|ui| {
                     if edit.pending.is_some() {
-                        ui.spinner();
+                        crate::motion::spinner(ui);
                         ui.weak("Saving…");
                         return true;
                     }

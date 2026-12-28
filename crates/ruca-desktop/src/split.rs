@@ -181,6 +181,29 @@ impl<T> Split<T> {
         std::mem::swap(&mut *left[low], &mut *right[0]);
     }
 
+    /// Moves the leaf `from` matches to this side of the one `to` matches: below rather than
+    /// beside, and before rather than after. Nothing moves unless both are here.
+    pub fn place(
+        self,
+        from: &impl Fn(&T) -> bool,
+        to: &impl Fn(&T) -> bool,
+        (down, before): (bool, bool),
+    ) -> Self {
+        let leaves = self.leaves();
+        let at = |leaf: &dyn Fn(&T) -> bool| leaves.iter().position(|t| leaf(t));
+        if at(from).is_none() || at(to).is_none() || at(from) == at(to) {
+            return self;
+        }
+        let (Some(rest), Some(moved)) = self.remove(from) else {
+            unreachable!("a tree of two leaves keeps one");
+        };
+        let (mut tree, _) = rest.insert(to, down, moved);
+        if before {
+            tree.swap(from, to);
+        }
+        tree
+    }
+
     /// Orca moves focus to the leaf touching the space a closed pane frees.
     /// If several leaves touch that edge, take the first in reading order.
     pub fn close_successor(&mut self, at: &impl Fn(&T) -> bool) -> Option<&mut T> {
@@ -278,8 +301,6 @@ pub enum Action {
     Open(Link, LinkClick),
     /// The same for a file named in the pane's chat, by the folder its agent works in.
     File(crate::chat::FileAction, std::path::PathBuf),
-    /// Trades places with the pane dragged onto this one.
-    Swap(Uuid),
     /// Gives the panes of a row or a column the same size again.
     Equalize,
     /// Copy the containing tab's key together with the clicked leaf's ID.
@@ -482,6 +503,7 @@ fn pane(
     // On the pane's own area: contents too wide for it stretch the frame around them.
     controls::round_card(ui, area, edge);
     flash(ui, terminal, area);
+    crate::workbench::tab_drop::pane(ui.ctx(), terminal.id(), area);
     action
 }
 
@@ -535,6 +557,7 @@ fn pane_body(
 ) -> Option<(Uuid, Action)> {
     let p = theme::palette(ui.ctx());
     let mut action = None;
+    terminal.come(ui.ctx());
     // The terminal surface starts right under its bar.
     ui.spacing_mut().item_spacing.y = 0.0;
     // Orca's E′ header heads every pane of a split, and a lone pane once it has a name; the
@@ -602,18 +625,6 @@ fn pane_body(
         && let Some(links) = workspace.links
     {
         crate::workbench::file_drop::terminal(ui, surface.interact_rect, links.path, terminal.id());
-    }
-    // A pane dragged by its handle onto this one trades places with it.
-    if let Some(dragged) = surface.dnd_hover_payload::<Uuid>()
-        && *dragged != terminal.id()
-    {
-        ui.painter()
-            .rect_stroke(surface.rect, 0, (2.0, p.primary), egui::StrokeKind::Inside);
-    }
-    if let Some(dragged) = surface.dnd_release_payload::<Uuid>()
-        && *dragged != terminal.id()
-    {
-        action = Some(Action::Swap(*dragged));
     }
     if split && !terminal.focused && prefs.inactive_opacity < 1.0 {
         let veil = theme::palette(ui.ctx()).background;
@@ -875,8 +886,6 @@ fn pane_menu(ui: &mut Ui, terminal: &mut Terminal, split: bool, action: &mut Opt
     }
 }
 
-/// The grip a pane is dragged by: onto another pane to trade places, or onto the tab strip
-/// to have a tab of its own.
 /// Orca's E′ pane header: 24 quiet points on the pane's own card. What waits or works and
 /// the agent lead, then the title and the line beside it; the controls show on the pane with
 /// the keyboard or under the pointer. A narrow header lets the line beside go first, then the
@@ -959,10 +968,9 @@ fn header(
                         crate::icons::paint(ui.painter(), at, Icon::Bell, crate::icons::AMBER);
                     } else if terminal.working {
                         let at = glyph(ui);
-                        let time = ui.input(|i| i.time);
+                        let after = std::time::Duration::from_millis(50);
+                        let time = crate::motion::clock(ui.ctx(), after);
                         crate::icons::spinner(ui.painter(), at.center(), lead_ink, time);
-                        ui.ctx()
-                            .request_repaint_after(std::time::Duration::from_millis(50));
                     }
                     if let Some(agent) = terminal.running_agent() {
                         let at = glyph(ui);
@@ -1019,10 +1027,13 @@ fn header(
     });
 }
 
+/// The grip a pane is dragged by: to a side of another pane of its tab, or onto a tab strip to
+/// have a tab of its own there.
 fn drag_handle(ui: &mut Ui, terminal: &Terminal) {
     let (rect, handle) = ui.allocate_exact_size(egui::vec2(14.0, 14.0), egui::Sense::DRAG);
     let handle = handle.on_hover_text("Drag to move the pane");
-    handle.dnd_set_drag_payload(terminal.id());
+    let dragged = crate::workbench::tab_drop::Drag::Pane(terminal.id(), rect.center());
+    handle.dnd_set_drag_payload(dragged);
     let ink = theme::palette(ui.ctx()).muted_foreground;
     crate::icons::paint(ui.painter(), rect, Icon::GripVertical, ink);
 }
@@ -1219,6 +1230,31 @@ mod tests {
         assert_eq!(shape(&tree), "(3|(2/1))");
         tree.swap(&is(1), &is(9));
         assert_eq!(shape(&tree), "(3|(2/1))");
+    }
+
+    #[test]
+    fn a_pane_goes_to_any_side_of_another_and_its_old_room_to_its_sibling() {
+        let is = |n: u8| move |leaf: &u8| *leaf == n;
+        let (tree, _) = Split::Leaf(1).insert(&is(1), false, 2);
+        let (tree, _) = tree.insert(&is(2), true, 3);
+        assert_eq!(shape(&tree), "(1|(2/3))");
+        for (from, to, side, then) in [
+            (1, 2, (true, false), "((2/1)/3)"),
+            (1, 3, (true, true), "(2/(1/3))"),
+            (3, 1, (false, true), "((3|1)|2)"),
+            (2, 1, (true, false), "((1/2)|3)"),
+            (2, 3, (false, false), "(1|(3|2))"),
+            // Where it is, and pairs that are not two panes of this tree.
+            (2, 3, (true, true), "(1|(2/3))"),
+            (2, 2, (true, true), "(1|(2/3))"),
+            (2, 9, (true, true), "(1|(2/3))"),
+            (9, 2, (true, true), "(1|(2/3))"),
+        ] {
+            let tree = tree.clone().place(&is(from), &is(to), side);
+            assert_eq!(shape(&tree), then, "{from} {to} {side:?}");
+        }
+        let alone = Split::Leaf(1).place(&is(1), &is(1), (true, true));
+        assert_eq!(shape(&alone), "1");
     }
 
     #[test]

@@ -407,7 +407,9 @@ mod tests {
             .build_state(|ctx, app: &mut Desktop| app.jump_palette(ctx), app);
         crate::configure_style(&h.ctx);
         h.run_steps(4);
-        h.get_by_label_contains("검색 결과").click();
+        // The row, behind what a screen reader is told of it.
+        let rows = h.get_all_by_label_contains("검색 결과");
+        rows.last().unwrap().click();
         h.run_steps(4);
         assert!(h.state().palette.is_none());
         assert!(h.state().page == Page::Tasks);

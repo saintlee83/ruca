@@ -118,7 +118,7 @@ impl Log {
                     close = controls::small_icon_button(ui, Icon::Close, "Close log").clicked();
                     again = controls::small_icon_button(ui, Icon::Refresh, "Read again").clicked();
                     if self.job.is_some() {
-                        ui.spinner();
+                        crate::motion::spinner(ui);
                     }
                     ui.with_layout(egui::Layout::top_down(egui::Align::LEFT), |ui| {
                         ui.add(Label::new(RichText::new(&self.title).strong()).truncate());

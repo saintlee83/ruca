@@ -57,7 +57,7 @@ impl<T: Send + 'static> Read<T> {
         match self {
             Self::Pending(_) => {
                 ui.horizontal(|ui| {
-                    ui.add(egui::Spinner::new().size(14.0));
+                    ui.add(crate::motion::Spinner::new().size(14.0));
                     ui.weak(message);
                 });
             }
