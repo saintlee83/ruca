@@ -20,7 +20,7 @@ pub(crate) use route::{arm_chat, beside_request, chat_request, menu_image, paste
 #[cfg(test)]
 pub(crate) use route::{copy_files, inject, inject_beside, inject_html};
 pub(crate) use route::{finish_paste_frame, install_image_paste};
-pub(crate) use route::{html_request, menu_text};
+pub(crate) use route::{html_request, keep_html, menu_text};
 use std::{
     io,
     path::{Path, PathBuf},

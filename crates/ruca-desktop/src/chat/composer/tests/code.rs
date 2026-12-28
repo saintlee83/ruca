@@ -221,3 +221,26 @@ fn a_syllable_between_two_colours_of_code_keeps_the_letters_of_code() {
     assert_eq!(format.font_id.family, egui::FontFamily::Monospace);
     assert_eq!(format.color, comment);
 }
+
+#[test]
+fn a_path_behind_a_fence_does_not_cover_its_line_in_a_small_window() {
+    let path = "12:34:src/components/a/long/way/down/to/the/File.tsx".repeat(3);
+    let mut h = editor(&format!(
+        "```{path}\nlet a;\n```\n```rust title=\"a\"\nb\n```"
+    ));
+    h.set_size(egui::vec2(320.0, 480.0));
+    h.run_steps(3);
+    let row = h
+        .ctx
+        .fonts(|f| f.row_height(&egui::FontId::proportional(14.0)));
+    let field = h.ctx.read_response(field_id()).unwrap().rect;
+    // A screen reader hears all of it.
+    for label in [&*path, "Rust"] {
+        let rect = h
+            .get_by_label(&format!("Code block language: {label}"))
+            .rect();
+        assert!(field.contains_rect(rect), "{rect} in {field}");
+        assert!(rect.width() < field.width() / 2.0, "{label}: {rect}");
+        assert!(rect.height() < 1.5 * row, "{label}: {rect}");
+    }
+}

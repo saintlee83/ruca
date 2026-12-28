@@ -169,3 +169,118 @@ fn an_address_over_words_makes_a_link_of_them() {
         assert_eq!(over(words, pasted), None, "{words:?} {pasted:?}");
     }
 }
+
+/// The links and pictures of a Markdown text: where each leads and what it says.
+fn read(markdown: &str) -> Vec<(bool, String, String)> {
+    use pulldown_cmark::{Event, Parser, Tag};
+    let mut all = vec![];
+    for event in Parser::new(markdown) {
+        match event {
+            Event::Start(Tag::Link { dest_url, .. }) => {
+                all.push((true, dest_url.to_string(), String::new()));
+            }
+            Event::Start(Tag::Image { dest_url, .. }) => {
+                all.push((false, dest_url.to_string(), String::new()));
+            }
+            Event::Text(said) | Event::Code(said) | Event::InlineHtml(said) => {
+                if let Some((.., label)) = all.last_mut() {
+                    label.push_str(&said);
+                }
+            }
+            _ => {}
+        }
+    }
+    all
+}
+
+#[test]
+fn a_link_leads_where_the_page_did_and_says_its_words_whatever_they_hold() {
+    let shown = |text: &str| text.replace('&', "&amp;").replace('<', "&lt;");
+    for (before, label, href, leads) in [
+        // Behind an exclamation mark it would be a picture, which Ruca could fetch.
+        ("Look!", "here", "https://a.test/a.png", None),
+        ("C:\\", "docs", "https://a.test/", None),
+        // Code and an address in brackets would go on behind the label.
+        ("", "a ` b", "https://a.test/", None),
+        ("", "<https://bank.test>", "https://a.test/", None),
+        ("", "a <b title=\"", "https://a.test/", None),
+        // Markdown would take the backslash away, and then the host is another.
+        (
+            "",
+            "docs",
+            "https://a.test\\@b.test/",
+            Some("https://a.test/@b.test/"),
+        ),
+        (
+            "",
+            "docs",
+            "https:\\\\a.test/?q=\\d",
+            Some("https://a.test/?q=%5Cd"),
+        ),
+        // The same with a character that is written by its number or name.
+        (
+            "",
+            "docs",
+            "https://a.test&#64;b.test/",
+            Some("https://a.test&#64%3Bb.test/"),
+        ),
+        (
+            "",
+            "docs",
+            "https://a.test/?a=1&copy;b=2;c",
+            Some("https://a.test/?a=1&copy%3Bb=2;c"),
+        ),
+        // As a browser reads an address that is broken into lines.
+        (
+            "",
+            "docs",
+            "https://a.te\nst/a\tb",
+            Some("https://a.test/ab"),
+        ),
+    ] {
+        let text = format!("{before}{label} ` and \"> more");
+        let html = format!(
+            "{}<a href=\"{}\">{}</a> ` and \"&gt; more",
+            shown(before),
+            shown(href).replace('"', "&quot;"),
+            shown(label)
+        );
+        let new = with_links(&text, &html).expect(label);
+        let (link, to, said) = read(&new).remove(0);
+        assert!(link && to == leads.unwrap_or(href), "{new} leads to {to}");
+        assert!(said.starts_with(label), "{new} says {said}");
+    }
+}
+
+#[test]
+fn words_that_are_markdown_already_get_no_link_inside_of_their_own() {
+    // As apps for notes copy: Markdown as the text, and the page it makes.
+    for (text, html) in [
+        (
+            "See [`docs`](https://a.test/) now",
+            r#"See <a href="https://a.test/"><code>docs</code></a> now"#,
+        ),
+        (
+            "See [**docs**](https://a.test/) now",
+            r#"See <a href="https://a.test/"><b>docs</b></a> now"#,
+        ),
+    ] {
+        check(text, html, text);
+    }
+    assert_eq!(over_words("[a](https://a.test/)", "https://b.test/"), None);
+}
+
+#[test]
+fn a_tag_that_would_hold_the_window_brings_the_words_alone() {
+    // The tokenizer compares each attribute with all before it: this takes it many seconds.
+    let many: String = (0..150_000).map(|n| format!("{n:x} ")).collect();
+    let html = format!(r#"<a {many}href="https://a.test/">docs</a>"#);
+    assert!(html.len() < 1 << 20);
+    assert!(with_links("docs", &html).is_none());
+    // What a page is made of otherwise is read as a whole.
+    let html = format!(
+        r#"<img src="data:image/png;base64,{}"><a href="https://a.test/">docs</a>"#,
+        "QUJD".repeat(20_000)
+    );
+    assert!(with_links("docs", &html).is_some());
+}

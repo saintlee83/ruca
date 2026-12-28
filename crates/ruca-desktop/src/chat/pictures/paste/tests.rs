@@ -930,6 +930,19 @@ fn copied_links_keep_their_addresses_beside_a_picture_and_one_undo_takes_them_ba
     h.key_press_modifiers(Modifiers::COMMAND, Key::Z);
     h.run_steps(3);
     assert_eq!(draft(&h, 0).composer(), "문서: ");
+    // Also while nothing has the keyboard, when the words come a frame later.
+    h.ctx.memory_mut(|m| {
+        let focused = m.focused().unwrap();
+        m.surrender_focus(focused);
+    });
+    h.run_steps(3);
+    assert_eq!(h.ctx.memory(|m| m.focused()), None);
+    image_paste::inject_html(&h.ctx, page);
+    paste(&mut h, "See the docs");
+    assert_eq!(draft(&h, 0).composer(), linked);
+    h.key_press_modifiers(Modifiers::COMMAND, Key::Z);
+    h.run_steps(3);
+    assert_eq!(draft(&h, 0).composer(), "문서: ");
     // The next words come from no page.
     paste(&mut h, "the docs");
     assert_eq!(draft(&h, 0).composer(), "문서: the docs");
@@ -977,6 +990,15 @@ fn an_address_over_words_links_them_except_in_code() -> io::Result<()> {
     write(&mut h, "x");
     let before = "Read x and `code here`\n```\nlet a;";
     assert_eq!(draft(&h, 0).composer(), before);
+    // Right behind an exclamation mark it would be a picture.
+    select(&mut h, "x");
+    write(&mut h, "!문서");
+    select(&mut h, "문서");
+    paste(&mut h, url);
+    let apart = "Read ! [문서](https://a.test/) and `code here`\n```\nlet a;";
+    assert_eq!(draft(&h, 0).composer(), apart);
+    select(&mut h, "! [문서](https://a.test/)");
+    write(&mut h, "x");
     // Without a selection it stays plain.
     select(&mut h, "x");
     h.key_press(Key::ArrowRight);

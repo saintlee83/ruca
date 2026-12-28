@@ -19,6 +19,8 @@ const LONGEST: usize = 50_000;
 const MOST: usize = 100;
 /// How long a frame may wait for the colours of new code.
 const PATIENCE: Duration = Duration::from_millis(30);
+/// What a name takes at most of its line. A fence can name a whole path instead of a language.
+const WIDEST: f32 = 144.0;
 /// What opens the list of the block with the cursor.
 pub(super) const KEY: (Modifiers, Key) = (Modifiers::ALT, Key::ArrowDown);
 
@@ -213,7 +215,8 @@ pub(super) fn languages(
             line = egui::Rangef::new(line.min + into, line.max + into);
         }
         let edge = drawn.response.rect.x_range();
-        let place = Rect::from_x_y_ranges(edge.min..=edge.max - 4.0, line);
+        let left = edge.min.max(edge.max - WIDEST);
+        let place = Rect::from_x_y_ranges(left..=edge.max - 4.0, line);
         let layout = Layout::right_to_left(Align::Center);
         let mut ui = ui.new_child(UiBuilder::new().id_salt(id).max_rect(place).layout(layout));
         // After the child, which egui counts to name the next one.
@@ -230,6 +233,7 @@ pub(super) fn languages(
         // With drags too, else the text below it takes them for a selection.
         let button = Button::new(RichText::new(label).size(11.0).color(p.muted_foreground))
             .small()
+            .truncate()
             .sense(Sense::click_and_drag());
         let button = ui
             .add(button)

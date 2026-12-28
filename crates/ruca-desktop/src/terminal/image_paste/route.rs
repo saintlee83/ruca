@@ -25,7 +25,7 @@ struct Frame {
     beside: Option<(Target, Claim)>,
     /// The page that was copied together with the text of a paste.
     html: Option<(Target, String)>,
-    /// The same for a menu, whose text comes a frame later.
+    /// The same for a text that comes to its field a frame later, as one from a menu.
     html_next: Option<(Target, String)>,
     /// Files that were on the clipboard as the key was pressed.
     files: Option<(Target, Vec<PathBuf>)>,
@@ -268,6 +268,11 @@ pub(crate) fn html_request(ctx: &Context, input: Id) -> Option<String> {
         let ours = |(owner, _): &mut (Target, String)| owner.input == input;
         s.html.take_if(ours).map(|(_, html)| html)
     })
+}
+
+/// The text of this frame's paste only comes to its field in the next one.
+pub(crate) fn keep_html(ctx: &Context) {
+    state(ctx, |s| s.html_next = s.html.take());
 }
 
 fn focused(ctx: &Context) -> Option<Id> {

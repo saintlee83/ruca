@@ -8,7 +8,10 @@ use html5ever::tokenizer::{
     BufferQueue, CharacterTokens, StartTag, Tag, TagToken, Token, TokenSink, TokenSinkResult,
     Tokenizer, states::RawKind,
 };
-use std::cell::RefCell;
+use std::{
+    cell::RefCell,
+    time::{Duration, Instant},
+};
 use url::Url;
 
 /// The dump of a page has more links than this. Its words are pasted without any.
@@ -19,6 +22,10 @@ const MOST_COMPARED: usize = 64 * 1024;
 /// How far all labels of a paste are looked for. A short one inside of words is found again and
 /// again.
 const MOST_SEARCHED: usize = 2 * 1024 * 1024;
+/// How long the page may be read, looked at after each part. A tag of a megabyte takes the
+/// tokenizer seconds, since it compares each attribute with all before it.
+const PATIENCE: Duration = Duration::from_millis(if cfg!(test) { 5_000 } else { 500 });
+const PART: usize = 16 * 1024;
 
 /// Gives what this frame pastes into the message box `field` its addresses. Called before anything
 /// else takes the paste, with the `draft` as it is.
@@ -32,7 +39,8 @@ pub(super) fn keep(ui: &Ui, field: Id, draft: &str) {
         return;
     }
     let range = composer::bytes(draft, composer::selected(ui, field));
-    if composer::in_code(ui, draft, range.start) {
+    let start = range.start;
+    if composer::in_code(ui, draft, start) {
         return;
     }
     let html = image_paste::html_request(ui.ctx(), field);
@@ -43,7 +51,10 @@ pub(super) fn keep(ui: &Ui, field: Id, draft: &str) {
             let Event::Paste(text) = event else { continue };
             let selected = selected.take().unwrap_or_default();
             let kept = html.as_deref().and_then(|html| with_links(text, html));
-            if let Some(new) = kept.or_else(|| over_words(selected, text)) {
+            if let Some(mut new) = kept.or_else(|| over_words(selected, text)) {
+                if new.starts_with('[') && unmakes(&draft[..start]) {
+                    new.insert(0, ' ');
+                }
                 *text = new;
                 changed = true;
             }
@@ -59,10 +70,11 @@ fn over_words(words: &str, pasted: &str) -> Option<String> {
     let href = pasted.trim();
     let takes = !words.trim().is_empty()
         && !words.contains(['\r', '\n'])
+        && !words.contains("](")
         && !href.contains(char::is_whitespace)
         && address(href).is_some()
         && address(words.trim()).is_none();
-    takes.then(|| link(words, href))
+    takes.then(|| link(words, href, &['\\', '[', ']']))
 }
 
 fn address(href: &str) -> Option<Url> {
@@ -72,29 +84,48 @@ fn address(href: &str) -> Option<Url> {
         .then_some(url)
 }
 
-fn link(label: &str, href: &str) -> String {
+/// With a backslash before each of the `marks` in the label. The address stays the one that a
+/// browser reads in `href`, also once Markdown has read it.
+fn link(label: &str, href: &str, marks: &[char]) -> String {
     let mut link = String::from("[");
     for c in label.chars() {
-        if matches!(c, '\\' | '[' | ']') {
+        if marks.contains(&c) {
             link.push('\\');
         }
         link.push(c);
     }
     link.push_str("](");
-    for c in href.chars() {
-        if matches!(c, '(' | ')') || c.is_whitespace() {
-            let bytes = c.to_string().into_bytes();
-            link.extend(bytes.iter().map(|byte| format!("%{byte:02X}")));
-        } else {
-            link.push(c);
+    // Whether the path is over, and whether `;` would end what Markdown takes for a character.
+    let (mut query, mut named) = (false, false);
+    for c in href.chars().filter(|c| !matches!(c, '\t' | '\r' | '\n')) {
+        match c {
+            '\\' if !query => link.push('/'),
+            '(' | ')' | '\\' => link.push_str(&format!("%{:02X}", u32::from(c))),
+            ';' if named => link.push_str("%3B"),
+            c if c.is_whitespace() => {
+                let bytes = c.to_string().into_bytes();
+                link.extend(bytes.iter().map(|byte| format!("%{byte:02X}")));
+            }
+            c => link.push(c),
         }
+        query |= matches!(c, '?' | '#');
+        named = c == '&' || named && (c == '#' || c.is_ascii_alphanumeric());
     }
     link.push(')');
     link
 }
 
+/// Whether a link right behind this would be a picture, or none at all.
+fn unmakes(before: &str) -> bool {
+    before.ends_with(['!', '\\'])
+}
+
 /// The `text` with the links of the `html` that was copied with it. None if it has none for it.
 fn with_links(text: &str, html: &str) -> Option<String> {
+    // The words are Markdown with its own links already, as some apps copy them.
+    if text.contains("](") {
+        return None;
+    }
     let page = Page::read(html)?;
     let places = page.places(text);
     let mut new = String::new();
@@ -111,14 +142,15 @@ fn with_links(text: &str, html: &str) -> Option<String> {
         };
         let end = at + label.len();
         let known = address(href).is_some_and(|url| {
-            address(label).as_ref() != Some(&url)
-                && href.strip_prefix("mailto:") != Some(label)
-                // The words can have it as Markdown already.
-                && !(text[..at].ends_with('[') && text[end..].starts_with("]("))
+            address(label).as_ref() != Some(&url) && href.strip_prefix("mailto:") != Some(label)
         });
         new.push_str(&text[cursor..at]);
         if known {
-            new.push_str(&link(label, href));
+            if unmakes(&new) {
+                new.push(' ');
+            }
+            // Code and an address in angle brackets would go on behind the label.
+            new.push_str(&link(label, href, &['\\', '[', ']', '`', '<']));
             linked = true;
         } else {
             new.push_str(label);
@@ -202,9 +234,17 @@ impl Page {
             return None;
         }
         let input = BufferQueue::default();
-        input.push_back(html.into());
         let parser = Tokenizer::new(Sink::default(), Default::default());
-        let _ = parser.feed(&input);
+        let (began, mut rest) = (Instant::now(), html);
+        while !rest.is_empty() && began.elapsed() < PATIENCE {
+            let (part, next) = rest.split_at(rest.floor_char_boundary(PART));
+            input.push_back(part.into());
+            let _ = parser.feed(&input);
+            rest = next;
+        }
+        if !rest.is_empty() {
+            return None;
+        }
         parser.end();
         let mut page = parser.sink.0.into_inner();
         for (_, label) in &mut page.links {

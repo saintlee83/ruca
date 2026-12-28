@@ -10,8 +10,9 @@ use crate::{
         page::{Page, Site, tell_address},
     },
     theme, toast,
+    workbench::text_layout::colors::Colors,
 };
-use eframe::egui::{self, Align, Id, Layout, RichText, Ui};
+use eframe::egui::{self, Align, Id, Layout, RichText, Ui, text::LayoutJob};
 use pulldown_cmark::{Event, Tag};
 use std::{
     path::{Path, PathBuf},
@@ -294,6 +295,52 @@ fn copy_code(ctx: &egui::Context, code: &str) {
     toast::copy(ctx, text, "code");
 }
 
+/// The code of a block in the colors of its language. A worker finds them: a long block that is
+/// still written would hold the window each time it grows.
+fn colored(ui: &Ui, block: Id, text: &str, language: &str) -> LayoutJob {
+    type Drawn = egui::cache::FramePublisher<(egui::ViewportId, Id), Colors>;
+    let key = (ui.ctx().viewport_id(), block);
+    let mut colors = ui
+        .memory_mut(|m| m.caches.cache::<Drawn>().get(&key).cloned())
+        .unwrap_or_default();
+    let code = LayoutJob {
+        text: text.to_owned(),
+        ..Default::default()
+    };
+    colors.update(
+        ui,
+        &Arc::new(code),
+        Some(language).filter(|l| !l.is_empty()),
+    );
+    let plain = egui::TextFormat::simple(
+        egui::TextStyle::Monospace.resolve(ui.style()),
+        if ui.visuals().dark_mode {
+            egui::Color32::LIGHT_GRAY
+        } else {
+            egui::Color32::DARK_GRAY
+        },
+    );
+    let mut job = LayoutJob::default();
+    let mut from = 0;
+    for (until, format) in colors.at(0) {
+        let part = from..until.min(text.len());
+        if !part.is_empty() {
+            from = part.end;
+            let format = egui::TextFormat {
+                font_id: plain.font_id.clone(),
+                ..format.unwrap_or(&plain).clone()
+            };
+            job.append(&text[part], 0., format);
+        }
+    }
+    if text.is_empty() {
+        // It has the height of a line.
+        job.append("", 0., plain);
+    }
+    ui.memory_mut(|m| m.caches.cache::<Drawn>().set(key, colors));
+    job
+}
+
 fn render_code(ui: &mut Ui, lang: Option<&str>, code: &str, max_width: f32) {
     let Some(message) = Message::current(ui) else {
         ui.monospace(code);
@@ -376,13 +423,7 @@ fn render_code(ui: &mut Ui, lang: Option<&str>, code: &str, max_width: f32) {
                         html::show(ui, key, text);
                         return;
                     }
-                    let mut job = egui_extras::syntax_highlighting::highlight(
-                        ui.ctx(),
-                        ui.style(),
-                        &egui_extras::syntax_highlighting::CodeTheme::from_style(ui.style()),
-                        text,
-                        crate::markdown::language(language),
-                    );
+                    let mut job = colored(ui, key, text, crate::markdown::language(language));
                     if wrapped {
                         job.wrap.break_anywhere = true;
                         ui.add(egui::Label::new(job).wrap().selectable(true));

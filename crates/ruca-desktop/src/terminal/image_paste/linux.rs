@@ -184,6 +184,7 @@ mod tests {
             assert_eq!(select(&["image/png".into(), text.into()]), None);
         }
         let _beside: fn(&crate::egui::Context) -> io::Result<Option<Reader>> = beside;
+        let _html: fn(&crate::egui::Context) -> Option<Vec<u8>> = html;
         let sheet = ["UTF8_STRING", "text/html", "image/png"].map(String::from);
         assert_eq!((picture(&sheet), rich(&sheet)), (Some(2), Some(1)));
         assert_eq!((page(&sheet), page(&sheet[..1])), (Some(1), None));
