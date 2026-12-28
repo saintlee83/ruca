@@ -7581,11 +7581,14 @@ mod tests {
             .or_default()
             .reveal(Tab::Conflicts);
         conflicts::tests::wait(&mut harness, "1 unresolved conflicts");
+        let before = std::fs::read(repo.join("file"))?;
         harness.get_by_label("Accept Incoming: feature").click();
-        conflicts::tests::wait(&mut harness, "Mark resolved");
-        assert_eq!(std::fs::read_to_string(repo.join("file"))?, "feature\n");
-        harness.get_by_label("Mark resolved").click();
+        conflicts::tests::wait(&mut harness, "Save and mark as resolved");
+        // Nothing is written before that.
+        assert_eq!(std::fs::read(repo.join("file"))?, before);
+        harness.get_by_label("Save and mark as resolved").click();
         conflicts::tests::wait(&mut harness, "All conflicts resolved");
+        assert_eq!(std::fs::read_to_string(repo.join("file"))?, "feature\n");
         assert_eq!(git(&repo, &["diff", "--name-only", "--diff-filter=U"])?, "");
         Ok(())
     }
