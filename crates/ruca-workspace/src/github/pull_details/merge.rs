@@ -49,7 +49,7 @@ fn changed() -> io::Error {
 impl Reviewed {
     /// Sends at most one merge request. An error says whether it can be tried again.
     pub fn merge(&self, path: &Path, strategy: MergeStrategy) -> io::Result<()> {
-        let base = self.revision.origin(path)?;
+        let base = self.revision.address(path)?;
         let access = access(path)?;
         if self.access.as_ref() != Some(&access) {
             return Err(invalid(
@@ -290,7 +290,11 @@ mod tests {
             let error = reviewed.merge(dir.path(), MergeStrategy::Merge);
             error.unwrap_err().to_string()
         };
-        assert!(merge().contains("origin changed"));
+        assert!(merge().contains("neither origin nor upstream"));
+        // It is where this pull request is, and is asked next for the account.
+        git(&["remote", "add", "upstream", "git@github.com:Owner/Repo"]);
+        assert!(merge().contains("account changed"));
+        git(&["remote", "remove", "upstream"]);
         // This page has no account, so no selection can match it.
         git(&[
             "remote",

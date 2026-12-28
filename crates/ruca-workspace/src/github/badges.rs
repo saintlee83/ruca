@@ -32,6 +32,18 @@ pub(super) fn outcome(pull: &Value) -> Option<Outcome> {
     }
 }
 
+/// The badge of a pull request as GraphQL returns it. None if a part is missing.
+pub(super) fn badge(pull: &Value) -> Option<Badge> {
+    let head = pull["headRefOid"].as_str();
+    Some(Badge {
+        head: head
+            .filter(|sha| valid_check_head(sha))?
+            .to_ascii_lowercase(),
+        outcome: outcome(pull)?,
+        conflicting: pull["mergeable"] == "CONFLICTING",
+    })
+}
+
 pub fn for_page(
     path: &Path,
     expected_repo: &str,
@@ -97,30 +109,13 @@ pub(super) fn fetch(
     let mut badges = Badges::new();
     for (index, (number, expected)) in requests.iter().enumerate() {
         let row = &repository[format!("p{index}")];
-        let Some(head) = row["headRefOid"]
-            .as_str()
-            .filter(|sha| valid_check_head(sha))
-        else {
+        let Some(badge) = badge(row) else {
             continue;
         };
-        if row["number"].as_u64() != Some(*number)
-            || expected
-                .as_ref()
-                .is_some_and(|old| !old.eq_ignore_ascii_case(head))
-        {
-            continue;
+        let moved = |old: &String| !old.eq_ignore_ascii_case(&badge.head);
+        if row["number"].as_u64() == Some(*number) && !expected.as_ref().is_some_and(moved) {
+            badges.insert(*number, badge);
         }
-        let Some(outcome) = outcome(row) else {
-            continue;
-        };
-        badges.insert(
-            *number,
-            Badge {
-                head: head.to_ascii_lowercase(),
-                outcome,
-                conflicting: row["mergeable"] == "CONFLICTING",
-            },
-        );
     }
     Ok(badges)
 }

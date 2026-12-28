@@ -392,7 +392,8 @@ impl Desktop {
                 .collect::<Vec<_>>();
             let mut linked: Vec<_> = metadata
                 .values()
-                .filter_map(|m| m.pull.as_ref()?.linked(None))
+                .filter_map(|m| m.pull.as_ref().filter(|link| !link.hidden))
+                .map(|link| (link.repo.clone(), link.number))
                 .collect();
             linked.sort_unstable();
             linked.dedup();
@@ -401,9 +402,11 @@ impl Desktop {
                 let reviews = ruca_workspace::github::sidebar::reviews(
                     &project, history, &branches, &linked,
                 )?;
-                if let Some(repo) = &reviews.repo {
+                for reviews in reviews.each() {
                     // Bot items linked to an open pull request stay open. The badges don't depend on it.
-                    let seen = &reviews.seen;
+                    let (Some(repo), seen) = (&reviews.repo, &reviews.seen) else {
+                        continue;
+                    };
                     let _ = sessions.chats().and_then(|chats| {
                         chats.note_open_pulls(repo, &seen.open, seen.all_open, &seen.closed)
                     });

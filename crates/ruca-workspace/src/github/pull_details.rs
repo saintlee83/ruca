@@ -11,8 +11,8 @@ pub mod reply;
 pub mod stack;
 
 use super::{
-    ApiPull, PullAction, PullRequest, access, checks, invalid, read_json, repository_url, request,
-    token,
+    ApiPull, PullAction, PullRequest, access, address_of, checks, invalid, read_json, remote_with,
+    repository_url, request, status, token, upstream_url,
 };
 use crate::accounts::Access;
 use reqwest::{Method, blocking::Response, header::LINK};
@@ -101,8 +101,40 @@ fn has_next(response: &Response) -> bool {
 }
 
 impl Header {
-    pub fn read(path: &Path, number: u64, expected_repo: Option<&str>) -> io::Result<Self> {
-        Self::read_remote(path, "origin", number, expected_repo)
+    /// Reads it from `repo`, which has to be origin or upstream, or without one from origin.
+    pub fn read(path: &Path, number: u64, repo: Option<&str>) -> io::Result<Self> {
+        let base = match repo {
+            Some(repo) => address_of(path, repo)?,
+            None => repository_url(path)?,
+        };
+        Self::read_signed_in(path, &base, number)
+    }
+
+    /// The one that a plain `#number` means: upstream's, for that is where a fork's work goes, or
+    /// else origin's.
+    pub fn find(path: &Path, number: u64) -> io::Result<Self> {
+        let (origin, access) = (repository_url(path)?, access(path)?);
+        let upstream = upstream_url(path).ok().flatten();
+        let found = Self::find_at(upstream, &origin, number, access.token.as_deref())?;
+        Ok(Self {
+            access: Some(access),
+            ..found
+        })
+    }
+
+    fn find_at(
+        upstream: Option<String>,
+        origin: &str,
+        number: u64,
+        token: Option<&str>,
+    ) -> io::Result<Self> {
+        match upstream.map(|base| Self::read_at(&base, number, token)) {
+            None => {}
+            // Any other failure must not end at another pull request with this number.
+            Some(Err(error)) if status(&error) == Some(404) => {}
+            Some(found) => return found,
+        }
+        Self::read_at(origin, number, token)
     }
 
     pub fn read_remote(
@@ -117,14 +149,18 @@ impl Header {
         let base = super::remote_repository(path, remote)?;
         let selected = repository(&base)?;
         if expected_repo.is_some_and(|repo| !selected.eq_ignore_ascii_case(repo)) {
-            return Err(invalid(
-                "The GitHub origin changed. Refresh the pull requests list.",
-            ));
+            return Err(invalid(format!(
+                "The remote {remote} has another repository now. Refresh the pull requests."
+            )));
         }
+        Self::read_signed_in(path, &base, number)
+    }
+
+    fn read_signed_in(path: &Path, base: &str, number: u64) -> io::Result<Self> {
         let access = access(path)?;
         Ok(Self {
             access: Some(access.clone()),
-            ..Self::read_at(&base, number, access.token.as_deref())?
+            ..Self::read_at(base, number, access.token.as_deref())?
         })
     }
 
@@ -181,14 +217,9 @@ impl Revision {
         Ok(())
     }
 
-    fn origin(&self, path: &Path) -> io::Result<String> {
-        let base = repository_url(path)?;
-        if !repository(&base)?.eq_ignore_ascii_case(&self.repo) {
-            return Err(invalid(
-                "The GitHub origin changed. Refresh the pull requests list.",
-            ));
-        }
-        Ok(base)
+    /// The REST address of its repository.
+    fn address(&self, path: &Path) -> io::Result<String> {
+        address_of(path, &self.repo)
     }
 
     /// Fetch only the reviewed ref, then confirm the origin and exact revision
@@ -218,8 +249,8 @@ impl Revision {
         branch: &str,
         limit: Duration,
     ) -> io::Result<()> {
-        self.verify_remote(path, "origin")?;
-        crate::index::remote::fetch_base(profile, path, "origin", branch, Some(limit)).map(drop)
+        let remote = remote_with(path, &self.repo)?;
+        crate::index::remote::fetch_base(profile, path, remote, branch, Some(limit)).map(drop)
     }
 
     fn verify_remote(&self, path: &Path, remote: &str) -> io::Result<()> {
@@ -235,7 +266,7 @@ impl Revision {
     }
 
     pub fn page(&self, path: &Path, source: Collection, page: u32) -> io::Result<Page> {
-        self.page_at(&self.origin(path)?, token(path)?.as_deref(), source, page)
+        self.page_at(&self.address(path)?, token(path)?.as_deref(), source, page)
     }
 
     fn page_at(
@@ -314,9 +345,9 @@ impl Revision {
     }
 
     pub fn checks(&self, path: &Path) -> io::Result<checks::Report> {
-        self.origin(path)?;
-        let report = checks::read(path, self.number, Some(&self.head))?;
-        self.origin(path)?;
+        let remote = remote_with(path, &self.repo)?;
+        let report = checks::read_from(path, remote, self.number, Some(&self.head))?;
+        self.verify_remote(path, remote)?;
         if report.number != self.number || !report.head_sha.eq_ignore_ascii_case(&self.head) {
             return Err(invalid(
                 "The checks belong to another pull request revision.",
@@ -330,9 +361,10 @@ impl Revision {
         path: &Path,
         run: checks::details::RunSelection<'_>,
     ) -> io::Result<Value> {
-        self.origin(path)?;
-        let details = checks::details::read(
+        let remote = remote_with(path, &self.repo)?;
+        let details = checks::details::read_from(
             path,
+            remote,
             checks::details::Selection {
                 number: self.number,
                 commit: Some(&self.head),
@@ -342,7 +374,7 @@ impl Revision {
                 url: run.url,
             },
         )?;
-        self.origin(path)?;
+        self.verify_remote(path, remote)?;
         Ok(details)
     }
 
@@ -354,7 +386,7 @@ impl Revision {
         reviewed: Option<&Access>,
         failed_only: bool,
     ) -> io::Result<usize> {
-        let base = self.origin(path)?;
+        let base = self.address(path)?;
         let access = access(path)?;
         if reviewed != Some(&access) {
             return Err(invalid(
@@ -392,6 +424,35 @@ mod tests {
         let mut incomplete = item();
         incomplete["head"]["sha"] = "abcdef".into();
         assert!(Revision::from_item("owner/repo", 7, &incomplete).is_err());
+    }
+
+    #[test]
+    fn a_plain_number_is_upstreams_and_origins_only_if_upstream_has_no_such() {
+        let of = |repo: &str| {
+            let mut item = item();
+            item["base"]["repo"]["full_name"] = repo.into();
+            (200, item.to_string())
+        };
+        let no = |status| (status, "{}".to_owned());
+        for (steps, upstream, expected) in [
+            (vec![of("team/app")], true, Some("team/app")),
+            (vec![no(404), of("me/app")], true, Some("me/app")),
+            (vec![of("me/app")], false, Some("me/app")),
+            // Which #7 was meant is not known.
+            (vec![no(403)], true, None),
+        ] {
+            let count = steps.len();
+            let (found, requests) = serve(steps, |server| {
+                let upstream = upstream.then(|| format!("{server}/repos/team/app"));
+                Header::find_at(upstream, &format!("{server}/repos/me/app"), 7, None)
+            });
+            assert_eq!(requests.len(), count);
+            match found {
+                Ok(header) => assert_eq!(Some(&*header.revision.repo), expected),
+                // The refusal itself, and not that origin did not answer.
+                Err(error) => assert_eq!((status(&error), expected), (Some(403), None)),
+            }
+        }
     }
 
     #[test]

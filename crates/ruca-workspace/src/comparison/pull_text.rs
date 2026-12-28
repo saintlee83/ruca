@@ -37,12 +37,13 @@ pub struct Contents {
     pub patch: Changes,
 }
 
-/// The commit of `branch` as origin was last seen with it, else as it is here.
-pub fn branch_tip(worktree: &Path, branch: &str) -> io::Result<String> {
+/// The commit of `branch` as `remote` was last seen with it, else as origin was, else as it is
+/// here.
+pub fn branch_tip(worktree: &Path, remote: &str, branch: &str) -> io::Result<String> {
     let path = root(worktree)?;
-    ["refs/remotes/origin/", "refs/heads/"]
+    [&*format!("remotes/{remote}"), "remotes/origin", "heads"]
         .iter()
-        .find_map(|kind| tip(&path, &format!("{kind}{branch}")).ok())
+        .find_map(|kind| tip(&path, &format!("refs/{kind}/{branch}")).ok())
         .ok_or_else(|| {
             invalid(format!(
                 "There is no branch {branch} on this computer. Check its name, or choose Fetch in Source Control and try again."
@@ -50,10 +51,10 @@ pub fn branch_tip(worktree: &Path, branch: &str) -> io::Result<String> {
         })
 }
 
-/// What `commit` adds to the branch `base`.
-pub fn contents(worktree: &Path, base: &str, commit: &str) -> io::Result<Contents> {
+/// What `commit` adds to the branch `base` of `remote`.
+pub fn contents(worktree: &Path, remote: &str, base: &str, commit: &str) -> io::Result<Contents> {
     let path = root(worktree)?;
-    let base_commit = branch_tip(&path, base)?;
+    let base_commit = branch_tip(&path, remote, base)?;
     let start = line(&path, &["merge-base", &base_commit, commit])
         .map_err(|_| invalid(format!("This branch and {base} have no commit in common.")))?;
     let mut log = command(&path);
@@ -129,14 +130,14 @@ fn entries(path: &Path, tree: &str) -> io::Result<Vec<Entry>> {
     Ok(listed.split('\0').filter_map(entry).collect())
 }
 
-/// The pull request templates of `base`, the branch GitHub takes them from, or of the
+/// The pull request templates of `base` of `remote`, the branch GitHub takes them from, or of the
 /// checked-out commit when that branch is not here. They are looked for where GitHub does: in
 /// `.github`, the top folder and `docs`, by a name in any case, and in a
 /// `PULL_REQUEST_TEMPLATE` folder of each.
-pub fn templates(worktree: &Path, base: &str) -> io::Result<Templates> {
+pub fn templates(worktree: &Path, remote: &str, base: &str) -> io::Result<Templates> {
     const NAME: &str = "pull_request_template";
     let path = root(worktree)?;
-    let commit = branch_tip(&path, base)
+    let commit = branch_tip(&path, remote, base)
         .or_else(|_| line(&path, &["rev-parse", "--verify", "HEAD^{commit}"]))?;
     let top = entries(&path, &commit)?;
     let below = |name: &str| -> io::Result<(String, Vec<Entry>)> {
@@ -244,7 +245,7 @@ mod tests {
         let path = dir.path();
         git(path, &["switch", "-qc", "feature"]);
         let error = |base: &str, commit: &str| {
-            let Err(error) = contents(path, base, commit) else {
+            let Err(error) = contents(path, "origin", base, commit) else {
                 panic!("{base} {commit} was read");
             };
             error.to_string()
@@ -259,7 +260,7 @@ mod tests {
         );
         fs::write(path.join(".env"), "SECRET=1\n").unwrap();
         fs::write(path.join("file"), "not committed\n").unwrap();
-        let read = contents(path, "main", &head).unwrap();
+        let read = contents(path, "origin", "main", &head).unwrap();
         assert_eq!(read.commits, "- Add a logo\n- Count to two");
         assert_eq!(read.files, "A\tcaf\u{e9}\nM\tfile\nA\tlogo\n");
         assert!(read.patch.text.contains("+two\n"));
@@ -277,10 +278,17 @@ mod tests {
         // What origin has of the base counts, not a local branch that lags behind it.
         git(path, &["update-ref", "refs/remotes/origin/main", "HEAD~1"]);
         assert_eq!(
-            contents(path, "main", &head).unwrap().commits,
+            contents(path, "origin", "main", &head).unwrap().commits,
             "- Add a logo"
         );
-        assert_eq!(branch_tip(path, "feature").unwrap(), head);
+        assert_eq!(branch_tip(path, "origin", "feature").unwrap(), head);
+        // The original project's branch goes before the fork's, which stands in until it is here.
+        git(path, &["update-ref", "refs/remotes/origin/main", &first]);
+        assert_eq!(branch_tip(path, "upstream", "main").unwrap(), first);
+        git(path, &["update-ref", "refs/remotes/upstream/main", &head]);
+        assert_eq!(branch_tip(path, "upstream", "main").unwrap(), head);
+        assert_eq!(branch_tip(path, "origin", "main").unwrap(), first);
+        assert!(contents(path, "upstream", "main", &head).is_err());
         for unknown in ["", "gone", "--all", "main~1"] {
             assert!(error(unknown, &head).contains("There is no branch"));
         }
@@ -294,7 +302,7 @@ mod tests {
             "Large",
         );
         git(path, &["branch", "start", &other]);
-        let read = contents(path, "start", &large).unwrap();
+        let read = contents(path, "origin", "start", &large).unwrap();
         assert!(read.patch.truncated && read.patch.text.len() <= 256 * 1024);
         assert_eq!(read.files, "A\tlarge\n");
     }
@@ -304,7 +312,7 @@ mod tests {
         let dir = repository();
         let path = dir.path();
         let read = |base: &str| {
-            let read = templates(path, base).unwrap();
+            let read = templates(path, "origin", base).unwrap();
             let names: Vec<_> = read.list.iter().map(|t| t.path.clone()).collect();
             (names, read.starts, read.unreadable)
         };
@@ -333,14 +341,23 @@ mod tests {
             let mut names = vec![name.to_owned()];
             names.extend(folder.clone());
             assert_eq!(read("main"), (names, true, vec![]));
-            assert_eq!(templates(path, "main").unwrap().list[0].text, "What\nWhy\n");
+            assert_eq!(
+                templates(path, "origin", "main").unwrap().list[0].text,
+                "What\nWhy\n"
+            );
         }
         // GitHub takes them from the base branch, not from the one that is offered.
         git(path, &["switch", "-qc", "feature"]);
         let name = ".github/PULL_REQUEST_TEMPLATE.MD";
         commit(path, &[(name, b"changed")], "6");
-        assert_eq!(templates(path, "main").unwrap().list[0].text, "What\nWhy\n");
-        assert_eq!(templates(path, "gone").unwrap().list[0].text, "changed");
+        assert_eq!(
+            templates(path, "origin", "main").unwrap().list[0].text,
+            "What\nWhy\n"
+        );
+        assert_eq!(
+            templates(path, "origin", "gone").unwrap().list[0].text,
+            "changed"
+        );
     }
 
     #[test]
@@ -352,7 +369,7 @@ mod tests {
         let other = ("PULL_REQUEST_TEMPLATE/other.md", &b"other"[..]);
         for bytes in [&b"caf\xe9"[..], b"W\0h\0y\0", long.as_bytes()] {
             commit(path, &[(name, bytes), other], "odd");
-            let read = templates(path, "main").unwrap();
+            let read = templates(path, "origin", "main").unwrap();
             assert_eq!(read.unreadable, [name]);
             // The one that is left was not the one to start with.
             assert_eq!((read.list.len(), read.starts), (1, false));
@@ -363,7 +380,7 @@ mod tests {
         let link = format!("120000,{blob},{name}");
         git(path, &["update-index", "--add", "--cacheinfo", &link]);
         git(path, &["commit", "-qm", "link"]);
-        let read = templates(path, "main").unwrap();
+        let read = templates(path, "origin", "main").unwrap();
         assert!(read.list.is_empty() && read.unreadable.is_empty());
     }
 }

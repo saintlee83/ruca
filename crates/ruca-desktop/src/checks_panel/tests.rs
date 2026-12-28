@@ -98,14 +98,14 @@ fn an_open_pr_wins_and_an_old_branch_name_cannot_borrow_a_merged_pr() {
 #[test]
 fn a_fork_pull_uses_the_exact_card_number_and_rejects_stale_branches() {
     let mut target = branch();
-    target.card_pull = Some(23);
+    target.card_pull = Some((Some("example/demo".into()), 23));
     let mut fork = item();
     fork["head"]["label"] = json!("contributor:topic");
     fork["base"]["label"] = json!("example:main");
     let selected = resolve_pull(
         &target,
-        |number| {
-            assert_eq!(number, 23);
+        |repo, number| {
+            assert_eq!((repo, number), (Some("example/demo"), 23));
             Ok(fork.clone())
         },
         || panic!("the origin owner does not own this fork branch"),
@@ -120,14 +120,14 @@ fn a_fork_pull_uses_the_exact_card_number_and_rejects_stale_branches() {
     replacement["number"] = json!(37);
     let selected = resolve_pull(
         &target,
-        |_| Ok(fork.clone()),
+        |_, _| Ok(fork.clone()),
         || Ok(json!({"items":[replacement]})),
     )
     .unwrap()
     .unwrap();
     assert_eq!(selected.number, 37);
     fork["number"] = json!(99);
-    assert!(resolve_pull(&target, |_| Ok(fork), || unreachable!()).is_err());
+    assert!(resolve_pull(&target, |_, _| Ok(fork), || unreachable!()).is_err());
 }
 
 #[test]
@@ -259,7 +259,7 @@ fn settle(h: &mut Harness<'static, Fixture>) {
 fn loading_absent_blocked_and_empty_are_distinct() {
     let mut panel = fixture();
     panel.get_by_label("Checking pull request status…");
-    panel.state_mut().checks.accept(View::NoPull);
+    panel.state_mut().checks.accept(View::NoPull(None));
     panel.run_steps(2);
     panel.get_by_label("No pull request found for this branch.");
     panel.state_mut().checks.accept(View::Failed(io::Error::new(
@@ -415,7 +415,7 @@ fn a_restart_asks_again_and_drops_the_answer_to_the_earlier_read() {
     let (release, held) = std::sync::mpsc::channel::<()>();
     panel.job = Some(Job::start(&ctx, move || {
         let _ = held.recv();
-        Ok(View::NoPull)
+        Ok(View::NoPull(None))
     }));
     panel.restart(&ctx);
     // The earlier worker's receiver is gone, and a fresh observation did not delay the read.
@@ -489,10 +489,10 @@ fn chosen(number: u64, hidden: bool) -> Option<PullLink> {
 fn a_linked_pull_request_is_shown_for_any_branch_but_only_from_its_repository() {
     let mut target = branch();
     target.link = chosen(23, false);
-    target.card_pull = Some(23);
+    target.card_pull = Some((Some("example/demo".into()), 23));
     let mut other = item();
     other["head"]["ref"] = json!("another");
-    let resolve = |pr: Value| resolve_pull(&target, |_| Ok(pr), || panic!("it is known"));
+    let resolve = |pr: Value| resolve_pull(&target, |_, _| Ok(pr), || panic!("it is known"));
     let pull = resolve(other.clone()).unwrap().unwrap();
     assert_eq!((pull.number, pull.head.as_str()), (23, "another"));
     other["base"]["repo"]["full_name"] = json!("moved/demo");
@@ -506,7 +506,11 @@ fn an_unlinked_pull_request_is_hidden_and_another_of_the_branch_is_not() {
     let mut target = branch();
     target.link = chosen(23, true);
     let resolve = |items: Value| {
-        let found = resolve_pull(&target, |_| unreachable!(), || Ok(json!({"items": items})));
+        let found = resolve_pull(
+            &target,
+            |_, _| unreachable!(),
+            || Ok(json!({"items": items})),
+        );
         found.unwrap().map(|pull| pull.number)
     };
     assert_eq!(resolve(json!([item()])), None);
@@ -529,7 +533,7 @@ fn the_panel_unlinks_from_its_menu_and_offers_the_link_again() {
     let mut next = branch();
     next.link = chosen(23, true);
     h.state_mut().checks.branch = Some(next);
-    h.state_mut().checks.accept(View::NoPull);
+    h.state_mut().checks.accept(View::NoPull(None));
     h.run_steps(3);
     h.get_by_label("Pull request unlinked");
     h.get_by_label("Link PR #23").click();
@@ -599,7 +603,7 @@ fn a_link_is_stored_for_its_workspace_and_every_view_follows_it() -> io::Result<
     let known = app.checked_branch(&project.path, &app.workspaces[0], "topic");
     assert_eq!(
         (known.card_pull, &known.link),
-        (Some(23), &kept[&path].pull)
+        (Some((Some("example/demo".into()), 23)), &kept[&path].pull)
     );
 
     let pull = |number, head: &str| PullRequest {
@@ -620,7 +624,7 @@ fn a_link_is_stored_for_its_workspace_and_every_view_follows_it() -> io::Result<
     };
     let shown = |link: Option<PullLink>| {
         crate::sidebar::workspace_pull(Some(&reviews), Some("topic"), link.as_ref())
-            .map(|(number, pull)| (number, pull.is_some()))
+            .map(|chosen| (chosen.number, chosen.pull.is_some()))
     };
     assert_eq!(shown(None), Some((7, true)));
     assert_eq!(shown(chosen(23, false)), Some((23, true)));
@@ -738,7 +742,7 @@ fn the_pane_never_shows_another_repository_than_the_checks_above_it() {
     let deadline = Instant::now() + Duration::from_secs(10);
     loop {
         h.run_steps(2);
-        let error = h.query_by_label_contains("The GitHub origin changed.");
+        let error = h.query_by_label_contains("is neither origin nor upstream");
         if error.is_some() {
             break;
         }
@@ -931,11 +935,88 @@ fn only_a_branch_without_a_pull_request_is_offered_a_new_one() {
         ..Default::default()
     };
     assert_eq!(offered(&checks), None);
-    checks.accept(View::NoPull);
+    checks.accept(View::NoPull(None));
     assert_eq!(offered(&checks), Some("demo".into()));
     checks.branch.as_mut().unwrap().link = chosen(23, true);
     assert_eq!(offered(&checks), None);
     checks.branch.as_mut().unwrap().link = None;
     checks.accept(failed_view(failure()));
     assert_eq!(offered(&checks), None);
+}
+
+#[test]
+fn a_pull_request_of_the_original_project_names_it_and_is_not_taken_for_the_forks() {
+    // The repository of the choice on the card and of the link is the one that is asked.
+    let mut target = branch();
+    let team = || Some("team/app".to_owned());
+    let mut there = item();
+    there["base"]["repo"]["full_name"] = json!("Team/app");
+    for linked in [false, true] {
+        (target.card_pull, target.link) = match linked {
+            false => (Some((team(), 23)), None),
+            true => (None, chosen(23, false)),
+        };
+        if let Some(link) = &mut target.link {
+            link.repo = "team/app".into();
+        }
+        let asked = |repo: Option<&str>, _| {
+            assert_eq!(repo, Some("team/app"));
+            Ok(there.clone())
+        };
+        let found = resolve_pull(&target, asked, || panic!("it is known"));
+        assert_eq!(found.unwrap().unwrap().repo, "Team/app");
+    }
+
+    let mut h = fixture();
+    let checks = &mut h.state_mut().checks;
+    let mut view = failed_view(failure());
+    if let View::Pull(pull, _) = &mut view {
+        // The fork's own one is named as well, once there are two repositories to write to.
+        let root = tempfile::tempdir().unwrap();
+        let git = |args: &[&str]| {
+            let mut git = std::process::Command::new("git");
+            assert!(
+                git.args(args)
+                    .current_dir(root.path())
+                    .env("HOME", root.path())
+                    .env("GIT_CONFIG_GLOBAL", root.path().join("none"))
+                    .status()
+                    .unwrap()
+                    .success()
+            );
+        };
+        git(&["init", "-q"]);
+        git(&["remote", "add", "origin", "https://github.com/me/app"]);
+        let mut at = |repo: &str| {
+            pull.repo = repo.into();
+            let found = locate(root.path(), pull);
+            found.map(|()| (pull.remote, pull.named)).ok()
+        };
+        assert_eq!(at("me/app"), Some(("origin", false)));
+        assert_eq!(at("team/app"), None);
+        git(&["remote", "add", "upstream", "https://github.com/team/app"]);
+        assert_eq!(at("me/app"), Some(("origin", true)));
+        assert_eq!(at("team/app"), Some(("upstream", true)));
+    }
+    checks.accept(view);
+    let card = ruca_workspace::Workspace {
+        path: "demo".into(),
+        branch: Some("topic".into()),
+        head: Some(HEAD.into()),
+        is_main: false,
+    };
+    // The fork's own #23 is another one, whose checks these are not.
+    assert_eq!(checks.for_card(&card, Some("me/app"), 23), None);
+    let seen = checks.for_card(&card, Some("Team/app"), 23);
+    assert_eq!(seen, Some(Status::Failing));
+    h.run_steps(2);
+    h.get_by_label("#23");
+    h.get_by_label("In team/app");
+
+    let why = "The remote upstream is not a repository on GitHub.com.";
+    let checks = &mut h.state_mut().checks;
+    checks.accept(View::NoPull(Some(why.into())));
+    assert!(checks.without_pull().is_some());
+    h.run_steps(2);
+    h.get_by_label(&format!("Only origin was searched. {why}"));
 }

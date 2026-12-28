@@ -9,7 +9,7 @@ use std::io;
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct PullLink {
-    /// `owner/name` of the origin repository when it was linked.
+    /// `owner/name` of its repository, which was origin or upstream when it was linked.
     pub repo: String,
     pub number: u64,
     /// Unlinked: the branch may offer this pull request, but the workspace hides it.
@@ -20,7 +20,7 @@ pub struct PullLink {
 }
 
 impl PullLink {
-    /// The number to show, unless `repo` says that the origin has changed since.
+    /// The number to show, unless it is one of another repository than `repo`.
     pub fn linked(&self, repo: Option<&str>) -> Option<u64> {
         (!self.hidden && self.applies(repo)).then_some(self.number)
     }

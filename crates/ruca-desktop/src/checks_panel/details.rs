@@ -43,10 +43,11 @@ impl Row {
             return Details::Local;
         }
         let (root, number, sha) = (branch.root.clone(), pull.number, pull.sha.clone());
-        let (name, url) = (self.name.clone(), self.url.clone());
+        let (name, url, remote) = (self.name.clone(), self.url.clone(), pull.remote);
         Details::Loading(Job::start(ctx, move || {
-            details::read(
+            details::read_from(
                 &root,
+                remote,
                 Selection {
                     number,
                     commit: Some(&sha),

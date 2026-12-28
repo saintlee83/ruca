@@ -23,6 +23,8 @@ use crate::issues::{search::Search, table};
 use crate::job::Job;
 use crate::theme;
 pub(crate) use create::Writing;
+#[cfg(test)]
+pub(crate) use create::tests::offline;
 use eframe::egui::{self, Margin, pos2};
 #[cfg(test)]
 pub(crate) use picks::tests::{chosen, taken};
@@ -30,7 +32,7 @@ pub(crate) use picks::{Held, Taken};
 use ruca_workspace::github::work_items::tasks::{Kind, Page};
 use ruca_workspace::{
     accounts::Access,
-    github::{PullAction, PullRequest, checks, pull_action, pull_details},
+    github::{PullAction, PullRequest, checks, pull_action, pull_details, push_create::Repository},
     index::{GitInspect, inspect_git},
 };
 use std::path::{Path, PathBuf};
@@ -201,7 +203,8 @@ pub(super) struct Pulls {
     detail: Option<detail::Detail>,
     /// The dialog that a row of the list opened.
     of_row: Option<row::Dialog>,
-    /// The repository the first read must still find at the origin.
+    /// The repository of the pull request to read, for its number alone can mean origin's or
+    /// upstream's. Origin's without one.
     expected: Option<String>,
     viewed: files::Viewed,
     draft: Option<Draft>,
@@ -234,8 +237,10 @@ enum Reply {
     Pull(Box<pull_details::Header>),
     /// The branch and the subject of its last commit, to start a pull request from.
     Draft(Box<Draft>),
-    /// The branch has this open pull request already.
-    Open(u64),
+    /// The same for the other repository, which takes the texts of the form on screen.
+    Into(Box<Draft>),
+    /// The branch has this open pull request already, in this repository.
+    Open(String, u64),
     Created(String, u64),
     /// The outcome of a merge or state change, which is never sent again from here.
     Merge(std::io::Result<()>),
@@ -255,10 +260,10 @@ impl Pulls {
         ctx: &egui::Context,
     ) -> Option<Self> {
         let row = Row::task(item, access)?;
-        let number = row.number;
+        let (repo, number) = (row.repo.clone(), row.number);
         let mut pulls = Self::unloaded_tasks(path);
         pulls.rows.push(row);
-        pulls.load(Read::Pull(number), ctx);
+        pulls.turn_to(repo, number, ctx);
         Some(pulls)
     }
 
@@ -294,6 +299,7 @@ impl Pulls {
         if self.read.is_some() {
             return true;
         }
+        self.poll_submission(ui.ctx());
         if let Some(reply) = self.pending.as_ref().and_then(Job::poll) {
             self.pending = None;
             match reply {
@@ -301,7 +307,7 @@ impl Pulls {
                 Ok(_) => self.error = None,
             }
         }
-        let waiting = self.pending.is_some();
+        let waiting = self.busy();
         if !waiting && self.error.is_none() {
             return true;
         }
@@ -383,10 +389,15 @@ impl Pulls {
         if self.detail.as_ref().is_none_or(|d| {
             d.revision().number != n || !d.revision().repo.eq_ignore_ascii_case(repo)
         }) {
-            self.detail = None;
-            self.load(Read::Pull(n), ctx);
+            self.turn_to(Some(repo.to_owned()), n, ctx);
         }
         true
+    }
+    /// Opens the page of another pull request.
+    fn turn_to(&mut self, repo: Option<String>, number: u64, ctx: &egui::Context) {
+        self.detail = None;
+        self.expected = repo;
+        self.load(Read::Pull(number), ctx);
     }
     #[cfg(test)]
     pub(crate) fn set_rows(&mut self, rows: &[serde_json::Value]) {
@@ -417,16 +428,10 @@ impl Pulls {
         let request = self.search.as_ref().map(Search::request);
         let repo = match read {
             Read::List => None,
-            Read::Pull(n) | Read::ReturnToPull(n) => self
+            Read::Pull(_) | Read::ReturnToPull(_) => self
                 .detail
                 .as_ref()
                 .map(|detail| detail.revision().repo.clone())
-                .or_else(|| {
-                    self.rows
-                        .iter()
-                        .find(|row| row.number == n)
-                        .and_then(|row| row.repo.clone())
-                })
                 .or_else(|| self.expected.clone()),
         };
         self.pending = Some(Job::start(ctx, move || match read {
@@ -447,6 +452,10 @@ impl Pulls {
         self.read = None;
         let path = self.path.clone();
         self.pending = Some(Job::start(ctx, move || {
+            // In a fork the form is the one that names where the pull request goes.
+            if !matches!(Repository::upstream(&path), Ok(None)) {
+                return create::begin(&path);
+            }
             let branches = inspect_git(&path, GitInspect::Branches)?;
             let (head, base) = draft_branches(&branches.text)
                 .ok_or_else(|| std::io::Error::other("Check out a branch to offer."))?;
@@ -466,7 +475,7 @@ impl Pulls {
                 .lines()
                 .find_map(|line| line.strip_prefix("    "));
             let title = subject.unwrap_or_default().trim().to_owned();
-            let form = Draft::opening(&path, &base);
+            let form = Draft::opening(&path, "origin", &base);
             Ok(Reply::Draft(Box::new(Draft {
                 head,
                 offer: create::Offer::beside(&base),
@@ -491,6 +500,7 @@ impl Pulls {
         self.pending = Some(Job::start(ctx, move || {
             let action = PullAction::Create {
                 head: &head,
+                head_repo: None,
                 base: &base,
                 title: &title,
                 body: &body,
@@ -597,7 +607,13 @@ impl Pulls {
                     draft.look(&self.path, ctx);
                     self.draft = Some(*draft);
                 }
-                Ok(Reply::Open(number)) => self.load(Read::Pull(number), ctx),
+                Ok(Reply::Into(form)) => {
+                    if let Some(draft) = &mut self.draft {
+                        self.error = draft.go_into(*form).map(std::io::Error::other);
+                        draft.look(&self.path, ctx);
+                    }
+                }
+                Ok(Reply::Open(repo, number)) => self.turn_to(Some(repo), number, ctx),
                 Ok(Reply::Created(repo, number)) => {
                     self.list_stale = true;
                     self.created(&repo, number, ctx);
@@ -678,6 +694,10 @@ impl Pulls {
             let found = self.error.is_none().then_some(self.rows.len());
             table::say(ui, true, loading, found);
         }
+        // Source Control looks after its own, which can also end while they are not on screen.
+        if self.search.is_some() && self.poll_submission(ui.ctx()) {
+            self.list_stale = true;
+        }
         if self.receive(ui.ctx()) {
             return None;
         }
@@ -745,6 +765,7 @@ impl Pulls {
         }
         if let Some(draft) = &mut self.draft {
             let mut create = false;
+            let mut into = None;
             let mut stack = false;
             let mut cancel = false;
             egui::ScrollArea::vertical()
@@ -776,6 +797,7 @@ impl Pulls {
                                 .labelled_by(label.id);
                             };
                             field(ui, "Title", &mut draft.title);
+                            into = draft.repositories(ui);
                             field(ui, "Into branch", &mut draft.base);
                             // It comes while one writes the description, which keeps its focus.
                             ui.push_id("bases", |ui| draft.bases(ui));
@@ -790,9 +812,10 @@ impl Pulls {
                                     .desired_width(f32::INFINITY),
                             )
                             .labelled_by(label.id);
+                            draft.references(ui);
                             ui.checkbox(&mut draft.draft, "Open as a draft");
                         });
-                        ui.horizontal(|ui| {
+                        ui.horizontal_wrapped(|ui| {
                             create = draft.button(ui);
                             stack = draft.stack_button(ui);
                             cancel = controls::ghost_button(ui, true, "Cancel").clicked();
@@ -801,6 +824,8 @@ impl Pulls {
                 });
             if create {
                 self.create(ui.ctx());
+            } else if let Some(repo) = into {
+                self.go_into(repo, ui.ctx());
             } else if stack {
                 self.stack_again(ui.ctx());
             } else if cancel {
@@ -923,7 +948,7 @@ impl Pulls {
                                 && rect.width() > 158.
                                 && self.badges.button(ui, row, &response, &mut rect)
                             {
-                                selection = Some((row.number, true));
+                                selection = Some((row.repo.clone(), row.number, true));
                             }
                             let summary = row.summary();
                             if wide {
@@ -980,7 +1005,7 @@ impl Pulls {
                                 );
                             }
                             if response.on_hover_text(&summary).clicked() {
-                                selection = Some((row.number, false));
+                                selection = Some((row.repo.clone(), row.number, false));
                             }
                         }
                         if self.more && self.search.is_none() {
@@ -995,9 +1020,9 @@ impl Pulls {
         if asked.is_some() {
             self.of_row = asked;
         }
-        if let Some((n, checks)) = selection {
+        if let Some((repo, n, checks)) = selection {
             self.open_checks = checks.then_some(n);
-            self.load(Read::Pull(n), ui.ctx());
+            self.turn_to(repo, n, ui.ctx());
         }
         None
     }
@@ -1075,6 +1100,22 @@ mod tests {
         ui.run_steps(3);
         ui.get_by_label("#6 Before");
         ui.get_by_label("#7 Adjust the parser");
+    }
+
+    #[test]
+    fn the_same_number_in_two_repositories_is_two_pull_requests() {
+        let rows = ["me/app", "team/app"].map(|repo| {
+            serde_json::json!({"number": 7, "title": repo,
+                "repository_url": format!("https://api.github.com/repos/{repo}")})
+        });
+        let ctx = egui::Context::default();
+        let mut pane = Pulls::unloaded_tasks("missing-checkout".as_ref());
+        pane.set_rows(&rows);
+        assert!(pane.jump_to(&ctx, "team/app", 7));
+        // What is read again after an error is the same one.
+        assert_eq!(pane.expected.as_deref(), Some("team/app"));
+        let pane = Pulls::selected_task(&pane.path, &rows[1], &None, &ctx).unwrap();
+        assert_eq!(pane.expected.as_deref(), Some("team/app"));
     }
 
     #[test]

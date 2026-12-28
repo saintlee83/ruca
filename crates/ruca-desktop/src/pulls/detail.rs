@@ -205,7 +205,7 @@ impl Detail {
                         repo: rev.repo.clone(),
                         number: rev.number,
                         head: Some(rev.head.clone()),
-                        remote: Some("origin"),
+                        remote: ruca_workspace::github::remote_of(path, &rev.repo),
                         fork: item["head"]["repo"]["full_name"]
                             .as_str()
                             .is_none_or(|head| !head.eq_ignore_ascii_case(&rev.repo)),

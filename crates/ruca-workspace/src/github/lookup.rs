@@ -1,6 +1,7 @@
 //! Repository and account metadata, branch-specific pulls and commit-pinned PR file contents.
 use super::{
     PullAction, check_commit, invalid, read_json, remote_slug, repository_url, request, token,
+    upstream_url,
 };
 use reqwest::{Method, Url};
 use serde_json::{Value, json};
@@ -41,6 +42,55 @@ pub fn run(path: &Path, action: Lookup<'_>) -> io::Result<Value> {
     }
     lookup(&repository_url(path)?, token(path)?.as_deref(), action)
 }
+
+/// The pull requests from `branch` of origin as [`Lookup::Branch`] has them, those in upstream
+/// before those in origin itself. And why upstream was not asked, if the project has one.
+pub fn of_branch(path: &Path, branch: &str) -> io::Result<(Value, Option<io::Error>)> {
+    let (origin, upstream) = (repository_url(path)?, upstream_url(path));
+    of_branch_at(&origin, upstream, token(path)?.as_deref(), branch)
+}
+
+fn of_branch_at(
+    origin: &str,
+    upstream: io::Result<Option<String>>,
+    token: Option<&str>,
+    branch: &str,
+) -> io::Result<(Value, Option<io::Error>)> {
+    let fork = origin.rsplit_once("/repos/").map_or("", |(_, name)| name);
+    let ask = |base: &str| {
+        let action = Lookup::Branch {
+            branch,
+            owner: fork.split('/').next(),
+            page: 1,
+            limit: 100,
+        };
+        lookup(base, token, action)
+    };
+    let there = upstream.and_then(|base| base.map(|base| ask(&base)).transpose());
+    let mut own = ask(origin)?;
+    let mut there = match there {
+        Ok(None) => return Ok((own, None)),
+        Ok(Some(there)) => there,
+        Err(error) => return Ok((own, Some(error))),
+    };
+    let take = |page: &mut Value| match page["items"].take() {
+        Value::Array(rows) => rows,
+        _ => vec![],
+    };
+    let mut rows = take(&mut there);
+    // GitHub only asks for the owner, who can have both the original and a fork of it.
+    rows.retain(|row| {
+        let head = row["head"]["repo"]["full_name"].as_str();
+        head.is_some_and(|head| head.eq_ignore_ascii_case(fork))
+    });
+    rows.append(&mut take(&mut own));
+    let more = [there, own]
+        .into_iter()
+        .map(|mut page| page["nextPage"].take());
+    let more = more.into_iter().find(Value::is_number);
+    Ok((json!({"items":rows,"nextPage":more}), None))
+}
+
 fn page(suffix: &str, base: &str, token: Option<&str>, page: u32, limit: u16) -> io::Result<Value> {
     if page == 0 || !(1..=100).contains(&limit) {
         return Err(invalid("Expected a positive page and 1 to 100 results"));
@@ -401,6 +451,56 @@ mod tests {
                 .headers
                 .to_lowercase()
                 .contains("authorization: bearer fixture")
+        );
+    }
+
+    #[test]
+    fn a_forks_branch_is_looked_for_in_the_original_first_and_only_as_the_forks() {
+        let row = |number: u64, head: &str, base: &str| {
+            json!({"number":number,"head":{"label":"team:fix","ref":"fix","repo":{"full_name":head}},
+                "base":{"repo":{"full_name":base}}})
+        };
+        let own = || {
+            (
+                200,
+                json!([row(3, "team/app-fork", "team/app-fork")]).to_string(),
+            )
+        };
+        let there = json!([
+            row(8, "team/app", "team/app"),
+            row(7, "Team/App-Fork", "team/app")
+        ]);
+        let ask = |steps, original: fn(&str) -> io::Result<Option<String>>| {
+            let (found, requests) = serve(steps, |server| {
+                let origin = format!("{server}/repos/team/app-fork");
+                of_branch_at(&origin, original(server), None, "fix").unwrap()
+            });
+            let rows = found.0["items"].as_array().unwrap().iter();
+            let numbers: Vec<_> = rows.map(|row| row["number"].as_u64().unwrap()).collect();
+            let targets: Vec<_> = requests.into_iter().map(|r| r.target).collect();
+            (numbers, found.1.map(|error| error.to_string()), targets)
+        };
+        let upstream = |server: &str| Ok(Some(format!("{server}/repos/team/app")));
+        let query = "pulls?state=all&head=team%3Afix&per_page=100&page=1";
+        let (numbers, unread, targets) = ask(vec![(200, there.to_string()), own()], upstream);
+        assert_eq!((numbers, unread), (vec![7, 3], None));
+        assert_eq!(
+            targets,
+            [
+                format!("/repos/team/app/{query}"),
+                format!("/repos/team/app-fork/{query}")
+            ]
+        );
+        // One that cannot be read is told and origin is asked all the same.
+        let (numbers, unread, _) = ask(vec![(404, "{}".into()), own()], upstream);
+        assert_eq!(numbers, [3]);
+        assert!(unread.unwrap().contains("404"));
+        let (_, unread, targets) = ask(vec![own()], |_| Ok(None));
+        assert_eq!((unread, targets.len()), (None, 1));
+        let (_, unread, targets) = ask(vec![own()], |_| Err(invalid("Not on GitHub.")));
+        assert_eq!(
+            (unread.as_deref(), targets.len()),
+            (Some("Not on GitHub."), 1)
         );
     }
 

@@ -13,7 +13,8 @@ pub(super) struct Offer {
 
 pub(super) enum Ask {
     Compose,
-    Open(u64),
+    /// The repository as `owner/name`, and the number of the pull request in it.
+    Open(Option<String>, u64),
 }
 
 impl Review {
@@ -45,12 +46,14 @@ impl Review {
         {
             return None;
         }
-        if let Some((number, pull)) = known {
+        if let Some(known) = known {
+            let number = known.number;
             let mut button = controls::ghost_button(ui, true, &format!("Open PR #{number}"));
-            if let Some(pull) = pull {
+            if let Some(pull) = known.pull {
                 button = button.on_hover_text(&pull.title);
             }
-            return button.clicked().then_some(Ask::Open(number));
+            let repo = known.repo.map(str::to_owned);
+            return button.clicked().then_some(Ask::Open(repo, number));
         }
         // A branch started from origin/main tracks that until it is published itself.
         let (upstream, ahead, behind) = tracking_of(&status.tracking);
@@ -93,10 +96,10 @@ impl Review {
     ) -> Activation {
         match ask {
             Ask::Compose => self.enter_pulls(worktree, || Pulls::compose(worktree, ctx)),
-            Ask::Open(number) => {
+            Ask::Open(repo, number) => {
                 self.leave_pulls();
                 self.history = None;
-                self.github = Some(Pulls::opened(worktree, None, number, ctx));
+                self.github = Some(Pulls::opened(worktree, repo.as_deref(), number, ctx));
             }
         }
         Activation::Changes

@@ -409,8 +409,8 @@ impl Store {
     }
 
     /// Select a task only on the checkout returned by this creation request. With `adopt_pull`,
-    /// for a branch without a pull request, one of the origin becomes the one whose checks the
-    /// workspace shows.
+    /// for a branch without a pull request, one of origin or upstream becomes the one whose checks
+    /// the workspace shows.
     pub fn link_created_task(
         &self,
         project: &Project,
@@ -421,7 +421,7 @@ impl Store {
     ) -> io::Result<()> {
         // Git is asked before the catalog is locked.
         let pull = PullLink::of(&Reference::parse(input)?)
-            .filter(|pull| adopt_pull && github::origin_matches(&project.path, &pull.repo));
+            .filter(|pull| adopt_pull && github::remote_of(&project.path, &pull.repo).is_some());
         self.update_reference_at(project, ws, input, Edit::Select, Some(checkout), pull)
             .map(drop)
     }
