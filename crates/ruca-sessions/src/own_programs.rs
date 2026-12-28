@@ -53,11 +53,12 @@ fn link(profile: &Path) -> PathBuf {
 
 #[cfg(unix)]
 fn point(profile: &Path, ruca: &Path) -> io::Result<()> {
+    // Also for a link that is right: in a folder open to others it need not stay so.
+    let folder = crate::owner_directory(&profile.join(FOLDER))?;
     let link = link(profile);
     if std::fs::read_link(&link).is_ok_and(|now| now == ruca) {
         return Ok(());
     }
-    let folder = crate::owner_directory(&profile.join(FOLDER))?;
     // Put in place in one step, as a terminal can look for it at any time.
     tempfile::Builder::new()
         .make_in(folder, |path| std::os::unix::fs::symlink(ruca, path))?
@@ -66,12 +67,24 @@ fn point(profile: &Path, ruca: &Path) -> io::Result<()> {
     Ok(())
 }
 
+/// Whether `link` leads to a program of one of `users`, from a folder that is this user's alone. An
+/// AppImage leaves a name in `/tmp` that anybody can take once it has ended.
+#[cfg(unix)]
+fn sound(link: &Path, users: &[u32]) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    let folder = link.parent().map(crate::private::existing_directory);
+    let program = link.metadata();
+    folder.is_some_and(|checked| checked.is_ok())
+        && program.is_ok_and(|found| found.is_file() && users.contains(&found.uid()))
+}
+
 /// The `ruca` for what `program` starts on `profile`.
 #[cfg(unix)]
 fn ruca(profile: &Path, program: &Path) -> io::Result<PathBuf> {
     let link = link(profile);
     // The window's stays, also for the command line and a scheduler of another version.
-    if !link.is_file() {
+    // SAFETY: it only reads this process's user.
+    if !sound(&link, &[0, unsafe { libc::geteuid() }]) {
         point(profile, &beside(program, "ruca")?)?;
     }
     Ok(link)
@@ -205,6 +218,33 @@ mod tests {
             );
         }
         assert_eq!(with_last("".as_ref(), &ruca), None);
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_link_that_others_can_change_or_lead_elsewhere_is_not_given() -> io::Result<()> {
+        use std::{fs, os::unix::fs::PermissionsExt};
+        let temp = tempfile::tempdir()?;
+        let root = temp.path().canonicalize()?;
+        let (profile, app) = (root.join("profile"), root.join("app"));
+        fs::create_dir(&profile)?;
+        fs::create_dir(&app)?;
+        fs::write(app.join("ruca"), "")?;
+        let program = app.join("ruca-desktop");
+        fs::write(&program, "")?;
+        let link = ruca(&profile, &program)?;
+        // SAFETY: it only reads this process's user.
+        let me = unsafe { libc::geteuid() };
+        assert!(sound(&link, &[me]));
+        assert!(!sound(&link, &[me + 1]), "another user's program");
+
+        let bin = profile.join(FOLDER);
+        fs::set_permissions(&bin, fs::Permissions::from_mode(0o777))?;
+        assert!(ruca(&profile, &program).is_err());
+        assert!(claim(&profile, &program).is_err());
+        fs::set_permissions(&bin, fs::Permissions::from_mode(0o700))?;
+        assert_eq!(ruca(&profile, &program)?, link);
         Ok(())
     }
 
