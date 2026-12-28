@@ -557,17 +557,16 @@ impl Drop for PtySession {
                 if unsafe { libc::kill(-group, libc::SIGHUP) } == 0 {
                     std::thread::sleep(std::time::Duration::from_millis(100));
                     told = shell == Some(group);
+                    // The terminal can name a group of which nothing is left.
+                    let gone = || ended(group) || self.master.process_group_leader() != Some(group);
                     if told {
                         give(SHELL_SAVES, || child_over(group));
                     } else {
-                        let gone = || self.master.process_group_leader() != Some(group);
                         give(std::time::Duration::from_millis(400), gone);
                     }
                     // The unreaped child reserves its PID. For other groups recheck foreground
                     // ownership before sending another signal to this numeric group ID.
-                    if self.child.process_id() == Some(group as u32)
-                        || self.master.process_group_leader() == Some(group)
-                    {
+                    if told || !gone() {
                         unsafe { libc::kill(-group, libc::SIGKILL) };
                     }
                 }
@@ -902,6 +901,43 @@ mod tests {
             }
             drop(session);
             assert_eq!(std::fs::read_to_string(file).unwrap(), "saved\n");
+        }
+    }
+
+    #[test]
+    fn programs_that_ignore_the_hangup_end_while_a_stop_still_waits() {
+        let deaf = r#"trap "" HUP; echo "pid=$$;"; while :; do sleep 0.05; done"#;
+        for script in [
+            deaf.to_owned(),
+            format!("set -m; trap '' HUP; /bin/sh -c '{deaf}'; {deaf}"),
+        ] {
+            let argv = ["/bin/sh".into(), "-c".into(), script.into()];
+            let session = PtySession::open(Path::new("/"), &argv, || {}).unwrap();
+            let until = Instant::now() + Duration::from_secs(60);
+            let job: i32 = loop {
+                let shown = session.with_screen(|s| s.contents());
+                let pid = shown
+                    .split_once("pid=")
+                    .and_then(|(_, pid)| pid.split_once(';'));
+                if let Some((pid, _)) = pid {
+                    break pid.parse().unwrap();
+                }
+                assert!(Instant::now() < until, "the program did not start");
+                thread::sleep(Duration::from_millis(10));
+            };
+            let shell = session.process_id().unwrap() as i32;
+            let closed = Instant::now();
+            drop(session);
+            let took = closed.elapsed();
+            // `Store::stop_exact` waits this long, and for more than this.
+            assert!(took < Duration::from_secs(5), "{took:?}");
+            for pid in [shell, job] {
+                // SAFETY: without a signal this only looks the process up.
+                while unsafe { libc::kill(pid, 0) } == 0 {
+                    assert!(Instant::now() < until, "a program goes on");
+                    thread::sleep(Duration::from_millis(20));
+                }
+            }
         }
     }
 }
