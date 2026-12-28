@@ -106,11 +106,8 @@ fn a_rewind_can_be_undone_until_the_chat_goes_on() -> io::Result<()> {
     let undo = f.back(chat, one)?;
     chats.discard_unsent(chat)?;
     assert_eq!(chats.rewind_undo(chat)?.as_ref(), Some(&undo));
-    assert!(crate::chat::bots::delete::release(
-        &chats.db,
-        &chat.to_string(),
-        None
-    )?);
+    let gone = crate::chat::bots::delete::release(&chats.db, &chat.to_string(), None)?;
+    assert!(gone.is_some());
     assert_eq!(f.away(), 0);
     Ok(())
 }

@@ -109,8 +109,8 @@ fn decode(bytes: &[u8]) -> io::Result<Saved> {
     let mut state = copy.desktop;
     state.window = state.window.sanitized();
     state.page = Page::Workbench;
-    // A layout must not re-enable a private text store after opt-out.
-    state.settings.remember_chat_text = false;
+    // The copy does not say it. If the user switched it off, the store of the drafts still knows.
+    state.settings.remember_chat_text = true;
     Ok(state)
 }
 

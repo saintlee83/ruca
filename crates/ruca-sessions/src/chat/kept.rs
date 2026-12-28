@@ -92,7 +92,8 @@ type Mark = (String, String, [i64; 4], bool);
 
 impl Chats {
     /// Like [`Chats::history`], for a window that shows `turns` already, as `known` has them. Only
-    /// what can have changed since is read: a turn that is over is at most added to.
+    /// what can have changed since is read: a turn that is over is at most added to, or an old
+    /// picture of a tool goes from it, which leaves its steps with another length.
     pub fn history_again(
         &self,
         known: &mut Known,

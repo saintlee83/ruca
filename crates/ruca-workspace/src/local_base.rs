@@ -688,7 +688,7 @@ fn settled(repo: &Path, request: &Request, backup_ref: &str) -> Settled {
     }
 }
 
-enum Write {
+pub(crate) enum Write {
     Done,
     /// The branch is in use, or Ruca could not tell: Git never ran.
     InUse,
@@ -701,7 +701,12 @@ enum Write {
 /// Orca's update-ref unless the branch is in use: checked again right before Git starts, as a
 /// checkout made since the last check would be stranded, with repository hooks off; tried
 /// again while another Git holds a lock.
-fn write_unless_in_use(repo: &Path, full_ref: &str, args: &[&str], stdin: Option<&str>) -> Write {
+pub(crate) fn write_unless_in_use(
+    repo: &Path,
+    full_ref: &str,
+    args: &[&str],
+    stdin: Option<&str>,
+) -> Write {
     for wait in LOCK_RETRIES_MS.iter().map(Some).chain([None]) {
         // An unanswered check counts as in use.
         if !matches!(in_use(repo, full_ref), Ok(false)) {
@@ -751,7 +756,7 @@ pub(crate) enum Use {
     CheckedOut(Option<PathBuf>),
 }
 
-fn in_use(repo: &Path, full_ref: &str) -> io::Result<bool> {
+pub(crate) fn in_use(repo: &Path, full_ref: &str) -> io::Result<bool> {
     Ok(!matches!(usage(repo, full_ref)?, Use::Free))
 }
 
@@ -913,14 +918,14 @@ pub(crate) fn ancestor(repo: &Path, ancestor: &str, descendant: &str) -> io::Res
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use std::cell::RefCell;
 
     thread_local! {
         /// What a test has happen between a write's last in-use check and the write, where a
         /// checkout by someone else can slip in.
-        pub(super) static BEFORE_WRITE: RefCell<Option<Box<dyn Fn()>>> = const { RefCell::new(None) };
+        pub(crate) static BEFORE_WRITE: RefCell<Option<Box<dyn Fn()>>> = const { RefCell::new(None) };
     }
 
     /// Runs Git in `repo` with an identity for commits and returns what it printed.

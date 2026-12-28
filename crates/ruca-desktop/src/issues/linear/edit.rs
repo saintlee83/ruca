@@ -226,6 +226,8 @@ type Fake = Arc<dyn Fn(&Change) -> io::Result<()> + Send + Sync>;
 
 #[derive(Default)]
 pub(crate) struct Editor {
+    /// What the issue is called, once it was read.
+    key: String,
     title: Option<Draft>,
     description: Option<Draft>,
     comment: details::Editor,
@@ -246,7 +248,17 @@ pub(crate) type Shared = Arc<Mutex<Editor>>;
 
 pub(crate) fn shared(ctx: &egui::Context, path: &Path, issue: &str) -> Shared {
     let id = egui::Id::new(("linear-edit", path, issue));
-    ctx.data_mut(|d| d.get_temp_mut_or_default::<Shared>(id).clone())
+    crate::unsent::kept(ctx, id, issue)
+}
+
+impl crate::unsent::Unsent for Editor {
+    fn unsent(&self, _: &str, places: &mut Vec<String>) {
+        let edited = |draft: &Draft| draft.editor.text != draft.original;
+        let edits = [&self.title, &self.description];
+        if !self.comment.text.trim().is_empty() || edits.into_iter().flatten().any(edited) {
+            places.push(crate::unsent::titled("Linear issue", &self.key));
+        }
+    }
 }
 
 impl Editor {
@@ -325,6 +337,7 @@ impl Editor {
     }
 
     pub fn title(&mut self, ui: &mut Ui, path: &Path, shown: &Shown, busy: bool) {
+        self.key.clone_from(&shown.key);
         let latest = shown.text("title");
         let ready = !busy && !self.sending();
         let writing = matches!(self.sending, Some((Change::Title(_), _)));

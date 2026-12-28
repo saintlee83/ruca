@@ -632,6 +632,56 @@ fn pictures_of_tools_and_subagents_stand_below_their_steps() -> io::Result<()> {
     Ok(())
 }
 
+#[test]
+fn a_picture_of_a_tool_that_made_room_leaves_a_note_and_no_error() -> io::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let (mut h, f) = Fixture::new(dir.path())?;
+    let shot = |width| {
+        let png = raster(image::ImageFormat::Png, width, 16);
+        f.store(f.owner, "Tool image.png", &png)
+    };
+    let (noted, stale) = (shot(32)?, shot(33)?);
+    let turn = f.add("look", "Here it is", &[]);
+    let set = |steps: serde_json::Value| {
+        let sql = "UPDATE turns SET steps=?,finished=2 WHERE session=?";
+        let place = [steps.to_string(), turn.to_string()];
+        assert_eq!(f.db.execute(sql, place).unwrap(), 1);
+    };
+    let step = |id| serde_json::json!({"action":"Called","target":"shot","returned":[id]});
+    set(serde_json::json!([step(noted), step(stale)]));
+    f.mount(&mut h, false);
+    wait(&mut h, |h| {
+        h.query_by_label_contains("Worked for").is_some()
+    });
+    h.get_by_label_contains("Worked for").click();
+    wait(&mut h, |h| f.pictures(h).media.visible.len() == 2);
+
+    // One went with its note. The other did too, but this window still has the turn from before.
+    let note = "Older image deleted to make room.";
+    let gone = serde_json::json!({"action":"Called","target":"shot","withheld":note});
+    f.db.execute("DELETE FROM chat_attachments", []).unwrap();
+    set(serde_json::json!([gone, step(stale)]));
+    let owner = f.owner;
+    let chat = h.state_mut().conversations.get_mut(&owner).unwrap();
+    chat.updated = None;
+    chat.pictures.saved.clear();
+    let painted = |h: &Window, text: &str| {
+        let shapes = &h.output().shapes;
+        shapes
+            .iter()
+            .any(|s| matches!(&s.shape, egui::Shape::Text(t) if t.galley.text() == text))
+    };
+    wait(&mut h, |h| {
+        h.query_by_label(note).is_some() && painted(h, "Deleted")
+    });
+    assert!(!painted(&h, "Unavailable"));
+    // Only the one that the window still has is there to open, and tells it too.
+    h.get_by_label("Open tool image 1").click();
+    wait(&mut h, |h| painted(h, "This image was deleted."));
+    assert!(!painted(&h, ruca_sessions::chat::attachments::UNKNOWN));
+    Ok(())
+}
+
 /// Runs until something is on the clipboard, or has gone wrong.
 #[track_caller]
 fn copied(h: &mut Window) -> Result<egui::ColorImage, String> {

@@ -61,6 +61,10 @@ pub(super) struct LinkedChat {
 }
 
 impl LinkedChat {
+    pub(super) fn written(&self) -> bool {
+        !self.draft.trim().is_empty()
+    }
+
     pub(super) fn new(source: TerminalChat) -> Box<Self> {
         Self::of(Some(source), source.provider(), source.thread().to_string())
     }
@@ -222,6 +226,11 @@ impl LinkedChat {
 }
 
 impl Terminal {
+    /// Whether the message box of its chat view has something.
+    pub(crate) fn unsent_message(&self) -> bool {
+        self.linked_chat.as_ref().is_some_and(|view| view.written())
+    }
+
     pub(crate) fn chat_source(&self) -> Option<TerminalChat> {
         self.linked_chat.as_ref().and_then(|view| view.source)
     }

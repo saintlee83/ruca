@@ -30,6 +30,14 @@ pub(super) struct HandOver {
     send: Send,
 }
 
+impl HandOver {
+    pub(super) fn unsent(&self, places: &mut Vec<String>) {
+        if !self.goal.trim().is_empty() {
+            places.push(crate::unsent::titled("Goal for a bot", &self.name));
+        }
+    }
+}
+
 enum Asked {
     Close,
     NewBot,

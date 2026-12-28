@@ -106,7 +106,6 @@ impl Chat {
                 queued.push(std::mem::take(&mut self.prompt));
             }
             self.prompt = queued.join("\n\n");
-            self.recovery.injected();
         }
     }
 }

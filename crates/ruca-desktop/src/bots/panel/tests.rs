@@ -1,5 +1,6 @@
 //! The bot panel in the real window, on scratch profiles. No agent starts.
 use super::*;
+use crate::unsent::tests::asked;
 use crate::{
     bots::{
         HOME, Visit,
@@ -97,6 +98,7 @@ fn a_failed_reply_stays_with_its_item_and_bot_and_is_saved_once_reloaded() -> io
     visit(&mut h, one, &a)?;
     button(&mut h, "#1 · Confirm platform");
     write(&mut h, "Ship macOS");
+    assert_eq!(asked(&h), ["Bot’s item #1"]);
     let other = chats.change_item(
         one,
         Uuid::new_v4(),
@@ -141,6 +143,7 @@ fn a_failed_reply_stays_with_its_item_and_bot_and_is_saved_once_reloaded() -> io
     });
     let detail = chats.item_detail(one, number, 0, 20)?;
     assert_eq!(detail.item.revision, other.revision + 1);
+    assert!(asked(&h).is_empty(), "it is saved");
     let last = &detail.events.last().unwrap().operation["change"];
     assert_eq!(last["text"], "Ship macOS");
     Ok(())

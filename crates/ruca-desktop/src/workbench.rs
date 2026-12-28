@@ -833,7 +833,7 @@ impl Desktop {
     }
 
     /// Brings back the tab closed last.
-    fn reopen_closed(&mut self, ctx: &egui::Context, workspace: &Path) {
+    pub(crate) fn reopen_closed(&mut self, ctx: &egui::Context, workspace: &Path) {
         use crate::tabs::ClosedTab;
         let Some(tabs) = self.benches.get_mut(workspace) else {
             return;

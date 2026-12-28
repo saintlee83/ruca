@@ -227,7 +227,10 @@ fn a_merged_branch_goes_only_when_ticked_and_is_offered_once_more_when_not() -> 
     assert_eq!(ticked(&h), (false, false));
     delete(&mut h, "Delete");
     assert!(!second.exists() && has_branch(root.path(), "second"));
-    assert!(says(&h, "main has all commits of the branch second."));
+    assert!(says(
+        &h,
+        "The branch second stays. main has all its commits."
+    ));
     // A click on the notice only asks, and Enter confirms nothing.
     press(&mut h, "Delete branch…");
     until(&mut h, |h| says(h, "Delete the branch second?"));
@@ -243,7 +246,7 @@ fn a_merged_branch_goes_only_when_ticked_and_is_offered_once_more_when_not() -> 
     let ctx = h.ctx.clone();
     let project = h.state().project.clone().unwrap();
     h.state_mut()
-        .tell_branch(&ctx, &project, Branch::Kept(kept.unwrap()));
+        .tell_branch(&ctx, &project, Branch::Kept(Offer::Merged(kept.unwrap())));
     h.run_steps(2);
     press(&mut h, "Delete branch…");
     until(&mut h, |h| says(h, "Delete the branch second?"));
@@ -267,6 +270,143 @@ fn a_merged_branch_goes_only_when_ticked_and_is_offered_once_more_when_not() -> 
     assert!(!own.exists() && has_branch(root.path(), "own"));
     assert!(h.state().kept_branch.is_none() && !toast::showing(&h.ctx, KEPT));
     Ok(())
+}
+
+/// Lets GitHub say this once something arrives in the channel, or it is closed.
+fn github(h: &mut Window, pull: Pull) -> std::sync::mpsc::Sender<()> {
+    let (answer, waits) = std::sync::mpsc::channel();
+    let ctx = h.ctx.clone();
+    let Some(Prompt::Delete(_, _, along)) = &mut h.state_mut().prompt else {
+        panic!("no dialog is open");
+    };
+    along.asking = Some(Job::start(&ctx, move || {
+        let _ = waits.recv();
+        Ok(pull)
+    }));
+    let Some(Offer::Unmerged(branch)) = &mut along.branch else {
+        panic!("it is merged");
+    };
+    branch.pull = Pull::Asked;
+    h.run_steps(1);
+    answer
+}
+
+#[test]
+fn an_unmerged_branch_goes_on_the_user_s_word_or_when_github_merged_it() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let root = root.path();
+    let (mut h, topic) = window(root)?;
+    let own = |path: &Path| git(path, &["commit", "-q", "--allow-empty", "-m", "own work"]);
+    let merged = || Pull::Merged {
+        number: 7,
+        into: "main".into(),
+    };
+    own(&topic.path)?;
+    let anyway = |name: &str| format!("Delete the branch {name} anyway");
+
+    ask(&mut h, &topic.path);
+    // The project is on this computer only.
+    assert!(!says(&h, "GitHub"));
+    assert!(says(
+        &h,
+        "It stays unless you tick this: main does not have 1 commit of it."
+    ));
+    assert!(says(&h, "1 commit is nowhere else and would be lost:") && says(&h, " own work"));
+    assert_eq!(ticked(&h), (false, false));
+    let answer = github(&mut h, merged());
+    assert!(says(&h, "Asking GitHub about its pull request…"));
+    let place = h.get_by_label(&anyway("topic")).rect().left_top();
+    h.get_by_label(&anyway("topic")).focus();
+    h.run_steps(1);
+    drop(answer);
+    until(&mut h, |h| {
+        says(h, "Pull request #7 was merged into main with exactly")
+    });
+    let label = "Also delete the branch topic";
+    let now = h.get_by_label(label);
+    assert!(now.is_focused() && now.rect().left() == place.x);
+    assert!(!says(&h, "would be lost") && !says(&h, "It stays"));
+    assert_eq!(ticked(&h), (false, false));
+    delete(&mut h, "Delete");
+    assert!(!topic.path.exists() && has_branch(root, "topic"));
+    assert!(says(
+        &h,
+        "The branch topic stays. Pull request #7 was merged"
+    ));
+    press(&mut h, "Delete branch…");
+    until(&mut h, |h| says(h, "Delete the branch topic?"));
+    press(&mut h, "Delete branch");
+    until(&mut h, |h| h.state().kept_branch.is_none());
+    assert!(!has_branch(root, "topic"));
+
+    let second = added(&mut h, root, "second")?;
+    own(&second)?;
+    ask(&mut h, &second);
+    let answer = github(&mut h, merged());
+    // The dialog does not wait for GitHub, and what it does not know stays.
+    delete(&mut h, "Delete");
+    drop(answer);
+    assert!(!second.exists() && has_branch(root, "second"));
+    assert!(h.state().kept_branch.is_none() && !toast::showing(&h.ctx, KEPT));
+
+    let third = added(&mut h, root, "third")?;
+    own(&third)?;
+    let project = h.state().project.clone().unwrap();
+    let plan = h.state().store.preview_removal(&project, &third)?;
+    ask(&mut h, &third);
+    drop(github(&mut h, Pull::None));
+    until(&mut h, |h| {
+        says(
+            h,
+            "found no merged pull request in the project's GitHub repository",
+        )
+    });
+    assert!(says(&h, "Its branch and commits stay in the repository."));
+    tick(&mut h, &anyway("third"));
+    assert!(!says(&h, "commits stay in the repository"));
+    delete(&mut h, "Delete");
+    assert!(!third.exists() && !has_branch(root, "third"));
+    let back = format!("git branch third {}", plan.workspace.head.unwrap());
+    assert!(says(&h, "Branch third deleted. To get it back,") && says(&h, &back));
+    Ok(())
+}
+
+#[test]
+fn a_branch_that_gets_a_commit_while_the_dialog_is_open_stays_with_its_workspace() -> io::Result<()>
+{
+    let root = tempfile::tempdir()?;
+    let (mut h, topic) = window(root.path())?;
+    let commit = ["commit", "-q", "--allow-empty", "-m", "late"];
+    git(&topic.path, &commit)?;
+    ask(&mut h, &topic.path);
+    tick(&mut h, "Delete the branch topic anyway");
+    git(&topic.path, &commit)?;
+    delete(&mut h, "Delete");
+    until(&mut h, |h| along(h).is_some());
+    assert!(topic.path.exists() && has_branch(root.path(), "topic"));
+    // It is asked about again, with both.
+    assert!(says(&h, "2 commits are nowhere else and would be lost:"));
+    assert_eq!(ticked(&h), (false, false));
+    Ok(())
+}
+
+#[test]
+fn the_command_that_brings_a_branch_back_is_safe_in_a_shell() {
+    let offer = |name: &str| {
+        Offer::Unmerged(ruca_workspace::lineage::branch::UnmergedBranch {
+            name: name.into(),
+            head: "abc".into(),
+            base: "main".into(),
+            beyond: 1,
+            pull: Pull::None,
+            lost: 1,
+            newest: vec![],
+            logged: 0,
+            first: None,
+        })
+    };
+    assert_eq!(offer("fix/a-1.2_b").back(), "git branch fix/a-1.2_b abc");
+    assert_eq!(offer("a;b'$(c)").back(), "git branch 'a;b'\"'\"'$(c)' abc");
 }
 
 #[test]
@@ -325,7 +465,7 @@ fn a_script_that_fails_for_the_parent_leaves_its_children_as_they_are() -> io::R
     ask(&mut h, &topic.path);
     tick(&mut h, RUN);
     tick(&mut h, "Also delete the branch topic");
-    assert!(says(&h, "Their branches and all commits stay"));
+    assert!(says(&h, "Their branches and commits stay"));
     delete(&mut h, "Delete all");
     assert!(!topic.path.exists() && !child.exists());
     assert_eq!(

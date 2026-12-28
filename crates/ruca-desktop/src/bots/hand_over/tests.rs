@@ -152,6 +152,14 @@ fn the_dialog_hands_the_workspace_to_the_picked_bot_only_on_the_click() -> io::R
     app.bot_list.hand_over.as_mut().unwrap().send = send;
     h.run_steps(3);
     h.get_by_label("Hand Site to a bot");
+    let asked = crate::unsent::tests::asked;
+    assert!(asked(&h).is_empty());
+    let form = |h: &mut Window, goal: &str| {
+        h.state_mut().bot_list.hand_over.as_mut().unwrap().goal = goal.into();
+        asked(h)
+    };
+    assert_eq!(form(&mut h, "Ship it"), ["Goal for a bot: Site"]);
+    assert!(form(&mut h, "").is_empty());
     // Without a bot there is nobody to hand it to.
     pressed(&mut h, "Hand over");
     assert!(h.state().bot_list.hand_over.as_ref().unwrap().job.is_none());

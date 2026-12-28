@@ -238,6 +238,7 @@ impl Desktop {
                     let project = self.project.as_ref().map(|p| &*p.path);
                     let template = self.settings.recipe(project, "handoff");
                     launch.prompt = crate::recipes::render(template, &preview.snapshot.prompt);
+                    launch.began.clone_from(&launch.prompt);
                     let agent = flow.destination;
                     launch.chosen = agent;
                     launch.model_picker = Default::default();

@@ -287,16 +287,11 @@ impl Chat {
         self.mentions.keep(chat, &left);
         self.pictures.take_back(chat, here, pictures);
         self.documents.take_back(chat, here, &files);
-        let mut slot = super::super::drafts::Slot::default();
-        if !left.is_empty() {
-            slot.injected();
-        }
         if here {
-            (self.prompt, self.recovery) = (left, slot);
-        } else if left.is_empty() {
-            self.drafts.remove(&chat);
-        } else {
-            self.drafts.insert(chat, (left, slot));
+            self.prompt = left;
+        } else if let Some((draft, _)) = self.drafts.get_mut(&chat) {
+            *draft = left;
+            self.keep_parked(chat);
         }
     }
 }

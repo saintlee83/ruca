@@ -67,6 +67,15 @@ impl Tabs {
         chat
     }
 
+    /// The new chats whose tab is open.
+    pub(crate) fn new_chats(&self) -> impl Iterator<Item = &Chat> {
+        let ids = self.list.iter().filter_map(|tab| match tab {
+            Tab::Draft(id) => Some(id),
+            _ => None,
+        });
+        ids.filter_map(|id| self.chat_drafts.get(id))
+    }
+
     fn promote_draft(&mut self, draft: Uuid, id: Uuid, title: String) -> bool {
         let conversation = Tab::Conversation(id, title);
         let Some(index) = self.index_of(&Tab::Draft(draft).key()) else {

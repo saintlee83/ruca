@@ -970,7 +970,7 @@ struct Desktop {
     app_menu: app_menu::AppMenu,
     activity: right_sidebar::Activity,
     review: review::Review,
-    /// The user said that Ruca may end without its unsent GitHub text.
+    /// The user said that Ruca may end without the text that was not sent.
     unsent_let_go: bool,
     /// What the Source Control agent of this window has at work.
     agent_runs: std::sync::Arc<review::Runs>,
@@ -1060,6 +1060,8 @@ struct Desktop {
     #[cfg(unix)]
     agent_hooks: agent_hooks::Hooks,
     form: Option<Form>,
+    /// The one that was open when Ruca was asked to end, until that is answered.
+    form_aside: Option<Form>,
     native_picker: Option<picker::Pending>,
     /// The one-time note about the workspace cards is open.
     cards_intro: bool,
@@ -1288,6 +1290,8 @@ struct Desktop {
     local_base: local_base::LocalBase,
     /// A worktree being deleted, with its children when they go too.
     deletion: Option<sidebar::Deletion>,
+    /// The saved output of its terminals, on its way out.
+    record_deletions: Vec<(PathBuf, Job<()>)>,
     /// The branch it kept, offered in a toast.
     kept_branch: Option<sidebar::KeptBranch>,
     /// A repository being cloned or created.
@@ -1453,6 +1457,7 @@ impl Desktop {
             #[cfg(unix)]
             agent_hooks: Default::default(),
             form: None,
+            form_aside: None,
             native_picker: None,
             cards_intro: false,
             #[cfg(target_os = "macos")]
@@ -1593,6 +1598,7 @@ impl Desktop {
             waiting_setups: Vec::new(),
             local_base: Default::default(),
             deletion: None,
+            record_deletions: vec![],
             kept_branch: None,
             provision: None,
             clone_folder: None,
@@ -4219,7 +4225,7 @@ impl eframe::App for Desktop {
             self.mac_menu_action(ctx);
             if lifecycle::quit_asked() {
                 single_instance::bring_forward(ctx);
-                self.form = None;
+                self.put_form_aside();
                 self.next = Some(Navigation::Quit);
             }
         }
@@ -10044,11 +10050,17 @@ mod tests {
         };
         harness.state_mut().quick_edit = Some((None, command));
         harness.run_steps(2);
+        let asked = unsent::tests::asked;
+        assert_eq!(asked(&harness), ["Quick command: Say hi"]);
         harness.get_by_label("Add Quick Command");
         harness.get_by_label("Save").click();
         harness.run_steps(2);
         assert!(harness.state().quick_edit.is_none());
-        assert_eq!(harness.state().settings.quick_commands[0].name(), "Say hi");
+        let saved = harness.state().settings.quick_commands[0].clone();
+        assert_eq!(saved.name(), "Say hi");
+        harness.state_mut().quick_edit = Some((Some(0), saved));
+        assert!(asked(&harness).is_empty(), "nothing is changed");
+        harness.state_mut().quick_edit = None;
         harness.get_by_label("More quick commands").click();
         harness.run_steps(2);
         harness.get_by_label("Say hi");

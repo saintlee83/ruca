@@ -432,6 +432,8 @@ fn reopening_restores_the_hidden_view_without_the_draft_or_a_second_worker() -> 
     click(&mut h, "Continue in chat");
     text(&mut h, "private text in composer");
     click(&mut h, "Browser");
+    let places = crate::unsent::tests::asked(&h);
+    assert!(places.len() == 1 && places[0].starts_with("Message to a terminal’s agent"));
     let state = h.state().snapshot(&h.ctx);
     assert_eq!(
         state.workspaces[path.to_str().unwrap()].terminal_chats,

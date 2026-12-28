@@ -1401,9 +1401,36 @@ impl Review {
         self.notes.remove(worktree);
         self.noted.remove(worktree);
         self.comparisons.remove(worktree);
+        // What was written for a commit there is asked about no more.
+        if let Some(parked) = self.parked.get_mut(worktree) {
+            parked.message.clear();
+        }
         // Leaving it would keep the note on it once more.
         if self.worktree.as_deref() == Some(worktree) {
             self.patch = None;
+            self.actions.message.clear();
+        }
+    }
+
+    /// Adds the checkouts and projects whose commit message is written and not used.
+    pub(crate) fn unsent_messages(&self, places: &mut Vec<String>) {
+        let mut add = |path: Option<&Path>| {
+            let name = path.and_then(Path::file_name).unwrap_or_default();
+            places.push(crate::unsent::titled(
+                "Commit message",
+                &name.to_string_lossy(),
+            ));
+        };
+        if self.actions.written() {
+            add(self.worktree.as_deref());
+        }
+        let parked = self.parked.iter().filter(|(_, actions)| actions.written());
+        parked.for_each(|(path, _)| add(Some(path)));
+        if self.shared.values().any(|shared| shared.written()) {
+            add(None);
+        }
+        for section in self.sections.values() {
+            section.unsent_messages(places);
         }
     }
 
