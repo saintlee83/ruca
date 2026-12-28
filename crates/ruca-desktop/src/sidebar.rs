@@ -1122,20 +1122,21 @@ fn scan_failure(
 /// Git's words in the menu of a failed scan. When they are long, Tab stops at them, and the
 /// arrows scroll them.
 fn scan_words(ui: &mut Ui, id: egui::Id, words: &str) {
-    const TALL: f32 = 160.0;
+    // The title above and the entries under it stay in a low window.
+    let tall = (ui.ctx().screen_rect().height() - 130.0).clamp(60.0, 160.0);
     let p = theme::palette(ui.ctx());
     let (font, width) = (theme::mono(11.0), ui.available_width() - 12.0);
     let text = ui.fonts(|f| f.layout(words.to_owned(), font, p.muted_foreground, width));
-    let last = text.size().y - TALL;
-    let mut area = egui::ScrollArea::vertical().id_salt(id).max_height(TALL);
+    let last = text.size().y - tall;
+    let mut area = egui::ScrollArea::vertical().id_salt(id).max_height(tall);
     let kept = id.with("offset");
     if last > 0.0 {
-        let room = Rect::from_min_size(ui.cursor().min, vec2(ui.available_width(), TALL));
+        let room = Rect::from_min_size(ui.cursor().min, vec2(ui.available_width(), tall));
         let place = ui.interact(room, id, Sense::click());
         controls::name(&place, "Details");
         crate::focus::takes_keys(&place);
         let from = ui.data(|d| d.get_temp(kept)).unwrap_or(0.0);
-        let steps = (14.0, TALL, last);
+        let steps = (14.0, tall, last);
         if place.has_focus()
             && let Some(to) = crate::chat::outputs::keys(ui, id, steps, from)
         {
