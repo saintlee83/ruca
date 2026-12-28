@@ -1091,11 +1091,11 @@ impl Desktop {
         project: Option<crate::Project>,
         start: crate::issues::Start,
     ) {
-        if self.form.is_some() || self.creation.is_some() {
+        if self.form.is_some() {
             return;
         }
         self.open_worktree_form_in(project);
-        // The form opens only when a worktree can be created now.
+        // The form opens only for a Git project.
         if let Some(Form::Worktree {
             name,
             branch,
@@ -1211,9 +1211,7 @@ impl Desktop {
                     self.open_project_form();
                 }
             } else if self.is_git() {
-                if controls::primary_button(ui, self.creation.is_none(), "Create worktree")
-                    .clicked()
-                {
+                if controls::primary_button(ui, true, "Create worktree").clicked() {
                     self.open_worktree_form();
                 }
             } else {

@@ -26,7 +26,8 @@ mod worktree_caller;
 use clap::{Parser, Subcommand, ValueEnum};
 use ruca_terminal::agents;
 use ruca_workspace::{
-    ChangeView, Project, ProjectKind, Store, Workspace, canonical_path, checkouts, read_changes,
+    ChangeView, Project, ProjectKind, Store, Workspace, canonical_path, checkouts,
+    index::remote::Online, read_changes,
 };
 use serde::Serialize;
 use serde_json::json;
@@ -754,7 +755,8 @@ fn refreshed_base(
     repo: &Path,
     base: Option<&str>,
 ) -> io::Result<(String, String, &'static str)> {
-    let (reference, commit, status, failed) = store.refresh_worktree_base(repo, base, None)?;
+    let (reference, commit, status, failed) =
+        store.refresh_worktree_base(repo, base, None, &Online::of_command())?;
     if let Some(error) = failed {
         eprintln!(
             "ruca: remote refresh failed. Using cached {reference} at {commit}. {}",
@@ -1792,6 +1794,7 @@ fn run(cli: Cli) -> io::Result<i32> {
             remote,
             refresh,
         }) => {
+            ruca_workspace::interrupt::watch();
             if refresh {
                 let (reference, commit, status) = refreshed_base(&store, &repo, base.as_deref())?;
                 let result =
@@ -1870,6 +1873,7 @@ fn run(cli: Cli) -> io::Result<i32> {
                     no_parent,
                     mut context,
                 } => {
+                    ruca_workspace::interrupt::watch();
                     let project = match repo {
                         Some(path) => repo_at(&store, &path)?,
                         None => resolve_workspace(&store, Path::new("active"))?.0,

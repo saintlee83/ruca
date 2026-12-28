@@ -100,7 +100,8 @@ impl Desktop {
     /// A workspace that is not made yet: what its agent is asked, and the note on it.
     fn unsent_workspace(&self, places: &mut Vec<String>) {
         let forms = [&self.form, &self.form_aside, &self.last_draft];
-        for form in forms.into_iter().flatten() {
+        let aside = self.creations_aside.iter().map(|(_, draft)| draft);
+        for form in forms.into_iter().chain(aside).flatten() {
             let Form::Worktree {
                 name,
                 branch,
@@ -117,7 +118,7 @@ impl Desktop {
                 places.push(titled("New workspace", name));
             }
         }
-        let made = self.creation.iter().filter_map(|made| {
+        let made = self.creations().filter_map(|made| {
             let chat = made.opening.chat.as_ref()?;
             Some((made.branch.as_str(), chat))
         });

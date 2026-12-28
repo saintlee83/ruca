@@ -114,6 +114,7 @@ impl Options {
                 number,
                 remote,
             } => {
+                ruca_workspace::interrupt::watch();
                 registered()?;
                 let (reference, commit) = ruca_workspace::index::remote::review_head(
                     store.profile_dir(),
@@ -121,6 +122,7 @@ impl Options {
                     &remote,
                     &kind,
                     number,
+                    &ruca_workspace::index::remote::Online::of_command(),
                 )?;
                 let result = serde_json::json!({"reference":reference,"commit":commit});
                 print(json, "base", &result, [commit])

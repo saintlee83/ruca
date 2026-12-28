@@ -670,7 +670,12 @@ pub(super) fn add_worktree(
         let output = match files.watch {
             Some(watch) => {
                 watch.stopped()?;
-                let output = watch.run(add, project, &dest, &made);
+                let output = if files.terminal {
+                    let output = crate::provision::watch(&mut add, watch.stop, &mut |_| {});
+                    watch.stopped().and(output)
+                } else {
+                    watch.run(add, project, &dest, &made)
+                };
                 stopped = matches!(&output, Err(e) if e.kind() == ErrorKind::Interrupted);
                 stray_branch = stopped && absent;
                 output

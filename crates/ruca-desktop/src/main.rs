@@ -902,8 +902,7 @@ struct Creation {
     /// What that terminal is called when its command does not say: a setup script runs
     /// under a shell's name.
     title: Option<String>,
-    /// The worktree, and what Orca's Keep local main up to date found to tell.
-    result: job::Job<(Workspace, Option<ruca_workspace::local_base::Report>)>,
+    result: job::Job<creation::Made>,
 }
 
 /// Unplaced running sessions reopen in launch order within their own workspace.
@@ -1298,6 +1297,8 @@ struct Desktop {
     creation: Option<Creation>,
     formatting: Vec<format::Formatting>,
     creation_error: Option<String>,
+    /// Workspaces that are still being made as the user asked for another, each with its draft.
+    creations_aside: Vec<(Creation, Option<Form>)>,
     creation_lookup: creation::Lookup,
     waiting_setups: Vec<creation::Waiting>,
     /// Orca's card for the local base branch a creation could not update.
@@ -1609,6 +1610,7 @@ impl Desktop {
             creation: None,
             formatting: Vec::new(),
             creation_error: None,
+            creations_aside: Vec::new(),
             creation_lookup: Default::default(),
             waiting_setups: Vec::new(),
             local_base: Default::default(),
@@ -3684,6 +3686,7 @@ impl Desktop {
         }
         if let Some(asked) = create {
             // The draft is kept until the worktree is made, to reopen if it fails.
+            self.set_creation_aside();
             self.last_draft = self.form.clone();
             self.start_creation(ctx, asked);
         }

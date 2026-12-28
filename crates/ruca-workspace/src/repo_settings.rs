@@ -1,5 +1,5 @@
 mod catalog;
-use crate::{Project, ProjectKind, Store, git, invalid, project_index};
+use crate::{Project, ProjectKind, Store, git, index::remote::Online, invalid, project_index};
 pub use catalog::CatalogTarget;
 use serde::{Deserialize, Serialize};
 use std::{
@@ -392,6 +392,7 @@ impl Store {
                 remote,
                 branch,
                 None,
+                &Online::of_command(),
             )?
         } else {
             base.or(settings.base_ref.as_deref())
@@ -401,32 +402,37 @@ impl Store {
         let commit = resolve_base(&project, &name)?;
         Ok((name, commit))
     }
-    /// With a `limit` the fetch is hidden: it asks nothing and is stopped past it.
+    /// With a `limit` the fetch is hidden: it asks nothing and is stopped past it. `online` can stop
+    /// it before, with an error of the kind `Interrupted`.
     pub fn refresh_worktree_base(
         &self,
         repo: &Path,
         requested: Option<&str>,
         limit: Option<std::time::Duration>,
+        online: &Online,
     ) -> io::Result<crate::index::remote::Refreshed> {
         let project = self.get(repo)?;
+        let refresh = |base: &str| {
+            crate::index::remote::refresh_base(self.profile_dir(), &project, base, limit, online)
+        };
         if project.kind != ProjectKind::Git {
             return Err(invalid("Choose a registered Git repository"));
         }
         if let Some(base) = requested {
-            return crate::index::remote::refresh_base(self.profile_dir(), &project, base, limit);
+            return refresh(base);
         }
-        if let Some(base) = self.repo_settings(&project.path)?.base_ref
-            && let Ok(prepared) =
-                crate::index::remote::refresh_base(self.profile_dir(), &project, &base, limit)
-        {
-            return Ok(prepared);
+        if let Some(base) = self.repo_settings(&project.path)?.base_ref {
+            match refresh(&base) {
+                Err(error) if error.kind() != io::ErrorKind::Interrupted => {}
+                done => return done,
+            }
         }
         let base = if resolve_base(&project, "refs/remotes/origin/HEAD").is_ok() {
             "refs/remotes/origin/HEAD"
         } else {
             "HEAD"
         };
-        crate::index::remote::refresh_base(self.profile_dir(), &project, base, limit)
+        refresh(base)
     }
 
     pub fn set_base(&self, path: &Path, name: Option<&str>) -> io::Result<Settings> {

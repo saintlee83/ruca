@@ -11,6 +11,7 @@ use std::{
     ffi::OsStr,
     io::{self, Seek, Write},
     path::{Path, PathBuf},
+    process::Command,
     time::Duration,
 };
 
@@ -44,12 +45,15 @@ pub fn off(path: &Path, nested: bool) -> io::Result<Off> {
         true => git::root(path)?,
         false => None,
     };
-    let search = git::search_path(path).or_else(|| env::var_os("PATH"));
-    let search = search.unwrap_or_default();
-    filters.off(|program| {
-        let root = root.as_deref();
-        root.is_some_and(|root| installed(program, &search, root))
-    })
+    filters.off_outside(path, root)
+}
+
+/// The options of [`off`] for one repository that `git` asks, whose workspace is at `root`.
+pub(crate) fn off_in(git: &dyn Fn() -> Command, root: &Path) -> io::Result<Vec<String>> {
+    let mut filters = Filters::default();
+    filters.ask(git)?;
+    let off = filters.off_outside(root, Some(canonical_path(root)?))?;
+    Ok(off.options)
 }
 
 /// Which of `paths` have a filter that does not run. A discard takes from such a file also what the
@@ -122,8 +126,12 @@ impl Filters {
     /// A repository whose configuration Git cannot read starts no filter either, and the command
     /// these options are for says why.
     fn read(&mut self, path: &Path) -> io::Result<()> {
+        self.ask(&|| command(path))
+    }
+
+    fn ask(&mut self, git: &dyn Fn() -> Command) -> io::Result<()> {
         let ask = |scope: &[&str]| {
-            let mut git = command(path);
+            let mut git = git();
             git.args(["config", "--null"]).args(scope);
             let programs = r"^(filter|lfs)\..*\.(clean|smudge|process)$";
             git::output_within(git.args(["--get-regexp", programs]), LIMIT)
@@ -159,6 +167,16 @@ impl Filters {
             }
         }
         Ok(())
+    }
+
+    /// `off` for what works in `path`, with the programs outside of `root`.
+    fn off_outside(self, path: &Path, root: Option<PathBuf>) -> io::Result<Off> {
+        let search = git::search_path(path).or_else(|| env::var_os("PATH"));
+        let search = search.unwrap_or_default();
+        self.off(|program| {
+            let root = root.as_deref();
+            root.is_some_and(|root| installed(program, &search, root))
+        })
     }
 
     fn off(mut self, installed: impl Fn(&str) -> bool) -> io::Result<Off> {

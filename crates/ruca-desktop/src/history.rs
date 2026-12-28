@@ -543,7 +543,7 @@ mod tests {
         std::fs::write(path.join("file"), "unsaved work\n")?;
         let make = || {
             let action = asking::GraphAction::Branch("topic".into(), older.clone());
-            action.run(path, &history::head(path)?)
+            action.run(path, &history::head(path)?, &Default::default())
         };
         make().unwrap_err();
         assert_eq!(

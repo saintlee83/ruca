@@ -6,13 +6,18 @@ pub mod conflict;
 pub mod hosted;
 mod keep;
 pub mod local_files;
+pub mod online;
 pub mod paused;
 pub mod remote;
 pub mod scoped;
 pub mod stack;
 #[cfg(feature = "git-inspection")]
 pub mod status;
+pub mod stopping;
 pub mod submodule;
+use online::Online;
+use stopping::{Doing, watched};
+
 use super::{
     canonical_path, git, invalid,
     spelling::{self, AS_NAMED},
@@ -294,6 +299,16 @@ pub fn staged_changes(worktree: &Path) -> io::Result<Vec<u8>> {
 }
 
 pub fn commit_staged(worktree: &Path, message: &str) -> io::Result<String> {
+    commit_staged_online(worktree, message, None)
+}
+
+/// [`commit_staged`] that `online` can stop: the error is then of the kind `Interrupted`, and a
+/// [`stopping::Stopped`] says how things are.
+pub fn commit_staged_online(
+    worktree: &Path,
+    message: &str,
+    online: Option<&Online>,
+) -> io::Result<String> {
     validate_commit_message(message)?;
     let mut file = tempfile::NamedTempFile::new()?;
     file.write_all(message.as_bytes())?;
@@ -302,11 +317,13 @@ pub fn commit_staged(worktree: &Path, message: &str) -> io::Result<String> {
     // Git would take it, without the author and message of the patch.
     activity::no_am(worktree, "committing")?;
     cmd.args(["commit", "--file"]).arg(file.path());
-    // It ends a merge, and brings back what that set aside. The commit is made all the same.
-    let (said, kept) = keep::aside(worktree, || commit_output::run(&mut cmd));
-    Ok(match kept {
-        Some(kept) => format!("{}\nGit made the commit, but {kept}", said?),
-        None => said?,
+    watched(worktree, online, Doing::Commit(message), || {
+        // It ends a merge, and brings back what that set aside. The commit is made all the same.
+        let (said, kept) = keep::aside(worktree, || commit_output::run(cmd, online));
+        Ok(match kept {
+            Some(kept) => format!("{}\nGit made the commit, but {kept}", said?),
+            None => said?,
+        })
     })
 }
 
@@ -419,6 +436,15 @@ fn step_command(worktree: &Path, kind: SequenceOperation, step: &str) -> io::Res
 
 /// Operate on a registered checkout. Git owns its ref locks, hooks and conflict recovery.
 pub fn change_branch(worktree: &Path, action: BranchAction<'_>) -> io::Result<String> {
+    change_branch_online(worktree, action, None)
+}
+
+/// [`change_branch`] that `online` can stop, as [`commit_staged_online`] says.
+pub fn change_branch_online(
+    worktree: &Path,
+    action: BranchAction<'_>,
+    online: Option<&Online>,
+) -> io::Result<String> {
     let mut cmd = checkout(worktree)?;
     let mut result_ref = String::from("HEAD");
     if let BranchAction::FastForward { .. }
@@ -493,11 +519,26 @@ pub fn change_branch(worktree: &Path, action: BranchAction<'_>) -> io::Result<St
         }
     }
     let _mutation = activity::begin(worktree)?;
-    if let BranchAction::Continue(kind) = action {
-        paused::again(worktree, kind)?;
-    }
-    // A merge that stops at a conflict names it on standard output alone.
-    keep::uncommitted(worktree, || commit_output::run(&mut cmd))?;
+    let doing = match action {
+        BranchAction::Create { .. }
+        | BranchAction::CreateAndSwitch { .. }
+        | BranchAction::Switch { .. }
+        | BranchAction::Detach { .. } => Doing::Switch,
+        BranchAction::FastForward { .. } | BranchAction::Merge { .. } => {
+            Doing::Bring("merge", "merged")
+        }
+        BranchAction::CherryPick { .. } => Doing::Bring("cherry-pick", "cherry-picked"),
+        BranchAction::Revert { .. } => Doing::Bring("revert", "reverted"),
+        BranchAction::Rebase { .. } => Doing::Bring("rebase", "rebased"),
+        BranchAction::Continue(_) | BranchAction::Skip(_) | BranchAction::Abort(_) => Doing::GoOn,
+    };
+    watched(worktree, online, doing, || {
+        if let BranchAction::Continue(kind) = action {
+            paused::again(worktree, kind, online)?;
+        }
+        // A merge that stops at a conflict names it on standard output alone.
+        keep::uncommitted(worktree, || commit_output::run(cmd, online))
+    })?;
     let result = git::checked(
         git::git(worktree)
             .args(["rev-parse", "--verify", &result_ref])
