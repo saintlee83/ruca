@@ -156,6 +156,7 @@ pub(super) fn explained(
     answer: Option<&File>,
     finish: impl FnOnce(Command) -> io::Result<ExitStatus>,
 ) -> io::Result<()> {
+    crate::git::lend_what_the_shell_says(&mut cmd, path);
     // Not a file: on Linux a hook that writes to `/dev/stderr` would empty it.
     let (said, pipe) = io::pipe()?;
     match answer {

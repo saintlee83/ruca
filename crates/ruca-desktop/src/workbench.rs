@@ -240,20 +240,20 @@ fn strip_overflow(ui: &mut Ui, strip: egui::scroll_area::ScrollAreaOutput<()>) {
     }
 }
 
-/// The command a custom shell starts with: the program, found as a path or on the PATH,
-/// then its arguments split at spaces; or Orca's Shell not found.
+/// The command a custom shell starts with: the program as a path or a name, which
+/// [`crate::login_path::shell`] looks for before the start, then its arguments split at spaces;
+/// or Orca's Shell not found.
 fn shell_argv(shell: &str, arguments: &str) -> Result<Vec<OsString>, String> {
     let path = Path::new(shell);
     let found = if path.is_absolute() {
-        path.is_file().then(|| path.to_owned())
+        path.is_file()
     } else {
-        let search = ruca_workspace::diagnostics::search_path().unwrap_or_default();
-        ruca_workspace::diagnostics::locate(shell, &search)
+        crate::login_path::is_read_now() || crate::settings::tool(shell).is_some()
     };
-    let Some(program) = found else {
+    if !found {
         return Err(format!("Shell not found: {shell}"));
-    };
-    let mut argv = vec![program.into_os_string()];
+    }
+    let mut argv = vec![shell.into()];
     argv.extend(arguments.split_whitespace().map(OsString::from));
     Ok(argv)
 }

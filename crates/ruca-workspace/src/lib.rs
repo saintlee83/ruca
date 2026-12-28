@@ -92,7 +92,7 @@ pub use changes::{ChangeView, Changes, read_changes, read_changes_against};
 pub use git::{
     checkouts, create_worktree, git_folder, git_program, is_bare,
     missing::{Missing, Place},
-    output_within, set_git_search_path, workspaces,
+    output_within, outside_repository, set_git_search_path, set_git_ssh_agent, workspaces,
 };
 pub use import::{ImportReport, ProfileReport};
 pub use setup_imports::jsonc;

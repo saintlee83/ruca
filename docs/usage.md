@@ -1024,6 +1024,16 @@ On macOS, **Shortcuts → Conflicts** flags shortcuts captured by Mission Contro
 
 Search settings to configure worktree locations and branch prefixes, agents and launch arguments, terminal appearance and scrollback, keyboard shortcuts, quick commands, autosave, line wrapping, preview tabs, and notifications. Each workspace can mute its own notifications. Settings also shows profile activity and checks Git, GitHub credentials, workspace tools, and available disk space. The profile stores the desktop layout in `desktop.json`. If another version of Ruca wrote a value there that this one cannot read, this one uses the default for that value and says so. It saves nothing until you choose **Save without them**, and then keeps a copy of the file as [Desktop recovery](#desktop-recovery) describes.
 
+### Programs from your login shell
+
+An app started from the Dock or a launcher knows fewer folders with programs than a terminal does. So Ruca starts your login shell once in the background, on macOS and Linux, and looks for programs in the folders of its `PATH`. This goes for agents, Git and its helpers, the GitHub CLI, the editors under **Open in**, the commands you add there, a **Terminal shell** given by name, and a project's formatter with what that needs, such as `node`. For the last four, folders of the repository they work in do not count, unless that repository holds your whole home folder, and neither do relative ones.
+
+- If the shell is not ready yet, the window goes on. A new terminal with an agent, a setup script or a shell given by name, a command under **Open in**, a formatter, and a fetch, pull, push or clone wait for it. A file is saved before that, and you can stop the last four meanwhile.
+- If the shell has not said its `PATH` after 10 seconds, or fails, Ruca uses what it read before. If that was nothing, it looks in the usual folders after the system's, such as `/opt/homebrew/bin`, `/usr/local/bin` and `~/.local/bin`. **Settings → Chat** says what went wrong.
+- If you changed your profile or installed an editor, choose **Read shell again** there.
+- Ruca's own Git uses the `SSH_AUTH_SOCK` of your login shell, for example that of 1Password. If Ruca was started with another one, that one is used, except for the one macOS gives every app.
+- For a formatter you can choose the `rustfmt` of `rustup`, by the full path of `~/.cargo/bin/rustfmt`. Ruca then takes the `rustfmt` of your default toolchain, also in a repository with a `rust-toolchain.toml`: such a file could name a program of the repository.
+
 ### Screen readers and less motion
 
 In a list that you search, such as the command palette, **Quick Open**, the menu of <kbd>+</kbd>, the browser's addresses, links to notes and the fonts, the keyboard stays in the field while the arrow keys move a mark through the rows. The same goes for the tab switcher, without a field. A screen reader says the marked row and its place, such as “2 of 12”, once the mark has stayed there for half a second, and says it again only when the mark moves. It also says how many matches there are where Ruca shows that.
