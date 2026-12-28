@@ -372,7 +372,7 @@ impl Bulk {
             return;
         }
         if self.saving.is_some() {
-            ui.spinner();
+            crate::motion::spinner(ui);
             return;
         }
         let picked: Vec<_> = rows

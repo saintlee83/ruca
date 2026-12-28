@@ -431,7 +431,7 @@ impl Pages {
             // Rows read again stay on screen, and nothing moves around them.
             if self.again.is_none() || !self.loaded {
                 ui.horizontal(|ui| {
-                    ui.spinner();
+                    crate::motion::spinner(ui);
                     ui.weak(format!("Loading {name}…"));
                 });
             }

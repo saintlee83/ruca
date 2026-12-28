@@ -69,7 +69,7 @@ impl Setup {
             };
             let script = match &self.found {
                 None => {
-                    ui.spinner();
+                    crate::motion::spinner(ui);
                     return;
                 }
                 Some(Err(error)) => {

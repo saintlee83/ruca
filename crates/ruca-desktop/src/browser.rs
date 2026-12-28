@@ -1375,15 +1375,21 @@ impl Browser {
         // Orca's load progress: a line running along the page's top edge.
         let mut place = ui.available_rect_before_wrap();
         if self.loading {
-            let run = (ui.input(|i| i.time) * 0.8).fract() as f32;
+            let run =
+                (crate::motion::clock(ui.ctx(), std::time::Duration::ZERO) * 0.8).fract() as f32;
+            // Standing still, it lies along the whole edge.
+            let long = if crate::motion::calm(ui.ctx()) {
+                1.0
+            } else {
+                0.3
+            };
             let line = egui::Rect::from_min_size(
                 egui::pos2(place.left() + place.width() * run * 0.7, place.top()),
-                egui::vec2(place.width() * 0.3, 2.0),
+                egui::vec2(place.width() * long, 2.0),
             );
             ui.painter().rect_filled(line, 0, p.link);
             // The native view is composited above all egui paint.
             place.set_top(line.bottom());
-            ui.ctx().request_repaint();
         }
         if has_page
             && let Some(strip) = link_status::strip(&mut place)

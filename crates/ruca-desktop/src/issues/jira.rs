@@ -361,13 +361,13 @@ impl Tasks {
         ui.menu_button("Saved filters", |ui| {
             ui.set_max_width(350.0);
             if self.loading.is_some() {
-                ui.spinner();
+                crate::motion::spinner(ui);
                 return;
             }
             match &self.filters {
                 None => {
                     load = true;
-                    ui.spinner();
+                    crate::motion::spinner(ui);
                 }
                 Some(Err(error)) => {
                     ui.label(error.to_string());

@@ -207,8 +207,6 @@ fn directory_button(ui: &mut Ui, p: &Palette, path: &str, closed: bool) -> bool 
             format!("{verb} folder {path}"),
         )
     });
-    ui.ctx()
-        .accesskit_node_builder(hit.id, |node| node.set_expanded(!closed));
     if hit.hovered() || hit.has_focus() {
         ui.painter().rect_filled(rect, 4, p.hover(p.card));
     }

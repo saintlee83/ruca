@@ -98,7 +98,7 @@ impl Updates {
                 ui.set_width((ctx.screen_rect().width() - 64.0).clamp(240.0, 420.0));
                 ui.label(egui::RichText::new("Software updates").size(16.0).strong());
                 if self.pending.is_some() {
-                    ui.spinner();
+                    crate::motion::spinner(ui);
                 }
                 if let Some(m) = &self.message {
                     ui.label(m);

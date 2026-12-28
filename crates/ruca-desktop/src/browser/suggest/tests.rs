@@ -1,5 +1,5 @@
 use super::*;
-use crate::tests::window;
+use crate::{controls::spoken::tests::heard, tests::window};
 use egui::{ImeEvent, PointerButton};
 use egui_kittest::{Harness, kittest::Queryable};
 use std::{io, path::PathBuf, time::Duration};
@@ -438,6 +438,28 @@ fn down_offers_the_last_pages_without_a_text_and_typing_over_them_starts_anew() 
     press(&mut h, Modifiers::NONE, Key::Escape);
     assert!(h.query_by_label("https://two.example/").is_none());
     assert_eq!(shown(&h, &path, id), start);
+    Ok(())
+}
+
+#[test]
+fn the_marked_suggestion_is_said_as_the_arrows_go_through_the_list() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let (mut h, _, _) = browser(root.path(), "https://start.example/")?;
+    for name in ["one", "two"] {
+        let address = url(&format!("https://{name}.example/a"));
+        remember(&h.ctx, &address, None);
+        remember(&h.ctx, &address, Some("A page"));
+    }
+    heard(&mut h, 4);
+    h.input_mut().events.push(Event::Text("page".into()));
+    assert_eq!(heard(&mut h, 8), ["page, Google Search, 1 of 3"]);
+    for said in [
+        "A page, https://two.example/a, 2 of 3",
+        "A page, https://one.example/a, 3 of 3",
+    ] {
+        h.key_press(Key::ArrowDown);
+        assert_eq!(heard(&mut h, 8), [said]);
+    }
     Ok(())
 }
 

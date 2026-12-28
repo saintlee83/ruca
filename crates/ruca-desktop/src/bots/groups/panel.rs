@@ -215,7 +215,7 @@ impl Desktop {
                         });
                 }
                 if !any && loading {
-                    ui.spinner();
+                    crate::motion::spinner(ui);
                 } else if !any && filtering {
                     let more = members
                         .iter()

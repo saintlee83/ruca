@@ -1,6 +1,6 @@
 //! Searches driven through the window, from the shortcut to the match in the editor.
 use super::*;
-use crate::tests::window;
+use crate::{controls::spoken::tests::heard, tests::window};
 use egui::{Event, PointerButton};
 use egui_kittest::{Harness, kittest::Queryable};
 use std::fs;
@@ -465,5 +465,60 @@ fn go_to_file_goes_to_the_place_typed_after_the_name() -> io::Result<()> {
     }
     assert!(h.state().previews.is_empty());
     assert_eq!(h.state().error, None);
+    Ok(())
+}
+
+#[test]
+fn what_was_found_and_the_marked_row_are_said_while_the_keyboard_is_in_the_search() -> io::Result<()>
+{
+    let root = tempfile::tempdir()?;
+    let mut h = window(root.path())?;
+    let folder = root.path().join("project");
+    fs::create_dir(folder.join("docs"))?;
+    fs::write(folder.join("docs/needle.md"), "nothing\n")?;
+    fs::write(folder.join("a.txt"), "a needle\nthe needle\n")?;
+    search_shortcut(&mut h);
+    assert_eq!(heard(&mut h, 8), [""; 0], "nothing is searched for");
+    search_for(&mut h, "needle");
+    let said = heard(&mut h, 8);
+    assert!(
+        said.iter().any(|said| said == "Search: Files 1, Text 2"),
+        "{said:?}"
+    );
+    // Quiet, until the mark moves.
+    assert_eq!(heard(&mut h, 8), [""; 0]);
+    for (key, said) in [
+        (Key::ArrowDown, "a.txt, 2 matches, expanded, 2 of 4"),
+        (Key::ArrowDown, "Line 1: a needle, 3 of 4"),
+        (Key::ArrowUp, "a.txt, 2 matches, expanded, 2 of 4"),
+        (Key::ArrowUp, "needle.md, docs, 1 of 4"),
+    ] {
+        h.key_press(key);
+        assert_eq!(heard(&mut h, 8), [said]);
+    }
+    Ok(())
+}
+
+#[test]
+fn the_counts_of_a_search_that_still_runs_are_not_said() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let mut h = window(root.path())?;
+    search_shortcut(&mut h);
+    let (hits, ended, _) = running(&mut h);
+    let mut said = heard(&mut h, 8);
+    for line in 1..4 {
+        let hit = Hit::of(Path::new("a.rs"), line, "a needle", 2..8);
+        hits.send(vec![hit]).unwrap();
+        said.extend(heard(&mut h, 8));
+    }
+    ended.send(End::default()).unwrap();
+    let limit = Instant::now() + Duration::from_secs(20);
+    while h.query_by_label("Searching…").is_some() {
+        assert!(Instant::now() < limit);
+        said.extend(heard(&mut h, 1));
+    }
+    said.extend(heard(&mut h, 8));
+    said.retain(|said| said.starts_with("Search: "));
+    assert_eq!(said, ["Search: Searching…", "Search: No files, Text 3"]);
     Ok(())
 }

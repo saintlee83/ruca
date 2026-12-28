@@ -1,5 +1,6 @@
 use crate::{
     Desktop, Form,
+    controls::spoken::tests::heard,
     creation::tests::{fixture, preview},
     egui,
     issues::{
@@ -277,5 +278,55 @@ fn a_source_without_an_account_says_how_to_set_it_up() -> io::Result<()> {
         h.query_by_label_contains("configure a GitLab account or GITLAB_TOKEN")
             .is_some()
     );
+    Ok(())
+}
+
+#[test]
+fn a_search_that_takes_a_while_is_said_with_what_it_found() -> io::Result<()> {
+    static RELEASE: AtomicBool = AtomicBool::new(false);
+    fn hold() {
+        while !RELEASE.load(Ordering::SeqCst) {
+            std::thread::sleep(Duration::from_millis(2));
+        }
+    }
+    let tmp = tempfile::tempdir()?;
+    let mut h = open(
+        tmp.path(),
+        Reader {
+            find: |_, _, _, _| {
+                hold();
+                Ok(vec![hit("ENG-7"), hit("ENG-8")])
+            },
+            start: |source, path, id| {
+                hold();
+                start(source, path, id)
+            },
+        },
+    )?;
+    let mut said = |label: &str| {
+        RELEASE.store(false, Ordering::SeqCst);
+        let pos = h.get_by_label(label).rect().center();
+        h.input_mut().events.push(egui::Event::PointerMoved(pos));
+        let mut said = heard(&mut h, 1);
+        for pressed in [true, false] {
+            h.input_mut().events.push(egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: Default::default(),
+            });
+            said.extend(heard(&mut h, 1));
+        }
+        said.extend(heard(&mut h, 12));
+        RELEASE.store(true, Ordering::SeqCst);
+        std::thread::sleep(Duration::from_millis(50));
+        said.extend(heard(&mut h, 12));
+        said
+    };
+    assert_eq!(said("Linear"), ["Searching Linear", "2 items found"]);
+    let item = said("ENG-7 Fix layout");
+    assert_eq!(item.len(), 2, "{item:?}");
+    assert_eq!(item[0], "Loading the item");
+    assert!(item[1].starts_with("Loaded ENG-7"), "{item:?}");
     Ok(())
 }

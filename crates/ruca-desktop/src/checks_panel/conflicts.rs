@@ -224,7 +224,7 @@ impl Conflicts {
                 None => false,
             };
             if self.fetching.is_some() {
-                ui.spinner();
+                crate::motion::spinner(ui);
             } else if outdated
                 && controls::ghost_button(ui, true, &format!("Fetch {base}")).clicked()
             {

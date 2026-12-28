@@ -249,7 +249,7 @@ impl Editor {
                     ui.colored_label(p.destructive, error);
                 }
                 if self.reading.is_some() || self.loading.is_some() || self.saving.is_some() {
-                    ui.spinner();
+                    crate::motion::spinner(ui);
                 }
                 ui.horizontal(|ui| {
                     if controls::primary_button(

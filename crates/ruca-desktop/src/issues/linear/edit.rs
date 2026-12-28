@@ -438,7 +438,7 @@ impl Editor {
             .horizontal_wrapped(|ui| {
                 let post = controls::primary_button(ui, ready, "Post comment").clicked();
                 if writing {
-                    ui.spinner();
+                    crate::motion::spinner(ui);
                 }
                 shown.destination(ui);
                 post
@@ -523,7 +523,7 @@ impl Editor {
                 ))
             );
             if !text {
-                ui.spinner();
+                crate::motion::spinner(ui);
             }
         });
         if let Some(change) = change {

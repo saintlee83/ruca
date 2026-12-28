@@ -1,12 +1,18 @@
 //! Controls shared by the shell regions: ghost icon buttons, list rows, bars and quiet buttons.
 
 use crate::icons::{self, Icon};
+use crate::motion;
 use crate::theme::{self, RADIUS};
 use eframe::egui::{
     self, Color32, FontId, Frame, Galley, Id, Pos2, Rect, Response, Sense, Stroke, Ui, WidgetInfo,
     WidgetType, text::LayoutJob, vec2,
 };
 use std::sync::Arc;
+
+mod emoji;
+pub(crate) mod spoken;
+pub use emoji::emoji_picker;
+pub(crate) use spoken::{say_loading, say_row};
 
 /// An IME may report its closing key before or in the same frame as
 /// Commit. Do not let that key submit the entry or dismiss its container.
@@ -59,14 +65,22 @@ fn settled(ui: &Ui, id: Id, text: &str) -> bool {
 
 /// Has a screen reader say what a label shows, too, once it has stayed the same for a moment.
 pub(crate) fn say_label(label: &Response, ui: &Ui, text: &str) {
-    if settled(ui, label.id, text) && !text.is_empty() {
-        let live = egui::accesskit::Live::Polite;
-        (ui.ctx()).accesskit_node_builder(label.id, |node| node.set_live(live));
+    let settled = settled(ui, label.id, text);
+    if text.is_empty() {
+        return;
     }
+    ui.ctx().accesskit_node_builder(label.id, |node| {
+        if settled {
+            node.set_live(egui::accesskit::Live::Polite);
+        } else {
+            // On Linux a label is said as it comes or gets another text, not as it turns live.
+            node.set_hidden();
+        }
+    });
 }
 
-/// Says `text` to a screen reader, once it has stayed the same for a moment.
-pub(crate) fn say(ui: &Ui, id: Id, text: &str) {
+/// Says `text` to a screen reader, once it has stayed the same for a moment. Tells whether it has.
+pub(crate) fn say(ui: &Ui, id: Id, text: &str) -> bool {
     let settled = settled(ui, id, text);
     ui.interact(
         Rect::from_min_size(ui.cursor().min, vec2(0., 0.)),
@@ -80,6 +94,7 @@ pub(crate) fn say(ui: &Ui, id: Id, text: &str) {
             node.set_value(text);
         }
     });
+    settled
 }
 
 /// egui normally surrenders text focus on Escape before widgets see events.
@@ -315,7 +330,8 @@ pub fn gutter_handle(ui: &Ui, handle: &Response, gutter: Rect, across: bool) {
     let shown = if handle.dragged() {
         ctx.animate_bool_with_time(id, true, 0.0)
     } else {
-        ctx.animate_bool_with_time_and_easing(id, rested, 0.12, egui::emath::easing::quadratic_out)
+        let time = motion::time(ctx, 0.12);
+        ctx.animate_bool_with_time_and_easing(id, rested, time, egui::emath::easing::quadratic_out)
     };
     if shown > 0.0 {
         let p = theme::palette(ctx);
@@ -382,7 +398,17 @@ pub fn resize_key(
 /// How open one of Orca's animated disclosures is, 0 to 1: it opens over 200ms and closes
 /// over 180ms, with `easing`.
 pub fn fold(ctx: &egui::Context, id: egui::Id, open: bool, easing: fn(f32) -> f32) -> f32 {
-    ctx.animate_bool_with_time_and_easing(id, open, if open { 0.2 } else { 0.18 }, easing)
+    let time = motion::time(ctx, if open { 0.2 } else { 0.18 });
+    ctx.animate_bool_with_time_and_easing(id, open, time, easing)
+}
+
+/// Tells a screen reader that a row opens and closes what is under it. It is no switch, which a
+/// list row that is not the current one is taken for.
+pub fn folds(row: &Response, open: bool) {
+    row.ctx.accesskit_node_builder(row.id, |node| {
+        node.clear_toggled();
+        node.set_expanded(open);
+    });
 }
 
 /// An egui collapsing section, told apart by `salt`, with the timing of [`fold`]. egui reads its
@@ -399,7 +425,8 @@ pub fn section<R>(
     let open = ctx.data(|d| d.get_temp(key)).unwrap_or(false);
     let shared = ctx.style().animation_time;
     let restore = || ctx.style_mut(|s| s.animation_time = shared);
-    ctx.style_mut(|s| s.animation_time = if open { 0.2 } else { 0.18 });
+    let time = motion::time(&ctx, if open { 0.2 } else { 0.18 });
+    ctx.style_mut(|s| s.animation_time = time);
     let shown = header.id_salt(&salt).show(ui, |ui| {
         restore();
         add_body(ui)
@@ -407,7 +434,9 @@ pub fn section<R>(
     restore();
     // The header owns its state, under an id of its own.
     let state = egui::collapsing_header::CollapsingState::load(&ctx, shown.header_response.id);
-    ctx.data_mut(|d| d.insert_temp(key, state.is_some_and(|s| s.is_open())));
+    let open = state.is_some_and(|s| s.is_open());
+    ctx.data_mut(|d| d.insert_temp(key, open));
+    folds(&shown.header_response, open);
     shown
 }
 
@@ -647,51 +676,6 @@ pub fn shortcodes(text: &str) -> Option<String> {
     }
     out.push_str(rest);
     changed.then_some(out)
-}
-
-/// Orca's Add emoji button: a searchable grid whose pick is added to `text`.
-pub fn emoji_picker(ui: &mut Ui, text: &mut String) {
-    let button = small_icon_button_tip(ui, Icon::Smile, "Add emoji", "Add emoji (or type :)");
-    egui::Popup::menu(&button)
-        .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
-        .show(|ui| {
-            let id = button.id.with("search");
-            let mut search: String = ui.data(|d| d.get_temp(id)).unwrap_or_default();
-            ui.add(
-                egui::TextEdit::singleline(&mut search)
-                    .hint_text("Search emoji")
-                    .desired_width(260.0),
-            )
-            .request_focus();
-            let needle = search.trim().to_lowercase();
-            let found: Vec<&'static emojis::Emoji> = emojis::iter()
-                .filter(|e| {
-                    needle.is_empty()
-                        || e.name().contains(&needle)
-                        || e.shortcodes().any(|code| code.contains(&needle))
-                })
-                .take(96)
-                .collect();
-            if found.is_empty() {
-                ui.label(egui::RichText::new("No emoji found").size(12.0).weak());
-            }
-            ui.set_max_width(270.0);
-            ui.horizontal_wrapped(|ui| {
-                for emoji in found {
-                    let pick = ui
-                        .add(
-                            egui::Button::new(egui::RichText::new(emoji.as_str()).size(18.0))
-                                .frame(false),
-                        )
-                        .on_hover_text(emoji.shortcode().unwrap_or(emoji.name()));
-                    if pick.clicked() {
-                        text.push_str(emoji.as_str());
-                        ui.close();
-                    }
-                }
-            });
-            ui.data_mut(|d| d.insert_temp(id, search));
-        });
 }
 
 /// A menu entry led by Orca's icon for it.
@@ -1140,6 +1124,13 @@ impl PaletteRow {
             ..Default::default()
         }
     }
+
+    /// The row as it is read out.
+    fn words(&self) -> String {
+        let parts = [&self.title, self.tag.unwrap_or_default(), &self.detail];
+        let parts = parts.into_iter().filter(|part| !part.is_empty());
+        parts.collect::<Vec<_>>().join(", ")
+    }
 }
 
 /// Where the palette `id` keeps which row is marked, by what it stands for.
@@ -1257,6 +1248,9 @@ pub fn palette(
             });
             let enter =
                 owns && !ime && !aside && !gone && ui.input(|i| i.key_pressed(egui::Key::Enter));
+            if let Some(row) = rows.get(marked) {
+                say_row(ui, id, &row.words(), marked, rows.len());
+            }
             let fill = RowFill {
                 hover: p.hover(p.popover),
                 current: p.accent,
@@ -1264,12 +1258,14 @@ pub fn palette(
             ui.add_space(4.0);
             ui.spacing_mut().item_spacing.y = 1.0;
             // Orca's search dialog glides to the height its rows took last frame; a dialog
-            // just opened takes it at once.
+            // just opened takes it at once, and so does each one when nothing is to move.
             let now = ui.input(|i| i.time);
             let pass = ui.ctx().cumulative_pass_nr();
             let glide_id = id.with("glide");
-            let held = loading
-                .and_then(|_| ui.data(|d| d.get_temp::<Glide>(glide_id)))
+            let calm = motion::calm(ctx);
+            let held = (calm || loading.is_some())
+                .then(|| ui.data(|d| d.get_temp::<Glide>(glide_id)))
+                .flatten()
                 .filter(|glide| glide.pass + 1 >= pass);
             let height = held.map(|glide| glide.at(now));
             let mut area = egui::ScrollArea::vertical()
@@ -1357,7 +1353,7 @@ pub fn palette(
                         if loading == Some(true) {
                             skeleton(ui);
                         } else {
-                            empty_state(ui, empty);
+                            say_label(&nothing(ui, empty), ui, empty);
                         }
                     }
                 })
@@ -1371,12 +1367,12 @@ pub fn palette(
                 }
                 None => show(ui),
             };
-            if loading.is_some() {
+            if calm || loading.is_some() {
                 let natural = list.content_size.y.min(LIST_HEIGHT);
                 let next = match held {
                     Some(glide) if glide.to == natural => Glide { pass, ..glide },
                     Some(glide) => Glide {
-                        from: glide.at(now),
+                        from: if calm { natural } else { glide.at(now) },
                         to: natural,
                         start: now,
                         pass,
@@ -1388,7 +1384,7 @@ pub fn palette(
                         pass,
                     },
                 };
-                if next.at(now) != natural {
+                if height.is_some_and(|height| height != natural) {
                     ui.ctx().request_repaint();
                 }
                 ui.data_mut(|d| d.insert_temp(glide_id, next));
@@ -1474,7 +1470,8 @@ fn skeleton(ui: &mut Ui) {
         bars.extend([(title, 4, 1.0), (detail, 4, 0.65)]);
     }
     // Orca's shimmer runs from a bar's width before each bar to one past it, easing in and out.
-    let time = ui.input(|i| i.time);
+    // Standing still, it is out of every bar.
+    let time = motion::clock(ui.ctx(), std::time::Duration::ZERO);
     let sweep = egui::emath::easing::quadratic_in_out((time % 1.45 / 1.45) as f32);
     let tint = p.wash(0.07);
     for (bar, radius, opacity) in bars {
@@ -1498,18 +1495,22 @@ fn skeleton(ui: &mut Ui) {
             .with_clip_rect(bar.intersect(ui.clip_rect()))
             .add(mesh);
     }
-    ui.ctx().request_repaint();
     // Orca's live region says what the bars are.
-    ui.interact(whole, ui.id().with("skeleton"), Sense::hover())
-        .widget_info(|| WidgetInfo::labeled(WidgetType::Label, true, "Loading search results"));
+    let what = "Loading search results";
+    let bars = ui.interact(whole, ui.id().with("skeleton"), Sense::hover());
+    bars.widget_info(|| WidgetInfo::labeled(WidgetType::Label, true, what));
+    say_label(&bars, ui, what);
 }
 
 /// A muted line for a pane with nothing to list yet.
 pub fn empty_state(ui: &mut Ui, message: &str) {
+    nothing(ui, message);
+}
+
+fn nothing(ui: &mut Ui, message: &str) -> Response {
     ui.add_space(24.0);
-    ui.vertical_centered(|ui| {
-        ui.label(egui::RichText::new(message).size(13.0).weak());
-    });
+    ui.vertical_centered(|ui| ui.label(egui::RichText::new(message).size(13.0).weak()))
+        .inner
 }
 
 /// A column of at most `max_width`, centered in the space available.

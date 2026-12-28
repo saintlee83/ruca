@@ -42,7 +42,7 @@ impl Pulls {
         }
         self.receive(ui.ctx());
         if self.busy() && !self.quiet {
-            ui.spinner();
+            crate::motion::spinner(ui);
             return None;
         }
         if let (Some(error), Some(read)) = (&self.error, self.read)

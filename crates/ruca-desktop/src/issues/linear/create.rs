@@ -474,7 +474,7 @@ impl Creation {
                 ui.separator();
                 ui.horizontal_wrapped(|ui| {
                     if busy {
-                        ui.spinner();
+                        crate::motion::spinner(ui);
                         ui.label("Creating in Linear…");
                         return;
                     }
@@ -554,7 +554,7 @@ impl Dialog {
         }
         if self.loading.is_some() {
             ui.horizontal(|ui| {
-                ui.spinner();
+                crate::motion::spinner(ui);
                 ui.weak("Checking account and teams…");
             });
         }

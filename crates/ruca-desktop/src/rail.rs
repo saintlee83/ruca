@@ -6,6 +6,7 @@
 
 use crate::controls;
 use crate::icons::{self, Icon};
+use crate::motion;
 use crate::theme::{self, HEADER_HEIGHT};
 use crate::{Desktop, Page};
 use eframe::egui::{
@@ -140,7 +141,7 @@ impl Desktop {
         let shown = ctx.animate_bool_with_time_and_easing(
             peek_id().with("slide"),
             peek.out,
-            0.42,
+            motion::time(ctx, 0.42),
             egui::emath::easing::cubic_out,
         );
         // Hidden, it waits past the edge, shadow and all, and keeps its tab stops.
@@ -237,12 +238,13 @@ impl Desktop {
         let response = ui.interact(zone, ui.id().with("rail-grabber"), Sense::CLICK);
         response.widget_info(|| WidgetInfo::labeled(WidgetType::Button, true, label));
         let ctx = ui.ctx();
+        let time = motion::time(ctx, 0.2);
         let shown = ctx.animate_bool_with_time(
             response.id.with("shown"),
             ui.rect_contains_pointer(rail),
-            0.2,
+            time,
         );
-        let open = ctx.animate_bool_with_time(response.id.with("open"), response.hovered(), 0.2);
+        let open = ctx.animate_bool_with_time(response.id.with("open"), response.hovered(), time);
         if shown > 0.0 {
             // Centred on the edge, so half of it lies over what is beside the rail.
             let painter = ctx.layer_painter(egui::LayerId::new(egui::Order::Middle, response.id));

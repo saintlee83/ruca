@@ -629,7 +629,7 @@ impl Pictures {
                         .count()
                         >= 2
                 {
-                    egui::Spinner::new().paint_at(ui, rect.shrink(12.0));
+                    crate::motion::Spinner::new().paint_at(ui, rect.shrink(12.0));
                     continue;
                 }
                 let photo = self.saved_image(ui.ctx(), sessions, chat, id);
@@ -702,7 +702,7 @@ fn paint_tile(
             );
             response.clone().on_hover_text(why);
         }
-        Load::Reading(_) => egui::Spinner::new().paint_at(ui, rect.shrink(16.0)),
+        Load::Reading(_) => crate::motion::Spinner::new().paint_at(ui, rect.shrink(16.0)),
     }
     if matches!(data, Load::Ready(_)) {
         let width = if notes == 0 { 23.0 } else { 48.0 };

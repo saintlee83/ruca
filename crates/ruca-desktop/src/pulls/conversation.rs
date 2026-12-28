@@ -440,9 +440,6 @@ impl Conversation {
                     place = tools.row(ui, entry, spot, many).or(place.take());
                 }
             });
-            let open = fold.openness > 0.5;
-            let button = fold.header_response.id;
-            (ui.ctx()).accesskit_node_builder(button, |node| node.set_expanded(open));
             if fold.body_returned.is_none() {
                 for entry in resolved {
                     if tools.writing(entry) {

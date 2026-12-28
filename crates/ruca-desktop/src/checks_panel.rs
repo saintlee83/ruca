@@ -754,7 +754,7 @@ impl Checks {
             controls::category(ui, "Checks");
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 if loading {
-                    ui.add(egui::Spinner::new().size(13.0));
+                    ui.add(crate::motion::Spinner::new().size(13.0));
                 }
                 ui.add_enabled_ui(!loading && self.branch.is_some(), |ui| {
                     controls::small_icon_button(ui, Icon::Refresh, "Refresh checks").clicked()
