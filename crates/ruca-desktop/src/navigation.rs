@@ -434,7 +434,7 @@ impl Desktop {
                                 self.explorer.as_mut().unwrap().active = active;
                             }
                             if ui.button("Don't Save").clicked() {
-                                self.explorer.as_mut().unwrap().documents[i].discard();
+                                self.give_up_edits(ctx, i);
                             }
                             if controls::ghost_button(ui, true, "Cancel").clicked() {
                                 ui.close();
