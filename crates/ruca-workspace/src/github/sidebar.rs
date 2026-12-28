@@ -3,11 +3,14 @@
 mod upstream;
 
 use super::{
-    ApiPull, PullRequest, api_pulls, open_pulls,
+    ApiPull, End, PullRequest, api_pulls, open_pulls,
     pull_details::{Header, lifecycle::Standing},
     repository_url, token, upstream_url,
 };
 use std::{io, path::Path};
+
+/// The most branches that one reading asks GitHub for one by one.
+const MOST_ASKED: usize = 30;
 
 #[derive(Default)]
 pub struct Reviews {
@@ -18,6 +21,8 @@ pub struct Reviews {
     pub seen: Seen,
     /// Pull requests asked for by number that `open` does not list, such as a fork's.
     pub linked: Vec<Linked>,
+    /// How many of the branches GitHub was not asked for, though the list may miss theirs.
+    pub unasked: usize,
     /// The same of `upstream` when this repository is a fork of it, about its own branches and the
     /// linked ones. Empty but for its name if it could not be read.
     pub upstream: Option<Box<Reviews>>,
@@ -137,23 +142,25 @@ fn read(
             })
     };
     let (mut open, end) = open_pulls(base, token);
-    let all_open = match end {
-        Ok(all) => all,
+    let end = match end {
         Err(e) if open.is_empty() => return Err(e),
-        // The pages before it still have their cards.
-        Err(_) => false,
+        // Without the next page those before it still have their cards.
+        end => end.ok(),
     };
+    let mut unasked = 0;
     // The list ends at 1,000. Those of the branches here are asked for by name then.
-    if !all_open
-        && open.len() > 900
+    if end == Some(End::Cut)
         && let Some((owner, _)) = expected.and_then(|repo| repo.split_once('/'))
     {
-        for branch in branches {
-            if open
-                .iter()
-                .any(|pull| matches(pull) && pull.head.r#ref == *branch)
-            {
-                continue;
+        let listed = |branch: &&String| {
+            open.iter()
+                .any(|pull| matches(pull) && pull.head.r#ref == **branch)
+        };
+        let missing: Vec<_> = branches.iter().filter(|branch| !listed(branch)).collect();
+        for (at, branch) in missing.iter().enumerate() {
+            unasked = missing.len() - at;
+            if at == MOST_ASKED {
+                break;
             }
             let mut asked = reqwest::Url::parse(base).map_err(io::Error::other)?;
             asked
@@ -166,6 +173,7 @@ fn read(
             let Ok(found) = api_pulls(base, token, &query) else {
                 break;
             };
+            unasked -= 1;
             for pull in found {
                 if open.iter().all(|row| row.number != pull.number) {
                     open.push(pull);
@@ -175,7 +183,7 @@ fn read(
     }
     let mut seen = Seen {
         open: open.iter().map(|pull| pull.number).collect(),
-        all_open,
+        all_open: end == Some(End::Whole),
         closed: vec![],
     };
     let open: Vec<_> = open.into_iter().filter(matches).collect();
@@ -219,6 +227,7 @@ fn read(
         open: open.into_iter().map(Into::into).collect(),
         seen,
         linked: others,
+        unasked,
         ..Default::default()
     };
     if include_finished {
@@ -362,12 +371,29 @@ mod tests {
             requests[10].target,
             "/repos/acme/app/pulls?state=open&per_page=100&head=acme%3Aold+%26+slow"
         );
-        assert_eq!(rows.open.len(), 1001);
+        assert_eq!((rows.open.len(), rows.unasked), (1001, 0));
         assert_eq!(rows.open[1000].number, 5000);
         assert!(rows.seen.open.contains(&5000) && !rows.seen.all_open);
         // One that is refused ends the questions, not the list.
         let (rows, requests) = ask(full().chain([(403, "{}".into())]).collect());
         assert_eq!((rows.open.len(), requests.len()), (1000, 11));
+        assert_eq!(rows.unasked, 2);
+        // Nor does a project with very many worktrees ask for each of them.
+        let many: Vec<_> = (0..MOST_ASKED + 5).map(|n| format!("local-{n}")).collect();
+        let ask = |steps| {
+            serve(steps, |origin| {
+                let base = format!("{origin}/repos/acme/app/pulls");
+                read(&base, None, false, &many, &[]).unwrap()
+            })
+        };
+        let none = (0..MOST_ASKED).map(|_| (200, "[]".into()));
+        let (rows, requests) = ask(full().chain(none).collect());
+        assert_eq!((rows.unasked, requests.len()), (5, 10 + MOST_ASKED));
+        // A list that ends on its tenth page is complete, and nothing more is asked.
+        let last = (200, json!([row(901, "b901")]).to_string());
+        let (rows, requests) = ask((0..9).map(page).chain([last]).collect());
+        assert_eq!((rows.open.len(), requests.len()), (900 + 1, 10));
+        assert!(rows.unasked == 0 && !rows.seen.all_open);
     }
 
     #[test]

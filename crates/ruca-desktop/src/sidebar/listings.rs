@@ -1,7 +1,9 @@
 //! Publish the local catalog before starting optional network reads. A
 //! slow host cannot hold up workspace navigation, links or folder filters.
 //! Each project is read on its own, so that a disk which does not answer holds up no other.
-use super::{Desktop, Job, Listing, PULLS_FRESH, Project, ProjectKind, PullLink, Workspace, egui};
+use super::{
+    Desktop, Job, Listing, PULLS_FRESH, Project, ProjectKind, PullLink, Workspace, controls, egui,
+};
 use ruca_workspace::reach;
 use std::{
     collections::{BTreeMap, VecDeque},
@@ -173,6 +175,29 @@ impl Desktop {
                 row.pulls_at = None;
             }
         }
+    }
+
+    /// Says below a project's workspaces that some of them can have a pull request that is not on
+    /// their card.
+    pub(super) fn unasked_pulls(&self, ui: &mut egui::Ui, project: &Project) {
+        let row = self.listings.get(&project.path);
+        let unasked = row.map_or(0, |row| row.pulls.each().map(|pulls| pulls.unasked).sum());
+        if unasked == 0 {
+            return;
+        }
+        let branches = if unasked == 1 { "branch" } else { "branches" };
+        let text = format!(
+            "Pull requests of {unasked} {branches} of {} not looked up",
+            project.name
+        );
+        controls::strip(ui, 26.0, 0.0, |ui| {
+            ui.add_space(26.0);
+            let text = egui::RichText::new(text).size(12.0).weak();
+            ui.add(egui::Label::new(text).truncate()).on_hover_text(
+                "Ruca asks GitHub about a limited number of branches at a time, and stops when GitHub \
+                 refuses. Checks finds the pull request of the workspace that is open.",
+            );
+        });
     }
 
     /// The open pull requests Source Control can offer to open for this checkout.
@@ -462,6 +487,41 @@ mod tests {
         let row = |name: &str| &app.listings[&PathBuf::from(name)];
         assert!(row("merged").pulls_at.is_none() && row("merged").pulls_job.is_none());
         assert!(row("other").pulls_at.is_some() && row("other").pulls_job.is_some());
+        Ok(())
+    }
+
+    #[test]
+    fn a_project_says_how_many_branches_were_not_asked_for() -> io::Result<()> {
+        use egui_kittest::kittest::Queryable;
+        let root = tempfile::tempdir()?;
+        let (mut h, _) = super::super::force_delete::tests::window(root.path())?;
+        crate::job::calm::settle(&mut h);
+        let project = h.state().project.clone().unwrap();
+        for (own, upstream, said) in [
+            (0, 0, None),
+            (3, 0, Some("3 branches")),
+            (1, 0, Some("1 branch")),
+            (2, 5, Some("7 branches")),
+        ] {
+            let row = h.state_mut().listings.get_mut(&project.path).unwrap();
+            // Not to be read again while the test looks.
+            row.pulls_at = Some(Instant::now());
+            row.pulls = ruca_workspace::github::sidebar::Reviews {
+                unasked: own,
+                upstream: Some(Box::new(ruca_workspace::github::sidebar::Reviews {
+                    unasked: upstream,
+                    ..Default::default()
+                })),
+                ..Default::default()
+            }
+            .into();
+            h.run_steps(2);
+            let shown = h.query_by_label_contains("not looked up");
+            assert_eq!(shown.is_some(), said.is_some());
+            if let Some(said) = said {
+                h.get_by_label(&format!("Pull requests of {said} of repo not looked up"));
+            }
+        }
         Ok(())
     }
 

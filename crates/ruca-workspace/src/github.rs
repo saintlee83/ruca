@@ -322,17 +322,25 @@ pub fn pulls(path: &Path) -> io::Result<(Vec<PullRequest>, bool)> {
 
 fn pulls_at(base: &str, token: Option<&str>) -> io::Result<(Vec<PullRequest>, bool)> {
     let (rows, end) = open_pulls(base, token);
-    end?;
-    // Some of the last page can have been on the one before it too.
-    let more = rows.len() > 900
+    let more = end? == End::Cut
         && api_pulls(base, token, "?state=open&per_page=100&page=11")
             .map_or(true, |next| !next.is_empty());
     Ok((rows.into_iter().map(Into::into).collect(), more))
 }
 
-/// The open pull requests, and whether these are surely all of them or why the next page was not
-/// read. One closed between two reads moves a row to the page read before, so only a single page is.
-fn open_pulls(base: &str, token: Option<&str>) -> (Vec<ApiPull>, io::Result<bool>) {
+/// How a list of open pull requests ended.
+#[derive(Clone, Copy, PartialEq)]
+enum End {
+    /// These are surely all of them.
+    Whole,
+    /// The last page was read, but one closed between two reads moves a row to the page read before.
+    Paged,
+    /// There can be more behind the last page that Ruca reads.
+    Cut,
+}
+
+/// The open pull requests, and how the list ended or why the next page was not read.
+fn open_pulls(base: &str, token: Option<&str>) -> (Vec<ApiPull>, io::Result<End>) {
     let mut rows: Vec<ApiPull> = Vec::new();
     // shortcut: the newest 1,000 only. `pulls` says so, and the sidebar asks for its branches.
     for page in 1..=10 {
@@ -349,10 +357,11 @@ fn open_pulls(base: &str, token: Option<&str>) -> (Vec<ApiPull>, io::Result<bool
             }
         }
         if !more {
-            return (rows, Ok(page == 1));
+            let end = if page == 1 { End::Whole } else { End::Paged };
+            return (rows, Ok(end));
         }
     }
-    (rows, Ok(false))
+    (rows, Ok(End::Cut))
 }
 
 fn api_pulls(base: &str, token: Option<&str>, query: &str) -> io::Result<Vec<ApiPull>> {
@@ -830,6 +839,12 @@ mod tests {
         let (rows, _) = service_test::serve(refused, |origin| pulls_at(origin, None));
         let (rows, more) = rows.unwrap();
         assert_eq!((rows.len(), more), (1000, true));
+        // One that ends on the tenth page is all there is, also with a row that moved to it.
+        let steps = (0..9).map(|n| page(n * 100 + 1..=n * 100 + 100));
+        let steps = steps.chain([page(900..=950)]).collect();
+        let (rows, requests) = service_test::serve(steps, |origin| pulls_at(origin, None));
+        let (rows, more) = rows.unwrap();
+        assert_eq!((rows.len(), more, requests.len()), (950, false, 10));
     }
 
     #[test]
