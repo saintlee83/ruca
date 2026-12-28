@@ -90,6 +90,9 @@ pub fn preserve(source: &File, destination: &cap_std::fs::File) -> io::Result<()
 }
 
 #[cfg(windows)]
+pub(crate) use windows::security_descriptor;
+
+#[cfg(windows)]
 mod windows {
     use super::*;
     use std::os::windows::io::AsRawHandle;
@@ -107,7 +110,7 @@ mod windows {
     };
     use windows_sys::Win32::System::SystemServices::FILE_NAMED_STREAMS;
 
-    fn security_descriptor(file: &File) -> io::Result<Vec<u32>> {
+    pub(crate) fn security_descriptor(file: &File) -> io::Result<Vec<u32>> {
         let flags =
             DACL_SECURITY_INFORMATION | OWNER_SECURITY_INFORMATION | GROUP_SECURITY_INFORMATION;
         let mut length = 0;

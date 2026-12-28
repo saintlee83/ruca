@@ -58,7 +58,8 @@ fn front<S>(h: &Harness<'_, S>) -> Rect {
 /// The dialog in front is higher in a narrow window, and then no higher than before in the old one.
 pub(crate) fn gets_low_again<S>(h: &mut Harness<'_, S>) {
     let (size, before) = (h.ctx.screen_rect().size(), front(h).height());
-    h.set_size(vec2(300.0, size.y));
+    // So narrow that a line wraps however wide the digits of an ID are.
+    h.set_size(vec2(240.0, size.y));
     h.run_steps(4);
     assert!(front(h).height() > before);
     h.set_size(size);

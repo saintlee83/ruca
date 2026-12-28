@@ -120,7 +120,7 @@ impl Revision {
         let here = file::pull(worktree, commits, &file.path, file.old_path.as_deref());
         let mut changes = match here {
             Ok(changes) if !hunks(&changes.text).is_empty() => changes,
-            _ => self.fetch_patch(&self.origin(worktree)?, token(worktree)?.as_deref(), file)?,
+            _ => self.fetch_patch(&self.address(worktree)?, token(worktree)?.as_deref(), file)?,
         };
         changes.text = hunks(&changes.text).to_owned();
         Ok(changes)

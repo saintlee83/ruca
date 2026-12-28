@@ -21,7 +21,7 @@ use std::{
 };
 use uuid::Uuid;
 
-mod access;
+pub(crate) mod access;
 mod listed;
 mod restore;
 use access::Rights;

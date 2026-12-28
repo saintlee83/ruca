@@ -12,7 +12,7 @@ use super::{
     instance::{self, Target},
     invalid, read_json, require_head,
 };
-use crate::github::api_request;
+use crate::github::{HttpFailure, api_request, needed};
 use reqwest::header::{CACHE_CONTROL, ETAG, HeaderValue, IF_NONE_MATCH};
 use reqwest::{
     Method, StatusCode, Url,
@@ -137,15 +137,27 @@ impl<'a> Api<'a> {
                     io::Error::other("Could not read GitHub check details")
                 }
             })?;
+        if response.status() == StatusCode::UNAUTHORIZED {
+            crate::accounts::gh_sign_in::refused(self.token);
+        }
         if self.shared.is_some() {
             self.reuse_for
                 .set(self.reuse_for.get().min(timer_lifetime(&response)));
         }
         Ok(response)
     }
+    /// `json_response`, which says how to sign in where GitHub refuses a reader without one.
+    fn reply(&self, response: Response) -> io::Result<Value> {
+        let status = response.status();
+        if self.token.is_none() && !status.is_success() {
+            let failure = HttpFailure::new(status.as_u16(), String::new(), None);
+            return Err(io::Error::other(failure));
+        }
+        json_response(response)
+    }
     pub(super) fn json(&self, path: &str) -> io::Result<Value> {
         let (Some((cache, intent)), Some(scope)) = (self.shared, self.list_head.get()) else {
-            return json_response(self.response(path)?);
+            return self.reply(self.response(path)?);
         };
         let body = cache.read(
             refresh::fingerprint(self.token, self.base, self.blob),
@@ -159,7 +171,7 @@ impl<'a> Api<'a> {
                 }
                 let tag = validator(&response);
                 Ok(Validated::Body(
-                    serde_json::to_vec(&json_response(response)?)?,
+                    serde_json::to_vec(&self.reply(response)?)?,
                     tag,
                 ))
             },
@@ -170,12 +182,7 @@ impl<'a> Api<'a> {
         let _ = self.list_head.set(format!("{number}:{sha}"));
     }
     pub(super) fn require_account(&self) -> io::Result<&str> {
-        self.token.ok_or_else(|| {
-            io::Error::new(
-                io::ErrorKind::PermissionDenied,
-                "Select a GitHub account token for this GraphQL query",
-            )
-        })
+        self.token.ok_or_else(|| needed("load or change this"))
     }
     pub(super) fn queue_query(&self, variables: Value) -> io::Result<Value> {
         let graph = crate::github::manage::graph_url(self.base)?;
@@ -185,7 +192,7 @@ impl<'a> Api<'a> {
         crate::github::manage::graph_data(json_response(reply)?)
     }
     pub(super) fn head(&self, number: u64) -> io::Result<String> {
-        let pr = json_response(self.response(&format!("/pulls/{number}"))?)?;
+        let pr = self.reply(self.response(&format!("/pulls/{number}"))?)?;
         if id(&pr["number"]) != Some(number) {
             return Err(invalid("GitHub returned a different pull request"));
         }
@@ -457,8 +464,13 @@ fn fetch_signed_log_conditional(
         .map_err(|_| io::Error::other("Could not download the signed GitHub job log"))
 }
 pub fn read(path: &Path, selection: Selection<'_>) -> io::Result<Value> {
-    let (target, token) = Target::select(path)?;
-    let api = Api::for_target(&target, token.as_deref(), Duration::from_secs(25))?;
+    read_from(path, "origin", selection)
+}
+/// [`read`] for a pull request of the repository that `remote` is.
+pub fn read_from(path: &Path, remote: &str, selection: Selection<'_>) -> io::Result<Value> {
+    let selected = Target::for_remote(path, remote)?;
+    let token = selected.token.as_deref();
+    let api = Api::for_target(&selected.target, token, Duration::from_secs(25))?;
     read_at(&api, selection)
 }
 fn check_head(row: &Value, sha: &str) -> io::Result<()> {

@@ -23,20 +23,23 @@ impl ReviewGroup {
         };
         let reviews = &listing.pulls;
         let chosen = workspace_pull(Some(reviews), workspace.branch.as_deref(), link);
-        if let Some((number, pull)) = chosen {
-            return match standing(reviews, number, pull) {
+        if let Some(chosen) = chosen {
+            return match chosen.standing() {
                 Some(Standing::Merged) => Self::Done,
                 Some(Standing::Closed) => Self::Closed,
                 Some(Standing::Open) => Self::InReview,
                 Some(Standing::Draft) | None => Self::InProgress,
             };
         }
-        if let Some(finished) = listing.pulls.finished.iter().find(|row| {
-            workspace.branch.as_ref() == Some(&row.pull.head_ref_name)
-                && row.pull.head_ref_name != row.pull.base_ref_name
-                && workspace.head.as_ref() == Some(&row.commit)
-                && link.is_none_or(|link| !link.hides(reviews.repo.as_deref(), row.pull.number))
-        }) {
+        let finished = reviews.each().find_map(|reviews| {
+            reviews.finished.iter().find(|row| {
+                workspace.branch.as_ref() == Some(&row.pull.head_ref_name)
+                    && row.pull.head_ref_name != row.pull.base_ref_name
+                    && workspace.head.as_ref() == Some(&row.commit)
+                    && link.is_none_or(|link| !link.hides(reviews.repo.as_deref(), row.pull.number))
+            })
+        });
+        if let Some(finished) = finished {
             return if finished.merged {
                 Self::Done
             } else {

@@ -53,6 +53,21 @@ fn fixture(steps: Vec<(String, Value)>, expected: Option<&str>) -> io::Result<Re
 }
 
 #[test]
+fn a_reader_that_github_refuses_is_told_how_to_sign_in() {
+    let read = |token: Option<&str>| {
+        let steps = vec![(401, String::new())];
+        let (result, _) = crate::github::service_test::serve(steps, |origin| {
+            observe(&format!("{origin}/repos/acme/test"), 7, None, token)
+        });
+        result.err().unwrap()
+    };
+    assert!(crate::github::sign_in_helps(&read(None)));
+    let refused = || drop(read(Some("s3cret-checks")));
+    let ask_again = crate::accounts::gh_sign_in::tests::forgotten_after("s3cret-checks", refused);
+    assert!(ask_again);
+}
+
+#[test]
 fn pinned_pages_include_legacy_statuses_and_approval_without_a_run() {
     let mut runs: Vec<_> = (1..=100)
         .map(|id| run(id, "completed", Some("success")))

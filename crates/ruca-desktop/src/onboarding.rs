@@ -9,6 +9,8 @@ use crate::controls;
 use crate::icons;
 use crate::job::Job;
 use eframe::egui::{self, RichText};
+use ruca_workspace::{Store, accounts::gh_sign_in};
+use std::{io, path::Path};
 
 /// The one for task sources.
 const SOURCES: usize = 3;
@@ -41,7 +43,7 @@ const STEPS: [(&str, &str, &str); 5] = [
     ),
 ];
 
-/// What `gh` says of itself.
+/// Whether Ruca can use GitHub with a sign-in.
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum GitHub {
     Connected,
@@ -50,12 +52,39 @@ enum GitHub {
     Unavailable,
 }
 
+struct Checked {
+    github: GitHub,
+    /// What is used, or what to do for a sign-in.
+    said: String,
+    sign_in: Option<gh_sign_in::SignIn>,
+}
+
+/// Of what GitHub said to the sign-in that requests have.
+fn told(checked: io::Result<String>) -> (GitHub, String) {
+    match checked {
+        Ok(label) => (GitHub::Connected, format!("Signed in with {label}")),
+        Err(e) => {
+            let github = match e.kind() {
+                io::ErrorKind::NotFound => GitHub::NotInstalled,
+                io::ErrorKind::PermissionDenied => GitHub::SignIn,
+                _ => GitHub::Unavailable,
+            };
+            let why = e.to_string();
+            let mut why = why.trim_end_matches('.').chars();
+            let first = why.next().into_iter().flat_map(char::to_uppercase);
+            (github, format!("{}.", first.chain(why).collect::<String>()))
+        }
+    }
+}
+
 /// Keep local task source checks scoped to this visit.
 pub struct Onboarding {
     guide: Option<checklist::Guide>,
     step: usize,
     github: Option<GitHub>,
-    checking: Option<Job<GitHub>>,
+    said: String,
+    sign_in: Option<gh_sign_in::SignIn>,
+    checking: Option<Job<Checked>>,
     linear: task_sources::LinearSetup,
 }
 
@@ -65,6 +94,8 @@ impl Onboarding {
             step: 0,
             guide: None,
             github: None,
+            said: String::new(),
+            sign_in: None,
             checking: None,
             linear: Default::default(),
         }
@@ -79,43 +110,22 @@ impl Onboarding {
         })
     }
 
-    fn check_github(&mut self, ctx: &egui::Context) {
+    fn check_github(&mut self, ctx: &egui::Context, store: &Store, project: Option<&Path>) {
         self.github = None;
-        self.checking = Some(Job::start(ctx, || {
-            // A test must not ask the developer's own, which asks GitHub.
+        let (store, project) = (store.clone(), project.map(Path::to_owned));
+        self.checking = Some(Job::start(ctx, move || {
+            // A test must not ask GitHub with the developer's own.
             if cfg!(test) {
-                return Ok(GitHub::Unavailable);
+                return Err(io::ErrorKind::Unsupported.into());
             }
-            // An app started from the Finder has a shorter PATH than the user's shell.
-            Ok(ruca_terminal::agents::search_path()
-                .map_or(GitHub::NotInstalled, |path| github_on(&path)))
+            gh_sign_in::try_again();
+            let (github, said) = told(gh_sign_in::check(&store, project.as_deref()));
+            Ok(Checked {
+                github,
+                said,
+                sign_in: gh_sign_in::sign_in(&store).ok(),
+            })
         }));
-    }
-}
-
-fn github_on(path: &std::ffi::OsStr) -> GitHub {
-    // Not from a folder that depends on where the app was started.
-    let gh = ruca_workspace::diagnostics::locate("gh", path).filter(|gh| gh.is_absolute());
-    let Some(gh) = gh else {
-        return GitHub::NotInstalled;
-    };
-    let run = |args: &[&str]| {
-        std::process::Command::new(&gh)
-            .args(args)
-            .env("PATH", path)
-            .env("GH_PROMPT_DISABLED", "1")
-            .stdin(std::process::Stdio::null())
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .status()
-    };
-    match run(&["--version"]) {
-        Ok(version) if version.success() => match run(&["auth", "status"]) {
-            Ok(status) if status.success() => GitHub::Connected,
-            Ok(_) => GitHub::SignIn,
-            Err(_) => GitHub::Unavailable,
-        },
-        _ => GitHub::Unavailable,
     }
 }
 
@@ -136,17 +146,24 @@ impl Desktop {
         };
         if let Some(found) = onboarding.checking.as_ref().and_then(Job::poll) {
             onboarding.checking = None;
-            onboarding.github = Some(found.unwrap_or(GitHub::Unavailable));
+            let found = found.unwrap_or_else(|e| Checked {
+                github: GitHub::Unavailable,
+                said: e.to_string(),
+                sign_in: None,
+            });
+            onboarding.github = Some(found.github);
+            onboarding.said = found.said;
+            onboarding.sign_in = found.sign_in;
         }
         if onboarding.github == Some(GitHub::Connected) || onboarding.linear.available() {
             self.settings.task_source_found = true;
         }
         if let Some(guide) = onboarding.guide {
             if !self.settings.task_source_found {
-                if onboarding.github.is_none() && onboarding.checking.is_none() {
-                    onboarding.check_github(ctx);
-                }
                 let project = self.project.as_ref().map(|p| p.path.as_path());
+                if onboarding.github.is_none() && onboarding.checking.is_none() {
+                    onboarding.check_github(ctx, &self.store, project);
+                }
                 onboarding.linear.check(ctx, &self.store, project);
             }
             self.setup_checklist(ctx, guide);
@@ -156,6 +173,7 @@ impl Desktop {
         let p = crate::theme::palette(ctx);
         let mut next = None::<Option<usize>>;
         let mut recheck = false;
+        let mut sign_in = None;
         let mut default_agent = None;
         egui::Modal::new(egui::Id::new("onboarding")).show(ctx, |ui| {
             controls::dialog_width(ui, 620.0);
@@ -255,12 +273,12 @@ impl Desktop {
                                     recheck = true;
                                 }
                                 ui.horizontal_wrapped(|ui| {
-                                    ui.label(RichText::new("GitHub CLI").strong());
+                                    ui.label(RichText::new("GitHub").strong());
                                     let said = match onboarding.github {
                                         Some(GitHub::Connected) => "Connected",
                                         Some(GitHub::NotInstalled) => "CLI not installed",
                                         Some(GitHub::SignIn) => "Sign in needed",
-                                        Some(GitHub::Unavailable) => "Could not check the CLI",
+                                        Some(GitHub::Unavailable) => "Could not be checked",
                                         None => "Checking…",
                                     };
                                     ui.label(RichText::new(said).color(p.muted_foreground));
@@ -274,18 +292,24 @@ impl Desktop {
                                         recheck = true;
                                     }
                                 });
-                                match onboarding.github {
-                                    Some(GitHub::NotInstalled) => {
-                                        ui.hyperlink_to("Install gh", "https://cli.github.com");
-                                    }
-                                    Some(GitHub::SignIn) => {
-                                        ui.label(
-                                            RichText::new("Run gh auth login in a terminal.")
-                                                .size(12.0)
-                                                .weak(),
-                                        );
-                                    }
-                                    _ => {}
+                                if onboarding.github.is_some() && !onboarding.said.is_empty() {
+                                    ui.label(RichText::new(&onboarding.said).size(12.0).weak());
+                                }
+                                if onboarding.github == Some(GitHub::NotInstalled) {
+                                    ui.hyperlink_to("Install gh", "https://cli.github.com");
+                                }
+                                if onboarding.github == Some(GitHub::SignIn)
+                                    && self.workspace.is_some()
+                                    && onboarding.sign_in.is_some()
+                                    && ui
+                                        .button("Sign in to GitHub")
+                                        .on_hover_text(
+                                            "Closes this and runs gh auth login in a terminal",
+                                        )
+                                        .clicked()
+                                {
+                                    sign_in = onboarding.sign_in.take();
+                                    next = Some(None);
                                 }
                                 ui.add_space(6.);
                                 onboarding.linear.show(
@@ -332,7 +356,8 @@ impl Desktop {
             });
         });
         if recheck && let Some(onboarding) = &mut self.onboarding {
-            onboarding.check_github(ctx);
+            let project = self.project.as_ref().map(|p| p.path.as_path());
+            onboarding.check_github(ctx, &self.store, project);
         }
         if let Some(id) = default_agent {
             let known = ruca_terminal::agents::supported;
@@ -363,6 +388,9 @@ impl Desktop {
                 }
             }
             None => {}
+        }
+        if let Some(sign_in) = sign_in {
+            self.sign_in_to_github(ctx, sign_in);
         }
     }
 }
@@ -479,26 +507,26 @@ mod tests {
         Ok(())
     }
 
-    #[cfg(unix)]
     #[test]
-    fn the_github_cli_is_found_where_the_login_shell_finds_it() -> std::io::Result<()> {
-        use super::{GitHub, github_on};
-        let bin = tempfile::tempdir()?;
-        let path = bin.path().as_os_str();
-        assert!(github_on(path) == GitHub::NotInstalled);
-        let gh = bin.path().join("gh");
-        std::fs::write(&gh, "#!/bin/sh\n[ \"$1\" = --version ]\n")?;
-        crate::program::executable(&gh)?;
-        assert!(github_on(path) == GitHub::SignIn);
-        let up: std::path::PathBuf = std::env::current_dir()?
-            .components()
-            .skip(1)
-            .map(|_| "..")
-            .collect();
-        let relative = up.join(bin.path().canonicalize()?.strip_prefix("/").unwrap());
-        assert!(relative.join("gh").exists());
-        assert!(github_on(relative.as_os_str()) == GitHub::NotInstalled);
-        Ok(())
+    fn github_is_connected_only_with_a_sign_in_that_github_takes() {
+        use super::{GitHub, told};
+        use std::io::{Error, ErrorKind};
+        assert_eq!(
+            told(Ok("GitHub CLI · alice".into())),
+            (
+                GitHub::Connected,
+                "Signed in with GitHub CLI · alice".to_owned()
+            )
+        );
+        for (kind, github) in [
+            (ErrorKind::NotFound, GitHub::NotInstalled),
+            (ErrorKind::PermissionDenied, GitHub::SignIn),
+            (ErrorKind::TimedOut, GitHub::Unavailable),
+            (ErrorKind::Other, GitHub::Unavailable),
+        ] {
+            let checked = Err(Error::new(kind, "run gh auth login"));
+            assert_eq!(told(checked), (github, "Run gh auth login.".to_owned()));
+        }
     }
 
     #[test]

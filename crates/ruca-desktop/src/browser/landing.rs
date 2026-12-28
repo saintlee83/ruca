@@ -18,8 +18,11 @@ impl Landing {
     fn for_workspace(links: &[Reference], reviews: &Reviews, branch: Option<&str>) -> Self {
         let mut page = Self::default();
         let mut matched = None;
-        if let Some(repo) = &reviews.repo
-            && let Some(pull) = sidebar::pull_for(&reviews.open, branch)
+        let open = reviews.each().find_map(|reviews| {
+            let pull = sidebar::pull_for(&reviews.open, branch)?;
+            Some((reviews.repo.as_ref()?, pull))
+        });
+        if let Some((repo, pull)) = open
             && let Ok(link) =
                 Reference::parse(&format!("https://github.com/{repo}/pull/{}", pull.number))
             && let Ok(url) = address(&link.url)
@@ -244,6 +247,17 @@ mod tests {
                 .is_empty()
         );
         assert!(Landing::for_workspace(&[], &reviews, None).rows.is_empty());
+        // In a fork, the pull request of its original project goes first.
+        let fork = Reviews {
+            repo: Some("me/app".into()),
+            upstream: Some(Box::new(reviews)),
+            ..Default::default()
+        };
+        let page = Landing::for_workspace(&[], &fork, Some("preview"));
+        assert_eq!(
+            page.rows[0].1.as_str(),
+            "https://github.com/acme/app/pull/42"
+        );
         Ok(())
     }
 

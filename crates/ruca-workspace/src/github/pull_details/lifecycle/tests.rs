@@ -162,7 +162,7 @@ fn a_changed_origin_or_account_stops_before_any_request() {
         let result = shown(&item()).change(dir.path(), Change::Close);
         result.unwrap_err().to_string()
     };
-    assert!(close().contains("origin changed"));
+    assert!(close().contains("neither origin nor upstream"));
     // This page has no account, so no selection can match it.
     git(&[
         "remote",

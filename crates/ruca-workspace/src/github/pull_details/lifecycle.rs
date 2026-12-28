@@ -8,6 +8,7 @@ use crate::github::{
     HttpFailure, MergeStrategy, STACK_AUTO_MERGE, check_no_stack,
     checks::merge_queue::{self, Pr},
     manage::{self, GraphFailure},
+    needed,
 };
 use serde_json::{Value, json};
 use std::{io, path::Path, time::Duration};
@@ -181,7 +182,7 @@ pub(super) fn send_graph(
 /// GitHub's definite no, in words. None when the change may have happened anyway.
 pub(super) fn refusal(error: &io::Error) -> Option<String> {
     let cause = error.get_ref()?;
-    if let Some(HttpFailure(status, _)) = cause.downcast_ref()
+    if let Some(HttpFailure(status, ..)) = cause.downcast_ref()
         && (400..500).contains(status)
         && *status != 408
     {
@@ -203,7 +204,7 @@ pub(super) fn refusal(error: &io::Error) -> Option<String> {
 impl Shown {
     /// Sends at most one change. An error says whether it can be tried again.
     pub fn change(&self, path: &Path, change: Change) -> io::Result<()> {
-        let base = self.revision.origin(path)?;
+        let base = self.revision.address(path)?;
         let access = access(path)?;
         if self.access.as_ref() != Some(&access) {
             return Err(invalid(
@@ -221,10 +222,7 @@ impl Shown {
 
     fn change_at(&self, base: &str, token: Option<&str>, change: &Change) -> io::Result<()> {
         if token.is_none() {
-            return Err(io::Error::new(
-                io::ErrorKind::PermissionDenied,
-                "Select a GitHub account, or set GH_TOKEN or GITHUB_TOKEN, to change pull requests.",
-            ));
+            return Err(needed("change pull requests"));
         }
         let read = || {
             let now = Header::read_at(base, self.revision.number, token)?;
@@ -476,7 +474,7 @@ impl Revision {
     /// GitHub starts computing the merge state when it is first asked for, so an
     /// unfinished one is read a few more times.
     pub fn merge_status(&self, path: &Path, draft: bool) -> io::Result<Status> {
-        let base = self.origin(path)?;
+        let base = self.address(path)?;
         let token = token(path)?;
         self.merge_status_at(&base, token.as_deref(), draft, Duration::from_secs(2))
     }

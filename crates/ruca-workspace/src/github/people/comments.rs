@@ -5,6 +5,7 @@ use super::{ACCEPT, Item, invalid, refused, same_text, status};
 use crate::github::{
     check_body,
     manage::graph_operation,
+    needed,
     pull_details::{
         Collection,
         marks::{LIMIT, NODES, Note, read_nodes, told},
@@ -101,10 +102,7 @@ impl Item {
     ) -> io::Result<Value> {
         check_body(after, false)?;
         if token.is_none() {
-            return Err(io::Error::new(
-                io::ErrorKind::PermissionDenied,
-                "Configure a GitHub account, GH_TOKEN or GITHUB_TOKEN to change a comment.",
-            ));
+            return Err(needed("change a comment"));
         }
         let (number, id) = (self.number(), shown.id);
         let (method, address, field, place) = match shown.source {

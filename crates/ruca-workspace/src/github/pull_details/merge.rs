@@ -3,7 +3,7 @@
 
 use super::{Header, PullAction, Revision, access, invalid};
 use crate::accounts::Access;
-use crate::github::{HttpFailure, MergeStrategy, STACK_MERGE, check_no_stack};
+use crate::github::{HttpFailure, MergeStrategy, STACK_MERGE, check_no_stack, needed};
 use std::{io, path::Path};
 
 /// What the user confirms: one revision, its branches and the account that read it.
@@ -49,7 +49,7 @@ fn changed() -> io::Error {
 impl Reviewed {
     /// Sends at most one merge request. An error says whether it can be tried again.
     pub fn merge(&self, path: &Path, strategy: MergeStrategy) -> io::Result<()> {
-        let base = self.revision.origin(path)?;
+        let base = self.revision.address(path)?;
         let access = access(path)?;
         if self.access.as_ref() != Some(&access) {
             return Err(invalid(
@@ -61,10 +61,7 @@ impl Reviewed {
 
     fn merge_at(&self, base: &str, token: Option<&str>, strategy: MergeStrategy) -> io::Result<()> {
         if token.is_none() {
-            return Err(io::Error::new(
-                io::ErrorKind::PermissionDenied,
-                "Select a GitHub account, or set GH_TOKEN or GITHUB_TOKEN, to merge pull requests.",
-            ));
+            return Err(needed("merge pull requests"));
         }
         let number = self.revision.number;
         let read = || Header::read_at(base, number, token);
@@ -290,7 +287,11 @@ mod tests {
             let error = reviewed.merge(dir.path(), MergeStrategy::Merge);
             error.unwrap_err().to_string()
         };
-        assert!(merge().contains("origin changed"));
+        assert!(merge().contains("neither origin nor upstream"));
+        // It is where this pull request is, and is asked next for the account.
+        git(&["remote", "add", "upstream", "git@github.com:Owner/Repo"]);
+        assert!(merge().contains("account changed"));
+        git(&["remote", "remove", "upstream"]);
         // This page has no account, so no selection can match it.
         git(&[
             "remote",

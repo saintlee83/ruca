@@ -160,9 +160,8 @@ pub(super) fn token(key: Option<&Credential>) -> io::Result<Option<String>> {
     match key {
         Some(Credential::Variable(key)) => crate::accounts::required(key).map(Some),
         Some(Credential::Login(login)) => login.token().map(Some),
-        None => Ok(["GH_TOKEN", "GITHUB_TOKEN"]
-            .iter()
-            .find_map(|key| std::env::var(key).ok().filter(|s| !s.is_empty()))),
+        // Without an account the host is always github.com.
+        None => Ok(crate::accounts::gh_sign_in::token()),
     }
 }
 

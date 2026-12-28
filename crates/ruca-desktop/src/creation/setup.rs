@@ -135,7 +135,7 @@ impl Opening {
             if crate::without_setup(&argv) == argv {
                 app.start_terminal(ctx, path, argv, None);
             } else {
-                app.start_after_setup(ctx, path, argv, variables);
+                app.start_with_variables(ctx, path, argv, variables);
             }
             if let Some(launch) = app.session_starts.get_mut(before) {
                 launch.title = title;

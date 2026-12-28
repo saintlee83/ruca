@@ -114,12 +114,23 @@ impl Writer {
     pub(in crate::pulls) fn running(&self) -> bool {
         self.run.is_some()
     }
+
+    /// Its texts, with the templates of another repository.
+    pub(super) fn beside(self, there: Self) -> Self {
+        Self {
+            templates: there.templates,
+            note: there.note,
+            ..self
+        }
+    }
 }
 
 /// What an agent is asked to write about.
 struct Request {
     agent: CommitAgent,
     path: PathBuf,
+    /// The remote that has `base`.
+    remote: &'static str,
     base: String,
     head: String,
     /// The commit the form offers; none for the branch as it is on GitHub.
@@ -132,9 +143,9 @@ impl Request {
     fn write(self, stop: &AtomicBool) -> io::Result<Written> {
         let commit = match &self.commit {
             Some(commit) => commit.clone(),
-            None => pull_text::branch_tip(&self.path, &self.head)?,
+            None => pull_text::branch_tip(&self.path, "origin", &self.head)?,
         };
-        let contents = pull_text::contents(&self.path, &self.base, &commit)?;
+        let contents = pull_text::contents(&self.path, self.remote, &self.base, &commit)?;
         let answer = review::run_headless_until(
             &self.path,
             &self.agent,
@@ -225,9 +236,9 @@ fn written(answer: &str) -> Option<git_draft::Draft> {
 
 impl Draft {
     /// A form with the template the repository has for it.
-    pub(in crate::pulls) fn opening(path: &Path, base: &str) -> Self {
+    pub(in crate::pulls) fn opening(path: &Path, remote: &str, base: &str) -> Self {
         let mut draft = Self::default();
-        match pull_text::templates(path, base) {
+        match pull_text::templates(path, remote, base) {
             Ok(found) => {
                 if let Some(first) = found.list.first().filter(|_| found.starts) {
                     draft.body.clone_from(&first.text);
@@ -351,6 +362,8 @@ impl Draft {
                 let request = Request {
                     agent,
                     path: path.to_owned(),
+                    remote: (self.pushed.as_ref())
+                        .map_or("origin", |pushed| pushed.plan.base_remote()),
                     base: self.base.trim().to_owned(),
                     head: self.head.clone(),
                     commit: self
