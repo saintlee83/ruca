@@ -358,3 +358,38 @@ fn a_new_workspace_is_offered_the_known_setup_while_the_disk_is_slow() -> io::Re
     assert_eq!(offered(&mut h).as_deref(), Some("make again"));
     Ok(())
 }
+
+#[test]
+fn a_project_that_was_removed_does_not_open_when_its_disk_answers() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let store = profile(root.path(), &["alpha", "beta"], "alpha")?;
+    let mut h = window(store)?;
+    until(&mut h, "all are listed", |h| {
+        open(h, "alpha") && listed(h, "beta")
+    });
+    let beta = h.state().projects.iter().find(|p| p.name == "beta");
+    let beta = beta.cloned().unwrap();
+    let away = Away::new(&beta.path)?;
+    go(&mut h, "beta");
+    h.run_steps(4);
+    h.get_by_label("Waiting for the disk of beta");
+    h.state_mut().prompt = Some(crate::sidebar::Prompt::RemoveProject(beta));
+    h.run_steps(3);
+    let button = h.get_by_label("Remove").rect().center();
+    h.input_mut().events.push(egui::Event::PointerMoved(button));
+    for pressed in [true, false] {
+        h.input_mut().events.push(egui::Event::PointerButton {
+            pos: button,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        });
+        h.step();
+    }
+    until(&mut h, "it is removed", |h| h.state().projects.len() == 1);
+    assert!(h.query_by_label("Waiting for the disk of beta").is_none());
+    away.end()?;
+    h.run_steps(5);
+    assert!(open(&h, "alpha") && h.state().reach.way.is_none());
+    Ok(())
+}

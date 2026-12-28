@@ -4372,6 +4372,7 @@ impl Desktop {
                 self.settings.hidden_projects.retain(|p| *p != key);
                 self.settings.project_filter.retain(|p| *p != key);
                 self.search.forget(&project.path);
+                self.not_to(ctx, &project.path);
                 self.next = Some(Navigation::Refresh);
             }),
             Some(prompt @ (Prompt::Trash { .. } | Prompt::TrashMany { .. })) => {

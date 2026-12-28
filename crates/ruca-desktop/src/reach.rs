@@ -195,6 +195,15 @@ impl Desktop {
         }
     }
 
+    /// The project was removed: none of its workspaces opens any more once the disk answers.
+    pub(crate) fn not_to(&mut self, ctx: &egui::Context, project: &Path) {
+        let way = self.reach.way.as_ref();
+        let to = way.and_then(|way| way.to.0.as_ref());
+        if to.is_some_and(|to| to.path == project) {
+            self.end_way(ctx);
+        }
+    }
+
     fn set_out(&mut self, ctx: &egui::Context, to: Place) -> Way {
         let (project, path) = to.clone();
         let listed = project.as_ref().is_some_and(|project| {
