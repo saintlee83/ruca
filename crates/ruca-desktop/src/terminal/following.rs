@@ -176,6 +176,17 @@ mod tests {
     }
 
     #[test]
+    fn a_window_at_rest_still_wakes_for_the_automations_that_are_due() -> io::Result<()> {
+        let temp = tempfile::tempdir()?;
+        let (mut h, _running) = window(temp.path())?;
+        // The end of the last look at them brought a frame, and other news brings more.
+        h.state_mut().dispatched_at = Some(Instant::now());
+        rest(&mut h);
+        assert!(asks_for(&h) <= Duration::from_secs(30));
+        Ok(())
+    }
+
+    #[test]
     fn a_window_rests_beside_a_quiet_terminal_and_shows_its_output_at_once() -> io::Result<()> {
         let temp = tempfile::tempdir()?;
         let (mut h, running) = window(temp.path())?;

@@ -198,6 +198,45 @@ fn a_flood_comes_in_parts_and_nothing_is_lost_doubled_or_moved() -> io::Result<(
 }
 
 #[test]
+fn a_question_in_a_part_is_answered_by_the_owner_or_else_once() -> io::Result<()> {
+    let mut s = Stage::new()?;
+    s.pane.time = Duration::ZERO;
+    for (flags, answers) in [("NULL", 1), ("0", 0)] {
+        s.run(&format!("UPDATE session SET keyboard_flags={flags}"));
+        s.print(&format!("\x1b[?u{}", "much\r\n".repeat(3 * PART / 6)));
+        s.look(true);
+        let (mut frames, mut said) = (0, vec![]);
+        while frames == 0 || s.pane.behind() {
+            s.pane.status()?;
+            said.extend(s.pane.take_kitty_query());
+            frames += 1;
+        }
+        assert!(frames > 2);
+        assert_eq!(said, vec![b"\x1b[?0u".to_vec(); answers]);
+    }
+    Ok(())
+}
+
+#[test]
+fn a_terminal_opens_while_another_one_is_slow_to_read() -> io::Result<()> {
+    let s = Stage::new()?;
+    let (reader, ctx, sessions) = (s.reader.clone(), s.ctx.clone(), s.sessions.clone());
+    let pane = s.pane.session.clone();
+    let slow = lock(&pane.source);
+    let look = thread::spawn(move || reader.look(&ctx, &sessions, &mut Round::default()));
+    let until = Instant::now() + Duration::from_secs(20);
+    while lock(&pane.mail).cursor.is_some() && Instant::now() < until {
+        thread::yield_now();
+    }
+    let reads = lock(&pane.mail).cursor.is_none();
+    let free = s.reader.panes.try_lock().is_ok();
+    drop(slow);
+    look.join().unwrap();
+    assert!(reads && free);
+    Ok(())
+}
+
+#[test]
 fn what_is_read_late_is_not_shown_twice() -> io::Result<()> {
     let mut s = Stage::new()?;
     s.print("one ");

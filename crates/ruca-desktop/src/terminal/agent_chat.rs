@@ -474,6 +474,10 @@ impl Terminal {
         let id = self.input_id();
         self.session.drawn(ui.ctx(), true);
         self.poll();
+        if self.session.behind() {
+            // As in the terminal: the rest goes on in the next frame.
+            ui.ctx().request_repaint();
+        }
         self.look(ui.ctx());
         let managed = self.chat_source().is_some();
         let current = self.check_not_left();

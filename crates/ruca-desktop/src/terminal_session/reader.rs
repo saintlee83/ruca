@@ -416,9 +416,12 @@ impl Reader {
         if second {
             round.second = Some(now);
         }
-        let mut panes = lock(&self.panes);
-        panes.retain(|pane| pane.strong_count() > 0);
-        let panes: Vec<_> = panes.iter().filter_map(Weak::upgrade).collect();
+        // Not held while they are read: the window adds a terminal to it.
+        let panes: Vec<_> = {
+            let mut panes = lock(&self.panes);
+            panes.retain(|pane| pane.strong_count() > 0);
+            panes.iter().filter_map(Weak::upgrade).collect()
+        };
         let mut wait = CHATS;
         if !panes.is_empty() {
             wait = round.second.map_or(SECOND, |at| left(at, SECOND));

@@ -2586,6 +2586,10 @@ impl Desktop {
                 }
             }
         }
+        if chats_came {
+            // Nothing else may bring another frame for a queue that can go on now.
+            self.queues.looked = None;
+        }
         // Orca's notice for chats too: a turn that completed or failed since the last look.
         let every = std::time::Duration::from_secs(3);
         if chats_came || self.chat_watch.0.is_none_or(|at| at.elapsed() >= every) {

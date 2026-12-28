@@ -460,9 +460,17 @@ impl Attachment {
             return;
         };
         self.changes += 1;
+        // Live owners answer in the PTY reader. Never type a historical query
+        // answer on attach, and never duplicate a worker's reply.
+        let answered = coming.screen.keyboard_flags.is_some()
+            || self.revision == u64::MAX
+            || coming.first != self.position;
         let began = Instant::now();
         while !coming.replay(&mut self.parser, PART) {
             if began.elapsed() >= self.time {
+                if answered {
+                    self.parser.callbacks_mut().5.clear();
+                }
                 self.coming = Some(coming);
                 self.printed();
                 return;
@@ -470,7 +478,6 @@ impl Attachment {
         }
         let Coming {
             screen: s,
-            first,
             whole,
             info,
             ..
@@ -496,9 +503,7 @@ impl Attachment {
             self.parser.process_snapshot(&s.bytes);
         }
         self.owner_keyboard = s.keyboard_flags;
-        // Live owners answer in the PTY reader. Never type a historical query
-        // answer on attach, and never duplicate a worker's reply.
-        if self.owner_keyboard.is_some() || self.revision == u64::MAX || first != self.position {
+        if answered {
             self.parser.callbacks_mut().5.clear();
         }
         self.revision = s.revision;
