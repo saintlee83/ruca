@@ -22,6 +22,8 @@ pub const MAX_BYTES: u64 = 50 * 1024 * 1024;
 /// What attachments leave free on the disk, for the messages themselves and for other programs.
 pub(super) const SPARE: u64 = 256 * 1024 * 1024;
 const MAX_UPLOADS: u64 = 4096;
+/// Why a file that is not stored, or not any more, cannot be read.
+pub const UNKNOWN: &str = "Unknown attachment in this chat";
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Attachment {
@@ -52,7 +54,7 @@ pub(super) fn get(db: &Connection, chat: Uuid, id: Uuid) -> io::Result<Attachmen
     )
     .optional()
     .map_err(db_err)?
-    .ok_or_else(|| invalid("Unknown attachment in this chat"))
+    .ok_or_else(|| invalid(UNKNOWN))
 }
 /// Read the original bytes without applying any provider's format rules.
 /// Check lengths before allocating and borrow each SQLite blob in place.
@@ -137,6 +139,18 @@ pub(super) fn stored(db: &Connection) -> io::Result<u64> {
     db.query_row(sql, [], |r| r.get(0)).map_err(db_err)
 }
 
+/// Removes the uploads that nobody went on with for a day.
+pub(super) fn drop_stale(tx: &Connection) -> io::Result<()> {
+    let stale = now().saturating_sub(24 * 3600 * 1000);
+    tx.execute("DELETE FROM chat_attachment_chunks WHERE id IN (SELECT id FROM chat_attachments WHERE ready=0 AND updated<?1)",[stale]).map_err(db_err)?;
+    tx.execute(
+        "DELETE FROM chat_attachments WHERE ready=0 AND updated<?1",
+        [stale],
+    )
+    .map_err(db_err)?;
+    Ok(())
+}
+
 /// Makes room for one file in the caller's transaction.
 fn reserve(
     tx: &Connection,
@@ -158,13 +172,7 @@ fn reserve(
             "Choose a filename up to 255 bytes and an attachment up to 50 MiB; optional SHA-256 must have 64 hex digits",
         ));
     }
-    let stale = now().saturating_sub(24 * 3600 * 1000);
-    tx.execute("DELETE FROM chat_attachment_chunks WHERE id IN (SELECT id FROM chat_attachments WHERE ready=0 AND updated<?1)",[stale]).map_err(db_err)?;
-    tx.execute(
-        "DELETE FROM chat_attachments WHERE ready=0 AND updated<?1",
-        [stale],
-    )
-    .map_err(db_err)?;
+    drop_stale(tx)?;
     let uploads: u64 = tx
         .query_row(
             "SELECT count(*) FROM chat_attachments WHERE ready=0",
@@ -221,7 +229,7 @@ pub(super) fn store(tx: &Connection, chat: Uuid, name: &str, bytes: &[u8]) -> io
 /// Whether a message or an answer has a stored file: with `history` any, else one that is queued
 /// or running.
 pub(super) fn in_use(db: &Connection, chat: Uuid, id: Uuid, history: bool) -> io::Result<bool> {
-    db.query_row(
+    db.prepare_cached(
         // The turns come last, as a chat has many. Of their steps, which can be long, only those
         // of turns that a message was sent into are read.
         "SELECT EXISTS(SELECT 1 FROM chat_asks a JOIN turns t ON t.session=a.session
@@ -240,9 +248,12 @@ pub(super) fn in_use(db: &Connection, chat: Uuid, id: Uuid, history: bool) -> io
         UNION ALL SELECT 1 FROM turns t WHERE t.chat=?1
         AND (?3 OR t.state IN ('queued','running'))
         AND (instr(t.prompt,?2) OR instr(t.image_ids,?2)))",
-        params![chat.to_string(), id.to_string(), history],
-        |row| row.get(0),
     )
+    .and_then(|mut q| {
+        q.query_row(params![chat.to_string(), id.to_string(), history], |r| {
+            r.get(0)
+        })
+    })
     .map_err(db_err)
 }
 
@@ -258,13 +269,19 @@ pub(super) fn forget(
     if in_use(tx, chat, id, keep_history)? {
         return Ok(false);
     }
+    remove(tx, &id.to_string())?;
+    Ok(true)
+}
+
+/// Removes a stored file in the caller's transaction, whatever still has it.
+pub(super) fn remove(tx: &Connection, id: &str) -> io::Result<()> {
     for sql in [
         "DELETE FROM chat_attachment_chunks WHERE id=?",
         "DELETE FROM chat_attachments WHERE id=?",
     ] {
-        tx.execute(sql, [id.to_string()]).map_err(db_err)?;
+        tx.execute(sql, [id]).map_err(db_err)?;
     }
-    Ok(true)
+    Ok(())
 }
 
 impl Chats {
@@ -295,7 +312,7 @@ impl Chats {
             ON CONFLICT(id) DO UPDATE SET drafted=1";
         let place = params![chat.to_string(), id.to_string()];
         match self.db.execute(sql, place).map_err(db_err)? {
-            0 => Err(invalid("Unknown attachment in this chat")),
+            0 => Err(invalid(UNKNOWN)),
             _ => Ok(()),
         }
     }
