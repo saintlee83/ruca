@@ -731,6 +731,66 @@ fn picture_sides_come_from_the_named_version_and_never_from_outside_the_workspac
 }
 
 #[test]
+fn a_picture_in_git_lfs_is_read_from_this_computer_or_not_at_all() -> io::Result<()> {
+    use comparison::picture::{Side, read};
+    use sha2::{Digest, Sha256};
+    let tmp = repo()?;
+    let path = tmp.path();
+    git(path, &["reset", "-q", "--hard"]);
+    let id = format!("{:x}", Sha256::digest(b"pixels"));
+    let pointer = |size: usize| {
+        format!("version https://git-lfs.github.com/spec/v1\noid sha256:{id}\nsize {size}\n")
+    };
+    fs::write(path.join("file"), pointer(6))?;
+    git(path, &["commit", "-qam", "lfs"]);
+    let head = Side::Commit(git(path, &["rev-parse", "HEAD"]));
+    let refused = |side: &Side| read(path, None, side, "file").unwrap_err().to_string();
+    assert!(refused(&head).contains("not on this computer"));
+    let keep = |folder: &Path, bytes: &str| -> io::Result<()> {
+        let folder = folder.join("objects").join(&id[..2]).join(&id[2..4]);
+        fs::create_dir_all(&folder)?;
+        fs::write(folder.join(&id), bytes)
+    };
+    // Other bytes of the same size are not the file.
+    keep(&path.join(".git/lfs"), "PIXELS")?;
+    assert!(refused(&head).contains("not on this computer"));
+    keep(&path.join(".git/lfs"), "pixels")?;
+    // A worktree has them from its repository.
+    let other = tempfile::tempdir()?;
+    let tree = other.path().join("tree");
+    git(
+        path,
+        &["worktree", "add", "-q", "--detach", tree.to_str().unwrap()],
+    );
+    for (place, side) in [
+        (path, &head),
+        (path, &Side::Index),
+        (path, &Side::Working),
+        (&*tree, &head),
+    ] {
+        assert_eq!(read(place, None, side, "file")?, b"pixels");
+    }
+    // The user's own folder for them.
+    let own = tempfile::tempdir()?;
+    git(
+        path,
+        &["config", "lfs.storage", own.path().to_str().unwrap()],
+    );
+    assert!(refused(&head).contains("not on this computer"));
+    keep(own.path(), "pixels")?;
+    assert_eq!(read(path, None, &head, "file")?, b"pixels");
+    // A pointer that says something else than the file is none for it, and a longer text is a file.
+    fs::write(path.join("file"), pointer(5))?;
+    assert!(refused(&Side::Working).contains("not on this computer"));
+    fs::write(path.join("file"), pointer((16 << 20) + 1))?;
+    assert!(refused(&Side::Working).contains("16 MiB"));
+    let text = pointer(6) + "more\n";
+    fs::write(path.join("file"), &text)?;
+    assert_eq!(read(path, None, &Side::Working, "file")?, text.as_bytes());
+    Ok(())
+}
+
+#[test]
 fn a_branch_s_commits_end_at_its_base_and_one_is_missed_after_a_rebase() -> io::Result<()> {
     use comparison::branch::{commits, has};
     let tmp = repo()?;
