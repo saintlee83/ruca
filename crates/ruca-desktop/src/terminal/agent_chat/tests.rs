@@ -747,14 +747,25 @@ fn a_chat_in_view_goes_on_with_what_its_terminal_printed() -> io::Result<()> {
             [flood.len()],
         ))
         .unwrap();
+    let (ask, asked) = std::sync::mpsc::channel();
+    h.ctx.set_request_repaint_callback(move |info| {
+        if info.delay.is_zero() {
+            let _ = ask.send(());
+        }
+    });
     let limit = Instant::now() + Duration::from_secs(30);
     let mut parts = 0;
     while parts < 5 {
-        assert!(Instant::now() < limit);
+        assert!(Instant::now() < limit, "{parts} parts");
+        while asked.try_recv().is_ok() {}
         h.step();
         if agent.pane(&h).session.behind() {
             let out = &h.output().viewport_output[&egui::ViewportId::ROOT];
-            assert_eq!(out.repaint_delay, Duration::ZERO);
+            // What the reader found after the frame had looked, it asks a frame for itself.
+            if !out.repaint_delay.is_zero() {
+                let left = limit.saturating_duration_since(Instant::now());
+                asked.recv_timeout(left).expect("the next frame");
+            }
             parts += 1;
         }
     }

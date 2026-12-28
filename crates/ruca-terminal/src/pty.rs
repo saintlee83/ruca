@@ -537,7 +537,16 @@ impl Drop for PtySession {
             }
             if self.child.kill().is_ok() {
                 // On macOS it ends only once its output was read, so the reader closes after it.
+                #[cfg(windows)]
                 let _ = self.child.wait();
+                // What Ctrl+S holds back is never read: then it ends as the terminal closes.
+                #[cfg(unix)]
+                for _ in 0..50 {
+                    if !matches!(self.child.try_wait(), Ok(None)) {
+                        break;
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(10));
+                }
             }
         }
         self.closing.store(true, Ordering::Release);
@@ -783,5 +792,34 @@ mod tests {
             gone.send(()).unwrap();
         });
         ended.recv_timeout(Duration::from_secs(20)).unwrap();
+    }
+
+    #[test]
+    fn a_program_whose_output_is_held_ends_with_its_terminal() {
+        let print = "while :; do echo x; sleep 0.1; done";
+        let argv = ["/bin/sh".into(), "-c".into(), print.into()];
+        let (updates, updated) = mpsc::channel();
+        let session = PtySession::open(Path::new("/"), &argv, move || {
+            let _ = updates.send(());
+        })
+        .unwrap();
+        updated.recv_timeout(Duration::from_secs(60)).unwrap();
+        // Ctrl+S: the terminal holds what is printed from then on.
+        session.send(b"\x13").unwrap();
+        thread::sleep(Duration::from_millis(500));
+        let pid = session.process_id().unwrap() as i32;
+        let (gone, ended) = mpsc::channel();
+        thread::spawn(move || {
+            drop(session);
+            gone.send(()).unwrap();
+        });
+        ended.recv_timeout(Duration::from_secs(60)).unwrap();
+        // Its own drop did not wait for it to the end.
+        let until = Instant::now() + Duration::from_secs(60);
+        // SAFETY: only asks after a child of this test, which nothing else waits for.
+        while unsafe { libc::waitpid(pid, std::ptr::null_mut(), libc::WNOHANG) } == 0 {
+            assert!(Instant::now() < until, "the program goes on");
+            thread::sleep(Duration::from_millis(20));
+        }
     }
 }
