@@ -181,7 +181,7 @@ fn a_commit_whose_hook_hangs_is_stopped_with_all_it_started_and_nothing_else() {
                 let work = online.work();
                 work.is_some_and(|work| work.stops() && &*work.said == "looking at the files")
             };
-            while !says() && Instant::now() < deadline {
+            while (repo.child().is_none() || !says()) && Instant::now() < deadline {
                 std::thread::sleep(Duration::from_millis(10));
             }
             assert!(says());
