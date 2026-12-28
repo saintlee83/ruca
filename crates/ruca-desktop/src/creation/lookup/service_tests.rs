@@ -319,7 +319,11 @@ fn a_search_that_takes_a_while_is_said_with_what_it_found() -> io::Result<()> {
         }
         said.extend(heard(&mut h, 12));
         RELEASE.store(true, Ordering::SeqCst);
-        std::thread::sleep(Duration::from_millis(50));
+        let until = std::time::Instant::now() + Duration::from_secs(90);
+        while said.len() < 2 && std::time::Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(5));
+            said.extend(heard(&mut h, 1));
+        }
         said.extend(heard(&mut h, 12));
         said
     };

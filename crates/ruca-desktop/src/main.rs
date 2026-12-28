@@ -4204,6 +4204,15 @@ mod tests {
 
     /// A window over a folder project holding one file, driven by label like a user would.
     pub(super) fn window(root: &Path) -> io::Result<egui_kittest::Harness<'static, Desktop>> {
+        let mut harness = window_at_once(root)?;
+        job::calm::settle(&mut harness);
+        Ok(harness)
+    }
+
+    /// The same while it still reads.
+    pub(super) fn window_at_once(
+        root: &Path,
+    ) -> io::Result<egui_kittest::Harness<'static, Desktop>> {
         let folder = root.join("project");
         std::fs::create_dir(&folder)?;
         std::fs::write(folder.join("notes"), "local-only")?;
@@ -7684,6 +7693,7 @@ mod tests {
             }
             std::thread::sleep(std::time::Duration::from_millis(20));
         }
+        job::calm::settle(&mut harness);
         harness.get_by_label_contains("first").click_secondary();
         harness.run_steps(2);
         harness.get_by_label("Create branch here…").click();
@@ -7698,15 +7708,8 @@ mod tests {
             .input_mut()
             .events
             .push(egui::Event::Text("from-first".into()));
-        // The button waits for a look at what is checked out.
-        for _ in 0..200 {
-            harness.run_steps(2);
-            let create = harness.get_by_label("Create");
-            if !egui_kittest::kittest::NodeT::accesskit_node(&create).is_disabled() {
-                break;
-            }
-            std::thread::sleep(std::time::Duration::from_millis(20));
-        }
+        // The button waits for a look at what is checked out, whose answer also moves it.
+        job::calm::settle(&mut harness);
         harness.get_by_label("Create").click();
         for _ in 0..200 {
             harness.run_steps(2);

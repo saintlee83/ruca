@@ -78,7 +78,8 @@ fn settled(h: &mut Window) {
     wait(h, "the graph", |h| {
         let graph = graph(h);
         let looking = graph.listing.is_some() || graph.following.is_some() || graph.stale;
-        !looking && graph.reading.is_none()
+        // What Git did can be seen before the notice about it, which moves the rows.
+        !looking && graph.reading.is_none() && graph.mutation.is_none()
     });
 }
 

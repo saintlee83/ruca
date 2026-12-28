@@ -186,6 +186,8 @@ fn the_guide_leads_to_task_sources_and_to_the_setup_script_of_the_project() -> i
     // Found once, there or in the guide, it stays done.
     let onboarding = h.state_mut().onboarding.as_mut().unwrap();
     assert!(onboarding.guide.is_none());
+    // The step looks for itself, and a later answer would take the place of this one.
+    onboarding.checking = None;
     onboarding.github = Some(super::super::GitHub::Connected);
     h.run_steps(2);
     h.state_mut().onboarding = None;

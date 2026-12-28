@@ -57,7 +57,7 @@ fn fixture(root: &Path, git_repo: bool) -> io::Result<(Panel, PathBuf)> {
         .with_size(vec2(1600., 980.))
         .build_state(|ctx, app: &mut Desktop| app.show(ctx), app);
     configure_style(&h.ctx);
-    h.run_steps(4);
+    crate::job::calm::settle(&mut h);
     Ok((h, workspace))
 }
 
