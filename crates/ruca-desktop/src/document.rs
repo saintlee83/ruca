@@ -300,7 +300,7 @@ impl Document {
             self.stale = false;
             return;
         };
-        // Without its disk nothing is known of the file.
+        // Without its disk, or its folder, nothing is known of the file.
         if found.as_ref().is_err_and(crate::reach::cut_off) {
             return;
         }

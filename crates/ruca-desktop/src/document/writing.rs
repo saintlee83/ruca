@@ -45,7 +45,8 @@ pub(super) struct Writing {
 }
 
 impl Base {
-    /// Another file in its place, other text in it, or none. An error where its disk is gone.
+    /// Another file in its place, other text in it, or none. An error where its disk is gone or
+    /// macOS refuses the folder.
     fn changed(&self, root: &Dir) -> io::Result<bool> {
         #[cfg(all(test, unix))]
         super::held::wait(&self.path.join("compared"));

@@ -46,6 +46,7 @@ mod terminal_chat;
 mod terminal_launch;
 mod terminal_reopen;
 pub(crate) mod text_layout;
+pub(crate) mod tools;
 pub(crate) mod typing;
 mod word_wrap;
 pub(crate) use strip_filling::Filling;
@@ -255,40 +256,6 @@ fn shell_argv(shell: &str, arguments: &str) -> Result<Vec<OsString>, String> {
     let mut argv = vec![program.into_os_string()];
     argv.extend(arguments.split_whitespace().map(OsString::from));
     Ok(argv)
-}
-
-/// Orca's warning on the empty main area that a tool it needs is missing; says whether it
-/// was dismissed.
-/// Whether a program is where the login shell looks, and starts.
-pub(crate) fn runs(program: &str) -> bool {
-    crate::settings::tool(program).is_some_and(|path| {
-        std::process::Command::new(path)
-            .arg("--version")
-            .output()
-            .is_ok_and(|out| out.status.success())
-    })
-}
-
-fn missing_tool(ui: &mut Ui, title: &str, body: &str, install: &str, url: &str) -> bool {
-    let p = theme::palette(ui.ctx());
-    let mut dismissed = false;
-    ui.add_space(20.0);
-    egui::Frame::new()
-        .stroke((1.0, theme::mix(p.status_warning, 0.5, p.background)))
-        .corner_radius(8)
-        .inner_margin(12)
-        .show(ui, |ui| {
-            ui.set_max_width(420.0);
-            ui.label(RichText::new(title).strong());
-            ui.label(RichText::new(body).size(12.5).weak());
-            ui.horizontal(|ui| {
-                if ui.button(install).clicked() {
-                    ui.ctx().open_url(egui::OpenUrl::new_tab(url));
-                }
-                dismissed = ui.button("Dismiss").clicked();
-            });
-        });
-    dismissed
 }
 
 /// A terminal tab with one pane, whose pane closing closes the tab.
@@ -1195,26 +1162,26 @@ impl Desktop {
         }
     }
 
-    /// Whether Git and the GitHub CLI run. Neither is called missing before that is known.
-    fn tools_run(&mut self, ctx: &egui::Context) -> [bool; 2] {
+    /// What keeps Git and the GitHub CLI from running. Nothing is said before that is known.
+    fn tools_run(&mut self, ctx: &egui::Context) -> [Option<tools::Trouble>; 2] {
         use ruca_sessions::chat::shell_env::{Status, status};
         if let Some(found) = self.trying_tools.as_ref().and_then(Job::poll) {
             self.trying_tools = None;
-            self.tools_run = Some(found.unwrap_or([true; 2]));
+            self.tools_run = Some(found.unwrap_or_default());
         }
         // The login shell first says where to look, and then repaints.
         if self.tools_run.is_none() && self.trying_tools.is_none() && status() != Status::Reading {
-            self.trying_tools = Some(Job::start(ctx, || Ok(["git", "gh"].map(runs))));
+            self.trying_tools = Some(Job::start(ctx, || Ok(["git", "gh"].map(tools::trouble))));
         }
-        self.tools_run.unwrap_or([true; 2])
+        self.tools_run.clone().unwrap_or_default()
     }
 
     /// Orca's landing, where no workspace is open: the mark, the next step, and a warning when
     /// Git is missing.
-    fn landing(&mut self, ui: &mut Ui) {
+    fn landing(&mut self, ui: &mut Ui, top: f32) {
         let p = theme::palette(ui.ctx());
         let [git, gh] = self.tools_run(ui.ctx());
-        ui.add_space((ui.available_height() * 0.28).max(24.0));
+        ui.add_space(top);
         ui.vertical_centered(|ui| {
             ui.add(
                 egui::Image::new(egui::include_image!("../assets/ruca.png"))
@@ -1245,23 +1212,20 @@ impl Desktop {
             } else {
                 ui.label(RichText::new("Choose a workspace in the sidebar.").weak());
             }
-            if !git && !self.git_warning_dismissed {
-                self.git_warning_dismissed = missing_tool(
-                    ui,
-                    "Git is not installed",
-                    "Worktrees, changes and branches need Git on the PATH.",
-                    "Install Git",
-                    "https://git-scm.com/downloads",
-                );
-            }
-            if !gh && !self.gh_warning_dismissed {
-                self.gh_warning_dismissed = missing_tool(
-                    ui,
-                    "GitHub CLI is not installed",
-                    "Ruca uses the GitHub CLI (gh) to show pull requests, issues, and checks.",
-                    "Install GitHub CLI",
-                    "https://cli.github.com",
-                );
+            for (trouble, tool, dismissed) in [
+                (git, tools::GIT, &mut self.git_warning_dismissed),
+                (gh, tools::GH, &mut self.gh_warning_dismissed),
+            ] {
+                let Some(trouble) = trouble.filter(|_| !*dismissed) else {
+                    continue;
+                };
+                match tools::card(ui, &tool, &trouble, self.trying_tools.is_some()) {
+                    Some(tools::Answer::Dismiss) => *dismissed = true,
+                    Some(tools::Answer::CheckAgain) => {
+                        self.trying_tools = Some(Job::start(ui.ctx(), || Ok(tools::look_again())));
+                    }
+                    None => {}
+                }
             }
         });
     }
@@ -1760,7 +1724,10 @@ impl Desktop {
 
     fn contents(&mut self, ui: &mut Ui) {
         let Some(path) = self.workspace.clone() else {
-            self.landing(ui);
+            let top = (ui.available_height() * 0.28).max(24.0);
+            egui::ScrollArea::vertical()
+                .auto_shrink(false)
+                .show(ui, |ui| self.landing(ui, top));
             return;
         };
         let shown = self.benches.get(&path);
@@ -5026,18 +4993,66 @@ mod tests {
         use egui_kittest::kittest::Queryable;
         let root = tempfile::tempdir()?;
         let mut app = Desktop::new(ruca_workspace::Store::new(root.path().join("state")))?;
-        assert_eq!(app.tools_run(&egui::Context::default()), [true; 2]);
+        assert_eq!(app.tools_run(&egui::Context::default()), [None, None]);
         assert!(
             app.trying_tools.take().is_some(),
             "it looks in the background"
         );
-        app.tools_run = Some([true, false]);
+        app.tools_run = Some([None, Some(tools::Trouble::Missing)]);
         let mut h = egui_kittest::Harness::builder()
             .with_size(egui::vec2(1280.0, 800.0))
             .build_state(|ctx, app: &mut Desktop| app.show(ctx), app);
         h.run_steps(3);
         h.get_by_label("GitHub CLI is not installed");
         assert!(h.query_by_label("Git is not installed").is_none());
+
+        // One that is there and fails is not called missing.
+        h.state_mut().tools_run = Some([Some(tools::Trouble::License), None]);
+        h.run_steps(2);
+        h.get_by_label("Accept the Xcode license to use Git");
+        h.get_by_label("sudo xcodebuild -license");
+        assert!(h.query_by_label("Git is not installed").is_none());
+        assert!(h.query_by_label("Install Git").is_none());
+        h.state_mut().tools_run = Some([Some(tools::Trouble::Fails("dyld: no".into())), None]);
+        h.run_steps(2);
+        h.get_by_label("Git is installed but does not run");
+        h.get_by_label_contains("It says:\ndyld: no");
+        // The card stays until there is an answer.
+        h.get_by_label("Check Git again").click();
+        h.run_steps(1);
+        assert!(h.state().trying_tools.is_some());
+        let (tx, rx) = std::sync::mpsc::channel();
+        h.state_mut().trying_tools = Some(Job::start(&h.ctx, move || {
+            rx.recv().map_err(std::io::Error::other)
+        }));
+        h.run_steps(2);
+        h.get_by_label("Checking Git…").click();
+        h.run_steps(2);
+        h.get_by_label("Git is installed but does not run");
+        let both = Some(tools::Trouble::Fails("line\n".repeat(6)));
+        tx.send([both.clone(), both]).unwrap();
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(60);
+        while h.state().trying_tools.is_some() {
+            assert!(std::time::Instant::now() < until);
+            std::thread::sleep(std::time::Duration::from_millis(5));
+            h.run_steps(1);
+        }
+        // Both can be read in a small window.
+        h.set_size(egui::vec2(640.0, 400.0));
+        h.run_steps(3);
+        h.get_by_label("Check GitHub CLI again").scroll_to_me();
+        h.run_steps(20);
+        let last = h.get_by_label("Check GitHub CLI again").rect();
+        assert!(last.top() > 0.0 && last.bottom() <= 400.0, "{last:?}");
+        h.set_size(egui::vec2(1280.0, 800.0));
+        h.state_mut().gh_warning_dismissed = true;
+        h.run_steps(3);
+        h.get_by_label("Dismiss").click();
+        h.run_steps(2);
+        assert!(
+            h.query_by_label("Git is installed but does not run")
+                .is_none()
+        );
         Ok(())
     }
 

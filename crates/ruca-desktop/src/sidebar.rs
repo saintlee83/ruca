@@ -450,7 +450,7 @@ pub(crate) struct Listing {
     pulls_at: Option<std::time::Instant>,
     pulls_job: Option<Job<Reviews>>,
     /// Why the project's worktrees could not be read, when they could not.
-    failed: Option<String>,
+    pub(crate) failed: Option<String>,
     left_out: ruca_workspace::LeftOut,
 }
 

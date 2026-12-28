@@ -55,6 +55,9 @@ fn find(store: &Store, file: &Path) -> io::Result<Found> {
     for project in store.list()? {
         // A project that cannot be read, such as one on a missing disk, does not hold it.
         let read = store.partition_workspaces(&project);
+        if read.is_err() && file.starts_with(&project.path) {
+            crate::refused_folder::check(&project.path)?;
+        }
         let Some((workspaces, _)) = ruca_workspace::reach::known(read, &mut silent) else {
             continue;
         };
