@@ -351,6 +351,22 @@ fn words_with_a_no_go_into_the_turn_or_before_the_queue_and_once() -> io::Result
 }
 
 #[test]
+fn words_with_a_no_go_before_a_queue_that_the_user_put_in_order() -> io::Result<()> {
+    let f = running(false)?;
+    let chats = f.chats();
+    chats.close_steers(f.session)?;
+    let say = |words| chats.answer_ask(f.chat, asked(&chats, &f), &no(words));
+    let first = chats.queue_add(f.chat, "first".into())?;
+    assert!(say("behind")?);
+    let behind = chats.queue_list(f.chat)?.remove(0).id;
+    chats.queue_move(f.chat, first.id, 1, Some(behind))?;
+    assert!(say("one")? && say("two")?);
+    let queue = f.queue().into_iter().map(|(words, _)| words);
+    assert_eq!(queue.collect::<Vec<_>>(), ["one", "two", "first", "behind"]);
+    Ok(())
+}
+
+#[test]
 fn a_no_whose_words_find_no_room_is_no_answer() -> io::Result<()> {
     let f = running(false)?;
     let chats = f.chats();

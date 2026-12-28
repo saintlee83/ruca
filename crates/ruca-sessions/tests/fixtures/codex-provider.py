@@ -405,11 +405,12 @@ elif mode == "steer-late":
     ask(0, COMMAND, **command)
     reply()
     read(*late)
-elif mode == "instead":
+elif mode in ("instead", "instead-last"):
     ask(0, COMMAND, **command)
-    instead = steered()
+    said = [steered() for _ in range(1 if mode == "instead" else 4)]
     reply()
-    read(*instead)
+    for message in said:
+        read(*message)
 elif mode == "steer-refused":
     steered("cannot steer a compact turn")
     read(*steered())

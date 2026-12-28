@@ -635,7 +635,7 @@ impl Desk {
                     Ok(Some(decision)) => {
                         // What the user said with a no goes first: Codex hands both to the model
                         // at once, and would break off a reply it had begun without them.
-                        self.steer(chats);
+                        while self.steer(chats) {}
                         let _ = self.respond(&asked.id, &decision);
                     }
                 }
@@ -647,24 +647,25 @@ impl Desk {
         }
     }
 
-    /// Writes the next message the user sent into the turn, one for each look. Codex names it by
-    /// its id once the model gets it, or refuses it.
-    fn steer(&mut self, chats: &Chats) {
+    /// Writes the next message the user sent into the turn. Codex names it by its id once the
+    /// model gets it, or refuses it. False when there is none, or it could not be written.
+    fn steer(&mut self, chats: &Chats) -> bool {
         let Some(mut params) = self.steer.clone() else {
-            return;
+            return false;
         };
         let Ok(Some(message)) = chats.take_steer(self.turn.1) else {
-            return;
+            return false;
         };
         let id = message.id.to_string();
         let Ok((input, pictures)) = chats.steer_input(self.turn, &message) else {
             let _ = chats.return_steer(self.turn.1, &id);
-            return;
+            return false;
         };
         self.pictures.extend(pictures);
         params["clientUserMessageId"] = id.as_str().into();
         params["input"] = input;
-        let _ = self.write(&json!({"id":id,"method":"turn/steer","params":params}));
+        self.write(&json!({"id":id,"method":"turn/steer","params":params}))
+            .is_ok()
     }
 
     fn stop(&mut self, id: &str, subagent: &str) -> io::Result<()> {

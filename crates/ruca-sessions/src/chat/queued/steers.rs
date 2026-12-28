@@ -152,26 +152,32 @@ impl Chats {
         self.insert_queued_as(item, chat, words.to_owned(), &[])?;
         crate::chat::bots::by_hand::mark(tx, chat, item)?;
         super::upcoming::keep_times(tx, chat)?;
-        // The others keep their revisions, so one that is being edited is not in the way.
-        const SAID: &str = "SELECT item FROM chat_asks WHERE session=?2";
-        for waits in ["chat_prompts", "chat_steers"] {
-            tx.execute(
-                &format!("UPDATE {waits} SET created=created-1 WHERE chat=?1 AND id IN ({SAID})"),
+        let first: Option<u64> = tx
+            .query_row(
+                "SELECT min(created) FROM (
+                    SELECT id,created FROM chat_prompts WHERE chat=?1
+                    UNION ALL SELECT id,created FROM chat_steers WHERE chat=?1)
+                 WHERE id NOT IN (SELECT item FROM chat_asks WHERE session=?2)",
                 params![chat.to_string(), session.to_string()],
+                |r| r.get(0),
+            )
+            .map_err(db_err)?;
+        if let Some(first) = first {
+            // What was said before makes room, unless the user put it behind another message. The
+            // others keep their revisions, so one that is being edited is not in the way.
+            for waits in ["chat_prompts", "chat_steers"] {
+                tx.execute(
+                    &format!("UPDATE {waits} SET created=created-1 WHERE chat=?1 AND created<?2"),
+                    params![chat.to_string(), first],
+                )
+                .map_err(db_err)?;
+            }
+            tx.execute(
+                "UPDATE chat_prompts SET created=? WHERE id=?",
+                params![first - 1, item.to_string()],
             )
             .map_err(db_err)?;
         }
-        tx.execute(
-            &format!(
-                "UPDATE chat_prompts SET created=min(created,coalesce((SELECT min(created)-1 FROM (
-                    SELECT id,created FROM chat_prompts WHERE chat=?1
-                    UNION ALL SELECT id,created FROM chat_steers WHERE chat=?1)
-                    WHERE id NOT IN ({SAID})),created))
-                 WHERE id=?3"
-            ),
-            params![chat.to_string(), session.to_string(), item.to_string()],
-        )
-        .map_err(db_err)?;
         let takes: bool = tx
             .query_row(
                 "SELECT EXISTS(SELECT 1 FROM chat_steer_turns WHERE session=?)",

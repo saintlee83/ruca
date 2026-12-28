@@ -139,6 +139,27 @@ fn what_is_said_with_a_no_reaches_codex_before_the_no() -> io::Result<()> {
 }
 
 #[test]
+fn what_is_said_with_a_no_reaches_codex_before_it_behind_other_messages() -> io::Result<()> {
+    alone(
+        "steers::what_is_said_with_a_no_reaches_codex_before_it_behind_other_messages",
+        |f| {
+            f.send("instead-last")?;
+            f.waiting()?;
+            // More than the worker writes in one look, and faster than it looks.
+            for text in ["one", "two", "three"] {
+                f.steer(text, &[])?;
+            }
+            f.answer(&Answer::Deny(Some("Use printf".into())))?;
+            let turn = f.settled()?;
+            assert_eq!((&*turn.state, &*turn.answer), ("completed", "done"));
+            let said = ["one", "two", "three", "Use printf"];
+            assert_eq!(placed(&turn), said.map(|text| (text, 0, false)));
+            Ok(())
+        },
+    )
+}
+
+#[test]
 fn what_codex_refused_or_never_read_is_queued_again() -> io::Result<()> {
     alone(
         "steers::what_codex_refused_or_never_read_is_queued_again",
