@@ -16,6 +16,7 @@ use std::path::Path;
 pub(super) const AGENT_GONE: &str = "The agent or bot chosen for this new chat is not available. Check the agent and the permissions before you send.";
 pub(super) const MODEL_GONE: &str =
     "The model chosen for this new chat is not offered any more. It uses the default model.";
+pub(super) const FOR_ANOTHER: &str = "This message was written for another agent or bot. Check the agent and the permissions before you send.";
 pub(super) const UNREAD: &str = "How this new chat was set up could not be read. Check the agent and the permissions before you send.";
 
 /// As it is stored.
@@ -137,9 +138,17 @@ impl Chat {
         self.earlier_plan_mode(to.sessions, choice.is_some());
         if ours {
             // The limits were not among what was chosen since.
-            if let Some(kept) = choice {
-                self.plan.new_chat |= kept.plan;
-                if self.default_permission && !kept.default_permission {
+            self.plan.new_chat |= choice.as_ref().is_some_and(|kept| kept.plan);
+            if self.default_permission {
+                let limits = choice.filter(|kept| !kept.default_permission);
+                // A bot has limits of its own, and each agent its own settings.
+                let own = |kept: &Choice| kept.permission.is_none() && kept.agent != self.provider;
+                if unread {
+                    self.ask_first(UNREAD);
+                } else if self.bot.is_none() && (bot.is_some() || limits.as_ref().is_some_and(own))
+                {
+                    self.ask_first(FOR_ANOTHER);
+                } else if let Some(kept) = limits {
                     (self.default_permission, self.permission) = (false, kept.permission);
                 }
             }
