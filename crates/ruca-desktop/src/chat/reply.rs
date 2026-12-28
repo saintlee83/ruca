@@ -333,8 +333,8 @@ impl Edit {
             ime,
             self.markdown,
         );
-        self.slot.edited(ui, id, &self.words);
-        self.slot.status(ui, false);
+        self.keep();
+        self.slot.status(ui);
         let buttons = ui.horizontal(|ui| {
             self.buttons(ui, id, to, editable);
             let save = egui::Button::new("Save").small();

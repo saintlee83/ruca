@@ -170,6 +170,17 @@ fn secrets(ui: &mut Ui, rows: &mut Vec<Secret>, what: &str, hint: &str) {
     }
 }
 
+impl Tools {
+    pub(super) fn unsent(&self) -> bool {
+        self.form.as_ref().is_some_and(|form| {
+            let began = Form::new(form.old.as_ref()).tool();
+            // The other kind of server without a word in it is no change.
+            let empty = [&form.name, &form.url, &form.command].map(|text| text.trim().is_empty());
+            form.tool() != began && empty != [true; 3]
+        })
+    }
+}
+
 impl Form {
     fn new(old: Option<&Tool>) -> Self {
         let mut form = Self {

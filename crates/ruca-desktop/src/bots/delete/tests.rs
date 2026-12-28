@@ -368,6 +368,17 @@ fn a_group_with_messages_goes_with_its_open_rooms() -> io::Result<()> {
     h.key_press(egui::Key::Escape);
     h.run_steps(2);
     let ctx = h.ctx.clone();
+    let drafts = root.path().join("profile/chat-drafts/text.sqlite3");
+    let kept = || {
+        let bytes = std::fs::read(&drafts).unwrap_or_default();
+        String::from_utf8_lossy(&bytes).contains("not posted yet")
+    };
+    let room = h.state_mut().bot_list.rooms.get_mut(&team).unwrap();
+    room.focus_composer();
+    h.run_steps(3);
+    let words = egui::Event::Text("not posted yet".into());
+    h.input_mut().events.push(words);
+    wait(&mut h, |_| kept());
     h.state_mut()
         .group_action(&ctx, crate::bots::groups::Ask::Delete(team));
     wait(&mut h, |h| {
@@ -382,6 +393,7 @@ fn a_group_with_messages_goes_with_its_open_rooms() -> io::Result<()> {
     pressed(&mut h, "Delete group");
     wait(&mut h, |h| h.state().bot_list.groups.row(team).is_none());
     assert!(chats.group(team).is_err());
+    wait(&mut h, |_| !kept());
     assert!(h.state().benches[&a].list.is_empty());
     assert_eq!(chats.bots()?.len(), 3);
     Ok(())

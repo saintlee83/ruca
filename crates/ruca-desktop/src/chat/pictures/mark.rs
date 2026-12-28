@@ -11,8 +11,8 @@ const WHITE: Rgba<u8> = Rgba([255; 4]);
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) struct Mark {
-    start: Pos2,
-    end: Pos2,
+    pub(super) start: Pos2,
+    pub(super) end: Pos2,
 }
 
 #[derive(Clone, Debug)]

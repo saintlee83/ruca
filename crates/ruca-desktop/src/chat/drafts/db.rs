@@ -1,8 +1,12 @@
-//! Per-profile text drafts only. No connection, tables or migrations are
-//! shared with chat history. Versions include deletions so a stale editor
-//! cannot revive a draft that another window cleared.
+//! The messages of this profile that are not sent yet, with what is attached to them. No connection,
+//! tables or migrations are shared with chat history. Versions keep a stale editor from replacing
+//! what another window wrote.
+//!
+//! An earlier Ruca knows the table `drafts` without its last column, and nothing of `attached`. It
+//! marks a sent draft by a row without a body. The triggers take what was attached along then, and
+//! also when it deletes a row.
 
-use super::{Key, MAX_BYTES, Uuid, eligible};
+use super::{Key, MAX_BYTES, Piece, Uuid};
 use cap_fs_ext::{FollowSymlinks, MetadataExt, OpenOptionsFollowExt};
 use cap_std::fs::{Dir, OpenOptions};
 use rusqlite::{Connection, OpenFlags, OptionalExtension, TransactionBehavior, params};
@@ -13,14 +17,19 @@ use std::{
 
 pub(super) const DIRECTORY: &str = "chat-drafts";
 pub(super) const FILE: &str = "text.sqlite3";
-const KEEP: i64 = 30 * 24 * 60 * 60;
-const MAX_ROWS: i64 = 128;
+const DAY: i64 = 24 * 60 * 60;
+const KEEP: i64 = 30 * DAY;
+pub(super) const MAX_ROWS: i64 = 128;
+/// What the attachments of all drafts together may take. Tests fill less.
+const MAX_ATTACHED: i64 = if cfg!(test) { 1 << 20 } else { 256 << 20 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Error {
     Unavailable,
     Changed,
     Disabled,
+    /// There are as many drafts as are kept.
+    Full,
 }
 type Result<T> = std::result::Result<T, Error>;
 impl From<rusqlite::Error> for Error {
@@ -99,14 +108,31 @@ fn open(profile: &Path) -> Result<Connection> {
             | OpenFlags::SQLITE_OPEN_NO_MUTEX
             | OpenFlags::SQLITE_OPEN_NOFOLLOW,
     )?;
-    db.busy_timeout(Duration::from_millis(250))?;
+    // Only the worker waits.
+    db.busy_timeout(Duration::from_secs(if cfg!(test) { 1 } else { 5 }))?;
     db.execute_batch("PRAGMA trusted_schema=OFF;
         PRAGMA temp_store=MEMORY;
         PRAGMA secure_delete=ON;
         CREATE TABLE IF NOT EXISTS consent(id INTEGER PRIMARY KEY CHECK(id=1), epoch TEXT);
         CREATE TABLE IF NOT EXISTS drafts(
           scope BLOB PRIMARY KEY NOT NULL, version TEXT NOT NULL, modified INTEGER NOT NULL, body TEXT
-        );")?;
+        );
+        CREATE TABLE IF NOT EXISTS attached(
+          scope BLOB NOT NULL, id TEXT NOT NULL, place INTEGER NOT NULL, about TEXT NOT NULL, bytes BLOB,
+          PRIMARY KEY(scope,id)
+        );
+        CREATE TRIGGER IF NOT EXISTS attached_sent AFTER INSERT ON drafts WHEN NEW.body IS NULL
+        BEGIN DELETE FROM attached WHERE scope=NEW.scope; END;
+        CREATE TRIGGER IF NOT EXISTS attached_gone AFTER DELETE ON drafts
+        BEGIN DELETE FROM attached WHERE scope=OLD.scope; END;")?;
+    let known = "SELECT count(*) FROM pragma_table_info('drafts') WHERE name='draft'";
+    if db.query_row(known, [], |r| r.get::<_, i64>(0))? == 0
+        && let Err(error) = db.execute_batch("ALTER TABLE drafts ADD COLUMN draft TEXT")
+        // Another window was first.
+        && db.query_row(known, [], |r| r.get::<_, i64>(0))? == 0
+    {
+        return Err(error.into());
+    }
     Ok(db)
 }
 
@@ -115,9 +141,27 @@ pub(super) struct Database {
     epoch: String,
 }
 
+/// A message that is not sent, as it is kept.
+#[derive(Clone, Debug, PartialEq)]
+pub(super) struct Draft {
+    /// What it goes by when it is sent.
+    pub id: Uuid,
+    pub text: String,
+    pub pieces: Vec<Piece>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
 pub(super) struct Snapshot {
     pub version: Option<String>,
-    pub body: Option<String>,
+    pub draft: Option<Draft>,
+}
+
+/// What became of a change: the version it made, and whether there was no room for all that is
+/// attached.
+#[derive(Debug, PartialEq)]
+pub(super) struct Saved {
+    pub version: Option<String>,
+    pub left_out: bool,
 }
 
 impl Database {
@@ -133,8 +177,23 @@ impl Database {
             )?;
         }
         let epoch = Self::epoch(&tx)?;
-        Self::prune(&tx, now())?;
+        let at = now();
+        // A clock that was set back must not make a draft old.
+        tx.execute("UPDATE drafts SET modified=?1 WHERE modified>?1", [at])?;
+        tx.execute(
+            "DELETE FROM drafts WHERE modified<? OR body IS NULL",
+            [at - KEEP],
+        )?;
+        tx.execute(
+            "DELETE FROM attached WHERE scope NOT IN (SELECT scope FROM drafts)",
+            [],
+        )?;
         tx.commit()?;
+        // What was deleted is overwritten, but the file keeps its size.
+        let free = "SELECT freelist_count*page_size FROM pragma_freelist_count,pragma_page_size";
+        if db.query_row(free, [], |r| r.get::<_, i64>(0))? > MAX_ATTACHED / 8 {
+            let _ = db.execute_batch("VACUUM");
+        }
         Ok(Self { db, epoch })
     }
 
@@ -145,53 +204,84 @@ impl Database {
         .ok_or(Error::Disabled)
     }
 
-    fn prune(db: &Connection, at: i64) -> Result<()> {
-        db.execute(
-            "DELETE FROM drafts WHERE modified<?1 OR modified>?2 OR length(CAST(body AS BLOB))>?3",
-            params![at - KEEP, at + 3600, MAX_BYTES as i64],
-        )?;
-        db.execute(
-            "DELETE FROM drafts WHERE rowid IN(
-            SELECT rowid FROM drafts ORDER BY modified DESC,rowid DESC LIMIT -1 OFFSET ?)",
-            [MAX_ROWS],
-        )?;
-        Ok(())
-    }
-
+    /// The draft of `key`, which from now on is kept for as long as one written today.
     pub fn read(&mut self, key: Key) -> Result<Snapshot> {
         let tx = self.db.transaction()?;
         if Self::epoch(&tx)? != self.epoch {
             return Err(Error::Disabled);
         }
-        let row = tx
+        let scope = key.0.as_slice();
+        let row: Option<(String, Option<String>, Option<String>)> = tx
             .query_row(
-                "SELECT version, CASE WHEN modified>=?2 AND length(CAST(body AS BLOB))<=?3
-               THEN body END FROM drafts WHERE scope=?1",
-                params![key.0.as_slice(), now() - KEEP, MAX_BYTES as i64],
-                |r| {
-                    Ok(Snapshot {
-                        version: Some(r.get(0)?),
-                        body: r.get(1)?,
-                    })
-                },
+                "SELECT version,body,draft FROM drafts WHERE scope=?",
+                [scope],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
             )
             .optional()?;
+        let (version, body, id) = match row {
+            Some((version, body, id)) => (Some(version), body, id),
+            None => (None, None, None),
+        };
+        let draft = match body {
+            Some(text) => {
+                let mut pieces =
+                    tx.prepare("SELECT id,about,bytes FROM attached WHERE scope=? ORDER BY place")?;
+                let pieces = pieces.query_map([scope], |r| {
+                    let id: String = r.get(0)?;
+                    Ok(Piece {
+                        id: id.parse().map_err(|_| rusqlite::Error::InvalidQuery)?,
+                        about: r.get(1)?,
+                        bytes: r.get::<_, Option<Vec<u8>>>(2)?.map(Into::into),
+                    })
+                })?;
+                // An earlier Ruca gives none, and a version is as good a name.
+                let id = id.or(version.clone()).and_then(|id| id.parse().ok());
+                Some(Draft {
+                    id: id.unwrap_or_else(Uuid::new_v4),
+                    text,
+                    pieces: pieces.collect::<rusqlite::Result<_>>()?,
+                })
+            }
+            None => None,
+        };
         tx.commit()?;
-        let mut row = row.unwrap_or(Snapshot {
-            version: None,
-            body: None,
-        });
-        row.body = row.body.filter(|text| eligible(text));
-        Ok(row)
+        if draft.is_some() {
+            // It is there to be read also where nothing can be written.
+            let _ = self.stays([key]);
+        }
+        Ok(Snapshot { version, draft })
     }
 
+    /// Drafts that are in use do not get old. Written at most once a day.
+    pub fn stays(&mut self, keys: impl IntoIterator<Item = Key>) -> Result<()> {
+        let tx = self.db.transaction()?;
+        let at = now();
+        for key in keys {
+            tx.execute(
+                "UPDATE drafts SET modified=? WHERE scope=? AND modified<?",
+                params![at, key.0.as_slice(), at - DAY],
+            )?;
+        }
+        Ok(tx.commit()?)
+    }
+
+    /// Deletes the draft of a chat that is gone.
+    pub fn forget(&self, key: Key) -> Result<()> {
+        let scope = key.0.as_slice();
+        self.db
+            .execute("DELETE FROM drafts WHERE scope=?", [scope])?;
+        Ok(())
+    }
+
+    /// Replaces what `expected` is the version of. Where nothing is kept any more, because another
+    /// editor sent or emptied it, there is nothing to replace.
     pub fn change(
         &mut self,
         key: Key,
         expected: Option<&str>,
-        body: Option<&str>,
-    ) -> Result<String> {
-        if body.is_some_and(|s| !eligible(s)) {
+        draft: Option<&Draft>,
+    ) -> Result<Saved> {
+        if draft.is_some_and(|draft| draft.text.len() > MAX_BYTES) {
             return Err(Error::Unavailable);
         }
         let tx = self
@@ -200,34 +290,94 @@ impl Database {
         if Self::epoch(&tx)? != self.epoch {
             return Err(Error::Disabled);
         }
-        let seen: Option<String> = tx
+        let scope = key.0.as_slice();
+        let there: Option<String> = tx
             .query_row(
-                "SELECT version FROM drafts WHERE scope=?",
-                [key.0.as_slice()],
+                "SELECT version FROM drafts WHERE scope=? AND body IS NOT NULL",
+                [scope],
                 |r| r.get(0),
             )
             .optional()?;
-        if seen.as_deref() != expected {
+        if there.is_some() && there.as_deref() != expected {
             return Err(Error::Changed);
         }
+        let Some(draft) = draft else {
+            tx.execute("DELETE FROM drafts WHERE scope=?", [scope])?;
+            tx.commit()?;
+            return Ok(Saved {
+                version: None,
+                left_out: false,
+            });
+        };
+        let others = "SELECT count(*) FROM drafts WHERE body IS NOT NULL";
+        if there.is_none() && tx.query_row(others, [], |r| r.get::<_, i64>(0))? >= MAX_ROWS {
+            return Err(Error::Full);
+        }
         let version = Uuid::new_v4().to_string();
-        let at = now();
         tx.execute(
-            "INSERT OR REPLACE INTO drafts(scope,version,modified,body) VALUES(?,?,?,?)",
-            params![key.0.as_slice(), &version, at, body],
+            "INSERT OR REPLACE INTO drafts(scope,version,modified,body,draft) VALUES(?,?,?,?,?)",
+            params![scope, &version, now(), &draft.text, draft.id.to_string()],
         )?;
-        Self::prune(&tx, at)?;
+        let left_out = Self::attach(&tx, scope, &draft.pieces)?;
         tx.commit()?;
-        Ok(version)
+        Ok(Saved {
+            version: Some(version),
+            left_out,
+        })
+    }
+
+    /// Writes only what is new: what a piece has as bytes never changes. True if one is left out.
+    fn attach(tx: &Connection, scope: &[u8], pieces: &[Piece]) -> Result<bool> {
+        let ids: Vec<_> = pieces.iter().map(|piece| piece.id.to_string()).collect();
+        tx.execute(
+            "DELETE FROM attached WHERE scope=? AND id NOT IN (SELECT value FROM json_each(?))",
+            params![scope, serde_json::to_string(&ids).unwrap_or_default()],
+        )?;
+        let taken = "SELECT coalesce(sum(length(bytes)),0) FROM attached";
+        let mut room = MAX_ATTACHED - tx.query_row(taken, [], |r| r.get::<_, i64>(0))?;
+        let mut left_out = false;
+        for (place, (piece, id)) in pieces.iter().zip(&ids).enumerate() {
+            if piece.tells() {
+                tx.execute(
+                    "DELETE FROM attached WHERE scope=? AND id=?",
+                    params![scope, id],
+                )?;
+                left_out = true;
+                continue;
+            }
+            let known = tx.execute(
+                "UPDATE attached SET place=?,about=? WHERE scope=? AND id=?",
+                params![place as i64, piece.about, scope, id],
+            )?;
+            if known == 1 {
+                continue;
+            }
+            let bytes = piece.bytes.as_deref();
+            let size = bytes.map_or(0, <[u8]>::len) as i64;
+            if size > room || piece.private() {
+                left_out = true;
+                continue;
+            }
+            room -= size;
+            tx.execute(
+                "INSERT INTO attached(scope,id,place,about,bytes) VALUES(?,?,?,?,?)",
+                params![scope, id, place as i64, piece.about, bytes],
+            )?;
+        }
+        Ok(left_out)
     }
 
     /// Turning this setting off also revokes every older writer's epoch.
     pub fn erase(profile: &Path) -> Result<()> {
         let mut db = open(profile)?;
         let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        tx.execute("DELETE FROM drafts", [])?;
+        tx.execute_batch("DELETE FROM drafts; DELETE FROM attached;")?;
         tx.execute("INSERT OR REPLACE INTO consent VALUES(1,NULL)", [])?;
         tx.commit()?;
+        let _ = db.execute_batch("VACUUM");
         Ok(())
     }
 }
+
+#[cfg(test)]
+mod tests;

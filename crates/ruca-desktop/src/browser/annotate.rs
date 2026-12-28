@@ -80,6 +80,12 @@ pub(super) struct Annotate {
     discarded: Option<Drawing>,
 }
 
+pub(super) fn unsent<'a>(notes: impl IntoIterator<Item = &'a Note>) -> Option<&'a str> {
+    let mut notes = notes.into_iter();
+    let note = notes.find(|note| !note.sent && !note.comment.trim().is_empty())?;
+    Some(&note.element.address)
+}
+
 impl Annotate {
     /// Whether the pointer over the page is the picker's.
     pub fn picking(&self) -> bool {
@@ -196,6 +202,11 @@ impl Annotate {
         }
         // `tracked` stays, for the next `refresh` to see that its markers have to go.
         self.turn += 1;
+    }
+
+    /// The page of a comment that no agent has yet.
+    pub fn unsent(&self) -> Option<&str> {
+        unsent(self.notes.iter().chain(&self.card))
     }
 
     /// Takes back what `into_notes` gave.

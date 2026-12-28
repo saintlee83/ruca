@@ -294,6 +294,10 @@ impl Tasks {
         })
     }
 
+    pub(super) fn unsent(&self, places: &mut Vec<String>) {
+        self.creation.unsent(places);
+    }
+
     #[cfg(test)]
     pub(super) fn drafting(summary: &str) -> Self {
         Self {

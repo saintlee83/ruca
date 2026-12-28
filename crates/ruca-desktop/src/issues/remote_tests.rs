@@ -442,11 +442,22 @@ fn pull_request_linear_and_jira_drafts_wait_in_their_own_workspace() {
         tasks.unsent(&mut places);
         places
     };
-    assert_eq!(unsent(&tasks), ["New pull request: My pull request"]);
+    let all = [
+        "New pull request: My pull request",
+        "Linear: New Linear issue: My Linear issue",
+        "New Jira issue: My Jira issue",
+    ];
+    assert_eq!(unsent(&tasks), all);
 
     tasks.select_workspace(second);
     assert!(tasks.pulls.is_none());
-    assert_eq!(unsent(&tasks), ["New pull request: My pull request"]);
+    let mut elsewhere = unsent(&tasks);
+    elsewhere.sort();
+    assert_eq!(elsewhere.len(), 3, "{elsewhere:?}");
+    assert!(
+        all.iter()
+            .all(|place| elsewhere.contains(&place.to_string()))
+    );
     assert_eq!(tasks.linear.draft_title(), None);
     assert_eq!(tasks.jira.draft_title(), "");
 

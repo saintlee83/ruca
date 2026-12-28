@@ -209,7 +209,10 @@ fn a_refused_save_keeps_what_was_typed_and_changes_nothing() -> io::Result<()> {
         assert_eq!((&*draft.comment, draft.saving), ("typed here", false));
     };
     open(&mut h, &topic, offline());
+    let asked = crate::unsent::tests::asked;
+    assert!(asked(&h).is_empty());
     typed(&mut h);
+    assert!(asked(&h)[0].starts_with("Notes on a workspace"));
     let newer = Patch {
         comment: Some("newer".into()),
         ..Default::default()

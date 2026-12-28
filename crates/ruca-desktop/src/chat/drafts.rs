@@ -1,15 +1,24 @@
-//! Opt-in recovery of the composer's actual text. Selection, images,
-//! documents, account configuration and generated prompts stay in memory.
+//! Keeps what is in a message box and not sent yet: its text, the pictures, pasted texts and files
+//! that are held only there, which files of the disk are attached, and the bot it is for. The agent
+//! and model of a new chat, the message that is replied to and generated prompts nobody changed stay
+//! in memory.
 mod db;
+mod keep;
 mod worker;
 
 use super::{Uuid, egui};
 use crate::settings::{group, quiet};
 use crate::{Desktop, controls};
-use egui::{Context, Event, Id, ImeEvent, Key as Button, RichText, Ui};
+use db::Draft;
+use egui::{Context, Id, RichText, Ui};
+pub(super) use keep::{About, Way, still};
 use regex::Regex;
 use ring::digest::{self, SHA256};
-use std::{path::Path, sync::LazyLock};
+use std::{
+    path::Path,
+    sync::{Arc, LazyLock},
+    time::Duration,
+};
 use worker::{Client, Record, Worker};
 
 const MAX_BYTES: usize = 64 * 1024;
@@ -18,11 +27,15 @@ const UNAVAILABLE: &str = "Could not save drafts on this device. Previously save
 const ERASE_FAILED: &str =
     "Could not delete saved drafts. Check access to this profile, then retry.";
 pub(crate) const CHANGED_FILES: &str = "File changes per turn";
-const ENABLE_HINT: &str = "Save text you type or paste in a private, unencrypted file on this device. Drafts expire after 30 days. Turning this off deletes saved drafts for this profile and keeps open text in memory.";
-const SKIPPED: &str =
-    "This draft includes existing or generated text. Clear it to start a saved draft.";
-const SENSITIVE: &str = "This draft may contain private data. It won’t be saved on this device.";
-const TOO_LARGE: &str = "This draft exceeded 64 KiB. Clear it to start a saved draft.";
+const HINT: &str = "What you write in a message box and do not send survives quitting, a crash and an update, with the pictures and pasted texts in it. A draft is gone from the disk once it is sent or emptied, and after 30 days in which you did not open its chat. Turning this off deletes all of them and keeps open text in memory.";
+const FORGET: &str = "All messages you did not send are deleted from this device, with the pictures and pasted texts in them, also those of chats that are closed. What is in an open message box stays there until Ruca ends.";
+const LIMITS: &str = "Up to 128 drafts of 64 KiB, and 256 MiB of attachments. Files on the disk are kept as their path. Text with recognizable credentials is not saved. The message box says when a draft is not saved, and Ruca asks before it quits.";
+const SENSITIVE: &str = "Not saved on this device: this draft may contain private data.";
+const TOO_LARGE: &str = "Not saved on this device: this draft is longer than 64 KiB.";
+const FULL: &str =
+    "Not saved on this device: 128 drafts are saved already. Send or empty one of them.";
+const LEFT_OUT: &str = "Not all attachments are saved on this device: one may contain private data, or those of all drafts exceed 256 MiB.";
+const RESTORED: &str = "Restored your unsent message. Check it before sending.";
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 struct Key([u8; 32]);
@@ -52,9 +65,13 @@ impl Key {
     }
 }
 
+pub(crate) fn eligible(text: &str) -> bool {
+    !text.trim().is_empty() && text.len() <= MAX_BYTES && !private(text)
+}
+
 /// Avoid saving known credential assignments, access keys, private keys,
 /// credentials in URLs, and names of local authentication files.
-pub(crate) fn eligible(text: &str) -> bool {
+fn private(text: &str) -> bool {
     const SECRETS: &str = r#"(?ix)
             -----begin[^\r\n]*private\skey----- |
             \b(?:gh[pousr]_|github_pat_|glpat-|sk-|xox[baprs]-)[\w-]{8,} |
@@ -69,13 +86,50 @@ pub(crate) fn eligible(text: &str) -> bool {
         "#;
     static PRIVATE: LazyLock<Regex> =
         LazyLock::new(|| Regex::new(SECRETS).expect("fixed private draft pattern"));
-    !text.trim().is_empty()
-        && text.len() <= MAX_BYTES
-        && !text
-            .chars()
-            .any(|c| c.is_control() && !matches!(c, '\n' | '\t' | '\r'))
-        && !PRIVATE.is_match(text)
-        && super::hidden::strip(text, None, None).1.is_none()
+    text.chars()
+        .any(|c| c.is_control() && !matches!(c, '\n' | '\t' | '\r'))
+        || PRIVATE.is_match(text)
+        || super::hidden::strip(text, None, None).1.is_some()
+}
+
+/// What is attached to an unsent message, as it is kept.
+#[derive(Clone, Debug, PartialEq)]
+pub(super) struct Piece {
+    pub id: Uuid,
+    /// What it is and how it is to be sent, in JSON.
+    pub about: String,
+    /// What is held nowhere else. None also while it is read from the file again.
+    pub bytes: Option<Arc<[u8]>>,
+}
+
+impl Piece {
+    /// Whether its bytes are text that is not saved.
+    fn private(&self) -> bool {
+        let text = self.bytes.as_deref().map(std::str::from_utf8);
+        matches!(text, Some(Ok(text)) if private(text))
+    }
+
+    /// Whether a name, a path or a note of it is text that is not saved.
+    fn tells(&self) -> bool {
+        fn any(value: &serde_json::Value) -> bool {
+            match value {
+                serde_json::Value::String(text) => private(text),
+                serde_json::Value::Array(list) => list.iter().any(any),
+                serde_json::Value::Object(fields) => fields.values().any(any),
+                _ => false,
+            }
+        }
+        // As it was written: JSON puts a backslash before each quote, which hides a credential.
+        match serde_json::from_str(&self.about) {
+            Ok(about) => any(&about),
+            Err(_) => private(&self.about),
+        }
+    }
+
+    /// The same as `other` but for its bytes, which never change.
+    pub fn is(&self, other: &Self) -> bool {
+        self.id == other.id && self.about == other.about
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -99,6 +153,16 @@ pub(crate) struct Window {
     requested: Option<bool>,
     worker: Option<Worker>,
     failure: Option<&'static str>,
+    settled: bool,
+    /// The user switches it off, and is asked about the drafts.
+    forgets: bool,
+}
+
+/// Whether saving drafts was switched off before, by this Ruca or an earlier one, which wrote the
+/// same setting where nobody had touched it: only switching it off has left the file there.
+fn declined(profile: &Path) -> bool {
+    let file = profile.join(db::DIRECTORY).join(db::FILE);
+    file.symlink_metadata().is_ok()
 }
 
 impl Window {
@@ -117,16 +181,45 @@ impl Window {
         self.stop(false);
     }
 
-    fn sync(&mut self, ctx: &Context, profile: &Path, enabled: &mut bool) {
+    /// Deletes the draft of a chat that was deleted, also if it was not opened in this window.
+    pub fn forget(&self, workspace: &Path, chat: Option<Uuid>, tab: Option<Uuid>) {
+        if let Some(worker) = &self.worker {
+            worker.client.forget(Key::new(workspace, chat, tab, None));
+        }
+    }
+
+    /// Writes what is still waiting. Only once until Ruca goes on, as the window waits for it.
+    pub fn settle(&mut self) {
+        if !std::mem::replace(&mut self.settled, true)
+            && let Some(worker) = &self.worker
+        {
+            worker.client.flush(Duration::from_secs(2));
+        }
+    }
+
+    pub fn goes_on(&mut self) {
+        self.settled = false;
+    }
+
+    pub(super) fn sync(&mut self, ctx: &Context, profile: &Path, enabled: &mut bool) {
         if self.worker.as_ref().is_some_and(|w| w.client.revoked()) {
             self.stop(false);
             self.requested = Some(false);
             *enabled = false;
-            self.failure = Some("Saved drafts were turned off in another window.");
+            self.failure = Some("Saving drafts is off for this profile.");
         }
-        if self.failure.is_none() && self.worker.as_ref().is_some_and(|w| w.client.failed()) {
-            self.failure = Some(UNAVAILABLE);
-            crate::toast::info(ctx, UNAVAILABLE);
+        if let Some(worker) = &self.worker {
+            match (worker.client.failed(), self.failure) {
+                (true, None) => {
+                    self.failure = Some(UNAVAILABLE);
+                    crate::toast::info(ctx, UNAVAILABLE);
+                }
+                (false, Some(UNAVAILABLE)) => self.failure = None,
+                _ => {}
+            }
+        }
+        if self.requested.is_none() && !*enabled {
+            *enabled = !declined(profile);
         }
         let before = self.requested.replace(*enabled);
         if before == Some(*enabled) {
@@ -179,15 +272,37 @@ impl Desktop {
             );
         });
         group(ui, "Drafts", |ui| {
-            let now = controls::switch_row(ui, &mut self.settings.remember_chat_text, LABEL);
-            if now.changed() {
+            let mut on = self.settings.remember_chat_text;
+            if controls::switch_row(ui, &mut on, LABEL).changed() {
+                self.chat_text.forgets = !on;
+                self.settings.remember_chat_text |= on;
                 self.sync_chat_drafts(ui.ctx());
             }
-            quiet(ui, ENABLE_HINT);
+            if self.chat_text.forgets
+                && let Some(answer) = controls::confirm_always(
+                    ui.ctx(),
+                    "forget-drafts",
+                    "Delete unsent messages?",
+                    FORGET,
+                    "Turn Off and Delete",
+                )
+            {
+                self.chat_text.forgets = false;
+                if matches!(answer, controls::Answer::Confirm { .. }) {
+                    self.settings.remember_chat_text = false;
+                    self.sync_chat_drafts(ui.ctx());
+                }
+            }
+            quiet(ui, HINT);
+            let place = self.store.profile_dir().join(db::DIRECTORY);
             quiet(
                 ui,
-                "Up to 128 drafts of 64 KiB each. Attachments, replies, generated prompts and recognizable credentials are excluded. Avoid entering secrets.",
+                &format!(
+                    "They are in {}. Only you can read that folder, but it is not encrypted.",
+                    place.display()
+                ),
             );
+            quiet(ui, LIMITS);
             if let Some(error) = self.chat_text.failure {
                 ui.colored_label(ui.visuals().error_fg_color, error);
                 if error == ERASE_FAILED && ui.button("Retry deletion").clicked() {
@@ -202,14 +317,41 @@ impl Desktop {
     }
 }
 
+/// What the store had for a message box, and whether it goes above what is in there now.
+pub(super) struct Back {
+    pub text: String,
+    pub pieces: Vec<Piece>,
+    pub above: bool,
+    /// Not what another tab wrote since.
+    pub first: bool,
+}
+
+/// What a message box holds, compared as a whole.
+fn stands(text: &str, pieces: &[Piece]) -> Id {
+    let pieces: Vec<_> = pieces.iter().map(|p| (p.id, &p.about)).collect();
+    Id::new((text, pieces))
+}
+
+fn blank(text: &str, pieces: &[Piece]) -> bool {
+    text.trim().is_empty() && pieces.is_empty()
+}
+
+/// Keeps one message box. Each frame it is told what the box holds, however that came there.
 #[derive(Default)]
 pub(super) struct Slot {
     record: Option<Record>,
+    /// The places these words were kept in before, until they are kept in the new one.
+    moved: Vec<Record>,
+    /// What was handed over, or was read, last.
     known: Option<Id>,
-    preedit: Option<Id>,
-    local_change: bool,
-    excluded: Option<&'static str>,
-    prior_external: bool,
+    /// Words that nobody wrote here, which are not kept until they are changed.
+    seed: Option<Id>,
+    /// What the draft is sent by. One that was read has it only until it is changed, as another
+    /// window can still show it.
+    id: Option<Uuid>,
+    before: Option<Uuid>,
+    read: bool,
+    refused: Option<&'static str>,
     restored: bool,
 }
 
@@ -221,11 +363,13 @@ impl Slot {
         cwd: &Path,
         current: Option<Uuid>,
         account: Option<&str>,
-        prompt: &str,
     ) -> bool {
         let Some(host) = host else {
             if self.record.is_some() {
-                *self = Self::default();
+                *self = Self {
+                    seed: self.seed,
+                    ..Self::default()
+                };
             }
             return false;
         };
@@ -237,177 +381,167 @@ impl Slot {
         {
             return false;
         }
+        let mut moved = std::mem::take(&mut self.moved);
+        moved.extend(self.record.take().filter(|_| self.id.is_some()));
         *self = Self {
             record: Some(host.client.open(key)),
-            known: Some(Id::new(prompt)),
-            excluded: (!prompt.is_empty()).then_some(SKIPPED),
-            prior_external: !prompt.is_empty(),
+            moved,
+            seed: self.seed,
+            before: self.id,
             ..Default::default()
         };
         true
     }
 
-    /// The editor opens with `text`, which is saved only once the user changes it.
+    /// The editor opens with `text`, which is kept only once the user changes it.
     pub fn starts(&mut self, text: &str) {
-        self.known = Some(Id::new(text));
+        self.seed = Some(stands(text, &[]));
     }
 
     /// What was saved for an editor that is gone, once the message box has its own text.
-    pub fn left_over(&self, composer: &Self) -> Option<String> {
-        if composer.record.as_ref().is_none_or(Record::unread) {
+    pub fn left_over(&mut self, composer: &Self) -> Option<Back> {
+        let loaded = composer.record.as_ref().is_some_and(Record::loaded);
+        if !loaded || composer.known.is_none() || self.known.is_some() {
             return None;
         }
-        self.record.as_ref()?.take_once()
+        let record = self.record.as_ref().filter(|record| record.news())?;
+        self.known = Some(stands("", &[]));
+        let Draft { id, text, pieces } = record.take_once()?;
+        self.id = Some(id);
+        Some(Back {
+            text,
+            pieces,
+            above: true,
+            first: true,
+        })
     }
 
-    /// Whether all in the message box is the user's own.
-    pub fn is_own(&self) -> bool {
-        self.excluded.is_none()
+    /// These words come from `other`, which keeps them until they are kept here.
+    pub fn takes_over(&mut self, other: &mut Self) {
+        self.moved.extend(other.record.take());
     }
 
-    /// The user wrote what the message box has now, though elsewhere.
-    pub fn wrote(&mut self, text: &str) {
-        self.known = Some(Id::new(text));
-        (self.excluded, self.prior_external) = (None, false);
-        self.save(text, false);
+    /// The box is one of several with a draft of their own in the same place, and takes over none
+    /// of them.
+    pub fn alone(&self) {
+        if let Some(record) = &self.record {
+            record.pass();
+        }
     }
 
-    /// No partial restore of a launch seed, handoff, quoted selection
-    /// added by the app, or a path inserted by the picker.
-    pub fn injected(&mut self) {
-        if self.excluded.is_none()
-            && let Some(record) = &self.record
-        {
-            record.write(None);
+    /// What was kept and is not in the message box yet. Call [`Slot::holds`] with what is there
+    /// then.
+    pub fn take(&mut self, text: &str, pieces: &[Piece]) -> Option<Back> {
+        let record = self.record.as_ref().filter(|record| record.news())?;
+        let now = stands(text, pieces);
+        let first = self.known.is_none();
+        // What was written here since is not replaced. It is not kept either, and says so.
+        if !first && self.known != Some(now) {
+            return None;
         }
-        self.excluded = Some(SKIPPED);
-        self.local_change = true;
-        self.prior_external = true;
-        self.restored = false;
-    }
-
-    pub fn restore(&mut self, ui: &Ui, field: Id, prompt: &mut String, editable: bool) -> bool {
-        let Some(record) = &self.record else {
-            return false;
-        };
-        if !editable
-            || self.preedit.is_some()
-            || ui.input(|i| {
-                i.key_down(Button::Enter)
-                    || i.events.iter().any(|e| {
-                        matches!(
-                            e,
-                            Event::Text(_)
-                                | Event::Paste(_)
-                                | Event::Ime(_)
-                                | Event::Cut
-                                | Event::Key {
-                                    pressed: true,
-                                    key: Button::Enter | Button::Backspace | Button::Delete,
-                                    ..
-                                }
-                        )
-                    })
-            })
-        {
-            return false;
+        let kept = record.take()?;
+        if blank(text, pieces) {
+            // It was emptied before it was known what is kept here.
+            self.leave_places();
         }
-        let untouched = prompt.is_empty() && !self.local_change && self.excluded.is_none();
-        let Some(saved) = record.take(untouched) else {
-            return false;
-        };
-        *prompt = saved;
-        let mut state = egui::TextEdit::load_state(ui.ctx(), field).unwrap_or_default();
-        let end = egui::text::CCursor::new(prompt.chars().count());
-        state
-            .cursor
-            .set_char_range(Some(egui::text::CCursorRange::one(end)));
-        state.store(ui.ctx(), field);
-        self.known = Some(Id::new(prompt.as_str()));
-        self.restored = true;
-        true
-    }
-
-    pub fn before(&mut self, prompt: &str) {
-        if self.record.is_none() {
-            return;
-        }
-        let current = Id::new(prompt);
-        if self.known.is_some_and(|old| old != current) {
-            self.injected();
-        }
-        self.known = Some(current);
-    }
-
-    pub fn edited(&mut self, ui: &Ui, field: Id, text: &str) {
-        let Some(record) = &self.record else {
-            return;
-        };
-        let now = Id::new(text);
-        let before = self.known.replace(now).unwrap_or(now);
-        if super::composer::has_preedit(ui, field) {
-            self.preedit.get_or_insert(before);
-            return;
-        }
-        let active = self.preedit.take();
-        if active.unwrap_or(before) == now {
-            return;
-        }
-        if active.is_some()
-            // On macOS egui-winit has the text stay, whatever ends the composition.
-            && ui.ctx().os() != egui::os::OperatingSystem::Mac
-            && !ui.input(|i| {
-                i.events
-                    .iter()
-                    .any(|e| matches!(e,Event::Ime(ImeEvent::Commit(s)) if !s.is_empty()))
-            })
-        {
-            // A blur can leave a provisional string in egui's buffer.
-            self.excluded = Some(SKIPPED);
-            self.prior_external = true;
-            return;
-        }
-        self.local_change = true;
-        self.restored = false;
-        if text.is_empty() {
-            self.excluded = None;
-            record.write(None);
-            return;
-        }
-        if self.excluded.is_some() {
-            return;
-        }
-        let undo_external = self.prior_external
-            && ui.input(|i| {
-                i.modifiers.command && (i.key_pressed(Button::Z) || i.key_pressed(Button::Y))
+        let Some(Draft {
+            id,
+            text: words,
+            pieces: kept,
+        }) = kept
+        else {
+            if first || blank(text, pieces) {
+                // What is in there already is new to the store.
+                self.known = blank(text, pieces).then_some(now);
+                return None;
+            }
+            // Another tab sent or emptied it.
+            *self = Self {
+                record: self.record.take(),
+                ..Self::default()
+            };
+            return Some(Back {
+                text: String::new(),
+                pieces: vec![],
+                above: false,
+                first,
             });
-        self.save(text, undo_external);
+        };
+        (self.id, self.before, self.read) = (Some(id), None, true);
+        (self.refused, self.restored) = (None, first);
+        let above = first && !blank(text, pieces) && stands(&words, &kept) != now;
+        Some(Back {
+            text: words,
+            pieces: kept,
+            above,
+            first,
+        })
     }
 
-    fn save(&mut self, text: &str, undo_external: bool) {
-        let Some(record) = &self.record else {
+    /// The box now has what [`Slot::take`] gave. If that went above other words, all of it is
+    /// kept as a new draft.
+    pub fn holds(&mut self, text: &str, pieces: &[Piece], above: bool) {
+        self.known = (!above).then(|| stands(text, pieces));
+    }
+
+    /// Hands over what the box holds, if that changed. `notes` say what the text mentions.
+    pub fn keep(&mut self, text: &str, pieces: &[Piece], notes: impl FnOnce() -> String) {
+        let Some(record) = self.record.as_ref().filter(|record| record.loaded()) else {
             return;
         };
-        self.excluded = if undo_external {
-            Some(SKIPPED)
-        } else if text.len() > MAX_BYTES {
-            Some(TOO_LARGE)
-        } else if !text.trim().is_empty() && !eligible(text) {
-            Some(SENSITIVE)
+        let now = stands(text, pieces);
+        // What was kept comes first.
+        if self.known == Some(now) || self.known.is_none() && record.news() {
+            return;
+        }
+        self.known = Some(now);
+        self.restored = false;
+        self.refused = None;
+        if blank(text, pieces) || self.seed == Some(now) {
+            if self.id.take().is_some() {
+                record.write(None);
+            }
+            (self.before, self.read) = (None, false);
         } else {
-            None
-        };
-        self.prior_external |= self.excluded.is_some();
-        let save = self.excluded.is_none() && !text.trim().is_empty();
-        record.write(save.then_some(text));
+            if self.read || self.id.is_none() {
+                self.before = self.id.or(self.before);
+                self.id = Some(Uuid::new_v4());
+                self.read = false;
+            }
+            let body = text.to_owned() + &notes();
+            if private(text) {
+                self.refused = Some(SENSITIVE);
+                record.write(None);
+                return;
+            }
+            if body.len() > MAX_BYTES {
+                // What was kept until now stays: a part of it is better than nothing.
+                self.refused = Some(TOO_LARGE);
+                return;
+            }
+            record.write(self.id.map(|id| Draft {
+                id,
+                text: body,
+                pieces: pieces.to_vec(),
+            }));
+        }
+        self.leave_places();
     }
 
-    /// Whether `added` would still be saved as part of the draft.
-    pub fn saves(&self, prompt: &str, added: &str) -> bool {
-        self.record.is_some()
-            && self.excluded.is_none()
-            && prompt.len() + added.len() <= MAX_BYTES
-            && eligible(added)
+    fn leave_places(&mut self) {
+        for moved in self.moved.drain(..) {
+            moved.write(None);
+        }
+    }
+
+    /// Whether nothing is lost when Ruca ends now. Blanks and words nobody wrote do not count.
+    pub fn kept(&self, text: &str, pieces: &[Piece]) -> bool {
+        let now = stands(text, pieces);
+        blank(text, pieces)
+            || self.seed == Some(now)
+            || self.known == Some(now)
+                && self.refused.is_none()
+                && self.record.as_ref().is_some_and(Record::saved)
     }
 
     /// The name this composer's draft has in the profile, while drafts are kept.
@@ -419,14 +553,27 @@ impl Slot {
         self.record.as_ref().map(Record::ticket)
     }
 
+    /// What the draft was kept by, for the store of the chats to remember that it was sent.
+    /// What is written from now on is another message.
+    pub fn sends(&mut self) -> Vec<Uuid> {
+        self.read = true;
+        self.id.into_iter().chain(self.before).collect()
+    }
+
+    /// It was not sent, or was sent already: another try is another message.
+    pub fn renew(&mut self) {
+        self.read = true;
+        self.known = self.known.filter(|_| self.id.is_none());
+    }
+
     pub fn clear(&mut self) {
-        if let Some(record) = &self.record {
+        for record in self.record.iter().chain(&self.moved) {
             record.write(None);
         }
         *self = Self::default();
     }
 
-    pub fn status(&self, ui: &mut Ui, has_extras: bool) {
+    pub fn status(&self, ui: &mut Ui) {
         let Some(record) = &self.record else {
             return;
         };
@@ -436,26 +583,14 @@ impl Slot {
             }
             Some(db::Error::Unavailable) => Some(UNAVAILABLE),
             Some(db::Error::Disabled) => Some("Saving drafts is turned off."),
-            None => self.excluded,
+            Some(db::Error::Full) => Some(FULL),
+            None if record.left_out() => Some(LEFT_OUT),
+            None => self.refused,
         };
         if let Some(warning) = warning {
             ui.colored_label(ui.visuals().warn_fg_color, warning);
         } else if self.restored {
-            ui.label(
-                RichText::new(
-                    "Restored unsent text. Check any attachments and replies before sending.",
-                )
-                .small()
-                .weak(),
-            );
-        } else if has_extras {
-            ui.label(
-                RichText::new(
-                    "Only message text will be restored. Files and replies stay in this window.",
-                )
-                .small()
-                .weak(),
-            );
+            ui.label(RichText::new(RESTORED).small().weak());
         }
     }
 }

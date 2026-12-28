@@ -64,6 +64,12 @@ fn written(value: Option<&Value>) -> String {
 }
 
 impl Edits {
+    pub(super) fn unsent(&self) -> bool {
+        self.drafts
+            .values()
+            .any(|(_, text)| !text.trim().is_empty())
+    }
+
     /// What was read now holds every settled edit.
     pub fn read_again(&mut self) {
         self.settled.clear();
@@ -331,6 +337,7 @@ mod tests {
                 typed: Some((SettingKind::Integer, text.into())),
             };
             let mut edits = Edits::default();
+            assert!(!edits.unsent());
             let failing = Job::start(&ctx, || Err(io::ErrorKind::InvalidInput.into()));
             edits.saving = Some((write("12"), failing));
             if queued {

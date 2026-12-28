@@ -344,6 +344,20 @@ impl Creation {
         (self.dialog.is_some() || self.issue.is_some() || self.project.is_some()).then_some(self)
     }
 
+    pub(super) fn unsent(&self, places: &mut Vec<String>) {
+        let open = self.dialog.iter();
+        let open = open
+            .filter(|open| open.created.is_none())
+            .map(|open| &open.draft);
+        for draft in open.chain(&self.issue).chain(&self.project) {
+            let texts = [&draft.title, &draft.description];
+            if texts.iter().any(|text| !text.trim().is_empty()) {
+                let what = format!("Linear: {}", draft.kind.heading());
+                places.push(crate::unsent::titled(&what, &draft.title));
+            }
+        }
+    }
+
     #[cfg(test)]
     pub(super) fn drafting(title: &str) -> Self {
         let mut draft = Draft::new(Kind::Issue, None);

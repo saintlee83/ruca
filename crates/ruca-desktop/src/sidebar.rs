@@ -4561,7 +4561,14 @@ impl Desktop {
         self.forget_workspace(path);
         let _ = self.fill_now(path);
         // Only after the checkout is gone: a refused removal leaves its sessions running.
+        self.chat_panes.remove(path);
+        self.chat_text.forget(path, None, None);
         if let Some(tabs) = self.benches.remove(path) {
+            for tab in &tabs.list {
+                if let Tab::Draft(id) = tab {
+                    self.chat_text.forget(path, None, Some(*id));
+                }
+            }
             for terminal in tabs.terminals().flat_map(|split| split.leaves()) {
                 if !terminal.ended {
                     let _ = terminal.stop();

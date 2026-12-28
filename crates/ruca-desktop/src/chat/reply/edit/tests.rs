@@ -3,7 +3,7 @@ use crate::{
     chat::{
         Provider, Store,
         documents::tests::{Fixture, Window, wait},
-        drafts::tests::{restart, toggle},
+        drafts::tests::restart,
     },
     image_decode::fixtures::raster,
 };
@@ -155,7 +155,8 @@ fn an_address_over_words_of_a_queued_message_links_them() -> io::Result<()> {
 fn an_edit_that_ends_with_ruca_comes_back_into_the_message_box_once() -> io::Result<()> {
     let root = tempfile::tempdir()?;
     let (mut h, f) = Fixture::new(root.path())?;
-    toggle(&mut h);
+    let chat = h.state_mut().conversations.get_mut(&f.id).unwrap();
+    chat.prompt.clear();
     f.store.chats()?.queue_add(f.id, "one".into())?;
     // One that was only looked at has nothing to bring back.
     edit(&mut h);
