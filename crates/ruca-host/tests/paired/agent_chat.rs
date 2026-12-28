@@ -186,9 +186,37 @@ fn control_chat_command(bin: &Path, chat: Uuid) -> Result<Command> {
     Ok(command)
 }
 
+/// How a session stands, and what its worker and its program are at.
+#[cfg(unix)]
+fn why_it_runs(profile: &Path, session: Uuid) -> Result<Vec<String>> {
+    let opened = ruca_sessions::Store::at(profile)?.open(session)?;
+    let (state, stop) = (opened.info()?.state, opened.stop_requested()?);
+    let mut found = vec![format!("{state:?}, stop asked: {stop}")];
+    let path = format!("sessions/{session}/session.sqlite3");
+    let [worker, program]: [u32; 2] = rusqlite::Connection::open(profile.join(path))?.query_row(
+        "SELECT worker,pid FROM resource_root",
+        [],
+        |r| Ok([r.get(0)?, r.get(1)?]),
+    )?;
+    let mut run = |name: &str, args: &[&str]| -> Result<()> {
+        let out = Command::new(name).args(args).output()?;
+        let text = String::from_utf8_lossy(&out.stdout);
+        let told = text.lines().take_while(|line| *line != "Binary Images:");
+        found.extend(told.map(str::to_owned));
+        Ok(())
+    };
+    let columns = "pid,ppid,pgid,stat,wchan,etime,args";
+    run("ps", &["-o", columns, "-p", &format!("{worker},{program}")])?;
+    if cfg!(target_os = "macos") {
+        run("/usr/bin/sample", &[&worker.to_string(), "1"])?;
+    }
+    Ok(found)
+}
+
 #[cfg(unix)]
 #[tokio::test]
 async fn control_chat_retries_are_bound_to_the_selected_message_and_turn() -> Result<()> {
+    use std::io::Write;
     let tmp = tempdir()?;
     let profile = tmp.path().join("profile");
     let root = tmp.path().join("project");
@@ -450,10 +478,18 @@ async fn control_chat_retries_are_bound_to_the_selected_message_and_turn() -> Re
     .await?;
     assert_eq!(fs::read_to_string(root.join("count"))?, "run\nrun\n");
     let until = Instant::now() + Duration::from_secs(60);
-    while matches!(
-        chats.history(chat, None, 1)?[0].state.as_str(),
-        "queued" | "running"
-    ) {
+    let mut late = Some(Instant::now() + Duration::from_secs(8));
+    loop {
+        let turn = chats.history(chat, None, 1)?.remove(0);
+        if !matches!(turn.state.as_str(), "queued" | "running") {
+            break;
+        }
+        // Seen twice on macOS, of a stop that takes a quarter of a second. Past the capture of
+        // the test, so that the log tells it too if the turn ends after all.
+        if late.take_if(|at| Instant::now() > *at).is_some() {
+            let why = why_it_runs(&profile, turn.session);
+            writeln!(std::io::stderr(), "the canceled turn still runs: {why:#?}")?;
+        }
         anyhow::ensure!(Instant::now() < until, "canceled provider did not stop");
         tokio::time::sleep(Duration::from_millis(50)).await;
     }

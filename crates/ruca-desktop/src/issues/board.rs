@@ -548,7 +548,7 @@ impl Pages {
             self.page = None;
         }
         let saving = self.saving();
-        let back = controls::toolbar(ui, theme::palette(ui.ctx()).card, |ui| {
+        let back = controls::toolbar_rows(ui, theme::palette(ui.ctx()).card, |ui| {
             let back = controls::ghost_button(ui, !saving, "Back").clicked();
             if let Some(Ok(entry)) = &self.detail {
                 ui.label(&entry.card.key);
@@ -785,6 +785,15 @@ mod interactions {
         wait(&mut h, "Reviewer");
         h.get_by_label("DOC-2");
         h.get_by_label("More comments are available. Open in Linear for the full discussion.");
+        // With a long key and a link, on the narrowest page of the smallest window at 200 %.
+        if let Some(Ok(entry)) = &mut h.state_mut().detail {
+            entry.card.key = "CUSTOMERS-12345".into();
+            entry.card.url = Some("https://linear.app/team/issue/CUSTOMERS-12345".into());
+        }
+        crate::configure_style(&h.ctx);
+        h.set_size(egui::vec2(340.0, 530.0));
+        h.run_steps(3);
+        crate::narrow_tests::apart(&h, egui::Rect::EVERYTHING, "the bar of an issue");
         h.get_by_label("Start workspace");
         h.get_by_label("Back").click();
         wait(&mut h, label);

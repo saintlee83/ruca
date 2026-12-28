@@ -398,10 +398,14 @@ impl Desktop {
                             .size(16.0)
                             .strong(),
                     );
-                    egui::Grid::new("port-detail-rows")
-                        .num_columns(2)
-                        .spacing([24.0, 6.0])
-                        .show(ui, |ui| {
+                    // The workspace's path goes on in the next line, however long it is.
+                    let value = (ui.available_width() - 100.0).max(80.0);
+                    controls::dialog_body(ui, 120.0, |ui| {
+                        let rows = egui::Grid::new("port-detail-rows")
+                            .num_columns(2)
+                            .max_col_width(value)
+                            .spacing([24.0, 6.0]);
+                        rows.show(ui, |ui| {
                             for (key, value) in [
                                 ("Port", listener.port.to_string()),
                                 ("Address", listener.address.clone()),
@@ -415,6 +419,7 @@ impl Desktop {
                                 ui.end_row();
                             }
                         });
+                    });
                     close = controls::ghost_button(ui, true, "Close").clicked();
                 });
             if close || modal.should_close() {

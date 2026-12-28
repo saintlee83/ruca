@@ -35,9 +35,9 @@ pub fn bracket(line: &[u8], width: usize) -> bool {
     marker(line, b'<').max(marker(line, b'>')) >= width
 }
 
-/// Whether a line has the form of a marker between the texts of a conflict. Nothing follows the
-/// `=`, which also underline headings: only as many as Git writes count.
-fn between(line: &[u8], width: usize) -> bool {
+/// Whether a line without its end has the form of a marker between the texts of a conflict.
+/// Nothing follows the `=`, which also underline headings: only as many as Git writes count.
+pub fn between(line: &[u8], width: usize) -> bool {
     marker(line, b'|') >= width.min(WIDTH)
         || line.len() == width && line.iter().all(|byte| *byte == b'=')
 }

@@ -2,7 +2,7 @@
 //! disk revision. A tab index and a path alone can both be reused.
 pub(super) mod lines;
 
-use super::{Desktop, Icon, Page, Tab, controls, egui, theme};
+use super::{Desktop, Icon, Page, controls, egui, theme};
 use crate::{
     document::{DISK_CONFLICT, Document, FileIdentity},
     job::Job,
@@ -268,6 +268,8 @@ impl Desktop {
     }
 
     fn apply_disk_choice(&mut self, ctx: &Context, index: usize, action: Action, disk: Document) {
+        let front = self.front_editor();
+        let front = front.map(|(file, id)| (file.to_owned(), id));
         let (Some(workspace), Some(explorer)) = (&self.workspace, &mut self.explorer) else {
             return;
         };
@@ -275,9 +277,15 @@ impl Desktop {
         let doc = &mut explorer.documents[index];
         let path = doc.path.clone();
         if action == Action::Reload {
-            let input = self.benches[&workspace]
-                .editor_id(&workspace, &path)
-                .with("source");
+            let own = self.benches[&workspace].editor_id(&workspace, &path);
+            let input = match front {
+                Some((file, id)) if file == path => id,
+                _ => own,
+            };
+            // It can be open in its tab and in the conflict review.
+            let editors = [own, crate::conflicts::editor_id(&workspace, &path)];
+            let other = editors.into_iter().find(|id| *id != input);
+            let input = input.with("source");
             let state = egui::TextEdit::load_state(ctx, input);
             // Keep the old undo history with its draft. Ctrl+Z in the new
             // version must never silently restore it without its conflict.
@@ -286,6 +294,10 @@ impl Desktop {
                 fresh.cursor.set_char_range(prior.cursor.char_range());
             }
             fresh.store(ctx, input);
+            let other = other.and_then(|id| egui::TextEdit::load_state(ctx, id.with("source")));
+            if let Some(mut other) = other {
+                other.clear_undoer();
+            }
             self.disk_change.undo = Some(Undo {
                 workspace: workspace.clone(),
                 reloaded: disk.identity.clone(),
@@ -312,6 +324,8 @@ impl Desktop {
                 ctx.request_repaint();
             }
         }
+        // The file is not as Source Control and the conflict review saw it last.
+        self.review.invalidate();
         if self.markdown_dialog.is_none() {
             self.focus_opened_file(ctx, &workspace, &path);
         }
@@ -355,7 +369,9 @@ impl Desktop {
         };
         if self.page != Page::Workbench
             || self.workspace.as_ref() != Some(&compare.workspace)
-            || !matches!(self.front_tab(), Some(Tab::File(file)) if *file == compare.path)
+            || self
+                .front_editor()
+                .is_none_or(|(file, _)| file != compare.path)
             || self.next.is_some()
             || ctx.input(|i| i.viewport().close_requested())
         {

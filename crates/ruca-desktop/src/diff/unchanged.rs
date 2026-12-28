@@ -1,6 +1,6 @@
 //! Orca's hidden unchanged lines, with its editor's measures: three lines stay around a
 //! change, a stretch shorter than three is not worth hiding, and a step shows twenty more.
-use super::{DiffView, Line, header::Action, theme};
+use super::{DiffView, Line, theme};
 use crate::icons::Icon;
 use eframe::egui::{Context, Id, Rect, Sense, Ui, WidgetInfo, WidgetType, pos2, vec2};
 use std::ops::Range;
@@ -21,7 +21,7 @@ pub(super) fn set(ctx: &Context, on: bool) {
 }
 
 /// A folded stretch, by the row it is shown on and the lines of the patch it hides.
-pub(super) struct Fold {
+pub(crate) struct Fold {
     pub at: usize,
     pub raw: Range<usize>,
     pub label: String,
@@ -29,7 +29,7 @@ pub(super) struct Fold {
 
 /// The rows folded away, as runs. `anchors` marks the changed rows and `quiet` the
 /// unchanged ones; `opened` tells whether a row was opened.
-pub(super) fn runs(
+pub(crate) fn runs(
     len: usize,
     anchor: impl Fn(usize) -> bool,
     quiet: impl Fn(usize) -> bool,
@@ -66,7 +66,7 @@ pub(super) fn runs(
     runs
 }
 
-pub(super) fn label(count: usize, first: Option<u32>) -> String {
+pub(crate) fn label(count: usize, first: Option<u32>) -> String {
     match first {
         Some(first) => format!(
             "{count} hidden lines · {first}–{}\n",
@@ -108,8 +108,9 @@ impl DiffView {
     }
 }
 
-/// The controls over a folded stretch: its row opens it, the arrows a step of it.
-pub(super) fn draw(ui: &Ui, band: Rect, fold: &Fold) -> Option<Action> {
+/// The controls over a folded stretch: its row opens it, the arrows a step of it. Returns the
+/// lines to show.
+pub(crate) fn draw(ui: &Ui, band: Rect, fold: &Fold) -> Option<Range<usize>> {
     let p = theme::palette(ui.ctx());
     let id = ui.id().with(("hidden-lines", fold.raw.start));
     let Range { start, end } = fold.raw.clone();
@@ -150,7 +151,7 @@ pub(super) fn draw(ui: &Ui, band: Rect, fold: &Fold) -> Option<Action> {
             }
         }
     }
-    lines.map(Action::Lines)
+    lines
 }
 
 /// The line number a hunk starts at on its new side; a combined diff's is left out.

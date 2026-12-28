@@ -443,14 +443,14 @@ impl Details {
             ("issue", "Issue")
         };
         let known = target.is_none_or(Target::known);
-        controls::toolbar(ui, p.card, |ui| {
+        controls::toolbar_rows(ui, p.card, |ui| {
             if controls::ghost_button(ui, !writing && !waiting, "Back").clicked() {
                 self.leaving = self.dirty();
                 outcome.back = !self.leaving;
             }
             if let Some(target) = &issue.target {
                 let repo = target.repository();
-                let width = (ui.available_width() - 340.0).clamp(60.0, 360.0);
+                let width = (ui.available_size_before_wrap().x - 340.0).clamp(60.0, 360.0);
                 ui.add_sized(
                     [
                         width.min(ui.fonts(|fonts| {
@@ -465,17 +465,12 @@ impl Details {
                 )
                 .on_hover_text(repo);
             }
-            ui.label(
-                RichText::new(format!("{number} #{}", issue.number))
-                    .monospace()
-                    .size(12.0),
-            );
+            let number = RichText::new(format!("{number} #{}", issue.number)).monospace();
+            ui.add(egui::Label::new(number.size(12.0)).extend());
+            let url = issue.target.as_ref().map(Target::url);
+            links.row_for(ui, url.as_deref(), 2);
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if links.button(
-                    ui,
-                    issue.target.as_ref().map(|target| target.url()).as_deref(),
-                    !writing && known,
-                ) {
+                if links.button(ui, url.as_deref(), !writing && known) {
                     outcome.start = Some(start(issue));
                 }
                 if let Some(target) = &issue.target {
@@ -1522,5 +1517,23 @@ mod tests {
         assert_eq!(read(2, 4, Some(3)), [false, true, false]);
         assert_eq!(read(3, 6, None), [false, false, true]);
         assert_eq!(read(1, 2, None), [true, true, true]);
+    }
+
+    #[test]
+    fn the_buttons_of_the_bar_never_lie_over_the_number() {
+        let mut h = fixture();
+        crate::configure_style(&h.ctx);
+        for width in (340..800).step_by(20) {
+            h.set_size(egui::vec2(width as f32, 900.0));
+            h.run_steps(3);
+            let number = h.query_all_by_value("Issue #7").next().unwrap().rect();
+            let start = h.get_by_label("Start workspace").rect();
+            assert!(width < 700 || start.y_range().contains(number.center().y));
+            for name in ["Start workspace", "Open on GitHub", "Copy GitHub link"] {
+                let button = h.get_by_label(name).rect();
+                assert!(h.ctx.screen_rect().contains_rect(button));
+                assert!(!number.shrink(1.0).intersects(button), "{name} at {width}");
+            }
+        }
     }
 }

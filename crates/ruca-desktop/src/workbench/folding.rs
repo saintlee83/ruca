@@ -5,11 +5,13 @@ use super::{Icon, Rect, Sense, Ui, WidgetInfo, WidgetType, egui, icons, theme};
 use egui::{
     Galley,
     cache::{ComputerMut, FrameCache},
+    epaint::text::Row,
     text::{CCursor, CCursorRange, LayoutJob, TAB_SIZE},
     text_edit::{TextEditOutput, TextEditState},
 };
 use std::{
-    ops::RangeInclusive,
+    collections::HashMap,
+    ops::{Range, RangeInclusive},
     sync::{Arc, Weak},
 };
 
@@ -17,10 +19,20 @@ use std::{
 type Block = [usize; 2];
 
 /// With clicks alone, the text field below would take the same press as a drag.
-const GRAB: Sense = Sense::CLICK.union(Sense::DRAG);
+pub(super) const GRAB: Sense = Sense::CLICK.union(Sense::DRAG);
+
+/// The room above a conflict in its review, and that in the place of a stretch folded there.
+pub(super) const HEAD: u8 = 30;
+pub(super) const BAND: u8 = 22;
+
+/// How many lines around one that is asked for come out of such a stretch with it.
+const AROUND: usize = 20;
 
 #[derive(Clone, Default)]
 pub(super) struct Folds {
+    /// In the review of conflicts, the lines that they begin with. The folded lines are then the
+    /// stretches between them instead of blocks, and no indentation counts.
+    pub heads: Option<Vec<usize>>,
     /// The layout the folds were last checked with. Unchanged on most frames.
     job: Weak<LayoutJob>,
     /// Sorted by first line. Blocks nest and never cross.
@@ -104,7 +116,11 @@ impl Folds {
         self.folded = moved(&self.text, &job.text, self.folded.iter().copied());
         // A block that now ends elsewhere would hide lines the user did not fold.
         let (mut line, mut rest) = (1, job.text.as_str());
+        let given = self.heads.is_some();
         self.folded.retain(|&[head, end]| {
+            if given {
+                return true;
+            }
             for _ in line..head {
                 rest = rest.split_once('\n').map_or("", |(_, after)| after);
             }
@@ -114,16 +130,44 @@ impl Folds {
         self.text.clone_from(&job.text);
     }
 
+    /// Folds these stretches of the text's lines, which are counted from zero.
+    pub fn give(&mut self, text: &str, stretches: Vec<Range<usize>>) {
+        self.folded = stretches.iter().map(|s| [s.start, s.end]).collect();
+        text.clone_into(&mut self.text);
+    }
+
+    /// Shows some lines of them again, counted the same.
+    pub fn open(&mut self, lines: &Range<usize>) {
+        let cut = |&[head, end]: &Block| {
+            let [from, to] = [lines.start, lines.end].map(|at| at.clamp(head, end));
+            [[head, from], [to, end]]
+        };
+        let folded = self.folded.iter().flat_map(cut);
+        self.folded = folded.filter(|[head, end]| head < end).collect();
+    }
+
+    /// The stretches that are folded: each from after its first number to its second.
+    pub fn stretches(&self) -> &[Block] {
+        &self.folded
+    }
+
     pub fn layout(&mut self, ui: &Ui, galley: Arc<Galley>) -> Arc<Galley> {
         self.sync(&galley.job);
         if let Some(lines) = self.reveal.take() {
-            self.folded
-                .retain(|[head, end]| lines.end() <= head || end < lines.start());
+            let hides = |[head, end]: &Block| head < lines.end() && lines.start() <= end;
+            if self.heads.is_none() {
+                self.folded.retain(|block| !hides(block));
+            } else if self.folded.iter().any(hides) {
+                self.open(&(lines.start().saturating_sub(1 + AROUND)..lines.end() + AROUND));
+            }
             self.follow = true;
         }
+        let heads = self.heads.as_deref().unwrap_or_default();
         if self.folded.is_empty() {
             self.text = String::new();
-            return galley;
+            if heads.is_empty() {
+                return galley;
+            }
         }
         let mut hidden: Vec<Block> = vec![];
         for &[head, end] in &self.folded {
@@ -131,9 +175,15 @@ impl Folds {
                 hidden.push([head + 1, end]);
             }
         }
+        let mut rooms: Vec<(usize, u8)> = heads.iter().map(|line| (*line, HEAD)).collect();
+        if self.heads.is_some() {
+            rooms.extend(hidden.iter().map(|[first, _]| (*first, BAND)));
+            rooms.sort();
+        }
         let key = Key {
             galley: &galley,
             hidden: &hidden,
+            rooms: &rooms,
         };
         ui.memory_mut(|m| {
             m.caches
@@ -158,7 +208,7 @@ impl Folds {
     }
 
     pub fn is_folded(&self, line: usize) -> bool {
-        self.place(line).is_ok()
+        self.heads.is_none() && self.place(line).is_ok()
     }
 
     /// Arrow keys and the pointer pass over a fold, as in Monaco.
@@ -225,7 +275,7 @@ impl Folds {
     /// The gutter's chevron: under the pointer, and always while folded. `text` begins with
     /// the line.
     pub fn chevron(&self, ui: &Ui, line: usize, text: &str, lane: Rect, hovered: bool) -> bool {
-        if !begins_block(text) {
+        if self.heads.is_some() || !begins_block(text) {
             return false;
         }
         let folded = self.is_folded(line);
@@ -326,12 +376,15 @@ pub(super) fn marker_rect(row: Rect) -> Rect {
 struct Key<'a> {
     galley: &'a Arc<Galley>,
     hidden: &'a [Block],
+    /// The lines with room above them, and how much.
+    rooms: &'a [(usize, u8)],
 }
 
 impl std::hash::Hash for Key<'_> {
     fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
         Arc::as_ptr(self.galley).hash(state);
         self.hidden.hash(state);
+        self.rooms.hash(state);
     }
 }
 
@@ -342,33 +395,66 @@ struct Collapsed {
     shown: Arc<Galley>,
 }
 
+#[cfg(test)]
+thread_local! {
+    /// How many rows were made flat.
+    pub(super) static FLAT: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// Keeps the rows without height that the last layouts have, by the address of the row each was
+/// made from: an edit changes a few, and may hide many thousands. The row they were made from is
+/// kept for its address only, which no other one can have as long as somebody knows it.
 #[derive(Default)]
-struct Collapse;
+struct Collapse(HashMap<usize, (Weak<Row>, Weak<Row>)>);
+
+impl Collapse {
+    fn flat(&mut self, row: &Arc<Row>) -> Arc<Row> {
+        let kept = self.0.entry(Arc::as_ptr(row) as usize);
+        let kept = kept.or_insert_with(|| (Arc::downgrade(row), Weak::new()));
+        if let Some(flat) = kept.1.upgrade() {
+            return flat;
+        }
+        #[cfg(test)]
+        FLAT.set(FLAT.get() + 1);
+        // The glyphs stay: egui counts them to turn a row into text offsets.
+        let mut flat = (**row).clone();
+        flat.size.y = 0.;
+        flat.visuals = Default::default();
+        let flat = Arc::new(flat);
+        kept.1 = Arc::downgrade(&flat);
+        flat
+    }
+}
 
 impl ComputerMut<Key<'_>, Collapsed> for Collapse {
     fn compute(&mut self, key: Key<'_>) -> Collapsed {
         let mut shown = (**key.galley).clone();
         let mut hidden = key.hidden.iter().peekable();
+        let mut rooms = key.rooms.iter().peekable();
         let (mut line, mut bottom, mut shift, mut skipped) = (1, 0., 0., false);
         for placed in &mut shown.rows {
             while hidden.next_if(|block| block[1] < line).is_some() {}
             let inside = hidden.peek().is_some_and(|block| block[0] <= line);
+            let mut room = 0.;
+            while let Some((_, height)) = rooms.next_if(|(at, _)| *at <= line) {
+                room += f32::from(*height);
+            }
             line += usize::from(placed.ends_with_newline);
             if inside {
-                // The glyphs stay: egui counts them to turn a row into text offsets.
+                bottom += room;
                 placed.pos.y = bottom;
-                let row = Arc::make_mut(&mut placed.row);
-                row.size.y = 0.;
-                row.visuals = Default::default();
+                placed.row = self.flat(&placed.row);
                 skipped = true;
             } else {
                 if std::mem::take(&mut skipped) {
                     shift = placed.pos.y - bottom;
                 }
+                shift -= room;
                 placed.pos.y -= shift;
                 bottom = placed.max_y();
             }
         }
+        self.0.retain(|_, (_, flat)| flat.strong_count() > 0);
         shown.rect.max.y = bottom;
         Collapsed {
             _source: key.galley.clone(),

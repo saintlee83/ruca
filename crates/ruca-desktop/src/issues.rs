@@ -459,7 +459,7 @@ impl Tasks {
     ) -> (Option<Start>, Option<String>) {
         self.select_workspace(path);
         let p = theme::palette(ui.ctx());
-        controls::toolbar(ui, p.card, |ui| {
+        controls::toolbar_rows(ui, p.card, |ui| {
             self.source.picker(ui);
             match self.source {
                 Source::GitLab => return self.gitlab.toolbar(ui, path),
@@ -497,11 +497,7 @@ impl Tasks {
                     });
                     let ready = issues.can_refresh();
                     let submit = issues.open.is_none()
-                        && ui
-                            .push_id(("issue-search", issues.remote), |ui| {
-                                issues.search.field(ui, &[path], issues.remote, ready)
-                            })
-                            .inner;
+                        && issues.search.field(ui, &[path], issues.remote, ready);
                     if refresh(ui, ready) || submit {
                         issues.reload(path, ui.ctx());
                     }
@@ -559,6 +555,7 @@ impl Tasks {
 }
 
 fn refresh(ui: &mut egui::Ui, enabled: bool) -> bool {
+    controls::row_for(ui, 24.0);
     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
         ui.add_enabled_ui(enabled, |ui| {
             controls::icon_button(ui, Icon::Refresh, "Refresh").clicked()

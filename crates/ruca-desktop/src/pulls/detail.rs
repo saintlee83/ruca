@@ -184,18 +184,19 @@ impl Detail {
             self.conversation.add(comment);
         }
         let mut url = None;
-        let back = controls::toolbar(ui, p.card, |ui| {
+        let back = controls::toolbar_rows(ui, p.card, |ui| {
             let back = controls::ghost_button(ui, true, "Pull requests").clicked();
             let label = format!("{} #{}", rev.repo, rev.number);
+            let beside = if links.is_some() { 270. } else { 130. };
+            let width = ui.available_size_before_wrap().x - beside;
             ui.add_sized(
-                [
-                    (ui.available_width() - if links.is_some() { 270. } else { 130. })
-                        .clamp(60.0, 320.0),
-                    24.0,
-                ],
+                [width.clamp(60.0, 320.0), 24.0],
                 egui::Label::new(RichText::new(&label).monospace().size(12.0)).truncate(),
             )
             .on_hover_text(label);
+            if let Some(links) = &links {
+                links.row_for(ui, Some(&rev.url()), 3);
+            }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 self.lifecycle.more(ui, &self.header);
                 if let Some(links) = links.as_deref_mut()
@@ -735,6 +736,30 @@ pub(super) mod tests {
             ui.run_steps(3);
             ui.get_by_label(label);
             ui.get_by_label(mark);
+        }
+    }
+
+    #[test]
+    fn the_bar_of_a_pull_request_stays_whole_in_a_narrow_window() {
+        let mut detail = sample('a');
+        let mut viewed = Viewed::default();
+        let mut ui = Harness::builder()
+            .with_size(egui::vec2(340., 820.))
+            .build_ui_state(
+                move |ui, links: &mut crate::issues::workspaces::Links| {
+                    detail.show(ui, Path::new("offline"), None, &mut viewed, Some(links));
+                },
+                crate::issues::workspaces::Links::default(),
+            );
+        crate::configure_style(&ui.ctx);
+        for width in (340..700).step_by(20) {
+            ui.set_size(egui::vec2(width as f32, 820.));
+            ui.run_steps(3);
+            let bars = egui::Rect::from_x_y_ranges(f32::NEG_INFINITY..=f32::INFINITY, 0.0..=80.0);
+            crate::narrow_tests::apart(&ui, bars, &width.to_string());
+            let start = ui.get_by_label("Start workspace").rect().center().y;
+            let back = ui.get_by_label("Pull requests").rect();
+            assert!(width < 500 || back.y_range().contains(start), "{width}");
         }
     }
 }
