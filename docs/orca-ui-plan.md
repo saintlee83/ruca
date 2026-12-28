@@ -1,6 +1,6 @@
 # Desktop UI implementation plan
 
-On December 27, 2026, **496 of 547 planned desktop UI tasks were complete (90.7%)**. Another 45 were partially implemented and 6 had yet to start. Each task counts once, regardless of size. These counts cover 37 phases. The original feature audit below used a different unit of measurement.
+On December 28, 2026, **501 of 553 planned desktop UI tasks were complete (90.6%)**. Another 45 were partially implemented and 7 had yet to start. Each task counts once, regardless of size. These counts cover 37 phases. The original feature audit below used a different unit of measurement.
 
 The November 30, 2026 audit grouped the user-facing features in Orca’s renderer (`ref/orca`) into 13 areas. A second reviewer checked each area against Ruca’s `orca-ui-rebuild` branch. Even a small difference in wording or layout counted as a partial match. The table records that initial audit. The numbered phases below track subsequent work.
 
@@ -597,7 +597,7 @@ Read and write GitHub items from inside the app, after the lists exist — 14 ta
 
 ### 33. Checks panel, PR creation and creating from PRs
 
-Remaining GitHub surfaces in the right sidebar, composer and chat — 18 tasks (S 5 · M 7 · L 6)
+Remaining GitHub surfaces in the right sidebar, composer and chat — 24 tasks (S 8 · M 9 · L 7)
 
 - ✓ [S] Put a status dot on the Checks tab — `right_sidebar.rs` — The icon also reports status when the tab is in the overflow menu.
 - ✓ [M] Show PR state, summary wording and empty/blocked states in Checks — `checks_panel.rs` — A missing GitHub origin, a failed lookup and an empty result have distinct states.
@@ -607,15 +607,21 @@ Remaining GitHub surfaces in the right sidebar, composer and chat — 18 tasks (
 - ✓ [M] Name the conflicting files of a PR and resolve them with AI — `checks_panel/conflicts.rs`, `comparison/conflicts.rs` — With the commits behind the base, the age of the known base and a Fetch button. Git 2.38 or newer finds the files without touching the checkout.
 - ✓ [S] Create a PR from the Checks panel — `checks_panel.rs`, `review/create_pull.rs` — The same button and form as in Source Control.
 - ✓ [S] Offer Delete workspace after the merge — `checks_panel.rs` — For a linked worktree at the merged commit. It opens the existing dialog.
-- ✓ [L] Create PRs from Source Control with Push & Create and link/unlink — `review/create_pull.rs`, `pulls/create.rs`, `checks_panel/link.rs` — Source Control pushes the branch when needed and creates the PR. The Checks panel links the workspace to an existing PR of the origin repository by number or URL, or unlinks it, and the card and Source Control follow.
+- ✓ [L] Create PRs from Source Control with Push & Create and link/unlink — `review/create_pull.rs`, `pulls/create.rs`, `checks_panel/link.rs` — Source Control pushes the branch when needed and creates the PR. The Checks panel links the workspace to an existing PR of the origin or upstream repository by number or URL, or unlinks it, and the card and Source Control follow.
+- ✓ [L] Work from a fork whose original project is `upstream` — `github/sidebar/upstream.rs`, `github/push_create.rs`, `pulls/create.rs`, `checks_panel.rs` — The branch's PR in upstream shows on the card and in Checks, can be linked, and can be created there. The form names the repository. Only origin is pushed to. Not yet tried against the real GitHub.
 - ✓ [M] Inspect PR checks for the selected attached checkout in a folder workspace — `right_sidebar/folder.rs`, `checks_panel.rs`.
 - ✓ [L] Preview a GitHub issue or PR in Create workspace by number or URL and confirm cross-repository use — `creation/lookup.rs`. Only origin or upstream can supply a PR checkout.
 - ✓ [S] Warn about fork PR push permissions on the worktree form — `creation/source.rs`.
+- [M] Push to a contributor's fork — Ruca warns about push permissions on the worktree form. The remote and the push target for the fork are missing.
 - ✓ [S] Offer a remote base fetch before creating a workspace and identify a cached fallback — `creation/source.rs`. The fetch begins while the dialog is open. Orca fetches without being asked, Ruca only with this box or Keep local main up to date.
 - ✓ [M] Show opened-PR and CI lines in chat — `chat/github_links.rs`, `ruca-sessions/chat/opened_pulls.rs` — One line per pull request that a Claude or Codex turn opened with `gh pr create`, with its current checks.
 - ✓ [M] Show selected issue and review links and a matching branch PR on the browser New Tab page — `browser/landing.rs`.
 - ✓ [M] Show link previews for GitHub links in chat — `chat/github_links.rs` — Hover or focus an issue or PR link to see its card.
 - ✓ [M] Add GitHub and GitLab CLI cards to an Integrations page — `settings/integrations.rs` — The Integrations pane shows installed CLI paths and selected account names.
+- ✓ [M] Use the sign-in of the GitHub CLI in the window — `accounts/gh_sign_in.rs`, `accounts/gh_login.rs` — A chosen account comes first, then `GH_TOKEN` or `GITHUB_TOKEN`, then the active login of `gh`. The token stays in memory. Agents and paired devices do not get it. Not yet tried with a real keychain.
+- ✓ [S] Choose the GitHub sign-in for all projects or one in Integrations — `settings/github_sign_in.rs` — A chosen login also serves the `ruca` command.
+- ✓ [S] Say Connected in the welcome only once GitHub took the sign-in — `onboarding.rs`
+- ✓ [S] Keep a chosen GitHub CLI login through an upgrade — `accounts/gh_login.rs` — Only for a `gh` at the same place that nobody else can change.
 - ◐ [L] Show and create GitHub pull request stacks — `pulls/stack.rs`, `pulls/create/stack.rs` — The page and Checks list a registered stack with state and checks. The form offers the open pull request a branch builds on as the base and adds the new one above it. Merging a stack, rebasing it, and adding an existing pull request to one remain on GitHub.
 
 ### 34. GitHub Projects and GitLab
