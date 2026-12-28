@@ -2095,6 +2095,11 @@ fn an_interrupted_worktree_leaves_no_folder_branch_or_lock() {
             unsafe {
                 let made = libc::openpty(&mut ours, &mut its, none, none.cast(), none.cast());
                 assert_eq!(made, 0);
+                // Nobody reads what is echoed, and macOS lets the command end only after that.
+                let mut mode = std::mem::zeroed();
+                assert_eq!(libc::tcgetattr(its, &mut mode), 0);
+                mode.c_lflag &= !libc::ECHO;
+                assert_eq!(libc::tcsetattr(its, libc::TCSANOW, &mode), 0);
                 keys = Some(fs::File::from_raw_fd(ours));
                 cmd.stdin(fs::File::from_raw_fd(its)).pre_exec(|| {
                     if libc::setsid() < 0 || libc::ioctl(0, libc::TIOCSCTTY as _, 0) < 0 {
