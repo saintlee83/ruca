@@ -2272,6 +2272,7 @@ impl Desktop {
                     links,
                     others: &others,
                     fork_agents,
+                    layout: None,
                     chat: crate::chat::cli::Place {
                         sessions: &self.sessions,
                         workspace: chat_workspace,
@@ -2287,6 +2288,12 @@ impl Desktop {
                     self.start_session(ui.ctx(), path, vec![], Some((pane, down)));
                 }
                 Some((pane, Action::Stop)) => self.close_pane(&path, pane),
+                Some((pane, Action::Move(to))) => {
+                    if let Some(tabs) = self.benches.get_mut(&path) {
+                        tabs.move_by_menu(index, pane, to);
+                        ui.ctx().request_repaint();
+                    }
+                }
                 Some((pane, Action::SwitchChat)) => {
                     self.switch_terminal_view(ui.ctx(), &path, index, pane)
                 }

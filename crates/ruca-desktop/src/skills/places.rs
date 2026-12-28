@@ -1,13 +1,12 @@
 //! Where each agent looks for skills: the one list of these folders, for the Skills page, Manage
 //! installs and the `/` list of a chat. The rules are those of Claude Code 2.1.358, Codex 0.180,
 //! Copilot 1.0.129, OpenCode 1.19.6 and Gemini CLI 0.74.1, tried out.
-// shortcut: folders that an agent's own settings add (`skillDirectories` and `COPILOT_SKILLS_DIRS`
-// of Copilot, `skills.paths` of OpenCode) and Gemini's extensions are not known here, read them
-// when somebody misses skills from there.
+//! Folders that an agent's own settings add are in `named`.
 use super::codex_plugins::{MAX_DEPTH, main_checkout};
-use ruca_sessions::chat::Provider;
+use ruca_sessions::chat::{Provider, shell_env};
 use ruca_workspace::{canonical_path, simplified_path, skill_copy::Place};
 use std::collections::BTreeSet;
+use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
 /// The agents that read skills, in the order they are named.
@@ -47,17 +46,29 @@ pub(crate) struct Own {
     pub(super) open_code: Option<PathBuf>,
     /// What Gemini takes for the home folder.
     pub(super) gemini: Option<PathBuf>,
+    /// `COPILOT_SKILLS_DIRS`: more folders, with commas between them.
+    pub(super) copilot_skills: Option<String>,
+    /// `OPENCODE_CONFIG`, one more file of settings, and `OPENCODE_CONFIG_CONTENT`, their text.
+    pub(super) open_code_file: Option<PathBuf>,
+    pub(super) open_code_given: Option<String>,
+}
+
+/// The value that an agent of a chat finds in `name`: one lent from the login shell goes before
+/// that of this process.
+pub(super) fn variable(name: &str) -> Option<OsString> {
+    shell_env::lent(name).or_else(|| std::env::var_os(name))
 }
 
 impl Own {
     /// To be asked on the window's thread, where a test has its own home folder.
     pub fn found() -> Self {
-        let moved = |variable| {
+        let moved = |name| {
             (!cfg!(test))
-                .then(|| std::env::var_os(variable).map(PathBuf::from))
+                .then(|| variable(name).map(PathBuf::from))
                 .flatten()
                 .filter(|folder| !folder.as_os_str().is_empty())
         };
+        let text = |name| moved(name)?.into_os_string().into_string().ok();
         Self {
             home: crate::terminal::home_folder(None, ""),
             claude: moved("CLAUDE_CONFIG_DIR"),
@@ -66,6 +77,9 @@ impl Own {
             config: moved("XDG_CONFIG_HOME"),
             open_code: moved("OPENCODE_CONFIG_DIR"),
             gemini: moved("GEMINI_CLI_HOME"),
+            copilot_skills: text("COPILOT_SKILLS_DIRS"),
+            open_code_file: moved("OPENCODE_CONFIG"),
+            open_code_given: text("OPENCODE_CONFIG_CONTENT"),
         }
     }
 
@@ -263,9 +277,9 @@ fn confined(level: &Path, folder: &'static str) -> Place {
 pub(super) struct Project {
     pub levels: Vec<PathBuf>,
     /// They are in a repository, which can also begin at the home folder or above it.
-    repository: bool,
+    pub repository: bool,
     /// The next folder above them is the home folder, or the workspace is that.
-    home: bool,
+    pub home: bool,
 }
 
 impl Project {

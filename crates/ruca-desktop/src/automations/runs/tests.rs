@@ -493,14 +493,13 @@ fn listed(h: &mut Window, project: &Path) {
 #[cfg(unix)]
 #[test]
 fn the_editor_offers_new_run_and_reopens_it_with_its_project_and_base() -> io::Result<()> {
-    use std::os::unix::fs::PermissionsExt;
     let root = tempfile::tempdir()?;
     let (mut app, project) = with_git(root.path())?;
     git(&project.path, &["branch", "release"]);
     let bin = root.path().join("bin");
     fs::create_dir(&bin)?;
     fs::write(bin.join("codex"), "#!/bin/sh\nexit 7\n")?;
-    fs::set_permissions(bin.join("codex"), fs::Permissions::from_mode(0o755))?;
+    crate::program::executable(bin.join("codex"))?;
     app.installed_agents = ruca_terminal::agents::installed_on(bin.as_os_str());
     let mut h = view(app, 1280.);
     // A Modal's row takes pointer presses, not accessibility clicks.

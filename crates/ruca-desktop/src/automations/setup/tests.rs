@@ -15,7 +15,6 @@ use ruca_sessions::{
 use rusqlite::{Connection, params};
 use std::{
     fs, io,
-    os::unix::fs::PermissionsExt,
     path::{Path, PathBuf},
     process::Command,
     time::{Duration, Instant},
@@ -57,7 +56,7 @@ fn window(root: &Path, script: &str) -> io::Result<(Window, PathBuf, Schedule)> 
     commit(&repo, Some(script));
     let agent = bin.join("codex");
     fs::write(&agent, "#!/bin/sh\nexit 7\n")?;
-    fs::set_permissions(&agent, fs::Permissions::from_mode(0o755))?;
+    crate::program::executable(&agent)?;
     let store = ruca_workspace::Store::new(root.join("profile"));
     store.add(&repo)?;
     let mut app = Desktop::new(store)?;

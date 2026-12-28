@@ -169,8 +169,9 @@ impl Graph {
         let goes_on = self.goes_on();
         let (rows, listed) = (&self.page.rows, &self.listed);
         let shown = &listed.shown;
+        let most = (listed.lanes.min(LANES) as f32 * LANE + 12.0).max(50.0);
         let lane_width = if wanted.is_empty() {
-            (listed.lanes.min(LANES) as f32 * LANE + 12.0).max(50.0)
+            *self.lanes.get_or_insert(most)
         } else {
             0.0
         };
@@ -205,6 +206,20 @@ impl Graph {
                 );
             }
             x += space;
+        }
+
+        if lane_width > 0.0 {
+            let left = header.left() + branch - self.offset.x;
+            let column =
+                Rect::from_min_size(pos2(left, header.top()), vec2(lane_width, header.height()));
+            let label = "Resize graph column";
+            // A list that was read again can have fewer lanes than there is room for.
+            let most = most.max(lane_width);
+            let asked = controls::column_edge(&titles, column, 4.0, label, 50.0..=most);
+            if let Some(asked) = asked {
+                self.lanes = Some(asked.clamp(50.0, most));
+                ui.ctx().request_repaint();
+            }
         }
 
         let fill = RowFill {

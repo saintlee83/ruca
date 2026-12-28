@@ -573,6 +573,44 @@ fn manual_drag_reorders_bot_ids_without_moving_the_workspaces_or_opening_a_chat(
 }
 
 #[test]
+fn a_bot_moves_past_its_neighbour_by_its_menu_without_the_pointer() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let (mut h, _, _, one, two) = setup(root.path())?;
+    let prefs = &mut h.state_mut().settings.bots;
+    prefs.sort = Sort::Manual;
+    prefs.order = vec![one, two];
+    h.run_steps(3);
+    let menu = |h: &mut Window| {
+        h.key_press_modifiers(egui::Modifiers::SHIFT, egui::Key::F10);
+        h.run_steps(4);
+    };
+    h.get_by_label("Zebra").focus();
+    h.run_steps(3);
+    menu(&mut h);
+    let up = h.get_by_label("Move up").accesskit_node().is_disabled();
+    assert!(up, "the first one is as high as it can be");
+    h.get_by_label("Move down").focus();
+    h.run_steps(2);
+    h.key_press(egui::Key::Enter);
+    h.run_steps(4);
+    assert_eq!(h.state().settings.bots.order, [two, one]);
+    // The row still has the keyboard.
+    menu(&mut h);
+    h.get_by_label("Move up").focus();
+    h.run_steps(2);
+    h.key_press(egui::Key::Enter);
+    h.run_steps(4);
+    assert_eq!(h.state().settings.bots.order, [one, two]);
+    // An order that Ruca makes is not changed by hand.
+    h.state_mut().settings.bots.sort = Sort::Name;
+    h.run_steps(3);
+    menu(&mut h);
+    h.get_by_label("Rename…");
+    assert!(h.query_by_label("Move up").is_none());
+    Ok(())
+}
+
+#[test]
 fn an_at_pick_only_selects_the_local_bot_and_leaves_an_unsent_draft() -> io::Result<()> {
     let root = tempfile::tempdir()?;
     let (mut h, a, _, _, _) = setup(root.path())?;

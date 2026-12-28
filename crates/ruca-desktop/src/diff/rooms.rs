@@ -2,13 +2,16 @@
 //! threads of a pull request.
 use super::{DiffView, Position, pictures::Pictures, projection::Shown};
 use eframe::egui::Rect;
+use std::sync::Arc;
 
 /// What is to stand below a line, by the number the page knows it by.
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 pub(crate) struct Card {
     pub key: u64,
     /// The line it belongs to. Below the header without one, or if the patch does not have it.
     pub under: Option<Position>,
+    /// Its texts, one after the other, as Find searches them.
+    pub(super) said: Arc<[String]>,
     /// As it was last drawn.
     pub(super) drawn: Option<f32>,
 }
@@ -18,8 +21,14 @@ impl Card {
         Self {
             key,
             under,
+            said: Arc::default(),
             drawn: None,
         }
+    }
+
+    pub fn saying(mut self, said: impl Iterator<Item = String>) -> Self {
+        self.said = said.collect();
+        self
     }
 
     /// Its height, or a guess before it was drawn.
@@ -70,7 +79,7 @@ impl DiffView {
             .map(|card| {
                 let line = card.under.and_then(place);
                 Room {
-                    card: *card,
+                    card: card.clone(),
                     line: line.unwrap_or(0),
                     placed: line.is_some(),
                     band: None,
@@ -78,6 +87,13 @@ impl DiffView {
             })
             .collect();
         self.invalidate_layout();
+    }
+
+    /// How far down a card was laid out.
+    pub(super) fn card_top(&self, key: u64) -> Option<f32> {
+        let rooms = &self.shown.as_ref()?.rooms;
+        let (at, _) = (rooms.iter()).find(|(_, room)| self.rooms[*room].card.key == key)?;
+        self.top_of(*at)
     }
 
     /// Whether something stands between this line and the next.

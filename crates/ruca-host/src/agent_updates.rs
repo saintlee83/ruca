@@ -414,7 +414,7 @@ update) echo once >> "$root/runs"
 esac
 "#,
         )?;
-        fs::set_permissions(&exe, fs::Permissions::from_mode(0o700))?;
+        crate::program::executable(&exe)?;
         let empty = vec![];
         let service = Service::open(
             &[],

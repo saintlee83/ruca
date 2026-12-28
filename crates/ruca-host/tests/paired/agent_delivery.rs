@@ -91,7 +91,7 @@ else
 fi
 "#,
             )?;
-            fs::set_permissions(&provider, fs::Permissions::from_mode(0o700))?;
+            crate::program::executable(&provider)?;
             Store::new(profile.clone()).add_as(&work, ProjectKind::Folder)?;
             let chats = ruca_sessions::Store::at(&profile)?.chats()?;
             let chat = chats.create(&work, Provider::Claude)?;

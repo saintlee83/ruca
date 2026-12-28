@@ -4,6 +4,8 @@ use std::{
     io::{self, Read},
     path::Path,
     process::Stdio,
+    sync::atomic::{AtomicBool, Ordering},
+    time::Duration,
 };
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
@@ -89,7 +91,16 @@ pub(crate) fn bounded_output(mut git: std::process::Command) -> io::Result<Chang
 }
 
 pub(crate) fn output_up_to(git: &mut std::process::Command, limit: usize) -> io::Result<Changes> {
-    let (bytes, truncated) = bounded_bytes(git, limit)?;
+    output_until(git, limit, None)
+}
+
+/// The same, until `stop` is set, which ends Git.
+pub(crate) fn output_until(
+    git: &mut std::process::Command,
+    limit: usize,
+    stop: Option<&AtomicBool>,
+) -> io::Result<Changes> {
+    let (bytes, truncated) = bytes_until(git, limit, stop)?;
     Ok(Changes {
         text: String::from_utf8_lossy(&bytes).into_owned(),
         truncated,
@@ -101,6 +112,14 @@ pub(crate) fn bounded_bytes(
     git: &mut std::process::Command,
     limit: usize,
 ) -> io::Result<(Vec<u8>, bool)> {
+    bytes_until(git, limit, None)
+}
+
+fn bytes_until(
+    git: &mut std::process::Command,
+    limit: usize,
+    stop: Option<&AtomicBool>,
+) -> io::Result<(Vec<u8>, bool)> {
     let mut child = git.stdout(Stdio::piped()).stderr(Stdio::piped()).spawn()?;
     // Read beside the output: Git waits when either pipe is full.
     let mut stderr = child.stderr.take().unwrap();
@@ -110,17 +129,40 @@ pub(crate) fn bounded_bytes(
         text
     });
     let mut bytes = Vec::new();
-    let read = child
-        .stdout
-        .take()
-        .unwrap()
-        .take((limit + 1) as u64)
-        .read_to_end(&mut bytes);
+    let mut stdout = child.stdout.take().unwrap().take((limit + 1) as u64);
+    let read = match stop {
+        None => stdout.read_to_end(&mut bytes),
+        // Git can think for long before it says anything, and only its end ends the reading then.
+        Some(stop) => {
+            let done = AtomicBool::new(false);
+            std::thread::scope(|scope| {
+                let watch = scope.spawn(|| {
+                    while !done.load(Ordering::Relaxed) {
+                        if stop.load(Ordering::Relaxed) {
+                            let _ = child.kill();
+                            return;
+                        }
+                        std::thread::park_timeout(Duration::from_millis(20));
+                    }
+                });
+                let read = stdout.read_to_end(&mut bytes);
+                done.store(true, Ordering::Relaxed);
+                watch.thread().unpark();
+                read
+            })
+        }
+    };
     let truncated = bytes.len() > limit;
     if read.is_err() || truncated {
         let _ = child.kill();
     }
     let status = child.wait()?;
+    if stop.is_some_and(|stop| stop.load(Ordering::Relaxed)) {
+        return Err(io::Error::new(
+            io::ErrorKind::Interrupted,
+            "Stopped, as nobody waits for this any more.",
+        ));
+    }
     read?;
     if !truncated && !status.success() {
         crate::git::checked(std::process::Output {
@@ -131,4 +173,31 @@ pub(crate) fn bounded_bytes(
     }
     bytes.truncate(limit);
     Ok((bytes, truncated))
+}
+
+#[cfg(all(test, unix))]
+mod stop_tests {
+    use super::*;
+
+    #[test]
+    fn a_program_that_says_nothing_ends_once_nobody_waits_for_it() {
+        let stop = AtomicBool::new(false);
+        let mut silent = std::process::Command::new("sleep");
+        let began = std::time::Instant::now();
+        let read = std::thread::scope(|scope| {
+            scope.spawn(|| {
+                std::thread::sleep(Duration::from_millis(100));
+                stop.store(true, Ordering::Relaxed);
+            });
+            output_until(silent.arg("600"), 100, Some(&stop))
+        });
+        let error = read.err().unwrap();
+        assert_eq!(error.kind(), io::ErrorKind::Interrupted);
+        assert!(began.elapsed() < Duration::from_secs(60));
+        // What ends by itself is read as before.
+        stop.store(false, Ordering::Relaxed);
+        let mut says = std::process::Command::new("echo");
+        let read = output_until(says.arg("some text"), 4, Some(&stop)).unwrap();
+        assert!(read.truncated && read.text == "some");
+    }
 }

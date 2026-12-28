@@ -175,7 +175,7 @@ async fn changed_approved_program_and_unrelated_session_ids_cannot_start_a_termi
     catalog.add_as(root, ProjectKind::Folder)?;
     let program = bin.path().join("approved-tool");
     fs::write(&program, "#!/bin/sh\nexit 0\n")?;
-    fs::set_permissions(&program, fs::Permissions::from_mode(0o700))?;
+    crate::program::executable(&program)?;
     let link = home.path().join("runtime.link");
     let _host = start(
         home.path(),
@@ -249,7 +249,6 @@ async fn changed_approved_program_and_unrelated_session_ids_cannot_start_a_termi
 
 #[test]
 fn approved_program_must_be_outside_the_worktree_and_other_file_mutation_grants() -> Result<()> {
-    use std::os::unix::fs::PermissionsExt;
     let home = tempdir()?;
     let workspace = tempdir()?;
     let writable = tempdir()?;
@@ -261,7 +260,7 @@ fn approved_program_must_be_outside_the_worktree_and_other_file_mutation_grants(
     for root in [workspace.path(), writable.path()] {
         let program = root.join("tool");
         fs::write(&program, "#!/bin/sh\nexit 0\n")?;
-        fs::set_permissions(&program, fs::Permissions::from_mode(0o700))?;
+        crate::program::executable(&program)?;
         let mut child = Host(
             Command::new(env!("CARGO_BIN_EXE_ruca-host"))
                 .env("RUCA_HOME", home.path())
@@ -301,7 +300,6 @@ async fn agent_launch_and_replay_use_only_the_preselected_executable_and_argumen
         RuntimeRequest,
         agents::{Command as Agent, Surface, Target, TargetKind},
     };
-    use std::os::unix::fs::PermissionsExt;
     let temp = tempdir()?;
     let dir = temp.path().canonicalize()?;
     let root = dir.join("checkout");
@@ -315,7 +313,7 @@ async fn agent_launch_and_replay_use_only_the_preselected_executable_and_argumen
         &program,
         "#!/bin/sh\nprintf 'once\\n' >> count\nprintf 'fixture ready\\n'\nIFS= read -r x\n",
     )?;
-    fs::set_permissions(&program, fs::Permissions::from_mode(0o700))?;
+    crate::program::executable(&program)?;
     let start_agent = |link: &Path, share: bool| {
         let mut cmd = Command::new(env!("CARGO_BIN_EXE_ruca-host"));
         cmd.arg("--terminal-program")
