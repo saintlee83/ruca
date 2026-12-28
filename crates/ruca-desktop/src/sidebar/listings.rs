@@ -400,7 +400,8 @@ impl Desktop {
         if capacity == 0 {
             return;
         }
-        let history = self.settings.view.group == super::Group::PullRequest || self.cleanup.picks();
+        let grouped = self.settings.view.group == super::Group::PullRequest;
+        let picks = self.cleanup.picks();
         let current = self.project.as_ref();
         let order = current
             .into_iter()
@@ -409,6 +410,8 @@ impl Desktop {
             let Some(row) = self.listings.get_mut(&project.path) else {
                 continue;
             };
+            // Review workspaces has linked worktrees only.
+            let history = grouped || picks && row.workspaces.iter().any(|w| !w.is_main);
             // What is being read may name other branches in a moment.
             if self.readings.running.contains_key(&project.path)
                 || self.readings.away.contains_key(&project.path)
@@ -565,6 +568,55 @@ mod tests {
         assert!(app.workspace.as_ref().unwrap().ends_with("open"));
         let other = app.projects[1].clone();
         Ok((app, other))
+    }
+
+    #[test]
+    fn what_github_said_goes_from_one_reading_to_the_next_until_a_pull_request_changes()
+    -> io::Result<()> {
+        use ruca_workspace::github::sidebar::Reviews;
+        let root = tempfile::tempdir()?;
+        // Its projects are no repositories, so GitHub is not asked.
+        let (mut app, other) = app(root.path())?;
+        let ctx = egui::Context::default();
+        let until = |app: &mut Desktop, done: &dyn Fn(&Desktop) -> bool| {
+            let deadline = Instant::now() + Duration::from_secs(60);
+            app.load_listings(&ctx);
+            while !done(app) {
+                assert!(Instant::now() < deadline);
+                std::thread::sleep(Duration::from_millis(5));
+                app.load_listings(&ctx);
+            }
+        };
+        until(&mut app, &|app| app.readings.idle());
+        let answer = |app: &mut Desktop, result: io::Result<Reviews>| {
+            let row = app.listings.get_mut(&other.path).unwrap();
+            row.pulls_job = Some(Job::start(&ctx, || result));
+            until(app, &|app| app.listings[&other.path].pulls_job.is_none());
+        };
+        let told = |app: &Desktop| {
+            let row = &app.listings[&other.path];
+            (row.answers.repo.clone(), row.pulls.unasked)
+        };
+        let mut reviews = Reviews {
+            unasked: 1,
+            ..Default::default()
+        };
+        reviews.answers.repo = "acme/app".into();
+        answer(&mut app, Ok(reviews));
+        assert_eq!(told(&app), ("acme/app".into(), 1));
+        // The worktrees are others now, so the cards are read again.
+        let shown = app.listings.get_mut(&other.path).unwrap();
+        shown.workspaces.push(row(Path::new("gone")));
+        app.listings_stale = true;
+        until(&mut app, &|app| app.readings.idle());
+        assert_eq!(app.listings[&other.path].workspaces.len(), 1);
+        assert_eq!(told(&app), ("acme/app".into(), 0));
+        // Without a connection nothing new is known.
+        answer(&mut app, Err(io::Error::other("offline")));
+        assert_eq!(told(&app), ("acme/app".into(), 0));
+        app.refresh_after_pull(&ctx, &other.path);
+        assert_eq!(told(&app), (String::new(), 0));
+        Ok(())
     }
 
     fn settle(app: &mut Desktop, ctx: &egui::Context) {

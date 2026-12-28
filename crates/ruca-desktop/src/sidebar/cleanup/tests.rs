@@ -847,10 +847,20 @@ fn a_merged_pull_request_is_said_here_as_on_the_card_and_nothing_is_chosen_for_i
 {
     use ruca_workspace::github::{
         PullRequest,
-        sidebar::{Finished, Reviews},
+        pull_details::lifecycle::Standing,
+        sidebar::{Finished, Linked, Reviews},
     };
     let root = tempfile::tempdir()?;
     let (mut h, at) = worktrees(root.path(), &["shut"])?;
+    // A project without a worktree that could go is not asked about.
+    let lone = root.path().join("lone");
+    fs::create_dir(&lone)?;
+    git(&lone, &["init", "-q", "-b", "main"])?;
+    git(&lone, &["commit", "-q", "--allow-empty", "-m", "initial"])?;
+    let app = h.state_mut();
+    let lone = app.store.add(&lone)?;
+    app.projects = app.store.list()?;
+    app.listings_stale = true;
     for name in ["topic", "shut"] {
         git(&at[name], &["commit", "-q", "--allow-empty", "-m", name])?;
     }
@@ -866,6 +876,11 @@ fn a_merged_pull_request_is_said_here_as_on_the_card_and_nothing_is_chosen_for_i
                 row.with_history && row.pulls_job.is_none() && row.pulls_at.is_some()
             })
     });
+    until(&mut h, |h| {
+        let listing = h.state().listings.get(&lone.path);
+        listing.is_some_and(|row| row.pulls_job.is_none() && row.pulls_at.is_some())
+    });
+    assert!(!h.state().listings[&lone.path].with_history);
     assert!(row(&h, "topic").facts.contains("Not merged into main"));
     let head = |h: &Window, title: &str| row(h, title).read().unwrap().head.clone();
     let ended = |number, name: &str, commit, merged| Finished {
@@ -906,6 +921,33 @@ fn a_merged_pull_request_is_said_here_as_on_the_card_and_nothing_is_chosen_for_i
     for finished in [vec![ended(1, "topic", "0".repeat(40), true)], vec![]] {
         known(&mut h, finished);
         assert!(facts(&h, "topic").contains("Not merged into main"));
+    }
+    // One that the user linked holds for its last commit only, whatever its branch was called.
+    let commit = head(&h, "topic");
+    let link = ruca_workspace::workspace_meta::PullLink {
+        repo: "acme/app".into(),
+        number: 7,
+        ..Default::default()
+    };
+    let notes = &mut h.state_mut().metadata;
+    notes.entry(at["topic"].clone()).or_default().pull = Some(link);
+    for (commit, fact) in [
+        ("0".repeat(40), "Not merged into main"),
+        (commit, "Pull request merged"),
+    ] {
+        let linked = Linked {
+            pull: ended(7, "elsewhere", String::new(), true).pull,
+            commit: Some(commit),
+            standing: Standing::Merged,
+        };
+        let row = h.state_mut().listings.get_mut(&project.path).unwrap();
+        row.pulls = Reviews {
+            linked: vec![linked],
+            ..Default::default()
+        }
+        .into();
+        h.run_steps(2);
+        assert!(facts(&h, "topic").contains(fact));
     }
     Ok(())
 }

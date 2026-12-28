@@ -74,7 +74,7 @@ struct Row {
     /// Why it cannot be chosen.
     blocked: Option<String>,
     evidence: Option<Result<Evidence, String>>,
-    /// Its card is under Done, as GitHub merged its pull request.
+    /// Its card is under Done, and the merged pull request ended with the commit it is at.
     done: bool,
     /// None until it is measured.
     size: Option<Result<Size, String>>,
@@ -517,11 +517,14 @@ impl Desktop {
                 continue;
             };
             let link = self.listed(&row.project).1.get(&row.path);
+            let listing = self.listings.get(&row.project.path);
             let done = ReviewGroup::of(
                 (evidence.branch.as_deref(), Some(&evidence.head)),
-                self.listings.get(&row.project.path),
+                listing,
                 link.and_then(|meta| meta.pull.as_ref()),
-            ) == ReviewGroup::Done;
+            ) == ReviewGroup::Done
+                // A linked one puts the card there whatever was committed after it.
+                && listing.is_some_and(|row| row.pulls.merged(&evidence.head));
             if std::mem::replace(&mut row.done, done) != done {
                 row.describe();
             }

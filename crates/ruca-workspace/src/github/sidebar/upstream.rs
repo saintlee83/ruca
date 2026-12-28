@@ -135,7 +135,11 @@ pub(super) fn read(
         found
             .badges
             .extend(badges::badge(live).map(|badge| (*number, badge)));
-        found.linked.push(Linked { pull, standing });
+        found.linked.push(Linked {
+            pull,
+            commit: live["headRefOid"].as_str().map(str::to_owned),
+            standing,
+        });
     }
     Ok((found, answered))
 }

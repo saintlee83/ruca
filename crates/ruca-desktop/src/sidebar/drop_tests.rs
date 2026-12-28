@@ -991,6 +991,7 @@ fn a_linked_pull_request_decides_the_section_and_an_unlinked_one_does_not() -> i
     };
     let linked = |number, standing| Linked {
         pull: pull(number, "elsewhere"),
+        commit: None,
         standing,
     };
     row.pulls = ruca_workspace::github::sidebar::Reviews {

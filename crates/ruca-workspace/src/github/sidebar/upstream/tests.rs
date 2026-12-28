@@ -95,6 +95,7 @@ fn one_question_finds_the_forks_branches_and_linked_ones_in_the_original_project
         .map(|l| (l.pull.number, l.standing))
         .collect();
     assert_eq!(standing, [(8, Standing::Draft), (9, Standing::Merged)]);
+    assert_eq!(there.linked[1].commit, Some("a".repeat(40)));
     assert_eq!(
         (&*there.seen.open, &*there.seen.closed),
         (&[12, 8][..], &[5, 6, 33, 9][..])

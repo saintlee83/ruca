@@ -45,7 +45,8 @@ pub struct Reviews {
 /// that not every reading asks for them.
 #[derive(Clone, Default)]
 pub struct Answers {
-    repo: String,
+    /// Whose branches these are, as `owner/name`.
+    pub repo: String,
     of: BTreeMap<String, Answer>,
 }
 
@@ -62,6 +63,18 @@ impl Reviews {
     pub fn each(&self) -> impl Iterator<Item = &Self> {
         self.upstream.as_deref().into_iter().chain([self])
     }
+
+    /// Whether a pull request was merged that ended with exactly `commit`.
+    pub fn merged(&self, commit: &str) -> bool {
+        self.each().any(|reviews| {
+            let mut ended = reviews.finished.iter();
+            let mut linked = reviews.linked.iter();
+            ended.any(|row| row.merged && row.commit == commit)
+                || linked.any(|row| {
+                    row.standing == Standing::Merged && row.commit.as_deref() == Some(commit)
+                })
+        })
+    }
 }
 
 /// Every pull request the same reads returned, forks included.
@@ -75,6 +88,8 @@ pub struct Seen {
 
 pub struct Linked {
     pub pull: PullRequest,
+    /// The commit it is at, or ended with.
+    pub commit: Option<String>,
     pub standing: Standing,
 }
 
@@ -376,6 +391,7 @@ fn read(
                 requests.push((pull.number, pull.head.sha.clone()));
             }
             others.push(Linked {
+                commit: pull.head.sha.clone(),
                 pull: pull.into(),
                 standing: header.standing(),
             });
@@ -807,6 +823,7 @@ mod tests {
         assert_eq!(rows.linked.len(), 1);
         assert_eq!(rows.linked[0].pull.number, 4);
         assert_eq!(rows.linked[0].standing, Standing::Merged);
+        assert!(rows.merged(&sha) && !rows.merged(&"b".repeat(40)));
         assert_eq!((rows.seen.open, rows.seen.closed), (vec![1], vec![4]));
 
         // One behind a page that could not be read is open all the same.
