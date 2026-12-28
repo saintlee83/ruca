@@ -722,7 +722,8 @@ fn a_marked_message_out_of_sight_keeps_the_mark_until_the_newest_is_asked_for() 
         h.run(4, vec![key]);
     };
     press(&mut h, Modifiers::SHIFT, Key::Tab);
-    assert!(h.chat.walk.on(25, 1));
+    let answer = crate::chat::steers::answer_part(0);
+    assert!(h.chat.walk.on(25, answer));
     press(&mut h, Modifiers::NONE, Key::Home);
     assert!(h.chat.walk.on(1, 0));
     let focus = h.ctx.memory(|m| m.focused());
@@ -752,7 +753,7 @@ fn a_marked_message_out_of_sight_keeps_the_mark_until_the_newest_is_asked_for() 
     }
     h.run(8, vec![]);
     assert!(h.chat.transcript.follows());
-    assert!(h.chat.walk.on(25, 1));
+    assert!(h.chat.walk.on(25, answer));
     Ok(())
 }
 

@@ -182,3 +182,59 @@ fn a_message_kept_from_a_running_turn_returns_and_old_notices_are_no_news() -> i
     assert_eq!(h.state().composer(), "One more");
     Ok(())
 }
+
+#[test]
+fn find_goes_through_what_the_agent_decided_folded_and_open() -> io::Result<()> {
+    let f = Fixture::new(Provider::Claude)?;
+    let steps = [
+        step("Ran", "make"),
+        notice(
+            Notice::Decided,
+            "Claude switched models",
+            "needle a → needle b",
+        ),
+        step("Ran", "a needle that is not looked for"),
+        notice(Notice::Warned, "Claude warning", "One more\u{202e}needle"),
+    ];
+    ended(
+        &f,
+        "Third question",
+        ("The last needle", None),
+        &steps,
+        false,
+    );
+    let mut h = f.window();
+    h.run_steps(2);
+    h.state_mut().open_find();
+    h.run_steps(2);
+    let typed = egui::Event::Text("needle".into());
+    h.input_mut().events.push(typed);
+    let warning = crate::theme::palette(&h.ctx).status_warning;
+    let mut rows = vec![];
+    for open in [false, true] {
+        if open {
+            let turn = h.state().turns[2].number;
+            h.state_mut().unfolded.insert(turn);
+        }
+        let mut at = vec![];
+        for n in 1..=4 {
+            let place = format!("{n}/4");
+            wait(&mut h, |h| h.query_by_label(&place).is_some());
+            h.run_steps(4);
+            let shapes = h.output().shapes.iter();
+            let marked = shapes.filter_map(|shape| match &shape.shape {
+                egui::Shape::Rect(rect) if rect.stroke.color == warning => Some(rect.rect),
+                _ => None,
+            });
+            let marked: Vec<_> = marked.collect();
+            assert_eq!(marked.len(), 1, "{place}, open: {open}");
+            at.push(marked[0].center());
+            h.key_press(egui::Key::Enter);
+        }
+        assert!(at[0].x < at[1].x && at[0].y == at[1].y, "{at:?}");
+        assert!(at[1].y < at[2].y && at[2].y < at[3].y, "{at:?}");
+        rows.push(at);
+    }
+    assert!(rows[0] != rows[1], "the turn did not open");
+    Ok(())
+}

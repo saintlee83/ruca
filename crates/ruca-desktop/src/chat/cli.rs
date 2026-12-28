@@ -312,6 +312,8 @@ impl View {
                         action: &mut self.file,
                         pictures: &mut self.pictures,
                         assets,
+                        find: &mut self.find,
+                        notices: (steers::notices_part(index), piece.steps.start),
                     }
                     .between(ui, piece.steps.clone(), running, whole);
                     let at = (t.session, piece.steps.start);
