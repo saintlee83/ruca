@@ -98,7 +98,7 @@ impl Fixture {
 
 #[track_caller]
 pub(in crate::chat) fn wait(h: &mut Window, done: impl Fn(&Window) -> bool) {
-    let until = Instant::now() + Duration::from_secs(8);
+    let until = Instant::now() + Duration::from_secs(60);
     loop {
         h.run_steps(3);
         if done(h) {

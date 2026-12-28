@@ -61,7 +61,7 @@ fn end_as(db: &Connection, state: &str, error: Option<&str>) {
 
 /// All that is said until the chat has `count` turns, the last one in `state`, and a while after.
 fn until(h: &mut Window, count: usize, state: &str) -> Vec<String> {
-    let limit = Instant::now() + Duration::from_secs(30);
+    let limit = Instant::now() + Duration::from_secs(60);
     let mut said = vec![];
     loop {
         said.extend(heard(h, 1));

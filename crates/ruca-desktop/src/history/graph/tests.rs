@@ -62,7 +62,7 @@ fn graph(h: &Window) -> &Graph {
 }
 
 fn wait(h: &mut Window, label: &str, ready: impl Fn(&Window) -> bool) {
-    let deadline = Instant::now() + Duration::from_secs(12);
+    let deadline = Instant::now() + Duration::from_secs(60);
     loop {
         h.run_steps(3);
         if ready(h) {

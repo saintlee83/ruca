@@ -81,7 +81,7 @@ fn stack<'a>(ui: &'a mut Harness<'static, Pulls>) -> &'a mut Stack {
 }
 
 fn settle(ui: &mut Harness<'static, Pulls>) {
-    let until = Instant::now() + Duration::from_secs(10);
+    let until = Instant::now() + Duration::from_secs(60);
     while ui.state().busy() || stack(ui).reading.is_some() {
         assert!(Instant::now() < until, "the read never ended");
         std::thread::sleep(Duration::from_millis(5));

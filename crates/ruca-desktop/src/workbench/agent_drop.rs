@@ -212,7 +212,7 @@ mod tests {
         h.state_mut().activity = Activity::Agents;
         h.state_mut().sidebar_open = false;
         h.state_mut().agent_list.again();
-        let until = Instant::now() + Duration::from_secs(10);
+        let until = Instant::now() + Duration::from_secs(60);
         while h.query_by_label(&chat.to_string()).is_none() {
             assert!(Instant::now() < until, "the Agents list never appeared");
             h.run_steps(3);

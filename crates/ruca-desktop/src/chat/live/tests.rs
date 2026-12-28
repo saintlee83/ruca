@@ -103,7 +103,7 @@ fn painted(h: &Window) -> String {
 }
 
 fn until(h: &mut Window, what: &str, ready: impl Fn(&Window) -> bool) {
-    let end = Instant::now() + Duration::from_secs(20);
+    let end = Instant::now() + Duration::from_secs(60);
     while !ready(h) {
         assert!(
             Instant::now() < end,

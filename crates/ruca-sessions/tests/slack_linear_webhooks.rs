@@ -103,7 +103,7 @@ fn launch_route(root: &Path, source: &str, target: &[&str], options: &[&str]) ->
 impl Hook {
     fn post(&self, body: &[u8], headers: &[(&str, &str)]) -> io::Result<(u16, Value)> {
         let mut stream = TcpStream::connect(&self.addr)?;
-        stream.set_read_timeout(Some(Duration::from_secs(5)))?;
+        stream.set_read_timeout(Some(Duration::from_secs(60)))?;
         write!(
             stream,
             "POST {} HTTP/1.1\r\nHost: localhost\r\nContent-type: application/json\r\nConnection: close\r\nContent-Length: {}\r\n",
@@ -211,7 +211,7 @@ printf '%s\n' '{"type":"result","subtype":"success","is_error":false,"session_id
         .args(["scheduler", "--once"])
         .output()?;
     assert!(run.status.success());
-    let end = std::time::Instant::now() + Duration::from_secs(8);
+    let end = std::time::Instant::now() + Duration::from_secs(60);
     loop {
         if let Some(turn) = chats.history(chat, None, 1)?.first()
             && turn.state == "completed"

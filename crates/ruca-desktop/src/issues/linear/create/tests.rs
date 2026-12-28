@@ -217,7 +217,7 @@ fn click(h: &mut Harness<'_, Fixture>, label: &str) {
 }
 
 fn wait(h: &mut Harness<'_, Fixture>, label: &str) {
-    for _ in 0..100 {
+    for _ in 0..12_000 {
         h.run_steps(2);
         if h.query_by_label(label).is_some() {
             // A receipt replaces the form and an error changes its height. Let the

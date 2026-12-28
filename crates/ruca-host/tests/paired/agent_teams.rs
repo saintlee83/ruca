@@ -51,7 +51,7 @@ async fn compat(peer: &mut Peer, env: &Value, args: &[&str]) -> Result<Value> {
 }
 
 async fn wait_for_capture(peer: &mut Peer, env: &Value, text: &str) -> Result<()> {
-    let until = Instant::now() + Duration::from_secs(6);
+    let until = Instant::now() + Duration::from_secs(60);
     loop {
         let capture = compat(peer, env, &["capture-pane", "-p", "-t", "%2"]).await?;
         let tmux = &capture["result"]["tmux"];

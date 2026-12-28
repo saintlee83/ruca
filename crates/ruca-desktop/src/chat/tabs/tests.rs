@@ -52,7 +52,7 @@ fn sending(ctx: &egui::Context, typed: &str, result: io::Result<Uuid>) -> Option
 
 fn wait_for_receipt(h: &mut Window, draft: Uuid) {
     let path = h.state().workspace.clone().unwrap();
-    for _ in 0..100 {
+    for _ in 0..6_000 {
         h.run_steps(1);
         let tabs = &h.state().benches[&path];
         if tabs

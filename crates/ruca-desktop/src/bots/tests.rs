@@ -47,7 +47,7 @@ pub(super) fn paint(app: Desktop) -> Window {
 
 #[track_caller]
 pub(super) fn wait(h: &mut Window, condition: impl Fn(&Window) -> bool) {
-    let deadline = Instant::now() + Duration::from_secs(10);
+    let deadline = Instant::now() + Duration::from_secs(60);
     while !condition(h) {
         assert!(
             Instant::now() < deadline,

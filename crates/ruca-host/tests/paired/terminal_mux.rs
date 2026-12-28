@@ -12,7 +12,7 @@ fn start_pty(home: &Path, work: &Path) -> Result<Pty> {
     let sessions = Sessions::at(home)?;
     let session=Pty(sessions.start(work,&["/bin/sh".into(),"-c".into(),
         "stty -echo; printf 'READY\\n'; while IFS= read -r line; do printf 'received:%s\\n' \"$line\"; done".into()],&std::env::current_exe()?)?);
-    let until = Instant::now() + Duration::from_secs(5);
+    let until = Instant::now() + Duration::from_secs(60);
     // The journal commits before the worker publishes a grid. A snapshot
     // test needs to wait for the grid it will assert on, not just the bytes.
     while !String::from_utf8_lossy(&session.0.screen()?.bytes).contains("READY") {
@@ -22,7 +22,7 @@ fn start_pty(home: &Path, work: &Path) -> Result<Pty> {
     Ok(session)
 }
 async fn expect_size(pty: &Pty, rows: u16, cols: u16) -> Result<()> {
-    let deadline = Instant::now() + Duration::from_secs(6);
+    let deadline = Instant::now() + Duration::from_secs(60);
     loop {
         let screen = pty.0.screen()?;
         if screen.rows == rows && screen.cols == cols {

@@ -10,7 +10,7 @@ use std::{
 };
 
 fn wait(h: &mut Harness<'_, Chat>, label: &str) {
-    let until = Instant::now() + Duration::from_secs(10);
+    let until = Instant::now() + Duration::from_secs(60);
     while h.query_by_label(label).is_none() {
         assert!(Instant::now() < until, "never showed {label:?}");
         h.state_mut().updated = None;

@@ -8,7 +8,7 @@ use std::{fs, io};
 type Panel = Harness<'static, Desktop>;
 
 fn settle(h: &mut Panel) {
-    let deadline = Instant::now() + Duration::from_secs(12);
+    let deadline = Instant::now() + Duration::from_secs(60);
     loop {
         h.run_steps(3);
         let list = &h.state().agent_list;

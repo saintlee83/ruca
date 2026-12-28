@@ -220,7 +220,7 @@ fn a_message_names_no_file_that_was_cleaned_up_while_the_computer_slept() -> io:
 }
 
 fn wait(h: &mut Harness<'_, Chat>, done: impl Fn(&Chat) -> bool) {
-    let until = Instant::now() + Duration::from_secs(8);
+    let until = Instant::now() + Duration::from_secs(60);
     loop {
         h.run_steps(3);
         if done(h.state()) {

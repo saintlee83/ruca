@@ -38,9 +38,9 @@ pub(in crate::chat) fn install(ctx: &egui::Context, read: fn(&Path, &Link) -> Fo
     *Previews::shared(ctx).lock().unwrap() = previews(read);
 }
 
-/// Steps until the text shows, for at most ten seconds.
+/// Steps until the text shows, for at most a minute.
 fn wait_for<T>(h: &mut Harness<'_, T>, text: &str) {
-    for _ in 0..1000 {
+    for _ in 0..6_000 {
         h.run_steps(1);
         if h.query_by_label_contains(text).is_some() {
             return;

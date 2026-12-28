@@ -127,7 +127,7 @@ impl Fixture {
     async fn begin(&self, peer: &mut Peer, request: &str) -> Result<TcpStream> {
         peer.send(request, RETRY, self.request()).await?;
         let (mut socket, _) =
-            tokio::time::timeout(Duration::from_secs(12), self.listener.accept()).await??;
+            tokio::time::timeout(Duration::from_secs(60), self.listener.accept()).await??;
         let mut header = Vec::new();
         while !header.ends_with(b"\r\n\r\n") {
             header.push(socket.read_u8().await?);

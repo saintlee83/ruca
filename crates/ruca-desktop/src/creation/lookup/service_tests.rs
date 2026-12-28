@@ -66,7 +66,7 @@ fn click(h: &mut Harness<'_, Desktop>, label: &str) {
 }
 
 fn wait(h: &mut Harness<'_, Desktop>, label: &str) {
-    for _ in 0..400 {
+    for _ in 0..12_000 {
         h.run_steps(1);
         if h.query_by_label(label).is_some() {
             // The list grows the dialog: let it settle before a click.

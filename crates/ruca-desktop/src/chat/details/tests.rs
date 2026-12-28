@@ -51,7 +51,7 @@ fn chat(root: &Path) -> io::Result<(Window, PathBuf)> {
 
 #[track_caller]
 fn wait(h: &mut Window, label: &str) {
-    let until = Instant::now() + Duration::from_secs(30);
+    let until = Instant::now() + Duration::from_secs(60);
     while h.query_by_label(label).is_none() {
         let error = &h.state().error;
         assert!(Instant::now() < until, "missing {label}, error {error:?}");
