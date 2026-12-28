@@ -81,6 +81,13 @@ fn a_line_is_copied_cut_and_pasted_without_a_selection() -> io::Result<()> {
     press(&mut h, UNDO);
     assert_eq!(shown(&h, "code.rs"), "one\n  |둘\nthree");
 
+    // Nor does a key that finds nothing to change.
+    set(&mut h, "code.rs", "on|e");
+    let before = stamp(&h);
+    press(&mut h, OUTDENT);
+    assert_eq!(shown(&h, "code.rs"), "on|e");
+    assert_eq!(stamp(&h), before, "nothing changed the text");
+
     for (before, copied, after) in [
         ("one\n  둘|\nthree", "  둘\n", "one\n|three"),
         ("one\nt|wo", "two\n", "one|"),
