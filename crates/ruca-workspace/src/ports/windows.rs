@@ -175,7 +175,7 @@ impl Scope {
         let mut path = self.root.clone();
         for name in suffix.components() {
             path.push(name);
-            if name.as_os_str().eq_ignore_ascii_case(".git")
+            if crate::spelling::is_git(name.as_os_str())
                 || self.nested.contains(&path)
                 || fs::symlink_metadata(&path).ok()?.file_attributes()
                     & FILE_ATTRIBUTE_REPARSE_POINT

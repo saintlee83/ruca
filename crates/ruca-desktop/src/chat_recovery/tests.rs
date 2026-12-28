@@ -132,6 +132,8 @@ fn the_notice_goes_by_itself_when_the_chats_open_again() -> io::Result<()> {
     assert_eq!(sessions(tmp.path())?.chats()?.list()?.len(), 1);
 
     // Nothing says that a file is somewhere else now when there was none.
+    // The window keeps its connection open, and Windows deletes no open file.
+    *chat::shared_connection(&h.ctx).lock() = Default::default();
     once_free(|| fs::remove_file(file(tmp.path())))?;
     h.state_mut().chat_recovery.met = u64::MAX;
     soon(&mut h);

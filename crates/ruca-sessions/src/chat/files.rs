@@ -186,11 +186,14 @@ impl Chats {
         self.lay(chat, id)
     }
 
-    /// The end of a message with the files `ids`, which the user stored in the chat before. They stay
+    /// The message `text` with the files `ids`, which the user stored in the chat before. They stay
     /// there when the message can't be sent, and so do their copies.
-    pub fn stored_file_notes(&self, chat: Uuid, ids: &[Uuid]) -> io::Result<String> {
+    pub fn with_stored_files(&self, chat: Uuid, text: &str, ids: &[Uuid]) -> io::Result<String> {
         if ids.is_empty() {
-            return Ok(String::new());
+            return Ok(text.to_owned());
+        }
+        if text.len() > super::PROMPT_LIMIT {
+            return Err(invalid("send a nonempty prompt up to 128 KiB"));
         }
         if ids.len() > MAX || ids.iter().collect::<HashSet<_>>().len() != ids.len() {
             return Err(invalid("Choose up to 16 different files"));
@@ -212,7 +215,7 @@ impl Chats {
             self.attachment_drafted(chat, *id)?;
         }
         let files = ids.iter().map(|id| self.lay_file(chat, *id));
-        Ok(notes(&files.collect::<io::Result<Vec<_>>>()?))
+        Ok(text.to_owned() + &notes(&files.collect::<io::Result<Vec<_>>>()?))
     }
 
     /// The copy is there whole or not at all, and takes the place of one laid before.

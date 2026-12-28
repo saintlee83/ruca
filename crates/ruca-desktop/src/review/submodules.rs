@@ -187,6 +187,24 @@ impl Modules {
         discard
     }
 
+    /// Whether it is still to be found out which rows are repositories of their own.
+    pub(super) fn looking(&self) -> bool {
+        self.identifying.is_some()
+    }
+
+    /// Takes back out of `discard` what was found to be one, or in one, after it was asked for.
+    pub(super) fn leave_out(&self, discard: &mut Discard, rows: &[Entry]) {
+        for row in rows.iter().filter(|row| !self.discardable(row)) {
+            let own = row.paths();
+            if discard.paths.iter().any(|path| own.contains(path)) {
+                let repository = self.nested_in(row).unwrap_or(&row.path);
+                discard.kept.insert(repository.clone());
+                discard.paths.retain(|path| !own.contains(path));
+                discard.modified.retain(|path| !own.contains(path));
+            }
+        }
+    }
+
     pub(super) fn disclosure(&mut self, ui: &mut Ui, key: &Key, row: Rect, x: f32) {
         let open = self.expanded.contains_key(key);
         let bounds = Rect::from_center_size(pos2(x + 6., row.center().y), vec2(18., 22.));

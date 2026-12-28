@@ -137,7 +137,7 @@ impl Pictures {
             return true;
         };
         if !self.room() {
-            toast::info(ctx, "A message can include at most four images.");
+            toast::info(ctx, super::too_many().to_string());
             return true;
         }
         let Some(read) = reader(ctx, request) else {

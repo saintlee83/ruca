@@ -1,7 +1,10 @@
 //! Publish the local catalog before starting optional network reads. A
 //! slow host cannot hold up workspace navigation, links or folder filters.
 //! Each project is read on its own, so that a disk which does not answer holds up no other.
-use super::{Desktop, Job, Listing, PULLS_FRESH, Project, ProjectKind, PullLink, Workspace, egui};
+use super::{
+    Desktop, Job, Listing, PULLS_FRESH, Project, ProjectKind, PullLink, Workspace, controls, egui,
+};
+use crate::refused_folder::explain;
 use ruca_workspace::reach;
 use std::{
     collections::{BTreeMap, VecDeque},
@@ -175,6 +178,38 @@ impl Desktop {
         }
     }
 
+    /// Says below a project's workspaces that some of them can have a pull request that is not on
+    /// their card.
+    pub(super) fn unasked_pulls(&self, ui: &mut egui::Ui, project: &Project) {
+        let settings = &self.settings;
+        if !settings.cards.pulls && settings.view.group != super::Group::PullRequest {
+            return;
+        }
+        let row = self.listings.get(&project.path);
+        // A fork and its upstream are asked about the same branches.
+        let unasked = row.and_then(|row| row.pulls.each().map(|pulls| pulls.unasked).max());
+        let unasked = unasked.unwrap_or(0);
+        if unasked == 0 {
+            return;
+        }
+        let branches = if unasked == 1 { "branch" } else { "branches" };
+        // What was not done goes first, as a narrow sidebar cuts the end off.
+        let text = format!(
+            "PRs not looked up for {unasked} {branches} of {}",
+            project.name
+        );
+        controls::strip(ui, 26.0, 0.0, |ui| {
+            ui.add_space(26.0);
+            let text = egui::RichText::new(text).size(12.0).weak();
+            let why = "Ruca asks GitHub about a limited number of branches, and stops when GitHub \
+                refuses. Checks finds the pull request of the workspace that is open.";
+            let label = ui.add(egui::Label::new(text).truncate());
+            ui.ctx()
+                .accesskit_node_builder(label.id, |node| node.set_description(why));
+            label.on_hover_text(why);
+        });
+    }
+
     /// The open pull requests Source Control can offer to open for this checkout.
     pub(crate) fn share_known_pulls(&mut self, worktree: &std::path::Path) {
         let row = self
@@ -239,7 +274,10 @@ impl Desktop {
             let store = self.store.clone();
             self.rows_job = Some((
                 project.clone(),
-                Job::start(ctx, move || store.partition_workspaces(&project)),
+                Job::start(ctx, move || {
+                    let rows = store.partition_workspaces(&project);
+                    rows.map_err(|e| explain(&project.path, e))
+                }),
             ));
         }
         // The answer can open another workspace, and a dialog may be about this one.
@@ -340,7 +378,8 @@ impl Desktop {
             let job = Job::start(ctx, move || {
                 reach::answers(&project.path)?;
                 told.store(true, Ordering::Relaxed);
-                read(&store, &project)
+                let read = read(&store, &project);
+                read.map_err(|e| explain(&project.path, e))
             });
             self.readings.start(path, job, answered);
         }
@@ -462,6 +501,45 @@ mod tests {
         let row = |name: &str| &app.listings[&PathBuf::from(name)];
         assert!(row("merged").pulls_at.is_none() && row("merged").pulls_job.is_none());
         assert!(row("other").pulls_at.is_some() && row("other").pulls_job.is_some());
+        Ok(())
+    }
+
+    #[test]
+    fn a_project_says_how_many_branches_were_not_asked_for() -> io::Result<()> {
+        use egui_kittest::kittest::Queryable;
+        let root = tempfile::tempdir()?;
+        let (mut h, _) = super::super::force_delete::tests::window(root.path())?;
+        crate::job::calm::settle(&mut h);
+        let project = h.state().project.clone().unwrap();
+        for (own, upstream, said) in [
+            (0, 0, None),
+            (3, 0, Some("3 branches")),
+            (1, 0, Some("1 branch")),
+            (2, 5, Some("5 branches")),
+        ] {
+            let row = h.state_mut().listings.get_mut(&project.path).unwrap();
+            // Not to be read again while the test looks.
+            row.pulls_at = Some(Instant::now());
+            row.pulls = ruca_workspace::github::sidebar::Reviews {
+                unasked: own,
+                upstream: Some(Box::new(ruca_workspace::github::sidebar::Reviews {
+                    unasked: upstream,
+                    ..Default::default()
+                })),
+                ..Default::default()
+            }
+            .into();
+            h.run_steps(2);
+            let shown = h.query_by_label_contains("not looked up");
+            assert_eq!(shown.is_some(), said.is_some());
+            if let Some(said) = said {
+                h.get_by_label(&format!("PRs not looked up for {said} of repo"));
+            }
+        }
+        // Cards without pull requests miss none.
+        h.state_mut().settings.cards.pulls = false;
+        h.run_steps(2);
+        assert!(h.query_by_label_contains("not looked up").is_none());
         Ok(())
     }
 

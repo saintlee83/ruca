@@ -95,7 +95,7 @@ impl Fixture {
             .map(|_| ())
     }
 
-    fn delete(&self) -> io::Result<Vec<(Uuid, PathBuf)>> {
+    fn delete(&self) -> io::Result<Vec<GoneChat>> {
         let shown = self.chats.review_bot_deletion(self.bot)?;
         self.chats.delete_bot(self.bot, &shown)
     }
@@ -262,6 +262,7 @@ fn a_bot_goes_with_all_it_holds_and_leaves_its_chats_and_the_other_bot_alone() -
         (shown.chats, shown.queued, shown.items, shown.memories),
         (3, 1, 1, 1)
     );
+    assert_eq!(shown.silent, 2);
     // The hourly one, the look around and the webhook.
     assert_eq!((shown.automations, shown.groups), (3, 1));
     let schedules = chats.schedules(Some(bot))?;
@@ -280,11 +281,11 @@ fn a_bot_goes_with_all_it_holds_and_leaves_its_chats_and_the_other_bot_alone() -
     assert!(before.len() > 12, "{before:?}");
 
     let gone = chats.delete_bot(bot, &shown)?;
-    for (_, cwd) in &gone {
+    for (_, cwd, _) in &gone {
         // As it was given, which can be a short name on Windows.
         assert_eq!(cwd.canonicalize()?, folder);
     }
-    let gone: BTreeSet<_> = gone.into_iter().map(|(chat, _)| chat).collect();
+    let gone: BTreeSet<_> = gone.into_iter().map(|(chat, ..)| chat).collect();
     assert_eq!(gone, BTreeSet::from([blank, never]));
     assert_eq!(chats.bot(bot).unwrap_err().kind(), io::ErrorKind::NotFound);
     assert!(chats.bots()?.iter().all(|row| row.id == other));
@@ -521,5 +522,22 @@ fn items_that_moved_leave_the_other_board_as_it_was_and_their_numbers_taken() ->
     let next = f.item(other, "Next")?;
     assert!(next > taken);
     chats.owner_item(other, next, None, 10)?;
+    Ok(())
+}
+
+#[test]
+fn a_chat_that_goes_with_its_bot_is_told_with_its_account() -> io::Result<()> {
+    let f = Fixture::new()?;
+    let chat = f.chats.open_bot_thread(f.bot, "Blank")?;
+    f.chats.add_account(Provider::Claude, "work", None)?;
+    f.sql(
+        "INSERT INTO chat_provider_accounts(chat,account) SELECT ?,id FROM provider_accounts",
+        [chat.to_string()],
+    );
+    let gone = f.delete()?;
+    let told = gone
+        .iter()
+        .map(|(id, _, account)| (*id, account.as_deref()));
+    assert_eq!(told.collect::<Vec<_>>(), [(chat, Some("work"))]);
     Ok(())
 }

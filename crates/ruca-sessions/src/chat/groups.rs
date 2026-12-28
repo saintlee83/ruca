@@ -618,7 +618,7 @@ impl Chats {
         tx.commit().map_err(db_err)?;
         // Each reserved turn has its own durable admission. A retry only reads the original receipt.
         for (at, (sid, bot)) in launches.iter().enumerate() {
-            // A reader ends a turn without a worker after START_WAIT, which the earlier members use up.
+            // A reader ends a turn without a worker after LATEST_START, which the earlier members use up.
             for (waiting, _) in &launches[at..] {
                 self.db
                     .execute(

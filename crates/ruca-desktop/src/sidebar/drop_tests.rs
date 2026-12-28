@@ -651,6 +651,7 @@ fn pr_sections_match_the_exact_checkout_and_cannot_rewrite_review_state() -> io:
             },
         ],
         linked: vec![],
+        unasked: 0,
     }
     .into();
     row.with_history = true;

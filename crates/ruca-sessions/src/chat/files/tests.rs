@@ -616,12 +616,12 @@ fn a_stored_file_can_go_along_again_and_stays_when_it_does_not() {
     let (chats, chat) = chats(root.path());
     // Another program stores under a name of its own.
     let id = attachments::store(&chats.db, chat, "a \"b\"`.pdf", b"%PDF").unwrap();
-    let line = chats.stored_file_notes(chat, &[id]).unwrap();
+    let line = chats.with_stored_files(chat, "", &[id]).unwrap();
     let file = split(&line).1.remove(0);
     assert_eq!((file.name.as_str(), file.id), ("a _b__.pdf", id));
     // An agent that may write anywhere can have changed its copy.
     fs::write(&file.path, "changed").unwrap();
-    assert_eq!(chats.stored_file_notes(chat, &[id]).unwrap(), line);
+    assert_eq!(chats.with_stored_files(chat, "", &[id]).unwrap(), line);
     assert_eq!(fs::read(&file.path).unwrap(), b"%PDF");
     let place = Path::new(&file.path).parent().unwrap();
     assert_eq!(fs::read_dir(place).unwrap().count(), 1);
@@ -629,7 +629,7 @@ fn a_stored_file_can_go_along_again_and_stays_when_it_does_not() {
     let long = format!("{}ab.pdf", "한".repeat(83));
     let same = ["1", "2"]
         .map(|bytes| attachments::store(&chats.db, chat, &long, bytes.as_bytes()).unwrap());
-    let both = split(&chats.stored_file_notes(chat, &same).unwrap()).1;
+    let both = split(&chats.with_stored_files(chat, "", &same).unwrap()).1;
     for (file, bytes) in both.iter().zip(["1", "2"]) {
         assert_eq!(file.name, long);
         assert_eq!(fs::read_to_string(&file.path).unwrap(), bytes);
@@ -654,12 +654,18 @@ fn a_stored_file_can_go_along_again_and_stays_when_it_does_not() {
         (&[next, part], "Commit the upload"),
         (&[next, elsewhere], "Unknown attachment"),
     ] {
-        let refused = chats.stored_file_notes(chat, ids).unwrap_err().to_string();
+        let refused = chats
+            .with_stored_files(chat, "", ids)
+            .unwrap_err()
+            .to_string();
         assert!(refused.contains(why), "{refused}");
     }
+    let long = "a".repeat(super::super::PROMPT_LIMIT + 1);
+    let refused = chats.with_stored_files(chat, &long, &[next]).unwrap_err();
+    assert!(refused.to_string().contains("128 KiB"), "{refused}");
     // Two bytes are claimed by the upload that is not finished.
     attachments::DISK.set(Some(attachments::SPARE + 5));
-    let refused = chats.stored_file_notes(chat, &[next]).unwrap_err();
+    let refused = chats.with_stored_files(chat, "", &[next]).unwrap_err();
     attachments::DISK.set(None);
     assert!(refused.to_string().contains("nearly full"), "{refused}");
     let of_chat = place.parent().unwrap();
