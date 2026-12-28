@@ -54,7 +54,7 @@ impl Remote {
         let store = &self.app.store;
         let base = Some("origin/main");
         source
-            .resolve(store, &self.project, base, false, ctx)
+            .resolve(store, &self.project, base, false, ctx, &Default::default())
             .unwrap()
     }
 }
@@ -107,6 +107,7 @@ fn create_takes_what_its_dialog_fetched_and_no_branch_of_the_user_moves() -> io:
         project: r.project.path.clone(),
         base: Some("origin/main".into()),
         began: long_ago.expect("this computer runs for five minutes"),
+        online: Arc::default(),
         done: OnceLock::from(Ok((
             "refs/remotes/origin/main".into(),
             first,
@@ -203,5 +204,41 @@ fn the_dialog_fetches_the_base_once_it_is_typed_or_right_away_the_project_s() ->
         panic!("the dialog closed");
     };
     assert_eq!(source.fetches.len(), 1);
+    Ok(())
+}
+
+#[cfg(unix)]
+#[test]
+fn who_shares_a_fetch_that_another_cancelled_fetches_again() -> io::Result<()> {
+    let r = Remote::new()?;
+    let new = git(&r.remote, &["rev-parse", "HEAD"])?;
+    let server = std::net::TcpListener::bind("127.0.0.1:0")?;
+    let set = |address: &str| {
+        let args = ["remote", "set-url", "origin", address];
+        git(&r.project.path, &args).map(drop)
+    };
+    set(&format!("git://{}/app", server.local_addr()?))?;
+    let (mut source, mut last) = (asking(), None);
+    r.early(&mut source, "origin/main", &mut last);
+    let _call = server.accept()?;
+    set(r.remote.to_str().unwrap())?;
+    let ctx = egui::Context::default();
+    // As the other one does. It is the same whether this one waits by then.
+    let fetch = source.fetches[0].clone();
+    let (store, project) = (r.app.store.clone(), r.project.clone());
+    let progress = crate::creation::Progress::default();
+    let waits = std::thread::spawn(move || {
+        source.resolve(
+            &store,
+            &project,
+            Some("origin/main"),
+            false,
+            &ctx,
+            &progress,
+        )
+    });
+    std::thread::sleep(Duration::from_millis(300));
+    fetch.online.stop();
+    assert_eq!(waits.join().unwrap()?, Some(new));
     Ok(())
 }

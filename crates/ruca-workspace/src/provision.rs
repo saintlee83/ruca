@@ -17,7 +17,8 @@ use std::{
 };
 
 /// Set when the process is asked to end: a project under preparation then stops its Git, removes
-/// its private folder and fails. A signal handler can set it.
+/// its private folder and fails. So does a new worktree, and a fetch for it. A signal handler can
+/// set it.
 pub static INTERRUPTED: AtomicBool = AtomicBool::new(false);
 
 const POLL: Duration = Duration::from_millis(20);
@@ -36,7 +37,11 @@ fn run(git: &mut Command, stop: &AtomicBool) -> io::Result<Vec<u8>> {
 
 /// The same for any end of it. `heard` gets what Git said last on standard error whenever there is
 /// more of it.
-fn watch(git: &mut Command, stop: &AtomicBool, heard: &mut dyn FnMut(&[u8])) -> io::Result<Output> {
+pub(crate) fn watch(
+    git: &mut Command,
+    stop: &AtomicBool,
+    heard: &mut dyn FnMut(&[u8]),
+) -> io::Result<Output> {
     // A server can send any amount of text along.
     const KEPT: usize = 64 * 1024;
     // Files, so that a helper that outlives Git cannot hold up the end as it would with pipes.
@@ -83,7 +88,8 @@ fn watch(git: &mut Command, stop: &AtomicBool, heard: &mut dyn FnMut(&[u8])) -> 
     })
 }
 
-fn end(child: &mut Child) -> io::Result<std::process::ExitStatus> {
+/// Ends a Git that has no process group of its own.
+pub(crate) fn end(child: &mut Child) -> io::Result<std::process::ExitStatus> {
     // On this signal Git stops its helpers too.
     #[cfg(unix)]
     {

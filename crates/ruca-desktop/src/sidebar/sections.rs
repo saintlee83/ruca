@@ -505,7 +505,7 @@ impl Desktop {
         archive_change: &mut Option<(PathBuf, bool)>,
     ) {
         let current = self.project.as_ref() == Some(project);
-        if let Some(job) = self.creation.as_ref().filter(|c| &c.project == project) {
+        for job in self.creations().filter(|c| &c.project == project) {
             controls::strip(ui, 28.0, 0.0, |ui| {
                 ui.add_space(8.0);
                 ui.add(crate::motion::Spinner::new().size(12.0));

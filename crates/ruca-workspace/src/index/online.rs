@@ -22,6 +22,34 @@ const SHOWN_AFTER: Duration = Duration::from_secs(1);
 /// How often what it says is read anew for the window.
 const EVERY: Duration = Duration::from_millis(100);
 
+/// When a fetch ends by itself.
+#[derive(Clone, Copy)]
+pub(super) struct Patience {
+    /// After nothing was heard for this long. A server that works says so, and Git counts what comes.
+    pub silent: Duration,
+    /// After this long in any case.
+    pub whole: Option<Duration>,
+}
+
+impl Patience {
+    /// Why it is over, if it is, for a fetch that `began` then and was `heard` last then.
+    fn over(&self, began: Instant, heard: Instant) -> Option<String> {
+        let seconds = |limit: Duration| limit.as_secs();
+        let why = if heard.elapsed() >= self.silent {
+            format!(
+                "The server said nothing for {} seconds",
+                seconds(self.silent)
+            )
+        } else {
+            let whole = self.whole.filter(|whole| began.elapsed() >= *whole)?;
+            format!("The fetch was not done after {} seconds", seconds(whole))
+        };
+        Some(format!(
+            "{why}, so it was ended. Check the network, the proxy if you use one, and the address of the remote, and try again. If there is much to fetch, or Git has something to ask you, run git fetch in a terminal first."
+        ))
+    }
+}
+
 /// A command at work, as it is shown.
 #[derive(Clone)]
 pub struct Work {
@@ -45,6 +73,9 @@ pub struct Online {
     stopped: AtomicBool,
     /// The window closes: nothing waits for a server any more, and what changes files ends first.
     leaving: AtomicBool,
+    /// Git stays in the process group of Ruca, which has the terminal.
+    #[cfg_attr(not(unix), allow(dead_code))]
+    beside: bool,
     wake: Option<Box<dyn Fn() + Send + Sync>>,
 }
 
@@ -53,6 +84,14 @@ impl Online {
     pub fn waking(wake: impl Fn() + Send + Sync + 'static) -> Self {
         Self {
             wake: Some(Box::new(wake)),
+            ..Self::default()
+        }
+    }
+
+    /// One for a command of the user: at a terminal Git can ask there, and Ctrl+C reaches it too.
+    pub fn of_command() -> Self {
+        Self {
+            beside: crate::interrupt::at_terminal(),
             ..Self::default()
         }
     }
@@ -84,7 +123,9 @@ impl Online {
 
     /// Whether a transfer is not to go on.
     pub fn stopped(&self) -> bool {
-        self.stopped.load(Ordering::Relaxed) || self.leaving.load(Ordering::Relaxed)
+        self.stopped.load(Ordering::Relaxed)
+            || self.leaving.load(Ordering::Relaxed)
+            || crate::INTERRUPTED.load(Ordering::Relaxed)
     }
 
     fn halted(&self, server: bool) -> bool {
@@ -97,7 +138,7 @@ impl Online {
 
     /// Runs a `cmd` that asks a server until it ends or is stopped with whatever it started.
     pub(super) fn finish(&self, cmd: Command, said: &Heard) -> io::Result<ExitStatus> {
-        let ended = self.run(cmd, std::slice::from_ref(said), true);
+        let ended = self.run(cmd, std::slice::from_ref(said), true, None);
         #[cfg(test)]
         super::remote::pull_policy_tests::ENDED
             .with_borrow(|then| then.iter().for_each(|then| then()));
@@ -106,20 +147,40 @@ impl Online {
 
     /// The same for one that works in the checkout alone.
     pub(super) fn local(&self, cmd: Command, said: &[Heard]) -> io::Result<ExitStatus> {
-        self.run(cmd, said, false)
+        self.run(cmd, said, false, None)
     }
 
-    fn run(&self, mut cmd: Command, said: &[Heard], server: bool) -> io::Result<ExitStatus> {
+    /// [`Self::finish`] for a fetch, which also ends once `patience` does: then with an error of the
+    /// kind `TimedOut` that says what to do.
+    pub(super) fn fetch(
+        &self,
+        cmd: Command,
+        said: &Heard,
+        patience: Patience,
+    ) -> io::Result<ExitStatus> {
+        self.run(cmd, std::slice::from_ref(said), true, Some(patience))
+    }
+
+    fn run(
+        &self,
+        mut cmd: Command,
+        said: &[Heard],
+        server: bool,
+        patience: Option<Patience>,
+    ) -> io::Result<ExitStatus> {
         if self.halted(server) {
             return Err(io::ErrorKind::Interrupted.into());
         }
         #[cfg(unix)]
-        std::os::unix::process::CommandExt::process_group(&mut cmd, 0);
+        if !self.beside {
+            std::os::unix::process::CommandExt::process_group(&mut cmd, 0);
+        }
         let mut child = cmd.spawn()?;
         // It holds an end of each pipe.
         drop(cmd);
         let began = Instant::now();
         let (mut heard, mut looked) = (0, None::<Instant>);
+        let mut last = (0, began);
         let result = loop {
             // Not reaped before its group is no longer needed: until then no other can get its number.
             #[cfg(unix)]
@@ -134,15 +195,29 @@ impl Online {
             if let Some(done) = done {
                 break done;
             }
-            if self.halted(server) {
+            let halted = self.halted(server);
+            let late = patience.filter(|_| !halted).and_then(|patience| {
+                let now = said.iter().map(heard_of).sum();
+                if now != last.0 {
+                    last = (now, Instant::now());
+                }
+                patience.over(began, last.1)
+            });
+            if halted || late.is_some() {
                 #[cfg(unix)]
-                let gone = end(&mut child);
+                let gone = if self.beside {
+                    crate::provision::end(&mut child).is_ok()
+                } else {
+                    end(&mut child)
+                };
                 #[cfg(not(unix))]
                 let gone = {
                     super::remote::stop(&mut child, super::remote::GRACE);
                     true
                 };
-                break Err(if gone {
+                break Err(if let Some(late) = late {
+                    io::Error::new(io::ErrorKind::TimedOut, late)
+                } else if gone {
                     io::ErrorKind::Interrupted.into()
                 } else {
                     io::Error::new(

@@ -1,5 +1,5 @@
 use crate::{controls, egui, theme};
-use ruca_workspace::{CloneProgress, lineage::Checkout};
+use ruca_workspace::{CloneProgress, index::remote::Online, lineage::Checkout};
 use std::{
     io,
     sync::{
@@ -46,6 +46,8 @@ struct State {
     /// The checkout stays from now on: all files are there, or its workspace is open.
     kept: bool,
     cancelled: bool,
+    /// What waits for a server now.
+    server: Option<Arc<Online>>,
     checkout: Option<Checkout>,
 }
 
@@ -54,6 +56,17 @@ impl State {
     fn can_undo(&self) -> bool {
         self.phase.before_checkout() || self.phase == Phase::CheckingOut && !self.kept
     }
+
+    fn cancel(&mut self) {
+        self.cancelled = true;
+        if let Some(server) = &self.server {
+            server.stop();
+        }
+    }
+}
+
+fn cancelled() -> io::Error {
+    io::Error::new(io::ErrorKind::Interrupted, "Workspace creation cancelled.")
 }
 
 #[derive(Default)]
@@ -77,14 +90,22 @@ impl Progress {
     pub(super) fn begin(&self, phase: Phase, ctx: &egui::Context) -> io::Result<()> {
         let mut state = self.state();
         if state.cancelled && state.phase.before_checkout() {
-            return Err(io::Error::new(
-                io::ErrorKind::Interrupted,
-                "Workspace creation cancelled.",
-            ));
+            return Err(cancelled());
         }
         state.phase = phase;
+        state.server = None;
         drop(state);
         ctx.request_repaint();
+        Ok(())
+    }
+
+    /// Before a server is asked, so that Cancel ends the waiting for it.
+    pub(super) fn asking(&self, server: &Arc<Online>) -> io::Result<()> {
+        let mut state = self.state();
+        if state.cancelled {
+            return Err(cancelled());
+        }
+        state.server = Some(server.clone());
         Ok(())
     }
 
@@ -127,19 +148,19 @@ impl Progress {
         self.state().cancelled
     }
 
-    pub(super) fn before_checkout(&self) -> bool {
+    pub(crate) fn before_checkout(&self) -> bool {
         self.state().phase.before_checkout()
     }
 
-    /// Nothing is launched. A checkout that Git has begun goes on.
+    /// Nothing is launched, and no server is waited for. A checkout that Git has begun goes on.
     pub(super) fn cancel(&self) {
-        self.state().cancelled = true;
+        self.state().cancel();
     }
 
     /// [`Self::cancel`], and nothing of the workspace stays while that can still be had.
     fn undo(&self) {
         let mut state = self.state();
-        state.cancelled = true;
+        state.cancel();
         if state.can_undo() {
             self.0.stop.store(true, Ordering::Relaxed);
         }
@@ -249,6 +270,29 @@ mod tests {
         progress.cancel();
         progress.begin(Phase::Saving, &ctx).unwrap();
         assert!(!progress.before_checkout() && progress.cancelled() && !progress.undoing());
+    }
+
+    #[test]
+    fn cancel_ends_the_waiting_for_a_server_and_lets_no_other_begin() {
+        let ctx = egui::Context::default();
+        for cancel in [Progress::cancel, Progress::undo] {
+            let (progress, first, next) = (Progress::default(), Arc::default(), Arc::default());
+            progress.begin(Phase::Fetching, &ctx).unwrap();
+            progress.asking(&first).unwrap();
+            assert!(!first.stopped());
+            cancel(&progress);
+            assert!(first.stopped());
+            assert_eq!(
+                progress.asking(&next).unwrap_err().kind(),
+                io::ErrorKind::Interrupted
+            );
+        }
+        // What was fetched is there for others too.
+        let (progress, done) = (Progress::default(), Arc::default());
+        progress.asking(&done).unwrap();
+        progress.begin(Phase::CheckingOut, &ctx).unwrap();
+        progress.undo();
+        assert!(!done.stopped());
     }
 
     #[test]
