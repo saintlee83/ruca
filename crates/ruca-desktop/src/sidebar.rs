@@ -33,6 +33,7 @@ mod missing;
 mod naming_mark;
 pub(crate) mod project_badges;
 mod recent_tabs;
+mod records;
 pub(crate) mod saves;
 pub(crate) mod sleeping;
 mod states;
@@ -3996,9 +3997,13 @@ impl Desktop {
             if let Some(Prompt::Delete(_, Some(force), along)) = &mut self.prompt
                 && let Some(ended) = force.poll(ctx, &held, along)
             {
+                let records = std::mem::take(&mut along.records);
                 self.prompt = None;
                 match ended {
-                    Ok(gone) => self.force_deleted(ctx, &path, gone),
+                    Ok(gone) => {
+                        self.force_deleted(ctx, &path, gone);
+                        self.delete_records(ctx, &[path], records);
+                    }
                     Err(failed) => self.script_failed(ctx, path, failed),
                 }
                 return;

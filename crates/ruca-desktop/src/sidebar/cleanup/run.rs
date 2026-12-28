@@ -3,6 +3,7 @@
 use super::scan::Reads;
 use super::*;
 use crate::sidebar::along::{self, Agreed, Branch, Script, Watch};
+use ruca_sessions::records::Records;
 use ruca_workspace::lineage::branch::MergedBranch;
 use std::cell::Cell;
 
@@ -14,6 +15,8 @@ pub(super) struct Plan {
     pub lost: Vec<String>,
     /// The build output that goes too.
     pub made: Option<String>,
+    /// The saved output of its terminals, which goes too.
+    pub records: Records,
     pub stays: Vec<String>,
     pub rescue: Option<String>,
     children: Vec<PathBuf>,
@@ -82,6 +85,7 @@ pub(super) fn plan(
         approval: plan.digest(),
         lost,
         made: force_delete::made(&plan),
+        records: Records::default(),
         stays: force_delete::stays(&plan),
         rescue,
         children: plan.children,
@@ -104,6 +108,7 @@ impl Confirm {
             projects.entry(&project.path).or_insert_with(known);
         }
         let projects: Vec<_> = projects.into_values().collect();
+        let finder = app.record_finder();
         Self {
             scripts: vec![],
             focused: Default::default(),
@@ -115,7 +120,11 @@ impl Confirm {
                     }
                 }
                 out.each(&todo, |(at, project, path, terminals)| {
-                    Read::Plan(*at, plan(&store, &sessions, project, path, terminals))
+                    let mut plan = plan(&store, &sessions, project, path, terminals);
+                    if let Ok(plan) = &mut plan {
+                        plan.records = finder.of(path);
+                    }
+                    Read::Plan(*at, plan)
                 });
             })),
             items: chosen.into_iter().map(|c| c.with(None)).collect(),
@@ -188,6 +197,8 @@ pub(super) struct Run {
     pub watch: Arc<Watch>,
     /// What became of the branches of those that are gone.
     pub branches: BTreeMap<PathBuf, Branch>,
+    /// What goes with each that goes.
+    pub records: records::Found,
 }
 
 pub(super) struct Counts {
@@ -239,6 +250,11 @@ impl Run {
     /// Parents before their children: a child that went first would change what was confirmed
     /// of its parent.
     pub fn new(confirm: Confirm) -> Self {
+        let plans = confirm.items.iter().filter_map(|item| {
+            let plan = item.state.as_ref()?.as_ref().ok()?;
+            Some((item.path.clone(), plan.records.clone()))
+        });
+        let records = plans.collect();
         let mut items: Vec<_> = confirm
             .items
             .into_iter()
@@ -268,6 +284,7 @@ impl Run {
         Self {
             items,
             scripts: scripts.filter_map(|(p, s)| Some((p, s.ok()?))).collect(),
+            records,
             ..Default::default()
         }
     }
@@ -354,6 +371,8 @@ impl Desktop {
             changed = true;
             if gone {
                 self.cleaned(&project, &path);
+                let records = self.cleanup.records();
+                self.delete_records(ctx, std::slice::from_ref(&path), records);
             }
             if let Some(why) = unrecorded {
                 self.error = Some(force_delete::unrecorded(&path, &why));

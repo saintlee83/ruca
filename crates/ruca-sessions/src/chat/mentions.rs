@@ -4,7 +4,7 @@
 //! a terminal can answer a permission question.
 
 use super::{Chats, Uuid, files, invalid, steps::Step};
-use crate::State;
+use crate::{State, db_err};
 use std::{borrow::Cow, io};
 
 const CHAT: &str = "[Ruca chat \"";
@@ -236,6 +236,35 @@ impl Chats {
             }
         }
         Ok(notes(mentions))
+    }
+
+    /// Which of these terminals a message names, sent or still waiting, or a run of an automation
+    /// works in.
+    pub(crate) fn terminals_in_use(&self, ids: &[Uuid]) -> io::Result<Vec<Uuid>> {
+        let mut used = vec![];
+        for id in ids {
+            if self.is_run_terminal(*id)? {
+                used.push(*id);
+            }
+        }
+        // What went into a running turn is kept among its steps, as JSON.
+        let mut read = self
+            .db
+            .prepare(
+                "SELECT prompt FROM turns WHERE instr(prompt,?1)
+                 UNION ALL SELECT steps FROM turns WHERE instr(steps,?1)
+                 UNION ALL SELECT prompt FROM chat_prompts WHERE instr(prompt,?1)
+                 UNION ALL SELECT prompt FROM chat_steers WHERE instr(prompt,?1)",
+            )
+            .map_err(db_err)?;
+        let mut rows = read
+            .query([TERMINAL.trim_end_matches('"')])
+            .map_err(db_err)?;
+        while let Some(row) = rows.next().map_err(db_err)? {
+            let text: String = row.get(0).map_err(db_err)?;
+            used.extend(ids.iter().filter(|id| text.contains(&id.to_string())));
+        }
+        Ok(used)
     }
 }
 

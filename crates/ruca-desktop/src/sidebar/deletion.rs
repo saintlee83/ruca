@@ -14,6 +14,7 @@ pub(crate) struct Deletion {
     project: Project,
     path: PathBuf,
     pub(super) watch: Arc<Watch>,
+    records: records::Found,
     job: Job<Done>,
 }
 
@@ -288,6 +289,7 @@ impl Desktop {
         };
         let store = self.store.clone();
         let known = along::Known::of(&self.settings, &project);
+        let finder = self.record_finder();
         // In place of the look at another worktree.
         self.removal = Some((
             project.clone(),
@@ -301,6 +303,9 @@ impl Desktop {
                     let below = below.map(|path| store.preview_removal(&project, path));
                     along.below = below.collect::<io::Result<_>>()?;
                 }
+                let all = std::iter::once(&plan).chain(&along.below);
+                let all = all.map(|shown| &shown.workspace.path);
+                along.records = all.map(|path| (path.clone(), finder.of(path))).collect();
                 Ok((plan, Box::new(along)))
             }),
         ));
@@ -347,6 +352,7 @@ impl Desktop {
         };
         let agreed = along.agreed(&mut self.settings, &project);
         let below = std::mem::take(&mut along.below);
+        let records = std::mem::take(&mut along.records);
         let watch = Watch::new(ctx);
         let mut worker = Worker {
             store: self.store.clone(),
@@ -375,6 +381,7 @@ impl Desktop {
             project,
             path,
             watch,
+            records,
             job,
         });
         Ok(())
@@ -384,6 +391,7 @@ impl Desktop {
     /// Takes in one that ended.
     pub(super) fn deletion_dialog(&mut self, ctx: &egui::Context) -> bool {
         self.poll_kept_branch(ctx);
+        self.poll_record_deletions(ctx);
         let Some(deletion) = &self.deletion else {
             return false;
         };
@@ -402,12 +410,13 @@ impl Desktop {
             return true;
         };
         let (project, path) = (deletion.project.clone(), deletion.path.clone());
-        self.deletion = None;
+        let records = self.deletion.take().map(|deletion| deletion.records);
         let (gone, result) = result.unwrap_or_else(|e| (vec![], Err(e)));
         for path in &gone {
             self.let_go(path);
             self.card_notices.remove(path);
         }
+        self.delete_records(ctx, &gone, records.unwrap_or_default());
         match result.map_err(|e| e.downcast::<Failed>()) {
             Ok(None) => (),
             Ok(Some(branch)) => self.tell_branch(ctx, &project, branch),
@@ -453,16 +462,19 @@ impl Desktop {
         if let Some(trashing) = &self.trashing {
             trashing.finish();
         }
+        let mut records = self.cleanup.records();
         let mut gone = Vec::from_iter(self.cleanup.finish());
         if let Some(deletion) = self.deletion.take()
             && let Some(Ok((paths, _))) = deletion.job.settle(std::time::Duration::MAX)
         {
             gone.extend(paths);
+            records.extend(deletion.records);
         }
-        if let Some(Prompt::Delete(plan, Some(force), _)) = &self.prompt
+        if let Some(Prompt::Delete(plan, Some(force), along)) = &mut self.prompt
             && force.finish()
         {
             gone.push(plan.workspace.path.clone());
+            records.append(&mut along.records);
         }
         if let Some(Prompt::Missing(missing)) = &self.prompt
             && missing.finish()
@@ -472,6 +484,9 @@ impl Desktop {
         for path in &gone {
             self.let_go(path);
         }
+        // No frame will show anything any more.
+        self.delete_records(&egui::Context::default(), &gone, records);
+        self.finish_record_deletions();
     }
 }
 

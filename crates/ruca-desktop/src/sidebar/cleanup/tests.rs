@@ -335,6 +335,27 @@ fn the_confirmation_names_the_losses_and_only_a_click_on_it_deletes() -> io::Res
     Ok(())
 }
 
+#[cfg(unix)]
+#[test]
+fn saved_output_of_terminals_is_named_and_goes_only_with_what_was_deleted() -> io::Result<()> {
+    use super::records::tests::Terminal;
+    let root = tempfile::tempdir()?;
+    let (mut h, at) = worktrees(root.path(), &["late"])?;
+    let [own, late] = ["topic", "late"].map(|name| Terminal::start(&h, &at[name], false));
+    let (own, late) = (own?, late?);
+    review(&mut h);
+    confirm(&mut h, &["topic", "late"]);
+    let named = "The saved output of its terminals is deleted too: 1 terminal, less than 1 MB.";
+    assert_eq!(h.query_all_by_label_contains(named).count(), 2);
+    fs::write(at["late"].join("more"), "x")?;
+    press(&mut h, "Delete permanently");
+    end(&mut h);
+    until(&mut h, |h| h.state().record_deletions.is_empty());
+    assert!(matches!(state(&h, "late"), State::Kept(_)));
+    assert!(!own.kept() && late.kept());
+    Ok(())
+}
+
 #[test]
 fn a_run_goes_on_behind_a_closed_dialog_and_can_be_stopped_between_two() -> io::Result<()> {
     let root = tempfile::tempdir()?;
