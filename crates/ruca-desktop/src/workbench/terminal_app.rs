@@ -190,8 +190,8 @@ impl Desktop {
             ));
             return true;
         };
-        if let Err(error) = app
-            .command(&path, cwd)
+        if let Err(error) = ruca_workspace::reach::answers(cwd)
+            .and_then(|()| app.command(&path, cwd))
             .and_then(|command| dispatch(ctx, app.name, command))
         {
             self.error = Some(format!("Could not open {}. {error}", app.name));

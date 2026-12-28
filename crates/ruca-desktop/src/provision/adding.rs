@@ -192,7 +192,10 @@ impl Desktop {
             // project is in the list. Of folders added one after the other the last one opens.
             let free = self.workspace == open && !self.asking() && !self.has_edits();
             if self.adding.jobs.is_empty() && free {
+                // Why the folder before this one was not added is still to be read.
+                let before = self.error.take();
                 self.select_project(Some(first.project), first.inside);
+                self.error = self.error.take().or(before);
             }
         }
         if !several {

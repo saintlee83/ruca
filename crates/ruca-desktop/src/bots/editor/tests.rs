@@ -31,10 +31,7 @@ fn a_bot_on_a_silent_disk_is_made_later_and_not_after_the_dialog_closed() -> std
     };
     use egui_kittest::{Harness, kittest::Queryable};
     use ruca_sessions::chat::Provider;
-    use std::{
-        os::unix::fs::PermissionsExt,
-        time::{Duration, Instant},
-    };
+    use std::time::{Duration, Instant};
     let root = tempfile::tempdir()?;
     let store = profile(root.path(), &["alpha"], "alpha")?;
     let mut app = crate::Desktop::new(store)?;
@@ -42,7 +39,7 @@ fn a_bot_on_a_silent_disk_is_made_later_and_not_after_the_dialog_closed() -> std
     let bin = root.path().join("bin");
     std::fs::create_dir(&bin)?;
     std::fs::write(bin.join("codex"), "#!/bin/sh\n")?;
-    std::fs::set_permissions(bin.join("codex"), std::fs::Permissions::from_mode(0o755))?;
+    crate::program::executable(bin.join("codex"))?;
     app.installed_agents = ruca_terminal::agents::installed_on(bin.as_os_str());
     let path = app.workspace.clone().unwrap();
     let mut h = Harness::builder()
