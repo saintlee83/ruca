@@ -25,6 +25,20 @@ pub(in crate::chat) fn flush(h: &mut App) {
     h.run_steps(2);
 }
 
+/// Steps until the message box in front knows what was kept for it. Only from then on it hands over
+/// what is typed in the same frame.
+pub(in crate::chat) fn known(h: &mut App) {
+    let until = std::time::Instant::now() + LONG;
+    while current(h).recovery.known.is_none() {
+        assert!(
+            std::time::Instant::now() < until,
+            "nobody read what was kept"
+        );
+        written(h.state());
+        h.run_steps(1);
+    }
+}
+
 /// Has the store take in all that was handed over, without a frame.
 pub(crate) fn written(app: &Desktop) {
     flushed(&app.chat_text);

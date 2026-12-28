@@ -104,3 +104,20 @@ fn a_window_that_stays_in_front_looks_again_after_a_while() -> io::Result<()> {
     assert!(toast::showing(&h.ctx, NOTICE));
     Ok(())
 }
+
+/// With nothing else that draws, as in an empty workspace without the status bar.
+#[test]
+fn an_idle_window_wakes_for_the_next_look() -> io::Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let path = tmp.path().join("ruca");
+    fs::write(&path, "build 1")?;
+    let mut watch = Watch::of(Some(Box::leak(Box::new(Installed::open(path)?))));
+    let mut h = Harness::new(move |ctx| {
+        watch.found(ctx);
+    });
+    settle(&mut h);
+    h.run_steps(8);
+    let delay = h.output().viewport_output[&egui::ViewportId::ROOT].repaint_delay;
+    assert!(delay <= LOOK_AGAIN && delay > LOOK_AGAIN / 2, "{delay:?}");
+    Ok(())
+}

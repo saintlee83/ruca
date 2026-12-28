@@ -25,6 +25,7 @@ fn set_up(
     };
     chat.change_model(&sessions, agent, None, Some(effort))?;
     more(chat, &sessions);
+    known(h);
     flush(h);
     let Some(Tab::Draft(id)) = h.state().front_tab() else {
         panic!("missing draft tab")
@@ -52,6 +53,7 @@ fn show(h: &mut App, id: Uuid) {
     let cwd = path(h);
     let tabs = h.state_mut().benches.get_mut(&cwd).unwrap();
     tabs.reveal(Tab::Draft(id));
+    known(h);
     flush(h);
 }
 
@@ -126,6 +128,7 @@ fn a_chat_that_follows_the_settings_still_does_when_it_comes_back() -> io::Resul
     let ask: Behavior = serde_json::from_str(ask)?;
     h.state_mut().settings.chat_behavior.permission = ask.permission;
     let mut h = restart(h)?;
+    known(&mut h);
     flush(&mut h);
     let chat = current(&h);
     assert_eq!(chat.composer(), "as set in Settings");
@@ -142,18 +145,21 @@ fn a_choice_without_words_comes_back_and_goes_with_the_words_that_follow() -> io
     assert!(stored(&h, MODE));
     assert!(!current(&h).loses_words());
     let mut h = restart(h)?;
+    known(&mut h);
     flush(&mut h);
     assert!(is_claude(current(&h)) && current(&h).composer().is_empty());
     assert!(h.query_by_label(RESTORED).is_none(), "nothing was written");
-    let h = restart(h)?;
+    let mut h = restart(h)?;
+    known(&mut h);
+    flush(&mut h);
     assert!(is_claude(current(&h)), "it stays until it is used");
-    let mut h = h;
     type_text(&mut h, "words");
     flush(&mut h);
     clear(&mut h);
     assert!(!stored(&h, MODE));
     assert!(is_claude(current(&h)), "the pane still shows it");
     let mut h = restart(h)?;
+    known(&mut h);
     flush(&mut h);
     assert!(current(&h).model.is_none() && !current(&h).plan.new_chat);
     Ok(())
@@ -306,6 +312,7 @@ fn plan_mode_of_a_draft_from_an_earlier_ruca_is_taken_over_once() -> io::Result<
         .unwrap();
     chats.set_draft_plan_mode(&scope, true)?;
     let mut h = opened(profile)?;
+    known(&mut h);
     flush(&mut h);
     assert_eq!(current(&h).composer(), "from before");
     assert!(current(&h).plan.new_chat);
@@ -315,6 +322,7 @@ fn plan_mode_of_a_draft_from_an_earlier_ruca_is_taken_over_once() -> io::Result<
     type_text(&mut h, " and now");
     flush(&mut h);
     let mut h = restart(h)?;
+    known(&mut h);
     flush(&mut h);
     assert!(current(&h).plan.new_chat);
     assert!(!chats.draft_plan_mode(&scope)?);
@@ -370,6 +378,7 @@ mod gone {
             h.state().snapshot(&h.ctx).store(&profile)?;
             drop(h);
             let mut h = with(profile.clone(), agents, off)?;
+            known(&mut h);
             flush(&mut h);
             let chat = current(&h);
             assert_eq!(chat.composer(), "for Claude");
@@ -480,6 +489,7 @@ mod gone {
         db.change(key, kept.version.as_deref(), Some(&changed))
             .unwrap();
         let mut h = opened(profile)?;
+        known(&mut h);
         flush(&mut h);
         let chat = current(&h);
         assert_eq!(chat.composer(), "for Codex");

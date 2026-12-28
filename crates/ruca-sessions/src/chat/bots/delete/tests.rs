@@ -255,7 +255,7 @@ fn a_bot_goes_with_all_it_holds_and_leaves_its_chats_and_the_other_bot_alone() -
         .id
         .parse()
         .unwrap();
-    let folder = chats.bot(bot)?.cwd;
+    let folder = chats.bot(bot)?.cwd.canonicalize()?;
 
     let shown = chats.review_bot_deletion(bot)?;
     assert_eq!(
@@ -280,7 +280,10 @@ fn a_bot_goes_with_all_it_holds_and_leaves_its_chats_and_the_other_bot_alone() -
     assert!(before.len() > 12, "{before:?}");
 
     let gone = chats.delete_bot(bot, &shown)?;
-    assert!(gone.iter().all(|(_, cwd, _)| *cwd == folder), "{gone:?}");
+    for (_, cwd, _) in &gone {
+        // As it was given, which can be a short name on Windows.
+        assert_eq!(cwd.canonicalize()?, folder);
+    }
     let gone: BTreeSet<_> = gone.into_iter().map(|(chat, ..)| chat).collect();
     assert_eq!(gone, BTreeSet::from([blank, never]));
     assert_eq!(chats.bot(bot).unwrap_err().kind(), io::ErrorKind::NotFound);
@@ -530,7 +533,10 @@ fn a_chat_that_goes_with_its_bot_is_told_with_its_account() -> io::Result<()> {
         "INSERT INTO chat_provider_accounts(chat,account) SELECT ?,id FROM provider_accounts",
         [chat.to_string()],
     );
-    let cwd = f.chats.bot(f.bot)?.cwd;
-    assert_eq!(f.delete()?, [(chat, cwd, Some("work".into()))]);
+    let gone = f.delete()?;
+    let told = gone
+        .iter()
+        .map(|(id, _, account)| (*id, account.as_deref()));
+    assert_eq!(told.collect::<Vec<_>>(), [(chat, Some("work"))]);
     Ok(())
 }
