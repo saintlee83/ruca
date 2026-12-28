@@ -39,8 +39,9 @@ pub(crate) type Check = (String, String);
 
 /// A program where the login shell looks: an app started from the Finder has few folders.
 pub(crate) fn tool(name: &str) -> Option<std::path::PathBuf> {
+    use ruca_workspace::diagnostics::{absolute, locate};
     let search = ruca_terminal::agents::search_path()?;
-    ruca_workspace::diagnostics::locate(name, &search).filter(|path| path.is_absolute())
+    locate(name, &absolute(&search).ok()?).filter(|path| path.is_absolute())
 }
 
 /// Checks this machine and the open workspace, as `ruca doctor` does.

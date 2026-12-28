@@ -95,6 +95,7 @@ fn a_group_goes_with_its_messages_and_leaves_its_bots_their_chats_and_other_grou
 
     let shown = chats.review_group_deletion(team)?;
     assert_eq!((shown.threads, shown.messages, shown.chats), (2, 4, 2));
+    assert_eq!(shown.silent, 1);
     f.post(team, team, "completed")?;
     let error = chats.delete_group(team, &shown).unwrap_err().to_string();
     assert!(error.contains("Nothing was deleted"), "{error}");
@@ -105,7 +106,7 @@ fn a_group_goes_with_its_messages_and_leaves_its_bots_their_chats_and_other_grou
     let mut threads = vec![team, side];
     threads.sort();
     assert_eq!(gone.threads, threads);
-    assert_eq!(gone.chats, [(silent, bo.cwd)]);
+    assert_eq!(gone.chats, [(silent, bo.cwd, None)]);
 
     assert!(chats.group(team).is_err());
     for (table, left) in [

@@ -223,6 +223,72 @@ fn a_note_that_changes_does_not_write_the_picture_again() {
 }
 
 #[test]
+fn how_a_new_chat_is_set_up_goes_with_its_words() {
+    let root = tempfile::tempdir().unwrap();
+    let mut db = Database::start(root.path(), true).unwrap();
+    let (key, other) = (Key([1; 32]), Key([2; 32]));
+    let bot = piece(super::super::BOT, None);
+    let choice = |model: &str| Piece {
+        id: Uuid::nil(),
+        about: format!(r#"{{"choice":{{"model":"{model}"}}}}"#),
+        bytes: None,
+    };
+    let first = draft("words", &[bot.clone(), choice("model-one")]);
+    let saved = db.change(key, None, first.as_ref()).unwrap();
+    assert!(!saved.left_out);
+    db.change(other, None, draft("", &[choice("alone")]).as_ref())
+        .unwrap();
+    // Each new chat has its own, and only the last choice is there.
+    let second = draft("words", &[bot.clone(), choice("model-two")]);
+    let version = saved.version.as_deref();
+    db.change(key, version, second.as_ref()).unwrap();
+    assert_eq!(db.read(key).unwrap().draft, second);
+    assert!(!has(root.path(), "model-one") && has(root.path(), "alone"));
+    // A window that did not see this one replaces nothing.
+    let stale = db.change(key, version, first.as_ref());
+    assert_eq!(stale, Err(Error::Changed));
+
+    db.forget(key).unwrap();
+    db.forget(other).unwrap();
+    assert!(!has(root.path(), "model-two") && !has(root.path(), "alone"));
+}
+
+#[test]
+fn new_chats_without_words_take_no_room_from_words() {
+    let root = tempfile::tempdir().unwrap();
+    let mut db = Database::start(root.path(), true).unwrap();
+    let choice = Piece {
+        id: Uuid::nil(),
+        about: "{}".into(),
+        bytes: None,
+    };
+    let none = [choice.clone(), piece(super::super::BOT, None)];
+    let mut add = |key: u8, text: &str, pieces: &[Piece]| {
+        db.change(Key([key; 32]), None, draft(text, pieces).as_ref())
+            .map(|_| ())
+    };
+    for key in 0..MAX_ROWS as u8 {
+        add(key, "", &none).unwrap();
+    }
+    assert_eq!(add(200, "", &none), Err(Error::Full));
+    for key in 0..MAX_ROWS as u8 - 1 {
+        add(128 + key, "words", std::slice::from_ref(&choice)).unwrap();
+    }
+    let file = "a file alone counts as words";
+    db.change(
+        Key([255; 32]),
+        None,
+        draft("", &[piece(file, None)]).as_ref(),
+    )
+    .unwrap();
+    let full = db.change(Key([99; 32]), None, draft("words", &[]).as_ref());
+    assert_eq!(full, Err(Error::Changed), "its row is there");
+    db.forget(Key([99; 32])).unwrap();
+    let full = db.change(Key([99; 32]), None, draft("words", &[]).as_ref());
+    assert_eq!(full, Err(Error::Full));
+}
+
+#[test]
 fn a_clock_that_was_set_back_makes_no_draft_old() {
     let root = tempfile::tempdir().unwrap();
     let key = Key([1; 32]);

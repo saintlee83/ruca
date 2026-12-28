@@ -225,9 +225,7 @@ impl Edit {
     fn start(&mut self, ctx: &Context, to: Option<Destination<'_>>) -> io::Result<()> {
         let picks = self.more.pictures.snapshot()?;
         if self.images.len() + picks.len() > pictures::MAX {
-            return Err(io::Error::other(
-                "A message can include at most four images.",
-            ));
+            return Err(pictures::too_many());
         }
         if self.files.len() > self.more.documents.room() {
             return Err(io::Error::other(documents::TOO_MANY));

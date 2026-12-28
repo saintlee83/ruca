@@ -56,6 +56,25 @@ fn a_turn_gets_the_baseline_and_the_named_and_an_account_only_what_is_open() {
 }
 
 #[cfg(unix)]
+#[test]
+fn an_agent_that_somebody_chose_for_ruca_wins_over_the_one_of_the_shell() {
+    let socket = |shell: Option<&str>, own: Option<&str>| {
+        let found = agent_socket(shell.map(OsString::from).as_ref(), own.map(OsString::from));
+        found.map(|found| found.into_string().unwrap())
+    };
+    let theirs = Some("/shell".to_owned());
+    assert_eq!(socket(Some("/shell"), None), theirs);
+    assert_eq!(socket(Some("/shell"), Some("")), theirs);
+    assert_eq!(socket(Some("/shell"), Some("/own")), None);
+    assert_eq!(socket(None, Some("/own")), None);
+    assert_eq!(socket(Some(""), None), None);
+    // What every app from the Dock has.
+    let system = "/private/tmp/com.apple.launchd.AbCdEfGhIj/Listeners";
+    assert_eq!(socket(Some("/shell"), Some(system)), theirs);
+    assert_eq!(socket(None, Some(system)), None);
+}
+
+#[cfg(unix)]
 mod shells {
     use super::*;
 
@@ -91,6 +110,7 @@ lines=ok'";
         assert!(missing.unwrap_err().contains("could not be started"));
         assert!(run("exit 1", 90)?.0.unwrap_err().contains("ended before"));
         assert!(run("yes", 90)?.0.unwrap_err().contains("too much"));
+        assert_eq!(LIMIT, Duration::from_secs(10), "as the message says");
         let (hung, took) = run("exec sleep 600", 1)?;
         assert!(hung.unwrap_err().contains("did not finish"));
         assert!(took < Duration::from_secs(60), "{took:?}");

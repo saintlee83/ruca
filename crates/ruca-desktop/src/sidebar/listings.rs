@@ -4,6 +4,7 @@
 use super::{
     Desktop, Job, Listing, PULLS_FRESH, Project, ProjectKind, PullLink, Workspace, controls, egui,
 };
+use crate::refused_folder::explain;
 use ruca_workspace::reach;
 use std::{
     collections::{BTreeMap, VecDeque},
@@ -274,7 +275,10 @@ impl Desktop {
             let store = self.store.clone();
             self.rows_job = Some((
                 project.clone(),
-                Job::start(ctx, move || store.partition_workspaces(&project)),
+                Job::start(ctx, move || {
+                    let rows = store.partition_workspaces(&project);
+                    rows.map_err(|e| explain(&project.path, e))
+                }),
             ));
         }
         // The answer can open another workspace, and a dialog may be about this one.
@@ -377,7 +381,8 @@ impl Desktop {
             let job = Job::start(ctx, move || {
                 reach::answers(&project.path)?;
                 told.store(true, Ordering::Relaxed);
-                read(&store, &project)
+                let read = read(&store, &project);
+                read.map_err(|e| explain(&project.path, e))
             });
             self.readings.start(path, job, answered);
         }

@@ -31,6 +31,8 @@ pub(crate) use listings::Readings;
 pub(crate) mod marks;
 mod missing;
 mod naming_mark;
+#[cfg(all(test, unix))]
+mod open_in_tests;
 pub(crate) mod project_badges;
 mod project_steps;
 mod recent_tabs;
@@ -74,6 +76,7 @@ use ruca_workspace::{Project, ProjectKind, Store, Workspace};
 use std::collections::BTreeMap;
 use std::io;
 use std::path::{Path, PathBuf};
+use std::sync::{Mutex, PoisonError};
 
 /// Orca's settings page of one project as it is edited: its name, the branch new worktrees
 /// start from, its formatter and its sparse checkout presets, each name with its directories
@@ -328,19 +331,53 @@ fn first_line(mut said: std::process::ChildStdout) -> Option<String> {
 /// The editors a location can be opened in, each by the name of its command-line launcher.
 const EDITORS: [(&str, &str); 3] = [("VS Code", "code"), ("Cursor", "cursor"), ("Zed", "zed")];
 
-/// The editors whose launcher is on `search`.
-fn editors_on(search: &std::ffi::OsStr) -> Vec<(&'static str, PathBuf)> {
-    let found = |(name, tool): &(&'static str, &str)| {
-        Some((*name, ruca_workspace::diagnostics::locate(tool, search)?))
-    };
-    EDITORS.iter().filter_map(found).collect()
+type Editors = Vec<(&'static str, &'static str)>;
+
+/// The editors whose launcher is on `search`, with its name.
+fn editors_on(search: &std::ffi::OsStr) -> Editors {
+    let search = ruca_workspace::diagnostics::absolute(search).unwrap_or_default();
+    let there = |tool| ruca_workspace::diagnostics::locate(tool, &search).is_some();
+    let found = EDITORS.iter().filter(|(_, tool)| there(tool));
+    found.copied().collect()
 }
 
-/// The editors installed on this machine. Looked up once: a running app's PATH stays as it is.
-pub(crate) fn editors() -> &'static [(&'static str, PathBuf)] {
-    static FOUND: std::sync::OnceLock<Vec<(&'static str, PathBuf)>> = std::sync::OnceLock::new();
-    FOUND
-        .get_or_init(|| editors_on(&ruca_workspace::diagnostics::search_path().unwrap_or_default()))
+/// The PATH that was searched, and what was found there.
+static EDITORS_FOUND: Mutex<Option<(std::ffi::OsString, Editors)>> = Mutex::new(None);
+
+/// The editors installed on this machine. Looked up once for each PATH: the login shell says
+/// where they are after the window opened.
+pub(crate) fn editors() -> Editors {
+    let search = ruca_terminal::agents::search_path().unwrap_or_default();
+    let mut found = EDITORS_FOUND.lock().unwrap_or_else(PoisonError::into_inner);
+    if let Some((_, editors)) = found.as_ref().filter(|(on, _)| *on == search) {
+        return editors.clone();
+    }
+    let editors = editors_on(&search);
+    *found = Some((search, editors.clone()));
+    editors
+}
+
+/// The login shell was read again: a program may be there that was not before, in the same folder.
+pub(crate) fn look_for_editors_again() {
+    *EDITORS_FOUND.lock().unwrap_or_else(PoisonError::into_inner) = None;
+}
+
+/// Opens `path` in an editor by the name of its launcher. A folder of a repository is no place
+/// to find it, so it is looked for again.
+fn open_in_editor(ctx: &egui::Context, tool: &'static str, path: &Path) {
+    let (ctx, path) = (ctx.clone(), path.to_owned());
+    std::thread::spawn(move || {
+        let Some(launcher) = crate::login_path::find(tool, &path) else {
+            let name = path.file_name().unwrap_or(path.as_os_str());
+            let name = name.to_string_lossy();
+            let why = format!("Could not open {name}. {tool} was not found on your PATH.");
+            return crate::toast::info(&ctx, why);
+        };
+        let mut command = std::process::Command::new(launcher);
+        command.arg(&path);
+        crate::login_path::lend(&mut command, &path);
+        launch(&ctx, command, &path, false);
+    });
 }
 
 /// Orca's Open in apps as the settings choose them, handed to the menus through the context.
@@ -354,24 +391,37 @@ pub(crate) struct OpenIn {
 pub(crate) const OPEN_IN: &str = "open-in";
 pub(crate) const CUSTOMIZE_APPS: &str = "open-in-customize";
 
-/// Runs a custom app's Terminal command with the path after it, as a shell would.
+/// Runs a custom app's Terminal command with the path after it, as a shell would. While the login
+/// shell is being read it waits for the PATH.
 fn launch_command(ctx: &egui::Context, command: &str, path: &Path) {
-    let shell = if cfg!(windows) {
+    if crate::login_path::is_read_now() {
+        crate::toast::info(ctx, "Opens as soon as your login shell has been read.");
+    }
+    let (ctx, command, path) = (ctx.clone(), command.to_owned(), path.to_owned());
+    std::thread::spawn(move || {
+        ruca_sessions::chat::shell_env::settle();
+        let mut shell = shell_command(&command, &path);
+        crate::login_path::lend(&mut shell, &path);
+        launch(&ctx, shell, &path, false);
+    });
+}
+
+fn shell_command(command: &str, path: &Path) -> std::process::Command {
+    if cfg!(windows) {
         let mut shell = std::process::Command::new("cmd");
         shell
             .arg("/C")
             .arg(format!("{command} \"{}\"", path.display()));
         shell
     } else {
-        let mut shell = std::process::Command::new("sh");
+        let mut shell = std::process::Command::new("/bin/sh");
         shell
             .arg("-c")
             .arg(format!("{command} \"$1\""))
             .arg("sh")
             .arg(path);
         shell
-    };
-    launch(ctx, shell, path, false);
+    }
 }
 
 /// Orca's Open in submenu: the file manager, the chosen apps, then Customize apps....
@@ -389,14 +439,18 @@ pub(crate) fn open_in_menu(ui: &mut Ui, path: &Path) {
         ui.close();
     }
     ui.separator();
-    for (name, launcher) in editors() {
+    // As long as the menu is open its rows stay, or a click that began on one could end on another.
+    let (pass, kept) = (ui.ctx().cumulative_pass_nr(), ui.id().with("editors"));
+    let shown = ui.data(|d| d.get_temp::<(u64, Editors)>(kept));
+    let shown = shown.filter(|(last, _)| pass <= last + 1);
+    let shown = shown.map_or_else(editors, |(_, shown)| shown);
+    ui.data_mut(|d| d.insert_temp(kept, (pass, shown.clone())));
+    for (name, tool) in shown {
         if apps.hidden.iter().any(|h| h == name) {
             continue;
         }
         if controls::menu_item(ui, Icon::ExternalLink, name).clicked() {
-            let mut command = std::process::Command::new(launcher);
-            command.arg(path);
-            launch(ui.ctx(), command, path, false);
+            open_in_editor(ui.ctx(), tool, path);
             ui.close();
         }
     }
@@ -452,7 +506,7 @@ pub(crate) struct Listing {
     /// Kept when the worktrees change, so that GitHub is not asked again about the others.
     answers: ruca_workspace::github::sidebar::Answers,
     /// Why the project's worktrees could not be read, when they could not.
-    failed: Option<String>,
+    pub(crate) failed: Option<String>,
     left_out: ruca_workspace::LeftOut,
 }
 
@@ -4848,7 +4902,7 @@ mod tests {
         let found = editors_on(bin.path().as_os_str());
         let names: Vec<_> = found.iter().map(|(name, _)| *name).collect();
         assert_eq!(names, ["VS Code", "Zed"]);
-        assert_eq!(found[0].1, bin.path().join("code"));
+        assert_eq!(found[0].1, "code");
         assert!(editors_on(std::ffi::OsStr::new("")).is_empty());
         Ok(())
     }
