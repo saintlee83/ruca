@@ -437,7 +437,9 @@ fn activity(ui: &mut Ui, shown: &Shown<'_>, since: Option<u64>) {
         return;
     }
     ui.horizontal(|ui| {
-        ui.add(crate::motion::Spinner::new().size(12.));
+        crate::controls::at_work(ui);
+        // The minutes go on where nothing turns.
+        crate::status_bar::animate(ui.ctx(), std::time::Duration::from_secs(1));
         let line = match since.filter(|at| *at > 0) {
             Some(at) => format!("Working for {}", span(timing::now_ms().saturating_sub(at))),
             None => "Working".to_owned(),

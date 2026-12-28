@@ -322,6 +322,7 @@ impl Desktop {
     /// it only when there is none. What this window does not know is looked up first.
     pub(crate) fn request_open(&mut self, ctx: &Context, workspace: &Path, row: &Row) {
         self.agent_list.open.asked = None;
+        self.fill_all_now();
         if let Some((owner, id)) = self.terminal_with(row) {
             return self.request_visit(ctx, owner, Visit::Terminal(id));
         }

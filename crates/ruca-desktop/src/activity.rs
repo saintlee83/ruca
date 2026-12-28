@@ -581,6 +581,9 @@ impl Desktop {
         match key {
             ThreadKey::Terminal(pane) if self.workspace.as_ref() == Some(&workspace) => {
                 self.page = crate::Page::Workbench;
+                if !self.shows_terminal(&workspace, pane) {
+                    self.fill_all_now();
+                }
                 // The terminal of an automation's run opens without a tab of this window.
                 let run = !self.shows_terminal(&workspace, pane)
                     && (self.sessions.chats())

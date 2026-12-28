@@ -136,7 +136,15 @@ impl Desktop {
         let Some(explorer) = &mut self.explorer else {
             return;
         };
+        explorer.open_expected(file);
         let Some(index) = explorer.documents.iter().position(|d| d.path == file) else {
+            if let Some(why) = explorer.why_not_open(file) {
+                let why = why.trim_end_matches('.');
+                let text = format!(
+                    "This file could not be opened: {why}. Its tab opens it once that is possible again."
+                );
+                crate::controls::empty_state(ui, &text);
+            }
             return;
         };
         let file_id = self.benches[workspace].editor_id(workspace, file);

@@ -20,6 +20,8 @@ mod folding;
 #[cfg(test)]
 mod front_keys_tests;
 pub(crate) mod go_to_line;
+mod gone_files;
+pub(crate) use gone_files::GoneFiles;
 mod json_problems;
 mod markdown_notes;
 pub(crate) mod note_links;
@@ -28,7 +30,9 @@ pub(crate) mod note_pictures;
 mod preview_find;
 mod printed_path;
 mod quick;
+mod strip_filling;
 mod tab_closing;
+pub(crate) mod tab_drop;
 #[cfg(test)]
 mod tab_flow_tests;
 mod tab_input;
@@ -43,6 +47,7 @@ mod terminal_reopen;
 mod text_layout;
 pub(crate) mod typing;
 mod word_wrap;
+pub(crate) use strip_filling::Filling;
 pub(crate) use tab_closing::{ClosingTabs, ReturnInput};
 pub(crate) use tab_input::{QueuedSwitch, composition};
 pub(crate) use tab_menu::reference as tab_reference;
@@ -661,12 +666,23 @@ impl Desktop {
         };
         let git = self.is_git();
         let tabs = self.benches.entry(workspace.clone()).or_default();
-        let documents = self.explorer.as_ref().map_or(&[][..], |e| &e.documents);
+        if let Some(explorer) = &mut self.explorer {
+            for index in [Some(tabs.front), tabs.beside()].into_iter().flatten() {
+                if let Some(Tab::File(path)) = tabs.list.get(index) {
+                    explorer.open_expected(path);
+                }
+            }
+        }
+        let explorer = self.explorer.as_ref();
+        let documents = explorer.map_or(&[][..], |e| &e.documents);
+        // Without its folder, a workspace keeps the tabs of its files.
+        let expects = |path: &PathBuf| explorer.is_none_or(|e| e.expects(path));
         // A renamed, removed or externally replaced note no longer belongs to the creator.
-        tabs.untitled
-            .retain(|path, note| documents.iter().any(|d| &d.path == path && note.owns(d)));
+        tabs.untitled.retain(|path, note| {
+            expects(path) || documents.iter().any(|d| &d.path == path && note.owns(d))
+        });
         tabs.retain(|tab| match tab {
-            Tab::File(path) => documents.iter().any(|d| &d.path == path),
+            Tab::File(path) => expects(path) || documents.iter().any(|d| &d.path == path),
             Tab::Changes | Tab::Diff(_) | Tab::CommitDiff(_) => git,
             _ => true,
         });
@@ -727,12 +743,12 @@ impl Desktop {
         };
         match tabs.list.get(index) {
             Some(Tab::File(path)) => {
-                if let Some(explorer) = &mut self.explorer
-                    && explorer.close_saved(path)
-                {
+                let mut explorer = self.explorer.as_mut();
+                if explorer.as_mut().is_none_or(|e| e.close_saved(path)) {
                     let path = path.clone();
                     let closed = tabs.close(index);
-                    let removed = tabs.untitled.remove(&path).is_some_and(|note| {
+                    let note = tabs.untitled.remove(&path).zip(explorer);
+                    let removed = note.is_some_and(|(note, explorer)| {
                         note.close(explorer, &path).unwrap_or_else(|err| {
                             self.error = Some(err.to_string());
                             false
@@ -767,6 +783,7 @@ impl Desktop {
 
     /// Orca's Sleep: stops the workspace's terminals and closes their tabs; the rest stay.
     pub(crate) fn sleep_workspace(&mut self, workspace: &Path) {
+        self.fill_all_now();
         let Some(tabs) = self.benches.get_mut(workspace) else {
             return;
         };
@@ -1009,6 +1026,7 @@ impl Desktop {
             return;
         }
         self.remember_tab_menu_focus(ctx);
+        self.look_for_gone_files(ctx);
         // Orca's E′: the strip and the work area sit on the shell frame; the tabs are cards on it.
         let split = self
             .workspace
@@ -1027,6 +1045,7 @@ impl Desktop {
             .show(ctx, |ui| {
                 self.guarded(ui, "workbench", |app, ui| app.contents(ui))
             });
+        self.finish_tab_drop(ctx);
         self.finish_tab_rename(ctx);
         self.advance_tab_closes(ctx);
         self.restore_tab_menu_focus(ctx);
@@ -1389,19 +1408,6 @@ impl Desktop {
                         });
                     });
                 ui.style_mut().always_scroll_the_only_direction = false;
-                // A pane dropped on the strip gets a tab of its own.
-                let area = strip.inner_rect;
-                let drop = ui.interact(area, ui.id().with("pane-drop"), Sense::hover());
-                if drop.dnd_hover_payload::<Uuid>().is_some() {
-                    let p = theme::palette(ui.ctx());
-                    ui.painter()
-                        .rect_stroke(area, 0, (2.0, p.primary), egui::StrokeKind::Inside);
-                }
-                if let Some(pane) = drop.dnd_release_payload::<Uuid>()
-                    && let Some(workspace) = self.workspace.clone()
-                {
-                    self.detach_pane(&workspace, *pane);
-                }
                 strip_overflow(ui, strip);
                 self.strip_actions(ui, &workspace, second, commands);
             });
@@ -1453,13 +1459,9 @@ impl Desktop {
         let mut naturals = Vec::with_capacity(strip.len());
         let cap_id = ui.id().with(("tab-cap", second));
         let cap: f32 = ui.data(|d| d.get_temp(cap_id)).unwrap_or(220.0);
-        let mut dragged = None;
-        let mut dropped = false;
         let mut rename = None;
         let mut keep_preview = None;
         let fronts = tabs.group_fronts();
-        // The places of the tabs this strip shows, in its order.
-        let visible = &strip;
         for (place, &i) in strip.iter().enumerate() {
             let tab = &tabs.list[i];
             let (icon, close_hint) = match tab {
@@ -1541,7 +1543,10 @@ impl Desktop {
                 (_, true, _) => Some("Done".to_owned()),
                 _ => None,
             };
-            let missing = file.is_some_and(|path| !workspace.join(path).exists());
+            let missing = file.is_some_and(|path| {
+                let unread = |e: &crate::explorer::Explorer| e.why_not_open(path).is_some();
+                self.explorer.as_ref().is_some_and(unread) || self.gone_files.has(path)
+            });
             let document = file.and_then(|path| {
                 self.explorer
                     .as_ref()?
@@ -1607,11 +1612,10 @@ impl Desktop {
         // The selected tab is drawn last, over the tabs scrolling under it. While a tab is
         // dragged each stays in its place, which is where a drop is measured.
         let own = fronts.map_or(tabs.front, |(a, b)| if second { b } else { a });
-        let dragging = ui.ctx().dragged_id();
+        let still = tab_drop::dragging(ui.ctx());
         let docked = strip.iter().position(|i| *i == own).and_then(|place| {
-            let still = !slots.iter().any(|(id, _)| dragging == Some(*id));
             let ends = Rangef::new(rects[0].left(), rects.last()?.right() + theme::PILL_GAP);
-            Some((place, docked(rects[place], view, ends).filter(|_| still)?))
+            Some((place, docked(rects[place], view, ends).filter(|_| !still)?))
         });
         let dock = docked.map(|(place, _)| place);
         let lines = ui.painter().add(egui::Shape::Noop);
@@ -1665,10 +1669,8 @@ impl Desktop {
                 }
             }
             lit[place] = button.active || response.contains_pointer();
-            if response.dragged() || response.drag_stopped() {
-                dragged = Some(i);
-                // Escape ends a drag too, and leaves the tab in its place.
-                dropped = response.drag_stopped() && ui.input(|i| i.pointer.any_released());
+            if response.drag_started() {
+                response.dnd_set_drag_payload(tab_drop::Drag::Tab(workspace.clone(), tab.key()));
             }
             if let Some(action) = tab_menu::show(
                 &response,
@@ -1677,6 +1679,7 @@ impl Desktop {
                 &strip,
                 place,
                 editable_file,
+                button.missing,
                 &self.settings.shortcuts,
                 &self.browser,
             ) {
@@ -1701,63 +1704,11 @@ impl Desktop {
             )
         });
         ui.painter().set(lines, egui::Shape::Vec(between.collect()));
-        // A dragged tab lands where the pointer is; a line shows the place while it moves.
-        // Below the strip the tab is over the work area, where it splits instead, and beside a
-        // strip can be the other group's.
-        let over = dragged
-            .and_then(|_| ui.ctx().pointer_latest_pos())
-            .filter(|at| {
-                let band = rects.first().map(|tab| tab.y_range());
-                band.is_some_and(|band| band.contains(at.y))
-                    && match &tabs.group {
-                        Some(group) if fronts.is_some() && !group.down => {
-                            if second == group.before {
-                                at.x < header.right()
-                            } else {
-                                at.x > header.left()
-                            }
-                        }
-                        _ => true,
-                    }
-            });
-        if let Some(at) = over.filter(|_| !dropped) {
-            crate::right_sidebar::tree_drag::scroll_at_edge(ui, at, 0);
-        }
-        // Places in this strip, then the tabs at them.
-        let target = dragged.zip(over).and_then(|(from, pointer)| {
-            let from_at = visible.iter().position(|i| *i == from)?;
-            let to_at = rects
-                .iter()
-                .position(|rect: &Rect| pointer.x < rect.right())
-                .unwrap_or(rects.len().saturating_sub(1));
-            (to_at != from_at).then_some((from_at, to_at))
-        });
-        if let Some((from_at, to_at)) = target
-            && !dropped
-        {
-            // In the middle of the gap, as Orca's blue marker.
-            let x = if to_at < from_at {
-                rects[to_at].left() - theme::PILL_GAP / 2.0
-            } else {
-                rects[to_at].right() + theme::PILL_GAP / 2.0
-            };
-            let y = rects[to_at].y_range();
-            ui.painter().vline(
-                x,
-                (y.min + 5.0)..=(y.max - 5.0),
-                (2.0, Color32::from_rgb(0x3b, 0x82, 0xf6)),
-            );
-        }
-        let target = target.map(|(from_at, to_at)| (visible[from_at], visible[to_at]));
-
+        tab_drop::strip(ui, tabs, second, header, view, rects);
         if tabs.in_group(tabs.front) == second {
             self.revealed = Some(shown);
         }
         tabs.renaming = editor;
-        // The work area learns of a tab dragged out of the strip, to split there.
-        if let Some(index) = dragged {
-            self.tab_dragging = over.is_none().then_some((index, dropped));
-        }
         if menu_action.is_some() || select.is_some() || close.is_some() {
             // The terminal of the tab in front then gets the keyboard, but not the key.
             ui.input_mut(|i| crate::split::drop_ending_key(&mut i.events));
@@ -1772,11 +1723,6 @@ impl Desktop {
                 tabs.focus(index);
                 self.selected_chat_input(ui.ctx(), previous);
             }
-        }
-        if let Some((from, to)) = target.filter(|_| dropped)
-            && let Some(tabs) = self.benches.get_mut(&workspace)
-        {
-            tabs.move_tab(from, to);
         }
         if let Some(index) = rename
             && let Some(tabs) = self.benches.get_mut(&workspace)
@@ -1803,7 +1749,6 @@ impl Desktop {
             self.landing(ui);
             return;
         };
-        self.edge_drop(ui, &path);
         let shown = self.benches.get(&path);
         // Orca's split workbench: the second group, with a strip of its own, on its side.
         let split = shown.and_then(|tabs| {
@@ -1815,6 +1760,7 @@ impl Desktop {
             self.split_contents(ui, path, down, before, ratio);
             return;
         }
+        tab_drop::body(ui, false);
         let (front, beside) =
             shown.map_or((0, None), |tabs| (tabs.front, tabs.beside_layout(&path)));
         let Some(beside) = beside else {
@@ -1857,57 +1803,6 @@ impl Desktop {
         if let Some(handle) = controls::panel_handle(ui.ctx(), id) {
             let gutter = front.with_min_x(front.right() - theme::GUTTER);
             controls::gutter_handle(ui, &handle, gutter, false);
-        }
-    }
-
-    /// Orca's drop on the work area's edges: a tab dragged from the strip toward a side shows
-    /// the half it would take and, let go there, moves to a group on that side.
-    fn edge_drop(&mut self, ui: &mut Ui, path: &Path) {
-        let Some((index, released)) = self.tab_dragging else {
-            return;
-        };
-        // A release is taken this frame, wherever it was; a drag that ended is forgotten.
-        if released || ui.ctx().dragged_id().is_none() {
-            self.tab_dragging = None;
-        }
-        let area = ui.max_rect();
-        let Some(pointer) = ui
-            .ctx()
-            .pointer_latest_pos()
-            .filter(|at| area.contains(*at))
-        else {
-            return;
-        };
-        // The side the pointer is nearest, as a fraction of the area across.
-        let x = (pointer.x - area.left()) / area.width();
-        let y = (pointer.y - area.top()) / area.height();
-        let (down, before) = [
-            (x, false, true),
-            (1.0 - x, false, false),
-            (y, true, true),
-            (1.0 - y, true, false),
-        ]
-        .into_iter()
-        .min_by(|a, b| a.0.total_cmp(&b.0))
-        .map(|(_, down, before)| (down, before))
-        .unwrap_or_default();
-        let half = match (down, before) {
-            (false, true) => area.with_max_x(area.center().x),
-            (false, false) => area.with_min_x(area.center().x),
-            (true, true) => area.with_max_y(area.center().y),
-            (true, false) => area.with_min_y(area.center().y),
-        };
-        let p = theme::palette(ui.ctx());
-        ui.painter().rect(
-            half,
-            0,
-            p.primary.gamma_multiply(0.08),
-            (2.0, p.primary),
-            egui::StrokeKind::Inside,
-        );
-        if released && let Some(tabs) = self.benches.get_mut(path) {
-            let second = !tabs.in_group(index);
-            tabs.move_to_group(index, second, down, before);
         }
     }
 
@@ -2117,6 +2012,7 @@ impl Desktop {
             None if second => return,
             None => tabs.front,
         };
+        tab_drop::body(ui, second);
         if tabs.front != index
             && ui.input(|i| i.pointer.any_pressed())
             && ui.rect_contains_pointer(ui.max_rect())
@@ -2379,16 +2275,6 @@ impl Desktop {
                 Some((pane, Action::Stop)) => self.close_pane(&path, pane),
                 Some((pane, Action::SwitchChat)) => {
                     self.switch_terminal_view(ui.ctx(), &path, index, pane)
-                }
-                Some((pane, Action::Swap(other))) => {
-                    let old = split.leaves()[0].id().to_string();
-                    split.swap(&|t: &Terminal| t.id() == pane, &|t: &Terminal| {
-                        t.id() == other
-                    });
-                    let new = split.leaves()[0].id().to_string();
-                    if let Some(tabs) = self.benches.get_mut(&path) {
-                        tabs.remap_key(&old, &new);
-                    }
                 }
                 Some((pane, Action::Restart)) => {
                     let ended = split.leaves().into_iter().find(|t| t.id() == pane);
@@ -3949,23 +3835,6 @@ impl Desktop {
                 self.error =
                     Some("This link does not identify a file in the current workspace.".into());
             }
-        }
-    }
-
-    /// Moves a pane out of its split into a tab of its own in the same strip.
-    fn detach_pane(&mut self, workspace: &Path, pane: Uuid) {
-        let Some(tabs) = self.benches.get_mut(workspace) else {
-            return;
-        };
-        let Some(index) = tabs.list.iter().position(|tab| tab.has_session(pane)) else {
-            return;
-        };
-        if single(tabs.list.get(index)) {
-            return;
-        }
-        let second = tabs.in_group(index);
-        if let Some(terminal) = tabs.remove_pane(index, pane) {
-            tabs.open_terminal_in_group(terminal, second);
         }
     }
 
