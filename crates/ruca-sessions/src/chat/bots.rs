@@ -450,7 +450,8 @@ impl Chats {
     }
 
     pub fn work(&self, bot: Uuid, limit: u16) -> io::Result<Vec<Task>> {
-        self.bot(bot)?;
+        let agent = self.bot(bot)?.provider;
+        let signed_out = self.signed_out_agents()?.contains(&agent);
         let mut q=self.db.prepare("SELECT w.chat,w.title,w.created,w.error,sw.schedule,sw.slot,h.id,h.parent,
             EXISTS(SELECT 1 FROM chats c JOIN bots b ON b.id=w.bot WHERE c.id=w.chat AND c.cwd<>b.cwd),
             (SELECT max(updated) FROM chat_attachments WHERE chat=w.chat)
@@ -504,7 +505,9 @@ impl Chats {
                 } else {
                     "queued"
                 };
-                (fallback.to_owned(), startup_error)
+                let waits = signed_out && fallback == "queued" && event.is_some();
+                let waits = waits.then(|| format!("{agent:?} is not signed in, so this waits."));
+                (fallback.to_owned(), startup_error.or(waits))
             });
             work.push(Task {
                 run_id,

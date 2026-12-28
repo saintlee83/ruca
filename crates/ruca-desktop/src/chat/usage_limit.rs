@@ -22,6 +22,17 @@ enum Action {
     Continue,
 }
 
+/// The frame of a card over the composer.
+pub(super) fn card(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui)) {
+    let p = appearance::palette(ui);
+    Frame::new()
+        .fill(p.card)
+        .stroke(p.hairline())
+        .corner_radius(8)
+        .inner_margin(Margin::symmetric(12, 6))
+        .show(ui, add);
+}
+
 impl Limit {
     pub(super) fn waiting(&self) -> bool {
         self.work.is_some()
@@ -57,69 +68,64 @@ impl Limit {
             .and_then(|at| local_time(at, &jiff::Zoned::now()));
         let p = appearance::palette(ui);
         let mut action = None;
-        Frame::new()
-            .fill(p.card)
-            .stroke(p.hairline())
-            .corner_radius(8)
-            .inner_margin(Margin::symmetric(12, 6))
-            .show(ui, |ui| {
-                ui.horizontal_wrapped(|ui| {
-                    let title = if ready { "is back" } else { "limit hit" };
-                    ui.label(RichText::new(format!("{agent:?} {title}")).strong());
-                    let faint = |text: String| RichText::new(text).color(p.muted_foreground);
-                    match &time {
-                        Some((short, full)) if !ready => {
-                            let word = if scheduled { "Auto" } else { "Back" };
-                            // A time of another day starts with its date.
-                            let at = if short.contains(' ') { "" } else { "at " };
-                            ui.label(faint(format!("{word} {at}{short}")))
-                                .on_hover_text(if scheduled {
-                                    format!("Ruca will continue this chat at {full}.")
-                                } else {
-                                    format!("You can continue at {full}.")
-                                });
-                        }
-                        None => {
-                            ui.label(faint("Reset time unknown.".to_owned()));
-                        }
-                        _ => {}
+        card(ui, |ui| {
+            ui.horizontal_wrapped(|ui| {
+                let title = if ready { "is back" } else { "limit hit" };
+                ui.label(RichText::new(format!("{agent:?} {title}")).strong());
+                let faint = |text: String| RichText::new(text).color(p.muted_foreground);
+                match &time {
+                    Some((short, full)) if !ready => {
+                        let word = if scheduled { "Auto" } else { "Back" };
+                        // A time of another day starts with its date.
+                        let at = if short.contains(' ') { "" } else { "at " };
+                        ui.label(faint(format!("{word} {at}{short}")))
+                            .on_hover_text(if scheduled {
+                                format!("Ruca will continue this chat at {full}.")
+                            } else {
+                                format!("You can continue at {full}.")
+                            });
                     }
-                    if !limit.resumable || !enabled {
-                        return;
+                    None => {
+                        ui.label(faint("Reset time unknown.".to_owned()));
                     }
-                    ui.add_enabled_ui(!self.waiting(), |ui| {
-                        if ready {
-                            let hint = "Asks the agent to continue where it left off.";
-                            if ui.small_button("Continue").on_hover_text(hint).clicked() {
-                                action = Some(Action::Continue);
-                            }
-                        }
-                        if scheduled {
-                            let hint = "Don't continue this chat automatically.";
-                            if ui.small_button("Cancel").on_hover_text(hint).clicked() {
-                                action = Some(Action::Schedule(false));
-                            }
-                        } else if !ready && time.is_some() {
-                            let hint = "When the limit resets, Ruca asks the agent to resume with \
-                                the same models, including for subagents. Ruca has to be open.";
-                            if ui
-                                .small_button("Auto-continue on reset")
-                                .on_hover_text(hint)
-                                .clicked()
-                            {
-                                action = Some(Action::Schedule(true));
-                            }
-                        }
-                    });
-                });
-                let said = match &self.failed {
-                    Some((of, said)) if *of == limit => Some(*said),
-                    _ => limit.failed.then_some(FAILED),
-                };
-                if let Some(said) = said {
-                    ui.colored_label(p.destructive, said);
+                    _ => {}
                 }
+                if !limit.resumable || !enabled {
+                    return;
+                }
+                ui.add_enabled_ui(!self.waiting(), |ui| {
+                    if ready {
+                        let hint = "Asks the agent to continue where it left off.";
+                        if ui.small_button("Continue").on_hover_text(hint).clicked() {
+                            action = Some(Action::Continue);
+                        }
+                    }
+                    if scheduled {
+                        let hint = "Don't continue this chat automatically.";
+                        if ui.small_button("Cancel").on_hover_text(hint).clicked() {
+                            action = Some(Action::Schedule(false));
+                        }
+                    } else if !ready && time.is_some() {
+                        let hint = "When the limit resets, Ruca asks the agent to resume with \
+                                the same models, including for subagents. Ruca has to be open.";
+                        if ui
+                            .small_button("Auto-continue on reset")
+                            .on_hover_text(hint)
+                            .clicked()
+                        {
+                            action = Some(Action::Schedule(true));
+                        }
+                    }
+                });
             });
+            let said = match &self.failed {
+                Some((of, said)) if *of == limit => Some(*said),
+                _ => limit.failed.then_some(FAILED),
+            };
+            if let Some(said) = said {
+                ui.colored_label(p.destructive, said);
+            }
+        });
         ui.add_space(6.0);
         if let Some(at) = limit.resets_ms.filter(|_| !ready) {
             // Looked at again each minute, for a clock that was changed or slept.

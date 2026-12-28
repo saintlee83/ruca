@@ -66,6 +66,7 @@ pub mod said;
 pub mod schedule;
 mod sent_drafts;
 pub mod shell_env;
+pub mod signed_out;
 pub mod sleep;
 pub mod steps;
 pub mod stopped;
@@ -1147,7 +1148,13 @@ pub(super) fn run_turn_if_requested() -> bool {
                 true => chats.run_provider(sid, false),
                 false => Err(e),
             })
-            .map_err(|e| io::Error::new(e.kind(), scrub(&e.to_string())));
+            .map_err(|e| {
+                let said = scrub(&e.to_string());
+                match signed_out::is(&e) {
+                    true => signed_out::error(&said),
+                    false => io::Error::new(e.kind(), said),
+                }
+            });
         #[cfg(any(target_os = "macos", target_os = "linux"))]
         if over.is_some_and(|over| over.load(std::sync::atomic::Ordering::Acquire)) {
             crate::resources::turn_tree::wait_for_end();
@@ -1175,6 +1182,8 @@ pub(super) fn run_turn_if_requested() -> bool {
                     // The turn has to end even if its offer cannot be kept.
                     let _ = stopped::record(&chats.db, &sid.to_string());
                     ("interrupted", WORKER_DIED.to_owned())
+                } else if signed_out::is(e) {
+                    ("failed", chats.lost_sign_in(sid, e))
                 } else {
                     ("failed", e.to_string())
                 };
@@ -1612,6 +1621,7 @@ impl Chats {
         let mut answer_dirty = false;
         let mut token_usage = usage::Capture::default();
         let mut limit = limits::Detector::default();
+        let mut signed_out = signed_out::Detector::default();
         let mut open_code = opencode::Parts::default();
         let mut reader = subagents::Reader::default();
         let mut waiting = retries::Waiting::default();
@@ -1693,6 +1703,7 @@ impl Chats {
                 context.observe(provider, &e);
                 mcp.observe(provider, &e);
                 limit.observe(provider, &e);
+                signed_out.observe(provider, &e);
                 waiting.observe(&self.db, sid, provider, &e);
                 let told = taken.len();
                 let mut changed = decided.observe(&mut taken, provider, &e, answer.len());
@@ -1899,7 +1910,7 @@ impl Chats {
         if cut && !over {
             return Err(stopped::died());
         }
-        parsed?;
+        parsed.map_err(|error| signed_out.explain(error))?;
         if open_code_1
             && !(status.success() && completed)
             && let Some(error) = opencode::ended(&stderr)
@@ -1907,6 +1918,9 @@ impl Chats {
             return Err(error);
         }
         if !status.success() && !over {
+            if signed_out::printed(provider, status.code(), &stderr) {
+                return Err(signed_out::error(&stderr));
+            }
             return Err(io::Error::other(format!(
                 "{} exited with {status}: {}",
                 provider.name(),

@@ -13,6 +13,7 @@ use ruca_sessions::{
         options::{permissions, takes_model},
         queued::Queued,
         retries::Retry,
+        signed_out::SignIn,
         steps,
     },
 };
@@ -81,6 +82,7 @@ mod selection;
 mod sending;
 pub(crate) mod shell_variables;
 mod side;
+mod signed_out;
 mod steers;
 mod steps_whole;
 pub(crate) mod stopped;
@@ -177,6 +179,7 @@ pub(super) struct Chat {
     creation_queue: Vec<String>,
     continuation: continuation::Continuation,
     limit: usage_limit::Limit,
+    signed_out: signed_out::Lost,
     commands: commands::State,
     /// `/resume` asked for the session history, with what to search it for.
     pub(crate) history: Option<String>,
@@ -289,6 +292,8 @@ pub(super) struct Chat {
     /// How full its context window is, while that is known.
     context: Option<ContextUsage>,
     pub(crate) continue_cli: Option<TerminalChat>,
+    /// The agent's own sign-in, for a terminal that the user asked for.
+    pub(crate) sign_in: Option<SignIn>,
     /// Orca's hidden-character warning: what was taken out of text added to the draft, and
     /// whether the draft has held text since, until dismissed or that draft empties.
     hidden: Option<(hidden::Removal, bool)>,
@@ -352,6 +357,7 @@ impl Chat {
         self.pending.is_some()
             || self.continuation.waiting()
             || self.limit.waiting()
+            || self.signed_out.waiting()
             || self.commands.clearing()
             || self.rewind.waiting()
     }
@@ -504,6 +510,8 @@ impl Default for Chat {
             creation_queue: Vec::new(),
             continuation: Default::default(),
             limit: Default::default(),
+            signed_out: Default::default(),
+            sign_in: None,
             commands: Default::default(),
             history: None,
             replies: Default::default(),
@@ -766,6 +774,7 @@ impl Chat {
             self.fork.from = chats.forked_from(id)?;
             self.context = chats.context_usage(id)?;
             self.limit.shown = chats.usage_limit(id)?;
+            self.signed_out.shown = chats.signed_out(id)?;
             if self.mcp.open {
                 self.mcp.servers = chats.mcp_servers(id)?;
             }
@@ -1037,6 +1046,10 @@ impl Chat {
         if self.limit.poll() {
             self.updated = None;
         }
+        if let Some(sign_in) = self.signed_out.poll() {
+            self.updated = None;
+            self.sign_in = sign_in;
+        }
         self.poll_clear(ui.ctx());
         self.show_rewind(ui.ctx(), sessions);
         self.poll_decided(ui.ctx());
@@ -1044,6 +1057,7 @@ impl Chat {
         self.poll_side(ui.ctx(), Duration::ZERO);
         let continuing = self.continuation.waiting()
             || self.limit.waiting()
+            || self.signed_out.waiting()
             || self.commands.clearing()
             || self.rewind.waiting();
         let submitting = continuing || self.pending.is_some();
@@ -1452,6 +1466,8 @@ impl Chat {
                             editable && !active,
                             self.behavior.continue_limits,
                         );
+                        let can = editable && !active;
+                        self.signed_out.show(ui, sessions, self.current, agent, can);
                         let can = can_rewind == Some(true);
                         undo_rewind = self.rewind.undo.row(ui, self.current, can);
                     }
@@ -2728,6 +2744,7 @@ impl Chat {
                                 if let Some(e) = &t.error
                                     && !t.was_interrupted()
                                     && !decided::says(t, e)
+                                    && !(live && self.signed_out.ended(t.session))
                                 {
                                     ui.colored_label(p.destructive, format!("Failed: {e}"));
                                 }

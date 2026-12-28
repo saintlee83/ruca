@@ -11,7 +11,7 @@ use super::{
     BufReader, Chats, Command, Conversation, Provider, Stdio, Store, Uuid,
     asks::codex::Asker,
     copilot::read_version,
-    decided, invalid, last_words,
+    decided, invalid, last_words, signed_out,
     subagents::{self, State},
 };
 use serde_json::{Value, json};
@@ -207,6 +207,8 @@ pub(super) fn open(
         Ok(Ok(((thread, early), pipes))) => {
             check(&thread, sandbox, asks).map(|id| Some((id?, early, pipes)))
         }
+        // Without anybody to ask, `exec` says it, or has another way in.
+        Ok(Err(error)) if asks && signed_out::is(&error) => Err(error),
         _ => Ok(None),
     };
     match checked {
@@ -251,12 +253,15 @@ fn handshake(
     if !greet(pipes, &mut early)? {
         return Err(invalid("This Codex cannot run a chat"));
     }
-    if !asks {
-        let login = json!({"refreshToken":false});
-        let login = call(pipes, &mut early, 4, "account/read", login)?;
-        if login["account"].is_null() && login["requiresOpenaiAuth"] == true {
-            return Err(invalid("Not logged in, which `exec` says at once"));
-        }
+    // A turn without a login tries for a while, and ends with words about the connection.
+    let login = json!({"refreshToken":false});
+    let login = match call(pipes, &mut early, 4, "account/read", login) {
+        // It cannot tell, which must not keep the chat from asking.
+        Err(_) if asks => Value::Null,
+        login => login?,
+    };
+    if login["account"].is_null() && login["requiresOpenaiAuth"] == true {
+        return Err(signed_out::error("Not logged in"));
     }
     let thread = call(pipes, &mut early, 2, method, params)?;
     Ok((thread, early))
@@ -550,9 +555,11 @@ impl Server {
                     "reasoning_output_tokens":spent["reasoningOutputTokens"]}}))
             }
             "turn/completed" => {
-                let said = said(&params["turn"]["error"]);
+                let error = &params["turn"]["error"];
+                let said = said(error);
                 let said = said.unwrap_or_else(|| "Codex stopped before the turn was done".into());
-                Some(json!({"type":"turn.failed","error":{"message":said}}))
+                let info = &error["codexErrorInfo"];
+                Some(json!({"type":"turn.failed","error":{"message":said,"info":info}}))
             }
             _ => None,
         })

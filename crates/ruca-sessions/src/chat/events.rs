@@ -370,14 +370,19 @@ impl Chats {
     }
 
     pub(super) fn dispatch_pending_events(&self, worker: &Path) -> io::Result<Vec<Dispatch>> {
+        let signed_out = self.signed_out_agents()?;
+        let names: Vec<_> = signed_out.iter().map(|agent| agent.name()).collect();
         let pending = {
             let mut q=self.db.prepare("SELECT q.chat,t.prompt FROM bot_event_queue q JOIN bot_event_triggers t ON t.id=q.trigger_id
                 WHERE t.enabled AND t.bot NOT IN (SELECT bot FROM paused_bots)
+                AND t.bot NOT IN (SELECT id FROM bots WHERE provider IN (SELECT value FROM json_each(?)))
                 AND NOT EXISTS(SELECT 1 FROM scheduler_blocked) ORDER BY q.rowid LIMIT 8").map_err(db_err)?;
-            q.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))
-                .map_err(db_err)?
-                .collect::<rusqlite::Result<Vec<_>>>()
-                .map_err(db_err)?
+            q.query_map([serde_json::to_string(&names)?], |r| {
+                Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+            })
+            .map_err(db_err)?
+            .collect::<rusqlite::Result<Vec<_>>>()
+            .map_err(db_err)?
         };
         let mut dispatches = Vec::new();
         for (id, prompt) in pending {
@@ -386,6 +391,11 @@ impl Chats {
             }
             self.sample_scheduler_pressure()?;
             let chat = id.parse().map_err(io::Error::other)?;
+            // The one before it may be what finds out whether its agent is signed in again.
+            let signed_out = self.signed_out_agents()?;
+            if !signed_out.is_empty() && signed_out.contains(&self.info(chat)?.provider) {
+                continue;
+            }
             let error = match self.send_turn(chat, &prompt, worker, Admission::Event) {
                 Ok(_) => None,
                 Err(e) if e.kind() == io::ErrorKind::WouldBlock => continue,

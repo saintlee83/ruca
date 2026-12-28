@@ -479,6 +479,25 @@ fn a_turn_ends_with_its_requests_however_it_ends() -> io::Result<()> {
             assert!(turn.error.as_ref().unwrap().contains(why), "{turn:?}");
         }
         assert!(f.chats()?.usage_limit(f.id)?.is_some());
+
+        // Without a sign-in it is not even sent the message.
+        let ran = f.lines("ran").len();
+        fs::write(f.dir.join("login"), "none")?;
+        f.send("signed out")?;
+        let error = f.settled()?.error.unwrap();
+        assert!(error.contains("Run `codex login`"), "{error}");
+        assert_eq!(f.lines("ran").len(), ran);
+        assert!(f.chats()?.signed_out(f.id)?.is_some());
+        fs::remove_file(f.dir.join("login"))?;
+        f.send("unauthorized")?;
+        assert!(
+            f.settled()?
+                .error
+                .unwrap()
+                .contains("Codex is not signed in")
+        );
+        let lost = f.chats()?.signed_out(f.id)?.unwrap();
+        assert_eq!(lost.said, "Please sign in again.");
         assert!(f.lines("replies").is_empty() && f.lines("late").is_empty());
         Ok(())
     })
