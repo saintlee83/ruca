@@ -863,8 +863,8 @@ impl Desktop {
                     files.push(picture.file.clone());
                     Some(picture.file.display().to_string())
                 });
-                if !terminal.paste_notes(&text, files) {
-                    toast::info(ctx, crate::terminal::image_paste::NOTES_REFUSED);
+                if let Err(why) = terminal.paste_notes(&text, files) {
+                    toast::info(ctx, why);
                     return;
                 }
                 annotate.delivered();

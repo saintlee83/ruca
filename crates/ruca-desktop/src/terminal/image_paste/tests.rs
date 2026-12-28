@@ -303,7 +303,7 @@ fn a_long_paste_error_stays_inside_the_resized_terminal() -> io::Result<()> {
     Ok(())
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(unix)]
 #[test]
 fn page_notes_are_refused_where_each_pasted_line_would_run() -> io::Result<()> {
     let root = tempfile::tempdir()?;
@@ -311,7 +311,8 @@ fn page_notes_are_refused_where_each_pasted_line_would_run() -> io::Result<()> {
     let cwd = root.path();
     assert!(sessions.start(cwd, &[], cwd).is_err());
     let mut pane = Terminal::attach(sessions.open(sessions.list()?[0].id)?)?;
-    assert!(!pane.paste_notes("Page: https://example.org/\nrm -r .\n", Vec::new()));
+    let notes = "Page: https://example.org/\nrm -r .\n";
+    assert!(pane.paste_notes(notes, Vec::new()).is_err());
     assert!(pane.pasted.is_none() && pane.error.is_none());
     Ok(())
 }

@@ -2494,11 +2494,9 @@ impl Desktop {
                                     _ => None,
                                 });
                         if let Some(terminal) = panes.flatten().find(|t| t.id() == id && !t.ended) {
-                            if terminal.paste_notes(&batch.message(), vec![]) {
-                                self.review.delivered(&path, batch);
-                            } else {
-                                let why = crate::terminal::image_paste::NOTES_REFUSED;
-                                crate::toast::info(ui.ctx(), why);
+                            match terminal.paste_notes(&batch.message(), vec![]) {
+                                Ok(()) => self.review.delivered(&path, batch),
+                                Err(why) => crate::toast::info(ui.ctx(), why),
                             }
                         }
                     }

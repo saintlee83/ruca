@@ -682,17 +682,31 @@ fn notes_go_to_an_agent_and_never_to_the_shell_that_is_left() -> io::Result<()> 
         root.path(),
         r#"stty -echo; printf '\033[?2004hleft'; read -r a; printf " ran<$a>"
 /bin/sh -c 'printf " agent"; read -r a; printf " took<${a#??????}>"; read -r _'
-read -r _"#,
+exec cat"#,
     )?;
     wait(|| shows(&session.0, "left"));
     let mut pane = Terminal::attach(store.open(session.0.id())?)?;
     pane.title = "Shell".into();
     until(&mut pane, "left");
-    assert!(!pane.paste_notes("one\ntwo\n", vec![]));
+    assert!(pane.paste_notes("one\ntwo\n", vec![]).is_err());
     pane.send_input(b"\r")?;
     until(&mut pane, "ran<> agent");
-    assert!(pane.paste_notes("one\ntwo\n", vec![]));
+    pane.paste_notes("one\ntwo\n", vec![]).unwrap();
     until(&mut pane, "took<one>");
+    // The shell can become another program, as with `exec tmux`, which starts nothing itself.
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    {
+        let own = || ruca_sessions::resources::own_program(&session.0);
+        wait(|| own().is_some_and(|path| !super::is_shell(&path)));
+        pane.paste_notes("three\n", vec![]).unwrap();
+    }
+    // Notes that did not get there are not taken for sent.
+    session.0.stop()?;
+    session
+        .0
+        .wait_stopped(Instant::now() + Duration::from_secs(60))?;
+    let lost = pane.paste_notes("four\n", vec![]).unwrap_err();
+    assert!(lost.contains("still here"), "{lost}");
     Ok(())
 }
 

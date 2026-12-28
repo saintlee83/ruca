@@ -185,6 +185,16 @@ fn bare_shell(title: &str) -> Option<&str> {
     SHELLS.contains(&name).then_some(name)
 }
 
+/// Whether this file is a shell, by its name or because it is the user's own.
+fn is_shell(path: &Path) -> bool {
+    let name = path.file_name().unwrap_or_default().to_string_lossy();
+    // `zsh-5.9`, and `bash (deleted)` once an update replaced it.
+    bare_shell(name.split(['-', ' ']).next().unwrap_or_default()).is_some()
+        || ruca_terminal::default_shell()
+            .canonicalize()
+            .is_ok_and(|own| own == path)
+}
+
 /// Orca's stripLeadingShellSpinner: the glyph or `* ` a program puts before its title goes.
 pub(crate) fn strip_spinner(title: &str) -> &str {
     let title = title.trim();
@@ -553,6 +563,18 @@ impl Terminal {
         self.session
             .with(|session| session.inspect_process(true))
             .is_ok_and(|process| process.child_process_evidence == "no-children")
+    }
+
+    /// Whether nobody but the pane's shell reads what is pasted. One that became another program,
+    /// as with `exec tmux` in its start file, is no shell any more.
+    fn only_shell_left(&self) -> bool {
+        let program = || {
+            self.session
+                .with(|session| Ok(ruca_sessions::resources::own_program(session)))
+                .ok()
+                .flatten()
+        };
+        self.title == "Shell" && self.runs_nothing() && program().is_none_or(|path| is_shell(&path))
     }
 
     /// Orca's Set Title: the title in a field, unless it is being edited already.
