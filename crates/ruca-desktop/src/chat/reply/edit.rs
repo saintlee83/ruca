@@ -5,6 +5,7 @@ use super::{
         Chat, Job, Queued, attach, composer,
         documents::{self, Destination, Documents},
         drafts::Host,
+        pasted_links,
         pictures::{self, Pictures},
         queue::Action,
     },
@@ -135,6 +136,7 @@ impl Edit {
                 *error = added.err().map(|e| e.to_string());
             }
             pictures.paste(ui, field, to.id);
+            pasted_links::keep(ui, field, &self.words);
             if let Some(replaced) = documents.paste_large(ui, field, &self.words, Some(to)) {
                 composer::remove(ui, field, &mut self.words, replaced);
             }

@@ -2,12 +2,11 @@
 use crate::{invalid, owner_directory, private};
 use ring::digest::{SHA256, digest};
 use std::{
-    fs::File,
     io::{self, Read, Write},
     path::Path,
 };
 
-pub struct Claim(File);
+pub struct Claim(private::Locked);
 enum Record {
     New(Claim),
     Stored(String),
@@ -154,10 +153,10 @@ impl Attempt {
                     Ok(file) => {
                         #[cfg(unix)]
                         {
-                            File::open(&dir)?.sync_all()?;
-                            File::open(profile)?.sync_all()?;
+                            std::fs::File::open(&dir)?.sync_all()?;
+                            std::fs::File::open(profile)?.sync_all()?;
                         }
-                        return Ok(Record::New(Claim(file)));
+                        return Ok(Record::New(Claim(private::Locked(file))));
                     }
                     Err(e) if e.error.kind() == io::ErrorKind::AlreadyExists => existing()?,
                     Err(e) => return Err(e.error),
@@ -166,11 +165,11 @@ impl Attempt {
             Err(e) => return Err(e),
         };
         #[cfg(windows)]
-        if private::file_link_count(&file)? != 1 {
+        if private::file_link_count(&file.0)? != 1 {
             return Err(io::ErrorKind::PermissionDenied.into());
         }
         let mut saved = String::new();
-        (&mut file).take(256).read_to_string(&mut saved)?;
+        (&mut file.0).take(256).read_to_string(&mut saved)?;
         let Some(record) = saved.strip_prefix(&format!("{contents}\n")) else {
             return Err(invalid(
                 "This request already belongs to different contents",
@@ -187,11 +186,12 @@ impl Claim {
         if !valid_asset(asset) {
             return Err(invalid("Invalid GitHub attachment identifier"));
         }
-        writeln!(self.0, "asset:{asset}")?;
-        self.0.sync_all()
+        let file = &mut self.0.0;
+        writeln!(file, "asset:{asset}")?;
+        file.sync_all()
     }
     pub fn confirm(mut self, id: u64, iid: u64) -> io::Result<()> {
-        let file = &mut self.0;
+        let file = &mut self.0.0;
         if id == 0 || iid == 0 {
             return Err(invalid("Invalid item identity"));
         }
@@ -282,19 +282,7 @@ mod tests {
     fn a_retry_keeps_the_exact_payload_and_never_reopens_an_uncertain_claim() -> io::Result<()> {
         let dir = tempfile::tempdir()?;
         let profile = dir.path().canonicalize()?;
-        // A process that another test starts holds the claim's lock between fork and exec.
-        let reserve = |id, text| {
-            let once = || Attempt::reserve(&profile, "project-and-actor", id, "title", text);
-            for _ in 0..20 {
-                match once() {
-                    Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
-                        std::thread::sleep(std::time::Duration::from_millis(10));
-                    }
-                    done => return done,
-                }
-            }
-            once()
-        };
+        let reserve = |id, text| Attempt::reserve(&profile, "project-and-actor", id, "title", text);
         let Attempt::New(claim) = reserve("a", "body")? else {
             panic!("expected new claim")
         };

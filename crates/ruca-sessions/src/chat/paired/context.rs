@@ -111,7 +111,9 @@ impl Chats {
             (None, Some((thread, message))) => (thread, Some(message)),
             (None, None) => return Ok(result),
         };
-        if !self.independent_chat(id)? || !owner.provider.valid_session(&thread)
+        // A Gemini chat that went back waits without any session.
+        let waits = fork.is_some() && thread.is_empty();
+        if !self.independent_chat(id)? || !(waits || owner.provider.valid_session(&thread))
             || thread.parse::<Uuid>().is_ok_and(|s|s.is_nil())
             || owner.account.as_ref().is_some_and(|a|!a.active)
             || self.db.query_row("SELECT EXISTS(SELECT 1 FROM turns WHERE chat=?1 AND state IN ('queued','running')

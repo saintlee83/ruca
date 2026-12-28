@@ -125,16 +125,9 @@ async fn approved_terminal_reports_only_metadata_and_keeps_the_owner_untouched()
         "permission_denied"
     );
 
-    drop(owner);
-    let mut lost = peer.call(METHOD, params.clone()).await?;
-    // A program that another test starts at this moment holds the lock as well until it runs.
-    for _ in 0..50 {
-        if lost["result"]["status"] != "live" {
-            break;
-        }
-        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
-        lost = peer.call(METHOD, params.clone()).await?;
-    }
+    // Not `drop`: a program that another test starts at this moment shares the lock until it runs.
+    owner.unlock()?;
+    let lost = peer.call(METHOD, params.clone()).await?;
     assert_eq!(lost["result"]["status"], "lost");
     assert_eq!(lost["result"]["history"], expected["history"]);
     assert_eq!(version()?, before);

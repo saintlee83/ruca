@@ -1,5 +1,5 @@
 //! AppKit pasteboard access stays on the main thread.
-use super::{MAX_BYTES, has_picture, route::snapshot};
+use super::{MAX_BYTES, MAX_HTML, has_picture, route::snapshot};
 use objc2_app_kit::{
     NSPasteboard, NSPasteboardTypePNG, NSPasteboardTypeString, NSPasteboardTypeTIFF,
 };
@@ -94,6 +94,16 @@ fn is_beside(board: &NSPasteboard) -> bool {
         && rich().is_none_or(|data| has_picture(&data.to_vec()))
 }
 
+/// The page or the document that the text was copied from.
+pub(super) fn html() -> Option<Vec<u8>> {
+    html_on(&NSPasteboard::generalPasteboard())
+}
+
+fn html_on(board: &NSPasteboard) -> Option<Vec<u8>> {
+    let data = board.dataForType(ns_string!("public.html"))?;
+    (data.length() <= MAX_HTML).then(|| data.to_vec())
+}
+
 fn read_image(pasteboard: &NSPasteboard) -> io::Result<Option<Vec<u8>>> {
     let Some(format) = pasteboard.availableTypeFromArray(&formats()) else {
         return Ok(None);
@@ -144,6 +154,24 @@ mod tests {
         // SAFETY: nothing uses this pasteboard after it.
         unsafe { objc2::msg_send![&board, releaseGlobally] }
         assert_eq!(told, [true, true, false, true, false, false]);
+    }
+
+    #[test]
+    fn the_page_of_a_copied_text_is_read_unless_it_is_huge() {
+        // A pasteboard of its own. The user's is never touched.
+        let board = NSPasteboard::pasteboardWithUniqueName();
+        let mut told = vec![];
+        for page in ["", "<a href=\"b\">c</a>", &"x".repeat(MAX_HTML + 1)] {
+            board.clearContents();
+            if !page.is_empty() {
+                let page = NSData::with_bytes(page.as_bytes());
+                board.setData_forType(Some(&page), ns_string!("public.html"));
+            }
+            told.push(html_on(&board));
+        }
+        // SAFETY: nothing uses this pasteboard after it.
+        unsafe { objc2::msg_send![&board, releaseGlobally] }
+        assert_eq!(told, [None, Some(b"<a href=\"b\">c</a>".to_vec()), None]);
     }
 
     #[test]

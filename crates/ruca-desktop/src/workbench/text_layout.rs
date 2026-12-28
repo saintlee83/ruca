@@ -2,7 +2,7 @@
 //! begins in the text. egui would hash and copy the whole text in every frame to find its
 //! layout again, and hold the triangles of all of its characters. Here an edit lays out only
 //! the lines it changed, and only the characters in view are painted.
-mod colors;
+pub(crate) mod colors;
 mod paint;
 
 use super::{egui, json_problems::Problems};

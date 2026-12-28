@@ -130,6 +130,28 @@ fn what_is_attached_to_a_queued_message_comes_off_and_on_while_it_is_edited() ->
 }
 
 #[test]
+fn an_address_over_words_of_a_queued_message_links_them() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let (mut h, f) = Fixture::new(root.path())?;
+    f.store.chats()?.queue_add(f.id, "docs".into())?;
+    edit(&mut h);
+    // Its own box is above the message box.
+    h.get_all_by_role(egui::accesskit::Role::MultilineTextInput)
+        .next()
+        .unwrap()
+        .focus();
+    h.run_steps(2);
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+    h.run_steps(2);
+    let url = "https://a.test/".to_owned();
+    h.input_mut().events.push(egui::Event::Paste(url));
+    h.run_steps(3);
+    let words = &f.chat(&h).editing.as_ref().unwrap().words;
+    assert_eq!(words, "[docs](https://a.test/)");
+    Ok(())
+}
+
+#[test]
 fn an_edit_that_ends_with_ruca_comes_back_into_the_message_box_once() -> io::Result<()> {
     let root = tempfile::tempdir()?;
     let (mut h, f) = Fixture::new(root.path())?;

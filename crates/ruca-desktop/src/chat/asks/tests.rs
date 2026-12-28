@@ -348,9 +348,9 @@ fn a_plan_is_read_in_full_answered_from_any_window_and_kept() -> io::Result<()> 
 }
 
 #[test]
-fn a_codex_card_offers_only_what_codex_takes() -> io::Result<()> {
+fn a_codex_card_offers_what_codex_takes_and_its_words_become_a_message() -> io::Result<()> {
     let root = tempfile::tempdir()?;
-    let f = Fixture::new(root.path())?;
+    let f = Fixture::of(root.path(), Provider::Codex)?;
     let command = f.codex(
         json!({"method":"item/commandExecution/requestApproval","params":{
         "command":"ls","cwd":"/work","reason":"To look","additionalPermissions":{"network":{"enabled":true}}}}),
@@ -359,17 +359,15 @@ fn a_codex_card_offers_only_what_codex_takes() -> io::Result<()> {
         json!({"method":"item/permissions/requestApproval","params":{
         "cwd":"/work","permissions":{"network":{"enabled":true}}}}),
     );
+    let last = f.codex(
+        json!({"method":"item/commandExecution/requestApproval","params":{"command":"pwd"}}),
+    );
     let mut h = f.window(root.path());
-    let words = |h: &Window| {
-        h.query_by_label("Or tell Claude what to do instead…")
-            .is_some()
-            || h.query_by_label("Deny and send").is_some()
-    };
+    let hint = "Or tell Codex what to do instead…";
     until(&mut h, "the command", |h| says(h, "Allow this command?"));
     for text in ["ls", "/work", "Reason: To look", "network access"] {
         assert!(says(&h, text), "{text}");
     }
-    assert!(!words(&h));
     assert!(
         h.query_by_label("Allow for the rest of this turn")
             .is_none()
@@ -379,10 +377,24 @@ fn a_codex_card_offers_only_what_codex_takes() -> io::Result<()> {
         says(h, "Allow more permissions?")
     });
     assert_eq!(f.answer(&command), Some(json!("once")));
-    assert!(!words(&h) && h.query_by_label("Allow").is_none());
-    press(&mut h, "Allow for the rest of this turn");
+    assert!(h.query_by_label("Allow").is_none());
+    write(&mut h, hint, "Work without it");
+    press(&mut h, "Deny and send");
     until(&mut h, "the answer", |_| f.answer(&more).is_some());
-    assert_eq!(f.answer(&more), Some(json!("turn")));
+    assert_eq!(f.answer(&more), Some(json!({"deny":null})));
+    until(&mut h, "the queue", |h| says(h, "Work without it"));
+    until(&mut h, "the last card", |h| says(h, "pwd"));
+    write(&mut h, hint, "Look yourself");
+    f.db.execute("UPDATE turns SET state='interrupted'", [])
+        .unwrap();
+    until(&mut h, "the notice", |h| {
+        h.query_by_label("Add to message").is_some()
+    });
+    press(&mut h, "Add to message");
+    assert_eq!(h.state().composer(), "Look yourself");
+    assert_eq!(f.answer(&last), None);
+    let queue = f.sessions.chats()?.queue_list(f.id)?;
+    assert_eq!((queue.len(), &*queue[0].prompt), (1, "Work without it"));
     Ok(())
 }
 
@@ -403,9 +415,9 @@ fn a_copilot_card_shows_the_command_and_offers_one_time_only() -> io::Result<()>
     let mut h = f.window(root.path());
     until(&mut h, "the card", |h| says(h, "Allow this command?"));
     assert!(says(&h, "Tidy⟨U+202E⟩ up") && says(&h, "rm -r build"));
-    for absent in ["Allow for the rest of this turn", "Deny and send"] {
-        assert!(h.query_by_label(absent).is_none(), "{absent}");
-    }
+    let absent = "Allow for the rest of this turn";
+    assert!(h.query_by_label(absent).is_none());
+    assert!(h.query_by_label("Deny and send").is_some());
     press(&mut h, "Allow");
     until(&mut h, "the row", |h| says(h, "You allowed this command"));
     assert_eq!(f.answer(&item), Some(json!("once")));
