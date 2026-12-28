@@ -153,7 +153,7 @@ impl Desktop {
         // A newer save of the file takes the place of the one still being formatted.
         self.formatting.retain(|other| !other.of(workspace, path));
         let (store, project) = (self.store.clone(), project.path.clone());
-        let (folder, file, text) = (workspace.clone(), path.to_owned(), doc.text.clone());
+        let (folder, file, text) = (workspace.clone(), path.to_owned(), doc.text.to_string());
         self.formatting.push(Formatting {
             workspace: workspace.clone(),
             path: path.to_owned(),

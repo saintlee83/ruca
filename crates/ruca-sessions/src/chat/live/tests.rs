@@ -493,7 +493,8 @@ fn a_reply_is_written_at_a_steady_pace_and_nothing_when_nothing_comes() {
         last = now;
         thread::sleep(Duration::from_micros(200));
     }
-    let most = begun.elapsed().as_millis() / PACE.as_millis() + 2;
+    // The look can come in the middle of a write, and then sees two.
+    let most = 2 * (begun.elapsed().as_millis() / PACE.as_millis() + 2);
     assert!(u128::from(sizes) <= most, "{sizes} writes, not {most}");
     thread::sleep(3 * PACE);
     let long = fs::metadata(&file).unwrap().len();

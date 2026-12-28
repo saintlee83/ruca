@@ -41,8 +41,7 @@ pub(super) fn measure(
         &mut measure,
         page,
         cache,
-        content.text,
-        content.first_line,
+        content.parsed,
         content.front,
         None,
     );
@@ -89,7 +88,8 @@ impl Hits {
         // A grid lays out each cell in its own horizontal UI. Use the
         // CommonMark block boundaries for continuity, never a widget's
         // wrapping policy or the distance between two labels.
-        let logical = markdown::search_text(content.text, true);
+        let (_, body) = content.parsed.split(content.source);
+        let logical = markdown::search_text(body, true);
         let mut remaining = logical.as_str();
         let mut inline = false;
         for shape in list.all_entries() {
@@ -183,10 +183,12 @@ impl Search {
         bounds: Rect,
         geometry: &markdown::Geometry,
     ) {
-        let document = Id::new((content.text, content.front));
+        let looks = content.parsed.stamp();
+        // A picture that changes is no other document, whose first match would be shown.
+        let document = Id::new((looks.0, content.front));
         let stamp = Id::new((
             &self.query,
-            document,
+            (document, looks),
             bounds.width().to_bits(),
             ui.min_rect().height().round().to_bits(),
             ui.ctx().pixels_per_point().to_bits(),

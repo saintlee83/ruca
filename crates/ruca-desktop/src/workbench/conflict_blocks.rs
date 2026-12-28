@@ -10,6 +10,7 @@ use super::{
 use crate::{
     conflicts::{self, Region, Rule, Take, named},
     diff::unchanged::{self, Fold},
+    document::Text,
     theme,
 };
 use eframe::egui::{
@@ -302,12 +303,12 @@ impl Blocks {
     }
 
     /// Puts what was accepted in the place of its conflict, as one step of the field's own undo.
-    pub(super) fn settle(&mut self, ctx: &egui::Context, source: Id, text: &mut String) -> bool {
+    pub(super) fn settle(&mut self, ctx: &egui::Context, source: Id, text: &mut Text) -> bool {
         let Some((index, take)) = self.accepted.take() else {
             return false;
         };
         let region = self.found.as_ref().and_then(|found| found.get(index));
-        let same = self.job.as_ref().is_some_and(|job| job.text == *text);
+        let same = self.job.as_ref().is_some_and(|job| *text == job.text);
         let Some(region) = region.filter(|_| same) else {
             return false;
         };

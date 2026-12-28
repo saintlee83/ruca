@@ -691,7 +691,7 @@ fn the_chat_of_a_terminal_keeps_its_place_and_has_the_window_s_find() -> io::Res
 
     let ctx = h.ctx.clone();
     let find = crate::shortcuts::Command::Find;
-    assert!(h.state().palette_lists(find));
+    assert!(h.state().palette_lists(&h.ctx, find));
     h.state_mut().run_command(&ctx, find);
     h.run_steps(3);
     text(&mut h, "the end");

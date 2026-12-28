@@ -74,9 +74,13 @@ pub(super) fn last_reply(turn: &Turn) -> &str {
 }
 
 /// The messages of a turn in the order they are shown, for Find: its prompt is part 0, then the
-/// answer and the message of each piece take turns.
+/// notices, the answer and the message of each piece take turns.
 pub(super) fn answer_part(piece: usize) -> usize {
-    piece * 2 + 1
+    piece * 3 + 2
+}
+
+pub(super) fn notices_part(piece: usize) -> usize {
+    answer_part(piece) - 1
 }
 
 /// How a message in the user's bubble stands.

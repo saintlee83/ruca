@@ -111,7 +111,7 @@ fn a_result_opens_its_file_with_the_match_selected_whatever_became_of_the_file()
     // Unsaved lines above it, and the file changed since it was searched.
     let unsaved = format!("한 줄\n두 줄\n{}", text.replace("\r\n", "\n"));
     let explorer = h.state_mut().explorer.as_mut().unwrap();
-    explorer.documents[0].text.clone_from(&unsaved);
+    explorer.documents[0].text = unsaved.as_str().into();
     click(&mut h, label);
     assert_eq!(selected(&h, "long.txt"), (place(&unsaved), "needle".into()));
     assert!(h.state().has_edits());

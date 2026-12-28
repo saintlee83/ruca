@@ -19,7 +19,7 @@ fn registered<'a>(paths: &'a HashSet<PathBuf>, cwd: &Path) -> Option<&'a PathBuf
 pub(super) fn list(store: &Store) -> io::Result<Value> {
     let mut paths = HashSet::new();
     for p in store.list()? {
-        if p.path.try_exists()? {
+        if ruca_workspace::reach::there(&p.path)? {
             paths.extend(store.workspaces(&p, false)?.into_iter().map(|w| w.path));
         }
     }

@@ -202,7 +202,11 @@ pub(super) fn show(ui: &mut Ui, image: &Image, link: Option<&str>) {
     let alt: String = image.alt_text.iter().map(|text| text.text()).collect();
     let alt = alt.trim();
     let site = Page::current(ui).map_or(Site::Elsewhere, |page| page.site);
-    if site == Site::Workspace && image.uri.starts_with("bytes://workspace/") {
+    // One that could not be read has the address, too, but nothing is known under it.
+    if site == Site::Workspace
+        && image.uri.starts_with("bytes://workspace/")
+        && ui.ctx().try_load_bytes(&image.uri).is_ok()
+    {
         if let Err(why) = draw(ui, &image.uri, None, image, alt, link) {
             line(
                 ui,

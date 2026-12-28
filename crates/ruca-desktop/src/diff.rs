@@ -712,7 +712,8 @@ impl DiffView {
                 self.fold(header, !folded);
             }
             ui.weak(format!("+{added} −{removed}"));
-            if let Some((icon, label)) = header::preview(self.previews.as_deref(), &self.files[0].1)
+            let path = &self.files[0].1;
+            if let Some((icon, label)) = header::preview(ui.ctx(), self.previews.as_deref(), path)
                 && crate::controls::small_icon_button(ui, icon, label).clicked()
             {
                 self.previewed = Some(self.files[0].1.clone());

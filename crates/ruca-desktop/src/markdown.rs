@@ -6,15 +6,16 @@ pub(crate) mod growing;
 pub(crate) mod html;
 pub(crate) mod notes;
 pub(crate) mod page;
+pub(crate) mod parsed;
 #[cfg(target_os = "macos")]
 pub(crate) mod pdf;
 mod pictures;
 pub(crate) mod review;
 
-use eframe::egui::{self, Align, RichText, Ui};
-use pulldown_cmark::{Event, LinkType, Options, Parser, Tag, TagEnd};
+use eframe::egui::{self, RichText, Ui};
+use pulldown_cmark::{Event, Options, Parser, Tag, TagEnd};
 use std::path::{Component, Path, PathBuf};
-use std::{borrow::Cow, collections::BTreeMap, sync::LazyLock};
+use std::{collections::BTreeMap, sync::LazyLock};
 use unicode_normalization::UnicodeNormalization;
 
 pub(crate) use page::text;
@@ -52,32 +53,15 @@ pub fn split_front_matter(text: &str) -> (Option<&str>, &str) {
     (None, text)
 }
 
-/// A heading of the text and what follows it up to the next: its level, its title, the line
-/// it is on, counted from one, and the section's text.
-pub struct Section<'a> {
+/// A heading of the text with what follows it up to the next: its level, its title and the line
+/// it is on, counted from one.
+pub struct Section {
     pub level: usize,
     pub title: String,
     pub line: usize,
-    pub text: &'a str,
-    references: BTreeMap<usize, &'a str>,
-}
-
-impl Section<'_> {
-    /// CommonMarkViewer parses each independently laid-out section afresh.
-    /// Supply only definitions actually resolved by the document parser,
-    /// preserving escapes, multiline titles and the first definition of a label.
-    fn rendered_source(&self) -> Cow<'_, str> {
-        if self.references.is_empty() {
-            return Cow::Borrowed(self.text);
-        }
-        let mut text = String::new();
-        for definition in self.references.values() {
-            text.push_str(definition);
-            text.push_str("\n\n");
-        }
-        text.push_str(self.text);
-        Cow::Owned(text)
-    }
+    /// Where it begins in the text, and with which event.
+    at: usize,
+    first: usize,
 }
 
 // Use the same extensions as the preview renderer when deciding what is
@@ -168,64 +152,42 @@ pub(crate) fn search_text(body: &str, workspace: bool) -> String {
 /// Split on top-level headings only. Let CommonMark distinguish headings
 /// from literal lines inside indented code, nested lists and longer fences.
 /// One in `<details>` belongs to the section around it, as one in a list does.
-pub fn sections(text: &str, first_line: usize) -> Vec<Section<'_>> {
-    let mut out = Vec::new();
-    let mut section = Section {
-        level: 0,
+fn sections(text: &str, events: &html::Events, first_line: usize) -> Vec<Section> {
+    let begins = |level, line, at, first| Section {
+        level,
         title: String::new(),
-        line: first_line,
-        text: "",
-        references: BTreeMap::new(),
+        line,
+        at,
+        first,
     };
-    let mut start = 0;
+    let mut out = Vec::new();
+    let mut section = begins(0, first_line, 0, 0);
     let mut depth = 0;
     let mut heading = false;
-    let mut source = parser(text).into_offset_iter();
-    let events = html::shape(text, &mut source);
-    for (event, span) in notes::shape(text, events, true) {
-        let step = html::step(&event);
+    for (index, (event, span)) in events.iter().enumerate() {
         match event {
-            Event::Start(tag) => {
-                if let Tag::Link { link_type, id, .. } | Tag::Image { link_type, id, .. } = &tag
-                    && matches!(
-                        link_type,
-                        LinkType::Reference | LinkType::Collapsed | LinkType::Shortcut
-                    )
-                    && let Some(definition) = source.reference_definitions().get(id)
-                {
-                    let range = definition.span.clone();
-                    section.references.insert(range.start, &text[range]);
+            // One of HTML can stand in the middle of a block.
+            Event::Start(Tag::Heading {
+                level, id: None, ..
+            }) if depth == 0 => {
+                let at = span.start;
+                let before = &text[section.at..at];
+                let line = section.line + before.bytes().filter(|b| *b == b'\n').count();
+                let next = begins(*level as usize, line, at, index);
+                let last = std::mem::replace(&mut section, next);
+                if !before.is_empty() {
+                    out.push(last);
                 }
-                if depth == 0
-                    // One of HTML can stand in the middle of a block.
-                    && let Tag::Heading { level, id: None, .. } = tag
-                {
-                    let at = span.start;
-                    section.text = &text[start..at];
-                    let line = section.line + section.text.bytes().filter(|b| *b == b'\n').count();
-                    if at > start {
-                        out.push(section);
-                    }
-                    start = at;
-                    section = Section {
-                        level: level as usize,
-                        title: String::new(),
-                        line,
-                        text: "",
-                        references: BTreeMap::new(),
-                    };
-                    heading = true;
-                }
+                heading = true;
             }
             Event::End(TagEnd::Heading(_)) => heading = false,
-            Event::Text(label) | Event::Code(label) if heading => section.title.push_str(&label),
+            Event::Text(label) | Event::Code(label) if heading => section.title.push_str(label),
             Event::SoftBreak if heading => section.title.push(' '),
             _ => {}
         }
-        depth += step;
+        depth += html::step(event);
     }
-    if start < text.len() {
-        section.text = &text[start..];
+    if section.at < text.len() {
         out.push(section);
     }
     out
@@ -249,19 +211,19 @@ struct Heading {
     at: usize,
 }
 
-fn headings(text: &str) -> Vec<Heading> {
+fn headings(events: &html::Events) -> Vec<Heading> {
     let mut found = vec![];
     let mut taken = std::collections::HashMap::<String, usize>::new();
     let (mut title, mut heading, mut image) = (String::new(), None, false);
-    for (event, span) in events(text) {
+    for (event, span) in events {
         match event {
             Event::Start(Tag::Heading { level, .. }) => {
-                heading = Some((level as usize, span.start))
+                heading = Some((*level as usize, span.start))
             }
             Event::Start(Tag::Image { .. }) => image = true,
             Event::End(TagEnd::Image) => image = false,
             Event::Text(run) | Event::Code(run) if heading.is_some() && !image => {
-                title.push_str(&run);
+                title.push_str(run);
             }
             Event::SoftBreak if heading.is_some() => title.push(' '),
             Event::End(TagEnd::Heading(_)) => {
@@ -294,14 +256,10 @@ fn headings(text: &str) -> Vec<Heading> {
 pub fn anchored(text: &str, first_line: usize, name: &str) -> Option<(usize, usize)> {
     let name = crate::terminal_session::decode_uri_path(name)?;
     let name = name.nfc().collect::<String>().to_lowercase();
-    // The whole text once: what a section renders repeats every definition it refers to.
-    let heading = headings(text).into_iter().find(|h| h.anchor == name)?;
-    let sections = sections(text, first_line);
-    let mut end = 0;
-    let index = sections.iter().position(|section| {
-        end += section.text.len();
-        heading.at < end
-    })?;
+    let events = events(text);
+    let heading = headings(&events).into_iter().find(|h| h.anchor == name)?;
+    let sections = sections(text, &events, first_line);
+    let index = sections.iter().rposition(|s| s.at <= heading.at)?;
     Some((index, sections[index].line))
 }
 
@@ -328,53 +286,23 @@ fn resolve(dir: &Path, link: &str) -> Option<PathBuf> {
     Some(path)
 }
 
-/// The text with each picture of the workspace it links to given to egui and linked by its
-/// `bytes://` address instead. `read` gives a picture's bytes by its workspace path; the
-/// address names the workspace, as two can hold a picture at the same path.
-pub fn with_pictures(
-    ctx: &egui::Context,
-    text: &str,
+/// Has each picture of the workspace that `events` link to under its `bytes://` address, and
+/// tells which those are. The address names the workspace, as two can hold a picture at the
+/// same path. Asked of the parser: an image-looking literal in code is part of the rendered text
+/// and must never become a private loader URL.
+fn link_pictures(
+    events: &mut html::Events,
     workspace: &Path,
     dir: &Path,
-    given: &mut std::collections::HashMap<String, crate::image_decode::Link>,
-    read: impl Fn(&Path) -> Option<(Vec<u8>, Option<crate::image_decode::Revision>)>,
-) -> String {
-    if !text.contains("![") && !text.contains('<') {
-        return text.to_owned();
-    }
+) -> BTreeMap<String, PathBuf> {
     let workspace = crate::slash_path(workspace);
     let prefix = if workspace.starts_with('/') { "" } else { "/" };
-    let mut shown = String::with_capacity(text.len());
-    let mut copied = 0;
-    let mut unread = std::collections::HashSet::new();
-    let mut events = events(text).into_iter();
-    // Asked of the parser: an image-looking literal in code is part of the rendered text and
-    // must never become a private loader URL.
-    while let Some((event, whole)) = events.next() {
-        let Event::Start(Tag::Image {
-            link_type,
-            dest_url,
-            id,
-            ..
-        }) = event
-        else {
+    let mut pictures = BTreeMap::new();
+    for (event, _) in events {
+        let Event::Start(Tag::Image { dest_url, .. }) = event else {
             continue;
         };
-        let tag = html::is_tag(link_type, &id);
-        let label = whole.start + 2;
-        let (mut end, mut depth) = (label, 1);
-        for (event, span) in events.by_ref() {
-            match event {
-                Event::Start(Tag::Image { .. }) => depth += 1,
-                Event::End(TagEnd::Image) => depth -= 1,
-                _ => {}
-            }
-            if depth == 0 {
-                break;
-            }
-            end = end.max(span.end);
-        }
-        let Some(path) = resolve(dir, &dest_url) else {
+        let Some(path) = resolve(dir, dest_url) else {
             continue;
         };
         let uri = format!(
@@ -382,54 +310,10 @@ pub fn with_pictures(
             workspace.trim_end_matches('/'),
             crate::slash_path(&path)
         );
-        let seen = ctx.cumulative_pass_nr();
-        if let Some(link) = given.get_mut(&uri) {
-            link.seen = seen;
-        } else {
-            if unread.contains(&uri) {
-                continue;
-            }
-            let Some((bytes, revision)) = read(&path) else {
-                unread.insert(uri);
-                continue;
-            };
-            ctx.include_bytes(uri.clone(), bytes);
-            given.insert(
-                uri.clone(),
-                crate::image_decode::Link {
-                    path,
-                    revision,
-                    seen,
-                },
-            );
-        }
-        shown.push_str(&text[copied..whole.start]);
-        copied = whole.end;
-        let mut address = String::with_capacity(uri.len());
-        for c in uri.chars() {
-            match c {
-                // They would end the address, or the table's cell it is in.
-                '<' | '>' | '"' | '\\' | '&' | '|' | '\n' | '\r' => {
-                    address.push_str(&format!("&#{};", u32::from(c)));
-                }
-                c => address.push(c),
-            }
-        }
-        if tag {
-            // The first of two addresses counts.
-            let rest = &text[whole.start + "<img".len()..whole.end];
-            shown.push_str(&format!("<img src=\"{address}\"{rest}"));
-            continue;
-        }
-        // In angle brackets: the workspace's own path can hold spaces and parentheses.
-        shown.push_str(&format!("![{}](<{address}>)", &text[label..end]));
-        // The parser leaves the empty brackets of `![name][]` out of the picture.
-        if link_type == LinkType::Collapsed && text[copied..].starts_with("[]") {
-            copied += 2;
-        }
+        *dest_url = uri.clone().into();
+        pictures.insert(uri, path);
     }
-    shown.push_str(&text[copied..]);
-    shown
+    pictures
 }
 
 pub(crate) struct Geometry {
@@ -471,10 +355,9 @@ fn render_link(ui: &mut Ui, href: &str, label: egui::text::LayoutJob) {
 /// `scroll_to` names, when one does. `page` keeps which parts of the document are unfolded.
 pub fn show(
     ui: &mut Ui,
-    mut page: page::Page,
+    page: page::Page,
     cache: &mut egui_commonmark::CommonMarkCache,
-    text: &str,
-    first_line: usize,
+    document: &parsed::Parsed,
     front: Option<&str>,
     scroll_to: Option<usize>,
 ) -> Geometry {
@@ -496,30 +379,44 @@ pub fn show(
         ui.add_space(8.0);
         block.inner
     });
-    let mut geometry = Geometry {
+    let body_top = ui.cursor().top();
+    cache.render_link = Some(render_link);
+    let sections = document.draw(ui, page, cache, scroll_to);
+    cache.render_link = None;
+    Geometry {
         hide_front,
         front_text,
-        body_top: ui.cursor().top(),
-        sections: Vec::new(),
-    };
-    cache.render_link = Some(render_link);
-    for (index, section) in sections(text, first_line).iter().enumerate() {
-        let top = ui.cursor().top();
-        let (rendered, unfolding) = page.show(ui, cache, &section.rendered_source());
-        page.first += unfolding;
-        geometry.sections.push(rendered.rect);
-        if scroll_to == Some(index) {
-            let rect = egui::Rect::from_x_y_ranges(ui.max_rect().x_range(), top..=top + 40.0);
-            ui.scroll_to_rect(rect, Some(Align::TOP));
-        }
+        body_top,
+        sections,
     }
-    cache.render_link = None;
-    geometry
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The sections of a text, and the text of each.
+    fn cut(text: &str, first_line: usize) -> (Vec<Section>, Vec<&str>) {
+        let found = sections(text, &events(text), first_line);
+        let ends = found.iter().skip(1).map(|s| s.at).chain([text.len()]);
+        let texts = found.iter().zip(ends).map(|(s, end)| &text[s.at..end]);
+        let texts = texts.collect();
+        (found, texts)
+    }
+
+    /// The addresses of the pictures and links in a text as they are drawn, and the files that
+    /// have to be read for them.
+    fn linked(text: &str, workspace: &str, dir: &str) -> (Vec<String>, Vec<PathBuf>) {
+        let mut events = events(text);
+        let files = link_pictures(&mut events, Path::new(workspace), Path::new(dir));
+        let addresses = events.into_iter().filter_map(|(event, _)| match event {
+            Event::Start(Tag::Image { dest_url, .. } | Tag::Link { dest_url, .. }) => {
+                Some(dest_url.into_string())
+            }
+            _ => None,
+        });
+        (addresses.collect(), files.into_values().collect())
+    }
 
     #[test]
     fn front_matter_requires_a_leading_complete_matching_fence() {
@@ -556,10 +453,10 @@ mod tests {
     fn html_is_found_by_its_words_and_a_section_that_folds_is_not_cut() {
         let text = "# One\n<h2 align=center>Two &amp; more</h2>\n<details>\n<summary>See</summary>\n\n\
             ## Inside\n\n</details>\n\n## Three\nH<sub>2</sub>O <!-- hidden -->\n";
-        let found = sections(text, 1);
+        let (found, texts) = cut(text, 1);
         let titles: Vec<_> = found.iter().map(|s| (s.title.as_str(), s.line)).collect();
         assert_eq!(titles, [("One", 1), ("Three", 10)]);
-        assert_eq!(found.iter().map(|s| s.text).collect::<String>(), text);
+        assert!(texts[1].starts_with("## Three"), "{texts:?}");
         assert_eq!(anchored(text, 1, "two--more"), Some((0, 1)));
         assert_eq!(anchored(text, 1, "inside"), Some((0, 1)));
         assert_eq!(anchored(text, 1, "three"), Some((1, 10)));
@@ -571,24 +468,14 @@ mod tests {
 
     #[test]
     fn a_picture_of_the_workspace_can_stand_in_a_tag() {
-        let ctx = egui::Context::default();
-        let asked = std::cell::RefCell::new(vec![]);
-        let shown = with_pictures(
-            &ctx,
-            "<p align=center>\n<IMG width=40 alt='a \"b\"' src='img/a&amp;b.png'>\n</p>\n\n\
-             |x|\n|-|\n|<img src=c.png>|\n\n> <img\n> src=\"../out.png\"> <img src=\"https://x/d.png\">\n",
-            Path::new("/w \"1\""),
-            Path::new("docs"),
-            &mut Default::default(),
-            |path| {
-                asked.borrow_mut().push(path.to_owned());
-                Some((vec![1], None))
-            },
-        );
-        let read: Vec<PathBuf> = asked.into_inner();
-        let expected = ["docs/img/a&b.png", "docs/c.png", "out.png"].map(PathBuf::from);
+        let text = "<p align=center>\n<IMG width=40 alt='a \"b\"' src='img/a&amp;b.png'>\n</p>\n\n\
+             |x|\n|-|\n|<img src=c.png>|\n\n> <img\n> src=\"../out.png\"> <img src=\"https://x/d.png\">\n";
+        let mut events = events(text);
+        let files = link_pictures(&mut events, Path::new("/w \"1\""), Path::new("docs"));
+        let read: Vec<PathBuf> = files.into_values().collect();
+        let expected = ["docs/c.png", "docs/img/a&b.png", "out.png"].map(PathBuf::from);
         assert_eq!(read, expected);
-        let images: Vec<_> = events(&shown)
+        let images: Vec<_> = events
             .into_iter()
             .filter_map(|(event, _)| match event {
                 Event::Start(Tag::Image { dest_url, id, .. }) => {
@@ -643,13 +530,14 @@ mod tests {
         let text = "---\ntitle: Plan\ntags: a\n---\nIntro\n# One\nText\n```\n# not a heading\n```\n## Two\n";
         let (front, body) = split_front_matter(text);
         assert_eq!(front, Some("title: Plan\ntags: a\n"));
-        let found = sections(body, 5);
+        let (found, texts) = cut(body, 5);
         let titles: Vec<_> = found
             .iter()
             .map(|s| (s.level, s.title.as_str(), s.line))
             .collect();
         assert_eq!(titles, [(0, "", 5), (1, "One", 6), (2, "Two", 11)]);
-        assert!(found[1].text.contains("# not a heading"));
+        assert!(texts[1].contains("# not a heading"));
+        assert_eq!(texts.concat(), body);
         assert_eq!(
             resolve(Path::new("docs"), "img/a.png"),
             Some("docs/img/a.png".into())
@@ -657,102 +545,57 @@ mod tests {
         assert_eq!(resolve(Path::new("docs"), "../a.png"), Some("a.png".into()));
         assert_eq!(resolve(Path::new("docs"), "../../a.png"), None);
         assert_eq!(resolve(Path::new("docs"), "https://x/a.png"), None);
-        let ctx = egui::Context::default();
-        let mut given = Default::default();
-        let shown = with_pictures(
-            &ctx,
-            "![a](img/a.png) ![b](https://x/b.png)",
-            Path::new("/w"),
-            Path::new("docs"),
-            &mut given,
-            |_| Some((vec![1], None)),
-        );
         assert_eq!(
-            shown,
-            "![a](<bytes://workspace/w/docs/img/a.png>) ![b](https://x/b.png)"
+            linked("![a](img/a.png) ![b](https://x/b.png)", "/w", "docs"),
+            (
+                vec![
+                    "bytes://workspace/w/docs/img/a.png".into(),
+                    "https://x/b.png".into()
+                ],
+                vec!["docs/img/a.png".into()]
+            )
         );
-        // Another workspace's picture at the same path is read for it, not taken from the first.
-        let read = std::cell::Cell::new(0);
-        let other = with_pictures(
-            &ctx,
-            "![a](img/a.png)",
-            Path::new("/v"),
-            Path::new("docs"),
-            &mut given,
-            |_| {
-                read.set(read.get() + 1);
-                Some((vec![2], None))
-            },
-        );
-        assert_eq!(other, "![a](<bytes://workspace/v/docs/img/a.png>)");
-        assert_eq!(read.get(), 1);
+        // Another workspace's picture at the same path is another one.
+        let other = linked("![a](img/a.png)", "/v", "docs").0;
+        assert_eq!(other, ["bytes://workspace/v/docs/img/a.png"]);
         // Every way Markdown writes a picture is one: spaces and parentheses in the address,
         // brackets in the text, and an address given elsewhere.
-        let shown = with_pictures(
-            &ctx,
-            "![a [x]](<my img/a (1).png>) `![no](b.png)` ![c][pic] ![pic][] ![](d(2).png 'T')\n\n[pic]: e.png\n",
-            Path::new("/w"),
-            Path::new(""),
-            &mut given,
-            |_| Some((vec![4], None)),
-        );
+        let text = "![a [x]](<my img/a (1).png>) `![no](b.png)` ![c][pic] ![pic][] ![](d(2).png 'T')\n\n[pic]: e.png\n";
         assert_eq!(
-            shown,
-            "![a [x]](<bytes://workspace/w/my img/a (1).png>) `![no](b.png)` \
-             ![c](<bytes://workspace/w/e.png>) ![pic](<bytes://workspace/w/e.png>) \
-             ![](<bytes://workspace/w/d(2).png>)\n\n[pic]: e.png\n"
+            linked(text, "/w", "").0,
+            [
+                "bytes://workspace/w/my img/a (1).png",
+                "bytes://workspace/w/e.png",
+                "bytes://workspace/w/e.png",
+                "bytes://workspace/w/d(2).png"
+            ]
         );
-        // Pictures in links and tables, one with characters that end an address or a cell.
-        let asked = std::cell::Cell::new(0);
-        let shown = with_pictures(
-            &ctx,
-            "[![a](b.png)](https://x)\n\n|![a\\|b](f/a\\|&lt;\\>.png)|![m][m]|![m]|\n|-|-|-|\n\n[m]: gone.png\n",
-            Path::new("/w"),
-            Path::new(""),
-            &mut given,
-            |path| {
-                asked.set(asked.get() + 1);
-                (path != Path::new("gone.png")).then(|| (vec![5], None))
-            },
-        );
-        let addresses: Vec<_> = parser(&shown)
-            .filter_map(|event| match event {
-                Event::Start(Tag::Image { dest_url, .. } | Tag::Link { dest_url, .. }) => {
-                    Some(dest_url.into_string())
-                }
-                _ => None,
-            })
-            .collect();
+        // Pictures in links and tables, one with characters that end an address or a cell. A
+        // file is read once, however often it is linked.
+        let text = "[![a](b.png)](https://x)\n\n|![a\\|b](f/a\\|&lt;\\>.png)|![m][m]|![m]|\n|-|-|-|\n\n[m]: gone.png\n";
+        let (addresses, files) = linked(text, "/w", "");
         assert_eq!(
             addresses,
             [
                 "https://x",
                 "bytes://workspace/w/b.png",
                 "bytes://workspace/w/f/a|<>.png",
-                "gone.png",
-                "gone.png"
+                "bytes://workspace/w/gone.png",
+                "bytes://workspace/w/gone.png"
             ]
         );
-        // A picture that is not there is looked for once, however often it is linked.
-        assert_eq!(asked.get(), 3);
-        // A link's escapes are read, and the picture is still one under a path with spaces.
-        let spaced = with_pictures(
-            &ctx,
-            "![a](my%20img/%EA%B7%B8%EB%A6%BC.png)",
-            Path::new("/My (work)"),
-            Path::new(""),
-            &mut given,
-            |path| {
-                assert_eq!(path, Path::new("my img/그림.png"));
-                Some((vec![3], None))
-            },
+        assert_eq!(
+            files,
+            ["b.png", "f/a|<>.png", "gone.png"].map(PathBuf::from)
         );
-        let images: Vec<_> = parser(&spaced)
-            .filter_map(|event| match event {
-                Event::Start(Tag::Image { dest_url, .. }) => Some(dest_url.into_string()),
-                _ => None,
-            })
-            .collect();
-        assert_eq!(images, ["bytes://workspace/My (work)/my img/그림.png"]);
+        // A link's escapes are read, and the picture is still one under a path with spaces.
+        let text = "![a](my%20img/%EA%B7%B8%EB%A6%BC.png)";
+        assert_eq!(
+            linked(text, "/My (work)", ""),
+            (
+                vec!["bytes://workspace/My (work)/my img/그림.png".into()],
+                vec!["my img/그림.png".into()]
+            )
+        );
     }
 }

@@ -4,13 +4,13 @@ mod from_diff;
 pub(super) use from_diff::unsaved;
 mod layout;
 use super::{Desktop, Icon, Page, Tab, controls, egui, preview_find};
-use crate::{document::Document, job::Job, tabs::Tabs};
+use crate::{document::Document, job::Job, tabs::Tabs, watch};
 use egui::{Context, Id, Ui};
 use layout::Display;
 use ruca_workspace::comparison::{editor, file::valid_path};
 use std::path::Path;
 
-pub(super) fn available(root: &Path, doc: &Document, untitled: bool) -> bool {
+pub(super) fn available(ctx: &Context, root: &Path, doc: &Document, untitled: bool) -> bool {
     if untitled || doc.read_only || !valid_path(&crate::slash_path(&doc.path)) {
         return false;
     }
@@ -46,13 +46,14 @@ pub(super) fn available(root: &Path, doc: &Document, untitled: bool) -> bool {
     }
     // A linked worktree's marker is a file. Never discover a parent repo
     // after the directory has stopped being a Git worktree.
-    root.join(".git")
-        .symlink_metadata()
-        .is_ok_and(|m| m.is_file() || m.is_dir())
+    watch::known(ctx, "worktree", root.join(".git"), |marker| {
+        let marker = marker.symlink_metadata();
+        marker.is_ok_and(|m| m.is_file() || m.is_dir())
+    })
 }
 
 impl Desktop {
-    pub(crate) fn changes_file(&self) -> Option<&Path> {
+    pub(crate) fn changes_file(&self, ctx: &Context) -> Option<&Path> {
         if self.page != Page::Workbench || !self.is_git() || self.disk_change.comparing() {
             return None;
         }
@@ -68,14 +69,14 @@ impl Desktop {
             .iter()
             .find(|d| d.path == *file)?;
         let untitled = tabs.untitled.get(file).is_some_and(|n| n.owns(doc));
-        available(root, doc, untitled).then_some(file)
+        available(ctx, root, doc, untitled).then_some(file)
     }
 
     pub(super) fn changes_shortcut_available(&self, ctx: &Context) -> bool {
         if self.header_rename.is_some() || egui::Popup::is_any_open(ctx) {
             return false;
         }
-        let Some(file) = self.changes_file() else {
+        let Some(file) = self.changes_file(ctx) else {
             return false;
         };
         let Some(root) = self.workspace.as_ref() else {
@@ -90,7 +91,7 @@ impl Desktop {
     }
 
     pub(super) fn toggle_changes(&mut self, ctx: &Context) {
-        let Some(file) = self.changes_file().map(Path::to_owned) else {
+        let Some(file) = self.changes_file(ctx).map(Path::to_owned) else {
             return;
         };
         let Some(root) = self.workspace.as_ref() else {

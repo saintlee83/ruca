@@ -298,6 +298,32 @@ fn a_file_that_is_folded_away_is_not_selected_any_more() -> io::Result<()> {
 }
 
 #[test]
+fn files_stay_selected_until_they_are_staged() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let (mut h, repo) = panel(root.path(), &["a", "b", "c"])?;
+    for file in ["a", "b"] {
+        h.get_by_label(file)
+            .click_modifiers(egui::Modifiers::COMMAND);
+        h.run_steps(3);
+    }
+    let lock = repo.join(".git/index.lock");
+    std::fs::write(&lock, "")?;
+    click(&mut h, "Stage (2)");
+    settled(&mut h, |h| {
+        let mut why = h.query_all_by_label_contains("index.lock");
+        why.next().is_some()
+    });
+    assert_eq!(git(&repo, &["diff", "--cached", "--name-only"]), "");
+    h.get_by_label("2 selected");
+    std::fs::remove_file(lock)?;
+    click(&mut h, "Stage (2)");
+    settled(&mut h, |h| h.query_by_label("2 selected").is_none());
+    assert_eq!(git(&repo, &["diff", "--cached", "--name-only"]), "a\nb\n");
+    assert!(h.query_by_label_contains(" selected").is_none());
+    Ok(())
+}
+
+#[test]
 fn the_bulk_bar_leaves_a_conflict_to_its_own_row() -> io::Result<()> {
     let root = tempfile::tempdir()?;
     let (mut h, repo) = panel(root.path(), &["both", "other"])?;

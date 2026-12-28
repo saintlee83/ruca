@@ -1,6 +1,9 @@
 //! One set of controls per logical file, spanning both columns in split mode.
 use super::{DiffView, File, Preview, edit::Edits, preview_of, theme};
-use crate::icons::{self, Icon};
+use crate::{
+    icons::{self, Icon},
+    watch,
+};
 use eframe::egui::{self, Rect, Sense, Ui, WidgetInfo, WidgetType, pos2, vec2};
 use std::path::Path;
 
@@ -41,10 +44,16 @@ pub(super) fn at(files: &[File], line: usize) -> Option<&File> {
     files.iter().find(|(header, ..)| *header == line)
 }
 
-pub(super) fn preview(previews: Option<&Path>, path: &str) -> Option<(Icon, &'static str)> {
+pub(super) fn preview(
+    ctx: &egui::Context,
+    previews: Option<&Path>,
+    path: &str,
+) -> Option<(Icon, &'static str)> {
     let root = previews?;
     let preview = preview_of(Path::new(path))?;
-    if !ruca_workspace::comparison::file::valid_path(path) || !root.join(path).is_file() {
+    if !ruca_workspace::comparison::file::valid_path(path)
+        || !watch::known(ctx, "file", root.join(path), Path::is_file)
+    {
         return None;
     }
     Some(match preview {
@@ -76,7 +85,7 @@ pub(super) fn draw(
     let fold = reserve(21.0);
     let wide = band.width() >= 200.0;
     let check = reserve(if wide { 72.0 } else { 20.0 });
-    let preview = preview(previews, path).map(|button| (button, reserve(22.0)));
+    let preview = preview(ui.ctx(), previews, path).map(|button| (button, reserve(22.0)));
     let copy = copies.then(|| reserve(22.0));
     let pencil = reserve(22.0);
     let fill = p.hover(p.background);

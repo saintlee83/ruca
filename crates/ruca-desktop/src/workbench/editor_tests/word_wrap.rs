@@ -598,6 +598,7 @@ fn a_text_replaced_or_typed_while_scrolled_away_is_shown() -> io::Result<()> {
     let reload = |h: &mut Window, text: &str| {
         fs::write(&file, text).unwrap();
         h.state_mut().explorer.as_mut().unwrap().refresh();
+        crate::tests::documents_read(h);
         h.run_steps(2);
         assert_eq!(texts(h)[1], text);
     };

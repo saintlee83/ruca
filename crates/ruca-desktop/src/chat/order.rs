@@ -135,12 +135,12 @@ impl Drop for Part<'_> {
 /// but its last words, in the piece `ends`, and the last ones before each message of the user's
 /// and each time a hook sent it back to work.
 pub(super) fn hides(pieces: &[Piece], ends: usize, part: usize) -> bool {
-    let index = part / 2;
+    let index = part / 3;
     let steered = |piece: &Piece| piece.steer.is_some();
     // It can have done more between the two.
     let next = pieces.get(index + 1).filter(|next| next.answer.is_empty());
     let stays = index >= ends || steered(&pieces[index]) || next.is_some_and(steered);
-    part % 2 == 1 && !(stays || pieces[index].sent_back)
+    part % 3 == 2 && !(stays || pieces[index].sent_back)
 }
 
 /// What the reader does while a frame is drawn.

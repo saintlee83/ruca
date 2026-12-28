@@ -106,6 +106,12 @@ pub fn answers(path: &Path) -> io::Result<()> {
     Ok(())
 }
 
+/// Whether something is at `path`, or the error of [`answers`].
+pub fn there(path: &Path) -> io::Result<bool> {
+    answers(path)?;
+    path.try_exists()
+}
+
 /// Asks once more beside what still waits, at once and not only when that counts as lost. For a
 /// click of the user.
 pub fn ask_again(path: &Path) -> io::Result<()> {

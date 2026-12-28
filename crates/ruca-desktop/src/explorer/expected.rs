@@ -151,7 +151,7 @@ impl Explorer {
             Ok(_) if self.documents.len() >= MAX_DOCUMENTS => file.failed = Some(FULL.into()),
             Ok(mut doc) => {
                 if self.expected.files.remove(at).due {
-                    Self::follow(&self.root, &mut doc);
+                    doc.take_in(doc.look().run(&self.root));
                 }
                 self.documents.push(doc);
             }

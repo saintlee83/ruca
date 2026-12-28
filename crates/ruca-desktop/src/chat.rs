@@ -2397,6 +2397,11 @@ impl Chat {
                                                     action: &mut self.file_action,
                                                     pictures: &mut self.pictures,
                                                     assets,
+                                                    find: &mut self.find,
+                                                    notices: (
+                                                        steers::notices_part($index),
+                                                        shown.start,
+                                                    ),
                                                 };
                                                 steps.between(ui, shown.clone(), running, whole);
                                                 let at = (t.session, shown.start);
@@ -2405,7 +2410,8 @@ impl Chat {
                                             }
                                             self.pictures.made(ui, assets, t, shown);
                                             let at = (&*pieces, $index);
-                                            self.decided.notices(ui, t, at, open, returns);
+                                            let find = &mut self.find;
+                                            self.decided.notices(ui, t, at, open, returns, find);
                                         }
                                     };
                                 }

@@ -205,6 +205,25 @@ fn people_and_bots_are_told_apart_by_github_and_a_thread_stays_whole() {
 }
 
 #[test]
+fn comments_on_their_way_to_an_agent_leave_the_choice_of_others_alone() {
+    let ctx = egui::Context::default();
+    let picks = picks(&ctx, Path::new(PATH), &header(7).revision);
+    let of = |id| (Collection::Threads, id);
+    for (arrives, left) in [(false, vec![of(1), of(2)]), (true, vec![of(2)])] {
+        picks.lock().unwrap().chosen = [of(1)].into();
+        let held = Taken(picks.clone(), vec![of(1)]).hold();
+        assert!(picks.lock().unwrap().empty());
+        picks.lock().unwrap().chosen.insert(of(2));
+        if arrives {
+            held.done();
+        } else {
+            drop(held);
+        }
+        assert!(picks.lock().unwrap().chosen.iter().eq(&left));
+    }
+}
+
+#[test]
 fn chosen_comments_go_to_one_agent_and_a_resolved_one_does_not() {
     let mut ui = window(talk());
     assert!(ui.query_by_label("Send to agent").is_none());

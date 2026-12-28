@@ -291,7 +291,7 @@ impl Shown {
                     }
                     shown.rule = Some(Rule { width, own });
                 }
-                let text = document.text.clone();
+                let text = document.text.to_string();
                 opened = Some(document);
                 Ok(text)
             }
@@ -626,7 +626,7 @@ impl ConflictReview {
         if doc.is_some_and(Document::dirty) {
             return;
         }
-        let same = |shown: &&Shown| doc.is_some_and(|doc| shown.text.as_ref() == Ok(&doc.text));
+        let same = |shown: &&Shown| doc.is_some_and(|doc| shown.text.as_ref() == Ok(&*doc.text));
         let shown = self.shown.as_ref().filter(same);
         let marks = |shown: &Shown| {
             let mut choices = shown.choices();
@@ -785,7 +785,7 @@ impl ConflictReview {
             }
         });
         // Until what was just saved is looked at, nobody knows anything of it.
-        let looked = || doc.is_none_or(|doc| shown.text.as_ref() == Ok(&doc.text));
+        let looked = || doc.is_none_or(|doc| shown.text.as_ref() == Ok(&*doc.text));
         let unsure = found.is_none() || settled && shown.marked && !dirty && looked();
         if self.full {
             ui.label("Too many files are open to show this one. Close an editor tab, then press Refresh.");
@@ -835,7 +835,7 @@ impl ConflictReview {
                 }
             }
         });
-        if act.is_some() && doc.is_some_and(|doc| shown.text.as_ref() != Ok(&doc.text)) {
+        if act.is_some() && doc.is_some_and(|doc| shown.text.as_ref() != Ok(&*doc.text)) {
             // What is on the page is not what was looked at last.
             self.failed = Some(CHANGED.into());
             self.refresh(ui.ctx());

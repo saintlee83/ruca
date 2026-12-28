@@ -42,18 +42,18 @@ pub(crate) struct Reach {
 
 /// How long a frame waits for the answer. Most come before that, so nothing is seen of it.
 #[cfg(not(test))]
-fn glance() -> Duration {
+pub(crate) fn glance() -> Duration {
     Duration::from_millis(250)
 }
 
 #[cfg(test)]
 thread_local! {
     /// Long, so that a slow machine does not show what a user hardly ever sees.
-    static GLANCE: std::cell::Cell<Duration> = const { std::cell::Cell::new(Duration::from_secs(60)) };
+    pub(crate) static GLANCE: std::cell::Cell<Duration> = const { std::cell::Cell::new(Duration::from_secs(60)) };
 }
 
 #[cfg(test)]
-fn glance() -> Duration {
+pub(crate) fn glance() -> Duration {
     GLANCE.get()
 }
 
@@ -192,6 +192,15 @@ impl Desktop {
     fn end_way(&mut self, ctx: &egui::Context) {
         if self.reach.way.take().is_some_and(|way| way.told) {
             toast::dismiss(ctx, WAITING);
+        }
+    }
+
+    /// The project was removed: none of its workspaces opens any more once the disk answers.
+    pub(crate) fn not_to(&mut self, ctx: &egui::Context, project: &Path) {
+        let way = self.reach.way.as_ref();
+        let to = way.and_then(|way| way.to.0.as_ref());
+        if to.is_some_and(|to| to.path == project) {
+            self.end_way(ctx);
         }
     }
 

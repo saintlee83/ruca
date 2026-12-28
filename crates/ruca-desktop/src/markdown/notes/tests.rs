@@ -89,7 +89,7 @@ fn the_text_around_a_link_keeps_its_place() {
     // What stands for the link is what is searched, listed and linked to.
     assert_eq!(search_text(text, true), "A one b\nc * q d e r f < s g\n");
     assert!(search_text(text, false).starts_with("A [[p|one]] b\n"));
-    assert_eq!(sections(text, 1)[0].title, "A one b");
+    assert_eq!(sections(text, &events(text), 1)[0].title, "A one b");
     assert_eq!(anchored(text, 1, "a-one-b"), Some((0, 1)));
 }
 

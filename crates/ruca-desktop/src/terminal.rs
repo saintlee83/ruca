@@ -86,6 +86,8 @@ pub struct Terminal {
     prompt: Option<String>,
     /// What it was asked first, for the window to name an unnamed workspace after.
     asked: work::Asked,
+    /// The comments that prompt quotes, until the agent is there to read it.
+    quoted: Option<crate::pulls::Held>,
     /// The program the session was started with.
     pub title: String,
     /// The name the user gave the pane, shown in place of the program's.
@@ -367,6 +369,7 @@ impl Terminal {
             typed: Default::default(),
             prompt: None,
             asked: work::Asked::Over,
+            quoted: None,
             argv: None,
             variables: vec![],
             ended: false,
@@ -724,9 +727,11 @@ impl Terminal {
             Err(err) => self.error = Some(err.to_string()),
         }
         let reported = self.reported();
-        if matches!(reported, Some((state, true)) if state != State::Idle) {
+        let began = matches!(reported, Some((state, true)) if state != State::Idle);
+        if began {
             self.set_to_work();
         }
+        self.let_go();
         let working = match reported {
             Some((state, _)) => state == State::Working,
             None => {

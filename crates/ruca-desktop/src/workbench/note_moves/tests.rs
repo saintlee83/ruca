@@ -378,7 +378,7 @@ fn unsaved_edits_get_the_links_and_stay_unsaved() -> io::Result<()> {
     assert!(h.state().edited_at.is_some(), "for the autosave");
     let open = documents.iter().find(|doc| doc.path.ends_with("open.md"));
     let open = open.unwrap();
-    assert_eq!((&*open.text, open.dirty()), ("[[New]]", false));
+    assert_eq!((open.text.as_str(), open.dirty()), ("[[New]]", false));
     assert_eq!(text(&dir, "draft.md"), "on disk [[Old]]");
     assert_eq!(text(&dir, "open.md"), "[[New]]");
 

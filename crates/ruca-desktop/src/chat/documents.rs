@@ -297,10 +297,13 @@ impl super::Chat {
         owner: Id,
         paths: &[PathBuf],
     ) -> bool {
+        let here = self.loaded_workspace.as_deref() == Some(workspace);
+        if let Some(edit) = &mut self.editing {
+            return here && edit.accept_drop(workspace, owner, paths);
+        }
         if self.composer_input != Some(input)
-            || self.loaded_workspace.as_deref() != Some(workspace)
+            || !here
             || self.pending.is_some()
-            || self.editing.is_some()
             || !self.documents.accept_drop(workspace, owner, paths)
         {
             return false;

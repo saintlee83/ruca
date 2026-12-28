@@ -71,7 +71,7 @@ impl Desktop {
     /// Whether the palette lists a command, as Orca's does: only if it does something when it
     /// is chosen. What opens something in the workspace does from every page. What acts on the
     /// tab or the pane in front does only where that is seen.
-    pub(crate) fn palette_lists(&self, command: Command) -> bool {
+    pub(crate) fn palette_lists(&self, ctx: &Context, command: Command) -> bool {
         use ruca_workspace::ProjectKind::Git;
         let tabs = self.workspace.as_ref().and_then(|w| self.benches.get(w));
         let front = tabs.filter(|_| self.page == Page::Workbench);
@@ -159,7 +159,7 @@ impl Desktop {
             Command::NextTerminal | Command::PreviousTerminal => step(&is_terminal),
             Command::SplitRight | Command::SplitDown => pane.is_some(),
             Command::NextPane | Command::PreviousPane | Command::ExpandPane => several,
-            Command::ToggleChangesView => self.changes_file().is_some(),
+            Command::ToggleChangesView => self.changes_file(ctx).is_some(),
             Command::GoToLine => tab.is_some() && self.front_editor().is_some(),
             Command::Find => match tab {
                 Some(

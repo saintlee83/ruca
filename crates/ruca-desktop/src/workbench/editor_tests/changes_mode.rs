@@ -727,7 +727,11 @@ fn changes_mode_decodes_utf16_head_and_reveals_a_difference_below_the_fold() -> 
 
 #[test]
 fn changes_mode_needs_a_named_text_document_and_a_live_worktree_marker() -> io::Result<()> {
-    use crate::{document::Document, workbench::changes_mode::available};
+    use crate::{document::Document, workbench::changes_mode};
+    // Another window each time, as nothing says here that the disk changed.
+    let available = |root: &Path, doc: &Document, untitled| {
+        changes_mode::available(&Default::default(), root, doc, untitled)
+    };
     let temp = tempfile::tempdir()?;
     let root = temp.path();
     let dir = cap_std::fs::Dir::open_ambient_dir(root, cap_std::ambient_authority())?;
