@@ -22,7 +22,7 @@ pub(super) const TABLE: &str = "CREATE TABLE IF NOT EXISTS chat_rewind_undos(
 
 /// The rewinds since ?1 whose chat is still as they left it, but for messages that did not reach
 /// the agent: those have no answer, and no place in a session of the agent's. Codex forks before
-/// it gets the message, so the chat can have the fork by then.
+/// it gets the message, and so do OpenCode and Copilot, so the chat can have the fork by then.
 const OFFERED: &str = "FROM chat_rewind_undos u JOIN chats c ON c.id=u.of_chat
     WHERE u.at>?1
         AND coalesce(u.last,0)=(SELECT coalesce(max(number),0) FROM turns
@@ -31,7 +31,7 @@ const OFFERED: &str = "FROM chat_rewind_undos u JOIN chats c ON c.id=u.of_chat
             AND (t.state='completed' OR t.answer<>'' OR t.steps<>'[]'
                 OR t.session IN (SELECT session FROM chat_turn_ends)))
         AND (c.thread IS NULL AND u.fork IS (SELECT message FROM chat_rewinds WHERE chat=c.id)
-            OR c.thread IS NOT NULL AND c.provider='codex'
+            OR c.thread IS NOT NULL AND c.provider IN ('codex','opencode','copilot')
                 AND EXISTS(SELECT 1 FROM turns WHERE chat=c.id AND number>coalesce(u.last,0)))";
 
 /// A rewind that can be undone.

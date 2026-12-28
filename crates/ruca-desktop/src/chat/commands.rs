@@ -68,8 +68,8 @@ impl Chat {
         // A bot's chat keeps the bot's own options.
         let own = self.bot.is_none() && (!open || replyable);
         let idle = own && !busy;
-        let side = open && self.rewind.offered;
-        let mut rows: Vec<_> = side
+        let forks = open && self.rewind.offered && agent.forks();
+        let mut rows: Vec<_> = forks
             .then(|| self.side_rows())
             .into_iter()
             .flatten()
@@ -122,8 +122,7 @@ impl Chat {
         let mcp = open && mcp_tray::told_by(agent);
         add(mcp, "mcp", "Show MCP servers");
         add(true, "resume", "Open Agent Session History");
-        let fork = open && self.rewind.offered;
-        add(fork, "fork", "Fork this chat from its latest response");
+        add(forks, "fork", "Fork this chat from its latest response");
         rows
     }
 
@@ -148,7 +147,7 @@ impl Chat {
             Action::Model => takes_model(agent),
             Action::Plan => agent == Provider::Claude,
             Action::Mcp => mcp_tray::told_by(agent),
-            Action::Fork => matches!(agent, Provider::Claude | Provider::Codex),
+            Action::Fork => agent.forks(),
             _ => true,
         };
         known.then(|| (name, action, rest.trim().to_owned()))

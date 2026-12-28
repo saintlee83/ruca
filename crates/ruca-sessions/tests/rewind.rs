@@ -23,23 +23,31 @@ mod cli_session;
 mod codex;
 #[path = "rewind/files.rs"]
 mod files;
+#[path = "rewind/gemini.rs"]
+mod gemini;
+#[path = "rewind/sessions.rs"]
+mod sessions;
 
 /// Runs `name` again as a process of its own, whose environment the worker inherits.
 fn alone(name: &str, test: fn(&Chat) -> io::Result<()>) -> io::Result<()> {
     if env::var_os("RUCA_REWIND_FIXTURE").is_some() {
-        let codex = name.starts_with("codex::");
-        return test(&Chat::new(if codex {
-            Provider::Codex
-        } else {
-            Provider::Claude
+        return test(&Chat::new(match name.split("::").next() {
+            Some("codex") => Provider::Codex,
+            Some("gemini") => Provider::Gemini,
+            Some("sessions") if name.contains("opencode") => Provider::OpenCode,
+            Some("sessions") => Provider::Copilot,
+            _ => Provider::Claude,
         })?);
     }
     let root = tempfile::tempdir()?;
     let dir = root.path().canonicalize()?.join("work");
     fs::create_dir(&dir)?;
-    let agents: [(&str, &[u8]); 2] = [
+    let agents: [(&str, &[u8]); 5] = [
         ("claude", include_bytes!("fixtures/rewind-provider.py")),
         ("codex", include_bytes!("fixtures/rewind-codex.py")),
+        ("opencode", include_bytes!("fixtures/rewind-opencode.py")),
+        ("copilot", include_bytes!("fixtures/rewind-copilot.py")),
+        ("gemini", include_bytes!("fixtures/rewind-gemini.py")),
     ];
     for (name, program) in agents {
         let agent = dir.join(name);
@@ -55,6 +63,10 @@ fn alone(name: &str, test: fn(&Chat) -> io::Result<()>) -> io::Result<()> {
         .env("HOME", &dir)
         .env("CLAUDE_CONFIG_DIR", dir.join("kept"))
         .env("CODEX_HOME", dir.join("codex-home"))
+        .env("XDG_DATA_HOME", dir.join("data"))
+        .env_remove("OPENCODE_DB")
+        .env("COPILOT_HOME", dir.join("copilot-home"))
+        .env_remove("GEMINI_CLI_HOME")
         .env("RUCA_HOME", dir.with_file_name("profile"))
         .env("PATH", path)
         .current_dir(&dir)

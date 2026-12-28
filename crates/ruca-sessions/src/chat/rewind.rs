@@ -1,14 +1,17 @@
-//! Orca's Rewind to here: a Claude or Codex chat goes back to just before one of the user's
-//! messages.
+//! Orca's Rewind to here: a chat goes back to just before one of the user's messages.
 //!
 //! Going back only changes the chat database and starts no agent. The chat then waits without a
 //! session of its own, and `chat_rewinds` says where its next turn forks the agent's earlier one.
 //! That session is only read, never written to, and a turn that could not start leaves the
-//! fork for the next one to make. Claude forks as it starts the turn. Codex forks in a step before
-//! it, after which the chat has a session again.
+//! fork for the next one to make. Claude forks as it starts the turn. Codex, OpenCode and Copilot fork
+//! in a step before it, after which the chat has a session again. Gemini can't fork: its next turn
+//! begins a new session, and is told what was said before.
 //!
 //! Until the agent gets another message, the rewind can be undone: see `undo.rs`.
-use super::{Chats, Provider, Uuid, accounts, bots::inbox, context_usage, db_err, invalid, params};
+use super::{
+    Chats, Provider, Uuid, accounts, bots::inbox, context_usage, db_err, delegation::Agent,
+    invalid, params,
+};
 use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior};
 use serde_json::Value;
 use std::{
@@ -24,18 +27,24 @@ mod cli_session;
 mod codex;
 mod files;
 mod fork;
+mod retell;
+mod sessions;
 mod undo;
 pub use cli_session::{CliSession, CliTurns, Unshown};
 pub(super) use codex::TOO_OLD;
 pub use files::Files;
 pub(super) use fork::COPIED;
 pub use fork::Forked;
+pub use retell::RETOLD;
+pub(super) use sessions::home as session_home;
 pub use undo::Undo;
 pub(super) use undo::end;
 
 /// `chat_turn_ends`: the last message of a turn in Claude's session, or Codex's own turn, and the
-/// folder the agent keeps that in. `chat_rewinds`: the session the chat's next turn forks, and the
-/// message or turn it ends with.
+/// folder the agent keeps that in. Of OpenCode and Copilot no message is kept: the time says where
+/// a turn is in their sessions. `chat_rewinds`: the session the chat's next turn forks, and the
+/// message or turn it ends with. A Gemini chat has no session there, and its own last turn that
+/// Gemini is told of.
 /// `chat_rewound_turns`: turns that are gone, whose tokens were spent all the same.
 pub(super) fn schema(db: &Connection) -> io::Result<()> {
     // An earlier Ruca knows no fork and starts a new session, which then is the chat's.
@@ -157,6 +166,13 @@ impl Rewind {
     pub fn starts_over(&self) -> bool {
         self.from.is_none()
     }
+
+    /// The agent starts a new session, and is told up to `RETOLD` bytes of what the chat shows.
+    pub fn retells(&self) -> bool {
+        self.from
+            .as_ref()
+            .is_some_and(|from| from.thread.is_empty())
+    }
 }
 
 /// Where the Claude started by `cmd` keeps its sessions.
@@ -164,14 +180,18 @@ pub(super) fn claude_home(cmd: &Command, cwd: &Path) -> Option<PathBuf> {
     folder(cmd, cwd, "CLAUDE_CONFIG_DIR", ".claude")
 }
 
-/// The folder that `variable` names for the agent started by `cmd`, or else `usual` in the home.
-pub(super) fn folder(cmd: &Command, cwd: &Path, variable: &str, usual: &str) -> Option<PathBuf> {
-    let set = cmd.get_envs().find(|(name, _)| *name == variable);
-    let dir = match set {
+/// What `name` is for the agent started by `cmd`, unless it is empty.
+fn variable(cmd: &Command, name: &str) -> Option<OsString> {
+    let set = match cmd.get_envs().find(|(known, _)| *known == name) {
         Some((_, value)) => value.map(OsString::from),
-        None => env::var_os(variable),
+        None => env::var_os(name),
     };
-    match dir.filter(|dir| !dir.is_empty()) {
+    set.filter(|value| !value.is_empty())
+}
+
+/// The folder that `name` has for the agent started by `cmd`, or else `usual` in the home.
+pub(super) fn folder(cmd: &Command, cwd: &Path, name: &str, usual: &str) -> Option<PathBuf> {
+    match variable(cmd, name) {
         Some(dir) => Some(cwd.join(dir)),
         None => Some(dirs::home_dir()?.join(usual)),
     }
@@ -189,12 +209,22 @@ fn went_on() -> io::Error {
     )
 }
 
+fn unforked(agent: Provider, why: &io::Error) -> io::Error {
+    invalid(&format!(
+        "{agent:?} could not fork its conversation for this chat, so nothing was sent. Send this message again to retry. {agent:?} said: {why}"
+    ))
+}
+
 /// Makes sure that the agent's session still has the place, and that Claude has not summarized it
 /// since: a fork can start from a summary, which would tell the agent what came later. For a chat
 /// that can be of a session of the agent's own, see `Chats::check_place`.
 fn check_session(agent: Provider, point: &Point) -> io::Result<()> {
-    if agent == Provider::Codex {
-        return codex::check_session(point);
+    match agent {
+        Provider::Codex => return codex::check_session(point),
+        Provider::OpenCode | Provider::Copilot => return sessions::check_session(agent, point),
+        // What Gemini is told is in the chat itself.
+        Provider::Gemini => return Ok(()),
+        _ => {}
     }
     let name = format!("{}.jsonl", point.thread);
     let here = format!("\"uuid\":\"{}\"", point.message);
@@ -316,7 +346,7 @@ impl Chats {
     /// Whether this kind of chat can go back at all.
     pub fn rewinds(&self, chat: Uuid) -> io::Result<bool> {
         let info = self.info(chat)?;
-        Ok(matches!(info.provider, Provider::Claude | Provider::Codex)
+        Ok(info.provider != Provider::Unsupported
             && info.imported.is_none()
             && !self.managed(chat)?)
     }
@@ -370,7 +400,7 @@ impl Chats {
     }
 
     /// Where the agent's conversation was before the turn, by what the chat has of the one before.
-    fn before_turn(&self, chat: &str, turn: u64) -> io::Result<Before> {
+    fn before_turn(&self, agent: Provider, chat: &str, turn: u64) -> io::Result<Before> {
         let before: Option<(u64, String)> = self
             .db
             .query_row(
@@ -395,11 +425,18 @@ impl Chats {
         {
             return Ok(Before::Start);
         }
+        if agent == Provider::Gemini {
+            return Ok(Before::At(Point {
+                thread: String::new(),
+                message: number.to_string(),
+                home: PathBuf::new(),
+            }));
+        }
         Ok(self.turn_end(&session)?.map_or(Before::Unknown, Before::At))
     }
 
     /// The same by the agent's own files, for a turn after one that was stopped before the agent
-    /// said anything, or that could not start.
+    /// said anything, or that could not start. OpenCode's and Copilot's say it for every turn.
     fn told_before(&self, agent: Provider, chat: Uuid, turn: u64) -> io::Result<Before> {
         let key = chat.to_string();
         // What the agent said next, in this turn or a later one, came after all that is before it.
@@ -427,11 +464,12 @@ impl Chats {
         {
             return Ok(Before::Unknown);
         }
+        let usual = || -> io::Result<_> { Ok(sessions::usual_home(agent, &self.info(chat)?.cwd)) };
         let next = next.map(|session| self.turn_end(&session)).transpose()?;
         let (thread, end, home) = match (next.flatten(), self.thread(chat)?) {
             (Some(next), _) => (next.thread, Some(next.message), Some(next.home)),
             (None, Some(thread)) => {
-                // Codex can have made this one for a message that then did not reach it.
+                // The agent can have made this one for a message that then did not reach it.
                 let home = match self.thread_home(&thread)? {
                     None => self.last_home(&key)?,
                     home => home,
@@ -443,7 +481,10 @@ impl Chats {
                 let Some((thread, message)) = self.pending_fork(chat)? else {
                     return Ok(Before::Start);
                 };
-                let home = self.thread_home(&thread)?;
+                let home = match self.thread_home(&thread)? {
+                    None => usual()?,
+                    home => home,
+                };
                 return Ok(home.map_or(Before::Unknown, |home| {
                     Before::At(Point {
                         thread,
@@ -453,8 +494,17 @@ impl Chats {
                 }));
             }
         };
+        let home = match home {
+            None => usual()?,
+            home => home,
+        };
         match home {
             Some(home) if agent == Provider::Codex => codex::before(&home, &thread, sent),
+            Some(home) if sessions::kept_by(agent) => {
+                self.check_clock(agent, &key, turn, sent)?;
+                let since = self.reached_before(&key, turn)?;
+                sessions::before(agent, &home, &thread, since, sent)
+            }
             Some(home) => cli_session::claude::before(&home, &thread, end.as_deref(), sent),
             None => Ok(Before::Unknown),
         }
@@ -554,8 +604,9 @@ impl Chats {
             )
             .map_err(db_err)?;
         let agent = info.provider;
-        let before = match self.before_turn(&key, turn)? {
+        let before = match self.before_turn(agent, &key, turn)? {
             Before::Unknown => told,
+            Before::At(_) if sessions::kept_by(agent) && told != Before::Unknown => told,
             known => known,
         };
         Ok(Rewind {
@@ -589,16 +640,29 @@ impl Chats {
             self.find_codex_end(chat, turn)?;
         }
         // Read before the snapshot, as such a file can be large.
-        let told = match self.before_turn(&chat.to_string(), turn)? {
+        let told = match self.before_turn(agent, &chat.to_string(), turn)? {
             Before::Unknown => self.told_before(agent, chat, turn),
+            Before::At(_) if sessions::kept_by(agent) => self.told_before(agent, chat, turn),
             _ => Ok(Before::Unknown),
         };
+        let told = match told {
+            // There is no other record of where these were.
+            Err(e) if sessions::kept_by(agent) && e.kind() != io::ErrorKind::NotFound => {
+                return Err(e);
+            }
+            told => told.unwrap_or(Before::Unknown),
+        };
         let tx = self.db.unchecked_transaction().map_err(db_err)?;
-        let rewind = self.rewind_in_snapshot(chat, turn, told.unwrap_or(Before::Unknown))?;
+        let rewind = self.rewind_in_snapshot(chat, turn, told)?;
         tx.commit().map_err(db_err)?;
         if let Some(from) = &rewind.from {
-            self.check_place(chat, rewind.agent, from)?;
-            if rewind.agent == Provider::Codex {
+            // First, as another version can keep its sessions elsewhere.
+            if sessions::kept_by(agent) {
+                let (exe, handoff) = (agent.executable()?, false);
+                sessions::check_version(agent, &Agent { exe, handoff })?;
+            }
+            self.check_place(chat, agent, from)?;
+            if agent == Provider::Codex {
                 codex::check_version()?;
             }
         }
