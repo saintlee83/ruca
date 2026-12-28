@@ -118,6 +118,8 @@ fn a_clock_that_was_set_back_leaves_no_place_by_the_time() -> io::Result<()> {
         ([(1, Some(2)), (2, None), (3, None)], true),
         ([(5, Some(6)), (2, Some(3)), (3, Some(4))], false),
         ([(5, Some(1)), (2, Some(3)), (3, Some(4))], false),
+        // The answer before it seems to be younger than the message.
+        ([(1, Some(5)), (3, Some(4)), (4, Some(6))], false),
         ([(1, Some(2)), (5, Some(3)), (6, Some(7))], false),
         ([(1, Some(2)), (5, Some(6)), (3, Some(4))], false),
         ([(1, Some(2)), (5, Some(6)), (7, Some(4))], false),

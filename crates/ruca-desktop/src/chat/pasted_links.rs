@@ -74,8 +74,17 @@ fn over_words(words: &str, pasted: &str) -> Option<String> {
         && !href.contains(char::is_whitespace)
         && address(href).is_some()
         && address(words.trim()).is_none();
-    takes.then(|| link(words, href, &['\\', '[', ']']))
+    // Nothing in code is markup, and it can be a label as it is.
+    let code = words
+        .strip_prefix('`')
+        .and_then(|rest| rest.strip_suffix('`'))
+        .is_some_and(|code| !code.trim().is_empty() && !code.contains('`'));
+    takes.then(|| link(words, href, if code { &[] } else { MARKS }))
 }
+
+/// What ends a label, or begins what goes on behind it: code, or an address in angle brackets, which
+/// would be the link instead.
+const MARKS: &[char] = &['\\', '[', ']', '`', '<'];
 
 fn address(href: &str) -> Option<Url> {
     let url = Url::parse(href).ok()?;
@@ -149,8 +158,7 @@ fn with_links(text: &str, html: &str) -> Option<String> {
             if unmakes(&new) {
                 new.push(' ');
             }
-            // Code and an address in angle brackets would go on behind the label.
-            new.push_str(&link(label, href, &['\\', '[', ']', '`', '<']));
+            new.push_str(&link(label, href, MARKS));
             linked = true;
         } else {
             new.push_str(label);
