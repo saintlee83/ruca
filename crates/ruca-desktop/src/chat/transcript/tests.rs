@@ -921,6 +921,31 @@ fn an_earlier_page_of_an_idle_chat_shows_what_was_allowed_in_it() -> io::Result<
 }
 
 #[test]
+fn an_earlier_page_stays_when_something_takes_other_room_right_after_it() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let fixture = Fixture::new(root.path(), 56)?;
+    let mut h = fixture.window(root.path());
+    // One pass a step, or none could come between the page and the next look at the chat.
+    h.ctx
+        .options_mut(|o| o.max_passes = std::num::NonZeroUsize::MIN);
+    detach(&mut h);
+    move_to(&mut h, 120.);
+    let y = h.get_by_label("question 34").rect().top();
+    let deadline = Instant::now() + Duration::from_secs(90);
+    while page(&h) != (7, 56) {
+        assert!(Instant::now() < deadline, "the earlier page did not come");
+        std::thread::sleep(Duration::from_millis(1));
+        h.step();
+    }
+    h.state_mut().chat.transcript.reflow();
+    h.run_steps(4);
+    assert_eq!(page(&h), (7, 56));
+    let after = h.get_by_label("question 34").rect().top();
+    assert!((after - y).abs() <= 2., "from {y} to {after}");
+    Ok(())
+}
+
+#[test]
 fn a_section_and_a_picture_change_the_room_of_their_turn_only() -> io::Result<()> {
     let root = tempfile::tempdir()?;
     let fixture = Fixture::new(root.path(), 25)?;
