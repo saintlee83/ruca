@@ -844,7 +844,7 @@ impl Desktop {
                             let icon =
                                 Rect::from_center_size(pos2(left + 21.0, middle), vec2(14.0, 14.0));
                             if row.opening && slow {
-                                egui::Spinner::new().paint_at(ui, icon);
+                                crate::motion::Spinner::new().paint_at(ui, icon);
                             } else {
                                 icons::paint(
                                     ui.painter(),
@@ -1302,7 +1302,7 @@ impl Desktop {
                     });
                 now = controls::small_icon_button(ui, Icon::Refresh, "Refresh").clicked();
                 if self.agent_list.loading() {
-                    ui.spinner();
+                    crate::motion::spinner(ui);
                 }
             });
         });
@@ -1496,7 +1496,7 @@ impl Desktop {
                                 mark.show(ui, dot, &response);
                             }
                             let keys = &self.agent_list.keys;
-                            keys.tell(ui, row.chat, rect, || match mark {
+                            keys.tell(ui, row.chat, || match mark {
                                 Some(mark) => format!("{title}. {}", mark.says()),
                                 None => title.clone(),
                             });

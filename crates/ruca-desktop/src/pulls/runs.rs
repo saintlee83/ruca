@@ -319,7 +319,7 @@ fn row(
     {
         match data.get() {
             None => {
-                ui.spinner();
+                crate::motion::spinner(ui);
             }
             Some(Err(error)) => {
                 if crate::issues::read_error(ui, error) {

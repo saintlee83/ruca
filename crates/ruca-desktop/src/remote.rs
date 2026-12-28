@@ -155,7 +155,7 @@ impl Remote {
                 });
                 if self.pending.is_some() {
                     ui.horizontal(|ui| {
-                        ui.spinner();
+                        crate::motion::spinner(ui);
                         ui.label("Reading from host…");
                     });
                 }

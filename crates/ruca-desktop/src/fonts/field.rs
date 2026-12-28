@@ -112,12 +112,17 @@ pub(crate) fn field(
         .show(|ui| {
             ui.set_width(field.rect.width().max(300.));
             let Some(rows) = &rows else {
-                ui.weak("Reading the installed fonts…");
+                let wait = "Reading the installed fonts…";
+                controls::say_label(&ui.weak(wait), ui, wait);
                 return;
             };
             if rows.is_empty() {
-                ui.weak("No installed font has this name.");
+                let none = "No installed font has this name.";
+                controls::say_label(&ui.weak(none), ui, none);
                 return;
+            }
+            if let Some((at, family)) = draft.marked.and_then(|at| Some((at, rows.get(at)?))) {
+                controls::say_row(ui, id, &words(family), at, rows.len());
             }
             picked = list(ui, rows, &mut draft);
         });
@@ -141,6 +146,14 @@ pub(crate) fn field(
     field
 }
 
+/// A font as its row is read out.
+fn words(family: &super::Family) -> String {
+    match &family.hangul {
+        Some(hangul) => format!("{}, {hangul}", family.name),
+        None => family.name.clone(),
+    }
+}
+
 /// Returns the row that was pressed.
 fn list(ui: &mut Ui, rows: &[&super::Family], draft: &mut Draft) -> Option<usize> {
     let p = theme::palette(ui.ctx());
@@ -160,12 +173,8 @@ fn list(ui: &mut Ui, rows: &[&super::Family], draft: &mut Draft) -> Option<usize
     area.show_rows(ui, ROW, rows.len(), |ui, shown| {
         for at in shown {
             let family = rows[at];
-            let label = match &family.hangul {
-                Some(hangul) => format!("{}, {hangul}", family.name),
-                None => family.name.clone(),
-            };
             let marked = draft.marked == Some(at);
-            let (rect, row) = controls::row(ui, ROW, marked, true, fill, &label);
+            let (rect, row) = controls::row(ui, ROW, marked, true, fill, &words(family));
             let from = rect.left_center() + vec2(8., 0.);
             let most = rect.width() - 16.;
             let used = controls::text(ui, from, most, &family.name, theme::sans(13.), p.foreground);

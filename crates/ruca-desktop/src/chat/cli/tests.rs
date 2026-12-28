@@ -348,3 +348,21 @@ fn find_goes_through_the_prompts_and_answers_and_leads_to_a_match() -> io::Resul
     }
     Ok(())
 }
+
+#[test]
+fn the_end_of_the_work_is_said_once_and_never_while_it_waits() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let mut h = paint(root.path(), vec![turn(1, "Fix it", "ok")])?;
+    let mut said = |works: bool, waits: bool| {
+        (h.state_mut().works, h.state_mut().waits) = (works, waits);
+        crate::controls::spoken::tests::heard(&mut h, 6)
+    };
+    for _ in 0..2 {
+        assert_eq!(said(true, false), [""; 0]);
+        assert_eq!(said(false, true), [""; 0]);
+        assert_eq!(said(true, false), [""; 0]);
+        assert_eq!(said(false, false), ["Claude is done"]);
+        assert_eq!(said(false, false), [""; 0]);
+    }
+    Ok(())
+}

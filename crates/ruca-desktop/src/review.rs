@@ -1622,7 +1622,7 @@ impl Review {
                             ui.close();
                         }
                         if !known {
-                            ui.spinner();
+                            crate::motion::spinner(ui);
                         }
                     },
                 );
@@ -1802,7 +1802,7 @@ impl Review {
                 if let Some(agent) = &self.commit_agent {
                     ui.horizontal(|ui| {
                         if self.actions.drafting.is_some() {
-                            ui.add(egui::Spinner::new().size(12.0));
+                            ui.add(crate::motion::Spinner::new().size(12.0));
                             let writing = format!("{} is writing…", agent.id);
                             ui.label(egui::RichText::new(writing).size(12.0).weak());
                         } else {
@@ -1914,7 +1914,7 @@ impl Review {
                             }
                         });
                         if working {
-                            ui.add(egui::Spinner::new().size(12.0));
+                            ui.add(crate::motion::Spinner::new().size(12.0));
                         }
                     });
                 });
@@ -1984,7 +1984,7 @@ impl Review {
                             }
                             _ => {
                                 ui.add_space(8.0);
-                                ui.vertical_centered(|ui| ui.spinner());
+                                ui.vertical_centered(crate::motion::spinner);
                                 return;
                             }
                         };
@@ -3004,7 +3004,7 @@ impl Review {
             }
             None => {
                 ui.add_space(24.0);
-                ui.vertical_centered(|ui| ui.spinner());
+                ui.vertical_centered(crate::motion::spinner);
             }
         }
         sent

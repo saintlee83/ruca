@@ -41,7 +41,9 @@ fn preview_find_counts_visible_occurrences_and_preserves_literal_backticks() -> 
     assert!(h.state().find.is_none());
     enter(&mut h, true);
     h.get_by_label("5/5");
-    enter(&mut h, false);
+    h.key_press(Key::Enter);
+    let said = crate::controls::spoken::tests::heard(&mut h, 6);
+    assert_eq!(said, ["1/5"], "the count is read out");
     h.get_by_label("1/5");
     h.get_by_label("Next match").click();
     h.run_steps(3);

@@ -220,7 +220,7 @@ impl Pick {
             let title = ui.add(egui::Label::new(RichText::new(&label).small()).truncate());
             title.on_hover_text(&label);
             if checking {
-                ui.spinner();
+                crate::motion::spinner(ui);
             }
             if let Some(token) = self.source.token() {
                 let label = if matches!(self.approved, Some(Permission::Reference { .. })) {
@@ -642,7 +642,7 @@ impl Documents {
                 });
                 match &dialog.loaded {
                     None => {
-                        ui.spinner();
+                        crate::motion::spinner(ui);
                     }
                     Some(Err(e)) => {
                         ui.colored_label(ui.visuals().error_fg_color, e.to_string());

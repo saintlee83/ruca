@@ -1,5 +1,5 @@
 use super::*;
-use crate::{state::Settings, terminal::MONO};
+use crate::{controls::spoken::tests::heard, state::Settings, terminal::MONO};
 use eframe::egui::{self, Event, FontFamily, Key, Modifiers, vec2};
 use egui_kittest::{Harness, kittest::Queryable};
 use std::{fs, io, time::Instant};
@@ -561,4 +561,19 @@ fn settings_of_an_older_ruca_name_the_same_fonts() {
     let settings: Settings = serde_json::from_str(old).unwrap();
     let wanted = Wanted::new(&settings);
     assert_eq!(wanted.editor, ("Fira Code".to_owned(), "Light".to_owned()));
+}
+
+#[test]
+fn the_marked_font_is_said_with_both_its_names() -> io::Result<()> {
+    let dir = tempfile::tempdir()?;
+    drop(desktop(dir.path())?);
+    let mut h = field_alone(&dir.path().join("fonts"));
+    let label = "Editor font family";
+    h.get_by_label(label).focus();
+    assert_eq!(heard(&mut h, 8), ["Code Font, 1 of 3"]);
+    h.key_press(Key::ArrowUp);
+    assert_eq!(heard(&mut h, 8), ["NanumTest, 나눔시험, 3 of 3"]);
+    h.input_mut().events.push(Event::Text("zz".into()));
+    assert_eq!(heard(&mut h, 8), ["No installed font has this name."]);
+    Ok(())
 }
