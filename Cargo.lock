@@ -5475,6 +5475,7 @@ dependencies = [
  "reqwest",
  "ring",
  "ruca-sessions",
+ "ruca-workspace",
  "rustls",
  "semver",
  "serde",

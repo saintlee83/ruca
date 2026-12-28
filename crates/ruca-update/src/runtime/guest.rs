@@ -1,6 +1,6 @@
 //! Snapshot a local signed Linux release before sending anything executable to a guest.
 use super::{TOOLS, archive, platform_base};
-use crate::{MAX_MANIFEST, Source, Update, bounded};
+use crate::{Download, MAX_MANIFEST, Source, Update, bounded, read_key};
 use anyhow::{Result, ensure};
 use std::{
     fs::{self, File},
@@ -45,13 +45,17 @@ impl GuestPackage {
             );
             fs::write(destination, bounded(file, limit)?)?;
         }
-        let mut update =
-            Update::verified(Source::Local(manifest.clone()), &public_key, true, platform)?;
+        let mut update = Update::verified(
+            Source::Local(manifest.clone()),
+            &read_key(&public_key)?,
+            true,
+            platform,
+        )?;
         // Read the sibling named by the verified manifest once. Everything subsequently
         // transferred comes from this snapshot, including the exact key and manifest.
         update.source = Source::Local(feed.to_owned());
         local_input(&feed.with_file_name(&update.artifact.file))?;
-        let archive = update.download_verified(snapshot.path())?;
+        let archive = update.download_verified(snapshot.path(), &Download::default())?;
         let contents = snapshot.path().join("tools");
         fs::create_dir(&contents)?;
         let files = archive::extract(

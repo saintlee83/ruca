@@ -286,8 +286,9 @@ fn system_cjk_font() -> Option<PathBuf> {
                 .join("Fonts/malgun.ttf"),
         ];
     #[cfg(target_os = "linux")]
-    let paths: [PathBuf; 4] = [
+    let paths: [PathBuf; 5] = [
         "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc".into(),
+        "/usr/share/fonts/google-noto-sans-cjk-fonts/NotoSansCJK-Regular.ttc".into(),
         "/usr/share/fonts/noto-cjk/NotoSansCJK-Regular.ttc".into(),
         "/usr/share/fonts/google-noto-cjk/NotoSansCJK-Regular.ttc".into(),
         "/usr/share/fonts/truetype/nanum/NanumGothic.ttf".into(),
@@ -4142,6 +4143,7 @@ impl eframe::App for Desktop {
         self.workspace_naming.finish();
         self.chat_text.finish();
         self.file_copy.finish_writes();
+        self.updates.finish();
         self.note_pictures.finish();
         self.note_moves.finish();
         self.finish_deletion();

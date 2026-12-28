@@ -12,8 +12,9 @@ path = "src/main.rs"
 [dependencies]
 anyhow = "1"
 ruca-sessions = { path = "../ruca-sessions" }
+ruca-workspace.workspace = true
 base64 = "0.22"
-clap = { version = "4", features = ["derive", "env"] }
+clap = { version = "4", features = ["derive"] }
 hex = "0.4"
 flate2 = "1"
 tar = { version = "0.4", default-features = false }

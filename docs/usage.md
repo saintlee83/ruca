@@ -1074,7 +1074,11 @@ Relay ingress terminates TLS and forwards signed requests. The relay director st
 
 Run `./packaging/package.sh` on macOS or a Debian-based system to build packages. Installers and headless tool archives go to `target/dist/`. The macOS app includes the CLI at `ruca.app/Contents/MacOS/ruca`. On Debian and RPM installations the command is `ruca`. Windows CI bundles the same native x64 executables in MSI and NSIS installers. [Platform packages and verification](../BUILD.md)
 
-After an administrator configures a release feed and public key, the desktop app and `ruca-update` can check for signed releases and download installers. [Release signing and updates](../crates/ruca-update/README.md)
+If your build of Ruca has an update source, or an administrator set one, the desktop app and `ruca-update` can check for signed releases and download installers. A build with a source of its own ignores one set in variables. A slow download goes on for as long as something arrives. **Cancel download** ends it, and so does quitting Ruca. Nothing of it stays then. Open the installer yourself: Ruca does not install it. [Release signing and updates](../crates/ruca-update/README.md) · [Making a release](releasing.md)
+
+On macOS, a program in a Ruca terminal that wants to use the microphone, your calendars or your Documents folder, for example, makes macOS ask for permission in Ruca's name. The answer then holds for everything you run in Ruca. Change it in System Settings under **Privacy & Security**.
+
+The packages for Linux recommend `xdg-utils` to open links, `notify-send` for notifications, a font with Korean, Chinese and Japanese, and the desktop portal for file dialogs. Ruca installs and runs without them.
 
 ## Desktop UI progress
 

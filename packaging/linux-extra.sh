@@ -43,6 +43,8 @@ Requires: git, ca-certificates
 Requires: libgtk-3.so.0()(64bit), libwebkit2gtk-4.1.so.0()(64bit)
 Requires: libxkbcommon.so.0()(64bit), libxkbcommon-x11.so.0()(64bit)
 Requires: libGL.so.1()(64bit), libEGL.so.1()(64bit), libX11.so.6()(64bit), libwayland-client.so.0()(64bit)
+Recommends: /usr/bin/xdg-open, /usr/bin/notify-send
+Recommends: google-noto-sans-cjk-fonts, xdg-desktop-portal
 %global debug_package %{nil}
 %global __os_install_post %{nil}
 
@@ -62,7 +64,7 @@ tar -xf "%{SOURCE0}" -C "%{buildroot}"
 /usr/bin/ruca-session
 /usr/bin/ruca-update
 /usr/share/applications/ruca.desktop
-/usr/share/icons/hicolor/256x256/apps/ruca.png
+/usr/share/icons/hicolor/*/apps/ruca.png
 /usr/share/doc/ruca
 SPEC
 rpmbuild -bb --define "_topdir $rpmroot" "$stage/ruca.spec"
