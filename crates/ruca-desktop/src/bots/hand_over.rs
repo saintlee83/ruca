@@ -266,7 +266,7 @@ impl Desktop {
     pub(crate) fn open_hand_over(&mut self, path: PathBuf, name: String) {
         #[cfg(not(test))]
         let send: Send =
-            Arc::new(|chats, chat, text| chats.send(chat, text, &std::env::current_exe()?));
+            Arc::new(|chats, chat, text| chats.send(chat, text, &ruca_workspace::program::path()?));
         #[cfg(test)]
         let send: Send = Arc::new(|_, _, _| Err(io::Error::other("a test sends nothing")));
         self.bot_list.hand_over = Some(HandOver::new(path, name, send));

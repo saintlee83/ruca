@@ -352,7 +352,7 @@ impl Room {
             .clone()
             .ok_or_else(|| io::Error::other("a test names its own worker"));
         #[cfg(not(test))]
-        std::env::current_exe()
+        ruca_workspace::program::path()
     }
 
     fn working(&self) -> impl Iterator<Item = &Post> {

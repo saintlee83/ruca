@@ -78,8 +78,8 @@ fn damaged(detail: &str) -> io::Error {
 }
 
 pub(super) fn newer() -> io::Error {
-    let reason = "A newer version of Ruca saved it. Update Ruca to open it.";
-    trouble(reason.into(), false)
+    let way = ruca_workspace::program::update_to("open it.");
+    trouble(format!("A newer version of Ruca saved it. {way}"), false)
 }
 
 /// Refuses chats of a newer Ruca, and leaves them as they are.

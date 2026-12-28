@@ -94,6 +94,7 @@ mod theme;
 mod toast;
 mod unsaved_files;
 mod unsent;
+mod updated_on_disk;
 mod updates;
 mod watch;
 mod window_bounds;
@@ -156,6 +157,8 @@ fn main() -> eframe::Result {
         .nth(1)
         .filter(|arg| !arg.is_empty() && !arg.as_encoded_bytes().starts_with(b"-"))
         .map(|arg| open_files::Open::argument(&arg));
+    // Before an upgrade can put another one in its place.
+    let program = ruca_workspace::program::remember().ok();
     // An error is reported in the window.
     let mut store = Store::open_default();
     let mut instance = None;
@@ -170,7 +173,7 @@ fn main() -> eframe::Result {
             Err(e) => store = Err(e),
         }
     }
-    let run = || run_desktop(store, instance, open, background);
+    let run = || run_desktop(store, instance, open, background, program);
     #[cfg(target_os = "macos")]
     let result = {
         open_files::mac::install();
@@ -190,6 +193,7 @@ fn run_desktop(
     instance: Option<single_instance::Instance>,
     open: Option<open_files::Open>,
     background: bool,
+    program: Option<&'static ruca_workspace::program::Installed>,
 ) -> eframe::Result {
     #[cfg(target_os = "macos")]
     let icon_png = include_bytes!("../assets/ruca-macos.png");
@@ -250,6 +254,7 @@ fn run_desktop(
             // Full screen would switch to the window's own space.
             desktop.fullscreen_pending &= !background;
             desktop.prepare_window(&cc.egui_ctx);
+            desktop.updated_on_disk = updated_on_disk::Watch::of(program);
             if !cfg!(windows) {
                 ruca_sessions::chat::shell_env::choose(&desktop.settings.chat_shell_variables);
                 let ctx = cc.egui_ctx.clone();
@@ -1040,6 +1045,7 @@ struct Desktop {
     markdown: egui_commonmark::CommonMarkCache,
     browser: browser::Browser,
     updates: updates::Updates,
+    updated_on_disk: updated_on_disk::Watch,
     remote: remote::Remote,
     next: Option<Navigation>,
     file_launched: Option<job::Job<Navigation>>,
@@ -1435,6 +1441,7 @@ impl Desktop {
                 browser
             },
             updates: Default::default(),
+            updated_on_disk: Default::default(),
             next: None,
             file_launched: None,
             chat_panes: HashMap::new(),
@@ -4115,6 +4122,7 @@ impl Desktop {
         self.desktop_recovery(ctx);
         self.catalog_recovery(ctx);
         self.chat_recovery(ctx);
+        self.updated_on_disk(ctx);
         // A dialog that is open says its own error in place.
         let quiet = self.form.is_some() || self.prompt.is_some();
         self.storage_notice(ctx, quiet);

@@ -533,7 +533,7 @@ pub(super) fn send(
     }
     let sessions = sessions.clone();
     Some(Job::start(ctx, move || {
-        let worker = std::env::current_exe()?;
+        let worker = ruca_workspace::program::path()?;
         let chats = sessions.chats()?.attended();
         super::sending::not_in_cli(&chats, chat)?;
         let sent = match since {

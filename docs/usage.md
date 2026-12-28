@@ -73,7 +73,7 @@ If Ruca reports **Session restore failed**, you can restart after correcting the
 
 Each time Ruca saves its project list, `projects.json`, it keeps the previous version beside it as `projects.backup.json`. If the list is damaged, Ruca shows **Ruca cannot read its project list**. Choose **Review recovery**, then restore the backup or start with an empty list. Project folders, worktrees and chats stay in place, and the damaged file is kept as `projects.unreadable-….json`. The file also holds groups, project settings, remote hosts, account names and agent preferences, so an empty list resets those too and turns plugins off.
 
-If another program changes the list while you decide, Ruca replaces nothing and checks the file again. A list saved by a newer version of Ruca is not damaged. Update Ruca to open it.
+If another program changes the list while you decide, Ruca replaces nothing and checks the file again. A list saved by a newer version of Ruca is not damaged. Update Ruca to open it, or choose **Restart Ruca** if the dialog offers it because the update is installed already.
 
 ### Chat recovery
 
@@ -85,7 +85,7 @@ Ruca says the same if the file is gone or empty although it held chats before, f
 
 When a new version stores chats in another form, it first keeps a copy of the file as `chats.before-update.sqlite3`. The next such version replaces that copy. If there is no room for the copy, Ruca changes nothing and the chats stay closed until you free some space and choose **Check again**. The version of Ruca you had before still opens them. To go back to the copy, quit Ruca and everything else that uses the profile, move `chats.sqlite3` and its `-wal` and `-shm` files away, and rename the copy to `chats.sqlite3`. What was written after the update is not in it, and Ruca removes the files attached since then from `chat-files` in the same folder, so copy that folder first if you may want them. The copy also still has what you delete after the update. Once it is 14 days old, Ruca removes it the next time it starts, if your whole chat file can be read. You can delete it earlier.
 
-Chats saved by a newer version of Ruca are not damaged, and Ruca does not change them. Update Ruca to open them.
+Chats saved by a newer version of Ruca are not damaged, and Ruca does not change them. Update Ruca to open them. If you installed the update while Ruca was open, a restart is enough: the dialog says so and has **Restart Ruca**.
 
 ### If Ruca could not start
 
@@ -1084,6 +1084,8 @@ Relay ingress terminates TLS and forwards signed requests. The relay director st
 Run `./packaging/package.sh` on macOS or a Debian-based system to build packages. Installers and headless tool archives go to `target/dist/`. The macOS app includes the CLI at `ruca.app/Contents/MacOS/ruca`. On Debian and RPM installations the command is `ruca`. Windows CI bundles the same native x64 executables in MSI and NSIS installers. [Platform packages and verification](../BUILD.md)
 
 If your build of Ruca has an update source, or an administrator set one, the desktop app and `ruca-update` can check for signed releases and download installers. A build with a source of its own ignores one set in variables. A slow download goes on for as long as something arrives. **Cancel download** ends it, and so does quitting Ruca. Nothing of it stays then. Open the installer yourself: Ruca does not install it. [Release signing and updates](../crates/ruca-update/README.md) · [Making a release](releasing.md)
+
+If another version is installed while Ruca is open, a notice says **Ruca was updated on disk**. This can be a new app dragged into Applications, or a package upgrade. Ruca looks each time its window comes to the front, and every five minutes. **Restart Ruca** first asks about unsaved files and text, as in the app menu, and then starts the new version. **Later** closes the notice, and it does not come back for the same version. Until you restart, you can go on working. New messages and terminals may already use the new program. If that stores chats in another form, Ruca needs the restart to show them. The same version installed once more is no reason for a notice. Ruca does not notice an AppImage that is saved under another name, nor an app that macOS runs from a temporary place because it was opened straight from Downloads: move it to Applications first.
 
 On macOS, a program in a Ruca terminal that wants to use the microphone, your calendars or your Documents folder, for example, makes macOS ask for permission in Ruca's name. The answer then holds for everything you run in Ruca. Change it in System Settings under **Privacy & Security**.
 

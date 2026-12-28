@@ -224,7 +224,30 @@ fn chats_of_a_newer_ruca_ask_for_an_update_and_nothing_else() -> io::Result<()> 
     wait(&mut h, |h| h.query_by_label("Check again").is_some());
     let updates = h.query_all_by_label_contains("Update Ruca").count();
     assert!(updates > 0 && h.query_by_label(ASIDE).is_none());
+    assert!(h.query_by_label(RESTART).is_none());
     assert_eq!(fs::read(file(tmp.path()))?, before);
+    Ok(())
+}
+
+/// The newer Ruca is installed already.
+#[test]
+fn chats_that_only_need_a_restart_offer_it() -> io::Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let mut h = window(tmp.path())?;
+    h.state_mut().settings.autosave = false;
+    h.state_mut().next = Some(Navigation::File("notes".into()));
+    wait(&mut h, |h| {
+        !h.state().explorer.as_ref().unwrap().documents.is_empty()
+    });
+    h.state_mut().explorer.as_mut().unwrap().documents[0].text = "unsaved".into();
+    reviewing(&mut h, tmp.path());
+    let way = "Ruca was updated while it was open. Restart Ruca to open it.";
+    let trouble = h.state_mut().chat_recovery.trouble.as_mut().unwrap();
+    (trouble.reason, trouble.damaged) = (way.into(), false);
+    click(&mut h, RESTART);
+    // It asks like any other restart.
+    wait(&mut h, |h| h.query_by_label("Unsaved Changes").is_some());
+    assert!(!h.state().chat_recovery.open);
     Ok(())
 }
 
