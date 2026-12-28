@@ -42,18 +42,18 @@ pub(crate) struct Reach {
 
 /// How long a frame waits for the answer. Most come before that, so nothing is seen of it.
 #[cfg(not(test))]
-fn glance() -> Duration {
+pub(crate) fn glance() -> Duration {
     Duration::from_millis(250)
 }
 
 #[cfg(test)]
 thread_local! {
     /// Long, so that a slow machine does not show what a user hardly ever sees.
-    static GLANCE: std::cell::Cell<Duration> = const { std::cell::Cell::new(Duration::from_secs(60)) };
+    pub(crate) static GLANCE: std::cell::Cell<Duration> = const { std::cell::Cell::new(Duration::from_secs(60)) };
 }
 
 #[cfg(test)]
-fn glance() -> Duration {
+pub(crate) fn glance() -> Duration {
     GLANCE.get()
 }
 

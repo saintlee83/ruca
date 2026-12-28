@@ -1,14 +1,11 @@
 //! One immutable revision can be viewed in the drawer and in its own tab.
 //! The display state of each surface stays independent.
-use super::{Action, Destination, Row, kind_name, preview::Document, size, title};
-use crate::{controls, icons::Icon, theme};
+use super::{Action, Destination, REFRESH, Row, kind_name, preview::Document, size, title};
+use crate::{controls, icons::Icon, job::Job, reach::glance, theme};
 use eframe::egui::{self, RichText, Ui};
 use ruca_artifacts::Artifacts;
-use std::{
-    path::Path,
-    sync::Arc,
-    time::{Duration, Instant},
-};
+use ruca_workspace::reach;
+use std::{io, path::Path, rc::Rc, sync::Arc, time::Instant};
 
 #[derive(Clone)]
 pub(crate) struct Reader {
@@ -18,6 +15,8 @@ pub(crate) struct Reader {
     source: bool,
     page: usize,
     checked: Instant,
+    /// Finds out whether this revision is gone.
+    looking: Option<Rc<Job<bool>>>,
     last_seen: Option<u64>,
     unavailable: bool,
 }
@@ -31,6 +30,7 @@ impl Reader {
             source: false,
             page: 0,
             checked: Instant::now(),
+            looking: None,
             last_seen: None,
             unavailable: false,
         }
@@ -51,14 +51,6 @@ impl Reader {
 
     pub(crate) fn tab(&mut self, ui: &mut Ui, workspace: &Path) -> bool {
         let mut back = false;
-        // One failed look says nothing about it: the next one does.
-        if self
-            .store
-            .directory_is_current(workspace)
-            .is_ok_and(|same| !same)
-        {
-            self.unavailable = true;
-        }
         // Recheck immediately on return, including after revocation from
         // the drawer while this private tab was out of view.
         let pass = ui.ctx().cumulative_pass_nr();
@@ -66,25 +58,48 @@ impl Reader {
             .last_seen
             .replace(pass)
             .is_none_or(|old| pass.saturating_sub(old) > 1);
-        if !self.unavailable && (returned || self.checked.elapsed() >= Duration::from_secs(10)) {
-            self.checked = Instant::now();
-            self.unavailable = match self.store.show(&self.row.slug) {
-                Ok(row) => row.revision != self.row.revision,
-                Err(e) => e.kind() == std::io::ErrorKind::NotFound,
-            };
+        let due = self.looking.is_none() && self.checked.elapsed() >= REFRESH;
+        if !self.unavailable && (returned || due) {
+            self.looking = Some(Rc::new(self.look(ui.ctx(), workspace)));
+        }
+        let ended = self.looking.as_ref().and_then(|job| match returned {
+            true => job.settle(glance()),
+            false => job.poll(),
+        });
+        if let Some(gone) = ended {
+            (self.looking, self.checked) = (None, Instant::now());
+            // One failed look says nothing about it: the next one does.
+            self.unavailable |= gone.unwrap_or(false);
         }
         egui::Frame::new().inner_margin(16).show(ui, |ui| {
             if self.unavailable {
                 controls::empty_state(ui, "This revision is no longer available.");
                 back = ui.button("Back to Artifacts").clicked();
             } else {
-                ui.ctx().request_repaint_after(
-                    Duration::from_secs(10).saturating_sub(self.checked.elapsed()),
-                );
+                if self.looking.is_none() {
+                    let next = REFRESH.saturating_sub(self.checked.elapsed());
+                    ui.ctx().request_repaint_after(next);
+                }
                 back = self.show(ui, true).0;
             }
         });
         back
+    }
+
+    fn look(&self, ctx: &egui::Context, workspace: &Path) -> Job<bool> {
+        let (store, row) = (self.store.clone(), self.row.clone());
+        let workspace = workspace.to_owned();
+        Job::start(ctx, move || {
+            reach::answers(&workspace)?;
+            if matches!(store.directory_is_current(&workspace), Ok(false)) {
+                return Ok(true);
+            }
+            match store.show(&row.slug) {
+                Ok(now) => Ok(now.revision != row.revision),
+                Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(true),
+                Err(e) => Err(e),
+            }
+        })
     }
 
     pub(super) fn show(&mut self, ui: &mut Ui, tab: bool) -> (bool, Option<Action>) {
