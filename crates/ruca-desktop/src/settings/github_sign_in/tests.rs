@@ -120,6 +120,7 @@ fn an_error_leads_to_the_card_and_the_card_to_a_terminal() -> io::Result<()> {
     let nobody = Repository {
         url: String::new(),
         token: None,
+        fork: None,
     };
     let error = prepare(Path::new("nowhere"), &nobody).err().unwrap();
     let mut h = Harness::builder().build_ui_state(
