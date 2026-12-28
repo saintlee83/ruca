@@ -210,7 +210,12 @@ fn exercise() -> io::Result<()> {
         thread::sleep(Duration::from_millis(20));
     }
     let path = format!("{0}/shell-bin:{0}/own-bin\n", dir.display());
-    assert_eq!(fs::read_to_string(dir.join("terminal"))?, path);
+    // A build of everything has `ruca` beside the worker, whose folder then comes last.
+    let given = |name: &str| -> io::Result<String> {
+        let own = format!(":{}/bin", state.display());
+        Ok(fs::read_to_string(dir.join(name))?.replace(&own, ""))
+    };
+    assert_eq!(given("terminal")?, path);
 
     // The check before an automation finds the user's commands too, and gets nothing private.
     let script = "echo $PATH $LANG $OTHER_TOKEN > check.tmp; /bin/mv check.tmp check; exit 1";
@@ -246,8 +251,10 @@ fn exercise() -> io::Result<()> {
         assert!(Instant::now() < until, "the check did not run");
         thread::sleep(Duration::from_millis(20));
     }
-    let given = format!("{} ko_KR.UTF-8\n", path.trim_end());
-    assert_eq!(fs::read_to_string(dir.join("check"))?, given);
+    assert_eq!(
+        given("check")?,
+        format!("{} ko_KR.UTF-8\n", path.trim_end())
+    );
 
     // Its terminal has nothing between it and the agent, which gets what a turn's does.
     ruca_sessions::agent_report::set_script(&state, true)?;

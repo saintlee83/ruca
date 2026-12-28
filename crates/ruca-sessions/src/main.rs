@@ -578,6 +578,12 @@ fn chat(store: &Store, action: ChatAction) -> io::Result<()> {
             option_id,
             request_id,
         } => {
+            if ruca_sessions::chat::Chats::called_by_agent() {
+                return Err(io::Error::new(
+                    io::ErrorKind::PermissionDenied,
+                    "An agent cannot answer a permission request. Its user does, in a terminal of their own.",
+                ));
+            }
             let receipt = chats.respond_to_approval(
                 id,
                 turn_id,

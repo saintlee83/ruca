@@ -6,6 +6,8 @@ Use `ruca-session` on the owner host. Remote examples assume an existing [runtim
 remote() { ruca-remote --pairing-file "$LINK" "$@"; }
 ```
 
+The Linux packages put these programs in `/usr/bin`. In the macOS app and an AppImage they are beside the app's own program, on macOS in `ruca.app/Contents/MacOS`. Start them by that path: Ruca's own terminals find only `ruca` by its name.
+
 Replace the uppercase variables with values returned by the CLI. Use the registered absolute worktree path for `$WORKTREE`. Each retry uses its original request UUID. Each new action gets a fresh UUID. A mobile invitation does not grant these operations.
 
 ## Run dependent tasks
@@ -192,7 +194,7 @@ ruca-session chat approvals "$CHAT"
 ruca-session chat respond-to-approval "$CHAT" --turn-id "$TURN" --item-id "$ITEM" --expected-revision "$REV" --option-id "$OPTION" --request-id "$REQUEST"
 ```
 
-Only `--answer-agent-approval CHAT` permits `remote chat CHAT approvals` and `remote chat CHAT respond-to-approval`. It grants no independent history access. Choices are one-time and expire after 60 seconds. The receipt distinguishes a stored answer, a written provider response and an unconfirmed delivery. Timeouts, withdrawal and unsupported choices never grant permission.
+Only `--answer-agent-approval CHAT` permits `remote chat CHAT approvals` and `remote chat CHAT respond-to-approval`. It grants no independent history access. Choices are one-time and expire after 60 seconds. The receipt distinguishes a stored answer, a written provider response and an unconfirmed delivery. Timeouts, withdrawal and unsupported choices never grant permission. The local command refuses the agent of a chat, as far as that does not hide its variables.
 
 ### Answer a Claude question
 
