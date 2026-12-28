@@ -1,11 +1,15 @@
 //! Brings a branch that was just fetched into the one that is checked out: as the user's Git
 //! settings say, or as the user chose. Where neither says how, nothing is done.
 use super::{
-    PULL_DIVERGED, PULL_REWRITTEN, branch, check_oid, config, force, lines, push_target, run,
+    Online, PULL_DIVERGED, PULL_REWRITTEN, branch, check_oid, config, force, lines, push_target,
+    run_local,
 };
 use crate::{
     git,
-    index::{activity, keep},
+    index::{
+        activity, keep,
+        stopping::{Doing, watched},
+    },
     invalid,
     local_base::ancestor,
 };
@@ -141,6 +145,7 @@ pub(super) fn bring_in(
     current: &str,
     (remote, dest): (&str, &str),
     how: Bring,
+    online: Option<&Online>,
 ) -> io::Result<()> {
     let (theirs, record) = fetched(path, dest)?;
     // The fetch can take long, and an agent or a terminal goes on meanwhile.
@@ -159,9 +164,14 @@ pub(super) fn bring_in(
         ".",
         &theirs,
     ];
+    let bring = |doing, args: &[&str]| {
+        watched(path, online, doing, || {
+            keep::uncommitted(path, || run_local(path, args, online))
+        })
+    };
     let ours = lines(path, &["rev-parse", "--verify", "--quiet", "HEAD^{commit}"]);
     let Ok(ours) = ours else {
-        return run(path, &forward);
+        return bring(Doing::Bring("pull", "pulled"), &forward);
     };
     if ancestor(path, &theirs, &ours)? {
         return Ok(());
@@ -170,7 +180,7 @@ pub(super) fn bring_in(
     let mut command = if ancestor(path, &ours, &theirs)? {
         if how != Bring::Configured || !settings.always_merges() {
             keep::ignored_files(path, &ours, &theirs)?;
-            return keep::uncommitted(path, || run(path, &forward));
+            return bring(Doing::Bring("pull", "pulled"), &forward);
         }
         vec!["merge", "--no-ff"]
     } else {
@@ -218,7 +228,11 @@ pub(super) fn bring_in(
         keep::from_rebase(path, &theirs)?;
     }
     command.push(&theirs);
-    keep::uncommitted(path, || run(path, &command))
+    let doing = match command[0] {
+        "merge" => Doing::Bring("merge", "merged"),
+        _ => Doing::Bring("rebase", "rebased"),
+    };
+    bring(doing, &command)
 }
 
 fn has_merges(path: &Path, theirs: &str) -> io::Result<bool> {

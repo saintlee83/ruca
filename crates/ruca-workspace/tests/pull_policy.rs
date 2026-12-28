@@ -174,7 +174,7 @@ fn a_server_that_never_answers_can_be_left_and_nothing_has_changed() -> io::Resu
         let error = std::thread::scope(|scope| {
             let run = || transfer_online(path, operation, Some("origin"), None, Some(&online));
             let run = scope.spawn(run);
-            while !online.waiting() {
+            while online.work().is_none() {
                 assert!(asked.elapsed() < Duration::from_secs(90));
                 std::thread::sleep(Duration::from_millis(5));
             }
@@ -184,7 +184,7 @@ fn a_server_that_never_answers_can_be_left_and_nothing_has_changed() -> io::Resu
         assert!(asked.elapsed() < Duration::from_secs(120));
         assert_eq!(error.kind(), io::ErrorKind::Interrupted);
         assert!(error.to_string().starts_with(told), "{error}");
-        assert!(!online.waiting());
+        assert!(online.work().is_none());
         assert_eq!(refs(), before);
         assert_eq!(git(path, &["status", "--porcelain"]), "");
         // What comes after it does not begin.

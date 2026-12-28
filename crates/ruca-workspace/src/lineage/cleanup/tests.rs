@@ -97,6 +97,11 @@ fn every_kind_of_local_work_is_told_apart() -> io::Result<()> {
     let link = format!("160000,{head},module");
     git(&f.path, &["update-index", "--add", "--cacheinfo", &link])?;
     assert!(f.read()?.submodules);
+    // Git's data of one that the branch does not list any more.
+    git(&f.path, &["update-index", "--force-remove", "module"])?;
+    assert!(!f.read()?.submodules);
+    fs::create_dir_all(force::admin(&f.path)?.join("modules/module"))?;
+    assert!(f.read()?.submodules);
     Ok(())
 }
 

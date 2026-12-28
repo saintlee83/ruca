@@ -29,6 +29,7 @@ impl Desktop {
         let Some(workspace) = &self.workspace else {
             return;
         };
+        let being_made = self.creations().any(|job| !job.progress.before_checkout());
         let Some(tabs) = self.benches.get_mut(workspace) else {
             return;
         };
@@ -46,7 +47,8 @@ impl Desktop {
         }
         // A launch elsewhere delays this request. It does not consume it.
         if !self.session_starts.is_empty()
-            || self.creation.is_some()
+            // One that still waits for a server can take long.
+            || being_made
             || self.next.is_some()
             // The folder of this launch, which opens instead.
             || !self.adding.jobs.is_empty()
