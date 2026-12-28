@@ -739,7 +739,9 @@ In Explorer, right-click a folder and choose **Open in Terminal**. With Ruca’s
 
 After saving a quick command, use its button on the tab strip to open a fresh built-in terminal in that group. Turn off **Append Enter** to review the command before running it. Agent prompts open the launch picker for review. Each group remembers its own recent command. The arrow beside the button lists all of them. With two or more, type there to search their names and texts, choose with the arrow keys and press Enter. **Settings → Quick Commands** has the same search.
 
-Use **Move Tab to Split** to place a second group on the left, right, top or bottom. Each group has a tab strip and remembers its selection. A strip with more tabs than fit scrolls with the mouse wheel, sideways with a trackpad, and by itself while you hold a dragged tab at one of its ends. Press Escape during a drag to leave the tab where it was. With the built-in terminal, press Command+T on macOS or Ctrl+T elsewhere to start a terminal in the active group. Clicking <kbd>+</kbd> targets the group you clicked, even if the keyboard was in the other group.
+Use **Move Tab to Split** to place a second group on the left, right, top or bottom. Each group has a tab strip and remembers its selection. A strip with more tabs than fit scrolls with the mouse wheel, sideways with a trackpad, and by itself while you hold a dragged tab at one of its ends. With the built-in terminal, press Command+T on macOS or Ctrl+T elsewhere to start a terminal in the active group. Clicking <kbd>+</kbd> targets the group you clicked, even if the keyboard was in the other group.
+
+You can also drag a tab, and Ruca marks in blue where it goes. In a strip, a line shows the place between two tabs, also in the strip of the other group. Pinned tabs stay in front of the others. With one group, drag a tab to the outer fifth of the work area, on any side, to place a second group there. With two groups, drop a tab on the other one to move it to the end of that group. A group of a single tab can also change sides: drop that tab on a side of the other group. Where nothing is marked, such as in the middle of the tab's own group, a drop changes nothing. Press Escape during a drag to leave everything as it was.
 
 Press Escape to cancel the menu. Focus returns to the same <kbd>+</kbd> button and both groups keep their selected tabs. Press Enter to reopen the menu, then press Enter again with an empty search to start a terminal.
 
@@ -747,9 +749,13 @@ Double-click a terminal or standalone chat tab to edit its title. Press Enter or
 
 Use **Split terminal right** or **Split terminal down** for multiple shells in one tab. The new pane starts in the directory reported by the shell, when available. Even if that directory is another project's root, the pane stays in its original workspace. Reopening the other project won't add a second copy of the same live session.
 
+To rearrange the panes of a tab, drag a pane by the grip at the left of its header. Drop it on another pane of the tab to place it on the side nearest to the pointer: left, right, above or below. Drop it on a tab strip, in either group, to give it a tab of its own at the place the line shows. Its program keeps running. If the tab has one pane only, the grip moves the whole tab.
+
 Drag a divider to resize panes or tab groups. With the keyboard on a divider or on the right sidebar's edge (Tab reaches them), the arrow keys move it, Shift moves it further, and Home and End take it to its ends. Ruca restores the proportions, active pane and expanded state after a restart. If the window is too small, Ruca limits the size until more space is available. The pane menu can expand a pane, equalize pane sizes, clear the terminal or rename it. Each of these [can have keys](#settings). **Show Beside** keeps a second tab visible without moving it to a separate group.
 
 When you switch back to a chat, you can continue typing at the previous cursor position. Finish composing a character in the terminal before switching panes if you want to keep it. Ruca cancels unfinished terminal input when the pane loses focus.
+
+When you open a workspace for the first time after a start, all its tabs are there at once. Their terminals and files are read one after another, those in view first. What you type in a terminal that is still being read goes to that terminal. A tab whose file is missing or cannot be read stays, crossed out, and opens the file once that is possible. Close the tab if you no longer need it.
 
 Reopen a closed tab with Command+Shift+T on macOS or Ctrl+Shift+T elsewhere. Reopening a closed terminal starts a fresh shell. Its previous command and output stay out of the new shell. [Settings and tab workflows](orca-ui-plan.md#settings-and-tab-workflows)
 

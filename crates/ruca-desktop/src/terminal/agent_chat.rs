@@ -2,7 +2,7 @@
 //! started by hand and says which conversation it has open. It never launches an agent,
 //! replays a prompt or advances the chat queue when shown.
 mod history;
-use super::{Instant, Terminal, context, egui, io, paste, request_terminal_repaint, theme};
+use super::{Instant, Terminal, context, egui, io, paste, theme};
 use crate::{chat::cli, controls, icons::Icon, split::Action};
 use egui::{Align, Key, Layout, Modifiers, RichText, Ui};
 use ruca_sessions::{
@@ -16,6 +16,8 @@ use std::{
 };
 
 const PAGE: u16 = 25;
+/// How long after its last output an agent can still write to its history.
+const JUST: std::time::Duration = std::time::Duration::from_secs(5);
 const ASKS: &str = "The agent asked you something. Answer it in the terminal.";
 const ELSEWHERE: &str = "The agent has another conversation open. Go back to this one with /resume in the terminal, then try again.";
 
@@ -242,8 +244,8 @@ impl Terminal {
 
     pub(crate) fn verify_live_chat(&self, workspace: &Path) -> io::Result<()> {
         if self.cwd != workspace.canonicalize()?
-            || self.session.session.info()?.state != ruca_sessions::State::Running
-            || self.session.session.terminal_chat()? != self.chat_source()
+            || self.session.with(|session| session.info())?.state != ruca_sessions::State::Running
+            || self.session.with(|session| session.terminal_chat())? != self.chat_source()
         {
             return Err(io::Error::other(
                 "The conversation is no longer connected to this terminal.",
@@ -272,6 +274,7 @@ impl Terminal {
                 "Wait for the image paste to finish before switching to chat.",
             ));
         }
+        self.session.catch_up()?;
         self.poll();
         let Some(source) = self.chat_source() else {
             return self.show_told_chat();
@@ -289,15 +292,16 @@ impl Terminal {
         // One more than is shown, to know that there are more.
         let mut kept = self
             .session
-            .session
-            .terminal_chat_history(source, None, PAGE + 1)?;
+            .with(|session| session.terminal_chat_history(source, None, PAGE + 1))?;
         if !view.own {
             view.earlier = kept.len() > usize::from(PAGE);
             kept.drain(..usize::from(view.earlier));
             view.turns = Arc::new(kept);
             view.chat.changed();
         }
-        view.terminal_input = self.session.session.terminal_chat_input_pending()?;
+        view.terminal_input = self
+            .session
+            .with(|session| session.terminal_chat_input_pending())?;
         view.revision = None;
         view.visible = true;
         self.keyboard.clear();
@@ -336,6 +340,9 @@ impl Terminal {
         let told = self.told_chat();
         let occupied = self.occupied();
         let waits = !self.ended && self.last_word() == Some(State::Waiting);
+        // What it printed last can be before it writes the end of its answer to the file.
+        let printed = self.session.output_at;
+        let busy = !self.ended && printed.is_some_and(|at| at.elapsed() < JUST);
         let Some(view) = self.linked_chat.as_mut() else {
             return;
         };
@@ -347,9 +354,9 @@ impl Terminal {
         view.works = here && occupied.is_some();
         view.waits = waits && !elsewhere;
         if view.told
-            && let Some(read) = view
-                .history
-                .follow(ctx, view.provider, &view.thread, view.works)
+            && let Some(read) =
+                view.history
+                    .follow(ctx, view.provider, &view.thread, view.works, busy)
         {
             (view.turns, view.earlier, view.own) = (read.turns, read.earlier, true);
             view.chat.changed();
@@ -371,7 +378,8 @@ impl Terminal {
     fn look_at_reader(&mut self) -> Option<Report> {
         let told = self.told_chat();
         let occupied = self.occupied();
-        let line = self.session.session.typed_line().ok().flatten();
+        let line = self.session.with(|session| session.typed_line());
+        let line = line.ok().flatten();
         let elsewhere = self.running_agent() == Some(OPENCODE);
         let view = self.linked_chat.as_mut()?;
         view.terminal_input = line == Some(TypedLine::Typed);
@@ -449,11 +457,11 @@ impl Terminal {
         }
         let body = paste(message, framed);
         match (source, agent) {
-            (Some(source), _) => session.session.submit_terminal_chat(source, &body)?,
-            (None, Some(agent)) => session.session.submit_to_agent(&agent, &body)?,
+            (Some(source), _) => session.with(|s| s.submit_terminal_chat(source, &body))?,
+            (None, Some(agent)) => session.with(|s| s.submit_to_agent(&agent, &body))?,
             (None, None) => return Err(io::Error::other("The agent has left.")),
         }
-        session.active_at = Instant::now();
+        session.sent();
         Ok(())
     }
 
@@ -464,7 +472,12 @@ impl Terminal {
         place: cli::Place<'_>,
     ) -> (egui::Response, Option<Action>) {
         let id = self.input_id();
+        self.session.drawn(ui.ctx(), true);
         self.poll();
+        if self.session.behind() {
+            // As in the terminal: the rest goes on in the next frame.
+            ui.ctx().request_repaint();
+        }
         self.look(ui.ctx());
         let managed = self.chat_source().is_some();
         let current = self.check_not_left();
@@ -493,11 +506,9 @@ impl Terminal {
             if managed {
                 view.terminal_input = self
                     .session
-                    .session
-                    .terminal_chat_input_pending()
+                    .with(|session| session.terminal_chat_input_pending())
                     .unwrap_or(true);
             }
-            request_terminal_repaint(ui.ctx(), self.session.active_at.elapsed());
         }
         let mut sent = String::new();
         let mut asked = None;

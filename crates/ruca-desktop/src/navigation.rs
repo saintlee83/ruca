@@ -205,7 +205,7 @@ impl Desktop {
         let Some(e) = self.explorer.as_mut() else {
             return path;
         };
-        let fresh = !e.documents.iter().any(|d| d.path == path);
+        let fresh = !e.expects(&path) && !e.documents.iter().any(|d| d.path == path);
         let slot = tabs
             .preview
             .as_ref()
