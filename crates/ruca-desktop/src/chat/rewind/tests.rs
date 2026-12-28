@@ -255,7 +255,9 @@ fn a_chat_that_went_on_or_works_or_cannot_go_back_is_left_alone() -> io::Result<
     let item = h.get_by_label("Rewind to here");
     assert!(item.accesskit_node().is_disabled());
 
-    let f = Fixture::new(Provider::Gemini)?;
+    let f = Fixture::new(Provider::Claude)?;
+    let import = "INSERT INTO chat_imports(chat,format,source_id) VALUES(?,'claude','x')";
+    f.db.execute(import, [f.id.to_string()]).unwrap();
     let mut h = f.window();
     menu(&mut h, "Second question");
     // In the toolbar and in the menu.
@@ -280,6 +282,22 @@ fn a_codex_chat_goes_back_too_and_the_question_names_codex() -> io::Result<()> {
     wait(&mut h, |h| !h.state().rewind.waiting());
     assert!(f.said()?.is_empty());
     assert_eq!(h.state().composer(), "First question");
+    Ok(())
+}
+
+#[test]
+fn the_question_says_what_gemini_will_not_know_any_more() -> io::Result<()> {
+    let f = Fixture::new(Provider::Gemini)?;
+    let mut h = f.window();
+    ask(&mut h, "Second question");
+    h.get_by_label("Gemini can't go back in its own session, so your next message starts a new one and brings along the text of this chat before this message, the newest 100 KB at most. Gemini won't know what its tools returned, any pictures, or what was said outside this chat, such as in a terminal.");
+    click(&mut h, "Rewind");
+    wait(&mut h, |h| !h.state().rewind.waiting());
+    assert_eq!(f.said()?, ["First question"]);
+    assert_eq!(h.state().composer(), "Second question");
+
+    ask(&mut h, "First question");
+    h.get_by_label("Gemini starts with your next message as in a new chat.");
     Ok(())
 }
 

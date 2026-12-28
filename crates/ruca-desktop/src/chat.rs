@@ -2633,6 +2633,7 @@ impl Chat {
                                             // Without a whole message there is nothing to go
                                             // on from.
                                             if self.rewind.offered
+                                                && agent.forks()
                                                 && !running
                                                 && !stored.answer.trim().is_empty()
                                                 && self.fork.button(ui)

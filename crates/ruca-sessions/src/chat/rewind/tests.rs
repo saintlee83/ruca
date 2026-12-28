@@ -350,9 +350,13 @@ fn an_earlier_ruca_that_starts_a_session_ends_the_fork() -> io::Result<()> {
 }
 
 #[test]
-fn a_chat_that_is_not_the_user_s_own_claude_or_codex_chat_is_refused() -> io::Result<()> {
+fn a_chat_that_is_not_the_user_s_own_is_refused() -> io::Result<()> {
     let f = Fixture::new()?;
-    let gemini = f.chats.create(f.root.path(), Provider::Gemini)?;
+    let unknown = f.chats.create(f.root.path(), Provider::Claude)?;
+    f.sql(
+        "UPDATE chats SET provider='unsupported' WHERE id=?",
+        [unknown.to_string()],
+    );
     let bot = f.chats.register_bot(
         f.root.path(),
         Provider::Claude,
@@ -370,7 +374,7 @@ fn a_chat_that_is_not_the_user_s_own_claude_or_codex_chat_is_refused() -> io::Re
         "INSERT INTO chat_imports(chat,format,source_id) VALUES(?,'claude','x')",
         [imported.to_string()],
     );
-    for chat in [gemini, home, imported] {
+    for chat in [unknown, home, imported] {
         let turn = f.turn(chat, "one", &[])?;
         let refused = f.chats.review_rewind(chat, turn.0).unwrap_err().to_string();
         assert!(refused.contains("can't go back"), "{refused}");
