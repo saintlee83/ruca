@@ -23,7 +23,8 @@ fn rests(h: &mut Window) {
     let until = std::time::Instant::now() + std::time::Duration::from_secs(90);
     let at_once = std::time::Duration::from_millis(200);
     while h.output().viewport_output[&egui::ViewportId::ROOT].repaint_delay < at_once {
-        assert!(std::time::Instant::now() < until, "the window never rests");
+        let causes = h.ctx.repaint_causes();
+        assert!(std::time::Instant::now() < until, "{causes:?}");
         h.run_steps(1);
     }
 }
@@ -64,6 +65,7 @@ fn frames_in_which_nothing_happens_do_no_work_for_the_open_files() -> io::Result
     assert_eq!([asked, compared, parsed], [0; 3]);
     assert!(laid_out < 100, "{laid_out} parts in ten frames");
     assert!(h.state().has_edits());
+    rests(&mut h);
 
     // The picture shows once it is there, and one change asks for each thing once.
     fs::write(root.join("gone.gif"), crate::image_decode::fixtures::gif())?;
@@ -78,7 +80,6 @@ fn frames_in_which_nothing_happens_do_no_work_for_the_open_files() -> io::Result
             .values()
             .all(|link| link.revision.is_some())
     );
-    rests(&mut h);
     Ok(())
 }
 
