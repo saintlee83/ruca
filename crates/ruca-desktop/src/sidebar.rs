@@ -503,6 +503,8 @@ pub(crate) struct Listing {
     pub(crate) details: BTreeMap<PathBuf, ruca_workspace::lineage::WorkspaceDetails>,
     pulls_at: Option<std::time::Instant>,
     pulls_job: Option<Job<Reviews>>,
+    /// Kept when the worktrees change, so that GitHub is not asked again about the others.
+    answers: ruca_workspace::github::sidebar::Answers,
     /// Why the project's worktrees could not be read, when they could not.
     pub(crate) failed: Option<String>,
     left_out: ruca_workspace::LeftOut,
@@ -892,7 +894,7 @@ fn group_items(
         chosen = Some(GroupChange::New(project.clone()));
     }
     if !groups.is_empty() {
-        ui.menu_button("Move to group", |ui| {
+        let list = |ui: &mut Ui| {
             for group in groups {
                 let here = group.projects.contains(&project.path);
                 if ui.selectable_label(here, &group.name).clicked() {
@@ -902,7 +904,8 @@ fn group_items(
                     ));
                 }
             }
-        });
+        };
+        ui.menu_button("Move to group", |ui| controls::menu_entries(ui, 24.0, list));
     }
     if groups.iter().any(|g| g.projects.contains(&project.path))
         && ui.button("Remove from group").clicked()
@@ -2989,7 +2992,8 @@ impl Desktop {
                 }
                 let mut items = |ui: &mut Ui| {
                     let beside = self.projects_beside(&drawn, index);
-                    if let Some(action) = project_menu(ui, project, &self.groups, beside) {
+                    let menu = |ui: &mut Ui| project_menu(ui, project, &self.groups, beside);
+                    if let Some(action) = controls::menu_entries(ui, 24.0, menu) {
                         project_action = Some((project.clone(), action));
                         ui.close();
                     }
@@ -3389,17 +3393,24 @@ impl Desktop {
                 let (pinned, unread) = meta.map_or((false, false), |m| (m.pinned, m.unread));
                 let status = meta.and_then(|m| m.status.clone()).unwrap_or_default();
                 // Orca's menu, in its order.
-                card.context_menu(|ui| {
+                let menu = |ui: &mut Ui| {
                     let patch = |patch: Patch| Some((w.clone(), patch));
                     if asleep {
                         if ui.button("Wake workspace").clicked() {
-                            if selected {wake=true;} else {open_workspace=Some(w.path.clone());}
+                            if selected {
+                                wake = true;
+                            } else {
+                                open_workspace = Some(w.path.clone());
+                            }
                             ui.close();
                         }
-                    }else{
-                        let plan=self.sleep_plan(&w.path);
-                        if ui.add_enabled(plan.is_some(),egui::Button::new("Sleep")).clicked() {
-                            request_prompt=plan.map(Prompt::Sleep);
+                    } else {
+                        let plan = self.sleep_plan(&w.path);
+                        if ui
+                            .add_enabled(plan.is_some(), egui::Button::new("Sleep"))
+                            .clicked()
+                        {
+                            request_prompt = plan.map(Prompt::Sleep);
                             ui.close();
                         }
                     }
@@ -3567,7 +3578,8 @@ impl Desktop {
                             ui.close();
                         }
                     });
-                });
+                };
+                card.context_menu(|ui| controls::menu_entries(ui, 24.0, menu));
             }
             if let Lane::Project(index) = lane {
                 let project = &self.projects[index];
@@ -4274,10 +4286,9 @@ impl Desktop {
                                 );
                             }
                             if !plan.nested.is_empty() {
-                                quiet(
-                                    ui,
-                                    format!("It contains {} other checkouts.", plan.nested.len()),
-                                );
+                                let (one, many) = ("other checkout", "other checkouts");
+                                let nested = plural(plan.nested.len(), one, many);
+                                quiet(ui, format!("It contains {nested}."));
                             }
                             if !held.unsaved.is_empty() {
                                 quiet(ui, "It has unsaved edits in open tabs.".into());

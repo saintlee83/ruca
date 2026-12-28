@@ -39,6 +39,8 @@ pub struct Evidence {
     pub submodules: bool,
     pub unfinished: Option<&'static str>,
     pub locked: bool,
+    /// The commit all this is about.
+    pub head: String,
     /// Commits only this branch, or this detached HEAD, holds.
     pub only_here: u64,
     pub landed: Landed,
@@ -290,6 +292,7 @@ pub fn read(
         unfinished: force::unfinished(&admin)?,
         locked: admin.join("locked").try_exists()?,
         only_here: force::only_here(&project.path, &head, branch.as_deref())?,
+        head,
         landed,
         branch,
     })
