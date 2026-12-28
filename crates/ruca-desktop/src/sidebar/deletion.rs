@@ -462,7 +462,9 @@ impl Desktop {
         if let Some(Prompt::Delete(plan, Some(force), _)) = &self.prompt
             && force.finish()
         {
-            gone.push(plan.workspace.path.clone());
+            let path = plan.workspace.path.clone();
+            self.lose_edits(&path);
+            gone.push(path);
         }
         if let Some(Prompt::Missing(missing)) = &self.prompt
             && missing.finish()

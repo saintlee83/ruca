@@ -319,6 +319,74 @@ fn text_over_a_file_that_changed_meanwhile_stays_in_conflict_until_the_user_deci
 }
 
 #[test]
+fn undo_and_redo_never_lead_past_the_question_about_a_changed_file() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let root = root.path();
+    let mut h = open(root)?;
+    write(&mut h, "typed");
+    end(h, root)?;
+    fs::write(root.join("project/notes"), "newer")?;
+    let mut h = start(root)?;
+    let app = h.state();
+    let workspace = app.workspace.as_ref().unwrap();
+    let editor = app.benches[workspace].editor_id(workspace, Path::new("notes"));
+    h.ctx.memory_mut(|m| m.request_focus(editor.with("source")));
+    h.run_steps(2);
+    for modifiers in [Modifiers::COMMAND, Modifiers::COMMAND | Modifiers::SHIFT] {
+        h.key_press_modifiers(modifiers, Key::Z);
+        h.run_steps(2);
+        crate::tests::documents_read(&mut h);
+        h.run_steps(2);
+    }
+    assert_eq!(doc(&mut h).text, "typed");
+    assert!(doc(&mut h).stale);
+    assert!(!h.state_mut().save_file_now());
+    assert_eq!(fs::read_to_string(root.join("project/notes"))?, "newer");
+    Ok(())
+}
+
+/// Its text is written again under the new name, though nobody typed.
+#[test]
+fn a_file_renamed_at_once_takes_the_text_that_came_back_along() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let root = root.path();
+    let mut h = open(root)?;
+    write(&mut h, "typed");
+    end(h, root)?;
+    let mut app = Desktop::new(ruca_workspace::Store::new(root.join("state")))?;
+    let explorer = app.explorer.as_mut().unwrap();
+    // No frame came since it was opened.
+    assert!(explorer.documents[0].kept.is_some());
+    explorer.rename(Path::new("notes"), "moved")?;
+    let mut h = Harness::builder().build_state(|ctx, app: &mut Desktop| app.show(ctx), app);
+    crate::configure_style(&h.ctx);
+    h.run_steps(3);
+    pass(&mut h, 10 * SECOND);
+    let mut h = crash(h, root)?;
+    assert_eq!(doc(&mut h).path, Path::new("moved"));
+    assert_eq!(doc(&mut h).text, "typed");
+    assert!(!doc(&mut h).stale);
+    Ok(())
+}
+
+#[cfg(unix)]
+#[test]
+fn a_file_of_secrets_is_known_through_a_link_to_its_folder() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let mut h = crate::tests::window(root.path())?;
+    let project = root.path().join("project");
+    fs::create_dir(project.join(".ssh"))?;
+    fs::write(project.join(".ssh/config"), "Host a")?;
+    std::os::unix::fs::symlink(".ssh", project.join("link"))?;
+    let explorer = h.state_mut().explorer.as_mut().unwrap();
+    explorer.preview("link/config".into())?;
+    h.run_steps(1);
+    write(&mut h, "Host b");
+    assert!(files(root.path()).is_empty());
+    Ok(())
+}
+
+#[test]
 fn undoing_a_conflict_ends_it() -> io::Result<()> {
     let root = tempfile::tempdir()?;
     let root = root.path();
@@ -429,6 +497,14 @@ fn a_file_that_can_hold_secrets_is_not_kept_and_its_mark_says_so() -> io::Result
         "a.P12",
         "a.pfx",
         "deploy/Server.KEY",
+        ".kube/config",
+        "prod.kubeconfig",
+        "kubeconfig-prod",
+        "credentials.csv",
+        "Credentials-prod.YML",
+        "config/secrets.yml",
+        "client_secret_1.json",
+        ".docker/config.json",
     ] {
         assert!(secret(Path::new(name)), "{name}");
     }
@@ -437,6 +513,9 @@ fn a_file_that_can_hold_secrets_is_not_kept_and_its_mark_says_so() -> io::Result
         "keys.rs",
         "src/credentials.rs",
         "monkey",
+        "secrets.md",
+        "config.json",
+        ".docker/Dockerfile",
         "a.pem.md",
         "id_ed25519.pub",
     ] {
@@ -444,10 +523,10 @@ fn a_file_that_can_hold_secrets_is_not_kept_and_its_mark_says_so() -> io::Result
     }
     // A folder of keys can be the workspace itself.
     let keys = Path::new("home/.ssh");
-    assert!(why_not(keys, Path::new("config")).is_some());
-    assert!(why_not(Path::new("home/ssh"), Path::new("config")).is_none());
     let root = tempfile::tempdir()?;
     let mut h = open(root.path())?;
+    assert!(why_not(keys, doc(&mut h)).is_some());
+    assert!(why_not(Path::new("home/ssh"), doc(&mut h)).is_none());
     write(&mut h, "typed");
     assert_eq!(texts(root.path()), ["typed"]);
     // Its text is not left behind either when it gets such a name.

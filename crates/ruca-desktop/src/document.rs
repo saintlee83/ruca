@@ -58,6 +58,8 @@ pub(crate) const DISK_CONFLICT: &str =
 
 pub struct Document {
     pub path: PathBuf,
+    /// Where its file really lies in the workspace, if a folder on the way to it is a link.
+    pub(crate) real: Option<PathBuf>,
     pub text: Text,
     saved: Text,
     /// The stamps of both when they were last compared, and whether they were the same text.
@@ -217,6 +219,7 @@ impl Document {
         let whole = Revision::of(&file.metadata()?) == seen.revision;
         let text = Text::from(text);
         Ok(Self {
+            real: root.canonicalize(&path).ok(),
             path,
             saved: text.clone(),
             text,

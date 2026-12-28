@@ -480,6 +480,13 @@ impl Desktop {
         if let (Some(branch), Some(project)) = (branch, self.project.clone()) {
             self.tell_branch(ctx, &project, branch);
         }
+        self.lose_edits(path);
+        self.card_notices.remove(path);
+        self.forget_worktree(path);
+    }
+
+    /// Gives up the unsaved edits in a worktree that is gone, open or kept from before.
+    pub(super) fn lose_edits(&mut self, path: &Path) {
         if self.unsaved_in(path)
             && let Some(explorer) = &mut self.explorer
         {
@@ -488,8 +495,6 @@ impl Desktop {
             }
         }
         self.unsaved_files.forget(path);
-        self.card_notices.remove(path);
-        self.forget_worktree(path);
     }
 }
 

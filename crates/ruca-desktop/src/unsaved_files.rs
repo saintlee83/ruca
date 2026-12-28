@@ -145,17 +145,19 @@ impl Keeper {
             let mut open = before.remove(&doc.id);
             if let Some(kept) = doc.kept.take() {
                 self.left.retain(|left| !Arc::ptr_eq(left, &kept));
+                // Its file was renamed before a frame saw it.
+                let moved = doc.path.to_str() != Some(&kept.path);
                 open = Some(Open {
                     // Another window can have the same text. Each writes its own.
                     name: store::name(),
                     replaces: kept.names().cloned().collect(),
                     seen: doc.state(),
                     changed: now,
-                    since: None,
+                    since: moved.then_some(now),
                     next: now,
                 });
             }
-            if !doc.dirty() || !self.on || why_not(&explorer.path, &doc.path).is_some() {
+            if !doc.dirty() || !self.on || why_not(&explorer.path, doc).is_some() {
                 if let Some(open) = open {
                     self.worker.remove(open.names());
                     if doc.stale {
@@ -246,7 +248,7 @@ impl Keeper {
                 "Unsaved",
                 format!("{only_here} Settings > Chat has a switch to keep such text."),
             )
-        } else if let Some(why) = why_not(workspace, &doc.path) {
+        } else if let Some(why) = why_not(workspace, doc) {
             (LOST, format!("{why} {only_here}"))
         } else if let Some(failed) = self.failed.as_ref().filter(|failed| failed.writing) {
             (LOST, format!("{} {only_here}", failed.why))
@@ -264,8 +266,10 @@ impl Drop for Keeper {
 }
 
 /// Why the unsaved text of a file is not written anywhere else.
-fn why_not(workspace: &Path, path: &Path) -> Option<&'static str> {
-    if secret(&workspace.join(path)) {
+fn why_not(workspace: &Path, doc: &Document) -> Option<&'static str> {
+    let path = &doc.path;
+    let mut names = [Some(path), doc.real.as_ref()].into_iter().flatten();
+    if names.any(|path| secret(&workspace.join(path))) {
         Some("A file of this name can hold secrets, so its unsaved text is not kept.")
     } else if workspace.to_str().is_none() || path.to_str().is_none() {
         Some("Its unsaved text is not kept, as its path is not valid Unicode.")
@@ -277,8 +281,8 @@ fn why_not(workspace: &Path, path: &Path) -> Option<&'static str> {
 /// Whether a file holds passwords or keys by its name. The names that `chat::drafts` looks for in
 /// a text are among them.
 fn secret(path: &Path) -> bool {
-    const FOLDERS: [&str; 3] = [".ssh", ".aws", ".gnupg"];
-    const NAMES: [&str; 11] = [
+    const FOLDERS: [&str; 4] = [".ssh", ".aws", ".gnupg", ".kube"];
+    const NAMES: [&str; 13] = [
         ".netrc",
         "_netrc",
         ".npmrc",
@@ -286,19 +290,38 @@ fn secret(path: &Path) -> bool {
         ".pgpass",
         ".git-credentials",
         ".htpasswd",
+        ".dockercfg",
+        ".my.cnf",
+        ".s3cfg",
+        ".boto",
+        ".vault-token",
         "auth.json",
-        "credentials",
-        "credentials.json",
-        "credentials.toml",
+    ];
+    /// In the name of a file with data, not of code or a text about them.
+    const WORDS: [&str; 3] = ["credentials", "secret", "kubeconfig"];
+    const DATA: [&str; 11] = [
+        "",
+        "json",
+        "toml",
+        "yml",
+        "yaml",
+        "xml",
+        "ini",
+        "csv",
+        "conf",
+        "properties",
+        "kubeconfig",
     ];
     const KEYS: [&str; 4] = ["id_rsa", "id_dsa", "id_ecdsa", "id_ed25519"];
-    const ENDINGS: [&str; 9] = [
+    const ENDINGS: [&str; 11] = [
         ".env",
         ".pem",
         ".key",
         ".p8",
         ".p12",
         ".pfx",
+        ".ppk",
+        ".tfvars",
         ".jks",
         ".keystore",
         ".kdbx",
@@ -309,7 +332,12 @@ fn secret(path: &Path) -> bool {
     let Some(name) = parts.next_back() else {
         return false;
     };
-    parts.any(|folder| FOLDERS.contains(&folder.as_str()))
+    let ending = name.rsplit_once('.').map_or("", |(_, ending)| ending);
+    let folder = parts.next_back().unwrap_or_default();
+    FOLDERS.contains(&folder.as_str())
+        || parts.any(|folder| FOLDERS.contains(&folder.as_str()))
+        || folder == ".docker" && name == "config.json"
+        || DATA.contains(&ending) && WORDS.iter().any(|word| name.contains(word))
         || NAMES.contains(&name.as_str())
         || ENDINGS.iter().any(|ending| name.ends_with(ending))
         || name.starts_with(".env")

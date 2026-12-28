@@ -113,6 +113,7 @@ impl Document {
             Err(e) if kept.text.is_empty() || e.kind() == io::ErrorKind::TimedOut => return Err(e),
             Err(_) => Self {
                 path: path.to_owned(),
+                real: None,
                 text: "".into(),
                 saved: "".into(),
                 compared: Cell::new(([0; 2], true)),
@@ -135,7 +136,8 @@ impl Document {
                 doc.identity = nobody(root)?;
                 doc.stale = true;
             }
-            doc.undoes_to_disk = true;
+            // From the version on disk, Redo would bring the text back without the question.
+            doc.undoes_to_disk = !doc.stale;
         }
         doc.kept = Some(kept.clone());
         Ok(doc)

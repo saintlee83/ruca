@@ -334,6 +334,28 @@ fn a_workspace_made_where_a_deleted_one_was_starts_empty() -> io::Result<()> {
 }
 
 #[test]
+fn unsaved_text_goes_with_a_worktree_whose_deletion_ends_as_the_window_closes() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let (mut h, topic) = window(root.path())?;
+    let app = h.state_mut();
+    app.select_workspace(topic.path.clone());
+    let explorer = app.explorer.as_mut().unwrap();
+    explorer.preview("readme".into())?;
+    explorer.documents[0].text = "typed".into();
+    h.run_steps(2);
+    ask(&mut h, &topic)?;
+    until(&mut h, offered);
+    press(&mut h, "Force delete");
+    let app = h.state_mut();
+    assert!(app.deleting_worktree() || app.prompt.is_none());
+    app.finish_deletion();
+    app.finish_unsaved_files();
+    let kept = fs::read_dir(root.path().join("state/unsaved-files"));
+    assert_eq!(kept.map_or(0, |entries| entries.count()), 0);
+    Ok(())
+}
+
+#[test]
 fn text_kept_of_a_worktree_that_is_not_open_is_named_and_goes_with_it() -> io::Result<()> {
     let root = tempfile::tempdir()?;
     let (mut h, topic) = window(root.path())?;
