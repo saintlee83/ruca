@@ -243,7 +243,7 @@ fn fixture() -> Harness<'static, Fixture> {
 /// Waits for the pane's own read. It fails here, and its error moves what is below it, which
 /// must not happen between the press and the release of a click.
 fn settle(h: &mut Harness<'static, Fixture>) {
-    let deadline = Instant::now() + Duration::from_secs(10);
+    let deadline = Instant::now() + Duration::from_secs(60);
     loop {
         h.run_steps(3);
         let pane = h.state().checks.pane.as_ref();

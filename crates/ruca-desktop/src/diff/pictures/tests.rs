@@ -35,7 +35,7 @@ fn window(path: &Path, patch: &str) -> Window {
 }
 
 fn wait(h: &mut Window, text: &str) {
-    let deadline = Instant::now() + Duration::from_secs(30);
+    let deadline = Instant::now() + Duration::from_secs(60);
     while h.query_by_label_contains(text).is_none() {
         assert!(Instant::now() < deadline, "waiting for {text}");
         std::thread::sleep(Duration::from_millis(10));

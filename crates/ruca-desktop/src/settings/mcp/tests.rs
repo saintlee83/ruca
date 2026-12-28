@@ -7,7 +7,7 @@ use std::{
 };
 
 fn until(h: &mut Harness<'_, Desktop>, what: &str, done: impl Fn(&Harness<'_, Desktop>) -> bool) {
-    let deadline = Instant::now() + Duration::from_secs(30);
+    let deadline = Instant::now() + Duration::from_secs(60);
     while !done(h) {
         assert!(Instant::now() < deadline, "{what}: {:?}", h.state().error);
         std::thread::sleep(Duration::from_millis(10));

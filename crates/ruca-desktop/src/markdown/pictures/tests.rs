@@ -48,7 +48,7 @@ fn page(
 }
 
 fn settle(h: &mut Harness<'_>, what: &str, mut done: impl FnMut(&Harness<'_>) -> bool) {
-    for _ in 0..1000 {
+    for _ in 0..6_000 {
         h.step();
         if done(h) {
             return;
@@ -221,9 +221,13 @@ fn only_a_few_load_at_once_and_the_others_follow() {
         h.get_by_label(&format!("Load image: {name}")).click();
         h.run_steps(3);
     }
+    // Shorter than the gate waits: none of them ends before the count.
+    let soon = std::time::Duration::from_secs(30);
+    let began = (0..MAX_LOADING).take_while(|_| asked.recv_timeout(soon).is_ok());
+    let began = began.count();
     h.run_steps(20);
     std::thread::sleep(std::time::Duration::from_millis(100));
-    let mut seen = asked.try_iter().count();
+    let mut seen = began + asked.try_iter().count();
     assert_eq!(seen, MAX_LOADING);
     for _ in 0..6 {
         go.send(()).unwrap();

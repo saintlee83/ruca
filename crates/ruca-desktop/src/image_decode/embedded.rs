@@ -159,6 +159,7 @@ impl TextureLoader for Embedded {
 mod picture_tests {
     use super::*;
     use crate::image_decode::fixtures;
+    use std::time::{Duration, Instant};
 
     #[test]
     fn markdown_and_terminal_image_uris_share_bounded_playback_and_evict_unused_textures() {
@@ -171,7 +172,9 @@ mod picture_tests {
             crate::configure_style(&ctx);
             ctx.include_bytes(uri, data);
             let mut frames = Vec::new();
-            for tick in 0..200 {
+            let deadline = Instant::now() + Duration::from_secs(90);
+            for tick in 0.. {
+                assert!(Instant::now() < deadline, "first two frames of {uri}");
                 let input = egui::RawInput {
                     time: Some(tick as f64 * 0.05),
                     ..Default::default()
@@ -193,7 +196,6 @@ mod picture_tests {
                 }
                 std::thread::yield_now();
             }
-            assert!(frames.len() >= 2, "first two frames of {uri}");
             assert_eq!(
                 frames[0].0, frames[1].0,
                 "{uri} must reuse the same GPU texture"
@@ -217,7 +219,6 @@ mod picture_tests {
     }
     #[test]
     fn animated_workers_stay_bounded_while_stills_load_and_posters_resume_on_eviction() {
-        use std::time::{Duration, Instant};
         let ctx = egui::Context::default();
         let loader = Arc::new(Embedded::default());
         ctx.add_texture_loader(loader.clone());

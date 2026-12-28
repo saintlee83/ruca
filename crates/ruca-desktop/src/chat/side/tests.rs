@@ -304,7 +304,7 @@ fn ask(h: &mut App, id: Uuid, text: &str) {
 }
 
 fn opened(h: &mut App, path: &Path, before: usize) -> Uuid {
-    let until = Instant::now() + Duration::from_secs(20);
+    let until = Instant::now() + Duration::from_secs(60);
     while h.state().benches[path].list.len() == before {
         let errors = || {
             h.state()

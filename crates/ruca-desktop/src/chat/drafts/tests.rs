@@ -41,7 +41,8 @@ pub(in crate::chat) fn restart(h: App) -> io::Result<App> {
         .with_size(vec2(1280., 800.))
         .build_state(|ctx, app: &mut Desktop| app.show(ctx), app);
     crate::configure_style(&h.ctx);
-    h.run_steps(2);
+    // While the chats cannot be opened, one page covers the window, and no tab has its chat yet.
+    crate::job::calm::settle(&mut h);
     Ok(h)
 }
 

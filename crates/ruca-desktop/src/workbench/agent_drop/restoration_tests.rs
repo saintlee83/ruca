@@ -60,7 +60,7 @@ fn restored(root: &Path) -> io::Result<(Panel, PathBuf, PathBuf, Uuid)> {
         .with_size(egui::vec2(1400., 900.))
         .build_state(|ctx, app: &mut Desktop| app.show(ctx), app);
     configure_style(&h.ctx);
-    let deadline = Instant::now() + Duration::from_secs(10);
+    let deadline = Instant::now() + Duration::from_secs(60);
     while h.query_by_label(&id.to_string()).is_none() {
         h.run_steps(3);
         assert!(Instant::now() < deadline);

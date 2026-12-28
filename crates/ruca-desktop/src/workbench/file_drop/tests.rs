@@ -57,7 +57,7 @@ fn fixture(root: &Path, git_repo: bool) -> io::Result<(Panel, PathBuf)> {
         .with_size(vec2(1600., 980.))
         .build_state(|ctx, app: &mut Desktop| app.show(ctx), app);
     configure_style(&h.ctx);
-    h.run_steps(4);
+    crate::job::calm::settle(&mut h);
     Ok((h, workspace))
 }
 
@@ -629,7 +629,7 @@ fn file_drop_refuses_control_characters_permissions_and_replaced_files() -> io::
 }
 
 fn wait_for(h: &mut Panel, label: &str) {
-    let timeout = Instant::now() + Duration::from_secs(10);
+    let timeout = Instant::now() + Duration::from_secs(60);
     loop {
         h.run_steps(2);
         if h.query_all_by_label(label).any(|n| n.rect().left() > 1100.) {

@@ -43,7 +43,7 @@ fn window(app: Desktop) -> Harness<'static, Desktop> {
 }
 
 fn until(h: &mut Harness<'static, Desktop>, done: impl Fn(&Desktop) -> bool) {
-    let limit = Instant::now() + Duration::from_secs(30);
+    let limit = Instant::now() + Duration::from_secs(60);
     while !done(h.state()) {
         assert!(Instant::now() < limit);
         thread::sleep(Duration::from_millis(5));

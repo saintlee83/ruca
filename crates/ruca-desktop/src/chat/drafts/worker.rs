@@ -98,7 +98,7 @@ impl Client {
     pub fn flush(&self) {
         let (ack, done) = mpsc::channel();
         self.tx.send(Message::Flush(ack)).unwrap();
-        done.recv_timeout(Duration::from_secs(10)).unwrap();
+        done.recv_timeout(Duration::from_secs(60)).unwrap();
     }
 }
 

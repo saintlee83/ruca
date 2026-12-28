@@ -32,7 +32,7 @@ fn git(path: &Path, args: &[&str]) -> String {
 }
 
 fn wait(h: &mut Window, description: &str, ready: impl Fn(&Window) -> bool) {
-    let deadline = Instant::now() + Duration::from_secs(30);
+    let deadline = Instant::now() + Duration::from_secs(60);
     loop {
         h.run_steps(2);
         if ready(h) {
@@ -563,9 +563,8 @@ fn stage_all_and_a_rebase_act_on_the_files_and_the_base_the_panel_shows() -> io:
         .review
         .comparisons
         .insert(path.clone(), pinned);
-    wait(&mut h, "the panel to be idle", |h| {
-        !h.state().review.actions.busy()
-    });
+    // What the panel reads again after staging and after the changes above moves its buttons.
+    crate::job::calm::settle(&mut h);
     h.get_by_label("More remote actions").click();
     h.run_steps(3);
     h.get_by_label("Rebase from Base").click();

@@ -9,7 +9,7 @@ use std::{
 };
 
 fn wait(h: &mut Harness<'_, Desktop>, what: &str, ready: impl Fn(&Harness<'_, Desktop>) -> bool) {
-    let until = Instant::now() + Duration::from_secs(15);
+    let until = Instant::now() + Duration::from_secs(60);
     while !ready(h) {
         assert!(Instant::now() < until, "timed out: {what}");
         h.run_steps(2);

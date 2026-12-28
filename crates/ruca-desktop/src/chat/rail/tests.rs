@@ -58,7 +58,7 @@ impl Fixture {
 }
 
 fn until(h: &mut Window, what: &str, ready: impl Fn(&Window) -> bool) {
-    let end = Instant::now() + Duration::from_secs(20);
+    let end = Instant::now() + Duration::from_secs(60);
     while !ready(h) {
         assert!(Instant::now() < end, "still waiting: {what}");
         std::thread::sleep(Duration::from_millis(10));

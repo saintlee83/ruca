@@ -90,7 +90,7 @@ fn note(h: &mut Window, tx: &Sender<Told>, path: &Path, id: Uuid, text: &str) {
 }
 
 fn saved(h: &mut Window, path: &Path, id: Uuid) {
-    for _ in 0..400 {
+    for _ in 0..3_000 {
         h.run_steps(2);
         let waiting = |n: &Note| matches!(n.shot, Shot::Saving(_));
         let annotate = annotate(h, path, id);

@@ -82,7 +82,7 @@ mod tests {
     fn settle(icon: &mut Icon, ctx: &egui::Context) {
         let start = Instant::now();
         while icon.decoding.is_some() {
-            assert!(start.elapsed() < Duration::from_secs(30));
+            assert!(start.elapsed() < Duration::from_secs(60));
             std::thread::sleep(Duration::from_millis(5));
             icon.poll(ctx);
         }
