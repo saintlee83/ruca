@@ -243,7 +243,7 @@ impl Terminal {
     }
 
     pub(crate) fn verify_live_chat(&self, workspace: &Path) -> io::Result<()> {
-        if self.cwd != workspace.canonicalize()?
+        if self.cwd != ruca_workspace::reach::real(workspace)?
             || self.session.with(|session| session.info())?.state != ruca_sessions::State::Running
             || self.session.with(|session| session.terminal_chat())? != self.chat_source()
         {
@@ -284,7 +284,7 @@ impl Terminal {
             .linked_chat
             .as_mut()
             .ok_or_else(|| io::Error::other("No original conversation."))?;
-        if self.cwd != workspace.canonicalize()? || self.session.status()?.is_some() {
+        if self.cwd != ruca_workspace::reach::real(workspace)? || self.session.status()?.is_some() {
             return Err(io::Error::other(
                 "This terminal is no longer running in this workspace.",
             ));
@@ -489,7 +489,8 @@ impl Terminal {
             return (nothing, None);
         };
         if view.folder.0 != folder {
-            let real = ruca_workspace::canonical_path(&folder);
+            let real = ruca_workspace::reach::real(&folder);
+            let real = real.map(|real| ruca_workspace::simplified_path(&real).to_owned());
             view.folder = (folder.clone(), real.unwrap_or(folder));
         }
         let cwd = view.folder.1.clone();

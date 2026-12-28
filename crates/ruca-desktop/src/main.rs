@@ -1883,7 +1883,7 @@ impl Desktop {
         use state::SavedTab;
         let visit = known.is_none();
         let known = known.unwrap_or_default();
-        let here = workspace.canonicalize()?;
+        let here = ruca_workspace::reach::real(workspace)?;
         let mut ended: std::collections::HashSet<_> = known
             .iter()
             .filter(|s| s.state != ruca_sessions::State::Running)
@@ -3670,7 +3670,7 @@ impl Desktop {
     fn follow_disk(&mut self, ctx: &egui::Context) {
         // On Windows a file or folder that is being read cannot be deleted. What changes
         // meanwhile is taken in after a deletion that failed.
-        if !self.follows_disk || cfg!(windows) && self.deleting_worktree() {
+        if !self.follows_disk || self.silent() || cfg!(windows) && self.deleting_worktree() {
             return;
         }
         if self.watched != self.workspace {
@@ -3734,6 +3734,9 @@ impl Desktop {
             && let Some(explorer) = &mut self.explorer
         {
             explorer.poll_documents(ctx);
+            if explorer.poll_saves() {
+                ctx.request_repaint_after(std::time::Duration::from_millis(250));
+            }
         }
     }
 
@@ -3746,7 +3749,9 @@ impl Desktop {
     fn autosave_at(&mut self, ctx: &egui::Context, now: std::time::Instant) {
         let delay = u64::from(self.settings.autosave_delay_ms.clamp(200, 10_000));
         let still = std::time::Duration::from_millis(delay);
-        let Some(edited) = self.edited_at.filter(|_| self.settings.autosave) else {
+        // What is edited is saved once the disk answers.
+        let edited = (self.edited_at).filter(|_| self.settings.autosave && !self.silent());
+        let Some(edited) = edited else {
             return;
         };
         // Sample the clock once. The deadline can pass between a comparison and a second read.
@@ -3776,6 +3781,7 @@ impl Desktop {
                 },
             ) {
                 Ok(()) => self.review.invalidate(),
+                Err(e) if e.kind() == io::ErrorKind::TimedOut => self.edited_at = Some(now),
                 Err(e) => self.error = Some(e.to_string()),
             }
         }
@@ -3857,6 +3863,7 @@ impl Desktop {
         self.settings_frame(ctx);
         // Before anything takes a key from this frame: a key in it ends a double-tap.
         ctx.input(|i| self.taps.step(i));
+        self.follow_silence(ctx);
         self.autosave(ctx);
         self.follow_disk(ctx);
         self.poll_file_paste(ctx);

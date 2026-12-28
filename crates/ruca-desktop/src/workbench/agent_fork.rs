@@ -121,6 +121,7 @@ impl AgentFork {
             branch = format!("{base}-{suffix}");
             suffix += 1;
         }
+        ruca_workspace::reach::answers(workspace)?;
         Ok(Self {
             origin: Origin {
                 project: project.clone(),

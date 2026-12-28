@@ -67,6 +67,7 @@ fn a_file_changed_after_it_was_read_opens_as_it_is_now() -> io::Result<()> {
     fs::write(&file, "newer")?;
     e.refresh();
     e.arrived(vec![("file".into(), Some(read))]);
+    e.settle()?;
     assert_eq!(open(&e), [("file", "newer")]);
     Ok(())
 }

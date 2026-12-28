@@ -197,6 +197,12 @@ impl Desktop {
         if self.putting_back.is_some() || self.trashing.is_some() {
             return;
         }
+        if let Some(workspace) = &self.workspace
+            && let Err(e) = ruca_workspace::reach::answers(workspace)
+        {
+            self.error = Some(e.to_string());
+            return;
+        }
         match self.tree_step(redo).cloned() {
             Some(Step::Moved(moved)) => self.move_back(ctx, moved, redo),
             Some(Step::Trashed(items)) => self.put_back(ctx, items),

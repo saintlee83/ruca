@@ -189,7 +189,10 @@ pub(super) fn explorer_row_menu(
         ask = Some(action);
     }
     if let Some(expanded) = folder {
-        if crate::provision::is_repository(&full) && ui.button("Add as Project...").clicked() {
+        let repository = crate::provision::is_repository;
+        if crate::watch::known(ui.ctx(), workspace, "repository", full.clone(), repository)
+            && ui.button("Add as Project...").clicked()
+        {
             ask = Some(RowAsk::AddProject(full.clone()));
         }
         if ui.button("Open in Terminal").clicked() {
@@ -482,6 +485,7 @@ impl Desktop {
         if let Prompt::Rename { workspace, .. } | Prompt::Move { workspace, .. } = &prompt
             && self.workspace.as_ref() == Some(workspace)
         {
+            ruca_workspace::reach::answers(workspace)?;
             self.respell_tabs(workspace);
         }
         let (Some(workspace), Some(explorer)) = (&self.workspace, &mut self.explorer) else {
@@ -1023,6 +1027,7 @@ impl Desktop {
         if !explorer.settled() {
             self.tree_scroll = scroll_to.filter(|path| !listed(path));
         } else if let Some((path, name)) = renaming.take_if(|(path, _)| !listed(path))
+            && ruca_workspace::reach::answers(&workspace).is_ok()
             && explorer.root.symlink_metadata(&path).is_ok()
         {
             // A hidden file or one past the tree's page cannot be edited inline.
@@ -1119,7 +1124,7 @@ impl Desktop {
         }
     }
 
-    pub(super) fn invalidate_explorer_search(&mut self) {
+    pub(crate) fn invalidate_explorer_search(&mut self) {
         self.plus_files = None;
         self.search.invalidate();
         self.note_index.changed();
@@ -1722,7 +1727,8 @@ impl Desktop {
         known
             .into_iter()
             .find(|w| {
-                w == folder || !self.out_of_reach(w) && w.canonicalize().is_ok_and(|w| w == folder)
+                let real = || ruca_workspace::reach::real(w).is_ok_and(|w| w == folder);
+                w == folder || !self.out_of_reach(w) && real()
             })
             .unwrap_or_else(|| folder.to_owned())
     }

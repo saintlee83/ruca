@@ -7,7 +7,7 @@ use crate::{
     job::Job,
 };
 use std::{
-    io,
+    io::{self, ErrorKind},
     path::{Path, PathBuf},
     sync::Arc,
 };
@@ -30,6 +30,8 @@ struct File {
     due: bool,
     /// Why it could not be opened.
     failed: Option<String>,
+    /// The window waited for it in vain. The worker still brings it.
+    slow: bool,
 }
 
 pub(super) const FULL: &str = "Close an editor tab before opening another file.";
@@ -46,7 +48,17 @@ impl Explorer {
                 path,
                 due: true,
                 failed: None,
+                slow: false,
             }),
+        }
+    }
+
+    /// Leaves a file to the worker that the window waited for in vain.
+    pub(super) fn expect_slowly(&mut self, path: &Path) {
+        self.expect(path.to_owned());
+        let mut files = self.expected.files.iter_mut();
+        if let Some(file) = files.find(|file| file.path == path) {
+            file.slow = true;
         }
     }
 
@@ -92,10 +104,17 @@ impl Explorer {
         }
     }
 
+    pub(super) fn expected_let_go(&mut self) {
+        self.expected.reading = None;
+    }
+
     /// Takes in what a worker read, then has it read what is due.
     pub(crate) fn poll_expected(&mut self, ctx: &eframe::egui::Context) {
         if let Some(answer) = self.expected.reading.as_ref().and_then(Job::poll) {
             self.expected.reading = None;
+            if (answer.as_ref()).is_err_and(|e| e.kind() == ErrorKind::TimedOut) {
+                self.expect_again();
+            }
             // A worker that died reads again after the next change.
             self.arrived(answer.unwrap_or_default());
         }
@@ -109,7 +128,7 @@ impl Explorer {
             return;
         }
         let root = Arc::downgrade(&self.root);
-        self.expected.reading = Some(Job::start(ctx, move || {
+        self.expected.reading = Some(Job::on(ctx, &self.path, move || {
             let mut bytes = 0;
             let read = due.into_iter().map(|path| {
                 let root = root.upgrade().filter(|_| bytes < READ_BYTES);
@@ -149,9 +168,9 @@ impl Explorer {
         let file = &mut self.expected.files[at];
         match found {
             Ok(_) if self.documents.len() >= MAX_DOCUMENTS => file.failed = Some(FULL.into()),
-            Ok(mut doc) => {
+            Ok(doc) => {
                 if self.expected.files.remove(at).due {
-                    doc.take_in(doc.look().run(&self.root));
+                    self.looks.insert(doc.path.clone());
                 }
                 self.documents.push(doc);
             }
@@ -163,10 +182,14 @@ impl Explorer {
     /// next change.
     pub(crate) fn open_expected(&mut self, path: &Path) {
         let mut files = self.expected.files.iter();
-        if let Some(at) = files.position(|f| f.path == path && f.failed.is_none()) {
-            self.expected.files[at].due = false;
-            let found = Document::open_as(&self.root, path.to_owned(), false);
-            self.take_expected(at, found);
+        if let Some(at) = files.position(|f| f.path == path && f.failed.is_none() && !f.slow) {
+            match self.read(path, false) {
+                Err(e) if e.kind() == ErrorKind::TimedOut => self.expect_slowly(path),
+                found => {
+                    self.expected.files[at].due = false;
+                    self.take_expected(at, found);
+                }
+            }
         }
     }
 

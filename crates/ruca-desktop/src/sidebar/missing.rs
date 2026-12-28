@@ -116,7 +116,7 @@ impl Forget {
     /// Lets what has begun end, when no frame will come any more. Whether Git forgot it.
     pub(super) fn finish(&self) -> bool {
         matches!(&self.step, Step::Forgetting(job, _)
-            if matches!(job.settle(std::time::Duration::MAX), Some(Ok(_))))
+            if matches!(job.settle_on(self.path()), Some(Ok(_))))
     }
 
     /// Takes in what a job reported. Ends once Git forgot it, with what went wrong all the same.

@@ -76,7 +76,9 @@ impl Desktop {
         if notes.original == notes.text {
             return Ok(());
         }
-        let result = if !same_file::Handle::from_path(&notes.workspace.path)
+        let result = if let Err(e) = ruca_workspace::reach::answers(&notes.workspace.path) {
+            Err(e)
+        } else if !same_file::Handle::from_path(&notes.workspace.path)
             .is_ok_and(|id| id == notes.identity)
         {
             Err(io::Error::other(

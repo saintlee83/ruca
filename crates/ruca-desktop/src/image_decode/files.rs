@@ -1,9 +1,11 @@
 //! The watcher coalesces all workspace activity into one notification. Check
 //! only files shown as pictures, without reading or hashing their bytes again.
+use crate::terminal::LinkWorkspace;
 use cap_std::{
     fs::{Dir, Metadata},
     time::SystemTime,
 };
+use ruca_workspace::reach;
 use std::path::{Path, PathBuf};
 
 #[derive(Clone, Copy, PartialEq)]
@@ -20,6 +22,18 @@ impl Revision {
     pub(crate) fn read(root: &Dir, path: &Path) -> Option<Self> {
         let meta = root.symlink_metadata(path).ok()?;
         meta.is_file().then(|| Self::of(&meta))
+    }
+
+    /// Whether a file of the workspace is in another state than `was` by now, for the window's
+    /// thread. One whose disk does not answer is taken to be as it was.
+    pub(crate) fn outdated(
+        files: LinkWorkspace<'_>,
+        path: &Path,
+        was: Option<&Self>,
+    ) -> std::io::Result<bool> {
+        let (root, path) = (files.root.try_clone()?, path.to_owned());
+        let now = reach::within(files.path, move || Self::read(&root, &path));
+        Ok(now.is_ok_and(|now| now.as_ref() != was))
     }
 
     pub(crate) fn of(meta: &Metadata) -> Self {
@@ -49,12 +63,21 @@ impl crate::Desktop {
         let (Some(workspace), Some(explorer)) = (&self.workspace, &self.explorer) else {
             return;
         };
+        self.pictures.retain(|key, _| key.starts_with(workspace));
+        let pictures = self.pictures.keys();
+        let shown = pictures.filter_map(|key| key.strip_prefix(workspace).ok());
+        let shown = shown.chain(self.md_images.values().map(|link| &*link.path));
+        // While the disk does not answer they stay as they are.
+        let Some(now) = explorer.revisions(shown) else {
+            return;
+        };
+        let same = |path: &Path, was: Option<Revision>| now.get(path) == Some(&was);
         self.pictures.retain(|key, picture| {
             key.strip_prefix(workspace)
-                .is_ok_and(|path| picture.revision == Revision::read(&explorer.root, path))
+                .is_ok_and(|path| same(path, picture.revision))
         });
         self.md_images.retain(|uri, link| {
-            let same = link.revision == Revision::read(&explorer.root, &link.path);
+            let same = same(&link.path, link.revision);
             if !same {
                 ctx.forget_image(uri);
             }

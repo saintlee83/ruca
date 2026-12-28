@@ -87,7 +87,7 @@ impl CommitScope {
         self.picked = Some(Picked {
             row,
             files: None,
-            reading: Some(Job::start(ctx, move || numstat::commit(&path, &id))),
+            reading: Some(Job::on(ctx, worktree, move || numstat::commit(&path, &id))),
         });
     }
 
@@ -130,7 +130,7 @@ impl CommitScope {
         if self.reading.is_none() && self.asked.as_ref() != Some(&asked) {
             let path = worktree.to_owned();
             self.asked = Some(asked.clone());
-            self.reading = Some(Job::start(ctx, move || {
+            self.reading = Some(Job::on(ctx, worktree, move || {
                 let still = match &asked.picked {
                     Some(id) => branch::has(&path, id)?,
                     None => true,

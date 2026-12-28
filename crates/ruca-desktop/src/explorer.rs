@@ -4,10 +4,11 @@ mod listing;
 pub(crate) mod sparse;
 
 use crate::document::{Document, FileIdentity, Look};
+use crate::image_decode::Revision;
 use crate::job::Job;
 use cap_std::fs::{Dir, OpenOptions};
 use listing::{Listed, Reader};
-use ruca_workspace::spelling;
+use ruca_workspace::{reach, spelling};
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsString;
 use std::fs;
@@ -353,7 +354,7 @@ impl Explorer {
             if !due.is_empty() {
                 self.outdated = false;
                 let reader = self.reader();
-                let job = Job::start(ctx, move || Ok(reader.list(due)));
+                let job = Job::on(ctx, &self.path, move || Ok(reader.list(due)));
                 self.reading = Some((job, Instant::now()));
             }
         }
@@ -369,13 +370,23 @@ impl Explorer {
             return;
         }
         let due = std::mem::take(&mut self.looks);
-        let looks = self.documents.iter().filter(|doc| due.contains(&doc.path));
-        let looks: Vec<Look> = looks.map(Document::look).collect();
+        let mut looks = vec![];
+        for doc in self.documents.iter_mut() {
+            if !due.contains(&doc.path) {
+                continue;
+            }
+            // Till its save has landed there is nothing to compare its file with.
+            if doc.landed() {
+                looks.push(doc.look());
+            } else {
+                self.looks.insert(doc.path.clone());
+            }
+        }
         if looks.is_empty() {
             return;
         }
         let root = Arc::downgrade(&self.root);
-        self.looking = Some(Job::start(ctx, move || {
+        self.looking = Some(Job::on(ctx, &self.path, move || {
             let (mut found, mut left, mut bytes) = (vec![], BTreeSet::new(), 0);
             for look in looks {
                 let Some(root) = root.upgrade() else {
@@ -395,19 +406,35 @@ impl Explorer {
         }));
     }
 
+    /// Takes in the saves that were not waited for. Whether one still goes on.
+    pub(crate) fn poll_saves(&mut self) -> bool {
+        let mut writing = false;
+        for doc in &mut self.documents {
+            writing |= !doc.landed();
+        }
+        writing
+    }
+
     fn looked(&mut self, answer: io::Result<Looked>) {
         self.looking = None;
-        // A worker that died looks again after the next change.
-        let Ok((found, left)) = answer else {
-            return;
+        let (found, left) = match answer {
+            Ok(answer) => answer,
+            // The worker has waited, so it can ask again at once.
+            Err(e) if e.kind() == io::ErrorKind::TimedOut => return self.refresh(),
+            // One that died looks again after the next change.
+            Err(_) => return,
         };
         self.looks.extend(left);
         for (look, found) in found {
-            match self.documents.iter_mut().find(|doc| doc.path == look.path) {
-                Some(doc) if Arc::ptr_eq(&doc.identity, &look.identity) => doc.take_in(found),
+            let mut open = self.documents.iter_mut();
+            let Some(doc) = open.find(|doc| doc.path == look.path) else {
+                continue;
+            };
+            if doc.landed() && Arc::ptr_eq(&doc.identity, &look.identity) {
+                doc.take_in(found);
+            } else {
                 // It was saved or read meanwhile, and this may be older than that.
-                Some(_) => _ = self.looks.insert(look.path),
-                None => {}
+                self.looks.insert(look.path);
             }
         }
     }
@@ -493,6 +520,11 @@ impl Explorer {
 
     fn answered(&mut self, answer: io::Result<Listed>) -> io::Result<()> {
         self.reading = None;
+        if (answer.as_ref()).is_err_and(|e| e.kind() == io::ErrorKind::TimedOut) {
+            // What is open is still wanted, and the tree stays as it is.
+            self.refresh();
+            return Ok(());
+        }
         let listed = answer.inspect_err(|e| {
             // The worker died: what waits for it says so instead of waiting forever.
             self.scope.next = None;
@@ -578,14 +610,17 @@ impl Explorer {
     fn read_marks(&mut self, ctx: &eframe::egui::Context) {
         if let Some(result) = self.marking.as_ref().and_then(Job::poll) {
             self.marking = None;
-            if let Ok(marks) = result {
-                self.marks = marks;
+            match result {
+                Ok(marks) => self.marks = marks,
+                Err(_) => self.marks_due |= reach::silent(&self.path),
             }
         }
         if self.marks_due && self.marking.is_none() {
             self.marks_due = false;
             let path = self.path.clone();
-            self.marking = Some(Job::start(ctx, move || git_marks(&path, MARKS_LIMIT)));
+            self.marking = Some(Job::on(ctx, &self.path, move || {
+                git_marks(&path, MARKS_LIMIT)
+            }));
         }
     }
 
@@ -701,10 +736,22 @@ impl Explorer {
         self.due.insert(PathBuf::new());
     }
 
+    /// Gives up what is being read, as [`crate::review::Review::let_go`] does, and reads all again.
+    pub(crate) fn let_go(&mut self) {
+        (self.reading, self.looking, self.marking) = (None, None, None);
+        self.expected_let_go();
+        self.refresh();
+    }
+
     /// An open document as it is now, without waiting for the next refresh.
     pub(crate) fn current(&mut self, path: &Path) -> Option<&Document> {
         let doc = self.documents.iter_mut().find(|doc| doc.path == path)?;
-        doc.take_in(doc.look().run(&self.root));
+        let (look, root) = (doc.look(), self.root.clone());
+        if doc.landed()
+            && let Ok(found) = reach::within(&self.path, move || look.run(&root))
+        {
+            doc.take_in(found);
+        }
         Some(doc)
     }
 
@@ -713,11 +760,21 @@ impl Explorer {
     /// twice.
     pub(crate) fn spelled(&self, path: &Path) -> PathBuf {
         let open = self.documents.iter().map(|doc| &doc.path);
-        let mut open = open.chain(self.expected_paths());
+        let open: Vec<_> = open.chain(self.expected_paths()).cloned().collect();
+        let (root, told) = (self.path.clone(), path.to_owned());
         // It can be open by the name that it had until something wrote it anew.
-        let open = open.find(|open| spelling::one_file(&self.path, open, path));
-        open.cloned()
-            .unwrap_or_else(|| spelling::on_disk(&self.path, path))
+        let spelled = reach::within(&self.path, move || {
+            let mut open = open.into_iter();
+            open.find(|open| spelling::one_file(&root, open, &told))
+                .unwrap_or_else(|| spelling::on_disk(&root, &told))
+        });
+        spelled.unwrap_or_else(|_| path.to_owned())
+    }
+
+    /// Reads a file for the window's thread.
+    fn read(&self, path: &Path, anyway: bool) -> io::Result<Document> {
+        let (root, path) = (self.root.clone(), path.to_owned());
+        reach::within(&self.path, move || Document::open_as(&root, path, anyway))?
     }
 
     /// The same because the user asked for it, who is told when the workspace cannot be read.
@@ -729,6 +786,7 @@ impl Explorer {
     /// Creates an empty file or a folder called `name` in `directory`, which opens in the tree.
     pub fn create(&mut self, directory: &Path, name: &str, folder: bool) -> io::Result<PathBuf> {
         let path = child(directory, name)?;
+        reach::answers(&self.path)?;
         if folder {
             self.root.create_dir(&path)?;
         } else {
@@ -755,6 +813,7 @@ impl Explorer {
         if folder.starts_with(from) {
             return Err(io::Error::other("A folder cannot move into itself."));
         }
+        reach::answers(&self.path)?;
         let inside = folder.as_os_str().is_empty() || self.root.metadata(folder)?.is_dir();
         if !inside {
             return Err(io::Error::other("That is not a folder."));
@@ -764,6 +823,7 @@ impl Explorer {
 
     /// Moves an entry to a path that is known to be one of the workspace, as an old one of its own.
     pub fn relocate(&mut self, from: &Path, to: PathBuf) -> io::Result<PathBuf> {
+        reach::answers(&self.path)?;
         // shortcut: an entry created at `to` between this check and the move is replaced; use a
         // no-replace rename to lift it.
         // A deleted file can still own the destination in an unsaved editor.
@@ -848,6 +908,7 @@ impl Explorer {
     /// Copies a file next to itself as `name copy.ext`, or `name copy 2.ext` and so on when
     /// that is taken.
     pub fn duplicate(&mut self, path: &Path) -> io::Result<PathBuf> {
+        reach::answers(&self.path)?;
         if !self.root.symlink_metadata(path)?.is_file() {
             return Err(io::Error::other("Only a file can be duplicated."));
         }
@@ -926,6 +987,10 @@ impl Explorer {
         }
     }
 
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+
     pub fn preview(&mut self, path: PathBuf) -> io::Result<()> {
         self.open_in_slot(path, None, false).map(drop)
     }
@@ -943,8 +1008,16 @@ impl Explorer {
             self.active = i;
             return Ok(false);
         }
+        let late = |read: &io::Result<Document>| {
+            let failed = read.as_ref().err().map(io::Error::kind);
+            !read_only && failed == Some(io::ErrorKind::TimedOut)
+        };
         if self.expects(&path) {
-            let doc = Document::open_as(&self.root, path.clone(), read_only)?;
+            let read = self.read(&path, read_only);
+            if late(&read) {
+                return Ok(false);
+            }
+            let doc = read?;
             self.expect_no_more(|file| file == path);
             self.documents.push(doc);
             self.active = self.documents.len() - 1;
@@ -958,7 +1031,13 @@ impl Explorer {
         if slot.is_none() && self.full() {
             return Err(io::Error::other(expected::FULL));
         }
-        let doc = Document::open_as(&self.root, path, read_only)?;
+        let read = self.read(&path, read_only);
+        // Its tab opens now, and the file in it as soon as the disk gave it.
+        if late(&read) && !self.full() {
+            self.expect_slowly(&path);
+            return Ok(false);
+        }
+        let doc = read?;
         if let Some(index) = slot {
             self.documents[index] = doc;
             self.active = index;
@@ -969,9 +1048,31 @@ impl Explorer {
         Ok(slot.is_some())
     }
 
-    /// A picture's bytes, read through the same sandbox as the documents.
-    pub fn picture(&self, path: &Path) -> io::Result<Vec<u8>> {
-        crate::document::read_file(&self.root, path, PICTURE_BYTES)
+    /// A picture's state and bytes, read through the same sandbox as the documents.
+    pub fn picture(&self, path: &Path) -> io::Result<(Option<Revision>, Vec<u8>)> {
+        let (root, path) = (self.root.clone(), path.to_owned());
+        reach::within(&self.path, move || {
+            let revision = Revision::read(&root, &path);
+            let bytes = crate::document::read_file(&root, &path, PICTURE_BYTES)?;
+            Ok((revision, bytes))
+        })?
+    }
+
+    /// The state that each of these files is in now, unless the disk does not answer.
+    pub(crate) fn revisions<'a>(
+        &self,
+        paths: impl Iterator<Item = &'a Path>,
+    ) -> Option<BTreeMap<PathBuf, Option<Revision>>> {
+        let paths: Vec<_> = paths.map(Path::to_owned).collect();
+        if paths.is_empty() {
+            return Some(BTreeMap::new());
+        }
+        let root = self.root.clone();
+        let read = move |path: PathBuf| {
+            let revision = Revision::read(&root, &path);
+            (path, revision)
+        };
+        reach::within(&self.path, move || paths.into_iter().map(read).collect()).ok()
     }
 
     pub fn close_active(&mut self) {
@@ -1007,14 +1108,22 @@ impl Explorer {
     /// The header checks a dirty file. Only the banner or comparison can
     /// explicitly discard its draft.
     pub fn reload(&mut self) -> io::Result<()> {
-        if let Some(doc) = self.documents.get_mut(self.active) {
-            if doc.dirty() {
-                doc.stale = doc.changed_on_disk(&self.root);
-            } else {
-                *doc = Document::open_as(&self.root, doc.path.clone(), doc.read_only)?;
-            }
+        let Some(doc) = self.documents.get_mut(self.active) else {
+            return Ok(());
+        };
+        if doc.dirty() {
+            doc.stale = doc.changed(&self.root, &self.path)?;
+        } else {
+            let (path, anyway) = (doc.path.clone(), doc.read_only);
+            self.documents[self.active] = self.read(&path, anyway)?;
         }
         Ok(())
+    }
+
+    /// Whether the document in front can be saved, before anything of it is changed for that.
+    pub fn check_save(&mut self) -> io::Result<()> {
+        let doc = self.documents.get_mut(self.active);
+        doc.map_or(Ok(()), |doc| doc.check_save(&self.root, &self.path))
     }
 
     pub fn save(
@@ -1024,7 +1133,7 @@ impl Explorer {
         formatted: Option<String>,
     ) -> io::Result<()> {
         if let Some(doc) = self.documents.get_mut(self.active) {
-            doc.save_prepared(&self.root, final_newline, crlf, formatted)?;
+            doc.save_prepared(&self.root, &self.path, final_newline, crlf, formatted)?;
         }
         Ok(())
     }
@@ -1045,11 +1154,16 @@ impl Explorer {
                 && comparing.is_none_or(|owner| !Arc::ptr_eq(owner, &doc.identity))
         }) {
             let previous = doc.identity.clone();
+            let (root, path) = (&self.root, &self.path);
             match doc
-                .check_save(&self.root)
-                .and_then(|()| doc.save_prepared(&self.root, final_newline, crlf, None))
+                .check_save(root, path)
+                .and_then(|()| doc.save_prepared(root, path, final_newline, crlf, None))
             {
                 Ok(()) => saved(doc, &previous),
+                // The others would each wait as long, unless only this one hangs.
+                Err(e) if e.kind() == io::ErrorKind::TimedOut && reach::silent(path) => {
+                    return Err(e);
+                }
                 Err(refused) if first.is_ok() => first = Err(refused),
                 Err(_) => {}
             }

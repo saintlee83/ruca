@@ -875,16 +875,15 @@ impl Desktop {
     /// Orca's Open Markdown...: a Markdown file of the workspace, picked from disk.
     pub(crate) fn open_picked_markdown(&mut self, workspace: &Path, second: bool, picked: PathBuf) {
         // The editor opens files of the workspace, by their place in it.
-        let inside = workspace.canonicalize().ok().and_then(|root| {
-            Some(
-                picked
-                    .canonicalize()
-                    .ok()?
-                    .strip_prefix(root)
-                    .ok()?
-                    .to_owned(),
-            )
+        let root = workspace.to_owned();
+        let inside = ruca_workspace::reach::within(workspace, move || {
+            let (root, picked) = (root.canonicalize().ok()?, picked.canonicalize().ok()?);
+            Some(picked.strip_prefix(root).ok()?.to_owned())
         });
+        let inside = match inside {
+            Ok(inside) => inside,
+            Err(e) => return self.error = Some(e.to_string()),
+        };
         match inside {
             Some(path) => {
                 self.next = Some(Navigation::FileInGroup {
@@ -2588,6 +2587,10 @@ impl Desktop {
         else {
             return;
         };
+        if let Err(e) = ruca_workspace::reach::answers(workspace) {
+            self.error = Some(e.to_string());
+            return;
+        }
         let scope = crate::terminal::LinkWorkspace {
             path: workspace,
             root: &explorer.root,
@@ -3107,8 +3110,8 @@ impl Desktop {
             }
             if preview || side {
                 parsed.give_pictures(ui.ctx(), &mut self.md_images, |picture| {
-                    let revision = crate::image_decode::Revision::read(&explorer.root, picture);
-                    Some((explorer.picture(picture).ok()?, revision))
+                    let (revision, bytes) = explorer.picture(picture).ok()?;
+                    Some((bytes, revision))
                 });
                 let notes = parsed.notes.then(|| self.note_index.get(ui.ctx(), &root));
                 crate::markdown::notes::share(ui.ctx(), notes.flatten());
@@ -3805,6 +3808,10 @@ impl Desktop {
         let (target, name) = href.split_once('#').unwrap_or((&href, ""));
         if target.is_empty() && !name.starts_with("orca-native-chat-file") {
             want(id, name);
+            return;
+        }
+        if let Err(e) = ruca_workspace::reach::answers(workspace) {
+            self.error = Some(e.to_string());
             return;
         }
         let scope = crate::terminal::LinkWorkspace {

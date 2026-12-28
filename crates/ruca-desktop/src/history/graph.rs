@@ -123,7 +123,9 @@ impl Graph {
         self.following = None;
         self.stale = false;
         let (path, scope, limit) = (self.path.clone(), self.scope.clone(), self.limit);
-        self.listing = Some(Job::start(ctx, move || history::list(&path, &scope, limit)));
+        self.listing = Some(Job::on(ctx, &self.path, move || {
+            history::list(&path, &scope, limit)
+        }));
     }
 
     /// Looks for what a commit, a pull, a fetch or a checkout moved, one look at a time.
@@ -144,7 +146,7 @@ impl Graph {
             self.looked = Instant::now();
             let (path, scope, limit) = (self.path.clone(), self.scope.clone(), self.limit);
             let seen = self.page.seen;
-            self.following = Some(Job::start(ctx, move || {
+            self.following = Some(Job::on(ctx, &self.path, move || {
                 history::list_changed(&path, &scope, limit, seen)
             }));
         }
@@ -164,7 +166,7 @@ impl Graph {
     fn read(&mut self, ctx: &egui::Context) {
         self.reading = self.selected.clone().map(|id| {
             let path = self.path.clone();
-            Job::start(ctx, move || history::details(&path, &id))
+            Job::on(ctx, &self.path, move || history::details(&path, &id))
         });
     }
 

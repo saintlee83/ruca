@@ -666,7 +666,7 @@ impl Chat {
         }
         self.older_active = None;
         self.loaded_workspace = None;
-        let path = cwd.canonicalize()?;
+        let path = ruca_workspace::reach::real(cwd)?;
         if !self.pinned || self.current.is_some() {
             self.list = chats.list_in(&path)?;
         }

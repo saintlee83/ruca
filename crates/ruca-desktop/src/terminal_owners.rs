@@ -137,7 +137,7 @@ impl Owners {
         also: impl Fn(Uuid) -> bool,
         mut remember: impl FnMut(Uuid),
     ) -> io::Result<Vec<Info>> {
-        let cwd = workspace.canonicalize()?;
+        let cwd = ruca_workspace::reach::real(workspace)?;
         if simplified_path(&cwd) != simplified_path(workspace) {
             return Err(io::Error::other(
                 "The original workspace is no longer available.",

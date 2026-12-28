@@ -429,7 +429,7 @@ impl ConflictReview {
         self.outdated = self.acting;
         if !self.acting {
             let (worktree, selected) = (self.worktree.clone(), self.selected.clone());
-            self.job = Some(Job::start(ctx, move || {
+            self.job = Some(Job::on(ctx, &self.worktree, move || {
                 Ok((None, Look::take(&worktree, selected)))
             }));
         }

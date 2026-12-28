@@ -32,6 +32,8 @@ impl Root {
     /// canonical path inside its original directory handle. Opening each
     /// component without following links also protects a late replacement.
     fn file(&self, url: &Url) -> Option<(&'static str, cap_std::fs::File)> {
+        // The app's own window can wait for this.
+        ruca_workspace::reach::answers(&self.path).ok()?;
         let file = local_file(&self.path, url)?;
         let relative = file.strip_prefix(&self.path).ok()?;
         if !servable(relative) {
@@ -79,6 +81,7 @@ pub(crate) fn html(path: &Path) -> bool {
 
 impl Browser {
     pub fn open_file(&mut self, root: &Path, file: &Path, ctx: &egui::Context) -> io::Result<()> {
+        ruca_workspace::reach::answers(root)?;
         let local = Root::open(root)?;
         let url = local_url(root, file)?;
         if local.file(&url).is_none() {

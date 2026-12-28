@@ -13,6 +13,7 @@ use crate::{
 };
 use eframe::egui;
 use ruca_sessions::{State, Store, Uuid};
+use ruca_workspace::reach;
 use std::{
     collections::{BTreeMap, HashSet},
     io,
@@ -55,8 +56,10 @@ fn read(
     wake: impl Fn(),
 ) -> io::Result<Rest> {
     let mut rest = Rest::default();
+    // The window can wait for this.
+    reach::be_quick(crate::reach::LIMIT);
     let known = owners.restore(sessions, workspace, &mut rest.owned)?;
-    let here = workspace.canonicalize()?;
+    let here = reach::real(workspace)?;
     let ended = known.iter().filter(|s| s.state != State::Running);
     let mut ended: HashSet<_> = ended.map(|s| s.id).collect();
     let mut running = crate::running_sessions(known);

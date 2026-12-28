@@ -18,6 +18,10 @@ impl Desktop {
         let Some(explorer) = &mut self.explorer else {
             return;
         };
+        if let Err(e) = ruca_workspace::reach::answers(workspace) {
+            self.error = Some(e.to_string());
+            return;
+        }
         let inside = file.ancestors().filter(|at| !at.as_os_str().is_empty());
         let found = { inside }.find(|at| explorer.root.symlink_metadata(at).is_ok());
         if found != Some(&*file) {

@@ -293,7 +293,7 @@ fn a_script_that_hangs_ends_with_its_button_or_the_window_and_the_workspace_stay
     assert!(matches!(app.next, Some(Navigation::Close)) && app.deletion.is_some());
     let begun = std::time::Instant::now();
     app.finish_deletion();
-    assert!(begun.elapsed() < Duration::from_secs(60));
+    assert!(begun.elapsed() < std::time::Duration::from_secs(60));
     assert!(topic.path.join("readme").is_file());
     Ok(())
 }

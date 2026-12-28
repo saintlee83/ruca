@@ -179,6 +179,8 @@ A project can be on a network share that is gone or on a disk that sleeps. Ruca 
 
 - After a few seconds the project says **Its disk does not answer**. Ruca keeps its workspaces, tabs and settings, and asks again by itself. **Retry** asks at once.
 - If you open such a workspace, the one you are in stays open until the disk answers, and a notice says what Ruca waits for. You can go on working meanwhile. **Stop waiting** ends the wait, and so does opening something else. While a form or a dialog is open, nothing opens over it. After about 20 seconds Ruca gives up and says so. Unsaved text is asked about only once the disk has answered.
+- The disk of the open workspace can fall silent too. A notice says so, and the window goes on: you can use other workspaces, chats and settings, and quit. Files, Git status and pictures stay as they were read last. **Retry** in the notice asks the disk at once. Ruca also asks by itself, and reads everything again once the disk answers.
+- Meanwhile a file that you open gets its tab, and its text appears once the disk gives it. A file that cannot be saved keeps its edits in the window, and Ruca says that it is not saved. Autosave goes on once the disk answers. If a save had already begun, it can still reach the disk later. **Don't Save** and closing the tab without saving stop it. Before Ruca quits, it asks about edits that are not saved, as always.
 - If a disk answers slowly, the form for a new workspace offers the setup script that Ruca last read from the project. What the form shows is what runs.
 - A project that Ruca cannot read for another reason keeps the workspaces that were last read in its list, with a mark whose card names the reason.
 

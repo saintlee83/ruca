@@ -10,6 +10,7 @@ use crate::{
     explorer::Explorer,
     navigation::Navigation,
 };
+use ruca_workspace::reach;
 use std::{
     io,
     path::{Path, PathBuf},
@@ -39,6 +40,7 @@ impl Note {
     }
 
     pub fn close(self, explorer: &mut Explorer, path: &Path) -> io::Result<bool> {
+        reach::answers(explorer.path())?;
         let removed = files::remove_blank(&explorer.root, path, &self)?;
         if removed {
             explorer.reveal(path);
@@ -76,7 +78,7 @@ impl Desktop {
         let Some(explorer) = &self.explorer else {
             return;
         };
-        match templates::list(&explorer.root) {
+        match reach::answers(workspace).and_then(|()| templates::list(&explorer.root)) {
             Ok(items) if items.is_empty() => {
                 if let Err(error) = self.create_markdown(workspace, second, None) {
                     self.error = Some(error.to_string());
@@ -111,6 +113,7 @@ impl Desktop {
         let Some(tabs) = self.benches.get_mut(workspace) else {
             return Err(missing());
         };
+        reach::answers(workspace)?;
         let (path, note) = files::create(explorer, template)?;
         tabs.untitled.insert(path.clone(), note);
         tabs.note_editors
@@ -187,7 +190,7 @@ impl Desktop {
             .position(|t| matches!(t, Tab::File(p) if p == path))
             .ok_or_else(missing)?;
         if !tabs.untitled.get(path).is_some_and(|note| note.owns(doc))
-            || doc.changed_on_disk(&explorer.root)
+            || doc.changed(&explorer.root, workspace)?
         {
             return Err(io::Error::other(
                 "The file changed on disk. Review it before saving.",

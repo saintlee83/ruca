@@ -1,5 +1,6 @@
 //! A pipe nobody writes to stands for a disk that does not answer: who opens it to read waits in
 //! the kernel, as for a share that is gone. No terminal or agent is started.
+mod open;
 use super::*;
 use crate::{Store, configure_style, navigation::ChatTarget, state};
 use egui_kittest::{Harness, kittest::Queryable};

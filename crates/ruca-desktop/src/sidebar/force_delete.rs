@@ -279,9 +279,9 @@ impl ForceDelete {
 
     /// Lets a deletion that has begun end, when no frame will come any more. Whether the
     /// worktree is gone.
-    pub(super) fn finish(&self) -> bool {
+    pub(super) fn finish(&self, worktree: &Path) -> bool {
         matches!(&self.step, Step::Deleting(job, ..)
-            if matches!(job.settle(std::time::Duration::MAX), Some(Ok(_))))
+            if matches!(job.settle_on(worktree), Some(Ok(_))))
     }
 
     pub(super) fn stop_script(&self) {

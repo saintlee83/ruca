@@ -154,7 +154,7 @@ impl ForcePush {
         if self.looked != Some(generation) && self.looking.is_none() {
             self.looked = Some(generation);
             let path = worktree.to_owned();
-            self.looking = Some(Job::start(ctx, move || force::counterpart(&path)));
+            self.looking = Some(Job::on(ctx, worktree, move || force::counterpart(&path)));
         }
         self.there
     }

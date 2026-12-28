@@ -403,7 +403,13 @@ impl Desktop {
             && named
                 .components()
                 .all(|c| matches!(c, std::path::Component::Normal(_)))
-            && !workspace.join(named).exists()
+            && !crate::watch::known(
+                ui.ctx(),
+                workspace,
+                "path",
+                workspace.join(named),
+                Path::exists,
+            )
         {
             let label = format!("Create file {query}");
             rows.push((label, "Create file", Action::Create(named.to_owned())));

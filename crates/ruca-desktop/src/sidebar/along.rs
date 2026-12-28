@@ -5,12 +5,9 @@ use super::*;
 use crate::{state::Settings, toast};
 use ruca_sessions::chat::archive_script::{self, Failed};
 use ruca_workspace::lineage::{branch::MergedBranch, force::ForcePlan};
-use std::{
-    sync::{
-        Arc,
-        atomic::{AtomicBool, Ordering::Relaxed},
-    },
-    time::Duration,
+use std::sync::{
+    Arc,
+    atomic::{AtomicBool, Ordering::Relaxed},
 };
 
 const KEPT: &str = "worktree-branch-kept";
@@ -531,11 +528,12 @@ impl Desktop {
     /// Lets the deletion of a branch end, when no frame will come any more.
     pub(super) fn finish_kept_branch(&self) {
         if let Some(KeptBranch {
+            project,
             step: Step::Deleting(job),
             ..
         }) = &self.kept_branch
         {
-            job.settle(Duration::MAX);
+            job.settle_on(&project.path);
         }
     }
 

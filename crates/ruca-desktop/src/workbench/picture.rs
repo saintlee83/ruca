@@ -233,13 +233,13 @@ impl Desktop {
             .extension()
             .is_some_and(|e| e.eq_ignore_ascii_case("svg"));
         let picture = self.pictures.entry(key.clone()).or_insert_with(|| {
-            let revision = crate::image_decode::Revision::read(&explorer.root, file);
+            let revision = explorer.revisions([file].into_iter());
             let root = explorer.root.try_clone();
             let path = file.to_owned();
             let mut picture = Playback::start(vector, move || {
                 crate::document::read_file(&root?, &path, 16 << 20)
             });
-            picture.revision = revision;
+            picture.revision = revision.and_then(|now| *now.get(file)?);
             picture
         });
         picture.update(ui.ctx(), egui::TextureOptions::LINEAR);

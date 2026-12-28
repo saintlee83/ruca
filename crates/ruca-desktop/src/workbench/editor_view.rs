@@ -138,13 +138,17 @@ impl Desktop {
         };
         explorer.open_expected(file);
         let Some(index) = explorer.documents.iter().position(|d| d.path == file) else {
-            if let Some(why) = explorer.why_not_open(file) {
-                let why = why.trim_end_matches('.');
-                let text = format!(
-                    "This file could not be opened: {why}. Its tab opens it once that is possible again."
-                );
-                crate::controls::empty_state(ui, &text);
-            }
+            let text = match explorer.why_not_open(file) {
+                Some(why) => format!(
+                    "This file could not be opened: {}. Its tab opens it once that is possible again.",
+                    why.trim_end_matches('.')
+                ),
+                None if explorer.expects(file) => {
+                    "Its disk does not answer yet. The file opens once it does.".to_owned()
+                }
+                None => return,
+            };
+            crate::controls::empty_state(ui, &text);
             return;
         };
         let file_id = self.benches[workspace].editor_id(workspace, file);

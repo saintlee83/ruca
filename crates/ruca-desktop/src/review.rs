@@ -38,7 +38,7 @@ use ruca_workspace::index::remote::{Bring, Online, Operation, transfer_online};
 use ruca_workspace::index::{
     BranchAction, GitInspect, SequenceOperation, change_branch, inspect_git,
 };
-use ruca_workspace::{ChangeView, Changes, Store, commit_staged, read_changes, stage_paths};
+use ruca_workspace::{ChangeView, Changes, Store, commit_staged, reach, read_changes, stage_paths};
 use std::{
     collections::{HashMap, HashSet},
     io,
@@ -142,6 +142,10 @@ impl<T: Send + 'static> Load<T> {
         self.pending.is_some()
     }
 
+    fn let_go(&mut self) {
+        self.stale |= self.pending.take().is_some();
+    }
+
     /// Include the reference and endpoint when matching in-flight branch reads.
     fn poll(
         &mut self,
@@ -162,6 +166,12 @@ impl<T: Send + 'static> Load<T> {
         }
         if let Some(job) = &self.pending {
             let Some(result) = job.poll() else { return };
+            // What was read last stays while its disk does not answer, and is asked for again.
+            self.stale |= result.is_err() && reach::silent(worktree);
+            if self.stale && matches!(self.result, Some(Ok(_))) && result.is_err() {
+                self.pending = None;
+                return ctx.request_repaint();
+            }
             let resolved = result.as_ref().ok().and_then(|(name, _)| name.clone());
             if self.revision != resolved {
                 // The header displaying this result is drawn before the rows.
@@ -174,7 +184,7 @@ impl<T: Send + 'static> Load<T> {
         }
         if std::mem::take(&mut self.stale) || moved {
             self.requested = Some(current.clone());
-            self.pending = Some(Job::start(ctx, move || {
+            self.pending = Some(Job::on(ctx, worktree, move || {
                 let (path, view, target) = current;
                 read(&path, view, &target)
             }));
@@ -747,7 +757,9 @@ impl Review {
         if self.commits_for.as_ref() != Some(&wanted) && self.commits_job.is_none() {
             self.commits_for = Some(wanted);
             let path = worktree.to_owned();
-            self.commits_job = Some(Job::start(ui.ctx(), move || history::recent(&path, 30)));
+            self.commits_job = Some(Job::on(ui.ctx(), worktree, move || {
+                history::recent(&path, 30)
+            }));
         }
         if let Some(result) = self.commits_job.as_ref().and_then(Job::poll) {
             self.commits_job = None;
@@ -1419,6 +1431,13 @@ impl Review {
         }
     }
 
+    /// Gives up what is being read here: what began before its disk fell silent may never end.
+    pub(crate) fn let_go(&mut self) {
+        self.status.let_go();
+        self.diff.let_go();
+        self.branch_scope.let_go();
+    }
+
     /// The same for this worktree alone.
     fn outdate(&mut self) {
         self.status.stale = true;
@@ -1560,7 +1579,9 @@ impl Review {
         if unfiltered.is_none() {
             let asked = asking.get_or_insert_with(|| {
                 let (path, files) = (target.path().to_owned(), std::mem::take(modified));
-                Job::start(ctx, move || comparison::filters::unfiltered(&path, &files))
+                Job::on(ctx, target.path(), move || {
+                    comparison::filters::unfiltered(&path, &files)
+                })
             });
             *unfiltered = asked.poll().map(|read| read.map_err(|e| e.to_string()));
         }
@@ -1677,7 +1698,7 @@ impl Review {
         if self.counts_for != Some(generation) && self.counts_job.is_none() {
             self.counts_for = Some(generation);
             let path = worktree.to_owned();
-            self.counts_job = Some(Job::start(ctx, move || line_counts(&path)));
+            self.counts_job = Some(Job::on(ctx, worktree, move || line_counts(&path)));
         }
     }
 
@@ -1995,9 +2016,8 @@ impl Review {
                         let (rect, branch_row) = controls::row(ui, 26.0, false, true, fill, &label);
                         if branch_row.clicked() {
                             let path = worktree.to_owned();
-                            self.branches = Some(Job::start(ui.ctx(), move || {
-                                branches(&path)
-                            }));
+                            let read = move || branches(&path);
+                            self.branches = Some(Job::on(ui.ctx(), worktree, read));
                         }
                         // The menu holds a text field, so a click inside must not close it.
                         egui::Popup::menu(&branch_row)
@@ -2494,8 +2514,13 @@ impl Review {
                                     } else if let Some(letters) = &entry.conflict {
                                         // A conflict is settled by what is kept: the file as
                                         // it stands now, or its removal.
-                                        let present =
-                                            worktree.join(&target).symlink_metadata().is_ok();
+                                        let present = crate::watch::known(
+                                            ui.ctx(),
+                                            worktree,
+                                            "entry",
+                                            worktree.join(&target),
+                                            |path| path.symlink_metadata().is_ok(),
+                                        );
                                         let choices = [
                                             (
                                                 Resolution::MarkResolved,
@@ -3421,6 +3446,42 @@ mod tests {
         assert_eq!(new.switch(&path)?, "Created new.");
         assert_eq!(track.switch(&path)?, "Switched to tracked.");
         assert_eq!(git(&["branch", "--show-current"]).1, "tracked\n");
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn what_git_said_stays_while_the_disk_does_not_answer() -> io::Result<()> {
+        use crate::reach::tests::{Away, profile, quickly};
+        let root = tempfile::tempdir()?;
+        profile(root.path(), &["alpha"], "alpha")?;
+        let path = root.path().join("alpha");
+        let ctx = egui::Context::default();
+        let mut load = Load::<u8>::default();
+        let poll = |load: &mut Load<u8>| {
+            let read = |_: &Path, _, _: &Target| Ok((None, 7));
+            load.poll(&ctx, &path, ChangeView::Unstaged, Target::default(), read);
+        };
+        poll(&mut load);
+        while load.busy() {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+            poll(&mut load);
+        }
+        let away = Away::new(&path)?;
+        quickly(|| assert!(reach::answers(&path).is_err()));
+        load.pending = Some(Job::start(&ctx, || Err(io::ErrorKind::TimedOut.into())));
+        while !load.stale {
+            assert!(load.busy());
+            std::thread::sleep(std::time::Duration::from_millis(5));
+            poll(&mut load);
+        }
+        // The next look begins by itself, and what is shown is no error and not empty.
+        poll(&mut load);
+        assert!(load.busy() && matches!(load.result, Some(Ok(7))) && load.generation == 1);
+        // What hangs is given up once the disk is back.
+        away.end()?;
+        load.let_go();
+        assert!(!load.busy() && load.stale);
         Ok(())
     }
 

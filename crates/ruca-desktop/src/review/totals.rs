@@ -32,7 +32,10 @@ impl Counting {
         }
         if let Some(result) = self.reading.as_ref().and_then(Job::poll) {
             self.reading = None;
-            (self.totals, self.counted) = result.unwrap_or_default();
+            match result {
+                Err(_) if reach::silent(worktree) => self.asked = None,
+                result => (self.totals, self.counted) = result.unwrap_or_default(),
+            }
         }
         let asked = (generation, against);
         if self.reading.is_none() && self.asked.as_ref() != Some(&asked) {
@@ -42,7 +45,7 @@ impl Counting {
             let untracked: Vec<_> = untracked.map(|entry| entry.path.clone()).collect();
             let path = worktree.to_owned();
             let mut counted = std::mem::take(&mut self.counted);
-            self.reading = Some(Job::start(ctx, move || {
+            self.reading = Some(Job::on(ctx, worktree, move || {
                 Ok((changed(&path, &against, &untracked, &mut counted)?, counted))
             }));
         }

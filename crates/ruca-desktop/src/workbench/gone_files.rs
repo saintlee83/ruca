@@ -54,7 +54,7 @@ impl Desktop {
         known.asked = (root.clone(), list.clone(), changes);
         known.looking = Some(Job::start(ctx, move || {
             reach::answers(&root)?;
-            let gone = |path: &PathBuf| !root.join(path).exists();
+            let gone = |path: &PathBuf| matches!(root.join(path).try_exists(), Ok(false));
             Ok(list.into_iter().filter(gone).collect())
         }));
     }

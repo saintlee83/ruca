@@ -455,12 +455,12 @@ impl Desktop {
         }
         let mut gone = Vec::from_iter(self.cleanup.finish());
         if let Some(deletion) = self.deletion.take()
-            && let Some(Ok((paths, _))) = deletion.job.settle(std::time::Duration::MAX)
+            && let Some(Ok((paths, _))) = deletion.job.settle_on(&deletion.path)
         {
             gone.extend(paths);
         }
         if let Some(Prompt::Delete(plan, Some(force), _)) = &self.prompt
-            && force.finish()
+            && force.finish(&plan.workspace.path)
         {
             gone.push(plan.workspace.path.clone());
         }

@@ -19,7 +19,7 @@ use eframe::egui::{
     Stroke, Ui, WidgetInfo, WidgetType, pos2, vec2,
 };
 use ignore::gitignore::{Gitignore, GitignoreBuilder};
-use ruca_workspace::spelling;
+use ruca_workspace::{reach, spelling};
 use std::collections::{HashSet, VecDeque};
 use std::ffi::OsStr;
 use std::io;
@@ -319,16 +319,18 @@ pub struct QuickOpen {
 impl QuickOpen {
     /// Opens the palette and lists the workspace's files on a worker thread.
     pub fn start(ctx: &egui::Context, workspace: PathBuf, recent: Vec<PathBuf>) -> Self {
-        let root = workspace.clone();
+        let (root, folder) = (workspace.clone(), workspace.clone());
         // Closed tabs remember files deleted or renamed since.
-        let recent = recent
-            .into_iter()
-            .filter(|path| workspace.join(path).is_file())
-            .collect();
+        let (inside, mut there) = (workspace.clone(), recent.clone());
+        let there = reach::within(&workspace, move || {
+            there.retain(|path| inside.join(path).is_file());
+            there
+        });
+        let recent = there.unwrap_or(recent);
         Self {
             query: String::new(),
             root,
-            listing: Some(Job::start(ctx, move || Ok(files(&workspace)))),
+            listing: Some(Job::on(ctx, &folder, move || Ok(files(&workspace)))),
             files: vec![],
             partial: false,
             recent,
@@ -379,6 +381,7 @@ fn file_rows(root: &Path, files: &[PathBuf], recent: &[PathBuf], query: &str) ->
     let mut rows = vec![];
     let typed = Path::new(query);
     if typed.is_absolute()
+        && reach::answers(root).is_ok()
         && let Some(inside) = spelling::within(root, typed)
         && root.join(&inside).is_file()
     {
@@ -422,8 +425,8 @@ impl FileList {
     pub fn start(ctx: &egui::Context, root: PathBuf) -> Self {
         let walked = root.clone();
         Self {
+            job: Some(Job::on(ctx, &root, move || Ok(files(&walked)))),
             root,
-            job: Some(Job::start(ctx, move || Ok(files(&walked)))),
             files: vec![],
             partial: false,
             ranked: None,
@@ -856,7 +859,7 @@ impl Search {
                         // A frame for every file would keep the window busy.
                         repaint.request_repaint_after(Duration::from_millis(50));
                     };
-                    let job = Job::start(ctx, move || {
+                    let job = Job::on(ctx, &scan.0, move || {
                         content::scan(&root, &query, &options, content::TIME_LIMIT, &flag, send)
                     });
                     ScanState::Running(Worker {

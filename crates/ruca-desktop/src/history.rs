@@ -126,7 +126,7 @@ impl History {
         self.error = None;
         let path = self.path.clone();
         let graph = self.graph;
-        self.pending = Some(Job::start(ctx, move || match commit {
+        self.pending = Some(Job::on(ctx, &self.path, move || match commit {
             None if graph => {
                 history::list(&path, &Scope::All, LIMIT).map(|page| Reply::List(page.rows))
             }
