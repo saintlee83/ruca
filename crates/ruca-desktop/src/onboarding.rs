@@ -177,6 +177,7 @@ impl Desktop {
         let mut default_agent = None;
         egui::Modal::new(egui::Id::new("onboarding")).show(ctx, |ui| {
             controls::dialog_width(ui, 620.0);
+            controls::dialog_page(ui, step);
             ui.label(
                 RichText::new("Welcome to Ruca")
                     .size(12.0)

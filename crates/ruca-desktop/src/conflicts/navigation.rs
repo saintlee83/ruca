@@ -1,6 +1,6 @@
 //! Each conflict banner navigates markers in its own file. A first Next
 //! reveals the first marker and a first Previous wraps to the last one.
-use super::{Ui, WIDTH, controls, egui, split, theme};
+use super::{Region, Ui, WIDTH, controls, egui, split, theme};
 use crate::icons::Icon;
 use std::ops::Range;
 
@@ -63,7 +63,12 @@ pub(crate) fn editor_navigation(ui: &mut Ui, editor: egui::Id, text: &str) -> Op
             buttons(ui, id, blocks.len()).1
         })
         .inner?;
-    let start = crate::find::line_start(text, blocks[jump].start + 1);
+    marker_line(text, &blocks[jump])
+}
+
+/// The line that begins a conflict, without its end.
+pub(crate) fn marker_line(text: &str, conflict: &Region) -> Option<Range<usize>> {
+    let start = crate::find::line_start(text, conflict.start + 1);
     let marker = text[start..].lines().next()?;
     Some(start..start + marker.len())
 }

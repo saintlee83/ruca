@@ -1187,11 +1187,37 @@ impl Chat {
         let previous = self.current;
         let p = theme::palette(ui.ctx());
         let mut open_tab = None;
+        let agent_name = match self.bots.iter().find(|b| Some(b.id) == self.bot) {
+            Some(bot) => bot.role.name.clone(),
+            None => format!("{:?}", self.provider),
+        };
         controls::toolbar(ui, p.card, |ui| {
+            // The icons stay in view: the choosers cut their text for them, and New
+            // conversation is one of them where its words do not fit.
+            let gap = ui.spacing().item_spacing.x;
+            let (shown, new) = (self.current.is_some(), "New conversation");
+            let icons = 3 + 2 * usize::from(shown) + usize::from(shown && !self.pinned);
+            let room = ui.available_width() - icons as f32 * (20.0 + gap);
+            let words = controls::button_width(ui, new) + gap;
+            let spelled = room - words >= 160.0;
+            let room = match shown && !self.pinned {
+                true if spelled => room - words,
+                true => room - 20.0 - gap,
+                false => room,
+            };
             ui.add_enabled_ui(!submitting, |ui| {
+                controls::limit(ui, room);
+                let half = ((room - gap) / 2.0).max(0.0);
+                let least = ui.spacing().combo_width.min(half);
+                ui.spacing_mut().combo_width = least;
                 // An independent draft can choose a provider, but never adopt an older session.
                 if !self.pinned || self.current.is_some() {
                     ui.add_enabled_ui(!self.pinned, |ui| {
+                        if !shown {
+                            let agent = controls::chooser_width(ui, &agent_name);
+                            let agent = agent.clamp(least, half);
+                            controls::limit(ui, room - gap - agent);
+                        }
                         let chooser = egui::ComboBox::from_id_salt("conversation")
                             .selected_text(
                                 selected.map_or_else(|| "New conversation".into(), label),
@@ -1206,15 +1232,7 @@ impl Chat {
                 }
                 if self.current.is_none() {
                     let chooser = egui::ComboBox::from_id_salt("chat-provider")
-                        .selected_text(
-                            self.bots
-                                .iter()
-                                .find(|b| Some(b.id) == self.bot)
-                                .map_or_else(
-                                    || format!("{:?}", self.provider),
-                                    |b| b.role.name.clone(),
-                                ),
-                        )
+                        .selected_text(agent_name)
                         .show_ui(ui, |ui| {
                             for provider in self.providers.iter().flatten().copied() {
                                 if ui
@@ -1289,7 +1307,14 @@ impl Chat {
                 if self.current.is_some()
                     && !submitting
                     && !self.pinned
-                    && controls::ghost_button(ui, true, "New conversation").clicked()
+                    && match spelled {
+                        true => controls::ghost_button(ui, true, new),
+                        false => {
+                            let icon = Icon::named("MessageSquarePlus");
+                            controls::small_icon_button(ui, icon, new)
+                        }
+                    }
+                    .clicked()
                 {
                     self.open_tab = Some(tabs::Open::New);
                 }

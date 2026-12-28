@@ -2,8 +2,12 @@
 Version=1.0
 Type=Application
 Name=ruca
+GenericName=IDE
+Comment=Run coding agents, terminals and editors side by side in Git worktrees
 Exec=ruca-desktop %u
 Icon=ruca
 Terminal=false
 Categories=Development;IDE;
+Keywords=IDE;editor;terminal;git;worktree;agent;AI;coding;
+StartupWMClass=ruca
 MimeType=x-scheme-handler/ruca;

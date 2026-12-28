@@ -13,6 +13,8 @@ import tarfile
 import tempfile
 import zipfile
 
+import licenses
+
 ROOT = Path(__file__).resolve().parents[1]
 TOOLS = ("ruca", "ruca-host", "ruca-remote", "ruca-session")
 
@@ -83,10 +85,13 @@ def main():
     dist = Path(workspace["target_directory"]) / "dist"
     dist.mkdir(parents=True, exist_ok=True)
     files = [args.bin_dir / (tool + (".exe" if windows else "")) for tool in tools]
-    files.append(ROOT / "LICENSE")
     archive = dist / (name + (".zip" if windows else ".tar.gz"))
     with tempfile.TemporaryDirectory(dir=dist) as stage:
         output = Path(stage) / archive.name
+        # One file for all of them: the updater accepts only the names it knows in a backend package.
+        notices = Path(stage) / "LICENSE"
+        notices.write_text(f"{(ROOT / 'LICENSE').read_text(encoding='utf-8')}\n\n{licenses.third_party()}", encoding="utf-8")
+        files.append(notices)
         if windows:
             with zipfile.ZipFile(output, "w", compression=zipfile.ZIP_DEFLATED) as package:
                 for path in files:

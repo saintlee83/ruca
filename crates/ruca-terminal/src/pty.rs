@@ -537,7 +537,25 @@ impl Drop for PtySession {
             }
             if self.child.kill().is_ok() {
                 // On macOS it ends only once its output was read, so the reader closes after it.
+                #[cfg(windows)]
                 let _ = self.child.wait();
+                // What Ctrl+S holds back is never read: then it ends as the terminal closes.
+                #[cfg(unix)]
+                let ended = (0..50).any(|_| {
+                    let over = !matches!(self.child.try_wait(), Ok(None));
+                    if !over {
+                        std::thread::sleep(std::time::Duration::from_millis(10));
+                    }
+                    over
+                });
+                #[cfg(unix)]
+                if !ended && let Some(pid) = self.child.process_id() {
+                    // Nothing else waits for it any more, so the number stays its own.
+                    let reap = move || unsafe {
+                        libc::waitpid(pid as i32, std::ptr::null_mut(), 0);
+                    };
+                    let _ = std::thread::Builder::new().spawn(reap);
+                }
             }
         }
         self.closing.store(true, Ordering::Release);
@@ -783,5 +801,34 @@ mod tests {
             gone.send(()).unwrap();
         });
         ended.recv_timeout(Duration::from_secs(20)).unwrap();
+    }
+
+    #[test]
+    fn a_program_whose_output_is_held_ends_with_its_terminal() {
+        let print = "while :; do echo x; sleep 0.1; done";
+        let argv = ["/bin/sh".into(), "-c".into(), print.into()];
+        let (updates, updated) = mpsc::channel();
+        let session = PtySession::open(Path::new("/"), &argv, move || {
+            let _ = updates.send(());
+        })
+        .unwrap();
+        updated.recv_timeout(Duration::from_secs(60)).unwrap();
+        // Ctrl+S: the terminal holds what is printed from then on.
+        session.send(b"\x13").unwrap();
+        thread::sleep(Duration::from_millis(500));
+        let pid = session.process_id().unwrap() as i32;
+        let (gone, ended) = mpsc::channel();
+        thread::spawn(move || {
+            drop(session);
+            gone.send(()).unwrap();
+        });
+        ended.recv_timeout(Duration::from_secs(60)).unwrap();
+        // Nothing is left of it, not even an entry that waits to be asked after.
+        let until = Instant::now() + Duration::from_secs(60);
+        // SAFETY: without a signal this only looks the process up.
+        while unsafe { libc::kill(pid, 0) } == 0 {
+            assert!(Instant::now() < until, "the program goes on");
+            thread::sleep(Duration::from_millis(20));
+        }
     }
 }

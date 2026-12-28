@@ -6,6 +6,8 @@ import shutil
 import subprocess
 import sys
 
+import licenses
+
 PACKAGING = Path(__file__).resolve().parent
 ROOT = PACKAGING.parent
 PROGRAMS = ("ruca", "ruca-desktop", "ruca-host", "ruca-remote", "ruca-session", "ruca-update")
@@ -40,6 +42,7 @@ def stage_payload(binary_dir, stage):
         notice = f"{font}-OFL.txt"
         shutil.copyfile(assets / notice, stage / notice)
     shutil.copyfile(assets / "README.md", stage / "FONT-NOTICES.txt")
+    (stage / "THIRD-PARTY-LICENSES.txt").write_text(licenses.third_party(), encoding="utf-8")
     for path in (ROOT / "LICENSE", PACKAGING / "WebView2-LICENSE.txt", PACKAGING / "ruca.ico"):
         shutil.copyfile(path, stage / path.name)
 

@@ -255,9 +255,7 @@ impl ArtifactsPage {
             ] {
                 ui.selectable_value(&mut self.kind, kind, label);
             }
-            if ui.available_width() < 178. {
-                ui.end_row();
-            }
+            controls::row_for(ui, 190.);
             ui.weak("Updated");
             let chooser = egui::ComboBox::from_id_salt("artifact-since")
                 .width(106.)

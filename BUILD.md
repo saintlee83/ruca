@@ -116,7 +116,7 @@ cargo desktop-release
 | Windows x64 | Run `cargo desktop-release` on Windows, copy the six EXEs to Linux, and run `./packaging/windows.sh <exe-directory>` and `./packaging/nsis.sh <exe-directory>` | `target/dist/ruca-<version>-windows-x64.msi`, `*-windows-x64-setup.exe` |
 | Headless tools | Run `cargo headless-release` followed by `python3 packaging/headless.py target/release` | `target/dist/ruca-headless-<version>-<platform>.tar.gz`, or ZIP on Windows |
 
-The `package.sh` script builds and packages the software. It uses codesign, pkgbuild, ditto, and hdiutil on macOS, and dpkg-deb on Linux. Both environments require Python 3. For an Intel macOS package, run `rustup target add x86_64-apple-darwin`, then `CARGO_BUILD_TARGET=x86_64-apple-darwin ./packaging/package.sh`. The macOS app and its bundled tools are ad hoc signed.
+The `package.sh` script builds and packages the software. It uses codesign, pkgbuild, ditto, and hdiutil on macOS, and dpkg-deb on Linux. Both environments require Python 3. For an Intel macOS package, run `rustup target add x86_64-apple-darwin`, then `CARGO_BUILD_TARGET=x86_64-apple-darwin ./packaging/package.sh`. The macOS app and its bundled tools are ad hoc signed unless you set an identity. To package finished executables without building, pass their directory. Every package gets `THIRD-PARTY-LICENSES.txt`, which `packaging/licenses.py` makes from the locked crates. [Signing, notarization and releases](docs/releasing.md)
 
 Linux builders assembling Windows installers need Cargo, `wixl`, `msitools`, `nsis`, and Python 3.11 or later. Both installers include the Microsoft WebView2 loader DLL and license pinned by Cargo. Browser windows use the Edge WebView2 Runtime installed on the PC. CI packages the Windows MSVC build. To also build Windows executables on Linux, install the MinGW-w64 C/C++ compiler, binutils, and make, then use the commands below. This path compiles the Cargo-pinned libsodium source for the target Windows runtime. Build the four headless tools with `./packaging/cross-windows.sh --headless` or all non-app executables with `./packaging/cross-windows.sh --backend`.
 
@@ -127,7 +127,7 @@ rustup target add x86_64-pc-windows-gnu
 ./packaging/nsis.sh target/x86_64-pc-windows-gnu/release
 ```
 
-Public distribution requires the publisher’s credentials for Apple Developer ID, notarization, Windows Authenticode, and mobile store signing. [Publish a signed update feed](crates/ruca-update/README.md)
+Public distribution requires the publisher’s credentials for Apple Developer ID, notarization, Windows Authenticode, and mobile store signing. [Make a release](docs/releasing.md) · [Publish a signed update feed](crates/ruca-update/README.md)
 
 After collecting the release files, run `./packaging/checksums.sh` on macOS or Linux to create `SHA256SUMS` beside them. In the received directory, run `shasum -a 256 -c SHA256SUMS` or `sha256sum -c SHA256SUMS` to verify the transferred bytes.
 

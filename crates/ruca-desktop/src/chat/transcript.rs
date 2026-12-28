@@ -459,6 +459,11 @@ impl Transcript {
             // The scroll area has the new end from now on, and this frame shows the old one.
             ui.ctx().request_discard("a turn folds");
         }
+        let rows = &shown.inner.rows;
+        let first_in_view = |top: f32| {
+            let row = rows.iter().rfind(|row| row.content_y <= top);
+            row.or_else(|| rows.first()).copied()
+        };
         if let Some(shift) = shown.inner.shift.or(grown).filter(|d| d.abs() > 0.5) {
             // The actual prior row is the anchor, even if the older page
             // also gained content at the end while its read was pending.
@@ -467,6 +472,9 @@ impl Transcript {
             state.offset.y = to.clamp(0., limit);
             state.store(ui.ctx(), shown.id);
             self.view.scroll = Some((shown.id, state.offset.y));
+            // The next pass looks for this turn again if something takes other room by then. From
+            // where it stood before, the view would move by all of this a second time.
+            self.view.anchor = first_in_view(state.offset.y);
             ui.ctx()
                 .request_discard("keep the same chat turn on screen after paging");
             ui.ctx().request_repaint();
@@ -476,13 +484,7 @@ impl Transcript {
         let top = state.offset.y;
         // Apply this frame's wheel or scrollbar movement before choosing
         // the first visible row. A large drag can cross the whole window.
-        self.view.anchor = shown
-            .inner
-            .rows
-            .iter()
-            .rfind(|row| row.content_y <= top)
-            .or_else(|| shown.inner.rows.first())
-            .copied();
+        self.view.anchor = first_in_view(top);
         let below = (limit - top).max(0.);
         let detached = below > FOLLOW || self.off_tail();
         let returned = self.view.detached && !detached;

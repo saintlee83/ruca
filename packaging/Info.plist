@@ -1,0 +1,74 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>CFBundleExecutable</key>
+	<string>ruca-desktop</string>
+	<key>CFBundleIconFile</key>
+	<string>ruca.icns</string>
+	<key>CFBundleIdentifier</key>
+	<string>app.ruca.desktop</string>
+	<key>CFBundleName</key>
+	<string>ruca</string>
+	<key>CFBundlePackageType</key>
+	<string>APPL</string>
+	<!-- package.sh writes the version of Cargo.toml into both. -->
+	<key>CFBundleShortVersionString</key>
+	<string>0</string>
+	<key>CFBundleVersion</key>
+	<string>0</string>
+	<key>CFBundleURLTypes</key>
+	<array>
+		<dict>
+			<key>CFBundleURLName</key>
+			<string>app.ruca.desktop.link</string>
+			<key>CFBundleTypeRole</key>
+			<string>Viewer</string>
+			<key>CFBundleURLSchemes</key>
+			<array>
+				<string>ruca</string>
+			</array>
+		</dict>
+	</array>
+	<!-- What Rust needs on Apple silicon. Ruca asks before it uses anything newer. package.sh builds for it. -->
+	<key>LSMinimumSystemVersion</key>
+	<string>11.0</string>
+	<key>NSHighResolutionCapable</key>
+	<true/>
+	<!-- The browser is for web pages of any kind. Without this an app bundle opens http:// at localhost only. -->
+	<key>NSAppTransportSecurity</key>
+	<dict>
+		<key>NSAllowsArbitraryLoadsInWebContent</key>
+		<true/>
+	</dict>
+	<!-- macOS asks in Ruca's name for what runs in its terminals. Without a text it refuses, or ends the program. -->
+	<key>NSMicrophoneUsageDescription</key>
+	<string>A program in a Ruca terminal or a web page wants to use the microphone.</string>
+	<key>NSCameraUsageDescription</key>
+	<string>A program in a Ruca terminal or a web page wants to use the camera.</string>
+	<key>NSContactsUsageDescription</key>
+	<string>A program in a Ruca terminal wants to use your contacts.</string>
+	<key>NSCalendarsUsageDescription</key>
+	<string>A program in a Ruca terminal wants to use your calendars.</string>
+	<key>NSCalendarsFullAccessUsageDescription</key>
+	<string>A program in a Ruca terminal wants to use your calendars.</string>
+	<key>NSRemindersUsageDescription</key>
+	<string>A program in a Ruca terminal wants to use your reminders.</string>
+	<key>NSRemindersFullAccessUsageDescription</key>
+	<string>A program in a Ruca terminal wants to use your reminders.</string>
+	<key>NSPhotoLibraryUsageDescription</key>
+	<string>A program in a Ruca terminal wants to use your photos.</string>
+	<key>NSBluetoothAlwaysUsageDescription</key>
+	<string>A program in a Ruca terminal wants to use Bluetooth.</string>
+	<key>NSAppleEventsUsageDescription</key>
+	<string>A program in a Ruca terminal wants to control another app.</string>
+	<key>NSLocalNetworkUsageDescription</key>
+	<string>Ruca, a program in one of its terminals or a web page wants to reach devices on your local network.</string>
+	<key>NSDesktopFolderUsageDescription</key>
+	<string>Ruca or a program in one of its terminals wants to open files in your Desktop folder.</string>
+	<key>NSDocumentsFolderUsageDescription</key>
+	<string>Ruca or a program in one of its terminals wants to open files in your Documents folder.</string>
+	<key>NSDownloadsFolderUsageDescription</key>
+	<string>Ruca or a program in one of its terminals wants to open files in your Downloads folder.</string>
+</dict>
+</plist>

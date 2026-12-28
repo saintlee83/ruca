@@ -400,7 +400,7 @@ impl Batch {
         let mut reload = false;
         let mut kind = self.kind;
         let p = theme::palette(ui.ctx());
-        controls::toolbar(ui, p.card, |ui| {
+        controls::toolbar_rows(ui, p.card, |ui| {
             if let Some(choice) = controls::segmented(
                 ui,
                 self.kind,

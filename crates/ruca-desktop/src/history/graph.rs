@@ -8,7 +8,7 @@ use super::{
 };
 use crate::{controls, icons::Icon, review::file, theme};
 use eframe::egui::{self, Align, Ui};
-use ruca_workspace::comparison::history::{self, Details, Page, Scope};
+use ruca_workspace::comparison::history::{self, Details, MOST, Page, Scope};
 use std::{
     collections::BTreeSet,
     io,
@@ -32,6 +32,12 @@ const REST: u32 = 4;
 
 /// What the text says that is shown while the last look for changes failed.
 const LOST: &str = "Could not follow the branches.";
+/// The same while older commits could not be read.
+const STUCK: &str = "Could not load more commits.";
+
+/// What a reading of the list found, None where nothing moved, and when the next look can begin.
+/// The worker tells that: nobody collects what it found while the tab is away.
+type Read = (io::Result<Option<Page>>, Instant);
 
 enum Request {
     Select(String),
@@ -57,16 +63,23 @@ pub(crate) struct Graph {
     picker: Option<Picker>,
     filter: String,
     before_search: Option<(Option<String>, egui::Vec2)>,
+    /// How many commits the page was read with.
     limit: usize,
     page: Page,
-    listing: Option<Job<Page>>,
-    /// A look for branches or a checkout that moved since the list was read. Nothing shows it.
-    following: Option<Job<Option<Page>>>,
+    listed: rows::Listed,
+    listing: Option<Job<Read>>,
+    /// A look for branches or a checkout that moved since the list was read, which nothing shows,
+    /// or a reading that goes further down. With how many commits it reads.
+    following: Option<(Job<Read>, usize)>,
     /// Something changed since the last look.
     stale: bool,
-    /// When the last look began, and when the next one can.
-    looked: Instant,
+    /// When the next look can begin.
     rested: Instant,
+    /// The end of the list is near, older commits could not be read last time, and what stands
+    /// at the end was in view while they were read.
+    near: bool,
+    stuck: bool,
+    end_seen: bool,
     /// The frame this was last drawn in, and the state of the worktree it was drawn for.
     drawn: Option<(u64, u64)>,
     error: Option<String>,
@@ -94,11 +107,14 @@ impl Graph {
             before_search: None,
             limit: LIMIT,
             page: Page::default(),
+            listed: Default::default(),
             listing: None,
             following: None,
             stale: false,
-            looked: Instant::now(),
             rested: Instant::now(),
+            near: false,
+            stuck: false,
+            end_seen: false,
             drawn: None,
             error: None,
             selected: None,
@@ -122,11 +138,28 @@ impl Graph {
         self.error = None;
         self.following = None;
         self.stale = false;
-        let (path, scope, limit) = (self.path.clone(), self.scope.clone(), self.limit);
-        self.listing = Some(Job::start(ctx, move || history::list(&path, &scope, limit)));
+        self.stuck = false;
+        self.listing = Some(self.look(ctx, self.limit, None));
     }
 
-    /// Looks for what a commit, a pull, a fetch or a checkout moved, one look at a time.
+    /// Reads the list anew, or only if something is not as it was `seen`. Always from the top:
+    /// Git draws the lanes, and where one goes on depends on all commits above.
+    fn look(&self, ctx: &egui::Context, limit: usize, seen: Option<u64>) -> Job<Read> {
+        let (path, scope) = (self.path.clone(), self.scope.clone());
+        Job::start(ctx, move || {
+            let began = Instant::now();
+            let page = history::list_changed(&path, &scope, limit, seen);
+            Ok((page, Instant::now() + REST * began.elapsed()))
+        })
+    }
+
+    /// Whether older commits can still be loaded.
+    fn goes_on(&self) -> bool {
+        self.page.more && self.limit < MOST
+    }
+
+    /// Looks for what a commit, a pull, a fetch or a checkout moved, or loads more where the end
+    /// of the list is near: one reading at a time.
     fn follow(&mut self, ctx: &egui::Context, state: u64) {
         let frame = ctx.cumulative_frame_nr();
         let current = |(at, of): (u64, u64)| frame.saturating_sub(at) <= 1 && of == state;
@@ -134,20 +167,25 @@ impl Graph {
         self.stale |= !self.drawn.is_none_or(current);
         self.drawn = Some((frame, state));
         let busy = self.listing.is_some() || self.following.is_some() || self.mutation.is_some();
-        if self.stale && !busy {
-            let rest = self.rested.saturating_duration_since(Instant::now());
-            if rest > Duration::ZERO {
-                ctx.request_repaint_after(rest);
-                return;
-            }
-            self.stale = false;
-            self.looked = Instant::now();
-            let (path, scope, limit) = (self.path.clone(), self.scope.clone(), self.limit);
-            let seen = self.page.seen;
-            self.following = Some(Job::start(ctx, move || {
-                history::list_changed(&path, &scope, limit, seen)
-            }));
+        let wanted = self.near || self.requested_parent.is_some();
+        let further = wanted && self.goes_on() && !self.stuck;
+        if busy || !(self.stale || further) {
+            return;
         }
+        let rest = self.rested.saturating_duration_since(Instant::now());
+        // Who scrolls down waits for no pause. Each time twice as many are read, so that all of
+        // it takes no longer than reading the last ones twice.
+        if !further && rest > Duration::ZERO {
+            ctx.request_repaint_after(rest);
+            return;
+        }
+        self.stale = false;
+        let (limit, seen) = if further {
+            ((self.limit * 2).min(MOST), None)
+        } else {
+            (self.limit, self.page.seen)
+        };
+        self.following = Some((self.look(ctx, limit, seen), limit));
     }
 
     fn select(&mut self, ctx: &egui::Context, id: Option<String>) {
@@ -195,10 +233,10 @@ impl Graph {
             self.select(ctx, Some(id));
             self.reveal = true;
             self.focus = true;
-        } else if self.page.more && self.limit < 1000 {
+        } else if self.goes_on() {
             self.requested_parent = Some(id);
-            self.limit += LIMIT;
-            self.load(ctx);
+            self.stuck = false;
+            ctx.request_repaint();
         } else {
             self.notice = Some(Err("Parent commit is outside the available graph. Change the branch filter or refresh.".into()));
         }
@@ -214,7 +252,11 @@ impl Graph {
         }
         if let Some(result) = self.listing.as_ref().and_then(Job::poll) {
             self.listing = None;
-            match result {
+            let page = result.and_then(|(page, rested)| {
+                self.rested = rested;
+                page
+            });
+            match page.map(Option::unwrap_or_default) {
                 Ok(page) => {
                     self.reveal |= self.take(page);
                     if let Some(parent) = self.requested_parent.take() {
@@ -226,31 +268,47 @@ impl Graph {
                 Err(error) => {
                     self.requested_parent = None;
                     self.error = Some(error.to_string());
-                    self.page.rows.clear();
+                    self.clear();
                     self.select(ctx, None);
                 }
             }
         }
-        if let Some(result) = self.following.as_ref().and_then(Job::poll) {
+        if let Some((job, limit)) = &self.following
+            && let Some(result) = job.poll()
+        {
+            let limit = *limit;
             self.following = None;
-            self.rested = Instant::now() + REST * self.looked.elapsed();
-            if matches!(&self.notice, Some(Err(text)) if text.starts_with(LOST)) {
+            if matches!(&self.notice, Some(Err(text)) if text.starts_with(LOST) || text.starts_with(STUCK))
+            {
                 self.notice = None;
             }
-            match result {
+            let page = result.and_then(|(page, rested)| {
+                self.rested = rested;
+                page
+            });
+            match page {
                 Ok(Some(page)) => {
                     self.error = None;
-                    let selected = self.selected.clone();
+                    let (selected, seen) = (self.selected.clone(), self.page.seen);
                     self.take(page);
+                    self.limit = limit;
                     self.reconcile(ctx, false);
-                    if self.selected == selected {
+                    if self.selected == selected && self.page.seen != seen {
                         // Its branches can be others now. What is shown stays until then.
                         self.read(ctx);
+                    }
+                    if let Some(parent) = self.requested_parent.take() {
+                        self.parent(ctx, parent);
                     }
                 }
                 Ok(None) => {}
                 Err(error) => {
-                    self.notice = Some(Err(format!("{LOST} {error}")));
+                    // The end of the list offers another try then.
+                    let further = limit > self.limit;
+                    self.stuck |= further;
+                    self.requested_parent = None;
+                    let what = if further { STUCK } else { LOST };
+                    self.notice = Some(Err(format!("{what} {error}")));
                 }
             }
         }
@@ -288,8 +346,15 @@ impl Graph {
                 "A branch or tag that the graph was filtered by is gone.".into()
             }));
         }
+        self.clear();
         self.page = page;
         gone
+    }
+
+    fn clear(&mut self) {
+        self.page.rows.clear();
+        self.listed = Default::default();
+        self.near = false;
     }
 
     fn change_scope(&mut self, scope: Scope, ctx: &egui::Context) {
@@ -297,7 +362,7 @@ impl Graph {
             return;
         }
         self.scope = scope;
-        self.page.rows.clear();
+        self.clear();
         self.limit = LIMIT;
         self.offset = egui::Vec2::ZERO;
         self.before_search = None;
@@ -440,7 +505,8 @@ impl Graph {
                 self.notice = None;
                 self.load(&ctx);
             }
-            if self.listing.is_some() || self.mutation.is_some() {
+            if self.listing.is_some() || self.mutation.is_some() || self.requested_parent.is_some()
+            {
                 crate::motion::spinner(ui);
             }
         });

@@ -9,7 +9,6 @@ use crate::job::Job;
 use crate::navigation::Navigation;
 use crate::right_sidebar::{Activity, RowAsk, explorer_row_menu};
 use crate::shortcuts::{self, Command};
-use crate::tabs::Tab;
 use crate::theme;
 use crate::workbench::{go_to_line, typing};
 use content::{Cut, End, Hit, MAX_HITS, Why};
@@ -1151,10 +1150,10 @@ impl Desktop {
     /// `sidebar.search.toggle`: the Explorer's field takes the keyboard, and the text it holds
     /// is searched for, or what is selected in the editor that has the keyboard.
     pub(crate) fn find_in_files(&mut self, ctx: &egui::Context) {
-        if let (Some(root), Some(Tab::File(file))) = (&self.workspace, self.front_tab())
+        if let Some((file, id)) = self.front_editor()
             && let Some(explorer) = &self.explorer
-            && let Some(doc) = explorer.documents.iter().find(|doc| doc.path == *file)
-            && let source = self.benches[root].editor_id(root, file).with("source")
+            && let Some(doc) = explorer.documents.iter().find(|doc| doc.path == file)
+            && let source = id.with("source")
             && ctx.memory(|m| m.has_focus(source))
             // What an input method composes is selected too, but not for this.
             && !typing::composing(ctx, source)
@@ -1171,16 +1170,12 @@ impl Desktop {
 
     /// `worktree.quickOpen`: a palette over the workspace's files.
     pub(crate) fn quick_open(&mut self, ctx: &egui::Context) {
-        let front = self
-            .workspace
-            .as_ref()
-            .and_then(|root| self.benches.get(root)?.front());
-        let text = match (front, &self.explorer) {
-            (Some(Tab::File(file)), Some(explorer)) => {
-                explorer.documents.iter().find(|doc| doc.path == *file)
-            }
-            _ => None,
-        };
+        let front = self.front_editor().map(|(file, _)| file.to_owned());
+        let documents = self
+            .explorer
+            .iter()
+            .flat_map(|explorer| &explorer.documents);
+        let text = { documents }.find(|doc| Some(&doc.path) == front.as_ref());
         let text = text.map(|doc| doc.text.as_str());
         let Some(palette) = &mut self.quick_open else {
             return;

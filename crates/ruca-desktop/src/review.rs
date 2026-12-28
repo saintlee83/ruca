@@ -2823,8 +2823,13 @@ impl Review {
             _ => self.diff.busy(),
         };
         let (chosen, refresh) = controls::toolbar(ui, p.card, |ui| {
-            let chosen = controls::segmented(
+            let label = if self.split { "Inline" } else { "Side by side" };
+            // Refresh and what is beside it stay in view.
+            let rest = controls::button_width(ui, label) + 24.0 + 2.0 * ui.spacing().item_spacing.x;
+            let room = ui.available_width() - rest;
+            let chosen = controls::segmented_in(
                 ui,
+                room,
                 current,
                 &[
                     (Tab::Unstaged, "Unstaged"),
@@ -2841,7 +2846,6 @@ impl Review {
                             controls::icon_button(ui, Icon::Refresh, "Refresh").clicked()
                         })
                         .inner;
-                    let label = if self.split { "Inline" } else { "Side by side" };
                     if controls::ghost_button(ui, true, label).clicked() {
                         self.split = !self.split;
                     }
