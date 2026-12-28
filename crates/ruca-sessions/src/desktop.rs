@@ -318,13 +318,8 @@ mod tests {
         }
         let unknown = caller.join().unwrap().unwrap_err();
         assert!(unknown.to_string().contains("before you try"), "{unknown}");
-        drop(lock);
-        // A process another test is starting shares the lock until its program runs.
-        let deadline = std::time::Instant::now() + Duration::from_secs(30);
-        while running(&profile)? {
-            assert!(std::time::Instant::now() < deadline, "the lock stays");
-            thread::sleep(Duration::from_millis(5));
-        }
+        // Not `drop`: a program that another test is starting shares the lock until it runs.
+        lock.unlock()?;
         let missing = ask(&profile, &Command::Show, SHORT).unwrap_err();
         assert!(missing.to_string().contains("not running"), "{missing}");
         assert_eq!(files(&requests), 0);

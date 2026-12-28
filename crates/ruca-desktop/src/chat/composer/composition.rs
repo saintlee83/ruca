@@ -1,13 +1,13 @@
 //! TextEdit lays out after every candidate edit, sometimes several
 //! times per paint. Keep the last committed decorations in place until
 //! the first paint without another composition, just as Orca does.
-use super::style;
+use super::{code::Highlights, style};
 use eframe::egui::{self, Id, TextFormat, Ui, ViewportId, cache::FramePublisher, text::LayoutJob};
 use std::{ops::Range, sync::Arc};
 
 // Published only while the editor is drawn. Neither the preedit flag nor
 // a pending style refresh can follow a closed field into a new editor.
-type Frames<T> = FramePublisher<(ViewportId, Id), T>;
+pub(super) type Frames<T> = FramePublisher<(ViewportId, Id), T>;
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
 pub(super) enum Phase {
@@ -102,13 +102,14 @@ impl Styling {
         text: &str,
         width: f32,
         markdown: bool,
+        colors: &mut Highlights,
     ) -> LayoutJob {
         let Some(held) = held else {
             if !markdown {
                 let plain = plain(ui);
                 return LayoutJob::simple(text.to_owned(), plain.font_id, plain.color, width);
             }
-            return style::layout(ui, text, width);
+            return style::layout(ui, text, width, colors);
         };
         let mut job = held.remap(text);
         job.wrap.max_width = width;
@@ -156,12 +157,24 @@ impl Styling {
         let mut job = LayoutJob::default();
         self.append(&mut job, 0..removed.start);
         if !inserted.is_empty() {
-            let format = self
+            let mut sections = self.job.sections.iter();
+            let before = sections.find(|s| s.byte_range.end >= removed.start);
+            let behind = self
                 .job
                 .sections
                 .iter()
-                .find(|s| s.byte_range.start < removed.start && s.byte_range.end > removed.end)
-                .map_or(&self.plain, |s| &s.format);
+                .find(|s| s.byte_range.end > removed.end);
+            // Code has a section for each colour, but it goes on around them.
+            let code = |a: &TextFormat, b: &TextFormat| {
+                a.background != egui::Color32::TRANSPARENT
+                    && (&a.font_id, a.background) == (&b.font_id, b.background)
+            };
+            let around = before.zip(behind).filter(|(before, behind)| {
+                before.byte_range.start < removed.start
+                    && (before.byte_range == behind.byte_range
+                        || code(&before.format, &behind.format))
+            });
+            let format = around.map_or(&self.plain, |(before, _)| &before.format);
             job.append(inserted, 0., format.clone());
         }
         self.append(&mut job, removed.end..old.len());

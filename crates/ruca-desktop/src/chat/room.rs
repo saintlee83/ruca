@@ -14,6 +14,7 @@ use super::{
     find::{self, Find},
     folded, hidden,
     message::Message,
+    pasted_links,
     picker::Picker,
     pictures::{self, Pictures},
     round_button, selection, transcript,
@@ -1100,6 +1101,9 @@ impl Room {
                     let (pictures, documents) = (&mut self.pictures, &mut self.documents);
                     let taken = attach::paths(ui.ctx(), Some(to), files, pictures, documents);
                     self.notice = taken.err().map(|error| error.to_string());
+                }
+                if editable && !ime {
+                    pasted_links::keep(ui, field, &self.draft);
                 }
                 self.documents.rows(ui, Some(to), editable);
                 if !self.pictures.is_empty() {

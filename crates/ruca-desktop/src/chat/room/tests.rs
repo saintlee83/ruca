@@ -610,6 +610,19 @@ fn a_paste_too_large_for_a_post_becomes_a_file() -> io::Result<()> {
 }
 
 #[test]
+fn an_address_over_words_of_a_post_links_them() -> io::Result<()> {
+    let mut f = fixture(false)?;
+    f.write("docs");
+    f.h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+    f.h.run_steps(2);
+    let url = "https://a.test/".to_owned();
+    f.h.input_mut().events.push(egui::Event::Paste(url));
+    f.h.run_steps(3);
+    assert_eq!(f.h.state().room.draft, "[docs](https://a.test/)");
+    Ok(())
+}
+
+#[test]
 fn a_reference_is_refused_when_a_bot_works_in_another_folder() -> io::Result<()> {
     let (here, there) = (tempfile::tempdir()?, tempfile::tempdir()?);
     let bot = |name: &str, folder: &tempfile::TempDir| (name.to_owned(), folder.path().to_owned());

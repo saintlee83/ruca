@@ -1,5 +1,5 @@
 //! The editor's syntax colors for the code of an exported page, always for white paper.
-use crate::diff::ink::readable;
+use crate::{diff::ink::readable, markdown::language};
 use eframe::egui::{Color32, Context, Style};
 use egui_extras::syntax_highlighting::{CodeTheme, SyntectSettings, highlight_with};
 use pulldown_cmark::{CodeBlockKind, CowStr, Event, Tag};
@@ -63,18 +63,4 @@ pub(super) fn colored<'a>(
         Some(block)
     })
     .flatten()
-}
-
-/// The language a fence names, by a name the highlighter knows.
-fn language(info: &str) -> &str {
-    let name = info.split([' ', '\t', ',', '{']).next().unwrap_or_default();
-    match name.to_ascii_lowercase().as_str() {
-        // The highlighter has no TypeScript of its own.
-        "ts" | "tsx" | "jsx" | "mjs" | "cjs" | "mts" | "cts" | "typescript" => "js",
-        "shell" | "console" => "sh",
-        "csharp" => "cs",
-        "golang" => "go",
-        "jsonc" | "json5" => "json",
-        _ => name,
-    }
 }

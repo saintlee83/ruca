@@ -1,7 +1,7 @@
 //! Style ranges of the source itself. TextEdit still owns every character,
 //! including delimiters, so copying, selecting and sending keep the draft.
 
-use super::lines;
+use super::{code::Highlights, lines};
 use eframe::egui::{self, Ui, text::LayoutJob};
 use pulldown_cmark::{Event, Options, Parser, Tag};
 use std::{ops::Range, sync::Arc};
@@ -87,19 +87,77 @@ fn inline(source: &str, styles: &mut [u16]) {
     }
 }
 
-type Runs = Arc<Vec<(Range<usize>, u16)>>;
+/// A block of code between its two fences.
+pub(super) struct Block {
+    pub range: Range<usize>,
+    /// What follows the first fence on its line.
+    pub info: Range<usize>,
+    /// By the name the highlighter has for it.
+    pub language: String,
+    pub code: Arc<LayoutJob>,
+    /// Where each line begins, in the code and in the draft.
+    pub lines: Vec<(usize, usize)>,
+}
+
+impl Block {
+    fn new(lines: &[lines::Line<'_>], fence: lines::Fence<'_>, close: usize) -> Self {
+        let open = &lines[fence.open];
+        let mut code = String::new();
+        let mut places = vec![];
+        for line in &lines[fence.open + 1..close] {
+            let body = fence.body(line.text).unwrap_or_default();
+            places.push((code.len(), line.end() - body.len()));
+            code.push_str(body);
+            code.push('\n');
+        }
+        Self {
+            range: open.at..lines[close].end(),
+            info: open.end() - fence.info.len()..open.end(),
+            language: crate::markdown::language(fence.info.trim()).to_owned(),
+            code: Arc::new(LayoutJob {
+                text: code,
+                ..Default::default()
+            }),
+            lines: places,
+        }
+    }
+}
+
+#[derive(Default)]
+pub(super) struct Source {
+    runs: Vec<(Range<usize>, u16)>,
+    pub blocks: Vec<Block>,
+}
+
+impl Source {
+    /// Whether the byte `at` is within code, also in a block that is not closed yet.
+    pub fn in_code(&self, text: &str, at: usize) -> bool {
+        let inline = |at: usize| {
+            let mut runs = self.runs.iter();
+            runs.any(|(run, flags)| run.contains(&at) && flags & INLINE != 0)
+        };
+        let mut lines = lines::scan(text).into_iter();
+        lines.any(|line| line.fence.is_some() && (line.at..=line.end()).contains(&at))
+            || (at > 0 && inline(at - 1) && inline(at))
+    }
+}
+
 #[derive(Default)]
 struct Syntax;
-impl egui::cache::ComputerMut<&str, Runs> for Syntax {
-    fn compute(&mut self, text: &str) -> Runs {
+impl egui::cache::ComputerMut<&str, Arc<Source>> for Syntax {
+    fn compute(&mut self, text: &str) -> Arc<Source> {
         // Beyond the store's prompt limit the user can still edit or cut text.
         if text.is_empty() || text.len() > 128 * 1024 {
-            return Arc::new(vec![(0..text.len(), 0)]);
+            return Arc::new(Source {
+                runs: vec![(0..text.len(), 0)],
+                blocks: vec![],
+            });
         }
         let mut flags = vec![0u16; text.len()];
         let lines = lines::scan(text);
+        let mut blocks = vec![];
         let mut chunk = None;
-        for line in &lines {
+        for (index, line) in lines.iter().enumerate() {
             if line.fence.is_some() || line.text.trim().is_empty() {
                 if let Some(start) = chunk.take() {
                     inline(&text[start..line.at], &mut flags[start..line.at]);
@@ -107,6 +165,7 @@ impl egui::cache::ComputerMut<&str, Runs> for Syntax {
                 if let Some(block) = line.fence
                     && line.closing
                 {
+                    blocks.push(Block::new(&lines, block, index));
                     let open = &lines[block.open];
                     mark(&mut flags, open.at..line.end(), CODE);
                     mark(&mut flags, open.at..open.end(), MARKER);
@@ -144,22 +203,27 @@ impl egui::cache::ComputerMut<&str, Runs> for Syntax {
             }
         }
         runs.push((from..text.len(), flags[from]));
-        Arc::new(runs)
+        Arc::new(Source { runs, blocks })
     }
 }
 
-pub(super) fn layout(ui: &Ui, text: &str, width: f32) -> LayoutJob {
+pub(super) fn read(ui: &Ui, text: &str) -> Arc<Source> {
+    ui.memory_mut(|m| {
+        m.caches
+            .cache::<egui::cache::FrameCache<Arc<Source>, Syntax>>()
+            .get(text)
+    })
+}
+
+pub(super) fn layout(ui: &Ui, text: &str, width: f32, colors: &mut Highlights) -> LayoutJob {
     let p = super::super::appearance::palette(ui);
     let body = egui::TextStyle::Body.resolve(ui.style());
     let code = egui::TextStyle::Monospace.resolve(ui.style());
-    let runs = ui.memory_mut(|m| {
-        m.caches
-            .cache::<egui::cache::FrameCache<Runs, Syntax>>()
-            .get(text)
-    });
+    let source = read(ui, text);
+    let mut inks = colors.inks(ui, &source.blocks).into_iter().peekable();
     let mut job = LayoutJob::default();
     job.wrap.max_width = width;
-    for (range, flags) in runs.iter() {
+    for (range, flags) in &source.runs {
         let has = |mask| flags & mask != 0;
         let size = if has(H1) {
             18.0
@@ -200,7 +264,21 @@ pub(super) fn layout(ui: &Ui, text: &str, width: f32) -> LayoutJob {
         if has(MARKER) {
             fmt.color = p.muted_foreground;
         }
-        job.append(&text[range.clone()], 0.0, fmt);
+        let mut from = range.start;
+        while let Some((ink, color)) = inks.next_if(|(ink, _)| ink.start < range.end) {
+            if from < ink.start {
+                job.append(&text[from..ink.start], 0.0, fmt.clone());
+            }
+            from = ink.end;
+            let color = egui::TextFormat {
+                color,
+                ..fmt.clone()
+            };
+            job.append(&text[ink], 0.0, color);
+        }
+        if from < range.end {
+            job.append(&text[from..range.end], 0.0, fmt);
+        }
     }
     job
 }
@@ -213,7 +291,7 @@ mod tests {
     fn styled_ranges_cover_the_exact_source_and_leave_unclosed_code_and_paths_plain() {
         use egui::cache::ComputerMut;
         let text = "# 계획\n**strong** _soft_ ~~old~~ `한글`\n- [x] done\n> quoted\n\n```rs\nlet s = 0;\n```\n\n__init__.py 20~30, 40~50\n\n~~~\n**unfinished**";
-        let runs = Syntax.compute(text);
+        let runs = &Syntax.compute(text).runs;
         let flags = |part: &str| {
             let at = text.find(part).unwrap();
             runs.iter()
@@ -239,7 +317,7 @@ mod tests {
         assert_eq!(flags("init__"), 0);
         assert_eq!(flags("30,"), 0);
         let mut h = egui_kittest::Harness::new_ui(|ui| {
-            let job = layout(ui, text, 320.0);
+            let job = layout(ui, text, 320.0, &mut Highlights::default());
             assert_eq!(job.text, text);
             let format = |part: &str| {
                 let at = text.find(part).unwrap();

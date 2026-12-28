@@ -22,6 +22,29 @@ pub(crate) use page::text;
 #[cfg(test)]
 pub(crate) use pictures::tests::use_web;
 
+/// The language a fence names, by a name the highlighter knows.
+pub(crate) fn language(info: &str) -> &str {
+    let name = info.split([' ', '\t', ',', '{']).next().unwrap_or_default();
+    match name.to_ascii_lowercase().as_str() {
+        // The highlighter has no TypeScript of its own.
+        "ts" | "tsx" | "jsx" | "mjs" | "cjs" | "mts" | "cts" | "typescript" => "js",
+        // It finds the others by the ending of their files.
+        "javascript" => "js",
+        "python" | "python3" => "py",
+        "rust" => "rs",
+        "ruby" => "rb",
+        "markdown" => "md",
+        "c++" => "cpp",
+        "haskell" => "hs",
+        "perl" => "pl",
+        "shell" | "console" => "sh",
+        "csharp" => "cs",
+        "golang" => "go",
+        "jsonc" | "json5" => "json",
+        _ => name,
+    }
+}
+
 /// Only matching fences at the start of a file delimit YAML or TOML metadata.
 /// Borrow the inner text and the body; the source, including both fences, stays untouched.
 pub fn split_front_matter(text: &str) -> (Option<&str>, &str) {

@@ -120,7 +120,7 @@ pub struct Tool {
     pub turn: Vec<String>,
     /// Whether [`Answer::Once`] is offered. Some permissions come only for the whole turn.
     pub once: bool,
-    /// Whether the provider can be told what to do instead.
+    /// Whether [`Answer::Deny`] can say what to do instead.
     pub words: bool,
 }
 
@@ -156,7 +156,8 @@ pub enum Answer {
     Once,
     /// Also what [`Tool::turn`] lists, until the turn ends.
     Turn,
-    /// With what to do instead, if the user said so.
+    /// With what to do instead, if the user said so. Codex, Copilot and Gemini take no words with
+    /// a no and get them as the user's next message.
     Deny(Option<String>),
     /// One for each question; an empty one is skipped.
     Picked(Vec<Picked>),
@@ -1045,25 +1046,35 @@ impl Chats {
         self.reconcile(chat)?;
         let tx =
             Transaction::new_unchecked(&self.db, TransactionBehavior::Immediate).map_err(db_err)?;
-        let request: Option<String> = tx
+        let request: Option<(String, String)> = tx
             .query_row(
-                "SELECT a.request FROM chat_asks a JOIN turns t ON t.session=a.session
+                "SELECT a.request,a.session FROM chat_asks a JOIN turns t ON t.session=a.session
                  WHERE a.item=? AND a.chat=? AND a.state='pending' AND t.state='running'",
                 params![item.to_string(), chat.to_string()],
-                |r| r.get(0),
+                |r| Ok((r.get(0)?, r.get(1)?)),
             )
             .optional()
             .map_err(db_err)?;
-        let Some(request) = request else {
+        let Some((request, session)) = request else {
             return Ok(false);
         };
-        let wants = Wants::read(&serde_json::from_str(&request)?).map_err(invalid)?;
-        let said = wants
-            .said(answer)
-            .ok_or_else(|| invalid("Choose one of the answers shown"))?;
+        let request = serde_json::from_str(&request)?;
+        let wants = Wants::read(&request).map_err(invalid)?;
+        let unfit = || invalid("Choose one of the answers shown");
+        let mut said = wants.said(answer).ok_or_else(unfit)?;
+        let mut stored = serde_json::to_string(answer)?;
+        if let Answer::Deny(Some(words)) = answer
+            && codex::hears_apart(&request)
+        {
+            // With the answer or not at all, so that they neither get lost nor go twice.
+            let session = session.parse().map_err(io::Error::other)?;
+            self.say_next(&tx, (chat, session), item, words)?;
+            said = wants.said(&Answer::Deny(None)).ok_or_else(unfit)?;
+            stored = serde_json::to_string(&Answer::Deny(None))?;
+        }
         tx.execute(
             "UPDATE chat_asks SET state='answered',answer=?,said=? WHERE item=?",
-            params![serde_json::to_string(answer)?, said, item.to_string()],
+            params![stored, said, item.to_string()],
         )
         .map_err(db_err)?;
         tx.commit().map_err(db_err)?;

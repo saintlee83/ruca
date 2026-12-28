@@ -119,6 +119,29 @@ pub(super) fn beside() -> io::Result<Option<super::Reader>> {
     Ok(Some(read))
 }
 
+/// The page or the document that the text was copied from.
+#[cfg(windows)]
+pub(super) fn html() -> Option<Vec<u8>> {
+    use clipboard_win::{Clipboard, raw};
+    let format = raw::register_format("HTML Format")?.get();
+    if !raw::is_format_avail(format) {
+        return None;
+    }
+    let _open = Clipboard::new_attempts(3).ok()?;
+    raw::size(format).filter(|size| size.get() <= super::MAX_HTML)?;
+    let mut html = vec![];
+    raw::get_vec(format, &mut html).ok()?;
+    Some(markup(html))
+}
+
+/// Windows has lines about the HTML before it, which name offsets and the address of the page.
+#[cfg(any(windows, test))]
+fn markup(mut html: Vec<u8>) -> Vec<u8> {
+    let start = html.iter().position(|byte| *byte == b'<');
+    html.drain(..start.unwrap_or(html.len()));
+    html
+}
+
 #[cfg(windows)]
 fn picture() -> io::Result<Option<super::Reader>> {
     use clipboard_win::{
@@ -217,6 +240,14 @@ mod tests {
         assert!(load(b"not PNG", Format::Png).is_err());
         let png = include_bytes!("../../../assets/ruca.png");
         assert!(matches!(load(png,Format::Png),Ok(bytes) if bytes==png));
+    }
+
+    #[test]
+    fn the_lines_about_a_page_are_no_part_of_it() {
+        let page =
+            "Version:0.9\r\nStartHTML:0000000105\r\nSourceURL:https://a.test/\r\n<html>a < b";
+        assert_eq!(markup(page.into()), b"<html>a < b");
+        assert!(markup("Version:0.9".into()).is_empty());
     }
 
     #[test]
