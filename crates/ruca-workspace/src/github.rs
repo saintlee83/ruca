@@ -255,21 +255,25 @@ struct RepositoryName {
     full_name: String,
 }
 
-pub fn pulls(path: &Path) -> io::Result<Vec<PullRequest>> {
+/// The open pull requests, the newest 1,000 at most, and whether GitHub has more.
+pub fn pulls(path: &Path) -> io::Result<(Vec<PullRequest>, bool)> {
     pulls_at(&repository(path)?, token(path)?.as_deref())
 }
 
-fn pulls_at(base: &str, token: Option<&str>) -> io::Result<Vec<PullRequest>> {
+fn pulls_at(base: &str, token: Option<&str>) -> io::Result<(Vec<PullRequest>, bool)> {
     let (rows, end) = open_pulls(base, token);
     end?;
-    Ok(rows.into_iter().map(Into::into).collect())
+    // Some of the last page can have been on the one before it too.
+    let more =
+        rows.len() > 900 && !api_pulls(base, token, "?state=open&per_page=100&page=11")?.is_empty();
+    Ok((rows.into_iter().map(Into::into).collect(), more))
 }
 
 /// The open pull requests, and whether these are surely all of them or why the next page was not
 /// read. One closed between two reads moves a row to the page read before, so only a single page is.
 fn open_pulls(base: &str, token: Option<&str>) -> (Vec<ApiPull>, io::Result<bool>) {
     let mut rows: Vec<ApiPull> = Vec::new();
-    // shortcut: the first 1,000 only, say so in the list if a repository has more open.
+    // shortcut: the newest 1,000 only. `pulls` says so, and the sidebar asks for its branches.
     for page in 1..=10 {
         let query = format!("?state=open&per_page=100&page={page}");
         let read = match api_pulls(base, token, &query) {
@@ -685,12 +689,24 @@ mod tests {
         let (rows, requests) = service_test::serve(steps, |origin| {
             pulls_at(&format!("{origin}/repos/acme/repo/pulls"), None)
         });
-        let numbers: Vec<_> = rows.unwrap().iter().map(|row| row.number).collect();
+        let (rows, more) = rows.unwrap();
+        let numbers: Vec<_> = rows.iter().map(|row| row.number).collect();
         assert_eq!(numbers, (1..=103).collect::<Vec<_>>());
+        assert!(!more);
         assert_eq!(
             requests[1].target,
             "/repos/acme/repo/pulls?state=open&per_page=100&page=2"
         );
+        // The list ends at 1,000, and says whether that was all.
+        for (last, expected) in [(1000, false), (1001, true)] {
+            let full = (0..10).map(|n| page(n * 100 + 1..=n * 100 + 100));
+            let (rows, requests) =
+                service_test::serve(full.chain([page(1001..=last)]).collect(), |origin| {
+                    pulls_at(origin, None)
+                });
+            let (rows, more) = rows.unwrap();
+            assert_eq!((rows.len(), more, requests.len()), (1000, expected, 11));
+        }
     }
 
     #[test]

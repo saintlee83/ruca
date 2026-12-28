@@ -83,13 +83,43 @@ fn read(
                     .is_some_and(|base| base.full_name.eq_ignore_ascii_case(repo))
             })
     };
-    let (open, end) = open_pulls(base, token);
+    let (mut open, end) = open_pulls(base, token);
     let all_open = match end {
         Ok(all) => all,
         Err(e) if open.is_empty() => return Err(e),
         // The pages before it still have their cards.
         Err(_) => false,
     };
+    // The list ends at 1,000. Those of the branches here are asked for by name then.
+    if !all_open
+        && open.len() > 900
+        && let Some((owner, _)) = expected.and_then(|repo| repo.split_once('/'))
+    {
+        for branch in branches {
+            if open
+                .iter()
+                .any(|pull| matches(pull) && pull.head.r#ref == *branch)
+            {
+                continue;
+            }
+            let mut asked = reqwest::Url::parse(base).map_err(io::Error::other)?;
+            asked
+                .query_pairs_mut()
+                .append_pair("state", "open")
+                .append_pair("per_page", "100")
+                .append_pair("head", &format!("{owner}:{branch}"));
+            let query = format!("?{}", asked.query().unwrap_or_default());
+            // Without an answer the cards stay as the list has them.
+            let Ok(found) = api_pulls(base, token, &query) else {
+                break;
+            };
+            for pull in found {
+                if open.iter().all(|row| row.number != pull.number) {
+                    open.push(pull);
+                }
+            }
+        }
+    }
     let mut seen = Seen {
         open: open.iter().map(|pull| pull.number).collect(),
         all_open,
@@ -245,6 +275,46 @@ mod tests {
         let (rows, requests) = serve(steps, |base| read(base, None, false, &[], &[]).unwrap());
         assert_eq!(requests.len(), 10);
         assert_eq!((rows.open.len(), rows.seen.all_open), (1000, false));
+    }
+
+    #[test]
+    fn a_branch_whose_pull_request_is_behind_the_end_of_the_list_is_asked_for() {
+        let row = |number, branch: &str| {
+            json!({"title":"Test","number":number,
+                "head":{"ref":branch,"sha":"a","repo":{"full_name":"acme/app"}},
+                "base":{"ref":"main","repo":{"full_name":"acme/app"}}})
+        };
+        let page = |n: u64| {
+            let rows: Vec<_> = (n * 100 + 1..=n * 100 + 100)
+                .map(|n| row(n, &format!("b{n}")))
+                .collect();
+            (200, json!(rows).to_string())
+        };
+        let full = || (0..10).map(page);
+        let branches = ["b7", "old & slow", "none"].map(str::to_owned);
+        let ask = |steps| {
+            serve(steps, |origin| {
+                let base = format!("{origin}/repos/acme/app/pulls");
+                read(&base, None, false, &branches, &[]).unwrap()
+            })
+        };
+        let found = [
+            (200, json!([row(5000, "old & slow")]).to_string()),
+            (200, "[]".into()),
+        ];
+        let (rows, requests) = ask(full().chain(found).collect());
+        // `b7` is in the list.
+        assert_eq!(requests.len(), 12);
+        assert_eq!(
+            requests[10].target,
+            "/repos/acme/app/pulls?state=open&per_page=100&head=acme%3Aold+%26+slow"
+        );
+        assert_eq!(rows.open.len(), 1001);
+        assert_eq!(rows.open[1000].number, 5000);
+        assert!(rows.seen.open.contains(&5000) && !rows.seen.all_open);
+        // One that is refused ends the questions, not the list.
+        let (rows, requests) = ask(full().chain([(403, "{}".into())]).collect());
+        assert_eq!((rows.open.len(), requests.len()), (1000, 11));
     }
 
     #[test]
