@@ -589,10 +589,18 @@ impl Graph {
                 .width_range(240.0..=max)
                 .show_inside(ui, |ui| request = self.details(ui, workspaces));
         } else {
-            egui::TopBottomPanel::bottom(pane)
-                .default_height((ui.available_height() * 0.45).max(100.0))
+            // Its own ID: egui would take the height of the panel beside the list for this one, and
+            // that is all there is.
+            let tall = ui.available_height();
+            egui::TopBottomPanel::bottom(pane.with("below"))
+                .default_height(tall * 0.45)
+                .height_range(20.0..=(tall * 0.6).max(20.0))
                 .resizable(true)
-                .show_inside(ui, |ui| request = self.details(ui, workspaces));
+                .show_inside(ui, |ui| {
+                    // Else it gets as low as the spinner, and stays so.
+                    ui.set_min_height(ui.available_height());
+                    request = self.details(ui, workspaces);
+                });
         }
         let clicked = self.rows(ui, active);
         request = clicked.or(request);

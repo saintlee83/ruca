@@ -68,6 +68,18 @@ fn a_project_moves_past_its_neighbours_by_its_menu() -> io::Result<()> {
     h.run_steps(3);
     assert!(h.query_by_label("Move down").is_none());
     h.get_by_label("Hide from Sidebar");
+    // In a low window the last item is still within reach.
+    h.key_press(egui::Key::Escape);
+    h.set_size(egui::vec2(640.0, 260.0));
+    h.run_steps(4);
+    h.get_by_label("birch").focus();
+    h.run_steps(3);
+    h.key_press_modifiers(egui::Modifiers::SHIFT, egui::Key::F10);
+    h.run_steps(4);
+    h.get_by_label("Remove Project").focus();
+    h.run_steps(6);
+    let last = h.get_by_label("Remove Project").rect();
+    assert!(h.ctx.screen_rect().contains_rect(last), "{last:?}");
     Ok(())
 }
 

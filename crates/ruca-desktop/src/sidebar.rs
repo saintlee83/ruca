@@ -2937,7 +2937,8 @@ impl Desktop {
                 }
                 let mut items = |ui: &mut Ui| {
                     let beside = self.projects_beside(&drawn, index);
-                    if let Some(action) = project_menu(ui, project, &self.groups, beside) {
+                    let menu = |ui: &mut Ui| project_menu(ui, project, &self.groups, beside);
+                    if let Some(action) = controls::menu_entries(ui, 24.0, menu) {
                         project_action = Some((project.clone(), action));
                         ui.close();
                     }
@@ -3337,17 +3338,24 @@ impl Desktop {
                 let (pinned, unread) = meta.map_or((false, false), |m| (m.pinned, m.unread));
                 let status = meta.and_then(|m| m.status.clone()).unwrap_or_default();
                 // Orca's menu, in its order.
-                card.context_menu(|ui| {
+                let menu = |ui: &mut Ui| {
                     let patch = |patch: Patch| Some((w.clone(), patch));
                     if asleep {
                         if ui.button("Wake workspace").clicked() {
-                            if selected {wake=true;} else {open_workspace=Some(w.path.clone());}
+                            if selected {
+                                wake = true;
+                            } else {
+                                open_workspace = Some(w.path.clone());
+                            }
                             ui.close();
                         }
-                    }else{
-                        let plan=self.sleep_plan(&w.path);
-                        if ui.add_enabled(plan.is_some(),egui::Button::new("Sleep")).clicked() {
-                            request_prompt=plan.map(Prompt::Sleep);
+                    } else {
+                        let plan = self.sleep_plan(&w.path);
+                        if ui
+                            .add_enabled(plan.is_some(), egui::Button::new("Sleep"))
+                            .clicked()
+                        {
+                            request_prompt = plan.map(Prompt::Sleep);
                             ui.close();
                         }
                     }
@@ -3515,7 +3523,8 @@ impl Desktop {
                             ui.close();
                         }
                     });
-                });
+                };
+                card.context_menu(|ui| controls::menu_entries(ui, 24.0, menu));
             }
             if let Lane::Project(index) = lane {
                 let project = &self.projects[index];
@@ -4222,10 +4231,9 @@ impl Desktop {
                                 );
                             }
                             if !plan.nested.is_empty() {
-                                quiet(
-                                    ui,
-                                    format!("It contains {} other checkouts.", plan.nested.len()),
-                                );
+                                let (one, many) = ("other checkout", "other checkouts");
+                                let nested = plural(plan.nested.len(), one, many);
+                                quiet(ui, format!("It contains {nested}."));
                             }
                             if !held.unsaved.is_empty() {
                                 quiet(ui, "It has unsaved edits in open tabs.".into());

@@ -255,7 +255,8 @@ pub fn show(ctx: &egui::Context, error: &mut Option<String>, quiet: bool) {
                     if close || beside.is_some() {
                         egui::Sides::new()
                             .shrink_left()
-                            .truncate()
+                            // A title can be all there is, and name what it is about at its end.
+                            .wrap()
                             .show(ui, title, |ui| {
                                 let label = if more.dismissible {
                                     "Dismiss notice"
@@ -313,16 +314,21 @@ pub fn show(ctx: &egui::Context, error: &mut Option<String>, quiet: bool) {
                         let mut button = match &more.quiet {
                             Some((quiet, quiet_key)) => {
                                 let row = egui::Layout::right_to_left(egui::Align::Center);
-                                ui.with_layout(row, |ui| {
-                                    let action =
-                                        crate::controls::primary_button(ui, !more.running, label);
-                                    if crate::controls::ghost_button(ui, !more.running, quiet)
-                                        .clicked()
-                                    {
-                                        clicked(quiet_key);
-                                        done = Some(at);
-                                    }
-                                    action
+                                // By itself the layout takes all the height that is left.
+                                ui.horizontal(|ui| {
+                                    ui.with_layout(row, |ui| {
+                                        let running = more.running;
+                                        let action =
+                                            crate::controls::primary_button(ui, !running, label);
+                                        if crate::controls::ghost_button(ui, !running, quiet)
+                                            .clicked()
+                                        {
+                                            clicked(quiet_key);
+                                            done = Some(at);
+                                        }
+                                        action
+                                    })
+                                    .inner
                                 })
                                 .inner
                             }
@@ -428,6 +434,45 @@ mod tests {
         h.key_press(egui::Key::Enter);
         h.run_steps(3);
         assert!(h.query_by_label("Could not save its source").is_none());
+    }
+
+    #[test]
+    fn a_notice_shows_all_it_says_and_is_no_higher_than_that() {
+        use egui_kittest::{Harness, kittest::Queryable};
+        let mut h = Harness::builder()
+            .with_size(vec2(800., 600.))
+            .build(|ctx| show(ctx, &mut None, false));
+        crate::configure_style(&h.ctx);
+        let long = "The folder with a rather long name is deleted, but not all of its saved output: Permission denied.";
+        let quiet = Some(("Later".to_owned(), "later"));
+        let two = Card {
+            quiet,
+            ..Default::default()
+        };
+        let restart = Some(("Restart".to_owned(), "restart"));
+        let stays = f64::INFINITY;
+        card(
+            &h.ctx,
+            "restart",
+            "Updated",
+            "Start it again.",
+            restart,
+            two,
+            stays,
+        );
+        warning(&h.ctx, long);
+        h.run_steps(4);
+        let rect = |name: &str| h.get_by_label(name).rect();
+        let gap = rect("Restart").top() - rect("Start it again.").bottom();
+        assert!((0.0..12.0).contains(&gap), "{gap}");
+        assert!(rect("Later").right() <= rect("Restart").left());
+        // The reason stands at the end: the title goes on in other rows, beside the button.
+        let title = rect(long);
+        assert!(title.height() > 30.0, "{title:?}");
+        assert!(h.ctx.screen_rect().contains_rect(title));
+        for close in h.query_all_by_label("Close").map(|node| node.rect()) {
+            assert!(!close.intersects(title), "{close:?} is over {title:?}");
+        }
     }
 
     #[test]

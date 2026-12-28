@@ -1083,3 +1083,29 @@ fn changing_selection_or_closing_the_graph_cancels_pending_copy_intent() -> io::
     );
     Ok(())
 }
+
+#[test]
+fn the_details_leave_the_list_its_room_when_the_tab_gets_narrow() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let (mut h, _) = fixture(root.path())?;
+    let beside = h.get_by_label("Open diff").rect();
+    assert!(beside.left() > 700.0, "beside the list: {beside:?}");
+    for height in [600.0, 400.0] {
+        h.set_size(egui::vec2(560.0, height));
+        h.run_steps(6);
+        let details = h.get_by_label("Open diff").rect();
+        // The row says its commit and its author too.
+        let row = h.get_by_label_contains(" Merge subject").rect();
+        assert!(row.bottom() < details.top(), "{row:?} and {details:?}");
+        assert!(details.top() > height * 0.35, "{details:?} of {height}");
+    }
+    // Nor do they shrink to the spinner while another commit is read.
+    let before = h.get_by_label("Open diff").rect();
+    h.get_by_label_contains(" Add side").click();
+    h.run_steps(2);
+    settled(&mut h);
+    h.run_steps(3);
+    let after = h.get_by_label("Open diff").rect();
+    assert_eq!(before.top(), after.top());
+    Ok(())
+}

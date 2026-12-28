@@ -466,6 +466,28 @@ fn the_rail_folds_into_more_what_a_low_window_has_no_room_for() -> io::Result<()
 }
 
 #[test]
+fn the_menu_of_a_workspace_reaches_its_last_item_in_a_low_window() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let mut h = repository(root.path())?;
+    h.state_mut().sidebar_open = true;
+    sized(&mut h, vec2(640.0, 300.0));
+    // The branch in the status bar has this name too.
+    h.query_all_by_label_contains("main")
+        .find(|node| node.rect().left() > crate::rail::WIDTH && node.rect().bottom() < 270.0)
+        .expect("the workspace's card")
+        .focus();
+    h.run_steps(3);
+    h.key_press_modifiers(egui::Modifiers::SHIFT, Key::F10);
+    h.run_steps(4);
+    h.get_by_label("Edit Details…");
+    h.get_by_label_contains("Project Group").focus();
+    h.run_steps(6);
+    let last = h.get_by_label_contains("Project Group").rect();
+    assert!(h.ctx.screen_rect().contains_rect(last), "{last:?}");
+    Ok(())
+}
+
+#[test]
 fn the_launch_dialogs_buttons_stay_apart_and_each_page_starts_at_its_top() -> io::Result<()> {
     let root = tempfile::tempdir()?;
     let mut h = plain(root.path())?;

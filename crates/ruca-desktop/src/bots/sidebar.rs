@@ -504,7 +504,7 @@ impl Desktop {
                     Some(Pressed::Escape) => done = true,
                     None => {}
                 }
-                row.context_menu(|ui| {
+                let menu = |ui: &mut Ui| {
                     if is_picked && picked.len() > 1 {
                         if let Some(ask) = several::menu(ui, p, &picked, &self.settings.bots) {
                             *asked = Some(ask);
@@ -588,7 +588,8 @@ impl Desktop {
                         *asked = Some(Ask::Delete(vec![bot.id]));
                         ui.close();
                     }
-                });
+                };
+                row.context_menu(|ui| controls::menu_entries(ui, 24.0, menu));
                 if item.needs > 0 {
                     ui.horizontal(|ui| {
                         ui.add_space(22.);
