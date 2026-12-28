@@ -95,6 +95,7 @@ pub use git::{
     output_within, set_git_search_path, workspaces,
 };
 pub use import::{ImportReport, ProfileReport};
+pub use setup_imports::jsonc;
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "lowercase")]
