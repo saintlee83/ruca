@@ -240,7 +240,7 @@ fn draw(ctx: &egui::Context, growing: Result<&mut Growing, &str>, top: f32, skip
                     let mut skips = |_: &Block, rect| skip && !clip.intersects(rect);
                     page.show_blocks(ui, cache, &mut growing.blocks, &mut skips)
                 }
-                Err(text) => page.show(ui, cache, text).0,
+                Err(text) => page.show(ui, cache, text),
             }
             .rect
             .size();

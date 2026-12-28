@@ -131,7 +131,7 @@ fn the_file_limit_counts_output_bytes_including_the_mark_and_surrogate_pairs() -
     let root = Dir::open_ambient_dir(tmp.path(), cap_std::ambient_authority())?;
     root.write("text", utf16("ok", true))?;
     let mut doc = Document::open(&root, "text".into())?;
-    doc.text = "A".repeat(MAX_BYTES / 2 - 2);
+    doc.text = "A".repeat(MAX_BYTES / 2 - 2).into();
     doc.text.push('🙂');
     assert!(doc.save(&root).is_err());
     assert_eq!(root.read("text")?, utf16("ok", true));

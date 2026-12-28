@@ -210,7 +210,7 @@ fn a_link_that_is_there_keeps_its_heading_and_other_text() -> io::Result<()> {
         // The second mark is a character of the text.
         let at = before.find('|').unwrap();
         let text = [&before[..at], &before[at + 1..]].concat();
-        h.state_mut().explorer.as_mut().unwrap().documents[1].text = text;
+        h.state_mut().explorer.as_mut().unwrap().documents[1].text = text.into();
         let caret = before[..at].chars().count();
         super::brackets::select(&mut h, "start.md", caret, caret);
         write(&mut h, "ne");
@@ -467,7 +467,7 @@ fn the_headings_of_a_note_are_listed_behind_its_name() -> io::Result<()> {
         // The caret is behind the `#`.
         let at = before.find("#|").unwrap() + 1;
         let text = [&before[..at], &before[at + 1..]].concat();
-        h.state_mut().explorer.as_mut().unwrap().documents[1].text = text;
+        h.state_mut().explorer.as_mut().unwrap().documents[1].text = text.into();
         let caret = before[..at].chars().count();
         super::brackets::select(&mut h, "start.md", caret, caret);
         write(&mut h, typed);

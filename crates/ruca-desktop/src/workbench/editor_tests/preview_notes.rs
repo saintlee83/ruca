@@ -195,6 +195,67 @@ fn preview_note_never_crosses_panes_or_survives_a_stale_document() -> io::Result
     Ok(())
 }
 
+#[test]
+fn preview_note_and_the_place_of_find_stay_when_a_picture_is_written_anew() -> io::Result<()> {
+    let temp = tempfile::tempdir()?;
+    let lines = "A long paragraph here.\n\n".repeat(84);
+    let raw = format!("# Same text\n\n![a](a.gif) ![b](b.gif)\n\n{lines}The needle\n");
+    let mut h = split(
+        temp.path(),
+        [("left.txt", "left"), ("note.md", &raw)],
+        false,
+    )?;
+    let root = h.state().workspace.clone().unwrap();
+    let mut picture = crate::image_decode::fixtures::gif();
+    fs::write(root.join("a.gif"), &picture)?;
+    click_source(&mut h, "note.md");
+    h.state_mut().previews.insert("note.md".into());
+    h.run_steps(4);
+    let mut change = |h: &mut Window| -> io::Result<()> {
+        picture.push(0);
+        fs::write(root.join("a.gif"), &picture)?;
+        // The note itself is put in place anew, too, with the same text.
+        fs::write(root.join("new"), &raw)?;
+        fs::rename(root.join("new"), root.join("note.md"))?;
+        let ctx = h.ctx.clone();
+        h.state_mut().read_again(&ctx);
+        crate::tests::documents_read(h);
+        h.run_steps(3);
+        Ok(())
+    };
+    let start = cursor(&h, "note.md", "Same text", 0, 0);
+    let end = cursor(&h, "note.md", "Same text", 0, 4);
+    drag(&mut h, start, end);
+    shortcut(&mut h);
+    type_text(&mut h, "keep ");
+    change(&mut h)?;
+    type_text(&mut h, "me");
+    h.key_press(Key::Enter);
+    h.run_steps(3);
+    assert_eq!(saved(&h)[0].text, "keep me");
+
+    // Find has shown its match, and the reader has gone elsewhere since.
+    super::preview_find::text_query(&mut h, "needle");
+    let id = editor_view::id(h.state().workspace.as_ref().unwrap(), Path::new("note.md"));
+    let scroll = id.with("preview-scroll");
+    let offset = |h: &Window| h.ctx.data(|d| d.get_temp::<egui::Vec2>(scroll)).unwrap().y;
+    assert!(offset(&h) > 500.0, "{}", offset(&h));
+    let at = preview(&h, "note.md").center();
+    h.input_mut().events.extend([
+        Event::PointerMoved(at),
+        Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point,
+            delta: egui::vec2(0.0, 9000.0),
+            modifiers: Modifiers::NONE,
+        },
+    ]);
+    h.run_steps(30);
+    assert_eq!(offset(&h), 0.0);
+    change(&mut h)?;
+    assert_eq!(offset(&h), 0.0);
+    Ok(())
+}
+
 fn source_cursor(h: &Window, needle: &str) -> Pos2 {
     let text = texts(h)[1];
     let byte = text.find(needle).unwrap();

@@ -41,7 +41,7 @@ pub(super) fn set(h: &mut Window, name: &str, marked: &str) {
     let anchor = anchor
         .split_once('^')
         .map(|(before, _)| before.chars().count());
-    h.state_mut().explorer.as_mut().unwrap().documents[1].text = text;
+    h.state_mut().explorer.as_mut().unwrap().documents[1].text = text.into();
     select(h, name, anchor.unwrap_or(head), head);
 }
 

@@ -64,13 +64,10 @@ impl Map {
         }
         let origin = vec2(bounds.left(), geometry.body_top);
         let button = egui::TextStyle::Button.resolve(ui.style());
-        // Use the unmodified body. A local picture may have replaced its URI
-        // or swallowed line breaks, and section-local reference definitions
-        // can add invisible lines. Neither may change source coordinates.
-        let (_, body) = markdown::split_front_matter(content.source);
+        let (_, body) = content.parsed.split(content.source);
         let open = markdown::page::open_sections(ui.ctx(), page.id);
         let open = |section, asked| page.unfold || open(section, asked);
-        let Projection { blocks, labels } = Projection::new(body, content.first_line, open);
+        let Projection { blocks, labels } = Projection::new(body, content.parsed.first_line, open);
         let mut labels = labels.into_iter();
         let mut runs = vec![];
         let mut controls = vec![];
@@ -243,6 +240,11 @@ struct State {
     drag: Option<Point>,
     selected: Option<Selection>,
     draft: Option<NoteDraft>,
+    /// The editor and its text, until when that waits to be measured after a letter was typed,
+    /// and whether the pointer or a key was used over it since.
+    text: Option<(Id, u64)>,
+    until: f64,
+    used: bool,
 }
 
 fn button(origin: Vec2, at: Point) -> Rect {
@@ -366,10 +368,17 @@ impl Content<'_> {
         if geometry.hide_front || ui.memory(|m| m.top_modal_layer().is_some()) {
             return None;
         }
-        let document = Id::new((id, path, self.source, self.front));
+        let looks = self.parsed.stamp();
+        // Not the pictures: one that changes must not end a note that is being written.
+        let document = Id::new((id, path, looks.0, self.front));
         if state.document != Some(document) || frame.saturating_sub(state.frame) > 1 {
+            let text = (id, looks.0);
+            let typed = |last: (Id, u64)| last.0 == id && last != text;
+            let typed = frame.saturating_sub(state.frame) <= 1 && state.text.is_some_and(typed);
             state = State {
                 document: Some(document),
+                text: Some(text),
+                until: ui.input(|i| if typed { i.time + 0.3 } else { 0.0 }),
                 ..Default::default()
             };
         }
@@ -387,8 +396,7 @@ impl Content<'_> {
                 return None;
             }
             let stamp = Id::new((
-                document,
-                self.text,
+                (document, looks),
                 (page.unfold, markdown::page::sections_stamp(ui.ctx(), id)),
                 bounds.width().to_bits(),
                 ui.min_rect().height().round().to_bits(),
@@ -401,6 +409,22 @@ impl Content<'_> {
                     .filter(|(key, _)| *key == stamp)
                     .map(|(_, map)| map.clone())
             });
+            state.used |= shortcut
+                || ui.input(|i| {
+                    let used = |e: &Event| {
+                        matches!(e, Event::PointerMoved(_) | Event::PointerButton { .. })
+                    };
+                    i.events.iter().any(used)
+                });
+            // While something is typed beside a pointer that only rests over the preview, all of
+            // the document is not measured after every letter.
+            let wait = state.until - ui.input(|i| i.time);
+            if cached.is_none() && !state.used && wait > 0.0 {
+                ui.ctx().request_repaint_after_secs(wait as f32);
+                state.hover = None;
+                ui.data_mut(|d| d.insert_temp(key, state));
+                return None;
+            }
             let map = cached.unwrap_or_else(|| {
                 state.hover = None;
                 Map::measure(ui, page, cache, self, bounds).map(Arc::new)
@@ -441,25 +465,28 @@ impl Content<'_> {
 
 #[test]
 fn preview_note_mismatches_do_not_shift_duplicate_labels_to_another_block() {
+    use crate::document::Text;
+    use markdown::parsed::Parsed;
+    use std::path::Path;
     let ctx = egui::Context::default();
     let _ = ctx.run(Default::default(), |ctx| {
         egui::CentralPanel::default().show(ctx, |ui| {
             let mut cache = CommonMarkCache::default();
-            let source = "same\n\nsecond\n\nsame";
+            let source = Text::from("same\n\nsecond\n\nsame");
             for (index, text) in [
-                source,
-                "same\n\nsame",
-                "same\n\nsecond\n\nchanged",
-                "same\n\nsecond\n\nsame\n\nsame",
+                source.clone(),
+                "same\n\nsame".into(),
+                "same\n\nsecond\n\nchanged".into(),
+                "same\n\nsecond\n\nsame\n\nsame".into(),
             ]
-            .into_iter()
+            .iter()
             .enumerate()
             {
+                let parsed = Parsed::new(text, Path::new("/w"), Path::new("notes.md"), 1);
                 let content = Content {
-                    source,
-                    text,
+                    parsed: &parsed,
+                    source: &source,
                     path: Some("notes.md"),
-                    first_line: 1,
                     front: None,
                     scroll_to: None,
                 };
@@ -478,14 +505,17 @@ fn preview_note_mismatches_do_not_shift_duplicate_labels_to_another_block() {
 
 #[test]
 fn preview_note_drops_the_measured_document_after_leaving_the_preview() {
+    use crate::document::Text;
+    use markdown::parsed::Parsed;
+    use std::path::Path;
     let ctx = egui::Context::default();
     let mut cache = CommonMarkCache::default();
-    let source = "# Heading\n\nSome text";
+    let source = Text::from("# Heading\n\nSome text");
+    let parsed = Parsed::new(&source, Path::new("/w"), Path::new("notes.md"), 1);
     let content = Content {
-        source,
-        text: source,
+        parsed: &parsed,
+        source: &source,
         path: Some("notes.md"),
-        first_line: 1,
         front: None,
         scroll_to: None,
     };

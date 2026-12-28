@@ -1,12 +1,16 @@
 mod encoding;
+mod text;
 use crate::image_decode::Revision;
 use cap_fs_ext::{FollowSymlinks, OpenOptionsFollowExt};
 use cap_std::fs::{Dir, File, OpenOptions};
 use encoding::Format;
 use same_file::Handle;
+use std::cell::Cell;
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::{Duration, Instant};
+pub(crate) use text::Text;
 
 // Laying out a megabyte again after an edit takes about 50 ms in a debug build.
 pub(crate) const MAX_BYTES: usize = 4 * 1024 * 1024;
@@ -42,13 +46,21 @@ impl FileIdentity {
     }
 }
 
+#[cfg(test)]
+thread_local! {
+    /// How often the text of a document was compared with the saved one.
+    pub(crate) static COMPARES: Cell<usize> = const { Cell::new(0) };
+}
+
 pub(crate) const DISK_CONFLICT: &str =
     "This file changed on disk since your edits. Use the banner to compare, reload, or overwrite.";
 
 pub struct Document {
     pub path: PathBuf,
-    pub text: String,
-    saved: String,
+    pub text: Text,
+    saved: Text,
+    /// The stamps of both when they were last compared, and whether they were the same text.
+    compared: Cell<([u64; 2], bool)>,
     /// Keep/Overwrite writes the draft's format, but checks the version
     /// actually reviewed, which may have a different encoding or line ending.
     format: Format,
@@ -58,8 +70,55 @@ pub struct Document {
     pub stale: bool,
     /// Orca's Open anyway: text read past what it could decode, so never written back.
     pub read_only: bool,
-    /// The state of a file opened anyway when it was read.
-    revision: Option<Revision>,
+    /// The state its file was in when it was read, unless it changed at that time.
+    seen: Option<Seen>,
+}
+
+#[derive(Clone, Copy)]
+struct Seen {
+    revision: Revision,
+    /// When this state was first met, and whether the file was read again so much later that
+    /// what is written from now on gets another state.
+    since: Instant,
+    sure: bool,
+}
+
+/// Two writes can carry the same time: some file systems count in steps of up to two seconds.
+const SURE: Duration = Duration::from_millis(if cfg!(test) { 50 } else { 3000 });
+
+/// What it takes to look at a document's file, which is no work for the window's thread.
+pub(crate) struct Look {
+    pub path: PathBuf,
+    /// The file of the document, by which the answer finds back to it.
+    pub identity: Arc<FileIdentity>,
+    read_only: bool,
+    seen: Option<Seen>,
+}
+
+impl Look {
+    /// The file as it is now, or none if it is still as it was, which nobody has to read for.
+    pub(crate) fn run(&self, root: &Dir) -> Option<io::Result<Document>> {
+        let sure = self.seen.filter(|seen| seen.sure);
+        if sure.is_some_and(|seen| self.is_still(root, &seen).unwrap_or(false)) {
+            return None;
+        }
+        let mut found = Document::open_as(root, self.path.clone(), self.read_only);
+        if let Ok(fresh) = &mut found
+            && let (Some(was), Some(now)) = (&self.seen, &mut fresh.seen)
+            && was.revision == now.revision
+            && fresh.identity == self.identity
+        {
+            now.sure = now.since.duration_since(was.since) >= SURE;
+            now.since = was.since;
+        }
+        Some(found)
+    }
+
+    fn is_still(&self, root: &Dir, seen: &Seen) -> io::Result<bool> {
+        let file = regular_file(root, &self.path, false)?;
+        Ok(Revision::of(&file.metadata()?) == seen.revision
+            && FileIdentity::from_file(file.into_std())? == *self.identity)
+    }
 }
 
 pub(crate) fn regular_file(dir: &Dir, path: &Path, writable: bool) -> io::Result<File> {
@@ -96,9 +155,12 @@ fn read_bytes(file: impl Read) -> io::Result<Vec<u8>> {
 
 /// The bytes of a regular file no larger than `limit`, for a viewer.
 pub fn read_file(root: &Dir, path: &Path, limit: usize) -> io::Result<Vec<u8>> {
-    let file = regular_file(root, path, false)?;
+    read_whole(&regular_file(root, path, false)?, limit)
+}
+
+fn read_whole(file: &File, limit: usize) -> io::Result<Vec<u8>> {
     let mut bytes = Vec::new();
-    // A preview asks again on every frame: a file known to be too large is not read for it.
+    // A file known to be too large is not read for that.
     if file.metadata()?.len() <= limit as u64 {
         file.take(limit as u64 + 1).read_to_end(&mut bytes)?;
         if bytes.len() <= limit {
@@ -114,51 +176,90 @@ impl Document {
     }
 
     pub fn open(root: &Dir, path: PathBuf) -> io::Result<Self> {
-        let file = regular_file(root, &path, false)?;
-        let (text, format) = Format::decode(&read_bytes(&file)?)?;
-        let identity = FileIdentity::from_file(file.into_std())?;
-        Ok(Self {
-            path,
-            saved: text.clone(),
-            text,
-            format,
-            disk_format: format,
-            identity: Arc::new(identity),
-            stale: false,
-            read_only: false,
-            revision: None,
-        })
+        Self::read(root, path, false, |file| Format::decode(&read_bytes(file)?))
     }
 
     /// Orca's Open anyway: a file the editor refused, up to 16 MiB, its bytes read as text
     /// as far as they go. It stays read-only: saving would change what could not be read.
     pub fn open_anyway(root: &Dir, path: PathBuf) -> io::Result<Self> {
-        let revision = Revision::read(root, &path);
-        let bytes = read_file(root, &path, 16 * 1024 * 1024)?;
-        let (text, format) = Format::decode(&bytes).unwrap_or_else(|_| {
-            (
-                String::from_utf8_lossy(&bytes).replace('\0', "\u{2400}"),
-                Format::default(),
-            )
-        });
+        Self::read(root, path, true, |file| {
+            let bytes = read_whole(file, 16 * 1024 * 1024)?;
+            Ok(Format::decode(&bytes).unwrap_or_else(|_| {
+                (
+                    String::from_utf8_lossy(&bytes).replace('\0', "\u{2400}"),
+                    Format::default(),
+                )
+            }))
+        })
+    }
+
+    fn read(
+        root: &Dir,
+        path: PathBuf,
+        read_only: bool,
+        decode: impl FnOnce(&File) -> io::Result<(String, Format)>,
+    ) -> io::Result<Self> {
         let file = regular_file(root, &path, false)?;
+        let seen = Seen {
+            since: Instant::now(),
+            revision: Revision::of(&file.metadata()?),
+            sure: false,
+        };
+        let (text, format) = decode(&file)?;
+        // Written to meanwhile, it can be half of the old text and half of the new one.
+        let whole = Revision::of(&file.metadata()?) == seen.revision;
+        let text = Text::from(text);
         Ok(Self {
             path,
             saved: text.clone(),
             text,
+            compared: Cell::new(([0; 2], true)),
             format,
             disk_format: format,
             identity: Arc::new(FileIdentity::from_file(file.into_std())?),
             stale: false,
-            read_only: true,
-            revision,
+            read_only,
+            seen: whole.then_some(seen),
         })
     }
 
-    /// Whether this is a file opened anyway that nobody wrote since. Decoding one can take half
-    /// a second, too long to repeat for every change elsewhere in the workspace.
-    pub(crate) fn untouched(&self, root: &Dir) -> bool {
-        self.revision.is_some() && self.revision == Revision::read(root, &self.path)
+    pub(crate) fn look(&self) -> Look {
+        Look {
+            path: self.path.clone(),
+            identity: self.identity.clone(),
+            read_only: self.read_only,
+            seen: self.seen,
+        }
+    }
+
+    /// Takes in what a [`Look`] found. A document without edits follows the disk; one whose
+    /// file is gone stays as it was.
+    pub(crate) fn take_in(&mut self, found: Option<io::Result<Self>>) {
+        let Some(found) = found else {
+            self.stale = false;
+            return;
+        };
+        let same = found
+            .as_ref()
+            .is_ok_and(|fresh| self.read_only == fresh.read_only && self.same_disk(fresh));
+        if self.dirty() {
+            // Edits over a file that changed: Orca's banner asks what to keep.
+            self.stale = !same;
+        }
+        match found {
+            // A watcher echo must not invalidate a pending Undo on a freshly reloaded document
+            // that has not actually changed.
+            Ok(fresh) if same && !self.stale => self.seen = fresh.seen,
+            Ok(mut fresh) if !self.dirty() => {
+                if *fresh.text == *self.text {
+                    // Another file with the same text, whose stamp others know it by.
+                    std::mem::swap(&mut fresh.text, &mut self.text);
+                    std::mem::swap(&mut fresh.saved, &mut self.saved);
+                }
+                *self = fresh;
+            }
+            _ => {}
+        }
     }
 
     /// Opens a file the way the user chose. One opened `anyway` is an ordinary document as
@@ -201,7 +302,7 @@ impl Document {
     /// Two disk reads must agree on the file, its bytes and its line endings.
     pub(crate) fn same_disk(&self, other: &Self) -> bool {
         self.identity == other.identity
-            && self.saved == other.saved
+            && *self.saved == *other.saved
             && self.disk_format == other.disk_format
     }
 
@@ -211,6 +312,7 @@ impl Document {
         self.disk_format = disk.disk_format;
         self.identity = disk.identity;
         self.saved = disk.saved;
+        self.seen = disk.seen;
         self.stale = false;
     }
 
@@ -225,12 +327,22 @@ impl Document {
     }
 
     pub fn discard(&mut self) {
-        self.text.clone_from(&self.saved);
+        self.text = self.saved.clone();
         self.format = self.disk_format;
     }
 
     pub fn dirty(&self) -> bool {
-        self.text != self.saved || self.format != self.disk_format
+        let stamps = [self.text.stamp(), self.saved.stamp()];
+        let (compared, mut same) = self.compared.get();
+        if compared != stamps {
+            same = stamps[0] == stamps[1] || {
+                #[cfg(test)]
+                COMPARES.with(|count| count.set(count.get() + 1));
+                *self.text == *self.saved
+            };
+            self.compared.set((stamps, same));
+        }
+        !same || self.format != self.disk_format
     }
 
     /// Orca's save options: a newline the text ends with, and the line endings it is written
@@ -256,7 +368,7 @@ impl Document {
         if formatted.is_some() {
             self.check_save(root)?;
         }
-        let original = formatted.map(|text| std::mem::replace(&mut self.text, text));
+        let original = formatted.map(|text| std::mem::replace(&mut self.text, text.into()));
         let (before, ending) = (self.text.len(), self.format.crlf);
         if self.dirty() {
             self.prepare(final_newline, crlf);
@@ -355,7 +467,8 @@ impl Document {
         })?;
         self.identity = Arc::new(identity);
         self.disk_format = self.format;
-        self.saved.clone_from(&self.text);
+        self.saved = self.text.clone();
+        self.seen = None;
         self.stale = false;
         Ok(())
     }
@@ -363,6 +476,8 @@ impl Document {
 
 #[cfg(test)]
 mod tests {
+    mod edits;
+    mod looks;
     mod utf16;
     use super::*;
     use std::fs;

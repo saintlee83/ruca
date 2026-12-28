@@ -768,7 +768,7 @@ fn names_that_are_two_files_on_the_disk_open_twice_and_have_their_own_marks() ->
     assert!(
         tree.documents
             .iter()
-            .all(|doc| Path::new(&doc.text) == doc.path)
+            .all(|doc| Path::new(&*doc.text) == doc.path)
     );
     Ok(())
 }

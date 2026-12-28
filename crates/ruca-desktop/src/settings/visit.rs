@@ -539,7 +539,7 @@ mod tests {
         h.input_mut().events.push(egui::Event::Text("복귀".into()));
         h.run_steps(2);
         let doc = &h.state().explorer.as_ref().unwrap().documents[0];
-        assert!(doc.text.contains("표시복귀"), "{}", doc.text);
+        assert!(doc.text.contains("표시복귀"), "{:?}", doc.text);
         Ok(())
     }
 }

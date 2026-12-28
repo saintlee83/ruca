@@ -12,6 +12,7 @@ use super::{
     Path, egui,
     note_links::{NoteIndex, Offer},
 };
+use crate::document::Text;
 use egui::{
     Context, Event, EventFilter, Id, ImeEvent, Key, TextEdit, Ui,
     text::{CCursor, CCursorRange},
@@ -151,7 +152,7 @@ fn copied_line() -> Id {
 
 /// Does the keys of this frame that are not left to the field. Tells whether one was an edit.
 /// Of a text that is `read_only` they can only copy and select.
-pub(super) fn keys(ui: &mut Ui, id: Id, path: &Path, text: &mut String, read_only: bool) -> bool {
+pub(super) fn keys(ui: &mut Ui, id: Id, path: &Path, text: &mut Text, read_only: bool) -> bool {
     let kept = id.with("typing");
     let state = ui.data_mut(|d| d.remove_temp::<State>(kept));
     // Behind a dialog the keys are the dialog's, whose Enter must not be lost.

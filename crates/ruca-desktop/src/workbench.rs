@@ -2788,7 +2788,7 @@ impl Desktop {
             && self
                 .workspace
                 .as_deref()
-                .is_some_and(|root| changes_mode::available(root, doc, untitled));
+                .is_some_and(|root| changes_mode::available(ui.ctx(), root, doc, untitled));
         if !allowed && let Some(tabs) = tabs.as_deref_mut() {
             tabs.changes.remove(&doc.path);
         }
@@ -2966,7 +2966,7 @@ impl Desktop {
                                 let source = crate::markdown::pdf::Source {
                                     root: root.clone(),
                                     path: doc.path.clone(),
-                                    text: doc.text.clone(),
+                                    text: doc.text.to_string(),
                                     front: front_visible,
                                 };
                                 crate::picker::pdf(ui.ctx(), source);
@@ -3157,12 +3157,13 @@ impl Desktop {
         }
         if markdown && !changes && (preview || side || toc > 0.0) {
             let path = doc.path.clone();
-            let (front, body) = crate::markdown::split_front_matter(&doc.text);
-            let first_line = doc.text[..doc.text.len() - body.len()].lines().count() + 1;
+            let root = self.workspace.clone().unwrap_or_default();
+            let parsed = crate::markdown::parsed::kept(ui.ctx(), id, &doc.text, &root, &doc.path);
+            let (front, _) = parsed.split(&doc.text);
             let front = front.filter(|_| front_visible);
             let dir = path.parent().map(Path::to_owned).unwrap_or_default();
             if toc > 0.0 {
-                let found = crate::markdown::sections(body, first_line);
+                let found = &parsed.sections;
                 let mut list = |ui: &mut Ui| {
                     // The panel keeps its width, as Orca's does, for the fold to open to.
                     ui.set_min_width(ui.available_width());
@@ -3220,29 +3221,18 @@ impl Desktop {
                 }
             }
             if preview || side {
-                let root = self.workspace.clone().unwrap_or_default();
-                let shown = crate::markdown::with_pictures(
-                    ui.ctx(),
-                    body,
-                    &root,
-                    &dir,
-                    &mut self.md_images,
-                    |picture| {
-                        let revision = crate::image_decode::Revision::read(&explorer.root, picture);
-                        Some((explorer.picture(picture).ok()?, revision))
-                    },
-                );
-                let notes = shown
-                    .contains("[[")
-                    .then(|| self.note_index.get(ui.ctx(), &root));
+                parsed.give_pictures(ui.ctx(), &mut self.md_images, |picture| {
+                    let revision = crate::image_decode::Revision::read(&explorer.root, picture);
+                    Some((explorer.picture(picture).ok()?, revision))
+                });
+                let notes = parsed.notes.then(|| self.note_index.get(ui.ctx(), &root));
                 crate::markdown::notes::share(ui.ctx(), notes.flatten());
                 let scroll_to = view.md_scroll_to.take();
                 let cache = &mut self.markdown;
                 let content = preview_find::Content {
-                    text: &shown,
+                    parsed: &parsed,
                     source: &doc.text,
                     path: markdown_notes::path(&path, !untitled),
-                    first_line,
                     front,
                     scroll_to,
                 };
@@ -3291,7 +3281,7 @@ impl Desktop {
         };
         let mut kept = text_layout::Kept::load(ui.ctx(), id);
         // What is known of the text, unless something but the text field changed it since.
-        let known = kept.layout.as_ref().filter(|l| l.text() == doc.text);
+        let known = kept.layout.as_ref().filter(|l| l.text() == *doc.text);
         // The find bar changes the text before it is laid out, and names what to show.
         let editor_keys::Shown {
             mut found,

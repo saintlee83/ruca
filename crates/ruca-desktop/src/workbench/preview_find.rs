@@ -7,6 +7,7 @@ use super::{Icon, controls, editor_view, egui, theme};
 use crate::markdown::{
     self,
     page::{Page, Site},
+    parsed::Parsed,
 };
 use egui::{
     Context, Id, Key, Modifiers, TextEdit, Ui, Vec2,
@@ -16,11 +17,12 @@ use egui_commonmark::CommonMarkCache;
 use layout::{Hits, Reading};
 
 pub(super) struct Content<'a> {
-    pub text: &'a str,
+    pub parsed: &'a Parsed,
+    /// The whole text that it is of.
     pub source: &'a str,
     pub path: Option<&'a str>,
+    /// The front matter, unless it is hidden.
     pub front: Option<&'a str>,
-    pub first_line: usize,
     pub scroll_to: Option<usize>,
 }
 
@@ -267,8 +269,7 @@ impl Content<'_> {
                             ui,
                             page,
                             cache,
-                            self.text,
-                            self.first_line,
+                            self.parsed,
                             self.front,
                             self.scroll_to,
                         );

@@ -3699,6 +3699,7 @@ impl Desktop {
         let attached = self.folder_tools.watches(root);
         let changed: Vec<_> = attached.filter(|(_, watch)| watch.take()).collect();
         if workspace_changed || !changed.is_empty() {
+            watch::ask_again(ctx);
             self.watched_at = std::time::Instant::now();
         }
         for (path, _) in changed {
@@ -3710,12 +3711,24 @@ impl Desktop {
     }
 
     fn read_again(&mut self, ctx: &egui::Context) {
+        watch::ask_again(ctx);
         self.review.invalidate();
         self.note_index.changed();
         self.blame.again();
         self.refresh_pictures(ctx);
         if let Some(explorer) = &mut self.explorer {
             explorer.refresh();
+        }
+    }
+
+    /// Keeps the open documents to what is on disk. Called again once all is drawn, for what a
+    /// frame asked for: nothing else may bring another one.
+    fn poll_documents(&mut self, ctx: &egui::Context) {
+        // Windows does not delete a folder while a file in it is read.
+        if !(cfg!(windows) && self.deleting_worktree())
+            && let Some(explorer) = &mut self.explorer
+        {
+            explorer.poll_documents(ctx);
         }
     }
 
@@ -3850,6 +3863,7 @@ impl Desktop {
             // Git may have failed for the lack of a helper that it finds now.
             self.read_again(ctx);
         }
+        self.poll_documents(ctx);
         self.poll_sessions(ctx);
         self.poll_transcript_chat(ctx);
         // After the look at the terminals, which tells whether one is at work.
@@ -4026,6 +4040,7 @@ impl Desktop {
             }
             image.seen == pass
         });
+        self.poll_documents(ctx);
         self.disk_change_dialog(ctx);
         self.history_dialog(ctx);
         self.review.base_dialog(
@@ -4222,13 +4237,29 @@ mod tests {
 
     /// The tree in view is read off the UI thread: keeps drawing until it shows what is there.
     pub(super) fn tree_read(harness: &mut egui_kittest::Harness<'_, Desktop>) {
+        read(harness, |explorer| {
+            explorer.settled() && explorer.looked_at()
+        });
+    }
+
+    /// The same for the open documents alone, as the tree is only read while it is shown.
+    pub(super) fn documents_read(harness: &mut egui_kittest::Harness<'_, Desktop>) {
+        read(harness, explorer::Explorer::looked_at);
+    }
+
+    fn read(
+        harness: &mut egui_kittest::Harness<'_, Desktop>,
+        done: fn(&explorer::Explorer) -> bool,
+    ) {
         let until = std::time::Instant::now() + std::time::Duration::from_secs(90);
         harness.run_steps(2);
-        while !harness.state().explorer.as_ref().unwrap().settled() {
-            assert!(std::time::Instant::now() < until, "the tree was never read");
+        while !done(harness.state().explorer.as_ref().unwrap()) {
+            assert!(std::time::Instant::now() < until, "nothing was read");
             std::thread::sleep(std::time::Duration::from_millis(5));
             harness.run_steps(2);
         }
+        // The answer may have come once the frame was drawn.
+        harness.step();
     }
 
     /// A project's settings are saved off the UI thread.

@@ -15,6 +15,43 @@ const LOOK_EVERY: Duration = Duration::from_secs(if cfg!(test) { 1 } else { 15 }
 /// The pause after a look is at least this many times as long as the look took, so that a
 /// large repository costs little.
 const LOOK_REST: u32 = if cfg!(test) { 1 } else { 50 };
+/// Git needs minutes for a large repository on a network folder. One that hangs is given up.
+const GIT_LIMIT: Duration = Duration::from_secs(600);
+
+/// What was asked of the disk while a frame was drawn, by how many changes were noticed until
+/// then. An answer that no frame needs any more is gone with the next one.
+type Known = egui::cache::FramePublisher<(usize, &'static str, PathBuf), bool>;
+
+fn changes() -> egui::Id {
+    egui::Id::new("changes-on-disk")
+}
+
+#[cfg(test)]
+thread_local!(pub static ASKED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) });
+
+/// What `ask` says of `path`, asked again only once something changed on disk: a folder on the
+/// network can take long to answer, and the window waits for it. `what` names the question.
+pub fn known(
+    ctx: &egui::Context,
+    what: &'static str,
+    path: PathBuf,
+    ask: impl FnOnce(&Path) -> bool,
+) -> bool {
+    let key = (ctx.data(|d| d.get_temp(changes()).unwrap_or(0)), what, path);
+    let known = ctx.memory_mut(|m| m.caches.cache::<Known>().get(&key).copied());
+    let answer = known.unwrap_or_else(|| {
+        #[cfg(test)]
+        ASKED.set(ASKED.get() + 1);
+        ask(&key.2)
+    });
+    ctx.memory_mut(|m| m.caches.cache::<Known>().set(key, answer));
+    answer
+}
+
+/// Has everything asked again that is [`known`].
+pub fn ask_again(ctx: &egui::Context) {
+    ctx.data_mut(|d| *d.get_temp_mut_or(changes(), 0usize) += 1);
+}
 
 /// Where Git keeps what belongs to a linked worktree outside of it: the directory with its
 /// index and HEAD, and the branches of the repository it is linked to. A stage or a commit
@@ -51,18 +88,20 @@ struct Seen {
 impl Seen {
     fn look(root: &Path, shown: Vec<PathBuf>) -> Self {
         let (at, started) = (SystemTime::now(), Instant::now());
-        // shortcut: a list over 1 MiB counts as empty, read it as a stream if that ever matters.
+        // However long the list is: one taken for empty would hide what changes later.
         let git = sparse::comparing(root).and_then(|mut git| {
-            sparse::read(git.args([
+            git.args([
                 "status",
                 "--porcelain=v2",
                 "--branch",
                 "--no-renames",
                 "--untracked-files=normal",
                 "-z",
-            ]))
+            ]);
+            ruca_workspace::output_within(&mut git, GIT_LIMIT)
         });
-        let git = git.map_or_else(|_| vec![], |(ok, list)| if ok { list } else { vec![] });
+        let git = git.ok().filter(|out| out.status.success());
+        let git = git.map_or_else(Vec::new, |out| out.stdout);
         // A file that Git lists as changed can change again without a change in the list.
         let changed = git.split(|b| *b == 0).filter_map(|row| {
             let fields = match *row.first()? {
@@ -214,6 +253,27 @@ impl Watch {
 mod tests {
     use super::*;
 
+    #[test]
+    fn the_disk_is_asked_once_for_each_change() {
+        let ctx = egui::Context::default();
+        let frame = |paths: &[&str], answer: bool| {
+            ASKED.set(0);
+            let mut said = vec![];
+            let _ = ctx.run(egui::RawInput::default(), |ctx| {
+                let known = |path: &&str| known(ctx, "file", path.into(), |_| answer);
+                said = paths.iter().map(known).collect();
+            });
+            (said, ASKED.get())
+        };
+        assert_eq!(frame(&["a", "b"], false), (vec![false; 2], 2));
+        assert_eq!(frame(&["a", "b"], true), (vec![false; 2], 0));
+        ask_again(&ctx);
+        assert_eq!(frame(&["a", "b"], true), (vec![true; 2], 2));
+        // What nobody asked for in a frame is forgotten, and asked again.
+        assert_eq!(frame(&["a"], false), (vec![true], 0));
+        assert_eq!(frame(&["a", "b"], false), (vec![true, false], 1));
+    }
+
     /// Whether the system tells of what `change` does. A busy macOS can leave a watch without
     /// any notice for minutes, so a new one gets another chance.
     fn told(root: &Path, mut change: impl FnMut(usize)) -> bool {
@@ -296,6 +356,27 @@ mod tests {
         assert!(watch.looking.is_none());
         watch.next_look = Instant::now() + Duration::from_secs(3600);
         assert!(looked(&ctx, &mut watch, &shown), "a new file");
+        Ok(())
+    }
+
+    #[test]
+    fn a_change_is_seen_however_many_there_are_already() -> std::io::Result<()> {
+        let root = tempfile::tempdir()?;
+        let git = std::process::Command::new("git")
+            .args(["init", "-q"])
+            .current_dir(root.path())
+            .output()?;
+        assert!(git.status.success());
+        // Git lists each of these by its whole name.
+        for number in 0..5_900 {
+            let name = format!("{number:04}{}", "n".repeat(180));
+            std::fs::write(root.path().join(name), "")?;
+        }
+        let before = Seen::look(root.path(), vec![]);
+        assert!(before.git.len() > 1024 * 1024, "{}", before.git.len());
+        assert!(!Seen::look(root.path(), vec![]).differs(&before));
+        std::fs::write(root.path().join("one more"), "")?;
+        assert!(Seen::look(root.path(), vec![]).differs(&before));
         Ok(())
     }
 

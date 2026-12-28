@@ -653,7 +653,7 @@ mod tests {
         for name in ["one", "two", "three"] {
             fs::write(root.join(name), "original\n")?;
             explorer.preview(name.into())?;
-            explorer.documents[explorer.active].text = format!("{name}\nedited");
+            explorer.documents[explorer.active].text = format!("{name}\nedited").into();
         }
         explorer.active = 1;
         assert!(app.save_file(&egui::Context::default()));

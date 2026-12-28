@@ -62,23 +62,27 @@ impl Page {
         self.site != Site::Elsewhere && !ui.is_enabled()
     }
 
-    /// Draws `text`, and tells how many sections it has that open and close.
-    pub(crate) fn show(
-        self,
-        ui: &mut Ui,
-        cache: &mut CommonMarkCache,
-        text: &str,
-    ) -> (Response, usize) {
+    pub(crate) fn show(self, ui: &mut Ui, cache: &mut CommonMarkCache, text: &str) -> Response {
         let events = if self.site == Site::Workspace {
             super::events(text)
         } else {
             super::plain_events(text)
         };
-        let sections = events.iter().filter_map(|(e, _)| html::section(e)).count();
-        let shown = self.draw(ui, cache, |viewer, ui, cache| {
+        self.show_events(ui, cache, events, 0)
+    }
+
+    /// Draws a part of a document. `tables` is how many stand before it: a table keeps the
+    /// widths of its columns under its number.
+    pub(super) fn show_events(
+        self,
+        ui: &mut Ui,
+        cache: &mut CommonMarkCache,
+        events: html::Events,
+        tables: usize,
+    ) -> Response {
+        self.draw(ui, cache, tables, |viewer, ui, cache| {
             viewer.show_events(ui, cache, events).response
-        });
-        (shown, sections)
+        })
     }
 
     /// Draws a document that is known by its blocks: see [`CommonMarkViewer::show_blocks`].
@@ -89,7 +93,7 @@ impl Page {
         blocks: &mut [Block],
         skips: &mut dyn FnMut(&Block, Rect) -> bool,
     ) -> Response {
-        self.draw(ui, cache, |viewer, ui, cache| {
+        self.draw(ui, cache, 0, |viewer, ui, cache| {
             viewer.show_blocks(ui, cache, blocks, skips).response
         })
     }
@@ -98,12 +102,15 @@ impl Page {
         self,
         ui: &mut Ui,
         cache: &mut CommonMarkCache,
+        tables: usize,
         show: impl FnOnce(CommonMarkViewer, &mut Ui, &mut CommonMarkCache) -> Response,
     ) -> Response {
         cache.render_image = Some(pictures::show);
         cache.render_details = Some(section);
         let info = egui::UiStackInfo::default().with_tag_value(TAG, self);
-        let scope = egui::UiBuilder::new().ui_stack_info(info);
+        let scope = egui::UiBuilder::new()
+            .id_salt(("markdown-tables", tables))
+            .ui_stack_info(info);
         let viewer = CommonMarkViewer::new().explicit_image_uri_scheme(true);
         ui.scope_builder(scope, |ui| show(viewer, ui, cache)).inner
     }

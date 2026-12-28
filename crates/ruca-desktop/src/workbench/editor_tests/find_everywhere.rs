@@ -122,7 +122,7 @@ fn settle(h: &mut Window, label: &str) {
 fn the_keys_of_find_open_and_step_the_search_of_a_diff_in_front() -> io::Result<()> {
     let temp = tempfile::tempdir()?;
     let mut h = diff(temp.path())?;
-    assert!(h.state().palette_lists(Command::Find));
+    assert!(h.state().palette_lists(&h.ctx, Command::Find));
     command(&mut h, Key::F);
     type_text(&mut h, "only");
     settle(&mut h, "2 found");
@@ -224,9 +224,9 @@ fn the_page_of_all_changes_and_the_graph_have_the_key_as_well() -> io::Result<()
         tabs.reveal(tab);
     };
     show(&mut h, Tab::Changes);
-    assert!(!h.state().palette_lists(Command::Find));
+    assert!(!h.state().palette_lists(&h.ctx, Command::Find));
     wait(&mut h, "Mark right.txt as viewed");
-    assert!(h.state().palette_lists(Command::Find));
+    assert!(h.state().palette_lists(&h.ctx, Command::Find));
     command(&mut h, Key::F);
     type_text(&mut h, "disk");
     settle(&mut h, "1 found");

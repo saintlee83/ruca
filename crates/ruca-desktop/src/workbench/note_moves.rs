@@ -280,7 +280,7 @@ fn write(root: &Dir, change: &Change) -> Result<Option<Entries>, String> {
     if doc.text != change.before {
         return Err("It changed meanwhile.".to_owned());
     }
-    doc.text.clone_from(&change.after.text);
+    doc.text = change.after.text.as_str().into();
     doc.save(root).map_err(|e| match doc.stale {
         true => "It changed meanwhile.".to_owned(),
         false => e.to_string(),
@@ -558,7 +558,7 @@ impl Desktop {
             root: explorer.root.clone(),
             workspace: workspace.clone(),
             drafts: drafts
-                .map(|doc| (doc.path.clone(), doc.text.clone()))
+                .map(|doc| (doc.path.clone(), doc.text.to_string()))
                 .collect(),
             stop: stop.clone(),
         };
@@ -692,7 +692,7 @@ impl Desktop {
             match open.find(|doc| doc.path == change.path && doc.dirty()) {
                 None => files.push(change),
                 Some(doc) if doc.text == change.before => {
-                    doc.text.clone_from(&change.after.text);
+                    doc.text = change.after.text.as_str().into();
                     drafts.push((change, Ok(None)));
                 }
                 Some(_) => drafts.push((change, Err("It was edited meanwhile.".to_owned()))),
