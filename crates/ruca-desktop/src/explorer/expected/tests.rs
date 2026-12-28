@@ -84,3 +84,32 @@ fn a_file_that_waits_counts_as_open() -> io::Result<()> {
     assert!(e.close_saved("gone 0".as_ref()));
     e.preview("new".into())
 }
+
+#[test]
+fn kept_text_that_waits_counts_as_unsaved_edits() -> io::Result<()> {
+    let temp = tempfile::tempdir()?;
+    fs::create_dir(temp.path().join("dir"))?;
+    fs::write(temp.path().join("dir/file"), "text")?;
+    let mut e = Explorer::open(temp.path())?;
+    let path = Path::new("dir/file");
+    e.preview(path.into())?;
+    e.documents[0].text = "typed".into();
+    let kept = e.documents[0].keep(temp.path(), "one".into(), vec![]);
+    let kept = Arc::new(kept.unwrap());
+    // Read beside the frames, opened by the user, or closed by the user before it was there.
+    for way in 0..3 {
+        e.documents.clear();
+        e.expect_kept(path.into(), kept.clone());
+        e.expect(path.into());
+        assert!(e.removable(Path::new("dir")).is_err());
+        match way {
+            0 => settle(&mut e),
+            1 => e.preview(path.into())?,
+            _ => assert!(!e.close_saved(path)),
+        }
+        assert_eq!(open(&e), [("dir/file", "typed")]);
+        assert!(e.documents[0].dirty() && !e.documents[0].stale);
+        assert!(!e.expects(path));
+    }
+    Ok(())
+}

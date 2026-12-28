@@ -77,7 +77,7 @@ pub struct Explorer {
     pub(crate) id: copy::Identity,
     scope: sparse::Scope,
     /// The workspace's folder, where Git is asked what it ignores.
-    path: PathBuf,
+    pub(crate) path: PathBuf,
     /// Orca's file explorer options: Git-ignored entries left out, and symlinked folders
     /// opened when they lead to a folder inside the workspace.
     hide_ignored: bool,
@@ -701,6 +701,11 @@ impl Explorer {
         self.due.insert(PathBuf::new());
     }
 
+    /// Has the file of an open document looked at beside the frames.
+    pub(crate) fn look_at(&mut self, path: PathBuf) {
+        self.looks.insert(path);
+    }
+
     /// An open document as it is now, without waiting for the next refresh.
     pub(crate) fn current(&mut self, path: &Path) -> Option<&Document> {
         let doc = self.documents.iter_mut().find(|doc| doc.path == path)?;
@@ -874,6 +879,7 @@ impl Explorer {
             .documents
             .iter()
             .any(|d| d.dirty() && d.path.starts_with(path))
+            || self.waits_unsaved(path)
         {
             return Err(io::Error::other(
                 "Save or discard your edits inside it first.",
@@ -943,10 +949,8 @@ impl Explorer {
             self.active = i;
             return Ok(false);
         }
-        if self.expects(&path) {
-            let doc = Document::open_as(&self.root, path.clone(), read_only)?;
-            self.expect_no_more(|file| file == path);
-            self.documents.push(doc);
+        if let Some(doc) = self.take_waiting(&path, read_only) {
+            self.documents.push(doc?);
             self.active = self.documents.len() - 1;
             return Ok(false);
         }
@@ -983,6 +987,9 @@ impl Explorer {
 
     /// Closes the document at `path` unless it has unsaved edits. Reports whether it closed.
     pub fn close_saved(&mut self, path: &Path) -> bool {
+        if self.waits_unsaved(path) {
+            self.open_expected(path);
+        }
         if self.expect_no_more(|file| file == path) {
             return true;
         }

@@ -77,8 +77,8 @@ struct Worker {
     project: Project,
     /// The sessions of each workspace's terminal tabs, which stop with it.
     shown: BTreeMap<PathBuf, Vec<Uuid>>,
-    /// The worktree whose editor holds unsaved edits.
-    unsaved: Option<PathBuf>,
+    /// The worktrees with unsaved edits, in the editor or kept from an earlier visit.
+    unsaved: Vec<PathBuf>,
     /// The archive script to run in each worktree before it goes.
     script: Option<String>,
     watch: Arc<Watch>,
@@ -166,7 +166,7 @@ impl Worker {
         if !same(&now, plan) || was != now.children {
             return Err(changed(path, CHANGED));
         }
-        if !now.removable_without_children || self.unsaved.as_ref() == Some(path) {
+        if !now.removable_without_children || self.unsaved.contains(path) {
             return Err(io::Error::other(
                 "It cannot go as it is: it holds uncommitted, ignored or unsaved work, is locked, pinned or on no branch, or holds submodules or other checkouts. Resolve it, then delete again.",
             ));
@@ -181,7 +181,7 @@ impl Worker {
         for shown in below {
             let child = &shown.workspace.path;
             let now = self.store.preview_removal(&self.project, child)?;
-            if !now.removable_without_children || self.unsaved.as_ref() == Some(child) {
+            if !now.removable_without_children || self.unsaved.contains(child) {
                 return Err(io::Error::other(format!(
                     "{} cannot go as it is: it holds uncommitted, ignored or unsaved work, is locked, pinned or on no branch, or holds submodules or other checkouts. Resolve it, then delete again.",
                     child.display()
@@ -336,7 +336,7 @@ impl Desktop {
         mut along: Box<Along>,
     ) -> io::Result<()> {
         let path = plan.workspace.path.clone();
-        if children.is_none() && self.unsaved_in(&path) {
+        if children.is_none() && self.unsaved_workspaces().contains(&path) {
             self.prompt = Some(Prompt::Delete(plan, None, along));
             return Err(io::Error::other(
                 "Save or discard your edits in this worktree first.",
@@ -359,7 +359,7 @@ impl Desktop {
                 .keys()
                 .map(|path| (path.clone(), self.held_in(path).terminals))
                 .collect(),
-            unsaved: self.workspace.clone().filter(|_| self.has_edits()),
+            unsaved: self.unsaved_workspaces(),
             below: None,
             gone: vec![],
         };

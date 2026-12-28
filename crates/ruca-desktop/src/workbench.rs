@@ -2931,17 +2931,21 @@ impl Desktop {
                         }
                     });
                     let state = if doc.read_only {
-                        Some("Read-only")
+                        Some(("Read-only", String::new()))
                     } else if self.note_pictures.saving_into(&doc.path) {
-                        Some("Saving picture…")
+                        Some(("Saving picture…", String::new()))
                     } else {
-                        doc.dirty().then_some("Unsaved")
+                        let workspace = self.workspace.as_deref().filter(|_| doc.dirty());
+                        workspace.map(|workspace| self.unsaved_files.mark(workspace, doc))
                     };
-                    if let Some(state) = state {
-                        ui.add(
+                    if let Some((state, hint)) = state {
+                        let state = ui.add(
                             Label::new(RichText::new(state).size(12.0).color(p.foreground))
                                 .selectable(false),
                         );
+                        if !hint.is_empty() {
+                            state.on_hover_text(hint);
+                        }
                     }
                     path.id
                 })

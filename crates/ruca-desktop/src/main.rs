@@ -90,6 +90,7 @@ mod terminal_themes;
 mod text_menu;
 mod theme;
 mod toast;
+mod unsaved_files;
 mod unsent;
 mod updates;
 mod watch;
@@ -1043,6 +1044,7 @@ struct Desktop {
     chat_naming: chat::naming::Naming,
     workspace_naming: creation::naming::Naming,
     chat_text: chat::drafts::Window,
+    unsaved_files: unsaved_files::Keeper,
     history: terminal_session::History,
     session_starts: Vec<Launch>,
     /// The agents the menus offer, and every agent found installed.
@@ -1325,6 +1327,7 @@ impl Desktop {
         let mut settings = saved.settings.clone();
         let keybindings =
             shortcuts::Keybindings::open(store.profile_dir(), &mut settings.shortcuts);
+        let unsaved_files = unsaved_files::Keeper::new(store.profile_dir());
         let mut app = Self {
             sessions,
             store,
@@ -1435,6 +1438,7 @@ impl Desktop {
             chat_naming: Default::default(),
             workspace_naming: Default::default(),
             chat_text: Default::default(),
+            unsaved_files,
             history: terminal_session::History::default(),
             session_starts: Vec::new(),
             agents: offered(&installed_agents, &agent_preferences),
@@ -1691,7 +1695,7 @@ impl Desktop {
             (listing.workspaces, listing.archived) = rows;
             listing.metadata = metadata;
         }
-        let shown = self.explorer.take();
+        let shown = self.leave_files();
         self.error = None;
         let Some(project) = &self.project else { return };
         let known = self.listings.get(&project.path).filter(|row| {
@@ -1748,7 +1752,7 @@ impl Desktop {
 
     fn select_workspace(&mut self, path: PathBuf) {
         if !self.vanishes(&path) {
-            let shown = self.explorer.take();
+            let shown = self.leave_files();
             self.open_workspace(path, shown);
         }
     }
@@ -1787,6 +1791,7 @@ impl Desktop {
                 if let Some(shown) = shown {
                     explorer.go_on(shown);
                 }
+                self.unsaved_files.bring_back(&mut explorer);
                 self.error = None;
                 Some(explorer)
             }
@@ -4102,6 +4107,7 @@ impl Desktop {
         self.finish_trash();
         self.move_region(ctx);
         self.note_moves_frame(ctx);
+        self.keep_unsaved_files(ctx);
         focus::finish(ctx, self.app_menu.is_open(ctx));
         // At most once a second: a sidebar drag changes the state on every frame. A window
         // about to close has no later frame to save in.
@@ -4143,6 +4149,7 @@ impl eframe::App for Desktop {
         self.finish_conflicts();
         self.end_creation();
         self.end_provision();
+        self.finish_unsaved_files();
         self.end_saves(sidebar::END_LIMIT);
         self.finish_window_writes();
         #[cfg(unix)]

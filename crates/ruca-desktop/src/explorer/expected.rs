@@ -3,7 +3,7 @@
 
 use super::{Explorer, MAX_DOCUMENTS, moved};
 use crate::{
-    document::{Document, MAX_BYTES},
+    document::{Document, MAX_BYTES, kept::Kept},
     job::Job,
 };
 use std::{
@@ -30,6 +30,8 @@ struct File {
     due: bool,
     /// Why it could not be opened.
     failed: Option<String>,
+    /// The unsaved text of an earlier visit, which opens over what is on disk.
+    kept: Option<Arc<Kept>>,
 }
 
 pub(super) const FULL: &str = "Close an editor tab before opening another file.";
@@ -46,8 +48,23 @@ impl Explorer {
                 path,
                 due: true,
                 failed: None,
+                kept: None,
             }),
         }
+    }
+
+    /// The same with unsaved text that was kept of it. The first one of a file is taken.
+    pub(crate) fn expect_kept(&mut self, path: PathBuf, kept: Arc<Kept>) {
+        self.expect(path.clone());
+        if let Some(file) = self.expected.files.iter_mut().find(|f| f.path == path) {
+            file.kept.get_or_insert(kept);
+        }
+    }
+
+    /// Whether unsaved text of a file at or under `path` waits to be opened.
+    pub(super) fn waits_unsaved(&self, path: &Path) -> bool {
+        let mut files = self.expected.files.iter();
+        files.any(|file| file.kept.is_some() && file.path.starts_with(path))
     }
 
     /// Whether a tab stands for a file that is not open, or not yet.
@@ -146,17 +163,56 @@ impl Explorer {
     }
 
     fn take_expected(&mut self, at: usize, found: io::Result<Document>) {
-        let file = &mut self.expected.files[at];
-        match found {
-            Ok(_) if self.documents.len() >= MAX_DOCUMENTS => file.failed = Some(FULL.into()),
-            Ok(mut doc) => {
-                if self.expected.files.remove(at).due {
-                    doc.take_in(doc.look().run(&self.root));
-                }
+        match self.with_kept(at, found) {
+            Ok(_) if self.documents.len() >= MAX_DOCUMENTS => {
+                self.expected.files[at].failed = Some(FULL.into());
+            }
+            Ok(doc) => {
+                self.expected.files.remove(at);
                 self.documents.push(doc);
             }
-            Err(e) => file.failed = Some(e.to_string()),
+            Err(e) => self.expected.files[at].failed = Some(e.to_string()),
         }
+    }
+
+    /// What was read of a file as it is by now, with the text that was kept of it.
+    fn with_kept(&self, at: usize, found: io::Result<Document>) -> io::Result<Document> {
+        let file = &self.expected.files[at];
+        let found = found.map(|mut doc| {
+            if file.due {
+                doc.take_in(doc.look().run(&self.root));
+            }
+            doc
+        });
+        match &file.kept {
+            // One that changed since it was read can be there again: it is read once more.
+            Some(kept) if found.is_ok() || !file.due => {
+                Document::restored(found, &file.path, kept, &self.root)
+            }
+            _ => found,
+        }
+    }
+
+    /// The document of a file that waits, once the user opens it another way.
+    pub(super) fn take_waiting(
+        &mut self,
+        path: &Path,
+        anyway: bool,
+    ) -> Option<io::Result<Document>> {
+        let mut files = self.expected.files.iter();
+        let at = files.position(|file| file.path == path)?;
+        let file = &mut self.expected.files[at];
+        // It is read now.
+        let due = std::mem::take(&mut file.due);
+        let anyway = anyway && file.kept.is_none();
+        let found = Document::open_as(&self.root, path.to_owned(), anyway);
+        let doc = self.with_kept(at, found);
+        if doc.is_ok() {
+            self.expected.files.remove(at);
+        } else {
+            self.expected.files[at].due = due;
+        }
+        Some(doc)
     }
 
     /// Opens a file that comes in view before the worker had it. One that failed waits for the

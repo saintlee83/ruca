@@ -332,3 +332,42 @@ fn a_workspace_made_where_a_deleted_one_was_starts_empty() -> io::Result<()> {
     assert!(app.benches[&topic.path].list.is_empty());
     Ok(())
 }
+
+#[test]
+fn text_kept_of_a_worktree_that_is_not_open_is_named_and_goes_with_it() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let (mut h, topic) = window(root.path())?;
+    let main = h.state().workspace.clone().unwrap();
+    let app = h.state_mut();
+    app.select_workspace(topic.path.clone());
+    let explorer = app.explorer.as_mut().unwrap();
+    explorer.preview("readme".into())?;
+    explorer.documents[0].text = "typed".into();
+    // Without the question, as when the window ended there.
+    app.select_workspace(main);
+    let kept = || {
+        let entries = fs::read_dir(root.path().join("state/unsaved-files"));
+        entries.map_or(0, |entries| entries.count())
+    };
+    until(&mut h, |_| kept() == 1);
+    ask(&mut h, &topic)?;
+    until(&mut h, offered);
+    assert!(h.query_by_label("Delete").is_none());
+    assert!(says(&h, "1 file with unsaved edits in open tabs: readme"));
+    // Nor does the ordinary deletion take it.
+    let ctx = h.ctx.clone();
+    let app = h.state_mut();
+    let project = app.project.clone().unwrap();
+    let plan = app.store.preview_removal(&project, &topic.path)?;
+    assert!(
+        app.delete_worktree(&ctx, plan, None, Default::default())
+            .is_err()
+    );
+    h.run_steps(2);
+    until(&mut h, offered);
+    press(&mut h, "Force delete");
+    until(&mut h, |h| h.state().prompt.is_none());
+    assert!(!topic.path.exists());
+    until(&mut h, |_| kept() == 0);
+    Ok(())
+}

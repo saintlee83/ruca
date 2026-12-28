@@ -451,7 +451,7 @@ impl ForceDelete {
 impl Desktop {
     /// What the window holds in the worktree at `path`.
     pub(super) fn held_in(&self, path: &Path) -> Held {
-        let unsaved = match &self.explorer {
+        let mut unsaved = match &self.explorer {
             Some(e) if self.unsaved_in(path) => e
                 .documents
                 .iter()
@@ -460,6 +460,7 @@ impl Desktop {
                 .collect(),
             _ => vec![],
         };
+        unsaved.extend(self.unsaved_files.left_in(path).map(str::to_owned));
         let terminals = self
             .benches
             .get(path)
@@ -486,6 +487,7 @@ impl Desktop {
                 document.discard();
             }
         }
+        self.unsaved_files.forget(path);
         self.card_notices.remove(path);
         self.forget_worktree(path);
     }

@@ -73,6 +73,16 @@ fn owner(ctx: &egui::Context) -> Option<Id> {
     ctx.data(|d| d.get_temp(Id::new("focused-file-editor")))
 }
 
+/// Has the first Undo in an editor lead to `text`.
+fn undo_to(ctx: &egui::Context, editor: Id, text: &str) {
+    let mut state = egui::TextEdit::load_state(ctx, editor).unwrap_or_default();
+    state.clear_undoer();
+    let mut undo = state.undoer();
+    undo.add_undo(&(Default::default(), text.to_owned()));
+    state.set_undoer(undo);
+    state.store(ctx, editor);
+}
+
 impl Desktop {
     pub(super) fn activate_editor(&mut self, ctx: &egui::Context, next: Id) {
         let old = owner(ctx);
@@ -148,6 +158,10 @@ impl Desktop {
             return;
         };
         let file_id = self.benches[workspace].editor_id(workspace, file);
+        let doc = &mut explorer.documents[index];
+        if std::mem::take(&mut doc.undoes_to_disk) {
+            undo_to(ui.ctx(), file_id.with("source"), doc.saved());
+        }
         if explorer.documents[index].text.len() > super::HIGHLIGHT_LIMIT {
             ui.data_mut(|d| {
                 let files = d.get_temp_mut_or_default::<Large>(large());
