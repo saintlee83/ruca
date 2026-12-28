@@ -104,7 +104,7 @@ fn the_setting_adds_the_hooks_and_takes_them_out() -> io::Result<()> {
         &broken,
         "#!/bin/sh\necho 'no license for Xcode' >&2\nexit 69\n",
     )?;
-    fs::set_permissions(&broken, fs::Permissions::from_mode(0o755))?;
+    crate::program::executable(&broken)?;
     assert_eq!(trouble("broken-tool"), Some(Trouble::License));
     let config = root.join("config");
     fs::create_dir(&config)?;
