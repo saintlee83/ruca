@@ -50,6 +50,11 @@ impl Open {
 }
 
 impl Kept {
+    /// Lets go of the file. The next look opens it anew, at a stand it never had.
+    pub fn close(&mut self) {
+        self.open = None;
+    }
+
     /// The chats of `store`, and what they stand at before the caller reads: what is written
     /// meanwhile, by the caller too, shows in the next look.
     pub fn look(&mut self, store: &Store) -> io::Result<(&Chats, Stand)> {

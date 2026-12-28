@@ -1372,21 +1372,17 @@ impl Desktop {
             .collect();
         // A row an arrow went to stays listed when others come in before it.
         let chosen = self.agent_list.keys.chosen();
-        let page = |rows: &[&crate::agent_list::Row]| {
-            let at = rows.iter().position(|row| Some(row.chat) == chosen);
-            at.map_or(0, |at| at + 1).max(self.agent_list.shown)
-        };
-        let mut others = 0;
+        let mut titled = self.agent_list.sorted(view, query);
+        titled.retain(|row| !hits.contains(&row.chat));
+        let others = titled.len();
+        let at = titled.iter().position(|row| Some(row.chat) == chosen);
+        let page = at.map_or(0, |at| at + 1).max(self.agent_list.shown);
         let rows = if indexed {
             let mut rows = self.agent_list.results.rows.iter().collect::<Vec<_>>();
-            let mut titled = self.agent_list.sorted(view, query);
-            titled.retain(|row| !hits.contains(&row.chat));
-            others = titled.len();
-            let page = page(&titled);
             rows.extend(titled.into_iter().take(page));
             rows
         } else {
-            self.agent_list.sorted(view, query)
+            titled
         };
         let left_out = self.agent_list.left_out(!query.is_empty());
         if rows.is_empty() {
@@ -1417,11 +1413,7 @@ impl Desktop {
         };
         let by_created = view.by_created && !indexed;
         let total = rows.len();
-        let shown = if indexed {
-            total
-        } else {
-            page(&rows).min(total)
-        };
+        let shown = if indexed { total } else { page.min(total) };
         let sections = if indexed || !query.is_empty() {
             Vec::new()
         } else {
@@ -1673,8 +1665,7 @@ impl Desktop {
                         }
                         ui.add_space(4.0);
                         if indexed {
-                            if (self.agent_list.results.has_more()
-                                || others > self.agent_list.shown)
+                            if (self.agent_list.results.has_more() || others > page)
                                 && !self.agent_list.results.loading()
                                 && ui.small_button("Load more matches").clicked()
                             {
@@ -1705,7 +1696,7 @@ impl Desktop {
             if indexed && self.agent_list.results.has_more() {
                 self.agent_list.results.load(ui.ctx(), &self.sessions);
             }
-            self.agent_list.shown += crate::agent_list::PAGE;
+            self.agent_list.shown = page + crate::agent_list::PAGE;
         }
         if let Some(id) = self.agent_list.keys.finish(ui.ctx(), drawn) {
             let mut rows = (self.agent_list.rows.iter())

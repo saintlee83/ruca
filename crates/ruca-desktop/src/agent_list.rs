@@ -286,9 +286,9 @@ impl AgentList {
             lines.insert(
                 0,
                 format!(
-                    "Showing the newest {} of {} chats. Type a title to find an older one.",
-                    thousands(listed),
-                    thousands(listed + self.left_out as usize)
+                    "Of Ruca's {} chats, only the newest {} are read. Type a title to find an older one.",
+                    thousands(listed + self.left_out as usize),
+                    thousands(listed)
                 ),
             );
         }

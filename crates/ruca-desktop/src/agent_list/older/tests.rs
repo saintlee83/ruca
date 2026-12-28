@@ -54,7 +54,8 @@ fn a_chat_too_old_for_the_list_is_found_by_its_title_and_the_limit_is_told() -> 
     h.state_mut().activity = Activity::Agents;
     h.state_mut().agent_list.everywhere = true;
     settle(&mut h);
-    let line = "Showing the newest 2,000 of 2,003 chats. Type a title to find an older one.";
+    let line =
+        "Of Ruca's 2,003 chats, only the newest 2,000 are read. Type a title to find an older one.";
     h.get_by_label(line);
     h.get_by_label("25 of 2000 sessions");
 
@@ -93,7 +94,9 @@ fn a_chat_too_old_for_the_list_is_found_by_its_title_and_the_limit_is_told() -> 
     h.state_mut().agent_search.clear();
     h.run_steps(3);
     assert!(h.state().agent_list.older.rows.is_empty());
-    h.get_by_label("Showing the newest 2,000 of 2,004 chats. Type a title to find an older one.");
+    h.get_by_label(
+        "Of Ruca's 2,004 chats, only the newest 2,000 are read. Type a title to find an older one.",
+    );
     Ok(())
 }
 
@@ -147,6 +150,36 @@ fn a_marked_row_stays_listed_when_newer_ones_push_it_off_the_page() -> io::Resul
     Ok(())
 }
 
+#[test]
+fn show_more_goes_on_after_a_marked_row_beyond_the_page() -> io::Result<()> {
+    let temp = tempfile::tempdir()?;
+    let mut h = window(temp.path())?;
+    h.set_size(egui::vec2(1500., 2400.));
+    let cwd = h.state().workspace.clone().unwrap();
+    let store = h.state().sessions.clone();
+    for n in 0..56 {
+        fixture(&store, &cwd, Provider::Claude, &format!("Row {n}"), n)?;
+    }
+    h.state_mut().activity = Activity::Agents;
+    h.state_mut().agent_list.shown = 56;
+    settle(&mut h);
+    h.ctx
+        .memory_mut(|m| m.request_focus(egui::Id::new("agent-search")));
+    h.run_steps(2);
+    for _ in 1..52 {
+        h.key_press(Key::ArrowDown);
+        h.run_steps(1);
+    }
+    // As after a change in View options.
+    h.state_mut().agent_list.shown = PAGE;
+    h.run_steps(3);
+    h.get_by_label("52 of 56 sessions");
+    h.get_by_label("Show more sessions").click();
+    h.run_steps(3);
+    h.get_by_label("56 of 56 sessions");
+    Ok(())
+}
+
 fn wait(mut done: impl FnMut() -> bool) {
     let until = Instant::now() + Duration::from_secs(60);
     while !done() {
@@ -185,6 +218,38 @@ fn the_list_is_read_again_only_when_something_was_written() -> io::Result<()> {
     list.everywhere = true;
     read(&mut list);
     assert_eq!(list.rows[0].title, "Two");
+    Ok(())
+}
+
+#[test]
+fn chats_that_were_set_aside_leave_the_list() -> io::Result<()> {
+    let temp = tempfile::tempdir()?;
+    let store = Store::at(&temp.path().join("profile"))?;
+    fixture(&store, temp.path(), Provider::Claude, "Damaged", 1)?;
+    let ctx = Context::default();
+    let mut list = AgentList::default();
+    let read = |list: &mut AgentList| {
+        list.read = None;
+        wait(|| {
+            assert!(list.refresh(&ctx, &store, temp.path(), false).is_none());
+            list.job.is_none()
+        });
+    };
+    read(&mut list);
+    assert_eq!(list.rows.len(), 1);
+    // As the recovery does, which has an empty file begun in its place.
+    crate::chat::shared_connection(&ctx).lock().close();
+    drop(Store::at(&temp.path().join("new"))?.chats()?);
+    let file = |profile: &str, end: &str| {
+        let name = format!("{profile}/sessions/chats.sqlite3{end}");
+        temp.path().join(name)
+    };
+    for end in ["-wal", "-shm"] {
+        let _ = std::fs::remove_file(file("profile", end));
+    }
+    std::fs::rename(file("new", ""), file("profile", ""))?;
+    read(&mut list);
+    assert!(list.rows.is_empty());
     Ok(())
 }
 

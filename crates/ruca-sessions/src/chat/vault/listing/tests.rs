@@ -43,6 +43,7 @@ fn a_title_finds_the_chats_the_limit_leaves_out_and_the_rest_is_counted() -> io:
     let (listing, left_out) = chats.vault_titled(two(), None)?;
     assert_eq!(found(&listing), ["Build again", "Fix the build"]);
     assert_eq!(left_out, 2);
+    assert_eq!(chats.vault_titled(json!({"limit": 4}), None)?.1, 0);
     assert_eq!(
         chats.vault_list(two(), None)?["sessions"],
         listing["sessions"]
