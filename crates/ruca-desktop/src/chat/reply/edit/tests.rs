@@ -209,3 +209,46 @@ fn an_edit_waits_for_its_chat_and_its_words_outlive_the_message() -> io::Result<
     assert_eq!(h.state().composer(), "mine");
     Ok(())
 }
+
+#[test]
+fn a_file_of_the_explorer_can_be_dragged_to_the_message_that_is_edited() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let (mut h, f) = Fixture::new(root.path())?;
+    fs::write(f.path.join("alpha.txt"), "alpha")?;
+    f.store.chats()?.queue_add(f.id, "one".into())?;
+    let app = h.state_mut();
+    app.right_sidebar_open = true;
+    app.activity = crate::right_sidebar::Activity::Explorer;
+    app.explorer.as_mut().unwrap().refresh();
+    edit(&mut h);
+    wait(&mut h, |h| h.query_by_label("alpha.txt").is_some());
+    let from = h.get_by_label("alpha.txt").rect().center();
+    let save = h.get_by_label("Save").rect().center();
+    for (at, pressed) in [
+        (from, Some(true)),
+        (from - egui::vec2(18., 0.), None),
+        (save - egui::vec2(0., 30.), None),
+        (save - egui::vec2(0., 30.), Some(false)),
+    ] {
+        let modifiers = egui::Modifiers::NONE;
+        let button = egui::PointerButton::Primary;
+        h.input_mut().events.push(egui::Event::PointerMoved(at));
+        if let Some(pressed) = pressed {
+            h.input_mut().events.push(egui::Event::PointerButton {
+                pos: at,
+                pressed,
+                button,
+                modifiers,
+            });
+        }
+        h.run_steps(3);
+    }
+    h.get_by_label("Remove file alpha.txt");
+    assert!(f.chat(&h).documents.is_empty());
+    h.get_by_label("Use @reference").click_accesskit();
+    wait(&mut h, |h| f.chat(h).editing.as_ref().unwrap().ready());
+    h.get_by_label("Save").click_accesskit();
+    wait(&mut h, |h| f.chat(h).editing.is_none());
+    assert_eq!(f.queued()?.pop().unwrap().prompt, "one\n@alpha.txt");
+    Ok(())
+}
