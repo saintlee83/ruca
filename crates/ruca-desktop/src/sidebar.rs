@@ -62,6 +62,7 @@ use eframe::egui::{
 use ruca_workspace::formatter::Formatter;
 use ruca_workspace::github::PullRequest;
 use ruca_workspace::github::pull_details::lifecycle::Standing;
+use ruca_workspace::github::sidebar::Reviews;
 use ruca_workspace::lineage::Removal;
 use ruca_workspace::repo_hooks::Hooks;
 use ruca_workspace::workspace_meta::Metadata;
@@ -437,11 +438,11 @@ pub(crate) struct Listing {
     pub(crate) metadata: BTreeMap<PathBuf, Metadata>,
     /// The open pull requests of the project's GitHub repository and when they were read.
     /// A project without one, or one that could not be asked, has none.
-    pub(crate) pulls: std::sync::Arc<ruca_workspace::github::sidebar::Reviews>,
+    pub(crate) pulls: std::sync::Arc<Reviews>,
     with_history: bool,
     pub(crate) details: BTreeMap<PathBuf, ruca_workspace::lineage::WorkspaceDetails>,
     pulls_at: Option<std::time::Instant>,
-    pulls_job: Option<Job<ruca_workspace::github::sidebar::Reviews>>,
+    pulls_job: Option<Job<Reviews>>,
     /// Why the project's worktrees could not be read, when they could not.
     failed: Option<String>,
     left_out: ruca_workspace::LeftOut,
@@ -460,38 +461,73 @@ fn offers(pull: &PullRequest, branch: Option<&str>) -> bool {
     branch.is_some_and(|branch| pull.head_ref_name == branch && pull.base_ref_name != branch)
 }
 
-/// The pull request of a workspace: the one the user linked, or else the open one that
-/// offers its branch and was not unlinked. A linked one may not have been read yet.
-pub(crate) fn workspace_pull<'a>(
-    reviews: Option<&'a ruca_workspace::github::sidebar::Reviews>,
-    branch: Option<&str>,
-    link: Option<&PullLink>,
-) -> Option<(u64, Option<&'a PullRequest>)> {
-    let repo = reviews.and_then(|reviews| reviews.repo.as_deref());
-    if let Some(number) = link.and_then(|link| link.linked(repo)) {
-        let known = reviews.and_then(|reviews| {
-            let linked = reviews.linked.iter().map(|row| &row.pull);
-            let finished = reviews.finished.iter().map(|row| &row.pull);
-            let mut all = reviews.open.iter().chain(linked).chain(finished);
-            all.find(|pull| pull.number == number)
-        });
-        return Some((number, known));
+/// The pull request that a workspace shows. Its number means nothing without the repository.
+#[derive(Clone, Copy)]
+pub(crate) struct Chosen<'a> {
+    pub(crate) number: u64,
+    pub(crate) repo: Option<&'a str>,
+    /// A linked one may not have been read yet.
+    pub(crate) pull: Option<&'a PullRequest>,
+    /// What is known of the pull requests of its repository.
+    reviews: Option<&'a Reviews>,
+}
+
+impl Chosen<'_> {
+    /// How it stands, as far as the last read tells.
+    fn standing(&self) -> Option<Standing> {
+        sections::standing(self.reviews?, self.number, self.pull)
     }
-    let hidden = |pull: &PullRequest| link.is_some_and(|link| link.hides(repo, pull.number));
-    let mut open = reviews?.open.iter();
-    let pull = open.find(|pull| offers(pull, branch) && !hidden(pull))?;
-    Some((pull.number, Some(pull)))
+}
+
+/// The pull request of a workspace: the one the user linked, or else the open one that offers its
+/// branch and was not unlinked, in upstream before origin.
+pub(crate) fn workspace_pull<'a>(
+    reviews: Option<&'a Reviews>,
+    branch: Option<&str>,
+    link: Option<&'a PullLink>,
+) -> Option<Chosen<'a>> {
+    let each = || reviews.into_iter().flat_map(Reviews::each);
+    if let Some(link) = link.filter(|link| !link.hidden) {
+        let number = link.number;
+        let of = each().find(|reviews| link.linked(reviews.repo.as_deref()).is_some());
+        if of.is_some() || reviews.is_none() {
+            let known = of.and_then(|reviews| {
+                let linked = reviews.linked.iter().map(|row| &row.pull);
+                let finished = reviews.finished.iter().map(|row| &row.pull);
+                let mut all = reviews.open.iter().chain(linked).chain(finished);
+                all.find(|pull| pull.number == number)
+            });
+            return Some(Chosen {
+                number,
+                repo: Some(&link.repo),
+                pull: known,
+                reviews: of,
+            });
+        }
+    }
+    each().find_map(|reviews| {
+        let repo = reviews.repo.as_deref();
+        let hidden = |pull: &PullRequest| link.is_some_and(|link| link.hides(repo, pull.number));
+        let mut open = reviews.open.iter();
+        let pull = open.find(|pull| offers(pull, branch) && !hidden(pull))?;
+        Some(Chosen {
+            number: pull.number,
+            repo,
+            pull: Some(pull),
+            reviews: Some(reviews),
+        })
+    })
 }
 
 fn card_checks(
     panel: &crate::checks_panel::Checks,
     workspace: &Workspace,
-    number: u64,
+    (repo, number): (Option<&str>, u64),
     badge: Option<&ruca_workspace::github::badges::Badge>,
 ) -> Option<crate::checks_panel::Status> {
     use crate::checks_panel::Status;
     use ruca_workspace::github::badges::Outcome;
-    panel.for_card(workspace, number).or_else(|| {
+    panel.for_card(workspace, repo, number).or_else(|| {
         let badge = badge?;
         // A branch can advance locally before the sidebar is refreshed.
         if !badge.head.eq_ignore_ascii_case(workspace.head.as_deref()?) {
@@ -2975,14 +3011,11 @@ impl Desktop {
                 card.live = self.has_sessions(&w.path);
                 let reviews = self.listings.get(&project.path).map(|l| &*l.pulls);
                 let link = meta.and_then(|m| m.pull.as_ref());
-                let chosen_pull = workspace_pull(reviews, w.branch.as_deref(), link);
-                let pull = chosen_pull.and_then(|(_, pull)| pull);
-                card.pull = chosen_pull
+                let chosen = workspace_pull(reviews, w.branch.as_deref(), link);
+                let pull = chosen.and_then(|chosen| chosen.pull);
+                card.pull = chosen
                     .filter(|_| preferences.pulls)
-                    .map(|(number, pull)| {
-                        let standing = reviews.and_then(|r| sections::standing(r, number, pull));
-                        (number, standing)
-                    });
+                    .map(|chosen| (chosen.number, chosen.standing()));
                 card.live |= card
                     .agents
                     .iter()
@@ -3004,13 +3037,15 @@ impl Desktop {
                 let shared = !matches!(lane, Lane::Project(_))
                     && multiple
                     && self.settings.card_project_name;
-                let rollup = pull.and_then(|pr| reviews?.badges.get(&pr.number));
-                let checks = pull.and_then(|pr| card_checks(&self.checks, w, pr.number, rollup));
+                let known = chosen.filter(|chosen| chosen.pull.is_some());
+                let rollup = known.and_then(|of| of.reviews?.badges.get(&of.number));
+                let checks =
+                    known.and_then(|of| card_checks(&self.checks, w, (of.repo, of.number), rollup));
                 let conflicting_pull = rollup
                     .filter(|result| preferences.pulls && result.conflicting)
                     .and_then(|_| {
-                        let repo = reviews?.repo.as_ref()?;
-                        Some(format!("https://github.com/{repo}/pull/{}", pull?.number))
+                        let (repo, number) = (known?.repo?, known?.number);
+                        Some(format!("https://github.com/{repo}/pull/{number}"))
                     });
                 let conflicts = if selected {
                     self.review.conflict_count(&w.path)
@@ -3221,7 +3256,12 @@ impl Desktop {
                         ui.separator();
                         ui.label(RichText::new("Linked work").size(11.0).weak());
                         if let Some(pull) = pull {
-                            ui.label(format!("#{} {}", pull.number, pull.title));
+                            // Origin's need no name. Upstream has other ones with their numbers.
+                            let origin = reviews.and_then(|reviews| reviews.repo.as_deref());
+                            let repo = chosen.and_then(|chosen| chosen.repo);
+                            let repo = repo.filter(|repo| origin.is_some_and(|own| own != *repo));
+                            let repo = repo.map_or_else(String::new, |repo| format!("{repo} "));
+                            ui.label(format!("{repo}#{} {}", pull.number, pull.title));
                             if let Some(status) = checks {
                                 ui.colored_label(status.color(p), status.label());
                             }
@@ -4800,7 +4840,7 @@ mod tests {
             outcome: Outcome::Failing,
             conflicting: false,
         };
-        assert_eq!(card_checks(&panel, &workspace, 7, None), None);
+        assert_eq!(card_checks(&panel, &workspace, (None, 7), None), None);
         for (outcome, expected) in [
             (Outcome::Failing, Some(Status::Failing)),
             (Outcome::Passing, Some(Status::Passing)),
@@ -4808,12 +4848,18 @@ mod tests {
             (Outcome::None, None),
         ] {
             badge.outcome = outcome;
-            assert_eq!(card_checks(&panel, &workspace, 7, Some(&badge)), expected);
+            assert_eq!(
+                card_checks(&panel, &workspace, (None, 7), Some(&badge)),
+                expected
+            );
         }
         badge.outcome = Outcome::Passing;
         for head in [Some("b".repeat(40)), None] {
             workspace.head = head;
-            assert_eq!(card_checks(&panel, &workspace, 7, Some(&badge)), None);
+            assert_eq!(
+                card_checks(&panel, &workspace, (None, 7), Some(&badge)),
+                None
+            );
         }
     }
 
@@ -4832,6 +4878,77 @@ mod tests {
         assert!(pull_for(&pulls, Some("main")).is_none());
         assert!(pull_for(&pulls, Some("other")).is_none());
         assert!(pull_for(&pulls, None).is_none());
+    }
+
+    #[test]
+    fn a_forks_branch_shows_the_pull_request_of_the_original_project() {
+        use ruca_workspace::github::sidebar::Finished;
+        let pull = |number, title: &str| PullRequest {
+            number,
+            title: title.into(),
+            head_ref_name: "feature".into(),
+            base_ref_name: "main".into(),
+            is_draft: false,
+        };
+        let ended = |number| Finished {
+            pull: pull(number, "Done"),
+            commit: "a".repeat(40),
+            merged: true,
+        };
+        // Both have a #7, which are two different ones.
+        let mut reviews = Reviews {
+            repo: Some("me/app".into()),
+            open: vec![pull(7, "In the fork")],
+            upstream: Some(Box::new(Reviews {
+                repo: Some("team/app".into()),
+                open: vec![pull(7, "In the original")],
+                finished: vec![ended(3)],
+                ..Default::default()
+            })),
+            ..Default::default()
+        };
+        let link = |repo: &str, number, hidden| PullLink {
+            repo: repo.into(),
+            number,
+            hidden,
+            ..Default::default()
+        };
+        let shown = |reviews: &Reviews, link: Option<PullLink>| {
+            workspace_pull(Some(reviews), Some("feature"), link.as_ref()).map(|chosen| {
+                let title = chosen.pull.map(|pull| pull.title.clone());
+                (chosen.repo.unwrap().to_owned(), chosen.number, title)
+            })
+        };
+        let of = |repo: &str, number, title: &str| {
+            Some((
+                repo.to_owned(),
+                number,
+                Some(title.to_owned()).filter(|t| !t.is_empty()),
+            ))
+        };
+        assert_eq!(shown(&reviews, None), of("team/app", 7, "In the original"));
+        let hidden = link("team/app", 7, true);
+        assert_eq!(
+            shown(&reviews, Some(hidden)),
+            of("me/app", 7, "In the fork")
+        );
+        let own = link("me/app", 7, false);
+        assert_eq!(shown(&reviews, Some(own)), of("me/app", 7, "In the fork"));
+        let merged = link("Team/app", 3, false);
+        let chosen = workspace_pull(Some(&reviews), None, Some(&merged)).unwrap();
+        assert_eq!(chosen.standing(), Some(Standing::Merged));
+        // One of a repository that is no remote any more says nothing.
+        let gone = link("old/app", 7, false);
+        assert_eq!(
+            shown(&reviews, Some(gone)),
+            of("team/app", 7, "In the original")
+        );
+        // Upstream could not be read. The link stays with it, instead of taking origin's number.
+        let there = reviews.upstream.as_mut().unwrap();
+        (there.open, there.finished) = (vec![], vec![]);
+        let linked = link("team/app", 7, false);
+        assert_eq!(shown(&reviews, Some(linked)), of("team/app", 7, ""));
+        assert_eq!(shown(&reviews, None), of("me/app", 7, "In the fork"));
     }
 
     #[test]

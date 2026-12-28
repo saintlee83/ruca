@@ -100,7 +100,7 @@ impl Revision {
     /// The pull requests of `stack`, the top one first, in one request. Up to 100, without any
     /// GitHub does not describe.
     pub fn stack(&self, path: &Path, stack: u64) -> io::Result<Vec<Member>> {
-        self.stack_at(&self.origin(path)?, token(path)?.as_deref(), stack)
+        self.stack_at(&self.address(path)?, token(path)?.as_deref(), stack)
     }
 
     fn stack_at(&self, base: &str, token: Option<&str>, stack: u64) -> io::Result<Vec<Member>> {

@@ -204,7 +204,7 @@ pub(super) fn refusal(error: &io::Error) -> Option<String> {
 impl Shown {
     /// Sends at most one change. An error says whether it can be tried again.
     pub fn change(&self, path: &Path, change: Change) -> io::Result<()> {
-        let base = self.revision.origin(path)?;
+        let base = self.revision.address(path)?;
         let access = access(path)?;
         if self.access.as_ref() != Some(&access) {
             return Err(invalid(
@@ -474,7 +474,7 @@ impl Revision {
     /// GitHub starts computing the merge state when it is first asked for, so an
     /// unfinished one is read a few more times.
     pub fn merge_status(&self, path: &Path, draft: bool) -> io::Result<Status> {
-        let base = self.origin(path)?;
+        let base = self.address(path)?;
         let token = token(path)?;
         self.merge_status_at(&base, token.as_deref(), draft, Duration::from_secs(2))
     }

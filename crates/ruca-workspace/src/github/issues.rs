@@ -28,6 +28,15 @@ impl Remote {
         }
     }
 
+    /// Where the pull requests of `repo` are. For any other repository than upstream that is
+    /// origin, and the caller compares.
+    pub(super) fn with(path: &Path, repo: &str) -> Self {
+        match super::remote_of(path, repo) {
+            Some("upstream") => Self::Upstream,
+            _ => Self::Origin,
+        }
+    }
+
     pub(super) fn selection(self, path: &Path) -> io::Result<super::instance::Selection> {
         let result = super::instance::Target::for_remote(path, self.name())?;
         if result.target.web != super::instance::PUBLIC {

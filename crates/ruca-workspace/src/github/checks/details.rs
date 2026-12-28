@@ -464,8 +464,13 @@ fn fetch_signed_log_conditional(
         .map_err(|_| io::Error::other("Could not download the signed GitHub job log"))
 }
 pub fn read(path: &Path, selection: Selection<'_>) -> io::Result<Value> {
-    let (target, token) = Target::select(path)?;
-    let api = Api::for_target(&target, token.as_deref(), Duration::from_secs(25))?;
+    read_from(path, "origin", selection)
+}
+/// [`read`] for a pull request of the repository that `remote` is.
+pub fn read_from(path: &Path, remote: &str, selection: Selection<'_>) -> io::Result<Value> {
+    let selected = Target::for_remote(path, remote)?;
+    let token = selected.token.as_deref();
+    let api = Api::for_target(&selected.target, token, Duration::from_secs(25))?;
     read_at(&api, selection)
 }
 fn check_head(row: &Value, sha: &str) -> io::Result<()> {

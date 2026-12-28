@@ -24,8 +24,9 @@ use std::{
 const NAMES: usize = 50;
 const FETCH: Duration = Duration::from_secs(120);
 
-/// The checkout, the commit of the pull request, its base branch and where GitHub has that.
-type Question = (PathBuf, String, String, Option<String>);
+/// The checkout, the commit of the pull request, the remote and name of its base branch and where
+/// GitHub has that.
+type Question = (PathBuf, String, (&'static str, String), Option<String>);
 
 #[derive(Default)]
 pub(super) struct Conflicts {
@@ -99,11 +100,11 @@ impl Conflicts {
         let slow = matches!(&self.found, Some(Err(e)) if e.kind() == io::ErrorKind::TimedOut);
         let settled = slow || self.current();
         if self.reading.is_none() && std::mem::take(&mut self.stale) && !settled {
-            let (root, head, name, latest) = question;
+            let (root, head, (remote, name), latest) = question;
             let known = self.found.as_ref().and_then(|found| found.as_ref().ok());
             let known = known.map(|found| found.base.clone());
             self.reading = Some(Job::start(ctx, move || {
-                let base = conflicts::base(&root, &name, latest.as_deref())?;
+                let base = conflicts::base(&root, remote, &name, latest.as_deref())?;
                 let moved = known.as_ref() != Some(&base);
                 moved
                     .then(|| conflicts::read(&root, &head, &base))
@@ -123,10 +124,16 @@ impl Conflicts {
         pull: &Pull,
         conflict: &Conflict<'_>,
     ) -> (Option<Request>, bool) {
-        let base = conflict.base;
+        let (remote, name) = (pull.remote, conflict.base);
+        // A fork has a branch of that name too.
+        let base = &match remote {
+            "origin" => name.to_owned(),
+            _ => format!("{remote}/{name}"),
+        };
         let head = &conflict.revision.head;
         let latest = conflict.latest.map(str::to_owned);
-        let question = (root.to_owned(), head.clone(), base.to_owned(), latest);
+        let asked = (remote, name.to_owned());
+        let question = (root.to_owned(), head.clone(), asked, latest);
         let fetched = self.collect(ui.ctx(), question);
         let p = theme::palette(ui.ctx());
         let small = |text: String| RichText::new(text).size(12.0).color(p.muted_foreground);
@@ -206,7 +213,7 @@ impl Conflicts {
             {
                 let named = &files[..files.len().min(NAMES)];
                 let more = files.len() - named.len();
-                let prompt = recipes::resolve_pull_conflicts(base, named, more);
+                let prompt = recipes::resolve_pull_conflicts(remote, name, named, more);
                 request = pull.url.as_deref().and_then(|url| {
                     let (number, title) = (pull.number, &pull.title);
                     Request::conflicts(url, number, head, &pull.head, title, prompt)
@@ -228,7 +235,7 @@ impl Conflicts {
             } else if outdated
                 && controls::ghost_button(ui, true, &format!("Fetch {base}")).clicked()
             {
-                self.wanted = Some((conflict.revision.clone(), base.to_owned()));
+                self.wanted = Some((conflict.revision.clone(), name.to_owned()));
             }
         });
         (request, fetched)

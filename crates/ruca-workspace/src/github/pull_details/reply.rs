@@ -64,7 +64,8 @@ impl Revision {
         body: &str,
         previous: Option<&Attempt>,
     ) -> Outcome {
-        let selected = match Remote::Origin.selection(path) {
+        let remote = Remote::with(path, &self.repo);
+        let selected = match remote.selection(path) {
             Ok(selected) if selected.target.slug.eq_ignore_ascii_case(&self.repo) => selected,
             Ok(_) => return Outcome::Refused(changed()),
             Err(error) => return Outcome::Refused(error),
@@ -80,11 +81,7 @@ impl Revision {
             root,
             body,
             previous,
-            || {
-                Remote::Origin
-                    .selection(path)
-                    .is_ok_and(|now| now == selected)
-            },
+            || remote.selection(path).is_ok_and(|now| now == selected),
         )
         .unwrap_or_else(Outcome::Refused)
     }

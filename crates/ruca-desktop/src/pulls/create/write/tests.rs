@@ -443,6 +443,7 @@ fn the_window_lends_its_agent_and_defaults_and_ends_the_runs_at_exit() -> io::Re
     let request = Request {
         agent: lent,
         path: repo,
+        remote: "origin",
         base: "main".into(),
         head: "feature".into(),
         commit: None,

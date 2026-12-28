@@ -128,17 +128,16 @@ impl Desktop {
             }
             let chosen = metadata.get(&w.path).and_then(|m| m.pull.as_ref());
             if let Some(reviews) = reviews
-                && let Some(repo) = &reviews.repo
                 && let Some(branch) = &w.branch
-                && let Some((number, _)) =
-                    sidebar::workspace_pull(Some(reviews), Some(branch), chosen)
+                && let Some(pull) = sidebar::workspace_pull(Some(reviews), Some(branch), chosen)
+                && let Some(repo) = pull.repo
                 && let Ok(link) =
-                    Reference::parse(&format!("https://github.com/{repo}/pull/{number}"))
+                    Reference::parse(&format!("https://github.com/{repo}/pull/{}", pull.number))
             {
                 add(
                     link.key,
                     Binding::Pull {
-                        repo: repo.clone(),
+                        repo: repo.to_owned(),
                         branch: branch.clone(),
                     },
                 );
@@ -193,7 +192,7 @@ impl Desktop {
                         && match &target.source {
                             Binding::Pull { repo, branch } => {
                                 w.branch.as_ref() == Some(branch)
-                                    && ruca_workspace::github::origin_matches(&w.path, repo)
+                                    && ruca_workspace::github::remote_of(&w.path, repo).is_some()
                             }
                             Binding::Selected(key) => details
                                 .links

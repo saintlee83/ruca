@@ -26,16 +26,21 @@ fn here(path: &Path, id: &str) -> io::Result<bool> {
 }
 
 /// The commit of the branch `name` to merge with. `latest` is where GitHub says it is. Without that
-/// commit here, it is the branch as it was last fetched from origin, and `NotFound` says that it
+/// commit here, it is the branch as it was last fetched from `remote`, and `NotFound` says that it
 /// never was.
-pub fn base(worktree: &Path, name: &str, latest: Option<&str>) -> io::Result<String> {
+pub fn base(worktree: &Path, remote: &str, name: &str, latest: Option<&str>) -> io::Result<String> {
     let path = root(worktree)?;
     match latest {
         Some(id) if here(&path, id)? => Ok(id.to_owned()),
-        _ => tip(&path, &format!("refs/remotes/origin/{name}")).map_err(|_| {
+        _ => tip(&path, &format!("refs/remotes/{remote}/{name}")).map_err(|_| {
+            // A fork has a branch of that name too.
+            let shown = match remote {
+                "origin" => name.to_owned(),
+                _ => format!("{remote}/{name}"),
+            };
             io::Error::new(
                 io::ErrorKind::NotFound,
-                format!("{name} was never fetched here. Fetch it to see which files conflict."),
+                format!("{shown} was never fetched here. Fetch it to see which files conflict."),
             )
         }),
     }
@@ -236,7 +241,7 @@ mod tests {
         let before = state();
 
         // GitHub's commit is here, although origin/main is older.
-        assert_eq!(base(&tree, "main", Some(&new)).unwrap(), new);
+        assert_eq!(base(&tree, "origin", "main", Some(&new)).unwrap(), new);
         let found = read(&tree, &head, &new).unwrap();
         assert_eq!((&found.base, found.behind), (&new, 2));
         let names = ["a.txt", "deep/c.txt", "with space é.txt"];
@@ -244,7 +249,7 @@ mod tests {
         assert!(found.committed > 1_700_000_000);
         // It is not here, or not known: the last fetch counts.
         for latest in [None, Some(&*"d".repeat(40)), Some("--all")] {
-            assert_eq!(base(&tree, "main", latest).unwrap(), old);
+            assert_eq!(base(&tree, "origin", "main", latest).unwrap(), old);
         }
         let found = read(&tree, &head, &old).unwrap();
         assert_eq!(
@@ -267,8 +272,11 @@ mod tests {
                 assert!(error.contains("Pull the branch"), "{error}");
             }
         }
-        let error = base(&tree, "release", None).unwrap_err();
-        assert_eq!(error.kind(), io::ErrorKind::NotFound);
+        // Origin's main is not the one of the project it is a fork of.
+        for (remote, name) in [("origin", "release"), ("upstream", "main")] {
+            let error = base(&tree, remote, name, None).unwrap_err();
+            assert_eq!(error.kind(), io::ErrorKind::NotFound);
+        }
         // Histories without a common commit do not merge at all.
         let repo = tree.with_file_name("repo");
         git(&repo, &["checkout", "-q", "--orphan", "other"]);
@@ -301,7 +309,7 @@ mod tests {
         }
         let later = commit(&repo, &[("d.txt", "new\n")]);
         let partial = tree.with_file_name("blob-none");
-        assert_eq!(base(&partial, "main", Some(&later)).unwrap(), new);
+        assert_eq!(base(&partial, "origin", "main", Some(&later)).unwrap(), new);
     }
 
     #[test]

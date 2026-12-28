@@ -4,7 +4,7 @@
 use crate::{controls, creation::pull_number, icons::Icon, job::Job};
 use eframe::egui::{self, Align, Layout, RichText, Ui};
 use ruca_workspace::{
-    github::{origin_matches, pull_details::Header},
+    github::{pull_details::Header, remote_of},
     workspace_meta::PullLink,
 };
 use std::{io, path::Path};
@@ -19,12 +19,16 @@ pub(super) struct Linking {
 }
 
 fn find(root: &Path, repo: Option<&str>, number: u64) -> io::Result<PullLink> {
-    if let Some(repo) = repo.filter(|repo| !origin_matches(root, repo)) {
+    if let Some(repo) = repo.filter(|repo| remote_of(root, repo).is_none()) {
         return Err(io::Error::other(format!(
-            "PR #{number} belongs to {repo}. Only a pull request of this project's origin repository can be linked."
+            "PR #{number} belongs to {repo}. Only a pull request of this project's origin or upstream repository can be linked."
         )));
     }
-    let header = Header::read(root, number, repo).map_err(|error| {
+    let header = match repo {
+        Some(_) => Header::read(root, number, repo),
+        None => Header::find(root, number),
+    };
+    let header = header.map_err(|error| {
         io::Error::new(
             error.kind(),
             format!("Could not read PR #{number}, so it was not linked. {error}"),
@@ -145,6 +149,33 @@ mod tests {
         let (repo, number) = pull_number("https://github.com/other/app/pull/7").unwrap();
         let error = find(root.path(), repo.as_deref(), number).unwrap_err();
         assert!(error.to_string().starts_with("PR #7 belongs to other/app."));
+    }
+
+    #[test]
+    fn a_pull_request_of_upstream_can_be_linked_from_a_fork() {
+        let test =
+            "checks_panel::link::tests::a_pull_request_of_upstream_can_be_linked_from_a_fork";
+        if !crate::pulls::offline(test) {
+            return;
+        }
+        let root = tempfile::tempdir().unwrap();
+        for args in [
+            &["init", "-q"][..],
+            &["remote", "add", "origin", "https://github.com/me/app.git"],
+            &["remote", "add", "upstream", "git@github.com:team/app.git"],
+        ] {
+            let done = Command::new("git")
+                .args(args)
+                .current_dir(root.path())
+                .status();
+            assert!(done.unwrap().success());
+        }
+        let linked = |repo| {
+            let error = find(root.path(), Some(repo), 7).unwrap_err().to_string();
+            // It was asked for, and there is no network here to answer.
+            error.starts_with("Could not read PR #7, so it was not linked.")
+        };
+        assert!(linked("team/app") && linked("Me/app") && !linked("other/app"));
     }
 
     #[test]
