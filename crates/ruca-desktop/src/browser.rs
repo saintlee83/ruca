@@ -863,7 +863,7 @@ pub struct Browser {
 
 impl Browser {
     fn launch(&mut self, url: Url, ctx: egui::Context) -> io::Result<()> {
-        let mut child = Command::new(std::env::current_exe()?)
+        let mut child = Command::new(ruca_workspace::program::path()?)
             .arg("--workspace-browser")
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())

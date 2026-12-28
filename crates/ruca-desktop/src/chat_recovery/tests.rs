@@ -94,6 +94,19 @@ fn a_damaged_file_is_set_aside_after_a_yes_that_names_it() -> io::Result<()> {
     Ok(())
 }
 
+/// Windows moves and deletes no file that a worker of the window still reads.
+fn once_free(act: impl Fn() -> io::Result<()>) -> io::Result<()> {
+    let until = Instant::now() + Duration::from_secs(60);
+    loop {
+        match act() {
+            Err(e) if cfg!(windows) && e.raw_os_error() == Some(32) && Instant::now() < until => {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            done => return done,
+        }
+    }
+}
+
 /// A disk that was away for a moment, or a backup that was put back.
 #[test]
 fn the_notice_goes_by_itself_when_the_chats_open_again() -> io::Result<()> {
@@ -102,7 +115,7 @@ fn the_notice_goes_by_itself_when_the_chats_open_again() -> io::Result<()> {
         .chats()?
         .create(tmp.path(), Provider::Claude)?;
     let away = tmp.path().join("away");
-    fs::rename(file(tmp.path()), &away)?;
+    once_free(|| fs::rename(file(tmp.path()), &away))?;
     let mut h = window(tmp.path())?;
     wait(&mut h, |h| toast::showing(&h.ctx, NOTICE));
     let soon = |h: &mut Window| {
@@ -112,14 +125,14 @@ fn the_notice_goes_by_itself_when_the_chats_open_again() -> io::Result<()> {
     };
     soon(&mut h);
     assert!(toast::showing(&h.ctx, NOTICE));
-    fs::rename(&away, file(tmp.path()))?;
+    once_free(|| fs::rename(&away, file(tmp.path())))?;
     soon(&mut h);
     assert!(!toast::showing(&h.ctx, NOTICE));
     assert!(h.state().chat_recovery.trouble.is_none());
     assert_eq!(sessions(tmp.path())?.chats()?.list()?.len(), 1);
 
     // Nothing says that a file is somewhere else now when there was none.
-    fs::remove_file(file(tmp.path()))?;
+    once_free(|| fs::remove_file(file(tmp.path())))?;
     h.state_mut().chat_recovery.met = u64::MAX;
     soon(&mut h);
     click(&mut h, "Review recovery");
@@ -224,7 +237,30 @@ fn chats_of_a_newer_ruca_ask_for_an_update_and_nothing_else() -> io::Result<()> 
     wait(&mut h, |h| h.query_by_label("Check again").is_some());
     let updates = h.query_all_by_label_contains("Update Ruca").count();
     assert!(updates > 0 && h.query_by_label(ASIDE).is_none());
+    assert!(h.query_by_label(RESTART).is_none());
     assert_eq!(fs::read(file(tmp.path()))?, before);
+    Ok(())
+}
+
+/// The newer Ruca is installed already.
+#[test]
+fn chats_that_only_need_a_restart_offer_it() -> io::Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let mut h = window(tmp.path())?;
+    h.state_mut().settings.autosave = false;
+    h.state_mut().next = Some(Navigation::File("notes".into()));
+    wait(&mut h, |h| {
+        !h.state().explorer.as_ref().unwrap().documents.is_empty()
+    });
+    h.state_mut().explorer.as_mut().unwrap().documents[0].text = "unsaved".into();
+    reviewing(&mut h, tmp.path());
+    let way = "Ruca was updated while it was open. Restart Ruca to open it.";
+    let trouble = h.state_mut().chat_recovery.trouble.as_mut().unwrap();
+    (trouble.reason, trouble.damaged) = (way.into(), false);
+    click(&mut h, RESTART);
+    // It asks like any other restart.
+    wait(&mut h, |h| h.query_by_label("Unsaved Changes").is_some());
+    assert!(!h.state().chat_recovery.open);
     Ok(())
 }
 

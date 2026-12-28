@@ -1,6 +1,6 @@
 use super::*;
 use crate::chat::{
-    drafts::tests::{body, restart},
+    drafts::tests::{body, known, restart},
     fork::tests::desktop,
     picker::Offered,
     rewind::tests::{Fixture, Window, wait},
@@ -465,6 +465,7 @@ fn the_saved_draft_goes_with_the_question_and_never_with_a_later_one() -> io::Re
         let chat = h.state_mut().conversations.get_mut(&f.id).unwrap();
         chat.focus_composer = true;
         h.run_steps(2);
+        known(h);
         h.input_mut().events.push(Event::Text(text.into()));
         h.run_steps(2);
     };

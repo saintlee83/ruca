@@ -837,10 +837,13 @@ impl Store {
                     }
                     State::Starting => {
                         session.stop()?;
-                        return Err(io::Error::new(
-                            io::ErrorKind::TimedOut,
-                            "worker startup timed out",
-                        ));
+                        let mut why = "worker startup timed out".to_owned();
+                        if ruca_workspace::program::replaced() {
+                            // The new program may not know how this one asks.
+                            why +=
+                                &format!(". {}", ruca_workspace::program::update_to("try again"));
+                        }
+                        return Err(io::Error::new(io::ErrorKind::TimedOut, why));
                     }
                     _ => {
                         return Err(io::Error::other(

@@ -26,6 +26,12 @@ impl Peer {
             status,
         }
     }
+
+    pub fn id(&self) -> Uuid {
+        match self.target {
+            Target::Chat(id) | Target::Terminal(id) => id,
+        }
+    }
 }
 
 /// The mentions picked for each conversation's draft. They count while the draft names them.
@@ -38,7 +44,7 @@ fn tool() -> Option<&'static str> {
     static TOOL: OnceLock<Option<String>> = OnceLock::new();
     let find = || {
         let name = format!("ruca-session{}", std::env::consts::EXE_SUFFIX);
-        let path = std::env::current_exe().ok()?.with_file_name(name);
+        let path = ruca_workspace::program::path().ok()?.with_file_name(name);
         path.is_file().then(|| quoted(&path)).flatten()
     };
     // A test has no app to look beside.

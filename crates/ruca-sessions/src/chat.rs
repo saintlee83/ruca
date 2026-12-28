@@ -183,9 +183,10 @@ impl Provider {
     /// The agent that works for this provider, with the arguments it always takes.
     fn installed(self) -> io::Result<ruca_terminal::agents::Agent> {
         if self == Self::Unsupported {
-            return Err(invalid(
-                "This version of Ruca cannot run this conversation's agent. Update Ruca to continue it",
-            ));
+            return Err(invalid(&format!(
+                "This version of Ruca cannot run this conversation's agent. {}",
+                ruca_workspace::program::update_to("continue it")
+            )));
         }
         let find = || {
             let agents = installed();

@@ -60,6 +60,7 @@ impl Fixture {
         h.set_size(egui::vec2(1500., 980.));
         h.run_steps(4);
         h.get_by_label("Queue");
+        crate::chat::drafts::tests::known(&mut h);
         Ok((h, Self { path, id, store }))
     }
     pub fn chat<'a>(&self, h: &'a Window) -> &'a Chat {

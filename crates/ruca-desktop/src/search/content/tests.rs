@@ -250,7 +250,11 @@ fn a_cut_off_search_names_its_limit_and_lists_the_first_matches_in_order() -> io
         format!("Only {MAX_LEFT} of these files are listed")
     );
     let names = format!("first {} files", super::super::MAX_FILES);
-    assert!(super::super::NAMES_CUT.contains(&names));
+    let cut = super::super::NAMES_CUT.replace(',', "");
+    assert!(cut.contains(&names));
+    let best = format!("best {} of", super::super::NAMES_LISTED);
+    let cut = super::super::BEST_CUT.replace(',', "");
+    assert!(cut.contains(&best));
     Ok(())
 }
 

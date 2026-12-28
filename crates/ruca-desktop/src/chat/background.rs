@@ -90,7 +90,7 @@ impl Desktop {
         self.queues.job = Some(Job::start(ctx, move || {
             // The user is there: a request of the turn reaches them as a notification and a card.
             let chats = sessions.chats()?.attended();
-            let worker = std::env::current_exe()?;
+            let worker = ruca_workspace::program::path()?;
             chats.continue_queues(&worker, since, &skip, || store.archived_paths())
         }));
     }
