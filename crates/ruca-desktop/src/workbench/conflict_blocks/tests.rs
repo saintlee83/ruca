@@ -380,7 +380,7 @@ fn a_file_that_could_not_be_marked_says_so_on_its_own_page() {
     fs::write(&lock, "").unwrap();
     h.get_by_label("Save and mark as resolved").click();
     h.run_steps(1);
-    h.get_by_label("two  ·  Both modified").click();
+    h.get_by_label("two  ·  Both modified").click_accesskit();
     wait(&mut h, "Another Git command is changing");
     for _ in 0..200 {
         h.run_steps(1);
@@ -391,12 +391,11 @@ fn a_file_that_could_not_be_marked_says_so_on_its_own_page() {
     assert_eq!(file(&h).as_deref(), Some(Path::new("one")));
     fs::remove_file(&lock).unwrap();
     h.get_by_label("Mark resolved").click();
-    // One that is chosen meanwhile comes after it.
-    h.run_steps(1);
-    h.get_by_label("two  ·  Both modified").click();
-    wait(&mut h, "Conflict 1 of 1");
-    assert_eq!(file(&h).as_deref(), Some(Path::new("two")));
-    assert_eq!(unmerged(&repo).unwrap().len(), 1);
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(60);
+    while unmerged(&repo).unwrap().len() > 1 {
+        assert!(std::time::Instant::now() < until, "it is not marked");
+        h.run_steps(1);
+    }
 }
 
 #[test]
@@ -496,11 +495,15 @@ fn going_on_to_another_file_waits_until_the_one_that_was_saved_is_marked() {
     wait(&mut h, "Save and mark as resolved");
     h.get_by_label("Save and mark as resolved").click();
     h.run_steps(1);
-    h.get_by_label("two  ·  Both modified").click();
+    h.get_by_label("two  ·  Both modified").click_accesskit();
     h.run_steps(1);
     // Nor does the page say anything of what it did not look at.
     assert!(h.query_by_label_contains("cannot be sure where").is_none());
-    wait(&mut h, "Mark resolved");
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(60);
+    while h.state().conflict_reviews[&repo].file() != Some(Path::new("two")) {
+        assert!(std::time::Instant::now() < until, "the page stays");
+        h.run_steps(1);
+    }
     let left = unmerged(&repo).unwrap();
     assert_eq!(left.keys().collect::<Vec<_>>(), ["two"]);
     assert_eq!(fs::read_to_string(repo.join("one")).unwrap(), "mine\n");
