@@ -1,6 +1,6 @@
 # Desktop UI implementation plan
 
-On December 27, 2026, **486 of 537 planned desktop UI tasks were complete (90.5%)**. Another 45 were partially implemented and 6 had yet to start. Each task counts once, regardless of size. These counts cover 37 phases. The original feature audit below used a different unit of measurement.
+On December 27, 2026, **489 of 540 planned desktop UI tasks were complete (90.6%)**. Another 45 were partially implemented and 6 had yet to start. Each task counts once, regardless of size. These counts cover 37 phases. The original feature audit below used a different unit of measurement.
 
 The November 30, 2026 audit grouped the user-facing features in Orca’s renderer (`ref/orca`) into 13 areas. A second reviewer checked each area against Ruca’s `orca-ui-rebuild` branch. Even a small difference in wording or layout counted as a partial match. The table records that initial audit. The numbered phases below track subsequent work.
 
@@ -701,6 +701,9 @@ A follow-up review identified these app-wide behaviors outside the original feat
 - ✓ [L] Read terminal output beside the frames and take it in within a time limit per frame — `terminal_session/reader.rs, terminal_session.rs, terminal/following.rs` — A flood in a hidden tab does not hold up the window. Output beyond the 4 MiB that a session keeps is lost to scrollback, as before.
 - ✓ [M] Draw nothing while terminals are quiet or the window cannot be seen — `terminal/following.rs, status_bar/resources.rs, vendor/egui-winit, automations.rs` — Output, bells, questions and due automations still wake it. Windows and Wayland tell only that a window is minimized; on Windows a frame every three seconds stays.
 - ✓ [S] Keep the tab of a file that cannot be opened — `explorer/expected.rs, workbench/editor_view.rs` — It is crossed out, says why, and opens the file once it is back.
+- ✓ [M] Keep 320 points for the tabs in a narrow window — `side_room.rs, right_sidebar.rs, sidebar.rs, bots/panel.rs, board.rs` — Orca only narrows the right sidebar. Here it then closes, and after it the left one; both come back in their old width. One that the user opens stays.
+- ✓ [S] Fit dialogs into small windows and 200 % — `controls.rs` and the dialogs — They follow the window, scroll inside, open at their start and keep their buttons in view, also under a long error.
+- ✓ [S] Visible edges in the light theme — `theme.rs, board.rs` — Fields, switches that are off and the focus ring have 3:1, and so does the selected card's edge in both themes. No high contrast mode yet.
 
 ### 37. Upstream Orca changes (November 29 to December 5, 2026)
 
