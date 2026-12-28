@@ -760,14 +760,21 @@ impl Desktop {
             return;
         };
         let git = page.project.kind == ruca_workspace::ProjectKind::Git;
-        let saving = self.saving_projects.iter().any(|s| s.of(&page.project));
+        // One whose disk was silent when the page opened is listed once that answers.
+        if page.bare.is_none() {
+            let listing = self.listings.get(&page.project.path);
+            page.bare = listing.and_then(crate::sidebar::Listing::is_bare);
+        }
+        // The base that is being chosen would be overwritten with the one before.
+        let saving =
+            page.base_picker.saving() || self.saving_projects.iter().any(|s| s.of(&page.project));
         let mut visibility = None;
         // Orca reads the configs of the open workspace if it is one of the project's.
         let open_here = self.project.as_ref().map(|p| &p.path) == Some(&page.project.path);
         let workspace = self.workspace.as_ref().filter(|_| open_here);
         let mcp_root = match workspace {
-            // Configs are never read from or written into a bare repository.
-            None if page.bare => None,
+            // Configs are never read from or written into a bare repository, or what can be one.
+            None if page.bare != Some(false) => None,
             workspace => Some(workspace.unwrap_or(&page.project.path).clone()),
         };
         let field = |ui: &mut Ui, label: &str, text: &mut String, hint: &str| {
@@ -797,8 +804,8 @@ impl Desktop {
             quiet(
                 ui,
                 match (git, page.bare) {
-                    (true, true) => "Type: Bare Git repository. It has worktrees only.",
-                    (true, false) => "Type: Git repository",
+                    (true, Some(true)) => "Type: Bare Git repository. It has worktrees only.",
+                    (true, _) => "Type: Git repository",
                     (false, _) => "Type: Folder",
                 },
             );
@@ -855,7 +862,7 @@ impl Desktop {
         });
         // Orca's Worktree shared paths, saved as each is added or removed.
         let mut shared = None;
-        if git && !page.bare {
+        if git && page.bare == Some(false) {
             group(ui, "Worktree shared paths", |ui| {
                 quiet(
                     ui,

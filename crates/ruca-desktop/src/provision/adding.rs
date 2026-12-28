@@ -1,8 +1,8 @@
 //! Folders being added as projects, each on its own, and what became of them.
 use super::is_repository;
-use crate::{Desktop, controls, job::Job, sidebar, toast};
+use crate::{Desktop, Navigation, controls, job::Job, reach::glance, sidebar, toast};
 use eframe::egui::{self, RichText};
-use ruca_workspace::{Project, Store};
+use ruca_workspace::{Project, Store, reach};
 use std::{
     collections::VecDeque,
     io,
@@ -14,6 +14,8 @@ use std::{
 pub(crate) struct Adding {
     /// Each with the workspace that was open when it began.
     pub(crate) jobs: VecDeque<(Option<PathBuf>, Job<Folders>)>,
+    /// What was dropped on the list, until the disk has said which of it are folders.
+    pub(crate) dropped: Vec<Job<Vec<PathBuf>>>,
     outcome: Option<Outcome>,
 }
 
@@ -37,6 +39,8 @@ struct Outcome {
 }
 
 fn add(store: &Store, folder: &Path, several: bool) -> io::Result<Added> {
+    // The folders added after it wait for this one.
+    reach::answers(folder)?;
     // One folder without Git is asked about first, which several cannot be.
     if several && !is_repository(folder) {
         // One that is closed to us or away says so.
@@ -82,6 +86,37 @@ impl Desktop {
         self.add_projects(ctx, vec![folder]);
     }
 
+    /// Adds the folders among what was dropped, and leaves files alone.
+    pub(crate) fn add_dropped(&mut self, ctx: &egui::Context, paths: Vec<PathBuf>) {
+        let job = Job::start(ctx, move || {
+            if let [path] = &paths[..] {
+                reach::answers(path)?;
+            }
+            // Of several, adding says which ones do not answer.
+            let folder = |path: &PathBuf| reach::answers(path).is_err() || path.is_dir();
+            Ok(paths.into_iter().filter(folder).collect())
+        });
+        match job.settle(glance()) {
+            Some(folders) => self.add_found(ctx, folders),
+            None => {
+                toast::info(ctx, "Waiting for the disk of what you dropped");
+                self.adding.dropped.push(job);
+            }
+        }
+    }
+
+    fn add_found(&mut self, ctx: &egui::Context, folders: io::Result<Vec<PathBuf>>) {
+        match folders {
+            Ok(mut folders) if folders.len() < 2 => {
+                if let Some(folder) = folders.pop() {
+                    self.next = Some(Navigation::AddProject(folder));
+                }
+            }
+            Ok(folders) => self.add_projects(ctx, folders),
+            Err(e) => self.error = Some(e.to_string()),
+        }
+    }
+
     /// Adds each folder on its own, whatever becomes of the others.
     pub(crate) fn add_projects(&mut self, ctx: &egui::Context, folders: Vec<PathBuf>) {
         let store = self.store.clone();
@@ -97,6 +132,15 @@ impl Desktop {
     }
 
     pub(crate) fn finish_adding(&mut self, ctx: &egui::Context) {
+        // An answer that comes late takes nobody's way to another place.
+        if self.next.is_none() {
+            let mut jobs = self.adding.dropped.iter().enumerate();
+            if let Some((at, folders)) = jobs.find_map(|(at, job)| Some((at, job.poll()?))) {
+                self.adding.dropped.remove(at);
+                self.add_found(ctx, folders);
+                ctx.request_repaint();
+            }
+        }
         let Some(result) = self.adding.jobs.front().and_then(|(_, job)| job.poll()) else {
             return;
         };

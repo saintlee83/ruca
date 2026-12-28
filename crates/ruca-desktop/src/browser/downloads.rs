@@ -513,13 +513,14 @@ fn take(rows: &mut Vec<Row>, page: usize, event: Event) {
 
 /// Hands a saved file to the system on the user's click, if it is still where it was saved.
 fn present(ui: &egui::Ui, path: &Path, act: impl Fn(&Path)) {
-    if path.is_file() {
-        act(path);
-    } else {
-        toast::info(
+    let (folder, at) = (path.parent().unwrap_or(path), path.to_owned());
+    match ruca_workspace::reach::within(folder, move || at.is_file()) {
+        Ok(true) => act(path),
+        Ok(false) => toast::info(
             ui.ctx(),
             "Could not find the downloaded file. It may have been moved or deleted.",
-        );
+        ),
+        Err(e) => toast::info(ui.ctx(), e.to_string()),
     }
 }
 

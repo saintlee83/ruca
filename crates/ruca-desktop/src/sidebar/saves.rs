@@ -1,9 +1,11 @@
 //! Changes of the catalog that ask Git about their workspace, written off the UI thread, one
 //! after another in the order they were made.
 use super::{Desktop, Job, Patch, Project, Workspace, egui};
-use crate::Store;
+use crate::{Store, toast};
+use ruca_workspace::reach;
 use std::{
     io,
+    path::PathBuf,
     time::{Duration, Instant},
 };
 
@@ -16,6 +18,8 @@ pub(crate) type Save = Box<dyn FnOnce(&Store) -> io::Result<()> + Send>;
 pub(crate) enum AfterSave {
     /// Nothing: the workspace to open next time.
     Visit,
+    /// That it is done: the branch new worktrees start from.
+    Base,
     /// Nothing: an unread mark the window has cleared already.
     Seen,
     /// What is noted about the project's workspaces.
@@ -24,6 +28,14 @@ pub(crate) enum AfterSave {
     Rows(Project),
     /// What the open dialog of a workspace changed, which waits for the answer.
     Details(Project),
+}
+
+/// The change that makes `base` what new worktrees of a project start from. Git looks it up.
+pub(crate) fn base(project: PathBuf, base: String) -> Save {
+    Box::new(move |store| {
+        reach::answers(&project)?;
+        store.set_base(&project, Some(&base)).map(drop)
+    })
 }
 
 impl Desktop {
@@ -91,6 +103,7 @@ impl Desktop {
                     self.details_saved(ctx, &project, result)
                 }
                 (Err(error), _) => self.error = Some(error.to_string()),
+                (Ok(()), Some(AfterSave::Base)) => toast::info(ctx, "Set as default"),
                 (Ok(()), Some(AfterSave::Notes(project))) => self.reload_metadata(&project),
                 (Ok(()), Some(AfterSave::Rows(project))) => {
                     self.reload_metadata(&project);
@@ -116,6 +129,7 @@ impl Desktop {
             || self.rows_stale
             || self.removal.is_some()
             || !self.adding.jobs.is_empty()
+            || !self.adding.dropped.is_empty()
             || self.base_search.is_some()
             || matches!(self.next, Some(super::Navigation::Refresh))
     }

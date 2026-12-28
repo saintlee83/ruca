@@ -941,24 +941,23 @@ impl Desktop {
         let mut saved = false;
         if let Some(editor) = &mut page.editor {
             let (save, close) = editor.show(ui.ctx(), &self.store, &places, &providers, &page.bots);
-            if close {
-                page.editor = None;
-            } else if save {
-                let saved_as = self
-                    .sessions
-                    .chats()
-                    .and_then(|chats| editor.save(&chats, &self.store, &places, &providers));
-                match saved_as {
-                    Ok(schedule) => {
-                        if editor.original.is_some() {
-                            page.selected = Some(schedule.id);
-                        }
-                        page.editor = None;
-                        page.error = None;
-                        saved = true;
+            let mut limit = std::time::Duration::ZERO;
+            if save && !close {
+                editor.start_save(ui.ctx(), &self.sessions, &self.store, &places, &providers);
+                limit = crate::reach::glance();
+            }
+            match editor.saved(limit) {
+                Some(Ok(schedule)) => {
+                    if editor.original.is_some() {
+                        page.selected = Some(schedule.id);
                     }
-                    Err(error) => editor.error = Some(error.to_string()),
+                    page.editor = None;
+                    page.error = None;
+                    saved = true;
                 }
+                Some(Err(error)) if !close => editor.error = Some(error.to_string()),
+                _ if close => page.editor = None,
+                _ => {}
             }
         }
         // Orca asks before an automation goes, unless told not to.

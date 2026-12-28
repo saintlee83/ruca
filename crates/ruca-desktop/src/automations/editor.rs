@@ -3,7 +3,7 @@
 use super::{
     PRESETS, Preset, Row, Schedule, TEMPLATES, WEEKDAYS, controls, grace_words, place, setup, theme,
 };
-use crate::{Desktop, settings::worktree_base, sidebar};
+use crate::{Desktop, job::Job, settings::worktree_base, sidebar};
 use eframe::egui::{self, RichText, Ui};
 use ruca_sessions::agent_report;
 use ruca_sessions::chat::{
@@ -13,12 +13,15 @@ use ruca_sessions::chat::{
         local::{BotTarget, Save, Target, Timing},
     },
 };
-use ruca_workspace::{Project, ProjectKind, Store, simplified_path};
+use ruca_workspace::{Project, ProjectKind, Store, reach, simplified_path};
 use std::{
     io,
     path::{Path, PathBuf},
+    sync::Arc,
+    time::Duration,
 };
 
+#[derive(Clone)]
 pub(super) struct Place {
     project: Project,
     workspace: PathBuf,
@@ -118,6 +121,10 @@ pub(super) struct Editor {
     terminal: bool,
     rendered: Option<String>,
     pub(super) error: Option<String>,
+    /// Until the disk of the target has answered and it is written.
+    saving: Option<Job<Schedule>>,
+    /// Goes with the editor: nothing is written after that.
+    open: Arc<()>,
 }
 
 impl Editor {
@@ -171,6 +178,8 @@ impl Editor {
             terminal: false,
             rendered: None,
             error: None,
+            saving: None,
+            open: Default::default(),
         };
         if let Some((name, _, prompt, preset, (hour, minute), grace)) =
             template.and_then(|i| TEMPLATES.get(i))
@@ -202,6 +211,71 @@ impl Editor {
             })
     }
 
+    /// What is saved of it, for a worker.
+    fn copy(&self) -> Self {
+        Self {
+            original: self.original.clone(),
+            bot: self.bot.clone(),
+            name: self.name.clone(),
+            prompt: self.prompt.clone(),
+            provider: self.provider,
+            workspace: self.workspace.clone(),
+            new_run: self.new_run,
+            base: self.base.clone(),
+            base_picker: Default::default(),
+            setup: setup::Setup::allowing(self.setup.allowed.clone()),
+            preset: self.preset,
+            hour: self.hour,
+            minute: self.minute,
+            weekday: self.weekday,
+            cron: self.cron.clone(),
+            seconds: self.seconds,
+            timezone: self.timezone.clone(),
+            start_paused: self.start_paused,
+            grace: self.grace,
+            precheck: self.precheck.clone(),
+            precheck_seconds: self.precheck_seconds,
+            extra_args: self.extra_args.clone(),
+            reuse_session: self.reuse_session,
+            terminal: self.terminal,
+            rendered: self.rendered.clone(),
+            error: None,
+            saving: None,
+            open: Default::default(),
+        }
+    }
+
+    /// Checks the target and saves, beside the window's thread: the target can be on a disk that
+    /// does not answer.
+    pub(super) fn start_save(
+        &mut self,
+        ctx: &egui::Context,
+        sessions: &ruca_sessions::Store,
+        store: &Store,
+        places: &[Place],
+        providers: &[Provider],
+    ) {
+        let (draft, open) = (self.copy(), Arc::downgrade(&self.open));
+        let (sessions, store) = (sessions.clone(), store.clone());
+        let (places, providers) = (places.to_vec(), providers.to_vec());
+        self.error = None;
+        self.saving = Some(Job::start(ctx, move || {
+            draft.check(&store, &places, &providers)?;
+            if open.strong_count() == 0 {
+                return Err(io::Error::other("The editor was closed."));
+            }
+            draft.write(&sessions.chats()?)
+        }));
+    }
+
+    /// What came of that, once it ended.
+    pub(super) fn saved(&mut self, limit: Duration) -> Option<io::Result<Schedule>> {
+        let saved = self.saving.as_ref()?.settle(limit)?;
+        self.saving = None;
+        Some(saved)
+    }
+
+    #[cfg(test)]
     pub(super) fn save(
         &self,
         chats: &Chats,
@@ -209,6 +283,12 @@ impl Editor {
         places: &[Place],
         providers: &[Provider],
     ) -> io::Result<Schedule> {
+        self.check(store, places, providers)?;
+        self.write(chats)
+    }
+
+    /// Whether the target is still what was chosen. It runs Git.
+    fn check(&self, store: &Store, places: &[Place], providers: &[Provider]) -> io::Result<()> {
         let (path, provider) = self.destination();
         if !providers.contains(&provider) {
             return Err(io::Error::other("Choose an installed agent."));
@@ -225,6 +305,7 @@ impl Editor {
         }
         let chosen = selected(places, path).ok_or_else(gone)?;
         let owner = store.get(&chosen.project.path)?;
+        reach::answers(&owner.path)?;
         // New runs make their own worktrees, so a bare repository needs none.
         let bare_run = self.new_run && self.bot.is_none() && owner.is_bare();
         if owner.kind != chosen.project.kind
@@ -238,18 +319,24 @@ impl Editor {
         {
             return Err(gone());
         }
+        if self.new_run
+            && self.bot.is_none()
+            && (owner.kind != ProjectKind::Git || owner.path != chosen.workspace)
+        {
+            return Err(io::Error::other("Choose a Git project for New run."));
+        }
+        Ok(())
+    }
+
+    fn write(&self, chats: &Chats) -> io::Result<Schedule> {
+        let (path, provider) = self.destination();
         let target = match &self.bot {
             Some(bot) => Target::Bot(bot),
-            None if self.new_run => {
-                if owner.kind != ProjectKind::Git || owner.path != chosen.workspace {
-                    return Err(io::Error::other("Choose a Git project for New run."));
-                }
-                Target::NewRun {
-                    project: path,
-                    provider,
-                    base: Some(self.base.as_str()).filter(|base| !base.is_empty()),
-                }
-            }
+            None if self.new_run => Target::NewRun {
+                project: path,
+                provider,
+                base: Some(self.base.as_str()).filter(|base| !base.is_empty()),
+            },
             None => Target::Workspace {
                 cwd: path,
                 provider,
@@ -742,6 +829,7 @@ impl Editor {
         let p = theme::palette(ctx);
         let mut save = false;
         let editing = self.original.is_some();
+        let saving = self.saving.is_some();
         // Undo stays with the fields of this automation.
         let original = self.original.as_ref().map(|schedule| schedule.id);
         let modal = egui::Modal::new(egui::Id::new(("automation-editor", original)))
@@ -762,6 +850,9 @@ impl Editor {
                     .max_height((ctx.screen_rect().height() - 160.).clamp(160., 620.))
                     .show(ui, |ui| {
                         ui.set_width(ui.available_width());
+                        if saving {
+                            ui.disable();
+                        }
                         ui.add(
                             egui::TextEdit::singleline(&mut self.name)
                                 .hint_text("Name")
@@ -825,7 +916,8 @@ impl Editor {
                         "Past chats stay with their original bot. Future runs use the new target.",
                     );
                 }
-                let ready = available
+                let ready = !saving
+                    && available
                     && (!self.in_terminal()
                         || agent_report::unavailable(store.profile_dir(), provider).is_none())
                     && !self.name.trim().is_empty()
@@ -835,7 +927,11 @@ impl Editor {
                     save = controls::primary_button(
                         ui,
                         ready,
-                        if editing { "Save Changes" } else { "Create" },
+                        match editing {
+                            _ if saving => "Saving…",
+                            true => "Save Changes",
+                            false => "Create",
+                        },
                     )
                     .clicked();
                     if controls::ghost_button(ui, true, "Cancel").clicked() {
@@ -1029,6 +1125,56 @@ mod tests {
             );
             assert_eq!(chats.schedule_by_id(helper.id)?, helper);
         }
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_target_on_a_silent_disk_is_saved_later_and_not_after_the_editor_closed() -> io::Result<()>
+    {
+        use crate::reach::tests::{Away, profile};
+        let root = tempfile::tempdir()?;
+        let store = profile(root.path(), &["alpha"], "alpha")?;
+        let sessions = ruca_sessions::Store::at(&root.path().join("sessions"))?;
+        let project = store.list()?.remove(0);
+        let path = project.path.clone();
+        let places = [Place {
+            project,
+            workspace: path.clone(),
+            label: "alpha".into(),
+            bare: false,
+        }];
+        let (ctx, providers) = (egui::Context::default(), [Provider::Codex]);
+        let started = |name: &str| {
+            let mut editor = Editor::new(&path, Provider::Codex, None, None);
+            (editor.name, editor.prompt) = (name.into(), "Look".into());
+            editor.start_save(&ctx, &sessions, &store, &places, &providers);
+            assert!(editor.saved(Duration::from_millis(50)).is_none());
+            editor
+        };
+        let away = Away::new(&path)?;
+        let (mut kept, mut closed) = (started("Kept"), started("Closed"));
+        let ended = closed.saving.take().unwrap();
+        drop(closed);
+        // It says that it waits, and nothing can be changed or sent twice meanwhile.
+        let (shown, offered) = (store.clone(), places.clone());
+        let mut h = egui_kittest::Harness::builder().build_state(
+            move |ctx, editor: &mut Editor| {
+                let (save, _) = editor.show(ctx, &shown, &offered, &providers, &[]);
+                assert!(!save);
+            },
+            std::mem::replace(&mut kept, Editor::new(&path, Provider::Codex, None, None)),
+        );
+        h.run_steps(3);
+        h.get_by_label("Saving…").click();
+        h.run_steps(2);
+        std::mem::swap(h.state_mut(), &mut kept);
+        away.end()?;
+        let limit = Duration::from_secs(60);
+        assert_eq!(kept.saved(limit).unwrap()?.name, "Kept");
+        let why = ended.settle(limit).unwrap().unwrap_err();
+        assert!(why.to_string().contains("closed"), "{why}");
+        assert_eq!(sessions.chats()?.schedules(None)?.len(), 1);
         Ok(())
     }
 

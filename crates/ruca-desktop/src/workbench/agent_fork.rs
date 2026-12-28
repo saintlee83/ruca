@@ -129,12 +129,11 @@ impl AgentFork {
             branch = format!("{base}-{suffix}");
             suffix += 1;
         }
-        ruca_workspace::reach::answers(workspace)?;
         Ok(Self {
             origin: Origin {
                 project: project.clone(),
                 workspace: source.clone(),
-                checkout: Checkout::read(&project.path, workspace)?,
+                checkout: checkout(&project.path, workspace)?,
                 tab: tab.key(),
                 pane,
                 link: terminal.chat_source(),
@@ -375,6 +374,12 @@ impl Origin {
     }
 }
 
+/// Fails after a few seconds while the disk does not answer.
+fn checkout(project: &Path, workspace: &Path) -> io::Result<Checkout> {
+    let (from, at) = (project.to_owned(), workspace.to_owned());
+    ruca_workspace::reach::within(workspace, move || Checkout::read(&from, &at))?
+}
+
 impl Desktop {
     pub(super) fn prepare_agent_fork(
         &mut self,
@@ -479,15 +484,21 @@ impl Desktop {
             match result {
                 Ok(created) => {
                     let path = &created.workspace.path;
+                    let now = checkout(&fork.origin.project.path, path);
                     if !self.benches.contains_key(path)
-                        && Checkout::read(&fork.origin.project.path, path)
-                            .is_ok_and(|checkout| checkout == created.checkout)
+                        && now.as_ref().is_ok_and(|now| *now == created.checkout)
                     {
                         return self.install_agent_fork(ctx, fork, created);
                     }
                     self.listings_stale = true;
+                    let why = match now {
+                        Err(e) if e.kind() == io::ErrorKind::TimedOut => {
+                            format!("could not be opened. {e}")
+                        }
+                        _ => "its checkout changed before opening.".into(),
+                    };
                     fork.problem = Some(format!(
-                        "The fork was created at {} but its checkout changed before opening. Inspect the path and copy your draft before retrying.",
+                        "The fork was created at {} but {why} Inspect the path and copy your draft before retrying.",
                         path.display()
                     ));
                 }

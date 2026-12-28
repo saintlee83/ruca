@@ -71,7 +71,7 @@ use ruca_workspace::repo_hooks::Hooks;
 use ruca_workspace::workspace_meta::Metadata;
 use ruca_workspace::workspace_meta::Patch;
 use ruca_workspace::workspace_meta::PullLink;
-use ruca_workspace::{Project, ProjectKind, Store, Workspace};
+use ruca_workspace::{Project, ProjectKind, Store, Workspace, reach};
 use std::collections::BTreeMap;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -87,7 +87,8 @@ pub(crate) struct ProjectPage {
     pub mcp: crate::settings::mcp::Configs,
     pub project: Project,
     /// It has worktrees only, and nothing goes into its own folder.
-    pub bare: bool,
+    /// None until its disk has said it.
+    pub bare: Option<bool>,
     pub name: String,
     pub base: String,
     pub base_picker: crate::settings::worktree_base::Picker,
@@ -501,6 +502,13 @@ pub(crate) struct Listing {
     left_out: ruca_workspace::LeftOut,
 }
 
+impl Listing {
+    /// None until the project was read once.
+    pub(crate) fn is_bare(&self) -> Option<bool> {
+        self.hooks.as_ref().map(|_| self.bare)
+    }
+}
+
 /// The open pull request that offers `branch`. One from a fork's branch of the same name as
 /// its target, `main` into `main`, is not this checkout's.
 pub(crate) fn pull_for<'a>(
@@ -866,6 +874,8 @@ pub(crate) struct NestedImport {
     found: Option<ruca_workspace::groups::Scan>,
     selected: std::collections::BTreeSet<PathBuf>,
     group: String,
+    /// Until they are in the list.
+    importing: Option<crate::job::Job<()>>,
 }
 
 /// A row of the project list: a group's header, or a project by its place in the list.
@@ -1993,6 +2003,7 @@ impl Desktop {
             found: None,
             selected: Default::default(),
             group: name,
+            importing: None,
         });
     }
 
@@ -2014,6 +2025,13 @@ impl Desktop {
                 }
             }
         }
+        if self.nested_imported(std::time::Duration::ZERO) {
+            return;
+        }
+        let Some(import) = &mut self.nested else {
+            return;
+        };
+        let importing = import.importing.is_some();
         let mut answer: Option<Option<bool>> = None;
         let modal = egui::Modal::new("nested-import".into())
             .frame(controls::dialog_frame(ctx))
@@ -2030,6 +2048,9 @@ impl Desktop {
                     }
                     return;
                 };
+                if importing {
+                    ui.disable();
+                }
                 let count = found.repositories.len();
                 let noun = if count == 1 { "repository" } else { "repositories" };
                 controls::dialog_body(ui, 150.0, |ui| {
@@ -2076,6 +2097,11 @@ impl Desktop {
                 });
                 ui.add_space(6.0);
                 ui.horizontal_wrapped(|ui| {
+                    if importing {
+                        crate::motion::spinner(ui);
+                        ui.label("Importing…");
+                        return;
+                    }
                     if import.selected.is_empty() {
                         if controls::primary_button(ui, true, "Open as Folder").clicked() {
                             answer = Some(Some(false));
@@ -2094,32 +2120,46 @@ impl Desktop {
                     }
                 });
             });
-        if modal.should_close() {
+        if modal.should_close() && !importing {
             answer.get_or_insert(None);
         }
         let Some(answer) = answer else {
             return;
         };
-        let Some(import) = self.nested.take() else {
-            return;
-        };
         let Some(grouped) = answer else {
+            self.nested = None;
             return;
         };
-        let paths: Vec<PathBuf> = import.selected.into_iter().collect();
+        let (root, paths) = (import.root.clone(), import.selected.clone());
         if paths.is_empty() {
             // Nothing picked: the folder itself, as a folder.
-            self.next = Some(Navigation::AddProject(import.root));
+            self.nested = None;
+            self.next = Some(Navigation::AddProject(root));
             return;
         }
         let group = grouped.then(|| import.group.trim().to_owned());
-        match self
-            .store
-            .import_nested(&import.root, &paths, group.as_deref())
-        {
-            Ok(_) => self.next = Some(Navigation::Refresh),
+        let store = self.store.clone();
+        import.importing = Some(crate::job::Job::on(ctx, &import.root, move || {
+            let paths: Vec<PathBuf> = paths.into_iter().collect();
+            store
+                .import_nested(&root, &paths, group.as_deref())
+                .map(drop)
+        }));
+        self.nested_imported(crate::reach::glance());
+    }
+
+    /// Takes in that the repositories are in the list, or why not. Whether that ended.
+    fn nested_imported(&mut self, limit: std::time::Duration) -> bool {
+        let job = self.nested.as_ref().and_then(|n| n.importing.as_ref());
+        let Some(result) = job.and_then(|job| job.settle(limit)) else {
+            return false;
+        };
+        self.nested = None;
+        match result {
+            Ok(()) => self.next = Some(Navigation::Refresh),
             Err(e) => self.error = Some(e.to_string()),
         }
+        true
     }
 
     fn sidebar_header(&mut self, ui: &mut Ui) {
@@ -2443,19 +2483,13 @@ impl Desktop {
             );
         }
         if over
-            && let mut folders = ui.input(|i| {
+            && let dropped = ui.input(|i| {
                 let dropped = i.raw.dropped_files.iter();
-                let folders = dropped.filter_map(|file| file.path.clone());
-                folders.filter(|path| path.is_dir()).collect::<Vec<_>>()
+                dropped.filter_map(|f| f.path.clone()).collect::<Vec<_>>()
             })
-            && let Some(folder) = folders.pop()
+            && !dropped.is_empty()
         {
-            if folders.is_empty() {
-                self.next = Some(Navigation::AddProject(folder));
-            } else {
-                folders.push(folder);
-                self.add_projects(ui.ctx(), folders);
-            }
+            self.add_dropped(ui.ctx(), dropped);
         }
         let fill = RowFill {
             hover: theme::mix(p.foreground, 0.08, p.worktree_sidebar),
@@ -4512,6 +4546,12 @@ impl Desktop {
             })
             .unwrap_or_default();
         let git = project.kind == ProjectKind::Git;
+        // Before the scripts, which need not ask a disk that is silent again.
+        let listing = self.listings.get(&project.path);
+        let bare = listing.and_then(Listing::is_bare).or_else(|| {
+            let of = project.clone();
+            reach::within(&project.path, move || of.is_bare()).ok()
+        });
         let hooks = git.then(|| self.project_hooks(&project));
         let setup = hooks.clone();
         let setup = setup.map(|hooks| setup::Editor::with(hooks, &self.settings, &project));
@@ -4543,10 +4583,7 @@ impl Desktop {
                 .store
                 .agents_ask_trust(&project.path)
                 .unwrap_or_default(),
-            bare: match self.listings.get(&project.path) {
-                Some(listing) if listing.hooks.is_some() => listing.bare,
-                _ => self.answers(&project).is_ok() && project.is_bare(),
-            },
+            bare,
             project,
             saved: None,
         };

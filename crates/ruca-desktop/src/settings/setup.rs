@@ -283,6 +283,9 @@ impl Desktop {
         if let Some(why) = self.readings.silent(&project.path) {
             return Err(why);
         }
+        if reach::silent(&project.path) {
+            return listed.unwrap_or_else(|| Err(reach::no_answer(&project.path).to_string()));
+        }
         let limit = listed.as_ref().map_or(LIMIT, |_| glance());
         let (store, from) = (self.store.clone(), project.clone());
         let read = Job::start(&egui::Context::default(), move || {

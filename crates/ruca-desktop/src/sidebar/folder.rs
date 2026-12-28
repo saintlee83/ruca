@@ -84,7 +84,8 @@ impl FolderForm {
             } else {
                 return Err(io::Error::other("Choose an absolute folder path."));
             };
-            let canonical = ruca_workspace::canonical_path(&selected)?;
+            let at = selected.clone();
+            let canonical = reach::within(&selected, move || ruca_workspace::canonical_path(&at))??;
             if root.is_some_and(|base| !canonical.starts_with(base)) {
                 return Err(io::Error::other(
                     "Choose a folder inside this project group.",
