@@ -399,6 +399,37 @@ pub fn resize_key(
     (next != value).then_some(next)
 }
 
+/// The right edge of a column's header at `rect`, `reach` to both sides of it, which the pointer
+/// and the arrow keys move. Returns the width that is asked for.
+pub fn column_edge(
+    ui: &Ui,
+    rect: Rect,
+    reach: f32,
+    label: &str,
+    range: std::ops::RangeInclusive<f32>,
+) -> Option<f32> {
+    let line = egui::pos2(rect.right(), rect.center().y);
+    let gutter = Rect::from_center_size(line, egui::vec2(reach * 2.0, rect.height()));
+    let handle = ui
+        .interact(gutter, ui.id().with("edge"), egui::Sense::drag())
+        .on_hover_and_drag_cursor(egui::CursorIcon::ResizeColumn);
+    gutter_handle(ui, &handle, gutter, false);
+    let keys = [egui::Key::ArrowLeft, egui::Key::ArrowRight];
+    let width = rect.width();
+    let typed = resize_key(ui.ctx(), &handle, label, keys, width, [8.0, 40.0], range);
+    if typed.is_some() || !handle.dragged_by(egui::PointerButton::Primary) {
+        return typed;
+    }
+    let pointer = handle.interact_pointer_pos()?.x;
+    // The edge keeps its distance to the pointer.
+    let grip = handle.id.with("grip");
+    if handle.drag_started() {
+        ui.data_mut(|d| d.insert_temp(grip, rect.right() - pointer));
+    }
+    let grip = ui.data(|d| d.get_temp::<f32>(grip)).unwrap_or_default();
+    Some(pointer + grip - rect.left())
+}
+
 /// How open one of Orca's animated disclosures is, 0 to 1: it opens over 200ms and closes
 /// over 180ms, with `easing`.
 pub fn fold(ctx: &egui::Context, id: egui::Id, open: bool, easing: fn(f32) -> f32) -> f32 {

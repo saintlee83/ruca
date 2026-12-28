@@ -298,7 +298,7 @@ async fn workspace_sleep_marks_only_idle_selected_chats_and_excludes_an_active_p
         "#!/bin/sh\ncat >/dev/null\ntouch waiting\nexec sleep 45\n",
     )?;
     for file in [&worker, &provider] {
-        fs::set_permissions(file, fs::Permissions::from_mode(0o700))?;
+        crate::program::executable(file)?;
     }
     let link = profile.join("runtime");
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_ruca-host"));

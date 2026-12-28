@@ -1,6 +1,5 @@
 //! The models an installed agent offers, asked as Orca asks: by a request that starts no
 //! conversation. Copilot lists its own only inside a session, so it opens one that is removed again.
-//! Gemini does too, and is not asked.
 use super::{
     Chats, Command, Provider, Stdio, Uuid, claude as claude_code, copilot, invalid, opencode,
     options::validate_model, schedule::precheck::ended, shell_env,
@@ -44,7 +43,11 @@ pub struct Program {
 pub fn lists_models(provider: Provider) -> bool {
     matches!(
         provider,
-        Provider::Claude | Provider::Codex | Provider::OpenCode | Provider::Copilot
+        Provider::Claude
+            | Provider::Codex
+            | Provider::OpenCode
+            | Provider::Copilot
+            | Provider::Gemini
     )
 }
 
@@ -114,6 +117,10 @@ impl Chats {
                 .stderr(Stdio::null());
             if let Some(program) = program {
                 cmd.envs(program.env.iter().map(|(name, value)| (name, value)));
+            }
+            // It lists what it knows then, instead of opening a sign-in.
+            if provider == Provider::Gemini {
+                cmd.env("NO_BROWSER", "true");
             }
             // OpenCode 1 takes it for its folder, whatever folder it is started in.
             cmd.env_remove("PWD");
@@ -189,17 +196,18 @@ impl Chats {
                 })?)?;
                 start(&["--acp"])
             }
-            _ => {
-                return Err(invalid(
-                    "This agent lists its models only inside a conversation",
-                ));
-            }
+            // Its own list since 0.67.0, the one its sessions name too. It opens none for that,
+            // loads no extension and, without a sign-in, tells what it knows by itself. An older
+            // one refuses the flag.
+            Provider::Gemini => start(&["--list-models", "--output-format", "json"]),
+            Provider::Unsupported => return Err(invalid("This agent cannot list its models")),
         }?;
         agent.session = session;
         let rows = match provider {
             Provider::Claude => claude(&mut agent, effort_of)?,
             Provider::Codex => codex(&mut agent)?,
             Provider::Copilot => session::list(&mut agent, effort_of)?,
+            Provider::Gemini => gemini(&mut agent)?,
             _ => open_code(&mut agent, version_2)?,
         };
         // Claude may be renewing its sign-in in the background, and one that ends before it has
@@ -331,15 +339,9 @@ fn codex(agent: &mut Asked) -> io::Result<Vec<Listed>> {
 /// `provider/model` for each model: a line each, or the API's list in OpenCode 2, whose other
 /// commands can start a server that stays.
 fn open_code(agent: &mut Asked, version_2: bool) -> io::Result<Vec<Listed>> {
-    agent.input = None;
-    let mut said = String::new();
-    while let Some(line) = agent.line()? {
-        said.push_str(&line);
-    }
-    agent.wait(agent.until);
-    if !agent.stop()?.success() {
-        return Err(invalid("OpenCode could not list its models"));
-    }
+    let said = agent
+        .said()?
+        .ok_or_else(|| invalid("OpenCode could not list its models"))?;
     let names: Vec<String> = if version_2 {
         let list: Value = serde_json::from_str(&said)?;
         let models = list["data"].as_array().into_iter().flatten();
@@ -352,6 +354,22 @@ fn open_code(agent: &mut Asked, version_2: bool) -> io::Result<Vec<Listed>> {
             .collect()
     };
     Ok(names.into_iter().map(|id| (id.clone(), id)).collect())
+}
+
+/// The models behind Gemini's own `/model`, after whatever it warns of first.
+fn gemini(agent: &mut Asked) -> io::Result<Vec<Listed>> {
+    let said = agent.said()?.ok_or_else(|| {
+        invalid("Gemini CLI could not list its models. That needs version 0.67.0 or later")
+    })?;
+    let start = said.lines().position(|line| line.trim_end() == "[");
+    let list: Vec<_> = said.lines().skip(start.unwrap_or_default()).collect();
+    let list = list.join("\n");
+    let mut list = serde_json::Deserializer::from_str(&list).into_iter::<Vec<Value>>();
+    let list = list.next().transpose()?.unwrap_or_default();
+    Ok(list
+        .iter()
+        .filter_map(|model| row(&model["modelId"], &model["name"]))
+        .collect())
 }
 
 /// A running agent. Dropping it stops the agent with all it started.
@@ -448,6 +466,17 @@ impl Asked {
             }
         }
         Err(invalid("The agent ended before it listed its models"))
+    }
+
+    /// All that an agent says which is not told anything, or none if it failed.
+    fn said(&mut self) -> io::Result<Option<String>> {
+        self.input = None;
+        let mut said = String::new();
+        while let Some(line) = self.line()? {
+            said.push_str(&line);
+        }
+        self.wait(self.until);
+        Ok(self.stop()?.success().then_some(said))
     }
 
     fn wait(&mut self, until: Instant) {

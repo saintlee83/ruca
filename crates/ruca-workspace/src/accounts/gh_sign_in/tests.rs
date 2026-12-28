@@ -122,7 +122,7 @@ mod programs {
         fs::create_dir_all(dir)?;
         let gh = dir.join("gh");
         fs::write(&gh, format!("#!/bin/sh\n{script}\n"))?;
-        fs::set_permissions(&gh, fs::Permissions::from_mode(0o755))?;
+        crate::test_program::executable(&gh)?;
         Ok(gh)
     }
 

@@ -102,7 +102,7 @@ impl Fixture {
         fs::set_permissions(worker, fs::Permissions::from_mode(0o700))?;
         let provider = bin.join("claude");
         fs::write(&provider, PROVIDER)?;
-        fs::set_permissions(provider, fs::Permissions::from_mode(0o700))?;
+        crate::program::executable(provider)?;
         fs::write(root.join("hold"), "")?;
         let response = json!({"type":"result","subtype":"success","is_error":false,
             "session_id":"2bf93430-f394-4fc1-8769-bb49ee59e99a","result":answer()});

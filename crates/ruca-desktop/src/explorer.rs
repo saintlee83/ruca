@@ -1126,8 +1126,9 @@ impl Explorer {
         if doc.dirty() {
             doc.stale = doc.changed(&self.root, &self.path)?;
         } else {
-            let (path, anyway) = (doc.path.clone(), doc.read_only);
+            let (path, anyway, given_up) = (doc.path.clone(), doc.read_only, doc.given_up);
             self.documents[self.active] = self.read(&path, anyway)?;
+            self.documents[self.active].undoes_to_disk = given_up;
         }
         Ok(())
     }

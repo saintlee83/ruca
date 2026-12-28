@@ -9,7 +9,7 @@ use crate::{
     },
 };
 use egui_kittest::kittest::Queryable;
-use std::{fs, os::unix::fs::PermissionsExt, path::Path};
+use std::{fs, path::Path};
 
 /// A window whose only agent is a script. It keeps its arguments, prompt and process IDs, and
 /// answers with `answer` once that is there. Its child outlives a script that is killed alone.
@@ -27,7 +27,7 @@ pub(in crate::bots::memory) fn window(root: &Path) -> io::Result<(Window, Uuid)>
              while [ ! -e '{dir}/answer' ]; do sleep 0.05; done\nkill $!\ncat '{dir}/answer'\n"
         ),
     )?;
-    fs::set_permissions(&script, fs::Permissions::from_mode(0o755))?;
+    crate::program::executable(&script)?;
     let app = h.state_mut();
     app.installed_agents = ruca_terminal::agents::installed_on(bin.as_os_str());
     app.agents = crate::offered(&app.installed_agents, &app.agent_preferences);
@@ -148,7 +148,7 @@ fn codex_tidies_up_outside_the_bot_s_repository() -> io::Result<()> {
              *) cat >/dev/null; ls -A >'{dir}/files'; pwd -P >'{dir}/ran' ;; esac\n"
         ),
     )?;
-    fs::set_permissions(&program, fs::Permissions::from_mode(0o755))?;
+    crate::program::executable(&program)?;
     let agent = CommitAgent {
         id: "codex",
         program,

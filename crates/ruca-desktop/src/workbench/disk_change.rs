@@ -336,6 +336,30 @@ impl Desktop {
         }
     }
 
+    /// Gives up the edits of a file. If that is another one on disk by now, Undo there must not
+    /// bring them back over it without the question.
+    pub(crate) fn give_up_edits(&mut self, ctx: &Context, index: usize) {
+        let Some(doc) = (self.explorer.as_mut()).and_then(|e| e.documents.get_mut(index)) else {
+            return;
+        };
+        doc.discard();
+        doc.given_up = true;
+        let Some(workspace) = self.workspace.as_ref().filter(|_| doc.stale) else {
+            return;
+        };
+        let bench = self.benches.get(workspace);
+        let own = bench.map(|tabs| tabs.editor_id(workspace, &doc.path));
+        // It can be open in its tab and in the conflict review.
+        let review = crate::conflicts::editor_id(workspace, &doc.path);
+        for id in own.into_iter().chain([review]) {
+            let id = id.with("source");
+            if let Some(mut state) = egui::TextEdit::load_state(ctx, id) {
+                state.clear_undoer();
+                state.store(ctx, id);
+            }
+        }
+    }
+
     fn undo_disk_reload(&mut self, ctx: &Context) {
         if !toast::acted(ctx, UNDO) {
             if self.disk_change.undo.is_some() && !toast::showing(ctx, UNDO) {

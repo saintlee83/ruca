@@ -373,7 +373,7 @@ fn a_repository_with_more_names_than_are_shown_is_only_read_again_after_a_change
     fs::write(path.join(".git/packed-refs"), packed)?;
     let page = history::list(path, &Scope::Current, 5)?;
     assert!(page.truncated && page.refs.len() < 5000);
-    let look = |seen| history::list_changed(path, &Scope::Current, 5, seen);
+    let look = |seen| history::list_changed(path, &Scope::Current, 5, seen, None);
     assert!(look(page.seen)?.is_none());
     // The last of them is not in the list that is shown.
     git(path, &["tag", "-f", "then-4999", &head]);

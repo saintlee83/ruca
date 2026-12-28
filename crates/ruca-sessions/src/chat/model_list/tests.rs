@@ -246,13 +246,42 @@ printf '{"id":2,"result":{"data":[{"model":"%s"}],"nextCursor":null}}\n' "$(base
     Ok(())
 }
 
+/// It has a flag for it, so that there is no session to remove and no sign-in to wait for.
 #[test]
-fn an_agent_that_needs_a_conversation_to_list_is_never_started() -> io::Result<()> {
+fn gemini_lists_its_models_without_a_session() -> io::Result<()> {
     let f = Fixture::new()?;
-    let agent = f.agent("gemini", "exit 0")?;
-    assert!(!lists_models(Provider::Gemini));
-    assert!(f.ask(Provider::Gemini, &agent).is_err());
-    assert_eq!(f.read("asked"), "");
+    let list = json!([
+        {"modelId":"auto","id":"auto","name":"Auto","description":"Lets Gemini decide"},
+        {"modelId":"gemini-next-pro","id":"gemini-next-pro","name":"Gemini Next Pro"},
+        {"modelId":"--yolo","name":"No name"},
+        {"modelId":"gemini-plain"}]);
+    fs::write(f.dir().join("list"), format!("{list:#}\n"))?;
+    // A question on its input would never end, and it is told nothing there.
+    let agent = f.agent(
+        "gemini",
+        r#"cat > told; pwd -P > folder; echo "$OWNER_SETTING $NO_BROWSER" > setting
+[ ! -f old ] || { echo 'Unknown argument: list-models'; exit 1; }
+[ ! -f loud ] || echo '[STARTUP] [a warning]'
+cat list
+[ ! -f loud ] || echo 'A newer version is there'"#,
+    )?;
+    assert!(lists_models(Provider::Gemini));
+    let models = listed(&[
+        ("auto", "Auto"),
+        ("gemini-next-pro", "Gemini Next Pro"),
+        ("gemini-plain", "gemini-plain"),
+    ]);
+    assert_eq!(f.ask(Provider::Gemini, &agent)?, models);
+    assert_eq!(f.read("asked"), "--list-models --output-format json\n");
+    assert_eq!(f.read("told"), "");
+    assert_eq!(f.read("setting").trim(), "kept true");
+    let folder = f.dir().canonicalize()?;
+    assert_eq!(f.read("folder").trim(), folder.to_str().unwrap());
+    fs::write(f.dir().join("loud"), "")?;
+    assert_eq!(f.ask(Provider::Gemini, &agent)?, models);
+    fs::write(f.dir().join("old"), "")?;
+    let error = f.ask(Provider::Gemini, &agent).unwrap_err();
+    assert!(error.to_string().contains("0.67.0"), "{error}");
     Ok(())
 }
 

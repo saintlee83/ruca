@@ -1,13 +1,14 @@
 //! The colors of a text by its syntax. Finding them again takes far longer than a frame may
 //! last, so a worker does it, and until it is done they move with the text around an edit.
 use super::{common_ends, egui};
-use crate::job::Job;
+use crate::{job::Job, markdown::notes};
 use egui::{
     Context, Style, Ui,
     text::{LayoutJob, TextFormat},
 };
 use egui_extras::syntax_highlighting::{CodeTheme, highlight};
 use std::{
+    ops::Range,
     sync::{Arc, LazyLock, Mutex, PoisonError},
     time::Duration,
 };
@@ -173,14 +174,36 @@ fn tokens(style: &Style, theme: &CodeTheme, code: &str, language: &str) -> Token
     }
     let mut formats: Vec<TextFormat> = vec![];
     let mut starts: Vec<(usize, usize)> = vec![];
+    // The syntax of Markdown does not know the links to notes.
+    let links = if matches!(language, "md" | "markdown" | "mdx") {
+        notes::places(code)
+    } else {
+        vec![]
+    };
+    let mut links = links.into_iter().peekable();
+    let ink = style.visuals.hyperlink_color;
     for section in job.sections {
-        let known = formats.iter().position(|format| *format == section.format);
-        let format = known.unwrap_or_else(|| {
-            formats.push(section.format);
-            formats.len() - 1
-        });
-        if starts.last().is_none_or(|(_, last)| *last != format) {
-            starts.push((section.byte_range.start, format));
+        let Range { start: mut at, end } = section.byte_range;
+        while at < end {
+            while links.next_if(|link| link.end <= at).is_some() {}
+            let mut own = section.format.clone();
+            let to = match links.peek() {
+                Some(link) if link.start <= at => {
+                    (own.color, own.underline) = (ink, (1., ink.gamma_multiply(0.45)).into());
+                    link.end
+                }
+                Some(link) => link.start,
+                None => end,
+            };
+            let known = formats.iter().position(|format| *format == own);
+            let format = known.unwrap_or_else(|| {
+                formats.push(own);
+                formats.len() - 1
+            });
+            if starts.last().is_none_or(|(_, last)| *last != format) {
+                starts.push((at, format));
+            }
+            at = to.min(end);
         }
     }
     Tokens {
