@@ -30,16 +30,22 @@ const EARLIER: &str = "FROM chat_attachments a
 type Gone = BTreeMap<u64, HashSet<String>>;
 
 /// Deletes the oldest pictures of tools until `new` more bytes fit into `limit`, in the caller's
-/// transaction, which is to be rolled back on an error. False if more has to go in another one.
-pub(super) fn make(tx: &Connection, new: u64, limit: u64) -> io::Result<bool> {
+/// transaction, which is to be rolled back on an error. False if more has to go in another one. The
+/// `first` makes sure that there is enough for all of them, as what went does not come back.
+pub(super) fn make(tx: &Connection, new: u64, limit: u64, first: bool) -> io::Result<bool> {
+    attachments::drop_stale(tx)?;
     let over = (attachments::stored(tx)? + new).saturating_sub(limit);
     if over == 0 {
         return Ok(true);
     }
     let all = format!("SELECT coalesce(sum(a.size),0) {EARLIER}");
     let all: u64 = tx.query_row(&all, [TOOL], |r| r.get(0)).map_err(db_err)?;
-    let found = if all < over { None } else { oldest(tx, over)? };
-    let (gone, freed) = found.ok_or_else(|| {
+    let found = if all < over {
+        None
+    } else {
+        oldest(tx, over, first)?
+    };
+    let (gone, enough) = found.ok_or_else(|| {
         invalid(
             "The files in your chats take 1 GB, and there is no older image of a tool to delete.",
         )
@@ -56,67 +62,86 @@ pub(super) fn make(tx: &Connection, new: u64, limit: u64) -> io::Result<bool> {
             attachments::remove(tx, &id)?;
         }
     }
-    Ok(freed >= over)
+    Ok(enough)
 }
 
-/// The oldest pictures of tools that take `over` bytes, or as many as go at once, and what they
-/// take. None if there are too few.
-fn oldest(tx: &Connection, over: u64) -> io::Result<Option<(Gone, u64)>> {
-    let (mut gone, mut freed, mut count) = (Gone::new(), 0, 0);
-    let mut chats = HashMap::new();
+/// The oldest pictures of tools that take `over` bytes, or as many as go at once, and whether that
+/// is enough. None if there are too few, which with `all` is found out beyond those too.
+fn oldest(tx: &Connection, over: u64, all: bool) -> io::Result<Option<(Gone, bool)>> {
+    let (mut gone, mut freed, mut count, mut enough) = (Gone::new(), 0, 0, true);
+    let mut chats: HashMap<String, Returned> = HashMap::new();
     let mut q = tx
         .prepare(&format!(
             "SELECT a.id,a.chat,a.size {EARLIER} ORDER BY a.rowid"
         ))
         .map_err(db_err)?;
     let mut rows = q.query([TOOL]).map_err(db_err)?;
-    while freed < over.min(BYTES) && count < COUNT {
+    while freed < over {
+        enough = freed < BYTES && count < COUNT;
+        if !enough && !all {
+            break;
+        }
         let Some(row) = rows.next().map_err(db_err)? else {
             return Ok(None);
         };
         let read = || Ok((row.get(0)?, row.get(1)?, row.get(2)?));
         let (id, chat, size): (String, String, u64) = read().map_err(db_err)?;
-        if !chats.contains_key(&chat) {
-            chats.insert(chat.clone(), returned(tx, &chat)?);
-        }
-        let Some(&turn) = chats[&chat].get(&id) else {
+        let Some(turn) = chats.entry(chat.clone()).or_default().by(tx, &chat, &id)? else {
             continue;
         };
         if elsewhere(tx, &chat, &id)? {
             continue;
         }
-        gone.entry(turn).or_default().insert(id);
+        if enough {
+            gone.entry(turn).or_default().insert(id);
+        }
         freed += size;
         count += 1;
     }
-    Ok(Some((gone, freed)))
+    Ok(Some((gone, enough)))
 }
 
-/// The pictures that the steps of a chat's earlier turns name as given back by a tool, and the
-/// number of the turn. Those of its latest turn, and of one that runs, stay.
-fn returned(tx: &Connection, chat: &str) -> io::Result<HashMap<String, u64>> {
-    let mut q = tx
-        .prepare(
-            "SELECT number,steps FROM turns WHERE chat=?1 AND state NOT IN ('queued','running')
-                AND number<(SELECT max(number) FROM turns WHERE chat=?1)
-                AND instr(steps,'\"returned\":')",
-        )
-        .map_err(db_err)?;
-    let mut rows = q.query([chat]).map_err(db_err)?;
-    let mut found = HashMap::new();
-    while let Some(row) = rows.next().map_err(db_err)? {
-        let number: u64 = row.get(0).map_err(db_err)?;
-        let steps = row.get_ref(1).map_err(db_err)?.as_str();
-        // What cannot be read keeps its pictures.
-        let Ok(mut steps) = serde_json::from_str(steps.map_err(io::Error::other)?) else {
-            continue;
-        };
-        each(&mut steps, &mut |step| {
-            let ids = step["returned"].as_array().into_iter().flatten();
-            found.extend(ids.filter_map(|id| Some((id.as_str()?.to_owned(), number))));
-        });
+/// The pictures that the steps of a chat's earlier turns name as given back by a tool, with the
+/// number of the turn, as far as they were read. The steps of a long chat can take hundreds of
+/// megabytes, and its oldest pictures are in the first ones.
+#[derive(Default)]
+struct Returned {
+    pictures: HashMap<String, u64>,
+    /// The last turn that was read.
+    to: u64,
+}
+
+impl Returned {
+    /// The turn that shows the picture. Those of the chat's latest turn, and of one that runs, stay.
+    fn by(&mut self, tx: &Connection, chat: &str, id: &str) -> io::Result<Option<u64>> {
+        let mut q = tx
+            .prepare_cached(
+                "SELECT number,steps FROM turns WHERE chat=?1 AND number>?2
+                    AND state NOT IN ('queued','running')
+                    AND number<(SELECT max(number) FROM turns WHERE chat=?1)
+                    AND instr(steps,'\"returned\":') ORDER BY number",
+            )
+            .map_err(db_err)?;
+        let mut rows = q.query(params![chat, self.to]).map_err(db_err)?;
+        while !self.pictures.contains_key(id) {
+            let Some(row) = rows.next().map_err(db_err)? else {
+                self.to = i64::MAX as u64;
+                break;
+            };
+            self.to = row.get(0).map_err(db_err)?;
+            let steps = row.get_ref(1).map_err(db_err)?.as_str();
+            // What cannot be read keeps its pictures.
+            let Ok(mut steps) = serde_json::from_str(steps.map_err(io::Error::other)?) else {
+                continue;
+            };
+            each(&mut steps, &mut |step| {
+                let ids = step["returned"].as_array().into_iter().flatten();
+                let ids = ids.filter_map(|id| Some((id.as_str()?.to_owned(), self.to)));
+                self.pictures.extend(ids);
+            });
+        }
+        Ok(self.pictures.get(id).copied())
     }
-    Ok(found)
 }
 
 /// Goes over the steps of a turn and those of the subagents among them.

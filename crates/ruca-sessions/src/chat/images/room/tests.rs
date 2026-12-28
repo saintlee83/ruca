@@ -197,7 +197,8 @@ fn what_is_not_only_a_tool_s_stays() -> io::Result<()> {
             "UPDATE chat_attachments SET name='Tool image.jpg'",
         ),
         (
-            "UPDATE chat_attachments SET ready=0",
+            "UPDATE chat_attachments SET ready=0,updated=unixepoch()*1000;
+             UPDATE turns SET created=(unixepoch()+60)*1000 WHERE number=2",
             "UPDATE chat_attachments SET ready=1",
         ),
         // One of a message, by its ID or by the line about its copy.
@@ -323,20 +324,26 @@ fn where_much_has_to_go_others_can_write_in_between() -> io::Result<()> {
         let sql = "SELECT count(*) FROM chat_attachments";
         f.chats.db.query_row(sql, [], |r| r.get(0)).unwrap()
     };
-    let make = || {
+    let make = |first| {
         let tx = f.chats.db.unchecked_transaction().unwrap();
-        let done = make(&tx, 1, 1);
+        let done = make(&tx, 1, 1, first);
         tx.commit().unwrap();
         done
     };
     let (large, small) = ids.split_at(3);
     stored(large, BYTES - 1);
+    // Not even a part goes where all of them would not be enough.
+    let mine = Uuid::new_v4();
+    stored(&[mine], 1);
+    assert!(make(true).is_err());
+    assert_eq!((left(), f.steps(1)[0].returned.len()), (4, ids.len()));
+    f.sql(&format!("DELETE FROM chat_attachments WHERE id='{mine}'"));
     // In parts by what they take, and by how many there are.
-    assert!(!make()?);
+    assert!(!make(true)?);
     assert_eq!(left(), 1);
-    assert!(make()?);
+    assert!(make(false)?);
     stored(small, 1);
-    assert!(!make()?);
+    assert!(!make(true)?);
     assert_eq!(left(), 1);
     // The new one is kept once all have gone.
     f.sql("DELETE FROM chat_attachments");
@@ -345,5 +352,95 @@ fn where_much_has_to_go_others_can_write_in_between() -> io::Result<()> {
     f.within(f.picture.len() as u64)?;
     assert_eq!(left(), 1);
     assert!(f.steps(1)[0].returned == *large);
+    Ok(())
+}
+
+#[test]
+fn a_chat_that_goes_between_two_parts_gets_no_picture() -> io::Result<()> {
+    let f = Fixture::new()?;
+    let ids = [f.picture(f.chat, 101)?, f.picture(f.chat, 102)?];
+    f.set(1, &shot(&ids));
+    f.sql(&format!("UPDATE chat_attachments SET size={BYTES}"));
+    // The first part ends with the turn that the new picture is for.
+    f.sql("CREATE TRIGGER gone AFTER DELETE ON chat_attachments BEGIN DELETE FROM turns WHERE number=3; END");
+    assert!(f.within(f.picture.len() as u64).is_err());
+    assert_eq!(f.left(), ids[1..]);
+    Ok(())
+}
+
+#[test]
+fn an_error_half_way_changes_nothing() -> io::Result<()> {
+    let f = Fixture::new()?;
+    let ids = [f.picture(f.chat, 101)?, f.picture(f.chat, 102)?];
+    f.set(1, &shot(&ids));
+    let before = f.told(1);
+    f.sql(
+        "CREATE TRIGGER broken BEFORE DELETE ON chat_attachments
+         WHEN (SELECT count(*) FROM chat_attachments)=1 BEGIN SELECT RAISE(ABORT,'broken'); END",
+    );
+    let error = f.new_one(2).unwrap_err().to_string();
+    assert!(error.contains("broken"), "{error}");
+    assert_eq!((f.left(), f.told(1)), (ids.to_vec(), before));
+    Ok(())
+}
+
+#[test]
+fn an_upload_that_was_given_up_goes_before_any_picture() -> io::Result<()> {
+    let f = Fixture::new()?;
+    let id = f.picture(f.chat, 101)?;
+    f.set(1, &shot(&[id]));
+    f.sql(&format!(
+        "INSERT INTO chat_attachments(id,chat,name,size,updated) VALUES('x','{}','a',{},1)",
+        f.chat,
+        f.picture.len()
+    ));
+    let new = f.new_one(1)?;
+    assert_eq!(f.left(), [id, new]);
+    Ok(())
+}
+
+#[test]
+fn a_picture_is_found_in_whichever_earlier_turn_shows_it() -> io::Result<()> {
+    let f = Fixture::new()?;
+    f.turn(4, f.chat, 300);
+    // No step names the first one, as Ruca ended before it was written.
+    let unnamed = f.picture(f.chat, 100)?;
+    let (second, first) = (f.picture(f.chat, 201)?, f.picture(f.chat, 101)?);
+    f.set(1, &shot(&[first]));
+    f.set(2, &shot(&[second]));
+    let new = f.new_one(2)?;
+    assert_eq!(f.left(), [unnamed, new]);
+    for turn in [1, 2] {
+        assert_eq!(f.steps(turn)[0].withheld.as_deref(), Some(ONE));
+    }
+    Ok(())
+}
+
+#[test]
+fn two_that_make_room_at_once_delete_no_more_than_both_need() -> io::Result<()> {
+    let f = Fixture::new()?;
+    let ids = (101..121).map(|at| f.picture(f.chat, at));
+    let ids = ids.collect::<io::Result<Vec<_>>>()?;
+    f.set(1, &shot(&ids));
+    let limit = attachments::stored(&f.chats.db)?;
+    std::thread::scope(|scope| {
+        for _ in 0..2 {
+            scope.spawn(|| {
+                attachments::DISK.set(Some(u64::MAX));
+                let store = crate::Store::at(&f.root.path().join("profile")).unwrap();
+                let chats = store.chats().unwrap();
+                for _ in 0..5 {
+                    let tries = std::iter::repeat_with(|| {
+                        super::super::store(&chats.db, f.runs, &tests::png(), TOOL, Some(limit))
+                    });
+                    // A busy computer can keep one waiting for longer than SQLite does.
+                    tries.take(20).find_map(Result::ok).unwrap();
+                }
+            });
+        }
+    });
+    assert_eq!(f.left().len(), 20);
+    assert_eq!(f.left()[..10], ids[10..]);
+    assert_eq!(f.steps(1)[0].returned, ids[10..]);
     Ok(())
 }

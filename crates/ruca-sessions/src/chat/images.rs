@@ -195,29 +195,31 @@ fn store(
         return Err(invalid("Only PNG or JPEG images can be shown."));
     }
     let suffix = attachments::temporary_image_suffix(&bytes)?;
-    let begin = || Transaction::new_unchecked(db, TransactionBehavior::Immediate).map_err(db_err);
-    let mut tx = begin()?;
-    let chat: String = tx
-        .query_row(
-            "SELECT chat FROM turns WHERE session=?",
-            [turn.to_string()],
-            |r| r.get(0),
-        )
-        .map_err(db_err)?;
-    let chat = chat.parse().map_err(io::Error::other)?;
-    if attachments::free(&tx)? < bytes.len() as u64 + LEFT_FREE {
-        return Err(invalid(
-            "The disk is nearly full, so Ruca did not keep the image. Free up disk space to see the next one.",
-        ));
-    }
-    if let Some(limit) = limit {
-        while !room::make(&tx, bytes.len() as u64, limit)? {
-            tx.commit().map_err(db_err)?;
-            // SQLite looks every tenth of a second whether one that waits can write.
-            thread::sleep(Duration::from_millis(110));
-            tx = begin()?;
+    let size = bytes.len() as u64;
+    let mut first = true;
+    let (tx, chat) = loop {
+        let tx = Transaction::new_unchecked(db, TransactionBehavior::Immediate).map_err(db_err)?;
+        let chat: String = tx
+            .query_row(
+                "SELECT chat FROM turns WHERE session=?",
+                [turn.to_string()],
+                |r| r.get(0),
+            )
+            .map_err(db_err)?;
+        let chat = chat.parse().map_err(io::Error::other)?;
+        if attachments::free(&tx)? < size + LEFT_FREE {
+            return Err(invalid(
+                "The disk is nearly full, so Ruca did not keep the image. Free up disk space to see the next one.",
+            ));
         }
-    }
+        if limit.map_or(Ok(true), |limit| room::make(&tx, size, limit, first))? {
+            break (tx, chat);
+        }
+        tx.commit().map_err(db_err)?;
+        first = false;
+        // SQLite looks every tenth of a second whether one that waits can write.
+        thread::sleep(Duration::from_millis(110));
+    };
     let id = attachments::store(&tx, chat, &format!("{name}{suffix}"), &bytes)?;
     tx.commit().map_err(db_err)?;
     Ok(id)
