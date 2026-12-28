@@ -108,6 +108,8 @@ pub(crate) struct Graph {
     copy_message: bool,
     requested_parent: Option<String>,
     offset: egui::Vec2,
+    /// How high the list was drawn last.
+    height: f32,
     reveal: bool,
     focus: bool,
     last_active: Option<u64>,
@@ -144,6 +146,7 @@ impl Graph {
             copy_message: false,
             requested_parent: None,
             offset: egui::Vec2::ZERO,
+            height: 0.0,
             reveal: false,
             focus: false,
             last_active: None,
@@ -582,12 +585,17 @@ impl Graph {
         }
         let mut request = None;
         let pane = ui.id().with(("graph-details", &self.path));
+        let details = |ui: &mut Ui| {
+            // Else they get as small as the spinner, and stay so.
+            ui.set_min_size(ui.available_size());
+            request = self.details(ui, workspaces);
+        };
         if ui.available_width() >= 570.0 {
             let max = (ui.available_width() * 0.54).min(460.0);
             egui::SidePanel::right(pane)
                 .default_width(320.0)
                 .width_range(240.0..=max)
-                .show_inside(ui, |ui| request = self.details(ui, workspaces));
+                .show_inside(ui, details);
         } else {
             // Its own ID: egui would take the height of the panel beside the list for this one, and
             // that is all there is.
@@ -596,11 +604,7 @@ impl Graph {
                 .default_height(tall * 0.45)
                 .height_range(20.0..=(tall * 0.6).max(20.0))
                 .resizable(true)
-                .show_inside(ui, |ui| {
-                    // Else it gets as low as the spinner, and stays so.
-                    ui.set_min_height(ui.available_height());
-                    request = self.details(ui, workspaces);
-                });
+                .show_inside(ui, details);
         }
         let clicked = self.rows(ui, active);
         request = clicked.or(request);

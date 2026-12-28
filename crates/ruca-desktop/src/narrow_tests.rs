@@ -470,15 +470,28 @@ fn the_menu_of_a_workspace_reaches_its_last_item_in_a_low_window() -> io::Result
     let root = tempfile::tempdir()?;
     let mut h = repository(root.path())?;
     h.state_mut().sidebar_open = true;
-    sized(&mut h, vec2(640.0, 300.0));
-    // The branch in the status bar has this name too.
-    h.query_all_by_label_contains("main")
-        .find(|node| node.rect().left() > crate::rail::WIDTH && node.rect().bottom() < 270.0)
-        .expect("the workspace's card")
-        .focus();
+    let open = |h: &mut Window, size| {
+        sized(h, size);
+        // The branch in the status bar has this name too.
+        h.query_all_by_label_contains("main")
+            .find(|node| node.rect().left() > crate::rail::WIDTH && node.rect().bottom() < 270.0)
+            .expect("the workspace's card")
+            .focus();
+        h.run_steps(3);
+        h.key_press_modifiers(egui::Modifiers::SHIFT, Key::F10);
+        h.run_steps(4);
+    };
+    // With room enough it is as wide as its longest entry, and all are in view.
+    open(&mut h, WIDE);
+    let [long, short] = ["Remove Project from Ruca", "Edit Details…"].map(|name| {
+        let rect = h.get_by_label(name).rect();
+        assert!(h.ctx.screen_rect().contains_rect(rect), "{name}: {rect:?}");
+        rect
+    });
+    assert_eq!(long.height(), short.height());
+    h.key_press(Key::Escape);
     h.run_steps(3);
-    h.key_press_modifiers(egui::Modifiers::SHIFT, Key::F10);
-    h.run_steps(4);
+    open(&mut h, vec2(640.0, 300.0));
     h.get_by_label("Edit Details…");
     h.get_by_label_contains("Project Group").focus();
     h.run_steps(6);

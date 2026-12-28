@@ -892,7 +892,7 @@ fn group_items(
         chosen = Some(GroupChange::New(project.clone()));
     }
     if !groups.is_empty() {
-        ui.menu_button("Move to group", |ui| {
+        let list = |ui: &mut Ui| {
             for group in groups {
                 let here = group.projects.contains(&project.path);
                 if ui.selectable_label(here, &group.name).clicked() {
@@ -902,7 +902,8 @@ fn group_items(
                     ));
                 }
             }
-        });
+        };
+        ui.menu_button("Move to group", |ui| controls::menu_entries(ui, 24.0, list));
     }
     if groups.iter().any(|g| g.projects.contains(&project.path))
         && ui.button("Remove from group").clicked()

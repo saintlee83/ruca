@@ -903,6 +903,23 @@ fn the_plus_menu_and_the_empty_workspace_fit_a_small_window() -> io::Result<()> 
     inside(&h, "Session history…");
     h.key_press(Key::Escape);
     settle(&mut h);
+    // So does the keyboard, from one end to the other and back.
+    h.set_size(egui::vec2(640.0, 170.0));
+    settle(&mut h);
+    h.get_by_label("New tab").click();
+    settle(&mut h);
+    let field = h.get_by_role(egui::accesskit::Role::TextInput).rect();
+    h.key_press(Key::ArrowUp);
+    h.run_steps(30);
+    let last = h.get_by_label("Session history…").rect();
+    assert!(h.ctx.screen_rect().contains_rect(last), "{last:?}");
+    h.key_press(Key::ArrowDown);
+    h.run_steps(30);
+    let back = h.get_by_role(egui::accesskit::Role::TextInput).rect();
+    assert!((back.top() - field.top()).abs() < 1.0, "{back:?} {field:?}");
+    h.key_press(Key::Escape);
+    h.set_size(egui::vec2(640.0, 340.0));
+    settle(&mut h);
     let workspace = h.state().workspace.clone().unwrap();
     let tabs = h.state_mut().benches.entry(workspace).or_default();
     tabs.list.clear();

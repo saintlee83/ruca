@@ -1109,3 +1109,25 @@ fn the_details_leave_the_list_its_room_when_the_tab_gets_narrow() -> io::Result<
     assert_eq!(before.top(), after.top());
     Ok(())
 }
+
+#[test]
+fn the_details_keep_their_width_and_the_selected_commit_stays_in_view() -> io::Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let path = long(tmp.path(), 60)?;
+    let mut h = window(tmp.path(), &path)?;
+    let edge = |h: &Window| h.get_by_label("Open diff").rect().left();
+    let wide = edge(&h);
+    assert!(wide < 1100.0, "{wide}");
+    let id = git(&path, &["rev-parse", "HEAD~28"]);
+    let selected = label(&id, "Revision 031");
+    click(&mut h, &selected);
+    settled(&mut h);
+    h.run_steps(3);
+    assert_eq!(edge(&h), wide);
+    h.set_size(egui::vec2(560.0, 960.0));
+    h.run_steps(6);
+    let row = h.get_by_label(&selected).rect();
+    let details = h.get_by_label("Open diff").rect();
+    assert!(row.bottom() < details.top(), "{row:?} and {details:?}");
+    Ok(())
+}
