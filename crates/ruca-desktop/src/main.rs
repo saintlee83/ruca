@@ -2546,7 +2546,9 @@ impl Desktop {
         self.installed_agents = installed();
         self.agents = offered(&self.installed_agents, &self.agent_preferences);
         let chats = self.chat_panes.values_mut();
-        for chat in chats.chain(self.conversations.values_mut()) {
+        let chats = chats.chain(self.conversations.values_mut());
+        let new = self.benches.values_mut();
+        for chat in chats.chain(new.flat_map(|tabs| tabs.chat_drafts.values_mut())) {
             chat.providers = None;
         }
     }
@@ -3899,6 +3901,7 @@ impl Desktop {
         self.observe_tab_traversal(ctx);
         self.observe_tab_ime(ctx);
         self.sync_chat_drafts(ctx);
+        self.offer_chat_agents(ctx);
         if github_refresh::observe(ctx) {
             self.refresh_stale_pull_badges();
         }

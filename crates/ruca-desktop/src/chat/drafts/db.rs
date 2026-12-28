@@ -273,13 +273,6 @@ impl Database {
         Ok(())
     }
 
-    /// No draft is for this bot any more. The words stay.
-    pub fn forget_bot(&self, bot: Uuid) -> Result<()> {
-        self.db
-            .execute("DELETE FROM attached WHERE id=?", [bot.to_string()])?;
-        Ok(())
-    }
-
     /// Replaces what `expected` is the version of. Where nothing is kept any more, because another
     /// editor sent or emptied it, there is nothing to replace.
     pub fn change(

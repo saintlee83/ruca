@@ -4,16 +4,19 @@
 use super::{
     Chat, Provider, Store, Uuid,
     documents::Destination,
-    drafts::{About, Piece},
+    drafts::{About, Host, Piece, private},
     egui,
     model_choice::Reasoning,
     model_lists::{Offer, Source},
 };
 use ruca_sessions::chat::{codex::Selection, options::validate_model};
 use serde::{Deserialize, Serialize};
+use std::path::Path;
 
-pub(super) const AGENT_GONE: &str = "The agent or bot that your unsent message was for is not available. Check who gets it before you send.";
-pub(super) const MODEL_GONE: &str = "The model chosen for your unsent message is not offered any more. The chat uses the default model.";
+pub(super) const AGENT_GONE: &str = "The agent or bot chosen for this new chat is not available. Check the agent and the permissions before you send.";
+pub(super) const MODEL_GONE: &str =
+    "The model chosen for this new chat is not offered any more. It uses the default model.";
+pub(super) const UNREAD: &str = "How this new chat was set up could not be read. Check the agent and the permissions before you send.";
 
 /// As it is stored.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -47,12 +50,20 @@ pub(super) struct Setup {
     listed: Option<String>,
     /// The agent is to be asked whether it still has that one.
     asks: bool,
-    lost: bool,
+    /// The chat came back while the installed agents were still looked for.
+    waits: bool,
+    /// What is not as it was chosen, until the user chooses again or the message is sent.
+    note: Option<&'static str>,
 }
 
 impl Setup {
     pub fn picks(&mut self) {
         (self.picked, self.used) = (true, false);
+        (self.waits, self.note) = (false, None);
+    }
+
+    pub fn sent(&mut self) {
+        (self.picked, self.note) = (false, None);
     }
 
     /// It is kept also while nothing is written, as in Orca.
@@ -82,7 +93,9 @@ impl Chat {
         }
         let explicit = self.reasoning.explicit;
         let follows = self.provider == Provider::Codex && !explicit;
-        let own = (!follows).then(|| self.reasoning.selection(&self.model));
+        // A piece with a credential is not kept, and the permissions would be lost with it.
+        let model = self.model.clone().filter(|model| !private(model));
+        let own = (!follows).then(|| self.reasoning.selection(&model));
         let Selection {
             model,
             effort,
@@ -103,7 +116,8 @@ impl Chat {
     }
 
     /// A message of a new chat came back with `pieces`, which say how that was set up. What is not
-    /// possible any more is left at the default. `ours`: the chat was set up otherwise since.
+    /// possible any more is left at the default, but the agent is never allowed more than was
+    /// chosen. `ours`: the chat was set up otherwise since.
     pub(super) fn set_up_again(
         &mut self,
         ctx: &egui::Context,
@@ -111,32 +125,48 @@ impl Chat {
         pieces: &[Piece],
         ours: bool,
     ) {
-        let read = pieces.iter().map(|piece| (piece.id, piece.read()));
-        let (mut bot, mut choice) = (None, None);
-        for (id, about) in read {
-            match about {
-                Some(About::Bot) => bot = Some(id),
+        let (mut bot, mut choice, mut unread) = (None, None, false);
+        for piece in pieces {
+            match piece.read() {
+                Some(About::Bot) => bot = Some(piece.id),
                 Some(About::Choice(kept)) => choice = Some(kept),
+                None => unread |= piece.sets_up(),
                 _ => {}
             }
         }
         self.earlier_plan_mode(to.sessions, choice.is_some());
-        if ours || bot.is_none() && choice.is_none() {
+        if ours {
+            // The limits were not among what was chosen since.
+            if let Some(kept) = choice {
+                self.plan.new_chat |= kept.plan;
+                if self.default_permission && !kept.default_permission {
+                    (self.default_permission, self.permission) = (false, kept.permission);
+                }
+            }
+            return;
+        }
+        if bot.is_none() && choice.is_none() && !unread {
             return;
         }
         let known = |bot: &Uuid| {
             crate::bots::enabled(ctx) && self.bots.iter().any(|known| known.id == *bot)
         };
         self.bot = bot.filter(known);
-        self.setup.lost |= self.bot != bot;
+        // Without words it stays until some were written.
+        self.setup.picks();
         (self.model, self.reasoning) = Default::default();
         self.model_query.clear();
         self.updated = None;
         if let Some(choice) = choice {
-            // The setting is about programs. Where none was found, the search for them failed.
-            let offered = to.workspace.drafts.map_or(&[][..], |host| host.offered);
-            let there = |list: &[Provider]| list.is_empty() || list.contains(&choice.agent);
-            if there(offered) && there(self.providers.as_deref().unwrap_or_default()) {
+            self.default_permission = choice.default_permission;
+            self.permission = match choice.default_permission {
+                true => Some(self.behavior.permission.mode().to_owned()),
+                false => choice.permission,
+            };
+            (self.goal_mode, self.plan.new_chat) = (choice.goal, choice.plan);
+            let host = to.workspace.drafts;
+            let waits = host.is_some_and(|host| host.searching);
+            if waits || self.offers(host, choice.agent) {
                 self.provider = choice.agent;
                 let listed = choice.model.clone().filter(|_| choice.listed);
                 self.take_model(Selection {
@@ -146,22 +176,83 @@ impl Chat {
                 });
                 self.reasoning.explicit |= choice.explicit;
                 (self.setup.asks, self.setup.listed) = (listed.is_some(), listed);
-            } else {
-                self.setup.lost |= self.bot.is_none();
+                self.setup.waits = waits;
+            } else if self.bot.is_none() {
+                self.leave_agent(host);
             }
-            // Also for another agent: it must not be allowed more than was chosen.
-            self.default_permission = choice.default_permission;
-            self.permission = match choice.default_permission {
-                true => Some(self.behavior.permission.mode().to_owned()),
-                false => choice.permission,
-            };
-            (self.goal_mode, self.plan.new_chat) = (choice.goal, choice.plan);
         }
-        // Without words it stays until some were written.
-        self.setup.picks();
-        // The files that came back were chosen for this agent.
-        let id = (self.pictures).paste_scope(to.workspace.cwd, None, self.provider, None);
+        if unread {
+            self.ask_first(UNREAD);
+        }
+        if self.bot != bot {
+            self.ask_first(AGENT_GONE);
+        }
+        self.keep_files(to.workspace.cwd);
+    }
+
+    /// The files of the draft are for the agent or bot that is shown now.
+    fn keep_files(&mut self, cwd: &Path) {
+        let id = (self.pictures).paste_scope(cwd, None, self.provider, None);
         (self.documents).moves_to(self.bot.map_or(id, |bot| id.with(bot)));
+    }
+
+    /// Whether a new chat can be held with `agent`. The setting is about programs: where none was
+    /// found, the search for them failed.
+    fn offers(&self, host: Option<Host<'_>>, agent: Provider) -> bool {
+        let there = |list: &[Provider]| list.is_empty() || list.contains(&agent);
+        there(host.map_or(&[], |host| host.offered))
+            && there(self.providers.as_deref().unwrap_or_default())
+    }
+
+    /// The agent that was chosen is not there: another one gets the message, once the user agrees.
+    fn leave_agent(&mut self, host: Option<Host<'_>>) {
+        let offered = host.map_or(&[][..], |host| host.offered);
+        let another = offered.iter().find(|agent| self.offers(host, **agent));
+        self.provider = another.copied().unwrap_or(self.provider);
+        (self.model, self.reasoning) = Default::default();
+        self.updated = None;
+        if self.permission.is_none() {
+            // The settings of the one that is gone do not hold for another.
+            self.ask_first(AGENT_GONE);
+        }
+        self.setup.note = Some(AGENT_GONE);
+    }
+
+    /// It is not known what the agent was allowed, so it asks before it does anything.
+    fn ask_first(&mut self, note: &'static str) {
+        (self.default_permission, self.permission) = (false, Some("ask".to_owned()));
+        self.setup.note = Some(note);
+    }
+
+    /// Whether the agent of a chat that came back may still be found. Once the search has ended
+    /// without it, the chat leaves it, and what is kept stays until the user changes something.
+    pub(super) fn awaits_agent(&mut self, host: Option<Host<'_>>, cwd: &Path) -> bool {
+        if !self.setup.waits || self.current.is_some() {
+            return false;
+        }
+        if host.is_some_and(|host| host.searching) {
+            return true;
+        }
+        self.setup.waits = false;
+        if self.bot.is_none() && !self.offers(host, self.provider) {
+            let kept = self.pieces(None, true);
+            self.leave_agent(host);
+            self.keep_files(cwd);
+            let shown = self.pieces(None, true);
+            self.recovery.shows(&self.prompt, &kept, &shown);
+        }
+        false
+    }
+
+    /// What the user has to know before the message goes, in the message box: a notice at the
+    /// edge of the window would be gone before it is read.
+    pub(super) fn setup_note(&self, ui: &mut egui::Ui) {
+        if let Some(note) = self.setup.note.filter(|_| self.current.is_none()) {
+            let label = ui.colored_label(ui.visuals().warn_fg_color, note);
+            ui.ctx().accesskit_node_builder(label.id, |node| {
+                node.set_live(egui::accesskit::Live::Polite);
+            });
+        }
     }
 
     fn take_model(&mut self, pick: Selection) {
@@ -185,11 +276,18 @@ impl Chat {
         self.setup.listed = None;
     }
 
-    /// The bot of a new chat can be deleted while its message is written.
-    pub(super) fn check_bot(&mut self) {
+    /// The bot of a new chat can be deleted while its message is written. The agent that gets it
+    /// then does not have the bot's limits.
+    pub(super) fn check_bot(&mut self, cwd: &Path) {
         let gone = |bot: &mut Uuid| !self.bots.iter().any(|known| known.id == *bot);
-        if self.bot.take_if(gone).is_some() && self.current.is_none() {
-            self.setup.lost = true;
+        if self.bot.take_if(gone).is_none() {
+            return;
+        }
+        if self.current.is_none() {
+            self.ask_first(AGENT_GONE);
+            self.keep_files(cwd);
+        } else if let Some(parked) = &mut self.setup.parked {
+            (parked.default_permission, parked.permission) = (false, Some("ask".to_owned()));
         }
     }
 
@@ -202,11 +300,8 @@ impl Chat {
         source: &Source,
         offer: &Offer,
     ) {
-        if self.current.is_some() {
+        if self.current.is_some() || self.setup.waits {
             return;
-        }
-        if std::mem::take(&mut self.setup.lost) {
-            crate::toast::info(ctx, AGENT_GONE);
         }
         let Some(model) = &self.model else { return };
         if !offer.told {
@@ -219,7 +314,7 @@ impl Chat {
             }
         } else if self.setup.listed.as_ref() == Some(model) {
             self.default_model();
-            crate::toast::info(ctx, MODEL_GONE);
+            self.setup.note = Some(MODEL_GONE);
         }
     }
 }

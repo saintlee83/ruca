@@ -688,7 +688,7 @@ impl Chat {
             .into_iter()
             .filter(|b| b.cwd == path && crate::bots::user_bot(b))
             .collect();
-        self.check_bot();
+        self.check_bot(cwd);
         if !self.loaded {
             self.current = self.list.first().map(|c| c.id);
             self.loaded = true;
@@ -929,7 +929,7 @@ impl Chat {
                     self.sent = Some((id, typed));
                     self.made = Default::default();
                     if sent.conversation.is_none() {
-                        self.setup.picked = false;
+                        self.setup.sent();
                     }
                     self.replies.sent(sent.reply);
                     if sent.typed.is_some() {
@@ -1123,11 +1123,13 @@ impl Chat {
             }
         };
         // Read once: looking the programs up walks the whole PATH.
-        let providers = self
-            .providers
+        self.providers
             .get_or_insert_with(|| available(&ruca_terminal::agents::installed_ids()));
+        let awaits = self.awaits_agent(workspace.drafts, cwd);
+        let providers = self.providers.as_deref().unwrap_or_default();
         // A new conversation starts with a provider that is there.
-        if !providers.contains(&self.provider)
+        if !awaits
+            && !providers.contains(&self.provider)
             && let Some(first) = providers.first()
         {
             self.provider = *first;
@@ -1662,6 +1664,7 @@ impl Chat {
                                 stop = !self.replies.cancel(self.current) && active;
                             }
                             self.recovery.status(ui);
+                            self.setup_note(ui);
                             self.documents.rows(ui, documents, editable);
                             if !self.pictures.is_empty() {
                                 self.pictures.draft_row(ui, editable);

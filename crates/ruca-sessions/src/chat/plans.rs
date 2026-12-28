@@ -3,8 +3,8 @@
 use super::{Chats, Connection, Provider, Uuid, db_err, invalid, params};
 use std::io;
 
-/// `chat_plans`: without a plan, a chat, a queued message, a turn's
-/// session or, by an earlier Ruca, an unsent new chat's draft that is in Plan mode. With one, the plan an ask showed.
+/// `chat_plans`: without a plan, a chat, a queued message, a turn's session or, by an earlier Ruca,
+/// an unsent new chat's draft that is in Plan mode. With one, the plan an ask showed.
 pub(super) fn schema(db: &Connection) -> io::Result<()> {
     db.execute_batch("CREATE TABLE IF NOT EXISTS chat_plans(id TEXT PRIMARY KEY,plan TEXT);")
         .map_err(db_err)

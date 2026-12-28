@@ -84,14 +84,33 @@ impl Contents {
     }
 
     fn stays(&self) -> String {
-        let (always, whose, chats) = match self {
-            Self::Bot(bot) => ("The files in its folder are not touched.", "Its", bot.chats),
-            Self::Group(group) => ("Its bots are not deleted.", "Their", group.chats),
+        let (always, whose, chats, silent) = match self {
+            Self::Bot(bot) => (
+                "The files in its folder are not touched.",
+                "Its",
+                bot.chats,
+                bot.silent,
+            ),
+            Self::Group(group) => (
+                "Its bots are not deleted.",
+                "Their",
+                group.chats,
+                group.silent,
+            ),
         };
-        match chats {
+        let stays = match chats {
             0 => always.to_owned(),
             1 => format!("{always} {whose} 1 chat stays as an ordinary chat."),
             _ => format!("{always} {whose} {chats} chats stay as ordinary chats."),
+        };
+        match silent {
+            0 => stays,
+            1 => format!(
+                "{stays} 1 chat without a message is deleted, with anything you wrote there and did not send."
+            ),
+            _ => format!(
+                "{stays} {silent} chats without a message are deleted, with anything you wrote there and did not send."
+            ),
         }
     }
 }
@@ -402,7 +421,6 @@ impl Desktop {
             self.bot_list.rooms.retain(|_, room| room.group() != id);
             replies.remove(&id);
         } else {
-            self.chat_text.forget_bot(id);
             replies.retain(|_, reply| *reply != Replies::Bot(id));
             for room in self.bot_list.rooms.values_mut() {
                 room.invalidate();

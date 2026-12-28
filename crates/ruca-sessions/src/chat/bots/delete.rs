@@ -25,6 +25,8 @@ pub struct Contents {
     pub chats: u64,
     /// Messages still waiting to be sent in those.
     pub queued: u64,
+    /// Conversations without a message, which go.
+    pub silent: u64,
     pub items: u64,
     pub memories: u64,
     pub automations: u64,
@@ -119,6 +121,9 @@ fn contents(db: &Connection, bot: &Bot, skills: Vec<String>) -> io::Result<Conte
             "SELECT chat FROM (SELECT chat FROM bot_threads WHERE bot=?1 UNION SELECT chat FROM bot_work WHERE bot=?1) c
              WHERE EXISTS(SELECT 1 FROM turns WHERE chat=c.chat)",
         )?,
+        silent: count(&format!(
+            "SELECT chat FROM {CHATS} c WHERE NOT EXISTS(SELECT 1 FROM turns WHERE chat=c.chat)"
+        ))?,
         queued: count(&format!("SELECT id||' '||revision FROM chat_prompts WHERE chat IN {CHATS}"))?,
         items: count("SELECT number||' '||revision FROM bot_items WHERE bot=?1")?,
         memories: count("SELECT id||' '||version FROM bot_memory_facts WHERE bot=?1 AND text IS NOT NULL")?,
@@ -324,7 +329,6 @@ impl Chats {
         contents(&tx, &bot, self.bot_skill_names(id)?)
     }
 
-    /// Returns the chats that are gone, those without any message.
     /// Returns its chats that had no message and are gone, with their folders.
     pub fn delete_bot(&self, id: Uuid, shown: &Contents) -> io::Result<Vec<GoneChat>> {
         let key = id.to_string();

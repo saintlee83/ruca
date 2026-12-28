@@ -469,11 +469,14 @@ fn a_bot_takes_the_unsent_words_of_its_silent_chats_along_and_leaves_those_of_a_
 
     ask(&mut h, "Zebra");
     wait(&mut h, |h| says(h, "This deletes its settings"));
+    assert!(says(
+        &h,
+        "2 chats without a message are deleted, with anything you wrote there and did not send."
+    ));
     pressed(&mut h, "Delete bot");
     wait(&mut h, |h| h.state().bot_list.deleting.is_none());
     assert!(chats.bot(zebra).is_err());
     wait(&mut h, |_| threads.iter().all(|(_, words)| !kept(words)));
-    wait(&mut h, |_| !kept(&id));
     assert!(kept("words of a new chat"));
     let shown = |h: &Window| {
         h.state().benches[&a]
@@ -483,6 +486,10 @@ fn a_bot_takes_the_unsent_words_of_its_silent_chats_along_and_leaves_those_of_a_
             .draft_title()
     };
     wait(&mut h, |h| !shown(h).contains("Zebra"));
+    // The agent that would get them now asks, whatever the bot was allowed.
+    wait(&mut h, |_| !kept(&id) && kept(r#""permission":"ask""#));
+    h.get_by_label_contains("is not available. Check the agent");
+    assert!(kept("words of a new chat"));
     assert_eq!(h.state().error, None);
     Ok(())
 }

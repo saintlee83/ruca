@@ -76,7 +76,7 @@ pub(in crate::chat) fn still(ui: &Ui) -> bool {
 
 impl Chat {
     /// What is attached to the unsent message of `chat`, which is the one shown if it is `here`.
-    fn pieces(&self, chat: Option<Uuid>, here: bool) -> Vec<Piece> {
+    pub(in crate::chat) fn pieces(&self, chat: Option<Uuid>, here: bool) -> Vec<Piece> {
         let mut pieces = self.pictures.pieces(chat, here);
         pieces.extend(self.documents.pieces(chat, here));
         if chat.is_none() {

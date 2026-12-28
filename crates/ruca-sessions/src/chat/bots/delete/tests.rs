@@ -262,6 +262,7 @@ fn a_bot_goes_with_all_it_holds_and_leaves_its_chats_and_the_other_bot_alone() -
         (shown.chats, shown.queued, shown.items, shown.memories),
         (3, 1, 1, 1)
     );
+    assert_eq!(shown.silent, 2);
     // The hourly one, the look around and the webhook.
     assert_eq!((shown.automations, shown.groups), (3, 1));
     let schedules = chats.schedules(Some(bot))?;

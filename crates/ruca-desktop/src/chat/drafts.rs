@@ -13,6 +13,7 @@ use egui::{Context, Id, RichText, Ui};
 pub(super) use keep::{About, Way, still};
 use regex::Regex;
 use ring::digest::{self, SHA256};
+use ruca_sessions::chat::shell_env;
 use std::{
     path::Path,
     sync::{Arc, LazyLock},
@@ -70,7 +71,7 @@ pub(crate) fn eligible(text: &str) -> bool {
 
 /// Avoid saving known credential assignments, access keys, private keys,
 /// credentials in URLs, and names of local authentication files.
-fn private(text: &str) -> bool {
+pub(super) fn private(text: &str) -> bool {
     const SECRETS: &str = r#"(?ix)
             -----begin[^\r\n]*private\skey----- |
             \b(?:gh[pousr]_|github_pat_|glpat-|sk-|xox[baprs]-)[\w-]{8,} |
@@ -129,7 +130,7 @@ impl Piece {
     }
 
     /// Whether it is how a new chat is set up, and nothing that is sent.
-    fn sets_up(&self) -> bool {
+    pub fn sets_up(&self) -> bool {
         self.id.is_nil() || self.about == BOT
     }
 
@@ -145,6 +146,8 @@ pub(crate) struct Host<'a> {
     tab: Option<Uuid>,
     /// The agents a new chat can be held with.
     pub offered: &'a [Provider],
+    /// More of them may be found, as the login shell has not said yet where they are.
+    pub searching: bool,
 }
 
 impl Host<'_> {
@@ -167,6 +170,9 @@ pub(crate) struct Window {
     forgets: bool,
     /// The installed agents that are not switched off in Settings.
     offered: Vec<Provider>,
+    searching: bool,
+    /// The login shell was still read at the last look.
+    reading: bool,
 }
 
 /// Whether saving drafts was switched off before, by this Ruca or an earlier one, which wrote the
@@ -182,6 +188,7 @@ impl Window {
             client: &worker.client,
             tab,
             offered: &self.offered,
+            searching: self.searching,
         })
     }
 
@@ -211,13 +218,6 @@ impl Window {
                     worker.client.forget(Key::new(cwd, chat, tab, account));
                 }
             }
-        }
-    }
-
-    /// No message is for this bot any more, as it was deleted. What was written stays.
-    pub fn forget_bot(&self, bot: Uuid) {
-        if let Some(worker) = &self.worker {
-            worker.client.forget_bot(bot);
         }
     }
 
@@ -286,13 +286,23 @@ impl Drop for Window {
 
 impl Desktop {
     pub(crate) fn sync_chat_drafts(&mut self, ctx: &Context) {
-        let offered: Vec<_> = self.agents.iter().map(|agent| agent.id).collect();
-        self.chat_text.offered = super::available(&offered);
         self.chat_text.sync(
             ctx,
             self.store.profile_dir(),
             &mut self.settings.remember_chat_text,
         );
+    }
+
+    pub(crate) fn offer_chat_agents(&mut self, ctx: &Context) {
+        let offered: Vec<_> = self.agents.iter().map(|agent| agent.id).collect();
+        let reading = shell_env::status() == shell_env::Status::Reading;
+        let text = &mut self.chat_text;
+        text.offered = super::available(&offered);
+        // The agents are looked for later in the frame that first sees the end.
+        text.searching = std::mem::replace(&mut text.reading, reading) || reading;
+        if text.searching && !reading {
+            ctx.request_repaint();
+        }
     }
 
     pub(crate) fn chat_settings(&mut self, ui: &mut Ui) {
@@ -575,6 +585,14 @@ impl Slot {
             let sent = pieces.iter().filter(|piece| !piece.sets_up()).cloned();
             seed == stands(text, &sent.collect::<Vec<_>>())
         })
+    }
+
+    /// The box that had `before` shows `now` instead, which nobody chose: what is kept stays until
+    /// the box is changed.
+    pub fn shows(&mut self, text: &str, before: &[Piece], now: &[Piece]) {
+        if self.known == Some(stands(text, before)) {
+            self.known = Some(stands(text, now));
+        }
     }
 
     fn leave_places(&mut self) {

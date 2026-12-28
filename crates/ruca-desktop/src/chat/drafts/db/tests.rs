@@ -223,7 +223,7 @@ fn a_note_that_changes_does_not_write_the_picture_again() {
 }
 
 #[test]
-fn how_a_new_chat_is_set_up_goes_with_its_words_and_a_deleted_bot_leaves_them() {
+fn how_a_new_chat_is_set_up_goes_with_its_words() {
     let root = tempfile::tempdir().unwrap();
     let mut db = Database::start(root.path(), true).unwrap();
     let (key, other) = (Key([1; 32]), Key([2; 32]));
@@ -241,20 +241,12 @@ fn how_a_new_chat_is_set_up_goes_with_its_words_and_a_deleted_bot_leaves_them() 
     // Each new chat has its own, and only the last choice is there.
     let second = draft("words", &[bot.clone(), choice("model-two")]);
     let version = saved.version.as_deref();
-    let saved = db.change(key, version, second.as_ref()).unwrap();
+    db.change(key, version, second.as_ref()).unwrap();
     assert_eq!(db.read(key).unwrap().draft, second);
     assert!(!has(root.path(), "model-one") && has(root.path(), "alone"));
     // A window that did not see this one replaces nothing.
     let stale = db.change(key, version, first.as_ref());
     assert_eq!(stale, Err(Error::Changed));
-
-    db.forget_bot(bot.id).unwrap();
-    let kept = db.read(key).unwrap();
-    assert_eq!(kept.version, saved.version, "its editor can go on");
-    let kept = kept.draft.unwrap();
-    assert_eq!(kept.text, "words");
-    assert_eq!(kept.pieces, [choice("model-two")]);
-    assert!(!has(root.path(), &bot.id.to_string()));
 
     db.forget(key).unwrap();
     db.forget(other).unwrap();

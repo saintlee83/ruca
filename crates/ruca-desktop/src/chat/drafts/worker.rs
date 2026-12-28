@@ -58,7 +58,6 @@ enum Message {
     Load(Arc<Binding>),
     Write(Pending),
     Forget(Key),
-    ForgetBot(Uuid),
     Finish { erase: bool },
     Flush(Sender<()>),
 }
@@ -103,12 +102,6 @@ impl Client {
 
     pub fn forget(&self, key: Key) {
         if self.tx.send(Message::Forget(key)).is_err() {
-            self.status.failed.store(true, Ordering::Release);
-        }
-    }
-
-    pub fn forget_bot(&self, bot: Uuid) {
-        if self.tx.send(Message::ForgetBot(bot)).is_err() {
             self.status.failed.store(true, Ordering::Release);
         }
     }
@@ -568,12 +561,6 @@ impl Writer {
                 Message::Forget(key) => {
                     self.pending.remove(&key);
                     if let Err(err) = self.db().and_then(|db| db.forget(key)) {
-                        self.failed(err);
-                    }
-                }
-                Message::ForgetBot(bot) => {
-                    self.due(true);
-                    if let Err(err) = self.db().and_then(|db| db.forget_bot(bot)) {
                         self.failed(err);
                     }
                 }

@@ -20,6 +20,8 @@ pub struct Contents {
     pub messages: u64,
     /// The bots' own conversations behind those. They stay as ordinary chats.
     pub chats: u64,
+    /// Those without any message, which go.
+    pub silent: u64,
 }
 
 /// A chat that is gone, its folder, and its provider account if it had one.
@@ -84,7 +86,8 @@ impl Chats {
                 "SELECT (SELECT count(*) FROM bot_group_rooms WHERE g=?1),
                         (SELECT count(*) FROM bot_group_posts WHERE g=?1)
                         +(SELECT count(*) FROM bot_group_deliveries d JOIN bot_group_posts p ON p.seq=d.post WHERE p.g=?1),
-                        (SELECT count(*) FROM bot_group_chats c WHERE g=?1 AND EXISTS(SELECT 1 FROM turns WHERE chat=c.chat))",
+                        (SELECT count(*) FROM bot_group_chats c WHERE g=?1 AND EXISTS(SELECT 1 FROM turns WHERE chat=c.chat)),
+                        (SELECT count(*) FROM bot_group_chats c WHERE g=?1 AND NOT EXISTS(SELECT 1 FROM turns WHERE chat=c.chat))",
                 [&group.id],
                 |r| {
                     Ok(Contents {
@@ -92,6 +95,7 @@ impl Chats {
                         threads: r.get(0)?,
                         messages: r.get(1)?,
                         chats: r.get(2)?,
+                        silent: r.get(3)?,
                     })
                 },
             )

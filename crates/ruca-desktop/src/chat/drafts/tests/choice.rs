@@ -1,9 +1,42 @@
 //! A new chat that was not sent comes back as it was set up.
 use super::*;
-use crate::{chat::Pending, job::Job};
+use crate::{
+    chat::{
+        Pending,
+        choice::{AGENT_GONE, UNREAD},
+    },
+    job::Job,
+};
 use ruca_sessions::chat::codex::Selection;
 
 const MODE: &str = "accept-edits";
+
+fn window(root: &Path) -> io::Result<App> {
+    let mut h = crate::tests::window(root)?;
+    without_agents(h.state_mut());
+    for pane in h.state_mut().chat_panes.values_mut() {
+        pane.providers = Some(vec![]);
+    }
+    Ok(h)
+}
+
+/// The same profile in another window, after `change` to what is kept for the new chat `id`.
+fn rewritten(h: App, id: Uuid, change: impl FnOnce(&mut Vec<Piece>)) -> io::Result<App> {
+    let profile = h.state().store.profile_dir().to_owned();
+    h.state().snapshot(&h.ctx).store(&profile)?;
+    let key = Key::new(&path(&h), None, Some(id), None);
+    drop(h);
+    let mut db = Database::start(&profile, false).unwrap();
+    let kept = db.read(key).unwrap();
+    let mut draft = kept.draft.unwrap();
+    change(&mut draft.pieces);
+    db.change(key, kept.version.as_deref(), Some(&draft))
+        .unwrap();
+    let mut h = opened(profile)?;
+    known(&mut h);
+    flush(&mut h);
+    Ok(h)
+}
 
 /// A new chat in a tab of its own, set up before anything is written.
 fn set_up(
@@ -246,6 +279,124 @@ fn nothing_of_the_choice_stays_once_its_message_is_gone() -> io::Result<()> {
 }
 
 #[test]
+fn a_new_chat_asks_first_where_it_is_not_known_what_its_agent_was_allowed() -> io::Result<()> {
+    for (unread, note) in [(true, UNREAD), (false, AGENT_GONE)] {
+        let root = tempfile::tempdir()?;
+        let mut h = window(root.path())?;
+        let id = claude(&mut h)?;
+        type_text(&mut h, "words");
+        flush(&mut h);
+        let file = path(&h).join("notes").to_str().unwrap().to_owned();
+        let mut h = rewritten(h, id, |pieces| {
+            *pieces = vec![
+                About::File {
+                    path: file,
+                    way: None,
+                }
+                .piece(Uuid::new_v4(), None),
+            ];
+            pieces.push(match unread {
+                true => Piece {
+                    id: Uuid::nil(),
+                    about: r#"{"later":{"permission":"ask"}}"#.into(),
+                    bytes: None,
+                },
+                // A bot that is deleted by now.
+                false => About::Bot.piece(Uuid::new_v4(), None),
+            });
+        })?;
+        assert_eq!(current(&h).composer(), "words");
+        assert!(current(&h).bot.is_none() && !current(&h).default_permission);
+        assert_eq!(current(&h).permission.as_deref(), Some("ask"));
+        assert!(!current(&h).documents.is_empty(), "its file stays");
+        assert!(h.query_by_label_contains("could not be attached").is_none());
+        h.run_steps(30);
+        h.get_by_label(note);
+        // Until the user chooses.
+        h.get_by_label("Goal").click();
+        h.run_steps(3);
+        assert!(h.query_by_label(note).is_none());
+        assert_eq!(current(&h).permission.as_deref(), Some("ask"));
+    }
+    Ok(())
+}
+
+#[test]
+fn a_bot_that_is_deleted_meanwhile_leaves_the_message_and_none_of_its_limits() -> io::Result<()> {
+    use ruca_sessions::chat::bots::Role;
+    let root = tempfile::tempdir()?;
+    let mut h = window(root.path())?;
+    let (cwd, chats) = (path(&h), h.state().sessions.chats()?);
+    let role = Role {
+        name: "Careful".into(),
+        purpose: "Reads".into(),
+        watches: None,
+        does: None,
+        reports: None,
+    };
+    let bot = chats.register_bot(&cwd, Provider::Claude, role)?;
+    h.state_mut()
+        .open_chat_draft(cwd.clone())
+        .start_with_bot(bot);
+    known(&mut h);
+    type_text(&mut h, "for the bot");
+    flush(&mut h);
+    let Some(Tab::Draft(id)) = h.state().front_tab() else {
+        panic!("missing draft tab")
+    };
+    let id = *id;
+    let file = cwd.join("notes").to_str().unwrap().to_owned();
+    let mut h = rewritten(h, id, |pieces| {
+        pieces.push(
+            About::File {
+                path: file,
+                way: None,
+            }
+            .piece(Uuid::new_v4(), None),
+        );
+    })?;
+    assert_eq!(current(&h).bot, Some(bot));
+    assert_eq!(current(&h).permission.as_deref(), Some("full-access"));
+    chats.delete_bot(bot, &chats.review_bot_deletion(bot)?)?;
+    let until = std::time::Instant::now() + LONG;
+    while current(&h).bot.is_some() {
+        assert!(std::time::Instant::now() < until);
+        thread::sleep(Duration::from_millis(20));
+        h.run_steps(1);
+    }
+    h.run_steps(2);
+    assert_eq!(current(&h).composer(), "for the bot");
+    assert_eq!(current(&h).permission.as_deref(), Some("ask"));
+    assert!(!current(&h).documents.is_empty(), "its file stays");
+    h.get_by_label(AGENT_GONE);
+    Ok(())
+}
+
+#[test]
+fn a_choice_that_comes_late_still_limits_what_was_chosen_meanwhile() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let mut h = window(root.path())?;
+    let id = claude(&mut h)?;
+    type_text(&mut h, "kept");
+    flush(&mut h);
+    // As if this window had just opened, and was used before the disk answered.
+    let cwd = path(&h);
+    let tabs = h.state_mut().benches.get_mut(&cwd).unwrap();
+    let chat = tabs.chat_drafts.get_mut(&id).unwrap();
+    chat.recovery = Slot::default();
+    chat.start_new(Provider::Codex);
+    (chat.prompt, chat.goal_mode, chat.plan.new_chat) = ("typed".into(), true, false);
+    known(&mut h);
+    flush(&mut h);
+    let chat = current(&h);
+    assert_eq!(chat.composer(), "kept\n\ntyped");
+    assert!(chat.provider == Provider::Codex && chat.goal_mode);
+    assert_eq!(chat.permission.as_deref(), Some(MODE));
+    assert!(chat.plan.new_chat);
+    Ok(())
+}
+
+#[test]
 fn a_new_chat_keeps_its_choice_while_its_pane_shows_another_one() -> io::Result<()> {
     let root = tempfile::tempdir()?;
     let mut h = window(root.path())?;
@@ -334,7 +485,7 @@ fn plan_mode_of_a_draft_from_an_earlier_ruca_is_taken_over_once() -> io::Result<
 mod gone {
     use super::*;
     use crate::chat::{
-        choice::{AGENT_GONE, MODEL_GONE},
+        choice::MODEL_GONE,
         model_lists::{self, tests::agent},
     };
     use crate::tabs::Tabs;
@@ -397,6 +548,57 @@ mod gone {
             assert!(preferences.disabled_tui_agents.is_empty());
             flush(&mut h);
             assert!(is_claude(current(&h)));
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn an_agent_is_not_gone_while_the_login_shell_is_still_read() -> io::Result<()> {
+        for comes in [true, false] {
+            let root = tempfile::tempdir()?;
+            let h = window(root.path())?;
+            let profile = h.state().store.profile_dir().to_owned();
+            drop(h);
+            let mut h = with(profile.clone(), &["codex", "claude"], None)?;
+            let found = h.state().installed_agents.clone();
+            claude(&mut h)?;
+            type_text(&mut h, "for Claude");
+            flush(&mut h);
+            h.state().snapshot(&h.ctx).store(&profile)?;
+            drop(h);
+            let codex: Vec<_> = found.iter().filter(|a| a.id == "codex").cloned().collect();
+            assert_eq!((codex.len(), found.len()), (1, 2));
+            let reading = std::rc::Rc::new(Cell::new(true));
+            let (still, some) = (reading.clone(), codex.clone());
+            let mut h = opened_as(profile, move |_, app| {
+                app.chat_text.reading = still.get();
+                if still.get() {
+                    (app.installed_agents, app.agents) = (some.clone(), some.clone());
+                }
+            })?;
+            known(&mut h);
+            flush(&mut h);
+            h.run_steps(5);
+            assert!(is_claude(current(&h)));
+            assert!(h.query_by_label(AGENT_GONE).is_none());
+
+            let now = if comes { found } else { codex };
+            let ids: Vec<_> = now.iter().map(|agent| agent.id).collect();
+            let app = h.state_mut();
+            (app.installed_agents, app.agents) = (now.clone(), now);
+            for tabs in app.benches.values_mut() {
+                for chat in tabs.chat_drafts.values_mut() {
+                    chat.providers = Some(crate::chat::available(&ids));
+                }
+            }
+            reading.set(false);
+            flush(&mut h);
+            assert_eq!(is_claude(current(&h)), comes);
+            assert_eq!(h.query_by_label(AGENT_GONE).is_none(), comes);
+            assert_eq!(current(&h).permission.as_deref(), Some(MODE));
+            assert_eq!(current(&h).composer(), "for Claude");
+            // It is back if the next start finds the agent.
+            assert!(stored(&h, "sonnet"));
         }
         Ok(())
     }
@@ -480,21 +682,11 @@ mod gone {
         let id = set_up(&mut h, Provider::Codex, "gpt-5.5", "low", |_, _| {})?;
         type_text(&mut h, "for Codex");
         flush(&mut h);
-        let profile = h.state().store.profile_dir().to_owned();
-        h.state().snapshot(&h.ctx).store(&profile)?;
-        let key = Key::new(&path(&h), None, Some(id), None);
-        drop(h);
-        let mut db = Database::start(&profile, false).unwrap();
-        let kept = db.read(key).unwrap();
-        let mut changed = kept.draft.unwrap();
-        for piece in &mut changed.pieces {
-            piece.about = piece.about.replace(r#""low""#, r#""ludicrous""#);
-        }
-        db.change(key, kept.version.as_deref(), Some(&changed))
-            .unwrap();
-        let mut h = opened(profile)?;
-        known(&mut h);
-        flush(&mut h);
+        let h = rewritten(h, id, |pieces| {
+            for piece in pieces {
+                piece.about = piece.about.replace(r#""low""#, r#""ludicrous""#);
+            }
+        })?;
         let chat = current(&h);
         assert_eq!(chat.composer(), "for Codex");
         assert!(chat.model.is_none() && chat.reasoning.effort.is_none());

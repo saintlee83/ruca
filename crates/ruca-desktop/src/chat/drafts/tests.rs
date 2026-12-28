@@ -85,13 +85,20 @@ pub(in crate::chat) fn restart(h: App) -> io::Result<App> {
     opened(profile)
 }
 
+/// The agents of this computer are nothing a test counts on.
+fn without_agents(app: &mut Desktop) {
+    app.installed_agents.clear();
+    app.agents.clear();
+}
+
 fn opened(profile: PathBuf) -> io::Result<App> {
     opened_as(profile, |_, _| {})
 }
 
 /// The same, with something set up in each frame.
 fn opened_as(profile: PathBuf, set: impl Fn(&Context, &mut Desktop) + 'static) -> io::Result<App> {
-    let app = Desktop::new(ruca_workspace::Store::new(profile))?;
+    let mut app = Desktop::new(ruca_workspace::Store::new(profile))?;
+    without_agents(&mut app);
     let show = move |ctx: &Context, app: &mut Desktop| {
         set(ctx, app);
         app.show(ctx);
