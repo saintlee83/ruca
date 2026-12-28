@@ -154,11 +154,8 @@ fn guarded(path: &Path) -> bool {
             && (!sticky || fs::symlink_metadata(entry).is_ok_and(|entry| kept(&entry, 0, until)))
     })
 }
-// shortcut: Windows' access lists are not read, look at them if `gh` is found in shared folders.
-#[cfg(not(unix))]
-fn guarded(_: &Path) -> bool {
-    true
-}
+#[cfg(windows)]
+use super::others::guarded;
 
 /// A path without the version that package managers put into the names of folders, such as
 /// `Cellar/gh/2.60.1/bin`.

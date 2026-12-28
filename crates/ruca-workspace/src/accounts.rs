@@ -2,6 +2,8 @@
 mod gh_login;
 mod gh_selection;
 pub mod gh_sign_in;
+#[cfg(windows)]
+mod others;
 use crate::{Project, ProjectKind, Store, git, invalid, project_index, workspaces};
 pub use gh_login::GhLogin;
 pub use gh_selection::GhLoginChoices;
