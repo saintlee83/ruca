@@ -232,6 +232,7 @@ pub(crate) fn listen(mut pipe: impl Read + Send + 'static) -> Arc<Mutex<Said>> {
 /// What Git said, which has ended.
 fn heard(said: &Mutex<Said>) -> (String, bool) {
     let (end, cut) = rest(said);
+    let end = crate::provision::progress::without(&end);
     (redact::tidy(&String::from_utf8_lossy(&end)), cut)
 }
 

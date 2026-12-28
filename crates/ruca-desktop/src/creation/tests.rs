@@ -263,11 +263,25 @@ fn refresh_uses_the_fetched_commit_and_no_remote_for_a_local_branch() -> io::Res
         ..Default::default()
     };
     assert_eq!(
-        source.resolve(&app.store, &project, Some("origin/main"), false, &ctx)?,
+        source.resolve(
+            &app.store,
+            &project,
+            Some("origin/main"),
+            false,
+            &ctx,
+            &Progress::default()
+        )?,
         Some(new)
     );
     assert_eq!(
-        source.resolve(&app.store, &project, Some("refs/heads/main"), false, &ctx)?,
+        source.resolve(
+            &app.store,
+            &project,
+            Some("refs/heads/main"),
+            false,
+            &ctx,
+            &Progress::default()
+        )?,
         Some(old)
     );
     Ok(())
@@ -329,7 +343,10 @@ fn keep_local_main_fetches_first_moves_a_checked_out_base_and_works_offline() ->
     assert_eq!(fs::read_to_string(repo.join("notes"))?, "newer");
     // A local base, and none at all, stay what they are.
     let local = Source::default();
-    assert_eq!(local.resolve(&app.store, &project, None, true, &ctx)?, None);
+    assert_eq!(
+        local.resolve(&app.store, &project, None, true, &ctx, &Progress::default())?,
+        None
+    );
 
     // Offline: the workspace is made from the copy fetched earlier, and says so.
     publish("unseen")?;
@@ -1235,5 +1252,214 @@ fn the_form_of_a_workspace_is_asked_about_and_comes_back_if_ruca_stays() -> io::
         }
     }
     assert!(h.state().next.is_none(), "it goes on to the end");
+    Ok(())
+}
+
+/// A server at this address takes the call of a Git and never answers.
+#[cfg(unix)]
+fn silent(project: &Path) -> io::Result<std::net::TcpListener> {
+    let server = std::net::TcpListener::bind("127.0.0.1:0")?;
+    let address = format!("git://{}/app", server.local_addr()?);
+    git(project, &["remote", "add", "origin", &address])?;
+    git(project, &["update-ref", "refs/remotes/origin/main", "main"])?;
+    Ok(server)
+}
+
+#[cfg(unix)]
+#[test]
+fn a_fetch_that_hears_nothing_lets_others_go_first_and_ends_on_cancel() -> io::Result<()> {
+    use std::io::Read;
+    let temp = tempfile::tempdir()?;
+    let mut app = fixture(temp.path())?;
+    let project = app.project.clone().unwrap();
+    let server = silent(&project.path)?;
+    let ctx = egui::Context::default();
+    let branches = || git(&project.path, &["branch", "--format=%(refname:short)"]);
+    let mut request = asked(&app, "waits");
+    request.source.refresh = true;
+    request.base = Some("refs/remotes/origin/main".into());
+    app.open_worktree_form_with_shell(Some(project.clone()), false);
+    let Some(Form::Worktree { prompt, .. }) = &mut app.form else {
+        panic!("no dialog")
+    };
+    *prompt = "Kept for a retry".into();
+    app.last_draft = app.form.take();
+    app.start_creation(&ctx, request);
+    let mut call = server.accept()?.0;
+
+    // Another one is made meanwhile, and does not open over the dialog for a third.
+    app.open_worktree_form_with_shell(Some(project.clone()), false);
+    assert!(app.form.is_some());
+    app.set_creation_aside();
+    app.last_draft = app.form.take();
+    let request = asked(&app, "goes");
+    app.start_creation(&ctx, request);
+    assert_eq!(app.creations().count(), 2);
+    app.open_worktree_form_with_shell(Some(project.clone()), false);
+    let deadline = Instant::now() + Duration::from_secs(90);
+    while !app.creations().any(|job| job.progress.checkout().is_some()) {
+        assert!(Instant::now() < deadline);
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    std::thread::sleep(Duration::from_millis(500));
+    app.finish_creation(&ctx);
+    assert!(app.next.is_none() && app.creations().count() == 2);
+    app.form = None;
+    while app.next.is_none() {
+        app.finish_creation(&ctx);
+        assert!(Instant::now() < deadline, "{:?}", app.creation_error);
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let Some(Navigation::Created(made)) = app.next.take() else {
+        panic!("{:?}", app.creation_error)
+    };
+    assert_eq!(made.workspace.branch.as_deref(), Some("goes"));
+    app.last_draft = None;
+
+    // The first is back in front with what was typed for it.
+    app.finish_creation(&ctx);
+    let job = app.creation.as_ref().unwrap();
+    assert!(job.branch == "waits" && app.creations_aside.is_empty());
+    assert!(matches!(&app.last_draft,
+        Some(Form::Worktree { prompt, .. }) if prompt == "Kept for a retry"));
+    assert_eq!(branches()?, "goes\nmain");
+    let mut h = preview(app);
+    let cancelled = Instant::now();
+    h.get_by_label("Cancel creation").click();
+    h.run_steps(3);
+    let ctx = egui::Context::default();
+    finish(h.state_mut(), &ctx);
+    assert!(cancelled.elapsed() < Duration::from_secs(30));
+    let app = h.state();
+    assert!(app.creation_error.is_none() && app.next.is_none());
+    assert_eq!(toast::said(&ctx)[0], "Workspace creation cancelled");
+    // Git is gone, and left nothing.
+    call.set_read_timeout(Some(Duration::from_secs(60)))?;
+    call.read_to_end(&mut vec![])?;
+    assert_eq!(branches()?, "goes\nmain");
+    assert_eq!(app.store.workspaces(&project, false)?.len(), 2);
+    let profile = app.store.profile_dir();
+    use ruca_workspace::index::activity::mutation_in_flight;
+    // A child that another test is spawning can share the lock for a moment.
+    let deadline = Instant::now() + Duration::from_secs(60);
+    while mutation_in_flight(profile, &project.path)? {
+        assert!(Instant::now() < deadline, "the fetch is still on record");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    Ok(())
+}
+
+#[test]
+fn one_that_ended_goes_before_one_that_waits_and_no_draft_is_lost() -> io::Result<()> {
+    let temp = tempfile::tempdir()?;
+    let mut app = fixture(temp.path())?;
+    let ctx = egui::Context::default();
+    let project = app.project.clone().unwrap();
+    let draft = |app: &mut Desktop, text: &str| {
+        app.open_worktree_form_with_shell(Some(project.clone()), false);
+        if let Some(Form::Worktree { prompt, .. }) = &mut app.form {
+            *prompt = text.into();
+        }
+        app.form.take()
+    };
+    let said = |app: &Desktop| match &app.last_draft {
+        Some(Form::Worktree { prompt, .. }) => prompt.clone(),
+        _ => String::new(),
+    };
+    let (tell, told) = std::sync::mpsc::channel::<()>();
+    let job = |branch: &str, result| Creation {
+        gone: vec![],
+        project: project.clone(),
+        branch: branch.into(),
+        progress: Progress::default(),
+        opening: Opening::default(),
+        argv: vec![],
+        title: None,
+        result,
+    };
+    // Two that failed wait behind one that hears nothing.
+    let waits = job::Job::start(&ctx, move || {
+        let _ = told.recv();
+        Err(io::Error::other("late"))
+    });
+    for name in ["one", "two"] {
+        let failed = job::Job::start(&ctx, move || Err(io::Error::other(name)));
+        app.set_creation_aside();
+        app.last_draft = draft(&mut app, name);
+        app.creation = Some(job(name, failed));
+    }
+    app.set_creation_aside();
+    app.last_draft = draft(&mut app, "waits");
+    app.creation = Some(job("waits", waits));
+    let deadline = Instant::now() + Duration::from_secs(60);
+    for name in ["one", "two"] {
+        while app.creation_error.is_none() {
+            app.finish_creation(&ctx);
+            assert!(Instant::now() < deadline);
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(app.creation_error.as_deref(), Some(name));
+        assert_eq!(said(&app), name);
+        // Until the user has dealt with it, nothing takes its place.
+        app.finish_creation(&ctx);
+        assert_eq!(said(&app), name);
+        app.creation_error = None;
+        app.last_draft = None;
+    }
+    app.finish_creation(&ctx);
+    assert_eq!(said(&app), "waits");
+    tell.send(()).unwrap();
+    finish(&mut app, &ctx);
+    assert_eq!(app.creation_error.as_deref(), Some("late"));
+    Ok(())
+}
+
+#[test]
+fn each_of_several_has_its_own_cancel_and_the_one_in_front_comes_back() -> io::Result<()> {
+    let temp = tempfile::tempdir()?;
+    let mut app = fixture(temp.path())?;
+    let ctx = egui::Context::default();
+    let project = app.project.clone().unwrap();
+    let mut ends = vec![];
+    for branch in ["behind", "ends", "front"] {
+        let (tell, told) = std::sync::mpsc::channel::<()>();
+        ends.push(tell);
+        app.set_creation_aside();
+        app.creation = Some(Creation {
+            gone: vec![],
+            project: project.clone(),
+            branch: branch.into(),
+            progress: Progress::default(),
+            opening: Opening::default(),
+            argv: vec![],
+            title: None,
+            result: job::Job::start(&ctx, move || {
+                let _ = told.recv();
+                Err(io::Error::other("no luck"))
+            }),
+        });
+    }
+    ends[1].send(()).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(60);
+    while app.creation_error.is_none() {
+        app.finish_creation(&ctx);
+        assert!(Instant::now() < deadline);
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    app.creation_error = None;
+    app.finish_creation(&ctx);
+    let branches: Vec<_> = app.creations().map(|job| job.branch.as_str()).collect();
+    assert_eq!(branches, ["front", "behind"]);
+
+    let mut h = preview(app);
+    h.get_by_label("Cancel creation · front");
+    h.get_by_label("Cancel creation · behind").click();
+    h.run_steps(2);
+    let app = h.state();
+    let cancelled: Vec<_> = app
+        .creations()
+        .map(|job| job.progress.cancelled())
+        .collect();
+    assert_eq!(cancelled, [false, true]);
     Ok(())
 }

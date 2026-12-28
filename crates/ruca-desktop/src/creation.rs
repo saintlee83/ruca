@@ -22,6 +22,9 @@ pub(crate) use progress::Progress;
 use ruca_workspace::lineage::Checkout;
 use std::ffi::OsString;
 
+/// The worktree, and what Orca's Keep local main up to date found to tell.
+pub(crate) type Made = (Workspace, Option<ruca_workspace::local_base::Report>);
+
 pub(crate) struct Created {
     /// What is open at its path belongs to a workspace whose folder was gone.
     replaces: bool,
@@ -145,7 +148,14 @@ impl Desktop {
                 let resolved = if existing {
                     None
                 } else {
-                    source.resolve(&store, &target, base.as_deref(), refresh, &notices)?
+                    source.resolve(
+                        &store,
+                        &target,
+                        base.as_deref(),
+                        refresh,
+                        &notices,
+                        &progress,
+                    )?
                 };
                 progress.begin(Phase::CheckingOut, &notices)?;
                 // The project's own folder, as it is chosen by now, comes before the workspace
@@ -274,20 +284,24 @@ impl Desktop {
 
     pub(super) fn creation_panel(&mut self, ctx: &egui::Context) {
         self.pending_setup_panel(ctx);
-        if self.creation.is_none() && self.creation_error.is_none() {
+        if self.creations().next().is_none() && self.creation_error.is_none() {
             return;
         }
         let p = theme::palette(ctx);
+        let several = self.creations().count() > 1;
         egui::TopBottomPanel::top("new-workspace-progress")
             .frame(controls::surface(p.card).inner_margin(egui::Margin::symmetric(14, 8)))
             .show(ctx, |ui| {
                 if let Some(job) = &mut self.creation {
-                    job.progress.header(ui, &job.branch);
-                    if !job.progress.cancelled()
-                        && let Some(chat) = &mut job.opening.chat
-                    {
-                        chat.show(ui, &job.project.path, self.workspace.as_deref(), false);
-                    }
+                    // What is typed, pressed or undone belongs to this one.
+                    ui.push_id(job.progress.id(), |ui| {
+                        job.progress.header(ui, &job.branch, several);
+                        if !job.progress.cancelled()
+                            && let Some(chat) = &mut job.opening.chat
+                        {
+                            chat.show(ui, &job.project.path, self.workspace.as_deref(), false);
+                        }
+                    });
                 } else if let Some(error) = &self.creation_error {
                     ui.horizontal_wrapped(|ui| {
                         ui.colored_label(p.destructive, "Couldn’t create workspace");
@@ -308,37 +322,94 @@ impl Desktop {
                         self.creation_error = None;
                     }
                 }
+                for (job, _) in &self.creations_aside {
+                    ui.add_space(6.);
+                    ui.push_id(job.progress.id(), |ui| {
+                        job.progress.header(ui, &job.branch, several)
+                    });
+                }
             });
     }
 
     /// Once the workspace that is being made is open, what is in it can be work of the user or an
     /// agent. So Cancel leaves it there.
     pub(super) fn keep_opened(&self, path: &std::path::Path) {
-        if let Some(job) = &self.creation
-            && let Some((project, row)) = self.listed_owner(path)
-            && project.path == job.project.path
-            && row.branch.as_ref() == Some(&job.branch)
-        {
-            job.progress.keep();
+        let Some((project, row)) = self.listed_owner(path) else {
+            return;
+        };
+        for job in self.creations() {
+            if project.path == job.project.path && row.branch.as_ref() == Some(&job.branch) {
+                job.progress.keep();
+            }
         }
     }
 
+    /// Every workspace that is being made, the one with its message in the panel first.
+    pub(crate) fn creations(&self) -> impl Iterator<Item = &Creation> {
+        let aside = self.creations_aside.iter().map(|(job, _)| job);
+        self.creation.iter().chain(aside)
+    }
+
+    /// Makes room for another one. The draft of this one is kept with it.
+    pub(super) fn set_creation_aside(&mut self) {
+        if let Some(job) = self.creation.take() {
+            self.creations_aside.push((job, self.last_draft.take()));
+        }
+    }
+
+    /// Takes out a creation that has ended, with its draft as the last one.
+    fn ended_creation(&mut self) -> Option<(Creation, std::io::Result<Made>)> {
+        // The dialog for another one is not to be covered by what opens.
+        let busy = matches!(self.form, Some(crate::Form::Worktree { .. }));
+        let result = |job: &Creation| {
+            let waits = busy && !job.progress.cancelled();
+            if waits { None } else { job.result.poll() }
+        };
+        let front = self.creation.as_ref()?;
+        if let Some(result) = result(front) {
+            return Some((self.creation.take()?, result));
+        }
+        // Only one that waits for a server lets the others go first.
+        if !front.progress.before_checkout() {
+            return None;
+        }
+        let mut aside = self.creations_aside.iter().enumerate();
+        let (at, result) = aside.find_map(|(at, (job, _))| Some((at, result(job)?)))?;
+        let (job, draft) = self.creations_aside.remove(at);
+        // The first of them is the next in front, so the message in the panel stays the same.
+        let front = (self.creation.take()?, self.last_draft.take());
+        self.creations_aside.insert(0, front);
+        self.last_draft = draft;
+        Some((job, result))
+    }
+
     pub(super) fn finish_creation(&mut self, ctx: &egui::Context) {
+        self.take_creation_in(ctx, false);
+    }
+
+    fn take_creation_in(&mut self, ctx: &egui::Context, closing: bool) {
         self.poll_setups(ctx);
         if toast::acted(ctx, REOPEN_DRAFT) && self.form.is_none() && self.creation.is_none() {
             self.form = self.last_draft.take();
             self.creation_error = None;
         }
-        let Some(job) = &self.creation else { return };
+        if self.creations().next().is_none() {
+            return;
+        }
         // An explicit navigation or pending startup keeps its own request.
         if self.next.is_some() || !self.session_starts.is_empty() {
             ctx.request_repaint_after(std::time::Duration::from_millis(100));
             return;
         }
-        let Some(result) = job.result.poll() else {
+        // The draft of the one before is offered for as long as its notice shows.
+        let offered = self.creation_error.is_some() || toast::showing(ctx, REOPEN_DRAFT);
+        if self.creation.is_none() && (closing || !offered) {
+            let (job, draft) = self.creations_aside.remove(0);
+            (self.creation, self.last_draft) = (Some(job), draft);
+        }
+        let Some((job, result)) = self.ended_creation() else {
             return;
         };
-        let job = self.creation.take().unwrap();
         if let Some(chat) = job.opening.chat.as_ref()
             && let Some(crate::Form::Worktree { prompt, .. }) = self.last_draft.as_mut()
         {
@@ -426,30 +497,36 @@ impl Desktop {
                 Navigation::Close | Navigation::Quit | Navigation::Restart | Navigation::Recover(_)
             )
         );
-        let Some(job) = &self.creation else {
-            return false;
+        let begun = |app: &Self| {
+            let mut jobs = app.creations();
+            jobs.any(|job| !job.progress.before_checkout())
         };
-        if job.progress.before_checkout() || !(requested || waited) {
+        if !begun(self) || !(requested || waited) {
             return false;
         }
         if requested && waited {
             return false;
         }
-        job.progress.cancel();
+        for job in self.creations() {
+            if !job.progress.before_checkout() {
+                job.progress.cancel();
+            }
+        }
         // It is taken in as a cancelled one, without opening it over what waits.
         let next = self.next.take();
-        self.finish_creation(ctx);
+        self.take_creation_in(ctx, true);
         self.next = next;
-        self.creation.is_some()
+        begun(self)
     }
 
-    /// The same when no frame will come any more.
+    /// The same when no frame will come any more. A fetch is stopped, for which there is little to
+    /// wait.
     pub(crate) fn end_creation(&self) {
-        if let Some(job) = &self.creation {
-            job.progress.cancel();
-            if !job.progress.before_checkout() {
-                job.result.settle(std::time::Duration::from_secs(30));
-            }
+        self.creations().for_each(|job| job.progress.cancel());
+        for job in self.creations() {
+            let begun = !job.progress.before_checkout();
+            let limit = if begun { 30 } else { 5 };
+            job.result.settle(std::time::Duration::from_secs(limit));
         }
     }
 

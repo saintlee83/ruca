@@ -16,6 +16,8 @@ pub(crate) struct Files<'a> {
     /// Only these folders, for a sparse worktree.
     pub dirs: Option<&'a [String]>,
     pub watch: Option<&'a Watch<'a>>,
+    /// The user waits at a terminal, where hooks can ask and Ctrl+C reaches them.
+    pub terminal: bool,
 }
 
 /// Follows the files of a new worktree, and can stop them.
@@ -254,6 +256,14 @@ impl Watch<'_> {
                 if written {
                     (self.written)();
                 }
+            }
+            // Who ends the process does not wait for a hook. The files are all there and stay.
+            #[cfg(unix)]
+            if written
+                && crate::INTERRUPTED.load(Ordering::Relaxed)
+                && out.metadata().is_ok_and(|out| out.len() > 0)
+            {
+                stop(&mut child, GRACE);
             }
             let now = progress::last(&said.lock().unwrap_or_else(PoisonError::into_inner).end);
             if now.is_some() && now != shown {
