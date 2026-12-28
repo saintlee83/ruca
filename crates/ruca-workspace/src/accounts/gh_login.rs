@@ -2,7 +2,7 @@
 //! selected instance. Persist the identity of the program, never its output.
 use super::gh_sign_in;
 #[cfg(unix)]
-use crate::file_snapshots::access::kept;
+use crate::file_snapshots::access::{kept, opened_by_rules};
 use crate::{Store, canonical_path, invalid};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -111,7 +111,7 @@ fn open_kept(path: &Path) -> bool {
     #[cfg(unix)]
     let meta = meta.map(|meta| {
         use std::os::unix::fs::MetadataExt;
-        kept(&meta, meta.mode(), Instant::now() + SOON)
+        kept(&meta, meta.mode(), Instant::now() + SOON) && !opened_by_rules(path, meta.mode())
     });
     #[cfg(not(unix))]
     let meta = meta.map(|_| true);
@@ -138,20 +138,20 @@ const SOON: Duration = Duration::from_secs(5);
 
 /// Whether no other user of the computer can put something else in the place of `path`. The
 /// administrators can do that anyway.
-// shortcut: access lists are not read, look at them if `gh` is found in folders that have some.
 #[cfg(unix)]
 fn guarded(path: &Path) -> bool {
     use std::os::unix::fs::MetadataExt;
     let until = Instant::now() + SOON;
     let parents = path.ancestors().skip(1);
-    path.ancestors().zip(parents).all(|(entry, dir)| {
-        let Ok(dir) = fs::metadata(dir) else {
+    path.ancestors().zip(parents).all(|(entry, folder)| {
+        let Ok(dir) = fs::metadata(folder) else {
             return false;
         };
         // In a sticky folder others can replace only what is theirs.
         let sticky = dir.mode() & 0o1000 != 0 && dir.mode() & 0o022 != 0;
         kept(&dir, dir.mode() & if sticky { !0o022 } else { !0 }, until)
             && (!sticky || fs::symlink_metadata(entry).is_ok_and(|entry| kept(&entry, 0, until)))
+            && !opened_by_rules(folder, dir.mode())
     })
 }
 #[cfg(windows)]
@@ -604,6 +604,26 @@ mod tests {
         }
         symlink(at("own/loop"), at("own/loop"))?;
         assert!(!trusted(&at("own/loop"), &[]) && !trusted(&at("none/gh"), &[]));
+        Ok(())
+    }
+
+    #[test]
+    fn access_rules_that_let_another_account_write_count() -> io::Result<()> {
+        use crate::file_snapshots::access::tests::{admit, admit_to};
+        for at in ["bin/gh", "bin", ""] {
+            let temp = tempfile::tempdir()?;
+            let root = temp.path().canonicalize()?;
+            let gh = root.join("bin/gh");
+            install(&gh, "")?;
+            assert!(trusted(&gh, &[]));
+            if cfg!(target_os = "linux") {
+                // One that only reads. On macOS each rule that allows something counts.
+                admit(&root.join(at));
+                assert!(trusted(&gh, &[]), "{at}");
+            }
+            admit_to(&root.join(at), true);
+            assert!(!trusted(&gh, &[]), "{at}");
+        }
         Ok(())
     }
 
