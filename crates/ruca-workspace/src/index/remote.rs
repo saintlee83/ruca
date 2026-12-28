@@ -390,18 +390,32 @@ fn fetch_one(
         remote,
         refspec,
     ];
-    let mut cmd = git::git(path);
-    if patience.whole.is_some() {
-        cmd.env("GCM_INTERACTIVE", "never");
-        // Empty turns the password dialogs off. A program the user named can answer on its own.
-        for key in ["GIT_ASKPASS", "SSH_ASKPASS"] {
-            if std::env::var_os(key).is_none() {
-                cmd.env(key, "");
+    let fetch = || {
+        let mut cmd = git::git(path);
+        if patience.whole.is_some() {
+            cmd.env("GCM_INTERACTIVE", "never");
+            // Empty turns the password dialogs off. A program the user named can answer on its own.
+            for key in ["GIT_ASKPASS", "SSH_ASKPASS"] {
+                if std::env::var_os(key).is_none() {
+                    cmd.env(key, "");
+                }
             }
         }
+        let finish = |cmd, said: &Heard| online.fetch(cmd, said, patience);
+        failure::explained(path, cmd, &args, None, finish)
+    };
+    let (_, brought) = refspec.rsplit_once(':').expect("a place for it");
+    let there = || lines(path, &["rev-parse", "--verify", "--quiet", brought]).ok();
+    let before = there();
+    let mut ended = fetch();
+    // Git refuses to move what another fetch of the same moved meanwhile. Now it is up to date.
+    if let Err(error) = &ended
+        && error.kind() != io::ErrorKind::TimedOut
+        && !online.stopped()
+        && there() != before
+    {
+        ended = fetch();
     }
-    let finish = |cmd, said: &Heard| online.fetch(cmd, said, patience);
-    let ended = failure::explained(path, cmd, &args, None, finish);
     // It can have ended first, but what is to follow it does not begin.
     if online.stopped() {
         return Err(fetch_stopped());
@@ -1287,6 +1301,40 @@ mod limit_tests {
         );
         let said = fetch(600, None).unwrap_err().to_string();
         assert!(said.contains("no luck") && !said.contains("9%"), "{said}");
+    }
+
+    #[test]
+    fn a_fetch_that_another_of_the_same_was_faster_than_works() {
+        let (_dir, repo) = repo("git@example.invalid:app");
+        let server = repo.with_file_name("server");
+        git(&repo, &["clone", "-q", ".", server.to_str().unwrap()]);
+        git(&server, &["update-ref", "refs/pull/1/head", "HEAD"]);
+        // As the server packs the objects, the other fetch is done.
+        let packs = repo.with_file_name("packs");
+        let other = repo.with_file_name("other");
+        let script = format!(
+            "if [ -f '{0}' ]; then (unset $(env | sed -n 's/^\\(GIT_[A-Z_]*\\)=.*/\\1/p'); GIT_CONFIG_NOSYSTEM=1 git -C '{1}' fetch -q '{2}' \"$(cat '{0}')\") >&2; rm '{0}'; fi\nexec \"$@\"\n",
+            other.display(),
+            repo.display(),
+            server.display(),
+        );
+        std::fs::write(&packs, script).unwrap();
+        let ssh = format!(
+            "sh -c 'exec git -c \"uploadpack.packObjectsHook=sh {}\" upload-pack \"{}\"' ssh",
+            packs.display(),
+            server.display()
+        );
+        git(&repo, &["config", "core.sshCommand", &ssh]);
+        let profile = repo.with_file_name("profile");
+        let one = std::num::NonZeroU32::MIN;
+        let fetch = || review_head(&profile, &repo, "origin", "pr", one, &Online::default());
+        let (reference, _) = fetch().unwrap();
+        git(&server, &["commit", "-q", "--allow-empty", "-m", "second"]);
+        git(&server, &["update-ref", "refs/pull/1/head", "HEAD"]);
+        std::fs::write(&other, format!("+refs/pull/1/head:{reference}")).unwrap();
+        let (_, commit) = fetch().unwrap();
+        assert!(!other.exists(), "the other fetch did not run");
+        assert_eq!(commit, git(&server, &["rev-parse", "HEAD"]));
     }
 
     #[test]

@@ -288,16 +288,20 @@ impl Desktop {
             return;
         }
         let p = theme::palette(ctx);
+        let several = self.creations().count() > 1;
         egui::TopBottomPanel::top("new-workspace-progress")
             .frame(controls::surface(p.card).inner_margin(egui::Margin::symmetric(14, 8)))
             .show(ctx, |ui| {
                 if let Some(job) = &mut self.creation {
-                    job.progress.header(ui, &job.branch);
-                    if !job.progress.cancelled()
-                        && let Some(chat) = &mut job.opening.chat
-                    {
-                        chat.show(ui, &job.project.path, self.workspace.as_deref(), false);
-                    }
+                    // What is typed, pressed or undone belongs to this one.
+                    ui.push_id(job.progress.id(), |ui| {
+                        job.progress.header(ui, &job.branch, several);
+                        if !job.progress.cancelled()
+                            && let Some(chat) = &mut job.opening.chat
+                        {
+                            chat.show(ui, &job.project.path, self.workspace.as_deref(), false);
+                        }
+                    });
                 } else if let Some(error) = &self.creation_error {
                     ui.horizontal_wrapped(|ui| {
                         ui.colored_label(p.destructive, "Couldn’t create workspace");
@@ -320,7 +324,9 @@ impl Desktop {
                 }
                 for (job, _) in &self.creations_aside {
                     ui.add_space(6.);
-                    job.progress.header(ui, &job.branch);
+                    ui.push_id(job.progress.id(), |ui| {
+                        job.progress.header(ui, &job.branch, several)
+                    });
                 }
             });
     }
@@ -370,7 +376,9 @@ impl Desktop {
         let mut aside = self.creations_aside.iter().enumerate();
         let (at, result) = aside.find_map(|(at, (job, _))| Some((at, result(job)?)))?;
         let (job, draft) = self.creations_aside.remove(at);
-        self.set_creation_aside();
+        // The first of them is the next in front, so the message in the panel stays the same.
+        let front = (self.creation.take()?, self.last_draft.take());
+        self.creations_aside.insert(0, front);
         self.last_draft = draft;
         Some((job, result))
     }

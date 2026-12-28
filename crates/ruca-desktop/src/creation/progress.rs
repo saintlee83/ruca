@@ -170,7 +170,13 @@ impl Progress {
         self.0.stop.load(Ordering::Relaxed)
     }
 
-    pub(crate) fn cancel_button(&self, ui: &mut egui::Ui, compact: bool) {
+    /// Tells it from every other one there is.
+    pub(crate) fn id(&self) -> usize {
+        Arc::as_ptr(&self.0) as usize
+    }
+
+    /// With a `branch` its name says which one it is for.
+    pub(crate) fn cancel_button(&self, ui: &mut egui::Ui, compact: bool, branch: Option<&str>) {
         let undo = self.state().can_undo();
         let label = if undo {
             "Cancel creation"
@@ -182,19 +188,23 @@ impl Progress {
         } else {
             "Let Git finish and keep the checkout. Skip setup and agent launch."
         };
-        let clicked = if compact {
-            controls::small_icon_button_tip(ui, crate::icons::Icon::Close, label, hint).clicked()
+        let button = if compact {
+            controls::small_icon_button_tip(ui, crate::icons::Icon::Close, label, hint)
         } else {
-            controls::ghost_button(ui, true, label)
-                .on_hover_text(hint)
-                .clicked()
+            controls::ghost_button(ui, true, label).on_hover_text(hint)
         };
-        if clicked {
+        if let Some(branch) = branch {
+            let name = format!("{label} · {branch}");
+            button.widget_info(|| {
+                egui::WidgetInfo::labeled(egui::WidgetType::Button, true, name.clone())
+            });
+        }
+        if button.clicked() {
             self.undo();
         }
     }
 
-    pub(super) fn header(&self, ui: &mut egui::Ui, branch: &str) {
+    pub(super) fn header(&self, ui: &mut egui::Ui, branch: &str, several: bool) {
         let (phase, cancelled, undo, files, reached) = {
             let state = self.state();
             let files = state.files.filter(|_| state.phase == Phase::CheckingOut);
@@ -222,7 +232,7 @@ impl Progress {
             .on_hover_text(branch);
             if !cancelled {
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    self.cancel_button(ui, false)
+                    self.cancel_button(ui, false, several.then_some(branch))
                 });
             }
         });

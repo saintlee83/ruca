@@ -1408,3 +1408,53 @@ fn one_that_ended_goes_before_one_that_waits_and_no_draft_is_lost() -> io::Resul
     assert_eq!(app.creation_error.as_deref(), Some("late"));
     Ok(())
 }
+
+#[test]
+fn each_of_several_has_its_own_cancel_and_the_one_in_front_comes_back() -> io::Result<()> {
+    let temp = tempfile::tempdir()?;
+    let mut app = fixture(temp.path())?;
+    let ctx = egui::Context::default();
+    let project = app.project.clone().unwrap();
+    let mut ends = vec![];
+    for branch in ["behind", "ends", "front"] {
+        let (tell, told) = std::sync::mpsc::channel::<()>();
+        ends.push(tell);
+        app.set_creation_aside();
+        app.creation = Some(Creation {
+            gone: vec![],
+            project: project.clone(),
+            branch: branch.into(),
+            progress: Progress::default(),
+            opening: Opening::default(),
+            argv: vec![],
+            title: None,
+            result: job::Job::start(&ctx, move || {
+                let _ = told.recv();
+                Err(io::Error::other("no luck"))
+            }),
+        });
+    }
+    ends[1].send(()).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(60);
+    while app.creation_error.is_none() {
+        app.finish_creation(&ctx);
+        assert!(Instant::now() < deadline);
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    app.creation_error = None;
+    app.finish_creation(&ctx);
+    let branches: Vec<_> = app.creations().map(|job| job.branch.as_str()).collect();
+    assert_eq!(branches, ["front", "behind"]);
+
+    let mut h = preview(app);
+    h.get_by_label("Cancel creation · front");
+    h.get_by_label("Cancel creation · behind").click();
+    h.run_steps(2);
+    let app = h.state();
+    let cancelled: Vec<_> = app
+        .creations()
+        .map(|job| job.progress.cancelled())
+        .collect();
+    assert_eq!(cancelled, [false, true]);
+    Ok(())
+}
