@@ -146,6 +146,7 @@ impl Desktop {
         let (tx, rx) = std::sync::mpsc::channel();
         let result = Job::start(ctx, move || {
             let argv = ["/bin/sh".into(), "-c".into(), script.into()];
+            ruca_sessions::chat::shell_env::settle();
             let terminal = Terminal::open(&sessions, &owner, &folder, &argv, &variables, rows)?;
             let _ = tx.send(terminal.id());
             Ok(terminal)
@@ -279,7 +280,8 @@ impl Desktop {
         if let Some(tabs) = self.benches.get_mut(&workspace) {
             tabs.initial_shell = false;
         }
-        let argv = if source.is_none() && argv.is_empty() {
+        let configured = source.is_none() && argv.is_empty();
+        let argv = if configured {
             match self.configured_shell() {
                 Ok(argv) => argv,
                 Err(e) => {
@@ -311,6 +313,13 @@ impl Desktop {
                     return Terminal::attach(sessions.open(id)?);
                 }
                 let cwd = directory.resolve(&owner)?;
+                let argv = if configured {
+                    crate::login_path::shell(argv, &cwd)?
+                } else {
+                    // The worker gets the PATH that is known when it starts.
+                    ruca_sessions::chat::shell_env::settle();
+                    argv
+                };
                 #[cfg(unix)]
                 if let Some((store, ctx)) = trust {
                     let argv = source.map_or_else(|| argv.clone(), TerminalChat::command);
@@ -506,6 +515,8 @@ pub(super) mod tests {
     mod close_focus;
     mod divider_state;
     mod explorer_shell;
+    #[cfg(unix)]
+    mod named_shell;
     mod pane_details;
     mod preview;
     mod shortcut_notices;

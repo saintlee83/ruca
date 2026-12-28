@@ -64,7 +64,7 @@ pub(crate) fn settings(ui: &mut egui::Ui, names: &mut Vec<String>) {
     }
     quiet(
         ui,
-        "Ruca finds and starts agents with the shell’s PATH, in terminals too. Chats always get PATH, locale and SSH_AUTH_SOCK. Applies from the next message, in chats and automations that this window starts. Work started by the ruca command or a remote host does not get them. Chats with an account of their own and tasks handed to another bot get only PATH and locale. Ruca saves the names, never the values.",
+        "Ruca finds and starts agents, editors, formatters and Git’s helpers with the shell’s PATH, and agents in terminals too. Chats always get PATH, locale and SSH_AUTH_SOCK. Applies from the next message, in chats and automations that this window starts. Work started by the ruca command or a remote host does not get them. Chats with an account of their own and tasks handed to another bot get only PATH and locale. Ruca saves the names, never the values.",
     );
     ui.horizontal_wrapped(|ui| {
         let status = shell_env::status();
@@ -87,7 +87,7 @@ pub(crate) fn settings(ui: &mut egui::Ui, names: &mut Vec<String>) {
             Status::Failed(why) => {
                 ui.colored_label(
                     ui.visuals().error_fg_color,
-                    format!("{why} Chats run with what Ruca had. Check your shell profile, then read it again."),
+                    format!("{why} Ruca goes on with what it read before or, if that was nothing, looks for programs in the usual folders, such as /usr/local/bin. Check your shell profile, then read it again."),
                 );
             }
         }

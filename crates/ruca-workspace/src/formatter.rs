@@ -1,5 +1,10 @@
 //! The local profile owner chooses the formatter and its arguments. Repository files cannot set them.
-use crate::{Store, canonical_path, invalid, project_index};
+use crate::{
+    Store, canonical_path,
+    git::{finish, git_line},
+    index::remote::GRACE,
+    invalid, project_index,
+};
 use globset::{GlobBuilder, GlobMatcher};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -7,6 +12,8 @@ use std::{
     fs::File,
     io::{self, Read},
     path::{Path, PathBuf},
+    process::{Command, Stdio},
+    time::Duration,
 };
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -22,12 +29,16 @@ impl Formatter {
         if !program.is_absolute() {
             return Err(invalid("Choose an absolute formatter executable"));
         }
-        let program = canonical_path(program)?;
-        let stem = program
-            .file_stem()
-            .and_then(|s| s.to_str())
-            .unwrap_or("")
-            .to_ascii_lowercase();
+        let stem = |program: &Path| {
+            let stem = program.file_stem().and_then(|s| s.to_str());
+            stem.unwrap_or("").to_ascii_lowercase()
+        };
+        let chosen = stem(program);
+        let mut program = canonical_path(program)?;
+        if chosen == "rustfmt" && stem(&program) == "rustup" {
+            program = rustfmt_of(&program)?;
+        }
+        let stem = stem(&program);
         if [
             "sh",
             "bash",
@@ -115,6 +126,27 @@ impl Formatter {
         Ok(format!("{:x}", hash.finalize()))
     }
 }
+
+/// The `rustfmt` of the user's default toolchain, for the link of that name to `rustup`. Through
+/// the link, a `rust-toolchain.toml` of the repository would choose the program, which can be one
+/// of its own files.
+fn rustfmt_of(rustup: &Path) -> io::Result<PathBuf> {
+    let mut asked = Command::new(rustup);
+    asked
+        .args(["which", "rustfmt"])
+        .current_dir(rustup.ancestors().last().unwrap_or(rustup))
+        .env_remove("RUSTUP_TOOLCHAIN")
+        .env("RUSTUP_AUTO_INSTALL", "0")
+        .stdin(Stdio::null());
+    let said = finish(&mut asked, Duration::from_secs(30), GRACE)?
+        .map_err(|_| invalid("rustup did not say where its rustfmt is. Try again."))?;
+    if !said.status.success() {
+        let why = String::from_utf8_lossy(&said.stderr);
+        return Err(invalid(format!("rustup has no rustfmt. {}", why.trim())));
+    }
+    canonical_path(Path::new(git_line(&said.stdout)?.trim_end()))
+}
+
 impl Store {
     pub fn formatter(&self, path: &Path) -> io::Result<Option<Formatter>> {
         let catalog = self.catalog()?;
@@ -211,6 +243,50 @@ impl Include {
 #[cfg(test)]
 mod tests {
     use super::*;
+    /// As `rustup` sets up `~/.cargo/bin`.
+    #[cfg(unix)]
+    #[test]
+    fn the_rustfmt_of_rustup_is_the_one_of_the_default_toolchain() -> io::Result<()> {
+        use std::{fs, os::unix::fs::PermissionsExt, os::unix::fs::symlink};
+        let root = tempfile::tempdir()?;
+        let dir = root.path().canonicalize()?;
+        let program = |name: &str, script: &str| -> io::Result<PathBuf> {
+            let path = dir.join(name);
+            fs::write(&path, format!("#!/bin/sh\n{script}\n"))?;
+            fs::set_permissions(&path, fs::Permissions::from_mode(0o755))?;
+            // macOS checks a new script before its first run, which can take long.
+            Command::new(&path).stdin(Stdio::null()).output()?;
+            Ok(path)
+        };
+        let real = program("toolchain-rustfmt", "cat")?;
+        // Only at the top of the disk does no repository choose the toolchain.
+        let says = format!(
+            "[ \"$*\" = 'which rustfmt' ] && [ \"$PWD\" = / ] && [ -z \"$RUSTUP_TOOLCHAIN\" ] && echo '{}'",
+            real.display()
+        );
+        let rustup = program("rustup", &says)?;
+        for name in ["rustfmt", "cargo", "fmt"] {
+            symlink(&rustup, dir.join(name))?;
+        }
+        let chosen = |name: &str| Formatter::selected(&dir.join(name), vec![], vec!["*.rs".into()]);
+        assert_eq!(chosen("rustfmt")?.program, real);
+        for name in ["cargo", "fmt", "rustup"] {
+            assert!(chosen(name).is_err(), "{name}");
+        }
+        // Not a way to a program that would run the text of a file.
+        fs::remove_file(dir.join("rustfmt"))?;
+        symlink("/bin/sh", dir.join("rustfmt"))?;
+        assert!(chosen("rustfmt").is_err());
+
+        // What rustup says is shown.
+        fs::remove_file(&rustup)?;
+        fs::remove_file(dir.join("rustfmt"))?;
+        program("rustup", "echo \"'rustfmt' is not installed\" >&2; exit 1")?;
+        symlink(&rustup, dir.join("rustfmt"))?;
+        let why = chosen("rustfmt").unwrap_err().to_string();
+        assert!(why.contains("'rustfmt' is not installed"), "{why}");
+        Ok(())
+    }
     #[test]
     fn formatter_patterns_preserve_directory_and_hidden_file_boundaries() {
         let include = Include::compile(&[

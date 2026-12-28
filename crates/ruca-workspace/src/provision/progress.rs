@@ -31,9 +31,10 @@ pub(super) fn clone(
     progress: &mut dyn FnMut(CloneProgress),
 ) -> io::Result<()> {
     let mut shown = None;
+    let mut git = git::git(parent);
+    git::lend_what_the_shell_says(&mut git, parent);
     let output = watch(
-        git::git(parent)
-            .env("GIT_ALLOW_PROTOCOL", "https:ssh:file")
+        git.env("GIT_ALLOW_PROTOCOL", "https:ssh:file")
             .env("GIT_TERMINAL_PROMPT", "0")
             .args(["clone", "--progress", "--no-local", "--"])
             .arg(source)

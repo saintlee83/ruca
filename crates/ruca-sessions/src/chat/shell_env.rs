@@ -16,7 +16,8 @@ const OPEN: [&str; 3] = ["LANG", "LC_ALL", "LC_CTYPE"];
 const AGENT_SOCKET: &str = "SSH_AUTH_SOCK";
 /// Goes before a variable that is only for the agent, so that it does not change the turn's worker.
 const PREFIX: &str = "RUCA_CHAT_SHELL_";
-const LIMIT: Duration = Duration::from_secs(5);
+/// As Orca, which measured 6 to 7 s for a usual shell with nvm, conda or a large prompt.
+const LIMIT: Duration = Duration::from_secs(10);
 
 /// What Orca never takes over, because it belongs to the agent session that started the app.
 const SESSION: &[&str] = &[
@@ -109,6 +110,70 @@ fn joined(path: &OsStr, own: &OsStr) -> Option<OsString> {
     env::join_paths(paths).ok().filter(|path| !path.is_empty())
 }
 
+/// What there is to go on with while no login shell was read: this process's own PATH, and after it
+/// the folders where programs usually are.
+fn fallback(own: &OsStr) -> Variables {
+    let usual = if cfg!(windows) { vec![] } else { usual() };
+    let path = env::join_paths(env::split_paths(own).chain(usual));
+    path.map(|path| ("PATH".to_owned(), path))
+        .into_iter()
+        .collect()
+}
+
+/// Orca's list, with Cargo's folder.
+fn usual() -> Vec<PathBuf> {
+    let mut paths: Vec<PathBuf> = [
+        "/opt/homebrew/bin",
+        "/opt/homebrew/sbin",
+        "/usr/local/bin",
+        "/usr/local/sbin",
+    ]
+    .map(PathBuf::from)
+    .into();
+    if cfg!(target_os = "linux") {
+        paths.extend(["/snap/bin", "/home/linuxbrew/.linuxbrew/bin"].map(PathBuf::from));
+    }
+    paths.extend(["/nix/var/nix/profiles/default/bin", "/usr/bin", "/bin"].map(PathBuf::from));
+    let pnpm = if cfg!(target_os = "macos") {
+        "Library/pnpm"
+    } else {
+        ".local/share/pnpm"
+    };
+    let home = dirs::home_dir().filter(|home| home.is_absolute());
+    paths.extend(home.into_iter().flat_map(|home| {
+        [
+            "bin",
+            ".local/bin",
+            ".cargo/bin",
+            ".nix-profile/bin",
+            ".volta/bin",
+            ".asdf/shims",
+            ".local/share/mise/shims",
+            pnpm,
+            ".yarn/bin",
+            ".bun/bin",
+            ".opencode/bin",
+            ".vite-plus/bin",
+            ".grok/bin",
+            ".minimax-code/bin",
+        ]
+        .map(|dir| home.join(dir))
+    }));
+    if cfg!(target_os = "macos") {
+        paths.push("/opt/local/bin".into());
+    }
+    paths
+}
+
+/// The SSH agent for Ruca's own Git, if it is not the one this process has. That one wins, except
+/// for the one that macOS gives to every app: nobody chose it, and a profile that names another,
+/// as for 1Password or gpg-agent, would never have an effect in an app from the Dock.
+fn agent_socket(shell: Option<&OsString>, own: Option<OsString>) -> Option<OsString> {
+    let system = |own: &OsString| own.to_string_lossy().contains("/com.apple.launchd.");
+    let chosen = own.is_some_and(|own| !own.is_empty() && !system(&own));
+    shell.filter(|set| !set.is_empty() && !chosen).cloned()
+}
+
 /// Starts the login shell once in the background, and calls `done` after it. A later call reads
 /// a changed profile.
 pub fn read(done: impl FnOnce() + Send + 'static) {
@@ -121,26 +186,32 @@ pub fn read(done: impl FnOnce() + Send + 'static) {
     thread::spawn(move || {
         let found = capture(&ruca_terminal::default_shell(), LIMIT);
         let mut shell = shell();
-        shell.status = match found {
-            Ok(variables) => {
-                let own = env::var_os("PATH").unwrap_or_default();
-                if let Some(path) = variables.get("PATH").and_then(|path| joined(path, &own)) {
-                    ruca_workspace::set_git_search_path(path.clone());
-                    ruca_terminal::agents::set_search_path(path);
-                    shell.fresh = true;
-                }
-                shell.variables = variables;
-                Status::Read
+        let own = env::var_os("PATH").unwrap_or_default();
+        let (variables, status) = match found {
+            Ok(variables) => (Some(variables), Status::Read),
+            Err(why) => {
+                let none = shell.variables.is_empty();
+                (none.then(|| fallback(&own)), Status::Failed(why))
             }
-            Err(why) => Status::Failed(why),
         };
+        shell.status = status;
+        if let Some(variables) = variables {
+            if let Some(path) = variables.get("PATH").and_then(|path| joined(path, &own)) {
+                ruca_workspace::set_git_search_path(path.clone());
+                ruca_terminal::agents::set_search_path(path);
+            }
+            let agent = agent_socket(variables.get(AGENT_SOCKET), env::var_os(AGENT_SOCKET));
+            ruca_workspace::set_git_ssh_agent(agent);
+            shell.variables = variables;
+            shell.fresh = true;
+        }
         drop(shell);
         DONE.notify_all();
         done();
     });
 }
 
-/// Whether agents, and helpers of Git, may be found that were not before. True once after each reading.
+/// Whether agents, editors and helpers of Git may be found that were not before. True once after each reading.
 pub fn take_fresh() -> bool {
     std::mem::take(&mut shell().fresh)
 }
@@ -154,9 +225,10 @@ fn settled() -> MutexGuard<'static, Shell> {
     .0
 }
 
-/// Waits for a reading that still runs. Whether the last one succeeded.
-pub(super) fn settle() -> bool {
-    settled().status == Status::Read
+/// Waits for a reading that still runs, so not on the thread that draws. Whether there was one:
+/// a failed one adds folders to the PATH too.
+pub fn settle() -> bool {
+    settled().status != Status::Unread
 }
 
 pub fn status() -> Status {
@@ -297,7 +369,7 @@ fn capture(shell: &Path, limit: Duration) -> Result<Variables, &'static str> {
         libc::kill(-(child.id() as i32), libc::SIGKILL);
     }
     let _ = child.wait();
-    found.unwrap_or(Err("Your login shell did not finish in 5 seconds."))
+    found.unwrap_or(Err("Your login shell did not finish in 10 seconds."))
 }
 
 #[cfg(unix)]

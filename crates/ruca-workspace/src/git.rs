@@ -33,11 +33,25 @@ pub fn set_git_search_path(path: OsString) {
     *SEARCH_PATH.write().unwrap_or_else(PoisonError::into_inner) = Some(path);
 }
 
-/// The PATH for a Git that works in `path`. A folder of its repository could hold any program, and
-/// a relative one leads there. None before one was set, and for a repository that holds them all.
+/// The SSH agent of the login shell, where Git is to use that one.
+static SSH_AGENT: RwLock<Option<OsString>> = RwLock::new(None);
+
+/// Sets `SSH_AUTH_SOCK` for every Git of this process, or leaves that as the process has it.
+pub fn set_git_ssh_agent(socket: Option<OsString>) {
+    *SSH_AGENT.write().unwrap_or_else(PoisonError::into_inner) = socket;
+}
+
+/// The PATH for a Git that works in `path`. None before one was set, and for a repository that
+/// holds all its folders.
 pub(crate) fn search_path(path: &Path) -> Option<OsString> {
     let set = SEARCH_PATH.read().unwrap_or_else(PoisonError::into_inner);
     let set = set.clone()?;
+    outside_repository(&set, path)
+}
+
+/// The folders of `search` that a program which works in `path` may be looked for in. One of its
+/// repository could hold any program, and a relative one leads there. None if no folder is left.
+pub fn outside_repository(search: &OsStr, path: &Path) -> Option<OsString> {
     let path = canonical_path(path).unwrap_or_else(|_| path.to_owned());
     let root = path.ancestors().find(|dir| dir.join(".git").exists());
     let root = root.unwrap_or(&path);
@@ -50,18 +64,30 @@ pub(crate) fn search_path(path: &Path) -> Option<OsString> {
     let inside =
         |dir: &Path| dir.starts_with(root) || owner.as_ref().is_some_and(|o| dir.starts_with(o));
     let outside = |dir: &Path| canonical_path(dir).is_ok_and(|dir| !inside(&dir));
-    let dirs = env::split_paths(&set).filter(|dir| dir.is_absolute() && outside(dir));
+    let dirs = env::split_paths(search).filter(|dir| dir.is_absolute() && outside(dir));
     env::join_paths(dirs).ok().filter(|dirs| !dirs.is_empty())
 }
 
 /// Git, to work in `path`. What it starts itself is looked for on the PATH that was set.
 pub fn git_program(path: &Path) -> Command {
-    let Some(search) = search_path(path) else {
-        return Command::new("git");
-    };
-    let mut command = Command::new(locate("git", &search).unwrap_or_else(|| "git".into()));
-    command.env("PATH", search);
+    let search = search_path(path);
+    let found = search.as_deref().and_then(|search| locate("git", search));
+    let mut command = Command::new(found.unwrap_or_else(|| "git".into()));
+    lend(&mut command, search);
     command
+}
+
+fn lend(command: &mut Command, search: Option<OsString>) {
+    let agent = SSH_AGENT.read().unwrap_or_else(PoisonError::into_inner);
+    let set = [("PATH", search), ("SSH_AUTH_SOCK", agent.clone())];
+    command.envs(set.into_iter().filter_map(|(name, set)| Some((name, set?))));
+}
+
+/// For a Git that asks a server: what the login shell says about helpers and keys, also if that is
+/// still being read. So never on the thread that draws.
+pub(crate) fn lend_what_the_shell_says(command: &mut Command, path: &Path) {
+    crate::accounts::gh_sign_in::await_shell();
+    lend(command, search_path(path));
 }
 
 pub(super) fn git(path: &Path) -> Command {

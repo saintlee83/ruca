@@ -45,6 +45,7 @@ mod launch;
 mod lifecycle;
 mod links;
 mod local_base;
+mod login_path;
 mod lucide;
 #[cfg(target_os = "macos")]
 mod mac_menu;
@@ -3929,6 +3930,8 @@ impl Desktop {
         self.sync_agent_hooks(ctx);
         if ruca_sessions::chat::shell_env::take_fresh() {
             self.find_agents();
+            sidebar::look_for_editors_again();
+            self.tools_run = None;
             // Git may have failed for the lack of a helper that it finds now.
             self.read_again(ctx);
         }

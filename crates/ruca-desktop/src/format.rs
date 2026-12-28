@@ -53,7 +53,11 @@ pub fn format(
         arg.replace("${file}", &absolute.to_string_lossy())
             .replace("${relativeFile}", &relative)
     });
-    let mut child = Command::new(&config.program)
+    let mut command = Command::new(&config.program);
+    // A script names the program that runs it, such as node, which only the login shell may find.
+    ruca_sessions::chat::shell_env::settle();
+    crate::login_path::lend(&mut command, workspace);
+    let mut child = command
         .args(args)
         .current_dir(workspace)
         .stdin(Stdio::piped())
