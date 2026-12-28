@@ -192,12 +192,15 @@ mod tests {
         let (mut h, running) = window(temp.path())?;
         rest(&mut h);
         READS.set(0);
+        // At once, as for the worker: the reader must not find the new revision without its output.
         let print = |text: &str| {
             running
                 .db
                 .execute_batch(&format!(
-                    "UPDATE session SET position=position+length('{text}'),revision=revision+1;
-                     INSERT INTO output SELECT position,CAST('{text}' AS BLOB) FROM session"
+                    "BEGIN;
+                     UPDATE session SET position=position+length('{text}'),revision=revision+1;
+                     INSERT INTO output SELECT position,CAST('{text}' AS BLOB) FROM session;
+                     COMMIT"
                 ))
                 .unwrap();
         };
