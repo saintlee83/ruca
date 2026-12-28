@@ -1,10 +1,12 @@
 //! Where a merge, rebase, cherry-pick, revert or `git am` stands that Git stopped in the middle
 //! of. It is read from Git's own files, so it is right whoever stopped it or went on with it.
 use super::{
-    BranchAction, SequenceOperation as Kind, activity, change_branch, commit_output, conflict,
-    reader,
+    BranchAction, SequenceOperation as Kind, activity, change_branch_online, commit_output,
+    conflict, online::Online, reader,
 };
 use crate::{comparison, git, invalid};
+#[cfg(unix)]
+use std::io::Write as _;
 use std::{collections::BTreeSet, fs, io, path::Path, path::PathBuf, time::SystemTime};
 
 mod sides;
@@ -291,7 +293,7 @@ fn picks(git: &Admin, conflicts: bool, paused: &mut Paused) {
 
 /// Prepares a step that Git did not do for its `--continue`, which alone refuses it, or goes on
 /// without it.
-pub(super) fn again(worktree: &Path, kind: Kind) -> io::Result<()> {
+pub(super) fn again(worktree: &Path, kind: Kind, online: Option<&Online>) -> io::Result<()> {
     let Some(paused) = read(worktree)?.filter(|paused| paused.kind == kind) else {
         return Ok(());
     };
@@ -320,13 +322,55 @@ pub(super) fn again(worktree: &Path, kind: Kind) -> io::Result<()> {
                 Kind::Revert => step.args(["revert", "--no-edit", commit]),
                 _ => step.args(["cherry-pick", commit]),
             };
-            commit_output::run(&mut step).map(drop)
+            commit_output::run(step, online).map(drop)
         }
         (State::Unapplied, Kind::CherryPick | Kind::Revert) => Err(invalid(
             "Git did not do this step, and would go on without it. Skip it, abort, or do it in a terminal before you continue.",
         )),
         _ => Ok(()),
     }
+}
+
+/// Puts the step of a rebase back on its list that Git took off as it began, and in which it was
+/// then stopped: Git itself would go on without that commit. One that is there after all is left
+/// out by Git as it comes to it.
+#[cfg(unix)]
+pub(super) fn reschedule(worktree: &Path) -> io::Result<()> {
+    const LIST: &str = "rebase-merge/git-rebase-todo";
+    let git = admin(worktree)?;
+    let (done, list) = (git.text("rebase-merge/done"), git.text(LIST));
+    let Some(last) = steps(&done).last().copied() else {
+        return Ok(());
+    };
+    let Some(id) = commit(last).filter(|_| !matches!(word(last), "exec" | "x")) else {
+        return Ok(());
+    };
+    // Git itself knows where it is after a conflict and where it could not do the step.
+    if git.has("rebase-merge/stopped-sha") || steps(&list).first() == Some(&last) {
+        return Ok(());
+    }
+    let id = git.ask(&[
+        "rev-parse",
+        "--verify",
+        "--quiet",
+        &format!("{id}^{{commit}}"),
+    ]);
+    let made = [
+        "rebase-merge/rewritten-list",
+        "rebase-merge/rewritten-pending",
+    ]
+    .iter()
+    .any(|name| git.text(name).lines().any(|line| line.starts_with(&id)));
+    // The second is for one that was taken over as it is.
+    if made || crate::local_base::ancestor(worktree, &id, "HEAD")? {
+        return Ok(());
+    }
+    let mut file = tempfile::NamedTempFile::new_in(git.dir.join("rebase-merge"))?;
+    writeln!(file, "{last}")?;
+    // As it is, with names that are no text.
+    file.write_all(&fs::read(git.dir.join(LIST))?)?;
+    file.persist(git.dir.join(LIST))?;
+    Ok(())
 }
 
 /// The ways on that throw something away.
@@ -394,18 +438,24 @@ pub fn plan(worktree: &Path, leave: Leave) -> io::Result<Plan> {
 impl Plan {
     /// Does it, unless something changed since it was shown.
     pub fn run(&self, worktree: &Path) -> io::Result<String> {
+        self.run_online(worktree, None)
+    }
+
+    /// [`Self::run`] that `online` can stop, as [`change_branch_online`] says.
+    pub fn run_online(&self, worktree: &Path, online: Option<&Online>) -> io::Result<String> {
         if plan(worktree, self.leave)? != *self {
             return Err(invalid(
                 "Something changed since this was shown, so nothing was done. Look again.",
             ));
         }
         let kind = self.paused.kind;
-        change_branch(
+        change_branch_online(
             worktree,
             match self.leave {
                 Leave::Skip => BranchAction::Skip(kind),
                 Leave::Abort => BranchAction::Abort(kind),
             },
+            online,
         )
     }
 }

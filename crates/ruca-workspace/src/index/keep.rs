@@ -108,7 +108,7 @@ pub(super) fn from_merge(worktree: &Path, other: &str) -> io::Result<()> {
 }
 
 /// The newest entry of the stash: its ID and what it is for.
-fn newest(worktree: &Path) -> Option<(String, String)> {
+pub(super) fn newest(worktree: &Path) -> Option<(String, String)> {
     let mut list = comparison::command(worktree);
     list.args(["stash", "list", "--no-show-signature"]);
     list.args(["--max-count=1", "--format=%H %gs"]);
@@ -124,13 +124,14 @@ pub(super) fn aside<T>(worktree: &Path, change: impl FnOnce() -> T) -> (T, Optio
     let before = newest(worktree);
     let done = change();
     let kept = newest(worktree).filter(|now| now.1 == "autostash" && Some(now) != before.as_ref());
-    let kept = kept.map(|(id, _)| {
-        let id = &id[..id.len().min(10)];
-        format!(
-            "the uncommitted changes that it had set aside do not fit back in. They are safe in the stash as {id}. Settle the files that are in conflict now, or get the changes back later with git stash apply {id}."
-        )
-    });
-    (done, kept)
+    (done, kept.map(|(id, _)| safe_in_stash(&id)))
+}
+
+pub(super) fn safe_in_stash(id: &str) -> String {
+    let id = &id[..id.len().min(10)];
+    format!(
+        "the uncommitted changes that it had set aside do not fit back in. They are safe in the stash as {id}. Settle the files that are in conflict now, or get the changes back later with git stash apply {id}."
+    )
 }
 
 /// [`aside`], and a failure where they do not fit back in.
@@ -144,6 +145,8 @@ pub(super) fn uncommitted<T>(
     };
     Err(io::Error::other(match done {
         Ok(_) => format!("Git finished, but {kept}"),
+        // Whoever stopped it looks for them, too.
+        Err(error) if error.kind() == io::ErrorKind::Interrupted => return Err(error),
         Err(error) => format!("Git did not finish, and {kept}\n\n{error}"),
     }))
 }

@@ -55,7 +55,7 @@ fn push_address(path: &Path, remote: &str) -> io::Result<String> {
 }
 
 /// The remote's default branch as last fetched, or the usual names.
-fn known_default(path: &Path, remote: &str, target: &str) -> bool {
+pub(super) fn known_default(path: &Path, remote: &str, target: &str) -> bool {
     let head = format!("refs/remotes/{remote}/HEAD");
     match lines(path, &["symbolic-ref", "--quiet", &head]) {
         Ok(name) => name == format!("refs/remotes/{remote}/{target}"),
@@ -217,7 +217,7 @@ pub fn plan(path: &Path, online: &Online) -> io::Result<Plan> {
     })?;
     let destination = format!("refs/heads/{target}");
     let args = ["ls-remote", "--symref", "--", whom, "HEAD", &destination];
-    let listed = asked(path, &args, |cmd| online.finish(cmd))?;
+    let listed = asked(path, &args, |cmd, said| online.finish(cmd, said))?;
     let find = |name: &str| {
         let mut rows = listed.lines().filter_map(|row| row.split_once('\t'));
         rows.find(|(id, of)| *of == name && !id.starts_with("ref: "))

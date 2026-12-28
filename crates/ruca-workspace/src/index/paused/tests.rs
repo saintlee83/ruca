@@ -1,5 +1,8 @@
 use super::*;
-use crate::index::remote::force::tests::{clone, git, save};
+use crate::index::{
+    change_branch,
+    remote::force::tests::{clone, git, save},
+};
 use std::process::Command;
 
 /// `topic` with a commit for each text of `file`, and `main` with another one.
