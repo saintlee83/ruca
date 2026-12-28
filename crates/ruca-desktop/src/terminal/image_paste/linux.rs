@@ -32,6 +32,14 @@ pub(super) fn beside(ctx: &crate::egui::Context) -> io::Result<Option<Reader>> {
     Ok(probe(look)?.flatten())
 }
 
+/// The page or the document that a text was copied from.
+pub(super) fn html(ctx: &crate::egui::Context) -> Option<Vec<u8>> {
+    let wayland = egui_winit::clipboard::uses_wayland(ctx);
+    let read = move || discover(wayland, page)?.map(|read| read()).transpose();
+    // Without it the words are pasted alone.
+    probe(read).ok()??
+}
+
 /// The files that were copied in a file manager. Its text for them is a list of paths or of
 /// addresses, so no other text is worth asking the display server for.
 pub(super) fn files(ctx: &crate::egui::Context, text: &str) -> Vec<PathBuf> {
@@ -133,6 +141,10 @@ fn rich(types: &[String]) -> Option<usize> {
     first(types, &["text/html", "text/rtf", "application/rtf"])
 }
 
+fn page(types: &[String]) -> Option<usize> {
+    first(types, &["text/html", "text/html;charset=utf-8"])
+}
+
 fn list(types: &[String]) -> Option<usize> {
     first(types, &["text/uri-list", "x-special/gnome-copied-files"])
 }
@@ -172,8 +184,10 @@ mod tests {
             assert_eq!(select(&["image/png".into(), text.into()]), None);
         }
         let _beside: fn(&crate::egui::Context) -> io::Result<Option<Reader>> = beside;
+        let _html: fn(&crate::egui::Context) -> Option<Vec<u8>> = html;
         let sheet = ["UTF8_STRING", "text/html", "image/png"].map(String::from);
         assert_eq!((picture(&sheet), rich(&sheet)), (Some(2), Some(1)));
+        assert_eq!((page(&sheet), page(&sheet[..1])), (Some(1), None));
         let files = ["text/uri-list", "image/png"].map(String::from);
         assert_eq!((picture(&files), rich(&files)), (None, None));
         assert_eq!(select(&["image/jpeg".into(), "image/png".into()]), Some(1));

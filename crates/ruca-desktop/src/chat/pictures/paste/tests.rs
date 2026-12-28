@@ -885,3 +885,138 @@ fn copied_files_go_to_the_message_box_of_the_key_press_only() -> io::Result<()> 
     assert_eq!(copied(&h, &file), Event::Paste("a.txt".into()));
     Ok(())
 }
+
+fn select(h: &mut Window, part: &str) {
+    let chat = draft(h, 0);
+    let (id, text) = (chat.composer_input.unwrap(), chat.composer());
+    let start = text[..text.find(part).unwrap()].chars().count();
+    let range = egui::text::CCursorRange::two(
+        egui::text::CCursor::new(start),
+        egui::text::CCursor::new(start + part.chars().count()),
+    );
+    let mut state = egui::TextEdit::load_state(&h.ctx, id).unwrap();
+    state.cursor.set_char_range(Some(range));
+    state.store(&h.ctx, id);
+    h.run_steps(2);
+}
+
+fn write(h: &mut Window, text: &str) {
+    h.input_mut().events.push(Event::Text(text.into()));
+    h.run_steps(3);
+}
+
+fn paste(h: &mut Window, text: &str) {
+    let event = clipboard::paste_event(&h.ctx, Some(text.into()), false).unwrap();
+    h.input_mut().events.push(event);
+    h.run_steps(3);
+}
+
+#[test]
+fn copied_links_keep_their_addresses_beside_a_picture_and_one_undo_takes_them_back()
+-> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let (mut h, _) = window(root.path(), false)?;
+    write(&mut h, "문서: ");
+    let page = r#"See <a href="https://a.test/1">the docs</a><img src="a.png">"#;
+    image_paste::inject_html(&h.ctx, page);
+    image_paste::inject_beside(&h.ctx, Box::new(|| Ok(png())));
+    paste(&mut h, "See the docs");
+    wait(&mut h, |h| {
+        !draft(h, 0).pictures.is_empty() && draft(h, 0).pictures.ready()
+    });
+    let linked = "문서: See [the docs](https://a.test/1)";
+    assert_eq!(draft(&h, 0).composer(), linked);
+    assert_eq!(draft(&h, 0).pictures.snapshot()?.len(), 1);
+    h.key_press_modifiers(Modifiers::COMMAND, Key::Z);
+    h.run_steps(3);
+    assert_eq!(draft(&h, 0).composer(), "문서: ");
+    // Also while nothing has the keyboard, when the words come a frame later.
+    h.ctx.memory_mut(|m| {
+        let focused = m.focused().unwrap();
+        m.surrender_focus(focused);
+    });
+    h.run_steps(3);
+    assert_eq!(h.ctx.memory(|m| m.focused()), None);
+    image_paste::inject_html(&h.ctx, page);
+    paste(&mut h, "See the docs");
+    assert_eq!(draft(&h, 0).composer(), linked);
+    h.key_press_modifiers(Modifiers::COMMAND, Key::Z);
+    h.run_steps(3);
+    assert_eq!(draft(&h, 0).composer(), "문서: ");
+    // The next words come from no page.
+    paste(&mut h, "the docs");
+    assert_eq!(draft(&h, 0).composer(), "문서: the docs");
+
+    // With Shift it is the words alone, once more also for a selection.
+    let plain = |h: &mut Window, text: &str| {
+        let event = clipboard::paste_event(&h.ctx, Some(text.into()), false).unwrap();
+        let shifted = Modifiers::COMMAND | Modifiers::SHIFT;
+        h.input_mut().modifiers = shifted;
+        h.input_mut().events.push(event);
+        h.step();
+        h.input_mut().modifiers = Modifiers::NONE;
+        h.run_steps(2);
+    };
+    select(&mut h, "the docs");
+    image_paste::inject_html(&h.ctx, page);
+    plain(&mut h, "See the docs");
+    assert_eq!(draft(&h, 0).composer(), "문서: See the docs");
+    // A menu asks for the text, which comes a frame later.
+    select(&mut h, "See the docs");
+    image_paste::inject_html(&h.ctx, page);
+    image_paste::menu_text(&h.ctx);
+    h.step();
+    h.input_mut()
+        .events
+        .push(Event::Paste("See the docs".into()));
+    h.run_steps(3);
+    assert_eq!(draft(&h, 0).composer(), linked);
+    Ok(())
+}
+
+#[test]
+fn an_address_over_words_links_them_except_in_code() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let (mut h, _) = window(root.path(), false)?;
+    let url = "https://a.test/";
+    write(&mut h, "Read 문서 and `code here`\n```\nlet a;");
+    select(&mut h, "문서");
+    paste(&mut h, "https://a.test/(1)");
+    let linked = "Read [문서](https://a.test/%281%29) and `code here`\n```\nlet a;";
+    assert_eq!(draft(&h, 0).composer(), linked);
+    h.key_press_modifiers(Modifiers::COMMAND, Key::Z);
+    h.run_steps(3);
+    // The words are back, and selected.
+    write(&mut h, "x");
+    let before = "Read x and `code here`\n```\nlet a;";
+    assert_eq!(draft(&h, 0).composer(), before);
+    // Right behind an exclamation mark it would be a picture.
+    select(&mut h, "x");
+    write(&mut h, "!문서");
+    select(&mut h, "문서");
+    paste(&mut h, url);
+    let apart = "Read ! [문서](https://a.test/) and `code here`\n```\nlet a;";
+    assert_eq!(draft(&h, 0).composer(), apart);
+    select(&mut h, "! [문서](https://a.test/)");
+    write(&mut h, "x");
+    // Without a selection it stays plain.
+    select(&mut h, "x");
+    h.key_press(Key::ArrowRight);
+    h.run_steps(2);
+    paste(&mut h, url);
+    let after = "Read xhttps://a.test/ and `code here`\n```\nlet a;";
+    assert_eq!(draft(&h, 0).composer(), after);
+    // Code takes what is pasted as it is.
+    for part in ["here", "a;"] {
+        let expected = draft(&h, 0).composer().replace(part, "docs");
+        select(&mut h, part);
+        image_paste::inject_html(&h.ctx, &format!(r#"<a href="{url}">docs</a>"#));
+        paste(&mut h, "docs");
+        assert_eq!(draft(&h, 0).composer(), expected);
+        select(&mut h, "docs");
+        paste(&mut h, url);
+        let expected = expected.replace("docs", url);
+        assert_eq!(draft(&h, 0).composer(), expected);
+    }
+    Ok(())
+}

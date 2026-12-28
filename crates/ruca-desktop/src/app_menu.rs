@@ -642,7 +642,7 @@ impl Desktop {
                 }
             }
             Action::Paste if state.tree_paste => self.paste_from_tree_menu(ctx),
-            Action::Paste => ctx.send_viewport_cmd(ViewportCommand::RequestPaste),
+            Action::Paste => crate::terminal::image_paste::menu_text(ctx),
             Action::SelectAll => {
                 if let Some(id) = ctx.memory(|m| m.focused()) {
                     crate::text_menu::select_all(ctx, id);

@@ -38,6 +38,12 @@ pub(crate) struct Colors {
     work: Option<Work>,
 }
 
+#[cfg(test)]
+thread_local! {
+    /// How many texts were given to a worker.
+    pub(crate) static STARTED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 impl Colors {
     /// Brings the colors to the text about to be painted.
     pub fn update(&mut self, ui: &Ui, text: &Arc<LayoutJob>, language: Option<&str>) {
@@ -64,6 +70,8 @@ impl Colors {
             return;
         }
         let (code, style, language) = (text.clone(), ui.style().clone(), language.to_owned());
+        #[cfg(test)]
+        STARTED.set(STARTED.get() + 1);
         let job = Job::start(ui.ctx(), move || {
             Ok(tokens(&style, &theme, &code.text, &language))
         });
@@ -99,8 +107,22 @@ impl Colors {
         self.work = None;
     }
 
+    /// Whether these are the colors of `text` in this language.
+    pub fn of(&self, text: &str, language: &str) -> bool {
+        self.language == language && self.text.as_ref().is_some_and(|own| own.text == text)
+    }
+
+    pub fn language(&self) -> &str {
+        &self.language
+    }
+
+    /// Whether a worker reads the text.
+    pub fn reads(&self) -> bool {
+        self.work.is_some()
+    }
+
     /// Moves the tokens of the text before an edit to their places in `text`.
-    pub(super) fn follow(&mut self, text: &Arc<LayoutJob>) {
+    pub fn follow(&mut self, text: &Arc<LayoutJob>) {
         let Some(before) = self.text.replace(text.clone()) else {
             return;
         };
@@ -123,13 +145,12 @@ impl Colors {
         }
     }
 
-    #[cfg(test)]
     pub fn is_fresh(&self) -> bool {
         self.fresh
     }
 
     /// The formats from the byte `from` on, each with the byte it ends at.
-    pub(super) fn at(&self, from: usize) -> impl Iterator<Item = (usize, Option<&TextFormat>)> {
+    pub fn at(&self, from: usize) -> impl Iterator<Item = (usize, Option<&TextFormat>)> {
         let Tokens { starts, formats } = &*self.tokens;
         let next = starts.partition_point(|(start, _)| *start <= from);
         (next..=starts.len()).map(move |next| {

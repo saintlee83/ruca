@@ -64,6 +64,7 @@ pub(crate) mod naming;
 mod notices;
 mod order;
 pub(crate) mod outputs;
+mod pasted_links;
 mod picker;
 mod pictures;
 #[cfg(target_os = "macos")]
@@ -1636,6 +1637,9 @@ impl Chat {
                                 if !supports_images {
                                     ui.colored_label(p.destructive,"Remove the images or choose a writable agent chat.");
                                 }
+                            }
+                            if editable && !composing {
+                                pasted_links::keep(ui, field_id, &self.prompt);
                             }
                             // Orca takes the hidden characters out of a paste, judged against
                             // the draft either side of where it goes.

@@ -2,7 +2,7 @@
 //! composer: from there the arrows go from message to message, and Tab through what a message
 //! offers. The ring around the focus and the keys within an open menu come from [`focus`].
 use super::{find::Body, transcript};
-use crate::{chat::asks, focus, markdown::search_text};
+use crate::{chat::asks, focus, markdown::search_text, terminal::image_paste};
 use eframe::egui::{
     self, Align, Context, Event, EventFilter, Id, ImeEvent, Key, Modifiers, Popup, Rect, Response,
     Sense, TextEdit, Ui, WidgetRect, accesskit, os::OperatingSystem,
@@ -410,6 +410,7 @@ impl Walk {
                 typed.insert(at, on);
             }
             self.typed = (ctx.cumulative_pass_nr() + 1, typed);
+            image_paste::keep_html(ctx);
             ctx.request_repaint();
         }
     }
